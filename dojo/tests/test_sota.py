@@ -199,6 +199,53 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("Dojo::LogoutRaidFixture(", sota)
 
 
+class ReviewRoundOneNativeTest(unittest.TestCase):
+    """PR #593 review B, round 1, read from DojoSota.cpp: the observer's own teleport receipt (M1) and the led case
+    (M2), in which only the scripted master is ever moved and the led bot lets go of him before he logs out."""
+
+    def test_the_teleport_receipt_is_the_core_hook_not_the_planner_counters(self):
+        sota = read("DojoSota.cpp")
+        self.assertIn('PlayerScript("DojoSotaTeleports", {PLAYERHOOK_ON_BEFORE_TELEPORT})', sota)
+        self.assertIn("new Teleports();", function_body(sota, "void AddSC_dojo_sota()"))
+        hook = function_body(sota, "bool OnPlayerBeforeTeleport(")
+        for clause in ("!player->IsAlive()", "player->GetBgTeamId() != r.attackers", "player->GetPositionX() <= AtSeaX",
+                       "x > AtSeaX", "r.teleported[std::size_t(index)]", "++r.teleportedAshore;"):
+            with self.subTest(clause=clause):
+                self.assertIn(clause, hook)
+        self.assertNotIn("return false", hook, "the receipt never blocks a teleport")
+        self.assertIn('{"teleported_ashore", teleportedAshore}', sota)
+        self.assertIn("r.teleported.assign(guids.size(), false);", function_body(sota, "void BeginRound("))
+
+    def test_the_led_case_puts_dojomaster_in_the_last_alliance_slot(self):
+        sota = read("DojoSota.cpp")
+        start = function_body(sota, "std::string Start(")
+        self.assertIn('if (how == "led" && where != "sa") return "led_needs_sa";', start)
+        self.assertIn("if (!(withHuman && side == 0 && slot + 1 == teamSize)) wanted.push_back(side * SideSlots + slot);",
+                      start)
+        self.assertLess(start.index("Dojo::BeginHumanFixture(id)"), start.index("ClearMatch();"))
+        self.assertIn("constexpr std::size_t LedRow = 0;", sota)
+        opened = function_body(sota, "std::string OpenBattleground()")
+        self.assertIn("sBattlegroundMgr->SendToBattleground(human, bg->GetInstanceID(), type)", opened)
+        starting = function_body(sota, "void Starting()")
+        self.assertLess(starting.index("humanArrived = true;"), starting.index("GET_PLAYERBOT_AI(bot)->SetMaster(human);"))
+        self.assertLess(starting.index("GET_PLAYERBOT_AI(bot)->SetMaster(human);"), starting.index('Phase("running");'))
+        self.assertIn('mode == "led"', function_body(sota, "static bool Start(ChatHandler* h"))
+
+    def test_only_dojomaster_is_moved_and_the_bot_lets_go_before_he_logs_out(self):
+        sota = read("DojoSota.cpp")
+        for name in ("void LeadWarmup(", "void LeadLive("):
+            body = function_body(sota, name)
+            with self.subTest(name):
+                self.assertIn("human->NearTeleportTo(", body)
+                self.assertNotRegex(body, r"bot->(Near)?TeleportTo\(")
+        self.assertIn("ReleaseMaster();", function_body(sota, "void BeginCleanup("))
+        cleaning = function_body(sota, "void Cleaning()")
+        self.assertLess(cleaning.index("ReleaseMaster();"), cleaning.index("humanEnded = Dojo::EndHumanFixture(token);"))
+        self.assertIn("(!led || humanEnded)", cleaning)
+        self.assertIn('"human_cleanup_failed"', cleaning)
+        self.assertIn("ai->SetMaster(nullptr);", function_body(sota, "void ReleaseMaster()"))
+
+
 # --- realm/sota.py (plan Task 13): synthetic observations in the Task 12 contract ---
 
 TOKEN = "0123abcd"
@@ -238,6 +285,13 @@ def roster(size):
             for slot in range(size)]
 
 
+def led_round(attacking=False, **change):
+    """A round's led receipts as the observer leaves them outside the led case."""
+    return dict(dict(attacking=attacking, ashore_ms=-1, teleported=False, seated_samples=0, charge_samples=0,
+                     objective_casts=0, follow_samples=0, follow_near=0, master_lost_samples=0, human_ashore=False),
+                **change)
+
+
 def played(number, attackers, size=15, start_ms=125000):
     """A round the tactics played: landed, spread out, drove, broke Green and took the West graveyard behind it."""
     return dict(round=number, attackers=attackers, start_ms=start_ms, end_ms=480000, relic_ms=-1, at_sea_15s=0,
@@ -248,7 +302,8 @@ def played(number, attackers, size=15, start_ms=125000):
                 damage_by_spell={"52339": 90000, "60206": 41000, "52408": 6000, "other": 300},
                 casts={"52338": 400, "60206": 120, "49872": 30, "21651": 2},
                 relic_proof=dict(message=False, criterion=False, end_of_round=True, opens=0),
-                regions=dict(unknown_ms=[0] * (2 * size), mismatch_ms=[0] * (2 * size)))
+                regions=dict(unknown_ms=[0] * (2 * size), mismatch_ms=[0] * (2 * size)), teleported_ashore=1,
+                led=led_round())
 
 
 def quiet(number, size=15, end_ms=700000):
@@ -258,7 +313,7 @@ def quiet(number, size=15, end_ms=700000):
                 workshop_boarded=0, cannons_manned_max=0, defenders_posted_max=0, demolishers_destroyed=0,
                 attackers_count=0, defenders_count=0, damage_by_spell={"52339": 0, "60206": 0, "52408": 0, "other": 0},
                 casts={"52338": 0, "60206": 0, "49872": 0, "21651": 0},
-                relic_proof=dict(message=False, criterion=False, end_of_round=False, opens=0))
+                relic_proof=dict(message=False, criterion=False, end_of_round=False, opens=0), teleported_ashore=0)
 
 
 def observation(size=15, mode="normal", bg="sa"):
@@ -269,7 +324,9 @@ def observation(size=15, mode="normal", bg="sa"):
                 end=dict(in_vehicle=0, on_transport=0, on_map=0, grace_ms=10000),
                 end_instant=dict(in_vehicle=6, on_transport=0), probe=[], walls=[], stopped="ended", step="",
                 instance=3,
-                planner=True, gate_order=list(sota.GATES), bodies=[])
+                planner=True, gate_order=list(sota.GATES), bodies=[],
+                led=dict(slot=-1, human_joined=False, human_ended=False, master_moves=0, follow_range=20.0,
+                         follow_grace_ms=20000))
 
 
 def smoke(o):
@@ -316,6 +373,21 @@ def probed():
 
 def first(o):
     return o["rounds"][0]
+
+
+def led_match(size=15):
+    """The led case: Dojomaster in the last Alliance slot, Sotala his; it lands in the Alliance attack, then follows."""
+    o = observation(size=size, mode="led")
+    if size == 7:
+        smoke(o)
+    o["fixtures"] = [f for f in o["fixtures"] if not (f["side"] == "alliance" and f["slot"] == size - 1)]
+    for r in o["rounds"]:
+        r["regions"] = dict(unknown_ms=[0] * (2 * size - 1), mismatch_ms=[0] * (2 * size - 1))
+    first(o).update(attackers_count=size - 1, teleported_ashore=1,
+                    led=led_round(True, ashore_ms=9000, follow_samples=2400, follow_near=2300, human_ashore=True))
+    o["rounds"][1].update(defenders_count=size - 1, led=led_round(follow_samples=2600, follow_near=2550))
+    o["led"] = dict(o["led"], slot=0, human_joined=True, human_ended=True, master_moves=1)
+    return o
 
 
 class SotaVerdictTest(unittest.TestCase):
@@ -467,6 +539,110 @@ class SotaVerdictTest(unittest.TestCase):
         # Review fix 5: under 2 minutes of live match is no cost baseline.
         self.assertTrue(self.judge(dict(o, rounds=[quiet(1, end_ms=120000)]))["ok"])
         self.assertTrue(self.judge(dict(o, rounds=[quiet(1, end_ms=119999)]))["plumbing_problems"])
+
+
+class ReviewRoundOneVerdictTest(unittest.TestCase):
+    """PR #593 review B, round 1: the bars registered 2026-12-21, before any receipt run."""
+
+    def judge(self, o, **kw):
+        return sota.verdict(o, token=TOKEN, mode=kw.pop("mode", o["mode"]), size=o["size"], bg=kw.pop("bg", o["bg"]),
+                            **kw)
+
+    def assertBehaviorOnly(self, result):
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertTrue(result["behavior_problems"])
+
+    def test_at_most_a_fifth_of_the_attackers_reach_the_shore_by_teleport(self):
+        """M1: nobody at sea at 15 s is no proof of boat work while R9 teleports the stragglers."""
+        self.assertEqual(sota.TELEPORT_SHARE, (1, 5))
+        for size, allowed in ((15, 3), (7, 1)):
+            with self.subTest(size=size):
+                o = observation(size=size) if size == 15 else smoke(observation(size=7))
+                first(o).update(teleported_ashore=allowed)
+                self.assertTrue(self.judge(o)["ok"], self.judge(o)["problems"])
+                first(o).update(teleported_ashore=allowed + 1)
+                result = self.judge(o)
+                self.assertBehaviorOnly(result)
+                self.assertIn(f"round 1: {allowed + 1} of {size} attackers teleported ashore, over a fifth",
+                              result["behavior_problems"])
+        for bad in (-1, "2", None):
+            with self.subTest(teleported_ashore=bad):
+                o = observation()
+                first(o)["teleported_ashore"] = bad
+                self.assertTrue(self.judge(o)["plumbing_problems"])
+        o = observation()
+        del first(o)["teleported_ashore"]
+        self.assertTrue(self.judge(o)["plumbing_problems"])
+        control = stranded(observation(mode="negative"))
+        first(control).update(teleported_ashore=15)
+        self.assertTrue(self.judge(control)["ok"], "a control is judged only on the bug")
+
+    def test_the_switch_off_control_passes_only_when_round_one_shows_the_bug(self):
+        """M3: Playerbots.SotaTactics = 0, the pre-PR state (neither battleground nor strand), must leave them idle."""
+        self.assertTrue(self.judge(stranded(observation()), control=True)["ok"])
+        played_anyway = self.judge(observation(), control=True)
+        self.assertBehaviorOnly(played_anyway)
+        self.assertEqual(played_anyway["behavior_problems"], ["switch-off control did not show the bug"])
+        self.assertTrue(self.judge(observation(mode="negative"), mode="normal", control=True)["plumbing_problems"])
+
+    def test_a_led_bot_that_lands_then_follows_passes(self):
+        for size in (15, 7):
+            with self.subTest(size=size):
+                result = self.judge(led_match(size))
+                self.assertTrue(result["ok"], result["problems"])
+        teleported = led_match()
+        first(teleported)["led"].update(teleported=True)
+        self.assertTrue(self.judge(teleported)["ok"], "R9's teleport is part of a led attacker's boat work (I-1)")
+        self.assertEqual((sota.LED_ASHORE_MS, sota.FOLLOW_RANGE, sota.FOLLOW_SHARE, sota.FOLLOW_MIN_SAMPLES),
+                         (15000, 20.0, 0.8, 300))
+
+    def test_each_led_receipt_failing_alone_is_a_behavior_problem(self):
+        failing = {
+            "lands after the window": lambda o: first(o)["led"].update(ashore_ms=15001),
+            "never lands": lambda o: first(o)["led"].update(ashore_ms=-1, follow_samples=0, follow_near=0),
+            "follows too little ashore": lambda o: first(o)["led"].update(follow_near=1919),
+            "follows too little in defence": lambda o: o["rounds"][1]["led"].update(follow_near=2079),
+            "drove or crewed": lambda o: o["rounds"][1]["led"].update(seated_samples=1),
+            "carried a charge": lambda o: first(o)["led"].update(charge_samples=1),
+            "an objective cast": lambda o: first(o)["led"].update(objective_casts=1),
+            "attackers at sea": lambda o: first(o).update(at_sea_15s=1),
+            "teleported attackers": lambda o: first(o).update(teleported_ashore=3),
+            "one round": lambda o: o["rounds"].pop(),
+            "left aboard": lambda o: o["end"].update(on_transport=1),
+        }
+        for name, change in failing.items():
+            with self.subTest(name):
+                o = led_match()
+                change(o)
+                self.assertBehaviorOnly(self.judge(o))
+
+    def test_the_led_case_must_be_observed_as_set_up(self):
+        broken = {
+            "the full roster": lambda o: o.update(fixtures=roster(15)),
+            "no led slot": lambda o: o["led"].update(slot=-1),
+            "dojomaster never joined": lambda o: o["led"].update(human_joined=False),
+            "another follow range": lambda o: o["led"].update(follow_range=25.0),
+            "another grace": lambda o: o["led"].update(follow_grace_ms=10000),
+            "the master was lost": lambda o: o["rounds"][1]["led"].update(master_lost_samples=3),
+            "dojomaster left at sea": lambda o: first(o)["led"].update(human_ashore=False),
+            "no attacking round": lambda o: first(o)["led"].update(attacking=False),
+            "two attacking rounds": lambda o: o["rounds"][1]["led"].update(attacking=True),
+            "follow not sampled": lambda o: o["rounds"][1]["led"].update(follow_samples=299, follow_near=299),
+            "a malformed receipt": lambda o: first(o)["led"].update(ashore_ms="9000"),
+            "a missing receipt": lambda o: o["rounds"][1].pop("led"),
+            "no led block": lambda o: o.pop("led"),
+        }
+        for name, change in broken.items():
+            with self.subTest(name):
+                o = led_match()
+                change(o)
+                result = self.judge(o)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["plumbing_problems"], result["problems"])
+        self.assertEqual(sota.verdict(led_match(), token=TOKEN, mode="led", size=15, bg="ab")["plumbing_problems"],
+                         ["unsupported case"])
+        self.assertTrue(sota.verdict(led_match(), token=TOKEN, mode="normal", size=15)["plumbing_problems"])
 
 
 class ProbeVerdictTest(unittest.TestCase):
@@ -746,33 +922,39 @@ class OfflineFixture:
 
 
 def plan_names(**kw):
-    defaults = dict(size=15, matches=3, negative=True, ab_baseline=True, probe=False)
+    defaults = dict(size=15, matches=3, negative=True, ab_baseline=True, probe=False, switch_off=True, led=True)
     return [case["name"] for case in sota.plan(**{**defaults, **kw})]
 
 
 class RunPlanTest(unittest.TestCase):
     def test_cases_run_probe_matches_negative_then_ab(self):
         self.assertEqual(plan_names(probe=True), ["probe", "sa-normal-1", "sa-normal-2", "sa-normal-3",
-                                                  "sa-negative", "ab-normal"])
+                                                  "sa-negative", "sa-off", "sa-led", "ab-normal"])
         cases = sota.plan(size=15, matches=1, negative=True, ab_baseline=True, probe=True)
-        self.assertEqual([(c["bg"], c["mode"]) for c in cases],
-                         [("sa", "probe"), ("sa", "normal"), ("sa", "negative"), ("ab", "normal")])
+        self.assertEqual([(c["bg"], c["mode"], c.get("control")) for c in cases],
+                         [("sa", "probe", None), ("sa", "normal", None), ("sa", "negative", None),
+                          ("sa", "normal", "off"), ("sa", "led", None), ("ab", "normal", None)])
         # Tasks 15 and 16.
-        self.assertEqual(plan_names(size=7, matches=0, negative=False, ab_baseline=False, probe=True), ["probe"])
-        self.assertEqual(plan_names(size=7, matches=1, ab_baseline=False), ["sa-normal-1", "sa-negative"])
+        self.assertEqual(plan_names(size=7, matches=0, negative=False, ab_baseline=False, probe=True, switch_off=False,
+                                    led=False), ["probe"])
+        self.assertEqual(plan_names(size=7, matches=1, ab_baseline=False),
+                         ["sa-normal-1", "sa-negative", "sa-off", "sa-led"])
+        self.assertEqual(plan_names(size=7, matches=1, ab_baseline=False, switch_off=False, led=False),
+                         ["sa-normal-1", "sa-negative"])
 
     def test_impossible_plans_are_refused(self):
         for kw in (dict(size=7), dict(size=9, ab_baseline=False), dict(matches=-1), dict(matches=11),
-                   dict(matches=0, negative=False, ab_baseline=False)):
+                   dict(matches=0, negative=False, ab_baseline=False, switch_off=False, led=False)):
             with self.subTest(kw), self.assertRaises(sota.LayoutError):
                 plan_names(**kw)
 
     @staticmethod
-    def report(size=15, matches=3, ab_baseline=True, probe=False, negative=True):
-        planned = sota.plan(size=size, matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe)
+    def report(size=15, matches=3, ab_baseline=True, probe=False, negative=True, switch_off=True, led=True):
+        planned = sota.plan(size=size, matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe,
+                            switch_off=switch_off, led=led)
         cases = []
         for spec, (observed, minutes) in zip(planned, [(o["observation"], o["minutes"]) for o in series(matches)]
-                                             + [(None, [])] * 3):
+                                             + [(None, [])] * 5):
             case = dict(spec, ok=True, observation=observed, minutes=minutes, pmon=dict(rate=1.0e-4, top=["health"]))
             if spec["bg"] == "ab":
                 case["pmon"] = dict(rate=0.9e-4, top=["often"])
@@ -799,14 +981,15 @@ class RunPlanTest(unittest.TestCase):
                 self.assertTrue(report["series"]["skipped"] and report["pmon"]["skipped"])
 
     def test_a_probe_only_run_is_its_probe_and_every_planned_case_must_pass(self):
-        probe_only = self.report(size=7, matches=0, negative=False, ab_baseline=False, probe=True)
+        probe_only = self.report(size=7, matches=0, negative=False, ab_baseline=False, probe=True, switch_off=False,
+                                 led=False)
         sota.judge(probe_only)
         self.assertTrue(probe_only["ok"])
         probe_only["cases"][0]["ok"] = False
         sota.judge(probe_only)
         self.assertFalse(probe_only["ok"])
         short = self.report()
-        self.assertEqual(short["cases"].pop(-2)["name"], "sa-negative")
+        self.assertEqual(short["cases"].pop(-4)["name"], "sa-negative")
         sota.judge(short)
         self.assertTrue(short["series"]["ok"] and short["pmon"]["ok"])
         self.assertFalse(short["ok"])
@@ -818,8 +1001,9 @@ class RunPlanTest(unittest.TestCase):
 
 class FakeRa:
     """The worldserver's console as one case sees it: admission, two status polls (running, then done)."""
-    def __init__(self, change=lambda o: None):
+    def __init__(self, change=lambda o: None, states=None, start_refused=False):
         self.commands, self.token, self.change = [], None, change
+        self.states, self.start_refused = states, start_refused
 
     def __enter__(self):
         return self
@@ -831,12 +1015,17 @@ class FakeRa:
         self.commands.append(text)
         if text.startswith("dojo sota start "):
             self.token = text.split()[3]
+            return "dojo sota: fixture_busy" if self.start_refused else "dojo sota: started"
+        if text == "dojo sota prepare":
             return "dojo sota: started"
         if text == "dojo sota status":
             o = observation()
             o["token"] = self.token
             self.change(o)
-            if self.commands.count(text) == 1:
+            polls = self.commands.count(text)
+            if self.states:
+                o["state"] = self.states[min(polls, len(self.states)) - 1]
+            elif polls == 1:
                 o["state"] = "running"
             return "noise\ndojo-sota " + json.dumps(o)
         return ""
@@ -867,7 +1056,8 @@ class RunCaseTest(unittest.TestCase):
                 patch.object(sota.world, "ra", return_value=client), \
                 patch.object(sota, "read_conf",
                              return_value={} if pmon is None else {"Playerbots.PerfMonEnabled": pmon}), \
-                patch.object(sota.mysql, "Client") as database, patch.object(sota.time, "sleep"):
+                patch.object(sota.mysql, "Client") as database, patch.object(sota.time, "sleep"), \
+                patch.object(sota.presence, "owner_offline", return_value=None):
             database.return_value.query.return_value = [["100", "1", "2"], ["999", "5", "5"]]
             return sota._case(layout, spec, size, out, lambda *_: None), client, out
 
@@ -963,17 +1153,163 @@ class RunCaseTest(unittest.TestCase):
                     accounts.assert_not_called()
 
 
+def frozen(limit=20000):
+    """A clock that never moves; past `limit` reads it fails the test instead of hanging a loop with no count bound."""
+    reads = []
+
+    def now():
+        reads.append(1)
+        if len(reads) > limit:
+            raise AssertionError("an unbounded poll loop")
+        return 0.0
+    return now
+
+
+class ReviewRoundOneCaseTest(unittest.TestCase):
+    """PR #593 review B, round 1, around one case: the owner guard (I1), the switch-off control (M3), the led case
+    (M2), poll loops capped by count as well as time (R1), the trace kept small (R2) and a past deadline (R3)."""
+
+    def case(self, spec, change=lambda o: None, states=None, online=(None, None), deadlines=None, clock=None,
+             start_refused=False):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        layout = SimpleNamespace(logs=root / "logs", configs=root / "configs", schemas={"characters": "dojo_characters"},
+                                 server=SimpleNamespace(root_cnf=root / "root.cnf"))
+        layout.logs.mkdir()
+        out = root / "out"
+        out.mkdir()
+        client = FakeRa(change, states=states, start_refused=start_refused)
+        self.confs = {"Playerbots.PerfMonEnabled": "1", "Playerbots.SotaTactics": "1"}
+        self.sets, self.booted_with = [], []
+        self.guarded = []
+        answers = iter(online)
+
+        def owner_offline(layout, log=print, label="A/B"):
+            self.guarded.append(label)
+            return next(answers)
+
+        def set_conf(layout, name, values):
+            self.sets.append((name, dict(values)))
+            self.confs.update(values)
+
+        def start(layout, log=print):
+            self.booted_with.append(self.confs.get("Playerbots.SotaTactics"))
+
+        def stop(layout, log=print):
+            (layout.logs / "Playerbots.log").write_text(minute(1, "live", 0) + "\n" + PRINT_STATS + "\n", encoding="utf-8")
+
+        patches = [patch.object(sota, "prepare_fixture", return_value=({}, "digest")),
+                   patch.object(sota.raids, "provenance", return_value={"source": "candidate"}),
+                   patch.object(sota.world, "start", side_effect=start),
+                   patch.object(sota.world, "stop", side_effect=stop),
+                   patch.object(sota.world, "ra", return_value=client),
+                   patch.object(sota, "read_conf", side_effect=lambda path: dict(self.confs)),
+                   patch.object(sota.offline, "_set", side_effect=set_conf),
+                   patch.object(sota.presence, "owner_offline", side_effect=owner_offline),
+                   patch.object(sota.mysql, "Client"), patch.object(sota.time, "sleep")]
+        if deadlines is not None:
+            patches.append(patch.object(sota, "DEADLINE_S", deadlines))
+        if clock is not None:
+            patches.append(patch.object(sota.time, "monotonic", side_effect=clock))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.client, self.out = client, out
+        return sota._case(layout, spec, 15, out, lambda *_: None)
+
+    def test_every_boot_waits_for_the_owner_to_be_offline(self):
+        case = self.case(dict(name="sa-normal-1", bg="sa", mode="normal"))
+        self.assertTrue(case["ok"], case["problems"])
+        self.assertEqual(self.guarded, ["SotA acceptance", "SotA acceptance"])
+        with self.assertRaisesRegex(WorldError, "owner online"):
+            self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), online=("owner online",))
+        sota.prepare_fixture.assert_not_called()
+        self.assertEqual(self.booted_with, [])
+        with self.assertRaisesRegex(WorldError, "owner online"):
+            self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), online=(None, "owner online"))
+        sota.prepare_fixture.assert_called_once()
+        self.assertEqual(self.booted_with, [])
+
+    def test_the_switch_off_control_boots_with_sota_tactics_0_and_restores_it(self):
+        case = self.case(dict(name="sa-off", bg="sa", mode="normal", control="off"))
+        self.assertIn(f"dojo sota start {self.client.token} 15 normal sa", self.client.commands)
+        self.assertEqual(self.booted_with, ["0"])
+        self.assertEqual(self.sets, [("modules/playerbots.conf", {"Playerbots.SotaTactics": "0"}),
+                                     ("modules/playerbots.conf", {"Playerbots.SotaTactics": "1"})])
+        self.assertFalse(case["ok"])
+        self.assertEqual(case["behavior_problems"], ["switch-off control did not show the bug"])
+        idle = self.case(dict(name="sa-off", bg="sa", mode="normal", control="off"), change=stranded)
+        self.assertTrue(idle["ok"], idle["problems"])
+        with self.assertRaises(WorldError):
+            self.case(dict(name="sa-off", bg="sa", mode="normal", control="off"), start_refused=True)
+        self.assertEqual(self.sets[-1], ("modules/playerbots.conf", {"Playerbots.SotaTactics": "1"}))
+        self.assertEqual(self.confs["Playerbots.SotaTactics"], "1")
+
+    def test_the_led_case_starts_the_led_mode(self):
+        def led(o):
+            match = led_match()
+            match["token"] = o["token"]
+            o.clear()
+            o.update(match)
+        case = self.case(dict(name="sa-led", bg="sa", mode="led"), change=led)
+        self.assertIn(f"dojo sota start {self.client.token} 15 led sa", self.client.commands)
+        self.assertTrue(case["ok"], case["problems"])
+        self.assertEqual(self.sets, [])
+
+    def test_polls_are_capped_by_count_as_well_as_time(self):
+        """R1: a clock that never moves still ends the observation, after DEADLINE_S / 0.5 s polls plus a margin."""
+        with self.assertRaisesRegex(WorldError, "deadline exceeded"):
+            self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), states=["running"],
+                      deadlines=dict(sota.DEADLINE_S, sa=5), clock=frozen())
+        polls = self.client.commands.count("dojo sota status")
+        self.assertEqual(polls, sota.max_polls(5, sota.POLL_S))
+        self.assertEqual(sota.max_polls(5, sota.POLL_S), 10 + sota.POLL_MARGIN)
+        self.assertEqual(self.client.commands[-1], "dojo sota abort")
+
+    def test_a_deadline_already_past_is_a_deadline_not_a_crash(self):
+        """R3: no poll at all leaves no observation, and that is the deadline's error, never a NameError."""
+        times = iter([0.0] + [10.0 ** 9] * 10)
+        with self.assertRaisesRegex(WorldError, "deadline exceeded"):
+            self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), clock=lambda: next(times))
+        self.assertNotIn("dojo sota status", self.client.commands)
+        self.assertEqual(self.client.commands[-1], "dojo sota abort")
+
+    def test_the_trace_keeps_every_tenth_poll_each_change_and_the_end(self):
+        """R2: one full observation every 0.5 s made tens of MB a case; now about one line in ten."""
+        case = self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), states=["running"] * 25 + ["done"])
+        self.assertTrue(case["ok"], case["problems"])
+        lines = [json.loads(line) for line in (self.out / "sa-normal-1.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([line["state"] for line in lines], ["running", "running", "running", "done"])
+        self.assertEqual(self.client.commands.count("dojo sota status"), 26)
+
+    def test_fixture_preparation_polls_are_capped_too(self):
+        """R1 for the one-time `dojo sota prepare` loop."""
+        client = FakeRa(states=["preparing"])
+        checkpoint = SimpleNamespace(restore=lambda: None, save=lambda receipt: None, digest=lambda receipt: "d",
+                                     receipt=None)
+        with patch.object(sota, "FixtureCheckpoint", return_value=checkpoint), patch.object(sota.world, "start"), \
+                patch.object(sota.world, "stop"), patch.object(sota.world, "ra", return_value=client), \
+                patch.object(sota.time, "sleep"), patch.object(sota.time, "monotonic", side_effect=frozen()):
+            with self.assertRaisesRegex(WorldError, "timed out"):
+                sota.prepare_fixture(SimpleNamespace(), log=lambda *_: None)
+        self.assertEqual(client.commands.count("dojo sota status"), sota.max_polls(sota.PREPARE_S, 1))
+        self.assertEqual(client.commands[-1], "dojo sota abort")
+
+
 class SotaCliTest(unittest.TestCase):
     def test_the_command_and_its_switches(self):
         parser = argparse.ArgumentParser()
         cli.add_parser(parser.add_subparsers(dest="command"))
         args = parser.parse_args(["realm", "--layout", "L", "sota-acceptance", "--size", "7", "--matches", "0",
-                                  "--no-negative", "--no-ab-baseline", "--probe"])
+                                  "--no-negative", "--no-ab-baseline", "--probe", "--no-switch-control", "--no-led"])
         self.assertEqual((args.realm_command, args.size, args.matches, args.no_negative, args.no_ab_baseline,
-                          args.probe), ("sota-acceptance", 7, 0, True, True, True))
+                          args.probe, args.no_switch_control, args.no_led),
+                         ("sota-acceptance", 7, 0, True, True, True, True, True))
         defaults = parser.parse_args(["realm", "--layout", "L", "sota-acceptance"])
         self.assertEqual((defaults.size, defaults.matches, defaults.no_negative, defaults.no_ab_baseline,
-                          defaults.probe), (15, 3, False, False, False))
+                          defaults.probe, defaults.no_switch_control, defaults.no_led),
+                         (15, 3, False, False, False, False, False))
         with self.assertRaises(SystemExit), patch("sys.stderr"):
             parser.parse_args(["realm", "--layout", "L", "sota-acceptance", "--size", "10"])
 
