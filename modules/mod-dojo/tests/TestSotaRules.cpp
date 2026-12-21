@@ -52,6 +52,21 @@ DOJO_TEST(sota_warmup_fallbacks_are_carried_into_the_round_their_side_attacks)
     CHECK(pending[2] == NoSide);
 }
 
+DOJO_TEST(sota_the_round_reset_s_revive_and_carry_never_counts)
+{
+    // #593 review r3, M5: BattlegroundSA::ResetObjs sets STATUS_WAIT_JOIN, then TeleportPlayers resurrects every dead
+    // player and carries it to its side's start; Attackers has already swapped. An old attacker that lay dead at sea is
+    // alive at the hook and goes ashore to the defenders' spawn, so by its shape it is a fallback...
+    CHECK(FallbackTeleport(true, false, 2000.f, 1209.7f));
+    // ...but the match is not live, so it waits with its side, round 1's attackers, which round 2 never folds.
+    CHECK(TeleportCredit(false, true, true) == Credit::Next);
+    std::vector<std::uint8_t> pending(2, NoSide);
+    std::vector<bool> round2(2, false);
+    pending[0] = Alliance;
+    CHECK(FoldPending(pending, round2, Horde) == 0u);
+    CHECK(!round2[0] && pending[0] == NoSide);
+}
+
 DOJO_TEST(sota_a_party_a_killed_case_left_dojomaster_in_is_left_before_the_led_case)
 {
     // #593 review r2 N9: the checkpoint keeps the characters database as prepared, so a party that a killed poison,

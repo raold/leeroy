@@ -4506,6 +4506,20 @@ void TestLed()
         him.pos = Vec3{2000.0f, -600.0f, 0.0f};
         o = Of(s, his);
         Check(o.act == Act::None && !o.follow, "led: ashore while he is in the water, his bot holds");
+        // Review round 3: the hold is bounded, through the warmup and 60 s into the round; a master who never lands is
+        // then followed as usual.
+        s.liveMs = 59999;
+        o = Of(s, his);
+        Check(o.act == Act::None && !o.follow, "led: just under 60 s into the round his bot still holds ashore");
+        s.liveMs = 60000;
+        o = Of(s, his);
+        Check(o.act == Act::None && o.follow, "led: 60 s into the round his bot follows a master still in the water");
+        him.boat = 0;
+        him.pos = EastBoatDrop;
+        o = Of(s, his);
+        Check(o.act == Act::None && o.follow, "led: 60 s into the round his bot follows a master still aboard");
+        him.boat = -1;
+        s.liveMs = 20000;
         him.pos = EastShore;
         o = Of(s, his);
         Check(o.act == Act::None && o.role == Role::None && o.follow, "led: ashore with him ashore, his bot follows him");

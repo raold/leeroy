@@ -266,6 +266,24 @@ class ReviewRoundOneNativeTest(unittest.TestCase):
         self.assertIn("return !p->GetVehicle() && !p->GetTransGUID().IsEmpty();",
                       function_body(sota, "bool Aboard(Player const* p)"))
 
+    def test_the_led_receipt_reads_the_boats_where_the_round_starts(self):
+        """#593 review r3, M3: a move at the warmup's very last sample lands after it, so the round's own first sample
+        (BeginRound, before LeadLive puts him ashore from it) reads the boats when neither is between places, and a
+        move at the last sample records where it puts him."""
+        sota = flat(read("DojoSota.cpp"))
+        begin = function_body(sota, "void BeginRound(")
+        settled = ("if (human && bot && human->GetMap() == bot->GetMap() && !human->IsBeingTeleported() "
+                   "&& !bot->IsBeingTeleported())")
+        self.assertIn(settled, begin)
+        self.assertLess(begin.index("r.ledHumanBoat = warmHumanBoat;"), begin.index(settled))
+        self.assertLess(begin.index(settled), begin.index("r.ledBotBoat = BoatOf(bot);"))
+        self.assertIn("r.ledHumanBoat = BoatOf(human);", begin)
+        observe = function_body(sota, "void Observe(")
+        self.assertLess(observe.index("BeginRound(bg);"), observe.index("LeadLive(r, t, map);"))
+        warmup = function_body(sota, "void LeadWarmup(")
+        self.assertLess(warmup.index("human->NearTeleportTo(start[0]"),
+                        warmup.index("warmHumanBoat = int8(1 - BoatSide(bot->GetPositionY()));"))
+
     def test_the_led_case_waits_for_him_between_maps_and_releases_his_invite(self):
         """#593 review r2, N9: a null Human() while he changes maps is waited for until ArriveMs, as a fixture is, so
         the case does not depend on which world script ticks first; an invite he never used is released."""
@@ -1240,7 +1258,8 @@ class RunCaseTest(unittest.TestCase):
                     patch.object(sota.world, "preflight", return_value={"ok": True}), \
                     patch.object(sota.world, "stop") as stop, patch.object(sota.mysql, "verify_identity"), \
                     patch.object(sota.mysql, "Client"), patch.object(sota.raids, "provenance", return_value={}), \
-                    patch.object(sota, "read_conf", return_value={"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "0"}), \
+                    patch.object(sota, "read_conf", return_value={"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "0",
+                                                                  SWITCH: "1"}), \
                     patch.object(sota.offline, "_fixture_accounts"), patch.object(sota, "_case", side_effect=case):
                 report = sota.run(layout, size=7, matches=1, ab_baseline=False, switch_off=False, led=False,
                                   log=lambda *_: None)
@@ -1259,16 +1278,76 @@ class RunCaseTest(unittest.TestCase):
             (root / "build" / "dojo-configure.json").write_text(json.dumps({"offline_acceptance": True}))
             layout = SimpleNamespace(roots={"build": str(root / "build")}, configs=root / "configs",
                                      server=SimpleNamespace(root_cnf=root / "root.cnf"))
-            for conf in ({"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "1"}, {"Leeroy.Enable": "0"},
-                         {"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "0", "Playerbots.RandomBotAutoJoinBG": "1"}):
+            for conf in ({"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "1", SWITCH: "1"},
+                         {"Leeroy.Enable": "0", SWITCH: "1"},
+                         {"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "0", "Playerbots.RandomBotAutoJoinBG": "1",
+                          SWITCH: "1"}):
                 with self.subTest(conf), patch.object(sota.world, "running", return_value=False), \
                         patch.object(sota.world, "preflight"), patch.object(sota.mysql, "verify_identity"), \
                         patch.object(sota.mysql, "Client"), patch.object(sota.raids, "provenance"), \
                         patch.object(sota, "read_conf", return_value=conf), \
                         patch.object(sota.offline, "_fixture_accounts") as accounts:
-                    with self.assertRaises(sota.LayoutError):
+                    with self.assertRaisesRegex(sota.LayoutError, "random bots must not queue"):
                         sota.run(layout, size=7, matches=1, ab_baseline=False)
                     accounts.assert_not_called()
+
+    def run_on(self, text):
+        """sota.run() on real config files, with a preflight that refuses a non-stock SotaTactics as preflight.ps1's
+        rules check does (preflight.ps1:782-785). Returns (what ran, the conf's switch, the log, the error)."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "build").mkdir()
+            (root / "build" / "dojo-configure.json").write_text(json.dumps({"offline_acceptance": True}))
+            (root / "configs" / "modules").mkdir(parents=True)
+            playerbots = root / "configs" / "modules" / "playerbots.conf"
+            playerbots.write_text(text + "Playerbots.RandomBotJoinBG = 0\n", encoding="utf-8")
+            (root / "configs" / "modules" / "mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+            layout = SimpleNamespace(roots={"build": str(root / "build")}, configs=root / "configs",
+                                     data=root / "data", server=SimpleNamespace(root_cnf=root / "root.cnf"))
+            seen, logged, error = [], [], None
+
+            def preflight(layout):
+                value = sota.read_conf(playerbots).get(SWITCH)
+                if value != "1":
+                    raise WorldError(f"preflight did not pass: {SWITCH} = {value} is not the training value 1")
+                seen.append("preflight")
+                return {"ok": True}
+
+            def case(layout, spec, size, out, log):
+                seen.append(spec["name"])
+                return dict(spec, ok=True, problems=[])
+
+            with patch.object(sota.world, "running", return_value=False), \
+                    patch.object(sota.world, "preflight", side_effect=preflight), \
+                    patch.object(sota.world, "stop"), patch.object(sota.mysql, "verify_identity"), \
+                    patch.object(sota.mysql, "Client"), patch.object(sota.raids, "provenance", return_value={}), \
+                    patch.object(sota.offline, "_fixture_accounts"), patch.object(sota, "_case", side_effect=case):
+                try:
+                    sota.run(layout, size=7, matches=1, negative=False, ab_baseline=False, switch_off=False,
+                             led=False, log=logged.append)
+                except (LayoutError, WorldError) as failure:
+                    error = failure
+            return seen, sota.read_conf(playerbots).get(SWITCH), logged, error
+
+    def test_run_puts_a_switch_a_killed_control_left_at_0_back_before_its_preflight(self):
+        """#593 review r3, D1 (Codex P2 on 456db0f8): run() preflights before any case, and the rules check refuses
+        the 0 a killed switch-off control leaves. The run puts the stock 1 back first, so the next run is not stopped."""
+        seen, value, logged, error = self.run_on(f"{SWITCH} = 0\n")
+        self.assertIsNone(error)
+        self.assertEqual((seen, value), (["preflight", "sa-normal-1"], "1"))
+        self.assertTrue(any(SWITCH in line and "restored" in line for line in logged), logged)
+        seen, value, logged, error = self.run_on(f"{SWITCH} = 1\n")
+        self.assertEqual((error, seen, value), (None, ["preflight", "sa-normal-1"], "1"))
+        self.assertFalse(any("restored" in line for line in logged), logged)
+
+    def test_run_refuses_any_other_switch_value_before_its_preflight(self):
+        for text, message in ((f"{SWITCH} = 2\n", r"is '2', not the stock '1'"),
+                              ("", r"modules/playerbots\.conf has no Playerbots\.SotaTactics")):
+            with self.subTest(text=text):
+                seen, value, _, error = self.run_on(text)
+                self.assertIsInstance(error, LayoutError)
+                self.assertRegex(str(error), message + r".*`realm provision --configs-only`")
+                self.assertEqual(seen, [])
 
 
 def frozen(limit=20000):
@@ -1416,13 +1495,24 @@ class ReviewRoundOneCaseTest(unittest.TestCase):
         self.assertEqual(self.booted_with, ["0"])
 
     def test_any_other_switch_value_stops_the_case_naming_the_switch_and_the_fix(self):
-        for value in ("2", "off", "", None):
+        """#593 review r3: only the exact 0 the control writes is put back; any other value is refused as it is."""
+        for value in ("2", "off", "", "00", " 0"):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(LayoutError,
-                                            r"Playerbots\.SotaTactics.*`realm provision --configs-only`"):
+                                            r"Playerbots\.SotaTactics is .*, not the stock '1'.*"
+                                            r"`realm provision --configs-only`"):
                     self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), switch=value)
                 sota.prepare_fixture.assert_not_called()
                 self.assertEqual((self.booted_with, self.sets), ([], []))
+
+    def test_a_conf_without_the_switch_is_refused_with_its_own_message(self):
+        """#593 review r3, M1 as ruled: a rendered playerbots.conf always carries the .dist's key, so its absence is a
+        broken render, refused as such rather than read as the compiled default."""
+        with self.assertRaisesRegex(LayoutError, r"modules/playerbots\.conf has no Playerbots\.SotaTactics.*"
+                                                 r"`realm provision --configs-only`"):
+            self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), switch=None)
+        sota.prepare_fixture.assert_not_called()
+        self.assertEqual((self.booted_with, self.sets), ([], []))
 
     def test_the_led_case_starts_the_led_mode(self):
         def led(o):
