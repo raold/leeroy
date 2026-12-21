@@ -113,6 +113,22 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
     "float TottPositionMultiplier::GetValue(Action* action)" TottPositionMultiplier)
 add_executable(tott_position_multiplier_test TottPositionMultiplier.cpp)
 target_include_directories(tott_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# ... the target and Absorb Magic multipliers, with the school a hit takes ...
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "uint32 HitSchoolMask(Player* bot, SpellInfo const* spellInfo)" TottHitSchoolMask)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottForcedTargetMultiplier::GetValue(Action* action)" TottForcedTargetMultiplier)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottAbsorbMagicMultiplier::GetValue(Action* action)" TottAbsorbMagicMultiplier)
+add_executable(tott_target_multipliers_test TottTargetMultipliers.cpp)
+target_include_directories(tott_target_multipliers_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the elevator a bot left on the other floor takes.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "uint32 TottElevatorFor(Player* bot)" TottElevatorFor)
+add_executable(tott_elevator_test TottElevator.cpp)
+target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -126,3 +142,5 @@ add_test(NAME brc_rules_test COMMAND brc_rules_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
+add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
+add_test(NAME tott_elevator_test COMMAND tott_elevator_test)

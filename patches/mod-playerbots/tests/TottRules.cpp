@@ -45,7 +45,8 @@ int main()
     Hazard const* fissure = HazardOf(40784, 40765);
     check(fissure && fissure->spell == 76085 && same(fissure->fallbackRadius, 6.0f),
           "R3: a Dark Fissure keeps out by its pulse 76085, 6 yd on normal");
-    // Ulthok's script casts the pulse at its own radius, with no radius mod: the fissure does not grow.
+    // On normal the fissure's own aura (76066) pulses 76085 at its 6 yd; on heroic Ulthok's script scales the 200 yd
+    // 91375 by the fissure's size (scale * 300 / 10000), 6 yd at size 1. 76085's radius gives the keep-out for both.
     check(same(KeepOut(6.0f, fissure->fallbackRadius), 7.0f), "R3: a 6 yd pulse gives a 7 yd keep-out");
     Point const crack{ 40.0f, 800.0f, 806.0f };
     check(Inside(At(crack, 200.0f, 6.5f), crack, KeepOut(6.0f, fissure->fallbackRadius)),
@@ -74,11 +75,12 @@ int main()
     // Distances are the core's, in three dimensions: a hazard on the other floor keeps nobody out.
     check(!Inside({ 1.0f, 0.0f, 650.0f }, stalker, shardKeepOut), "a hazard 550 yd below keeps nobody out");
 
-    // R4: Magma Splash is a cone in front of Erunak. Its arc is spell_cone's (90 degrees here), else the core's 60, and
-    // its reach its radius plus the yard. The core also hits anyone within 2 yd of his middle whatever the angle, so a
-    // bot keeps 3 yd off him; melee reaches him from 5. Only the tank stands in it.
+    // R4: Magma Splash is a cone in front of Erunak. Its arc is spell_cone's (90 degrees here), else its target type's
+    // (TARGET_UNIT_CONE_ENEMY_104: 104 degrees), and its reach its radius plus the margin. The core also hits anyone
+    // within 2 yd of his middle whatever the angle, so a bot keeps 3 yd off him; melee reaches him from 5. Only the
+    // tank stands in it.
     check(same(ConeArc(90), 90.0f), "R4: the cone row's 90 degrees");
-    check(same(ConeArc(0), 60.0f), "R4: no cone row: the core's 60 degrees");
+    check(same(ConeArc(0), 104.0f), "R4: no cone row: the target type's 104 degrees, as the core falls back to");
     Point const erunak{ 10.0f, 10.0f, 50.0f };
     float const facing = 0.0f;
     float const splash = KeepOut(20.0f, 20.0f);
@@ -105,19 +107,23 @@ int main()
 
     // R6: while Absorb Magic is on Ghur'sha, any hit with a magic school heals him, so only plain physical damage goes
     // on: melee, bows, guns and thrown. A wand hits with its own school, so a magic wand waits too.
-    constexpr std::uint32_t PHYSICAL = 1, FIRE = 4, SHADOW = 32, SHADOWSTRIKE = 33;
+    constexpr std::uint32_t PHYSICAL = 1, HOLY = 2, FIRE = 4, NATURE = 8, FROST = 16, SHADOW = 32, ARCANE = 64,
+                            SHADOWSTRIKE = 33;
     check(MayHitGhursha(true, PHYSICAL), "R6: melee goes on under Absorb Magic");
-    check(!MayHitGhursha(true, SHADOW), "R6: a shadow bolt waits");
-    check(!MayHitGhursha(true, FIRE), "R6: so does a fire wand");
+    check(!MayHitGhursha(true, HOLY), "R6: a holy spell waits");
+    check(!MayHitGhursha(true, FIRE), "R6: so does a fire spell or a fire wand");
+    check(!MayHitGhursha(true, NATURE), "R6: and a nature spell");
+    check(!MayHitGhursha(true, FROST), "R6: and a frost spell");
+    check(!MayHitGhursha(true, SHADOW), "R6: and a shadow bolt");
+    check(!MayHitGhursha(true, ARCANE), "R6: and an arcane spell");
     check(!MayHitGhursha(true, SHADOWSTRIKE), "R6: and anything with magic in its school");
     check(MayHitGhursha(false, SHADOW), "R6: without Absorb Magic every spell goes on");
 
-    // R8: an enslaved member is fought by the others until the charm ends, and never healed while charmed; healers keep
-    // the tank up.
+    // R8: an enslaved member is fought by the others until the charm ends; healers keep the tank up. No heal lands on a
+    // charmed member without code here: PartyMemberToHeal::Check already skips charmed members.
     check(AttacksEnslaved(false, true), "R8: a damage dealer or the tank attacks the enslaved member");
     check(!AttacksEnslaved(true, true), "R8: a healer does not");
     check(!AttacksEnslaved(false, false), "R8: nobody attacks a member once the charm ends");
-    check(!HealsEnslaved(true) && HealsEnslaved(false), "R8: no heal on a charmed member, heals again once free");
 
     // R9-R11: the phase follows Ozumat: absent, there but untouchable, or open to attack.
     check(PhaseOf(false, false) == OzumatPhase::One, "phase 1: no Ozumat");

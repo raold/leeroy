@@ -29,6 +29,7 @@ class FollowAction : public MovementAction {};
 class ReachTargetAction : public MovementAction {};
 class AvoidAoeAction : public MovementAction {};
 class TottMovementAction : public MovementAction {};
+class SummonAction : public MovementAction {};
 class CastSpellAction : public Action {};
 class CastReachTargetSpellAction : public CastSpellAction {};
 
@@ -77,6 +78,7 @@ int main()
     DpsAssistAction assist;
     AvoidAoeAction avoid;
     CastSpellAction cast;
+    SummonAction summon;
 
     check(multiplier.GetValue(&follow) == 1.0f, "nothing holds the bot: stock movement runs");
 
@@ -110,6 +112,12 @@ int main()
     holds.elevator = true;
     check(multiplier.GetValue(&follow) == 0.0f,
           "R13: a bot walking to the elevator does not follow from the other floor");
+    // A summon (the leader's, or a meeting stone's) puts the bot where it should be at once: no hold waits it out.
+    check(multiplier.GetValue(&summon) == 1.0f, "R13: a summon from the leader still runs");
+    holds = {};
+    holds.neptulon = true;
+    holds.hazard = true;
+    check(multiplier.GetValue(&summon) == 1.0f, "and under every other hold");
     holds = {};
     check(multiplier.GetValue(&follow) == 1.0f, "every hold released: stock movement runs again");
 
