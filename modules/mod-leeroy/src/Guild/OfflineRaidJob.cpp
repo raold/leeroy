@@ -208,6 +208,7 @@ struct Job
     bool trainingSealed = false, trainingRestored = false, trainingTouched = false, proofPublished = false;
     bool releasing = false; // A member heroic giving its slot back: it may end its own training registration.
     uint32 disbandedAt = 0; // stageElapsed when the teardown disbanded its group.
+    bool handbackHoldNoted = false;
     std::string terminalReason, terminalState = "done";
 };
 
@@ -2141,10 +2142,26 @@ bool ReleaseStuckSlot(Job& job)
     if (decision != SlotRelease::Release) return false;
     if (Dungeon(job))
     {
-        bool const pending = std::any_of(job.members.begin(), job.members.end(), [&job](Member const& member)
-            { return member.changed && !member.abandoned
-                && !DungeonHandbackRecorded(job.receipt.data, job.receipt.id, member.guid); });
-        if (HoldSlotForHandbacks(true, job.groupReleased, pending, job.stageElapsed - job.disbandedAt)) return false;
+        std::string waiting;
+        uint32 waitingCount = 0;
+        for (auto const& member : job.members)
+            if (member.changed && !member.abandoned
+                && !DungeonHandbackRecorded(job.receipt.data, job.receipt.id, member.guid))
+            {
+                waiting += (waiting.empty() ? "" : ",") + std::to_string(member.guid);
+                ++waitingCount;
+            }
+        bool const pending = waitingCount != 0;
+        if (HoldSlotForHandbacks(true, job.groupReleased, pending, job.stageElapsed - job.disbandedAt))
+        {
+            if (!job.handbackHoldNoted)
+            {
+                job.handbackHoldNoted = true;
+                LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_slot_waits_handbacks guid={} pending={} after_ms={}",
+                    job.event.id, waiting, waitingCount, job.stageElapsed - job.disbandedAt);
+            }
+            return false;
+        }
         auto next = job.receipt.data;
         next["slot"] = false;
         if (!SaveDungeonReceipt(job.receipt, next)) return false;
