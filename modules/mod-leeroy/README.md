@@ -265,7 +265,8 @@ past a cleanup receipt a logout revoked (`training_run_cleared=`). Its pending t
 receipt whose bodies were abandoned once their group is gone, unless one carries a
 training journal. A member heroic holds
 each body where it stands from the tick it records the body's origin until it sends it, its
-AI paused a second at a time and renewed each tick, a pending receipt write included, and
+AI paused a second at a time and renewed each tick, a pending receipt write included, for at
+most its stage's 60 s setup bound, and
 stops it again if it finds it moving, so the entry check finds it at its origin. It lets a
 body go at once when it fights, dies, rides (a taxi flight, a transport or a vehicle) or is
 on its way, and every body on its first tick after setup ends. A heroic that is already

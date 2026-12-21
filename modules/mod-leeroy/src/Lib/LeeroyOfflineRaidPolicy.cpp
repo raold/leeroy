@@ -225,9 +225,9 @@ bool EntryHoldStops(bool held, bool moving)
 }
 
 bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool masterReleased,
-    bool, bool foreignMaster)
+    bool removedByJob, bool foreignMaster)
 {
-    return !controlled || (grouped ? !inJobGroup : !(groupReleased || masterReleased)) || foreignMaster;
+    return !controlled || (grouped ? !inJobGroup : !(groupReleased || masterReleased || removedByJob)) || foreignMaster;
 }
 
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,

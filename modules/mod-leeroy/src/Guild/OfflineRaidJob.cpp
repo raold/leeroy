@@ -523,7 +523,10 @@ void Enter(Job& job, Stage stage)
 void KeepEntryHolds(Job& job)
 {
     if (!Dungeon(job)) return;
-    bool const settingUp = job.stage == Stage::Grouping || job.stage == Stage::Teleporting;
+    // Review r2 N2: a stalled receipt write keeps the tick from reaching the stage's own SetupMs check; the holds end
+    // at that bound anyway.
+    bool const settingUp = (job.stage == Stage::Grouping || job.stage == Stage::Teleporting)
+        && job.stageElapsed < SetupMs;
     for (Member& member : job.members)
     {
         Player* player = FindOnline(member.guid);
@@ -1706,8 +1709,10 @@ bool RestoreWaitOverride(Job& job)
 bool HandbackLost(Job& job, Member& member, Player* player)
 {
     Group* now = player->GetGroup();
-    bool const foreign = member.masterAssigned && !member.masterReleased
-        && Identity(GET_PLAYERBOT_AI(player)->GetMaster()) != job.driverBody.player;
+    // Review r2 N1: a body that lost its AI is lost through Controlled; its master is never read.
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+    bool const foreign = ai && member.masterAssigned && !member.masterReleased
+        && Identity(ai->GetMaster()) != job.driverBody.player;
     bool const lost = HandbackBodyLost(Controlled(job, player), now != nullptr, now && now->GetGUID() == job.group,
         job.groupReleased, member.masterReleased, member.removedByJob, foreign);
     auto const lostFor = LostFor(lost, job.stageElapsed, member.lostSince);
