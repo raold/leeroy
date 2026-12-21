@@ -2,21 +2,23 @@
 F8, F9's in-world half and F10. Inputs: the lines `dojo found` writes to Server.log, and for F8 the regear job's events as
 the fake mind received them. Fields are `key=value`, typed as in brc (count, flag, rate):
 
-    dojo_found_regen class=<count> level=<count> spirit=<rate> intellect=<rate> regen=<rate> interrupted=<rate>
-                     interrupt_pct=<count>
-        one at 83 and one at 84, the same mage (class 8) in one world tick: the core's two mana regen fields and the
-        share of the Spirit-based part that goes on in combat (Player::UpdateManaRegen)
-    dojo_found_equip level=<count> item=<count> required=<count> error=<count> equipped=<flag>
-        one at 85 and one at 80, the same required-85 item: CanEquipItem's result (0 fits, 1 too low a level), and
-        whether it ended up equipped
+    dojo_found_regen guid=<count> class=<count> level=<count> spirit=<rate> intellect=<rate> regen=<rate>
+                     interrupted=<rate> interrupt_pct=<count>
+        one at 83 and one at 84, the same mage (class 8, one guid) in one world tick: the core's two mana regen fields
+        and the share of the Spirit-based part that goes on in combat (Player::UpdateManaRegen)
+    dojo_found_equip guid=<count> level=<count> item=<count> required=<count> error=<count> equipped=<flag>
+        one at 85 and one at 80, the same character and the same required-85 item: CanEquipItem's result (0 fits, 1
+        too low a level), and whether it ended up equipped
     dojo_found_lift guid=<count> from=<count> to=<count> journal=<flag> items=<count> items_same=<flag>
                     talents=<count> talents_same=<flag> guild_same=<flag> map_same=<flag> moved=<rate>
         the member the follow rule lifted: its journal row, and before against after (equipped item guids, talent
-        spells, guild id, map, yards moved)
+        spells, guild id, map, yards moved). The after shot is taken 15 s after the level changed (the stimulus's
+        settle time): playerbots answers a level-up with its upkeep on a later AI update, after a far teleport's
+        2-5 s hold
     dojo_found_regear guid=<count> level=<count> items_same=<flag> mail_same=<flag>
         after the regear job ended: the member's level, and whether its equipment and mail are unchanged
     dojo_found_arena level=<count> type=<count> queued=<flag> bracket=<count>
-        one per level and arena type signed up
+        one per level and arena type (2, 3 and 5) signed up
     dojo_found_charter step=<buy|sign|offer|invite> path=<client|bot> level=<count> effect=<flag> too_low=<flag>
                        cap=<count>
         one per arena charter packet: client, the way a client's packet is handled (the packet scripts, then the
@@ -26,19 +28,22 @@ the fake mind received them. Fields are `key=value`, typed as in brc (count, fla
 
 The bars:
     F4  the Spirit-based part, (regen - interrupted) x 100 / (100 - interrupt_pct), per sqrt(intellect) x spirit is
-        the same at 83 and 84 (relative 1e-6). Out of combat that is the regen the core gives the same Spirit and
-        Intellect; mp5 and the in-combat share are taken out exactly.
+        the same at 83 and 84 (relative 1e-4, re-registered 2026-12-20 from 1e-6: the fields are float32, whose
+        rounding moves the rebuilt rate by up to a few 1e-6, while a step in gtRegenMPPerSpt moves it by 1e-3 or more).
+        Out of combat that is the regen the core gives the same Spirit and Intellect; mp5 and the in-combat share are
+        taken out exactly.
     F6  at 85 it fits (error 0) and is equipped; at 80 it is refused for its level (error 1) and not equipped
     F7  lifted 80 to 85 by the follow rule (its journal row), keeping every equipped item guid, talent spell, the
         guild and the map, moved at most 1 yd
     F8  a gear_up job event skips the level-81 member as above_80, and its equipment and mail are unchanged
-    F9  for every arena type signed up at 80 and 85: both queued, in the same bracket
+    F9  for each arena type, 2, 3 and 5, at 80 and 85: both queued, in the same bracket (a type missing, or one not
+        among them, is no data)
     F10 exactly six charter lines: buy, sign, offer and invite on the client path at 85 with effect and no too_low; buy
         on the client path at 79 with too_low and no effect; sign on the bot path at 85 with effect and no too_low;
         and every cap 90
 
 A check without its data is "no data", never a pass: a missing, repeated or malformed line, the wrong levels,
-nothing to keep, a zero rate. Verdicts carry ids and counts only, never a log line's text or an event's own words."""
+two characters where the check needs one, nothing to keep, a zero rate. Verdicts carry ids and counts only, never a log line's text or an event's own words."""
 
 from __future__ import annotations
 
@@ -46,9 +51,9 @@ import math
 
 from .brc import Gate, Malformed, _raw, _typed
 
-REGEN = {"class": "count", "level": "count", "spirit": "rate", "intellect": "rate", "regen": "rate",
+REGEN = {"guid": "count", "class": "count", "level": "count", "spirit": "rate", "intellect": "rate", "regen": "rate",
          "interrupted": "rate", "interrupt_pct": "count"}
-EQUIP = {"level": "count", "item": "count", "required": "count", "error": "count", "equipped": "flag"}
+EQUIP = {"guid": "count", "level": "count", "item": "count", "required": "count", "error": "count", "equipped": "flag"}
 LIFT = {"guid": "count", "from": "count", "to": "count", "journal": "flag", "items": "count", "items_same": "flag",
         "talents": "count", "talents_same": "flag", "guild_same": "flag", "map_same": "flag", "moved": "rate"}
 REGEAR = {"guid": "count", "level": "count", "items_same": "flag", "mail_same": "flag"}
@@ -59,7 +64,8 @@ CHARTER = {"step": ("buy", "sign", "offer", "invite"), "path": ("client", "bot")
 CHARTER_BARS = {("buy", "client", 85): (1, 0), ("sign", "client", 85): (1, 0), ("offer", "client", 85): (1, 0),
                 ("invite", "client", 85): (1, 0), ("buy", "client", 79): (0, 1), ("sign", "bot", 85): (1, 0)}
 CHARTER_CAP = 90
-MAGE, RATE_TOLERANCE, MOVED_YD = 8, 1e-6, 1.0
+MAGE, RATE_TOLERANCE, MOVED_YD = 8, 1e-4, 1.0
+ARENA_TYPES = {2, 3, 5}
 EQUIP_OK, EQUIP_LEVEL = 0, 1  # the core's EQUIP_ERR_OK and EQUIP_ERR_CANT_EQUIP_LEVEL_I
 
 
@@ -88,6 +94,8 @@ def _by_level(rows: list[dict], tag: str, levels: set[int]) -> dict[int, dict]:
 def _regen(lines, events) -> Gate:
     tag = "dojo_found_regen"
     by = _by_level(_rows(lines, tag, REGEN), tag, {83, 84})
+    if by[83]["guid"] != by[84]["guid"]:
+        raise Malformed(f"{tag}: 83 and 84 are not the same character")
     rates = {}
     for level, r in by.items():
         if r["class"] != MAGE:
@@ -106,6 +114,8 @@ def _equip(lines, events) -> Gate:
     tag = "dojo_found_equip"
     by = _by_level(_rows(lines, tag, EQUIP), tag, {80, 85})
     high, low = by[85], by[80]
+    if high["guid"] != low["guid"]:
+        raise Malformed(f"{tag}: 85 and 80 are not the same character")
     if high["item"] != low["item"] or high["required"] != 85 or low["required"] != 85:
         raise Malformed(f"{tag}: not the same item requiring level 85")
     fits = high["error"] == EQUIP_OK and high["equipped"] == 1
@@ -159,8 +169,9 @@ def _arena(lines, events) -> Gate:
         if r["level"] in seen:
             raise Malformed(f"{tag}: type {r['type']} level {r['level']} twice")
         seen[r["level"]] = r
-    if not types:
-        raise Malformed(f"{tag}: no lines")
+    if set(types) != ARENA_TYPES:
+        have = ", ".join(str(kind) for kind in sorted(types)) or "none"
+        raise Malformed(f"{tag}: types {have}, the check needs 2, 3 and 5")
     parts, ok = [], True
     for kind in sorted(types):
         if not {80, 85} <= set(types[kind]):

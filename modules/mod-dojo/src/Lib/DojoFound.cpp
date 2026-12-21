@@ -16,17 +16,19 @@ std::string Decimal6(double value)
     return out;
 }
 
-std::string FormatRegen(uint32_t playerClass, uint32_t level, double spirit, double intellect, double regen,
-                        double interrupted, uint32_t interruptPct)
+std::string FormatRegen(uint32_t guid, uint32_t playerClass, uint32_t level, double spirit, double intellect,
+                        double regen, double interrupted, uint32_t interruptPct)
 {
-    return "dojo_found_regen class=" + std::to_string(playerClass) + " level=" + std::to_string(level) +
+    return "dojo_found_regen guid=" + std::to_string(guid) + " class=" + std::to_string(playerClass) +
+           " level=" + std::to_string(level) +
            " spirit=" + Decimal6(spirit) + " intellect=" + Decimal6(intellect) + " regen=" + Decimal6(regen) +
            " interrupted=" + Decimal6(interrupted) + " interrupt_pct=" + std::to_string(interruptPct);
 }
 
-std::string FormatEquip(uint32_t level, uint32_t item, uint32_t required, uint32_t error, bool equipped)
+std::string FormatEquip(uint32_t guid, uint32_t level, uint32_t item, uint32_t required, uint32_t error, bool equipped)
 {
-    return "dojo_found_equip level=" + std::to_string(level) + " item=" + std::to_string(item) +
+    return "dojo_found_equip guid=" + std::to_string(guid) + " level=" + std::to_string(level) +
+           " item=" + std::to_string(item) +
            " required=" + std::to_string(required) + " error=" + std::to_string(error) +
            " equipped=" + (equipped ? "1" : "0");
 }

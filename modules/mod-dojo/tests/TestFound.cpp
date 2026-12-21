@@ -46,12 +46,13 @@ std::string Format(nlohmann::json const& c)
     std::string const kind = c.at("kind").get<std::string>();
     nlohmann::json const& a = c.at("args");
     if (kind == "regen")
-        return FormatRegen(a.at("class").get<uint32_t>(), a.at("level").get<uint32_t>(), a.at("spirit").get<double>(),
-                           a.at("intellect").get<double>(), a.at("regen").get<double>(),
+        return FormatRegen(a.at("guid").get<uint32_t>(), a.at("class").get<uint32_t>(), a.at("level").get<uint32_t>(),
+                           a.at("spirit").get<double>(), a.at("intellect").get<double>(), a.at("regen").get<double>(),
                            a.at("interrupted").get<double>(), a.at("interrupt_pct").get<uint32_t>());
     if (kind == "equip")
-        return FormatEquip(a.at("level").get<uint32_t>(), a.at("item").get<uint32_t>(), a.at("required").get<uint32_t>(),
-                           a.at("error").get<uint32_t>(), a.at("equipped").get<bool>());
+        return FormatEquip(a.at("guid").get<uint32_t>(), a.at("level").get<uint32_t>(), a.at("item").get<uint32_t>(),
+                           a.at("required").get<uint32_t>(), a.at("error").get<uint32_t>(),
+                           a.at("equipped").get<bool>());
     if (kind == "lift")
         return FormatLift(a.at("guid").get<uint32_t>(), a.at("journal").get<bool>(), LiftOf(a.at("before")),
                           LiftOf(a.at("after")));

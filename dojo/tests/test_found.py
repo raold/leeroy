@@ -6,16 +6,18 @@ import unittest
 from leeroy_dojo.realm import found
 
 MEMBER = 4100
+MAGE_GUID, EQUIPPER = 4200, 4300
 
 
-def regen(level, spirit=180.0, intellect=420.0, ratio=0.003345, mp5=0.0, pct=0):
+def regen(level, spirit=180.0, intellect=420.0, ratio=0.003345, mp5=0.0, pct=0, guid=MAGE_GUID):
     spirit_part = (intellect ** 0.5) * spirit * ratio
-    return (f"dojo_found_regen class=8 level={level} spirit={spirit:.6f} intellect={intellect:.6f} "
+    return (f"dojo_found_regen guid={guid} class=8 level={level} spirit={spirit:.6f} intellect={intellect:.6f} "
             f"regen={mp5 + spirit_part:.6f} interrupted={mp5 + spirit_part * pct / 100:.6f} interrupt_pct={pct}")
 
 
-def equip(level, error, equipped, item=900085, required=85):
-    return f"dojo_found_equip level={level} item={item} required={required} error={error} equipped={equipped}"
+def equip(level, error, equipped, item=900085, required=85, guid=EQUIPPER):
+    return (f"dojo_found_equip guid={guid} level={level} item={item} required={required} error={error} "
+            f"equipped={equipped}")
 
 
 def lift(**kw):
@@ -46,8 +48,8 @@ def job(reason="above_80", guid=MEMBER, kind="gear_up"):
             "skipped": [{"guid": guid, "reason": reason}] if reason else []}
 
 
-GOOD = [regen(83), regen(84), equip(85, 0, 1), equip(80, 1, 0), lift(), regear(), arena(80, 9), arena(85, 9),
-        arena(80, 9, kind=3), arena(85, 9, kind=3)] + CHARTER
+ARENAS = [arena(level, 9, kind=kind) for kind in (2, 3, 5) for level in (80, 85)]
+GOOD = [regen(83), regen(84), equip(85, 0, 1), equip(80, 1, 0), lift(), regear()] + ARENAS + CHARTER
 NAMES = ["F4", "F6", "F7", "F8", "F9", "F10"]
 
 
@@ -71,8 +73,9 @@ class AllTest(unittest.TestCase):
                          dict.fromkeys(NAMES, "no data"))
 
     def test_a_malformed_line_is_no_data_for_its_check(self):
-        bad = {"F4": "dojo_found_regen class=8 level=83 spirit=x intellect=1 regen=1 interrupted=0 interrupt_pct=0",
-               "F6": "dojo_found_equip level=85 item=900085 required=85 error=0",
+        bad = {"F4": "dojo_found_regen guid=4200 class=8 level=83 spirit=x intellect=1 regen=1 interrupted=0 "
+                     "interrupt_pct=0",
+               "F6": "dojo_found_equip guid=4300 level=85 item=900085 required=85 error=0",
                "F7": "dojo_found_lift guid=4100 from=80 to=85 journal=2",
                "F8": "dojo_found_regear guid=4100 level=81 items_same=1 mail_same=1 mail_same=1",
                "F9": "dojo_found_arena level=85 type=2 queued=1 bracket=-1",
@@ -92,6 +95,23 @@ class RegenTest(unittest.TestCase):
         lines = without("dojo_found_regen") + [regen(83), regen(84, ratio=0.000054)]
         self.assertEqual(verdicts(lines)["F4"].verdict, "fail")
 
+    def test_float32_rounding_in_the_core_s_fields_still_passes(self):
+        # regen and interrupted are float fields: a float32 sum near 60, written with six places, moves the rebuilt
+        # rate by 4.4e-6 here, over the old 1e-6 bar and well inside 1e-4
+        lines = without("dojo_found_regen") + [
+            "dojo_found_regen guid=4200 class=8 level=83 spirit=40.000000 intellect=340.000000 regen=62.467152 "
+            "interrupted=61.233574 interrupt_pct=50",
+            "dojo_found_regen guid=4200 class=8 level=84 spirit=42.000000 intellect=343.000000 regen=62.601910 "
+            "interrupted=61.300957 interrupt_pct=50"]
+        self.assertEqual(verdicts(lines)["F4"].verdict, "pass")
+
+    def test_a_step_in_the_regen_table_still_fails(self):
+        # a real data error moves the per-Spirit rate by 1e-3 or more
+        lines = without("dojo_found_regen") + [regen(83), regen(84, ratio=0.003345 * 1.001)]
+        self.assertEqual(verdicts(lines)["F4"].verdict, "fail")
+        lines = without("dojo_found_regen") + [regen(83), regen(84, ratio=0.003345 * 1.00005)]
+        self.assertEqual(verdicts(lines)["F4"].verdict, "pass")
+
     def test_mp5_is_taken_out_before_the_rate(self):
         lines = without("dojo_found_regen") + [regen(83), regen(84, mp5=12.5)]
         self.assertEqual(verdicts(lines)["F4"].verdict, "pass")
@@ -110,7 +130,8 @@ class RegenTest(unittest.TestCase):
                  "no spirit": [regen(83), regen(84, spirit=0.0)], "no intellect": [regen(83), regen(84, intellect=0.0)],
                  "no Spirit regen at either level": [regen(83, ratio=0.0), regen(84, ratio=0.0)],
                  "all of it in combat too": [regen(83), regen(84, pct=100)],
-                 "more than all of it": [regen(83), regen(84).replace("interrupt_pct=0", "interrupt_pct=101")]}
+                 "more than all of it": [regen(83), regen(84).replace("interrupt_pct=0", "interrupt_pct=101")],
+                 "two mages": [regen(83), regen(84, guid=MAGE_GUID + 1)]}
         for name, regen_lines in cases.items():
             with self.subTest(name):
                 self.assertEqual(verdicts(without("dojo_found_regen") + regen_lines)["F4"].verdict, "no data")
@@ -129,7 +150,8 @@ class EquipTest(unittest.TestCase):
     def test_another_item_a_lower_requirement_or_a_missing_level_is_no_data(self):
         for lines in ([equip(85, 0, 1)], [equip(85, 0, 1), equip(80, 1, 0, item=900086)],
                       [equip(85, 0, 1, required=80), equip(80, 1, 0, required=80)],
-                      [equip(85, 0, 1), equip(85, 0, 1), equip(80, 1, 0)]):
+                      [equip(85, 0, 1), equip(85, 0, 1), equip(80, 1, 0)],
+                      [equip(85, 0, 1), equip(80, 1, 0, guid=EQUIPPER + 1)]):
             with self.subTest(lines=lines):
                 self.assertEqual(verdicts(without("dojo_found_equip") + lines)["F6"].verdict, "no data")
 
@@ -175,14 +197,23 @@ class ArenaTest(unittest.TestCase):
         self.assertEqual(verdicts()["F9"].verdict, "pass")
 
     def test_another_bracket_or_a_refused_sign_up_fails(self):
-        for lines in ([arena(80, 9), arena(85, 10)], [arena(80, 9), arena(85, 9, queued=0)],
-                      [arena(80, 9), arena(85, 9), arena(80, 9, kind=3), arena(85, 8, kind=3)]):
-            with self.subTest(lines=lines):
-                self.assertEqual(verdicts(without("dojo_found_arena") + lines)["F9"].verdict, "fail")
+        for kind in (2, 3, 5):
+            for change in (arena(85, 10, kind=kind), arena(85, 9, queued=0, kind=kind)):
+                with self.subTest(kind=kind, change=change):
+                    lines = [line for line in ARENAS if line != arena(85, 9, kind=kind)] + [change]
+                    self.assertEqual(verdicts(without("dojo_found_arena") + lines)["F9"].verdict, "fail")
 
     def test_a_type_without_both_levels_or_twice_is_no_data(self):
-        for lines in ([arena(80, 9)], [arena(85, 9)], [arena(80, 9), arena(85, 9), arena(85, 9)]):
+        for lines in (ARENAS[1:], ARENAS[:-1], ARENAS + [arena(85, 9)]):
             with self.subTest(lines=lines):
+                self.assertEqual(verdicts(without("dojo_found_arena") + lines)["F9"].verdict, "no data")
+
+    def test_every_arena_type_and_only_those_is_needed(self):
+        cases = {"no 5v5": [arena(level, 9, kind=kind) for kind in (2, 3) for level in (80, 85)],
+                 "2v2 alone": [arena(80, 9), arena(85, 9)],
+                 "an unknown type": ARENAS + [arena(80, 9, kind=4), arena(85, 9, kind=4)]}
+        for name, lines in cases.items():
+            with self.subTest(name):
                 self.assertEqual(verdicts(without("dojo_found_arena") + lines)["F9"].verdict, "no data")
 
 

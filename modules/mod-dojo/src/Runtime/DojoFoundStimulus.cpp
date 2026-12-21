@@ -380,7 +380,8 @@ struct Trial
             p->GiveLevel(uint8(level));
             p->UpdateManaRegen();
             int32 const pct = std::clamp(p->GetTotalAuraModifier(SPELL_AURA_MOD_MANA_REGEN_INTERRUPT), 0, 100);
-            Line(F::FormatRegen(p->getClass(), p->GetLevel(), p->GetStat(STAT_SPIRIT), p->GetStat(STAT_INTELLECT),
+            Line(F::FormatRegen(p->GetGUID().GetCounter(), p->getClass(), p->GetLevel(), p->GetStat(STAT_SPIRIT),
+                p->GetStat(STAT_INTELLECT),
                 p->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + POWER_MANA),
                 p->GetFloatValue(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER + POWER_MANA), uint32(pct)));
         }
@@ -414,7 +415,8 @@ struct Trial
             if (equipped)
                 p->SwapItem(equipPos, bagPos);
             p->DestroyItemCount(item, 1, true);
-            Line(F::FormatEquip(p->GetLevel(), item, proto->RequiredLevel, uint32(error), equipped));
+            Line(F::FormatEquip(p->GetGUID().GetCounter(), p->GetLevel(), item, proto->RequiredLevel, uint32(error),
+                equipped));
             Item* back = p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
             if ((back ? back->GetGUID() : ObjectGuid::Empty) != oldGuid) { Fail("equip_old_item_not_back"); return; }
         }
