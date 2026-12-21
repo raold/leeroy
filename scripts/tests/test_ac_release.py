@@ -116,6 +116,13 @@ exit "${FAIL_HEALTH:-0}"
         cls.git_at(cls.template, "mv", "outside.txt", "mind/moved.txt")
         cls.git_at(cls.template, "commit", "-qm", "Disallowed rename source")
         cls.rename = cls.git_at(cls.template, "rev-parse", "HEAD")
+        cls.dojo = {}
+        for path in ("patches/dojo/mod-playerbots/0005-hook.patch", "modules/mod-dojo/src/hook.cpp",
+                     "scripts/dojo/hook.ps1"):
+            cls.write(cls.template / path, "dojo\n")
+            cls.git_at(cls.template, "add", ".")
+            cls.git_at(cls.template, "commit", "-qm", f"Dojo {path}")
+            cls.dojo[path] = cls.git_at(cls.template, "rev-parse", "HEAD")
         cls.git_at(cls.template, "update-ref", "refs/remotes/origin/main", "HEAD")
         cls.git_at(cls.template, "checkout", "-qb", "release/test", cls.base)
 
@@ -376,6 +383,13 @@ exit "${FAIL_CONSOLE:-0}"
         self.assertIn("requires --native", self.run_release(self.native, rc=1))
         self.run_release("--native", "--dry-run", self.native)
         self.original()
+
+    def test_the_dojo_is_never_released_even_with_native_and_scripts_allowed(self):
+        for path, sha in self.dojo.items():
+            with self.subTest(path=path):
+                output = self.run_release("--native", "--allow-scripts", "--dry-run", sha, rc=1)
+                self.assertIn(f"disallowed path: {path} (the dojo is never released)", output)
+                self.assertNotIn("allowed paths", output)
 
     def test_gitattributes_is_an_allowed_path(self):
         self.assertIn("allowed paths", self.run_release("--dry-run", self.attributes))
