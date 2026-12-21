@@ -633,7 +633,17 @@ if ($rulesPath -and (Test-Path -LiteralPath $rulesPath -PathType Leaf)) {
     try { $rules = Get-Content -LiteralPath $rulesPath -Raw | ConvertFrom-Json -AsHashtable } catch { $rules = $null }
 }
 # A layout may opt into one named overlay: reviewed exceptions to the rules, each key a value and a reason.
+# An overlay may also set a file the rules do not render (conf.EXTRA_FILES): never its isolation keys, and its identity
+# keys only as a fill marker, which provisioning resolves from the dojo's own database. Turning mod-leeroy on fills both.
+$DojoOverlayExtraFiles = @{
+    'modules/mod_leeroy.conf' = @{
+        isolation = @('Leeroy.Bridge.Host', 'Leeroy.Bridge.Port')
+        fills = @{ 'Leeroy.HumanGuid' = 'fixture-owner'; 'Leeroy.GuildId' = 'fixture-guild' }
+        switch = 'Leeroy.Enable'
+    }
+}
 $overlayValues = @{}
+$overlayExtras = @{}
 $overlayName = Get-DojoValue $DojoLayout 'rules_overlay'
 if ($null -ne $overlayName) {
     if ($overlayName -isnot [string] -or $overlayName -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}$') {
@@ -650,7 +660,8 @@ if ($null -ne $overlayName) {
             if ($overlayFiles -is [System.Collections.IDictionary]) {
                 foreach ($file in $overlayFiles.Keys) {
                     $overlayEntries = $overlayFiles[$file]
-                    if (-not $rules.files.Contains($file)) {
+                    $extraSpec = if ($DojoOverlayExtraFiles.ContainsKey($file)) { $DojoOverlayExtraFiles[$file] } else { $null }
+                    if (-not $rules.files.Contains($file) -and $null -eq $extraSpec) {
                         $overlayProblems.Add("overlay '$overlayName' names $file, which the rules do not cover")
                         continue
                     }
@@ -658,30 +669,58 @@ if ($null -ne $overlayName) {
                         $overlayProblems.Add("overlay '$overlayName' has no keys for $file")
                         continue
                     }
-                    $fileSpec = $rules.files[$file]
-                    $fileIsolation = @(if ($fileSpec.Contains('isolation')) { $fileSpec.isolation } else { @() })
+                    if ($rules.files.Contains($file)) {
+                        $fileSpec = $rules.files[$file]
+                        $fileIsolation = @(if ($fileSpec.Contains('isolation')) { $fileSpec.isolation } else { @() })
+                        $fileFills = @{}
+                    } else {
+                        $fileIsolation = $extraSpec.isolation
+                        $fileFills = $extraSpec.fills
+                    }
+                    $fileValues = @{}
                     foreach ($key in $overlayEntries.Keys) {
                         $overlayEntry = $overlayEntries[$key]
                         $overlayWhy = if ($overlayEntry -is [System.Collections.IDictionary]) { [string] (Get-DojoValue $overlayEntry 'why') } else { '' }
                         if ($key -in $fileIsolation) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file is an isolation key, checked apart")
-                        } elseif ($overlayEntry -isnot [System.Collections.IDictionary] -or -not $overlayEntry.Contains('value') -or [string]::IsNullOrWhiteSpace($overlayWhy)) {
+                        } elseif ($overlayEntry -isnot [System.Collections.IDictionary] -or [string]::IsNullOrWhiteSpace($overlayWhy)) {
+                            $overlayProblems.Add("overlay '$overlayName': $key in $file needs a value and a reason")
+                        } elseif ($fileFills.ContainsKey($key)) {
+                            if ($overlayEntry.Contains('value') -or [string] (Get-DojoValue $overlayEntry 'fill') -cne $fileFills[$key]) {
+                                $overlayProblems.Add("overlay '$overlayName': $key in $file must be filled, from '$($fileFills[$key])'")
+                            } else {
+                                $fileValues[$key] = "fill:$($fileFills[$key])"
+                            }
+                        } elseif ($overlayEntry.Contains('fill')) {
+                            $overlayProblems.Add("overlay '$overlayName': only an extra file's identity keys may be filled, not $key in $file")
+                        } elseif (-not $overlayEntry.Contains('value')) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file needs a value and a reason")
                         } else {
-                            if (-not $overlayFound.Contains($file)) { $overlayFound[$file] = @{} }
-                            $overlayFound[$file][$key] = [string] $overlayEntry.value
+                            $fileValues[$key] = [string] $overlayEntry.value
                         }
+                    }
+                    if ($null -ne $extraSpec -and $fileValues.ContainsKey($extraSpec.switch) -and $fileValues[$extraSpec.switch] -ne '0') {
+                        foreach ($fillKey in $fileFills.Keys) {
+                            if (-not $overlayEntries.Contains($fillKey)) {
+                                $overlayProblems.Add("overlay '$overlayName': $($extraSpec.switch) on in $file needs both $(@($fileFills.Keys | Sort-Object) -join ' and ') filled")
+                                break
+                            }
+                        }
+                    }
+                    if ($fileValues.Count -gt 0) {
+                        if ($rules.files.Contains($file)) { $overlayFound[$file] = $fileValues } else { $overlayExtras[$file] = $fileValues }
                     }
                 }
             }
-            if ($overlayFound.Count -eq 0 -and $overlayProblems.Count -eq 0) {
+            if ($overlayFound.Count -eq 0 -and $overlayExtras.Count -eq 0 -and $overlayProblems.Count -eq 0) {
                 $overlayProblems.Add("overlay '$overlayName' has no keys")
             }
             if ($overlayProblems.Count -gt 0) {
+                $overlayExtras = @{}
                 foreach ($problem in $overlayProblems) { Add-DojoCheck 'FAIL' 'rules overlay' $problem }
             } else {
                 $overlayValues = $overlayFound
-                $overlayNamed = @(foreach ($file in $overlayFound.Keys) { foreach ($key in $overlayFound[$file].Keys) { "$key ($file)" } }) -join ', '
+                $overlayNamed = @(foreach ($held in @($overlayFound, $overlayExtras)) { foreach ($file in $held.Keys) { foreach ($key in $held[$file].Keys) { "$key ($file)" } } }) -join ', '
                 Add-DojoCheck 'ok' 'rules overlay' "$overlayName holds $overlayNamed to its reviewed values"
             }
         }
@@ -1202,6 +1241,10 @@ $liveLeeroy = Read-DojoConf "$($prod.configs)/modules/mod_leeroy.conf"
 $liveBridge = 0
 if (-not ($liveLeeroy.ContainsKey('Leeroy.Bridge.Port') -and [int]::TryParse($liveLeeroy['Leeroy.Bridge.Port'], [ref] $liveBridge))) { $liveBridge = 7878 }
 if (-not $livePorts.ContainsKey($liveBridge)) { $livePorts[$liveBridge] = 'live Leeroy.Bridge.Port' }
+# The guild's other loopback services, whatever the layout lists: the voice service and its browser UI, the console.
+foreach ($service in @(@(7879, 'live voice service'), @(7880, 'live voice browser UI'), @(7881, 'live guild console'))) {
+    if (-not $livePorts.ContainsKey($service[0])) { $livePorts[$service[0]] = $service[1] }
+}
 $listening = @{}
 try {
     foreach ($listener in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
@@ -1272,22 +1315,55 @@ foreach ($entry in $configPorts) {
     $bound[$n] = $key
 }
 # mod-leeroy's compiled defaults are Leeroy.Enable on and its guild bridge on 127.0.0.1:7878, the live bridge's port.
-# A training mod_leeroy.conf that leaves the bridge on must put it on loopback, on no live port (the live install's
-# own mod_leeroy.conf included). A missing file is not judged here: whether the staged worldserver carries mod-leeroy
+# A training mod_leeroy.conf that leaves the bridge on must put it on 127.0.0.1 and the layout's own ports.leeroy, the
+# one port the dojo's fake mind dials, which is no live port (the live install's own mod_leeroy.conf included). A missing file is not judged here: whether the staged worldserver carries mod-leeroy
 # is in its build receipts, which the jobs that start it check.
 $trainingLeeroy = if ($configsUsable) { Read-DojoConf "$configs/modules/mod_leeroy.conf" } else { @{} }
 if ($trainingLeeroy.Count -gt 0 -and $trainingLeeroy['Leeroy.Enable'] -ne '0') {
     $bridgeHost = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Host')) { $trainingLeeroy['Leeroy.Bridge.Host'] } else { '127.0.0.1' }
     $bridgeText = if ($trainingLeeroy.ContainsKey('Leeroy.Bridge.Port')) { $trainingLeeroy['Leeroy.Bridge.Port'] } else { '7878' }
     $n = 0
-    if (-not (Test-DojoLoopback $bridgeHost)) {
-        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $bridgeHost, not loopback"
+    $ownBridge = if ($ports.Contains('leeroy')) { "$($ports['leeroy'])" } else { '' }
+    if ($bridgeHost.Trim() -cne '127.0.0.1') {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $bridgeHost, not 127.0.0.1"
     } elseif (-not [int]::TryParse($bridgeText, [ref] $n) -or $n -lt 1 -or $n -gt 65535) {
         Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on, and '$bridgeText' is not a port (mod-leeroy then uses 7878)"
     } elseif ($livePorts.ContainsKey($n)) {
         Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at $($bridgeHost):$n, a production port ($($livePorts[$n]))"
+    } elseif (-not $ownBridge) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on, and the layout names no leeroy port for it"
+    } elseif ("$n" -ne $ownBridge) {
+        Add-DojoCheck 'FAIL' 'config Leeroy.Bridge' "mod_leeroy.conf leaves the guild bridge on at port $n, not the layout's leeroy port $ownBridge"
     } else {
         Add-DojoCheck 'ok' 'config Leeroy.Bridge' "mod_leeroy.conf bridge on at $($bridgeHost):$n"
+    }
+}
+# mod-leeroy left on in training answers to one human and one guild: never the live install's (a synthetic fixture's
+# ids that happen to equal them would let a dojo realm act for the live owner). Under an overlay that sets
+# mod_leeroy.conf, mod-leeroy on holds the overlay's value and each filled id was resolved, not left at 0; off (the
+# synthetic guild's preparation boot, before provisioning fills it) runs nothing of it.
+$leeroyExtra = if ($overlayExtras.ContainsKey('modules/mod_leeroy.conf')) { $overlayExtras['modules/mod_leeroy.conf'] } else { $null }
+if ($trainingLeeroy.Count -gt 0 -and $trainingLeeroy['Leeroy.Enable'] -ne '0') {
+    $identityProblems = [System.Collections.Generic.List[string]]::new()
+    foreach ($key in @('Leeroy.HumanGuid', 'Leeroy.GuildId')) {
+        $trainedId = [long] 0
+        $liveId = [long] 0
+        $hasTrained = $trainingLeeroy.ContainsKey($key) -and [long]::TryParse($trainingLeeroy[$key], [ref] $trainedId)
+        $hasLive = $liveLeeroy.ContainsKey($key) -and [long]::TryParse($liveLeeroy[$key], [ref] $liveId)
+        if ($hasTrained -and $hasLive -and $liveId -gt 0 -and $trainedId -eq $liveId) {
+            $identityProblems.Add("$key is the live install's $key; change the fixture")
+        }
+        if ($null -ne $leeroyExtra -and $leeroyExtra.ContainsKey($key) -and (-not $hasTrained -or $trainedId -le 0)) {
+            $identityProblems.Add("$key is not filled (the overlay fills it at provision)")
+        }
+    }
+    if ($null -ne $leeroyExtra -and $leeroyExtra.ContainsKey('Leeroy.Enable') -and $trainingLeeroy['Leeroy.Enable'] -ne $leeroyExtra['Leeroy.Enable']) {
+        $identityProblems.Add("Leeroy.Enable is '$($trainingLeeroy['Leeroy.Enable'])', not the overlay's '$($leeroyExtra['Leeroy.Enable'])'")
+    }
+    if ($identityProblems.Count -gt 0) {
+        foreach ($problem in $identityProblems) { Add-DojoCheck 'FAIL' 'config Leeroy identity' $problem }
+    } else {
+        Add-DojoCheck 'ok' 'config Leeroy identity' 'mod_leeroy.conf answers to the synthetic guild, not the live install'
     }
 }
 

@@ -88,6 +88,14 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("acore_playerbots", lay.live_schemas)   # read from PlayerbotsDatabaseInfo
         self.assertNotIn(LIVE_PW, repr(lay))
 
+    def test_the_mind_voice_and_console_ports_are_live_even_when_unlisted(self):
+        lay = self.s.load()   # its production ports name none of them
+        for port in (7879, 7880, 7881):
+            with self.subTest(port=port):
+                self.assertIn(port, lay.live_ports)
+                with self.assertRaises(layout.LayoutError):
+                    self.s.load(ports__leeroy=port)
+
     def test_a_layout_names_at_most_one_rules_overlay(self):
         self.assertIsNone(self.s.load().rules_overlay)
         self.assertEqual(self.s.load(rules_overlay="brc-foundation").rules_overlay, "brc-foundation")
