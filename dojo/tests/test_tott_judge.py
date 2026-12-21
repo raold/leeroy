@@ -14,6 +14,7 @@ GOOD_MECH = dict(done_mask=15, nazjar_shields=2, geyser_hits=0, shock_interrupts
                  ulthok_summoned=1, ulthok_after_defense_ms=20000, stalls_before_ulthok=0, sentry4_dead=1,
                  door4_opened=1, door4_after_ms=0, corruptions_read=1, corruptions_65s=0, corruptions_120s=0,
                  corruptions_new=0, charm_after_ms_max=0)
+KICK = "tott_agony_interrupted spell=1766"
 FLATS = ["dojo_tott_flat spell=76155 amount=2000", "dojo_tott_flat spell=76155 amount=500"]
 
 
@@ -23,12 +24,13 @@ def mech_line(mech=None):
 
 
 def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), neptulon=80, flat=FLATS,
-          encounter=True, extra=()):
+          encounter=True, extra=(), agony=1, agony_wiped=0):
     kill = {**KILL_MS, **(kill_ms or {})}
     out = []
     for boss in wipes:
         if encounter:
             out += [f"tott_encounter boss={boss} event=engage ms=0 alive=5 deaths=0",
+                    *[KICK] * (agony_wiped if boss == "ghursha" else 0),
                     f"tott_encounter boss={boss} event=wipe ms=40000 alive=0 deaths=5"]
         out.append(f"dojo_tott_fight boss={boss} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00")
         if boss == "ozumat":
@@ -40,6 +42,7 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=()
         rate = tank.get(boss, 2.5) if isinstance(tank, dict) else tank
         if encounter:
             out += [f"tott_encounter boss={boss} event=engage ms=0 alive=5 deaths=0",
+                    *[KICK] * (agony if boss == "ghursha" else 0),
                     f"tott_encounter boss={boss} event=done ms={kill[boss]} alive={5 - d} deaths={d}"]
         out.append(f"dojo_tott_fight boss={boss} pull=2 result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f}")
         if boss == "ozumat":
@@ -315,6 +318,26 @@ class MechanicsTest(unittest.TestCase):
         g = gates([run(log=log)] + [run() for _ in range(9)])["G7"]
         self.assertEqual(g.verdict, "no data")
         self.assertIn("run 1", g.detail)
+
+    def test_the_observer_s_agony_count_must_match_the_script_s(self):
+        """#688 review r1 C2 (PM): agony_interrupts counts what ErunakGhursha's SpellHit counts, and the script's own
+        tott_agony_interrupted lines in Ghur'sha's kill pull must agree, or the run's G7 reading is unusable."""
+        g = gates(mixed({"agony": 0}, 1))["G7"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("run 1", g.detail)
+        self.assertIn("tott_agony_interrupted", g.detail)
+        self.assertEqual(verdict("G7", set_82=mixed({"agony": 2}, 1)), "no data")
+        self.assertEqual(verdict("G7", set_82=mixed({"agony": 2, "mech": {"agony_interrupts": 2}}, 10)), "pass")
+        self.assertEqual(verdict("G7", set_82=mixed({"agony": 0, "mech": {"agony_interrupts": 0}}, 2)), "pass")
+        self.assertEqual(verdict("G7", set_82=mixed({"agony": 0, "mech": {"agony_interrupts": 0}}, 3)), "fail")
+        self.assertEqual(verdict("G2", set_82=mixed({"agony": 0}, 1)), "pass")
+
+    def test_only_the_kill_pull_s_agony_lines_count(self):
+        self.assertEqual(verdict("G7", set_82=mixed({"wipes": ("ghursha",), "agony_wiped": 2}, 10)), "pass")
+        self.assertEqual(verdict("G7", set_82=mixed({"extra": [KICK]}, 1)), "no data")
+        bad = mixed({"agony": 0, "mech": {"agony_interrupts": 0}, "skip": ("ghursha", "ozumat"),
+                     "extra": ["tott_agony_interrupted spell=x"]}, 1)
+        self.assertEqual(verdict("G7", set_82=bad), "no data")
 
     def test_every_enslave_counts_whether_or_not_ghursha_died(self):
         """#686 review r1 I2: the Enslave bar is not bound to kills, and a run that wiped on him counts."""
