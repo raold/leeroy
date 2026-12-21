@@ -11,7 +11,7 @@ Neptulon's gossip).
     dojo_tott_fight boss=<boss> pull=<count1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate>
         one per boss pull; exactly one kill line for each boss with a done line, none for any other
     dojo_tott_neptulon pull=<count1> result=kill|wipe min_pct=<count>
-        one per Ozumat pull: Neptulon's lowest health in it; a kill line exactly when Ozumat has a kill line
+        one per Ozumat pull, with that fight line's pull and result: Neptulon's lowest health in it
     dojo_tott_mech instance=<count> <every MECH field>
         exactly once per run, at its close. A "kill pull" field starts afresh at that boss's engage and is kept at its
         kill; the others cover the whole run.
@@ -126,6 +126,7 @@ class _Parsed:
     engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
     kills: dict[str, dict] = field(default_factory=dict)
+    ozumat: set[tuple[int, str]] = field(default_factory=set)  # his fight lines' pulls and results
     neptulon: list[dict] = field(default_factory=list)
     mech: dict = field(default_factory=dict)
     flats: list[dict] = field(default_factory=list)
@@ -170,6 +171,8 @@ class _Parsed:
             if key in seen or (r["result"] == "kill" and r["boss"] in self.kills):
                 raise Malformed("dojo_tott_fight: twice")
             seen.add(key)
+            if r["boss"] == "ozumat":
+                self.ozumat.add((r["pull"], r["result"]))
             if r["result"] == "kill":
                 self.kills[r["boss"]] = r
         if set(self.kills) != set(self.done):
@@ -181,8 +184,8 @@ class _Parsed:
         rows = _rows(self.run.lines, "dojo_tott_neptulon", NEPTULON)
         if len({r["pull"] for r in rows}) != len(rows):
             raise Malformed("dojo_tott_neptulon: twice")
-        if any(r["result"] == "kill" for r in rows) != ("ozumat" in self.kills):
-            raise Malformed("dojo_tott_neptulon: a kill line exactly when Ozumat has one")
+        if {(r["pull"], r["result"]) for r in rows} != self.ozumat:
+            raise Malformed("dojo_tott_neptulon: not one reading for each Ozumat pull")
         self.neptulon = rows
 
     def _mech(self):
