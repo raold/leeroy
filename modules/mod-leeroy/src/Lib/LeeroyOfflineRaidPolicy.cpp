@@ -220,9 +220,9 @@ HeldBody StrayReturnFacts(StrayObservation const&)
     return {};
 }
 
-bool HoldSlotForHandbacks(bool, bool, bool, std::uint32_t)
+bool HoldSlotForHandbacks(bool memberDungeon, bool disbanded, bool handbackPending, std::uint32_t sinceDisbandMs)
 {
-    return false;
+    return memberDungeon && disbanded && handbackPending && sinceDisbandMs < OfflineSlotReleaseMs;
 }
 
 bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool atOriginInGroup)
