@@ -1,5 +1,6 @@
 // Game-free: SotaPlan.h/.cpp come from the patched module and include no game header.
 #include "SotaPlan.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -58,6 +59,7 @@ void TestTracker();
 void TestExecutor();
 void TestCarried();
 void TestSwitch();
+void TestLed();
 int main()
 {
     TestReaders();
@@ -75,6 +77,7 @@ int main()
     TestExecutor();
     TestCarried();
     TestSwitch();
+    TestLed();
     // later tasks add their Test* calls here
     if (failures)
         return 1;
@@ -4358,4 +4361,68 @@ void TestSwitch()
         Check(!TacticsOn(off), "switch: a false word switches SotA tactics off");
     for (char const* invalid : {"", "2", "01", "disabled", "enabled", "yes please", " 1", "1 ", "ture"})
         Check(!TacticsOn(invalid), "switch: an unrecognised value switches SotA tactics off");
+}
+
+// PM ruling R-d (2026-12-21): a bot whose master is a real player (Member::led) follows him. It gets no order, takes no
+// role and is never ranked. Leading comes from the master, not the group: in a battleground the core puts a whole side
+// in one raid, so a random bot in that raid with no human master keeps its order (SotaWorld::ReadMember sets led from
+// the master; a CMake guard pins that it reads no group).
+void TestLed()
+{
+    // His bot follows him with no order, and the rest are ranked as if it were not there.
+    {
+        Snapshot s = Match(15);
+        s.members.push_back(RealPlayer(900, Side::Alliance, EastDock));
+        std::uint64_t const his = Ranked(s, 0);
+        std::uint64_t const fifth = Ranked(s, 4);
+        Check(Of(s, his).act == Act::Board, "led: fixture: rank 0 boards its demolisher");
+        Check(Of(s, fifth).role != Role::Driver, "led: fixture: rank 4 does not drive");
+        Find(s, his).led = true;
+        Order const o = Of(s, his);
+        Check(o.act == Act::None && o.role == Role::None, "led: a bot whose master is the owner gets no order");
+        Check(o.follow, "led: a bot whose master is the owner follows him");
+        std::vector<std::uint64_t> const ranks = Rank(s, Side::Alliance, true);
+        Check(std::find(ranks.begin(), ranks.end(), his) == ranks.end(), "led: his bot is never ranked");
+        Check(Of(s, fifth).role == Role::Driver, "led: with his bot out of the ranks, old rank 4 drives");
+        Keep keep;
+        Check(Steady(s, his, o, keep, 1000).follow, "led: Steady keeps the follow");
+        SeatIn(s, his, 2);
+        Check(Of(s, his).act == Act::None && Of(s, his).follow, "led: seated in a demolisher, his bot only follows him");
+        Check(Plan(s, his, Side::Horde).swap, "led: a change of attackers still clears his bot's state");
+    }
+    // The same on defence; a dead bot of his neither follows nor gets an order.
+    {
+        Snapshot s = Match(15);
+        s.members.push_back(RealPlayer(901, Side::Horde, DefenderSpawn));
+        std::uint64_t const his = Defender(s, 4);
+        Check(Def(s, his).role == Role::Hunter, "led: fixture: defender rank 4 hunts");
+        Find(s, his).led = true;
+        Order const o = Def(s, his);
+        Check(o.act == Act::None && o.role == Role::None && o.follow, "led: his defending bot follows him, no order");
+        std::vector<std::uint64_t> const ranks = Rank(s, Side::Horde, false);
+        Check(std::find(ranks.begin(), ranks.end(), his) == ranks.end(), "led: his defending bot is never ranked");
+        Find(s, his).alive = false;
+        Check(Def(s, his).act == Act::None && !Def(s, his).follow, "led: a dead bot of his neither follows nor acts");
+    }
+    // A random bot on his side, in the battleground raid with him but with no human master, plays its role.
+    {
+        Snapshot s = Match(15);
+        s.members.push_back(RealPlayer(900, Side::Alliance, EastDock));
+        s.members.push_back(RealPlayer(901, Side::Horde, DefenderSpawn));
+        Order const a = Of(s, Ranked(s, 0));
+        Check(a.act == Act::Board && !a.follow, "led: a random attacker beside him with no human master gets its order");
+        Order const d = Def(s, Defender(s, 0));
+        Check(d.role == Role::Crew && !d.follow, "led: a random defender beside him with no human master gets its role");
+    }
+    // A bot commanded to stay or follow keeps today's exemption: no order, and its own command, not a SotA follow.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const told = Ranked(s, 0);
+        Find(s, told).commanded = true;
+        Order const o = Of(s, told);
+        Check(o.act == Act::None && !o.follow, "led: a commanded bot gets no order and keeps its own stay or follow");
+        Find(s, told).led = true;
+        Order const both = Of(s, told);
+        Check(both.act == Act::None && !both.follow, "led: a stay or follow command wins over following his master");
+    }
 }

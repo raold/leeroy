@@ -1,4 +1,4 @@
-From a4e3b74f52b799555a828d15301922ef2829caab Mon Sep 17 00:00:00 2001
+From 532468b37a71b3ffa52ee87f76eada1c215da9c2 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 95/96] feat(Battleground/SotA): Add a pure Strand of the
@@ -36,8 +36,8 @@ mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd01
 is taken from it.
 ---
  src/Ai/Base/Sota/SotaPlan.cpp | 2423 +++++++++++++++++++++++++++++++++
- src/Ai/Base/Sota/SotaPlan.h   |  642 +++++++++
- 2 files changed, 3065 insertions(+)
+ src/Ai/Base/Sota/SotaPlan.h   |  644 +++++++++
+ 2 files changed, 3067 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
@@ -2472,10 +2472,10 @@ index 00000000..2c32dfdb
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..88939977
+index 00000000..d9481125
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
-@@ -0,0 +1,642 @@
+@@ -0,0 +1,644 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -2659,6 +2659,7 @@ index 00000000..88939977
 +    bool bot = false;
 +    bool alive = false;
 +    bool commanded = false;
++    bool led = false;  // its master is a real player: it follows him, takes no role and is never ranked
 +    Vec3 pos;
 +    Seat seat = Seat::None;
 +    std::int8_t slot = -1;  // seated: index into demolishers or cannons
@@ -2703,6 +2704,7 @@ index 00000000..88939977
 +    Vec3 siegeAt;
 +    std::uint64_t target = 0;
 +    bool swap = false;
++    bool follow = false;  // led: no order, the bot follows its master (the stock follow action)
 +};
 +
 +// The Titan Relic carries the attackers' faction (1732 Alliance, 1735 Horde); anything else means not known yet.
