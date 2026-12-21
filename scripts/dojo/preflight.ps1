@@ -1331,9 +1331,10 @@ if ($trainingLeeroy.Count -gt 0 -and $trainingLeeroy['Leeroy.Enable'] -ne '0') {
 }
 # mod-leeroy left on in training answers to one human and one guild: never the live install's (a synthetic fixture's
 # ids that happen to equal them would let a dojo realm act for the live owner). Under an overlay that sets
-# mod_leeroy.conf, its switch holds the overlay's value and each filled id was resolved, not left at 0.
+# mod_leeroy.conf, mod-leeroy on holds the overlay's value and each filled id was resolved, not left at 0; off (the
+# synthetic guild's preparation boot, before provisioning fills it) runs nothing of it.
 $leeroyExtra = if ($overlayExtras.ContainsKey('modules/mod_leeroy.conf')) { $overlayExtras['modules/mod_leeroy.conf'] } else { $null }
-if ($trainingLeeroy.Count -gt 0 -and ($trainingLeeroy['Leeroy.Enable'] -ne '0' -or $null -ne $leeroyExtra)) {
+if ($trainingLeeroy.Count -gt 0 -and $trainingLeeroy['Leeroy.Enable'] -ne '0') {
     $identityProblems = [System.Collections.Generic.List[string]]::new()
     foreach ($key in @('Leeroy.HumanGuid', 'Leeroy.GuildId')) {
         $trainedId = [long] 0

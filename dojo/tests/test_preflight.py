@@ -659,11 +659,16 @@ class PreflightTest(unittest.TestCase):
                 self.assertEqual(self.failures(report), {}, output)
                 self.assertEqual(code, 0, output)
                 self.assertEqual([status for status, _ in identity(report)], ["ok"], output)
+            # mod-leeroy off (the synthetic guild's preparation boot, before provision fills it) runs nothing of it
+            with self.with_file(leeroy, trained(enable="0", owner="0", guild="0")):
+                code, report, output = self.run_preflight(stim)
+                self.assertEqual(self.failures(report), {}, output)
+                self.assertEqual(identity(report), [], output)
             for layout, text, words in ((stim, trained(owner="2002"), "live install's Leeroy.HumanGuid"),
                                         (stim, trained(guild="9"), "live install's Leeroy.GuildId"),
                                         (self.layout, trained(owner="2002"), "live install's Leeroy.HumanGuid"),
                                         (stim, trained(owner="0"), "Leeroy.HumanGuid is not filled"),
-                                        (stim, trained(enable="0"), "Leeroy.Enable")):
+                                        (stim, trained(enable="true"), "Leeroy.Enable")):
                 with self.subTest(text=text, overlay=layout.get("rules_overlay")), self.with_file(leeroy, text):
                     code, report, output = self.run_preflight(layout)
                     self.assertEqual(code, 1, output)

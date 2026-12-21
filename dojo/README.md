@@ -1421,7 +1421,9 @@ if either equals the live install's own value, read only from the live
 `mod_leeroy.conf`. On a collision, change the fixture. It also refuses
 mod-leeroy on with its bridge anywhere but `127.0.0.1:<ports.leeroy>`, and the
 preflight refuses a training `mod_leeroy.conf` that leaves mod-leeroy on for
-the live install's human or guild, overlay or not.
+the live install's human or guild, overlay or not. Under the overlay it takes
+mod-leeroy off (the synthetic guild's preparation boot, before the fill), or on
+at the overlay's value with both ids filled.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 
