@@ -1046,10 +1046,15 @@ three bosses; the mechanics bars; wipe and restart; quick kills; 30-36% of a lev
 clear at 81) and the checklist C1-C9. `judge(set_82, set_80, stimuli, boot, ids)` takes
 each run's `dc_testruns.jsonl` record and the Server.log lines it wrote: mod-leeroy's
 `brc_encounter` and the training observer's `dojo_brc_fight`, `dojo_brc_mech`,
-`dojo_brc_flat`, `dojo_brc_pool` and `dojo_brc_stim` lines, whose fields the module's
-docstring fixes. A set of the wrong size, or a gate whose lines are missing, reads
-`no data`, never a pass. The flat-amount check (C6) is reported, not judged. Verdicts
-carry ids and counts only, never a log line's text.
+`dojo_brc_flat`, `dojo_brc_pool` and `dojo_brc_stim` lines, whose fields and field types
+(counts, flags, rates) the module's docstring fixes. It fails closed: a set of the wrong
+size, a run missing or duplicating a line it must carry, a malformed field (a fraction
+where a count belongs, `nan`, a key twice on a line) or a bar over an empty population
+reads `no data`, never a pass. Ratio bars count over the registered ten runs, so a run
+that never reached the boss counts against them, and every stimulus line is judged. A
+crashed run without a record counts as a failed run. The flat-amount check (C6) is
+reported, not judged. Verdicts carry ids and counts only, never a log line's text or a
+raw value.
 
 ## Playerbots integration tests
 

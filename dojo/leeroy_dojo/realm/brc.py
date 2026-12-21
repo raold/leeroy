@@ -2,38 +2,77 @@
 runs (ten at level 82, five at 80), the stimulus runs and the boot log.
 
 Inputs per run: its dc_testruns.jsonl record and the Server.log lines written while it ran. Those carry mod-leeroy's
-`brc_encounter boss= event=engage|wipe|done ms= alive= deaths=` and the dojo observer's lines:
+`brc_encounter` and the dojo observer's lines. Every field is `key=value`; the types are:
 
-    dojo_brc_fight boss=<b> pull=<n> result=kill|wipe ms=<n> tank_loss_pct_s=<x>   one per boss pull
-    dojo_brc_mech <counter>=<n> ...                                                 once per run (MECH_COUNTERS)
-    dojo_brc_flat spell=<id> amount=<n>                                             each flat amount seen applied
-    dojo_brc_pool pool=<id> spawned=<n> limit=<n> entries=<a,b,...>                 each pool, at instance creation
-    dojo_brc_stim name=wipe|restart|quickkill|puppy|xp ...                          stimulus results
+    count   a non-negative decimal integer          flag    0 or 1
+    int     a decimal integer, maybe negative       rate    a non-negative decimal number (digits, optional fraction)
+    boss    romogg, corla, karsh, beauty, obsidius   ids     comma-separated counts, maybe empty
 
-Every verdict carries ids and counts only. A gate whose data is missing is "no data", never a pass."""
+    brc_encounter boss=<boss> event=engage|wipe|done ms=<count> alive=<count> deaths=<count>
+        one engage per pull, one wipe per lost pull, at most one done per boss
+    dojo_brc_fight boss=<boss> pull=<count, >= 1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate>
+        one per boss pull; exactly one kill line for each boss with a done line, none for any other
+    dojo_brc_mech <every MECH_COUNTERS field>
+        exactly once per run; FLAGS are flags, the rest counts (the *_s_max fields in whole seconds)
+    dojo_brc_pool pool=<count> spawned=<count> limit=<count> entries=<ids>
+        at least one per run, one per pool, at instance creation; every run reports the same pools
+    dojo_brc_flat spell=<count> amount=<int>
+        each flat amount seen applied
+    dojo_brc_stim name=wipe|restart obsidius_attackable=<flag> engaged=<flag>
+    dojo_brc_stim name=quickkill boss=<boss> auras_left=<count>
+    dojo_brc_stim name=puppy beauty_out=<flag> pulls=<count>
+    dojo_brc_stim name=xp level=<count> gained=<count> needed=<count, >= 1>
+
+The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
+integer). A crashed run without a record is evidence of a failed run, not missing data.
+
+Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
+empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
+only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
-import math
 import re
 import statistics
 from dataclasses import dataclass, field
 
 BOSSES = ("romogg", "corla", "karsh", "beauty", "obsidius")
-WINDOWS_S = {"romogg": (40, 100), "corla": (40, 100), "karsh": (45, 120), "beauty": (40, 100), "obsidius": (40, 100)}
-MIN_KILL_S = 30
+WINDOWS_MS = {"romogg": (40000, 100000), "corla": (40000, 100000), "karsh": (45000, 120000),
+              "beauty": (40000, 100000), "obsidius": (40000, 100000)}
+MIN_KILL_MS = 30000
 CLEAR_LIMIT_S = 2700
 SET_82, SET_80 = 10, 5
+CLEARS_82, CLEARS_80 = 9, 3
+LOAD_COUNTS = {"entries": 33, "guids": 211, "spells": 103}
 FLAT_SPELLS = (76478, 76512, 77568, 76561)
-MAP_ID = 645
+FLAGS = ("chain_up", "chain_first", "raz_area2")
 MECH_COUNTERS = ("chain_up", "chain_first", "skull_casts", "skull_hits", "zealots_evolved", "mind_controlled",
                  "karsh_armour", "karsh_stacks_max", "obsidius_69", "obsidius_34", "dark_command_interrupts",
                  "raz_area2", "raz_stall_near", "wardens_dead_at_engage", "beam_left", "beam_return_s_max",
                  "zealot_unbeamed_s_max", "flicker_max_10s", "beam_on_player", "tank_released")
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
+
+ENCOUNTER = {"boss": "boss", "event": ("engage", "wipe", "done"), "ms": "count", "alive": "count", "deaths": "count"}
+FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "count", "tank_loss_pct_s": "rate"}
+MECH = {name: "flag" if name in FLAGS else "count" for name in MECH_COUNTERS}
+POOL = {"pool": "count", "spawned": "count", "limit": "count", "entries": "ids"}
+FLAT = {"spell": "count", "amount": "int"}
+STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag"},
+        "restart": {"obsidius_attackable": "flag", "engaged": "flag"},
+        "quickkill": {"boss": "boss", "auras_left": "count"},
+        "puppy": {"beauty_out": "flag", "pulls": "count"},
+        "xp": {"level": "count", "gained": "count", "needed": "count1"}}
+
 FIELD = re.compile(r"(\w+)=(\S*)")
+COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
+RATE, IDS = re.compile(r"\d+(?:\.\d+)?"), re.compile(r"(?:\d+(?:,\d+)*)?")
 NUMBER = re.compile(r"\b\d+\b")
+MAP_LINE = re.compile(r"\bmap(?:\W|_){0,3}(?:id(?:\W|_){0,3})?645\b", re.IGNORECASE)
+
+
+class Malformed(ValueError):
+    """A line or record that does not meet the contract. Its message names only contract fields."""
 
 
 @dataclass
@@ -46,10 +85,10 @@ class Run:
 
 @dataclass(frozen=True)
 class LoadIds:
-    entries: set[int] | frozenset[int]
-    guids: set[int] | frozenset[int]
-    spells: set[int] | frozenset[int]
-    scripts: set[str] | frozenset[str]
+    entries: frozenset[int]
+    guids: frozenset[int]
+    spells: frozenset[int]
+    scripts: frozenset[str]
 
 
 @dataclass
@@ -59,292 +98,384 @@ class Gate:
     detail: str
 
 
-def _value(text: str):
-    try:
-        return int(text)
-    except ValueError:
-        try:
-            return float(text)
-        except ValueError:
-            return text
-
-
-def parse(lines, tag: str) -> list[dict]:
-    """The key=value fields after `tag` on each line that carries it."""
-    out = []
+def _raw(lines, tag: str) -> list[dict[str, str]]:
+    """The key=value fields after `tag`, one dict per line that carries it; a key twice on a line is malformed."""
     marker = re.compile(rf"(?:^|\s){re.escape(tag)}(?:\s|$)")
+    out = []
     for line in lines:
         m = marker.search(line)
-        if m:
-            out.append({k: _value(v) for k, v in FIELD.findall(line[m.end():])})
+        if not m:
+            continue
+        pairs = FIELD.findall(line[m.end():])
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise Malformed(f"{tag}: a field twice")
+        out.append(fields)
     return out
+
+
+def _typed(raw: dict[str, str], schema: dict, tag: str) -> dict:
+    out = {}
+    for name, kind in schema.items():
+        if name not in raw:
+            raise Malformed(f"{tag}: no {name}")
+        v = raw[name]
+        if kind in ("count", "count1") and COUNT.fullmatch(v) and (kind == "count" or int(v) >= 1):
+            out[name] = int(v)
+        elif kind == "int" and INT.fullmatch(v):
+            out[name] = int(v)
+        elif kind == "flag" and v in ("0", "1"):
+            out[name] = int(v)
+        elif kind == "rate" and RATE.fullmatch(v):
+            out[name] = float(v)
+        elif kind == "ids" and IDS.fullmatch(v):
+            out[name] = tuple(int(x) for x in v.split(",")) if v else ()
+        elif kind == "boss" and v in BOSSES:
+            out[name] = v
+        elif isinstance(kind, tuple) and v in kind:
+            out[name] = v
+        else:
+            raise Malformed(f"{tag}: bad {name}")
+    return out
+
+
+def _rows(lines, tag: str, schema: dict) -> list[dict]:
+    return [_typed(raw, schema, tag) for raw in _raw(lines, tag)]
+
+
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 @dataclass
 class _Parsed:
     run: Run
-    done: dict[str, list[dict]] = field(default_factory=dict)
-    wiped: set[str] = field(default_factory=set)
+    bad: dict[str, str] = field(default_factory=dict)
+    killed: int | None = None
+    duration: int | None = None
+    deaths: int | None = None
+    done: dict[str, dict] = field(default_factory=dict)
     engaged: set[str] = field(default_factory=set)
-    encounter_lines: int = 0
-    fights: list[dict] = field(default_factory=list)
-    mech: dict | None = None
-    pools: list[dict] = field(default_factory=list)
+    wiped: set[str] = field(default_factory=set)
+    kills: dict[str, dict] = field(default_factory=dict)
+    mech: dict = field(default_factory=dict)
+    pools: dict[int, dict] = field(default_factory=dict)
     flats: list[dict] = field(default_factory=list)
 
     @classmethod
     def of(cls, run: Run) -> "_Parsed":
         p = cls(run)
-        encounters = parse(run.lines, "brc_encounter")
-        p.encounter_lines = len(encounters)
-        for e in encounters:
-            boss, event = e.get("boss"), e.get("event")
-            if event == "done":
-                p.done.setdefault(boss, []).append(e)
-            elif event == "wipe":
-                p.wiped.add(boss)
-            elif event == "engage":
-                p.engaged.add(boss)
-        p.fights = parse(run.lines, "dojo_brc_fight")
-        mechs = parse(run.lines, "dojo_brc_mech")
-        if mechs:
-            p.mech = {k: v for m in mechs for k, v in m.items()}
-        p.pools = parse(run.lines, "dojo_brc_pool")
-        p.flats = parse(run.lines, "dojo_brc_flat")
+        for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
+                           ("mech", p._mech), ("pool", p._pool), ("flat", p._flat)):
+            try:
+                step()
+            except Malformed as e:
+                p.bad[kind] = str(e)
         return p
 
-    def counter(self, name: str):
-        return (self.mech or {}).get(name)
+    def _record(self):
+        rec = self.run.record
+        if rec is None and self.run.crashed:
+            return
+        if not isinstance(rec, dict):
+            raise Malformed("record: missing")
+        killed, duration, deaths = rec.get("bossesKilled"), rec.get("durationS"), rec.get("deaths")
+        if not _whole(killed) or not _whole(duration):
+            raise Malformed("record: bad bossesKilled or durationS")
+        if isinstance(deaths, list):
+            deaths = len(deaths)
+        if not _whole(deaths):
+            raise Malformed("record: bad deaths")
+        self.killed, self.duration, self.deaths = killed, duration, deaths
 
-    @property
-    def cleared(self) -> bool:
-        r, rec = self.run, self.run.record
-        return bool(rec) and rec.get("bossesKilled") == 5 and int(rec.get("durationS", CLEAR_LIMIT_S + 1)) <= CLEAR_LIMIT_S \
-            and not r.manual and not r.crashed
+    def _encounter(self):
+        rows = _rows(self.run.lines, "brc_encounter", ENCOUNTER)
+        if not rows:
+            raise Malformed("brc_encounter: missing")
+        for r in rows:
+            boss, event = r["boss"], r["event"]
+            if event == "done":
+                if boss in self.done:
+                    raise Malformed("brc_encounter: done twice")
+                self.done[boss] = r
+            (self.engaged if event == "engage" else self.wiped if event == "wipe" else set()).add(boss)
 
-    @property
-    def deaths(self) -> int:
-        d = (self.run.record or {}).get("deaths", 0)
-        return len(d) if isinstance(d, list) else int(d)
+    def _fight(self):
+        if "encounter" in self.bad:
+            raise Malformed("dojo_brc_fight: brc_encounter unusable")
+        seen = set()
+        for r in _rows(self.run.lines, "dojo_brc_fight", FIGHT):
+            key = (r["boss"], r["pull"])
+            if key in seen or (r["result"] == "kill" and r["boss"] in self.kills):
+                raise Malformed("dojo_brc_fight: twice")
+            seen.add(key)
+            if r["result"] == "kill":
+                self.kills[r["boss"]] = r
+        if set(self.kills) != set(self.done):
+            raise Malformed("dojo_brc_fight: kill lines do not match the done lines")
+
+    def _mech(self):
+        rows = _rows(self.run.lines, "dojo_brc_mech", MECH)
+        if len(rows) != 1:
+            raise Malformed("dojo_brc_mech: missing" if not rows else "dojo_brc_mech: twice")
+        self.mech = rows[0]
+
+    def _pool(self):
+        rows = _rows(self.run.lines, "dojo_brc_pool", POOL)
+        if not rows:
+            raise Malformed("dojo_brc_pool: missing")
+        for r in rows:
+            if r["pool"] in self.pools:
+                raise Malformed("dojo_brc_pool: twice")
+            self.pools[r["pool"]] = r
+
+    def _flat(self):
+        self.flats = _rows(self.run.lines, "dojo_brc_flat", FLAT)
+
+    def cleared(self) -> bool | None:
+        """True or False for a judged run, None when its record is unusable."""
+        if self.run.crashed or self.run.manual:
+            return False
+        if "record" in self.bad:
+            return None
+        return self.killed == 5 and self.duration <= CLEAR_LIMIT_S
 
 
-def _need(fraction: float, n: int) -> int:
-    return math.ceil(fraction * n - 1e-9)
+def _problem(runs: list[_Parsed], size: int, kinds: tuple[str, ...]) -> str | None:
+    if len(runs) != size:
+        return f"{len(runs)} runs; the bar needs {size}"
+    for i, p in enumerate(runs, 1):
+        for kind in kinds:
+            if kind in p.bad:
+                return f"run {i}: {p.bad[kind]}"
+    return None
 
 
-def _ratio_gate(runs: list[_Parsed], ok, fraction: float, label: str) -> tuple[bool, str]:
+def _ratio(runs: list[_Parsed], ok, need: int, label: str):
     good = sum(1 for p in runs if ok(p))
-    return good >= _need(fraction, len(runs)), f"{label} {good}/{len(runs)} (needs {_need(fraction, len(runs))})"
+    return good >= need, f"{label} {good}/{len(runs)} (needs {need})"
 
 
-def _every(runs: list[_Parsed], ok, label: str) -> tuple[bool, str]:
-    bad = sum(1 for p in runs if not ok(p))
-    return bad == 0, f"{label} {len(runs) - bad}/{len(runs)}"
+def _every(population: list[_Parsed], ok, label: str):
+    if not population:
+        return None, f"{label}: no runs to judge"
+    bad = sum(1 for p in population if not ok(p))
+    return bad == 0, f"{label} {len(population) - bad}/{len(population)}"
 
 
-def _verdict(parts: list[tuple[bool, str]]) -> tuple[str, str]:
-    return ("pass" if all(ok for ok, _ in parts) else "fail"), "; ".join(d for _, d in parts)
+def _gate(name: str, parts: list) -> Gate:
+    detail = "; ".join(d for _, d in parts)
+    if any(ok is None for ok, _ in parts):
+        return Gate(name, "no data", detail)
+    return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
+
+
+def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of) -> Gate:
+    problem = _problem(runs, SET_82, kinds)
+    if problem:
+        return Gate(name, "no data", problem)
+    return _gate(name, parts_of(runs))
 
 
 def _load(boot, ids: LoadIds) -> Gate:
+    sizes = {"entries": len(ids.entries), "guids": len(ids.guids), "spells": len(ids.spells)}
+    if sizes != LOAD_COUNTS or not ids.scripts:
+        return Gate("G1", "no data", "Blackrock Caverns ids " + " ".join(f"{k}={v}/{LOAD_COUNTS[k]}"
+                                                                       for k, v in sizes.items())
+                    + f" scripts={len(ids.scripts)}")
     if boot is None:
         return Gate("G1", "no data", "no boot log")
+    numbered = ids.entries | ids.guids | ids.spells
     named: set[str] = set()
     hits = 0
-    numbered = set(ids.entries) | set(ids.guids) | set(ids.spells)
     for line in boot:
-        found = {int(n) for n in NUMBER.findall(line)}
-        line_ids = {str(i) for i in found & numbered}
-        if MAP_ID in found and re.search(r"\bmap\b", line, re.I):
-            line_ids.add(f"map {MAP_ID}")
-        line_ids |= {s for s in ids.scripts if s in line}
+        line_ids = {str(n) for n in {int(x) for x in NUMBER.findall(line)} & numbered}
+        if MAP_LINE.search(line):
+            line_ids.add("map 645")
+        line_ids |= {f"script {i}" for i, s in enumerate(sorted(ids.scripts)) if s in line}
         if line_ids:
             hits += 1
             named |= line_ids
     if hits:
         return Gate("G1", "fail", f"{hits} boot lines name Blackrock Caverns ids: {', '.join(sorted(named))}")
-    return Gate("G1", "pass", f"{len(boot)} boot lines, none names a Blackrock Caverns id")
+    return Gate("G1", "pass", f"{len(boot)} error and warning lines, none names a Blackrock Caverns id")
 
 
 def _clears(name: str, runs: list[_Parsed], size: int, need: int) -> Gate:
     if len(runs) != size:
         return Gate(name, "no data", f"{len(runs)} runs; the bar needs {size}")
-    cleared = sum(1 for p in runs if p.cleared)
-    results: dict[str, int] = {}
-    for p in runs:
-        key = (p.run.record or {}).get("result", "no record")
-        results[key] = results.get(key, 0) + 1
-    detail = f"{cleared}/{size} cleared (needs {need}); " + " ".join(f"{k}={v}" for k, v in sorted(results.items()))
-    return Gate(name, "pass" if cleared >= need else "fail", detail)
+    states = [p.cleared() for p in runs]
+    if None in states:
+        return Gate(name, "no data", f"run {states.index(None) + 1}: {runs[states.index(None)].bad['record']}")
+    cleared = sum(states)
+    crashed = sum(1 for p in runs if p.run.crashed)
+    manual = sum(1 for p in runs if p.run.manual)
+    return Gate(name, "pass" if cleared >= need else "fail",
+                f"{cleared}/{size} cleared (needs {need}); crashed {crashed}, manual {manual}")
 
 
-def _fight_length(runs: list[_Parsed]) -> Gate:
-    if not any(p.encounter_lines for p in runs):
-        return Gate("G4", "no data", "no brc_encounter lines")
-    parts, missing = [], []
+def _fight_length(runs: list[_Parsed]):
+    parts = []
     for boss in BOSSES:
-        kills = [d["ms"] / 1000 for p in runs for d in p.done.get(boss, []) if isinstance(d.get("ms"), int)]
+        kills = [p.done[boss]["ms"] for p in runs if boss in p.done]
         if not kills:
-            missing.append(boss)
+            parts.append((None, f"{boss}: no kills"))
             continue
-        lo, hi = WINDOWS_S[boss]
+        lo, hi = WINDOWS_MS[boss]
         median, fastest = statistics.median(kills), min(kills)
-        parts.append((lo <= median <= hi and fastest >= MIN_KILL_S,
-                      f"{boss} median {median:.0f} s ({lo}-{hi}), fastest {fastest:.0f} s, kills {len(kills)}"))
-    verdict, detail = _verdict(parts)
-    if missing and verdict == "pass":
-        verdict = "no data"
-    return Gate("G4", verdict, detail + (f"; no kills: {', '.join(missing)}" if missing else ""))
+        parts.append((lo <= median <= hi and fastest >= MIN_KILL_MS,
+                      f"{boss} median {median / 1000:.3f} s ({lo // 1000}-{hi // 1000}), fastest "
+                      f"{fastest / 1000:.3f} s, kills {len(kills)}"))
+    return parts
 
 
-def _deaths(runs: list[_Parsed]) -> Gate:
-    if not any(p.encounter_lines for p in runs):
-        return Gate("G5", "no data", "no brc_encounter lines")
-    cleared = [p.deaths for p in runs if p.cleared]
-    if not cleared:
-        return Gate("G5", "no data", "no cleared run")
-    parts = [(statistics.median(cleared) <= 2, f"median deaths a clear {statistics.median(cleared):g} (max 2)")]
+def _deaths(runs: list[_Parsed]):
+    cleared = [p.deaths for p in runs if p.cleared()]
+    parts = [(statistics.median(cleared) <= 2, f"median deaths a clear {statistics.median(cleared):g} (max 2)")
+             if cleared else (None, "deaths a clear: no cleared run")]
     for boss in BOSSES:
-        kill_deaths = [d.get("deaths", 0) for p in runs for d in p.done.get(boss, [])]
-        if kill_deaths:
-            parts.append((statistics.median(kill_deaths) <= 1,
-                          f"{boss} kill-pull deaths median {statistics.median(kill_deaths):g} (max 1)"))
+        kill_deaths = [p.done[boss]["deaths"] for p in runs if boss in p.done]
+        parts.append((statistics.median(kill_deaths) <= 1,
+                      f"{boss} kill-pull deaths median {statistics.median(kill_deaths):g} (max 1)")
+                     if kill_deaths else (None, f"{boss}: no kills"))
         wipes = sum(1 for p in runs if boss in p.wiped)
         parts.append((wipes <= 2, f"{boss} wiped in {wipes}/{len(runs)} runs (max 2)"))
-    return Gate("G5", *_verdict(parts))
+    return parts
 
 
-def _not_trivial(runs: list[_Parsed]) -> Gate:
-    per_boss = {b: [f["tank_loss_pct_s"] for p in runs for f in p.fights
-                    if f.get("boss") == b and f.get("result") == "kill" and "tank_loss_pct_s" in f] for b in BOSSES}
-    if not any(per_boss.values()):
-        return Gate("G6", "no data", "no dojo_brc_fight kill lines")
-    medians = {b: statistics.median(v) for b, v in per_boss.items() if v}
+def _not_trivial(runs: list[_Parsed]):
+    medians = {}
+    for boss in BOSSES:
+        rates = [p.kills[boss]["tank_loss_pct_s"] for p in runs if boss in p.kills]
+        if not rates:
+            return [(None, f"{boss}: no kill lines")]
+        medians[boss] = statistics.median(rates)
     hard = [b for b, m in medians.items() if m >= 2.0]
-    detail = f"{len(hard)} bosses at 2%/s or more (needs 3): " + " ".join(f"{b}={m:.2f}" for b, m in medians.items())
-    return Gate("G6", "pass" if len(hard) >= 3 else "fail", detail)
+    return [(len(hard) >= 3, f"{len(hard)} bosses at 2%/s or more (needs 3): "
+                             + " ".join(f"{b}={m:.2f}" for b, m in medians.items()))]
 
 
-def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
-    return [p for p in runs if p.done.get(boss)]
+def _mechanics(runs: list[_Parsed]):
+    def kills(boss):
+        return [p for p in runs if boss in p.done]
 
-
-def _mechanics(runs: list[_Parsed]) -> Gate:
-    if not any(p.encounter_lines for p in runs) or not any(p.mech for p in runs):
-        return Gate("G7", "no data", "no brc_encounter or dojo_brc_mech lines")
-    romogg, corla = _killed(runs, "romogg"), _killed(runs, "corla")
-    karsh, obsidius = _killed(runs, "karsh"), _killed(runs, "obsidius")
-    chained = [p for p in romogg if p.counter("chain_up") == 1]
-    parts = [
-        _every(chained, lambda p: p.counter("chain_first") == 1, "chains killed first in Rom'ogg kills with a chain"),
-        _ratio_gate(romogg, lambda p: (p.counter("skull_casts") or 0) >= 1 and p.counter("skull_hits") == 0, 0.8,
-                    "Skullcracker cast, nobody hit"),
-        _ratio_gate(corla, lambda p: p.counter("zealots_evolved") == 0, 0.8, "no zealot evolved"),
-        _ratio_gate(corla, lambda p: p.counter("mind_controlled") == 0, 0.9, "nobody mind-controlled"),
-        _every(karsh, lambda p: p.counter("karsh_armour") == 1, "Karsh's armour broken"),
-        _every(obsidius, lambda p: (p.counter("obsidius_69") or 0) >= 1 and (p.counter("obsidius_34") or 0) >= 1,
+    m = lambda p, k: p.mech[k]  # noqa: E731
+    return [
+        _every([p for p in kills("romogg") if m(p, "chain_up") == 1], lambda p: m(p, "chain_first") == 1,
+               "chains killed first in Rom'ogg kills with a chain up"),
+        _ratio(runs, lambda p: "romogg" in p.done and m(p, "skull_casts") >= 1 and m(p, "skull_hits") == 0, 8,
+               "Skullcracker cast, nobody hit"),
+        _ratio(runs, lambda p: "corla" in p.done and m(p, "zealots_evolved") == 0, 8, "no zealot evolved"),
+        _ratio(runs, lambda p: "corla" in p.done and m(p, "mind_controlled") == 0, 9, "nobody mind-controlled"),
+        _every(kills("karsh"), lambda p: m(p, "karsh_armour") >= 1, "Karsh's armour broken"),
+        _every(kills("obsidius"), lambda p: m(p, "obsidius_69") >= 1 and m(p, "obsidius_34") >= 1,
                "both Obsidius transformations"),
-        _ratio_gate(corla, lambda p: (p.counter("dark_command_interrupts") or 0) >= 1, 0.8,
-                    "Dark Command interrupted"),
+        _ratio(runs, lambda p: "corla" in p.done and m(p, "dark_command_interrupts") >= 1, 8,
+               "Dark Command interrupted"),
     ]
-    return Gate("G7", *_verdict(parts))
 
 
-def _stim(stimuli: dict, name: str) -> list[dict]:
-    return parse(stimuli.get(name, []), "dojo_brc_stim")
+def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
+    try:
+        rows = [_typed(raw, STIM[name], f"stimulus {name}") for raw in _raw(stimuli.get(name, []), "dojo_brc_stim")]
+    except Malformed as e:
+        return None, str(e)
+    return (rows, "") if rows else (None, f"no {name} stimulus")
 
 
 def _wipe_restart(stimuli: dict) -> Gate:
     parts = []
     for name in ("wipe", "restart"):
-        found = _stim(stimuli, name)
-        if not found:
-            return Gate("G8", "no data", f"no {name} stimulus")
-        s = found[-1]
-        parts.append((s.get("obsidius_attackable") == 1 and s.get("engaged") == 1,
-                      f"{name}: attackable={s.get('obsidius_attackable')} engaged={s.get('engaged')}"))
-    return Gate("G8", *_verdict(parts))
+        rows, why = _stim(stimuli, name)
+        if rows is None:
+            return Gate("G8", "no data", why)
+        good = sum(1 for s in rows if s["obsidius_attackable"] == 1 and s["engaged"] == 1)
+        parts.append((good == len(rows), f"{name}: attackable and engaged in {good}/{len(rows)}"))
+    return _gate("G8", parts)
 
 
 def _quick_kill(stimuli: dict) -> Gate:
-    found = {s.get("boss"): s for s in _stim(stimuli, "quickkill")}
-    missing = [b for b in BOSSES if b not in found]
+    rows, why = _stim(stimuli, "quickkill")
+    if rows is None:
+        return Gate("G9", "no data", why)
+    missing = [b for b in BOSSES if b not in {s["boss"] for s in rows}]
     if missing:
         return Gate("G9", "no data", f"no quick kill of {', '.join(missing)}")
-    left = {b: found[b].get("auras_left") for b in BOSSES}
-    bad = [b for b, n in left.items() if n != 0]
-    return Gate("G9", "fail" if bad else "pass", " ".join(f"{b}={n}" for b, n in left.items()))
+    left = {b: max(s["auras_left"] for s in rows if s["boss"] == b) for b in BOSSES}
+    return Gate("G9", "fail" if any(left.values()) else "pass",
+                f"{len(rows)} quick kills, most auras left: " + " ".join(f"{b}={n}" for b, n in left.items()))
 
 
 def _xp(stimuli: dict) -> Gate:
-    found = _stim(stimuli, "xp")
-    if not found or not isinstance(found[-1].get("needed"), int) or not found[-1]["needed"]:
-        return Gate("G10", "no data", "no xp stimulus")
-    s = found[-1]
-    gained, needed = int(s.get("gained", 0)), int(s["needed"])
-    ok = 30 * needed <= 100 * gained <= 36 * needed
-    return Gate("G10", "pass" if ok else "fail",
-                f"level {s.get('level')}: {gained}/{needed} = {100 * gained / needed:.1f}% (30-36%)")
+    rows, why = _stim(stimuli, "xp")
+    if rows is None:
+        return Gate("G10", "no data", why)
+    inside = [30 * s["needed"] <= 100 * s["gained"] <= 36 * s["needed"] for s in rows]
+    shares = " ".join(f"{100 * s['gained'] / s['needed']:.3f}%" for s in rows)
+    return Gate("G10", "pass" if all(inside) else "fail", f"{sum(inside)}/{len(rows)} inside 30-36%: {shares}")
 
 
-def _checklist(runs: list[_Parsed], stimuli: dict) -> list[Gate]:
-    with_mech = [p for p in runs if p.mech]
-    gates = []
+def _puppy(stimuli: dict) -> Gate:
+    rows, why = _stim(stimuli, "puppy")
+    if rows is None:
+        return Gate("C8", "no data", why)
+    good = sum(1 for s in rows if s["beauty_out"] == 1 and s["pulls"] == 2)
+    return Gate("C8", "pass" if good == len(rows) else "fail", f"Beauty out after both pulls in {good}/{len(rows)}")
 
-    def gate(name: str, population: list[_Parsed], parts_of) -> None:
-        if not population:
-            gates.append(Gate(name, "no data", "no runs with the data"))
-        else:
-            gates.append(Gate(name, *_verdict(parts_of(population))))
 
-    gate("C1", [p for p in runs if p.cleared], lambda ps: [
-        _every(ps, lambda p: p.counter("raz_area2") == 1, "Raz in area 2 before Obsidius"),
-        _every(ps, lambda p: p.counter("raz_stall_near") == 0, "no stall beside Raz")])
-    karsh = _killed(runs, "karsh")
-    released = sum(int(p.counter("tank_released") or 0) for p in karsh)
-    gate("C2", karsh, lambda ps: [
-        _ratio_gate(ps, lambda p: (p.counter("karsh_stacks_max") or 0) >= 5, 0.8, "5 stacks of 75846"),
-        (True, f"tank released for no free spot {released} times")])
-    gate("C3", [p for p in runs if "obsidius" in p.engaged], lambda ps: [
-        _every(ps, lambda p: isinstance(p.counter("wardens_dead_at_engage"), int)
-               and p.counter("wardens_dead_at_engage") >= 7, "seven wardens dead before Obsidius")])
-    gate("C4", with_mech, lambda ps: [
-        _every(ps, lambda p: not p.counter("beam_left") or (p.counter("beam_return_s_max") or 0) <= 20,
-               "back at the post within 20 s"),
-        (sum(1 for p in ps if (p.counter("zealot_unbeamed_s_max") or 0) > 15) <= 2,
-         f"a zealot unbeamed over 15 s in {sum(1 for p in ps if (p.counter('zealot_unbeamed_s_max') or 0) > 15)}"
-         f"/{len(ps)} runs (max 2)")])
-    gate("C5", with_mech, lambda ps: [
-        _every(ps, lambda p: p.counter("flicker_max_10s") is not None and p.counter("flicker_max_10s") <= 3,
-               "at most 3 Go/Stuck changes in 10 s")])
-    seen: dict[int, set] = {s: set() for s in FLAT_SPELLS}
-    for p in runs:
-        for f in p.flats:
-            if f.get("spell") in seen:
-                seen[f["spell"]].add(f.get("amount"))
-    gates.append(Gate("C6", "report", " ".join(
-        f"{s}=" + (",".join(str(a) for a in sorted(v, key=str)) if v else "none") for s, v in seen.items())))
-    pooled = [p for p in runs if p.pools]
-    if not pooled:
-        gates.append(Gate("C7", "no data", "no dojo_brc_pool lines"))
+def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
+    m = lambda p, k: p.mech[k]  # noqa: E731
+    gates = {}
+    gates["C1"] = _set_gate("C1", runs, ("record", "mech"), lambda rs: [
+        _every([p for p in rs if p.cleared()], lambda p: m(p, "raz_area2") == 1, "Raz in area 2 before Obsidius"),
+        _every([p for p in rs if p.cleared()], lambda p: m(p, "raz_stall_near") == 0, "no stall beside Raz")])
+    gates["C2"] = _set_gate("C2", runs, ("encounter", "mech"), lambda rs: [
+        _ratio(rs, lambda p: "karsh" in p.done and m(p, "karsh_stacks_max") >= 5, 8, "5 stacks of 75846"),
+        (True, f"tank released for no free spot {sum(m(p, 'tank_released') for p in rs)} times")])
+
+    def wardens(rs):
+        without = [i for i, p in enumerate(rs, 1) if "obsidius" not in p.engaged]
+        if without:
+            return [(None, f"run {without[0]}: no Obsidius engage")]
+        return [_every(rs, lambda p: m(p, "wardens_dead_at_engage") >= 7, "seven wardens dead before Obsidius")]
+    gates["C3"] = _set_gate("C3", runs, ("encounter", "mech"), wardens)
+
+    def beams(rs):
+        slow = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") > 15)
+        return [_every(rs, lambda p: m(p, "beam_left") == 0 or m(p, "beam_return_s_max") <= 20,
+                       "back at the post within 20 s"),
+                (slow <= 2, f"a zealot unbeamed over 15 s in {slow}/{len(rs)} runs (max 2)")]
+    gates["C4"] = _set_gate("C4", runs, ("mech",), beams)
+    gates["C5"] = _set_gate("C5", runs, ("mech",), lambda rs: [
+        _every(rs, lambda p: m(p, "flicker_max_10s") <= 3, "at most 3 Go/Stuck changes in 10 s")])
+
+    problem = _problem(runs, SET_82, ("flat",))
+    if problem:
+        gates["C6"] = Gate("C6", "no data", problem)
     else:
-        short = sum(1 for p in pooled if any(x.get("spawned") != x.get("limit") for x in p.pools))
-        rolls: dict = {}
-        for p in pooled:
-            for x in p.pools:
-                rolls.setdefault(x.get("pool"), []).append(str(x.get("entries")))
+        seen: dict[int, set[int]] = {s: set() for s in FLAT_SPELLS}
+        for p in runs:
+            for f in p.flats:
+                if f["spell"] in seen:
+                    seen[f["spell"]].add(f["amount"])
+        gates["C6"] = Gate("C6", "report", " ".join(
+            f"{s}=" + (",".join(str(a) for a in sorted(v)) if v else "none") for s, v in seen.items()))
+
+    def pools(rs):
+        if len({frozenset(p.pools) for p in rs}) != 1:
+            return [(None, "runs report different pools")]
+        short = sum(1 for p in rs if any(x["spawned"] != x["limit"] for x in p.pools.values()))
+        rolls: dict[int, list] = {}
+        for p in rs:
+            for pool, x in p.pools.items():
+                rolls.setdefault(pool, []).append(x["entries"])
         repeats = sum(len(v) - len(set(v)) for v in rolls.values())
-        gates.append(Gate("C7", "fail" if short else "pass",
-                          f"{len(pooled) - short}/{len(pooled)} runs spawn every pool's limit; {len(rolls)} pools, "
-                          f"repeats across runs {repeats}"))
-    puppy = _stim(stimuli, "puppy")
-    if not puppy:
-        gates.append(Gate("C8", "no data", "no puppy stimulus"))
-    else:
-        gates.append(Gate("C8", "pass" if puppy[-1].get("beauty_out") == 1 else "fail",
-                          f"beauty_out={puppy[-1].get('beauty_out')} pulls={puppy[-1].get('pulls')}"))
-    gate("C9", _killed(runs, "corla"), lambda ps: [
-        _every(ps, lambda p: p.counter("beam_on_player") == 1, "the beam on a player in it")])
+        return [(short == 0, f"{len(rs) - short}/{len(rs)} runs spawn every pool's limit; {len(rolls)} pools, "
+                             f"repeats across runs {repeats}")]
+    gates["C7"] = _set_gate("C7", runs, ("pool",), pools)
+    gates["C9"] = _set_gate("C9", runs, ("encounter", "mech"), lambda rs: [
+        _every([p for p in rs if "corla" in p.done], lambda p: m(p, "beam_on_player") >= 1,
+               "the beam on a player in it")])
     return gates
 
 
@@ -354,11 +485,15 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     error and warning lines from the world's start to the first run (None when there is no boot log)."""
     a = [_Parsed.of(r) for r in set_82]
     b = [_Parsed.of(r) for r in set_80]
-    gates = [_load(boot, ids), _clears("G2", a, SET_82, 9), _clears("G3", b, SET_80, 3), _fight_length(a),
-             _deaths(a), _not_trivial(a), _mechanics(a), _wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli)]
-    gates += _checklist(a, stimuli)
-    by_name = {g.name: g for g in gates}
-    return [by_name[n] for n in ORDER]
+    gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
+             "G3": _clears("G3", b, SET_80, CLEARS_80),
+             "G4": _set_gate("G4", a, ("encounter",), _fight_length),
+             "G5": _set_gate("G5", a, ("record", "encounter"), _deaths),
+             "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
+             "G7": _set_gate("G7", a, ("encounter", "mech"), _mechanics),
+             "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
+    gates.update(_checklist(a))
+    return [gates[n] for n in ORDER]
 
 
 def summary(gates: list[Gate]) -> str:
