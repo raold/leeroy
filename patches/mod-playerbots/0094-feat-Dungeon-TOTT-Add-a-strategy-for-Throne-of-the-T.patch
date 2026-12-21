@@ -1,6 +1,6 @@
-From 41e8ea8f370a34a99eb8ac04c83aae048bc6deff Mon Sep 17 00:00:00 2001
+From a1df3ed8c70f8f31c86208b8976d1c331c8d85e7 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 11:09:44 -0500
+Date: Mon, 21 Dec 2026 11:28:45 -0500
 Subject: [PATCH] feat(Dungeon/TOTT): Add a strategy for Throne of the Tides
 
 Throne of the Tides (map 643) is ported from Cataclysm and mod-leeroy
@@ -42,11 +42,11 @@ The pure rules live in TOTTRules.h for the patch tests.
  src/Ai/Dungeon/TOTT/TOTTActions.h             |  85 +++
  src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp       |  69 ++
  src/Ai/Dungeon/TOTT/TOTTMultipliers.h         |  37 ++
- src/Ai/Dungeon/TOTT/TOTTRules.h               | 443 +++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTRules.h               | 435 +++++++++++++
  src/Ai/Dungeon/TOTT/TOTTStrategy.cpp          |  57 ++
  src/Ai/Dungeon/TOTT/TOTTStrategy.h            |  23 +
  src/Ai/Dungeon/TOTT/TOTTTriggerContext.h      |  37 ++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp          | 587 ++++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp          | 595 ++++++++++++++++++
  src/Ai/Dungeon/TOTT/TOTTTriggers.h            | 107 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   1 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
@@ -503,10 +503,10 @@ index 00000000..a6c3d98f
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
 new file mode 100644
-index 00000000..4daebb10
+index 00000000..065e0bcf
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,435 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -588,8 +588,6 @@ index 00000000..4daebb10
 +constexpr float NEPTULON_RETURN = 15.0f;
 +// Phase 3: a bot that cannot reach or see Ozumat walks to this far from Neptulon on Ozumat's side.
 +constexpr float NEPTULON_FRONT = 8.0f;
-+// The core's melee range is never less than this (NOMINAL_MELEE_RANGE).
-+constexpr float MELEE_RANGE_FLOOR = 5.0f;
 +// Farther than this above or below its leader, a bot is on the other floor.
 +constexpr float FLOOR_GAP = 60.0f;
 +constexpr float HALF_TURN = 3.14159265f;
@@ -859,12 +857,6 @@ index 00000000..4daebb10
 +    return {neptulon.x + dx / length * NEPTULON_RETURN, neptulon.y + dy / length * NEPTULON_RETURN, neptulon.z};
 +}
 +
-+// I5: the core's melee range between two units of these combat reaches (Unit::GetMeleeRange), in three dimensions.
-+inline float MeleeRange(float reach, float targetReach)
-+{
-+    return std::max(reach + targetReach + 4.0f / 3.0f, MELEE_RANGE_FLOOR);
-+}
-+
 +// R11 (amended): in phase 3 a melee bot out of Ozumat's reach, or any bot that cannot see him, goes to Neptulon's
 +// Ozumat side first. Melee never path to Ozumat.
 +inline bool GoesToOzumatSide(bool melee, bool inMeleeReach, bool seesHim)
@@ -1087,10 +1079,10 @@ index 00000000..09214343
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 new file mode 100644
-index 00000000..9cbd88b1
+index 00000000..fda983df
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-@@ -0,0 +1,587 @@
+@@ -0,0 +1,595 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1130,7 +1122,7 @@ index 00000000..9cbd88b1
 +float const OZUMAT_RANGE = 200.0f;  // from Neptulon's platform to Ozumat at his window
 +float const MAGMA_SPLASH_FALLBACK = 20.0f;
 +float const ARRIVED = 2.0f;
-+uint32 const RECHECK = 1000;  // ms between searches for a missing Ozumat, and between a bot's sight checks of him
++uint32 const RECHECK = 1000;  // ms between searches for a missing Neptulon or Ozumat, and between sight checks of him
 +
 +TottRules::Point PointOf(WorldObject const* object)
 +{
@@ -1229,11 +1221,18 @@ index 00000000..9cbd88b1
 +    return best;
 +}
 +
-+// m4: Ozumat's guid, kept for each instance once found, and when he was last looked for.
-+struct OzumatSeen
++// m4, N1: a creature of the Ozumat fight, kept by guid for each instance once found, and when it was last looked for.
++struct KeptCreature
 +{
 +    ObjectGuid guid;
 +    uint32 searched = 0;
++};
++
++// The fight's two creatures every bot of an instance asks about each tick.
++struct OzumatFight
++{
++    KeptCreature neptulon;
++    KeptCreature ozumat;
 +};
 +
 +// m4: whether a bot sees Ozumat, as of its last check.
@@ -1245,32 +1244,27 @@ index 00000000..9cbd88b1
 +
 +// The lock guards the maps only: an instance's entry, and a bot's, are read and written from that map's own thread.
 +std::mutex ozumatMutex;
-+std::unordered_map<uint32, OzumatSeen> ozumatByInstance;
++std::unordered_map<uint32, OzumatFight> ozumatFights;
 +std::unordered_map<uint64, OzumatSight> ozumatSight;
 +
-+// Ozumat while he is up, for every bot of the instance from one kept guid. While he is not, or after a wipe despawns
-+// him, the instance looks for him at most once a second.
-+Creature* OzumatOf(Player* bot, Creature* neptulon)
++// The kept creature while it is alive, for every bot of the instance from one guid. While there is none, or after a
++// wipe despawns it, the instance looks within 200 yd of `from` at most once a second.
++Creature* KeptOrFound(Player* bot, KeptCreature& kept, WorldObject* from, uint32 entry)
 +{
-+    OzumatSeen* seen = nullptr;
++    if (!kept.guid.IsEmpty())
 +    {
-+        std::lock_guard lock(ozumatMutex);
-+        seen = &ozumatByInstance[bot->GetInstanceId()];
++        Creature* creature = ObjectAccessor::GetCreature(*bot, kept.guid);
++        if (creature && creature->IsAlive())
++            return creature;
++        kept.guid.Clear();
 +    }
-+    if (!seen->guid.IsEmpty())
-+    {
-+        Creature* ozumat = ObjectAccessor::GetCreature(*bot, seen->guid);
-+        if (ozumat && ozumat->IsAlive())
-+            return ozumat;
-+        seen->guid.Clear();
-+    }
-+    if (GetMSTimeDiffToNow(seen->searched) < RECHECK)
++    if (GetMSTimeDiffToNow(kept.searched) < RECHECK)
 +        return nullptr;
-+    seen->searched = getMSTime();
-+    Creature* ozumat = neptulon->FindNearestCreature(NPC_OZUMAT, OZUMAT_RANGE);
-+    if (ozumat)
-+        seen->guid = ozumat->GetGUID();
-+    return ozumat;
++    kept.searched = getMSTime();
++    Creature* creature = from->FindNearestCreature(entry, OZUMAT_RANGE);
++    if (creature)
++        kept.guid = creature->GetGUID();
++    return creature;
 +}
 +
 +// Whether the bot sees Ozumat: one raycast a second at most, whichever rule asks.
@@ -1298,10 +1292,16 @@ index 00000000..9cbd88b1
 +    InstanceScript* instance = bot->GetInstanceScript();
 +    if (!instance || instance->GetBossState(DATA_TOTT_OZUMAT) != IN_PROGRESS)
 +        return nullptr;
-+    Creature* neptulon = bot->FindNearestCreature(NPC_TOTT_NEPTULON, OZUMAT_RANGE);
-+    if (!neptulon)
++    OzumatFight* fight = nullptr;
++    {
++        std::lock_guard lock(ozumatMutex);
++        fight = &ozumatFights[bot->GetInstanceId()];
++    }
++    // A bot more than 200 yd from Neptulon is not in his fight, as when each bot looked for him itself.
++    Creature* neptulon = KeptOrFound(bot, fight->neptulon, bot, NPC_TOTT_NEPTULON);
++    if (!neptulon || !bot->IsWithinDistInMap(neptulon, OZUMAT_RANGE))
 +        return nullptr;
-+    ozumat = OzumatOf(bot, neptulon);
++    ozumat = KeptOrFound(bot, fight->ozumat, neptulon, NPC_OZUMAT);
 +    phase = TottRules::PhaseOf(ozumat != nullptr, ozumat && !ozumat->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE));
 +    return neptulon;
 +}
