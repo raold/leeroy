@@ -142,7 +142,7 @@ class FakeMindTest(unittest.TestCase):
         lay = self.s.load(ports__leeroy=13444)
         no_leeroy = self.s.load()
         with mock.patch.object(fakemind.socket, "create_connection", side_effect=AssertionError("dialled")):
-            for port in (7878, 3306, 8085):
+            for port in (7878, 7879, 7880, 7881, 3306, 8085):
                 with self.subTest(port=port):
                     lay.ports["leeroy"] = port
                     with self.assertRaisesRegex(fakemind.FakeMindError, "live port"):

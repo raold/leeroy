@@ -644,7 +644,7 @@ class PreflightTest(unittest.TestCase):
         leeroy = self.train_configs / "modules" / "mod_leeroy.conf"
         live = self.live_configs / "modules" / "mod_leeroy.conf"
         free = free_ports(1)[0]
-        stim = {**self.layout, "rules_overlay": "brc-foundation-stim"}
+        stim = {**self.changed(ports__leeroy=free), "rules_overlay": "brc-foundation-stim"}
 
         def trained(enable="1", owner="1001", guild="42"):
             return (f"Leeroy.Enable = {enable}\nLeeroy.HumanGuid = {owner}\nLeeroy.GuildId = {guild}\n"
@@ -666,7 +666,8 @@ class PreflightTest(unittest.TestCase):
                 self.assertEqual(identity(report), [], output)
             for layout, text, words in ((stim, trained(owner="2002"), "live install's Leeroy.HumanGuid"),
                                         (stim, trained(guild="9"), "live install's Leeroy.GuildId"),
-                                        (self.layout, trained(owner="2002"), "live install's Leeroy.HumanGuid"),
+                                        (self.changed(ports__leeroy=free), trained(owner="2002"),
+                                         "live install's Leeroy.HumanGuid"),
                                         (stim, trained(owner="0"), "Leeroy.HumanGuid is not filled"),
                                         (stim, trained(enable="true"), "Leeroy.Enable")):
                 with self.subTest(text=text, overlay=layout.get("rules_overlay")), self.with_file(leeroy, text):
@@ -849,22 +850,31 @@ class PreflightTest(unittest.TestCase):
         self.assert_no_secrets("".join(outputs))
 
     def test_a_training_guild_bridge_left_on_stays_off_live_ports(self):
-        """mod-leeroy's compiled defaults put its guild bridge on 127.0.0.1:7878, the live bridge's port."""
+        """mod-leeroy's compiled defaults put its guild bridge on 127.0.0.1:7878, the live bridge's port. Left on, it
+        listens on 127.0.0.1 and the layout's own ports.leeroy, nowhere else."""
         path = self.train_configs / "modules" / "mod_leeroy.conf"
-        free = free_ports(1)[0]
+        free, other = free_ports(2)
+        own = self.changed(ports__leeroy=free)
+
+        def on(host, port):
+            return f"Leeroy.Enable = 1\nLeeroy.Bridge.Host = {host}\nLeeroy.Bridge.Port = {port}\n"
+
         cases = [
-            ("Leeroy.Enable = 1\n", "FAIL", "production port"),
-            ("Leeroy.Enable = 1\nLeeroy.Bridge.Port = 8085\n", "FAIL", "production port"),
-            ("Leeroy.Enable = 1\nLeeroy.Bridge.Host = 192.0.2.1\n" f"Leeroy.Bridge.Port = {free}\n", "FAIL",
-             "not loopback"),
-            ("Leeroy.HumanGuid = 0\n", "FAIL", "production port"),   # Enable left to its default, on
-            ("Leeroy.Enable = 1\nLeeroy.Bridge.Host = 127.0.0.1\n" f"Leeroy.Bridge.Port = {free}\n", "ok",
-             f"127.0.0.1:{free}"),
-            ("Leeroy.Enable = 0\n", None, None),
+            ("Leeroy.Enable = 1\n", own, "FAIL", "production port"),
+            ("Leeroy.Enable = 1\nLeeroy.Bridge.Port = 8085\n", own, "FAIL", "production port"),
+            (on("192.0.2.1", free), own, "FAIL", "not 127.0.0.1"),
+            (on("localhost", free), own, "FAIL", "not 127.0.0.1"),
+            (on("::1", free), own, "FAIL", "not 127.0.0.1"),
+            (on("127.0.0.2", free), own, "FAIL", "not 127.0.0.1"),
+            (on("127.0.0.1", other), own, "FAIL", f"not the layout's leeroy port {free}"),
+            (on("127.0.0.1", free), self.layout, "FAIL", "no leeroy port"),
+            ("Leeroy.HumanGuid = 0\n", own, "FAIL", "production port"),   # Enable left to its default, on
+            (on("127.0.0.1", free), own, "ok", f"127.0.0.1:{free}"),
+            ("Leeroy.Enable = 0\n", self.layout, None, None),
         ]
-        for text, status, expected in cases:
-            with self.subTest(text=text), self.with_file(path, text):
-                code, report, output = self.run_preflight(self.layout)
+        for text, layout, status, expected in cases:
+            with self.subTest(text=text, leeroy=layout["ports"].get("leeroy")), self.with_file(path, text):
+                code, report, output = self.run_preflight(layout)
                 found = [c for c in report["checks"] if c["check"] == "config Leeroy.Bridge"]
                 if status is None:
                     self.assertEqual(found, [])
@@ -878,6 +888,13 @@ class PreflightTest(unittest.TestCase):
         code, report, _ = self.run_preflight(self.changed(ports__world=8085))
         self.assertEqual(code, 1)
         self.assertIn("production port", self.failures(report)["port world"])
+
+    def test_the_mind_voice_and_console_ports_are_production_even_when_unlisted(self):
+        for port in (7879, 7880, 7881):   # the test layout's production ports name none of them
+            with self.subTest(port=port):
+                code, report, output = self.run_preflight(self.changed(ports__leeroy=port))
+                self.assertEqual(code, 1, output)
+                self.assertIn("production port", self.failures(report)["port leeroy"], output)
         code, report, _ = self.run_preflight(self.changed(ports__dojo_host="0.0.0.0"))
         self.assertIn("not a loopback", self.failures(report)["port dojo_host"])
 

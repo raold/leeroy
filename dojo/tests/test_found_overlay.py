@@ -190,6 +190,11 @@ class BridgeGuardTest(unittest.TestCase):
                          {"Leeroy.Bridge.Host": "0.0.0.0"}):
                 with self.subTest(edit=edit):
                     self.assertIsNotNone(provision.bridge_refusal(lay, {**on, **edit}))
+            for port in (7879, 7880, 7881):   # live even where the layout's production ports leave them out
+                with self.subTest(port=port):
+                    lay.ports["leeroy"] = port
+                    self.assertIsNotNone(provision.bridge_refusal(lay, {**on, "Leeroy.Bridge.Port": str(port)}))
+            lay.ports["leeroy"] = 13444
             self.assertIsNotNone(provision.bridge_refusal(s.load(), on))
         finally:
             s.close()
