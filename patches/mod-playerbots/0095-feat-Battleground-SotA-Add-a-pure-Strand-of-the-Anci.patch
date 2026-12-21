@@ -1,7 +1,7 @@
-From 2716eab75fce522b72760302afb3476ac10008dc Mon Sep 17 00:00:00 2001
+From a4e3b74f52b799555a828d15301922ef2829caab Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
-Subject: [PATCH 72/73] feat(Battleground/SotA): Add a pure Strand of the
+Subject: [PATCH 95/96] feat(Battleground/SotA): Add a pure Strand of the
  Ancients planner
 
 Bots in Strand of the Ancients stood at their spawn, because
@@ -31,6 +31,9 @@ Steady keeps an order across re-plans unless it really changed, and
 KeepsAboard decides when a bot belongs on its boat.
 
 Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
+
+mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
+is taken from it.
 ---
  src/Ai/Base/Sota/SotaPlan.cpp | 2423 +++++++++++++++++++++++++++++++++
  src/Ai/Base/Sota/SotaPlan.h   |  642 +++++++++

@@ -49,7 +49,7 @@
 #include <string_view>
 #include <vector>
 
-// The SotA planner (playerbots 0072-0073) is not in every dojo instance's playerbots tree (ruling F3). Without it the
+// The SotA planner (playerbots 0095-0096) is not in every dojo instance's playerbots tree (ruling F3). Without it the
 // trial refuses to start; the probe and the region receipt read it, the observer's own fields do not.
 #if __has_include("SotaPlan.h")
 #include "SotaPlan.h"

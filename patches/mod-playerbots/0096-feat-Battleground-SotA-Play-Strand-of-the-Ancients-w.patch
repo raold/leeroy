@@ -1,7 +1,7 @@
-From e77709197ade1c37a48912ba1bb10c28dafc52e4 Mon Sep 17 00:00:00 2001
+From ca82cfa90e6d3a43aa5ebaf289648bfb4fc20d6b Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:15 -0500
-Subject: [PATCH 73/73] feat(Battleground/SotA): Play Strand of the Ancients
+Subject: [PATCH 96/96] feat(Battleground/SotA): Play Strand of the Ancients
  with the planner
 
 The strand strategy plays Strand of the Ancients with the planner, in
@@ -42,6 +42,9 @@ Strand of the Ancients gets neither the strand nor the battleground
 strategy, and bots keep the stock behaviour.
 
 Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit 5138b560e4) and Christopher Weeter (github.com/Weetermachine, bot-tactics-upstream BGStrand.cpp @ b82e0365c4), GPL-2.0-or-later.
+
+mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
+is taken from it.
 ---
  conf/playerbots.conf.dist                     |   8 +
  src/Ai/Base/Actions/BattleGroundTactics.cpp   |   2 +
@@ -1824,10 +1827,10 @@ index 00000000..4d3cadaf
 +
 +#endif
 diff --git a/src/Bot/Engine/BuildSharedActionContexts.cpp b/src/Bot/Engine/BuildSharedActionContexts.cpp
-index 9b8c1c25..e9cbc21f 100644
+index b1474b04..481e4e79 100644
 --- a/src/Bot/Engine/BuildSharedActionContexts.cpp
 +++ b/src/Bot/Engine/BuildSharedActionContexts.cpp
-@@ -25,6 +25,7 @@
+@@ -26,6 +26,7 @@
  #include "RaidTocStrategy.h"
  #include "SSCActionContext.h"
  #include "SWPActionContext.h"
@@ -1835,7 +1838,7 @@ index 9b8c1c25..e9cbc21f 100644
  #include "TKActionContext.h"
  #include "TbcDungeonActionContext.h"
  #include "UldActionContext.h"
-@@ -38,6 +39,7 @@ void AiObjectContext::BuildSharedActionContexts(
+@@ -39,6 +40,7 @@ void AiObjectContext::BuildSharedActionContexts(
      SharedNamedObjectContextList<Action>& actionContexts)
  {
      actionContexts.Add(new ActionContext());
@@ -1862,10 +1865,10 @@ index d1d4b23d..d2fc34fd 100644
      strategyContexts.Add(new AssistStrategyContext());
      strategyContexts.Add(new QuestStrategyContext());
 diff --git a/src/Bot/Engine/BuildSharedTriggerContexts.cpp b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
-index 5554862f..54df797b 100644
+index 28488813..51eca6fc 100644
 --- a/src/Bot/Engine/BuildSharedTriggerContexts.cpp
 +++ b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
-@@ -24,6 +24,7 @@
+@@ -25,6 +25,7 @@
  #include "RaidTocStrategy.h"
  #include "SSCTriggerContext.h"
  #include "SWPTriggerContext.h"
@@ -1873,7 +1876,7 @@ index 5554862f..54df797b 100644
  #include "TKTriggerContext.h"
  #include "TbcDungeonTriggerContext.h"
  #include "TriggerContext.h"
-@@ -38,6 +39,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
+@@ -39,6 +40,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
      SharedNamedObjectContextList<Trigger>& triggerContexts)
  {
      triggerContexts.Add(new TriggerContext());
@@ -1926,7 +1929,7 @@ index 1f66ef29..d640104e 100644
          {
              nonCombatEngine->addStrategy("arena", false);
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index eeb25272..4ba7b49a 100644
+index 2b8327ff..5e036777 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
 @@ -49,6 +49,7 @@

@@ -346,7 +346,7 @@ boarding and combat retain the same cadence and effect requirements.
 ### Strand of the Ancients
 
 `realm --layout <layout> sota-acceptance [--size 7|15] [--matches N] [--no-negative] [--no-ab-baseline] [--probe]`
-judges the Strand of the Ancients tactics (playerbots patches 0072-0073) in a real battleground on the
+judges the Strand of the Ancients tactics (playerbots patches 0095-0096) in a real battleground on the
 OfflineAcceptance build. mod-dojo's `dojo sota` trial (`DojoSota.cpp`) owns 30 synthetic characters on
 `RNDBOTDOJO`, `Sotala`..`Sotalo` and `Sotaha`..`Sotaho`, a fixed class and spec per slot rolled at item level 245
 by the dojo's own factory. `dojo sota prepare` makes them once. The stopped realm is then checkpointed under

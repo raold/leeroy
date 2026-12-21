@@ -464,13 +464,13 @@ output in `patches/`:
   queue. About 200 piled up at the Storm Peaks' Foot Steppes graveyard. Now
   only a fight with mobs pauses the clock; a trip caught in a PvP loop
   teleports to its destination as it did before #3032.
-- **Bots play Strand of the Ancients** (playerbots patches 0072-0073): bots
+- **Bots play Strand of the Ancients** (playerbots patches 0095-0096): bots
   used to stand at their spawn. Now attackers land, drive demolishers at the
   next gate they can reach, take the banners and open the relic; defenders man
   the cannons of the attacked gates, hunt demolishers and fall back gate by
-  gate; roles swap with the round. A pure planner (0072, unit tested in
+  gate; roles swap with the round. A pure planner (0095, unit tested in
   `patches/mod-playerbots/tests`) gives each bot one order, and the `strand`
-  strategy (0073) carries it out without walking through a gate that still
+  strategy (0096) carries it out without walking through a gate that still
   stands. Bots plan their own match: nothing forms around a real player, and
   none takes a demolisher or cannon he sits in or stands by. Random bots get
   no auto-join setting for it. `Playerbots.SotaTactics = 0` restores the stock
