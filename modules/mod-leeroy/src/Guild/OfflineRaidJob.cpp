@@ -153,7 +153,7 @@ struct Member
     uint32 strayReturns = 0;
     bool strayExhausted = false;
     bool entryHeld = false;              // its AI is held where it stands until it is sent (KeepEntryHolds)
-    std::optional<uint32> lostSince;     // the stage time it first failed the ownership proof (LostFor)
+    std::optional<uint32> lostSince{};   // the stage time it first failed the ownership proof (LostFor)
     OfflineRecall recall{};
 };
 
