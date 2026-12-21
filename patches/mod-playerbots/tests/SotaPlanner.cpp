@@ -4363,10 +4363,11 @@ void TestSwitch()
         Check(!TacticsOn(invalid), "switch: an unrecognised value switches SotA tactics off");
 }
 
-// PM ruling R-d (2026-12-21): a bot whose master is a real player (Member::led) follows him. It gets no order, takes no
-// role and is never ranked. Leading comes from the master, not the group: in a battleground the core puts a whole side
-// in one raid, so a random bot in that raid with no human master keeps its order (SotaWorld::ReadMember sets led from
-// the master; a CMake guard pins that it reads no group).
+// PM ruling R-d (2026-12-21, amended by review round 1, I-1): a bot whose master is a real player in the match
+// (Sota::Led) follows him. It takes no role and is never ranked; an attacker first does its boat work until it is
+// ashore, and a seated one leaves the seat (M-5). Leading comes from the master, not the group: in a battleground the
+// core puts a whole side in one raid, so a random bot in that raid with no human master keeps its order
+// (SotaWorld::ReadMember reports the master; a CMake guard pins that it reads no group).
 void TestLed()
 {
     // His bot follows him with no order, and the rest are ranked as if it were not there.

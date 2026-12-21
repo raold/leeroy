@@ -1,4 +1,4 @@
-From 37641920e33002d7aeb04cc1dac75f4c8ad3041e Mon Sep 17 00:00:00 2001
+From bbbd6d6b99e1898c772cbf3358203ce53bd27607 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:15 -0500
 Subject: [PATCH 96/96] feat(Battleground/SotA): Play Strand of the Ancients
@@ -66,8 +66,8 @@ is taken from it.
  src/Ai/Base/Sota/SotaValueContext.h           |  27 +
  src/Ai/Base/Sota/SotaValues.cpp               |  47 ++
  src/Ai/Base/Sota/SotaValues.h                 |  46 ++
- src/Ai/Base/Sota/SotaWorld.cpp                | 394 +++++++++++
- src/Ai/Base/Sota/SotaWorld.h                  |  44 ++
+ src/Ai/Base/Sota/SotaWorld.cpp                | 404 +++++++++++
+ src/Ai/Base/Sota/SotaWorld.h                  |  47 ++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  .../Engine/BuildSharedStrategyContexts.cpp    |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
@@ -76,7 +76,8 @@ is taken from it.
  src/Bot/PlayerbotAI.cpp                       |   3 +
  src/PlayerbotAIConfig.cpp                     |   3 +
  src/PlayerbotAIConfig.h                       |   1 +
- 24 files changed, 1679 insertions(+)
+ src/Script/Playerbots.cpp                     |   5 +
+ 25 files changed, 1697 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaActionContext.h
  create mode 100644 src/Ai/Base/Sota/SotaActions.cpp
  create mode 100644 src/Ai/Base/Sota/SotaActions.h
@@ -978,7 +979,7 @@ index 00000000..d56367e1
 +#endif
 diff --git a/src/Ai/Base/Sota/SotaStrategy.cpp b/src/Ai/Base/Sota/SotaStrategy.cpp
 new file mode 100644
-index 00000000..9c7da367
+index 00000000..f205d3a8
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaStrategy.cpp
 @@ -0,0 +1,69 @@
@@ -1039,8 +1040,8 @@ index 00000000..9c7da367
 +    triggers.push_back(new TriggerNode("sota order board", {NextAction("sota board", ACTION_MOVE + 6.0f)}));
 +    triggers.push_back(new TriggerNode("sota order hunt", {NextAction("sota hunt", ACTION_MOVE + 4.0f)}));
 +    triggers.push_back(new TriggerNode("sota order crew", {NextAction("sota crew", ACTION_MOVE + 4.0f)}));
-+    // PM ruling R-d: a bot whose master is a real player follows him with the stock follow action, at the stock follow
-+    // strategy's relevance; it has no order.
++    // PM ruling R-d: a bot whose master is a real player in the match follows him with the stock follow action, at the
++    // stock follow strategy's relevance, once it is ashore and out of any seat; it has no order then.
 +    triggers.push_back(new TriggerNode("sota order follow", {NextAction("follow", 1.0f)}));
 +    triggers.push_back(new TriggerNode(
 +        "in vehicle", {NextAction("hurl boulder", ACTION_MOVE + 9.0f), NextAction("ram", ACTION_MOVE + 9.0f),
@@ -1408,10 +1409,10 @@ index 00000000..dbfa6e20
 +#endif
 diff --git a/src/Ai/Base/Sota/SotaWorld.cpp b/src/Ai/Base/Sota/SotaWorld.cpp
 new file mode 100644
-index 00000000..ad2f8864
+index 00000000..9c3130e9
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaWorld.cpp
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,404 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1598,8 +1599,12 @@ index 00000000..ad2f8864
 +    PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
 +    m.bot = botAI && !IsSelfBot(player);
 +    m.alive = player->IsAlive();
++    // The movement group's own commands (StrategyContext: stay, follow, guard, runaway) win over every SotA order and
++    // the SotA follow: strand never queues a move against them.
 +    m.commanded = botAI && (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) ||
-+                            botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT));
++                            botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) ||
++                            botAI->HasStrategy("guard", BOT_STATE_NON_COMBAT) ||
++                            botAI->HasStrategy("runaway", BOT_STATE_NON_COMBAT));
 +    // PM ruling R-d: led by its master, never by its group. The core puts a whole side in one battleground raid, and a
 +    // random bot there has no master. The planner checks that he is in this match (Sota::Led).
 +    m.master = botAI && botAI->HasGameClientMaster() ? botAI->GetMaster()->GetGUID().GetRawValue() : 0;
@@ -1694,6 +1699,12 @@ index 00000000..ad2f8864
 +
 +namespace SotaWorld
 +{
++void Forget(std::uint32_t instance)
++{
++    std::lock_guard<std::mutex> guard(cacheLock);
++    cache.erase(instance);
++}
++
 +std::shared_ptr<Sota::Snapshot const> Get(Battleground* bg)
 +{
 +    if (!IsSota(bg))
@@ -1808,10 +1819,10 @@ index 00000000..ad2f8864
 +}  // namespace SotaWorld
 diff --git a/src/Ai/Base/Sota/SotaWorld.h b/src/Ai/Base/Sota/SotaWorld.h
 new file mode 100644
-index 00000000..4d3cadaf
+index 00000000..a5853aaa
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaWorld.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,47 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1838,6 +1849,9 @@ index 00000000..4d3cadaf
 +{
 +// Rebuilt when older than 1000 ms. Call it on bg's map thread.
 +std::shared_ptr<Sota::Snapshot const> Get(Battleground* bg);
++// Drops the instance's snapshot, tracker and counters; the battleground's destroy hook calls it. A snapshot a bot
++// still holds lives on in its shared_ptr.
++void Forget(std::uint32_t instance);
 +// The bot's battleground while the bot stands on its map, else nullptr: GetBattleground() is set before the far
 +// teleport, and an order is cached for a second, so an action checks this before any other call here.
 +Battleground* BattlegroundOf(Player* bot);
@@ -2012,3 +2026,26 @@ index 18a4c25a..6591a0e9 100644
  
      bool RandomBotsWalkingRPG;
      bool RandomBotsWalkingRPGInDoors;
+diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
+index 5023e268..2937aa01 100644
+--- a/src/Script/Playerbots.cpp
++++ b/src/Script/Playerbots.cpp
+@@ -32,6 +32,7 @@
+ #include "ScriptMgr.h"
+ #include "ServerScript.h"
+ #include "SessionScript.h"
++#include "SotaWorld.h"
+ #include "WorldScript.h"
+ #include "YoggBrainActions.h"
+ #include "cmath"
+@@ -591,6 +592,10 @@ class PlayerBotsBGScript : public BGScript
+ public:
+     PlayerBotsBGScript() : BGScript("PlayerBotsBGScript") {}
+ 
++    // The SotA cache entry goes with its battleground. Not at the end: the bots stay for the leave window, and their
++    // next lookup would make a fresh entry with zeroed counters and log a second end line.
++    void OnBattlegroundDestroy(Battleground* bg) override { SotaWorld::Forget(bg->GetInstanceID()); }
++
+     void OnBattlegroundStart(Battleground* bg) override
+     {
+         BGStrategyData data;

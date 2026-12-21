@@ -1,4 +1,4 @@
-From 97d8055801ac130978d941f91584e164e1ae7e98 Mon Sep 17 00:00:00 2001
+From 4a549231c869cdf6f3c99946d172dd7e6c2d7c9a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 95/96] feat(Battleground/SotA): Add a pure Strand of the
@@ -38,18 +38,18 @@ Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit
 mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
 is taken from it.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2429 +++++++++++++++++++++++++++++++++
- src/Ai/Base/Sota/SotaPlan.h   |  650 +++++++++
- 2 files changed, 3079 insertions(+)
+ src/Ai/Base/Sota/SotaPlan.cpp | 2446 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.h   |  651 +++++++++
+ 2 files changed, 3097 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..a6af60fc
+index 00000000..c20846e4
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2429 @@
+@@ -0,0 +1,2446 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -901,7 +901,9 @@ index 00000000..a6af60fc
 +}
 +}  // namespace
 +
-+bool Led(Snapshot const&, Member const& m) { return m.master != 0; }
++// The snapshot holds only the players in the world on the battleground's map, so a master who left the match or
++// logged out is not found, and his bot plays its role (review round 1, M-2).
++bool Led(Snapshot const& s, Member const& m) { return m.master != 0 && FindMember(s, m.master) != nullptr; }
 +bool Directed(Snapshot const& s, Member const& m) { return m.commanded || Led(s, m); }
 +
 +std::vector<std::int8_t> AssignDemolishers(Snapshot const& s, std::vector<Pick> const& drivers)
@@ -1729,13 +1731,28 @@ index 00000000..a6af60fc
 +        return o;
 +    }
 +    Member const* m = FindMember(s, self);
-+    // PM ruling R-d: a living bot whose master is a real player follows him in every phase; its own stay or follow
-+    // command wins.
-+    o.follow = m && m->bot && m->alive && Led(s, *m) && !m->commanded;
++    // PM ruling R-d: a living bot whose master is a real player in this match follows him in every phase, and is never
++    // ranked or given a role; its own movement command (stay, follow, guard, runaway) wins.
++    bool const led = m && m->bot && m->alive && !m->commanded && Led(s, *m);
++    o.follow = led;
 +    if (s.attackers == Side::None || s.phase == Phase::Ended)
 +        return o;
-+    if (!m || !m->bot || !m->alive || Directed(s, *m))
++    if (!m || !m->bot || !m->alive || m->commanded)
 +        return o;
++    if (led)
++    {
++        // R-d as amended (review round 1, I-1): an attacker does its boat work until it is ashore, with the R11 hold and
++        // the R9 teleport, then follows. The core seats joining attackers on alternate boats about 1810 yd apart.
++        if (m->side == s.attackers && Land(s, *m, o))
++            o.follow = false;
++        // M-5: a seat keeps its bot in combat, and the follow trigger waits for combat to end.
++        else if (m->seat != Seat::None)
++        {
++            o.act = Act::Leave;
++            o.follow = false;
++        }
++        return o;
++    }
 +    if (m->side == s.attackers)
 +        PlanAttacker(s, *m, o);
 +    else if (m->side == OtherSide(s.attackers))
@@ -2481,10 +2498,10 @@ index 00000000..a6af60fc
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..3de134a8
+index 00000000..3ad23dae
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
-@@ -0,0 +1,650 @@
+@@ -0,0 +1,651 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -2667,7 +2684,7 @@ index 00000000..3de134a8
 +    Kind kind = Kind::Melee;
 +    bool bot = false;
 +    bool alive = false;
-+    bool commanded = false;
++    bool commanded = false;    // told to stay, follow, guard or run away: the movement group's commands
 +    std::uint64_t master = 0;  // its game-client master (a real player or a self bot); 0 for none
 +    Vec3 pos;
 +    Seat seat = Seat::None;
@@ -3067,9 +3084,10 @@ index 00000000..3de134a8
 +
 +// UpdateAI's 1 s transport check re-attaches a bot to any hull under it, and detaches one that left it. It must leave
 +// alone only a bot this executor holds: aboard a SotA boat (transportEntry, 0 for none) within BoatBoardRange of it
-+// while its order is boat work (Ride, BoardBoat, JumpAshore, TeleportAshore), or jumping. A Directed bot (no order),
-+// a defender a hull ray caught and a bot walked far off are checked as stock, and so is everyone while the switch is
-+// off or the bot has no strand (ruling F4).
++// while its order is boat work (Ride, BoardBoat, JumpAshore, TeleportAshore), or jumping. A led attacker gets boat work
++// until it is ashore (R-d, amended). A bot with none (commanded, or led and ashore), a defender a hull ray caught and
++// a bot walked far off are checked as stock, and so is everyone while the switch is off or the bot has no strand
++// (ruling F4).
 +bool KeepsAboard(bool tacticsOn, bool strand, Act act, std::uint32_t transportEntry, float fromBoat, bool jumping);
 +// The core's late-joiner spot, spread 3 yd by guid: where every teleport ashore lands (ruling R9).
 +Vec3 LateJoinSpot(std::uint64_t guid);
