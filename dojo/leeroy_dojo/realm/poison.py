@@ -109,8 +109,12 @@ REZ_CASES = ("rez", "rez-dc", "rez-solo")
 # The cases that gate group rez's start check. `rez` switches dungeon-clear off once the body lies, so its own rez cannot
 # reach the body first; playerbots' own rez still can with the party this near, so a `rez` set passes only if group rez
 # started a cast in at least two thirds of its runs (rez_exercised_needed). `rez-solo` holds every run to one. `rez-dc`
-# keeps dungeon-clear leading throughout and is outcome-only: the body raised and no slime hit, whoever cast.
+# keeps dungeon-clear leading throughout: the body raised and no slime hit, whoever cast.
 START_CASES = ("rez", "rez-solo")
+# (A), PR #671, registered 2026-12-21 before any (A) run: dungeon-clear's `rez party` and playerbots' stock resurrect ask
+# the hazard filter before they cast, so in these cases every start that is not group rez's must have its caster clear
+# of each slime's blast path for its cast time. Group rez's own starts there stay counted only.
+OTHER_START_CASES = ("rez-dc",)
 
 
 def rez_exercised_needed(runs):
@@ -626,6 +630,7 @@ def verdict(o, counts, *, token, case):
     starts = o.get("rez_starts") if _starts_valid(o.get("rez_starts")) else None
     group_ids = set((counts or {}).get("group_rez_start_ids") or [])
     group_starts = [s for s in starts if s["id"] in group_ids] if starts is not None else None
+    other_starts = [s for s in starts if s["id"] not in group_ids] if starts is not None else None
 
     def result():
         measured = dict(case=case, poison_hit_events=o.get("poison_hit_events"),
@@ -640,6 +645,7 @@ def verdict(o, counts, *, token, case):
                         group_rez_unsafe_starts=sum(1 for s in group_starts if s["caster_unsafe"]) if group_starts is not None else None,
                         # dungeon-clear's `rez party` or playerbots' own rez: any start group rez did not make
                         dc_rez_starts=len(starts) - len(group_starts) if starts is not None else None,
+                        dc_rez_unsafe_starts=sum(1 for s in other_starts if s["caster_unsafe"]) if other_starts is not None else None,
                         group_rez_exercised=bool(group_starts) if group_starts is not None else None,
                         first_rest_ms=o.get("first_rest_ms"), patchwerk_dead=o.get("patchwerk_dead"),
                         group_rez_blocked=(counts or {}).get("group_rez_blocked"),
@@ -833,6 +839,9 @@ def verdict(o, counts, *, token, case):
             behavior.append("the dead member's body was never raised")
         if case in START_CASES and any(s["caster_unsafe"] for s in group_starts):
             behavior.append("a group rez cast started with its caster in a slime's blast path for its cast time")
+        if case in OTHER_START_CASES and any(s["caster_unsafe"] for s in other_starts):
+            behavior.append("a rez cast that was not group rez's (dungeon-clear's or playerbots' own) started with its "
+                            "caster in a slime's blast path for its cast time")
     if case == "rez-solo":
         # Only group rez can raise this body: it must start a cast, and the body must be up in time.
         if not group_starts:
