@@ -382,6 +382,13 @@ class OzumatReachTest(unittest.TestCase):
         runs = [run(**none_left), run(mech={"p3_dealers_hit": 2})] + [run() for _ in range(8)]
         self.assertEqual(verdict("G12", set_82=runs), "fail")
 
+    def test_a_kill_with_no_dealer_left_still_fails_a_phase_three_past_90_seconds(self):
+        """Its time is read though its reach is not (review r1 (g)); it is still no miss toward O2 (b)."""
+        slow = {"mech": {"p3_dealers": 0, "p3_dealers_hit": 0, "p3_ms": 90001}}
+        g = gates(mixed(slow, 3))["G12"]
+        self.assertEqual(g.verdict, "fail")
+        self.assertNotIn("O2", g.detail)
+
     def test_g12_needs_the_kill_lines_its_readings_come_with(self):
         log = [line for line in lines() if not line.startswith(("dojo_tott_fight boss=ozumat ", "dojo_tott_neptulon "))]
         g = gates([run(log=log)] + [run() for _ in range(9)])["G12"]
