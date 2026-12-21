@@ -131,9 +131,9 @@ list(LENGTH config_reads config_read_count)
 set(config_read "\n *SotaTactics = Sota::TacticsOn\\(sConfigMgr->GetOption<std::string>\\(")
 string(APPEND config_read "\"Playerbots\\.SotaTactics\", \"1\"\\)\\);")
 if(NOT config_text MATCHES "${config_read}" OR NOT config_read_count EQUAL 1)
-    message(FATAL_ERROR "sota_switch_invalid_off: PlayerbotAIConfig::Initialize must read Playerbots.SotaTactics once, "
-                        "as SotaTactics = Sota::TacticsOn(sConfigMgr->GetOption<std::string>(\"Playerbots.SotaTactics\", "
-                        "\"1\"));")
+    message(SEND_ERROR "sota_switch_invalid_off: PlayerbotAIConfig::Initialize must read Playerbots.SotaTactics once, "
+                       "as SotaTactics = Sota::TacticsOn(sConfigMgr->GetOption<std::string>(\"Playerbots.SotaTactics\", "
+                       "\"1\"));")
 endif()
 # Patch 0096: SotA bots get battleground + strand (Random BG resolved first), behind Playerbots.SotaTactics.
 set(ai_factory "${PLAYERBOTS_SOURCE}/src/Bot/Factory/AiFactory.cpp")
@@ -154,9 +154,9 @@ foreach(engine combat non_combat)
     list(LENGTH gated_tests gated_count)
     if(NOT body MATCHES "\n *if \\(${sota_switch}\\)[ \n]*[A-Za-z]+->addStrateg[A-Za-z]*\\([^;]*\"strand\"[^;]*\\);"
        OR NOT strand_count EQUAL 1 OR NOT sa_count EQUAL gated_count)
-        message(FATAL_ERROR "sota_switch_gates_both_engines: the ${engine} engine must add strand once, directly under "
-                            "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics), and test SotA nowhere "
-                            "else (strand ${strand_count}, BATTLEGROUND_SA ${sa_count}, gated ${gated_count})")
+        message(SEND_ERROR "sota_switch_gates_both_engines: the ${engine} engine must add strand once, directly under "
+                           "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics), and test SotA nowhere "
+                           "else (strand ${strand_count}, BATTLEGROUND_SA ${sa_count}, gated ${gated_count})")
     endif()
     # A Random BG that rolled SotA reads BATTLEGROUND_RB until GetBgTypeID(true) resolves it. The test starts a line,
     # so a comment or a string holding it does not count.
@@ -168,15 +168,15 @@ foreach(engine combat non_combat)
         string(FIND "${body}" "${rb_block}" rb_at)
     endif()
     if(rb_at LESS 0 OR first_sa LESS 0 OR NOT rb_at LESS first_sa)
-        message(FATAL_ERROR "sota_rb_resolved_first: the ${engine} engine must set bgType from GetBgTypeID(true) for "
-                            "BATTLEGROUND_RB before testing BATTLEGROUND_SA")
+        message(SEND_ERROR "sota_rb_resolved_first: the ${engine} engine must set bgType from GetBgTypeID(true) for "
+                           "BATTLEGROUND_RB before testing BATTLEGROUND_SA")
     endif()
 endforeach()
 # SotA's battleground strategy comes only with strand, under the switch; the upstream gate stays untouched.
 if(NOT non_combat_engine MATCHES
    "\n *if \\(${sota_switch}\\)[ \n]*nonCombatEngine->addStrategiesNoInit\\(\"battleground\", \"strand\", nullptr\\);")
-    message(FATAL_ERROR "sota_switch_gates_battleground: the non-combat engine must add battleground with strand under "
-                        "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)")
+    message(SEND_ERROR "sota_switch_gates_battleground: the non-combat engine must add battleground with strand under "
+                       "if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)")
 endif()
 # SotA registers in its own contexts, each added to the shared lists; a commented-out line does not count.
 function(sota_creators header)
@@ -184,21 +184,22 @@ function(sota_creators header)
     file(READ "${sota}/${header}" context_text)
     foreach(name IN LISTS ARGN)
         if(NOT context_text MATCHES "\n[^\n/]*creators\\[\"${name}\"\\] = &")
-            message(FATAL_ERROR "sota_names_registered: ${header} must register creators[\"${name}\"]")
+            message(SEND_ERROR "sota_names_registered: ${header} must register creators[\"${name}\"]")
         endif()
     endforeach()
 endfunction()
 sota_creators(SotaStrategyContext.h "strand")
 sota_creators(SotaValueContext.h "sota order" "sota state")
 sota_creators(SotaTriggerContext.h "sota urgent" "sota order land" "sota order use" "sota order leave"
-              "sota order board" "sota order hunt" "sota order crew" "sota reset" "sota order move")
+              "sota order board" "sota order hunt" "sota order crew" "sota reset" "sota order move"
+              "sota order follow")
 foreach(kind Strategy Trigger Value)
     set(build "${PLAYERBOTS_SOURCE}/src/Bot/Engine/BuildShared${kind}Contexts.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${build}")
     file(READ "${build}" build_text)
     string(TOLOWER "${kind}" list_name)
     if(NOT build_text MATCHES "\n *${list_name}Contexts\\.Add\\(new Sota${kind}Context\\(\\)\\);")
-        message(FATAL_ERROR "sota_names_registered: BuildShared${kind}Contexts.cpp must add Sota${kind}Context")
+        message(SEND_ERROR "sota_names_registered: BuildShared${kind}Contexts.cpp must add Sota${kind}Context")
     endif()
 endforeach()
 # The order value: off with the switch (a reload leaves strand on bots in a match), built only on the bg's own map
@@ -210,12 +211,12 @@ string(FIND "${order_value}" "SotaWorld::Get(" world_get)
 string(FIND "${order_value}" "if (!sPlayerbotAIConfig.SotaTactics)" switch_off)
 if(switch_off LESS 0 OR NOT switch_off LESS world_get
    OR NOT order_value MATCHES "if \\(!sPlayerbotAIConfig\\.SotaTactics\\)[^;]*return Sota::Order{};")
-    message(FATAL_ERROR "sota_order_off_with_switch: SotaOrderValue::Calculate must return Sota::Order{} while "
-                        "Playerbots.SotaTactics is 0, before SotaWorld::Get")
+    message(SEND_ERROR "sota_order_off_with_switch: SotaOrderValue::Calculate must return Sota::Order{} while "
+                       "Playerbots.SotaTactics is 0, before SotaWorld::Get")
 endif()
 string(FIND "${order_value}" "bot->FindMap() != bg->FindBgMap()" bg_map)
 if(bg_map LESS 0 OR NOT bg_map LESS world_get)
-    message(FATAL_ERROR "sota_order_on_bg_map: SotaOrderValue::Calculate must call SotaWorld::Get only on the bg's map")
+    message(SEND_ERROR "sota_order_on_bg_map: SotaOrderValue::Calculate must call SotaWorld::Get only on the bg's map")
 endif()
 set(per_match "SotaBotState& state = context->GetValue<SotaBotState>\\(\"sota state\"\\)->RefGet\\(\\);[ \n]*")
 string(APPEND per_match "if \\(bg->GetInstanceID\\(\\) != _instanceId\\)[ \n]*{[ \n]*state = SotaBotState{};[ \n]*")
@@ -223,13 +224,13 @@ string(APPEND per_match "_instanceId = bg->GetInstanceID\\(\\);[ \n]*}")
 string(FIND "${order_value}" "state = SotaBotState{};" state_reset)
 string(FIND "${order_value}" "Sota::Plan(" plan)
 if(NOT order_value MATCHES "${per_match}" OR state_reset LESS 0 OR NOT state_reset LESS plan)
-    message(FATAL_ERROR "sota_state_per_match: SotaOrderValue::Calculate must clear sota state when the bot's "
-                        "battleground instance changes, before Sota::Plan")
+    message(SEND_ERROR "sota_state_per_match: SotaOrderValue::Calculate must clear sota state when the bot's "
+                       "battleground instance changes, before Sota::Plan")
 endif()
 set(record "Sota::Plan\\([^;]*state\\.attackersSeen\\);[^;]*if \\(!order\\.swap\\)[^;]*")
 if(NOT order_value MATCHES "${record}state\\.attackersSeen = order\\.attackers;")
-    message(FATAL_ERROR "sota_order_records_attackers: SotaOrderValue::Calculate must plan with state.attackersSeen "
-                        "and then record order.attackers unless the order is a swap")
+    message(SEND_ERROR "sota_order_records_attackers: SotaOrderValue::Calculate must plan with state.attackersSeen "
+                       "and then record order.attackers unless the order is a swap")
 endif()
 # R1: BGTactics yields SotA to the strand actions. Its bgType switch returns false for SotA before the default branch,
 # which would call ResetStrategies() every tick and strip battleground and strand.
@@ -247,8 +248,8 @@ string(REGEX MATCHALL "BATTLEGROUND_SA" tactics_sa "${tactics_execute}")
 list(LENGTH tactics_sa tactics_sa_count)
 if(tactics_switch LESS 0 OR tactics_case_at LESS tactics_switch OR NOT tactics_case_at LESS tactics_default
    OR NOT tactics_sa_count EQUAL 1)
-    message(FATAL_ERROR "sota_tactics_case: BGTactics::Execute's switch (bgType) must have case BATTLEGROUND_SA: "
-                        "return false; before its default:, and name SotA nowhere else")
+    message(SEND_ERROR "sota_tactics_case: BGTactics::Execute's switch (bgType) must have case BATTLEGROUND_SA: "
+                       "return false; before its default:, and name SotA nowhere else")
 endif()
 # Task 9 carries. A bot still fighting at the round swap clears its state at once: the swap (and a reload of the
 # switch to 0) runs sota move above combat. Actions read the battleground only through SotaWorld::BattlegroundOf,
@@ -262,8 +263,8 @@ set(reset_node "\n *triggers\\.push_back\\(new TriggerNode\\(\"sota reset\", {Ne
 set(reset_test "bool IsReset\\(Sota::Order const& order\\) { return order\\.swap \\|\\| ")
 if(NOT strand_text MATCHES "${reset_node}ACTION_EMERGENCY \\+"
    OR NOT sota_triggers_text MATCHES "${reset_test}!sPlayerbotAIConfig\\.SotaTactics; }")
-    message(FATAL_ERROR "sota_swap_above_combat: strand must run sota move at ACTION_EMERGENCY on sota reset, which "
-                        "fires on order.swap or the switch at 0")
+    message(SEND_ERROR "sota_swap_above_combat: strand must run sota move at ACTION_EMERGENCY on sota reset, which "
+                       "fires on order.swap or the switch at 0")
 endif()
 # Walks advance every tick, the warmups too ("bg waiting" is checked every 30 s): a trigger on the cached order for the
 # acts sota move carries out (Sota::Walks, tested by T), checked every tick (no interval given to Trigger).
@@ -272,8 +273,28 @@ set(walk_node "\n *triggers\\.push_back\\(new TriggerNode\\(\"sota order move\",
 if(NOT strand_text MATCHES "${walk_node}ACTION_BG \\+ 1\\.0f\\)}\\)\\);"
    OR NOT sota_triggers_text MATCHES "bool IsWalk\\(Sota::Order const& order\\) { return Sota::Walks\\(order\\.act"
    OR NOT sota_triggers_h MATCHES ": Trigger\\(botAI, name\\), _predicate\\(predicate\\)")
-    message(FATAL_ERROR "sota_walks_every_tick: strand must run sota move at ACTION_BG + 1 on sota order move, a "
-                        "trigger checked every tick that fires on Sota::Walks(order.act)")
+    message(SEND_ERROR "sota_walks_every_tick: strand must run sota move at ACTION_BG + 1 on sota order move, a "
+                       "trigger checked every tick that fires on Sota::Walks(order.act)")
+endif()
+# PM ruling R-d: a bot whose master is a real player follows him and gets no order (TestLed). ReadMember sets led from
+# the master and reads no group: the core puts a whole side in one battleground raid, so a group rule would take every
+# bot on his side off the objectives. strand follows on "sota order follow" with the stock follow action, at the stock
+# follow strategy's 1.0, and only out of combat, as stock follow runs in the non-combat engine only.
+extract_method("${sota}/SotaWorld.cpp" "Sota::Member ReadMember(Player* player" SotaReadMember)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaReadMember.inc" read_member)
+string(FIND "${read_member}" "Group" read_member_group)
+if(NOT read_member MATCHES "\n *m\\.led = botAI && botAI->HasGameClientMaster\\(\\);"
+   OR NOT read_member_group EQUAL -1)
+    message(SEND_ERROR "sota_led_from_master: SotaWorld's ReadMember must set m.led = botAI && "
+                       "botAI->HasGameClientMaster(); and read no group")
+endif()
+set(follow_node "\n *triggers\\.push_back\\(new TriggerNode\\(\"sota order follow\", ")
+string(APPEND follow_node "{NextAction\\(\"follow\", 1\\.0f\\)}\\)\\);")
+set(follow_test "bool SotaFollowTrigger::IsActive\\(\\)[ \n]*{[ \n]*return !bot->IsInCombat\\(\\) && ")
+string(APPEND follow_test "context->GetValue<Sota::Order>\\(\"sota order\"\\)->Get\\(\\)\\.follow;[ \n]*}")
+if(NOT strand_text MATCHES "${follow_node}" OR NOT sota_triggers_text MATCHES "${follow_test}")
+    message(SEND_ERROR "sota_led_follows: strand must run the stock follow action at 1.0f on sota order follow, a "
+                       "trigger that fires on order.follow out of combat")
 endif()
 # The relic opens as a client opens it: Opening 6247, its quick-open lock's spell, cast at the GO once
 # GameObject::IsAtInteractDistance (Spell::CheckRange's model-box test) holds; a use counts only once the cast is
@@ -288,16 +309,16 @@ string(FIND "${sota_actions_text}" "CMSG_GAMEOBJ_USE" use_packet)
 if(NOT sota_actions_text MATCHES "constexpr std::uint32_t SPELL_OPEN_RELIC = 6247;" OR NOT use_packet EQUAL -1
    OR use_reach LESS 0 OR NOT use_reach LESS use_prepare OR NOT use_prepare LESS use_count
    OR NOT use_execute MATCHES "!= SPELL_CAST_OK\\)[^;]*_failedMs = [^;]*;[^;]*return false;")
-    message(FATAL_ERROR "sota_relic_opened_by_spell: SotaUseAction::Execute must cast SPELL_OPEN_RELIC (6247) after "
-                        "IsAtInteractDistance(bot, spellInfo), count only an accepted cast, and send no "
-                        "CMSG_GAMEOBJ_USE")
+    message(SEND_ERROR "sota_relic_opened_by_spell: SotaUseAction::Execute must cast SPELL_OPEN_RELIC (6247) after "
+                       "IsAtInteractDistance(bot, spellInfo), count only an accepted cast, and send no "
+                       "CMSG_GAMEOBJ_USE")
 endif()
 extract_method("${sota}/SotaWorld.cpp" "Battleground* BattlegroundOf(Player* bot)" SotaBattlegroundOf)
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaBattlegroundOf.inc" battleground_of)
 string(FIND "${sota_actions_text}" "GetBattleground()" actions_raw_bg)
 if(NOT actions_raw_bg EQUAL -1 OR NOT battleground_of MATCHES "bot->FindMap\\(\\) == bg->FindBgMap\\(\\)")
-    message(FATAL_ERROR "sota_actions_on_bg_map: SotaActions.cpp must take the battleground only from "
-                        "SotaWorld::BattlegroundOf, which checks bot->FindMap() == bg->FindBgMap()")
+    message(SEND_ERROR "sota_actions_on_bg_map: SotaActions.cpp must take the battleground only from "
+                       "SotaWorld::BattlegroundOf, which checks bot->FindMap() == bg->FindBgMap()")
 endif()
 # Task 10, ruling R11: UpdateAI's 1 s transport check re-attaches a bot to whatever hull a ray finds under it, so it
 # would drop a boat passenger the executor holds into the sea, or pull a bot jumping ashore back onto the deck. Two
@@ -321,11 +342,11 @@ string(APPEND keeps_aboard "[ \n]*botAI->HasStrategy\\(\"strand\"")
 string(APPEND keeps_aboard "[^;]*order\\.act,[^;]*\\);")
 if(boat_guard LESS 0 OR NOT transport_test_count EQUAL 2 OR NOT holds_return_count EQUAL 1
    OR NOT holds_boat MATCHES "${keeps_aboard}" OR NOT holds_boat MATCHES "GetValue<Sota::Order>\\(\"sota order\"\\)")
-    message(FATAL_ERROR "sota_boat_guard: PlayerbotAI::UpdateAI must hold with if (!nextTransportCheck && "
-                        "SotaWorld::HoldsBoatPassenger(bot)) nextTransportCheck = 1000; directly over the untouched "
-                        "if (!nextTransportCheck), and HoldsBoatPassenger may return only false or "
-                        "Sota::KeepsAboard(sPlayerbotAIConfig.SotaTactics, botAI->HasStrategy(\"strand\"...), "
-                        "order.act, ...)")
+    message(SEND_ERROR "sota_boat_guard: PlayerbotAI::UpdateAI must hold with if (!nextTransportCheck && "
+                       "SotaWorld::HoldsBoatPassenger(bot)) nextTransportCheck = 1000; directly over the untouched "
+                       "if (!nextTransportCheck), and HoldsBoatPassenger may return only false or "
+                       "Sota::KeepsAboard(sPlayerbotAIConfig.SotaTactics, botAI->HasStrategy(\"strand\"...), "
+                       "order.act, ...)")
 endif()
 # Every sota action registers in SotaActionContext, which the shared action list adds, and strand names no other.
 set(sota_actions "sota move" "sota use" "sota land" "sota board" "sota leave" "sota hunt" "sota crew")
@@ -336,18 +357,18 @@ file(READ "${action_context}" action_context_text)
 file(READ "${action_build}" action_build_text)
 foreach(name IN LISTS sota_actions)
     if(NOT action_context_text MATCHES "\n[^\n/]*creators\\[\"${name}\"\\] = &")
-        message(FATAL_ERROR "sota_actions_registered: SotaActionContext.h must register creators[\"${name}\"]")
+        message(SEND_ERROR "sota_actions_registered: SotaActionContext.h must register creators[\"${name}\"]")
     endif()
 endforeach()
 if(NOT action_build_text MATCHES "\n *actionContexts\\.Add\\(new SotaActionContext\\(\\)\\);")
-    message(FATAL_ERROR "sota_actions_registered: BuildSharedActionContexts.cpp must add SotaActionContext")
+    message(SEND_ERROR "sota_actions_registered: BuildSharedActionContexts.cpp must add SotaActionContext")
 endif()
 string(REGEX MATCHALL "NextAction\\(\"sota [^\"]*\"" strand_actions "${strand_text}")
 foreach(call IN LISTS strand_actions)
     string(REGEX REPLACE "^NextAction\\(\"(.*)\"$" "\\1" name "${call}")
     if(NOT name IN_LIST sota_actions)
-        message(FATAL_ERROR "sota_actions_registered: SotaStrategy.cpp runs \"${name}\", which no sota action "
-                            "registers")
+        message(SEND_ERROR "sota_actions_registered: SotaStrategy.cpp runs \"${name}\", which no sota action "
+                           "registers")
     endif()
 endforeach()
 # And every sota trigger strand fires on is registered.
@@ -356,8 +377,8 @@ string(REGEX MATCHALL "TriggerNode\\(\"sota [^\"]*\"" strand_triggers "${strand_
 foreach(call IN LISTS strand_triggers)
     string(REGEX REPLACE "^TriggerNode\\(\"(.*)\"$" "\\1" name "${call}")
     if(NOT trigger_context_text MATCHES "\n[^\n/]*creators\\[\"${name}\"\\] = &")
-        message(FATAL_ERROR "sota_names_registered: SotaStrategy.cpp fires on \"${name}\", which SotaTriggerContext.h "
-                            "does not register")
+        message(SEND_ERROR "sota_names_registered: SotaStrategy.cpp fires on \"${name}\", which SotaTriggerContext.h "
+                           "does not register")
     endif()
 endforeach()
 # The shared context lists keep the last creator added under a name, so a strand or sota creator anywhere else could
@@ -369,7 +390,7 @@ foreach(source IN LISTS shadow_sources)
     endif()
     file(STRINGS "${source}" shadows REGEX "creators\\[\"(strand\"|sota)")
     if(shadows)
-        message(FATAL_ERROR "sota_no_shadow: ${source} registers a strand or sota name outside Sota/: ${shadows}")
+        message(SEND_ERROR "sota_no_shadow: ${source} registers a strand or sota name outside Sota/: ${shadows}")
     endif()
 endforeach()
 enable_testing()
