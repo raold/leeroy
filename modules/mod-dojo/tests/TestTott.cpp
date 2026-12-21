@@ -577,3 +577,45 @@ DOJO_TEST(TottRunWritesAnXpLineForEachPlayerWhoEnteredAtTheXpLevel)
     CHECK(lines.size() == 3 && lines[0] == "dojo_tott_stim name=xp level=81 gained=500 needed=1000");
     CHECK(lines.size() == 3 && lines[1] == "dojo_tott_stim name=xp level=81 gained=0 needed=1000");
 }
+
+DOJO_TEST(TottRunReadsTheCorruptionsAfterDoorFour)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.corruptions = { Mob1, Mob2, Mob3 };
+    run.Tick(Calm(), sample, 0);
+    for (uint64_t guid : { 41, 42, 43, 44 })
+        run.Died(Mob(guid, Id::Sentry), 500);
+    sample.door4Open = true;
+    run.Tick(Calm(), sample, 1000);  // opened: the readings count from here
+    sample.corruptions = { Mob1, Mob2 };
+    run.Tick(Calm(), sample, 2000);
+    sample.corruptions = { Mob2, Mob4 };
+    run.Tick(Calm(), sample, 3000);  // Mob4: a life begun
+    sample.corruptions = { Mob1, Mob2, Mob4 };
+    run.Tick(Calm(), sample, 4000);  // Mob1 back under the same guid: another
+    sample.corruptions = { Mob4 };
+    run.Tick(Calm(), sample, 65999);  // not yet 65 s
+    run.Tick(Calm(), sample, 66000);  // the 65 s reading
+    sample.corruptions = {};
+    run.Tick(Calm(), sample, 121000);  // the 120 s reading
+    std::map<std::string, std::string> mech = MechOf(run);
+    CHECK_EQ(mech.at("corruptions_read"), std::string("1"));
+    CHECK_EQ(mech.at("corruptions_65s"), std::string("1"));
+    CHECK_EQ(mech.at("corruptions_120s"), std::string("0"));
+    CHECK_EQ(mech.at("corruptions_new"), std::string("2"));
+
+    Run early(TottInstance);  // the party left before the 120 s reading: no reading, not none alive
+    sample.door4Open = false;
+    sample.corruptions = { Mob1 };
+    early.Tick(Calm(), sample, 0);
+    for (uint64_t guid : { 41, 42, 43, 44 })
+        early.Died(Mob(guid, Id::Sentry), 500);
+    sample.door4Open = true;
+    early.Tick(Calm(), sample, 1000);
+    early.Tick(Calm(), sample, 66000);
+    mech = MechOf(early, 100000);
+    CHECK_EQ(mech.at("corruptions_read"), std::string("0"));
+    CHECK_EQ(mech.at("corruptions_65s"), std::string("1"));
+    CHECK_EQ(mech.at("corruptions_120s"), std::string("0"));
+}
