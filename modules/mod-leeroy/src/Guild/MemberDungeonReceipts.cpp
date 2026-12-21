@@ -509,7 +509,7 @@ bool RecoverBody(DungeonReceipt& receipt, Json const& body, Group* group, bool& 
     if (DungeonHandbackRecorded(data,receipt.id,guid)) return !group;
     // The job gave this body up (live 87ab1cfe: its group was disbanded under it). Once that group is gone there is
     // nothing left to return; only a training journal still keeps it, until that is restored in place.
-    if (body.at("abandoned")==true) return !Training::HasTrainingJournal(guid);
+    if (body.at("abandoned")==true) return !group && !Training::HasTrainingJournal(guid);
     uint32 map = body.at("map");
     float x = body.at("x"), y = body.at("y"), z = body.at("z"), orientation = body.at("o");
     if (!IsCast(guid) || guid == HumanGuid() || !Realm::IsOnRandomBotAccount(guid) ||
