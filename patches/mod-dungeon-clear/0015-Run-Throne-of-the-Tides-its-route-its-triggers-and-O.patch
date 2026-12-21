@@ -1,6 +1,6 @@
-From b7edb098551b18c10965c6b7ade1c350a3506c36 Mon Sep 17 00:00:00 2001
+From 3d12ab14afe14f5e2ef5fcc92485be690b17c5f5 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:45:49 -0500
+Date: Mon, 21 Dec 2026 13:42:47 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
  Ozumat
 
@@ -36,19 +36,19 @@ triggers a bot never sends. This makes the clear run it end to end.
  mod-dungeon-clear.cmake                       |   2 +
  .../Data/DcNeverTargetRegistry.cpp            |  23 ++
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/DungeonEventTables.h          | 172 ++++++++++++
- .../Data/Events/ThroneOfTheTidesEvents.cpp    | 176 ++++++++++++
+ .../Data/Events/DungeonEventTables.h          | 178 ++++++++++
+ .../Data/Events/ThroneOfTheTidesEvents.cpp    | 176 ++++++++++
  .../Data/FightInPlaceRegistry.cpp             |  19 ++
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
  .../Overrides/ObjectiveHookRegistry.h         |   5 +
- .../Overrides/ThroneOfTheTidesDriver.cpp      | 104 ++++++++
+ .../Overrides/ThroneOfTheTidesDriver.cpp      | 104 ++++++
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
- t/TestThroneOfTheTides.cpp                    | 152 +++++++++++
- t/TestThroneOfTheTidesEvents.cpp              | 251 ++++++++++++++++++
- 15 files changed, 917 insertions(+), 7 deletions(-)
+ t/TestThroneOfTheTides.cpp                    | 152 +++++++++
+ t/TestThroneOfTheTidesEvents.cpp              | 319 ++++++++++++++++++
+ 15 files changed, 991 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -114,10 +114,10 @@ index e7ed557..c91f180 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 41572ba..1973b02 100644
+index 41572ba..287f4fa 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-@@ -1925,6 +1925,173 @@ namespace DcUtgardePinnacle
+@@ -1925,6 +1925,179 @@ namespace DcUtgardePinnacle
  
  void RegisterUtgardePinnacleEvents(std::vector<DungeonEvent>& out);
  
@@ -284,6 +284,12 @@ index 41572ba..1973b02 100644
 +    constexpr uint32 HOOK_TOTT_FIRST_INVADERS = 70;
 +    constexpr uint32 HOOK_TOTT_GAUNTLET       = 71;
 +    constexpr uint32 HOOK_TOTT_ULTHOK         = 72;
++
++    enum class DefenseSystemAction : uint8 { Wait, Use, Done };
++    inline DefenseSystemAction DefenseSystemStep(uint32 /*progress*/, bool /*consoleFound*/, bool /*selectable*/)
++    {
++        return DefenseSystemAction::Wait;  // red: the interface only
++    }
 +}
 +
 +void RegisterThroneOfTheTidesEvents(std::vector<DungeonEvent>& out);
@@ -291,7 +297,7 @@ index 41572ba..1973b02 100644
  // --- Gundrak (map 604) ----------------------------------------------------
  // The numbers GundrakEvents.cpp authors and t/TestGundrak.cpp pins. Shared here
  // for the same reason DcDrakTharonKeep and DcVioletHold are: several of them are
-@@ -6242,6 +6409,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
+@@ -6242,6 +6415,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
  // spawn), skips Chess and Prince, and replaces Barnes and the Nightbane perch
  // with the event anchors that summon them. See KarazhanEvents.cpp.
  void RegisterKarazhanRoster(std::vector<BossRosterPatch>& t);
@@ -885,10 +891,10 @@ index 0000000..1566e02
 +}
 diff --git a/t/TestThroneOfTheTidesEvents.cpp b/t/TestThroneOfTheTidesEvents.cpp
 new file mode 100644
-index 0000000..959e444
+index 0000000..c9e0138
 --- /dev/null
 +++ b/t/TestThroneOfTheTidesEvents.cpp
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,319 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -897,6 +903,7 @@ index 0000000..959e444
 +#include "gtest/gtest.h"
 +
 +#include <algorithm>
++#include <array>
 +#include <cmath>
 +#include <cstddef>
 +#include <cstdint>
@@ -904,6 +911,7 @@ index 0000000..959e444
 +
 +#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
 +#include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
 +#include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
 +#include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
 +
@@ -987,6 +995,27 @@ index 0000000..959e444
 +        EXPECT_LT(Dist3d(ride->x, ride->y, ride->z, fromX, fromY, fromZ), 2.0f) << ev.name;
 +        EXPECT_LT(Dist3d(ride->landX, ride->landY, ride->landZ, toX, toY, toZ), 2.0f) << ev.name;
 +    }
++
++    // The picker's rungs for a run that starts mid-instance (`dc on` clears the arrival latch, and a world restart
++    // gives the bots fresh contexts): a boss is finished by the instance's completed-encounter mask, an objective by
++    // the instance's own receipt. `states` are the instance's boss-state slots 0-3 (DONE is 3). Returns the first
++    // anchor still to do, or route.size() when none is.
++    std::size_t NextAnchor(std::vector<DungeonBossInfo> const& route, std::uint32_t mask,
++                           std::array<std::uint32_t, 4> const& states, std::uint32_t progress)
++    {
++        for (std::size_t i = 0; i < route.size(); ++i)
++        {
++            DungeonBossInfo const& a = route[i];
++            if (a.kind == DungeonAnchorKind::Boss && a.encounterIndex < 32 && (mask & (1u << a.encounterIndex)))
++                continue;
++            std::uint32_t const state = a.doneBossStateIndex >= 0 && a.doneBossStateIndex < 4
++                ? states[static_cast<std::size_t>(a.doneBossStateIndex)] : 0u;
++            if (AnchorDoneByInstanceValues(a, state, progress) != DcAnchorDoneVia::None)
++                continue;
++            return i;
++        }
++        return route.size();
++    }
 +}
 +
 +// The clear, in order: the first invaders, up the elevator, Naz'jar's gauntlet, Naz'jar, the defense system that
@@ -994,7 +1023,7 @@ index 0000000..959e444
 +TEST(ThroneOfTheTidesEvents, RouteOrder)
 +{
 +    std::vector<DungeonBossInfo> const route = Route();
-+    ASSERT_EQ(route.size(), 10u) << "no roster patch for Throne of the Tides, or not seven anchors in it";
++    ASSERT_EQ(route.size(), 10u) << "no roster patch for Throne of the Tides, or not ten anchors in it";
 +
 +    // The picker moves to the lowest key above the one just finished, so every anchor needs its own.
 +    for (std::size_t i = 1; i < route.size(); ++i)
@@ -1035,14 +1064,19 @@ index 0000000..959e444
 +    ASSERT_NE(gauntlet, nullptr);
 +    ExpectWalksIntoSphere(*gauntlet, -148.64f, 802.24f, 796.47f, 20.0f);  // 5834
 +
-+    // 5873 is a box 7.6 yd deep across the hall between Ulthok's room and the defense system.
++    // The defense system spawns active, which a UseGameObject step reads as already used, so it would never click:
++    // its own hook uses it until the instance's progress reads 3.
 +    DungeonEvent const* defense = EventOf(route[4]);
 +    ASSERT_NE(defense, nullptr);
-+    auto const click = StepOf(*defense, EventStepKind::UseGameObject, 203199);
-+    ASSERT_NE(click, defense->steps.end()) << "the defense system is never used";
-+    // Used once: the instance makes it unselectable at once, so a click resumed after it would wait forever.
-+    EXPECT_EQ(click->skipIfDataId, 4);      // the instance's event progress
-+    EXPECT_EQ(click->skipIfDataValue, 3u);  // the defense system is on
++    ASSERT_FALSE(defense->steps.empty());
++    auto const click = defense->steps.begin();
++    EXPECT_EQ(click->kind, EventStepKind::Custom) << "the defense system is not used by its hook";
++    EXPECT_EQ(click->hookId, 73u);
++    EXPECT_TRUE(ObjectiveHookRegistry::Has(73));
++    EXPECT_EQ(StepOf(*defense, EventStepKind::UseGameObject), defense->steps.end())
++        << "a UseGameObject step returns Done on the active console without clicking it";
++
++    // 5873 is a box 7.6 yd deep across the hall between Ulthok's room and the defense system.
 +    auto const walk = StepOf(*defense, EventStepKind::MoveTo);
 +    ASSERT_NE(walk, defense->steps.end());
 +    EXPECT_GT(walk, click) << "Ulthok answers the trigger only once the defense system is on";
@@ -1050,15 +1084,34 @@ index 0000000..959e444
 +    EXPECT_LT(std::fabs(walk->x - 99.62f) + walk->radius, 3.81f);
 +    EXPECT_LT(std::fabs(walk->y - 803.47f) + walk->radius, 17.33f);
 +    EXPECT_LT(std::fabs(walk->z - 807.6f) + walk->radius, 36.95f);
-+    auto const forge = StepOf(*defense, EventStepKind::Custom);
-+    ASSERT_NE(forge, defense->steps.end());
-+    EXPECT_GT(forge, walk);
++    auto const forge = std::find_if(walk, defense->steps.end(), [](EventStep const& s)
++                                    { return s.kind == EventStepKind::Custom; });
++    ASSERT_NE(forge, defense->steps.end()) << "nothing sends 5873";
++    EXPECT_NE(forge->hookId, click->hookId);
 +    EXPECT_TRUE(ObjectiveHookRegistry::Has(forge->hookId));
 +
 +    // Three different hooks: each waits for its own step of the instance's progress.
 +    EXPECT_NE(HookOf(*invaders), HookOf(*gauntlet));
 +    EXPECT_NE(HookOf(*gauntlet), HookOf(*defense));
 +    EXPECT_NE(HookOf(*invaders), HookOf(*defense));
++}
++
++// Hook 73's verdict on the instance's progress and the console: done once the progress reads 3 (the console used), used
++// while it can be, and waited on while it cannot (it is unselectable until Naz'jar is dead).
++TEST(ThroneOfTheTidesEvents, TheDefenseSystemIsUsedUntilItIsOn)
++{
++    using DcThroneOfTheTides::DefenseSystemAction;
++    using DcThroneOfTheTides::DefenseSystemStep;
++    for (std::uint32_t progress : { 3u, 4u, 5u })
++        for (bool found : { false, true })
++            for (bool selectable : { false, true })
++                EXPECT_EQ(DefenseSystemStep(progress, found, selectable), DefenseSystemAction::Done) << progress;
++    for (std::uint32_t progress : { 0u, 1u, 2u })
++    {
++        EXPECT_EQ(DefenseSystemStep(progress, true, true), DefenseSystemAction::Use) << progress;
++        EXPECT_EQ(DefenseSystemStep(progress, true, false), DefenseSystemAction::Wait) << progress;
++        EXPECT_EQ(DefenseSystemStep(progress, false, false), DefenseSystemAction::Wait) << progress;
++    }
 +}
 +
 +TEST(ThroneOfTheTidesEvents, TheElevatorRunsBothWays)
@@ -1094,8 +1147,9 @@ index 0000000..959e444
 +    }
 +}
 +
-+// Door 4 opens on the fourth Tainted Sentry's death. They stand 62 to 77 yd apart, and nothing else on the map has
-+// their entry.
++// Door 4 opens on the fourth Tainted Sentry's death, and nothing else on the map has their entry. The kill step
++// searches around the bot, which stands at the sentry it has just killed: from the first, the last two are 121 and
++// 127 yd off.
 +TEST(ThroneOfTheTidesEvents, TheSentriesOpenTheLastDoor)
 +{
 +    std::vector<DungeonBossInfo> const route = Route();
@@ -1112,8 +1166,12 @@ index 0000000..959e444
 +                               { -228.29f, 977.41f, 231.7f },
 +                               { -228.25f, 985.95f, 231.66f },
 +                               { -296.35f, 949.97f, 236.45f } };
-+    for (auto const& s : spots)
-+        EXPECT_GE(kill->radius, Dist3d(anchor.x, anchor.y, anchor.z, s[0], s[1], s[2]) + anchor.arriveRadius);
++    float farthest = 0.0f;
++    for (auto const& a : spots)
++        for (auto const& b : spots)
++            farthest = std::max(farthest, Dist3d(a[0], a[1], a[2], b[0], b[1], b[2]));
++    EXPECT_GT(farthest, 127.0f);
++    EXPECT_GE(kill->radius, farthest + 5.0f) << "a sentry beyond the search reads as dead, and door 4 stays shut";
 +
 +    auto const door = StepOf(*sentries, EventStepKind::WaitForGameObjectState, 204341);
 +    ASSERT_NE(door, sentries->steps.end());
@@ -1139,6 +1197,22 @@ index 0000000..959e444
 +    EXPECT_EQ(start->steps[0].kind, EventStepKind::Gossip);
 +    EXPECT_EQ(start->steps[0].creatureEntry, 40792u);
 +    EXPECT_EQ(start->steps[0].gossipOption, 0);
++}
++
++// A run started mid-instance goes on from the instance's own receipts: each objective is finished with the boss after
++// it (the first invaders and the gauntlet with Naz'jar, the defense system with Ulthok, down the elevator with
++// Ghur'sha, the sentries with Ozumat), and up the elevator with Ulthok, not Naz'jar: a party back downstairs after a
++// wipe rides it again, and one already upstairs passes it with `dc skip`.
++TEST(ThroneOfTheTidesEvents, AResumedRunGoesOnFromTheInstance)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u);
++    constexpr std::uint32_t D = 3;  // DONE
++    EXPECT_EQ(NextAnchor(route, 0x0, { 0, 0, 0, 0 }, 0), 0u) << "a fresh instance starts with the first invaders";
++    EXPECT_EQ(NextAnchor(route, 0x1, { D, 0, 0, 0 }, 2), 1u) << "after Naz'jar: up the elevator";
++    EXPECT_EQ(NextAnchor(route, 0x3, { D, D, 0, 0 }, 4), 6u) << "after Ulthok: down the elevator";
++    EXPECT_EQ(NextAnchor(route, 0x7, { D, D, D, 0 }, 4), 8u) << "after Ghur'sha: the sentries";
++    EXPECT_EQ(NextAnchor(route, 0xF, { D, D, D, D }, 5), route.size()) << "after Ozumat: nothing";
 +}
 -- 
 2.56.0.windows.2
