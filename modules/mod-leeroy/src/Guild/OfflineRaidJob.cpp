@@ -2040,18 +2040,59 @@ bool RunTeardown(Job& job)
     return complete; // A failed terminal never releases a still-owned recovery reservation.
 }
 
+// A member this job still provably holds: connected, same body, in its group, its driver as master.
+Player* HeldPlayer(Job const& job, Member const& member)
+{
+    if (member.finished || !member.masterAssigned || member.masterReleased) return nullptr;
+    Player* player = ObjectAccessor::FindConnectedPlayer(Guid(member.guid));
+    PlayerbotAI* ai = Controlled(job, player) ? GET_PLAYERBOT_AI(player) : nullptr;
+    return ai && player->GetGroup() && player->GetGroup()->GetGUID() == job.group
+        && Identity(ai->GetMaster()) == job.driverBody.player ? player : nullptr;
+}
+
 uint32 HeldMembers(Job const& job)
 {
-    uint32 held = 0;
-    for (auto const& member : job.members)
+    return uint32(std::count_if(job.members.begin(), job.members.end(),
+        [&job](Member const& member) { return HeldPlayer(job, member) != nullptr; }));
+}
+
+// A member heroic whose cleanup failed undoes its own hold once the slot rule's ten minutes have run
+// (HandBackHeldBodies): masters first, so no body is left groupless under the driver, then its group, as a
+// finished teardown would. Only the bodies it provably holds, all of them or none; journals, the cleanup receipt
+// and the dungeon receipt stay as they are, and the slot then goes by DecideSlotRelease.
+void HandBackHeld(Job& job, bool reported, uint32 since)
+{
+    std::vector<std::pair<Member*, Player*>> held;
+    std::vector<HeldBody> facts;
+    for (Member& member : job.members)
+        if (Player* player = HeldPlayer(job, member))
+        {
+            held.emplace_back(&member, player);
+            facts.push_back({Training::HasTrainingJournal(member.guid), Realm::RealmOwns(member.guid)
+                || Training::DummyTrialOwns(member.guid)
+                || Training::TrainingDcOwns(member.guid, job.command.leaderGuid, job.trainingToken),
+                player->IsBeingTeleported()});
+        }
+    if (!HandBackHeldBodies(Dungeon(job), reported, since, facts)) return;
+    for (auto const& entry : held)
     {
-        if (member.finished || !member.masterAssigned || member.masterReleased) continue;
-        Player* player = ObjectAccessor::FindConnectedPlayer(Guid(member.guid));
-        PlayerbotAI* ai = Controlled(job, player) ? GET_PLAYERBOT_AI(player) : nullptr;
-        if (ai && player->GetGroup() && player->GetGroup()->GetGUID() == job.group
-            && Identity(ai->GetMaster()) == job.driverBody.player) ++held;
+        Member& member = *entry.first;
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(entry.second);
+        ai->SetMaster(nullptr);
+        member.masterReleased = true;
+        uint32 const guid = member.guid;
+        member.finalReset.TryRun([ai, guid] { ai->ResetStrategies(); Training::JournalReset(guid); });
     }
-    return held;
+    if (Group* group = FindGroup(job); group && OwnsGroup(job, group, false))
+    {
+        group->Disband(); // Disband deletes the Group; no pointer to it is used below.
+        job.groupReleased = true;
+    }
+    else
+        for (auto const& entry : held)
+            if (Player* player = entry.second; player->GetGroup() && player->GetGroup()->GetGUID() == job.group)
+                player->RemoveFromGroup();
+    LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_handback bodies={} after_ms={}", job.event.id, held.size(), since);
 }
 
 // Ten minutes after cleanup_failed, an ordinary offline raid gives its native slot
@@ -2068,6 +2109,7 @@ bool ReleaseStuckSlot(Job& job)
         if (!age) return false;
         reported = true;
         since = uint32(std::min<std::uint64_t>(*age,UINT32_MAX));
+        HandBackHeld(job, reported, since);
     }
     uint32 const held = HeldMembers(job);
     auto const decision = DecideSlotRelease(Benchmark(job), reported, since, held);
@@ -2392,9 +2434,14 @@ std::string MemberDungeonFor([[maybe_unused]] uint32 guid)
     return {};
 }
 
+// Not once it is tearing down: Stop is a no-op there, so the add or string that stopped it would wait for a return
+// that never comes (live 2026-12-21, every add25 for 15 h). Its members keep their own fences instead.
 std::string StoppableMemberDungeonFor([[maybe_unused]] uint32 guid)
 {
-    return MemberDungeonFor(guid);
+#if LEEROY_HAS_DUNGEON_CLEAR
+    if (active && active->stage != Stage::TearingDown) return MemberDungeonFor(guid);
+#endif
+    return {};
 }
 
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
@@ -2510,7 +2557,7 @@ bool DojoStopOffline(std::string const& id)
 bool CanProjectDungeonBody([[maybe_unused]] std::string const& start, [[maybe_unused]] uint32 guid)
 {
 #if LEEROY_HAS_DUNGEON_CLEAR
-    if (start.empty() || MemberDungeonFor(guid) != start) return false;
+    if (start.empty() || StoppableMemberDungeonFor(guid) != start) return false;
     auto& job = *active;
     auto* player = ObjectAccessor::FindConnectedPlayer(Guid(guid));
     if (!Controlled(job, player) || player->GetOriginalGroup() ||
