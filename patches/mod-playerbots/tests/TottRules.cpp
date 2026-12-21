@@ -150,6 +150,23 @@ int main()
     check(ElevatorFor(796.5f, 806.0f) == Elevator::None, "R13: so is the top's own height");
     // R14 (a healer heals Neptulon below 60%) is designed only: it is built if gate C4 fails, with its own test.
 
+    // R15: Unrelenting Agony is an aura Ghur'sha puts on himself, not a cast, so no stock interrupt fires on it; any
+    // spell with an interrupt effect that lands ends it. The nearest bot with one ready and in range kicks him. A
+    // silence is no interrupt here: he is immune to silences, and Silence, Silencing Shot and Strangulate carry no
+    // interrupt effect.
+    check(InterruptsAgony("kick") && InterruptsAgony("pummel") && InterruptsAgony("shield bash") &&
+              InterruptsAgony("counterspell") && InterruptsAgony("wind shear") && InterruptsAgony("mind freeze"),
+          "R15: every class's interrupt ends Unrelenting Agony");
+    check(!InterruptsAgony("silence") && !InterruptsAgony("silencing shot") && !InterruptsAgony("strangulate") &&
+              !InterruptsAgony("arcane torrent"),
+          "R15: a silence does not");
+    check(PickInterrupter({}) < 0, "R15: nobody there, nobody kicks");
+    check(PickInterrupter({ { 7, 3.0f, false }, { 9, 12.0f, false } }) < 0, "R15: nobody ready, nobody kicks");
+    check(PickInterrupter({ { 7, 3.0f, false }, { 9, 12.0f, true }, { 4, 20.0f, true } }) == 1,
+          "R15: the nearest ready bot kicks, past a nearer one whose interrupt is down");
+    check(PickInterrupter({ { 9, 5.0f, true }, { 4, 5.0f, true } }) == 1,
+          "R15: a tie goes to the lower guid, so every bot picks the same one");
+
     std::cout << "tott rules: ok\n";
     return 0;
 }
