@@ -65,7 +65,8 @@ none from R2 or R9 (it holds those adds by threat), and gets R8's, R10's and R11
 ## The elevator (R13)
 
 The jellyfish elevator cannot run, so the Cataclysm conversion puts two area triggers in its
-place (30000 up, a box over the platform at the bottom; 30001 down, at the top stop). Each box is
+place (30000 up, a box over the platform at the bottom; 30001 down, on the top stop's east rim:
+the jellyfish is spawned only at the bottom, so nothing stands in the shaft at the top). Each box is
 8 yd high with its bottom face 2 yd below its floor, so a player standing there is inside it, not
 on its face. A bot more than 60 yd below or above its group leader, on the
 same instance and not told to stay (the `stay` strategy, in or out of combat), walks along the
@@ -73,6 +74,13 @@ navmesh to the floor under the box's centre (`Map::GetHeight` in the bot's phase
 elevator's own platform; the box's bottom if no floor is found) and, once within 3 yd of the box,
 takes the trigger's own `areatrigger_teleport` row. Without the trigger and its teleport row nothing happens. A
 summon from the leader (`SummonAction`) still runs.
+
+`Map::GetHeight` looks down from the box's centre, so each centre must stand above the floor it
+serves. The rows as first staged did not: 30000's centre was below the platform's walkable top and
+30001's hung over the open shaft, so the probe could not find either floor, and the walk aimed below
+it or at the box's bottom. The rows now stand on the floors of the dungeon's movement maps (the
+platform's top at z 262.4, the rim at z 797.2-798.0, the arrivals at z 796.8 and 262.3), and the
+bots follow them with no code change.
 
 ## Priorities and holds
 
