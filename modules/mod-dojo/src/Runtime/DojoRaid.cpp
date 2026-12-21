@@ -8,6 +8,7 @@
 #include "DojoPoison.h"
 #include "DojoFoundStimulus.h"
 #include "DojoBrcObserver.h"
+#include "DojoBrcStimulus.h"
 
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
@@ -2051,6 +2052,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_poison();
     AddSC_dojo_found_stimulus();
     AddSC_dojo_brc();
+    AddSC_dojo_brc_stimulus();
 }
 #else
 void AddSC_dojo_raid() { }
