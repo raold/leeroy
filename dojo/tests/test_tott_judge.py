@@ -11,8 +11,9 @@ GOOD_MECH = dict(done_mask=15, nazjar_shields=2, geyser_hits=0, shock_interrupts
                  erunak_release_pct=48, erunak_friendly=1, absorb_heal_pct="1.50", enslave_ms_max=12000,
                  agony_interrupts=1, neptulon_alive=1, sappers_killed=3, surge_all=1, p3_ms=60000, p3_dealers=3,
                  p3_dealers_hit=3, ozumat_reach="80.00", door1_samples=600, door1_shut=0, defense_used=1,
-                 ulthok_summoned=1, ulthok_after_defense_ms=20000, stalls_before_ulthok=0, door4_opened=1,
-                 door4_after_ms=0, corruptions_65s=0, corruptions_120s=0, corruptions_new=0, charm_after_ms_max=0)
+                 ulthok_summoned=1, ulthok_after_defense_ms=20000, stalls_before_ulthok=0, sentry4_dead=1,
+                 door4_opened=1, door4_after_ms=0, corruptions_65s=0, corruptions_120s=0, corruptions_new=0,
+                 charm_after_ms_max=0)
 FLATS = ["dojo_tott_flat spell=76155 amount=2000", "dojo_tott_flat spell=76155 amount=500"]
 
 
@@ -225,10 +226,22 @@ class MechanicsTest(unittest.TestCase):
             with self.subTest(gate=name, mech=mech, count=count):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
-    def test_c2_judges_the_runs_that_used_the_defense_system(self):
+    def test_a_run_lost_before_the_defense_system_leaves_c2_without_data(self):
+        """PM 2026-12-21: such a run has no C2 reading; the bar still needs every run's, so it is no data, never a
+        pass."""
         unused = {"mech": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0}}
-        self.assertEqual(verdict("C2", set_82=mixed(unused, 1)), "pass")
-        self.assertEqual(verdict("C2", set_82=mixed(unused, 10)), "no data")
+        for count in (1, 10):
+            g = gates(mixed(unused, count))["C2"]
+            self.assertEqual(g.verdict, "no data", count)
+            self.assertIn("run 1", g.detail)
+
+    def test_a_run_lost_before_the_fourth_sentry_leaves_c3_without_data(self):
+        lost = {"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0}}
+        for count in (1, 10):
+            g = gates(mixed(lost, count))["C3"]
+            self.assertEqual(g.verdict, "no data", count)
+            self.assertIn("run 1", g.detail)
+        self.assertEqual(verdict("C3", set_82=mixed({"mech": {"door4_opened": 0}}, 1)), "fail")
 
     def test_a_charm_2_5_seconds_after_ghursha_s_death_fails(self):
         g = gates(mixed({"mech": {"charm_after_ms_max": 2500}}, 1))["C5"]
