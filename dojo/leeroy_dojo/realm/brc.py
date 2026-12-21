@@ -29,7 +29,9 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         every stimulus line names its own stimulus
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
-integer). A crashed run without a record is evidence of a failed run, not missing data.
+integer). A crashed run without a record is evidence of a failed run, not missing data. A run the runner could not
+assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason,
+while its record still counts.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
 empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
@@ -88,6 +90,7 @@ class Run:
     lines: list[str]
     manual: bool = False
     crashed: bool = False
+    no_lines: str | None = None  # why the runner could not assemble its lines (brc_runs), ids and counts only
 
 
 @dataclass(frozen=True)
@@ -180,6 +183,9 @@ class _Parsed:
         p = cls(run)
         for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
                            ("mech", p._mech), ("pool", p._pool), ("flat", p._flat)):
+            if run.no_lines is not None and kind != "record":
+                p.bad[kind] = run.no_lines
+                continue
             try:
                 step()
             except Malformed as e:

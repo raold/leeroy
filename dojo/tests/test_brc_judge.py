@@ -401,6 +401,20 @@ class InstanceFieldTest(unittest.TestCase):
                          {k: (g.verdict, g.detail) for k, g in gates(set_82=plain).items()})
 
 
+class UnassembledRunTest(unittest.TestCase):
+    def test_a_run_the_runner_could_not_assemble_is_no_data_for_every_line_gate(self):
+        for keep_lines in (False, True):  # its lines, if any, are never read
+            with self.subTest(keep_lines=keep_lines):
+                runs = [run() for _ in range(10)]
+                runs[2] = brc.Run(record=runs[2].record, lines=runs[2].lines if keep_lines else [],
+                                  no_lines="instance 12: no mech line")
+                got = gates(set_82=runs)
+                for name in SET_BARS:
+                    self.assertEqual((got[name].verdict, got[name].detail),
+                                     ("no data", "run 3: instance 12: no mech line"), name)
+                self.assertEqual(got["G2"].verdict, "pass")  # its record, which dungeon-clear writes, still counts
+
+
 class SummaryTest(unittest.TestCase):
     def test_one_line_per_gate_in_order(self):
         text = brc.summary(brc.judge([run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, BOOT, IDS))
