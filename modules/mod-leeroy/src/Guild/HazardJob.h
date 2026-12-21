@@ -18,6 +18,9 @@ void TickHazards(std::uint32_t diffMs);
 void FlushHazardSummary();
 // RaidHabits, after its strategy reset: a member who qualifies gets its non-combat avoid aoe back at once.
 void ApplyHazards(Player* bot);
+// World thread: Leeroy.Hazards.Enable serves the running offline raid's fighters (the offline job adds their
+// non-combat avoid aoe itself, AddOfflineHazardAvoid).
+bool HazardsServeOfflineRaids();
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
 // Training binary only: supply the synthetic group's owner instead of the live guild roster.
 // Scanning, reconciliation, avoidance, the playerbots filter and movement are unchanged.

@@ -5,6 +5,7 @@
 #include "HumanizerJob.h"
 #include "LeeroyHazardPolicy.h"
 #include "LeeroyHumanizer.h"
+#include "OfflineRaidJob.h"
 #include "Realm/RealmPorts.h"
 #include "CellImpl.h"
 #include "Config.h"
@@ -95,8 +96,10 @@ bool ContextMember(Player* bot, Player* owner)
     (void)owner;
     return bot->GetGUID().GetCounter() != HumanGuid() && IsCast(bot->GetGUID().GetCounter());
 }
-// The master whose bots the last pass made aware (0: none), so map threads turn every other bot away at once.
+// The masters whose bots the last pass made aware (0: none), so map threads turn every other bot away at once: the
+// owner, and the running offline raid's driver (HazardAwareMaster).
 std::atomic<std::uint32_t> awareMaster{0};
+std::atomic<std::uint32_t> awareDriver{0};
 std::uint32_t untilPass = 0;
 std::uint64_t summaryMs = 0;
 std::uint64_t version = 0;
@@ -280,7 +283,8 @@ bool SameLife(Owned const& life, Player* bot, PlayerbotAI* ai)
     return life.player == bot && life.ai == ai && life.session == bot->GetSession();
 }
 
-HazardMemberFacts ReadFacts(Player* bot, PlayerbotAI* ai, Player* owner, Group* group, bool on)
+HazardMemberFacts ReadFacts(Player* bot, PlayerbotAI* ai, Player* owner, Group* group, bool on,
+    OfflineFighters const& offline)
 {
     std::uint32_t const guid = bot->GetGUID().GetCounter();
     HazardMemberFacts facts;
@@ -290,15 +294,19 @@ HazardMemberFacts ReadFacts(Player* bot, PlayerbotAI* ai, Player* owner, Group* 
     facts.ownerGroup = group && bot->GetGroup() == group;
     facts.ownerMaster = ai && owner && ai->GetMaster() == owner;
     facts.fenced = Realm::RealmOwns(guid) || !Realm::NativeOwnershipReason(guid).empty();
+    facts.offlineFighter = std::find(offline.guids.begin(), offline.guids.end(), guid) != offline.guids.end();
+    Player* master = ai ? ai->GetMaster() : nullptr;
+    facts.driverMaster = master && offline.driver && master->GetGUID().GetCounter() == offline.driver;
     return facts;
 }
 
-// Adds or removes this job's non-combat avoid aoe on one body; true when its spots and exits use the zones.
-bool Reconcile(Player* bot, Player* owner, Group* group, bool on)
+// Adds or removes this job's non-combat avoid aoe on one body; true when its spots and exits use the zones. An
+// offline raid's fighter is fenced, so its strategies stay its job's (DecideHazardStrategy).
+bool Reconcile(Player* bot, Player* owner, Group* group, bool on, OfflineFighters const& offline = {})
 {
     std::uint32_t const guid = bot->GetGUID().GetCounter();
     PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
-    HazardMemberFacts const facts = ReadFacts(bot, ai, owner, group, on);
+    HazardMemberFacts const facts = ReadFacts(bot, ai, owner, group, on, offline);
     auto found = owned.find(guid);
     HazardHold hold;
     hold.journaled = found != owned.end();
@@ -648,7 +656,7 @@ struct BlastScanner
 };
 
 // One scan per map around him and around any member far from him, shared by every aware member there.
-void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
+void Publish(Player* owner, std::vector<Player*> const& aware, bool on, std::uint32_t driver)
 {
     auto next = std::make_shared<Snapshot>();
     std::shared_ptr<Snapshot const> previous;
@@ -742,8 +750,17 @@ void Publish(Player* owner, std::vector<Player*> const& aware, bool on)
     // holding the lock used by every map-thread reader.
     next->version = previous && previous->zones == next->zones ? previous->version : ++version;
     awareMaster.store(owner && !next->aware.empty() ? owner->GetGUID().GetCounter() : 0, std::memory_order_relaxed);
+    awareDriver.store(!next->aware.empty() ? driver : 0, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(snapshotLock);
     snapshot = std::move(next);
+}
+
+// Map threads: the bot's master is one the last pass served (HazardAwareMaster).
+bool AwareMasterOf(PlayerbotAI* ai)
+{
+    Player* master = ai ? ai->GetMaster() : nullptr;
+    return master && HazardAwareMaster(master->GetGUID().GetCounter(), awareMaster.load(std::memory_order_relaxed),
+        awareDriver.load(std::memory_order_relaxed));
 }
 
 // The zones of the bot's map that move and concern it (its phases, its tank reading), from a published snapshot;
@@ -1017,9 +1034,7 @@ std::vector<HazardZone> const* ZonesFor(Player* bot, PlayerbotAI*& ai, std::shar
     if (!enabled.load(std::memory_order_relaxed))
         return nullptr;
     ai = GET_PLAYERBOT_AI(bot);
-    Player* master = ai ? ai->GetMaster() : nullptr;
-    std::uint32_t const owner = awareMaster.load(std::memory_order_relaxed);
-    if (!master || !owner || master->GetGUID().GetCounter() != owner)
+    if (!AwareMasterOf(ai))
         return nullptr; // every other bot, at once
     {
         std::lock_guard<std::mutex> lock(snapshotLock);
@@ -1044,15 +1059,13 @@ std::vector<HazardZone> const* ZonesFor(Player* bot, PlayerbotAI*& ai, std::shar
 }
 
 #if defined(PLAYERBOTS_HAZARD_FILTER_REZ_START)
-// Map thread. The last pass found the bot aware, in his group: ZonesFor's test, whatever zones it found there.
+// Map thread. The last pass found the bot aware, in his group or the running offline raid: ZonesFor's test,
+// whatever zones it found there.
 bool AwareOf(Player* bot)
 {
     if (!enabled.load(std::memory_order_relaxed))
         return false;
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
-    Player* master = ai ? ai->GetMaster() : nullptr;
-    std::uint32_t const owner = awareMaster.load(std::memory_order_relaxed);
-    if (!master || !owner || master->GetGUID().GetCounter() != owner)
+    if (!AwareMasterOf(GET_PLAYERBOT_AI(bot)))
         return false;
     std::shared_ptr<Snapshot const> hold;
     {
@@ -1725,6 +1738,8 @@ void TickHazards(std::uint32_t diffMs)
     if (group && (group->isBGGroup() || group->isBFGroup()))
         group = nullptr;
 
+    // The running offline raid's fighters, under its driver: aware while the switch is on, their strategies its own.
+    OfflineFighters const offline = on ? OfflineRaidFighters() : OfflineFighters{};
     std::set<std::uint32_t> guids;
     for (auto const& item : owned)
         guids.insert(item.first);
@@ -1732,6 +1747,7 @@ void TickHazards(std::uint32_t diffMs)
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->GetSource())
                 guids.insert(member->GetGUID().GetCounter());
+    guids.insert(offline.guids.begin(), offline.guids.end());
     guids.erase(human);
 
     std::vector<Player*> aware;
@@ -1745,10 +1761,10 @@ void TickHazards(std::uint32_t diffMs)
         Player* bot = FindOnline(guid);
         if (!bot || bot->IsBeingTeleported())
             continue; // between maps: decided once it lands
-        if (Reconcile(bot, owner, group, on))
+        if (Reconcile(bot, owner, group, on, offline))
             aware.push_back(bot);
     }
-    Publish(owner, aware, on);
+    Publish(owner, aware, on, offline.driver);
     InterruptDoomedCasts(aware);
     WakeHeldMembers(aware);
     InterruptHeldCasts(aware);
@@ -1815,6 +1831,8 @@ void FlushHazardSummary()
     if (summaryMs) Summarise(summaryMs);
     summaryMs = 0;
 }
+
+bool HazardsServeOfflineRaids() { return ContextEnabled(); }
 
 void ApplyHazards(Player* bot)
 {

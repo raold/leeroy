@@ -12,6 +12,7 @@
 #include "BotCommands.h"
 #include "PlayStyle.h"
 #include "GuildPorts.h"
+#include "HazardJob.h"
 #include "LeeroyOfflineRaidPolicy.h"
 #include "LeeroyLeftoverGroupPolicy.h"
 #include "LeeroyRaidRecovery.h"
@@ -639,6 +640,10 @@ void RaidStrategies(Job const& job, Player* player, PlayerbotAI* ai)
     }
     // Benchmark corpses are never opened by the ordinary noncombat loot strategy.
     if (Benchmark(job)) ai->ChangeStrategy("-loot", BOT_STATE_NON_COMBAT);
+    // The hazard tick serves an offline raid's fighters: they keep out of ground hazards out of combat too.
+    if (AddOfflineHazardAvoid(job.mode == RaidJobMode::Offline, HazardsServeOfflineRaids(),
+            ai->HasStrategy("avoid aoe", BOT_STATE_NON_COMBAT)))
+        ai->ChangeStrategy("+avoid aoe", BOT_STATE_NON_COMBAT);
 }
 
 void ApplyRaidHabits(Job const& job, Player* player, Player* driver)
@@ -2572,6 +2577,7 @@ OfflineFighters OfflineRaidFighters()
     if (!active || active->mode != RaidJobMode::Offline || active->stage != Stage::Running || !active->event.instanceId)
         return out;
     out.leader = active->command.leaderGuid;
+    out.driver = active->driver.GetCounter();
     for (Member const& member : active->members)
     {
         if (member.finished || member.abandoned)

@@ -566,6 +566,14 @@ LEEROY_TEST(OfflineRaid_MasterRepairNeverSeizesABodyThisJobDoesNotHold)
     }
 }
 
+LEEROY_TEST(OfflineRaid_OnlyAnOfflineRaidAddsNonCombatAvoidAoeWhileHazardsServeIt)
+{
+    CHECK(AddOfflineHazardAvoid(true, true, false));
+    CHECK(!AddOfflineHazardAvoid(true, true, true));   // already there
+    CHECK(!AddOfflineHazardAvoid(true, false, false)); // Leeroy.Hazards.Enable off
+    CHECK(!AddOfflineHazardAvoid(false, true, false)); // a benchmark or a member dungeon
+}
+
 LEEROY_TEST(OfflineRaid_RestartDropsAnAbsentStrayAfterGraceWhenEnoughRemain)
 {
     CHECK(DecideRestartRoster(OfflineRestartAbsentMs, 1, 9, true, 8) == RestartRoster::DropAbsent);

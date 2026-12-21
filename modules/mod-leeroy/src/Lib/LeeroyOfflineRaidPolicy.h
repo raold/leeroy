@@ -295,6 +295,10 @@ struct MasterFacts
     bool masterIsDriver = false, masterEmpty = false, foreignLease = false;
 };
 bool ReassertDriverMaster(MasterFacts const& facts);
+// Whether the job adds non-combat avoid aoe to a member now: an offline raid only (never a benchmark or a member
+// dungeon), while Leeroy.Hazards.Enable serves its fighters (HazardJob), on a body that lacks it. The teardown's stock
+// reset removes it with the raid's other habits.
+bool AddOfflineHazardAvoid(bool offlineRaid, bool hazardsOn, bool present);
 
 // A restart needs every remaining roster member back at the entrance. After this
 // grace an absent member is dropped from the restart gate when the members present

@@ -184,6 +184,11 @@ bool ReassertDriverMaster(MasterFacts const& f)
         && !f.masterIsDriver && f.masterEmpty;
 }
 
+bool AddOfflineHazardAvoid(bool offlineRaid, bool hazardsOn, bool present)
+{
+    return offlineRaid && hazardsOn && !present;
+}
+
 RestartRoster DecideRestartRoster(std::uint32_t stageElapsedMs, std::uint32_t absent, std::uint32_t present,
     bool leaderPresent, std::uint32_t minMembers)
 {

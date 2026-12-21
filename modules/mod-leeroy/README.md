@@ -951,10 +951,20 @@ attacked, and `follow` walks it to its formation spot beside him, through and in
 `avoid aoe` is also reactive (a dynamic object's area only once its aura is on the bot; a trap or trigger npc
 only when its centre is within 15 yards) and ignores anything above `Playerbots.MaxAoeAvoidRadius` (15).
 
-`Leeroy.Hazards.Enable` (default 1, `.reload config`) changes that for the cast bots of his group only
+`Leeroy.Hazards.Enable` (default 1, `.reload config`) changes that for the cast bots of his group and an offline raid's
+fighters (below) only
 (`HazardJob`, pure policy `LeeroyHazardPolicy`). A member qualifies while it is a cast bot (not a self-bot),
 in his group (not a battleground or battlefield group) with him as its master; a Realm lease, offline raid,
 training state or pending bot command leaves the body to its owner (nothing added or removed).
+
+- **Offline raids** (never a benchmark or a member dungeon). While the switch is on, the running offline raid's
+  fighters (`OfflineRaidFighters`: in its group, inside its instance) are aware under its driver, their master, as
+  his group's are under him: the same scan, zones, exits, wakes, interrupts and Living Poison counts, and dungeon-
+  clear's rez rung asks the filter for them too (0014). Their strategies stay the offline job's: the tick neither
+  adds nor removes anything on them, and the job's raid habits add non-combat `avoid aoe` itself
+  (`AddOfflineHazardAvoid`), which its teardown's stock reset removes. Turning the switch off ends their awareness on
+  the next pass; the strategy stays until the raid ends. Group rez does not act in offline raids. Dungeon-clear's
+  own follow and moves know no raid hazards (its registry rows are 5-man only), so the exits are what keep them out.
 
 - **Out of combat too.** Every 500 ms the world tick adds `avoid aoe` to a qualifying member's non-combat engine
   where it is absent, and so does `RaidHabits` right after its strategy reset (the owner's `add5/10/25/40`, a
