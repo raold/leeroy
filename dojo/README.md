@@ -1035,6 +1035,30 @@ CI tests the verdict contract and the ordinary disabled build. A green unit test
 job is **not** a running-world acceptance receipt: the private extracted game
 assets and dedicated realm are required to run this gate before a raid release.
 
+### Blackrock Caverns gate: the judge
+
+`realm/brc.py` judges the Blackrock Caverns dungeon gate from pre-registered bars: G1-G10
+(no error or warning line from the world's start to the first run names a Blackrock Caverns id; 9 of 10 dungeon-clear test runs at level 82
+clear within 45 minutes, with no crash and no hand on the wheel; 3 of 5 at level 80; each
+boss's median kill inside its window, 45-120 s for Karsh and 40-100 s for the others, and
+no kill under 30 s; deaths and wipes; the tank losing at least 2% of its health a second on
+three bosses; the mechanics bars; wipe and restart; quick kills; 30-36% of a level from a
+clear at 81) and the checklist C1-C9. `judge(set_82, set_80, stimuli, boot, ids)` takes
+each run's `dc_testruns.jsonl` record and the Server.log lines it wrote: mod-leeroy's
+`brc_encounter` and the training observer's `dojo_brc_fight`, `dojo_brc_mech`,
+`dojo_brc_flat`, `dojo_brc_pool` and `dojo_brc_stim` lines, whose fields and field types
+(counts, flags, rates) the module's docstring fixes. It fails closed: a set of the wrong
+size, a run missing or duplicating a line it must carry, a malformed field (a fraction
+where a count belongs, `nan`, a key twice on a line) or a bar over an empty population
+reads `no data`, never a pass. Ratio bars count over the registered ten runs, so a run
+that never reached the boss counts against them, and every stimulus line is judged and must
+name its own stimulus (the xp stimulus runs at level 81). G1 reads the boot log, which must
+reach `WORLD: World Initialized`, and its error and warning lines. A run whose beams never
+sent anyone away at 70 stacks leaves C4 without data. A
+crashed run without a record counts as a failed run. The flat-amount check (C6) is
+reported, not judged. Verdicts carry ids and counts only, never a log line's text or a
+raw value.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
