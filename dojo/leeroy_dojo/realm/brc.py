@@ -13,15 +13,17 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
     dojo_brc_fight boss=<boss> pull=<count, >= 1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate>
         one per boss pull; exactly one kill line for each boss with a done line, none for any other
     dojo_brc_mech <every MECH_COUNTERS field>
-        exactly once per run; FLAGS are flags, the rest counts (the *_s_max fields in whole seconds)
-    dojo_brc_pool pool=<count> spawned=<count> limit=<count> entries=<ids>
+        exactly once per run; FLAGS are flags, the rest counts (the *_s_max fields in whole seconds); a run with
+        beam_left = 0 never tested Corla's beams, so C4 reads no data
+    dojo_brc_pool pool=<count> spawned=<count> limit=<count, >= 1> entries=<ids, one per spawned>
         at least one per run, one per pool, at instance creation; every run reports the same pools
     dojo_brc_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_brc_stim name=wipe|restart obsidius_attackable=<flag> engaged=<flag>
     dojo_brc_stim name=quickkill boss=<boss> auras_left=<count>
     dojo_brc_stim name=puppy beauty_out=<flag> pulls=<count>
-    dojo_brc_stim name=xp level=<count> gained=<count> needed=<count, >= 1>
+    dojo_brc_stim name=xp level=81 gained=<count> needed=<count, >= 1>
+        every stimulus line names its own stimulus
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer). A crashed run without a record is evidence of a failed run, not missing data.
@@ -43,6 +45,7 @@ MIN_KILL_MS = 30000
 CLEAR_LIMIT_S = 2700
 SET_82, SET_80 = 10, 5
 CLEARS_82, CLEARS_80 = 9, 3
+XP_LEVEL = 81
 LOAD_COUNTS = {"entries": 33, "guids": 211, "spells": 103}
 FLAT_SPELLS = (76478, 76512, 77568, 76561)
 FLAGS = ("chain_up", "chain_first", "raz_area2")
@@ -68,6 +71,7 @@ FIELD = re.compile(r"(\w+)=(\S*)")
 COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
 RATE, IDS = re.compile(r"\d+(?:\.\d+)?"), re.compile(r"(?:\d+(?:,\d+)*)?")
 NUMBER = re.compile(r"\b\d+\b")
+WORLD_READY = re.compile(r"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
 MAP_LINE = re.compile(r"\bmap(?:\W|_){0,3}(?:id(?:\W|_){0,3})?645\b", re.IGNORECASE)
 
 
@@ -89,6 +93,12 @@ class LoadIds:
     guids: frozenset[int]
     spells: frozenset[int]
     scripts: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Boot:
+    lines: tuple[str, ...]   # the boot log from the world's start to the first run
+    errors: tuple[str, ...]  # its error and warning lines
 
 
 @dataclass
@@ -227,6 +237,8 @@ class _Parsed:
         for r in rows:
             if r["pool"] in self.pools:
                 raise Malformed("dojo_brc_pool: twice")
+            if r["limit"] == 0 or len(r["entries"]) != r["spawned"]:
+                raise Malformed("dojo_brc_pool: entries do not match spawned, or no limit")
             self.pools[r["pool"]] = r
 
     def _flat(self):
@@ -285,10 +297,12 @@ def _load(boot, ids: LoadIds) -> Gate:
                     + f" scripts={len(ids.scripts)}")
     if boot is None:
         return Gate("G1", "no data", "no boot log")
+    if not any(WORLD_READY.search(line) for line in boot.lines):
+        return Gate("G1", "no data", f"the boot log ({len(boot.lines)} lines) never reached World Initialized")
     numbered = ids.entries | ids.guids | ids.spells
     named: set[str] = set()
     hits = 0
-    for line in boot:
+    for line in boot.errors:
         line_ids = {str(n) for n in {int(x) for x in NUMBER.findall(line)} & numbered}
         if MAP_LINE.search(line):
             line_ids.add("map 645")
@@ -298,7 +312,7 @@ def _load(boot, ids: LoadIds) -> Gate:
             named |= line_ids
     if hits:
         return Gate("G1", "fail", f"{hits} boot lines name Blackrock Caverns ids: {', '.join(sorted(named))}")
-    return Gate("G1", "pass", f"{len(boot)} error and warning lines, none names a Blackrock Caverns id")
+    return Gate("G1", "pass", f"{len(boot.errors)} error and warning lines, none names a Blackrock Caverns id")
 
 
 def _clears(name: str, runs: list[_Parsed], size: int, need: int) -> Gate:
@@ -376,8 +390,16 @@ def _mechanics(runs: list[_Parsed]):
 
 
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
+    """Every line given for one stimulus, typed; a line naming another stimulus (or none), or an xp line at any level
+    but XP_LEVEL, is malformed."""
     try:
-        rows = [_typed(raw, STIM[name], f"stimulus {name}") for raw in _raw(stimuli.get(name, []), "dojo_brc_stim")]
+        rows = []
+        for raw in _raw(stimuli.get(name, []), "dojo_brc_stim"):
+            if raw.get("name") != name:
+                raise Malformed(f"stimulus {name}: a line of another stimulus")
+            rows.append(_typed(raw, STIM[name], f"stimulus {name}"))
+            if name == "xp" and rows[-1]["level"] != XP_LEVEL:
+                raise Malformed(f"stimulus xp: level {rows[-1]['level']}, not {XP_LEVEL}")
     except Malformed as e:
         return None, str(e)
     return (rows, "") if rows else (None, f"no {name} stimulus")
@@ -441,9 +463,11 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     gates["C3"] = _set_gate("C3", runs, ("encounter", "mech"), wardens)
 
     def beams(rs):
+        unbeamed = [i for i, p in enumerate(rs, 1) if m(p, "beam_left") == 0]
+        if unbeamed:
+            return [(None, f"run {unbeamed[0]}: nobody left a beam at 70 stacks")]
         slow = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") > 15)
-        return [_every(rs, lambda p: m(p, "beam_left") == 0 or m(p, "beam_return_s_max") <= 20,
-                       "back at the post within 20 s"),
+        return [_every(rs, lambda p: m(p, "beam_return_s_max") <= 20, "back at the post within 20 s"),
                 (slow <= 2, f"a zealot unbeamed over 15 s in {slow}/{len(rs)} runs (max 2)")]
     gates["C4"] = _set_gate("C4", runs, ("mech",), beams)
     gates["C5"] = _set_gate("C5", runs, ("mech",), lambda rs: [
@@ -479,10 +503,11 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     return gates
 
 
-def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: list[str] | None,
+def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | None,
           ids: LoadIds) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `boot` is the
-    error and warning lines from the world's start to the first run (None when there is no boot log)."""
+    boot log from the world's start to the first run and its error and warning lines (None when there is no boot
+    log); a log that never reached World Initialized is no data."""
     a = [_Parsed.of(r) for r in set_82]
     b = [_Parsed.of(r) for r in set_80]
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),

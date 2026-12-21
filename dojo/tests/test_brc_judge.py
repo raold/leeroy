@@ -60,15 +60,16 @@ STIMULI = {
     "puppy": ["dojo_brc_stim name=puppy beauty_out=1 pulls=2"],
     "xp": ["dojo_brc_stim name=xp level=81 gained=560000 needed=1704400"],
 }
+READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
+BOOT = brc.Boot(lines=("Using configuration file worldserver.conf", READY), errors=())
 IDS = brc.LoadIds(entries=frozenset(range(39650, 39683)), guids=frozenset(range(1645001, 1645212)),
                   spells=frozenset(range(76400, 76503)), scripts=frozenset({"boss_romogg"}))
 
 
-def gates(set_82=None, set_80=None, stimuli=None, boot=(), ids=IDS):
+def gates(set_82=None, set_80=None, stimuli=None, boot=BOOT, ids=IDS):
     return {g.name: g for g in brc.judge(set_82 if set_82 is not None else [run() for _ in range(10)],
                                          set_80 if set_80 is not None else [run(level=80) for _ in range(5)],
-                                         STIMULI if stimuli is None else stimuli, None if boot is None else list(boot),
-                                         ids)}
+                                         STIMULI if stimuli is None else stimuli, boot, ids)}
 
 
 def verdict(name, **kw):
@@ -255,7 +256,8 @@ class ChecklistTest(unittest.TestCase):
     def test_c4_beam_waits(self):
         for back, want in ((19, "pass"), (20, "pass"), (21, "fail")):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_return_s_max": back}}, 1)), want, back)
-        self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 0, "beam_return_s_max": 99}}, 1)), "pass")
+        self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 0, "beam_return_s_max": 0}}, 1)), "no data")
+        self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 1}}, 10)), "pass")
         for unbeamed, count, want in ((15, 10, "pass"), (16, 2, "pass"), (16, 3, "fail")):
             runs = mixed({"mech": {"zealot_unbeamed_s_max": unbeamed}}, count)
             self.assertEqual(verdict("C4", set_82=runs), want, (unbeamed, count))
@@ -283,7 +285,10 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(verdict("C7", set_82=mixed({"pools": short}, 1)), "fail")
         for pools in ([], [POOLS[0]], ["dojo_brc_pool pool=900 limit=1 entries=39978", POOLS[1]],
                       ["dojo_brc_pool pool=900 spawned=1 entries=39978", POOLS[1]], POOLS + [POOLS[0]],
-                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978,x", POOLS[1]]):
+                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978,x", POOLS[1]],
+                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978,39979", POOLS[1]],
+                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=", POOLS[1]],
+                      ["dojo_brc_pool pool=900 spawned=0 limit=0 entries=", POOLS[1]]):
             with self.subTest(pools=pools):
                 self.assertEqual(verdict("C7", set_82=mixed({"pools": pools}, 1)), "no data")
 
@@ -316,6 +321,19 @@ class StimuliTest(unittest.TestCase):
         odd = STIMULI["quickkill"] + ["dojo_brc_stim name=quickkill boss=nobody auras_left=0"]
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=odd)), "no data")
 
+    def test_every_stimulus_line_is_its_own_stimulus(self):
+        restart_as_wipe = self.stim(wipe=["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1"])
+        self.assertEqual(verdict("G8", stimuli=restart_as_wipe), "no data")
+        self.assertEqual(verdict("G8", stimuli=self.stim(wipe=["dojo_brc_stim obsidius_attackable=1 engaged=1"])),
+                         "no data")
+        wrong = self.stim(quickkill=STIMULI["quickkill"] + ["dojo_brc_stim name=wipe boss=karsh auras_left=0"])
+        self.assertEqual(verdict("G9", stimuli=wrong), "no data")
+        self.assertEqual(verdict("C8", stimuli=self.stim(puppy=["dojo_brc_stim name=xp beauty_out=1 pulls=2"])),
+                         "no data")
+        for level, want in ((80, "no data"), (81, "pass"), (82, "no data")):
+            xp = [f"dojo_brc_stim name=xp level={level} gained=560000 needed=1704400"]
+            self.assertEqual(verdict("G10", stimuli=self.stim(xp=xp)), want, level)
+
     def test_g10_xp_edges(self):
         for gained, want in ((511319, "fail"), (511320, "pass"), (511321, "pass"), (613583, "pass"),
                              (613584, "pass"), (613585, "fail")):
@@ -342,18 +360,25 @@ class StimuliTest(unittest.TestCase):
 class LoadTest(unittest.TestCase):
     def test_a_boot_line_naming_a_brc_id_fails_the_load_gate(self):
         for line in ("Table `creature` has creature (GUID: 12) with wrong map", "Loaded 645 creature templates"):
-            self.assertEqual(verdict("G1", boot=[line]), "pass", line)
+            self.assertEqual(verdict("G1", boot=brc.Boot(lines=(READY,), errors=(line,))), "pass", line)
         for line in ("Creature (Entry: 39665) has wrong faction", "Table `creature` has creature (GUID: 1645001) x",
                      "Spell 76478 listed in `spell_script_names` does not exist",
                      "Script named 'boss_romogg' is not assigned in the database.", "Map 645 has no instance_template",
                      "Map (ID: 645) has no instance_template", "MapID: 645 missing", "areatrigger map_id=645 bad"):
             with self.subTest(line=line):
-                g = gates(boot=[line])["G1"]
+                g = gates(boot=brc.Boot(lines=(READY,), errors=(line,)))["G1"]
                 self.assertEqual(g.verdict, "fail")
                 self.assertNotIn(line, g.detail)
 
-    def test_the_registered_id_counts_or_no_boot_log_are_no_data(self):
+    def test_a_missing_or_truncated_boot_log_is_no_data(self):
         self.assertEqual(verdict("G1", boot=None), "no data")
+        for lines in ((), ("Using configuration file worldserver.conf",), ("World Initialized",)):
+            self.assertEqual(verdict("G1", boot=brc.Boot(lines=lines, errors=())), "no data", lines)
+        named = brc.Boot(lines=("Using configuration file worldserver.conf",), errors=("Map 645 has no instance",))
+        self.assertEqual(verdict("G1", boot=named), "no data")
+        self.assertEqual(verdict("G1", boot=brc.Boot(lines=(READY,), errors=())), "pass")
+
+    def test_the_registered_id_counts_are_required(self):
         short = brc.LoadIds(entries=frozenset(range(39650, 39682)), guids=IDS.guids, spells=IDS.spells,
                             scripts=IDS.scripts)
         empty = brc.LoadIds(entries=frozenset(), guids=frozenset(), spells=frozenset(), scripts=frozenset())
@@ -363,16 +388,16 @@ class LoadTest(unittest.TestCase):
 
 class SummaryTest(unittest.TestCase):
     def test_one_line_per_gate_in_order(self):
-        text = brc.summary(brc.judge([run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, [], IDS))
+        text = brc.summary(brc.judge([run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, BOOT, IDS))
         self.assertEqual([line.split()[0] for line in text.splitlines()], list(brc.ORDER))
         self.assertEqual(text.count(" pass:") + text.count(" report:"), len(brc.ORDER))
-        json.dumps([g.__dict__ for g in brc.judge([], [], {}, [], IDS)])
+        json.dumps([g.__dict__ for g in brc.judge([], [], {}, None, IDS)])
 
     def test_raw_log_values_never_reach_a_verdict(self):
         stim = {**STIMULI, "xp": ["dojo_brc_stim name=xp level=81 gained=EVIL needed=1704400"],
                 "wipe": ["dojo_brc_stim name=wipe obsidius_attackable=SECRET engaged=1"]}
         runs = [run() for _ in range(9)] + [run(mech={"skull_casts": "HIDDEN"}, kill_ms={"romogg": "WORD"})]
-        text = brc.summary(brc.judge(runs, [run(level=80) for _ in range(5)], stim, [], IDS))
+        text = brc.summary(brc.judge(runs, [run(level=80) for _ in range(5)], stim, BOOT, IDS))
         for word in ("EVIL", "SECRET", "HIDDEN", "WORD"):
             self.assertNotIn(word, text)
 

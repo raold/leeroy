@@ -1051,7 +1051,10 @@ each run's `dc_testruns.jsonl` record and the Server.log lines it wrote: mod-lee
 size, a run missing or duplicating a line it must carry, a malformed field (a fraction
 where a count belongs, `nan`, a key twice on a line) or a bar over an empty population
 reads `no data`, never a pass. Ratio bars count over the registered ten runs, so a run
-that never reached the boss counts against them, and every stimulus line is judged. A
+that never reached the boss counts against them, and every stimulus line is judged and must
+name its own stimulus (the xp stimulus runs at level 81). G1 reads the boot log, which must
+reach `WORLD: World Initialized`, and its error and warning lines. A run whose beams never
+sent anyone away at 70 stacks leaves C4 without data. A
 crashed run without a record counts as a failed run. The flat-amount check (C6) is
 reported, not judged. Verdicts carry ids and counts only, never a log line's text or a
 raw value.
