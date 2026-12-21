@@ -126,6 +126,8 @@ target_include_directories(tott_target_multipliers_test PRIVATE "${CMAKE_CURRENT
 # ... and the elevator a bot left on the other floor takes.
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
     "uint32 TottElevatorFor(Player* bot)" TottElevatorFor)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "Position TottElevatorAim(Player* bot, AreaTrigger const* at)" TottElevatorAim)
 add_executable(tott_elevator_test TottElevator.cpp)
 target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")

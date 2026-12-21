@@ -1,5 +1,6 @@
-// Patch 0094: TottElevatorFor comes from the applied module. The bot, its leader, its strategies and the area
-// trigger tables are game boundaries.
+// Patch 0094: TottElevatorFor and TottElevatorAim come from the applied module. The bot, its leader, its strategies,
+// the map's floor and the area trigger tables are game boundaries.
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
@@ -19,7 +20,32 @@ void check(bool pass, char const* what)
     std::cerr << "tott elevator regression: " << what << "\n";
     throw std::runtime_error(what);
 }
+
+bool same(float a, float b) { return std::fabs(a - b) < 0.01f; }
 }  // namespace
+
+#define INVALID_HEIGHT -100000.0f
+
+struct Position
+{
+    float x;
+    float y;
+    float z;
+    Position(float px, float py, float pz) : x(px), y(py), z(pz) {}
+};
+
+struct Map
+{
+    float ground = INVALID_HEIGHT;
+    uint32 askedPhase = 0;
+    float askedZ = 0.0f;
+    float GetHeight(uint32 phaseMask, float /*x*/, float /*y*/, float z)
+    {
+        askedPhase = phaseMask;
+        askedZ = z;
+        return ground;
+    }
+};
 
 enum BotState
 {
@@ -48,7 +74,11 @@ struct Player
     bool inCombat = false;
     float z = 0.0f;
     PlayerbotAI* ai = nullptr;
+    Map* world = nullptr;
+    uint32 phaseMask = 1;
     uint32 GetMapId() const { return map; }
+    Map* GetMap() const { return world; }
+    uint32 GetPhaseMask() const { return phaseMask; }
     bool IsAlive() const { return alive; }
     bool IsInCombat() const { return inCombat; }
     float GetPositionZ() const { return z; }
@@ -60,6 +90,10 @@ struct AreaTrigger
 {
     uint32 entry;
     uint32 map;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float height = 0.0f;
 };
 struct AreaTriggerTeleport
 {
@@ -84,6 +118,7 @@ ObjectMgr objectMgr;
 #define sObjectMgr (&objectMgr)
 
 #include "TottElevatorFor.inc"
+#include "TottElevatorAim.inc"
 
 int main()
 {
@@ -138,6 +173,27 @@ int main()
     check(TottElevatorFor(&bot) == 0, "R13: in combat too, by its combat stay");
     ai.stayInCombat = false;
     check(TottElevatorFor(&bot) == AREATRIGGER_TOTT_ELEVATOR_DOWN, "R13: and goes once the order is lifted");
+
+    // I4: the walk to the elevator aims at the floor under the box's centre, where the platform stands: the lowered box
+    // reaches 2 yd below it, so its bottom is no floor.
+    Map world;
+    bot.world = &world;
+    bot.phaseMask = 3;
+    AreaTrigger box{AREATRIGGER_TOTT_ELEVATOR_UP, TOTT_MAP_ID};
+    box.x = -215.3f;
+    box.y = 806.2f;
+    box.z = 255.7f;
+    box.height = 8.0f;
+    world.ground = 253.7f;
+    Position const aim = TottElevatorAim(&bot, &box);
+    check(same(aim.x, -215.3f) && same(aim.y, 806.2f) && same(aim.z, 253.7f),
+          "I4/R13: the bot aims at the platform under the box's centre, not the box's bottom");
+    check(same(world.askedZ, 255.7f) && world.askedPhase == 3,
+          "I4/R13: the floor is looked up down from the box's centre, in the bot's phase");
+    world.ground = INVALID_HEIGHT;
+    check(same(TottElevatorAim(&bot, &box).z, 251.7f), "I4/R13: with no floor found, the box's bottom");
+    world.ground = -200000.0f;
+    check(same(TottElevatorAim(&bot, &box).z, 251.7f), "I4/R13: and with the core's own no-height value, lower still");
 
     std::cout << "tott elevator: ok\n";
     return 0;
