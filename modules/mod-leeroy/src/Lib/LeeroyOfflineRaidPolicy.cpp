@@ -215,9 +215,15 @@ bool StrayReturnsExhausted(bool, bool, std::uint32_t, HeldBody const&)
     return false;
 }
 
-HeldBody StrayReturnFacts(StrayObservation const&)
+HeldBody StrayReturnFacts(StrayObservation const& seen)
 {
-    return {};
+    HeldBody body;
+    body.placed = seen.inCopy || seen.atOrigin;
+    body.trainingJournal = seen.journal || seen.runTouched;
+    body.otherOwner = seen.realmOwner || seen.dummyTrial || seen.trainingDc;
+    body.teleporting = seen.teleporting;
+    body.returns = seen.returns;
+    return body;
 }
 
 bool HoldSlotForHandbacks(bool memberDungeon, bool disbanded, bool handbackPending, std::uint32_t sinceDisbandMs)

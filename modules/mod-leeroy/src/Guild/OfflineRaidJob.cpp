@@ -2071,14 +2071,24 @@ void ReturnStrayHeld(Job& job, bool reported, uint32 since)
     {
         Player* player = HeldPlayer(job, member);
         if (!player) continue;
-        HeldBody body;
-        body.placed = Present(job, player) || AtOrigin(member, player);
-        // A run that touched the roster's settings is restored only in place: its bodies count as journaled.
-        body.trainingJournal = job.trainingTouched || Training::HasTrainingJournal(member.guid);
-        body.otherOwner = Realm::RealmOwns(member.guid) || Training::DummyTrialOwns(member.guid)
-            || Training::TrainingDcOwns(member.guid, job.command.leaderGuid, job.trainingToken);
-        body.teleporting = player->IsBeingTeleported();
-        if (!ReturnHeldBody(Dungeon(job), reported, since, body)
+        StrayObservation seen;
+        seen.inCopy = Present(job, player);
+        seen.atOrigin = AtOrigin(member, player);
+        seen.journal = Training::HasTrainingJournal(member.guid);
+        seen.runTouched = job.trainingTouched;
+        seen.realmOwner = Realm::RealmOwns(member.guid);
+        seen.dummyTrial = Training::DummyTrialOwns(member.guid);
+        seen.trainingDc = Training::TrainingDcOwns(member.guid, job.command.leaderGuid, job.trainingToken);
+        seen.teleporting = player->IsBeingTeleported();
+        seen.combat = player->IsInCombat();
+        seen.pvp = RecallPvpBusy(ReadRecallPvp(player));
+        seen.dealing = player->GetTradeData() || player->GetGroupInvite();
+        seen.pendingBind = player->HasPendingBind();
+        auto const queue = sLFGMgr->GetState(player->GetGUID());
+        seen.queued = queue != lfg::LFG_STATE_NONE && queue != lfg::LFG_STATE_RAIDBROWSER;
+        seen.returns = member.strayReturns;
+        // Skipped bodies keep their retry clock: a busy one is tried again on the next tick.
+        if (!ReturnHeldBody(Dungeon(job), reported, since, StrayReturnFacts(seen))
             || !RaidReturnReady(true, member.returnIssued, job.stageElapsed, member.returnRetryAt)) continue;
         if (!Checkpoint(job, "return_member", member.guid)) return;
         Revive(player);
