@@ -1,5 +1,5 @@
 """The level 90 foundation's in-world checks (brc-dojo-gate section 2b, registered 2026-12-20): F4 in world, F6, F7,
-F8 and F9's in-world half. Inputs: the lines `dojo found` writes to Server.log, and for F8 the regear job's events as
+F8, F9's in-world half and F10. Inputs: the lines `dojo found` writes to Server.log, and for F8 the regear job's events as
 the fake mind received them. Fields are `key=value`, typed as in brc (count, flag, rate):
 
     dojo_found_regen class=<count> level=<count> spirit=<rate> intellect=<rate> regen=<rate> interrupted=<rate>
@@ -17,6 +17,12 @@ the fake mind received them. Fields are `key=value`, typed as in brc (count, fla
         after the regear job ended: the member's level, and whether its equipment and mail are unchanged
     dojo_found_arena level=<count> type=<count> queued=<flag> bracket=<count>
         one per level and arena type signed up
+    dojo_found_charter step=<buy|sign|offer|invite> path=<client|bot> level=<count> effect=<flag> too_low=<flag>
+                       cap=<count>
+        one per arena charter packet: client, the way a client's packet is handled (the packet scripts, then the
+        core's handler); bot, queued on a bot's session for playerbots to run. level is the level the handler checks
+        (the buyer's and the signer's own, the offered and the invited player's); effect, that it did what the packet
+        asks; too_low, that the core answered ERR_ARENA_TEAM_TARGET_TOO_LOW_S; cap, MaxPlayerLevel read right after
 
 The bars:
     F4  the Spirit-based part, (regen - interrupted) x 100 / (100 - interrupt_pct), per sqrt(intellect) x spirit is
@@ -27,6 +33,9 @@ The bars:
         guild and the map, moved at most 1 yd
     F8  a gear_up job event skips the level-81 member as above_80, and its equipment and mail are unchanged
     F9  for every arena type signed up at 80 and 85: both queued, in the same bracket
+    F10 exactly six charter lines: buy, sign, offer and invite on the client path at 85 with effect and no too_low; buy
+        on the client path at 79 with too_low and no effect; sign on the bot path at 85 with effect and no too_low;
+        and every cap 90
 
 A check without its data is "no data", never a pass: a missing, repeated or malformed line, the wrong levels,
 nothing to keep, a zero rate. Verdicts carry ids and counts only, never a log line's text or an event's own words."""
@@ -44,6 +53,12 @@ LIFT = {"guid": "count", "from": "count", "to": "count", "journal": "flag", "ite
         "talents": "count", "talents_same": "flag", "guild_same": "flag", "map_same": "flag", "moved": "rate"}
 REGEAR = {"guid": "count", "level": "count", "items_same": "flag", "mail_same": "flag"}
 ARENA = {"level": "count", "type": "count", "queued": "flag", "bracket": "count"}
+CHARTER = {"step": ("buy", "sign", "offer", "invite"), "path": ("client", "bot"), "level": "count", "effect": "flag",
+           "too_low": "flag", "cap": "count"}
+# (step, path, level) -> (effect, too_low) the check needs
+CHARTER_BARS = {("buy", "client", 85): (1, 0), ("sign", "client", 85): (1, 0), ("offer", "client", 85): (1, 0),
+                ("invite", "client", 85): (1, 0), ("buy", "client", 79): (0, 1), ("sign", "bot", 85): (1, 0)}
+CHARTER_CAP = 90
 MAGE, RATE_TOLERANCE, MOVED_YD = 8, 1e-6, 1.0
 EQUIP_OK, EQUIP_LEVEL = 0, 1  # the core's EQUIP_ERR_OK and EQUIP_ERR_CANT_EQUIP_LEVEL_I
 
@@ -157,7 +172,29 @@ def _arena(lines, events) -> Gate:
     return Gate("F9", "pass" if ok else "fail", "; ".join(parts))
 
 
-CHECKS = (("F4", _regen), ("F6", _equip), ("F7", _lift), ("F8", _regear), ("F9", _arena))
+def _charter(lines, events) -> Gate:
+    tag = "dojo_found_charter"
+    seen: dict[tuple, dict] = {}
+    for r in _rows(lines, tag, CHARTER):
+        key = (r["step"], r["path"], r["level"])
+        if key not in CHARTER_BARS:
+            raise Malformed(f"{tag}: {r['step']} on the {r['path']} path at {r['level']} is not a registered line")
+        if key in seen:
+            raise Malformed(f"{tag}: {r['step']} on the {r['path']} path at {r['level']} twice")
+        seen[key] = r
+    missing = [k for k in CHARTER_BARS if k not in seen]
+    if missing:
+        step, path, level = missing[0]
+        raise Malformed(f"{tag}: no {step} on the {path} path at {level} ({len(missing)} of 6 lines missing)")
+    wrong = [k for k, (effect, too_low) in CHARTER_BARS.items()
+             if (seen[k]["effect"], seen[k]["too_low"]) != (effect, too_low) or seen[k]["cap"] != CHARTER_CAP]
+    parts = [f"{step} {path} {level}: effect {seen[(step, path, level)]['effect']} too_low "
+             f"{seen[(step, path, level)]['too_low']} cap {seen[(step, path, level)]['cap']}"
+             for step, path, level in CHARTER_BARS]
+    return Gate("F10", "fail" if wrong else "pass", "; ".join(parts))
+
+
+CHECKS = (("F4", _regen), ("F6", _equip), ("F7", _lift), ("F8", _regear), ("F9", _arena), ("F10", _charter))
 
 
 def judge(lines: list[str], events: list) -> list[Gate]:

@@ -61,6 +61,14 @@ std::string Format(nlohmann::json const& c)
     if (kind == "arena")
         return FormatArena(a.at("level").get<uint32_t>(), a.at("type").get<uint32_t>(), a.at("queued").get<bool>(),
                            a.at("bracket").get<uint32_t>());
+    if (kind == "charter")
+    {
+        std::string const step = a.at("step").get<std::string>();
+        CharterStep const which = step == "buy" ? CharterStep::Buy : step == "sign" ? CharterStep::Sign
+            : step == "offer" ? CharterStep::Offer : CharterStep::Invite;
+        return FormatCharter(which, a.at("bot").get<bool>(), a.at("level").get<uint32_t>(), a.at("effect").get<bool>(),
+                             a.at("too_low").get<bool>(), a.at("cap").get<uint32_t>());
+    }
     return "unknown kind " + kind;
 }
 }  // namespace
@@ -68,7 +76,7 @@ std::string Format(nlohmann::json const& c)
 DOJO_TEST(FoundLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadCases();
-    CHECK_EQ(cases.size(), std::size_t(10));
+    CHECK_EQ(cases.size(), std::size_t(15));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(Format(c), c.at("line").get<std::string>());
 }

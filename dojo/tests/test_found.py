@@ -1,4 +1,4 @@
-"""The level 90 foundation's in-world checks: F4 in world, F6, F7, F8 and F9's in-world half (brc-dojo-gate section 2b),
+"""The level 90 foundation's in-world checks: F4 in world, F6, F7, F8, F9's in-world half and F10 (brc-dojo-gate 2b),
 judged from the `dojo found` stimulus lines and the regear job's events as the fake mind received them."""
 
 import unittest
@@ -33,13 +33,22 @@ def arena(level, bracket, queued=1, kind=2):
     return f"dojo_found_arena level={level} type={kind} queued={queued} bracket={bracket}"
 
 
+def charter(step, level=85, path="client", effect=1, too_low=0, cap=90):
+    return f"dojo_found_charter step={step} path={path} level={level} effect={effect} too_low={too_low} cap={cap}"
+
+
+CHARTER = [charter("buy"), charter("sign"), charter("offer"), charter("invite"), charter("buy", level=79, effect=0, too_low=1),
+           charter("sign", path="bot")]
+
+
 def job(reason="above_80", guid=MEMBER, kind="gear_up"):
     return {"type": "job", "id": "found-regear-1", "kind": kind, "state": "done", "guids": [guid],
             "skipped": [{"guid": guid, "reason": reason}] if reason else []}
 
 
 GOOD = [regen(83), regen(84), equip(85, 0, 1), equip(80, 1, 0), lift(), regear(), arena(80, 9), arena(85, 9),
-        arena(80, 9, kind=3), arena(85, 9, kind=3)]
+        arena(80, 9, kind=3), arena(85, 9, kind=3)] + CHARTER
+NAMES = ["F4", "F6", "F7", "F8", "F9", "F10"]
 
 
 def verdicts(lines=None, events=None):
@@ -54,19 +63,20 @@ def without(prefix_or_line):
 class AllTest(unittest.TestCase):
     def test_the_good_case_passes_every_check_in_registered_order(self):
         got = found.judge(GOOD, [job()])
-        self.assertEqual([g.name for g in got], ["F4", "F6", "F7", "F8", "F9"])
-        self.assertEqual({g.name: g.verdict for g in got}, dict.fromkeys(["F4", "F6", "F7", "F8", "F9"], "pass"))
+        self.assertEqual([g.name for g in got], NAMES)
+        self.assertEqual({g.name: g.verdict for g in got}, dict.fromkeys(NAMES, "pass"))
 
     def test_no_lines_is_no_data_everywhere(self):
         self.assertEqual({k: g.verdict for k, g in verdicts([], []).items()},
-                         dict.fromkeys(["F4", "F6", "F7", "F8", "F9"], "no data"))
+                         dict.fromkeys(NAMES, "no data"))
 
     def test_a_malformed_line_is_no_data_for_its_check(self):
         bad = {"F4": "dojo_found_regen class=8 level=83 spirit=x intellect=1 regen=1 interrupted=0 interrupt_pct=0",
                "F6": "dojo_found_equip level=85 item=900085 required=85 error=0",
                "F7": "dojo_found_lift guid=4100 from=80 to=85 journal=2",
                "F8": "dojo_found_regear guid=4100 level=81 items_same=1 mail_same=1 mail_same=1",
-               "F9": "dojo_found_arena level=85 type=2 queued=1 bracket=-1"}
+               "F9": "dojo_found_arena level=85 type=2 queued=1 bracket=-1",
+               "F10": "dojo_found_charter step=turn_in path=client level=85 effect=1 too_low=0 cap=90"}
         for name, line in bad.items():
             with self.subTest(name):
                 self.assertEqual(verdicts(GOOD + [line])[name].verdict, "no data")
@@ -174,6 +184,37 @@ class ArenaTest(unittest.TestCase):
         for lines in ([arena(80, 9)], [arena(85, 9)], [arena(80, 9), arena(85, 9), arena(85, 9)]):
             with self.subTest(lines=lines):
                 self.assertEqual(verdicts(without("dojo_found_arena") + lines)["F9"].verdict, "no data")
+
+
+def charters(*replace, drop=(), add=()):
+    lines = [line for i, line in enumerate(CHARTER) if i not in drop] + list(add)
+    for i, line in replace:
+        lines[i] = line
+    return [line for line in GOOD if not line.startswith("dojo_found_charter")] + lines
+
+
+class CharterTest(unittest.TestCase):
+    def test_all_four_at_85_the_refusal_at_79_and_the_bot_signature_pass(self):
+        self.assertEqual(verdicts()["F10"].verdict, "pass")
+        self.assertEqual(verdicts(charters(*[(i, line) for i, line in enumerate(reversed(CHARTER))]))["F10"].verdict,
+                         "pass")
+
+    def test_a_missing_effect_a_wrong_refusal_or_a_cap_left_lowered_fails(self):
+        for i, line in ((0, charter("buy", effect=0)), (1, charter("sign", too_low=1)), (2, charter("offer", cap=80)),
+                        (3, charter("invite", effect=0, too_low=1)), (4, charter("buy", level=79, effect=1, too_low=0)),
+                        (4, charter("buy", level=79, effect=0, too_low=0)), (4, charter("buy", level=79, effect=0,
+                                                                                        too_low=1, cap=89)),
+                        (5, charter("sign", path="bot", effect=0))):
+            with self.subTest(line=line):
+                self.assertEqual(verdicts(charters((i, line)))["F10"].verdict, "fail")
+
+    def test_a_missing_repeated_or_unregistered_line_is_no_data(self):
+        for case in (dict(drop=(0,)), dict(drop=(4,)), dict(drop=(5,)), dict(add=(charter("offer"),)),
+                     dict(add=(charter("sign", level=79, effect=0, too_low=1),)),
+                     dict(add=(charter("invite", path="bot"),))):
+            with self.subTest(case=case):
+                self.assertEqual(verdicts(charters(**case))["F10"].verdict, "no data")
+        self.assertEqual(verdicts(charters((0, charter("buy", level=84))))["F10"].verdict, "no data")
 
 
 class DetailTest(unittest.TestCase):

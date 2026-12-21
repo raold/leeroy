@@ -48,6 +48,11 @@ std::string FormatEquip(uint32_t level, uint32_t item, uint32_t required, uint32
 std::string FormatLift(uint32_t guid, bool journal, LiftSnapshot const& before, LiftSnapshot const& after);
 std::string FormatRegear(uint32_t guid, uint32_t level, RegearSnapshot const& before, RegearSnapshot const& after);
 std::string FormatArena(uint32_t level, uint32_t arenaType, bool queued, uint32_t bracket);
+
+// F10: one arena charter packet. bot: queued on a bot's session for playerbots to run, not handled the way a client's
+// packet is. level: the level the handler checks. cap: MaxPlayerLevel read right after the handler.
+enum class CharterStep : uint8_t { Buy, Sign, Offer, Invite };
+std::string FormatCharter(CharterStep step, bool bot, uint32_t level, bool effect, bool tooLow, uint32_t cap);
 }  // namespace Dojo::Found
 
 #endif

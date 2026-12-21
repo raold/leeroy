@@ -10,7 +10,7 @@ from leeroy_dojo.realm import brc, found
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "found_lines.jsonl"
 TAGS = {"regen": ("dojo_found_regen", found.REGEN), "equip": ("dojo_found_equip", found.EQUIP),
         "lift": ("dojo_found_lift", found.LIFT), "regear": ("dojo_found_regear", found.REGEAR),
-        "arena": ("dojo_found_arena", found.ARENA)}
+        "arena": ("dojo_found_arena", found.ARENA), "charter": ("dojo_found_charter", found.CHARTER)}
 
 
 def cases():

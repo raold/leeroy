@@ -56,4 +56,13 @@ std::string FormatArena(uint32_t level, uint32_t arenaType, bool queued, uint32_
     return "dojo_found_arena level=" + std::to_string(level) + " type=" + std::to_string(arenaType) +
            " queued=" + (queued ? "1" : "0") + " bracket=" + std::to_string(bracket);
 }
+
+std::string FormatCharter(CharterStep step, bool bot, uint32_t level, bool effect, bool tooLow, uint32_t cap)
+{
+    char const* const name = step == CharterStep::Buy ? "buy" : step == CharterStep::Sign ? "sign"
+        : step == CharterStep::Offer ? "offer" : "invite";
+    return std::string("dojo_found_charter step=") + name + " path=" + (bot ? "bot" : "client") +
+           " level=" + std::to_string(level) + " effect=" + (effect ? "1" : "0") + " too_low=" + (tooLow ? "1" : "0") +
+           " cap=" + std::to_string(cap);
+}
 }  // namespace Dojo::Found
