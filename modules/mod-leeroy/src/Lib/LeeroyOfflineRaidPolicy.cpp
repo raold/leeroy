@@ -225,10 +225,11 @@ bool HoldSlotForHandbacks(bool, bool, bool, std::uint32_t)
     return false;
 }
 
-bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool)
+bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool atOriginInGroup)
 {
     if (memberDungeon && releasing) return true;
-    return masterIsDriver && inCopy;
+    // As BenchmarkCanClearRun accepts its recovery location: a heroic's teardown returns its leader to its origin.
+    return masterIsDriver && (inCopy || (memberDungeon && atOriginInGroup));
 }
 
 bool CleanupFencesBody(bool pending, bool, bool)
