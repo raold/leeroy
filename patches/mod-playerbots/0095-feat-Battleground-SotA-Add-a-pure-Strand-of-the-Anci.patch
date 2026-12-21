@@ -1,4 +1,4 @@
-From f5540f0a10aec719c06e66510c2406d6b3ca3835 Mon Sep 17 00:00:00 2001
+From 97d8055801ac130978d941f91584e164e1ae7e98 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 95/96] feat(Battleground/SotA): Add a pure Strand of the
@@ -38,18 +38,18 @@ Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit
 mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
 is taken from it.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2426 +++++++++++++++++++++++++++++++++
- src/Ai/Base/Sota/SotaPlan.h   |  647 +++++++++
- 2 files changed, 3073 insertions(+)
+ src/Ai/Base/Sota/SotaPlan.cpp | 2429 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.h   |  650 +++++++++
+ 2 files changed, 3079 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..129381ae
+index 00000000..a6af60fc
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2426 @@
+@@ -0,0 +1,2429 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -761,7 +761,7 @@ index 00000000..129381ae
 +{
 +    std::vector<Member const*> bots;
 +    for (Member const& m : s.members)
-+        if (m.bot && m.alive && !Directed(m) && m.side == side)
++        if (m.bot && m.alive && !Directed(s, m) && m.side == side)
 +            bots.push_back(&m);
 +    std::sort(bots.begin(), bots.end(),
 +              [attacking](Member const* a, Member const* b)
@@ -900,6 +900,9 @@ index 00000000..129381ae
 +                     candidates.end());
 +}
 +}  // namespace
++
++bool Led(Snapshot const&, Member const& m) { return m.master != 0; }
++bool Directed(Snapshot const& s, Member const& m) { return m.commanded || Led(s, m); }
 +
 +std::vector<std::int8_t> AssignDemolishers(Snapshot const& s, std::vector<Pick> const& drivers)
 +{
@@ -1500,7 +1503,7 @@ index 00000000..129381ae
 +    }
 +    std::size_t team = 0;
 +    for (Member const& m : s.members)
-+        if (m.bot && !Directed(m) && m.side == side)
++        if (m.bot && !Directed(s, m) && m.side == side)
 +            ++team;
 +    std::vector<Role> const dealt = DealRoles(kinds, seated, false, 0, CrewSeats(s, attacked), team);
 +    std::vector<bool> crew(pool.size(), false);
@@ -1728,10 +1731,10 @@ index 00000000..129381ae
 +    Member const* m = FindMember(s, self);
 +    // PM ruling R-d: a living bot whose master is a real player follows him in every phase; its own stay or follow
 +    // command wins.
-+    o.follow = m && m->bot && m->alive && m->led && !m->commanded;
++    o.follow = m && m->bot && m->alive && Led(s, *m) && !m->commanded;
 +    if (s.attackers == Side::None || s.phase == Phase::Ended)
 +        return o;
-+    if (!m || !m->bot || !m->alive || Directed(*m))
++    if (!m || !m->bot || !m->alive || Directed(s, *m))
 +        return o;
 +    if (m->side == s.attackers)
 +        PlanAttacker(s, *m, o);
@@ -2478,10 +2481,10 @@ index 00000000..129381ae
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..16cd9110
+index 00000000..3de134a8
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,650 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -2665,7 +2668,7 @@ index 00000000..16cd9110
 +    bool bot = false;
 +    bool alive = false;
 +    bool commanded = false;
-+    bool led = false;  // its master is a real player: it follows him, takes no role and is never ranked
++    std::uint64_t master = 0;  // its game-client master (a real player or a self bot); 0 for none
 +    Vec3 pos;
 +    Seat seat = Seat::None;
 +    std::int8_t slot = -1;  // seated: index into demolishers or cannons
@@ -2678,9 +2681,6 @@ index 00000000..16cd9110
 +    bool falling = false;            // in the air (a jump, a knockback or a fall); read by the Tracker only
 +    float speed = 7.0f;              // yd/s, its run speed or its vehicle's; read by the Tracker only
 +};
-+// A bot its own player directs takes no role and is never ranked: one commanded to stay or follow, or one whose master
-+// is a real player (PM ruling R-d).
-+inline bool Directed(Member const& m) { return m.commanded || m.led; }
 +struct Snapshot
 +{
 +    Phase phase = Phase::Warmup;
@@ -2694,6 +2694,12 @@ index 00000000..16cd9110
 +    std::array<BoatState, 2> boats{};           // slot 0 is east (core BG_SA_BOAT_ONE, spawned at y < 0), 1 west
 +    std::vector<Member> members;
 +};
++// PM ruling R-d: a bot is led while its master, a real player, is in this match. The snapshot holds only the players
++// on the battleground's map, so a master who left the match or logged out is not found and his bot plays.
++bool Led(Snapshot const& s, Member const& m);
++// A bot its own player directs takes no role and is never ranked: one commanded to stay, follow, guard or run away,
++// or a led one.
++bool Directed(Snapshot const& s, Member const& m);
 +struct Objective
 +{
 +    bool relic = false;

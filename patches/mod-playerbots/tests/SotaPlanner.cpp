@@ -4377,7 +4377,7 @@ void TestLed()
         std::uint64_t const fifth = Ranked(s, 4);
         Check(Of(s, his).act == Act::Board, "led: fixture: rank 0 boards its demolisher");
         Check(Of(s, fifth).role != Role::Driver, "led: fixture: rank 4 does not drive");
-        Find(s, his).led = true;
+        Find(s, his).master = 900;
         Order const o = Of(s, his);
         Check(o.act == Act::None && o.role == Role::None, "led: a bot whose master is the owner gets no order");
         Check(o.follow, "led: a bot whose master is the owner follows him");
@@ -4386,8 +4386,10 @@ void TestLed()
         Check(Of(s, fifth).role == Role::Driver, "led: with his bot out of the ranks, old rank 4 drives");
         Keep keep;
         Check(Steady(s, his, o, keep, 1000).follow, "led: Steady keeps the follow");
+        // Review round 1, M-5: a seat keeps its bot in combat, and the follow trigger waits for combat to end.
         SeatIn(s, his, 2);
-        Check(Of(s, his).act == Act::None && Of(s, his).follow, "led: seated in a demolisher, his bot only follows him");
+        Order const seated = Of(s, his);
+        Check(seated.act == Act::Leave && !seated.follow, "led: seated in a demolisher, his bot leaves the seat first");
         Check(Plan(s, his, Side::Horde).swap, "led: a change of attackers still clears his bot's state");
     }
     // The same on defence; a dead bot of his neither follows nor gets an order.
@@ -4396,11 +4398,25 @@ void TestLed()
         s.members.push_back(RealPlayer(901, Side::Horde, DefenderSpawn));
         std::uint64_t const his = Defender(s, 4);
         Check(Def(s, his).role == Role::Hunter, "led: fixture: defender rank 4 hunts");
-        Find(s, his).led = true;
+        Find(s, his).master = 901;
         Order const o = Def(s, his);
         Check(o.act == Act::None && o.role == Role::None && o.follow, "led: his defending bot follows him, no order");
         std::vector<std::uint64_t> const ranks = Rank(s, Side::Horde, false);
         Check(std::find(ranks.begin(), ranks.end(), his) == ranks.end(), "led: his defending bot is never ranked");
+        s.phase = Phase::Warmup;
+        Order const warm = Def(s, his);
+        Check(warm.act == Act::None && warm.follow, "led: in warmup his defending bot follows him and takes no post");
+        s.phase = Phase::Live;
+        Member& d = Find(s, his);
+        d.seat = Seat::Cannon;
+        d.slot = 3;
+        d.pos = s.cannons[3].pos;
+        s.cannons[3].occupant = his;
+        Order const gun = Def(s, his);
+        Check(gun.act == Act::Leave && !gun.follow, "led: at a cannon, his defending bot leaves the gun to follow him");
+        d.seat = Seat::None;
+        d.slot = -1;
+        s.cannons[3].occupant = 0;
         Find(s, his).alive = false;
         Check(Def(s, his).act == Act::None && !Def(s, his).follow, "led: a dead bot of his neither follows nor acts");
     }
@@ -4414,15 +4430,111 @@ void TestLed()
         Order const d = Def(s, Defender(s, 0));
         Check(d.role == Role::Crew && !d.follow, "led: a random defender beside him with no human master gets its role");
     }
+    // Review round 1, M-2: a bot whose master is not in this match (he left it or logged out) plays its role; the
+    // snapshot holds only the players on the battleground's map.
+    {
+        Snapshot s = Match(15);
+        std::uint64_t const his = Ranked(s, 0);
+        Find(s, his).master = 900;
+        Order const away = Of(s, his);
+        Check(away.act == Act::Board && !away.follow, "led: a bot whose master is not in the match gets its order");
+        std::vector<std::uint64_t> const ranks = Rank(s, Side::Alliance, true);
+        Check(!ranks.empty() && ranks[0] == his, "led: a bot whose master is not in the match keeps its rank");
+        s.members.push_back(RealPlayer(900, Side::Alliance, EastDock));
+        Order const back = Of(s, his);
+        Check(back.act == Act::None && back.follow, "led: once its master is in the match it follows him again");
+    }
+    // Review round 1, I-1 (R-d amended): his attacking bot does its boat work until it is ashore, then follows him. The
+    // core seats joining attackers on alternate boats, about 1810 yd apart at the start.
+    {
+        Snapshot s = Match(15);
+        s.phase = Phase::Warmup;
+        s.liveMs = 0;
+        s.boats[0].pos = EastBoatDrop;
+        s.boats[0].phase = BoatPhase::Sailing;
+        s.boats[1].pos = WestBoatDrop;
+        s.boats[1].phase = BoatPhase::Sailing;
+        s.members.push_back(RealPlayer(900, Side::Alliance, EastBoatDrop));
+        s.members.back().boat = 0;
+        std::uint64_t const his = Ranked(s, 3);
+        Member& m = Find(s, his);
+        m.master = 900;
+        m.boat = 1;
+        m.pos = WestBoatDrop;
+        Order o = Of(s, his);
+        Check(o.act == Act::Ride && o.lane == Lane::West && !o.follow,
+              "led: in warmup on the other boat his bot rides its own boat, not after him");
+        Check(KeepsAboard(true, true, o.act, 193183, 5.0f, false), "led: and the boat hold (R11) keeps it aboard");
+        m.boat = -1;
+        m.pos.x += 5.0f;
+        o = Of(s, his);
+        Check(o.act == Act::BoardBoat && o.slot == 1 && !o.follow,
+              "led: in warmup off its boat his bot boards it again instead of swimming to him");
+        s.phase = Phase::Live;
+        s.liveMs = 2000;
+        s.boats[1].pos = WestDock;
+        s.boats[1].phase = BoatPhase::Docked;
+        m.boat = 1;
+        m.pos = WestDock;
+        o = Of(s, his);
+        Check(o.act == Act::JumpAshore && Exact(o.dest, WestShore) && !o.follow,
+              "led: docked on the other boat his bot jumps ashore on its own side");
+        m.boat = -1;
+        m.pos = Vec3{2000.0f, 600.0f, 0.0f};
+        s.liveMs = 3000;
+        o = Of(s, his);
+        Check(o.act == Act::None && !o.follow, "led: at sea before 5 s his bot neither swims after him nor acts");
+        s.liveMs = 6000;
+        o = Of(s, his);
+        Check(o.act == Act::TeleportAshore && !o.follow, "led: still at sea after 5 s his bot is teleported ashore (R9)");
+        std::vector<std::uint64_t> const ranks = Rank(s, Side::Alliance, true);
+        Check(std::find(ranks.begin(), ranks.end(), his) == ranks.end(), "led: at sea his bot is still never ranked");
+        m.pos = WestShore;
+        s.liveMs = 20000;
+        o = Of(s, his);
+        Check(o.act == Act::None && o.role == Role::None && o.follow, "led: ashore his bot follows him");
+    }
+    // I-1: on his own boat his bot rides and lands with him.
+    {
+        Snapshot s = Match(15);
+        s.phase = Phase::Warmup;
+        s.liveMs = 0;
+        s.boats[0].pos = EastBoatDrop;
+        s.boats[0].phase = BoatPhase::Sailing;
+        s.members.push_back(RealPlayer(900, Side::Alliance, EastBoatDrop));
+        s.members.back().boat = 0;
+        std::uint64_t const his = Ranked(s, 3);
+        Member& m = Find(s, his);
+        m.master = 900;
+        m.boat = 0;
+        m.pos = EastBoatDrop;
+        Order const ride = Of(s, his);
+        Check(ride.act == Act::Ride && ride.lane == Lane::East && !ride.follow, "led: on his boat his bot rides with him");
+        s.phase = Phase::Live;
+        s.liveMs = 2000;
+        s.boats[0].pos = EastDock;
+        s.boats[0].phase = BoatPhase::Docked;
+        m.pos = EastDock;
+        Find(s, 900).pos = EastDock;
+        Order const jump = Of(s, his);
+        Check(jump.act == Act::JumpAshore && Exact(jump.dest, EastShore) && !jump.follow,
+              "led: docked with him his bot jumps ashore to his shore");
+    }
     // A bot commanded to stay or follow keeps today's exemption: no order, and its own command, not a SotA follow.
     {
         Snapshot s = Match(15);
+        s.members.push_back(RealPlayer(900, Side::Alliance, EastDock));
         std::uint64_t const told = Ranked(s, 0);
         Find(s, told).commanded = true;
         Order const o = Of(s, told);
         Check(o.act == Act::None && !o.follow, "led: a commanded bot gets no order and keeps its own stay or follow");
-        Find(s, told).led = true;
+        Find(s, told).master = 900;
         Order const both = Of(s, told);
         Check(both.act == Act::None && !both.follow, "led: a stay or follow command wins over following his master");
+        Find(s, told).boat = 0;
+        Find(s, told).pos = EastBoatDrop;
+        s.phase = Phase::Warmup;
+        Order const aboard = Of(s, told);
+        Check(aboard.act == Act::None && !aboard.follow, "led: a commanded bot of his gets no boat work either");
     }
 }

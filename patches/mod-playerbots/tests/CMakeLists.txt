@@ -276,17 +276,83 @@ if(NOT strand_text MATCHES "${walk_node}ACTION_BG \\+ 1\\.0f\\)}\\)\\);"
     message(SEND_ERROR "sota_walks_every_tick: strand must run sota move at ACTION_BG + 1 on sota order move, a "
                        "trigger checked every tick that fires on Sota::Walks(order.act)")
 endif()
-# PM ruling R-d: a bot whose master is a real player follows him and gets no order (TestLed). ReadMember sets led from
-# the master and reads no group: the core puts a whole side in one battleground raid, so a group rule would take every
-# bot on his side off the objectives. strand follows on "sota order follow" with the stock follow action, at the stock
-# follow strategy's 1.0, and only out of combat, as stock follow runs in the non-combat engine only.
+# PM ruling R-d: a bot whose master is a real player follows him and gets no order (TestLed). ReadMember reports the
+# master once, from the bot's own AI, and reads no group or raid: the core puts a whole side in one battleground raid,
+# so a group rule would take every bot on his side off the objectives (review round 1, M-1a: one assignment only).
+# A bot its player commanded keeps its command: stay, follow, guard and runaway share one movement group (M-1b, M-3).
+# strand follows on "sota order follow" with the stock follow action, at the stock follow strategy's 1.0, and only out
+# of combat, as stock follow runs in the non-combat engine only.
 extract_method("${sota}/SotaWorld.cpp" "Sota::Member ReadMember(Player* player" SotaReadMember)
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaReadMember.inc" read_member)
 string(FIND "${read_member}" "Group" read_member_group)
-if(NOT read_member MATCHES "\n *m\\.led = botAI && botAI->HasGameClientMaster\\(\\);"
-   OR NOT read_member_group EQUAL -1)
-    message(SEND_ERROR "sota_led_from_master: SotaWorld's ReadMember must set m.led = botAI && "
-                       "botAI->HasGameClientMaster(); and read no group")
+string(FIND "${read_member}" "Raid" read_member_raid)
+string(REGEX MATCHALL "m\\.master[ ]*[-+|&^]?=[^=]" master_sets "${read_member}")
+list(LENGTH master_sets master_set_count)
+set(master_line "\n *m\\.master = botAI && botAI->HasGameClientMaster\\(\\) \\? ")
+string(APPEND master_line "botAI->GetMaster\\(\\)->GetGUID\\(\\)\\.GetRawValue\\(\\) : 0;")
+if(NOT read_member MATCHES "${master_line}" OR NOT master_set_count EQUAL 1 OR NOT read_member_group EQUAL -1
+   OR NOT read_member_raid EQUAL -1)
+    message(SEND_ERROR "sota_led_from_master: SotaWorld's ReadMember must set m.master once, to the bot's game-client "
+                       "master from HasGameClientMaster(), and read no group or raid")
+endif()
+set(command_or "[ \n]*\\|\\|[ \n]*")
+set(commanded "\n *m\\.commanded = botAI && \\(botAI->HasStrategy\\(\"stay\", BOT_STATE_NON_COMBAT\\)${command_or}")
+string(APPEND commanded "botAI->HasStrategy\\(\"follow\", BOT_STATE_NON_COMBAT\\)${command_or}")
+string(APPEND commanded "botAI->HasStrategy\\(\"guard\", BOT_STATE_NON_COMBAT\\)${command_or}")
+string(APPEND commanded "botAI->HasStrategy\\(\"runaway\", BOT_STATE_NON_COMBAT\\)\\);")
+string(REGEX MATCHALL "m\\.commanded[ ]*[-+|&^]?=[^=]" commanded_sets "${read_member}")
+list(LENGTH commanded_sets commanded_set_count)
+if(NOT read_member MATCHES "${commanded}" OR NOT commanded_set_count EQUAL 1)
+    message(SEND_ERROR "sota_commanded_movement: ReadMember must set m.commanded once, from the stay, follow, guard and "
+                       "runaway strategies of the bot's non-combat engine")
+endif()
+# Review round 1, M-1c: SotA is recognised by its real type, so a Random Battleground that rolls SotA gets the same
+# snapshot and orders as a queued one (AiFactory resolves BATTLEGROUND_RB the same way).
+file(READ "${sota}/SotaWorld.cpp" sota_world_text)
+string(REGEX MATCHALL "GetBgTypeID\\([^)]*\\)" world_types "${sota_world_text}")
+set(is_sota "bool IsSota\\(Battleground\\* bg\\) { return bg && bg->GetBgTypeID\\(true\\) == BATTLEGROUND_SA && ")
+string(APPEND is_sota "bg->FindBgMap\\(\\); }")
+if(NOT sota_world_text MATCHES "${is_sota}" OR NOT world_types STREQUAL "GetBgTypeID(true)")
+    message(SEND_ERROR "sota_is_sota_resolved: SotaWorld's IsSota must test GetBgTypeID(true) == BATTLEGROUND_SA, the "
+                       "only type read in SotaWorld.cpp")
+endif()
+# Review round 1, M-2: Sota::Led finds the master in the snapshot, which holds only the players in the world on the
+# battleground's own map; a master who left the match or logged out is not there, and his bot plays.
+extract_method("${sota}/SotaWorld.cpp" "void Build(Battleground* bg, Entry& entry" SotaBuild)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/SotaBuild.inc" sota_build)
+set(build_members "\n *Map const\\* map = bg->FindBgMap\\(\\);[ \n]*for \\(auto const& pair : bg->GetPlayers\\(\\)\\)")
+string(APPEND build_members "[ \n]*{[ \n]*Player\\* player = pair\\.second;[ \n]*")
+string(APPEND build_members "if \\(player && player->IsInWorld\\(\\) && player->FindMap\\(\\) == map\\)[ \n]*")
+string(APPEND build_members "s->members\\.push_back\\(ReadMember\\(player, \\*s, boats\\)\\);")
+string(REGEX MATCHALL "members\\.push_back" build_pushes "${sota_build}")
+list(LENGTH build_pushes build_push_count)
+if(NOT sota_build MATCHES "${build_members}" OR NOT build_push_count EQUAL 1)
+    message(SEND_ERROR "sota_snapshot_on_map: SotaWorld's Build must add only players in the world on the "
+                       "battleground's map, once each")
+endif()
+# Review round 1, M-4: the instance's cache entry (snapshot, tracker, counters) goes with the battleground. Not at
+# OnBattlegroundEnd: the bots stay for the leave window and their next Get() would make a fresh entry with zeroed
+# counters and log a second end line. ~Battleground calls OnBattlegroundDestroy once everyone is gone.
+set(bg_script_cpp "${PLAYERBOTS_SOURCE}/src/Script/Playerbots.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bg_script_cpp}")
+file(READ "${bg_script_cpp}" bg_script_text)
+string(FIND "${bg_script_text}" "class PlayerBotsBGScript : public BGScript" bg_script_begin)
+string(FIND "${bg_script_text}" "class PlayerbotsBattlefieldScript" bg_script_end)
+set(bg_script "")
+if(bg_script_begin GREATER -1 AND bg_script_end GREATER bg_script_begin)
+    math(EXPR bg_script_size "${bg_script_end}-${bg_script_begin}")
+    string(SUBSTRING "${bg_script_text}" ${bg_script_begin} ${bg_script_size} bg_script)
+endif()
+string(REGEX MATCHALL "SotaWorld::Forget\\(" forget_calls "${bg_script_text}")
+list(LENGTH forget_calls forget_call_count)
+set(forget_hook "void OnBattlegroundDestroy\\(Battleground\\* bg\\) override[ \n]*{[ \n]*")
+string(APPEND forget_hook "SotaWorld::Forget\\(bg->GetInstanceID\\(\\)\\);[ \n]*}")
+set(forget_body "void Forget\\(std::uint32_t instance\\)[ \n]*{[ \n]*std::lock_guard<std::mutex> guard\\(cacheLock\\);")
+string(APPEND forget_body "[ \n]*cache\\.erase\\(instance\\);[ \n]*}")
+if(NOT bg_script MATCHES "${forget_hook}" OR NOT forget_call_count EQUAL 1
+   OR NOT sota_world_text MATCHES "${forget_body}")
+    message(SEND_ERROR "sota_forget_at_destroy: PlayerBotsBGScript::OnBattlegroundDestroy must call "
+                       "SotaWorld::Forget(bg->GetInstanceID()) once, and Forget erase the entry under cacheLock")
 endif()
 set(follow_node "\n *triggers\\.push_back\\(new TriggerNode\\(\"sota order follow\", ")
 string(APPEND follow_node "{NextAction\\(\"follow\", 1\\.0f\\)}\\)\\);")
