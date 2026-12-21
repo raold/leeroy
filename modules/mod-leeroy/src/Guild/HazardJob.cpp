@@ -1703,6 +1703,19 @@ void DojoHazardOwner(std::uint32_t guid)
     dojoOwner = guid;
     untilPass = 0;
 }
+
+bool DojoHazardAware(Player* bot)
+{
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    if (!current || !bot)
+        return false;
+    auto const member = current->aware.find(bot->GetGUID().GetCounter());
+    return member != current->aware.end() && member->second == KeyOf(bot);
+}
 #endif
 
 void InstallHazardFilter()

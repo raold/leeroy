@@ -29,9 +29,16 @@ def add_parser(sub) -> None:
         "ulduar-xt", "ulduar-restart", "ulduar-tank-restart", "ulduar-forced-tank-restart",
         "icc-deathwhisper", "icc-gunship", "icc-valithria", "icc-valithria-frontier", "offline-reserves",
         "naxx-gothik-pass", "naxx-gothik-pass-control", "toc-anub-intro", "toc-anub-pass", "offline-native-stall",
-        "icc-saurfang-intro", "icc-saurfang-intro-control", "icc-anchor-fall", "icc-anchor-fall-dead"))
+        "icc-saurfang-intro", "icc-saurfang-intro-control", "icc-anchor-fall", "icc-anchor-fall-dead",
+        "naxx-poison-hall"))
     offline.add_argument("--toc-worm-support", action="store_true", help="measure the candidate worm support in this isolated run")
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
+    offline.add_argument("--baseline", action="store_true",
+                         help="naxx-poison-hall only, on a build without the fix: the red receipt, passed only if a "
+                              "member was hit by Living Poison or died in the hall")
+    offline.add_argument("--reference", type=Path,
+                         help="naxx-poison-hall candidate runs: the red baseline run's report.json, whose Grobbulus "
+                              "engagement + 45 s bounds the candidate's")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
@@ -211,11 +218,14 @@ def run(args: argparse.Namespace) -> int:
             return 0 if report["ok"] else 1
         elif command == "offline-acceptance":
             from .offline import run as run_offline
-            report = run_offline(layout, target=args.target, toc_worm_support=args.toc_worm_support, profile=args.profile)
+            report = run_offline(layout, target=args.target, toc_worm_support=args.toc_worm_support, profile=args.profile,
+                                 baseline=args.baseline, reference=args.reference)
             print(f"Offline acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             from .offline_anchor import summary as anchor_summary
-            if line := anchor_summary(report):
-                print(f"     {line}")
+            from .offline_hall import summary as hall_summary
+            for line in (anchor_summary(report), hall_summary(report)):
+                if line:
+                    print(f"     {line}")
             return 0 if report["ok"] else 1
         elif command == "lead-acceptance":
             from .lead import run as run_lead

@@ -56,6 +56,7 @@
 #include <type_traits>
 #include <utility>
 #include "DojoNaxxPass.h"
+#include "DojoNaxxHall.h"
 #include "DojoSpellHits.h"
 #include "DojoTocIntro.h"
 #include "DojoStall.h"
@@ -168,6 +169,7 @@ struct OfflineFixture
     uint32 twinsSamples = 0;
     std::array<bool, 10> twinsEssenceSeen{};
     DojoNaxxPass naxxPass;
+    DojoNaxxHall naxxHall;
     DojoTocIntro tocIntro;
     DojoStall stall;
     DojoSaurfang saurfang;
@@ -447,6 +449,7 @@ struct OfflineFixture
             clockMs += diff;
             auto const native = Leeroy::Guild::DojoOfflineSnapshot();
             naxxPass.Tick(RaidActors(), native, token, error, diff);
+            naxxHall.Tick(RaidActors(), native, token, error, diff);
             tocIntro.Tick(RaidActors(), native, token, error, diff);
             stall.Tick(RaidActors(), native, error, diff);
             saurfang.Tick(RaidActors(), native, token, error, diff);
@@ -530,6 +533,7 @@ struct OfflineFixture
             return "full ToC requires TwinValkyrInteractions";
         bool const wormTrial = scenario == "toc-worms" || scenario == "toc-full-worms";
         bool const naxxTrial = scenario == "naxx-gothik-pass" || scenario == "naxx-gothik-pass-control";
+        bool const hallTrial = scenario == "naxx-poison-hall";
         bool const tocIntroTrial = scenario == "toc-anub-intro" || scenario == "toc-anub-pass";
         bool const stallTrial = scenario == "offline-native-stall";
         bool const valithriaTrial = scenario == "icc-valithria-frontier";
@@ -538,7 +542,7 @@ struct OfflineFixture
         if (wormTrial && !DOJO_HAS_TOC_WORM_SUPPORT) return "toc_worm_feature_missing_from_candidate";
         map = scenario == "toc" || scenario == "toc-full" || reserveTrial || wormTrial || tocIntroTrial || stallTrial ? 649
             : scenario == "ulduar" || scenario == "ulduar-full" ? 603
-            : scenario == "icc" || valithriaTrial || saurfangTrial || anchorTrial ? 631 : naxxTrial ? 533 : 0;
+            : scenario == "icc" || valithriaTrial || saurfangTrial || anchorTrial ? 631 : naxxTrial || hallTrial ? 533 : 0;
         if (!map) return "unknown offline scenario";
         std::vector<std::size_t> requested{1, 2, 3, 4, 5, 6, 7, 8, 9};
         requested.push_back(reserveTrial ? 11 : 10);
@@ -570,6 +574,8 @@ struct OfflineFixture
         naxxPass = {};
         naxxPass.state = naxxTrial ? "pending" : "none";
         naxxPass.control = scenario == "naxx-gothik-pass-control";
+        naxxHall = {};
+        naxxHall.state = hallTrial ? "pending" : "none";
         tocIntro = {};
         tocIntro.state = tocIntroTrial ? "pending" : "none";
         tocIntro.completeEncounter = scenario == "toc-anub-pass";
@@ -758,6 +764,7 @@ struct OfflineFixture
         auto const native = Leeroy::Guild::DojoOfflineSnapshot();
         if (!native.value("active", false)) { RestoreWormSupport(); ReleaseFrontier(); }
         if (!native.value("active", false)) naxxPass.Release(RaidActors());
+        if (!native.value("active", false)) naxxHall.Settle(RaidActors(), native);
         if (!native.value("active", false)) tocIntro.Release(RaidActors());
         if (!native.value("active", false)) stall.Release(RaidActors());
         if (!native.value("active", false)) saurfang.Release(RaidActors());
@@ -939,6 +946,7 @@ struct OfflineFixture
             {"spell_hits", spellHits.Snapshot(clockMs)}, {"boss_health", bossHealth},
             {"ulduar", {{"bosses", ulduarBosses}, {"harpoons", ulduarHarpoons}, {"support", ulduarSupport}}},
             {"naxx_pass", naxxPass.Snapshot()},
+            {"naxx_hall", naxxHall.Snapshot()},
             {"toc_intro", tocIntro.Snapshot()},
             {"native_stall", stall.Snapshot()},
             {"saurfang_intro", saurfang.Snapshot()},
@@ -1075,6 +1083,8 @@ public:
         if (std::find(fixture.actors.begin() + 1, fixture.actors.end(), victim->GetGUID()) == fixture.actors.end()) return;
         auto& counter = fixture.hits[attacker->GetEntry()];
         ++counter.first; counter.second += amount;
+        if (attacker->GetEntry() == Dojo::Poison::LivingPoison && attacker->GetMapId() == 533)
+            if (std::size_t const slot = fixture.MemberSlot(victim)) fixture.naxxHall.Hit(slot - 1);
         if (attacker->GetEntry() == 35176 && attacker->GetMapId() == 649)
         {
             ++fixture.slimeHits;

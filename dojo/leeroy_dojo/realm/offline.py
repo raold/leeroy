@@ -15,6 +15,7 @@ from .mechanics import MechanicConnection
 from .offline_anchor import (ANCHOR_FALL, ANCHOR_FALL_DEAD, TARGETS as ANCHOR_TARGETS, dead_window_closed,
                              drop_command, drop_due, drop_refused, lower_spire_passed)
 from .offline_fixture import FixtureCheckpoint
+from .offline_hall import HALL, overdue as hall_overdue
 from .offline_toc import (ANUB_WIPE, ANUB_WIPE_AFTER_S, anub_engaged, surface_agrees, surface_lines, track_latch,
                           wipe_refused)
 
@@ -24,6 +25,8 @@ TARGETS = {"toc-beasts": ("toc", 649, 0), "ulduar-xt": ("ulduar", 603, 3),
            "toc-anub-pass": ("toc-anub-pass", 649, None),
            "naxx-gothik-pass": ("naxx-gothik-pass", 533, None),
            "naxx-gothik-pass-control": ("naxx-gothik-pass-control", 533, None),
+           # Offline hazards phase 1 (offline_hall.py): the raid's own crossing of the Living Poison hall.
+           HALL: (HALL, 533, None),
            "toc-full": ("toc-full", 649, None), "ulduar-full": ("ulduar-full", 603, None),
            "toc-full-anub-wipe": ("toc-full", 649, None),
            "ulduar-route": ("ulduar-full", 603, None),
@@ -69,6 +72,9 @@ def reached(observation, *, target, token):
     if target in {"naxx-gothik-pass", "naxx-gothik-pass-control"}:
         from .offline_naxx import reached_naxx
         return reached_naxx(observation, control=target.endswith("-control"))
+    if target == HALL:
+        from .offline_hall import reached_hall
+        return reached_hall(observation)
     if target == "toc-anub-intro":
         from .offline_toc import reached_intro
         return reached_intro(observation)
@@ -318,9 +324,20 @@ def prepare_fixture(layout, log=print):
     return prepared, checkpoint.digest(checkpoint.receipt)
 
 
-def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
+def run(layout, *, target, toc_worm_support=False, profile=False, baseline=False, reference=None, log=print):
     if target not in TARGETS:
         raise LayoutError("unsupported offline target")
+    reference_ms = None
+    if target != HALL and (baseline or reference is not None):
+        raise LayoutError("--baseline and --reference are for naxx-poison-hall")
+    if baseline and reference is not None:
+        raise LayoutError("a red baseline is judged on its own; --reference is for candidate runs")
+    if target == HALL and not baseline:
+        # A candidate is judged against the red run's own engagement: refuse before spending a run without one.
+        from .offline_hall import reference_ms as hall_reference
+        reference_ms = hall_reference(Path(reference)) if reference is not None else None
+        if reference_ms is None:
+            raise LayoutError("naxx-poison-hall candidate runs need --reference <an engaged red run's report.json>")
     if toc_worm_support and TARGETS[target][0] not in {"toc", "toc-full"}:
         raise LayoutError("worm support requires a ToC encounter target")
     if world.running(layout):
@@ -342,6 +359,9 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                   token=token, target=target, toc_worm_support=toc_worm_support,
                   out=str(out), reached=False, cleanup=False, stopped=False)
     report["profile_requested"] = profile
+    if target == HALL:
+        report["hall_baseline"] = baseline
+        report["hall_reference_ms"] = reference_ms
     if target in FULL_ROUTES:
         count, required = FULL_ROUTES[target]
         report["route"] = dict(required_bosses=required, unverified_bosses=[i for i in range(count) if i not in required],
@@ -420,6 +440,10 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                             report["gate_failure"] = "naxx_pass_deadline_or_wipe"
                             report["failure_observation"] = observed
                             client.command("dojo offline stop")
+                    if target == HALL and not report.get("gate_failure") and hall_overdue(observed):
+                        report["gate_failure"] = "naxx_hall_deadline_or_wipe"
+                        report["failure_observation"] = observed
+                        client.command("dojo offline stop")
                     if (target in {"icc-valithria-frontier", *SAURFANG} and not report.get("gate_failure")
                             and native.get("event", {}).get("wipes", 0) > 0):
                         # A restart returns to a fresh ICC instance at Marrowgar.
@@ -511,12 +535,20 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                         if target not in FULL_ROUTES and target not in {"offline-native-stall", "toc-anub-pass"}:
                             client.command("dojo offline stop")
                     if not native.get("active", True):
+                        if (target == HALL and observed.get("naxx_hall", {}).get("teardown_checked") is not True
+                                and report.setdefault("hall_teardown_waits", 0) < 30):
+                            # The fixture reads every member's strategies once all are back in the world.
+                            report["hall_teardown_waits"] += 1
+                            time.sleep(1)
+                            continue
                         report["terminal"] = observed
                         report["cleanup"] = native.get("cleanup") is True
                         if target.startswith("naxx-gothik-pass"):
                             report["cleanup"] = report["cleanup"] and observed.get("naxx_pass", {}).get("strategies_restored") is True
                         if target in {"toc-anub-intro", "toc-anub-pass"}:
                             report["cleanup"] = report["cleanup"] and observed.get("toc_intro", {}).get("strategies_restored") is True
+                        if target == HALL:
+                            report["cleanup"] = report["cleanup"] and observed.get("naxx_hall", {}).get("strategies_restored") is True
                         if target == "offline-native-stall":
                             report["cleanup"] = report["cleanup"] and observed.get("native_stall", {}).get("released") is True
                         if target == "icc-valithria-frontier":
@@ -563,6 +595,11 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
                 report["ok"] = report["ok"] and saurfang_lines(report, out, target, runtime_started_at)
             if target == ANUB_WIPE:
                 report["ok"] = report["ok"] and anub_wipe_lines(report, out, runtime_started_at)
+            if target == HALL:
+                # Judged whatever the run's outcome: a red receipt is the hits and deaths, even when the run timed out.
+                from .offline_hall import judge as hall_judge
+                hall_ok = hall_judge(report, out, baseline=baseline, reference_ms=reference_ms)
+                report["ok"] = report["ok"] and hall_ok
             if target in ANCHOR_TARGETS:
                 # Judged whatever the run's outcome: a baseline's fan-out is the receipt's point even when it timed out.
                 from .offline_anchor import judge as anchor_judge

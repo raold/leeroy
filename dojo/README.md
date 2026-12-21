@@ -54,6 +54,28 @@ it must leave Gothik unskipped and terminate `dc_unreachable` through the
 ordinary five-minute route-stall hold. Both require cleanup and shutdown.
 Both refuse a candidate without #476. Neither proves a full Naxx clear.
 
+`realm --layout <layout> offline-acceptance --target naxx-poison-hall` is the
+real offline job crossing the Living Poison hall on its own way to Grobbulus
+(offline hazards, phase 1). Setup prepares what a live clear has done there, as
+`poison-acceptance` does: every encounter before Grobbulus DONE (never earned
+kills, encounter mask 0x2ff), Patchwerk's creature and his room's trash (the
+core's `_patchwerkRoomTrash`, pulled into his fight) killed and the corridor's
+trash dead; then the raid is set down at that gate's `cross` start, between the
+first two lane heads, and handed back. Nothing but the job acts after that.
+The fixture counts Living Poison hits on members once ready, deaths (in the
+hall: the corridor box), whether each member inside the hall is hazard-aware
+(every 500 ms, from the hazard job's last pass) and Grobbulus' engagement; the
+run stops at the engagement, a wipe or 15 minutes. After teardown it counts
+members still carrying non-combat avoid aoe. `--baseline`, on a build without
+the fix, is the red receipt: a hit (the larger of the fixture's count and
+`living_poison_minute`) or a death in the hall. A candidate run needs
+`--reference <the red run's report.json>` and passes with no hit, no death in
+the hall, every inside sample aware, Grobbulus engaged no later than the red
+run's engagement + 45 s, cleanup, and no non-combat avoid aoe after teardown;
+three consecutive passing runs are the receipt. The humanizer's world-thread
+time (`humanizer_minute world_us`) is reported, not judged; add `--profile` for
+pmon timings.
+
 `realm --layout <layout> offline-acceptance --target toc-beasts` prepares a
 synthetic guild on `DOJORAID` and `RNDBOTDOJO`, using dungeon-clear's actual
 level-80 spec/gear factory capped at item level 245. It restarts only its owned

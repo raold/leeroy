@@ -2439,7 +2439,7 @@ bool DojoConfigureNaxxPass([[maybe_unused]] std::string const& id, [[maybe_unuse
 #endif
 }
 
-bool DojoPrimeNaxxStates(std::string const& id)
+bool DojoPrimeNaxxStates(std::string const& id, std::uint32_t prepared)
 {
     if (!active || active->event.id != id || active->command.mapId != 533
         || active->stage != Stage::Running || active->stageElapsed > 10000) return false;
@@ -2449,9 +2449,8 @@ bool DojoPrimeNaxxStates(std::string const& id)
     std::vector<uint8> states;
     for (uint32 i = 0; i < 15; ++i)
     {
-        bool const prepared = (i >= 3 && i <= 8) || i == 10;
         auto const state = instance->GetBossState(i);
-        if (state != (prepared ? DONE : NOT_STARTED)) return false;
+        if (state != (((prepared >> i) & 1u) ? DONE : NOT_STARTED)) return false;
         states.push_back(static_cast<uint8>(state));
     }
     active->previousBossStates = states;

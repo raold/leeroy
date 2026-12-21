@@ -37,6 +37,12 @@ struct DojoNaxxPass
     std::array<bool, 10> held{};
     std::array<std::array<std::array<bool, 3>, 2>, 10> strategies{};
     static constexpr std::array<uint32, 7> Prerequisites{3, 4, 5, 6, 7, 8, 10};
+    static constexpr uint32 PreparedSlots()
+    {
+        uint32 slots = 0;
+        for (uint32 i : Prerequisites) slots |= 1u << i;
+        return slots;
+    }
     // Start at the defeated Razuvious, as specified by the release gate.
     // The Gothik corridor is still fresh; starting there would place the raid
     // beyond uncleared packs and add their return journey to the measured route.
@@ -220,7 +226,7 @@ struct DojoNaxxPass
             // Noth, Heigan, Loatheb, Razuvious occupy encounter-mask bits 0..6.
             setupMask = 0x7f;
             instance->SetCompletedEncountersMask(setupMask, false);
-            if (!Leeroy::Guild::DojoPrimeNaxxStates(token))
+            if (!Leeroy::Guild::DojoPrimeNaxxStates(token, PreparedSlots()))
             { error = "naxx_pass_prerequisites_refused"; Release(actors); return; }
             leader->GetMap()->LoadGrid(SetupX, SetupY);
             for (std::size_t i = 0; i < actors.size(); ++i)

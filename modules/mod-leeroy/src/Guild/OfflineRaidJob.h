@@ -49,7 +49,8 @@ bool DojoStopOffline(std::string const& id);
 // Naxx route fixture only: configure the negative control before any job tick,
 // then exclude explicitly prepared prerequisites from earned kill accounting.
 bool DojoConfigureNaxxPass(std::string const& id, bool suppress);
-bool DojoPrimeNaxxStates(std::string const& id);
+// `prepared`: the boss-state slots (bit i for slot i) the fixture set DONE; every other slot must be untouched.
+bool DojoPrimeNaxxStates(std::string const& id, std::uint32_t prepared);
 bool DojoPrimeTocStates(std::string const& id);
 bool DojoPrimeIccStates(std::string const& id);
 #endif

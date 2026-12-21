@@ -25,6 +25,8 @@ bool HazardsServeOfflineRaids();
 // Training binary only: supply the synthetic group's owner instead of the live guild roster.
 // Scanning, reconciliation, avoidance, the playerbots filter and movement are unchanged.
 void DojoHazardOwner(std::uint32_t guid);
+// Training binary only, world thread, from the last pass: the job found this body aware in the map it stands in.
+bool DojoHazardAware(Player* bot);
 #endif
 // World thread, read-only, whatever Leeroy.Hazards.Enable says: the ground hazards this job would see around each
 // anchor on the reference's map, measured as it measures them, in every phase (each zone keeps its phase mask:
