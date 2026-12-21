@@ -248,9 +248,17 @@ failed, a member no longer held and without a training journal is abandoned
 releases its slot (`cleanup_released`) unless a member is still held (`cleanup_held`);
 journals and the cleanup receipt are retained. A member heroic first returns each body
 it still holds that wandered off, neither in its copy nor at its origin, to the origin it
-recorded (`cleanup_return guid= issued= returns= after_ms=`, retried every 30 s), so its
-teardown finishes on its own proofs; never a body with a training journal, another owner
-or between maps. A heroic that is already
+recorded (`cleanup_return guid= issued= returns= after_ms=`, retried every 30 s, at most
+20 times a body, then `cleanup_return_exhausted guid=` once and `cleanup_held`), so its
+teardown finishes on its own proofs. It does so only while it still has its driver and
+its own group, and never for a body with a training journal, another owner, between maps,
+or busy that tick (a fight, a duel or other PvP, a trade or invite, a pending bind, a
+queue). Past its disband it keeps its slot while a body's handback is unfinished or
+unpersisted, for at most ten minutes, and on release it ends its leader's training-run
+registration before the job goes (`training_run_cleared=`). Its pending training cleanup
+fences only its own five (`busy:training_cleanup`), not the whole cast. Recovery settles a
+receipt whose bodies were abandoned once their group is gone, unless one carries a
+training journal. A heroic that is already
 tearing down is never a guild add's or string's handoff: a stop cannot end it, so its
 members keep their own fences and the add fills from others. `Leeroy.CastArenaTeams.Leave` (default 1)
 takes pinned cast members out of rated teams the owner does not captain
@@ -1703,7 +1711,7 @@ a member whose own step already changed something keeps the old rule (unproved, 
 
 The same skip covers every other refusal of a leave member's own (`SkipsLeaveMember`,
 `MemberSkipReason`, an allow-list in `LeeroyRealmFailure.h` of the member's own fences, state and
-closure; anything else, such as `busy:training_cleanup`, which is pending for every body at once,
+closure; anything else, such as `busy:training_cleanup`, which an offline raid's cleanup holds on every body at once,
 `realm_off`, `busy:operation_identity`, `busy:realm_owner`, `lfg_cleanup_disabled` or a reason added
 later, keeps the old rule), only while its step's `changed` flag is unset, its step recorded no LFG group
 receipt and no shared cleanup touched it: its original raid group (`busy:raid_owner`),
