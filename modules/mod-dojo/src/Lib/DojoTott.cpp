@@ -438,6 +438,9 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
             lines.insert(lines.end(), lost.begin(), lost.end());
         }
     closed = true;
+    if (charmFrom && !charmWatch.empty())  // still charmed as the run closes: read to its close
+        mech.Raise(MechId::CharmAfterMsMax, Ms(Since(*charmFrom, nowMs)));
+    charmWatch.clear();
     CloseEnslaves(nowMs);
     for (auto const& [player, entrant] : entrants)
         if (entrant.level == XpStimLevel && entrant.level < entrant.cap)

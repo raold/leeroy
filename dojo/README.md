@@ -1324,7 +1324,7 @@ long) and the stalls between them (one already on when the use is seen counts), 
 death (opened only if it was seen shut at the sample before), the corruptions read at the first samples 65 s and 120 s
 after door 4 opened (`corruptions_read` once both are taken), and the longest a player stayed charmed after Ghur'sha's
 kill or wipe, read long: from his death (a wipe: the second before it was seen) to the first second the player is seen
-free.
+free, or to the run's close if never.
 
 ## Playerbots integration tests
 
