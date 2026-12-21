@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import conf, mysql, srp6
-from .layout import Layout, LayoutError, norm, same, under
+from .layout import Layout, LayoutError, live_endpoints, norm, read_conf, same, under
 
 RULES = "scripts/dojo/training-rules.json"
 # E-cores 16-23 of the 14900KS (Windows lists P-core threads first): the training worker stays off the cores the
@@ -129,6 +129,62 @@ def isolation_values(layout: Layout, manifest: tuple[Path, str] | None) -> dict[
             "modules/mod_dojo.conf": dojo}
 
 
+def fixture_identity(layout: Layout) -> dict[str, str]:
+    """The synthetic guild's human and guild as the dojo's own schemas have them, by fixture name: the only values an
+    overlay's fill takes."""
+    client = mysql.Client(layout, layout.server.root_cnf)
+    mysql.verify_identity(layout, client)
+    accounts = client.query(f"SELECT id FROM account WHERE username = {mysql.sql_literal('DOJORAID')};",
+                            database=layout.schemas["auth"])
+    if len(accounts) != 1:
+        raise LayoutError("the dojo has no single DOJORAID account; prepare the synthetic guild first")
+    owners = client.query(f"SELECT guid, account FROM characters WHERE name = {mysql.sql_literal('Dojomaster')};",
+                          database=layout.schemas["characters"])
+    if len(owners) != 1 or not str(owners[0][0]).isdigit() or int(owners[0][0]) <= 0:
+        raise LayoutError("the dojo has no single Dojomaster; prepare the synthetic guild first")
+    if str(owners[0][1]) != str(accounts[0][0]):
+        raise LayoutError("Dojomaster is not on DOJORAID")
+    guilds = client.query(f"SELECT guildid, leaderguid FROM guild WHERE name = {mysql.sql_literal('Dojo Acceptance')};",
+                          database=layout.schemas["characters"])
+    if len(guilds) != 1 or not str(guilds[0][0]).isdigit() or int(guilds[0][0]) <= 0:
+        raise LayoutError("the dojo has no single Dojo Acceptance guild; prepare the synthetic guild first")
+    if str(guilds[0][1]) != str(owners[0][0]):
+        raise LayoutError("Dojo Acceptance's leader is not Dojomaster")
+    return {"fixture-owner": str(int(owners[0][0])), "fixture-guild": str(int(guilds[0][0]))}
+
+
+def refuse_live_identity(layout: Layout, identity: dict[str, str]) -> None:
+    """Refuses a synthetic identity equal to the live install's, read only from its mod_leeroy.conf."""
+    configs = layout.production.get("configs")
+    path = Path(configs) / "modules" / "mod_leeroy.conf" if isinstance(configs, str) else None
+    if path is None or not path.is_file():
+        raise LayoutError("cannot read the live mod_leeroy.conf, so the live install's identity cannot be ruled out")
+    live = read_conf(path)
+    for key, marker in (("Leeroy.HumanGuid", "fixture-owner"), ("Leeroy.GuildId", "fixture-guild")):
+        value = live.get(key, "").strip()
+        if value.isdigit() and int(value) == int(identity[marker]):
+            raise LayoutError(f"the synthetic guild's {marker} is the live install's {key.split('.')[-1]} ({key}); "
+                              "change the fixture")
+
+
+def bridge_refusal(layout: Layout, values: dict[str, str]) -> str | None:
+    """Why a mod_leeroy.conf that leaves mod-leeroy on may not run here: its bridge must be on loopback, on the
+    dojo's own ports.leeroy, which is no live port. None when it is off or safe."""
+    if values.get("Leeroy.Enable", "1") == "0":
+        return None
+    port = layout.ports.get("leeroy")
+    if not port:
+        return "mod-leeroy on needs the layout's own ports.leeroy"
+    live_ports, _ = live_endpoints(layout.production)
+    if port == 7878 or port in live_ports:
+        return "ports.leeroy is a live port"
+    if values.get("Leeroy.Bridge.Host") != "127.0.0.1":
+        return "mod-leeroy on with its bridge off loopback"
+    if values.get("Leeroy.Bridge.Port") != str(port):
+        return "mod-leeroy on with its bridge off ports.leeroy"
+    return None
+
+
 def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only: set[str] | None = None,
                   log=print) -> list[str]:
     """Writes the instance's training configs from the dojo build's .dist files and checks each against the rules."""
@@ -200,6 +256,23 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
             target.write_text(conf.render(template.read_text(encoding="utf-8"), overrides), encoding="utf-8")
             if norm(target) not in written:
                 written.append(norm(target))
+    for name, entries in conf.overlay_extras(rules_path(layout), layout.rules_overlay).items():
+        if only is not None and name not in only:
+            continue
+        if not (configure.is_file() and json.loads(configure.read_text(encoding="utf-8")).get("offline_acceptance")):
+            raise LayoutError(f"overlay {layout.rules_overlay!r} sets {name}, which needs the OfflineAcceptance build "
+                              "and its ports.leeroy bridge")
+        identity = fixture_identity(layout)
+        refuse_live_identity(layout, identity)
+        values = {key: identity[v.marker] if isinstance(v, conf.Fill) else v for key, v in entries.items()}
+        target = layout.configs / name
+        text = conf.render(target.read_text(encoding="utf-8"), values)
+        refusal = bridge_refusal(layout, conf.parse(text))
+        if refusal:
+            raise LayoutError(f"{name}: {refusal}")
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
     mysql.restrict_to_owner(layout.secrets)
     mysql.restrict_to_owner(layout.tmp)
     note = mysql.restrict_to_owner(layout.configs)

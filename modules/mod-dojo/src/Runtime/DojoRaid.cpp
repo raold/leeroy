@@ -6,6 +6,7 @@
 #include "DojoVehicle.h"
 #include "DojoYogg.h"
 #include "DojoPoison.h"
+#include "DojoFoundStimulus.h"
 #include "DojoBrcObserver.h"
 
 #if DOJO_TRAINING_BUILD
@@ -2048,6 +2049,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_vehicle();
     AddSC_dojo_yogg();
     AddSC_dojo_poison();
+    AddSC_dojo_found_stimulus();
     AddSC_dojo_brc();
 }
 #else

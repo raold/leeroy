@@ -842,6 +842,39 @@ This checks native command handling and game behaviour; it does not exercise
 Discord or the mind's natural-language recognition. Reports and timestamped
 observations are saved under `<data>/runs/*-lead-*/`.
 
+### The level 90 foundation's in-world checks
+
+`realm --layout <layout> found` runs phase 0's in-world stimuli (brc-dojo-gate
+2b: F4 in world, F6, F7, F8, F9's in-world half and F10) on the OfflineAcceptance
+build, with the layout under the `brc-foundation-stim` overlay (the level 90 cap
+and mod-leeroy on for the synthetic guild; see the rules overlay above). The world
+must be stopped. It switches mod-leeroy off, restores or prepares the synthetic
+guild's checkpoint, has `provision` fill mod-leeroy's identity from that guild's
+rows (and refuses the run unless they name the guild it prepared, and unless
+mod-leeroy's follow rule on map 645 and its arena sign-up are on), loads F6's
+dojo-only item with `load_sql` (`dojo/sql/found_f6_item.sql`, entry 990085), then
+boots the world. It runs each stimulus in turn through the native
+`dojo found start <stimulus> <token> [item]`, polling `dojo found status` (one
+`dojo-found {json}` line) to `done`: `regen`, `equip` (with 990085), `regear`,
+`arena`, `lift`, `charter`. The regear waits at `ready` while a fake mind sends one
+`gear_up` with `"regear": true` through the dojo's own bridge (127.0.0.1 on
+`ports.leeroy`, never 7878), then `dojo found finish <token>` lets it record. A
+failure inside a stimulus is kept and the next one runs; a refused start, a lost
+token, a stimulus past 300 s (`dojo found abort`, then up to 60 s for the trial's
+cleanup and logout before the world is stopped) or an unproved cleanup stops the
+run. The lift's after shot waits 15 s past the level change, for the level-up
+upkeep playerbots runs on a later AI update (after a far teleport's 2-5 s hold),
+and its two bodies go back to the preparation point on map 0 before they log out.
+The packets the stimuli hand to the core are built in the Lib, field for field as
+each handler reads them; a handler that reads past one anyway is caught and noted
+`packet_parse`, as the core's own session update does. `found.judge` reads the stimuli's `dojo_found_*` lines and the regear job's
+events; the run passes only if all six gates pass, every stimulus ended clean
+with no failure, and the world stopped. mod-leeroy is switched off again after.
+Each stimulus's status trace, the native logs and `report.json` are saved under
+`<data>/runs/*-found-*/`. The native trials refuse unless the cap is 90, the
+playerbots level reset is off and mod-leeroy answers to Dojomaster's Dojo
+Acceptance.
+
 The separate raid acceptance build exercises the real playerbots strategies,
 core encounter scripts and mod-leeroy hazard filter. It uses a dedicated dojo
 layout, MySQL instance, synthetic `DOJORAID` account and two fixture characters.
@@ -1248,8 +1281,10 @@ also reads `<runtime>/secrets/test_env` whenever it exists and refuses a databas
 dojo instance's port or not the matching harness schema, a live schema, endpoint or user, a missing database or
 updates key, an updates mask with the world bit, and any other key (ports and paths stay in the training configs); a
 malformed line is refused without being echoed. For every job it also refuses a training `mod_leeroy.conf` that leaves
-the guild bridge on at a host off loopback or on a live port (mod-leeroy's default 7878 and the live install's own
-`Leeroy.Bridge.Port` included). It cannot judge a missing `mod_leeroy.conf`, because whether the staged worldserver
+the guild bridge on anywhere but `127.0.0.1` and the layout's own `ports.leeroy` (so a layout without one cannot leave
+it on), and on a live port (mod-leeroy's default 7878 and the live install's own `Leeroy.Bridge.Port` included). The
+guild's other loopback services, 7879 and 7880 (the voice service) and 7881 (the console), are live ports to the
+preflight and to the Python layout alike, whether or not the layout's production ports list them. It cannot judge a missing `mod_leeroy.conf`, because whether the staged worldserver
 carries mod-leeroy is in the build receipts; the jobs that start that world check those. `realm db-check` counts the
 three harness schemas and the user's grants on them once they exist, and ignores harness names a layout cannot have
 (a 42-48 character schema leaves no room for `_pbtest`).
@@ -1463,6 +1498,26 @@ in the file is checked on each load whether a layout names it or not.
 test, the first phase of the Blackrock Caverns gate. The armed worker still
 refuses a scenario at any cap but 80. A layout that switches overlays needs
 `provision --configs-only` before its next start.
+`brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
+in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
+overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but
+never its bridge (that stays on `ports.leeroy`), and its `Leeroy.HumanGuid` and
+`Leeroy.GuildId` only as the fill markers `fixture-owner` and `fixture-guild`:
+`provision` reads them from the dojo's own schemas by fixture name (Dojomaster
+on DOJORAID, leader of Dojo Acceptance; exactly one row each) and refuses them
+if either equals the live install's own value, read only from the live
+`mod_leeroy.conf`. On a collision, change the fixture. It and the preflight
+both refuse mod-leeroy on with its bridge anywhere but
+`127.0.0.1:<ports.leeroy>`, and the preflight refuses a training
+`mod_leeroy.conf` that leaves mod-leeroy on for the live install's human or
+guild, overlay or not. Because the fill reads the synthetic guild's rows,
+`provision --configs-only` under this overlay needs the dojo's mysqld up and the
+guild prepared: on a fresh realm it stops at `mod_leeroy.conf` with "prepare the
+synthetic guild first", the other configs already written and `mod_leeroy.conf`
+as it was. `realm found` needs no such step, since it prepares the guild with
+mod-leeroy off and fills after. Under the overlay it takes
+mod-leeroy off (the synthetic guild's preparation boot, before the fill), or on
+at the overlay's value with both ids filled.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 

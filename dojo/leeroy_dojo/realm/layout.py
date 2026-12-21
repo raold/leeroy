@@ -19,9 +19,11 @@ SCHEMA_KINDS = ("auth", "characters", "world", "playerbots")
 # world schema and never updates it.
 HARNESS_KINDS = ("auth", "characters", "playerbots")
 HARNESS_SUFFIX = "_pbtest"
-# AzerothCore's compiled-in ports, which a live server binds when its .conf leaves a key out.
+# AzerothCore's compiled-in ports, which a live server binds when its .conf leaves a key out, and the guild's own
+# loopback services: 7878 is also mod-leeroy's bridge, 7879 and 7880 the voice service, 7881 the guild console.
 DEFAULT_LIVE_PORTS = {3306: "MySQL default", 33060: "MySQL X default", 3724: "authserver default",
-                      8085: "worldserver default", 3443: "RA default", 7878: "SOAP default"}
+                      8085: "worldserver default", 3443: "RA default", 7878: "SOAP default", 7879: "voice service",
+                      7880: "voice browser UI", 7881: "guild console"}
 # Keys whose value is host;port;user;password;schema. The password is dropped as soon as a line is split.
 DB_INFO_KEYS = ("LoginDatabaseInfo", "WorldDatabaseInfo", "CharacterDatabaseInfo", "PlayerbotsDatabaseInfo",
                 "Playerbots.DatabaseInfo", "AiPlayerbot.DatabaseInfo")

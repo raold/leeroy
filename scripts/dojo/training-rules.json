@@ -98,6 +98,19 @@
           "MaxPlayerLevel": {"value": "90", "why": "boot at the level 90 cap: the level 81-90 data, regen, gear, lift and bracket checks"}
         }
       }
+    },
+    "brc-foundation-stim": {
+      "about": "Phase 0's in-world stimuli (brc-dojo-gate 2b: F4, F6, F7, F8, F9, F10), `dojo found` on the OfflineAcceptance build: the level 90 cap, and mod-leeroy on for the synthetic guild only, so its follow rule, regear and arena sign-up run. Its identity is filled at provision from the dojo's own characters schema (Dojomaster on DOJORAID, leader of Dojo Acceptance), never a literal, and refused if it equals the live install's; the bridge stays on ports.leeroy.",
+      "files": {
+        "worldserver.conf": {
+          "MaxPlayerLevel": {"value": "90", "why": "the in-world checks run at the level 90 cap, as the boot test does"}
+        },
+        "modules/mod_leeroy.conf": {
+          "Leeroy.Enable": {"value": "1", "why": "F7's follow rule, F8's regear and F10's arena sign-up are mod-leeroy's own; off on every other training realm"},
+          "Leeroy.HumanGuid": {"fill": "fixture-owner", "why": "the synthetic guild's human, Dojomaster, as the dojo's characters schema has him"},
+          "Leeroy.GuildId": {"fill": "fixture-guild", "why": "the synthetic guild, Dojo Acceptance, as the dojo's characters schema has it"}
+        }
+      }
     }
   }
 }
