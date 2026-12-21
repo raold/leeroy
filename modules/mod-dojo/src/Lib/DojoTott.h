@@ -254,7 +254,7 @@ private:
         bool surgeAll = false;
         uint32_t sappers = 0;
         std::optional<uint64_t> blow;    // Ozumat's beaten blow first seen: his end readings and phase 3 stop
-        std::optional<uint64_t> phase3;  // its first sample
+        std::optional<uint64_t> phase3;  // the sample before its first one
         double reach = 0.0;
         std::set<uint64_t> dealers;  // phase 3's last sample's
         std::set<uint64_t> hitters;

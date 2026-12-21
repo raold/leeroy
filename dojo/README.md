@@ -1308,23 +1308,23 @@ instance data is registered under that data in `Instance.cpp`, and that the inst
 
 The bosses' own counters come from their kill pull: each starts afresh at the boss's engage and is kept at its kill, so
 a wiped pull adds nothing. They are `nazjar_shields`, `geyser_hits` and `shock_interrupts` (Naz'jar),
-`fissure_streak_s_max` (Ulthok: a hit within 1.5 s of a player's last one continues the streak, which counts the
-seconds it spans, to the nearest, and its first, so two fissures ticking in one second count it once),
-`erunak_release_pct` (his health, rounded to nearest, on the second after his hold ends), `erunak_friendly`,
-`absorb_heal_pct` and `agony_interrupts` (Ghur'sha), and `neptulon_alive`, `surge_all`, `sappers_killed`, `p3_ms`,
-`p3_dealers`, `p3_dealers_hit` and `ozumat_reach` (Ozumat; the Neptulon line, after each of his fight lines, carries
-the pull's lowest Neptulon health, rounded down, 0 if he died). `p3_ms` runs from the first second Ozumat is seen
-attackable to the first second his beaten blow is seen (to his done if none is), so both ends are whole samples; the
-three seconds after the blow are his outro. His script caps every hit after the blow to nothing, so `p3_dealers_hit`
-stops at the blow too. The rest cover the
-whole run: `enslave_ms_max` and `enslave_update_ms` (the longest Enslave, and Ghur'sha's update interval it ended in:
-his script ends it at his first update 20 s in; one still on at close ends then, with 0), door 1 sampled outside
-Ulthok's fights, the defense system and Ulthok's summon (transitions after the first reading only, timed from the
-second before the use was seen, so it errs long) and the stalls between them (one already on when the use is seen
-counts), door 4 timed from the fourth sentry's death (opened only if it
-was seen shut at the sample before), the corruptions read at the first samples 65 s and 120 s after door 4 opened
-(`corruptions_read` once both are taken), and the longest a player stayed charmed after Ghur'sha's kill or wipe, read
-long: from his death (a wipe: the second before it was seen) to the first second the player is seen free.
+`fissure_streak_s_max` (Ulthok: a hit within 1.5 s of a player's last one continues the streak, which counts the seconds
+it spans, to the nearest, and its first, so two fissures ticking in one second count it once), `erunak_release_pct` (his
+health, rounded to nearest, on the second after his hold ends), `erunak_friendly`, `absorb_heal_pct` and
+`agony_interrupts` (Ghur'sha), and `neptulon_alive`, `surge_all`, `sappers_killed`, `p3_ms`, `p3_dealers`,
+`p3_dealers_hit` and `ozumat_reach` (Ozumat; the Neptulon line, after each of his fight lines, carries the pull's lowest
+Neptulon health, rounded down, 0 if he died). `p3_ms` runs from the second before Ozumat is first seen attackable to the
+first second his beaten blow is seen (to his done if none is): it errs long, by under two seconds, so a phase 3 over 90
+s never reads under it; the three seconds after the blow are his outro. His script caps every hit after the blow to
+nothing, so `p3_dealers_hit` stops at the blow too. The rest cover the whole run: `enslave_ms_max` and
+`enslave_update_ms` (the longest Enslave, and Ghur'sha's update interval it ended in: his script ends it at his first
+update 20 s in; one still on at close ends then, with 0), door 1 sampled outside Ulthok's fights, the defense system and
+Ulthok's summon (transitions after the first reading only, timed from the second before the use was seen, so it errs
+long) and the stalls between them (one already on when the use is seen counts), door 4 timed from the fourth sentry's
+death (opened only if it was seen shut at the sample before), the corruptions read at the first samples 65 s and 120 s
+after door 4 opened (`corruptions_read` once both are taken), and the longest a player stayed charmed after Ghur'sha's
+kill or wipe, read long: from his death (a wipe: the second before it was seen) to the first second the player is seen
+free.
 
 ## Playerbots integration tests
 

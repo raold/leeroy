@@ -272,7 +272,7 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
         if (sample.ozumatAttackable)
         {
             if (!c.phase3)
-                c.phase3 = nowMs;
+                c.phase3 = lastRead.value_or(nowMs);  // errs long: from the second before it was seen
             c.reach = std::max(c.reach, sample.ozumatReach);
         }
     }
