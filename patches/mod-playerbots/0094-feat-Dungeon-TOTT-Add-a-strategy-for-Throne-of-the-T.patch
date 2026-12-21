@@ -1,6 +1,6 @@
-From 0d97b3421c075bcc1abff639402673352e948788 Mon Sep 17 00:00:00 2001
+From 8bd0c8010a8e5ba51100557d37e7ec2c3d5290e4 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 09:28:42 -0500
+Date: Mon, 21 Dec 2026 09:51:49 -0500
 Subject: [PATCH] feat(Dungeon/TOTT): Add a strategy for Throne of the Tides
 
 Throne of the Tides (map 643) is ported from Cataclysm and mod-leeroy
@@ -28,7 +28,7 @@ scripts its encounters. The new cata-tott strategy runs on map 643:
   that cannot see him, walks to Neptulon's Ozumat side. The sappers and
   Ozumat never enter combat, so the strategy targets them by entry.
 - The elevator: a bot left on the other floor, unless told to stay,
-  walks the navmesh to the platform of the area trigger that stands in
+  walks the navmesh to the floor under the area trigger that stands in
   for it. A summon from the leader still runs.
 
 The pure rules live in TOTTRules.h for the patch tests.
@@ -42,15 +42,15 @@ The pure rules live in TOTTRules.h for the patch tests.
  src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp       |  69 +++
  src/Ai/Dungeon/TOTT/TOTTMultipliers.h         |  37 ++
  src/Ai/Dungeon/TOTT/TOTTRules.h               | 423 +++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTStrategy.cpp          |  57 +++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.cpp          |  57 ++
  src/Ai/Dungeon/TOTT/TOTTStrategy.h            |  23 +
  src/Ai/Dungeon/TOTT/TOTTTriggerContext.h      |  37 ++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp          | 480 ++++++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTTriggers.h            | 100 ++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp          | 488 ++++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h            | 103 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   1 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
  src/Bot/PlayerbotAI.cpp                       |   9 +-
- 17 files changed, 1464 insertions(+), 3 deletions(-)
+ 17 files changed, 1475 insertions(+), 3 deletions(-)
  create mode 100644 src/Ai/Dungeon/TOTT/TOTTActionContext.h
  create mode 100644 src/Ai/Dungeon/TOTT/TOTTActions.cpp
  create mode 100644 src/Ai/Dungeon/TOTT/TOTTActions.h
@@ -158,7 +158,7 @@ index 00000000..fdbf2b44
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.cpp b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
 new file mode 100644
-index 00000000..a445d48a
+index 00000000..830b8bcc
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
 @@ -0,0 +1,112 @@
@@ -260,7 +260,7 @@ index 00000000..a445d48a
 +    if (!at)
 +        return false;
 +    if (!bot->IsInAreaTriggerRadius(at, ELEVATOR_SLACK))
-+        return MovePathed(Position(at->x, at->y, TottRules::PlatformZ(at->z, at->height)));
++        return MovePathed(TottElevatorAim(bot, at));
 +    AreaTriggerTeleport const* teleport = sObjectMgr->GetAreaTriggerTeleport(trigger);
 +    return teleport && bot->TeleportTo(teleport->target_mapId, teleport->target_X, teleport->target_Y,
 +                                       teleport->target_Z, teleport->target_Orientation);
@@ -1040,10 +1040,10 @@ index 00000000..09214343
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 new file mode 100644
-index 00000000..4caf6203
+index 00000000..ba5f85b7
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,488 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1062,6 +1062,7 @@ index 00000000..4caf6203
 +
 +#include "Group.h"
 +#include "InstanceScript.h"
++#include "Map.h"
 +#include "ObjectMgr.h"
 +#include "Pet.h"
 +#include "Playerbots.h"
@@ -1433,6 +1434,13 @@ index 00000000..4caf6203
 +
 +bool TottTakesElevator(Player* bot) { return TottElevatorFor(bot); }
 +
++Position TottElevatorAim(Player* bot, AreaTrigger const* at)
++{
++    // The floor under the box's centre, the elevator's own platform included; the box reaches below it.
++    float const ground = bot->GetMap()->GetHeight(bot->GetPhaseMask(), at->x, at->y, at->z);
++    return Position(at->x, at->y, ground > INVALID_HEIGHT ? ground : TottRules::PlatformZ(at->z, at->height));
++}
++
 +bool TottStopsMagic(Player* bot, bool stop)
 +{
 +    if (bot->GetMapId() != TOTT_MAP_ID)
@@ -1526,10 +1534,10 @@ index 00000000..4caf6203
 +}
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.h b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
 new file mode 100644
-index 00000000..1fac6601
+index 00000000..fa072e9b
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,103 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1549,6 +1557,7 @@ index 00000000..1fac6601
 +class Creature;
 +class Player;
 +class Unit;
++struct AreaTrigger;
 +
 +// A creature of this dungeon, alive and in combat near the bot. The bosses and adds a rule asks about.
 +Creature* TottEngaged(Player* bot, uint32 entry);
@@ -1574,6 +1583,8 @@ index 00000000..1fac6601
 +// R13: the elevator trigger a bot left on the other floor takes, else 0.
 +uint32 TottElevatorFor(Player* bot);
 +bool TottTakesElevator(Player* bot);
++// R13: where a bot walks to take an elevator trigger: the floor under the box's centre, else the box's bottom.
++Position TottElevatorAim(Player* bot, AreaTrigger const* at);
 +// R6: whether the bot has magic under way at Ghur'sha while Absorb Magic is on him, or its pet attacks him. With
 +// stop, the bot ends those casts and its pet stops.
 +bool TottStopsMagic(Player* bot, bool stop);

@@ -66,8 +66,9 @@ place (30000 up, a box over the platform at the bottom; 30001 down, at the top s
 8 yd high with its bottom face 2 yd below its floor, so a player standing there is inside it, not
 on its face. A bot more than 60 yd below or above its group leader, on the
 same instance and not told to stay (the `stay` strategy, in or out of combat), walks along the
-navmesh to the bottom of the trigger's box and, once within 3 yd of the box, takes the trigger's
-own `areatrigger_teleport` row. Without the trigger and its teleport row nothing happens. A
+navmesh to the floor under the box's centre (`Map::GetHeight` in the bot's phase, which counts the
+elevator's own platform; the box's bottom if no floor is found) and, once within 3 yd of the box,
+takes the trigger's own `areatrigger_teleport` row. Without the trigger and its teleport row nothing happens. A
 summon from the leader (`SummonAction`) still runs.
 
 ## Priorities and holds
