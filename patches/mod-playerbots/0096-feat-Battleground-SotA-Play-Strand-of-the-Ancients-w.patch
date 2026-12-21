@@ -1,4 +1,4 @@
-From 75837453c89ff1def7dca5d6d32fec2bde3df4b8 Mon Sep 17 00:00:00 2001
+From fb3eb7e38dd53c3f578da1a7c11c5fe4e29ec5c5 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:15 -0500
 Subject: [PATCH 96/96] feat(Battleground/SotA): Play Strand of the Ancients
@@ -33,6 +33,12 @@ New files, all under src/Ai/Base/Sota/:
 - The Sota*Context headers register those names in their own contexts,
   so each shared context file gains an include and one line.
 
+A bot follows its master, with the stock follow action out of combat
+("sota order follow"), when SotaWorld finds the master is a real
+player (HasGameClientMaster). That is read from the master, never the
+group: the core puts each side in one battleground raid, so a group
+rule would take every bot on his side off the objectives.
+
 UpdateAI's transport check leaves a bot alone while its order keeps it
 aboard a boat or jumps it ashore, so the check does not pull it off
 the boat mid-crossing or back onto the deck mid-jump.
@@ -47,28 +53,30 @@ mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd01
 is taken from it.
 ---
  conf/playerbots.conf.dist                     |   8 +
+ src/Ai/Base/Actions/BattleGroundTactics.cpp   |   2 +
  src/Ai/Base/Sota/SotaActionContext.h          |  37 +
  src/Ai/Base/Sota/SotaActions.cpp              | 653 ++++++++++++++++++
  src/Ai/Base/Sota/SotaActions.h                | 144 ++++
- src/Ai/Base/Sota/SotaStrategy.cpp             |  66 ++
+ src/Ai/Base/Sota/SotaStrategy.cpp             |  69 ++
  src/Ai/Base/Sota/SotaStrategy.h               |  26 +
  src/Ai/Base/Sota/SotaStrategyContext.h        |  22 +
- src/Ai/Base/Sota/SotaTriggerContext.h         |  30 +
- src/Ai/Base/Sota/SotaTriggers.cpp             |  47 ++
- src/Ai/Base/Sota/SotaTriggers.h               |  44 ++
+ src/Ai/Base/Sota/SotaTriggerContext.h         |  31 +
+ src/Ai/Base/Sota/SotaTriggers.cpp             |  52 ++
+ src/Ai/Base/Sota/SotaTriggers.h               |  56 ++
  src/Ai/Base/Sota/SotaValueContext.h           |  27 +
  src/Ai/Base/Sota/SotaValues.cpp               |  47 ++
  src/Ai/Base/Sota/SotaValues.h                 |  46 ++
- src/Ai/Base/Sota/SotaWorld.cpp                | 391 +++++++++++
+ src/Ai/Base/Sota/SotaWorld.cpp                | 394 +++++++++++
  src/Ai/Base/Sota/SotaWorld.h                  |  44 ++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  .../Engine/BuildSharedStrategyContexts.cpp    |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
  src/Bot/Engine/BuildSharedValueContexts.cpp   |   2 +
+ src/Bot/Factory/AiFactory.cpp                 |   6 +
  src/Bot/PlayerbotAI.cpp                       |   3 +
  src/PlayerbotAIConfig.cpp                     |   3 +
  src/PlayerbotAIConfig.h                       |   1 +
- 22 files changed, 1647 insertions(+)
+ 24 files changed, 1679 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaActionContext.h
  create mode 100644 src/Ai/Base/Sota/SotaActions.cpp
  create mode 100644 src/Ai/Base/Sota/SotaActions.h
@@ -103,6 +111,19 @@ index e76af3ea..b040e2e0 100644
  #
  #
  ####################################################################################################
+diff --git a/src/Ai/Base/Actions/BattleGroundTactics.cpp b/src/Ai/Base/Actions/BattleGroundTactics.cpp
+index 18591b31..ab194aa8 100644
+--- a/src/Ai/Base/Actions/BattleGroundTactics.cpp
++++ b/src/Ai/Base/Actions/BattleGroundTactics.cpp
+@@ -1714,6 +1714,8 @@ bool BGTactics::Execute(Event /*event*/)
+             vFlagIds = &vFlagsIC;
+             break;
+         }
++        case BATTLEGROUND_SA:  // the strand strategy's sota actions play it
++            return false;
+         default:
+             // can't use this in this BG - no vPaths/vFlagIds (will crash server)
+             botAI->ResetStrategies();
 diff --git a/src/Ai/Base/Sota/SotaActionContext.h b/src/Ai/Base/Sota/SotaActionContext.h
 new file mode 100644
 index 00000000..e38259de
@@ -957,10 +978,10 @@ index 00000000..d56367e1
 +#endif
 diff --git a/src/Ai/Base/Sota/SotaStrategy.cpp b/src/Ai/Base/Sota/SotaStrategy.cpp
 new file mode 100644
-index 00000000..6897c87f
+index 00000000..9c7da367
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaStrategy.cpp
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,69 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1018,6 +1039,9 @@ index 00000000..6897c87f
 +    triggers.push_back(new TriggerNode("sota order board", {NextAction("sota board", ACTION_MOVE + 6.0f)}));
 +    triggers.push_back(new TriggerNode("sota order hunt", {NextAction("sota hunt", ACTION_MOVE + 4.0f)}));
 +    triggers.push_back(new TriggerNode("sota order crew", {NextAction("sota crew", ACTION_MOVE + 4.0f)}));
++    // PM ruling R-d: a bot whose master is a real player follows him with the stock follow action, at the stock follow
++    // strategy's relevance; it has no order.
++    triggers.push_back(new TriggerNode("sota order follow", {NextAction("follow", 1.0f)}));
 +    triggers.push_back(new TriggerNode(
 +        "in vehicle", {NextAction("hurl boulder", ACTION_MOVE + 9.0f), NextAction("ram", ACTION_MOVE + 9.0f),
 +                       NextAction("rocket blast", ACTION_MOVE + 9.0f)}));
@@ -1089,10 +1113,10 @@ index 00000000..99c9e2a6
 +#endif
 diff --git a/src/Ai/Base/Sota/SotaTriggerContext.h b/src/Ai/Base/Sota/SotaTriggerContext.h
 new file mode 100644
-index 00000000..ceebcaf9
+index 00000000..4648a627
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaTriggerContext.h
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,31 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1119,16 +1143,17 @@ index 00000000..ceebcaf9
 +        creators["sota order hunt"] = &SotaOrderTrigger::Hunt;
 +        creators["sota order crew"] = &SotaOrderTrigger::Crew;
 +        creators["sota reset"] = &SotaOrderTrigger::Clear;
++        creators["sota order follow"] = &SotaFollowTrigger::Create;
 +    }
 +};
 +
 +#endif
 diff --git a/src/Ai/Base/Sota/SotaTriggers.cpp b/src/Ai/Base/Sota/SotaTriggers.cpp
 new file mode 100644
-index 00000000..e8776c5b
+index 00000000..300435cd
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaTriggers.cpp
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,52 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1176,12 +1201,17 @@ index 00000000..e8776c5b
 +Trigger* SotaOrderTrigger::Hunt(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota order hunt", &IsHunt); }
 +Trigger* SotaOrderTrigger::Crew(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota order crew", &IsCrew); }
 +Trigger* SotaOrderTrigger::Clear(PlayerbotAI* botAI) { return new SotaOrderTrigger(botAI, "sota reset", &IsReset); }
++
++bool SotaFollowTrigger::IsActive()
++{
++    return !bot->IsInCombat() && context->GetValue<Sota::Order>("sota order")->Get().follow;
++}
 diff --git a/src/Ai/Base/Sota/SotaTriggers.h b/src/Ai/Base/Sota/SotaTriggers.h
 new file mode 100644
-index 00000000..6b6a029e
+index 00000000..5ba99f1b
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaTriggers.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,56 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1223,6 +1253,18 @@ index 00000000..6b6a029e
 +
 +private:
 +    Predicate _predicate;
++};
++
++// "sota order follow" (PM ruling R-d): a bot whose master is a real player follows him out of combat, as the stock
++// follow strategy does in the non-combat engine. Still O(1): the cached order and the bot's own combat flag.
++class SotaFollowTrigger : public Trigger
++{
++public:
++    SotaFollowTrigger(PlayerbotAI* botAI) : Trigger(botAI, "sota order follow") {}
++
++    bool IsActive() override;
++
++    static Trigger* Create(PlayerbotAI* botAI) { return new SotaFollowTrigger(botAI); }
 +};
 +
 +#endif
@@ -1366,10 +1408,10 @@ index 00000000..dbfa6e20
 +#endif
 diff --git a/src/Ai/Base/Sota/SotaWorld.cpp b/src/Ai/Base/Sota/SotaWorld.cpp
 new file mode 100644
-index 00000000..0855cd52
+index 00000000..4e859abb
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaWorld.cpp
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,394 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1558,6 +1600,9 @@ index 00000000..0855cd52
 +    m.alive = player->IsAlive();
 +    m.commanded = botAI && (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT) ||
 +                            botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT));
++    // PM ruling R-d: led by its master, never by its group. The core puts a whole side in one battleground raid, and a
++    // random bot there has no master.
++    m.led = botAI && botAI->HasGameClientMaster();
 +    m.pos = PosOf(player);
 +    Unit* base = player->GetVehicleBase();
 +    if (base && base->IsCreature())
@@ -1889,6 +1934,30 @@ index f2c17b77..aee51d21 100644
      valueContexts.Add(new RaidAq40ValueContext());
      valueContexts.Add(new RaidBlackTempleValueContext());
      valueContexts.Add(new RaidGruulsLairValueContext());
+diff --git a/src/Bot/Factory/AiFactory.cpp b/src/Bot/Factory/AiFactory.cpp
+index 1f66ef29..d640104e 100644
+--- a/src/Bot/Factory/AiFactory.cpp
++++ b/src/Bot/Factory/AiFactory.cpp
+@@ -483,6 +483,9 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
+         if (bgType == BATTLEGROUND_IC)
+             engine->addStrategy("isle", false);
+ 
++        if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)
++            engine->addStrategy("strand", false);
++
+         if (player->InArena())
+         {
+             engine->addStrategy("arena", false);
+@@ -700,6 +703,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
+         if (bgType == BATTLEGROUND_IC)
+             nonCombatEngine->addStrategy("isle", false);
+ 
++        if (bgType == BATTLEGROUND_SA && sPlayerbotAIConfig.SotaTactics)
++            nonCombatEngine->addStrategiesNoInit("battleground", "strand", nullptr);
++
+         if (player->InArena())
+         {
+             nonCombatEngine->addStrategy("arena", false);
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
 index 2b8327ff..5e036777 100644
 --- a/src/Bot/PlayerbotAI.cpp

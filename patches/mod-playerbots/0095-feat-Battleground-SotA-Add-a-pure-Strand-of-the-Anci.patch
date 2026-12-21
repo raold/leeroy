@@ -1,4 +1,4 @@
-From b9c1e1c34a9ca8a0afbacfcf29a630945931d6f2 Mon Sep 17 00:00:00 2001
+From f5540f0a10aec719c06e66510c2406d6b3ca3835 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 95/96] feat(Battleground/SotA): Add a pure Strand of the
@@ -19,6 +19,9 @@ cannons of the attacked gates, hunt demolishers and fall back gate by
 gate. Roles swap with the round. Bots are ranked by kind and GUID, so a
 death reshuffles as few roles as possible, a seated driver or crew
 keeps its vehicle, and a real player is never ranked or given a role.
+Nor is a bot its own player directs: one told to stay or follow keeps
+that command, and one whose master is a real player gets
+Order::follow, so it follows him.
 
 Its data are the map's gates and their boxes, the graveyards, banners,
 cannons, demolisher spawns, the middle-wall drops and the points bots
@@ -35,18 +38,18 @@ Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit
 mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
 is taken from it.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2423 +++++++++++++++++++++++++++++++++
- src/Ai/Base/Sota/SotaPlan.h   |  644 +++++++++
- 2 files changed, 3067 insertions(+)
+ src/Ai/Base/Sota/SotaPlan.cpp | 2426 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.h   |  647 +++++++++
+ 2 files changed, 3073 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..2c32dfdb
+index 00000000..129381ae
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2423 @@
+@@ -0,0 +1,2426 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -758,7 +761,7 @@ index 00000000..2c32dfdb
 +{
 +    std::vector<Member const*> bots;
 +    for (Member const& m : s.members)
-+        if (m.bot && m.alive && !m.commanded && m.side == side)
++        if (m.bot && m.alive && !Directed(m) && m.side == side)
 +            bots.push_back(&m);
 +    std::sort(bots.begin(), bots.end(),
 +              [attacking](Member const* a, Member const* b)
@@ -1497,7 +1500,7 @@ index 00000000..2c32dfdb
 +    }
 +    std::size_t team = 0;
 +    for (Member const& m : s.members)
-+        if (m.bot && !m.commanded && m.side == side)
++        if (m.bot && !Directed(m) && m.side == side)
 +            ++team;
 +    std::vector<Role> const dealt = DealRoles(kinds, seated, false, 0, CrewSeats(s, attacked), team);
 +    std::vector<bool> crew(pool.size(), false);
@@ -1722,10 +1725,13 @@ index 00000000..2c32dfdb
 +        o.swap = true;
 +        return o;
 +    }
++    Member const* m = FindMember(s, self);
++    // PM ruling R-d: a living bot whose master is a real player follows him in every phase; its own stay or follow
++    // command wins.
++    o.follow = m && m->bot && m->alive && m->led && !m->commanded;
 +    if (s.attackers == Side::None || s.phase == Phase::Ended)
 +        return o;
-+    Member const* m = FindMember(s, self);
-+    if (!m || !m->bot || !m->alive || m->commanded)
++    if (!m || !m->bot || !m->alive || Directed(*m))
 +        return o;
 +    if (m->side == s.attackers)
 +        PlanAttacker(s, *m, o);
@@ -2472,10 +2478,10 @@ index 00000000..2c32dfdb
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..d9481125
+index 00000000..16cd9110
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
-@@ -0,0 +1,644 @@
+@@ -0,0 +1,647 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -2672,6 +2678,9 @@ index 00000000..d9481125
 +    bool falling = false;            // in the air (a jump, a knockback or a fall); read by the Tracker only
 +    float speed = 7.0f;              // yd/s, its run speed or its vehicle's; read by the Tracker only
 +};
++// A bot its own player directs takes no role and is never ranked: one commanded to stay or follow, or one whose master
++// is a real player (PM ruling R-d).
++inline bool Directed(Member const& m) { return m.commanded || m.led; }
 +struct Snapshot
 +{
 +    Phase phase = Phase::Warmup;
@@ -2801,8 +2810,8 @@ index 00000000..d9481125
 +// each passed by the dojo probe only when the first gate its path meets is one of its separating gates.
 +std::vector<WallCheck> WallChecks();
 +
-+// Living, uncommanded bots of one side as (kind preference, raw guid): attackers tank, melee, ranged, healer;
-+// defenders ranged, melee, tank, healer. Real players and the dead are never ranked.
++// Living bots of one side as (kind preference, raw guid): attackers tank, melee, ranged, healer; defenders ranged,
++// melee, tank, healer. Real players, the dead and Directed bots are never ranked.
 +std::vector<std::uint64_t> Rank(Snapshot const& s, Side side, bool attacking);
 +// Roles aligned with the rank order. Seated non-healers fill the Driver (or Crew) quota first; seated attackers past
 +// the quota stay drivers. teamSize, when not 0, is the side's size for the count rules (R5, R8), dead bots included,
@@ -3052,7 +3061,7 @@ index 00000000..d9481125
 +
 +// UpdateAI's 1 s transport check re-attaches a bot to any hull under it, and detaches one that left it. It must leave
 +// alone only a bot this executor holds: aboard a SotA boat (transportEntry, 0 for none) within BoatBoardRange of it
-+// while its order is boat work (Ride, BoardBoat, JumpAshore, TeleportAshore), or jumping. A commanded bot (no order),
++// while its order is boat work (Ride, BoardBoat, JumpAshore, TeleportAshore), or jumping. A Directed bot (no order),
 +// a defender a hull ray caught and a bot walked far off are checked as stock, and so is everyone while the switch is
 +// off or the bot has no strand (ruling F4).
 +bool KeepsAboard(bool tacticsOn, bool strand, Act act, std::uint32_t transportEntry, float fromBoat, bool jumping);

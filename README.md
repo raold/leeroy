@@ -471,8 +471,10 @@ output in `patches/`:
   gate; roles swap with the round. A pure planner (0095, unit tested in
   `patches/mod-playerbots/tests`) gives each bot one order, and the `strand`
   strategy (0096) carries it out without walking through a gate that still
-  stands. Bots plan their own match: nothing forms around a real player, and
-  none takes a demolisher or cannon he sits in or stands by. Random bots get
+  stands. Random bots plan their own match; a bot whose master is a real
+  player follows him instead (the master decides, not the group, since a
+  battleground puts his whole side in one raid). No bot takes a demolisher or
+  cannon he sits in or stands by. Random bots get
   no auto-join setting for it. `Playerbots.SotaTactics = 0` restores the stock
   behaviour.
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
