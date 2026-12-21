@@ -23,14 +23,17 @@ Neptulon's gossip).
             erunak_release_pct    kill pull: Erunak's health % on the first second after his hold (76616) ended; 0 never
             erunak_friendly       at Ghur'sha's done, Erunak friendly
             absorb_heal_pct       kill pull: Absorb Magic's heals (76308) in % of Ghur'sha's maximum health
-            enslave_ms_max        the longest Enslave (76207) on a player
-            agony_interrupts      kill pull: Unrelenting Agony (76339) interrupted
+            enslave_ms_max, enslave_update_ms   the longest Enslave (76207) on a player, and Ghur'sha's update
+                                  interval when it ended: the script ends it at his first update 20 s in
+            agony_interrupts      kill pull: hits on Ghur'sha by a spell with an interrupt-cast effect while he has
+                                  Unrelenting Agony (76339), as his script counts them; it must equal the script's
+                                  tott_agony_interrupted lines in that pull
             neptulon_alive, sappers_killed, surge_all   Neptulon alive and Tidal Surge (76155) on every living member at
-                                  the last second before Ozumat's done (his Complete clears the surge and despawns
-                                  Neptulon as it sets done), and Faceless Sappers killed in the kill pull
+                                  the last second before Ozumat's beaten blow (the blow strips the surge from every
+                                  player, and his done follows 3 s later), and Faceless Sappers killed in the kill pull
             p3_ms                 kill pull: Ozumat attackable until done
-            p3_dealers, p3_dealers_hit   the damage dealers alive at phase 3's last second, and those of them who
-                                  damaged Ozumat in the kill pull
+            p3_dealers, p3_dealers_hit   the damage dealers alive at the last second before his beaten blow, and
+                                  those of them who damaged Ozumat in the kill pull
             ozumat_reach          his combat reach seen in phase 3
             door1_samples, door1_shut   samples of door 1 (204338) from the first event progress to Ulthok's engage and
                                   after his done, and those that found it shut
@@ -89,6 +92,8 @@ FLAT_SPELLS = (76155,)
 QUICK_KILL_AURAS = (80564, 75992, 76026, 76094, 76207, 76213, 76230, 76155, 83561, 83608)
 QUICK_KILL_MS = 5000  # S3: within 5 s of the pull (Ozumat's: of phase 3)
 ERUNAK_RELEASE_PCT = (45, 50)  # the script holds him at ceil(max/2); the observer reads the next 1 s tick (PM)
+ENSLAVE_MS = 20000
+ENSLAVE_UPDATE_CAP_MS = 500  # the script's backstop ends Enslave at Ghur'sha's update; allowed past 20 s (PM)
 NEPTULON_FLOOR_PCT = 30
 P3_LIMIT_MS = 90000
 O2_AT = 3
@@ -97,10 +102,12 @@ ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 8
 ENCOUNTER = {"boss": "boss", "event": ("engage", "wipe", "done"), "ms": "count", "alive": "count", "deaths": "count"}
 FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "count", "tank_loss_pct_s": "rate"}
 NEPTULON = {"pull": "count1", "result": ("kill", "wipe"), "min_pct": "count"}
+AGONY = {"spell": "count"}
 MECH_FIELDS = (
     ("done_mask", "count"), ("nazjar_shields", "count"), ("geyser_hits", "count"), ("shock_interrupts", "count"),
     ("fissure_streak_s_max", "count"), ("erunak_release_pct", "count"), ("erunak_friendly", "flag"),
-    ("absorb_heal_pct", "rate"), ("enslave_ms_max", "count"), ("agony_interrupts", "count"),
+    ("absorb_heal_pct", "rate"), ("enslave_ms_max", "count"), ("enslave_update_ms", "count"),
+    ("agony_interrupts", "count"),
     ("neptulon_alive", "flag"), ("sappers_killed", "count"), ("surge_all", "flag"), ("p3_ms", "count"),
     ("p3_dealers", "count"), ("p3_dealers_hit", "count"), ("ozumat_reach", "rate"), ("door1_samples", "count"),
     ("door1_shut", "count"), ("defense_used", "flag"), ("ulthok_summoned", "flag"),
@@ -144,7 +151,7 @@ class _Parsed:
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
         p = cls(run, number)
         for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
-                           ("neptulon", p._neptulon), ("mech", p._mech), ("flat", p._flat)):
+                           ("neptulon", p._neptulon), ("mech", p._mech), ("agony", p._agony), ("flat", p._flat)):
             if run.no_lines is not None and kind != "record":
                 p.bad[kind] = run.no_lines
                 continue
@@ -211,6 +218,29 @@ class _Parsed:
             raise Malformed("dojo_tott_mech: missing" if not rows else "dojo_tott_mech: twice")
         self.mech = rows[0]
 
+    def _agony(self):
+        """The script's tott_agony_interrupted lines in Ghur'sha's kill pull, against the observer's count."""
+        if "encounter" in self.bad or "mech" in self.bad:
+            raise Malformed("tott_agony_interrupted: tott_encounter or dojo_tott_mech unusable")
+        engage = done = None
+        pull = kill_pull = 0
+        for line in self.run.lines:
+            if g.raw([line], "tott_agony_interrupted"):
+                _rows([line], "tott_agony_interrupted", AGONY)
+                if not engage:
+                    raise Malformed("tott_agony_interrupted: outside a Ghur'sha pull")
+                pull += 1
+                continue
+            for r in _rows([line], "tott_encounter", ENCOUNTER):
+                if r["boss"] != "ghursha":
+                    continue
+                engage = r["event"] == "engage"
+                if r["event"] == "done":
+                    done, kill_pull = True, pull
+                pull = 0 if engage else pull
+        if done and kill_pull != self.mech["agony_interrupts"]:
+            raise Malformed("tott_agony_interrupted: not the kill pull's agony_interrupts")
+
     def _flat(self):
         self.flats = _rows(self.run.lines, "dojo_tott_flat", FLAT)
 
@@ -247,6 +277,10 @@ def _m(p: _Parsed, key: str):
     return p.mech[key]
 
 
+def _enslave_over(p: _Parsed) -> bool:
+    return _m(p, "enslave_ms_max") <= ENSLAVE_MS + min(_m(p, "enslave_update_ms"), ENSLAVE_UPDATE_CAP_MS)
+
+
 def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
     return [p for p in runs if boss in p.done]
 
@@ -269,7 +303,7 @@ def _mechanics(runs: list[_Parsed], unread: int):
                 f"Erunak let go at {lo}-{hi}%, then friendly", unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "absorb_heal_pct") < 5), 8, "Absorb Magic healed under 5%",
                 unread),
-        g.every(runs, lambda p: _m(p, "enslave_ms_max") <= 20000, "every Enslave over in 20 s", unread),
+        g.every(runs, _enslave_over, "every Enslave over in 20 s", unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
         g.every(_killed(runs, "ozumat"),
@@ -279,8 +313,8 @@ def _mechanics(runs: list[_Parsed], unread: int):
 
 
 def _reach(runs: list[_Parsed], unread: int):
-    """A kill with no damage dealer alive at phase 3's last second has no reach reading and is no miss toward O2;
-    its phase 3 time is still read (PM 2026-12-21)."""
+    """A kill with no damage dealer alive at the last second before the beaten blow has no reach reading and is no
+    miss toward O2; its phase 3 time is still read (PM 2026-12-21)."""
     kills = _killed(runs, "ozumat")
     if not kills:
         return [(None, "no Ozumat kill")]
@@ -467,7 +501,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
                         lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
         "G5": _set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics, True),
+        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), _mechanics, True),
         "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
         "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
         "C1": _set_gate("C1", a, ("mech",), _door1, True),

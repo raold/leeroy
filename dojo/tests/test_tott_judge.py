@@ -24,8 +24,11 @@ def mech_line(mech=None):
 
 
 def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), neptulon=80, flat=FLATS,
-          encounter=True, extra=(), agony=1, agony_wiped=0):
+          encounter=True, extra=(), agony=None, agony_wiped=0):
     kill = {**KILL_MS, **(kill_ms or {})}
+    if agony is None:  # the script's kick lines agree with the mech line unless a test says otherwise
+        want = {**GOOD_MECH, **(mech or {})}.get("agony_interrupts") if mech is not False else 0
+        agony = want if isinstance(want, int) else 0
     out = []
     for boss in wipes:
         if encounter:
