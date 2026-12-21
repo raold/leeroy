@@ -1,5 +1,6 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "HazardJob.h"
+#include "GroupRezJob.h"
 #include "GuildPorts.h"
 #include "HumanizerJob.h"
 #include "LeeroyHazardPolicy.h"
@@ -1042,6 +1043,29 @@ std::vector<HazardZone> const* ZonesFor(Player* bot, PlayerbotAI*& ai, std::shar
     return own.empty() ? nullptr : &own;
 }
 
+#if defined(PLAYERBOTS_HAZARD_FILTER_REZ_START)
+// Map thread. The last pass found the bot aware, in his group: ZonesFor's test, whatever zones it found there.
+bool AwareOf(Player* bot)
+{
+    if (!enabled.load(std::memory_order_relaxed))
+        return false;
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    Player* master = ai ? ai->GetMaster() : nullptr;
+    std::uint32_t const owner = awareMaster.load(std::memory_order_relaxed);
+    if (!master || !owner || master->GetGUID().GetCounter() != owner)
+        return false;
+    std::shared_ptr<Snapshot const> hold;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        hold = snapshot;
+    }
+    if (!hold)
+        return false;
+    auto const member = hold->aware.find(bot->GetGUID().GetCounter());
+    return member != hold->aware.end() && member->second == KeyOf(bot);
+}
+#endif
+
 // Map threads, once a minute, in Naxxramas (map 533), for a member the last pass made aware or one his bots follow:
 // what follow's hazard filter had to go on there, beside what a scan made at that moment holds (counts only). The
 // zones from the last pass that concern it, the moving ones, and those within kHazardMovingNearYards on its floor (the
@@ -1432,6 +1456,26 @@ public:
         z = target.z;
         return true;
     }
+
+#if defined(PLAYERBOTS_HAZARD_FILTER_REZ_START)
+    // Another rez about to start (playerbots' own resurrect, dungeon-clear's): group rez's verdict
+    // (RezStartVerdictFor), its hazard part for the bots this filter serves (AwareOf). A refusal gives a cast spot
+    // when one was found, else leaves the bot's own position: hold.
+    bool RezStartRefused(Player* bot, Player* body, std::uint32_t castMs, float range, float& x, float& y, float& z)
+        override
+    {
+        std::optional<HazardPoint> spot;
+        if (RezStartVerdictFor(bot, body, castMs, range, AwareOf(bot), spot) == RezStartVerdict::Allow)
+            return false;
+        if (spot)
+        {
+            x = spot->x;
+            y = spot->y;
+            z = spot->z;
+        }
+        return true;
+    }
+#endif
 
     bool HazardExit(Player* bot, float& x, float& y, float& z) override
     {

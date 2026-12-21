@@ -149,8 +149,8 @@ bool GroupRezClaimed(GroupRezClaims const& claims, std::uint32_t body, std::uint
 void PruneGroupRezClaims(GroupRezClaims& claims, std::uint64_t now);
 
 // A rez another system is about to start (playerbots' own resurrect, dungeon-clear's): refused while group rez holds
-// the body, whoever casts; else, for a bot the hazard filter handles (his group's, a running offline raid's), where
-// group rez's own start rule refuses the caster's spot (HazardRezStartRefused). Every other rez starts as before.
+// the body, whoever casts; else, for a bot the hazard filter handles (his group's cast bots, the dojo's), where group
+// rez's own start rule refuses the caster's spot (HazardRezStartRefused). Every other rez starts as before.
 enum class RezStartVerdict : std::uint8_t { Allow, Claimed, Hazard };
 RezStartVerdict DecideRezStart(bool claimed, bool handled, bool hazardRefused);
 char const* RezStartVerdictCode(RezStartVerdict verdict);

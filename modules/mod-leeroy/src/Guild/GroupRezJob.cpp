@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -61,6 +62,19 @@ std::set<std::pair<std::uint32_t, std::uint32_t>> drinksLogged;     // (body, re
 std::map<std::pair<std::uint32_t, int>, std::uint64_t> refusalsLogged; // (rezzer, result) -> when
 std::map<std::uint32_t, std::uint64_t> combatClearsLogged;           // rezzer -> when
 std::uint64_t scanCastLoggedMs = 0, scanHazardLoggedMs = 0;          // group_rez_scan, by reason
+// Another rez's start (RezStartVerdictFor, on map threads), all under startLock: the bodies group rez holds, written
+// each pass on the world thread (NoteGroupRezClaim); the cast spot each of its rezzers was last given, kept while it
+// holds and that rezzer asks again within kStartSpotMs; and when each refusal was last logged.
+std::mutex startLock;
+GroupRezClaims claims;
+struct StartSpot
+{
+    HazardPoint spot;
+    std::uint64_t at = 0;
+};
+constexpr std::uint64_t kStartSpotMs = 5000;
+std::map<std::uint32_t, StartSpot> startSpots;                       // rezzer -> the spot it was given, when
+std::map<std::pair<std::uint32_t, int>, std::uint64_t> startsLogged; // (rezzer, verdict) -> when
 
 std::uint64_t NowMs()
 {
@@ -344,6 +358,8 @@ void Forget()
     refusalsLogged.clear();
     combatClearsLogged.clear();
     scanCastLoggedMs = scanHazardLoggedMs = 0;
+    std::lock_guard<std::mutex> lock(startLock);
+    claims.clear();
 }
 
 struct Rezzer
@@ -518,6 +534,7 @@ void TickGroupRez(std::uint32_t diffMs)
             if (decision.block == GroupRezBlock::Fenced)
                 fences.insert(fence);
         }
+        bool transient = false; // this pass's cast refused for a moment (TransientRefusal)
         switch (decision.step)
         {
             case GroupRezStep::Release:
@@ -581,7 +598,8 @@ void TickGroupRez(std::uint32_t diffMs)
                         rezzer.spell);
                 else
                 {
-                    NoteGroupRezRefused(casters, decision.caster, now, TransientRefusal(result));
+                    transient = TransientRefusal(result);
+                    NoteGroupRezRefused(casters, decision.caster, now, transient);
                     auto& logged = refusalsLogged[{decision.caster, static_cast<int>(result)}];
                     if (!logged || now - logged >= kGroupRezBlockLogMs)
                     {
@@ -595,6 +613,9 @@ void TickGroupRez(std::uint32_t diffMs)
             case GroupRezStep::None:
                 break;
         }
+        // No other rez starts on a body while group rez holds a rezzer for it (RezStartVerdictFor).
+        std::lock_guard<std::mutex> lock(startLock);
+        NoteGroupRezClaim(claims, guid, decision.step, state.rezzing, transient, now);
     }
 
     // Counts and codes only, once per reason a minute, so a body that lies there says why.
@@ -638,5 +659,55 @@ void TickGroupRez(std::uint32_t diffMs)
     std::erase_if(refusalsLogged, [&](auto const& item) { return now - item.second >= kGroupRezBlockLogMs; });
     std::erase_if(combatClearsLogged, [&](auto const& item) { return now - item.second >= kGroupRezBlockLogMs; });
     PruneGroupRezCasters(casters, now);
+    std::lock_guard<std::mutex> lock(startLock);
+    PruneGroupRezClaims(claims, now);
+}
+
+RezStartVerdict RezStartVerdictFor(Player* bot, Player* body, std::uint32_t castMs, float range, bool handled,
+    std::optional<HazardPoint>& spot)
+{
+    spot.reset();
+    std::uint32_t const rezzer = bot->GetGUID().GetCounter();
+    std::uint32_t const target = body->GetGUID().GetCounter();
+    auto const now = NowMs();
+    bool claimed = false;
+    std::optional<HazardPoint> aimed;
+    {
+        std::lock_guard<std::mutex> lock(startLock);
+        claimed = GroupRezClaimed(claims, target, now);
+        auto const given = startSpots.find(rezzer);
+        if (given != startSpots.end() && now - given->second.at < kStartSpotMs)
+            aimed = given->second.spot;
+    }
+    // As group rez judges its own start: a scan made now, the cast and the escape after it.
+    std::vector<HazardBlaster> npcs;
+    bool hazard = false;
+    if (!claimed && handled)
+    {
+        npcs = HazardBlastersNear(bot);
+        hazard = HazardRezStartRefused(PointOf(bot), npcs, bot->GetCombatReach(),
+            static_cast<float>(castMs) / 1000.0f + kHazardEscapeAfterCast);
+    }
+    RezStartVerdict const verdict = DecideRezStart(claimed, handled, hazard);
+    if (verdict == RezStartVerdict::Hazard)
+        spot = CastSpot(bot, body, range, npcs, aimed);
+    bool due = false; // a refusal to log
+    {
+        std::lock_guard<std::mutex> lock(startLock);
+        std::erase_if(startSpots, [&](auto const& item) { return now - item.second.at >= kStartSpotMs; });
+        if (spot)
+            startSpots[rezzer] = StartSpot{*spot, now};
+        else
+            startSpots.erase(rezzer);
+        if (verdict != RezStartVerdict::Allow)
+        {
+            std::erase_if(startsLogged, [&](auto const& item) { return now - item.second >= kGroupRezBlockLogMs; });
+            due = startsLogged.emplace(std::make_pair(rezzer, static_cast<int>(verdict)), now).second;
+        }
+    }
+    if (due)
+        LOG_INFO("module.leeroy", "group_rez_start_refused caster={} body={} verdict={} spot={}", rezzer, target,
+            RezStartVerdictCode(verdict), spot ? 1 : 0);
+    return verdict;
 }
 }
