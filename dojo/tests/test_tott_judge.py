@@ -9,8 +9,8 @@ from leeroy_dojo.realm import tott
 KILL_MS = {"nazjar": 180000, "ulthok": 80000, "ghursha": 120000, "ozumat": 200000}
 GOOD_MECH = dict(done_mask=15, nazjar_shields=2, geyser_hits=0, shock_interrupts=2, fissure_streak_s_max=1,
                  erunak_release_pct=48, erunak_friendly=1, absorb_heal_pct="1.50", enslave_ms_max=12000,
-                 agony_interrupts=1, neptulon_alive=1, sappers_killed=3, surge_all=1, p3_ms=60000, p3_dealers=3,
-                 p3_dealers_hit=3, ozumat_reach="80.00", door1_samples=600, door1_shut=0, defense_used=1,
+                 enslave_update_ms=0, agony_interrupts=1, neptulon_alive=1, sappers_killed=3, surge_all=1, p3_ms=60000,
+                 p3_dealers=3, p3_dealers_hit=3, ozumat_reach="80.00", door1_samples=600, door1_shut=0, defense_used=1,
                  ulthok_summoned=1, ulthok_after_defense_ms=20000, stalls_before_ulthok=0, sentry4_dead=1,
                  door4_opened=1, door4_after_ms=0, corruptions_read=1, corruptions_65s=0, corruptions_120s=0,
                  corruptions_new=0, charm_after_ms_max=0)
@@ -242,6 +242,11 @@ class MechanicsTest(unittest.TestCase):
         ("G7", {"erunak_release_pct": 45}, 10, "pass"), ("G7", {"erunak_release_pct": 44}, 1, "fail"),
         ("G7", {"absorb_heal_pct": "5.00"}, 2, "pass"), ("G7", {"absorb_heal_pct": "5.00"}, 3, "fail"),
         ("G7", {"enslave_ms_max": 20000}, 10, "pass"), ("G7", {"enslave_ms_max": 20001}, 1, "fail"),
+        ("G7", {"enslave_ms_max": 20400, "enslave_update_ms": 400}, 10, "pass"),
+        ("G7", {"enslave_ms_max": 20401, "enslave_update_ms": 400}, 1, "fail"),
+        ("G7", {"enslave_ms_max": 20500, "enslave_update_ms": 900}, 10, "pass"),
+        ("G7", {"enslave_ms_max": 20501, "enslave_update_ms": 900}, 1, "fail"),
+        ("G7", {"enslave_update_ms": None}, 1, "no data"),
         ("G7", {"agony_interrupts": 0}, 2, "pass"), ("G7", {"agony_interrupts": 0}, 3, "fail"),
         ("G7", {"neptulon_alive": 0}, 1, "fail"), ("G7", {"sappers_killed": 2}, 1, "fail"),
         ("G7", {"surge_all": 0}, 1, "fail"),
