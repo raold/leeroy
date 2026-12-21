@@ -1260,6 +1260,46 @@ the fourth sentry died, or closed before the corruptions' 120 s reading after do
 the bar `no data`, never a pass; C3 also takes S4's restart line. It fails closed the same way, and C6 (Tidal Surge's
 flat amounts) and C7 (Ozumat's reach) are reported, not judged.
 
+### Throne of the Tides gate: the observer
+
+mod-dojo's `src/Lib/DojoTott.{h,cpp}` writes the judge's ToT lines: one formatter per line kind, and a run
+(`Dojo::Tott::Run`, with native tests) on the pull tracker and boss watch it shares with Blackrock Caverns
+(`src/Lib/DojoDungeon.h`). The shared fixture `modules/mod-dojo/tests/fixtures/tott_lines.jsonl` holds one case per
+line kind: the native tests format each case byte for byte, and `dojo/tests/test_tott_lines_golden.py` reads each line
+back through the judge's parsers, with the mech fields in `MECH_FIELDS` order. `src/Runtime/DojoTottObserver.cpp`
+(training builds with offline acceptance, registered with raid acceptance's scripts, since ToT's scripts are
+mod-leeroy's) writes them to `Server.log` under `module.dojo`. It opens and closes a run for each map 643 instance as
+the Blackrock Caverns observer does: on the first player entering, the last player leaving (out of the world counts as
+gone), or the map unloading (with a warning); a party back in a closed instance opens a second span, which the runner
+calls no data.
+
+Each second, on the instance's own map update, it reads the four encounter states and a sample: the event progress
+(instance data 4), doors 1 and 4, Erunak's health and whether he has turned friendly, Neptulon's health, whether Ozumat
+is attackable (alive and selectable) and his combat reach, whether every living player has Tidal Surge, the living
+damage dealers, the charmed players, whether any dungeon-clear bot is stalled, and the living Unstable Corruptions
+(spawns the instance script despawns and respawns under the same spawn id). The hooks add Waterspout Shield's casts,
+Shock Blast's and Unrelenting Agony's kicks (the school lockout tells a kick from the cast's other ends, as for Corla),
+Geyser Eruption's and Dark Fissure's (76085) hits on players (before absorbs), Absorb Magic's heals on Ghur'sha as
+cast, players' and their pets' damage to Ozumat, Erunak's hold (76616), Enslave and Tidal Surge as auras, the sappers'
+and sentries' deaths, and kill XP for the xp stimulus. A tick handles the boss events before it reads the sample, so a
+boss's done second is not one of its pull's samples: Ozumat's `neptulon_alive`, `surge_all`, `p3_dealers` and
+`p3_dealers_hit` come from the last second before his done, since his `Complete()` clears the surge and despawns
+Neptulon as it sets done. Every hook returns at once off map 643. Its ids are in `Dojo::Tott::Id` in the Lib, and
+`dojo/tests/test_tott_ids.py` checks the copy against mod-leeroy's scripts, `LeeroyTottPolicy.h`, patch 0094 and the
+judge.
+
+The bosses' own counters come from their kill pull: each starts afresh at the boss's engage and is kept at its kill, so
+a wiped pull adds nothing. They are `nazjar_shields`, `geyser_hits` and `shock_interrupts` (Naz'jar),
+`fissure_streak_s_max` (Ulthok: a hit within 1.5 s of a player's last one continues the streak),
+`erunak_release_pct` (his health, rounded to nearest, on the second after his hold ends), `erunak_friendly`,
+`absorb_heal_pct` and `agony_interrupts` (Ghur'sha), and `neptulon_alive`, `surge_all`, `sappers_killed`, `p3_ms`,
+`p3_dealers`, `p3_dealers_hit` and `ozumat_reach` (Ozumat; the Neptulon line, after each of his fight lines, carries
+the pull's lowest Neptulon health, rounded down). The rest cover the whole run: `enslave_ms_max` (an Enslave still on
+at close ends then), door 1 sampled outside Ulthok's fights, the defense system and Ulthok's summon (transitions after
+the first reading only) and the stalls between them, door 4 timed from the fourth sentry's death (opened only if it
+was seen shut at the sample before), the corruptions read at the first samples 65 s and 120 s after door 4 opened
+(`corruptions_read` once both are taken), and the longest a player stayed charmed after Ghur'sha's kill or wipe.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
