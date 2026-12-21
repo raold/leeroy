@@ -232,6 +232,34 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(self.judge("rez-dc", raised=0)["ok"])
         self.assertFalse(self.judge("rez-dc", poison_hit_events=1)["ok"])
 
+    def test_rez_dc_fails_a_start_that_is_not_group_rez_s_with_its_caster_in_a_blast_path(self):
+        """(A), PR #671, registered 2026-12-21 before any (A) run: dungeon-clear's `rez party` and playerbots' stock
+        resurrect now ask the hazard filter before they cast, so in rez-dc every start that is not group rez's must
+        have its caster clear of each slime's blast path for its cast time. Group rez's own starts there stay counted
+        only (rez and rez-solo gate them). Red on the build before (A), as 2026-12-20's stop-rule rez set showed."""
+        unsafe = dict(id=1, caster=2, target=7, spell=49277, at_ms=5000, cast_ms=8183, caster_unsafe=True, body_reached=True)
+        other = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1), 7)
+        result = self.judge("rez-dc", log=other, rez_starts=[unsafe], rez_starts_unsafe=1, solo=dict(dc_off=False))
+        self.assertFalse(result["ok"])
+        self.assertIn("a rez cast that was not group rez's (dungeon-clear's or playerbots' own) started with its caster "
+                      "in a slime's blast path for its cast time", result["behavior_problems"])
+        self.assertEqual((result["measured"]["dc_rez_starts"], result["measured"]["dc_rez_unsafe_starts"]), (1, 1))
+        # The same start with its caster clear passes, and the count says so.
+        clear = self.judge("rez-dc", log=other, rez_starts=[dict(unsafe, caster_unsafe=False)], solo=dict(dc_off=False))
+        self.assertTrue(clear["ok"], clear["problems"])
+        self.assertEqual(clear["measured"]["dc_rez_unsafe_starts"], 0)
+        # Beside a group rez start: only the other start is judged.
+        group = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1) + "group_rez_cast guid=4 body=10 spell=48950\n"
+                                  + REZ_START.format(id=2, unsafe=0), 7)
+        both = [dict(unsafe, spell=48950), dict(unsafe, id=2, caster_unsafe=False)]
+        result = self.judge("rez-dc", log=group, rez_starts=both, rez_starts_unsafe=1, solo=dict(dc_off=False))
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual((result["measured"]["group_rez_unsafe_starts"], result["measured"]["dc_rez_unsafe_starts"]), (1, 0))
+        # The other cases keep their bars: in rez the other starts stay counted, not judged.
+        rez = self.judge("rez", log=other, rez_starts=[unsafe], rez_starts_unsafe=1)
+        self.assertTrue(rez["ok"], rez["problems"])
+        self.assertEqual(rez["measured"]["dc_rez_unsafe_starts"], 1)
+
     def test_the_gate_and_campaign_lines_say_whether_group_rez_was_exercised(self):
         def runs(*flags):
             return dict(runs=[dict(measured=dict(group_rez_exercised=f)) for f in flags])
