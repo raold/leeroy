@@ -614,6 +614,18 @@ def test_boss_kill_named(cast, clock):
         "2 boss kills in 2 min: Heigan the Unclean (4 s), Ingvar the Plunderer;")
 
 
+def test_a_throne_of_the_tides_run_is_named(cast, clock):
+    """Throne of the Tides (map 643): its four kills by name, Ozumat's credit among them, and a
+    death there in its name."""
+    now = clock.now()
+    for boss_id, ago in ((0, 600), (1, 480), (2, 300), (3, 120)):
+        kill(cast, now, boss_id, ago=ago, map_id=643)
+    at(cast, Death(0, 101, 643, 0), now - 420)
+    recent = section(card(cast, 101, context=named(clock)), "recent").splitlines()
+    assert recent == ["4 boss kills in 8 min: Lady Naz'jar, Commander Ulthok, Mindbender Ghur'sha, "
+                      "Ozumat; the last 2 min ago", "Died in Throne of the Tides 7 min ago"]
+
+
 def test_duplicate_boss_kills_collapse(cast, clock):
     from leeroy_mind.perception.coverage import covered
     from leeroy_mind.perception.observed import Observed
