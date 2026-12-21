@@ -51,11 +51,43 @@ class SqlLoadTest(unittest.TestCase):
             ("a live schema", self.sql("live.sql", "DELETE FROM acore_world.creature;\n"), "world", "acore_"),
             ("a quoted live schema", self.sql("q.sql", "DELETE FROM `acore_world`.`creature`;\n"), "world", "acore_"),
             ("a USE statement", self.sql("use.sql", "USE dojo_auth;\nDELETE FROM account;\n"), "world", "USE"),
+            ("USE after a statement on its line",
+             self.sql("use2.sql", "SET @seed = 1; USE dojo_auth;\nDELETE FROM account;\n"), "world", "USE"),
+            ("USE after a comment", self.sql("use3.sql", "/*c*/ USE dojo_auth;\nDELETE FROM account;\n"), "world", "USE"),
+            ("USE after a line comment",
+             self.sql("use4.sql", "SET @a = 1; -- next\n  use `dojo_auth`;\n"), "world", "USE"),
+            ("USE after minus minus", self.sql("use6.sql", "SELECT 3--1; USE dojo_auth;\n"), "world", "USE"),
+            ("USE in an executable comment", self.sql("use5.sql", "/*!50000 USE dojo_auth */;\n"), "world", "USE"),
+            ("a client use", self.sql("cu.sql", "SELECT 1;\n\\u dojo_auth\nDELETE FROM account;\n"), "world", "client"),
+            ("a client connect", self.sql("cc.sql", "connect dojo_auth;\nDELETE FROM account;\n"), "world", "connect"),
+            ("a client source", self.sql("cs.sql", "SELECT 1; source other.sql\n"), "world", "source"),
+            ("another dojo schema", self.sql("o.sql", "DELETE FROM dojo_auth.account;\n"), "world", "dojo_auth"),
+            ("another quoted dojo schema",
+             self.sql("o2.sql", "DELETE FROM `dojo_characters` . `characters`;\n"), "world", "dojo_characters"),
+            ("an unterminated string", self.sql("u.sql", "INSERT INTO t VALUES ('a;\n"), "world", "unterminated"),
+            ("an unterminated comment", self.sql("u2.sql", "SELECT 1; /* USE dojo_auth;\n"), "world", "unterminated"),
         )
         for name, path, schema, words in cases:
-            with self.subTest(name), self.assertRaisesRegex(mysql.MysqlError, words):
-                self.load(path, schema)
-            self.assertEqual(self.calls, [], name)
+            with self.subTest(name):
+                with self.assertRaisesRegex(mysql.MysqlError, words):
+                    self.load(path, schema)
+                self.assertEqual(self.calls, [], name)
+            self.calls.clear()
+
+    def test_use_and_semicolons_inside_strings_and_comments_load(self):
+        texts = (
+            "INSERT INTO `t` VALUES ('a; USE dojo_auth');\n",
+            'INSERT INTO `t` VALUES ("b; use dojo_auth");\n',
+            "INSERT INTO `t` VALUES ('it\\'s; USE dojo_auth', 'x''; use y');\n",
+            "-- USE dojo_auth;\n# ; USE dojo_auth\n/* ; USE dojo_auth; */ SELECT 1;\n",
+            "DELETE FROM dojo_world.creature WHERE `guid` = 1; SELECT 'dojo_auth.account';\n",
+            "UPDATE `t` SET `use` = 1, `comment` = 'connect; source x'; SELECT 3--1;\n",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.calls.clear()
+                self.load(self.sql("ok.sql", text))
+                self.assertEqual(self.calls[0][1:], (text, "dojo_world"))
 
     def test_a_server_that_is_not_the_dojo_instance_gets_nothing(self):
         with self.assertRaisesRegex(mysql.MysqlError, "not the dojo instance"):
