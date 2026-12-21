@@ -3,7 +3,9 @@ F8 and F9's in-world half. Inputs: the lines `dojo found` writes to Server.log, 
 the fake mind received them. Fields are `key=value`, typed as in brc (count, flag, rate):
 
     dojo_found_regen class=<count> level=<count> spirit=<rate> intellect=<rate> regen=<rate> interrupted=<rate>
-        one at 83 and one at 84, a naked mage without talents (class 8): the core's mana regen fields
+                     interrupt_pct=<count>
+        one at 83 and one at 84, the same mage (class 8) in one world tick: the core's two mana regen fields and the
+        share of the Spirit-based part that goes on in combat (Player::UpdateManaRegen)
     dojo_found_equip level=<count> item=<count> required=<count> error=<count> equipped=<flag>
         one at 85 and one at 80, the same required-85 item: CanEquipItem's result (0 fits, 1 too low a level), and
         whether it ended up equipped
@@ -17,8 +19,9 @@ the fake mind received them. Fields are `key=value`, typed as in brc (count, fla
         one per level and arena type signed up
 
 The bars:
-    F4  (regen - interrupted) / (sqrt(intellect) x spirit), the Spirit-based rate per Spirit, is the same at 83 and
-        84 (relative 1e-6). Out of combat that is the regen the core gives the same Spirit and Intellect.
+    F4  the Spirit-based part, (regen - interrupted) x 100 / (100 - interrupt_pct), per sqrt(intellect) x spirit is
+        the same at 83 and 84 (relative 1e-6). Out of combat that is the regen the core gives the same Spirit and
+        Intellect; mp5 and the in-combat share are taken out exactly.
     F6  at 85 it fits (error 0) and is equipped; at 80 it is refused for its level (error 1) and not equipped
     F7  lifted 80 to 85 by the follow rule (its journal row), keeping every equipped item guid, talent spell, the
         guild and the map, moved at most 1 yd
@@ -35,7 +38,7 @@ import math
 from .brc import Gate, Malformed, _raw, _typed
 
 REGEN = {"class": "count", "level": "count", "spirit": "rate", "intellect": "rate", "regen": "rate",
-         "interrupted": "rate"}
+         "interrupted": "rate", "interrupt_pct": "count"}
 EQUIP = {"level": "count", "item": "count", "required": "count", "error": "count", "equipped": "flag"}
 LIFT = {"guid": "count", "from": "count", "to": "count", "journal": "flag", "items": "count", "items_same": "flag",
         "talents": "count", "talents_same": "flag", "guild_same": "flag", "map_same": "flag", "moved": "rate"}
@@ -74,7 +77,9 @@ def _regen(lines, events) -> Gate:
     for level, r in by.items():
         if r["class"] != MAGE:
             raise Malformed(f"{tag}: level {level} is class {r['class']}, not a mage")
-        part = r["regen"] - r["interrupted"]
+        if r["interrupt_pct"] >= 100:
+            raise Malformed(f"{tag}: level {level} keeps all of it in combat, so the Spirit part cannot be separated")
+        part = (r["regen"] - r["interrupted"]) * 100 / (100 - r["interrupt_pct"])
         if r["spirit"] <= 0 or r["intellect"] <= 0 or part <= 0:
             raise Malformed(f"{tag}: level {level} has no Spirit, Intellect or Spirit-based regen")
         rates[level] = part / (math.sqrt(r["intellect"]) * r["spirit"])

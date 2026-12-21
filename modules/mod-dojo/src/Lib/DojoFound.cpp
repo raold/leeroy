@@ -17,11 +17,11 @@ std::string Decimal6(double value)
 }
 
 std::string FormatRegen(uint32_t playerClass, uint32_t level, double spirit, double intellect, double regen,
-                        double interrupted)
+                        double interrupted, uint32_t interruptPct)
 {
     return "dojo_found_regen class=" + std::to_string(playerClass) + " level=" + std::to_string(level) +
            " spirit=" + Decimal6(spirit) + " intellect=" + Decimal6(intellect) + " regen=" + Decimal6(regen) +
-           " interrupted=" + Decimal6(interrupted);
+           " interrupted=" + Decimal6(interrupted) + " interrupt_pct=" + std::to_string(interruptPct);
 }
 
 std::string FormatEquip(uint32_t level, uint32_t item, uint32_t required, uint32_t error, bool equipped)

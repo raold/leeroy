@@ -40,8 +40,10 @@ struct RegearSnapshot
     std::vector<uint32_t> mail;   // mail ids
 };
 
+// regen and interrupted are the core's mana regen fields; interruptPct is the share of the Spirit-based part that goes
+// on in combat (SPELL_AURA_MOD_MANA_REGEN_INTERRUPT, at most 100), which separates it from mp5.
 std::string FormatRegen(uint32_t playerClass, uint32_t level, double spirit, double intellect, double regen,
-                        double interrupted);
+                        double interrupted, uint32_t interruptPct);
 std::string FormatEquip(uint32_t level, uint32_t item, uint32_t required, uint32_t error, bool equipped);
 std::string FormatLift(uint32_t guid, bool journal, LiftSnapshot const& before, LiftSnapshot const& after);
 std::string FormatRegear(uint32_t guid, uint32_t level, RegearSnapshot const& before, RegearSnapshot const& after);

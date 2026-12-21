@@ -8,10 +8,10 @@ from leeroy_dojo.realm import found
 MEMBER = 4100
 
 
-def regen(level, spirit=180.0, intellect=420.0, ratio=0.003345, mp5=0.0):
+def regen(level, spirit=180.0, intellect=420.0, ratio=0.003345, mp5=0.0, pct=0):
     spirit_part = (intellect ** 0.5) * spirit * ratio
     return (f"dojo_found_regen class=8 level={level} spirit={spirit:.6f} intellect={intellect:.6f} "
-            f"regen={mp5 + spirit_part:.6f} interrupted={mp5:.6f}")
+            f"regen={mp5 + spirit_part:.6f} interrupted={mp5 + spirit_part * pct / 100:.6f} interrupt_pct={pct}")
 
 
 def equip(level, error, equipped, item=900085, required=85):
@@ -62,7 +62,7 @@ class AllTest(unittest.TestCase):
                          dict.fromkeys(["F4", "F6", "F7", "F8", "F9"], "no data"))
 
     def test_a_malformed_line_is_no_data_for_its_check(self):
-        bad = {"F4": "dojo_found_regen class=8 level=83 spirit=x intellect=1 regen=1 interrupted=0",
+        bad = {"F4": "dojo_found_regen class=8 level=83 spirit=x intellect=1 regen=1 interrupted=0 interrupt_pct=0",
                "F6": "dojo_found_equip level=85 item=900085 required=85 error=0",
                "F7": "dojo_found_lift guid=4100 from=80 to=85 journal=2",
                "F8": "dojo_found_regear guid=4100 level=81 items_same=1 mail_same=1 mail_same=1",
@@ -86,11 +86,21 @@ class RegenTest(unittest.TestCase):
         lines = without("dojo_found_regen") + [regen(83), regen(84, mp5=12.5)]
         self.assertEqual(verdicts(lines)["F4"].verdict, "pass")
 
+    def test_the_in_combat_share_is_taken_out_exactly(self):
+        for low, high in ((50, 50), (50, 0), (0, 30)):
+            with self.subTest(pct=(low, high)):
+                lines = without("dojo_found_regen") + [regen(83, mp5=8.0, pct=low), regen(84, mp5=8.0, pct=high)]
+                self.assertEqual(verdicts(lines)["F4"].verdict, "pass")
+        lines = without("dojo_found_regen") + [regen(83, mp5=8.0, pct=50), regen(84, mp5=8.0, pct=50, ratio=0.003)]
+        self.assertEqual(verdicts(lines)["F4"].verdict, "fail")
+
     def test_a_missing_level_a_repeated_level_another_class_or_zero_stats_is_no_data(self):
         cases = {"no 84": [regen(83)], "twice 83": [regen(83), regen(83), regen(84)],
                  "a priest": [regen(83), regen(84).replace("class=8", "class=5")],
                  "no spirit": [regen(83), regen(84, spirit=0.0)], "no intellect": [regen(83), regen(84, intellect=0.0)],
-                 "no Spirit regen at either level": [regen(83, ratio=0.0), regen(84, ratio=0.0)]}
+                 "no Spirit regen at either level": [regen(83, ratio=0.0), regen(84, ratio=0.0)],
+                 "all of it in combat too": [regen(83), regen(84, pct=100)],
+                 "more than all of it": [regen(83), regen(84).replace("interrupt_pct=0", "interrupt_pct=101")]}
         for name, regen_lines in cases.items():
             with self.subTest(name):
                 self.assertEqual(verdicts(without("dojo_found_regen") + regen_lines)["F4"].verdict, "no data")

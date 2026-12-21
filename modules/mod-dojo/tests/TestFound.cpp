@@ -48,7 +48,7 @@ std::string Format(nlohmann::json const& c)
     if (kind == "regen")
         return FormatRegen(a.at("class").get<uint32_t>(), a.at("level").get<uint32_t>(), a.at("spirit").get<double>(),
                            a.at("intellect").get<double>(), a.at("regen").get<double>(),
-                           a.at("interrupted").get<double>());
+                           a.at("interrupted").get<double>(), a.at("interrupt_pct").get<uint32_t>());
     if (kind == "equip")
         return FormatEquip(a.at("level").get<uint32_t>(), a.at("item").get<uint32_t>(), a.at("required").get<uint32_t>(),
                            a.at("error").get<uint32_t>(), a.at("equipped").get<bool>());
