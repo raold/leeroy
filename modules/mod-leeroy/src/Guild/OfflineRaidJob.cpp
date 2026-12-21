@@ -150,6 +150,7 @@ struct Member
     bool abandoned = false;
     uint32 returnRetryAt = 0;
     uint32 masterRepairs = 0;
+    uint32 strayReturns = 0;
     OfflineRecall recall{};
 };
 
@@ -2056,43 +2057,35 @@ uint32 HeldMembers(Job const& job)
         [&job](Member const& member) { return HeldPlayer(job, member) != nullptr; }));
 }
 
-// A member heroic whose cleanup failed undoes its own hold once the slot rule's ten minutes have run
-// (HandBackHeldBodies): masters first, so no body is left groupless under the driver, then its group, as a
-// finished teardown would. Only the bodies it provably holds, all of them or none; journals, the cleanup receipt
-// and the dungeon receipt stay as they are, and the slot then goes by DecideSlotRelease.
-void HandBackHeld(Job& job, bool reported, uint32 since)
+// A member heroic whose cleanup failed waits for every body it holds to be in its copy or back at its origin. One
+// that wandered off while held never comes back by itself (live 2026-12-20: 15 h), so once the slot rule's ten
+// minutes have run the job returns it to the origin it recorded, as its teardown returns the bodies it sent in
+// (ReturnHeldBody). Group, masters and journals stay as they are, so the teardown then finishes on its own proofs:
+// the disband checkpoint that authorizes recovery, each handback, the settled receipt and the slot.
+void ReturnStrayHeld(Job& job, bool reported, uint32 since)
 {
-    std::vector<std::pair<Member*, Player*>> held;
-    std::vector<HeldBody> facts;
     for (Member& member : job.members)
-        if (Player* player = HeldPlayer(job, member))
-        {
-            held.emplace_back(&member, player);
-            facts.push_back({Training::HasTrainingJournal(member.guid), Realm::RealmOwns(member.guid)
-                || Training::DummyTrialOwns(member.guid)
-                || Training::TrainingDcOwns(member.guid, job.command.leaderGuid, job.trainingToken),
-                player->IsBeingTeleported()});
-        }
-    if (!HandBackHeldBodies(Dungeon(job), reported, since, facts)) return;
-    for (auto const& entry : held)
     {
-        Member& member = *entry.first;
-        PlayerbotAI* ai = GET_PLAYERBOT_AI(entry.second);
-        ai->SetMaster(nullptr);
-        member.masterReleased = true;
-        uint32 const guid = member.guid;
-        member.finalReset.TryRun([ai, guid] { ai->ResetStrategies(); Training::JournalReset(guid); });
+        Player* player = HeldPlayer(job, member);
+        if (!player) continue;
+        HeldBody body;
+        body.placed = Present(job, player) || AtOrigin(member, player);
+        // A run that touched the roster's settings is restored only in place: its bodies count as journaled.
+        body.trainingJournal = job.trainingTouched || Training::HasTrainingJournal(member.guid);
+        body.otherOwner = Realm::RealmOwns(member.guid) || Training::DummyTrialOwns(member.guid)
+            || Training::TrainingDcOwns(member.guid, job.command.leaderGuid, job.trainingToken);
+        body.teleporting = player->IsBeingTeleported();
+        if (!ReturnHeldBody(Dungeon(job), reported, since, body)
+            || !RaidReturnReady(true, member.returnIssued, job.stageElapsed, member.returnRetryAt)) continue;
+        if (!Checkpoint(job, "return_member", member.guid)) return;
+        Revive(player);
+        member.returnIssued = player->TeleportTo(member.origin);
+        // Not the teardown's 5 s: a body that keeps wandering must not cost a receipt write every few seconds.
+        member.returnRetryAt = AdvanceElapsed(job.stageElapsed, 30000);
+        if (++member.strayReturns == 1 || member.strayReturns % 50 == 0)
+            LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_return guid={} issued={} returns={} after_ms={}",
+                job.event.id, member.guid, member.returnIssued, member.strayReturns, since);
     }
-    if (Group* group = FindGroup(job); group && OwnsGroup(job, group, false))
-    {
-        group->Disband(); // Disband deletes the Group; no pointer to it is used below.
-        job.groupReleased = true;
-    }
-    else
-        for (auto const& entry : held)
-            if (Player* player = entry.second; player->GetGroup() && player->GetGroup()->GetGUID() == job.group)
-                player->RemoveFromGroup();
-    LOG_WARN("module.leeroy", "leeroy: raid {} cleanup_handback bodies={} after_ms={}", job.event.id, held.size(), since);
 }
 
 // Ten minutes after cleanup_failed, an ordinary offline raid gives its native slot
@@ -2109,7 +2102,7 @@ bool ReleaseStuckSlot(Job& job)
         if (!age) return false;
         reported = true;
         since = uint32(std::min<std::uint64_t>(*age,UINT32_MAX));
-        HandBackHeld(job, reported, since);
+        ReturnStrayHeld(job, reported, since);
     }
     uint32 const held = HeldMembers(job);
     auto const decision = DecideSlotRelease(Benchmark(job), reported, since, held);

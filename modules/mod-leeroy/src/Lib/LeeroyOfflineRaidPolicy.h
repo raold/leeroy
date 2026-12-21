@@ -320,21 +320,22 @@ enum class SlotRelease { Keep, Wait, Release };
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,
     std::uint32_t heldMembers);
 
-// A member heroic's failed cleanup can hold its own bodies for good: they stay in its group under its driver
-// because the job holds them, and DecideSlotRelease keeps the slot because they are held (live 2026-12-20: 15 h,
-// and every cast body fenced busy:training_cleanup meanwhile). So once that rule's ten minutes have run, the job
-// hands back the bodies it still holds, as a finished teardown would: all of them or none. Not while any held
-// body carries a training journal (only a restore on that body may clear it, and handing the others back would
-// break up the group that is part of its proof), belongs to another owner as well, or is between maps.
-// Ordinary offline raids and benchmarks keep the rule above.
+// A member heroic's teardown waits until every body it holds is in its copy or back at its origin. A held body that
+// wandered off by itself (live 2026-12-20: guid 363 within 1.5 s of grouping, three more within hours) never comes
+// back on its own: the job holds it, so nothing else moves it, and DecideSlotRelease keeps the slot because it is held
+// (15 h, and every cast body fenced busy:training_cleanup meanwhile). So once that rule's ten minutes have run, the
+// job returns such a body to the origin it recorded, as its teardown returns the bodies it sent in, and the teardown
+// then finishes on its own proofs (disband checkpoint, handback, settled receipt). Never a body with a training
+// journal (left as it is), another owner as well, or one between maps. Ordinary offline raids and benchmarks keep
+// the rule above.
 struct HeldBody
 {
+    bool placed = false; // In the job's copy or at its recorded origin.
     bool trainingJournal = false;
     bool otherOwner = false;
     bool teleporting = false;
 };
-bool HandBackHeldBodies(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs,
-    std::vector<HeldBody> const& held);
+bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body);
 
 // Configuration may release the cast pins while a job is running. These checks also apply during setup/restarts,
 // before the running-only policy can meaningfully count members or inspect encounter state.

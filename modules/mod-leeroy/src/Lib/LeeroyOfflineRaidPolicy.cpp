@@ -204,13 +204,9 @@ SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t
     return heldMembers ? SlotRelease::Keep : SlotRelease::Release;
 }
 
-bool HandBackHeldBodies(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs,
-    std::vector<HeldBody> const& held)
+bool ReturnHeldBody(bool, bool, std::uint32_t, HeldBody const&)
 {
-    return memberDungeon && !held.empty()
-        && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release
-        && std::none_of(held.begin(), held.end(), [](HeldBody const& body)
-            { return body.trainingJournal || body.otherOwner || body.teleporting; });
+    return false;
 }
 
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)
