@@ -24,6 +24,8 @@ ITEM_SQL = "dojo/sql/found_f6_item.sql"
 OFF = {"Leeroy.Enable": "0", "Leeroy.GuildId": "0", "Leeroy.HumanGuid": "0"}
 STIMULUS_DEADLINE_S = 300  # the native trial's own 180 s, then its cleanup and up to 60 s of logout
 REGEAR_TIMEOUT_S = 60  # well inside the native trial's 120 s wait at ready
+ABORT_WAIT_S = 60  # an aborted trial's cleanup and logout, before the world is stopped under it
+SWITCH_ON = ("1", "y", "yes", "on", "true")  # mod-leeroy's ReadSwitch, in any case; anything else is off
 
 
 def parse_status(reply):
@@ -35,15 +37,30 @@ def parse_status(reply):
 
 def switch_problems(settings):
     """mod-leeroy's own rules the stimuli exercise: its follow rule on map 645 (F7) and its arena sign-up (F10).
-    Their compiled defaults are on; a conf may still turn them off."""
+    Their compiled defaults are on; a conf may still turn them off, with any value ReadSwitch does not read as on."""
     problems = []
-    if settings.get("Leeroy.LevelFollow.Enable", "1") == "0":
+    if settings.get("Leeroy.LevelFollow.Enable", "1").lower() not in SWITCH_ON:
         problems.append("Leeroy.LevelFollow.Enable is off")
     if "645" not in [m.strip() for m in settings.get("Leeroy.LevelFollow.Maps", "960,645").split(",")]:
         problems.append("Leeroy.LevelFollow.Maps lacks 645")
-    if settings.get("Leeroy.ArenaSignup.Enable", "1") == "0":
+    if settings.get("Leeroy.ArenaSignup.Enable", "1").lower() not in SWITCH_ON:
         problems.append("Leeroy.ArenaSignup.Enable is off")
     return problems
+
+
+def await_abort(client, token, case):
+    """After `dojo found abort`: the trial's cleanup and logout, up to ABORT_WAIT_S. True once it is done."""
+    deadline = time.monotonic() + ABORT_WAIT_S
+    while True:
+        observed = parse_status(client.command("dojo found status"))
+        if observed.get("token") != token:
+            return False
+        case["observation"] = observed
+        if observed.get("state") in ("done", "cleanup_failed"):
+            return observed.get("state") == "done" and observed.get("cleanup") is True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
 
 
 def run_stimulus(client, layout, name, out, cases, log=print):
@@ -80,6 +97,9 @@ def run_stimulus(client, layout, name, out, cases, log=print):
                 break
             if time.monotonic() >= deadline:
                 client.command("dojo found abort")
+                if not await_abort(client, token, case):
+                    raise world.WorldError(f"{name}: the stimulus ran past its deadline, and its cleanup did not "
+                                           f"finish within {ABORT_WAIT_S} s")
                 raise world.WorldError(f"{name}: the stimulus ran past its deadline")
             time.sleep(0.5)
     if observed.get("state") != "done" or observed.get("cleanup") is not True:
@@ -94,7 +114,8 @@ def passed(report):
         (c.get("observation") or {}).get("cleanup") is True and not (c.get("observation") or {}).get("failure")
         and "regear_error" not in c and "finish" not in c for c in cases)
     return (clean and bool(report["gates"]) and all(g["verdict"] == "pass" for g in report["gates"])
-            and report["stopped"] and not any(k in report for k in ("error", "verdict_error", "restore_error")))
+            and report["stopped"]
+            and not any(k in report for k in ("error", "verdict_error", "restore_error", "logs_error")))
 
 
 def run(layout, log=print):
@@ -140,18 +161,22 @@ def run(layout, log=print):
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:
+        # Whatever the teardown raises, the receipt is written.
         try:
             if world.running(layout):
                 world.stop(layout, log=log)
             report["stopped"] = not world.running(layout)
-        except (world.WorldError, RaError, OSError) as error:
-            report["shutdown_error"] = str(error)
+        except Exception as error:
+            report["shutdown_error"] = f"{type(error).__name__}: {error}"
         if report["stopped"]:
             try:
                 offline._set(layout, LEEROY, OFF)
-            except (OSError, ValueError) as error:
-                report["restore_error"] = str(error)
-            report["native_logs"] = offline.retain_runtime_logs(layout, out, started_at)
+            except Exception as error:
+                report["restore_error"] = f"{type(error).__name__}: {error}"
+            try:
+                report["native_logs"] = offline.retain_runtime_logs(layout, out, started_at)
+            except Exception as error:
+                report["logs_error"] = f"{type(error).__name__}: {error}"
         lines = [line for c in report["stimuli"] for line in ((c.get("observation") or {}).get("lines") or [])]
         try:
             report["gates"] = [asdict(g) for g in found.judge(lines, events)]

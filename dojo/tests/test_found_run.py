@@ -32,7 +32,7 @@ class FakeNative:
     waits at ready until it is finished."""
 
     def __init__(self, lines=None, refuse=(), fail=(), never_done=(), cleanup_failed=(), keep_lines=(),
-                 human_left_online=(), finish_reply="dojo found: finishing"):
+                 human_left_online=(), finish_reply="dojo found: finishing", abort_polls=0):
         self.lines = LINES if lines is None else lines
         self.refuse, self.fail = dict(refuse), dict(fail)
         self.never_done, self.cleanup_failed = set(never_done), set(cleanup_failed)
@@ -42,6 +42,7 @@ class FakeNative:
         self.sent = []
         self.trial = None
         self.aborted = False
+        self.abort_polls, self.abort_left = abort_polls, 0
 
     def command(self, text):
         self.sent.append(text)
@@ -65,6 +66,7 @@ class FakeNative:
             return "dojo found: not_ready"
         if text == "dojo found abort":
             self.aborted = True
+            self.abort_left = self.abort_polls
             return "dojo found: cleanup requested"
         if text == "dojo found status":
             return "dojo-found " + json.dumps(self.status())
@@ -77,6 +79,9 @@ class FakeNative:
         out = dict(kind="dojo-found", format=1, stimulus=name, token=t["token"], state="run", failure="", notes=[],
                    lines=[], guid=MEMBER if name == "regear" else 0, elapsed_ms=t["polls"] * 500, cleanup=False)
         if self.aborted:
+            if self.abort_left > 0:
+                self.abort_left -= 1
+                return out | dict(state="cleanup", failure="aborted")
             return out | dict(state="done", failure="aborted", cleanup=True)
         if t["polls"] == 1 or name in self.never_done:
             return out | dict(state="login" if t["polls"] == 1 else "run")
@@ -155,6 +160,7 @@ class RunTest(unittest.TestCase):
 
     def stop(self, layout, log=print):
         self.calls.append(("stop",))
+        self.sent_at_stop = len(self.native.sent)
         self.running = False
 
     def ra(self, layout):
@@ -306,6 +312,45 @@ class RunTest(unittest.TestCase):
         self.assertIn("dojo found abort", self.native.sent)
         self.assertFalse(self.running)
 
+    def test_an_aborted_stimulus_is_waited_for_until_its_cleanup_is_done(self):
+        self.native = FakeNative(never_done={"lift"}, abort_polls=3)
+        with patch.object(found_run, "STIMULUS_DEADLINE_S", 0.05):
+            report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("deadline", report["error"])
+        sent = self.native.sent
+        after = sent[sent.index("dojo found abort") + 1:]
+        self.assertEqual(after.count("dojo found status"), 4)   # three in cleanup, then done
+        self.assertEqual(self.sent_at_stop, len(sent))          # the world stopped only after that
+        lift = next(c for c in report["stimuli"] if c["name"] == "lift")
+        self.assertEqual((lift["observation"]["state"], lift["observation"]["cleanup"]), ("done", True))
+
+    def test_an_abort_whose_cleanup_never_ends_is_reported(self):
+        self.native = FakeNative(never_done={"lift"}, abort_polls=10 ** 9)
+        with patch.object(found_run, "STIMULUS_DEADLINE_S", 0.05), patch.object(found_run, "ABORT_WAIT_S", 0.05):
+            report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("cleanup", report["error"])
+        self.assertFalse(self.running)
+
+    def test_the_receipt_is_written_whatever_the_teardown_raises(self):
+        real = found_run.offline._set
+        sets = []
+
+        def restore_fails(layout, rel, values):
+            sets.append(rel)
+            if len(sets) > 1:
+                raise conf.ConfError("mod_leeroy.conf changed under the run")
+            return real(layout, rel, values)
+
+        with patch.object(found_run.offline, "_set", side_effect=restore_fails):
+            self.mocks["logs"].side_effect = RuntimeError("logs gone")
+            report = self.report()   # reads report.json back
+        self.assertFalse(report["ok"])
+        self.assertIn("ConfError", report["restore_error"])
+        self.assertIn("RuntimeError", report["logs_error"])
+        self.assertTrue(report["stopped"])
+
     def test_a_fake_mind_failure_still_finishes_the_regear(self):
         self.regear_error = "the bridge closed the connection while waiting for the ack"
         report = self.report()
@@ -334,3 +379,17 @@ class CliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SwitchTest(unittest.TestCase):
+    """mod-leeroy's ReadSwitch: a key left out is its default, on; only 1, y, yes, on and true, in any case, are on."""
+
+    def test_a_switch_is_on_only_as_mod_leeroy_reads_it(self):
+        for key in ("Leeroy.LevelFollow.Enable", "Leeroy.ArenaSignup.Enable"):
+            for value in ("1", "y", "YES", "On", "true"):
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(found_run.switch_problems({key: value}), [])
+            for value in ("0", "false", "off", "No", "2", "", "enabled"):
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(found_run.switch_problems({key: value}), [f"{key} is off"])
+        self.assertEqual(found_run.switch_problems({}), [])
