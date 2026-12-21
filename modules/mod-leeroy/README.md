@@ -246,10 +246,11 @@ members meet the minimum (`restart_dropped`), else stops `too_few`. Once cleanup
 failed, a member no longer held and without a training journal is abandoned
 (`cleanup_abandoned`). Ten minutes after `cleanup_failed`, an ordinary offline raid
 releases its slot (`cleanup_released`) unless a member is still held (`cleanup_held`);
-journals and the cleanup receipt are retained. A member heroic first hands back the
-bodies it still holds, all of them or none (`cleanup_handback bodies= after_ms=`):
-masters cleared, stock strategies, its group disbanded. Never while one of them carries
-a training journal, has another owner or is between maps. A heroic that is already
+journals and the cleanup receipt are retained. A member heroic first returns each body
+it still holds that wandered off, neither in its copy nor at its origin, to the origin it
+recorded (`cleanup_return guid= issued= returns= after_ms=`, retried every 30 s), so its
+teardown finishes on its own proofs; never a body with a training journal, another owner
+or between maps. A heroic that is already
 tearing down is never a guild add's or string's handoff: a stop cannot end it, so its
 members keep their own fences and the add fills from others. `Leeroy.CastArenaTeams.Leave` (default 1)
 takes pinned cast members out of rated teams the owner does not captain

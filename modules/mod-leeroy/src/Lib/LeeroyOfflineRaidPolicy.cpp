@@ -204,9 +204,10 @@ SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t
     return heldMembers ? SlotRelease::Keep : SlotRelease::Release;
 }
 
-bool ReturnHeldBody(bool, bool, std::uint32_t, HeldBody const&)
+bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body)
 {
-    return false;
+    return memberDungeon && !body.placed && !body.trainingJournal && !body.otherOwner && !body.teleporting
+        && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release;
 }
 
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)
