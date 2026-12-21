@@ -68,6 +68,7 @@ enum class MechId : std::size_t
     Sentry4Dead,
     Door4Opened,
     Door4AfterMs,
+    CorruptionsRead,
     Corruptions65s,
     Corruptions120s,
     CorruptionsNew,
@@ -80,7 +81,8 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "erunak_friendly", "absorb_heal_pct", "enslave_ms_max", "agony_interrupts", "neptulon_alive", "sappers_killed",
     "surge_all", "p3_ms", "p3_dealers", "p3_dealers_hit", "ozumat_reach", "door1_samples", "door1_shut",
     "defense_used", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead",
-    "door4_opened", "door4_after_ms", "corruptions_65s", "corruptions_120s", "corruptions_new", "charm_after_ms_max"
+    "door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s", "corruptions_120s", "corruptions_new",
+    "charm_after_ms_max"
 };
 static_assert(
     [] {
