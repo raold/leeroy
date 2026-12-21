@@ -196,6 +196,17 @@ bool AbandonLostMember(bool benchmark, bool lost, bool trainingJournal, std::uin
     return !benchmark && lost && !trainingJournal && stageElapsedMs >= OfflineCleanupFailMs;
 }
 
+std::uint32_t LostFor(bool /*lost*/, std::uint32_t stageElapsedMs, std::optional<std::uint32_t>& /*lostSince*/)
+{
+    return stageElapsedMs; // red: still the teardown's stage clock
+}
+
+EntryHold DecideEntryHold(bool /*memberDungeon*/, bool /*settingUp*/, bool /*sent*/, bool /*fighting*/,
+    bool /*alive*/, bool /*teleporting*/, bool /*held*/)
+{
+    return EntryHold::None; // red: nothing is held
+}
+
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,
     std::uint32_t heldMembers)
 {
@@ -241,6 +252,11 @@ bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDri
     if (memberDungeon && releasing) return true;
     // As BenchmarkCanClearRun accepts its recovery location: a heroic's teardown returns its leader to its origin.
     return masterIsDriver && (inCopy || (memberDungeon && atOriginInGroup));
+}
+
+bool TrainingReceiptAccepted(bool exists, bool revoked, bool ownToken, bool /*memberDungeon*/, bool /*releasing*/)
+{
+    return exists && !revoked && ownToken; // red: today's rule
 }
 
 bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster)

@@ -311,6 +311,18 @@ RestartRoster DecideRestartRoster(std::uint32_t stageElapsedMs, std::uint32_t ab
 // keep their stricter recovery and never abandon a participant.
 inline constexpr std::uint32_t OfflineCleanupFailMs = 60000;
 bool AbandonLostMember(bool benchmark, bool lost, bool trainingJournal, std::uint32_t stageElapsedMs);
+// How long one body has failed the ownership proof, on its own clock (review O2): counted from the stage time it was
+// first found lost, and forgotten once it is held again.
+std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std::uint32_t>& lostSince);
+
+// A member heroic holds each body it has grouped but not yet sent where it stands, with the AI's own check delay
+// (live 87ab1cfe: a body still walking at grouping was more than 5 yd from its origin 1.5 s later, and its entry was
+// refused). A body in a fight, dead or being teleported is let go at once, and so is every held body once the job is
+// no longer setting up: a stop or a teardown never leaves an AI delayed.
+inline constexpr std::uint32_t EntryHoldMs = 1000;
+enum class EntryHold { None, Hold, Release };
+EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
+    bool held);
 
 // After cleanup_failed was reported, an ordinary offline raid keeps its native slot
 // for this long, then releases it unless a member is still provably held (connected,
@@ -366,6 +378,10 @@ bool HoldSlotForHandbacks(bool memberDungeon, bool disbanded, bool handbackPendi
 // training handle is ever admitted to one, so ending it restores at most the leader's DC run it adopted at start
 // (live: training_run_cleared=false).
 bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool atOriginInGroup);
+// Whether the job's training receipt still lets it end that registration: the receipt exists, carries the job's token
+// and was not revoked. A member heroic giving its slot back may also use one a logout revoked (review N4): no training
+// handle is ever admitted to a heroic, so the token protects nothing there.
+bool TrainingReceiptAccepted(bool exists, bool revoked, bool ownToken, bool memberDungeon, bool releasing);
 
 // Whether an offline job's pending training cleanup fences a body. A member heroic's fence is its own roster: no
 // other body carries its training state (live 2026-12-20: every cast body fenced busy:training_cleanup for 15 h).
