@@ -2231,7 +2231,7 @@ command has `ms=0`.
   shields again after a wipe.
 - Squeeze and Enslave take an engaged member who is not the tank, alive and not charmed. Enslave also needs another
   member to stay free, and lets go after 20 seconds or at half health. Nobody takes the charm or its strength into or
-  out of the instance.
+  out of the instance, nor through a logout: a login outside it takes them off.
 - Erunak Stonespeaker and Mindbender Ghur'sha are ours: CPP has no script for them. Ghur'sha waits hidden on Erunak
   until Erunak is down to half his health, then lets him go and fights. A wipe on Ghur'sha brings both back and starts
   over; once Ghur'sha is dead, Erunak stays friendly, also after a restart.

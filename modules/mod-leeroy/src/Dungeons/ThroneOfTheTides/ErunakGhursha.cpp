@@ -12,6 +12,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "PlayerScript.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -468,11 +469,29 @@ private:
     bool _released = false;
     bool _agonyRunning = false;
 };
+
+// A logout saves Enslave's strength with the player: whoever logs in outside the dungeon loses it and the charm. In
+// the dungeon the instance's OnPlayerEnter decides, by who Ghur'sha holds.
+class TottEnslaveLoginScript : public PlayerScript
+{
+public:
+    TottEnslaveLoginScript() : PlayerScript("LeeroyTottEnslaveLogin", { PLAYERHOOK_ON_LOGIN }) { }
+
+    void OnPlayerLogin(Player* player) override
+    {
+        if (!EnslaveLeftTheFight(player->GetMapId()))
+            return;
+
+        for (uint32 aura : EnslaveAuras())
+            player->RemoveAurasDueToSpell(aura);
+    }
+};
 }
 
 void RegisterErunakGhursha()
 {
     RegisterThroneOfTheTidesCreatureAI(npc_tott_erunak_stonespeaker);
     RegisterThroneOfTheTidesCreatureAI(boss_mindbender_ghursha);
+    new TottEnslaveLoginScript();
 }
 }

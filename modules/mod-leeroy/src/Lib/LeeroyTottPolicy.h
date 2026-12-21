@@ -158,6 +158,9 @@ std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
 
 // What Enslave leaves on a player: the charm and its strength.
 std::vector<std::uint32_t> const& EnslaveAuras();
+
+// Whether a player logging in on this map has left Ghur'sha's fight: anywhere but Throne of the Tides.
+bool EnslaveLeftTheFight(std::uint32_t mapId);
 }
 
 #endif

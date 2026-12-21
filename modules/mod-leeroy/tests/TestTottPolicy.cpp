@@ -353,3 +353,13 @@ LEEROY_TEST(TottPolicy_EnslaveAurasAreTheCharmAndItsStrength)
     for (std::uint32_t aura : EnslaveAuras())
         CHECK(std::find(ghursha.begin(), ghursha.end(), aura) != ghursha.end());
 }
+
+// A player logging in anywhere but Throne of the Tides (map 643) can be no one's slave: a logout saved Enslave's
+// strength with them, and it goes. In the dungeon the instance decides, by who Ghur'sha holds.
+LEEROY_TEST(TottPolicy_EnslaveGoesAtALoginElsewhere)
+{
+    CHECK(EnslaveLeftTheFight(0));
+    CHECK(EnslaveLeftTheFight(571));
+    CHECK(EnslaveLeftTheFight(644));
+    CHECK(!EnslaveLeftTheFight(643));
+}

@@ -212,3 +212,15 @@ LEEROY_TEST(TottScripts_InstanceSavesThroughThePolicy)
     std::string const load = Block(instance, "void Load(char const* data) override");
     CHECK(Before(load, "wingSpawned", "SpawnGroupDespawn(SpawnGroupOzumatWing)"));
 }
+
+// The login hook takes Enslave's auras off a player who logs in outside the dungeon, and Ghur'sha's file registers it.
+LEEROY_TEST(TottScripts_EnslaveGoesAtALoginElsewhere)
+{
+    std::string const text = ReadTott("ErunakGhursha.cpp");
+    std::string const hook = Block(text, "class TottEnslaveLoginScript : public PlayerScript");
+    CHECK(hook.find("PLAYERHOOK_ON_LOGIN") != std::string::npos);
+    std::string const login = Block(hook, "void OnPlayerLogin(Player* player) override");
+    CHECK(Before(login, "if (!EnslaveLeftTheFight(player->GetMapId()))", "EnslaveAuras()"));
+    CHECK(login.find("player->RemoveAurasDueToSpell(") != std::string::npos);
+    CHECK(Block(text, "void RegisterErunakGhursha()").find("new TottEnslaveLoginScript();") != std::string::npos);
+}

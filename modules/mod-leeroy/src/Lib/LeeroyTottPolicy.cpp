@@ -10,6 +10,7 @@ namespace Leeroy::Tott
 {
 namespace
 {
+constexpr std::uint32_t TottMap = 643;
 constexpr std::uint32_t Sentries = 4;
 constexpr std::uint32_t EnslaveMs = 20000;
 constexpr std::uint32_t MagicSchools = 126; // every school but physical
@@ -178,5 +179,10 @@ std::vector<std::uint32_t> const& EnslaveAuras()
 {
     static std::vector<std::uint32_t> const auras = { 76207, 76213 };
     return auras;
+}
+
+bool EnslaveLeftTheFight(std::uint32_t mapId)
+{
+    return mapId != TottMap;
 }
 }
