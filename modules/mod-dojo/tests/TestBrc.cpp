@@ -516,16 +516,23 @@ DOJO_TEST(BrcRunCountsEachEvolvedZealotOnce)
 
 DOJO_TEST(BrcRunCountsAZealotEvolvedAtItsStackCap)
 {
-    Run run(Instance);
-    for (uint32_t stacks = 1; stacks <= 100; ++stacks)  // fed to 100 of 100: it evolves, whatever its corpse does after
-        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, stacks, {}, 400 * stacks, 100);
-    run.Evolved(Z1);  // the scan seeing it as 39987 afterwards is the same zealot
-    run.AuraApplied(Creature(Z2, Id::Zealot), Id::Evolution, 99, {}, 50000, 100);
-    run.AuraApplied(Creature(K, Id::Karsh), Id::Evolution, 100, {}, 50000, 100);    // a zealot's only
-    run.AuraApplied(Player(P1), Id::Evolution, 100, {}, 50000, 100);                 // a player is controlled instead
-    run.AuraApplied(Creature(C1, Id::Zealot), Id::Evolution, 100, {}, 50000, 0);     // no cap known
-    run.AuraApplied(Creature(C2, Id::Zealot), Id::SuperheatedArmour, 100, {}, 50000, 100);
-    CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("1"));
+    {
+        Run run(Instance);  // fed to 100 of 100: it evolves, whatever Corla's evade does to it after
+        for (uint32_t stacks = 1; stacks <= 100; ++stacks)
+            run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, stacks, {}, 400 * stacks, 100);
+        run.AuraApplied(Creature(Z2, Id::Zealot), Id::Evolution, 99, {}, 50000, 100);
+        run.AuraApplied(Creature(K, Id::Karsh), Id::Evolution, 100, {}, 50000, 100);    // a zealot's only
+        run.AuraApplied(Player(P1), Id::Evolution, 100, {}, 50000, 100);                 // a player is controlled instead
+        run.AuraApplied(Creature(C1, Id::Zealot), Id::Evolution, 100, {}, 50000, 0);     // no cap known
+        run.AuraApplied(Creature(C2, Id::Zealot), Id::SuperheatedArmour, 100, {}, 50000, 100);
+        CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("1"));
+    }
+    {
+        Run run(Instance);  // the scan seeing it as 39987 afterwards is the same zealot
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 100, {}, 40000, 100);
+        run.Evolved(Z1);
+        CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("1"));
+    }
 }
 
 DOJO_TEST(BrcRunCountsEachMindControl)
