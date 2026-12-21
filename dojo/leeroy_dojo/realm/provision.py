@@ -261,3 +261,104 @@ def set_realm(layout: Layout, log=print) -> None:
     root.query(f"UPDATE realmlist SET name = {name}, address = '127.0.0.1', localAddress = '127.0.0.1', "
                f"port = {layout.ports['world']} WHERE id = 1;", database=layout.schemas["auth"])
     log(f"realm 1 is now {name[1:-1]} on 127.0.0.1:{layout.ports['world']}")
+
+
+LIVE_SCHEMA_REF = re.compile(r"`?acore_\w*`?\s*\.", re.IGNORECASE)
+CLIENT_COMMANDS = {"connect", "source", "system", "tee", "delimiter", "charset"}
+
+
+def sql_code(text: str) -> str:
+    """The text as MySQL runs it: comments blanked, string contents emptied, an executable comment's body kept as
+    code. An unterminated quote or comment raises, so the guards never scan a text they misread."""
+    out, i, n, executable = [], 0, len(text), False
+    while i < n:
+        c, two = text[i], text[i:i + 2]
+        if text.startswith("/*!", i):
+            i += 3
+            while i < n and text[i].isdigit():
+                i += 1
+            executable = True
+            out.append(" ")
+        elif two == "/*":
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise mysql.MysqlError("unterminated comment")
+            out.append(" ")
+            i = end + 2
+        elif two == "*/" and executable:
+            executable = False
+            out.append(" ")
+            i += 2
+        elif c == "#" or (two == "--" and (i + 2 == n or text[i + 2] in " \t\r\n")):
+            end = text.find("\n", i)
+            out.append("\n")
+            i = n if end < 0 else end + 1
+        elif c in "'\"`":
+            j = i + 1
+            while True:
+                if j >= n:
+                    raise mysql.MysqlError("unterminated quote")
+                if text[j] == "\\" and c != "`":
+                    j += 2
+                elif text[j] == c:
+                    break
+                else:
+                    j += 1
+            out.append(text[i:j + 1] if c == "`" else c + c)
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    if executable:
+        raise mysql.MysqlError("unterminated comment")
+    return "".join(out)
+
+
+def sql_refusal(text: str, own: str, others: list[str]) -> str | None:
+    """Why the text could leave its own schema, if it could: a USE, a mysql client command (`connect`, `source`, a
+    backslash command), or a name in another dojo schema. Names in strings and comments are not read; failing closed
+    is fine."""
+    try:
+        code = sql_code(text)
+    except mysql.MysqlError as e:
+        return f"has an {e}"
+    if "\\" in code:
+        return "has a mysql client command (a backslash outside a string)"
+    for statement in code.split(";"):
+        head = re.match(r"\s*([A-Za-z_]+)", statement)
+        word = head.group(1).lower() if head else ""
+        if word == "use":
+            return f"switches schema with USE; it loads into {own} only"
+        if word in CLIENT_COMMANDS:
+            return f"runs the mysql client command {word}"
+    for other in others:
+        if re.search(rf"`?\b{re.escape(other)}\b`?\s*\.", code, re.IGNORECASE):
+            return f"names another dojo schema, {other}; it loads into {own} only"
+    return None
+
+
+def load_sql(layout: Layout, path: Path, schema: str = "world", log=print) -> None:
+    """Loads one .sql file into one dojo schema as the restricted dojo user, once the server on the dojo port has
+    shown it is the dojo instance. A file that names a live schema, switches schema (USE or a client command) or
+    names another dojo schema is refused unread by MySQL."""
+    path = Path(path)
+    if not path.is_file():
+        raise mysql.MysqlError(f"no file {norm(path)}")
+    if path.suffix.lower() != ".sql":
+        raise mysql.MysqlError(f"{path.name} is not a .sql file")
+    if schema not in layout.schemas:
+        raise mysql.MysqlError(f"{schema!r} is not a dojo schema kind ({', '.join(sorted(layout.schemas))})")
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise mysql.MysqlError(f"{path.name} is empty")
+    if LIVE_SCHEMA_REF.search(text):
+        raise mysql.MysqlError(f"{path.name} names a live acore_ schema")
+    own = layout.schemas[schema]
+    refusal = sql_refusal(text, own, [name for name in layout.schemas.values() if name != own])
+    if refusal:
+        raise mysql.MysqlError(f"{path.name} {refusal}")
+    client = mysql.Client(layout, layout.server.dojo_cnf)
+    mysql.verify_identity(layout, client)
+    client.query(text, database=layout.schemas[schema], timeout=1800)
+    log(f"loaded {path.name} ({len(text.encode('utf-8'))} bytes) into {layout.schemas[schema]}")
+
