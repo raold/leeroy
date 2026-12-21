@@ -25,6 +25,7 @@ OFF = {"Leeroy.Enable": "0", "Leeroy.GuildId": "0", "Leeroy.HumanGuid": "0"}
 STIMULUS_DEADLINE_S = 300  # the native trial's own 180 s, then its cleanup and up to 60 s of logout
 REGEAR_TIMEOUT_S = 60  # well inside the native trial's 120 s wait at ready
 ABORT_WAIT_S = 60  # an aborted trial's cleanup and logout, before the world is stopped under it
+POLL_S = 0.5
 SWITCH_ON = ("1", "y", "yes", "on", "true")  # mod-leeroy's ReadSwitch, in any case; anything else is off
 
 
@@ -48,10 +49,16 @@ def switch_problems(settings):
     return problems
 
 
+def polls(seconds):
+    """A poll loop's budget besides its deadline: one poll each POLL_S, and one more, so a clock that does not move
+    still ends it."""
+    return int(seconds / POLL_S) + 1
+
+
 def await_abort(client, token, case):
     """After `dojo found abort`: the trial's cleanup and logout, up to ABORT_WAIT_S. True once it is done."""
     deadline = time.monotonic() + ABORT_WAIT_S
-    while True:
+    for _ in range(polls(ABORT_WAIT_S)):
         observed = parse_status(client.command("dojo found status"))
         if observed.get("token") != token:
             return False
@@ -60,7 +67,16 @@ def await_abort(client, token, case):
             return observed.get("state") == "done" and observed.get("cleanup") is True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.5)
+        time.sleep(POLL_S)
+    return False
+
+
+def abort_past_deadline(client, name, token, case):
+    client.command("dojo found abort")
+    if not await_abort(client, token, case):
+        raise world.WorldError(f"{name}: the stimulus ran past its deadline, and its cleanup did not end clean "
+                               f"within {ABORT_WAIT_S} s")
+    raise world.WorldError(f"{name}: the stimulus ran past its deadline")
 
 
 def run_stimulus(client, layout, name, out, cases, log=print):
@@ -76,7 +92,7 @@ def run_stimulus(client, layout, name, out, cases, log=print):
     deadline = time.monotonic() + STIMULUS_DEADLINE_S
     finished = False
     with (out / f"{name}.jsonl").open("w", encoding="utf-8") as trace:
-        while True:
+        for _ in range(polls(STIMULUS_DEADLINE_S)):
             observed = parse_status(client.command("dojo found status"))
             trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
             trace.flush()
@@ -96,12 +112,10 @@ def run_stimulus(client, layout, name, out, cases, log=print):
             if observed.get("state") in ("done", "cleanup_failed"):
                 break
             if time.monotonic() >= deadline:
-                client.command("dojo found abort")
-                if not await_abort(client, token, case):
-                    raise world.WorldError(f"{name}: the stimulus ran past its deadline, and its cleanup did not "
-                                           f"finish within {ABORT_WAIT_S} s")
-                raise world.WorldError(f"{name}: the stimulus ran past its deadline")
-            time.sleep(0.5)
+                abort_past_deadline(client, name, token, case)
+            time.sleep(POLL_S)
+        else:
+            abort_past_deadline(client, name, token, case)
     if observed.get("state") != "done" or observed.get("cleanup") is not True:
         raise world.WorldError(f"{name}: the stimulus's cleanup is unproved ({observed.get('failure')})")
     log(f"found {name}: {observed.get('failure') or 'done'}")

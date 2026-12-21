@@ -32,7 +32,8 @@ class FakeNative:
     waits at ready until it is finished."""
 
     def __init__(self, lines=None, refuse=(), fail=(), never_done=(), cleanup_failed=(), keep_lines=(),
-                 human_left_online=(), finish_reply="dojo found: finishing", abort_polls=0):
+                 human_left_online=(), finish_reply="dojo found: finishing", abort_polls=0,
+                 abort_end="done"):
         self.lines = LINES if lines is None else lines
         self.refuse, self.fail = dict(refuse), dict(fail)
         self.never_done, self.cleanup_failed = set(never_done), set(cleanup_failed)
@@ -42,7 +43,7 @@ class FakeNative:
         self.sent = []
         self.trial = None
         self.aborted = False
-        self.abort_polls, self.abort_left = abort_polls, 0
+        self.abort_polls, self.abort_left, self.abort_end = abort_polls, 0, abort_end
 
     def command(self, text):
         self.sent.append(text)
@@ -82,6 +83,8 @@ class FakeNative:
             if self.abort_left > 0:
                 self.abort_left -= 1
                 return out | dict(state="cleanup", failure="aborted")
+            if self.abort_end == "cleanup_failed":
+                return out | dict(state="cleanup_failed", failure="aborted; bot_cleanup_failed")
             return out | dict(state="done", failure="aborted", cleanup=True)
         if t["polls"] == 1 or name in self.never_done:
             return out | dict(state="login" if t["polls"] == 1 else "run")
@@ -91,6 +94,16 @@ class FakeNative:
             return out | dict(state="cleanup_failed", failure="x; bot_cleanup_failed")
         return out | dict(state="done", failure=self.fail.get(name, ""), cleanup=True,
                           lines=[] if name in self.fail and name not in self.keep_lines else self.lines[name])
+
+
+def ticking(step):
+    """A monotonic clock that moves `step` seconds at each read."""
+    now = [0.0]
+
+    def read():
+        now[0] += step
+        return now[0]
+    return read
 
 
 class RunTest(unittest.TestCase):
@@ -303,34 +316,61 @@ class RunTest(unittest.TestCase):
                 self.assertFalse(self.running)
                 self.assertEqual(self.conf()["Leeroy.Enable"], "0")
 
+    def statuses(self, name):
+        """`dojo found status` polls from the stimulus's start to its abort, and after the abort."""
+        sent = self.native.sent
+        start = next(i for i, t in enumerate(sent) if t.startswith(f"dojo found start {name} "))
+        abort = sent.index("dojo found abort")
+        return sent[start:abort].count("dojo found status"), sent[abort:].count("dojo found status")
+
     def test_a_stimulus_past_its_deadline_is_aborted(self):
         self.native = FakeNative(never_done={"lift"})
-        with patch.object(found_run, "STIMULUS_DEADLINE_S", 0.05):
+        with patch.object(found_run.time, "monotonic", side_effect=ticking(10.0)):
             report = self.report()
         self.assertFalse(report["ok"])
-        self.assertIn("lift", report["error"])
-        self.assertIn("dojo found abort", self.native.sent)
+        self.assertIn("lift: the stimulus ran past its deadline", report["error"])
+        before, _ = self.statuses("lift")
+        self.assertLess(before, found_run.polls(found_run.STIMULUS_DEADLINE_S))   # ended by the clock
         self.assertFalse(self.running)
 
     def test_an_aborted_stimulus_is_waited_for_until_its_cleanup_is_done(self):
         self.native = FakeNative(never_done={"lift"}, abort_polls=3)
-        with patch.object(found_run, "STIMULUS_DEADLINE_S", 0.05):
+        with patch.object(found_run, "STIMULUS_DEADLINE_S", 2):
             report = self.report()
         self.assertFalse(report["ok"])
-        self.assertIn("deadline", report["error"])
+        self.assertEqual(report["error"], "lift: the stimulus ran past its deadline")
         sent = self.native.sent
-        after = sent[sent.index("dojo found abort") + 1:]
-        self.assertEqual(after.count("dojo found status"), 4)   # three in cleanup, then done
-        self.assertEqual(self.sent_at_stop, len(sent))          # the world stopped only after that
+        self.assertEqual(self.statuses("lift")[1], 4)   # three in cleanup, then done
+        self.assertEqual(self.sent_at_stop, len(sent))   # the world stopped only after that
         lift = next(c for c in report["stimuli"] if c["name"] == "lift")
         self.assertEqual((lift["observation"]["state"], lift["observation"]["cleanup"]), ("done", True))
 
     def test_an_abort_whose_cleanup_never_ends_is_reported(self):
         self.native = FakeNative(never_done={"lift"}, abort_polls=10 ** 9)
-        with patch.object(found_run, "STIMULUS_DEADLINE_S", 0.05), patch.object(found_run, "ABORT_WAIT_S", 0.05):
+        with patch.object(found_run.time, "monotonic", side_effect=ticking(10.0)):
             report = self.report()
         self.assertFalse(report["ok"])
-        self.assertIn("cleanup", report["error"])
+        self.assertIn("lift: the stimulus ran past its deadline, and its cleanup did not end clean", report["error"])
+        self.assertLess(self.statuses("lift")[1], found_run.polls(found_run.ABORT_WAIT_S))   # ended by the clock
+        self.assertFalse(self.running)
+
+    def test_an_abort_whose_cleanup_fails_is_reported(self):
+        self.native = FakeNative(never_done={"lift"}, abort_end="cleanup_failed")
+        with patch.object(found_run, "STIMULUS_DEADLINE_S", 2):
+            report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("lift: the stimulus ran past its deadline, and its cleanup did not end clean", report["error"])
+        self.assertEqual(self.statuses("lift")[1], 1)
+        self.assertFalse(self.running)
+
+    def test_a_clock_that_never_moves_still_ends_every_poll_loop(self):
+        self.native = FakeNative(never_done={"lift"}, abort_polls=10 ** 9)
+        with patch.object(found_run, "STIMULUS_DEADLINE_S", 2), patch.object(found_run, "ABORT_WAIT_S", 2), \
+                patch.object(found_run.time, "monotonic", return_value=0.0):
+            report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("lift: the stimulus ran past its deadline, and its cleanup did not end clean", report["error"])
+        self.assertEqual(self.statuses("lift"), (5, 5))   # 2 s at one poll each 0.5 s, and one more
         self.assertFalse(self.running)
 
     def test_the_receipt_is_written_whatever_the_teardown_raises(self):
@@ -350,6 +390,14 @@ class RunTest(unittest.TestCase):
         self.assertIn("ConfError", report["restore_error"])
         self.assertIn("RuntimeError", report["logs_error"])
         self.assertTrue(report["stopped"])
+
+    def test_a_lost_copy_of_the_native_logs_fails_an_otherwise_clean_run(self):
+        self.mocks["logs"].side_effect = RuntimeError("logs gone")
+        report = self.report()
+        self.assertEqual({g["verdict"] for g in report["gates"]}, {"pass"})
+        self.assertNotIn("error", report)
+        self.assertIn("RuntimeError: logs gone", report["logs_error"])
+        self.assertFalse(report["ok"])
 
     def test_a_fake_mind_failure_still_finishes_the_regear(self):
         self.regear_error = "the bridge closed the connection while waiting for the ack"
