@@ -853,3 +853,42 @@ DOJO_TEST(BrcRunCountsFlickerAndReleasedTanks)
     CHECK_EQ(mech.at("flicker_max_10s"), std::string("3"));
     CHECK_EQ(mech.at("tank_released"), std::string("2"));
 }
+
+DOJO_TEST(BrcRunWritesAnXpLineForEachPlayerWhoEnteredAtTheXpLevel)
+{
+    static_assert(XpStimLevel == 81, "the judge's XP_LEVEL");
+    constexpr uint64_t A = 11, B = 12, C = 13, D = 14, E = 15;
+    constexpr uint32_t Needed81 = 1523800, Needed82 = 1539600;
+    Run run(Instance);
+    run.Entered(B, 81, Needed81, 90);
+    run.Entered(A, 81, Needed81, 90);
+    run.Entered(C, 82, Needed82, 90);  // set A's level: no line
+    run.Entered(D, 81, Needed81, 90);  // gains nothing: a line saying so, never silence
+    run.Entered(E, 81, Needed81, 81);  // at the cap no XP can come: no line, so no data rather than a fail
+    run.XpGained(A, 200000);
+    run.XpGained(A, 300000);
+    run.XpGained(B, 450000);
+    run.XpGained(C, 999);
+    run.XpGained(E, 5);
+    run.XpGained(99, 7);               // never entered: nobody's
+    run.Entered(A, 82, Needed82, 90);  // back in after a level: the first entry stands
+    run.XpGained(A, 10);
+    std::vector<std::string> const lines = run.Close(60000);
+    CHECK_EQ(lines.size(), std::size_t(4));
+    CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=500010 needed=1523800"));
+    CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=450000 needed=1523800"));
+    CHECK_EQ(lines.size() > 2 ? lines[2] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=0 needed=1523800"));
+    CHECK(lines.size() > 3 && lines[3].rfind("dojo_brc_mech instance=77 ", 0) == 0);  // inside the span: before the mech line
+    run.XpGained(A, 1);
+    CHECK(run.Close(70000).empty());
+}
+
+DOJO_TEST(BrcRunCapsAnXpTallyAtTheLargestCount)
+{
+    Run run(Instance);
+    run.Entered(1, 81, 1000, 90);
+    run.XpGained(1, 4000000000u);
+    run.XpGained(1, 4000000000u);
+    std::vector<std::string> const lines = run.Close(0);
+    CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=4294967295 needed=1000"));
+}

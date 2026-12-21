@@ -406,6 +406,19 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
     return lines;
 }
 
+void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap)
+{
+    if (!closed)
+        entrants.emplace(player, Entrant{ level, needed, cap, 0 });
+}
+
+void Run::XpGained(uint64_t player, uint32_t amount)
+{
+    auto const it = entrants.find(player);
+    if (!closed && it != entrants.end())
+        it->second.gained += amount;
+}
+
 std::vector<std::string> Run::Close(uint64_t nowMs)
 {
     std::vector<std::string> lines;
@@ -416,6 +429,11 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
         if (std::optional<FightLine> line = pulls.End(static_cast<Boss>(i), false, nowMs))
             lines.push_back(FormatFight(*line));
     StopClocks(nowMs);
+    for (auto const& [player, entrant] : entrants)
+        if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
+            lines.push_back(FormatXpStim(entrant.level,
+                                         static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)),
+                                         entrant.needed));
     lines.push_back(FormatMech(instance, mech));
     return lines;
 }
