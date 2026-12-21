@@ -21,6 +21,15 @@ def run(coro):
     return asyncio.run(coro)
 
 
+async def drain(tasks, *, return_exceptions=False):
+    """Until every task in `tasks`, a live set that done callbacks shrink, has finished. A
+    finished task leaves such a set only on the loop's next turn, and gather() of finished
+    tasks returns without yielding: wait on the unfinished ones, or re-reading the set spins
+    with the event loop starved."""
+    while pending := [task for task in tasks if not task.done()]:
+        await asyncio.gather(*pending, return_exceptions=return_exceptions)
+
+
 _live_guard.install()
 
 

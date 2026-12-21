@@ -1,11 +1,10 @@
 """His video in a DM: the desk adopts it with the post, the look sees its stills, and the member
 answers knowing it is a short video she saw stills of (videos/README.md). ffmpeg is faked."""
-import asyncio
 import json
 
 import pytest
 
-from conftest import run
+from conftest import drain, run
 from leeroy_mind.discord import store as ds
 from leeroy_mind.endpoint import BadRequest, discord_args
 from leeroy_mind.videos import files
@@ -21,8 +20,7 @@ def fake_ffmpeg(monkeypatch):
 
 
 async def photo_tasks(app):
-    while app.discord._photo_tasks:
-        await asyncio.gather(*list(app.discord._photo_tasks))
+    await drain(app.discord._photo_tasks)
 
 
 def video_post(app, text='look at this', channel='dm:101'):
