@@ -173,7 +173,8 @@ class RunTest(unittest.TestCase):
             self.assertRegex(token, r"^tott-[a-z0-9-]{1,59}$")
 
     def test_refused_with_mod_leeroy_on_or_under_the_foundation_overlay_before_any_change(self):
-        for overlay, text in ((None, "Leeroy.Enable = 1\n"), (None, ""), ("brc-foundation-stim", "Leeroy.Enable = 0\n")):
+        for overlay, text in ((None, "Leeroy.Enable = 1\n"), (None, ""),
+                              ("brc-foundation-stim", "Leeroy.Enable = 0\n")):
             with self.subTest(overlay=overlay, text=text):
                 self.leeroy.write_text(text, encoding="utf-8")
                 self.layout.rules_overlay = overlay
