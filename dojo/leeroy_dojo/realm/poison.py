@@ -192,8 +192,12 @@ def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
 
 def log_counts(text, instance):
     """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
-    starts were group rez's own (GROUP_REZ_CAST's pairing above)."""
+    starts were group rez's own (GROUP_REZ_CAST's pairing above), and the routes of the lead alone (`lead_routes`): the
+    lead-cross fixture flushes mod-leeroy's minute counts at each edge of its lead and marks the edge after the flush,
+    so the routes lines between one begin and one end mark of the instance count the lead and nothing else (None
+    without exactly that pair)."""
     windows, blocked, refused, group_rez, logged, unpaired, spots, routes = [], {}, {}, [], [], 0, [], []
+    marks, lead_lines = [], []
     starts = []  # (line index, fields) of the native rez starts not yet claimed
     for index, line in enumerate(text.splitlines()):
         if "living_poison_minute" in line:
@@ -208,6 +212,12 @@ def log_counts(text, instance):
             f = _fields(line)
             if f.get("map") == "533" and f.get("instance", "").isdigit() and int(f["instance"]) == instance:
                 routes.append(f)
+                if marks == ["begin"]:
+                    lead_lines.append(f)
+        elif "dojo_poison_lead_mark" in line:
+            f = _fields(line)
+            if f.get("map") == "533" and f.get("instance", "").isdigit() and int(f["instance"]) == instance:
+                marks.append(f.get("at"))
         elif "group_rez_blocked" in line:
             reason = _fields(line).get("reason")
             if reason:
@@ -237,20 +247,21 @@ def log_counts(text, instance):
                     break
             else:
                 unpaired += 1
-    def route(key, combine):
-        values = [int(f[key]) for f in routes if f.get(key, "").isdigit()]
-        return combine(values) if values else None
-
     def either(values):
         found = 0
         for value in values:
             found |= value
         return found
 
-    return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
-                routes_windows=len(routes), hold_max_ms=route("hold_max_ms", max),
-                rejected_types=route("rejected_types", either),
-                **{key: route(key, sum) for key in ROUTE_SUMS},
+    def totals(lines):
+        def route(key, combine):
+            values = [int(f[key]) for f in lines if f.get(key, "").isdigit()]
+            return combine(values) if values else None
+        return dict(routes_windows=len(lines), hold_max_ms=route("hold_max_ms", max),
+                    rejected_types=route("rejected_types", either), **{key: route(key, sum) for key in ROUTE_SUMS})
+
+    return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows), **totals(routes),
+                lead_routes=totals(lead_lines) if marks == ["begin", "end"] else None,
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
                 group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez),
@@ -688,6 +699,7 @@ def verdict(o, counts, *, token, case):
                         if case == "follow" and follow_valid(o.get("follow")) else None,
                         lead=lead_summary(o["lead"]) if case == "lead-cross" and lead_valid(o.get("lead")) else None,
                         routes={key: (counts or {}).get(key) for key in ROUTE_KEYS} if case == "lead-cross" else None,
+                        routes_lead=(counts or {}).get("lead_routes") if case == "lead-cross" else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,

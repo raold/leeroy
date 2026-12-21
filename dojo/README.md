@@ -705,7 +705,12 @@ The case ends 3 s after every living member is near him, or 20 s after his stop.
 `DojoPoisonGeometry.h` (`LeadHeld`, `LeadSample`, `LeadNear`) with native tests. The verdict also reads mod-leeroy's
 own `living_poison_routes` lines for the instance: the refused paths and their types (`path_rejected`,
 `rejected_types`) and the filter's holds (`waits`), which every build logs, and `hold_max_ms` with the held, yielded
-and skipped counts, which newer builds log. It is plumbing if:
+and skipped counts, which newer builds log. mod-leeroy writes those lines per minute on one timer for every instance,
+so the fixture flushes them at each edge of the lead (mod-leeroy's own `FlushHazardSummary`) and logs
+`dojo_poison_lead_mark map=533 instance=<id> at=begin|end` after each flush: the lines between one begin and one end
+mark count the lead alone, with no setup or cleanup in them. The readout keeps them as `routes_lead` beside the whole
+run's `routes`. An early flush changes no hold, since a member's hold clock lives outside the window. It is plumbing
+if:
 - the lead never began, or he never reached his stop;
 - fewer than 5 members stood against the ledge (the run met no navmesh refusal);
 - no member's `cut_ms` is above 0: the lead itself never met a navmesh refusal. mod-leeroy's routes lines are per

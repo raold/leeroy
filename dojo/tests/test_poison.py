@@ -1499,6 +1499,56 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"], none["rejected_types"]),
                          (0, None, None, None))
 
+    def test_the_routes_lines_between_the_lead_marks_count_the_lead_alone(self):
+        # The fixture flushes mod-leeroy's minute counts at each edge of the lead and marks it after the flush, so the
+        # lines between the marks hold the lead and nothing of the setup or the cleanup (the PM, 2026-12-20: no
+        # setup-time yields).
+        mark = "dojo_poison_lead_mark map=533 instance={instance} at={at}\n"
+        before = ROUTES.format(hold=9500).replace("yielded=30", "yielded=7").replace("rejected_types=4", "rejected_types=8")
+        text = (before + mark.format(instance=8, at="begin") + mark.format(instance=7, at="begin")
+                + ROUTES.format(hold=1200) + ROUTES.format(hold=2600).replace("instance=7", "instance=8")
+                + ROUTES.format(hold=2600) + mark.format(instance=7, at="end") + before)
+        found = poison.log_counts(text, 7)
+        self.assertEqual((found["routes_windows"], found["hold_max_ms"], found["yielded"]), (4, 9500, 74))
+        lead = found["lead_routes"]
+        self.assertEqual((lead["routes_windows"], lead["hold_max_ms"], lead["yielded"], lead["path_rejected"],
+                          lead["rejected_types"], lead["waits"]), (2, 2600, 60, 24, 4, 12))
+        self.assertEqual(set(lead), set(poison.ROUTE_KEYS))
+        # Only a begin and then an end of the measured instance scope the lead: otherwise there is no lead count.
+        for broken in (ROUTES.format(hold=1200),
+                       mark.format(instance=7, at="begin") + ROUTES.format(hold=1200),
+                       mark.format(instance=8, at="begin") + ROUTES.format(hold=1200) + mark.format(instance=8, at="end"),
+                       mark.format(instance=7, at="end") + ROUTES.format(hold=1200) + mark.format(instance=7, at="begin"),
+                       (mark.format(instance=7, at="begin") + mark.format(instance=7, at="end")) * 2):
+            self.assertIsNone(poison.log_counts(broken, 7)["lead_routes"], broken)
+        # A lead whose minutes logged no routes line is a count of none, not a missing one.
+        empty = poison.log_counts(mark.format(instance=7, at="begin") + mark.format(instance=7, at="end"), 7)
+        self.assertEqual((empty["lead_routes"]["routes_windows"], empty["lead_routes"]["yielded"]), (0, None))
+
+    def test_the_lead_cross_readout_carries_the_lead_scoped_routes(self):
+        mark = "dojo_poison_lead_mark map=533 instance=7 at={at}\n"
+        text = LOG + ROUTES.format(hold=9000) + mark.format(at="begin") + ROUTES.format(hold=1800) + mark.format(at="end")
+        measured = self.judge(lead_observation(), text=text)["measured"]
+        self.assertEqual((measured["routes"]["routes_windows"], measured["routes_lead"]["routes_windows"],
+                          measured["routes_lead"]["hold_max_ms"]), (2, 1, 1800))
+        self.assertIsNone(self.judge(lead_observation(), text=LOG + ROUTES.format(hold=1800))["measured"]["routes_lead"])
+
+    def test_the_native_lead_flushes_mod_leeroy_s_minute_and_marks_each_edge(self):
+        source = NativeSourceTest.source
+        self.assertIn('#include "Guild/HazardJob.h"', source)
+        mark = source[source.index("void LeadMark(char const* at)"):]
+        mark = mark[:mark.index("\n    }\n")]
+        # The flush comes before the mark, so the lines after a mark are windows of that side of the edge only.
+        self.assertLess(mark.index("Leeroy::Guild::FlushHazardSummary();"),
+                        mark.index('LOG_INFO("module.dojo", "dojo_poison_lead_mark map=533 instance={} at={}", '
+                                   'instance, at);'))
+        begin = source[source.index("void LeadBegin()"):source.index("// He walks for his stop")]
+        self.assertLess(begin.index("leadSetOut = true;"), begin.index('LeadMark("begin");'))
+        # The end is marked once, on the way to cleanup from any phase of the lead (its own end, or a failure).
+        phase = source[source.index("void Phase(std::string const& next)"):source.index("void Fail(")]
+        self.assertIn('if (leadSetOut && !leadEnded && next == "cleanup") { leadEnded = true; LeadMark("end"); }', phase)
+        self.assertIn("leadSetOut = false; leadEnded = false;", source)
+
     def test_the_native_lead_block_tracks_each_member_each_second_of_the_whole_lead(self):
         source = NativeSourceTest.source
         self.assertEqual((poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS), (110000, 1000))

@@ -6,6 +6,7 @@
 #include "DojoPoisonGeometry.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
+#include "Guild/HazardJob.h"
 #include "Guild/RaidAssembly.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AccountMgr.h"
@@ -289,7 +290,7 @@ struct Trial
     // clamp, against the ledge then, its holds, where it stood last tick, where its hold under way and its longest
     // began, when it came near him after his stop (ms after it, -1: never), and how long, in the lead, stock follow
     // wanted it on while the navmesh cut short the leg toward its follow spot.
-    bool leadSetOut = false;
+    bool leadSetOut = false, leadEnded = false;
     int32 leadStopMs = -1, leadWalkMs = -1;
     std::array<std::array<float, 3>, Names.size()> ledgeClamp{};
     uint32 leadMoves = 0, leadMoveMs = 0, ledgeMembers = 0;
@@ -317,7 +318,11 @@ struct Trial
         auto found = std::find(actors.begin(), actors.end(), guid);
         return found == actors.end() ? -1 : int(found - actors.begin());
     }
-    void Phase(std::string const& next) { state = next; phaseMs = 0; }
+    void Phase(std::string const& next)
+    {
+        if (leadSetOut && !leadEnded && next == "cleanup") { leadEnded = true; LeadMark("end"); }
+        state = next; phaseMs = 0;
+    }
     void Fail(std::string const& why) { if (failure.empty()) failure = why; Phase("cleanup"); }
 
     std::string Start(std::string const& id, std::string const& how)
@@ -364,8 +369,8 @@ struct Trial
         legSpline = {}; legIndex = {}; followStarts = {}; followMoved = {}; followStill = {}; followArrived = {};
         followMoving = {}; followLost = {};
         walkTicks = walkCombatTicks = 0;
-        leadSetOut = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0; ledgeAt = {};
-        ledgeClamp = {}; leadHolds = {};
+        leadSetOut = false; leadEnded = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0;
+        ledgeAt = {}; ledgeClamp = {}; leadHolds = {};
         leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
         leadTrack.fill(json::array()); leadTrackNextMs = 0;
         leadSlimeWaitMs = -1; leadSlimeAlong = -1.f; leadSlimesSeen = 0;
@@ -1150,6 +1155,17 @@ struct Trial
                 leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
             }
         leadSetOut = true;
+        LeadMark("begin");
+    }
+
+    // mod-leeroy logs its routes per minute, on one timer for every instance: flushed at each edge of the lead, with
+    // the mark logged after the flush, its lines between this instance's begin and end marks count the lead alone
+    // (the verdict's lead-scoped routes, no setup or cleanup in them). An early flush changes no hold: a member's hold
+    // clock lives outside the window and survives it.
+    void LeadMark(char const* at)
+    {
+        Leeroy::Guild::FlushHazardSummary();
+        LOG_INFO("module.dojo", "dojo_poison_lead_mark map=533 instance={} at={}", instance, at);
     }
 
     // He walks for his stop (the server's own movement), from where he stands.
