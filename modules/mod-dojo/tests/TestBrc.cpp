@@ -10,6 +10,8 @@
 
 #include <fstream>
 #include <limits>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -284,4 +286,371 @@ DOJO_TEST(BrcBossWatchReportsBossesInOrder)
     CHECK(got == want);
     watch.Clear();
     CHECK(watch.Observe(States{ Done, NotStarted, NotStarted, Done, InProgress }).empty());  // a fresh start
+}
+
+namespace
+{
+constexpr uint64_t P1 = 1001, P2 = 1002, Bot = 1003;
+constexpr uint64_t Z1 = 2001, Z2 = 2002, K = 2003, RomoggGuid = 2004, C1 = 2101, C2 = 2102;
+constexpr uint32_t Instance = 77;
+
+States Quiet() { return States{ NotStarted, NotStarted, NotStarted, NotStarted, NotStarted }; }
+
+States With(Boss boss, uint8_t state)
+{
+    States states = Quiet();
+    states[std::size_t(boss)] = state;
+    return states;
+}
+
+Who Player(uint64_t guid) { return Who{ guid, 0 }; }
+Who Creature(uint64_t guid, uint32_t entry) { return Who{ guid, entry }; }
+
+std::map<std::string, std::string> Fields(std::string const& line)
+{
+    std::map<std::string, std::string> out;
+    std::istringstream in(line);
+    std::string word;
+    while (in >> word)
+        if (std::size_t const eq = word.find('='); eq != std::string::npos)
+            out[word.substr(0, eq)] = word.substr(eq + 1);
+    return out;
+}
+
+// The mech line the run closes with, as fields; it must be the last line and the only mech line.
+std::map<std::string, std::string> Closed(Run& run, uint64_t nowMs = 3600000)
+{
+    std::vector<std::string> const lines = run.Close(nowMs);
+    CHECK(!lines.empty());
+    if (lines.empty())
+        return {};
+    CHECK(lines.back().rfind("dojo_brc_mech ", 0) == 0);
+    return Fields(lines.back());
+}
+
+// A pull of one boss: engaged at startMs, then ended (Done for a kill, Fail for a wipe) at endMs.
+std::vector<std::string> Pull(Run& run, Boss boss, uint64_t startMs, uint64_t endMs, uint8_t end, uint32_t razArea = 0)
+{
+    run.Tick(With(boss, InProgress), razArea, false, startMs);
+    return run.Tick(With(boss, end), razArea, false, endMs);
+}
+}  // namespace
+
+DOJO_TEST(BrcRunWritesAFightLinePerPullAndTheMechLineAtClose)
+{
+    Run run(Instance);
+    CHECK_EQ(run.Instance(), Instance);
+    CHECK(run.Tick(Quiet(), 0, false, 0).empty());
+    CHECK(run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000).empty());
+    run.TankDamage(50, 1000);   // 5% of the tank's health
+    run.TankDamage(100, 2000);  // 5% more
+    std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Done), 0, false, 11000);
+    CHECK_EQ(lines.size(), std::size_t(1));
+    std::map<std::string, std::string> const fight = Fields(lines.empty() ? std::string() : lines[0]);
+    CHECK(!lines.empty() && lines[0].rfind("dojo_brc_fight ", 0) == 0);
+    CHECK_EQ(fight.at("boss"), std::string("romogg"));
+    CHECK_EQ(fight.at("pull"), std::string("1"));
+    CHECK_EQ(fight.at("result"), std::string("kill"));
+    CHECK_EQ(fight.at("ms"), std::string("10000"));
+    CHECK_EQ(fight.at("tank_loss_pct_s"), std::string("1.00"));
+    std::vector<std::string> const closing = run.Close(12000);
+    CHECK_EQ(closing.size(), std::size_t(1));
+    CHECK(!closing.empty() && closing[0].rfind("dojo_brc_mech instance=77 ", 0) == 0);
+}
+
+DOJO_TEST(BrcRunCountsTankLossOnlyInsideAPull)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.TankDamage(500, 1000);  // before the pull: not this fight's
+    run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+    run.TankDamage(100, 1000);
+    std::vector<std::string> lines = run.Tick(With(Boss::Corla, Fail), 0, false, 11000);
+    CHECK(!lines.empty() && Fields(lines[0]).at("tank_loss_pct_s") == "1.00");
+    CHECK(!lines.empty() && Fields(lines[0]).at("result") == "wipe");
+    run.TankDamage(500, 1000);  // between pulls
+    lines = Pull(run, Boss::Corla, 20000, 30000, Done);
+    CHECK(!lines.empty() && Fields(lines[0]).at("tank_loss_pct_s") == "0.00");
+    CHECK(!lines.empty() && Fields(lines[0]).at("pull") == "2");
+}
+
+DOJO_TEST(BrcRunLosesAPullStillOpenWhenThePartyLeaves)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 5000);
+    std::vector<std::string> const lines = run.Close(8000);
+    CHECK_EQ(lines.size(), std::size_t(2));
+    std::map<std::string, std::string> const fight = Fields(lines.empty() ? std::string() : lines[0]);
+    CHECK_EQ(fight.at("boss"), std::string("karsh"));
+    CHECK_EQ(fight.at("result"), std::string("wipe"));
+    CHECK_EQ(fight.at("ms"), std::string("3000"));
+    CHECK(lines.size() == 2 && lines[1].rfind("dojo_brc_mech ", 0) == 0);
+}
+
+DOJO_TEST(BrcRunClosesOnce)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    CHECK_EQ(run.Close(1000).size(), std::size_t(1));
+    CHECK(run.Close(2000).empty());
+}
+
+DOJO_TEST(BrcRunTakesTheChainFlagsFromRomoggsKillPull)
+{
+    {
+        Run run(Instance);
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+        run.ChainUp(C1);  // a chain in a lost pull
+        run.Tick(With(Boss::Romogg, Fail), 0, false, 40000);
+        run.Tick(With(Boss::Romogg, InProgress), 0, false, 50000);
+        run.ChainUp(C2);
+        run.ChainUp(C2);
+        run.Died(Creature(C2, Id::Chain), 80000);
+        run.Died(Creature(RomoggGuid, Id::Romogg), 90000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("chain_up"), std::string("1"));
+        CHECK_EQ(mech.at("chain_first"), std::string("1"));
+    }
+    {
+        Run run(Instance);  // a chain still up when he dies
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+        run.ChainUp(C1);
+        run.ChainUp(C2);
+        run.Died(Creature(C1, Id::Chain), 40000);
+        run.Died(Creature(RomoggGuid, Id::Romogg), 50000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("chain_up"), std::string("1"));
+        CHECK_EQ(mech.at("chain_first"), std::string("0"));
+    }
+    {
+        Run run(Instance);  // the only chain came in the lost pull
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+        run.ChainUp(C1);
+        run.Tick(With(Boss::Romogg, Fail), 0, false, 40000);
+        run.Tick(With(Boss::Romogg, InProgress), 0, false, 50000);
+        run.Died(Creature(RomoggGuid, Id::Romogg), 90000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("chain_up"), std::string("0"));
+        CHECK_EQ(mech.at("chain_first"), std::string("0"));
+    }
+    {
+        Run run(Instance);  // a chain killed before any sighting was up; a sighting after its death never revives it
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+        run.Died(Creature(C1, Id::Chain), 31000);
+        run.ChainUp(C1);
+        run.Died(Creature(RomoggGuid, Id::Romogg), 60000);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("chain_up"), std::string("1"));
+        CHECK_EQ(mech.at("chain_first"), std::string("1"));
+    }
+}
+
+DOJO_TEST(BrcRunCountsSkullcrackerCastsAndHits)
+{
+    Run run(Instance);
+    run.Cast(Id::Romogg, Id::Skullcracker);
+    run.Cast(Id::Romogg, Id::Skullcracker);
+    run.Cast(Id::Corla, Id::Skullcracker);  // nobody else's
+    run.Cast(Id::Romogg, Id::DarkCommand);
+    run.SkullHit();
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("skull_casts"), std::string("2"));
+    CHECK_EQ(mech.at("skull_hits"), std::string("1"));
+}
+
+DOJO_TEST(BrcRunCountsEachEvolvedZealotOnce)
+{
+    Run run(Instance);
+    run.Evolved(Z1);
+    run.Evolved(Z1);
+    run.Evolved(Z2);
+    CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("2"));
+}
+
+DOJO_TEST(BrcRunCountsEachMindControl)
+{
+    Run run(Instance);
+    run.AuraApplied(Player(P1), Id::TwilightEvolution, 1, {}, 1000);
+    run.AuraApplied(Player(P1), Id::TwilightEvolution, 1, {}, 2000);  // the same control, refreshed
+    run.AuraApplied(Creature(Z1, Id::Zealot), Id::TwilightEvolution, 1, {}, 2000);
+    run.AuraRemoved(Player(P1), Id::TwilightEvolution, 1, false, 3000);
+    run.AuraApplied(Player(P1), Id::TwilightEvolution, 1, {}, 4000);
+    run.AuraApplied(Player(P2), Id::TwilightEvolution, 1, {}, 4000);
+    CHECK_EQ(Closed(run).at("mind_controlled"), std::string("3"));
+}
+
+DOJO_TEST(BrcRunTracksKarshsArmour)
+{
+    Run run(Instance);
+    for (uint32_t stacks = 1; stacks <= 5; ++stacks)
+        run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, stacks, {}, 1000 * stacks);
+    run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, 1, {}, 20000);  // broken again after it fell off
+    run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, 2, {}, 21000);
+    run.AuraApplied(Player(P1), Id::SuperheatedArmour, 9, {}, 22000);
+    run.AuraApplied(Creature(Z1, Id::Zealot), Id::SuperheatedArmour, 9, {}, 22000);
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("karsh_armour"), std::string("2"));
+    CHECK_EQ(mech.at("karsh_stacks_max"), std::string("5"));
+}
+
+DOJO_TEST(BrcRunCountsObsidiussTransformationsByPull)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Obsidius, InProgress), 0, false, 1000);
+    run.Cast(Id::Obsidius, Id::Transformation);
+    run.Cast(Id::Obsidius, Id::Transformation);
+    run.Cast(Id::Obsidius, Id::Transformation);  // a third is no threshold of his
+    run.Cast(Id::Karsh, Id::Transformation);
+    run.Tick(With(Boss::Obsidius, Fail), 0, false, 60000);
+    run.Tick(With(Boss::Obsidius, InProgress), 0, false, 70000);
+    run.Cast(Id::Obsidius, Id::Transformation);  // the next pull starts again at 69%
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("obsidius_69"), std::string("2"));
+    CHECK_EQ(mech.at("obsidius_34"), std::string("1"));
+}
+
+DOJO_TEST(BrcRunCountsDarkCommandInterrupts)
+{
+    Run run(Instance);
+    run.Interrupted(Id::Corla, Id::DarkCommand);
+    run.Interrupted(Id::Corla, Id::DarkCommand);
+    run.Interrupted(Id::Corla, Id::Skullcracker);
+    run.Interrupted(Id::Romogg, Id::DarkCommand);
+    CHECK_EQ(Closed(run).at("dark_command_interrupts"), std::string("2"));
+}
+
+DOJO_TEST(BrcRunReadsRazAndTheWardensAtObsidiussFirstEngage)
+{
+    {
+        Run run(Instance);
+        run.Tick(Quiet(), 0, false, 0);
+        for (uint64_t warden = 1; warden <= 7; ++warden)
+            run.Died(Creature(3000 + warden, Id::Warden), 1000 * warden);
+        run.Died(Creature(3100, Id::Zealot), 8000);
+        Pull(run, Boss::Obsidius, 10000, 50000, Fail, Id::RazAreaObsidius);
+        run.Died(Creature(3008, Id::Warden), 55000);
+        Pull(run, Boss::Obsidius, 60000, 90000, Done, 0);  // a later engage changes neither
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("wardens_dead_at_engage"), std::string("7"));
+        CHECK_EQ(mech.at("raz_area2"), std::string("1"));
+    }
+    {
+        Run run(Instance);
+        run.Tick(Quiet(), 0, false, 0);
+        run.Died(Creature(3001, Id::Warden), 1000);
+        Pull(run, Boss::Obsidius, 10000, 50000, Done, 1);
+        std::map<std::string, std::string> const mech = Closed(run);
+        CHECK_EQ(mech.at("wardens_dead_at_engage"), std::string("1"));
+        CHECK_EQ(mech.at("raz_area2"), std::string("0"));
+    }
+}
+
+DOJO_TEST(BrcRunCountsStalledSecondsBesideRaz)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, true, 0);
+    run.Tick(Quiet(), 0, false, 1000);
+    run.Tick(Quiet(), 0, true, 2000);
+    CHECK_EQ(Closed(run).at("raz_stall_near"), std::string("2"));
+}
+
+DOJO_TEST(BrcRunCountsBeamHitsOnPlayers)
+{
+    Run run(Instance);
+    for (uint32_t stacks = 1; stacks <= 3; ++stacks)
+        run.AuraApplied(Player(P1), Id::Evolution, stacks, {}, 400 * stacks);
+    run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, 2000);
+    CHECK_EQ(Closed(run).at("beam_on_player"), std::string("3"));
+}
+
+DOJO_TEST(BrcRunTimesABotsWayBackToItsBeam)
+{
+    {
+        Run run(Instance);
+        run.AuraApplied(Player(P1), Id::Evolution, 72, {}, 10000);
+        run.AuraRemoved(Player(P1), Id::Evolution, 72, true, 25000);  // ran out 15 s after it left at 70
+        run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 37500);      // back 12.5 s later
+        run.AuraRemoved(Player(P2), Id::Evolution, 40, true, 25000);   // never at 70: it was not holding a post
+        run.AuraApplied(Player(P2), Id::Evolution, 1, {}, 90000);
+        run.AuraRemoved(Player(Bot), Id::Evolution, 100, false, 25000);  // taken at 100: controlled, not left
+        run.AuraRemoved(Player(Bot), Id::Evolution, 80, false, 26000);   // gone with its death: not left either
+        std::map<std::string, std::string> const mech = Closed(run, 100000);
+        CHECK_EQ(mech.at("beam_left"), std::string("1"));
+        CHECK_EQ(mech.at("beam_return_s_max"), std::string("13"));
+    }
+    {
+        Run run(Instance);  // never back: its death stops the clock
+        run.AuraRemoved(Player(P1), Id::Evolution, 70, true, 30000);
+        run.Died(Player(P1), 51000);
+        run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 90000);  // after its clock stopped: no new time
+        std::map<std::string, std::string> const mech = Closed(run, 100000);
+        CHECK_EQ(mech.at("beam_left"), std::string("1"));
+        CHECK_EQ(mech.at("beam_return_s_max"), std::string("21"));
+    }
+    {
+        Run run(Instance);  // so does Corla's end, kill or wipe
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.AuraRemoved(Player(P2), Id::Evolution, 71, true, 30000);
+        run.Tick(With(Boss::Corla, Done), 0, false, 35500);
+        run.AuraApplied(Player(P2), Id::Evolution, 1, {}, 90000);
+        CHECK_EQ(Closed(run, 100000).at("beam_return_s_max"), std::string("6"));
+    }
+    {
+        Run run(Instance);  // and the party leaving
+        run.AuraRemoved(Player(Bot), Id::Evolution, 75, true, 40000);
+        CHECK_EQ(Closed(run, 48000).at("beam_return_s_max"), std::string("8"));
+    }
+}
+
+DOJO_TEST(BrcRunMeasuresTheLongestAZealotFedItself)
+{
+    Run run(Instance);
+    for (uint64_t t = 0; t <= 15600; t += 400)  // nobody in its beam for 15.6 s
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, t);
+    for (uint64_t t = 16800; t <= 22800; t += 400)  // a fresh stretch after someone stood in it for 1.2 s
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 1, {}, t);
+    for (uint64_t t = 0; t <= 20000; t += 800)  // fed at 0.8 s gaps (someone in it for single ticks): one stretch
+        run.AuraApplied(Creature(Z2, Id::Zealot), Id::Evolution, 1, {}, t);
+    for (uint64_t t = 0; t <= 30000; t += 400)  // only a zealot's own feeding counts
+        run.AuraApplied(Creature(K, Id::Karsh), Id::Evolution, 1, {}, t);
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("zealot_unbeamed_s_max"), std::string("20"));
+}
+
+DOJO_TEST(BrcRunWritesEachFlatAmountOnce)
+{
+    Run run(Instance);
+    std::vector<std::string> lines = run.AuraApplied(Player(P1), 76478, 1, { 750 }, 1000);
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_flat spell=76478 amount=750" });
+    CHECK(run.AuraApplied(Player(P2), 76478, 1, { 750 }, 2000).empty());     // seen already
+    CHECK(run.AuraApplied(Player(P1), 76478, 3, { 2250 }, 3000).empty());    // a stack, not an application
+    lines = run.AuraApplied(Player(P1), 76561, 1, { 0, -2000 }, 4000);
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_flat spell=76561 amount=-2000" });
+    lines = run.AuraApplied(Player(P1), 76561, 1, { 0, -1500 }, 5000);
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_flat spell=76561 amount=-1500" });
+    CHECK(run.AuraApplied(Player(P1), Id::Evolution, 1, { 1 }, 6000).empty());        // no flat spell
+    CHECK(run.AuraApplied(Creature(Z1, Id::Zealot), 76512, 1, { 745 }, 7000).empty());  // on the party only
+}
+
+DOJO_TEST(BrcRunCountsFlickerAndReleasedTanks)
+{
+    Run run(Instance);
+    run.PlanChanged(Bot, PlanBeam, Plan::Go, Plan::Stuck, 1000);
+    run.PlanChanged(Bot, PlanBeam, Plan::Stuck, Plan::Go, 2000);
+    run.PlanChanged(Bot, PlanBeam, Plan::Go, Plan::Stuck, 3000);
+    run.PlanChanged(P1, PlanKarsh, Plan::Stay, Plan::Go, 1000);
+    run.PlanChanged(P1, PlanKarsh, Plan::Go, Plan::Stuck, 2000);
+    run.PlanChanged(P1, PlanKarsh, Plan::Stuck, Plan::Go, 30000);
+    run.PlanChanged(P1, PlanKarsh, Plan::Stay, Plan::Stuck, 40000);
+    run.PlanChanged(P1, PlanBeam, Plan::Go, Plan::Stuck, 50000);  // a beam stuck is no tank released
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("flicker_max_10s"), std::string("3"));
+    CHECK_EQ(mech.at("tank_released"), std::string("2"));
 }

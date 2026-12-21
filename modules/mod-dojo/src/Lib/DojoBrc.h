@@ -1,7 +1,8 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
 // The Blackrock Caverns observer's pure parts: the lines the gate's judge (dojo/leeroy_dojo/realm/brc.py) reads, the
-// C5 flicker window and the pull tracker. Training builds feed them from the world.
+// C5 flicker window, the pull tracker and the run each map 645 instance keeps. Training builds feed them from the world
+// (src/Runtime/DojoBrcObserver.cpp).
 
 #ifndef MOD_DOJO_BRC_H
 #define MOD_DOJO_BRC_H
@@ -12,6 +13,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -28,6 +30,33 @@ enum class Boss : uint8_t
     Obsidius
 };
 inline constexpr std::size_t BossCount = 5;
+
+// The ids the observer reads, from mod-leeroy's Blackrock Caverns scripts (src/Dungeons/BlackrockCaverns), playerbots'
+// BRC strategy (patches/mod-playerbots 0092) and the judge's FLAT_SPELLS; dojo/tests/test_brc_ids.py checks each against
+// its source. The bosses' encounter numbers are the Boss order.
+namespace Id
+{
+inline constexpr uint32_t Map = 645;
+inline constexpr uint32_t RazData = 5;          // DATA_RAZ_THE_CRAZED: the instance's handle on Raz
+inline constexpr uint32_t RazArea = 6;          // DATA_RAZ_LAST_AREA_INDEX: where Raz is
+inline constexpr uint32_t RazAreaObsidius = 2;  // RAZ_AREA_INDEX_OBSIDIUS
+inline constexpr uint32_t Romogg = 39665;
+inline constexpr uint32_t Corla = 39679;
+inline constexpr uint32_t Karsh = 39698;
+inline constexpr uint32_t Obsidius = 39705;
+inline constexpr uint32_t Zealot = 50284;
+inline constexpr uint32_t EvolvedZealot = 39987;
+inline constexpr uint32_t Warden = 40017;
+inline constexpr uint32_t Chain = 40447;
+inline constexpr uint32_t Skullcracker = 75543;
+inline constexpr uint32_t Evolution = 75697;
+inline constexpr uint32_t TwilightEvolution = 75732;
+inline constexpr uint32_t DarkCommand = 75823;
+inline constexpr uint32_t SuperheatedArmour = 75846;
+inline constexpr uint32_t Transformation = 76196;
+inline constexpr uint32_t BeamLeaveStacks = 70;
+inline constexpr std::array<uint32_t, 4> FlatSpells = { 76478, 76512, 77568, 76561 };
+}  // namespace Id
 
 char const* BossName(Boss boss);
 std::optional<Boss> BossFromName(std::string_view name);
@@ -119,13 +148,15 @@ std::string FormatQuickKillStim(Boss boss, uint32_t aurasLeft);
 std::string FormatPuppyStim(bool beautyOut, uint32_t pulls);
 std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed);
 
-// A bot's Corla beam or Karsh tank plan, as playerbots' dojo patch 0005 reports it.
+// A bot's Corla beam or Karsh tank plan, as playerbots' dojo patch 0005 reports it, and its kinds (BrcPlanHook::Kind).
 enum class Plan : uint8_t
 {
     Stay,
     Go,
     Stuck
 };
+inline constexpr uint8_t PlanBeam = 0;
+inline constexpr uint8_t PlanKarsh = 1;
 
 // C5: the most changes between Go and Stuck that one bot's plan of one kind made in any 10 s. A change exactly 10 s
 // before another is outside its window.
@@ -183,6 +214,73 @@ private:
     bool started = false;
     std::array<bool, BossCount> open{};
     std::array<bool, BossCount> ignoring{};
+};
+
+// A unit as the run sees it; a player has no entry.
+struct Who
+{
+    uint64_t guid;
+    uint32_t entry;
+    bool IsPlayer() const { return entry == 0; }
+};
+
+// One map 645 instance, from its pool lines to its mech line: the runtime feeds it the world's events and logs the
+// lines it returns. Every counter covers the whole run but the chain flags, which come from the pull Rom'ogg died in.
+class Run
+{
+public:
+    explicit Run(uint32_t instance) : instance(instance) { }
+    uint32_t Instance() const { return instance; }
+
+    // Each second: the bosses' encounter states, where Raz is, and whether dungeon-clear's leader is stalled with Raz
+    // within 15 yd. Each pull that ends gives its fight line. Obsidius' first engage takes Raz's area and the wardens
+    // dead so far; an engage of Rom'ogg or Obsidius starts that pull's chains or transformations afresh; Corla's end
+    // stops every beam clock.
+    std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, uint32_t razArea, bool stallBesideRaz,
+                                  uint64_t nowMs);
+    void TankDamage(uint32_t damage, uint32_t maxHealth);  // counted in every open pull
+    void Cast(uint32_t casterEntry, uint32_t spell);        // a cast that went off
+    void Interrupted(uint32_t casterEntry, uint32_t spell);
+    void SkullHit();               // a player hit by The Skullcracker's blow
+    void ChainUp(uint64_t chain);  // a Chains of Woe seen alive
+    void Evolved(uint64_t zealot);  // an evolved zealot seen, alive or not
+    void Died(Who who, uint64_t nowMs);
+    // An aura applied or stacked (stacks: after it), with each aura effect's amount. A FLAT spell's first stack on a
+    // player gives a flat line for each amount not seen before; nothing else gives a line.
+    std::vector<std::string> AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
+                                         uint64_t nowMs);
+    // expired: it ran out, rather than being taken (at death, at 100 stacks, by a dispel).
+    void AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs);
+    void PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs);
+    // The party has gone: each pull still open is lost and every beam clock stops. Their fight lines, then the mech
+    // line; nothing once closed.
+    std::vector<std::string> Close(uint64_t nowMs);
+
+private:
+    struct Stretch
+    {
+        uint64_t start;
+        uint64_t last;
+    };
+    void StopClock(uint64_t player, uint64_t nowMs);
+    void StopClocks(uint64_t nowMs);
+
+    uint32_t instance;
+    bool closed = false;
+    BossWatch watch;
+    Pulls pulls;
+    Mech mech;
+    Flicker flicker;
+    std::set<uint64_t> chainsUp;    // this Rom'ogg pull's
+    std::set<uint64_t> chainsDead;
+    uint32_t transformations = 0;   // this Obsidius pull's
+    bool obsidiusEngaged = false;
+    uint32_t wardensDead = 0;
+    std::set<uint64_t> evolved;
+    std::set<uint64_t> controlled;
+    std::map<uint64_t, uint64_t> clocks;     // a player who left its beam at 70 stacks: when its Evolution ran out
+    std::map<uint64_t, Stretch> stretches;   // a zealot feeding itself, nobody in its beam
+    std::set<std::pair<uint32_t, int32_t>> flats;
 };
 }  // namespace Dojo::Brc
 
