@@ -66,6 +66,8 @@ include = ["leeroy_voice*"]
 testpaths = ["tests"]
 tmp_path_retention_count = 3
 tmp_path_retention_policy = "failed"
+# a test stuck this long dumps every thread's stack (a CI hang names itself); above START_S
+faulthandler_timeout = 120
 addopts = ["-m", "not engines and not device and not windows and not gpu and not ollama and not live"]
 markers = [
   "engines: needs the model files under voice-data/models",
