@@ -71,6 +71,42 @@ std::string Format(nlohmann::json const& c)
     }
     return "unknown kind " + kind;
 }
+
+// Reads a client packet's bytes the way the core's handlers do: little-endian integers, a guid as its raw uint64, a
+// string up to its NUL. A read past the end marks the packet short, where the core's ByteBuffer would throw.
+struct Reader
+{
+    Bytes const& bytes;
+    std::size_t pos = 0;
+    bool overrun = false;
+
+    uint64_t Int(std::size_t size)
+    {
+        if (pos + size > bytes.size())
+        {
+            overrun = true;
+            pos = bytes.size();
+            return 0;
+        }
+        uint64_t value = 0;
+        for (std::size_t i = 0; i < size; ++i)
+            value |= uint64_t(bytes[pos + i]) << (8 * i);
+        pos += size;
+        return value;
+    }
+    std::string Str()
+    {
+        std::string value;
+        while (pos < bytes.size() && bytes[pos] != 0)
+            value.push_back(char(bytes[pos++]));
+        if (pos == bytes.size())
+            overrun = true;
+        else
+            ++pos;
+        return value;
+    }
+    bool Done() const { return !overrun && pos == bytes.size(); }
+};
 }  // namespace
 
 DOJO_TEST(FoundLinesMatchTheSharedFixture)
@@ -98,4 +134,92 @@ DOJO_TEST(FoundDecimalsFailClosed)
     CHECK_EQ(Decimal6(std::numeric_limits<double>::quiet_NaN()), std::string("invalid"));
     CHECK_EQ(Decimal6(std::numeric_limits<double>::infinity()), std::string("invalid"));
     CHECK_EQ(Decimal6(2e12), std::string("invalid"));
+}
+
+// Each packet the foundation's stimuli hand to the core, read back in its handler's order (core Handlers/): every field
+// where the handler reads it, and nothing left over or missing.
+DOJO_TEST(FoundPetitionBuyIsReadAsItsHandlerReadsIt)
+{
+    // HandlePetitionBuyOpcode: npc, uint32, uint64, name, string, 7 x uint32, uint16, 3 x uint32, 10 strings, the
+    // client's index, uint32.
+    Bytes const b = PetitionBuy(0xF1300012340000ABull, "Dojofoundtwo", 2);
+    Reader r{ b };
+    CHECK_EQ(r.Int(8), uint64_t(0xF1300012340000ABull));
+    CHECK_EQ(r.Int(4), uint64_t(0));
+    CHECK_EQ(r.Int(8), uint64_t(0));
+    CHECK_EQ(r.Str(), std::string("Dojofoundtwo"));
+    CHECK_EQ(r.Str(), std::string());
+    for (int i = 0; i < 7; ++i)
+        CHECK_EQ(r.Int(4), uint64_t(0));
+    CHECK_EQ(r.Int(2), uint64_t(0));
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ(r.Int(4), uint64_t(0));
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(r.Str(), std::string());
+    CHECK_EQ(r.Int(4), uint64_t(2));
+    CHECK_EQ(r.Int(4), uint64_t(0));
+    CHECK(r.Done());
+    CHECK_EQ(b.size(), std::size_t(94));
+    CHECK(Bytes(b.begin(), b.begin() + 8) == (Bytes{ 0xAB, 0, 0, 0x34, 0x12, 0, 0x30, 0xF1 }));
+}
+
+DOJO_TEST(FoundPetitionSignIsReadAsItsHandlerReadsIt)
+{
+    // HandlePetitionSignOpcode: the charter, uint8. A bot's queued signature is the same packet.
+    Bytes const b = PetitionSign(0x0102030405060708ull);
+    CHECK(b == (Bytes{ 8, 7, 6, 5, 4, 3, 2, 1, 0 }));
+    Reader r{ b };
+    CHECK_EQ(r.Int(8), uint64_t(0x0102030405060708ull));
+    CHECK_EQ(r.Int(1), uint64_t(0));
+    CHECK(r.Done());
+}
+
+DOJO_TEST(FoundOfferPetitionIsReadAsItsHandlerReadsIt)
+{
+    // HandleOfferPetitionOpcode: uint32 (not the charter's type), the charter, the player offered it.
+    Bytes const b = OfferPetition(0x0102030405060708ull, 0x1112131415161718ull);
+    Reader r{ b };
+    CHECK_EQ(r.Int(4), uint64_t(0));
+    CHECK_EQ(r.Int(8), uint64_t(0x0102030405060708ull));
+    CHECK_EQ(r.Int(8), uint64_t(0x1112131415161718ull));
+    CHECK(r.Done());
+    CHECK_EQ(b.size(), std::size_t(20));
+}
+
+DOJO_TEST(FoundArenaTurnInCarriesTheEmblem)
+{
+    // HandleTurnInPetitionOpcode: the charter; for an arena charter, once the charter item is destroyed, background,
+    // icon, icon colour, border and border colour. Without them the handler throws there.
+    Bytes const b = TurnInArenaPetition(0x0102030405060708ull);
+    CHECK(b == (Bytes{ 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }));
+    Reader r{ b };
+    CHECK_EQ(r.Int(8), uint64_t(0x0102030405060708ull));
+    for (int i = 0; i < 5; ++i)
+        CHECK_EQ(r.Int(4), uint64_t(0));
+    CHECK(r.Done());
+}
+
+DOJO_TEST(FoundArenaTeamInviteIsReadAsItsHandlerReadsIt)
+{
+    // HandleArenaTeamInviteOpcode: the team, the invited player's name.
+    Bytes const b = ArenaTeamInvite(0x01020304u, "Dojodpse");
+    Reader r{ b };
+    CHECK_EQ(r.Int(4), uint64_t(0x01020304u));
+    CHECK_EQ(r.Str(), std::string("Dojodpse"));
+    CHECK(r.Done());
+    CHECK(Bytes(b.begin(), b.begin() + 4) == (Bytes{ 4, 3, 2, 1 }));
+    CHECK_EQ(b.back(), uint8_t(0));
+}
+
+DOJO_TEST(FoundJoinArenaIsReadAsItsHandlerReadsIt)
+{
+    // HandleBattlemasterJoinArena: the battlemaster, the arena slot, as a group, rated.
+    Bytes const b = JoinArena(0x0102030405060708ull, 2);
+    CHECK(b == (Bytes{ 8, 7, 6, 5, 4, 3, 2, 1, 2, 0, 0 }));
+    Reader r{ b };
+    CHECK_EQ(r.Int(8), uint64_t(0x0102030405060708ull));
+    CHECK_EQ(r.Int(1), uint64_t(2));
+    CHECK_EQ(r.Int(1), uint64_t(0));
+    CHECK_EQ(r.Int(1), uint64_t(0));
+    CHECK(r.Done());
 }

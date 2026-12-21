@@ -131,34 +131,30 @@ public:
     }
 };
 
-// The way WorldSession::Update hands a logged-in client's packet over: the packet scripts, then the core's handler.
-void AsClient(WorldSession* session, WorldPacket packet)
+WorldPacket ClientPacket(uint16 opcode, F::Bytes const& bytes)
+{
+    WorldPacket packet(opcode, bytes.size());
+    if (!bytes.empty())
+        packet.append(bytes.data(), bytes.size());
+    return packet;
+}
+
+// The way WorldSession::Update hands a logged-in client's packet over: the packet scripts, then the core's handler,
+// whose read past the packet's end it catches rather than let it leave the world's update. False when it did.
+bool AsClient(WorldSession* session, WorldPacket packet)
 {
     auto const* handler = opcodeTable[static_cast<OpcodeClient>(packet.GetOpcode())];
-    if (handler && sScriptMgr->CanPacketReceive(session, packet))
+    if (!handler || !sScriptMgr->CanPacketReceive(session, packet))
+        return true;
+    try
+    {
         handler->Call(session, packet);
-}
-
-WorldPacket BuyPacket(ObjectGuid npc, std::string const& name, uint32 clientIndex)
-{
-    WorldPacket packet(CMSG_PETITION_BUY, 128);
-    packet << npc << uint32(0) << uint64(0) << name << std::string();
-    for (int i = 0; i < 7; ++i)
-        packet << uint32(0);
-    packet << uint16(0);
-    for (int i = 0; i < 3; ++i)
-        packet << uint32(0);
-    for (int i = 0; i < 10; ++i)
-        packet << std::string();
-    packet << clientIndex << uint32(0);
-    return packet;
-}
-
-WorldPacket SignPacket(ObjectGuid charter)
-{
-    WorldPacket packet(CMSG_PETITION_SIGN, 9);
-    packet << charter << uint8(0);
-    return packet;
+    }
+    catch (ByteBufferException const&)
+    {
+        return false;
+    }
+    return true;
 }
 
 uint32 Cap() { return sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL); }
@@ -258,6 +254,11 @@ struct Trial
     {
         lines.push_back(line);
         LOG_INFO("module.dojo", "{}", line);
+    }
+    void Client(WorldSession* session, uint16 opcode, F::Bytes const& bytes)
+    {
+        if (!AsClient(session, ClientPacket(opcode, bytes)))
+            notes.push_back("packet_parse");
     }
 
     std::string Start(std::string const& args)
@@ -511,9 +512,8 @@ struct Trial
             for (uint8 slot = 0; slot < 3; ++slot)
             {
                 uint8 const type = slot == 0 ? ARENA_TYPE_2v2 : slot == 1 ? ARENA_TYPE_3v3 : ARENA_TYPE_5v5;
-                WorldPacket join(CMSG_BATTLEMASTER_JOIN_ARENA, 11);
-                join << master->GetGUID() << slot << uint8(0) << uint8(0);
-                AsClient(p->GetSession(), join);
+                Client(p->GetSession(), CMSG_BATTLEMASTER_JOIN_ARENA,
+                    F::JoinArena(master->GetGUID().GetRawValue(), slot));
                 BattlegroundQueueTypeId const queueType = BattlegroundMgr::BGQueueTypeId(arenas->GetBgTypeID(), type);
                 BattlegroundQueue& queue = sBattlegroundMgr->GetBattlegroundQueue(queueType);
                 bool const queued = p->GetBattlegroundQueueIndex(queueType) < PLAYER_MAX_BATTLEGROUND_QUEUES;
@@ -586,13 +586,13 @@ struct Trial
         if (!npc) { Fail("charter_summon_refused"); return; }
 
         watch.Arm(h->GetSession());
-        AsClient(h->GetSession(), BuyPacket(npc->GetGUID(), kTeamName, 1));
+        Client(h->GetSession(), CMSG_PETITION_BUY, F::PetitionBuy(npc->GetGUID().GetRawValue(), kTeamName, 1));
         Petition const* a = sPetitionMgr->GetPetitionByOwnerWithType(h->GetGUID(), ARENA_TEAM_CHARTER_2v2_TYPE);
         charterA = a ? a->petitionGuid : ObjectGuid::Empty;
         Line(F::FormatCharter(F::CharterStep::Buy, false, h->GetLevel(), bool(charterA), watch.tooLow, Cap()));
         watch.Disarm();
         // The bot signs a second charter: signatures are kept by account, and every bot here shares one.
-        AsClient(h->GetSession(), BuyPacket(npc->GetGUID(), kSecondName, 2));
+        Client(h->GetSession(), CMSG_PETITION_BUY, F::PetitionBuy(npc->GetGUID().GetRawValue(), kSecondName, 2));
         Petition const* b = sPetitionMgr->GetPetitionByOwnerWithType(h->GetGUID(), ARENA_TEAM_CHARTER_3v3_TYPE);
         charterB = b ? b->petitionGuid : ObjectGuid::Empty;
         npc->DespawnOrUnsummon();
@@ -600,7 +600,7 @@ struct Trial
         if (charterA)
         {
             watch.Arm(x->GetSession());
-            AsClient(x->GetSession(), SignPacket(charterA));
+            Client(x->GetSession(), CMSG_PETITION_SIGN, F::PetitionSign(charterA.GetRawValue()));
             Signatures const* signs = sPetitionMgr->GetSignature(charterA);
             bool const signedA = signs && signs->signatureMap.count(x->GetGUID());
             Line(F::FormatCharter(F::CharterStep::Sign, false, x->GetLevel(), signedA, watch.tooLow, Cap()));
@@ -608,21 +608,16 @@ struct Trial
 
             // Her account has signed A already, so the signature her AI sends of its own is refused.
             watch.Arm(h->GetSession(), z->GetSession(), charterA.GetRawValue());
-            WorldPacket offer(CMSG_OFFER_PETITION, 20);
-            offer << uint32(0) << charterA << z->GetGUID();
-            AsClient(h->GetSession(), offer);
+            Client(h->GetSession(), CMSG_OFFER_PETITION,
+                F::OfferPetition(charterA.GetRawValue(), z->GetGUID().GetRawValue()));
             Line(F::FormatCharter(F::CharterStep::Offer, false, z->GetLevel(), watch.shown, watch.tooLow, Cap()));
             watch.Disarm();
 
-            WorldPacket turnIn(CMSG_TURN_IN_PETITION, 8);
-            turnIn << charterA;
-            AsClient(h->GetSession(), turnIn);
+            Client(h->GetSession(), CMSG_TURN_IN_PETITION, F::TurnInArenaPetition(charterA.GetRawValue()));
             if (uint32 const team = h->GetArenaTeamId(0))
             {
                 watch.Arm(h->GetSession());
-                WorldPacket invite(CMSG_ARENA_TEAM_INVITE, 4 + w->GetName().size() + 1);
-                invite << team << w->GetName();
-                AsClient(h->GetSession(), invite);
+                Client(h->GetSession(), CMSG_ARENA_TEAM_INVITE, F::ArenaTeamInvite(team, w->GetName()));
                 Line(F::FormatCharter(F::CharterStep::Invite, false, w->GetLevel(), w->GetArenaTeamIdInvited() == team,
                     watch.tooLow, Cap()));
                 watch.Disarm();
@@ -637,7 +632,7 @@ struct Trial
         if (low)
         {
             watch.Arm(v->GetSession());
-            AsClient(v->GetSession(), BuyPacket(low->GetGUID(), kLowName, 1));
+            Client(v->GetSession(), CMSG_PETITION_BUY, F::PetitionBuy(low->GetGUID().GetRawValue(), kLowName, 1));
             bool const owned = sPetitionMgr->GetPetitionByOwnerWithType(v->GetGUID(), ARENA_TEAM_CHARTER_2v2_TYPE) != nullptr;
             Line(F::FormatCharter(F::CharterStep::Buy, false, v->GetLevel(), owned, watch.tooLow, Cap()));
             watch.Disarm();
@@ -649,7 +644,9 @@ struct Trial
         if (!charterB) { notes.push_back("no_second_charter"); Phase("cleanup"); return; }
         auto* y = Member(1);
         watch.Arm(y->GetSession());
-        y->GetSession()->QueuePacket(new WorldPacket(SignPacket(charterB))); // run by playerbots, past 0091's scripts
+        // run by playerbots, past 0091's scripts
+        y->GetSession()->QueuePacket(
+            new WorldPacket(ClientPacket(CMSG_PETITION_SIGN, F::PetitionSign(charterB.GetRawValue()))));
         Phase("charter_bot");
     }
 

@@ -65,4 +65,83 @@ std::string FormatCharter(CharterStep step, bool bot, uint32_t level, bool effec
            " level=" + std::to_string(level) + " effect=" + (effect ? "1" : "0") + " too_low=" + (tooLow ? "1" : "0") +
            " cap=" + std::to_string(cap);
 }
+
+namespace
+{
+void Int(Bytes& out, uint64_t value, std::size_t size)
+{
+    for (std::size_t i = 0; i < size; ++i)
+        out.push_back(uint8_t(value >> (8 * i)));
+}
+
+void Str(Bytes& out, std::string const& value)
+{
+    out.insert(out.end(), value.begin(), value.end());
+    out.push_back(0);
+}
+}  // namespace
+
+Bytes PetitionBuy(uint64_t npc, std::string const& name, uint32_t clientIndex)
+{
+    Bytes out;
+    Int(out, npc, 8);
+    Int(out, 0, 4);
+    Int(out, 0, 8);
+    Str(out, name);
+    Str(out, std::string());
+    for (int i = 0; i < 7; ++i)
+        Int(out, 0, 4);
+    Int(out, 0, 2);
+    for (int i = 0; i < 3; ++i)
+        Int(out, 0, 4);
+    for (int i = 0; i < 10; ++i)
+        Str(out, std::string());
+    Int(out, clientIndex, 4);
+    Int(out, 0, 4);
+    return out;
+}
+
+Bytes PetitionSign(uint64_t charter)
+{
+    Bytes out;
+    Int(out, charter, 8);
+    Int(out, 0, 1);
+    return out;
+}
+
+Bytes OfferPetition(uint64_t charter, uint64_t player)
+{
+    Bytes out;
+    Int(out, 0, 4);
+    Int(out, charter, 8);
+    Int(out, player, 8);
+    return out;
+}
+
+Bytes TurnInArenaPetition(uint64_t charter)
+{
+    Bytes out;
+    Int(out, charter, 8);
+    for (int i = 0; i < 5; ++i)
+        Int(out, 0, 4);
+    return out;
+}
+
+Bytes ArenaTeamInvite(uint32_t team, std::string const& name)
+{
+    Bytes out;
+    Int(out, team, 4);
+    Str(out, name);
+    return out;
+}
+
+Bytes JoinArena(uint64_t battlemaster, uint8_t slot)
+{
+    Bytes out;
+    Int(out, battlemaster, 8);
+    Int(out, slot, 1);
+    Int(out, 0, 1);
+    Int(out, 0, 1);
+    return out;
+}
 }  // namespace Dojo::Found

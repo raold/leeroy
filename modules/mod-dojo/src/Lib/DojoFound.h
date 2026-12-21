@@ -53,6 +53,19 @@ std::string FormatArena(uint32_t level, uint32_t arenaType, bool queued, uint32_
 // packet is. level: the level the handler checks. cap: MaxPlayerLevel read right after the handler.
 enum class CharterStep : uint8_t { Buy, Sign, Offer, Invite };
 std::string FormatCharter(CharterStep step, bool bot, uint32_t level, bool effect, bool tooLow, uint32_t cap);
+
+// The client packets the stimuli hand to the core's handlers, as the bytes after the opcode, field for field in the
+// order each handler reads them (core Handlers/PetitionsHandler.cpp, ArenaTeamHandler.cpp, BattleGroundHandler.cpp):
+// integers little-endian, a guid as its raw uint64, a string with its NUL.
+using Bytes = std::vector<uint8_t>;
+Bytes PetitionBuy(uint64_t npc, std::string const& name, uint32_t clientIndex);
+Bytes PetitionSign(uint64_t charter);
+Bytes OfferPetition(uint64_t charter, uint64_t player);
+// An arena charter's turn-in, with the five emblem fields (all 0) the handler reads after it destroys the charter.
+Bytes TurnInArenaPetition(uint64_t charter);
+Bytes ArenaTeamInvite(uint32_t team, std::string const& name);
+// Alone and unrated.
+Bytes JoinArena(uint64_t battlemaster, uint8_t slot);
 }  // namespace Dojo::Found
 
 #endif
