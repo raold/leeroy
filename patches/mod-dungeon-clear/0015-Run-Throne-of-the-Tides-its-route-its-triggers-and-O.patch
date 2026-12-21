@@ -1,6 +1,6 @@
-From 811ae3e7956296a0346e4690e1f7ce86ffa87fae Mon Sep 17 00:00:00 2001
+From 4558a206ae9d15a9123691ae567ccb6f86d1c11e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 14:26:25 -0500
+Date: Mon, 21 Dec 2026 14:35:16 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
  Ozumat
 
@@ -36,19 +36,20 @@ triggers a bot never sends. This makes the clear run it end to end.
  mod-dungeon-clear.cmake                       |   2 +
  .../Data/DcNeverTargetRegistry.cpp            |  23 +
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/DungeonEventTables.h          | 211 +++++++
- .../Data/Events/ThroneOfTheTidesEvents.cpp    | 201 +++++++
+ .../Data/Events/DungeonEventTables.h          | 226 ++++++++
+ .../Data/Events/ThroneOfTheTidesEvents.cpp    | 214 ++++++++
  .../Data/FightInPlaceRegistry.cpp             |  19 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
  .../Overrides/ObjectiveHookRegistry.h         |   5 +
- .../Overrides/ThroneOfTheTidesDriver.cpp      | 136 +++++
+ .../Overrides/ThroneOfTheTidesDriver.cpp      | 146 +++++
+ src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   2 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
  t/TestThroneOfTheTides.cpp                    | 152 ++++++
  t/TestThroneOfTheTidesEvents.cpp              | 513 ++++++++++++++++++
- 15 files changed, 1275 insertions(+), 7 deletions(-)
+ 16 files changed, 1315 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -114,10 +115,10 @@ index e7ed557..c91f180 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 41572ba..47c6e53 100644
+index 41572ba..7d95d16 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-@@ -1925,6 +1925,212 @@ namespace DcUtgardePinnacle
+@@ -1925,6 +1925,227 @@ namespace DcUtgardePinnacle
  
  void RegisterUtgardePinnacleEvents(std::vector<DungeonEvent>& out);
  
@@ -257,16 +258,26 @@ index 41572ba..47c6e53 100644
 +    //
 +    // Door 4 opens on the fourth sentry's death. They stand 62-127yd apart, and
 +    // Unstable Corruptions respawn among them until it opens (never-targets:
-+    // fought only when they attack). The anchor is the sentry by the corruptions.
-+    // The kill step searches around the bot, which stands at the sentry it has
-+    // just killed, so its radius covers the farthest pair (the first sentry to
-+    // the last two, 121 and 127yd); 40925 has these four spawns and no other.
++    // fought only when they attack). The anchor is the sentry by the corruptions;
++    // 40925 has these four spawns and no other.
++    //
++    // A search around the bot reads a live sentry as dead once the bot is pulled,
++    // knocked back or chasing past the one it killed (the worst pair is 127yd
++    // apart), so the clear is judged around the anchor: the other three are 62,
++    // 73 and 77yd off it, 8.9yd above to 4.8yd below. ClearRadius trusts "none
++    // left" only from within 12yd of its centre and walks the bot back from
++    // anywhere else. Its candidates pass a strict path probe from the bot, so the
++    // kill step behind it, which has no probe, catches one the probe drops: it
++    // starts where the clear ends, 77 + 12yd from the farthest, and keeps the old
++    // 135yd for a bot knocked back while it fights.
 +    constexpr uint32 GO_DOOR_FOUR = 204341;
 +    constexpr float SENTRY_X = -296.35f;
 +    constexpr float SENTRY_Y = 949.97f;
 +    constexpr float SENTRY_Z = 236.45f;
 +    constexpr float SENTRY_ARRIVE = 8.0f;
-+    constexpr float SENTRY_RADIUS = 135.0f;  // the farthest pair, 127yd, plus the bot's reach
++    constexpr float SENTRY_CLEAR_RADIUS = 90.0f;  // 2D around the anchor; the farthest is 77yd
++    constexpr float SENTRY_ZBAND = 20.0f;
++    constexpr float SENTRY_RADIUS = 135.0f;       // the backstop, around the bot
 +    constexpr float DOOR_SEARCH = 150.0f;
 +
 +    // --- Neptulon and Ozumat -------------------------------------------------------
@@ -307,21 +318,26 @@ index 41572ba..47c6e53 100644
 +    constexpr uint32 HOOK_TOTT_DEFENSE_SYSTEM = 73;
 +
 +    // Hook 73's verdict, pure so it is tested without a world: done once the
-+    // progress reads 3 (the receipt of the use, which only moves forward), used
-+    // while the console can be, and waited on while it cannot: absent, or
-+    // unselectable until Naz'jar is dead.
++    // progress reads 3 (the receipt of the use, which only moves forward); waited
++    // on while the console is absent or carries NOT_SELECTABLE (the instance keeps
++    // it so until Naz'jar is dead); otherwise used, at most once per floor.
++    // `consoleFlags` are its raw GameObject flags, `sinceLastUseMs` the time since
++    // this bot last used it, or DEFENSE_NEVER_USED. The instance takes a use at
++    // once or not at all (it refuses 3 only while Naz'jar is not DONE), so a use
++    // after the first, UseAgain, means the last one did not take.
 +    enum class DefenseSystemAction : uint8 { Wait, Use, Done, UseAgain };
 +    constexpr uint32 DEFENSE_USE_FLOOR_MS = 2000;
 +    constexpr uint32 DEFENSE_NEVER_USED = 0xFFFFFFFFu;
-+    inline DefenseSystemAction DefenseSystemStep(uint32, bool, uint32, uint32)
-+    {
-+        return DefenseSystemAction::Wait;  // red: not written yet
-+    }
-+    inline DefenseSystemAction DefenseSystemStep(uint32 progress, bool consoleFound, bool selectable)
++    inline DefenseSystemAction DefenseSystemStep(uint32 progress, bool consoleFound, uint32 consoleFlags,
++                                                 uint32 sinceLastUseMs)
 +    {
 +        if (progress >= PROGRESS_DEFENSE_SYSTEM)
 +            return DefenseSystemAction::Done;
-+        return consoleFound && selectable ? DefenseSystemAction::Use : DefenseSystemAction::Wait;
++        if (!consoleFound || (consoleFlags & GO_FLAG_NOT_SELECTABLE))
++            return DefenseSystemAction::Wait;
++        if (sinceLastUseMs == DEFENSE_NEVER_USED)
++            return DefenseSystemAction::Use;
++        return sinceLastUseMs >= DEFENSE_USE_FLOOR_MS ? DefenseSystemAction::UseAgain : DefenseSystemAction::Wait;
 +    }
 +}
 +
@@ -330,7 +346,7 @@ index 41572ba..47c6e53 100644
  // --- Gundrak (map 604) ----------------------------------------------------
  // The numbers GundrakEvents.cpp authors and t/TestGundrak.cpp pins. Shared here
  // for the same reason DcDrakTharonKeep and DcVioletHold are: several of them are
-@@ -6242,6 +6448,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
+@@ -6242,6 +6463,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
  // spawn), skips Chess and Prince, and replaces Barnes and the Nightbane perch
  // with the event anchors that summon them. See KarazhanEvents.cpp.
  void RegisterKarazhanRoster(std::vector<BossRosterPatch>& t);
@@ -344,10 +360,10 @@ index 41572ba..47c6e53 100644
  // the derived roster is empty; see TrialOfTheCrusaderEvents.cpp.
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
 new file mode 100644
-index 0000000..ac014cc
+index 0000000..c020e97
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,214 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -448,15 +464,23 @@ index 0000000..ac014cc
 +                          .Timeout(ULTHOK_ARRIVAL_TIMEOUT_MS)
 +                      .Build());
 +
++    // Finished with Ghur'sha: a run resumed downstairs before her passes it with
++    // one `dc skip` (its anchor is the top of the shaft, out of reach from below).
 +    out.push_back(EventBuilder(MAP_ID, EVENT_ELEVATOR_DOWN, "Down the elevator")
 +                      .Anchored(ORDER_ELEVATOR_DOWN)
 +                      .TeleportParty(ELEVATOR_TOP_X, ELEVATOR_TOP_Y, ELEVATOR_TOP_Z,
 +                                     ELEVATOR_BOTTOM_X, ELEVATOR_BOTTOM_Y, ELEVATOR_BOTTOM_Z)
 +                      .Build());
 +
++    // Judged around the anchor, not the bot (DungeonEventTables.h), with the
++    // kill step behind it as the backstop for a sentry the clear's probe drops:
++    // BRC's Obsidius shape.
 +    out.push_back(EventBuilder(MAP_ID, EVENT_SENTRIES, "The Tainted Sentries")
 +                      .Anchored(ORDER_SENTRIES)
 +                      .Persistent()
++                      .ClearRadius(SENTRY_X, SENTRY_Y, SENTRY_Z, SENTRY_CLEAR_RADIUS, SENTRY_ZBAND)
++                          .OnlyEntries({ NPC_TAINTED_SENTRY })
++                          .Timeout(SENTRY_TIMEOUT_MS)
 +                      .KillCreatureEngage(NPC_TAINTED_SENTRY, /*count (doc; "any alive")*/ 4, SENTRY_RADIUS)
 +                          .Timeout(SENTRY_TIMEOUT_MS)
 +                      .WaitForGOState(GO_DOOR_FOUR, GO_STATE_ACTIVE, DOOR_TIMEOUT_MS, DOOR_SEARCH)
@@ -503,7 +527,12 @@ index 0000000..ac014cc
 +    // event is under way drops the rest of it (the gauntlet's six at progress
 +    // 2, the trigger that brings Ulthok at 3). Up the elevator
 +    // goes with Ulthok, not Naz'jar: a party back downstairs after a wipe rides
-+    // it again, and one already upstairs before Ulthok passes it with `dc skip`.
++    // it again. The receipts say what is finished, not which floor the party is
++    // on, and an elevator's anchor is out of reach from the floor it goes to: a
++    // run resumed upstairs between Naz'jar and Ulthok passes up the elevator with
++    // one `dc skip`, one resumed downstairs between Ulthok and Ghur'sha passes
++    // down the elevator with one, and one resumed upstairs before Naz'jar passes
++    // the first invaders and up the elevator with two.
 +    p.add = {
 +        DoneWith(MakeObjective(OBJ(1), /*encounterIndex*/ 0, MAP_ID, "The first invaders",
 +                               AT_FIRST_INVADERS_X, AT_FIRST_INVADERS_Y, AT_FIRST_INVADERS_Z,
@@ -619,10 +648,10 @@ index 0978b09..636fe83 100644
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
 new file mode 100644
-index 0000000..96b46cc
+index 0000000..54b2532
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,146 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -639,7 +668,9 @@ index 0000000..96b46cc
 +#include "WorldSession.h"
 +#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
 +#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcThrottle.h"
 +
 +// --- Throne of the Tides (map 643) — three area triggers and the console ----
 +//
@@ -723,8 +754,11 @@ index 0000000..96b46cc
 +    }
 +
 +    // The console is unselectable until Naz'jar is dead. Its use runs mod-leeroy's
-+    // gossip script, which sets the progress to 3; the hook is done on that.
-+    ObjectiveArriveResult UseDefenseSystem(Player* bot, AiObjectContext* /*context*/, DungeonBossInfo const& /*info*/)
++    // gossip script, which sets the progress to 3; the hook is done on that. One
++    // use per DEFENSE_USE_FLOOR_MS (DcThrottle::TottDefenseUse, cleared with the
++    // run): a use after the first means the instance did not take the last, and
++    // the hook says so with the progress and Naz'jar's state it read.
++    ObjectiveArriveResult UseDefenseSystem(Player* bot, AiObjectContext* context, DungeonBossInfo const& /*info*/)
 +    {
 +        InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
 +        if (!inst)
@@ -732,20 +766,25 @@ index 0000000..96b46cc
 +
 +        GameObject* console = bot->FindNearestGameObject(GO_DEFENSE_SYSTEM, DEFENSE_SEARCH);
 +        uint32 const progress = inst->GetData(DATA_EVENT_PROGRESS);
-+        switch (DefenseSystemStep(progress, console != nullptr,
-+                                  console && !console->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE)))
-+        {
-+            case DefenseSystemAction::Done:
-+                return ObjectiveArriveResult::Done;
-+            case DefenseSystemAction::Use:
-+                console->Use(bot);
-+                LOG_INFO("playerbots.dungeonclear", "[DC:{}] Throne of the Tides — defense system used, progress {}",
-+                         bot->GetName(), inst->GetData(DATA_EVENT_PROGRESS));
-+                return ObjectiveArriveResult::Running;
-+            case DefenseSystemAction::Wait:
-+            case DefenseSystemAction::UseAgain:
-+                break;
-+        }
++        DcRunState& run = DcRun::Of(context);
++        DcThrottleSlot const& lastUse = run.throttles[static_cast<std::size_t>(DcThrottle::TottDefenseUse)];
++        uint32 const since = lastUse.ms ? GetMSTimeDiffToNow(lastUse.ms) : DEFENSE_NEVER_USED;
++        uint32 const flags = console ? static_cast<uint32>(console->GetGameObjectFlags()) : 0u;
++
++        DefenseSystemAction const action = DefenseSystemStep(progress, console != nullptr, flags, since);
++        if (action == DefenseSystemAction::Done)
++            return ObjectiveArriveResult::Done;
++        if (action == DefenseSystemAction::Wait || run.Throttled(DcThrottle::TottDefenseUse, DEFENSE_USE_FLOOR_MS))
++            return ObjectiveArriveResult::Running;
++
++        if (action == DefenseSystemAction::UseAgain)
++            LOG_INFO("playerbots.dungeonclear",
++                     "[DC:{}] Throne of the Tides — the last use of the defense system did not take: progress {}, "
++                     "Naz'jar state {}; using it again",
++                     bot->GetName(), progress, static_cast<uint32>(inst->GetBossState(SLOT_NAZJAR)));
++        console->Use(bot);
++        LOG_INFO("playerbots.dungeonclear", "[DC:{}] Throne of the Tides — defense system used, progress {}",
++                 bot->GetName(), inst->GetData(DATA_EVENT_PROGRESS));
 +        return ObjectiveArriveResult::Running;
 +    }
 +}
@@ -759,6 +798,19 @@ index 0000000..96b46cc
 +    ObjectiveHookRegistry::AddHook(out, HOOK_TOTT_ULTHOK,         &BringUlthok);
 +    ObjectiveHookRegistry::AddHook(out, HOOK_TOTT_DEFENSE_SYSTEM, &UseDefenseSystem);
 +}
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
+index 06842e9..edfa86d 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
+@@ -125,6 +125,8 @@ enum class DcThrottle : uint8
+                          // takes 5s; a re-use mid-ritual is swallowed)
+     UbrsStadiumFire,     // floor between two forged AT 2026 fires (Rend's script
+                          // takes ~1s to read IN_PROGRESS)
++    TottDefenseUse,      // floor between two uses of Throne of the Tides' defense
++                         // system (hook 73); a second use means the first did not take
+ 
+     IccIntro,
+     IccIntroMissing,     // the once-per-run line when the captain or boss can't be resolved
 diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
 index 957b3b7..3fecb5f 100644
 --- a/src/TestRun/DcTestDungeonRegistry.cpp

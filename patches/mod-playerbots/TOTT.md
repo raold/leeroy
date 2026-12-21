@@ -82,6 +82,13 @@ it or at the box's bottom. The rows now stand on the floors of the dungeon's mov
 platform's top at z 262.4, the rim at z 797.2-798.0, the arrivals at z 796.8 and 262.3), and the
 bots follow them with no code change.
 
+A clear resumed mid-instance (dungeon-clear patch 0015, after `dc on` or a world restart) goes on
+from the instance's own boss states. They say what is finished, not which floor the party is on,
+and each elevator's anchor is out of reach from the floor it goes to: a clear resumed upstairs
+between Naz'jar and Ulthok passes up the elevator with one `dc skip`, one resumed downstairs
+between Ulthok and Ghur'sha passes down the elevator with one, and one resumed upstairs before
+Naz'jar passes the first invaders and up the elevator with two.
+
 ## Priorities and holds
 
 Magic under way at Ghur'sha `ACTION_EMERGENCY + 6`; hazard step `ACTION_EMERGENCY + 5`; Magma
