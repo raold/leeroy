@@ -14,6 +14,8 @@ LIB = REPO / "modules" / "mod-dojo" / "src" / "Lib" / "DojoTott.h"
 SCRIPTS = REPO / "modules" / "mod-leeroy" / "src" / "Dungeons" / "ThroneOfTheTides"
 POLICY = REPO / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyTottPolicy.h"
 STRATEGY = REPO / "patches" / "mod-playerbots"
+INSTANCE = SCRIPTS / "Instance.cpp"
+OBSERVER = REPO / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoTottObserver.cpp"
 
 # Each Id constant: the file it comes from and the name it has there.
 SOURCES = {
@@ -49,6 +51,12 @@ SOURCES = {
     "TidalSurge": ("Ozumat.cpp", "SPELL_TIDAL_SURGE_2"),
 }
 BOSS_DATA = ("DATA_LADY_NAZJAR", "DATA_COMMANDER_ULTHOK", "DATA_MINDBENDER_GHURSHA", "DATA_OZUMAT")
+# What the observer reads through the instance script by data (GetCreature, GetGameObject): the table Instance.cpp
+# registers it in and the Id of its entry. An entry not registered under its data reads as absent: C4 at 0%, door
+# shut.
+READ_BY_DATA = {"NeptulonData": ("creatureData", "Neptulon"), "ErunakData": ("creatureData", "Erunak"),
+                "OzumatData": ("creatureData", "Ozumat"), "DoorOneData": ("gameobjectData", "Door1"),
+                "DoorFourData": ("gameobjectData", "Door4")}
 
 
 def lib_ids() -> dict[str, int]:
@@ -67,6 +75,12 @@ def lib_flat_spells() -> tuple[int, ...]:
 def lib_bosses() -> tuple[str, ...]:
     found = re.search(r"enum class Boss : uint8_t\s*\{([^}]*)\}", LIB.read_text(encoding="utf-8"))
     return tuple(name.strip().lower() for name in found.group(1).split(",") if name.strip())
+
+
+def registered(table: str) -> set[tuple[str, str]]:
+    """Instance.cpp's ObjectData table as (entry, data) name pairs."""
+    found = re.search(rf"ObjectData const {table}\[\] =\s*\{{(.*?)\n\}};", INSTANCE.read_text(encoding="utf-8"), re.S)
+    return set(re.findall(r"\{\s*(\w+),\s*(\w+)\s*\}", found.group(1)))
 
 
 def source_text(where: str) -> str:
@@ -126,6 +140,20 @@ class TottIdsTest(unittest.TestCase):
         self.assertEqual(lib_bosses(), tott.BOSSES)
         header = source_text("ThroneOfTheTides.h")
         self.assertEqual([source_value(header, data) for data in BOSS_DATA], list(range(len(BOSS_DATA))))
+
+    def test_what_the_observer_reads_by_data_is_registered_under_it(self):
+        text = OBSERVER.read_text(encoding="utf-8")
+        read = {(m.group(1), m.group(2)) for m in re.finditer(r"Get(Creature|GameObject)\(Id::(\w+)\)", text)}
+        tables = {"Creature": "creatureData", "GameObject": "gameobjectData"}
+        self.assertEqual({(tables[kind], data) for kind, data in read},
+                         {(table, data) for data, (table, _) in READ_BY_DATA.items()})
+        for data, (table, entry) in READ_BY_DATA.items():
+            with self.subTest(data=data):
+                self.assertIn((SOURCES[entry][1], SOURCES[data][1]), registered(table))
+
+    def test_the_instance_s_encounter_names_are_the_judge_s(self):
+        found = re.search(r"BossNames = \{([^}]*)\};", INSTANCE.read_text(encoding="utf-8"))
+        self.assertEqual(tuple(re.findall(r'"(\w+)"', found.group(1))), tott.BOSSES)
 
 
 if __name__ == "__main__":

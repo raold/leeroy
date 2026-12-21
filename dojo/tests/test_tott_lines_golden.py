@@ -1,6 +1,7 @@
 """The Throne of the Tides observer's lines: modules/mod-dojo/tests/fixtures/tott_lines.jsonl, which the C++ tests
-format byte for byte (TestTott.cpp), read back through the judge's own parsers. The mech line also names its
-instance, which the runner pairs with the dc record and the judge does not read."""
+format byte for byte (TestTott.cpp), read back through the judge's own parsers. The open line starts a run's span
+and the mech line ends it; both name the instance, which the runner pairs with the dc record and the judge does not
+read."""
 
 import json
 import unittest
@@ -9,8 +10,9 @@ from pathlib import Path
 from leeroy_dojo.realm import gates, tott
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_lines.jsonl"
-TAGS = {"fight": ("dojo_tott_fight", tott.FIGHT), "neptulon": ("dojo_tott_neptulon", tott.NEPTULON),
-        "mech": ("dojo_tott_mech", tott.MECH), "flat": ("dojo_tott_flat", tott.FLAT)}
+TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FIGHT),
+        "neptulon": ("dojo_tott_neptulon", tott.NEPTULON), "mech": ("dojo_tott_mech", tott.MECH),
+        "flat": ("dojo_tott_flat", tott.FLAT)}
 
 
 def load_cases():
