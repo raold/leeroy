@@ -329,7 +329,7 @@ void Run::Died(Who who, uint64_t /*nowMs*/)
 }
 
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                          uint64_t nowMs)
+                                          uint64_t nowMs, uint32_t maxStacks)
 {
     std::vector<std::string> lines;
     if (spell == Id::Evolution)
@@ -341,6 +341,8 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
         }
         else if (who.entry == Id::Zealot)
         {
+            if (maxStacks > 0 && stacks >= maxStacks)
+                Evolved(who.guid);
             auto [it, fresh] = stretches.try_emplace(who.guid, Stretch{ nowMs, nowMs });
             Stretch& stretch = it->second;
             if (!fresh && (nowMs < stretch.last || nowMs - stretch.last >= StretchGapMs))
@@ -392,6 +394,16 @@ void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t n
     mech.Raise(MechId::FlickerMax10s, flicker.Max());
     if (kind == PlanKarsh && to == Plan::Stuck)
         mech.Add(MechId::TankReleased);
+}
+
+std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, uint32_t razArea, uint64_t nowMs)
+{
+    if (closed)
+        return {};
+    std::vector<std::string> lines = Tick(states, razArea, false, nowMs);
+    std::vector<std::string> const rest = Close(nowMs);
+    lines.insert(lines.end(), rest.begin(), rest.end());
+    return lines;
 }
 
 std::vector<std::string> Run::Close(uint64_t nowMs)

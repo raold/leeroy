@@ -416,6 +416,28 @@ DOJO_TEST(BrcRunClosesOnce)
     CHECK(run.Close(2000).empty());
 }
 
+DOJO_TEST(BrcRunReadsTheBossesOnceMoreAsThePartyLeaves)
+{
+    {
+        Run run(Instance);  // Corla died in the second before the last player left: a kill, not a lost pull
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.Interrupted(Id::Corla, Id::DarkCommand);
+        std::vector<std::string> const lines = run.Close(With(Boss::Corla, Done), 0, 30500);
+        CHECK_EQ(lines.size(), std::size_t(2));
+        CHECK(!lines.empty() && Fields(lines[0]).at("result") == "kill");
+        CHECK(!lines.empty() && Fields(lines.back()).at("dark_command_interrupts") == "1");
+        CHECK(run.Close(With(Boss::Corla, Done), 0, 31000).empty());
+    }
+    {
+        Run run(Instance);  // still fighting as the party left: lost, as before
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        std::vector<std::string> const lines = run.Close(With(Boss::Corla, InProgress), 0, 30500);
+        CHECK(!lines.empty() && Fields(lines[0]).at("result") == "wipe");
+    }
+}
+
 DOJO_TEST(BrcRunTakesTheChainFlagsFromRomoggsKillPull)
 {
     {
@@ -490,6 +512,20 @@ DOJO_TEST(BrcRunCountsEachEvolvedZealotOnce)
     run.Evolved(Z1);
     run.Evolved(Z2);
     CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("2"));
+}
+
+DOJO_TEST(BrcRunCountsAZealotEvolvedAtItsStackCap)
+{
+    Run run(Instance);
+    for (uint32_t stacks = 1; stacks <= 100; ++stacks)  // fed to 100 of 100: it evolves, whatever its corpse does after
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, stacks, {}, 400 * stacks, 100);
+    run.Evolved(Z1);  // the scan seeing it as 39987 afterwards is the same zealot
+    run.AuraApplied(Creature(Z2, Id::Zealot), Id::Evolution, 99, {}, 50000, 100);
+    run.AuraApplied(Creature(K, Id::Karsh), Id::Evolution, 100, {}, 50000, 100);    // a zealot's only
+    run.AuraApplied(Player(P1), Id::Evolution, 100, {}, 50000, 100);                 // a player is controlled instead
+    run.AuraApplied(Creature(C1, Id::Zealot), Id::Evolution, 100, {}, 50000, 0);     // no cap known
+    run.AuraApplied(Creature(C2, Id::Zealot), Id::SuperheatedArmour, 100, {}, 50000, 100);
+    CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("1"));
 }
 
 DOJO_TEST(BrcRunCountsEachMindControl)

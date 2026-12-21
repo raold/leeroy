@@ -260,16 +260,21 @@ public:
     void ChainUp(uint64_t chain);  // a Chains of Woe seen alive
     void Evolved(uint64_t zealot);  // an evolved zealot seen, alive or not
     void Died(Who who, uint64_t nowMs);  // a player's death stops no beam clock: dying is not back
-    // An aura applied or stacked (stacks: after it), with each aura effect's amount. A FLAT spell's first stack on a
-    // player gives a flat line for each amount not seen before; nothing else gives a line.
+    // An aura applied or stacked (stacks: after it), with each aura effect's amount and the spell's stack cap (0 when
+    // unknown). A FLAT spell's first stack on a player gives a flat line for each amount not seen before; nothing else
+    // gives a line. A zealot's Evolution reaching its cap evolves it (Corla's evolution script turns it into 39987 on
+    // that hit), so an evolution counts even when Corla's evade despawns it before the scan sees it.
     std::vector<std::string> AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                         uint64_t nowMs);
+                                         uint64_t nowMs, uint32_t maxStacks = 0);
     // expired: it ran out, rather than being taken (at death, at 100 stacks, by a dispel).
     void AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs);
     void PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs);
     // The party has gone: each pull still open is lost and every beam clock stops. Their fight lines, then the mech
     // line; nothing once closed.
     std::vector<std::string> Close(uint64_t nowMs);
+    // The same, with the bosses' states as the instance has them when its last player leaves: read once more first,
+    // so a boss dead in the second before is a kill rather than a lost pull.
+    std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, uint32_t razArea, uint64_t nowMs);
 
 private:
     struct Stretch
