@@ -1,0 +1,447 @@
+From ef9f0514f17131ff046bba660fbc8fad23330ef1 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:07:19 -0500
+Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
+ Ozumat
+
+Tests only, ahead of the code: Throne of the Tides (map 643), the second
+Cataclysm dungeon ported onto this 3.3.5 core, has no roster patch, no
+events, no test-run row and no gear tier yet.
+---
+ mod-dungeon-clear.cmake          |   2 +
+ t/TestThroneOfTheTides.cpp       | 152 +++++++++++++++++++
+ t/TestThroneOfTheTidesEvents.cpp | 250 +++++++++++++++++++++++++++++++
+ 3 files changed, 404 insertions(+)
+ create mode 100644 t/TestThroneOfTheTides.cpp
+ create mode 100644 t/TestThroneOfTheTidesEvents.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index e2d2d27..758e974 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -161,6 +161,8 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestTestGearTiers.cpp"
+             "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
++            "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
++            "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+             "${MOD_PATH}/t/TestTestRunRecord.cpp"
+             "${MOD_PATH}/t/TestTestRunSelect.cpp"
+             "${MOD_PATH}/t/TestWatchHop.cpp"
+diff --git a/t/TestThroneOfTheTides.cpp b/t/TestThroneOfTheTides.cpp
+new file mode 100644
+index 0000000..1566e02
+--- /dev/null
++++ b/t/TestThroneOfTheTides.cpp
+@@ -0,0 +1,152 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <cmath>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
++#include "TestRun/DcTestDungeonRegistry.h"
++#include "TestRun/DcTestGearTiers.h"
++
++// Throne of the Tides (map 643), the second Cataclysm dungeon ported to this 3.3.5 core, after Blackrock Caverns.
++namespace
++{
++    constexpr std::uint32_t TOTT = 643;
++
++    std::vector<std::uint32_t> Ilvls(std::vector<DcTestGearTiers::Choice> const& choices)
++    {
++        std::vector<std::uint32_t> out;
++        for (DcTestGearTiers::Choice const& c : choices)
++            out.push_back(c.ilvl);
++        return out;
++    }
++
++    BossRosterPatch const* TottPatch()
++    {
++        for (BossRosterPatch const& p : BossRosterRegistry::AllPatches())
++            if (p.mapId == TOTT)
++                return &p;
++        return nullptr;
++    }
++
++    DungeonBossInfo const* Added(BossRosterPatch const& patch, std::uint32_t entry)
++    {
++        for (DungeonBossInfo const& b : patch.add)
++            if (b.entry == entry)
++                return &b;
++        return nullptr;
++    }
++}
++
++TEST(ThroneOfTheTides, RunsFromItsPortal)
++{
++    DcTestDungeonRegistry::Row const* row = DcTestDungeonRegistry::Find("tott");
++    ASSERT_NE(row, nullptr) << "no .dc test row for Throne of the Tides";
++    EXPECT_EQ(row->mapId, TOTT);
++    EXPECT_EQ(row->recommendedLevel, 82u);
++    // Where the portal in Abyssal Depths puts a player.
++    EXPECT_LT(std::hypot(row->x + 601.151f, row->y - 809.526f), 1.0f);
++    EXPECT_LT(std::fabs(row->z - 244.809f), 1.0f);
++}
++
++TEST(ThroneOfTheTides, GearIsNotClassic)
++{
++    using namespace DcTestGearTiers;
++    EXPECT_EQ(ExpansionOf(TOTT), Expansion::Cata);
++
++    std::vector<Choice> const leveling = Ladder(TOTT, 82);
++    ASSERT_EQ(leveling.size(), 3u);
++    EXPECT_EQ(leveling[1].ilvl, 272u);
++
++    // Its normal mode drops the same blues as Blackrock Caverns'.
++    std::vector<Choice> const capped = Ladder(TOTT, 85);
++    EXPECT_EQ(Ilvls(capped), (std::vector<std::uint32_t>{ 245, 264, 308 }));
++    ASSERT_FALSE(capped.empty());
++    EXPECT_NE(capped.back().label.find("Throne of the Tides"), std::string::npos);
++}
++
++TEST(ThroneOfTheTides, StalkersAreNeverTargets)
++{
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40597));  // Geyser, Naz'jar's
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 48983));  // Geyser, her room's
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40784));  // Dark Fissure, Ulthok's
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40861));  // Mind Fog, Ghur'sha's: selectable and hostile
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 21252));  // Earth Shard, a world trigger in Erunak's faction
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40923));  // Unstable Corruption: respawns until door 4 opens
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40792));  // Neptulon
++
++    // Erunak is the fight until Ghur'sha lets him go, and friendly after it.
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40825));
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40788));  // Ghur'sha
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40925));  // the Tainted Sentries open door 4
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40586));  // Naz'jar
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 40765));  // Ulthok
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(TOTT, 44566));  // Ozumat
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 40597));
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(571, 21252));
++}
++
++TEST(ThroneOfTheTides, BossesFightWhereTheyStand)
++{
++    // Naz'jar returns to the middle of her throne room for each shield phase, and her three adds jump to spots around
++    // it.
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, 191.8f, 802.4f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, 191.5f, 802.7f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, 208.8f, 802.2f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, 191.5f, 784.6f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, 191.8f, 820.0f));
++    // Ulthok lands in the middle of his room, and both its doors close on his fight.
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, 51.99f, 802.68f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, 51.56f, 802.72f));
++    // Neptulon must live through Ozumat's adds: his platform, the sappers' landing spots and the combat trigger.
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, -146.87f, 981.53f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, -168.2f, 963.3f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, -125.3f, 1004.5f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, -166.1f, 1005.4f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(TOTT, -153.33f, 982.81f));
++
++    // Still pulled as before: the pack at Naz'jar's door, the packs in Ulthok's room, the doors and the defense system
++    // either side of it, the Tainted Sentries and door 4, Erunak (nothing in his fight depends on where it is
++    // fought), the Faceless Watchers at door 3, the entrance, and other maps.
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 136.5f, 806.0f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 136.6f, 801.8f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 33.4f, 801.8f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 36.0f, 794.1f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 36.6f, 810.3f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 65.4f, 817.2f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 66.1f, 815.2f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 75.0f, 810.8f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, -9.41f, 802.37f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 108.32f, 802.37f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, 118.45f, 798.99f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, -228.29f, 977.41f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, -296.35f, 949.97f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, -211.61f, 981.86f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, -164.46f, 636.03f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, -224.6f, 634.0f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(TOTT, -601.151f, 809.526f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(0, 191.8f, 802.4f));
++}
++
++// Ozumat never dies: the blow that would kill him ends the encounter, and the script credits it (encounter 1047, bit
++// 3). His anchor completes on that bit, so a run counts him with no death and no corpse.
++TEST(ThroneOfTheTides, OzumatCountsWhenDoneWithoutDying)
++{
++    BossRosterPatch const* patch = TottPatch();
++    ASSERT_NE(patch, nullptr) << "no roster patch for Throne of the Tides";
++    DungeonBossInfo const* ozumat = Added(*patch, 44566);
++    ASSERT_NE(ozumat, nullptr) << "Ozumat has no spawn row, so only the patch can put him on the roster";
++    EXPECT_EQ(ozumat->kind, DungeonAnchorKind::Boss);
++    EXPECT_EQ(ozumat->encounterIndex, 3u);
++    EXPECT_EQ(ozumat->inheritCompletionFrom, 0u);
++    EXPECT_EQ(ozumat->doneBossStateIndex, -1);
++}
+diff --git a/t/TestThroneOfTheTidesEvents.cpp b/t/TestThroneOfTheTidesEvents.cpp
+new file mode 100644
+index 0000000..f48b6e5
+--- /dev/null
++++ b/t/TestThroneOfTheTidesEvents.cpp
+@@ -0,0 +1,250 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
++
++// Throne of the Tides (643). The derivation finds two of its four bosses, Naz'jar (bit 0) and Ghur'sha (bit 2): Ulthok
++// and Ozumat have no spawn row, as the script summons both. Four of its steps are area triggers, which a bot never
++// sends, and two are the elevator, which teleports a player who steps on it.
++namespace
++{
++    constexpr std::uint32_t TOTT = 643;
++
++    DungeonBossInfo Derived(std::uint32_t entry, std::uint32_t bit, float x, float y, float z)
++    {
++        DungeonBossInfo b;
++        b.entry = entry;
++        b.encounterIndex = bit;
++        b.mapId = TOTT;
++        b.x = x;
++        b.y = y;
++        b.z = z;
++        b.kind = DungeonAnchorKind::Boss;
++        return b;
++    }
++
++    std::vector<DungeonBossInfo> Route()
++    {
++        for (BossRosterPatch const& p : BossRosterRegistry::AllPatches())
++            if (p.mapId == TOTT)
++                return BossRosterRegistry::ApplyPatch(p, { Derived(40586, 0, 191.81f, 802.43f, 807.72f),
++                                                           Derived(40788, 2, -161.46f, 635.93f, 286.45f) });
++        return {};
++    }
++
++    DungeonEvent const* EventOf(DungeonBossInfo const& anchor)
++    {
++        return anchor.kind == DungeonAnchorKind::Objective ? DungeonEventRegistry::Find(TOTT, anchor.eventId)
++                                                           : nullptr;
++    }
++
++    std::vector<EventStep>::const_iterator StepOf(DungeonEvent const& ev, EventStepKind kind,
++                                                 std::uint32_t entry = 0)
++    {
++        return std::find_if(ev.steps.begin(), ev.steps.end(), [kind, entry](EventStep const& s)
++                            { return s.kind == kind && (!entry || s.creatureEntry == entry || s.goEntry == entry); });
++    }
++
++    std::uint32_t HookOf(DungeonEvent const& ev)
++    {
++        auto const step = StepOf(ev, EventStepKind::Custom);
++        return step == ev.steps.end() ? 0 : step->hookId;
++    }
++
++    float Dist3d(float ax, float ay, float az, float bx, float by, float bz)
++    {
++        return std::sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by) + (az - bz) * (az - bz));
++    }
++
++    // A forged area trigger counts only from inside its volume, and the step that walks the bot there is done
++    // anywhere within its radius.
++    void ExpectWalksIntoSphere(DungeonEvent const& ev, float x, float y, float z, float radius)
++    {
++        auto const walk = StepOf(ev, EventStepKind::MoveTo);
++        ASSERT_NE(walk, ev.steps.end()) << ev.name << ": nothing walks the bot to the trigger";
++        EXPECT_GT(walk->radius, 0.0f) << ev.name;
++        EXPECT_LT(Dist3d(walk->x, walk->y, walk->z, x, y, z) + walk->radius, radius) << ev.name;
++
++        auto const forge = StepOf(ev, EventStepKind::Custom);
++        ASSERT_NE(forge, ev.steps.end()) << ev.name << ": nothing sends the trigger";
++        EXPECT_GT(forge, walk) << ev.name << ": the trigger is sent before the bot is inside it";
++        EXPECT_TRUE(ObjectiveHookRegistry::Has(forge->hookId)) << ev.name;
++    }
++
++    // The elevator's two ends, where the client patch's teleports put a player (provisional until the maps exist).
++    constexpr float BOTTOM_X = -227.3f, BOTTOM_Y = 806.2f, BOTTOM_Z = 253.7f;
++    constexpr float TOP_X = -160.0f, TOP_Y = 802.0f, TOP_Z = 796.5f;
++
++    void ExpectRides(DungeonEvent const& ev, float fromX, float fromY, float fromZ, float toX, float toY, float toZ)
++    {
++        auto const ride = StepOf(ev, EventStepKind::TeleportParty);
++        ASSERT_NE(ride, ev.steps.end()) << ev.name;
++        EXPECT_LT(Dist3d(ride->x, ride->y, ride->z, fromX, fromY, fromZ), 2.0f) << ev.name;
++        EXPECT_LT(Dist3d(ride->landX, ride->landY, ride->landZ, toX, toY, toZ), 2.0f) << ev.name;
++    }
++}
++
++// The clear, in order: the first invaders, up the elevator, Naz'jar's gauntlet, Naz'jar, the defense system that
++// brings Ulthok, Ulthok, down the elevator, Ghur'sha (Erunak first), the Tainted Sentries and door 4, Ozumat.
++TEST(ThroneOfTheTidesEvents, RouteOrder)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u) << "no roster patch for Throne of the Tides, or not seven anchors in it";
++
++    // The picker moves to the lowest key above the one just finished, so every anchor needs its own.
++    for (std::size_t i = 1; i < route.size(); ++i)
++        EXPECT_LT(BossOrderKey(route[i - 1]), BossOrderKey(route[i])) << "anchor " << i;
++
++    std::vector<std::size_t> const bosses = { 3, 5, 7, 9 };
++    std::vector<std::uint32_t> const entries = { 40586, 40765, 40788, 44566 };
++    for (std::size_t i = 0; i < route.size(); ++i)
++    {
++        auto const at = std::find(bosses.begin(), bosses.end(), i);
++        if (at == bosses.end())
++        {
++            EXPECT_EQ(route[i].kind, DungeonAnchorKind::Objective) << "anchor " << i;
++            EXPECT_NE(EventOf(route[i]), nullptr) << "anchor " << i << " runs no event";
++            continue;
++        }
++        std::size_t const n = static_cast<std::size_t>(at - bosses.begin());
++        EXPECT_EQ(route[i].kind, DungeonAnchorKind::Boss) << "anchor " << i;
++        EXPECT_EQ(route[i].entry, entries[n]) << "anchor " << i;
++        EXPECT_EQ(route[i].encounterIndex, n) << "anchor " << i;  // the encounter bits are the route's order
++    }
++
++    // Ulthok waits for the party where he comes back after a wipe, on his room's floor.
++    EXPECT_LT(Dist3d(route[5].x, route[5].y, route[5].z, 51.5573f, 802.717f, 805.7309f), 2.0f);
++}
++
++TEST(ThroneOfTheTidesEvents, AreaTriggersAreSentFromInsideThem)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u);
++
++    DungeonEvent const* invaders = EventOf(route[0]);
++    ASSERT_NE(invaders, nullptr);
++    ExpectWalksIntoSphere(*invaders, -463.24f, 804.91f, 250.28f, 20.0f);  // 5806
++    EXPECT_FALSE(invaders->required) << "the first invaders are worth the experience, not the run";
++
++    DungeonEvent const* gauntlet = EventOf(route[2]);
++    ASSERT_NE(gauntlet, nullptr);
++    ExpectWalksIntoSphere(*gauntlet, -148.64f, 802.24f, 796.47f, 20.0f);  // 5834
++
++    // 5873 is a box 7.6 yd deep across the hall between Ulthok's room and the defense system.
++    DungeonEvent const* defense = EventOf(route[4]);
++    ASSERT_NE(defense, nullptr);
++    auto const click = StepOf(*defense, EventStepKind::UseGameObject, 203199);
++    ASSERT_NE(click, defense->steps.end()) << "the defense system is never used";
++    // Used once: the instance makes it unselectable at once, so a click resumed after it would wait forever.
++    EXPECT_EQ(click->skipIfDataId, 4);      // the instance's event progress
++    EXPECT_EQ(click->skipIfDataValue, 3u);  // the defense system is on
++    auto const walk = StepOf(*defense, EventStepKind::MoveTo);
++    ASSERT_NE(walk, defense->steps.end());
++    EXPECT_GT(walk, click) << "Ulthok answers the trigger only once the defense system is on";
++    EXPECT_GT(walk->radius, 0.0f);
++    EXPECT_LT(std::fabs(walk->x - 99.62f) + walk->radius, 3.81f);
++    EXPECT_LT(std::fabs(walk->y - 803.47f) + walk->radius, 17.33f);
++    EXPECT_LT(std::fabs(walk->z - 807.6f) + walk->radius, 36.95f);
++    auto const forge = StepOf(*defense, EventStepKind::Custom);
++    ASSERT_NE(forge, defense->steps.end());
++    EXPECT_GT(forge, walk);
++    EXPECT_TRUE(ObjectiveHookRegistry::Has(forge->hookId));
++
++    // Three different hooks: each waits for its own step of the instance's progress.
++    EXPECT_NE(HookOf(*invaders), HookOf(*gauntlet));
++    EXPECT_NE(HookOf(*gauntlet), HookOf(*defense));
++    EXPECT_NE(HookOf(*invaders), HookOf(*defense));
++}
++
++TEST(ThroneOfTheTidesEvents, TheElevatorRunsBothWays)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u);
++    DungeonEvent const* up = EventOf(route[1]);
++    DungeonEvent const* down = EventOf(route[6]);
++    ASSERT_NE(up, nullptr);
++    ASSERT_NE(down, nullptr);
++    ExpectRides(*up, BOTTOM_X, BOTTOM_Y, BOTTOM_Z, TOP_X, TOP_Y, TOP_Z);
++    ExpectRides(*down, TOP_X, TOP_Y, TOP_Z, BOTTOM_X, BOTTOM_Y, BOTTOM_Z);
++}
++
++// Naz'jar swims off once her six invaders are dead; they land 12 to 81 yd from the trigger's centre.
++TEST(ThroneOfTheTidesEvents, TheGauntletEndsWithItsSix)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u);
++    DungeonEvent const* gauntlet = EventOf(route[2]);
++    ASSERT_NE(gauntlet, nullptr);
++    EXPECT_TRUE(gauntlet->persistent) << "the gauntlet spans combat gaps";
++    auto const walk = StepOf(*gauntlet, EventStepKind::MoveTo);
++    ASSERT_NE(walk, gauntlet->steps.end());
++    float const farthest = Dist3d(-148.64f, 802.24f, 796.47f, -68.0035f, 805.835f, 796.846f);
++    for (std::uint32_t entry : { 41139u, 40584u })  // Naz'jar Spiritmender, Naz'jar Invader
++    {
++        auto const kill = StepOf(*gauntlet, EventStepKind::KillCreature, entry);
++        ASSERT_NE(kill, gauntlet->steps.end()) << entry;
++        EXPECT_TRUE(kill->engage) << entry;
++        EXPECT_GT(kill, StepOf(*gauntlet, EventStepKind::Custom)) << entry << ": killed before they are summoned";
++        EXPECT_GE(kill->radius, farthest + walk->radius) << entry;
++    }
++}
++
++// Door 4 opens on the fourth Tainted Sentry's death. They stand 62 to 77 yd apart, and nothing else on the map has
++// their entry.
++TEST(ThroneOfTheTidesEvents, TheSentriesOpenTheLastDoor)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u);
++    DungeonBossInfo const& anchor = route[8];
++    DungeonEvent const* sentries = EventOf(anchor);
++    ASSERT_NE(sentries, nullptr);
++    EXPECT_TRUE(sentries->persistent);
++    EXPECT_GT(anchor.arriveRadius, 0.0f);
++    auto const kill = StepOf(*sentries, EventStepKind::KillCreature, 40925);
++    ASSERT_NE(kill, sentries->steps.end());
++    EXPECT_TRUE(kill->engage);
++    float const spots[][3] = { { -310.1f, 889.73f, 245.39f },
++                               { -228.29f, 977.41f, 231.7f },
++                               { -228.25f, 985.95f, 231.66f },
++                               { -296.35f, 949.97f, 236.45f } };
++    for (auto const& s : spots)
++        EXPECT_GE(kill->radius, Dist3d(anchor.x, anchor.y, anchor.z, s[0], s[1], s[2]) + anchor.arriveRadius);
++
++    auto const door = StepOf(*sentries, EventStepKind::WaitForGameObjectState, 204341);
++    ASSERT_NE(door, sentries->steps.end());
++    EXPECT_GT(door, kill);
++    EXPECT_EQ(door->wantState, 0u);  // GO_STATE_ACTIVE: open
++}
++
++// Neptulon's gossip starts Ozumat, who is summoned about 99 s later. A repeatable event is never latched, so the boss
++// anchor after it waits for him as a boss still to be summoned instead of stalling on "not spawned", and a party that
++// wipes can start him again when the gossip comes back.
++TEST(ThroneOfTheTidesEvents, NeptulonStartsOzumat)
++{
++    DungeonEvent const* start = nullptr;
++    for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
++        if (ev.mapId == TOTT && ev.panelGatesBossEntry == 44566)
++            start = &ev;
++    ASSERT_NE(start, nullptr) << "nothing starts Ozumat";
++    EXPECT_EQ(start->activation, EventActivation::Conditional);
++    EXPECT_TRUE(static_cast<bool>(start->condition));
++    EXPECT_TRUE(start->repeatable);
++    EXPECT_FALSE(start->drivesInCombat);
++    ASSERT_EQ(start->steps.size(), 1u);
++    EXPECT_EQ(start->steps[0].kind, EventStepKind::Gossip);
++    EXPECT_EQ(start->steps[0].creatureEntry, 40792u);
++    EXPECT_EQ(start->steps[0].gossipOption, 0);
++}
+-- 
+2.56.0.windows.2
+
