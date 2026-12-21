@@ -4,8 +4,10 @@ The native stimulus (modules/mod-dojo/src/Runtime/DojoBrcStimulus.cpp, `dojo brc
 alone in a fresh normal instance of map 645, mod-leeroy off (its Blackrock Caverns scripts are registered whatever its
 switch says): S1 wipe, S3 a quick kill of each boss, S4 the puppy, then S2's restart-prep, which leaves the fixture
 saved in an instance with Obsidius' wardens dead. The worldserver is restarted, and S2's restart takes the fixture back
-into that instance. G8, G9 and C8 are judged from their lines (brc.stimulus_gates); G10 is S5's clear at level 81 in
-the sets, whose xp lines brc.xp_lines takes from the runs. The report is always written."""
+into that instance. Before each boot the live realm must read 0 players (presence.owner_offline), and each session's
+native logs are kept in their own directory before the next boot overwrites them. G8, G9 and C8 are judged from their
+lines (brc.stimulus_gates); G10 is S5's clear at level 81 in the sets, whose xp lines brc.xp_lines takes from the runs.
+The report is always written."""
 
 import json
 import time
@@ -13,7 +15,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
-from . import brc, conf, mysql, offline, raids, world
+from . import brc, conf, mysql, offline, presence, raids, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -23,6 +25,7 @@ LEEROY_OVERLAY = "brc-foundation-stim"  # the overlay that turns mod-leeroy on f
 BEFORE_RESTART = (("wipe", None),) + tuple(("quickkill", b) for b in brc.BOSSES) + (("puppy", None),
                                                                                       ("restart-prep", None))
 GATES = ("G8", "G9", "C8")
+SESSIONS = ("before-restart", "after-restart")  # each boot's directory for its native logs
 STIMULUS_DEADLINE_S = 300  # the native stimulus's own 180 s, then its cleanup and the far teleport home
 ABORT_WAIT_S = 60
 
@@ -93,8 +96,12 @@ def run_stimulus(client, name, arg, out, cases, log=print):
 
 
 def prepared_instance(case):
-    """The instance restart-prep left the fixture saved in."""
-    instance = ((case.get("observation") or {}).get("facts") or {}).get("instance")
+    """The instance restart-prep left the fixture saved in. A restart-prep that failed reports the instance it entered,
+    but its cleanup unbound the fixture from it."""
+    observed = case.get("observation") or {}
+    if observed.get("failure"):
+        raise world.WorldError(f"restart-prep failed ({observed['failure']}): no instance to restart into")
+    instance = (observed.get("facts") or {}).get("instance")
     if type(instance) is not int or instance <= 0:
         raise world.WorldError("restart-prep: no instance to restart into")
     return instance
@@ -129,6 +136,12 @@ def leeroy_refusal(layout):
     return None
 
 
+def owner_offline(layout, log):
+    """Each boot of the dojo's realm waits for a live realm with nobody on it, as the A/B wrappers' do."""
+    if stopped := presence.owner_offline(layout, log, label="BRC stimuli"):
+        raise world.WorldError(f"the live realm stops the BRC stimuli before a boot: {stopped}")
+
+
 def run(layout, log=print):
     why = leeroy_refusal(layout)
     if why:
@@ -138,6 +151,7 @@ def run(layout, log=print):
     configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
     if not configured.get("offline_acceptance"):
         raise LayoutError("the BRC stimuli require the OfflineAcceptance build (its human fixture)")
+    owner_offline(layout, log)
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     source = raids.provenance(layout)
@@ -146,19 +160,33 @@ def run(layout, log=print):
     out.mkdir(parents=True, exist_ok=False)
     report = dict(kind="dojo-brc-stim", format=1, ok=False, source=source, preflight=preflight,
                   overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
+                  native_logs={},
                   scope="S1-S4: G8, G9 and C8; G10 comes from S5's clear at level 81 in the sets (brc.xp_lines)")
-    started_at = None
+    booted = []  # (session, boot time) of each boot whose native logs are not kept yet
+
+    def boot(session):
+        booted.append((session, time.time()))
+        world.start(layout, log=log)
+
+    def keep_logs():
+        # A worldserver rewrites Server.log when it boots: each session's logs go to their own directory first.
+        while booted:
+            session, started_at = booted.pop(0)
+            (out / session).mkdir(exist_ok=True)
+            report["native_logs"][session] = offline.retain_runtime_logs(layout, out / session, started_at)
+
     try:
         prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
         report["fixture"] = prepared
-        started_at = time.time()
-        world.start(layout, log=log)
+        boot(SESSIONS[0])
         with world.ra(layout) as client:
             for name, arg in BEFORE_RESTART:
                 case = run_stimulus(client, name, arg, out, report["stimuli"], log)
         instance = prepared_instance(case)
         world.stop(layout, log=log)
-        world.start(layout, log=log)
+        keep_logs()
+        owner_offline(layout, log)
+        boot(SESSIONS[1])
         with world.ra(layout) as client:
             run_stimulus(client, "restart", instance, out, report["stimuli"], log)
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
@@ -172,7 +200,7 @@ def run(layout, log=print):
             report["shutdown_error"] = f"{type(error).__name__}: {error}"
         if report["stopped"]:
             try:
-                report["native_logs"] = offline.retain_runtime_logs(layout, out, started_at)
+                keep_logs()
             except Exception as error:
                 report["logs_error"] = f"{type(error).__name__}: {error}"
         try:

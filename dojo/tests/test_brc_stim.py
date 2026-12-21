@@ -101,6 +101,7 @@ class RunTest(unittest.TestCase):
         self.running = False
         self.native = FakeNative()
         self.calls = []
+        self.live = []  # the live realm's answers to each presence check, in order; None (empty) once they run out
         patches = dict(
             running=patch.object(brc_stim.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(brc_stim.world, "preflight", return_value={"ok": True}),
@@ -109,7 +110,8 @@ class RunTest(unittest.TestCase):
             prov=patch.object(brc_stim.raids, "provenance", return_value=dict(revisions={})),
             accounts=patch.object(brc_stim.offline, "_fixture_accounts"),
             fixture=patch.object(brc_stim.offline, "prepare_fixture", side_effect=self.prepare),
-            logs=patch.object(brc_stim.offline, "retain_runtime_logs", return_value={}),
+            logs=patch.object(brc_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
+            presence=patch.object(brc_stim.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(brc_stim.world, "start", side_effect=self.start),
             stop=patch.object(brc_stim.world, "stop", side_effect=self.stop),
             ra=patch.object(brc_stim.world, "ra", side_effect=self.ra),
@@ -124,6 +126,15 @@ class RunTest(unittest.TestCase):
     def start(self, layout, log=print):
         self.calls.append(("start",))
         self.running = True
+
+    def presence(self, layout, log=print, label="A/B"):
+        self.calls.append(("presence", self.running))
+        return self.live.pop(0) if self.live else None
+
+    def keep_logs(self, layout, out, started_at):
+        self.calls.append(("logs", Path(out).name, self.running, started_at))
+        self.assertTrue(Path(out).is_dir())
+        return {"Server.log": Path(out).name}
 
     def stop(self, layout, log=print):
         self.calls.append(("stop", len(self.native.sent)))
@@ -163,10 +174,11 @@ class RunTest(unittest.TestCase):
     def test_the_world_restarts_between_restart_prep_and_restart(self):
         self.report()
         kinds = [c[0] for c in self.calls]
-        self.assertEqual(kinds, ["prepare", "start", "ra", "stop", "start", "ra", "stop"])
+        self.assertEqual(kinds, ["presence", "prepare", "start", "ra", "stop", "logs",
+                                 "presence", "start", "ra", "stop", "logs"])
         prep = next(i for i, t in enumerate(self.native.sent) if t.startswith("dojo brc start restart-prep "))
         restart = next(i for i, t in enumerate(self.native.sent) if t.startswith("dojo brc start restart "))
-        stopped_at = self.calls[3][1]
+        stopped_at = self.calls[4][1]
         self.assertLess(prep, stopped_at)
         self.assertLessEqual(stopped_at, restart)
 
@@ -200,6 +212,49 @@ class RunTest(unittest.TestCase):
             brc_stim.run(self.layout, log=lambda _: None)
         self.assertEqual(self.calls, [])
 
+    def test_a_gate_that_fails_fails_the_run(self):
+        self.native = FakeNative(lines=LINES | {"wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=0"]})
+        report = self.report()
+        self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}, {"G8": "fail", "G9": "pass", "C8": "pass"})
+        self.assertFalse(report["ok"])
+        self.assertNotIn("error", report)
+        self.assertEqual(len(report["stimuli"]), 9)
+
+    def test_the_live_realm_is_asked_before_each_boot_and_a_player_there_stops_it(self):
+        self.report()
+        self.assertEqual([c for c in self.calls if c[0] == "presence"], [("presence", False), ("presence", False)])
+        boots = [i for i, c in enumerate(self.calls) if c[0] == "start"]
+        self.assertEqual([self.calls[i - 1][0] for i in boots], ["prepare", "presence"])
+
+        self.calls.clear()
+        self.live = ["owner online"]
+        with self.assertRaises(brc_stim.world.WorldError):
+            brc_stim.run(self.layout, log=lambda _: None)
+        self.assertEqual([c[0] for c in self.calls], ["presence"])  # refused before any change
+
+        self.calls.clear()
+        self.native = FakeNative()
+        self.live = [None, "owner online"]
+        report = self.report()
+        self.assertIn("owner online", report["error"])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+        self.assertEqual([s[0] for s in self.starts()][-1], "restart-prep")
+        self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G8"], "no data")
+        self.assertTrue(report["stopped"])
+        self.assertEqual(list(report["native_logs"]), ["before-restart"])
+
+    def test_each_session_keeps_its_own_native_logs_before_the_next_boot(self):
+        report = self.report()
+        logs = [c for c in self.calls if c[0] == "logs"]
+        self.assertEqual([(c[1], c[2]) for c in logs], [("before-restart", False), ("after-restart", False)])
+        first_logs, second_boot = self.calls.index(logs[0]), [c[0] for c in self.calls].index("start", 3)
+        self.assertLess(first_logs, second_boot)  # the second boot overwrites Server.log
+        self.assertLessEqual(logs[0][3], logs[1][3])
+        self.assertEqual(report["native_logs"], {"before-restart": {"Server.log": "before-restart"},
+                                                 "after-restart": {"Server.log": "after-restart"}})
+        for name in ("before-restart", "after-restart"):
+            self.assertTrue((Path(report["out"]) / name).is_dir())
+
     def test_a_stimulus_that_fails_in_world_is_kept_and_the_others_still_run(self):
         self.native = FakeNative(fail={"quickkill corla": "quickkill_no_pull"})
         report = self.report()
@@ -207,6 +262,15 @@ class RunTest(unittest.TestCase):
         self.assertEqual(len(report["stimuli"]), 9)
         self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G9"], "no data")
         self.assertNotIn("error", report)
+
+    def test_a_restart_prep_that_failed_is_never_restarted_into(self):
+        self.native = FakeNative(fail={"restart-prep": "prep_unclean"})  # its facts still name instance 41
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("prep_unclean", report["error"])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+        self.assertEqual([s[0] for s in self.starts()][-1], "restart-prep")
+        self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G8"], "no data")
 
     def test_a_restart_prep_without_its_instance_stops_before_the_restart(self):
         for facts in ({}, {"restart-prep": {"instance": 0}}, {"restart-prep": {"instance": "41"}}):
