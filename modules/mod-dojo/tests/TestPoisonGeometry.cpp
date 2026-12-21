@@ -247,16 +247,17 @@ DOJO_TEST(the_party_starts_in_a_row_on_the_floor_west_of_the_trench_and_he_stand
         CHECK(LaneYards(LedgeStop.x, LedgeStop.y, LaneHeads[lane], LaneEnds[lane]) >= 70.f);
 }
 
+// The clamps the dojo's navmesh gives for LedgeStarts toward LedgeOwner (a raycast as the core's, 2026-12-20).
+static constexpr std::array<WalkPoint, 9> LedgeClamps{{{3113.30f, -3162.31f, 293.71f}, {3114.30f, -3162.09f, 293.71f},
+    {3115.31f, -3161.89f, 293.71f}, {3116.35f, -3161.70f, 293.71f}, {3117.39f, -3161.50f, 293.71f},
+    {3118.46f, -3161.30f, 293.71f}, {3119.54f, -3161.10f, 293.71f}, {3120.64f, -3160.89f, 293.71f},
+    {3121.75f, -3160.68f, 293.71f}}};
+
 DOJO_TEST(a_clamp_is_kept_only_in_reach_of_a_lane_and_off_every_walk)
 {
-    // The clamps the dojo's navmesh gives for LedgeStarts toward LedgeOwner (a raycast as the core's, 2026-12-20): 9.5
-    // to 18 yards from lane 1's walk, so its slimes engage the filter's moving leg (20 yards) and none blows up on a
-    // member (1.5 yards; the blast is 5).
-    std::array<WalkPoint, 9> const clamps{{{3113.30f, -3162.31f, 293.71f}, {3114.30f, -3162.09f, 293.71f},
-        {3115.31f, -3161.89f, 293.71f}, {3116.35f, -3161.70f, 293.71f}, {3117.39f, -3161.50f, 293.71f},
-        {3118.46f, -3161.30f, 293.71f}, {3119.54f, -3161.10f, 293.71f}, {3120.64f, -3160.89f, 293.71f},
-        {3121.75f, -3160.68f, 293.71f}}};
-    for (WalkPoint const& c : clamps)
+    // 9.5 to 18 yards from lane 1's walk, so its slimes engage the filter's moving leg (20 yards) and none blows up
+    // on a member (1.5 yards; the blast is 5).
+    for (WalkPoint const& c : LedgeClamps)
         CHECK(LedgeClampOk(c.x, c.y));
     CHECK(!LedgeClampOk(3112.f, -3175.f));   // no lane within 20 yards: no moving leg, no hold to measure
     CHECK(!LedgeClampOk(3126.f, -3157.f));   // 4.3 yards from lane 1's end
@@ -265,6 +266,82 @@ DOJO_TEST(a_clamp_is_kept_only_in_reach_of_a_lane_and_off_every_walk)
     float const ux = (LaneEnds[0].x - LaneHeads[0].x) / 37.74f, uy = (LaneEnds[0].y - LaneHeads[0].y) / 37.74f;
     CHECK(LedgeClampOk(LaneEnds[0].x + 7.2f * ux, LaneEnds[0].y + 7.2f * uy));
     CHECK(!LedgeClampOk(LaneEnds[0].x + 6.8f * ux, LaneEnds[0].y + 6.8f * uy));
+}
+
+// A point `along` yards down lane `lane`'s walk from its head, `off` yards to its right.
+static WalkPoint OnLane(std::size_t lane, float along, float off = 0.f)
+{
+    float const length = LaneLength(lane);
+    float const ux = (LaneEnds[lane].x - LaneHeads[lane].x) / length;
+    float const uy = (LaneEnds[lane].y - LaneHeads[lane].y) / length;
+    return {LaneHeads[lane].x + ux * along - uy * off, LaneHeads[lane].y + uy * along + ux * off, 0.f};
+}
+
+DOJO_TEST(a_point_is_read_as_yards_down_a_lane_s_walk_and_yards_off_it)
+{
+    CHECK(std::fabs(LaneLength(0) - 37.74f) < 0.05f);
+    LaneSpot const head = LaneAt(LaneHeads[0].x, LaneHeads[0].y, 0);
+    CHECK(std::fabs(head.along) < 0.01f && head.off < 0.01f);
+    LaneSpot const end = LaneAt(LaneEnds[0].x, LaneEnds[0].y, 0);
+    CHECK(std::fabs(end.along - LaneLength(0)) < 0.01f && end.off < 0.01f);
+    WalkPoint const aside = OnLane(0, 12.f, 4.f);
+    LaneSpot const spot = LaneAt(aside.x, aside.y, 0);
+    CHECK(std::fabs(spot.along - 12.f) < 0.01f && std::fabs(spot.off - 4.f) < 0.01f);
+    WalkPoint const other = OnLane(0, 12.f, -4.f);
+    CHECK(std::fabs(LaneAt(other.x, other.y, 0).off - 4.f) < 0.01f);     // either side
+    WalkPoint const behind = OnLane(0, -5.f);
+    CHECK(std::fabs(LaneAt(behind.x, behind.y, 0).along + 5.f) < 0.01f); // before its head, unclamped
+}
+
+DOJO_TEST(a_slime_s_lane_is_the_walk_it_stands_on)
+{
+    for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
+    {
+        for (float along : {0.f, 10.f, LaneLength(lane)})
+        {
+            WalkPoint const at = OnLane(lane, along, 2.5f);
+            CHECK(SlimeLane(at.x, at.y) == int(lane));
+        }
+        WalkPoint const off = OnLane(lane, 10.f, SlimeLaneOffYards + 0.5f);
+        CHECK(SlimeLane(off.x, off.y) == -1);
+        WalkPoint const past = OnLane(lane, LaneLength(lane) + SlimeLaneOffYards + 0.5f);
+        CHECK(SlimeLane(past.x, past.y) == -1);
+    }
+    for (WalkPoint const& c : LedgeClamps)
+        CHECK(SlimeLane(c.x, c.y) == -1);
+}
+
+DOJO_TEST(the_lead_is_set_down_once_a_slime_walks_lane_1_into_the_clamps_reach)
+{
+    // A fresh instance's spawner sends its first slimes 5 s after it loads and they walk 2.5 yards a second, so a lead
+    // begun after the setup's 3 s met no slime near the clamps (2026-12-20: 21 to 25 yards). The party is set down
+    // while a slime walks lane 1 between LedgeSlimeFromYards and LedgeSlimeToYards from its head.
+    static_assert(LedgeSlimeFromYards < LedgeSlimeToYards);
+    auto const reached = [](float along)
+    {
+        WalkPoint const slime = OnLane(0, along);
+        std::size_t count = 0;
+        for (WalkPoint const& c : LedgeClamps)
+            count += std::hypot(slime.x - c.x, slime.y - c.y) <= LedgeLaneReachYards ? 1 : 0;
+        return count;
+    };
+    // From the window's start it is within the moving leg's 20 yards of at least 7 of the 9 clamps, by its end of every
+    // one, and it still has a second and a half of its walk left there.
+    CHECK(reached(LedgeSlimeFromYards) >= 7);
+    CHECK(reached(LedgeSlimeToYards) == LedgeClamps.size());
+    CHECK((LaneLength(0) - LedgeSlimeToYards) / 2.5f >= 1.5f);
+    float const middle = (LedgeSlimeFromYards + LedgeSlimeToYards) / 2.f;
+    for (float along : {LedgeSlimeFromYards + 0.05f, middle, LedgeSlimeToYards - 0.05f})
+    {
+        WalkPoint const due = OnLane(0, along, 2.f);
+        CHECK(LedgeSlimeDue(due.x, due.y));
+    }
+    WalkPoint const early = OnLane(0, LedgeSlimeFromYards - 0.5f), late = OnLane(0, LedgeSlimeToYards + 0.5f),
+        aside = OnLane(0, LedgeSlimeFromYards + 1.f, SlimeLaneOffYards + 0.5f);
+    CHECK(!LedgeSlimeDue(early.x, early.y) && !LedgeSlimeDue(late.x, late.y) && !LedgeSlimeDue(aside.x, aside.y));
+    // Only lane 1's slimes: the same stretch of lane 2 is out of every clamp's reach.
+    WalkPoint const lane2 = OnLane(1, middle);
+    CHECK(!LedgeSlimeDue(lane2.x, lane2.y));
 }
 
 DOJO_TEST(a_hold_runs_from_its_first_still_tick_and_any_move_or_busy_tick_ends_it)

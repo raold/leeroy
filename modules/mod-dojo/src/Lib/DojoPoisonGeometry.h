@@ -244,6 +244,39 @@ inline float LaneYards(float x, float y, WalkPoint head, WalkPoint end)
     t = std::clamp(t, 0.f, 1.f);
     return std::hypot(x - (head.x + vx * t), y - (head.y + vy * t));
 }
+// A lane's walk, head to end, in yards.
+inline float LaneLength(std::size_t lane)
+{
+    return std::hypot(LaneEnds[lane].x - LaneHeads[lane].x, LaneEnds[lane].y - LaneHeads[lane].y);
+}
+// Where a point lies by lane `lane`'s walk: yards down it from its head (before the head or past the end as they fall)
+// and yards off its line, on either side.
+struct LaneSpot
+{
+    float along = 0.f, off = 0.f;
+};
+inline LaneSpot LaneAt(float x, float y, std::size_t lane)
+{
+    WalkPoint const& head = LaneHeads[lane];
+    float const length = LaneLength(lane);
+    float const ux = (LaneEnds[lane].x - head.x) / length, uy = (LaneEnds[lane].y - head.y) / length;
+    float const dx = x - head.x, dy = y - head.y;
+    return {dx * ux + dy * uy, std::fabs(dx * uy - dy * ux)};
+}
+// A slime walks the lane it stands on: within SlimeLaneOffYards of its line, from its head to its end (that much
+// beyond either too). -1: on none.
+inline constexpr float SlimeLaneOffYards = 3.f;
+inline int SlimeLane(float x, float y)
+{
+    for (std::size_t lane = 0; lane < LaneHeads.size(); ++lane)
+    {
+        LaneSpot const spot = LaneAt(x, y, lane);
+        if (spot.off <= SlimeLaneOffYards && spot.along >= -SlimeLaneOffYards
+            && spot.along <= LaneLength(lane) + SlimeLaneOffYards)
+            return int(lane);
+    }
+    return -1;
+}
 
 // The `lead-cross` case (DojoPoison.cpp): the owner leads his addN party (stock follow under him, no clear) while his
 // party stands against the hall's ledge, as live on 2026-12-19, when the hazard filter held it there while the slimes
@@ -277,6 +310,18 @@ inline bool LedgeClampOk(float x, float y)
         reached = reached || yards < LedgeLaneReachYards;
     }
     return reached;
+}
+// The lead is set down with the lanes running, as live's party stood there. A fresh instance's spawner sends its first
+// slime down each lane 5 s after it loads, one every 5 s after, and each walks 2.5 yards a second to its lane's end (15
+// s for lane 1), so a lead begun at once met none near the clamps (2026-12-20: the nearest 21 to 25 yards from every
+// member, and the moving leg never engaged). The fixture waits for a slime walking lane 1 between LedgeSlimeFromYards
+// and LedgeSlimeToYards from its head, where it lies within the moving leg's 20 yards of at least 7 of the 9 clamps and
+// comes within them of all 9 (the ones farthest from lane 1's end come in last), with the next slime 12.5 yards behind.
+inline constexpr float LedgeSlimeFromYards = 30.f, LedgeSlimeToYards = 33.f;
+inline bool LedgeSlimeDue(float x, float y)
+{
+    LaneSpot const spot = LaneAt(x, y, 0);
+    return spot.off <= SlimeLaneOffYards && spot.along >= LedgeSlimeFromYards && spot.along <= LedgeSlimeToYards;
 }
 // The hazard leg's first candidate lies this far toward the goal (kHazardMovingLegYards). A member whose straight
 // raycast that far toward its own follow spot is cut short stands against the ledge, where the filter held it before

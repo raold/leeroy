@@ -31,9 +31,12 @@ starts never moved); the humanizer A/B (`humanizer-ab --case poison-follow`) rea
 hall's ledge while slimes walked: the spot pickers had clamped the bots onto it, and the navmesh cut every straight leg
 toward him. Here the members take his addN habits with no clear. He stands across the trench east of the lanes' ends,
 and each member stands where the core's own clamp (CheckCollisionAndGetValidCoords) from its start on the hall's floor
-toward him stops, against the trench's ledge, with lane 1's slimes within 20 yards. He stands there LEAD_STAND_MS, then
-walks to (3050, -3136); the walk round to him goes through the trench's south end. He is unattackable, so no slime blows
-up on him. It passes with:
+toward him stops, against the trench's ledge, with lane 1's slimes within 20 yards. The party is set down only once a
+slime walks lane 1 between LEDGE_SLIME_FROM_YARDS and LEDGE_SLIME_TO_YARDS from its head, within the moving leg's 20
+yards of the clamps (a fresh instance's lanes start 5 s after it loads, and a lead begun at once met no slime near the
+clamps); none in time fails the run (`lead_slime_not_seen`). He stands there LEAD_STAND_MS, then walks to (3050, -3136);
+the walk round to him goes through the trench's south end. He is unattackable, so no slime blows up on him. It passes
+with:
 - no hit and no death;
 - no member held for more than 3 s in a row: standing still while stock follow wanted it to move, as the fixture sees
   it, and mod-leeroy's own `living_poison_routes hold_max_ms` when the build logs it;
@@ -87,11 +90,15 @@ FOLLOW_STILL_SHARE = 0.02
 LEAD_MIN_LEDGE = 5
 # He stands across the trench this long before he walks (DojoPoisonGeometry.h, LeadStandMs).
 LEAD_STAND_MS = 10000
-# Each member's track of the lead: one sample a second for its first 15 s (DojoPoison.cpp, LeadTrackMs), the
+# Each member's track of the lead: one sample a second for the whole lead (DojoPoison.cpp, LeadTrackMs), the
 # fixture's own view of the member at that tick (where it stands, its spline and where it goes, its motion type,
-# FollowBusy's bits and stock follow's test). For reading what moved or held the party, never for the verdict.
-LEAD_TRACK_MS = 15000
+# FollowBusy's bits and stock follow's test, the nearest living slime in yards and its lane 1-3, 0 on none, and the
+# living slimes within the moving leg's 20 yards). For reading what moved or held the party, never for the verdict.
+LEAD_TRACK_MS = 110000
 LEAD_TRACK_EVERY_MS = 1000
+# The party is set down while a slime walks lane 1 this far from its head (DojoPoisonGeometry.h, LedgeSlimeFromYards).
+LEDGE_SLIME_FROM_YARDS = 30.0
+LEDGE_SLIME_TO_YARDS = 33.0
 LEAD_HOLD_LIMIT_MS = 3000
 LEAD_NEAR_YARDS = 10.0
 LEAD_NEAR_WITHIN_MS = 15000
@@ -519,6 +526,14 @@ def lead_track_valid(track):
         if dest is not None and (not isinstance(dest, list) or len(dest) != 2
                                  or any(type(v) not in (int, float) for v in dest)):
             return False
+        slime, lane, near = sample.get("slime"), sample.get("lane"), sample.get("slimes_near")
+        if slime is not None and (type(slime) not in (int, float) or slime < 0):
+            return False
+        if type(lane) is not int or not 0 <= lane <= 3 or type(near) is not int or near < 0:
+            return False
+        # A lane or a slime within 20 yards only with a nearest slime.
+        if slime is None and (lane or near):
+            return False
     return True
 
 
@@ -532,6 +547,16 @@ def lead_valid(lead):
         return False
     if (lead["hold_limit_ms"] != LEAD_HOLD_LIMIT_MS or lead["near_within_ms"] != LEAD_NEAR_WITHIN_MS
             or type(lead.get("near_yards")) not in (int, float) or lead["near_yards"] != LEAD_NEAR_YARDS):
+        return False
+    # The wait for the lanes: when it set the party down (-1: never), the slime's yards down lane 1 then, the most
+    # living slimes it saw at once, and its window, which must be the verdict's.
+    if (type(lead.get("slime_wait_ms")) is not int or lead["slime_wait_ms"] < -1
+            or type(lead.get("slime_along")) not in (int, float) or type(lead.get("slimes_seen")) is not int
+            or lead["slimes_seen"] < 0 or lead.get("slime_from_yards") != LEDGE_SLIME_FROM_YARDS
+            or lead.get("slime_to_yards") != LEDGE_SLIME_TO_YARDS):
+        return False
+    if lead["set_out"] and (lead["slime_wait_ms"] < 0 or lead["slimes_seen"] < 1
+                            or not LEDGE_SLIME_FROM_YARDS <= lead["slime_along"] <= LEDGE_SLIME_TO_YARDS):
         return False
     members = lead.get("members")
     if not isinstance(members, list) or len(members) != 9:
@@ -568,7 +593,9 @@ def lead_summary(lead):
     """The lead-cross case's readout: when he walked, his stop and walks, the ledge count, the longest hold and the
     members over the limit, when each member came near him after his stop (never: -1), and how long in the lead the
     navmesh cut short the leg toward a member's follow spot while stock follow wanted it on (`cut_ms`, each member's
-    and their sum), and each member's track of the lead's first 15 s."""
+    and their sum), the wait for the lanes (when it set the party down, the slime's yards down lane 1 then, the most
+    slimes seen at once) and the members a living slime was within 20 yards of in their first sample of the lead, and
+    each member's track of the lead."""
     members = sorted(lead["members"], key=lambda m: m["slot"])
     near = [m["near_ms"] for m in members]
     return dict(walk_ms=lead["walk_ms"], stop_ms=lead["stop_ms"], moves=lead["moves"], ledge_members=lead["ledge_members"],
@@ -577,6 +604,8 @@ def lead_summary(lead):
                 near_max_ms=max(near) if min(near) >= 0 else None,
                 not_near=sum(1 for n in near if n < 0 or n > LEAD_NEAR_WITHIN_MS),
                 cut_ms=sum(m["cut_ms"] for m in members), cut_members=sum(1 for m in members if m["cut_ms"]),
+                slime_wait_ms=lead["slime_wait_ms"], slime_along=lead["slime_along"], slimes_seen=lead["slimes_seen"],
+                slime_reach_members=sum(1 for m in members if m["track"] and m["track"][0]["slimes_near"] > 0),
                 members=[dict(slot=m["slot"], ledge=m["ledge"], hold_max_ms=m["hold_max_ms"], hold_at=m["hold_at"],
                               near_ms=m["near_ms"], cut_ms=m["cut_ms"], track=m["track"]) for m in members])
 

@@ -1281,9 +1281,12 @@ OLDER_ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_reject
 
 
 def lead_track():
-    """A member's first two samples in the lead: at rest on its clamp while follow wants it on, then a walk round."""
-    return [dict(ms=50, at=[3113.3, -3162.3], spline=False, dest=None, motion=0, busy=0, away=True),
-            dict(ms=1050, at=[3112.1, -3163.0], spline=True, dest=[3097.0, -3173.0], motion=8, busy=0, away=True)]
+    """A member's first two samples in the lead: at rest on its clamp while follow wants it on with a lane 1 slime 14
+    yards off, then a walk round with it 16 yards off."""
+    return [dict(ms=50, at=[3113.3, -3162.3], spline=False, dest=None, motion=0, busy=0, away=True, slime=14.2, lane=1,
+                 slimes_near=1),
+            dict(ms=1050, at=[3112.1, -3163.0], spline=True, dest=[3097.0, -3173.0], motion=8, busy=0, away=True,
+                 slime=16.0, lane=1, slimes_near=1)]
 
 
 def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
@@ -1292,13 +1295,15 @@ def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
 
 
 def lead_block(members=None, **changes):
-    """The native lead block of a clean run: the lead began with every member clamped against the trench's ledge and
-    him across it, he stood there 10 s, walked once to his stop, and every member stood near him 4 s after it, none
-    held longer than 0.9 s; in the lead, the navmesh cut short the leg toward a member's follow spot while stock
-    follow wanted it on for 0.6 s of each member's lead."""
+    """The native lead block of a clean run: the party was set down 14.5 s into the wait for the lanes, with a lane 1
+    slime 31.2 yards down its walk and 6 slimes seen at once; the lead began with every member clamped against the
+    trench's ledge and him across it, he stood there 10 s, walked once to his stop, and every member stood near him 4 s
+    after it, none held longer than 0.9 s; in the lead, the navmesh cut short the leg toward a member's follow spot
+    while stock follow wanted it on for 0.6 s of each member's lead."""
     members = members if members is not None else [lead_member(i) for i in range(9)]
     block = dict(set_out=True, stop_ms=21000, moves=1, walk_ms=10000, ledge_members=sum(m["ledge"] for m in members),
                  stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
+                 slime_wait_ms=14500, slime_along=31.2, slimes_seen=6, slime_from_yards=30.0, slime_to_yards=33.0,
                  members=members)
     block.update(changes)
     return block
@@ -1324,8 +1329,16 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((summary["ledge_members"], summary["hold_max_ms"], summary["held_over_limit"],
                           summary["near_max_ms"], summary["not_near"], summary["cut_ms"], summary["cut_members"]),
                          (9, 900, 0, 4000, 0, 5400, 9))
-        # Each member's track of the lead's first 15 s reaches the report as the fixture took it.
+        # Each member's track of the lead reaches the report as the fixture took it, with the wait for the lanes and
+        # the members a slime was within the moving leg's 20 yards of when the lead began.
         self.assertEqual([m["track"] for m in summary["members"]], [lead_track()] * 9)
+        self.assertEqual((summary["slime_wait_ms"], summary["slime_along"], summary["slimes_seen"],
+                          summary["slime_reach_members"]), (14500, 31.2, 6, 9))
+        members = [lead_member(i) for i in range(9)]
+        for m in members[:3]:
+            m["track"][0].update(slime=24.0, slimes_near=0)
+        members[3]["track"][0].update(slime=None, lane=0, slimes_near=0)
+        self.assertEqual(poison.lead_summary(lead_block(members))["slime_reach_members"], 5)
         self.assertEqual(result["measured"]["routes"], dict(
             routes_windows=1, hold_max_ms=1800, rejected_types=4, path_rejected=12, waits=6, held_refused=0,
             held_shut=4, held_threat=2, yielded=30, yielded_shut=6, ray_skipped=55))
@@ -1432,10 +1445,26 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b.pop("walk_ms"),
                 lambda b: b["members"][7].pop("track"),
                 lambda b: b["members"][7].update(track={}),
-                # 17 samples, one a second from 0 to 16 s: more than the track's 16
-                lambda b: b["members"][7].update(track=[dict(lead_track()[0], ms=1000 * k) for k in range(17)]),
+                # 112 samples, one a second from 0 to 111 s: more than the track's 111
+                lambda b: b["members"][7].update(track=[dict(lead_track()[0], ms=1000 * k) for k in range(112)]),
                 lambda b: b["members"][8]["track"][1].update(ms=50),        # not after the sample before
-                lambda b: b["members"][8]["track"][1].update(ms=16001),     # past the track's window
+                lambda b: b["members"][8]["track"][1].update(ms=111001),    # past the track's window
+                lambda b: b["members"][8]["track"][0].update(slime="near"),
+                lambda b: b["members"][8]["track"][0].update(slime=-1.0),
+                lambda b: b["members"][8]["track"][0].update(lane=4),       # three lanes
+                lambda b: b["members"][8]["track"][0].update(lane=1.0),
+                lambda b: b["members"][8]["track"][0].update(slimes_near=-1),
+                lambda b: b["members"][8]["track"][0].pop("slimes_near"),
+                lambda b: b["members"][8]["track"][0].update(slime=None),   # a slime within 20 yards, none nearest
+                lambda b: b["members"][8]["track"][0].update(slime=None, slimes_near=0),  # a lane with no slime
+                lambda b: b.update(slime_from_yards=29.0),                  # the native window drifted
+                lambda b: b.update(slime_to_yards=34.0),
+                lambda b: b.update(slime_wait_ms=-1),                       # set down with no wait for the lanes
+                lambda b: b.update(slime_wait_ms=14500.0),
+                lambda b: b.update(slime_along=29.9),                       # set down for a slime out of the window
+                lambda b: b.update(slime_along="31"),
+                lambda b: b.update(slimes_seen=0),                          # set down for a slime it never saw
+                lambda b: b.pop("slime_along"),
                 lambda b: b["members"][8]["track"][0].update(ms=50.0),
                 lambda b: b["members"][8]["track"][1].update(dest=None),    # a spline with no destination
                 lambda b: b["members"][8]["track"][0].update(dest=[3100.0, -3170.0]),  # a destination, no spline
@@ -1464,21 +1493,30 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"], none["rejected_types"]),
                          (0, None, None, None))
 
-    def test_the_native_lead_block_tracks_each_member_each_second_of_the_lead_s_first_15_s(self):
+    def test_the_native_lead_block_tracks_each_member_each_second_of_the_whole_lead(self):
         source = NativeSourceTest.source
-        self.assertEqual((poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS), (15000, 1000))
+        self.assertEqual((poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS), (110000, 1000))
         self.assertIn("LeadTrackMs = %d, LeadTrackEveryMs = %d;" % (poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS),
                       source)
+        self.assertIn("static_assert(LeadTrackMs >= LeadDeadlineMs + LeadAfterStopMs);", source)
         tick = source[source.index("void LeadTick(Player* human, uint32 diff)"):source.index(
             "// The owner walks with his party")]
         # One sample a second while the window lasts, taken from the tick's own view of the member.
         self.assertIn("bool const track = leadTrackNextMs <= LeadTrackMs && observeMs >= leadTrackNextMs;", tick)
         self.assertIn("if (track)" + chr(10) + "            leadTrackNextMs += LeadTrackEveryMs;", tick)
-        for field in ('{"ms", observeMs}', '{"at", {p->GetPositionX(), p->GetPositionY()}}', '{"spline", spline}',
-                      "p->movespline->FinalDestination()",
+        for field in ('{"ms", observeMs}', '{"at", {Tenth(p->GetPositionX()), Tenth(p->GetPositionY())}}',
+                      '{"spline", spline}', "p->movespline->FinalDestination()", "dest = {Tenth(to.x), Tenth(to.y)};",
                       '{"motion", int(p->GetMotionMaster()->GetCurrentMovementGeneratorType())}',
-                      '{"busy", now.busy}', '{"away", now.away}'):
+                      '{"busy", now.busy}', '{"away", now.away}', '{"slime", nearest}', '{"lane", lane}',
+                      '{"slimes_near", slimesNear}'):
             self.assertIn(field, tick)
+        # The nearest living slime (its lane by the walk it stands on) and the living slimes within the moving leg's
+        # 20 yards, in the plane, as the filter's own test reads them.
+        self.assertIn("p->FindNearestCreature(LivingPoison, LeadSlimeYards)", tick)
+        self.assertIn("lane = Dojo::Poison::SlimeLane(slime->GetPositionX(), slime->GetPositionY()) + 1;", tick)
+        self.assertIn("p->GetCreatureListWithEntryInGrid(within, LivingPoison, LeadSlimeNearYards + 1.f);", tick)
+        self.assertIn("c && c->IsAlive() && p->GetExactDist2d(c) <= LeadSlimeNearYards", tick)
+        self.assertIn("LeadSlimeNearYards = 20.f", source)
         self.assertIn('{"track", leadTrack[i]}', source)
         self.assertIn("leadTrack.fill(json::array()); leadTrackNextMs = 0;", source)
 
@@ -1487,10 +1525,27 @@ class LeadCrossTest(unittest.TestCase):
         geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
             encoding="utf-8")
         self.assertIn('&& how != "lead-cross")', source)
-        # His addN habits, no clear: the arrive branch sets the party down and leaves before `dc on`.
+        # His addN habits, no clear: the arrive branch waits for the lanes and leaves before `dc on`.
         branch = source[source.index('if (scenario == "lead-cross")\n'):source.index("DungeonClear(human, true);")]
-        self.assertIn("if (!PlaceLedge(human)) return;", branch)   # a failed clamp fails the run, never its phase
-        self.assertIn('Phase("ledge");', branch)
+        self.assertIn('Phase("stream");', branch)
+        self.assertNotIn("PlaceLedge", branch)
+        # The wait for the lanes: the party is set down once a living slime walks lane 1 in the window, topped up
+        # first, and the run fails if none comes in time.
+        stream = source[source.index('else if (state == "stream")'):source.index('else if (state == "ledge")')]
+        self.assertIn('if (phaseMs >= LeadSlimeWaitMs) { Fail("lead_slime_not_seen"); return; }', stream)
+        self.assertIn("human->GetCreatureListWithEntryInGrid(slimes, LivingPoison, LeadSlimeSearchYards);", stream)
+        self.assertIn("Dojo::Poison::LedgeSlimeDue(slime->GetPositionX(), slime->GetPositionY())", stream)
+        self.assertIn("leadSlimesSeen = std::max(leadSlimesSeen, alive);", stream)
+        self.assertIn("leadSlimeWaitMs = int32(phaseMs);", stream)
+        self.assertLess(stream.index("TopUp();"), stream.index("if (!PlaceLedge(human)) return;"))
+        self.assertLess(stream.index("if (!PlaceLedge(human)) return;"), stream.index('Phase("ledge");'))
+        for field in ('{"slime_wait_ms", leadSlimeWaitMs}', '{"slime_along", leadSlimeAlong}',
+                      '{"slimes_seen", leadSlimesSeen}', '{"slime_from_yards", Dojo::Poison::LedgeSlimeFromYards}',
+                      '{"slime_to_yards", Dojo::Poison::LedgeSlimeToYards}'):
+            self.assertIn(field, source)
+        self.assertIn("leadSlimeWaitMs = -1; leadSlimeAlong = -1.f; leadSlimesSeen = 0;", source)
+        self.assertIn("LedgeSlimeFromYards = %g.f, LedgeSlimeToYards = %g.f;" % (poison.LEDGE_SLIME_FROM_YARDS,
+                                                                                poison.LEDGE_SLIME_TO_YARDS), geometry)
         self.assertNotIn('DungeonClear(human, true)', source[source.index("void LeadTick"):source.index(
             "void FollowOwner")])
         # He is unattackable for the case and restored at cleanup; he walks by the server's own movement.
