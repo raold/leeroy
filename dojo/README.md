@@ -1059,6 +1059,16 @@ crashed run without a record counts as a failed run. The flat-amount check (C6) 
 reported, not judged. Verdicts carry ids and counts only, never a log line's text or a
 raw value.
 
+mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
+formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
+Karsh plan made in any 10 s, a change exactly 10 s earlier being outside) and the pull
+tracker (each boss's pulls numbered from 1, the tank's loss in percent of its maximum health
+per second of the pull). A rate below zero, not finite or too large is written `invalid`,
+so the judge reads no data. The shared fixture `modules/mod-dojo/tests/fixtures/brc_lines.jsonl`
+holds one case per line kind and stimulus: the native tests format each case byte for byte,
+and `dojo/tests/test_brc_lines_golden.py` reads each line back through the judge's own
+parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
