@@ -24,7 +24,8 @@ constexpr float DEGREE = 3.14159265f / 180.0f;
 
 Point At(Point from, float bearingDegrees, float distance)
 {
-    return { from.x + std::cos(bearingDegrees * DEGREE) * distance, from.y + std::sin(bearingDegrees * DEGREE) * distance,
+    return { from.x + std::cos(bearingDegrees * DEGREE) * distance,
+             from.y + std::sin(bearingDegrees * DEGREE) * distance,
              from.z };
 }
 }  // namespace
@@ -39,15 +40,17 @@ int main()
 
     // Which creatures are hazards, and which spell's radius each one keeps a bot from.
     Hazard const* geyser = HazardOf(40597, 40586);
-    check(geyser && geyser->spell == 75700 && same(geyser->fallbackRadius, 5.0f), "R1: a geyser keeps out by Geyser 75700");
+    check(geyser && geyser->spell == 75700 && same(geyser->fallbackRadius, 5.0f),
+          "R1: a geyser keeps out by Geyser 75700");
     Hazard const* fissure = HazardOf(40784, 40765);
     check(fissure && fissure->spell == 76085 && same(fissure->fallbackRadius, 6.0f),
           "R3: a Dark Fissure keeps out by its pulse 76085, 6 yd on normal");
-    // Ulthok's script casts the pulse with its radius scaled by the fissure's own size (a radius mod of scale x 300, in
-    // ten-thousandths), so the keep-out follows the fissure as the script has it.
-    check(same(FissureRadius(6.0f, 1.0f), 0.18f), "R3: at scale 1 the pulse reaches 0.18 yd");
-    check(same(FissureRadius(6.0f, 10.0f), 1.8f), "R3: it grows with the fissure");
-    check(same(KeepOut(FissureRadius(6.0f, 1.0f), fissure->fallbackRadius), 1.18f), "R3: a yard past its current reach");
+    // Ulthok's script casts the pulse at its own radius, with no radius mod: the fissure does not grow.
+    check(same(KeepOut(6.0f, fissure->fallbackRadius), 7.0f), "R3: a 6 yd pulse gives a 7 yd keep-out");
+    Point const crack{ 40.0f, 800.0f, 806.0f };
+    check(Inside(At(crack, 200.0f, 6.5f), crack, KeepOut(6.0f, fissure->fallbackRadius)),
+          "R3: a bot 6.5 yd from the fissure moves");
+    check(!Inside(At(crack, 200.0f, 7.5f), crack, KeepOut(6.0f, fissure->fallbackRadius)), "R3: one 7.5 yd away stays");
     Hazard const* shard = HazardOf(22515, 40825);
     check(shard && shard->spell == 84945 && same(shard->fallbackRadius, 5.0f), "R5: an Earth Shard keeps out by 84945");
     check(!HazardOf(22515, 0), "R5: the map's own 50 world triggers are no shards: only Erunak's are");
@@ -77,13 +80,15 @@ int main()
     Point const erunak{ 10.0f, 10.0f, 50.0f };
     float const facing = 0.0f;
     float const splash = KeepOut(20.0f, 20.0f);
-    check(InCone(erunak, facing, At(erunak, 40.0f, 10.0f), ConeArc(90), splash), "R4: 40 degrees off his facing is in the 90");
+    check(InCone(erunak, facing, At(erunak, 40.0f, 10.0f), ConeArc(90), splash),
+          "R4: 40 degrees off his facing is in the 90");
     check(!InCone(erunak, facing, At(erunak, 50.0f, 10.0f), ConeArc(90), splash), "R4: 50 degrees off is out of it");
     check(InCone(erunak, facing, At(erunak, -40.0f, 10.0f), ConeArc(90), splash), "R4: on either side");
     check(!InCone(erunak, facing, At(erunak, 0.0f, 21.5f), ConeArc(90), splash), "R4: beyond 21 yd is out of it");
     check(InCone(erunak, 3.14159265f, At(erunak, 180.0f, 5.0f), ConeArc(90), splash), "R4: the cone turns with him");
     check(!InCone(erunak, facing, At(erunak, 180.0f, 5.0f), ConeArc(90), splash), "R4: behind him is safe");
-    check(!InCone(erunak, facing, At(erunak, 180.0f, 3.5f), ConeArc(90), splash), "R4: melee behind him at 3.5 yd is safe");
+    check(!InCone(erunak, facing, At(erunak, 180.0f, 3.5f), ConeArc(90), splash),
+          "R4: melee behind him at 3.5 yd is safe");
     check(InCone(erunak, facing, At(erunak, 180.0f, 2.5f), ConeArc(90), splash), "R4: 2.5 yd behind him is hit");
     check(!InCone(erunak, facing, At(erunak, 50.0f, 3.1f), ConeArc(90), splash) &&
               InCone(erunak, facing, At(erunak, 50.0f, 2.9f), ConeArc(90), splash),

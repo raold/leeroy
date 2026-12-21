@@ -108,7 +108,8 @@ int main()
           "R11: everyone still attacks him from where they stand");
     holds = {};
     holds.elevator = true;
-    check(multiplier.GetValue(&follow) == 0.0f, "R13: a bot walking to the elevator does not follow from the other floor");
+    check(multiplier.GetValue(&follow) == 0.0f,
+          "R13: a bot walking to the elevator does not follow from the other floor");
     holds = {};
     check(multiplier.GetValue(&follow) == 1.0f, "every hold released: stock movement runs again");
 
