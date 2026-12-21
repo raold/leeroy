@@ -1035,6 +1035,22 @@ CI tests the verdict contract and the ordinary disabled build. A green unit test
 job is **not** a running-world acceptance receipt: the private extracted game
 assets and dedicated realm are required to run this gate before a raid release.
 
+### Blackrock Caverns gate: the judge
+
+`realm/brc.py` judges the Blackrock Caverns dungeon gate from pre-registered bars: G1-G10
+(no error or warning line from the world's start to the first run names a Blackrock Caverns id; 9 of 10 dungeon-clear test runs at level 82
+clear within 45 minutes, with no crash and no hand on the wheel; 3 of 5 at level 80; each
+boss's median kill inside its window, 45-120 s for Karsh and 40-100 s for the others, and
+no kill under 30 s; deaths and wipes; the tank losing at least 2% of its health a second on
+three bosses; the mechanics bars; wipe and restart; quick kills; 30-36% of a level from a
+clear at 81) and the checklist C1-C9. `judge(set_82, set_80, stimuli, boot, ids)` takes
+each run's `dc_testruns.jsonl` record and the Server.log lines it wrote: mod-leeroy's
+`brc_encounter` and the training observer's `dojo_brc_fight`, `dojo_brc_mech`,
+`dojo_brc_flat`, `dojo_brc_pool` and `dojo_brc_stim` lines, whose fields the module's
+docstring fixes. A set of the wrong size, or a gate whose lines are missing, reads
+`no data`, never a pass. The flat-amount check (C6) is reported, not judged. Verdicts
+carry ids and counts only, never a log line's text.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
