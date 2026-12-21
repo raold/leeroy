@@ -726,6 +726,8 @@ service. `.github/` and `mind/tests/` are accepted, and conflicts in those paths
 take the version from the main tip captured at the start of the release. Runtime
 conflicts still refuse the release. Changes under `scripts/` require
 `--allow-scripts`; native modules, config and patches require `--native`.
+The dojo's paths (`patches/dojo/`, `modules/mod-dojo/`, `scripts/dojo/`) are
+refused whatever the flags, since the live branch carries no dojo.
 Both flags acquire the native-build lock, so scripts cannot be replaced during
 a separate native build.
 Commits already in the live branch and confirmed empty cherry-picks are skipped,
