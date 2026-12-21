@@ -232,9 +232,9 @@ bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDri
     return masterIsDriver && (inCopy || (memberDungeon && atOriginInGroup));
 }
 
-bool CleanupFencesBody(bool pending, bool, bool)
+bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster)
 {
-    return pending;
+    return pending && (!memberDungeon || inRoster);
 }
 
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)
