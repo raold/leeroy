@@ -1,5 +1,6 @@
 """The Blackrock Caverns observer's lines: modules/mod-dojo/tests/fixtures/brc_lines.jsonl, which the C++ tests format
-byte for byte, read back through the judge's own parsers."""
+byte for byte, read back through the judge's own parsers. The pool and mech lines also name their instance, which the
+runner pairs with the dc record and the judge does not read."""
 
 import json
 import unittest
@@ -10,6 +11,7 @@ from leeroy_dojo.realm import brc
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "brc_lines.jsonl"
 TAGS = {"fight": ("dojo_brc_fight", brc.FIGHT), "mech": ("dojo_brc_mech", brc.MECH),
         "pool": ("dojo_brc_pool", brc.POOL), "flat": ("dojo_brc_flat", brc.FLAT)}
+BOUNDARY = ("pool", "mech")  # the lines that open and close a run's span
 
 
 def load_cases():
@@ -33,13 +35,18 @@ class BrcLinesGoldenTest(unittest.TestCase):
                     tag, schema = TAGS[kind]
                     raw, = brc._raw([case["line"]], tag)
                     typed = brc._typed(raw, schema, tag)
+                fields = expected(case["fields"])
+                if kind in BOUNDARY:
+                    instance = raw.pop("instance")
+                    self.assertTrue(brc.COUNT.fullmatch(instance))
+                    self.assertEqual(int(instance), fields.pop("instance"))
                 self.assertEqual(set(raw), set(typed), "a field the judge does not read")
-                self.assertEqual(typed, expected(case["fields"]))
+                self.assertEqual(typed, fields)
 
     def test_the_mech_line_carries_every_counter_in_order(self):
         for case in (c for c in load_cases() if c["kind"] == "mech"):
             raw, = brc._raw([case["line"]], "dojo_brc_mech")
-            self.assertEqual(list(raw), list(brc.MECH_COUNTERS))
+            self.assertEqual(list(raw), ["instance", *brc.MECH_COUNTERS])
 
     def test_the_fixture_covers_every_line_and_stimulus(self):
         kinds = {c["kind"] for c in load_cases()}

@@ -99,10 +99,13 @@ struct Mech
     void Flag(MechId id, bool on) { values[std::size_t(id)] = on ? 1 : 0; }
 };
 
-std::string FormatMech(Mech const& mech);
+// The pool and mech lines open and close a run's span; both name the instance, which the runner pairs with the dc
+// record (the judge does not read it).
+std::string FormatMech(uint32_t instance, Mech const& mech);
 
 struct PoolLine
 {
+    uint32_t instance;
     uint32_t pool;
     uint32_t spawned;
     uint32_t limit;
@@ -156,6 +159,30 @@ private:
         double lossPct = 0.0;
     };
     std::array<State, BossCount> bosses{};
+};
+enum class BossEvent : uint8_t
+{
+    Engage,
+    Wipe,
+    Kill
+};
+
+// Each boss's encounter state as the instance reports it (the core's EncounterState: 0 not started, 1 in progress,
+// 2 fail, 3 done, 4 special, 5 to be decided), read on the map's update. The first reading is the starting point, not
+// an event: a boss in any other state then (a pull already under way) is ignored until it first reaches not started,
+// fail or done, so no pull starts mid-fight. In progress opens a pull; done after it is a kill, not started or fail a
+// wipe; a script's other states keep it open. A boss done without a pull the watch saw start is no event: no fight is
+// invented.
+class BossWatch
+{
+public:
+    std::vector<std::pair<Boss, BossEvent>> Observe(std::array<uint8_t, BossCount> const& states);
+    void Clear();
+
+private:
+    bool started = false;
+    std::array<bool, BossCount> open{};
+    std::array<bool, BossCount> ignoring{};
 };
 }  // namespace Dojo::Brc
 

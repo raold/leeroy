@@ -2,6 +2,7 @@
 Fail closed throughout: missing, empty, malformed or duplicate input reads "no data", never a pass."""
 
 import json
+import re
 import unittest
 
 from leeroy_dojo.realm import brc
@@ -384,6 +385,20 @@ class LoadTest(unittest.TestCase):
         empty = brc.LoadIds(entries=frozenset(), guids=frozenset(), spells=frozenset(), scripts=frozenset())
         for ids in (short, empty, brc.LoadIds(IDS.entries, IDS.guids, IDS.spells, frozenset())):
             self.assertEqual(verdict("G1", ids=ids), "no data")
+
+
+class InstanceFieldTest(unittest.TestCase):
+    def test_an_instance_field_on_the_pool_and_mech_lines_parses_cleanly(self):
+        def tagged(r):
+            lines = [re.sub(r"^(dojo_brc_(?:pool|mech)) ", r"\1 instance=7 ", line) for line in r.lines]
+            return brc.Run(record=r.record, lines=lines, manual=r.manual, crashed=r.crashed)
+        plain = [run() for _ in range(10)]
+        with_instance = [tagged(r) for r in plain]
+        for r in with_instance:
+            self.assertEqual(sum(line.startswith("dojo_brc_mech instance=7 ") for line in r.lines), 1)
+            self.assertTrue(any(line.startswith("dojo_brc_pool instance=7 pool=") for line in r.lines))
+        self.assertEqual({k: (g.verdict, g.detail) for k, g in gates(set_82=with_instance).items()},
+                         {k: (g.verdict, g.detail) for k, g in gates(set_82=plain).items()})
 
 
 class SummaryTest(unittest.TestCase):
