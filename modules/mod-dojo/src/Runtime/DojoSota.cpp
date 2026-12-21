@@ -2,6 +2,7 @@
 #include "DojoSota.h"
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
+#include "DojoHuman.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
 #include "AccountMgr.h"
@@ -108,6 +109,21 @@ constexpr float AtSeaX = 1700.f, SpreadRange = 100.f, SpawnRange = 15.f, PostRan
 constexpr float DefenderSpawnX = 1209.7f, DefenderSpawnY = -65.16f;
 // The docks (spec Appendix A, computed from the boats' animation data) and the core's late-joiner spot.
 constexpr std::array<std::array<float, 2>, 3> Landings{{{1602.90f, -82.11f}, {1619.88f, 31.45f}, {1600.381f, -106.263f}}};
+// The led case (review B M2, PM round 1): Dojomaster, the human fixture, takes the last Alliance slot and is the
+// master of the first Alliance fixture. He has no client, so he never rides: in each Alliance attack warmup the dojo
+// puts him at the start of the boat the led bot is not on (the core's own boat spots, BattlegroundSA's
+// TeleportToEntrancePosition), and ashore at that boat's beach when the round goes live (the beach points are setup
+// only, never measured against). The led bot must land with everyone and then follow him: samples from FollowGraceMs
+// after it is ashore (attacking) or after the round starts (defending) count within FollowRange of him.
+constexpr std::size_t LedRow = 0;
+constexpr std::array<std::array<float, 3>, 2> BoatStarts{{{2682.936f, -830.368f, 15.f}, {2577.003f, 980.261f, 15.f}}};
+constexpr std::array<std::array<float, 3>, 2> HumanBeach{{{1583.200f, -91.229f, 8.731f}, {1593.130f, 46.811f, 7.798f}}};
+constexpr float FollowRange = 20.f;
+constexpr uint32 FollowGraceMs = 20000;
+constexpr uint32 BoatSpell = 12438;  // the core casts it on every attacker it puts on a boat
+// The east boat sails from y -830 to the east dock, the west one from y +980: a body at sea is on the east boat's side
+// when y < 0.
+std::size_t BoatSide(float y) { return y < 0.f ? 0 : 1; }
 
 TeamId SideOf(std::size_t row) { return row < SideSlots ? TEAM_ALLIANCE : TEAM_HORDE; }
 char const* SideName(TeamId team) { return team == TEAM_ALLIANCE ? "alliance" : team == TEAM_HORDE ? "horde" : ""; }
@@ -309,6 +325,14 @@ struct Round
     bool relicMessage = false, relicCriterion = false, endOfRound = false;
     uint32 relicOpens = 0;
     std::vector<uint32> unknownMs, mismatchMs;  // by fixture, as listed in "fixtures"
+    // Review B M1: attacking fixtures the core teleported, alive, from the sea to the shore while the round was live
+    // (R9's straggler teleport, seen from Player::TeleportTo's hook, not from the planner's counters), each once.
+    std::vector<bool> teleported;
+    uint32 teleportedAshore = 0;
+    // The led case's receipts for this round (all zero outside it).
+    bool ledAttacking = false, ledTeleported = false, humanAshore = false;
+    int32 ledAshoreMs = -1;
+    uint32 ledSeated = 0, ledCharges = 0, ledCasts = 0, ledFollowSamples = 0, ledFollowNear = 0, ledMasterLost = 0;
 
     json Json() const
     {
@@ -324,7 +348,12 @@ struct Round
             {"casts", {{"52338", casts[0]}, {"60206", casts[1]}, {"49872", casts[2]}, {"21651", casts[3]}}},
             {"relic_proof", {{"message", relicMessage}, {"criterion", relicCriterion}, {"end_of_round", endOfRound},
                 {"opens", relicOpens}}},
-            {"regions", {{"unknown_ms", unknownMs}, {"mismatch_ms", mismatchMs}}}};
+            {"regions", {{"unknown_ms", unknownMs}, {"mismatch_ms", mismatchMs}}},
+            {"teleported_ashore", teleportedAshore},
+            {"led", {{"attacking", ledAttacking}, {"ashore_ms", ledAshoreMs}, {"teleported", ledTeleported},
+                {"seated_samples", ledSeated}, {"charge_samples", ledCharges}, {"objective_casts", ledCasts},
+                {"follow_samples", ledFollowSamples}, {"follow_near", ledFollowNear},
+                {"master_lost_samples", ledMasterLost}, {"human_ashore", humanAshore}}}};
     }
 };
 
@@ -346,6 +375,10 @@ struct Trial
     uint32 endSeenAt = 0;
     bool active = false, ended = false, endSeen = false, cleanup = false, inRound = false, probeDone = false;
     bool gridsLoaded = false;
+    // The led case: Dojomaster under this match's token, and the led bot's index in guids (-1 outside it).
+    bool led = false, humanJoined = false, humanArrived = false, humanEnded = false;
+    int ledIndex = -1;
+    uint32 masterMoves = 0;
     std::vector<Round> rounds;
     std::array<uint32, GateCount> gateHealth{};
     std::array<int32, GateCount> gateDropMs{};
@@ -420,8 +453,11 @@ struct Trial
         probeNext = 0; elapsed = sinceSample = samples = maxGap = nextLeaveMs = endSeenAt = 0;
         endInVehicle = endAboard = endOnMap = instantInVehicle = instantAboard = -1;
         ended = endSeen = cleanup = inRound = probeDone = gridsLoaded = false;
+        led = humanJoined = humanArrived = humanEnded = false; ledIndex = -1; masterMoves = 0;
         rounds.clear(); bodies.clear(); fixtures = json::array(); probe = json::array(); walls = json::array();
     }
+    Player* Human() const { return led ? Dojo::HumanFixture(token) : nullptr; }
+    Player* LedBot() const { return ledIndex >= 0 ? Actor(guids[std::size_t(ledIndex)]) : nullptr; }
 
     std::string Prepare()
     {
@@ -505,15 +541,22 @@ struct Trial
             || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
             return "invalid_token";
         if (how == "probe" && where != "sa") return "probe_needs_sa";
+        if (how == "led" && where != "sa") return "led_needs_sa";
         // AB's MinPlayersPerTeam is 8: 7v7 would end on the stock premature-finish timer. Its baseline is 15v15.
         if (where == "ab" && teamSize < 8) return "ab_needs_15";
+        // The led case: Dojomaster takes the last Alliance slot, so a side never exceeds the match size.
+        bool const withHuman = how == "led";
         std::vector<std::size_t> wanted;
         for (std::size_t side = 0; side < 2; ++side)
-            for (std::size_t slot = 0; slot < teamSize; ++slot) wanted.push_back(side * SideSlots + slot);
+            for (std::size_t slot = 0; slot < teamSize; ++slot)
+                if (!(withHuman && side == 0 && slot + 1 == teamSize)) wanted.push_back(side * SideSlots + slot);
         auto why = Identify(wanted, false);
         if (!why.empty()) return why;
         for (auto row : wanted) if (ObjectAccessor::FindConnectedPlayer(all[row])) return "fixture_already_online";
+        if (withHuman)
+            if (auto human = Dojo::BeginHumanFixture(id); !human.empty()) return human;
         ClearMatch();
+        led = withHuman; ledIndex = withHuman ? int(LedRow) : -1;
         token = id; size = teamSize; mode = how; bgName = where;
         type = where == "sa" ? BATTLEGROUND_SA : BATTLEGROUND_AB;
         mapId = where == "sa" ? SotaMap : AbMap;
@@ -558,6 +601,21 @@ struct Trial
                 return "battleground_send_refused";
             }
         }
+        if (auto* human = Human())
+        {
+            bg->IncreaseInvitedCount(TEAM_ALLIANCE);
+            human->SetEntryPoint();
+            human->SetBattlegroundId(bg->GetInstanceID(), bg->GetBgTypeID(), PLAYER_MAX_BATTLEGROUND_QUEUES, true, false,
+                TEAM_ALLIANCE);
+            if (!sBattlegroundMgr->SendToBattleground(human, bg->GetInstanceID(), type))
+            {
+                bg->DecreaseInvitedCount(TEAM_ALLIANCE);
+                human->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false,
+                    TEAM_NEUTRAL);
+                return "human_send_refused";
+            }
+            humanJoined = true;
+        }
         return "";
     }
     void Starting()
@@ -577,6 +635,24 @@ struct Trial
                 if (p->GetTeamId() != SideOf(rows[i])) { Fail("fixture_on_wrong_side"); return; }
                 if (p->GetGroup() || p->InBattleground() || p->InBattlegroundQueue()) { Fail("unclean_fixture"); return; }
                 if (!p->IsAlive()) { Fail("fixture_dead"); return; }
+            }
+            if (led)
+            {
+                if (auto why = Dojo::HumanFixtureError(token); !why.empty()) { Fail(why); return; }
+                auto* human = Human();
+                if (!human || human->IsBeingTeleported())
+                {
+                    if (phaseMs > LoginMs) Fail("human_login_timeout");
+                    return;
+                }
+                if (human->GetTeamId() != TEAM_ALLIANCE) { Fail("human_on_wrong_side"); return; }
+                if (human->GetGroup() || human->InBattleground() || human->InBattlegroundQueue())
+                { Fail("unclean_human"); return; }
+                if (!human->IsAlive()) { Fail("human_dead"); return; }
+                // The battleground's bracket is 71-80; the scripted master is only a body to follow.
+                if (human->GetLevel() < 80) human->GiveLevel(80);
+                human->SetFullHealth();
+                human->RemoveAurasDueToSpell(DeserterSpell);
             }
             // PM ruling (1): a live leave in an earlier match (cap, abort, probe) gave Deserter; clear it per match.
             for (auto guid : guids) Actor(guid)->RemoveAurasDueToSpell(DeserterSpell);
@@ -605,7 +681,25 @@ struct Trial
                 arrived[i] = true;
             }
             if (mode == "negative") Strip(bg);
+            if (led && !humanArrived)
+            {
+                auto* human = Human();
+                if (!human) { Fail("human_lost"); return; }
+                if (human->IsBeingTeleported() || human->GetBattleground() != bg || human->GetMap() != bg->FindBgMap())
+                    everyone = false;
+                else if (human->GetBgTeamId() != TEAM_ALLIANCE) { Fail("human_on_wrong_side"); return; }
+                else humanArrived = true;
+            }
             if (!everyone) { if (phaseMs > ArriveMs) Fail("fixture_arrival_timeout"); return; }
+            // Both are in the battleground and its Alliance raid, so playerbots keeps this master (UpdateAIGroupMaster
+            // drops a battleground master only when he has no group, and looks for a new one only when there is none).
+            if (led)
+            {
+                auto* bot = LedBot();
+                auto* human = Human();
+                if (!bot || !human) { Fail("led_pair_lost"); return; }
+                GET_PLAYERBOT_AI(bot)->SetMaster(human);
+            }
             Phase("running");
         }
     }
@@ -663,6 +757,7 @@ struct Trial
     {
         if (inRound) EndRound();
         if (stopped.empty()) stopped = why;
+        ReleaseMaster();
         nextLeaveMs = 0;
         Phase("cleanup", "leave");
     }
@@ -693,6 +788,9 @@ struct Trial
             if (sent) nextLeaveMs = phaseMs + LeaveRetryMs;
             if (left || phaseMs >= LeaveMs)
             {
+                // The led bot lets go of him first; his logout takes him out of the battleground.
+                ReleaseMaster();
+                if (led) humanEnded = Dojo::EndHumanFixture(token);
                 for (auto guid : guids) Dojo::LogoutRaidFixture(guid);
                 Phase("cleanup", "logout");
             }
@@ -702,14 +800,21 @@ struct Trial
             bool online = false;
             for (auto guid : guids) online = online || ObjectAccessor::FindConnectedPlayer(guid) != nullptr;
             bool const open = Bg() != nullptr;
-            if (!online && !open) { cleanup = true; active = false; Phase("done"); }
+            if (!online && !open && (!led || humanEnded)) { cleanup = true; active = false; Phase("done"); }
             else if (phaseMs >= LogoutMs)
             {
                 failure += std::string(failure.empty() ? "" : "; ")
-                    + (online ? "fixture_cleanup_failed" : "battleground_not_closed");
+                    + (online ? "fixture_cleanup_failed" : open ? "battleground_not_closed" : "human_cleanup_failed");
                 active = false; Phase("cleanup_failed");
             }
         }
+    }
+    // The led bot's only master in this trial is Dojomaster: clear it before he logs out, even mid-teleport.
+    void ReleaseMaster()
+    {
+        if (ledIndex < 0 || std::size_t(ledIndex) >= guids.size()) return;
+        if (auto* bot = ObjectAccessor::FindConnectedPlayer(guids[std::size_t(ledIndex)]))
+            if (auto* ai = GET_PLAYERBOT_AI(bot)) ai->SetMaster(nullptr);
     }
     void WorldUpdate(uint32 diff)
     {
@@ -755,6 +860,7 @@ struct Trial
         r.startMs = elapsed;
         r.unknownMs.assign(guids.size(), 0);
         r.mismatchMs.assign(guids.size(), 0);
+        r.teleported.assign(guids.size(), false);
         for (uint32 g = 0; g < GateCount && IsSota(); ++g)
         {
             auto* go = SlotObject(bg, BG_SA_GREEN_GATE + g);
@@ -794,11 +900,13 @@ struct Trial
             body.transport = aboard; body.charges = p->GetItemCount(ChargeItem);
             bodies.push_back(body);
         }
+        if (led && IsSota() && !inRound) LeadWarmup(map);
         if (!inRound || !IsSota()) return;
         Round& r = rounds.back();
         uint32 const t = elapsed - r.startMs;
         if (r.attackers == TEAM_NEUTRAL) r.attackers = RelicAttackers(bg);
         if (r.attackers == TEAM_NEUTRAL) return;
+        if (led) LeadLive(r, t, map);
         auto attacking = [&](Body const& b) { return b.p->GetBgTeamId() == r.attackers; };
         if (!r.counted)
         {
@@ -886,6 +994,53 @@ struct Trial
         }
         if (mode == "normal") Regions(bg, guids, r.unknownMs, r.mismatchMs, gap);
     }
+    // The led case outside a live round: in an Alliance attack warmup both are at sea; whatever boat the core gave
+    // him, he goes to the start of the other one (the bot's own boat work is what is measured, so it is never moved).
+    void LeadWarmup(Map* map)
+    {
+        auto* human = Human();
+        if (!human || human->GetMap() != map) { Fail("human_lost"); return; }
+        auto* bot = LedBot();
+        if (!bot || bot->GetMap() != map || bot->IsBeingTeleported() || human->IsBeingTeleported()) return;
+        if (bot->GetPositionX() <= AtSeaX || human->GetPositionX() <= AtSeaX
+            || BoatSide(bot->GetPositionY()) != BoatSide(human->GetPositionY())) return;
+        auto const& start = BoatStarts[1 - BoatSide(bot->GetPositionY())];
+        human->CastSpell(human, BoatSpell, true);
+        human->NearTeleportTo(start[0], start[1], start[2], human->GetOrientation());
+        ++masterMoves;
+    }
+    // The led case in a live round: when the Alliance attacks, he goes ashore at his boat's beach as the round starts;
+    // then the led bot's receipts, every sample: where it landed, whether it follows him, and any objective work.
+    void LeadLive(Round& r, uint32 t, Map* map)
+    {
+        auto* human = Human();
+        if (!human || human->GetMap() != map) { Fail("human_lost"); return; }
+        auto* bot = LedBot();
+        if (!bot || bot->GetMap() != map) return;
+        bool const attacking = r.attackers == TEAM_ALLIANCE;
+        r.ledAttacking = attacking;
+        if (attacking && !r.humanAshore && !human->IsBeingTeleported())
+        {
+            std::size_t const side = human->GetPositionX() > AtSeaX ? BoatSide(human->GetPositionY())
+                : 1 - BoatSide(bot->GetPositionY());
+            auto const& beach = HumanBeach[side];
+            human->NearTeleportTo(beach[0], beach[1], beach[2], human->GetOrientation());
+            r.humanAshore = true;
+        }
+        if (bot->IsBeingTeleported() || human->IsBeingTeleported()) return;
+        if (GET_PLAYERBOT_AI(bot)->GetMaster() != human) ++r.ledMasterLost;
+        if (bot->GetVehicle()) ++r.ledSeated;
+        if (bot->GetItemCount(ChargeItem)) ++r.ledCharges;
+        bool const alive = bot->IsAlive();
+        if (attacking && r.ledAshoreMs < 0 && alive && bot->GetPositionX() <= AtSeaX && bot->GetTransGUID().IsEmpty())
+            r.ledAshoreMs = int32(t);
+        int64 const from = !attacking ? int64(FollowGraceMs)
+            : r.ledAshoreMs < 0 ? int64(-1) : int64(r.ledAshoreMs) + int64(FollowGraceMs);
+        if (from < 0 || int64(t) < from || !alive || !human->IsAlive()) return;
+        ++r.ledFollowSamples;
+        if (Flat(bot->GetPositionX(), bot->GetPositionY(), human->GetPositionX(), human->GetPositionY()) <= FollowRange)
+            ++r.ledFollowNear;
+    }
     // The battleground's own end (Battleground::EndBattleground): the winner, the round's end, and the instant seating
     // (`end_instant`, an extra; the receipt is SampleEnd's, after the grace).
     void Ended(Battleground* bg, TeamId won)
@@ -929,7 +1084,9 @@ struct Trial
             {"end_instant", {{"in_vehicle", instantInVehicle}, {"on_transport", instantAboard}}},
             {"probe", probe}, {"walls", walls},
             {"stopped", stopped}, {"step", step}, {"instance", instance}, {"planner", PlannerPresent()},
-            {"gate_order", {"green", "yellow", "blue", "red", "purple", "chamber"}}, {"bodies", bodiesJson}};
+            {"gate_order", {"green", "yellow", "blue", "red", "purple", "chamber"}}, {"bodies", bodiesJson},
+            {"led", {{"slot", led ? int(LedRow) : -1}, {"human_joined", humanJoined}, {"human_ended", humanEnded},
+                {"master_moves", masterMoves}, {"follow_range", FollowRange}, {"follow_grace_ms", FollowGraceMs}}}};
     }
 };
 Trial trial;
@@ -951,9 +1108,9 @@ public:
     {
         std::istringstream in{std::string(args)};
         std::string token, size, mode, bg, extra; in >> token >> size >> mode >> bg >> extra;
-        if (!extra.empty() || (size != "7" && size != "15") || (mode != "normal" && mode != "negative" && mode != "probe")
-            || (bg != "sa" && bg != "ab"))
-            h->SendSysMessage("dojo sota: expected token 7|15 normal|negative|probe sa|ab");
+        bool const known = mode == "normal" || mode == "negative" || mode == "probe" || mode == "led";
+        if (!extra.empty() || (size != "7" && size != "15") || !known || (bg != "sa" && bg != "ab"))
+            h->SendSysMessage("dojo sota: expected token 7|15 normal|negative|probe|led sa|ab");
         else h->SendSysMessage("dojo sota: " + trial.Start(token, uint32(std::stoul(size)), mode, bg));
         return true;
     }
@@ -1014,10 +1171,37 @@ public:
         if (info->Id == EndOfRoundSpell) { r.endOfRound = true; return; }
         if (spell->IsTriggered()) return;
         auto* player = caster->GetCharmerOrOwnerPlayerOrPlayerItself();
-        if (!player || trial.Index(player->GetGUID()) < 0) return;
+        int const index = player ? trial.Index(player->GetGUID()) : -1;
+        if (index < 0) return;
+        bool objective = info->Id == OpenRelicSpell;
         if (info->Id == OpenRelicSpell) ++r.relicOpens;
         for (std::size_t k = 0; k < CastSpells.size(); ++k)
-            if (info->Id == CastSpells[k]) ++r.casts[k];
+            if (info->Id == CastSpells[k]) { ++r.casts[k]; objective = true; }
+        if (objective && index == trial.ledIndex) ++r.ledCasts;
+    }
+};
+// teleported_ashore (review B M1): R9's straggler teleport as the core carries it out. Player::TeleportTo calls this
+// hook before it moves anyone, so the position is still the one the teleport leaves: a live attacking fixture taken
+// from the sea (x > AtSeaX) to the shore. Release-spirit and graveyard moves are of the dead; round 2's boat placement
+// goes from the shore to the sea; a late joiner's spot is not a fixture's.
+class Teleports : public PlayerScript
+{
+public:
+    Teleports() : PlayerScript("DojoSotaTeleports", {PLAYERHOOK_ON_BEFORE_TELEPORT}) { }
+    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float x, float, float, float, uint32, Unit*) override
+    {
+        if (!player || mapid != SotaMap || player->GetMapId() != SotaMap || !player->IsAlive()) return true;
+        std::lock_guard<std::recursive_mutex> lock(trial.mutex);
+        if (!trial.Here(player) || !trial.inRound) return true;
+        Round& r = trial.rounds.back();
+        int const index = trial.Index(player->GetGUID());
+        if (index < 0 || std::size_t(index) >= r.teleported.size() || r.attackers == TEAM_NEUTRAL
+            || player->GetBgTeamId() != r.attackers || player->GetPositionX() <= AtSeaX || x > AtSeaX
+            || r.teleported[std::size_t(index)]) return true;
+        r.teleported[std::size_t(index)] = true;
+        ++r.teleportedAshore;
+        if (index == trial.ledIndex) r.ledTeleported = true;
+        return true;
     }
 };
 // damage_by_spell: every hit on the six gates, by spell (R13, ruling F11).
@@ -1094,7 +1278,7 @@ public:
 void AddSC_dojo_sota()
 {
     new Commands(); new Ticks(); new MapTicks(); new Deaths(); new Casts(); new Gates(); new MatchEnd(); new RelicMessage();
-    new RelicCriterion();
+    new RelicCriterion(); new Teleports();
 }
 #else
 void AddSC_dojo_sota() { }

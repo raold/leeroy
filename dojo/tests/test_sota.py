@@ -1125,7 +1125,8 @@ class RunCaseTest(unittest.TestCase):
                     patch.object(sota.mysql, "Client"), patch.object(sota.raids, "provenance", return_value={}), \
                     patch.object(sota, "read_conf", return_value={"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "0"}), \
                     patch.object(sota.offline, "_fixture_accounts"), patch.object(sota, "_case", side_effect=case):
-                report = sota.run(layout, size=7, matches=1, ab_baseline=False, log=lambda *_: None)
+                report = sota.run(layout, size=7, matches=1, ab_baseline=False, switch_off=False, led=False,
+                                  log=lambda *_: None)
             self.assertEqual(seen, ["sa-normal-1", "sa-negative"])
             self.assertEqual((report["error"], report["ok"], report["stopped"]), ("deadline", False, True))
             stop.assert_called_once()

@@ -11,7 +11,7 @@ import shutil
 import time
 import uuid
 
-from . import mysql, offline, raids, world
+from . import conf, mysql, offline, presence, raids, world
 from .layout import LayoutError, read_conf
 from .offline_fixture import FixtureCheckpoint
 from .ra import RaError
@@ -26,7 +26,7 @@ CLASSES = {"alliance": (1, 2, 4, 8, 3, 7, 6, 9, 5, 2, 1, 4, 8, 3, 6),
            "horde": (1, 11, 4, 8, 3, 7, 6, 9, 5, 2, 1, 4, 8, 3, 6)}
 NAMES = {"alliance": "Sotal", "horde": "Sotah"}
 SLOTS = 15
-MODES = ("normal", "negative", "probe")
+MODES = ("normal", "negative", "probe", "led")
 # R16: the 7v7 smoke keeps nobody at sea, no stacking at the docks, a beach demolisher, outer damage within 90 s, both
 # rounds and a clean end; the gate, graveyard, relic and defence receipts (defenders at the spawn too) are 15v15 only.
 THRESHOLDS = {15: dict(beach=3, damage_ms=60000, full=True), 7: dict(beach=1, damage_ms=90000, full=False)}
@@ -46,11 +46,35 @@ WALL_CHECKS = {"east-gy-to-post-green": ("blue", "red"), "defender-spawn-to-cann
 PMON_MARGIN = 1.25      # R17
 COUNTERS = ("landed_jump", "landed_teleport", "boarded_demolisher", "boarded_cannon", "left_vehicle",
             "opening_casts", "relic_uses", "hunt_targets")
-CLEANUP_CODES = {"fixture_cleanup_failed", "battleground_not_closed"}  # the cleanup receipt's own failures
+CLEANUP_CODES = {"fixture_cleanup_failed", "battleground_not_closed", "human_cleanup_failed"}  # cleanup's own
 DEADLINE_S = {"probe": 600, "sa": 35 * 60 + 300, "ab": 14 * 60 + 300}   # the native caps plus login and cleanup
+PREPARE_S = 720         # the one-time fixture preparation
+POLL_S = 0.5            # a case's status poll
+POLL_MARGIN = 20        # review B R1: every poll loop also stops after its time / interval polls plus this many
+TRACE_EVERY = 10        # review B R2: the case trace keeps every tenth poll, each change of state and the last
+PLAYERBOTS_CONF = "modules/playerbots.conf"
+SWITCH = "Playerbots.SotaTactics"
+# Review B M1, registered 2026-12-21 before any receipt run: nobody at sea at 15 s is no proof of boat work while R9
+# teleports the stragglers. In every round the tactics play, at most a fifth of the attackers may reach the shore by
+# that teleport (teleported_ashore, which the observer takes from Player::TeleportTo itself): 3 of 15, 1 of 7.
+TELEPORT_SHARE = (1, 5)
+# The led case (review B M2, spec point 4), registered 2026-12-21 before any receipt run: Dojomaster, the scripted
+# human, leads the first Alliance fixture from the other boat. The led bot is ashore within the window every attacker
+# has; from FOLLOW_GRACE_MS after it is ashore (attacking) or after the round starts (defending), at least 80% of its
+# samples, and at least 300 (60 s) a round, are within FOLLOW_RANGE of him; it is never seated, never carries a charge
+# and never casts an objective spell. The range and the grace are the observer's (DojoSota.cpp), checked here.
+LED_ASHORE_MS = 15000
+FOLLOW_RANGE = 20.0
+FOLLOW_GRACE_MS = 20000
+FOLLOW_SHARE = 0.8
+FOLLOW_MIN_SAMPLES = 300
+LED_FLAGS = ("attacking", "teleported", "human_ashore")
+LED_COUNTS = dict(ashore_ms=-1, seated_samples=0, charge_samples=0, objective_casts=0, follow_samples=0, follow_near=0,
+                  master_lost_samples=0)
 ROUND_COUNTS = dict(start_ms=0, end_ms=-1, relic_ms=-1, at_sea_15s=-1, defenders_at_spawn=-1,
                     first_outer_damage_ms=-1, beach_boarded_30s=0, workshop_boarded=0, cannons_manned_max=0,
-                    defenders_posted_max=0, demolishers_destroyed=0, attackers_count=0, defenders_count=0)
+                    defenders_posted_max=0, demolishers_destroyed=0, attackers_count=0, defenders_count=0,
+                    teleported_ashore=0)
 DAMAGE = ("52339", "60206", "52408", "other")
 CASTS = ("52338", "60206", "49872", "21651")
 SKIPPED = "enforced only for --size 15 with at least 3 matches and the AB baseline (ruling F6)"
@@ -64,18 +88,26 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _fixtures_ok(fixtures, size):
-    if not isinstance(fixtures, list) or len(fixtures) != 2 * size:
+def max_polls(seconds, every):
+    """Review B R1: a poll loop's count bound, beside its clock."""
+    return int(seconds / every) + POLL_MARGIN
+
+
+def _fixtures_ok(fixtures, size, led=False):
+    """The match's fixtures; the led case leaves the last Alliance slot to Dojomaster."""
+    count = 2 * size - led
+    if not isinstance(fixtures, list) or len(fixtures) != count:
         return False
     seats, guids = set(), set()
     for f in fixtures:
         if (not isinstance(f, dict) or f.get("side") not in SIDES or not _count(f.get("slot")) or f["slot"] >= size
                 or not _count(f.get("guid"), 1) or type(f.get("cls")) is not int
-                or f["cls"] != CLASSES[f["side"]][f["slot"]]):
+                or f["cls"] != CLASSES[f["side"]][f["slot"]]
+                or (led and f["side"] == "alliance" and f["slot"] == size - 1)):
             return False
         seats.add((f["side"], f["slot"]))
         guids.add(f["guid"])
-    return len(seats) == len(guids) == 2 * size
+    return len(seats) == len(guids) == count
 
 
 def _round_problems(r, number, bg, fixtures):
@@ -133,6 +165,61 @@ def _full_round(r, n):
     return problems
 
 
+def _led_plumbing(o, rounds):
+    """The led case as set up: Dojomaster joined, the observer's range and grace, every round's receipts, exactly one
+    Alliance attack and him ashore in it, a master that held, and enough follow samples to judge each round."""
+    info = o.get("led")
+    if (not isinstance(info, dict) or type(info.get("slot")) is not int or info["slot"] != 0
+            or info.get("human_joined") is not True or not _count(info.get("master_moves"))
+            or not _number(info.get("follow_range")) or info["follow_range"] != FOLLOW_RANGE
+            or type(info.get("follow_grace_ms")) is not int or info["follow_grace_ms"] != FOLLOW_GRACE_MS):
+        return ["invalid led"]
+    problems, receipts = [], []
+    for r in rounds:
+        n, led = f"round {r['round']}", r.get("led")
+        if (not isinstance(led, dict) or any(type(led.get(key)) is not bool for key in LED_FLAGS)
+                or not all(_count(led.get(key), low) for key, low in LED_COUNTS.items())
+                or led["follow_near"] > led["follow_samples"]):
+            problems.append(f"{n}: invalid led receipts")
+        else:
+            receipts.append((n, led))
+    if problems:
+        return problems
+    attacking = sum(1 for _, led in receipts if led["attacking"])
+    if attacking != 1:
+        problems.append(f"the led bot attacked in {attacking} rounds, not 1")
+    for n, led in receipts:
+        if led["attacking"] and not led["human_ashore"]:
+            problems.append(f"{n}: Dojomaster was not put ashore")
+        if led["master_lost_samples"]:
+            problems.append(f"{n}: the led bot lost its master in {led['master_lost_samples']} samples")
+        landed = not led["attacking"] or led["ashore_ms"] >= 0
+        if landed and led["follow_samples"] < FOLLOW_MIN_SAMPLES:
+            problems.append(f"{n}: the led bot's follow was sampled {led['follow_samples']} times, fewer than "
+                            f"{FOLLOW_MIN_SAMPLES}")
+    return problems
+
+
+def _led_behavior(rounds):
+    """Spec point 4 (PM ruling R-d, amended by I-1): the led bot lands with everyone, then follows him, and plays no
+    objective."""
+    problems = []
+    share = round(FOLLOW_SHARE * 100)
+    for r in rounds:
+        n, led = f"round {r['round']}", r["led"]
+        if led["attacking"] and not 0 <= led["ashore_ms"] <= LED_ASHORE_MS:
+            problems.append(f"{n}: the led bot was not ashore within {LED_ASHORE_MS // 1000} s")
+        samples, near = led["follow_samples"], led["follow_near"]
+        if samples >= FOLLOW_MIN_SAMPLES and near * 100 < samples * share:
+            problems.append(f"{n}: the led bot was within {FOLLOW_RANGE:.0f} yd of him in {near / samples:.0%} of its "
+                            f"samples, under {share}%")
+        roles = [what for what, key in (("seated", "seated_samples"), ("carried a charge", "charge_samples"),
+                                        ("cast an objective spell", "objective_casts")) if led[key]]
+        if roles:
+            problems.append(f"{n}: the led bot took an objective role ({', '.join(roles)})")
+    return problems
+
+
 def _end(o, behavior):
     if not o["ended"] or not o["winner"]:
         behavior.append("the match did not end with a winner")
@@ -141,17 +228,21 @@ def _end(o, behavior):
                         "after the end grace")
 
 
-def verdict(o, *, token, mode, size, bg="sa"):
-    """One case: plumbing (the observation is not the contract or not judgeable) or behavior (the bots did not play)."""
+def verdict(o, *, token, mode, size, bg="sa", control=False):
+    """One case: plumbing (the observation is not the contract or not judgeable) or behavior (the bots did not play).
+    `control` is the switch-off control (review B M3): a normal-mode match with Playerbots.SotaTactics = 0, judged as
+    the no-strand control is."""
     plumbing, behavior = [], []
     extra = {}
+    led = mode == "led"
 
     def result():
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior,
                     plumbing_problems=plumbing, behavior_problems=behavior, **extra)
 
     if mode not in MODES or size not in THRESHOLDS or bg not in ("sa", "ab") or (
-            bg == "ab" and (mode != "normal" or size != 15)):
+            bg == "ab" and (mode != "normal" or size != 15)) or (led and bg != "sa") or (
+            control and (mode != "normal" or bg != "sa")):
         plumbing.append("unsupported case")
         return result()
     if not isinstance(o, dict):
@@ -183,14 +274,14 @@ def verdict(o, *, token, mode, size, bg="sa"):
     end = o.get("end")
     if not isinstance(end, dict) or not all(_count(end.get(k), -1) for k in ("in_vehicle", "on_transport")):
         plumbing.append("invalid end")
-    if not _fixtures_ok(o.get("fixtures"), size):
+    if not _fixtures_ok(o.get("fixtures"), size, led):
         plumbing.append("invalid fixtures")
     rounds = o.get("rounds")
     if not isinstance(rounds, list):
         plumbing.append("invalid rounds")
     else:
         for number, r in enumerate(rounds, 1):
-            plumbing += _round_problems(r, number, bg, 2 * size)
+            plumbing += _round_problems(r, number, bg, 2 * size - led)
     if not isinstance(o.get("probe"), list):
         plumbing.append("invalid probe")
     if not isinstance(o.get("walls"), list):
@@ -225,23 +316,32 @@ def verdict(o, *, token, mode, size, bg="sa"):
         return result()
     need = THRESHOLDS[size]
     sampled = ("at_sea_15s", "spread_90s") + (("defenders_at_spawn",) if mode == "normal" and need["full"] else ())
-    for r in rounds if mode == "normal" else rounds[:1]:
+    for r in rounds if mode in ("normal", "led") else rounds[:1]:
         missing = [key for key in sampled if r[key] < 0]
         if missing:
             plumbing.append(f"round {r['round']}: {', '.join(missing)} not sampled")
+    if led:
+        plumbing += _led_plumbing(o, rounds)
     if plumbing:
         return result()
 
-    if mode == "negative":
-        # R15: the stock idle strands the attackers, and nobody drives a beach demolisher.
+    if mode == "negative" or control:
+        # R15: the stock idle strands the attackers, and nobody drives a beach demolisher. The no-strand control strips
+        # strand; the switch-off control boots with SotaTactics = 0, the state before this PR (M3).
         r = rounds[0]
         if not ((r["at_sea_15s"] > 0 or r["spread_90s"] < SPREAD) and r["beach_boarded_30s"] == 0):
-            behavior.append("stock control did not show the bug")
+            behavior.append(f"{'stock' if mode == 'negative' else 'switch-off'} control did not show the bug")
         return result()
+    low, high = TELEPORT_SHARE
     for r in rounds:
         n = f"round {r['round']}"
         if r["at_sea_15s"] > 0:
             behavior.append(f"{n}: {r['at_sea_15s']} attackers still at sea 15 s after the start")
+        if r["teleported_ashore"] * high > r["attackers_count"] * low:
+            behavior.append(f"{n}: {r['teleported_ashore']} of {r['attackers_count']} attackers teleported ashore, "
+                            "over a fifth")
+        if led:
+            continue  # the led case's own bars follow; he holds the beach, and his side is one bot short
         if r["spread_90s"] < SPREAD:
             behavior.append(f"{n}: {r['spread_90s']:.0%} of the attackers away from the docks at 90 s, under 80%")
         if need["full"] and r["defenders_at_spawn"] > 0:
@@ -252,7 +352,9 @@ def verdict(o, *, token, mode, size, bg="sa"):
             behavior.append(f"{n}: no outer gate damage within {need['damage_ms'] // 1000} s")
         if need["full"]:
             behavior += _full_round(r, n)
-    if need["full"] and not sum(r["demolishers_destroyed"] for r in rounds):
+    if led:
+        behavior += _led_behavior(rounds)
+    elif need["full"] and not sum(r["demolishers_destroyed"] for r in rounds):
         behavior.append("the defenders destroyed no demolisher over the match")
     if len(rounds) < 2:
         behavior.append("both rounds were not played")
@@ -569,15 +671,18 @@ def prepare_fixture(layout, log=print):
             reply = client.command("dojo sota prepare")
             if "dojo sota: started" not in reply:
                 raise world.WorldError(f"SotA fixture preparation refused: {reply}")
-            deadline = time.monotonic() + 720
-            while time.monotonic() < deadline:
+            deadline, ready = time.monotonic() + PREPARE_S, False
+            for _ in range(max_polls(PREPARE_S, 1)):
+                if time.monotonic() >= deadline:
+                    break
                 status = parse_status(client.command("dojo sota status"))
                 if status.get("state") == "failed":
                     raise world.WorldError(f"SotA fixture preparation failed: {status.get('failure')}")
                 if status.get("state") == "prepared":
+                    ready = True
                     break
                 time.sleep(1)
-            else:
+            if not ready:
                 client.command("dojo sota abort")
                 raise world.WorldError("SotA fixture preparation timed out")
         world.stop(layout, log=log)
@@ -586,8 +691,9 @@ def prepare_fixture(layout, log=print):
     return prepared, checkpoint.digest(checkpoint.receipt)
 
 
-def plan(*, size, matches, negative, ab_baseline, probe):
-    """The cases, in order: [probe], the positive matches, [the stock control], [the AB baseline]."""
+def plan(*, size, matches, negative, ab_baseline, probe, switch_off=True, led=True):
+    """The cases, in order: [probe], the positive matches, [the no-strand control], [the switch-off control], [the led
+    case], [the AB baseline]."""
     if size not in THRESHOLDS:
         raise LayoutError("SotA acceptance runs 7v7 or 15v15")
     if type(matches) is not int or not 0 <= matches <= 10:
@@ -598,10 +704,15 @@ def plan(*, size, matches, negative, ab_baseline, probe):
     cases += [dict(name=f"sa-normal-{k}", bg="sa", mode="normal") for k in range(1, matches + 1)]
     if negative:
         cases.append(dict(name="sa-negative", bg="sa", mode="negative"))
+    if switch_off:
+        cases.append(dict(name="sa-off", bg="sa", mode="normal", control="off"))
+    if led:
+        cases.append(dict(name="sa-led", bg="sa", mode="led"))
     if ab_baseline:
         cases.append(dict(name="ab-normal", bg="ab", mode="normal"))
     if not cases:
-        raise LayoutError("nothing to run: choose --probe, at least one match, the stock control or the AB baseline")
+        raise LayoutError("nothing to run: choose --probe, at least one match, a control, the led case or the AB "
+                          "baseline")
     return cases
 
 
@@ -611,7 +722,7 @@ def judge(report):
     cases = report["cases"]
     enforced = report["size"] == 15 and report["matches"] >= 3 and report["ab_baseline"]
     if enforced:
-        positives = [c for c in cases if c.get("bg") == "sa" and c.get("mode") == "normal"]
+        positives = [c for c in cases if c.get("bg") == "sa" and c.get("mode") == "normal" and not c.get("control")]
         report["series"] = series_verdict(positives)
         baseline = next((c for c in cases if c.get("bg") == "ab"), {})
         rates = [(c.get("pmon") or {}).get("rate") for c in positives]
@@ -675,42 +786,76 @@ def native_bool(value, default=False):
     return default
 
 
+def owner_offline(layout, log):
+    """Review B I1: each boot of the dojo's realm waits for a live realm with nobody on it, as brc_stim's does."""
+    if stopped := presence.owner_offline(layout, log, label="SotA acceptance"):
+        raise world.WorldError(f"the live realm stops SotA acceptance before a boot: {stopped}")
+
+
+def _observe(client, token, name, seconds, trace_path):
+    """`dojo sota status` every POLL_S until the trial is done: at most `seconds`, and at most max_polls polls (R1).
+    The trace keeps the first poll, every TRACE_EVERY-th, each change of state and the last (R2)."""
+    observed, last = None, None
+    deadline = time.monotonic() + seconds
+    with trace_path.open("w", encoding="utf-8") as trace:
+        for poll in range(max_polls(seconds, POLL_S)):
+            if time.monotonic() >= deadline:
+                break
+            observed = parse_status(client.command("dojo sota status"))
+            state = observed.get("state")
+            done = state in {"done", "cleanup_failed"}
+            if done or poll % TRACE_EVERY == 0 or state != last:
+                trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
+                trace.flush()
+            if observed.get("token") != token:
+                raise world.WorldError("SotA run token changed")
+            if done:
+                return observed
+            last = state
+            time.sleep(POLL_S)
+    client.command("dojo sota abort")
+    raise world.WorldError(f"SotA {name} deadline exceeded")
+
+
 def _case(layout, spec, size, out, log):
-    """One case on a freshly restored checkpoint and a fresh world, with pmon on from the start command to the end."""
+    """One case on a freshly restored checkpoint and a fresh world, with pmon on from the start command to the end.
+    Both boots (the checkpoint's, which may prepare, and the case's) wait for the owner to be offline. The switch-off
+    control boots with Playerbots.SotaTactics = 0 and puts the prior value back whatever happens."""
+    owner_offline(layout, log)
     _, digest = prepare_fixture(layout, log)
     candidate = raids.provenance(layout)
     name, bg, mode = spec["name"], spec["bg"], spec["mode"]
+    control = spec.get("control") == "off"
     case_size = 15 if bg == "ab" else size
     token = uuid.uuid4().hex
-    started_at = time.time()
-    world.start(layout, log=log)
-    # `pmon toggle` flips the monitor: read its state first (ruling F7) and only ever switch it on.
-    # Its compiled default is off (PlayerbotAIConfig.cpp).
-    pmon_on = native_bool(read_conf(layout.configs / "modules/playerbots.conf").get("Playerbots.PerfMonEnabled"))
-    with world.ra(layout) as client:
-        if not pmon_on:
-            client.command("playerbots pmon toggle")
-        client.command("playerbots pmon reset")
-        reply = client.command(f"dojo sota start {token} {case_size} {mode} {bg}")
-        if "dojo sota: started" not in reply:
-            raise world.WorldError(f"SotA admission refused: {reply}")
-        log(f"sota {name}: observing")
-        deadline = time.monotonic() + DEADLINE_S["probe" if mode == "probe" else bg]
-        with (out / f"{name}.jsonl").open("w", encoding="utf-8") as trace:
-            while time.monotonic() < deadline:
-                observed = parse_status(client.command("dojo sota status"))
-                trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
-                trace.flush()
-                if observed.get("token") != token:
-                    raise world.WorldError("SotA run token changed")
-                if observed.get("state") in {"done", "cleanup_failed"}:
-                    break
-                time.sleep(0.5)
-            else:
-                client.command("dojo sota abort")
-                raise world.WorldError(f"SotA {name} deadline exceeded")
-        client.command("playerbots pmon stack")
-    world.stop(layout, log=log)
+    playerbots = layout.configs / PLAYERBOTS_CONF
+    prior = read_conf(playerbots).get(SWITCH) if control else None
+    try:
+        if control:
+            offline._set(layout, PLAYERBOTS_CONF, {SWITCH: "0"})
+            if read_conf(playerbots).get(SWITCH) != "0":
+                raise LayoutError("the switch-off control could not set Playerbots.SotaTactics = 0")
+        owner_offline(layout, log)
+        started_at = time.time()
+        world.start(layout, log=log)
+        # `pmon toggle` flips the monitor: read its state first (ruling F7) and only ever switch it on.
+        # Its compiled default is off (PlayerbotAIConfig.cpp).
+        pmon_on = native_bool(read_conf(playerbots).get("Playerbots.PerfMonEnabled"))
+        with world.ra(layout) as client:
+            if not pmon_on:
+                client.command("playerbots pmon toggle")
+            client.command("playerbots pmon reset")
+            reply = client.command(f"dojo sota start {token} {case_size} {mode} {bg}")
+            if "dojo sota: started" not in reply:
+                raise world.WorldError(f"SotA admission refused: {reply}")
+            log(f"sota {name}: observing")
+            observed = _observe(client, token, name, DEADLINE_S["probe" if mode == "probe" else bg],
+                                out / f"{name}.jsonl")
+            client.command("playerbots pmon stack")
+        world.stop(layout, log=log)
+    finally:
+        if control and prior is not None:
+            offline._set(layout, PLAYERBOTS_CONF, {SWITCH: prior})
     logs = {}
     for filename in ("Server.log", "Playerbots.log", "pmon_total.json"):
         path = layout.logs / filename
@@ -719,7 +864,8 @@ def _case(layout, spec, size, out, log):
             logs[filename] = raids.fingerprint(out / f"{name}-{filename}")
     text = (out / f"{name}-Playerbots.log").read_text(encoding="utf-8", errors="replace") if "Playerbots.log" in logs else ""
     case = dict(spec, size=case_size, token=token, fixture_checkpoint_sha256=digest, source=candidate, logs=logs,
-                observation=observed, **verdict(observed, token=token, mode=mode, size=case_size, bg=bg))
+                observation=observed, **verdict(observed, token=token, mode=mode, size=case_size, bg=bg,
+                                                control=control))
     if mode != "probe":
         stats = out / f"{name}-pmon_total.json" if "pmon_total.json" in logs else None
         case["pmon"] = _pmon(text, stats, observed, started_at)
@@ -731,8 +877,10 @@ def _case(layout, spec, size, out, log):
     return case
 
 
-def run(layout, *, size=15, matches=3, negative=True, ab_baseline=True, probe=False, log=print):
-    cases = plan(size=size, matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe)
+def run(layout, *, size=15, matches=3, negative=True, ab_baseline=True, probe=False, switch_off=True, led=True,
+        log=print):
+    cases = plan(size=size, matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe,
+                 switch_off=switch_off, led=led)
     if world.running(layout):
         raise world.WorldError("SotA acceptance requires a stopped dedicated dojo realm")
     preflight = world.preflight(layout)
@@ -751,14 +899,15 @@ def run(layout, *, size=15, matches=3, negative=True, ab_baseline=True, probe=Fa
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-sota-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
     report = dict(kind="dojo-sota-acceptance", format=1, ok=False, source=source, preflight=preflight, size=size,
-                  matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe,
+                  matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe, switch_off=switch_off,
+                  led=led,
                   planned=[case["name"] for case in cases], cases=[], stopped=False, out=str(out))
     try:
         for spec in cases:
             case = _case(layout, spec, size, out, log)
             report["cases"].append(case)
             log(f"sota {case['name']}: {'passed' if case['ok'] else 'FAILED'}")
-    except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
+    except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:
         try:

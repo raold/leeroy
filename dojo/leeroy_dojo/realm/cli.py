@@ -38,10 +38,14 @@ def add_parser(sub) -> None:
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
-                           "stock-AI control, the 15v15 Arathi Basin cost baseline and the coordinate path probe")
+                           "no-strand and switch-off controls, the led match, the 15v15 Arathi Basin cost baseline and the "
+                           "coordinate path probe")
     sota.add_argument("--size", type=int, choices=(7, 15), default=15, help="players a side (default 15)")
     sota.add_argument("--matches", type=int, default=3, help="positive matches, 0-10 (default 3)")
-    sota.add_argument("--no-negative", action="store_true", help="skip the stock-AI control match")
+    sota.add_argument("--no-negative", action="store_true", help="skip the no-strand control match")
+    sota.add_argument("--no-switch-control", action="store_true",
+                      help="skip the Playerbots.SotaTactics = 0 control match")
+    sota.add_argument("--no-led", action="store_true", help="skip the led match (Dojomaster leads one fixture)")
     sota.add_argument("--no-ab-baseline", action="store_true", help="skip the 15v15 Arathi Basin cost baseline")
     sota.add_argument("--probe", action="store_true", help="first probe every planner route on the navmesh")
     yogg = cmds.add_parser("yogg-acceptance", help="observe one real Yogg brain-team wave and its actual illusion")
@@ -249,7 +253,8 @@ def run(args: argparse.Namespace) -> int:
         elif command == "sota-acceptance":
             from .sota import run as run_sota
             report = run_sota(layout, size=args.size, matches=args.matches, negative=not args.no_negative,
-                              ab_baseline=not args.no_ab_baseline, probe=args.probe)
+                              ab_baseline=not args.no_ab_baseline, probe=args.probe,
+                              switch_off=not args.no_switch_control, led=not args.no_led)
             for case in report["cases"]:
                 print(f"{'ok  ' if case['ok'] else 'FAIL'} {case['name']}")
                 for problem in case["problems"]:

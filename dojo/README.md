@@ -345,7 +345,8 @@ boarding and combat retain the same cadence and effect requirements.
 
 ### Strand of the Ancients
 
-`realm --layout <layout> sota-acceptance [--size 7|15] [--matches N] [--no-negative] [--no-ab-baseline] [--probe]`
+`realm --layout <layout> sota-acceptance [--size 7|15] [--matches N] [--no-negative] [--no-switch-control] [--no-led]
+[--no-ab-baseline] [--probe]`
 judges the Strand of the Ancients tactics (playerbots patches 0095-0096) in a real battleground on the
 OfflineAcceptance build. mod-dojo's `dojo sota` trial (`DojoSota.cpp`) owns 30 synthetic characters on
 `RNDBOTDOJO`, `Sotala`..`Sotalo` and `Sotaha`..`Sotaho`, a fixed class and spec per slot rolled at item level 245
@@ -353,13 +354,17 @@ by the dojo's own factory. `dojo sota prepare` makes them once. The stopped real
 `secrets/sota-fixture`, beside the offline guild's `offline-fixture`, with a receipt of the 30 level-80 fixtures,
 and every case restores it before a fresh world start.
 
-The cases run in this order: the path probe (`--probe`), the positive matches, the stock-AI control (unless
-`--no-negative`), then one 15v15 Arathi Basin match as the cost baseline (unless `--no-ab-baseline`). Each case
+The cases run in this order: the path probe (`--probe`), the positive matches, the no-`strand` control (unless
+`--no-negative`), the switch-off control (unless `--no-switch-control`), the led match (unless `--no-led`), then one
+15v15 Arathi Basin match as the cost baseline (unless `--no-ab-baseline`). Before every boot, the checkpoint's (which
+may prepare the fixtures) and each case's, the run calls `presence.owner_offline` with the label `SotA acceptance`:
+if the live realm has anyone on it, or its state is unknown, the run stops with `error` and stops the realm. Each case
 restores the checkpoint and starts the world. It switches `playerbots pmon` on (the monitor's state is read first,
 because `toggle` flips it) and resets it, then sends `dojo sota start <token> <size> <mode> <sa|ab>`. It polls the
-status every 0.5 s into `<case>.jsonl` until `done` or `cleanup_failed`, runs `pmon stack` and stops the world. It
-keeps that world's `Server.log`, `Playerbots.log` and `pmon_total.json`. `report.json` goes to
-`data/runs/<stamp>-sota-<hex>/`.
+status every 0.5 s until `done` or `cleanup_failed`, runs `pmon stack` and stops the world. Every poll loop is capped
+by count as well as time (its seconds / interval + 20 polls); the trial is aborted at either cap. `<case>.jsonl` keeps
+the first poll, every tenth, each change of state and the last. Each case keeps that world's `Server.log`,
+`Playerbots.log` and `pmon_total.json`. `report.json` goes to `data/runs/<stamp>-sota-<hex>/`.
 
 `realm/sota.py` judges each observation. A plumbing problem means the observation breaks the contract or cannot be
 judged: the token, a type, the fixtures, a native failure, a single gap above 1000 ms between the observer's
@@ -367,6 +372,9 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
 
 - **15v15, every round:**
   - nobody is at sea 15 s after the start, and at least 80% of the attackers are 100 yd from the docks at 90 s;
+  - at most a fifth of the attackers (3 of 15) reach the shore by the R9 straggler teleport (`teleported_ashore`,
+    counted by the observer from `Player::TeleportTo`'s hook, not from the planner's own lines). Registered
+    2026-12-21 before any receipt run: without it, the at-sea bar would pass on the teleport alone;
   - no non-healer defender is at the spawn at the start;
   - at least 3 beach demolishers are driven by 30 s, and an outer gate takes damage within 60 s;
   - an outer gate falls, and the graveyard behind the first one to fall is taken by 90 s after the fall (West
@@ -375,11 +383,29 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   - while a gate is under attack, 2 cannons are manned and a defender is posted.
 - **15v15, every match:** the defenders destroy a demolisher, round 2 swaps the sides, the match ends with a
   winner, nobody is in a vehicle or aboard a boat after the 10 s end grace, and the cleanup is proved.
-- **7v7 (the smoke):** nobody at sea, no stacking at the docks, one beach demolisher, outer damage within 90 s,
-  both rounds and a clean end. The gate, graveyard, relic and defence receipts, defenders at the spawn included,
+- **7v7 (the smoke):** nobody at sea, at most 1 of 7 teleported ashore, no stacking at the docks, one beach
+  demolisher, outer damage within 90 s, both rounds and a clean end. The gate, graveyard, relic and defence receipts, defenders at the spawn included,
   are 15v15 only.
-- **The control** strips `strand` from every fixture and must show the bug in round 1: attackers at sea or
-  stacked, and no beach demolisher driven. A control that plays fails with "stock control did not show the bug".
+- **The no-`strand` control** (mode `negative`) strips `strand` from every fixture and must show the bug in round 1:
+  attackers at sea or stacked, and no beach demolisher driven. A control that plays fails with "stock control did not
+  show the bug". It keeps `battleground`, so it is not quite the state before the tactics.
+- **The switch-off control** (`sa-off`) is a normal match on a world booted with `Playerbots.SotaTactics = 0`, the
+  state before the tactics (AiFactory gives Strand neither `battleground` nor `strand`). The run sets the key in the
+  instance's `playerbots.conf`, checks it, and puts the prior value back after the case, even when the case fails.
+  It is judged like the no-`strand` control and fails with "switch-off control did not show the bug".
+- **The led match** (`sa-led`, mode `led`, SotA only) exercises spec point 4. Dojomaster, mod-dojo's scripted human
+  (`DojoHuman`, account `DOJORAID`), takes the last Alliance slot, and the trial makes him the master of the first
+  Alliance fixture. In the Alliance's attack warm-up the trial moves him to the start of the boat the bot is not on;
+  when the round goes live it puts him ashore at his boat's beach. It never moves the bot. Bars, registered
+  2026-12-21 before any receipt run:
+  - the led bot is ashore within 15 s of the start, as every attacker is (its boat work is the planner's, I-1);
+  - from 20 s after it is ashore (attacking) or after the start (defending), it is within 20 yd of him in at least
+    80% of its samples, with at least 300 samples (60 s) a round;
+  - it is never seated, never carries a seaforium charge and never casts an objective spell;
+  - every other round bar except the spread, the beach demolishers, the gates, the graveyards and the defence
+    (his side is one bot short and he holds the beach) still applies, the teleport share included.
+  Plumbing: Dojomaster joins, the bot attacks in exactly one round, he is put ashore in it, and the bot's master
+  never changes.
 - **The AB baseline** needs at least 2 minutes of live match and a cleanup. Its 14 min cap may stop it before a
   side wins.
 - **The probe:** every planner route (`probe`, `Sota::ProbeRoutes`) is a `PATHFIND_NORMAL` path that reaches its
@@ -402,7 +428,8 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   after the cleanup, so its `Total` is divided by fixtures x the trial's `elapsed_ms`, the same window for SotA
   and AB. The worst positive match must be at most 1.25 x the AB baseline, and no `sota*` name may be among
   pmon's five most expensive. That ranking covers every metric type, with each name's stacks summed from
-  `pmon_total.json`.
+  `pmon_total.json`. The reference is ruling R17's: a bar relative to a battleground the bots already play, with no
+  absolute budget, so a costly or a very cheap AB match weakens it in one direction; the top-five rule backs it up.
 
 `ok` needs every planned case, the series and the cost where they are enforced, and a stopped realm. A probe-only
 run is its probe. Each case also keeps diagnostics:
@@ -420,6 +447,11 @@ Run notes:
   probe) puts the battleground in the core's free-slot queue, and only an empty queue keeps it shut.
 - An instance provisioned before the statistics rule fails its preflight until `realm provision --configs-only`.
 - To stop a case early: `realm --layout <layout> ra "dojo sota abort"`, then `world-stop`.
+- What it cannot see: the owner's own client (Dojomaster is scripted, and his moves are teleports, not a player's
+  walk); a bot given a master by a group rather than by the trial (the other fixtures log in masterless); the
+  `stay`/`follow`/`guard`/`runaway` command exemption (the planner's `TestLed` covers it); and the order in
+  which the gates fall (a graveyard taken before its gate fell passes, so a bot that skipped the gates for the
+  graveyards would too).
 - The plan's commands: the probe is `--probe --size 7 --matches 0 --no-negative --no-ab-baseline`, the smoke
   `--size 7 --matches 1 --no-ab-baseline`, and the receipts `--size 15 --matches 3`.
 
