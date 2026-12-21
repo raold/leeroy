@@ -151,7 +151,7 @@ int main()
           "R4: 40 degrees off his facing is in the 90");
     check(!InCone(erunak, facing, At(erunak, 50.0f, 10.0f), ConeArc(90), splash), "R4: 50 degrees off is out of it");
     check(InCone(erunak, facing, At(erunak, -40.0f, 10.0f), ConeArc(90), splash), "R4: on either side");
-    check(!InCone(erunak, facing, At(erunak, 0.0f, 21.5f), ConeArc(90), splash), "R4: beyond 21 yd is out of it");
+    check(!InCone(erunak, facing, At(erunak, 0.0f, 21.5f), ConeArc(90), splash), "R4: beyond its reach is out of it");
     check(InCone(erunak, 3.14159265f, At(erunak, 180.0f, 5.0f), ConeArc(90), splash), "R4: the cone turns with him");
     check(!InCone(erunak, facing, At(erunak, 180.0f, 5.0f), ConeArc(90), splash), "R4: behind him is safe");
     check(!InCone(erunak, facing, At(erunak, 180.0f, 3.5f), ConeArc(90), splash),

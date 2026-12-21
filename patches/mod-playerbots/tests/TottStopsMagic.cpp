@@ -1,6 +1,7 @@
 // Patch 0094: TottStopsMagic comes from the applied module. The bot, its spells in progress, its pet and the units
 // they aim at are game boundaries.
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
 

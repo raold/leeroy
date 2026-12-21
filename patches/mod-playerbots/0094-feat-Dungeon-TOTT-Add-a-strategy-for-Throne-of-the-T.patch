@@ -1,6 +1,6 @@
-From bb1d57618a2627c1a4674d4c3f202fab2967247e Mon Sep 17 00:00:00 2001
+From 0d97b3421c075bcc1abff639402673352e948788 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 08:35:50 -0500
+Date: Mon, 21 Dec 2026 09:28:42 -0500
 Subject: [PATCH] feat(Dungeon/TOTT): Add a strategy for Throne of the Tides
 
 Throne of the Tides (map 643) is ported from Cataclysm and mod-leeroy
@@ -8,41 +8,49 @@ scripts its encounters. The new cata-tott strategy runs on map 643:
 
 - Hazards: a bot keeps out of Naz'jar's geysers, Ulthok's Dark Fissure,
   Erunak's Earth Shards, Ghur'sha's Mind Fog and phase 2's Blight of
-  Ozumat by the radius of the spell each hurts with, plus a yard.
-- Naz'jar: while Waterspout shields her, the tank and damage dealers
-  kill the Tempest Witches, then the Honor Guard; nobody attacks her.
+  Ozumat by the radius of the spell each hurts with, plus a yard; Mind
+  Fog counts the target's size, so there it keeps its size and half a
+  yard. It steps to a spot clear of every live hazard, square off the
+  line of Erunak's shards.
+- Naz'jar: while Waterspout shields her, the damage dealers kill the
+  Tempest Witches, then the Honor Guard, which the tank holds by
+  threat; nobody attacks her.
 - Erunak: non-tanks stay out of Magma Splash's cone and 3 yd off him;
-  melee stand behind him.
+  melee stand behind him, at spots clear of every hazard.
 - Ghur'sha: an enslaved member is attacked until the charm ends; no
-  magic-school spell or wand is cast at him under Absorb Magic; the
-  nearest bot with an interrupt ready ends Unrelenting Agony, an aura
-  no stock interrupt sees.
+  magic-school spell or wand is cast at him under Absorb Magic, and a
+  cast, channel or wand already under way at him stops, as does a pet
+  attacking him; the nearest bot with an interrupt ready ends
+  Unrelenting Agony, an aura no stock interrupt sees.
 - Ozumat: invaders near Neptulon first, then the sappers and Blight
-  Beasts, then Ozumat from within 20 yd of Neptulon. The sappers and
+  Beasts, then Ozumat from within 20 yd of Neptulon; the tank holds
+  the invaders by threat. A melee bot out of Ozumat's reach, or any bot
+  that cannot see him, walks to Neptulon's Ozumat side. The sappers and
   Ozumat never enter combat, so the strategy targets them by entry.
-- The elevator: a bot left on the other floor takes the area trigger
-  that stands in for it.
+- The elevator: a bot left on the other floor, unless told to stay,
+  walks the navmesh to the platform of the area trigger that stands in
+  for it. A summon from the leader still runs.
 
 The pure rules live in TOTTRules.h for the patch tests.
 ---
  src/Ai/Dungeon/CataDungeonActionContext.h     |   1 +
  src/Ai/Dungeon/CataDungeonTriggerContext.h    |   1 +
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
- src/Ai/Dungeon/TOTT/TOTTActionContext.h       |  35 ++
- src/Ai/Dungeon/TOTT/TOTTActions.cpp           | 113 ++++++
- src/Ai/Dungeon/TOTT/TOTTActions.h             |  66 ++++
- src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp       |  67 ++++
+ src/Ai/Dungeon/TOTT/TOTTActionContext.h       |  37 ++
+ src/Ai/Dungeon/TOTT/TOTTActions.cpp           | 112 ++++
+ src/Ai/Dungeon/TOTT/TOTTActions.h             |  76 +++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp       |  69 +++
  src/Ai/Dungeon/TOTT/TOTTMultipliers.h         |  37 ++
- src/Ai/Dungeon/TOTT/TOTTRules.h               | 276 ++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTStrategy.cpp          |  56 +++
- src/Ai/Dungeon/TOTT/TOTTStrategy.h            |  23 ++
- src/Ai/Dungeon/TOTT/TOTTTriggerContext.h      |  35 ++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp          | 353 ++++++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTTriggers.h            |  86 +++++
+ src/Ai/Dungeon/TOTT/TOTTRules.h               | 423 +++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.cpp          |  57 +++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.h            |  23 +
+ src/Ai/Dungeon/TOTT/TOTTTriggerContext.h      |  37 ++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp          | 480 ++++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h            | 100 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   1 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
- src/Bot/PlayerbotAI.cpp                       |   5 +-
- 17 files changed, 1158 insertions(+), 1 deletion(-)
+ src/Bot/PlayerbotAI.cpp                       |   9 +-
+ 17 files changed, 1464 insertions(+), 3 deletions(-)
  create mode 100644 src/Ai/Dungeon/TOTT/TOTTActionContext.h
  create mode 100644 src/Ai/Dungeon/TOTT/TOTTActions.cpp
  create mode 100644 src/Ai/Dungeon/TOTT/TOTTActions.h
@@ -107,10 +115,10 @@ index 37de64b0..71f03797 100644
  #endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActionContext.h b/src/Ai/Dungeon/TOTT/TOTTActionContext.h
 new file mode 100644
-index 00000000..1e342880
+index 00000000..fdbf2b44
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTActionContext.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -130,6 +138,7 @@ index 00000000..1e342880
 +    {
 +        creators["tott leave hazard"] = &CataDungeonTottActionContext::leave_hazard;
 +        creators["tott leave magma splash"] = &CataDungeonTottActionContext::leave_magma_splash;
++        creators["tott stop magic"] = &CataDungeonTottActionContext::stop_magic;
 +        creators["tott attack forced target"] = &CataDungeonTottActionContext::attack_forced_target;
 +        creators["tott back to neptulon"] = &CataDungeonTottActionContext::back_to_neptulon;
 +        creators["tott take elevator"] = &CataDungeonTottActionContext::take_elevator;
@@ -139,6 +148,7 @@ index 00000000..1e342880
 +private:
 +    static Action* leave_hazard(PlayerbotAI* botAI) { return new TottLeaveHazardAction(botAI); }
 +    static Action* leave_magma_splash(PlayerbotAI* botAI) { return new TottLeaveMagmaSplashAction(botAI); }
++    static Action* stop_magic(PlayerbotAI* botAI) { return new TottStopMagicAction(botAI); }
 +    static Action* attack_forced_target(PlayerbotAI* botAI) { return new TottAttackForcedTargetAction(botAI); }
 +    static Action* back_to_neptulon(PlayerbotAI* botAI) { return new TottBackToNeptulonAction(botAI); }
 +    static Action* take_elevator(PlayerbotAI* botAI) { return new TottTakeElevatorAction(botAI); }
@@ -148,10 +158,10 @@ index 00000000..1e342880
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.cpp b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
 new file mode 100644
-index 00000000..9d25df47
+index 00000000..a445d48a
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,112 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -171,7 +181,6 @@ index 00000000..9d25df47
 +
 +namespace
 +{
-+float const HAZARD_STEP_MARGIN = 1.0f;
 +float const MELEE_BEHIND_ERUNAK = 4.0f;  // out of the 3 yd ring, inside melee range
 +float const RANGED_MIN = 8.0f;
 +float const RANGED_MAX = 20.0f;
@@ -187,26 +196,24 @@ index 00000000..9d25df47
 +    if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
 +                                                        bot->GetPositionZ(), x, y, z))
 +        return false;
-+    return MoveTo(bot->GetMapId(), x, y, z, false, false, false, true, MovementPriority::MOVEMENT_COMBAT);
++    return MovePathed(Position(x, y, z));
++}
++
++bool TottMovementAction::MovePathed(Position const& to)
++{
++    return MoveTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false, false, false, true,
++                  MovementPriority::MOVEMENT_COMBAT);
 +}
 +
 +bool TottLeaveHazardAction::Execute(Event /*event*/)
 +{
++    Creature* hazard = nullptr;
 +    float keepOut = 0.0f;
-+    Creature* hazard = TottHazardOnBot(bot, keepOut);
-+    if (!hazard)
-+        return false;
-+    float const away = hazard->GetAngle(bot);
-+    float const step = keepOut + HAZARD_STEP_MARGIN - bot->GetExactDist2d(hazard);
-+    for (float delta : {0.0f, float(M_PI / 8), float(-M_PI / 8), float(M_PI / 4), float(-M_PI / 4), float(M_PI / 2),
-+                        float(-M_PI / 2)})
-+    {
-+        Position const to(bot->GetPositionX() + std::cos(away + delta) * step,
-+                          bot->GetPositionY() + std::sin(away + delta) * step, bot->GetPositionZ());
-+        if (to.GetExactDist2d(hazard) >= keepOut && MoveToSpot(to))
++    for (Position const& step : TottHazardSteps(bot, hazard, keepOut))
++        if (MoveToSpot(step))
 +            return true;
-+    }
-+    return MoveAway(hazard, keepOut + HAZARD_STEP_MARGIN);
++    // Hemmed in on every side: straight away from the one it stands in.
++    return hazard && MoveAway(hazard, keepOut + TottRules::STEP_PAST);
 +}
 +
 +bool TottLeaveMagmaSplashAction::Execute(Event /*event*/)
@@ -228,7 +235,7 @@ index 00000000..9d25df47
 +    {
 +        Position const to(erunak->GetPositionX() + std::cos(facing + bearing) * distance,
 +                          erunak->GetPositionY() + std::sin(facing + bearing) * distance, bot->GetPositionZ());
-+        if (!TottSpotInMagmaSplash(erunak, to) && MoveToSpot(to))
++        if (!TottSpotInMagmaSplash(bot, erunak, to) && !TottHazardAt(bot, to) && MoveToSpot(to))
 +            return true;
 +    }
 +    return false;
@@ -243,7 +250,7 @@ index 00000000..9d25df47
 +bool TottBackToNeptulonAction::Execute(Event /*event*/)
 +{
 +    Position to;
-+    return TottBackToNeptulon(bot, to) && MoveToSpot(to);
++    return TottBackToNeptulon(bot, to) && MovePathed(to);
 +}
 +
 +bool TottTakeElevatorAction::Execute(Event /*event*/)
@@ -253,11 +260,13 @@ index 00000000..9d25df47
 +    if (!at)
 +        return false;
 +    if (!bot->IsInAreaTriggerRadius(at, ELEVATOR_SLACK))
-+        return MoveToSpot(Position(at->x, at->y, at->z));
++        return MovePathed(Position(at->x, at->y, TottRules::PlatformZ(at->z, at->height)));
 +    AreaTriggerTeleport const* teleport = sObjectMgr->GetAreaTriggerTeleport(trigger);
 +    return teleport && bot->TeleportTo(teleport->target_mapId, teleport->target_X, teleport->target_Y,
 +                                       teleport->target_Z, teleport->target_Orientation);
 +}
++
++bool TottStopMagicAction::Execute(Event /*event*/) { return TottStopsMagic(bot, true); }
 +
 +bool TottInterruptAgonyAction::Execute(Event /*event*/)
 +{
@@ -267,10 +276,10 @@ index 00000000..9d25df47
 +}
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.h b/src/Ai/Dungeon/TOTT/TOTTActions.h
 new file mode 100644
-index 00000000..06c849bc
+index 00000000..dafe99db
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTActions.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,76 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -291,7 +300,10 @@ index 00000000..06c849bc
 +    TottMovementAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
 +
 +protected:
++    // A step close by: cut short where something blocks the straight line.
 +    bool MoveToSpot(Position const& to);
++    // A walk to a spot across the room, along the navmesh.
++    bool MovePathed(Position const& to);
 +};
 +
 +class TottLeaveHazardAction : public TottMovementAction
@@ -329,6 +341,13 @@ index 00000000..06c849bc
 +    bool Execute(Event event) override;
 +};
 +
++class TottStopMagicAction : public Action
++{
++public:
++    TottStopMagicAction(PlayerbotAI* botAI) : Action(botAI, "tott stop magic") {}
++    bool Execute(Event event) override;
++};
++
 +class TottInterruptAgonyAction : public Action
 +{
 +public:
@@ -339,10 +358,10 @@ index 00000000..06c849bc
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 new file mode 100644
-index 00000000..041b4430
+index 00000000..30318f21
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,69 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -362,6 +381,7 @@ index 00000000..041b4430
 +#include "SpellMgr.h"
 +#include "TOTTActions.h"
 +#include "TOTTTriggers.h"
++#include "UseMeetingStoneAction.h"
 +
 +namespace
 +{
@@ -389,8 +409,9 @@ index 00000000..041b4430
 +    CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
 +    if (!cast || bot->GetMapId() != TOTT_MAP_ID)
 +        return 1.0f;
-+    Creature* ghursha = TottAbsorbingGhursha(bot);
-+    if (!ghursha || action->GetTarget() != ghursha)
++    // The cast's own target first, so most casts cost nothing.
++    Unit* target = action->GetTarget();
++    if (!target || target->GetEntry() != NPC_MINDBENDER_GHURSHA || !target->HasAura(SPELL_GHURSHA_ABSORB_MAGIC))
 +        return 1.0f;
 +    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", cast->getSpell()));
 +    if (!spellInfo || spellInfo->IsPositive())
@@ -402,9 +423,9 @@ index 00000000..041b4430
 +{
 +    if (!dynamic_cast<MovementAction*>(action) && !dynamic_cast<CastReachTargetSpellAction*>(action))
 +        return 1.0f;
-+    // A target choice is an AttackAction, and a step out of fire still comes first.
++    // A target choice is an AttackAction, a step out of fire still comes first, and a summon from the leader runs.
 +    if (dynamic_cast<TottMovementAction*>(action) || dynamic_cast<AttackAction*>(action) ||
-+        dynamic_cast<AvoidAoeAction*>(action) || bot->GetMapId() != TOTT_MAP_ID)
++        dynamic_cast<AvoidAoeAction*>(action) || dynamic_cast<SummonAction*>(action) || bot->GetMapId() != TOTT_MAP_ID)
 +        return 1.0f;
 +    if (TottInHazard(bot) || TottInMagmaSplash(bot) || TottHoldsByNeptulon(bot) || TottTakesElevator(bot))
 +        return 0.0f;
@@ -455,10 +476,10 @@ index 00000000..a6c3d98f
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
 new file mode 100644
-index 00000000..c98d6c92
+index 00000000..36f6bbde
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,423 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -468,6 +489,7 @@ index 00000000..c98d6c92
 +#ifndef PLAYERBOTS_TOTTRULES_H
 +#define PLAYERBOTS_TOTTRULES_H
 +
++#include <algorithm>
 +#include <array>
 +#include <cmath>
 +#include <cstddef>
@@ -520,10 +542,14 @@ index 00000000..c98d6c92
 +// Throne of the Tides' decisions that need no game objects, so a plain C++ test can check them.
 +namespace TottRules
 +{
-+// The core hits a target whose middle is within a spell's radius, so a bot keeps this much more.
++// A spell a creature casts at a spot hits a target whose middle is within its radius, so a bot keeps this much more.
 +constexpr float KEEP_OUT_MARGIN = 1.0f;
-+// A cone spell without a spell_cone row: the core's default arc.
-+constexpr float DEFAULT_CONE_DEGREES = 60.0f;
++// An area aura and a cone also count the target's own size: there a bot keeps its size and this much more.
++constexpr float SIZE_MARGIN = 0.5f;
++// A step out of a hazard lands this far past its keep-out.
++constexpr float STEP_PAST = 1.0f;
++// A cone spell without a spell_cone row: its target type's arc (Magma Splash: TARGET_UNIT_CONE_ENEMY_104).
++constexpr float DEFAULT_CONE_DEGREES = 104.0f;
 +// The core also hits anyone within 2 yd of a cone's caster, whatever the angle; a bot keeps 3.
 +constexpr float CONE_RING = 3.0f;
 +// Every school but physical: Absorb Magic turns a hit with any of them into a heal.
@@ -533,6 +559,10 @@ index 00000000..c98d6c92
 +// Phase 3: everyone stays within this distance of Neptulon, and one that strayed walks back to the nearer one.
 +constexpr float NEPTULON_HOLD = 20.0f;
 +constexpr float NEPTULON_RETURN = 15.0f;
++// Phase 3: a bot that cannot reach or see Ozumat walks to this far from Neptulon on Ozumat's side.
++constexpr float NEPTULON_FRONT = 8.0f;
++// The core's melee range is never less than this (NOMINAL_MELEE_RANGE).
++constexpr float MELEE_RANGE_FLOOR = 5.0f;
 +// Farther than this above or below its leader, a bot is on the other floor.
 +constexpr float FLOOR_GAP = 60.0f;
 +constexpr float HALF_TURN = 3.14159265f;
@@ -552,26 +582,36 @@ index 00000000..c98d6c92
 +    return std::sqrt(dx * dx + dy * dy + dz * dz);
 +}
 +
-+inline float KeepOut(float spellRadius, float fallback)
++// M2: the margin a bot keeps past a hazard's radius.
++inline float Margin(bool countsTargetSize, float targetSize)
 +{
-+    return (spellRadius > 0.0f ? spellRadius : fallback) + KEEP_OUT_MARGIN;
++    return countsTargetSize ? targetSize + SIZE_MARGIN : KEEP_OUT_MARGIN;
++}
++
++inline float KeepOut(float spellRadius, float fallback, float margin = KEEP_OUT_MARGIN)
++{
++    return (spellRadius > 0.0f ? spellRadius : fallback) + margin;
 +}
 +
 +// A creature that hurts whoever stands near it, and the spell whose radius says how near. A summoner of 0 means any.
++// countsTargetSize: the core measures to the target's edge (an area aura), not its middle.
 +struct Hazard
 +{
 +    std::uint32_t entry;
 +    std::uint32_t summoner;
 +    std::uint32_t spell;
 +    float fallbackRadius;
++    bool countsTargetSize;
 +};
 +
++// R3: on normal the fissure's own aura (76066) pulses 76085 at its 6 yd; on heroic Ulthok's script scales the 200 yd
++// 91375 by the fissure's size (scale * 300 / 10000), 6 yd at size 1.
 +inline constexpr std::array<Hazard, 5> HAZARDS = {{
-+    {NPC_NAZJAR_GEYSER, 0, SPELL_NAZJAR_GEYSER_ERUPTION, 5.0f},                          // R1
-+    {NPC_ULTHOK_DARK_FISSURE, 0, SPELL_ULTHOK_DARK_FISSURE, 6.0f},                       // R3
-+    {NPC_TOTT_WORLD_TRIGGER, NPC_ERUNAK_STONESPEAKER, SPELL_ERUNAK_EARTH_SHARDS, 5.0f},  // R5
-+    {NPC_GHURSHA_MIND_FOG, 0, SPELL_GHURSHA_MIND_FOG, 10.0f},                            // R7
-+    {NPC_OZUMAT_BLIGHT, 0, SPELL_OZUMAT_BLIGHT, 10.0f},                                  // R12
++    {NPC_NAZJAR_GEYSER, 0, SPELL_NAZJAR_GEYSER_ERUPTION, 5.0f, false},                          // R1
++    {NPC_ULTHOK_DARK_FISSURE, 0, SPELL_ULTHOK_DARK_FISSURE, 6.0f, false},                       // R3
++    {NPC_TOTT_WORLD_TRIGGER, NPC_ERUNAK_STONESPEAKER, SPELL_ERUNAK_EARTH_SHARDS, 5.0f, false},  // R5
++    {NPC_GHURSHA_MIND_FOG, 0, SPELL_GHURSHA_MIND_FOG, 10.0f, true},                             // R7
++    {NPC_OZUMAT_BLIGHT, 0, SPELL_OZUMAT_BLIGHT, 10.0f, false},                                  // R12
 +}};
 +
 +inline Hazard const* HazardOf(std::uint32_t entry, std::uint32_t summonerEntry)
@@ -583,6 +623,82 @@ index 00000000..c98d6c92
 +}
 +
 +inline bool Inside(Point bot, Point hazard, float keepOut) { return Distance(bot, hazard) < keepOut; }
++
++// I1: a live hazard's keep-out.
++struct Zone
++{
++    Point at;
++    float keepOut;
++};
++
++inline bool InZones(Point spot, std::vector<Zone> const& zones)
++{
++    for (Zone const& zone : zones)
++        if (Inside(spot, zone.at, zone.keepOut))
++            return true;
++    return false;
++}
++
++struct Segment
++{
++    Point a;
++    Point b;
++};
++
++// The point of a segment nearest a spot, on the ground.
++inline Point NearestOnSegment(Point spot, Point a, Point b)
++{
++    float const dx = b.x - a.x;
++    float const dy = b.y - a.y;
++    float const length = dx * dx + dy * dy;
++    float const along =
++        length > 0.0f ? std::clamp(((spot.x - a.x) * dx + (spot.y - a.y) * dy) / length, 0.0f, 1.0f) : 0.0f;
++    return {a.x + dx * along, a.y + dy * along, a.z + (b.z - a.z) * along};
++}
++
++// R5: the line Erunak's shards lie on, from the two of them farthest apart. One shard is a point.
++inline Segment ShardLine(std::vector<Point> const& shards)
++{
++    if (shards.empty())
++        return {};
++    Segment line{shards.front(), shards.front()};
++    float longest = 0.0f;
++    for (std::size_t i = 0; i < shards.size(); ++i)
++    {
++        for (std::size_t j = i + 1; j < shards.size(); ++j)
++        {
++            float const length = Distance(shards[i], shards[j]);
++            if (length > longest)
++            {
++                longest = length;
++                line = {shards[i], shards[j]};
++            }
++        }
++    }
++    return line;
++}
++
++// I1: the spots a bot inside a keep-out tries, in order: straight away from the hazard's nearest point, then turned
++// 22.5, 45 and 90 degrees each way. Each lies `reach` from that point, at the bot's height. A bot on the point itself
++// (on a shard line) starts square to the line.
++inline std::vector<Point> StepsOut(Point bot, Point from, float lineBearing, float reach)
++{
++    float const dx = bot.x - from.x;
++    float const dy = bot.y - from.y;
++    float const away = std::hypot(dx, dy) < 0.01f ? lineBearing + HALF_TURN / 2.0f : std::atan2(dy, dx);
++    std::vector<Point> steps;
++    for (float turn : {0.0f, 0.125f, -0.125f, 0.25f, -0.25f, 0.5f, -0.5f})
++    {
++        float const bearing = away + turn * HALF_TURN;
++        float const ux = std::cos(bearing);
++        float const uy = std::sin(bearing);
++        float const ahead = dx * ux + dy * uy;
++        // How far the bot walks on this bearing to stand `reach` from the point.
++        float const walk = -ahead + std::sqrt(std::max(0.0f, ahead * ahead - (dx * dx + dy * dy) + reach * reach));
++        steps.push_back({bot.x + ux * walk, bot.y + uy * walk, bot.z});
++    }
++    return steps;
++}
 +
 +// R4: Magma Splash's arc, from its spell_cone row when it has one.
 +inline float ConeArc(int coneDegrees) { return coneDegrees ? float(coneDegrees) : DEFAULT_CONE_DEGREES; }
@@ -633,9 +749,26 @@ index 00000000..c98d6c92
 +    return !absorbUp || !(schoolMask & MAGIC_SCHOOLS);
 +}
 +
-+// R8: the others fight an enslaved member until the charm ends; a charmed member is never healed.
++// R8: the others fight an enslaved member until the charm ends. PartyMemberToHeal already skips a charmed member.
 +inline bool AttacksEnslaved(bool isHealer, bool charmed) { return !isHealer && charmed; }
-+inline bool HealsEnslaved(bool charmed) { return !charmed; }
++
++// I3: whose target a bot takes. Healers heal. The tank holds the adds that hit people while the others follow R2's
++// and R9's kill orders; R8, R10 and R11 give the tank its target too.
++enum class TargetRule
++{
++    Enslaved,
++    NazjarAdds,
++    Invaders,
++    Sappers,
++    Ozumat
++};
++
++inline bool Follows(TargetRule rule, bool isTank, bool isHealer)
++{
++    if (isHealer)
++        return false;
++    return !isTank || (rule != TargetRule::NazjarAdds && rule != TargetRule::Invaders);
++}
 +
 +enum class OzumatPhase
 +{
@@ -679,6 +812,38 @@ index 00000000..c98d6c92
 +    return {neptulon.x + dx / length * NEPTULON_RETURN, neptulon.y + dy / length * NEPTULON_RETURN, neptulon.z};
 +}
 +
++// I5: the core's melee range between two units of these combat reaches (Unit::GetMeleeRange), in three dimensions.
++inline float MeleeRange(float reach, float targetReach)
++{
++    return std::max(reach + targetReach + 4.0f / 3.0f, MELEE_RANGE_FLOOR);
++}
++
++// R11 (amended): in phase 3 a melee bot out of Ozumat's reach, or any bot that cannot see him, goes to Neptulon's
++// Ozumat side first. Melee never path to Ozumat.
++inline bool GoesToOzumatSide(bool melee, bool inMeleeReach, bool seesHim)
++{
++    return (melee && !inMeleeReach) || !seesHim;
++}
++
++// The spots on Neptulon's Ozumat side, in order: NEPTULON_FRONT from him toward Ozumat's point on his floor, turned 30
++// degrees each way, 14 and 4 yd straight on, then turned 60 degrees each way. All within NEPTULON_HOLD of him.
++inline std::vector<Point> SpotsTowardOzumat(Point neptulon, Point ozumat)
++{
++    struct Offset
++    {
++        float distance;
++        float turn;
++    };
++    float const toward = std::atan2(ozumat.y - neptulon.y, ozumat.x - neptulon.x);
++    std::vector<Point> spots;
++    for (Offset const offset : {Offset{NEPTULON_FRONT, 0.0f}, Offset{NEPTULON_FRONT, HALF_TURN / 6.0f},
++                                Offset{NEPTULON_FRONT, -HALF_TURN / 6.0f}, Offset{14.0f, 0.0f}, Offset{4.0f, 0.0f},
++                                Offset{NEPTULON_FRONT, HALF_TURN / 3.0f}, Offset{NEPTULON_FRONT, -HALF_TURN / 3.0f}})
++        spots.push_back({neptulon.x + std::cos(toward + offset.turn) * offset.distance,
++                         neptulon.y + std::sin(toward + offset.turn) * offset.distance, neptulon.z});
++    return spots;
++}
++
 +// R13: the jellyfish elevator stands still, so a bot left on the other floor takes its area trigger.
 +enum class Elevator
 +{
@@ -695,6 +860,9 @@ index 00000000..c98d6c92
 +        return Elevator::Down;
 +    return Elevator::None;
 +}
++
++// I4: the bottom of an area trigger box, where the elevator's platform is.
++inline float PlatformZ(float centreZ, float height) { return centreZ - height / 2.0f; }
 +
 +// R15: the interrupts whose spell carries an interrupt effect, the one thing that ends Unrelenting Agony. Silences
 +// do not count: Ghur'sha is immune to them, and Silence, Silencing Shot and Strangulate carry no interrupt effect.
@@ -737,10 +905,10 @@ index 00000000..c98d6c92
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
 new file mode 100644
-index 00000000..6b8da8b7
+index 00000000..1496c2f7
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,57 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -762,6 +930,7 @@ index 00000000..6b8da8b7
 +
 +void CataDungeonTottStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 +{
++    triggers.push_back(new TriggerNode("tott magic at ghursha", {NextAction("tott stop magic", ACTION_EMERGENCY + 6)}));
 +    triggers.push_back(new TriggerNode("tott hazard", {NextAction("tott leave hazard", ACTION_EMERGENCY + 5)}));
 +    triggers.push_back(
 +        new TriggerNode("tott magma splash", {NextAction("tott leave magma splash", ACTION_EMERGENCY + 4)}));
@@ -828,10 +997,10 @@ index 00000000..15228f3b
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggerContext.h b/src/Ai/Dungeon/TOTT/TOTTTriggerContext.h
 new file mode 100644
-index 00000000..837926c0
+index 00000000..09214343
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggerContext.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -851,6 +1020,7 @@ index 00000000..837926c0
 +    {
 +        creators["tott hazard"] = &CataDungeonTottTriggerContext::hazard;
 +        creators["tott magma splash"] = &CataDungeonTottTriggerContext::magma_splash;
++        creators["tott magic at ghursha"] = &CataDungeonTottTriggerContext::absorb_magic;
 +        creators["tott forced target"] = &CataDungeonTottTriggerContext::forced_target;
 +        creators["tott neptulon"] = &CataDungeonTottTriggerContext::neptulon;
 +        creators["tott elevator"] = &CataDungeonTottTriggerContext::elevator;
@@ -860,6 +1030,7 @@ index 00000000..837926c0
 +private:
 +    static Trigger* hazard(PlayerbotAI* botAI) { return new TottHazardTrigger(botAI); }
 +    static Trigger* magma_splash(PlayerbotAI* botAI) { return new TottMagmaSplashTrigger(botAI); }
++    static Trigger* absorb_magic(PlayerbotAI* botAI) { return new TottAbsorbMagicTrigger(botAI); }
 +    static Trigger* forced_target(PlayerbotAI* botAI) { return new TottForcedTargetTrigger(botAI); }
 +    static Trigger* neptulon(PlayerbotAI* botAI) { return new TottNeptulonTrigger(botAI); }
 +    static Trigger* elevator(PlayerbotAI* botAI) { return new TottElevatorTrigger(botAI); }
@@ -869,10 +1040,10 @@ index 00000000..837926c0
 +#endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 new file mode 100644
-index 00000000..180e6f97
+index 00000000..4caf6203
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,480 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -882,6 +1053,7 @@ index 00000000..180e6f97
 +#include "TOTTTriggers.h"
 +
 +#include <algorithm>
++#include <cmath>
 +#include <initializer_list>
 +#include <list>
 +#include <string_view>
@@ -891,7 +1063,9 @@ index 00000000..180e6f97
 +#include "Group.h"
 +#include "InstanceScript.h"
 +#include "ObjectMgr.h"
++#include "Pet.h"
 +#include "Playerbots.h"
++#include "Spell.h"
 +#include "SpellInfo.h"
 +#include "SpellMgr.h"
 +#include "TemporarySummon.h"
@@ -899,14 +1073,20 @@ index 00000000..180e6f97
 +namespace
 +{
 +float const ENGAGED_RANGE = 100.0f;
-+float const HAZARD_SEARCH = 30.0f;  // the largest keep-out is 11 yd
++float const HAZARD_SEARCH = 30.0f;  // the largest keep-out is about 12 yd, and a step lands within one of the bot
 +float const TARGET_RANGE = 60.0f;
 +float const OZUMAT_RANGE = 200.0f;  // from Neptulon's platform to Ozumat at his window
 +float const MAGMA_SPLASH_FALLBACK = 20.0f;
++float const ARRIVED = 2.0f;
 +
 +TottRules::Point PointOf(WorldObject const* object)
 +{
 +    return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
++}
++
++TottRules::Point PointOf(Position const& position)
++{
++    return {position.GetPositionX(), position.GetPositionY(), position.GetPositionZ()};
 +}
 +
 +// The largest radius of the spell's effects, or 0 when there is no such spell.
@@ -925,6 +1105,40 @@ index 00000000..180e6f97
 +{
 +    TempSummon const* summon = creature->ToTempSummon();
 +    return summon ? summon->GetSummonerGUID().GetEntry() : 0;
++}
++
++struct LiveHazard
++{
++    Creature* creature;
++    TottRules::Hazard const* hazard;
++    float keepOut;
++};
++
++// Every live hazard within range of `center`, with the keep-out it asks of this bot.
++std::vector<LiveHazard> LiveHazards(Player* bot, WorldObject* center, float range)
++{
++    std::vector<LiveHazard> live;
++    for (TottRules::Hazard const& hazard : TottRules::HAZARDS)
++    {
++        std::list<Creature*> found;
++        center->GetCreatureListWithEntryInGrid(found, hazard.entry, range);
++        if (found.empty())
++            continue;
++        float const margin = TottRules::Margin(hazard.countsTargetSize, bot->GetObjectSize());
++        float const keepOut = TottRules::KeepOut(SpellRadius(hazard.spell), hazard.fallbackRadius, margin);
++        for (Creature* creature : found)
++            if (creature->IsAlive() && TottRules::HazardOf(hazard.entry, SummonerEntry(creature)) == &hazard)
++                live.push_back({creature, &hazard, keepOut});
++    }
++    return live;
++}
++
++std::vector<TottRules::Zone> ZonesOf(std::vector<LiveHazard> const& live)
++{
++    std::vector<TottRules::Zone> zones;
++    for (LiveHazard const& hazard : live)
++        zones.push_back({PointOf(hazard.creature), hazard.keepOut});
++    return zones;
 +}
 +
 +bool Attackable(Player* bot, Unit* unit)
@@ -1030,34 +1244,55 @@ index 00000000..180e6f97
 +    return creature && creature->IsInCombat() ? creature : nullptr;
 +}
 +
-+Creature* TottHazardOnBot(Player* bot, float& keepOut)
-+{
-+    if (bot->GetMapId() != TOTT_MAP_ID || !bot->IsAlive())
-+        return nullptr;
-+    TottRules::Point const at = PointOf(bot);
-+    for (TottRules::Hazard const& hazard : TottRules::HAZARDS)
-+    {
-+        std::list<Creature*> found;
-+        bot->GetCreatureListWithEntryInGrid(found, hazard.entry, HAZARD_SEARCH);
-+        for (Creature* creature : found)
-+        {
-+            if (!creature->IsAlive() || TottRules::HazardOf(hazard.entry, SummonerEntry(creature)) != &hazard)
-+                continue;
-+            float const reach = TottRules::KeepOut(SpellRadius(hazard.spell), hazard.fallbackRadius);
-+            if (TottRules::Inside(at, PointOf(creature), reach))
-+            {
-+                keepOut = reach;
-+                return creature;
-+            }
-+        }
-+    }
-+    return nullptr;
-+}
-+
 +bool TottInHazard(Player* bot)
 +{
-+    float keepOut = 0.0f;
-+    return TottHazardOnBot(bot, keepOut);
++    if (bot->GetMapId() != TOTT_MAP_ID || !bot->IsAlive())
++        return false;
++    return TottRules::InZones(PointOf(bot), ZonesOf(LiveHazards(bot, bot, HAZARD_SEARCH)));
++}
++
++bool TottHazardAt(Player* bot, Position const& spot)
++{
++    if (bot->GetMapId() != TOTT_MAP_ID)
++        return false;
++    return TottRules::InZones(PointOf(spot), ZonesOf(LiveHazards(bot, bot, HAZARD_SEARCH + bot->GetExactDist(spot))));
++}
++
++std::vector<Position> TottHazardSteps(Player* bot, Creature*& hazard, float& keepOut)
++{
++    std::vector<Position> steps;
++    hazard = nullptr;
++    if (bot->GetMapId() != TOTT_MAP_ID || !bot->IsAlive())
++        return steps;
++    std::vector<LiveHazard> const live = LiveHazards(bot, bot, HAZARD_SEARCH);
++    TottRules::Point const at = PointOf(bot);
++    LiveHazard const* in = nullptr;
++    for (LiveHazard const& candidate : live)
++        if (TottRules::Inside(at, PointOf(candidate.creature), candidate.keepOut) &&
++            (!in || bot->GetExactDist(candidate.creature) < bot->GetExactDist(in->creature)))
++            in = &candidate;
++    if (!in)
++        return steps;
++    hazard = in->creature;
++    keepOut = in->keepOut;
++    TottRules::Point from = PointOf(in->creature);
++    float lineBearing = 0.0f;
++    // Erunak's shards stand in a line toward the member he aims at: the bot steps off the line, not along it.
++    if (in->hazard->entry == NPC_TOTT_WORLD_TRIGGER)
++    {
++        std::vector<TottRules::Point> shards;
++        for (LiveHazard const& other : live)
++            if (other.hazard == in->hazard)
++                shards.push_back(PointOf(other.creature));
++        TottRules::Segment const line = TottRules::ShardLine(shards);
++        from = TottRules::NearestOnSegment(at, line.a, line.b);
++        lineBearing = std::atan2(line.b.y - line.a.y, line.b.x - line.a.x);
++    }
++    std::vector<TottRules::Zone> const zones = ZonesOf(live);
++    for (TottRules::Point const& step : TottRules::StepsOut(at, from, lineBearing, in->keepOut + TottRules::STEP_PAST))
++        if (!TottRules::InZones(step, zones))
++            steps.emplace_back(step.x, step.y, step.z);
++    return steps;
 +}
 +
 +Creature* TottSplashingErunak(Player* bot)
@@ -1068,16 +1303,17 @@ index 00000000..180e6f97
 +    // Once Ghur'sha lets him go, Erunak is a friend.
 +    if (!erunak || erunak->IsFriendlyTo(bot))
 +        return nullptr;
-+    return TottSpotInMagmaSplash(erunak, bot->GetPosition()) ? erunak : nullptr;
++    return TottSpotInMagmaSplash(bot, erunak, bot->GetPosition()) ? erunak : nullptr;
 +}
 +
-+bool TottSpotInMagmaSplash(Creature* erunak, Position const& spot)
++bool TottSpotInMagmaSplash(Player* bot, Creature* erunak, Position const& spot)
 +{
 +    SpellCone const* cone = sSpellMgr->GetSpellCone(SPELL_ERUNAK_MAGMA_SPLASH);
 +    float const arc = TottRules::ConeArc(cone ? cone->cone_degrees : 0);
-+    float const reach = TottRules::KeepOut(SpellRadius(SPELL_ERUNAK_MAGMA_SPLASH), MAGMA_SPLASH_FALLBACK);
-+    TottRules::Point const at{spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()};
-+    return TottRules::InCone(PointOf(erunak), erunak->GetOrientation(), at, arc, reach);
++    // The core's cone check counts the target's size.
++    float const reach = TottRules::KeepOut(SpellRadius(SPELL_ERUNAK_MAGMA_SPLASH), MAGMA_SPLASH_FALLBACK,
++                                           TottRules::Margin(true, bot->GetObjectSize()));
++    return TottRules::InCone(PointOf(erunak), erunak->GetOrientation(), PointOf(spot), arc, reach);
 +}
 +
 +bool TottInMagmaSplash(Player* bot) { return TottSplashingErunak(bot); }
@@ -1088,12 +1324,12 @@ index 00000000..180e6f97
 +        return nullptr;
 +    if (Player* enslaved = EnslavedMember(bot))
 +        return enslaved;
-+    // The other rules give targets to the tank and the damage dealers. Healers heal.
-+    if (PlayerbotAI::IsHeal(bot))
-+        return nullptr;
++    bool const tank = PlayerbotAI::IsTank(bot);
++    bool const healer = PlayerbotAI::IsHeal(bot);
 +    if (Creature* nazjar = TottEngaged(bot, NPC_LADY_NAZJAR))
 +    {
-+        if (TottRules::MayAttackNazjar(nazjar->HasAura(SPELL_NAZJAR_WATERSPOUT)))
++        if (!TottRules::Follows(TottRules::TargetRule::NazjarAdds, tank, healer) ||
++            TottRules::MayAttackNazjar(nazjar->HasAura(SPELL_NAZJAR_WATERSPOUT)))
 +            return nullptr;
 +        return Ranked(bot, bot, {NPC_NAZJAR_TEMPEST_WITCH, NPC_NAZJAR_HONOR_GUARD}, TARGET_RANGE,
 +                      [](Creature* add) { return TottRules::NazjarShieldRank(add->GetEntry()); });
@@ -1107,11 +1343,17 @@ index 00000000..180e6f97
 +    switch (phase)
 +    {
 +        case TottRules::OzumatPhase::One:
++            if (!TottRules::Follows(TottRules::TargetRule::Invaders, tank, healer))
++                return nullptr;
 +            return Ranked(bot, neptulon, {NPC_OZUMAT_DEEP_MURLOC_INVADER}, TottRules::INVADER_REACH, rank);
 +        case TottRules::OzumatPhase::Two:
++            if (!TottRules::Follows(TottRules::TargetRule::Sappers, tank, healer))
++                return nullptr;
 +            // The sappers never enter combat, so no attacker list holds them.
 +            return Ranked(bot, neptulon, {NPC_OZUMAT_FACELESS_SAPPER, NPC_OZUMAT_BLIGHT_BEAST}, TARGET_RANGE, rank);
 +        case TottRules::OzumatPhase::Three:
++            if (!TottRules::Follows(TottRules::TargetRule::Ozumat, tank, healer))
++                return nullptr;
 +            // Ozumat never enters combat either.
 +            return Ranked(bot, bot, {NPC_OZUMAT}, OZUMAT_RANGE, rank);
 +    }
@@ -1128,12 +1370,37 @@ index 00000000..180e6f97
 +{
 +    TottRules::OzumatPhase phase = TottRules::OzumatPhase::One;
 +    Creature* neptulon = OzumatRunning(bot, phase);
-+    if (!neptulon || phase != TottRules::OzumatPhase::Three || !bot->IsAlive() ||
-+        TottRules::KeepsByNeptulon(PointOf(bot), PointOf(neptulon)))
++    if (!neptulon || phase != TottRules::OzumatPhase::Three || !bot->IsAlive())
 +        return false;
-+    TottRules::Point const back = TottRules::TowardNeptulon(PointOf(bot), PointOf(neptulon));
-+    to = Position(back.x, back.y, back.z);
-+    return true;
++    TottRules::Point const at = PointOf(bot);
++    TottRules::Point const by = PointOf(neptulon);
++    std::vector<TottRules::Point> spots;
++    Creature* ozumat = bot->FindNearestCreature(NPC_OZUMAT, OZUMAT_RANGE);
++    if (ozumat && TottRules::GoesToOzumatSide(!PlayerbotAI::IsRanged(bot), bot->IsWithinMeleeRange(ozumat),
++                                              bot->IsWithinLOSInMap(ozumat)))
++    {
++        spots = TottRules::SpotsTowardOzumat(by, PointOf(ozumat));
++        // On one of them already: it stays, whatever it reaches from there.
++        for (TottRules::Point const& spot : spots)
++            if (TottRules::Distance(at, spot) <= ARRIVED)
++                return false;
++    }
++    else if (!TottRules::KeepsByNeptulon(at, by))
++        spots.push_back(TottRules::TowardNeptulon(at, by));
++    if (spots.empty())
++        return false;
++    // One scan for every spot: they all lie within NEPTULON_HOLD of him.
++    std::vector<TottRules::Zone> const zones =
++        ZonesOf(LiveHazards(bot, neptulon, HAZARD_SEARCH + TottRules::NEPTULON_HOLD));
++    for (TottRules::Point const& spot : spots)
++    {
++        if (!TottRules::InZones(spot, zones))
++        {
++            to = Position(spot.x, spot.y, spot.z);
++            return true;
++        }
++    }
++    return false;
 +}
 +
 +uint32 TottElevatorFor(Player* bot)
@@ -1141,7 +1408,10 @@ index 00000000..180e6f97
 +    if (bot->GetMapId() != TOTT_MAP_ID || !bot->IsAlive())
 +        return 0;
 +    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-+    Player* leader = botAI ? botAI->GetGroupLeader() : nullptr;
++    // A bot told to stay stays, on either floor.
++    if (!botAI || botAI->HasStrategy("stay", bot->IsInCombat() ? BOT_STATE_COMBAT : BOT_STATE_NON_COMBAT))
++        return 0;
++    Player* leader = botAI->GetGroupLeader();
 +    if (!leader || leader == bot || !leader->IsInMap(bot))
 +        return 0;
 +    uint32 trigger = 0;
@@ -1156,17 +1426,43 @@ index 00000000..180e6f97
 +        case TottRules::Elevator::None:
 +            return 0;
 +    }
-+    // Without the converted triggers there is no elevator to take.
++    // Without the converted trigger and its teleport there is no elevator to take.
 +    AreaTrigger const* at = sObjectMgr->GetAreaTrigger(trigger);
-+    return at && at->map == TOTT_MAP_ID ? trigger : 0;
++    return at && at->map == TOTT_MAP_ID && sObjectMgr->GetAreaTriggerTeleport(trigger) ? trigger : 0;
 +}
 +
 +bool TottTakesElevator(Player* bot) { return TottElevatorFor(bot); }
 +
-+Creature* TottAbsorbingGhursha(Player* bot)
++bool TottStopsMagic(Player* bot, bool stop)
 +{
-+    Creature* ghursha = TottEngaged(bot, NPC_MINDBENDER_GHURSHA);
-+    return ghursha && ghursha->HasAura(SPELL_GHURSHA_ABSORB_MAGIC) ? ghursha : nullptr;
++    if (bot->GetMapId() != TOTT_MAP_ID)
++        return false;
++    // Read off what the bot and its pet aim at: no scan.
++    auto const absorbing = [](Unit* unit)
++    { return unit && unit->GetEntry() == NPC_MINDBENDER_GHURSHA && unit->HasAura(SPELL_GHURSHA_ABSORB_MAGIC); };
++    bool found = false;
++    for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
++    {
++        Spell* spell = bot->GetCurrentSpell(slot);
++        // The spell's own school: the core gives a wand shot its wand's.
++        if (!spell || !absorbing(spell->m_targets.GetUnitTarget()) ||
++            TottRules::MayHitGhursha(true, spell->GetSpellSchoolMask()))
++            continue;
++        found = true;
++        if (stop)
++            bot->InterruptSpell(slot);
++    }
++    Pet* pet = bot->GetPet();
++    if (pet && absorbing(pet->GetVictim()))
++    {
++        found = true;
++        if (stop)
++        {
++            pet->InterruptNonMeleeSpells(false);
++            pet->AttackStop();
++        }
++    }
++    return found;
 +}
 +
 +Creature* TottAgonyToInterrupt(Player* bot, std::string& spell)
@@ -1207,6 +1503,8 @@ index 00000000..180e6f97
 +
 +bool TottMagmaSplashTrigger::IsActive() { return TottInMagmaSplash(bot); }
 +
++bool TottAbsorbMagicTrigger::IsActive() { return TottStopsMagic(bot, false); }
++
 +bool TottForcedTargetTrigger::IsActive()
 +{
 +    Unit* target = TottForcedTarget(bot);
@@ -1228,10 +1526,10 @@ index 00000000..180e6f97
 +}
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.h b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
 new file mode 100644
-index 00000000..3d9b72f6
+index 00000000..1fac6601
 --- /dev/null
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,100 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1242,6 +1540,7 @@ index 00000000..3d9b72f6
 +#define PLAYERBOTS_TOTTTRIGGERS_H
 +
 +#include <string>
++#include <vector>
 +
 +#include "Position.h"
 +#include "TOTTRules.h"
@@ -1253,25 +1552,31 @@ index 00000000..3d9b72f6
 +
 +// A creature of this dungeon, alive and in combat near the bot. The bosses and adds a rule asks about.
 +Creature* TottEngaged(Player* bot, uint32 entry);
-+// R1, R3, R5, R7, R12: the hazard whose keep-out the bot stands in, if any; keepOut is set to that keep-out.
-+Creature* TottHazardOnBot(Player* bot, float& keepOut);
++// R1, R3, R5, R7, R12: whether the bot stands in the keep-out of any live hazard.
 +bool TottInHazard(Player* bot);
++// I1: whether a spot lies in the keep-out of any live hazard, as this bot measures it.
++bool TottHazardAt(Player* bot, Position const& spot);
++// I1: the steps out of the hazard the bot stands in that clear every live hazard, best first. hazard and keepOut are
++// set to the one it stands in.
++std::vector<Position> TottHazardSteps(Player* bot, Creature*& hazard, float& keepOut);
 +// R4: Erunak, when the bot is a non-tank inside Magma Splash's cone or 3 yd ring.
 +Creature* TottSplashingErunak(Player* bot);
-+// R4: whether Magma Splash, as Erunak faces now, reaches a spot.
-+bool TottSpotInMagmaSplash(Creature* erunak, Position const& spot);
++// R4: whether Magma Splash, as Erunak faces now, reaches this bot at a spot.
++bool TottSpotInMagmaSplash(Player* bot, Creature* erunak, Position const& spot);
 +bool TottInMagmaSplash(Player* bot);
 +// R2 and R8-R11: the target a rule gives the bot now, else null. Only one the bot can see and attack.
 +Unit* TottForcedTarget(Player* bot);
 +// R11: phase 3 of Ozumat holds everyone within 20 yd of Neptulon.
 +bool TottHoldsByNeptulon(Player* bot);
-+// R11: where a bot more than 20 yd from Neptulon walks back to, if it has strayed.
++// R11: where a bot walks in phase 3. One that cannot reach or see Ozumat goes to Neptulon's Ozumat side; one that
++// strayed past 20 yd comes back. Each spot is clear of every live hazard.
 +bool TottBackToNeptulon(Player* bot, Position& to);
 +// R13: the elevator trigger a bot left on the other floor takes, else 0.
 +uint32 TottElevatorFor(Player* bot);
 +bool TottTakesElevator(Player* bot);
-+// R6: Absorb Magic on Ghur'sha.
-+Creature* TottAbsorbingGhursha(Player* bot);
++// R6: whether the bot has magic under way at Ghur'sha while Absorb Magic is on him, or its pet attacks him. With
++// stop, the bot ends those casts and its pet stops.
++bool TottStopsMagic(Player* bot, bool stop);
 +// R15: Ghur'sha, when he has Unrelenting Agony and the bot is the one to interrupt him; spell is set to the interrupt.
 +Creature* TottAgonyToInterrupt(Player* bot, std::string& spell);
 +
@@ -1286,6 +1591,13 @@ index 00000000..3d9b72f6
 +{
 +public:
 +    TottMagmaSplashTrigger(PlayerbotAI* botAI) : Trigger(botAI, "tott magma splash") {}
++    bool IsActive() override;
++};
++
++class TottAbsorbMagicTrigger : public Trigger
++{
++public:
++    TottAbsorbMagicTrigger(PlayerbotAI* botAI) : Trigger(botAI, "tott magic at ghursha") {}
 +    bool IsActive() override;
 +};
 +
@@ -1339,18 +1651,22 @@ index 28488813..d4e62770 100644
 +    triggerContexts.Add(new CataDungeonTottTriggerContext());
  }
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 2b8327ff..ae5f2ef8 100644
+index 2b8327ff..fac339d8 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
-@@ -1783,7 +1783,7 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
-         "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
+@@ -1778,9 +1778,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
+ {
+     static const std::vector<std::string> allInstanceStrategies =
+     {
+-        "aq20", "aq40", "blacktemple", "bwl", "cata-brc", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon",
+-        "maraudon", "moltencore", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech", "tbc-mgt",
+-        "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
++        "aq20", "aq40", "blacktemple", "bwl", "cata-brc", "cata-tott", "gruulslair", "hyjal", "icc", "karazhan",
++        "magtheridon", "maraudon", "moltencore", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech",
++        "tbc-mgt", "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
          "wotlk-dtk", "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex",
          "wotlk-occ", "wotlk-ok", "wotlk-os", "wotlk-pos", "wotlk-toc", "wotlk-uk", "wotlk-up",
--        "wotlk-vh", "zulaman", "zulgurub", "toc"
-+        "wotlk-vh", "zulaman", "zulgurub", "toc", "cata-tott"
-     };
- 
-     for (std::string const& strat : allInstanceStrategies)
+         "wotlk-vh", "zulaman", "zulgurub", "toc"
 @@ -1918,6 +1918,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
          case 632:
              strategyName = "wotlk-fos";  // The Forge of Souls

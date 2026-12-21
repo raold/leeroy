@@ -8,76 +8,96 @@ stock; the one interrupt the strategy adds is Unrelenting Agony's (R15).
 
 The pure rules (the ids, the hazards and their keep-outs, Magma Splash's cone, the target ranks,
 the elevator, the interrupter) live in `src/Ai/Dungeon/TOTT/TOTTRules.h` and are tested by
-`tests/TottRules.cpp`; `tests/TottPositionMultiplier.cpp` compiles the real
-`TottPositionMultiplier::GetValue` against fake triggers. The `patches` workflow builds both
-against the patched module.
+`tests/TottRules.cpp`. The other tests compile real code from the patched module against fakes:
+`TottPositionMultiplier.cpp` the position multiplier, `TottTargetMultipliers.cpp` the
+forced-target and Absorb Magic multipliers and the school a hit takes, `TottElevator.cpp`
+`TottElevatorFor`, and `TottStopsMagic.cpp` `TottStopsMagic`. The `patches` workflow builds and
+runs them all.
 
 ## Hazards (R1, R3, R5, R7, R12)
 
 A bot keeps out of each hazard by the radius of the spell it hurts with, read from `SpellInfo`
-at run time, plus 1 yd; without the spell, the radius it has in the converted data. Distances are
-the core's, in three dimensions.
+at run time, plus 1 yd; without the spell, the radius it has in the converted data. Mind Fog is an
+area aura, which counts the target's size, so there the bot keeps its own size (`GetObjectSize`,
+1.5 yd for a player) plus half a yard. Distances are the core's, in three dimensions.
 
 | Hazard | Spell | Keep-out with the converted data |
 |---|---|---|
 | Naz'jar's geysers (40597) | Geyser 75700 | 6 yd |
-| Ulthok's Dark Fissure (40784) | its pulse 76085, cast with no radius mod | 7 yd |
+| Ulthok's Dark Fissure (40784) | 76085, 6 yd (below) | 7 yd |
 | Earth Shards: a World Trigger 21252 summoned by Erunak (40825) | 84945 | 6 yd |
-| Ghur'sha's Mind Fog (40861) | 76230 | 11 yd |
+| Ghur'sha's Mind Fog (40861) | 76230 | 12 yd for a player |
 | Phase 2's Blight of Ozumat (44801) | 83561 | 11 yd |
+
+Dark Fissure hits at 6 yd on both difficulties. On normal the fissure's own aura (76066) pulses
+76085 at its data radius; on heroic Ulthok's script casts 91375, a 200 yd spell, scaled by the
+fissure's size (scale * 300 / 10000: 6 yd at size 1), which is right. 76085's radius gives the
+keep-out for both.
 
 Only Erunak's 21252s are shards: the map's own World Triggers, and a 22515 (immune to players,
 so it could hit nobody), keep nobody out. Phase 3's Blight (44834) pulses 83608 over the whole
-room, so there is nowhere to keep out of. A bot inside a keep-out steps out away from the hazard
-to a yard past it, trying the straight line, then 22.5, 45 and 90 degrees each way, else
-`MoveAway`. The hazards, the geyser dummies (48983) and phase 3's Blight are never targets.
+room, so there is nowhere to keep out of. A bot inside a keep-out steps to a yard past it from
+the hazard's nearest point: straight away, then turned 22.5, 45 and 90 degrees each way, taking
+the first spot clear of every live hazard, not only the one it is in; if none is clear,
+`MoveAway`. For Earth Shards the nearest point is on the line through the shards (the two
+farthest apart), so the step goes square off the line Erunak aimed, not along it into the next
+shard; a bot on the line itself steps square to it. The hazards, the geyser dummies (48983) and
+phase 3's Blight are never targets.
 
 ## The fights
 
 | Encounter | What the bots do |
 |---|---|
-| Lady Naz'jar (40586) | While Waterspout (75683) shields her, nobody attacks her: she is a target exclusion, and the tank and damage dealers attack the nearest Tempest Witch (44404), then the nearest Honor Guard (40633), within 60 yd. |
+| Lady Naz'jar (40586) | While Waterspout (75683) shields her, nobody attacks her: she is a target exclusion, and the damage dealers attack the nearest Tempest Witch (44404), then the nearest Honor Guard (40633), within 60 yd. The tank holds the adds by threat (stock tank assist). |
 | Commander Ulthok (40765) | Dark Fissure only (above). |
-| Erunak Stonespeaker (40825) | Magma Splash (76170) is a cone ahead of him: its arc is its `spell_cone` row's (90 degrees in our data; 60, the core's default, without one), its reach the spell's radius plus 1 yd (21 yd). The core also hits anyone within 2 yd of him whatever the angle (`IsWithinBoundaryRadius`), so a non-tank keeps 3 yd off him. A non-tank inside either walks out: melee to 4 yd behind him (else 30 degrees either side of that), ranged to the side of the cone it is on, at the distance it had (8 to 20 yd), turned 90 then 135 degrees from his facing, then behind him, then the other side. Earth Shards (above). Once Ghur'sha lets him go he is a friend, and nothing here applies. |
-| Mindbender Ghur'sha (40788) | **Enslave (R8):** while a member is charmed by Enslave (76207), every non-healer attacks it until the charm ends; stock healing never heals a charmed member (`PartyMemberToHeal::Check`). **Absorb Magic (R6):** while 76307 is on him, no offensive spell with a magic school is cast at him, and no wand with a magic school either (a wand shot takes its wand's school, as `Spell.cpp` gives it): melee, bows, guns, thrown weapons and physical wands go on. **Unrelenting Agony (R15):** 76339 is an aura he puts on himself, not a cast, so no stock interrupt fires on it; any spell with an interrupt effect that lands ends it (mod-leeroy's `SpellHit`). The interrupter is the nearest bot of the group with Kick, Pummel, Shield Bash, Counterspell, Wind Shear or Mind Freeze ready and in range (melee range for melee spells, the spell's range for the rest, as `Spell::CheckRange` measures), ties to the lower GUID, so every bot names the same one. Silences do not count: he is immune to them, and Silence, Silencing Shot and Strangulate carry no interrupt effect. Mind Fog (above). |
-| Ozumat, with Neptulon (40792) | The encounter runs while its boss state (mod-leeroy's `DATA_OZUMAT`, 3) is `IN_PROGRESS`. **Phase 1** (no Ozumat): the tank and damage dealers attack the Deep Murloc Invaders (44658) within 30 yd of Neptulon first (R9). **Phase 2** (Ozumat there, not selectable): the Faceless Sappers (44752) first, then the Blight Beasts (44841) (R10); phase 2's Blight (above). **Phase 3** (Ozumat selectable): everyone attacks Ozumat (44566) from where they stand (R11): no stock move or close-to-cast runs, and a bot more than 20 yd from Neptulon walks back to 15 yd from him on its own side. The sappers and Ozumat keep `CANNOT_ENTER_COMBAT`, so no attacker list holds them: the strategy targets them by entry. |
+| Erunak Stonespeaker (40825) | Magma Splash (76170) is a cone ahead of him: its arc is its `spell_cone` row's (90 degrees in our data; without one, 104 degrees, the arc of its target type, `TARGET_UNIT_CONE_ENEMY_104`), its reach the spell's radius plus the target's size and half a yard, since the cone check counts the target's size (22 yd for a player). The core also hits anyone within 2 yd of him whatever the angle (`IsWithinBoundaryRadius`), so a non-tank keeps 3 yd off him. A non-tank inside either walks out: melee to 4 yd behind him (else 30 degrees either side of that), ranged to the side of the cone it is on, at the distance it had (8 to 20 yd), turned 90 then 135 degrees from his facing, then behind him, then the other side; each spot must also be clear of every live hazard. Earth Shards (above). Once Ghur'sha lets him go he is a friend, and nothing here applies. |
+| Mindbender Ghur'sha (40788) | **Enslave (R8):** while a member is charmed by Enslave (76207), every non-healer attacks it until the charm ends; stock healing never heals a charmed member (`PartyMemberToHeal::Check`). **Absorb Magic (R6):** while 76307 is on him, no offensive spell with a magic school is cast at him, and no wand with a magic school either (a wand shot takes its wand's school, as `Spell.cpp` gives it): melee, bows, guns, thrown weapons and physical wands go on; the multiplier reads 76307 off the cast's own target before any lookup. When 76307 comes up while magic is already under way at him (a cast in flight, a channel, an auto-repeating magic wand), the bot stops it (`ACTION_EMERGENCY + 6`), read off its current spells' own targets with no scan; a pet attacking him stops attacking and drops its cast for as long as 76307 lasts. Known residue: DoT ticks already on him, weapon procs and totems still land, and a pet may re-engage between ticks; the dojo's gate G7 measures whether that heals him enough to matter. **Unrelenting Agony (R15):** 76339 is an aura he puts on himself, not a cast, so no stock interrupt fires on it; any spell with an interrupt effect that lands ends it (mod-leeroy's `SpellHit`). The interrupter is the nearest bot of the group with Kick, Pummel, Shield Bash, Counterspell, Wind Shear or Mind Freeze ready and in range (melee range for melee spells, the spell's range for the rest, as `Spell::CheckRange` measures), ties to the lower GUID, so every bot names the same one. This range is a little stricter than the core's (about 1 yd: `Spell::CheckRange` measures melee with `IsWithinMeleeRange(t, maxRange - 2 * MIN_MELEE_REACH)` and applies `SPELLMOD_RANGE`), and a bot mid-cast is never ready (`SPELL_IN_PROGRESS`); both only make it pick a nearer bot. Silences do not count: he is immune to them, and Silence, Silencing Shot and Strangulate carry no interrupt effect. Mind Fog (above). |
+| Ozumat, with Neptulon (40792) | The encounter runs while its boss state (mod-leeroy's `DATA_OZUMAT`, 3) is `IN_PROGRESS`. **Phase 1** (no Ozumat): the damage dealers attack the Deep Murloc Invaders (44658) within 30 yd of Neptulon first (R9); the tank holds them, the Behemoths and the Mindlashers by threat (stock tank assist). **Phase 2** (Ozumat there, not selectable): the Faceless Sappers (44752) first, then the Blight Beasts (44841) (R10); phase 2's Blight (above). **Phase 3** (Ozumat selectable): everyone attacks Ozumat (44566) from within 20 yd of Neptulon (R11, amended 2026-12-21): no stock move or close-to-cast runs, and melee never path to Ozumat. A melee bot out of his melee reach (the core's: both combat reaches plus 4/3 yd, in three dimensions; 82.8 yd for a player, his window sits 43 yd above the floor), or any bot without line of sight to him, first walks along the navmesh to Neptulon's Ozumat side: 8 yd from him toward Ozumat's point on that floor, else turned 30 degrees either way, 14 or 4 yd straight on, or turned 60 degrees, the first clear of every live hazard; on one of them it stays. From the third sapper's side of Neptulon melee would stand 86.6 yd from Ozumat; from the first spot, 67.8 yd. Otherwise a bot more than 20 yd from Neptulon walks back to 15 yd from him on its own side, if that spot is clear. The sappers and Ozumat keep `CANNOT_ENTER_COMBAT`, so no attacker list holds them: the strategy targets them by entry. |
 
 A target a rule gives (R2, R8-R11) must be alive, selectable, hostile and in line of sight;
 while one exists `dps assist`, `tank assist` and `dps aoe` are held so they do not pull the bot
-back to the usual choice every tick. Healers get no target from R2 or R9-R11.
+back to the usual choice every tick. Healers get no target from R2 or R9-R11. The tank gets
+none from R2 or R9 (it holds those adds by threat), and gets R8's, R10's and R11's.
 
 ## The elevator (R13)
 
 The jellyfish elevator cannot run, so the Cataclysm conversion puts two area triggers in its
-place (30000 up, over the platform at the bottom; 30001 down, at the top). A bot more than 60 yd
-below or above its group leader, on the same instance, walks to the trigger's middle and, once
-within 3 yd of its box, takes the trigger's own `areatrigger_teleport` row. The slack covers a
-platform that sits a little below the box; without the converted triggers nothing happens.
+place (30000 up, a box over the platform at the bottom; 30001 down, at the top stop). Each box is
+8 yd high with its bottom face 2 yd below its floor, so a player standing there is inside it, not
+on its face. A bot more than 60 yd below or above its group leader, on the
+same instance and not told to stay (the `stay` strategy, in or out of combat), walks along the
+navmesh to the bottom of the trigger's box and, once within 3 yd of the box, takes the trigger's
+own `areatrigger_teleport` row. Without the trigger and its teleport row nothing happens. A
+summon from the leader (`SummonAction`) still runs.
 
 ## Priorities and holds
 
-Hazard step `ACTION_EMERGENCY + 5`; Magma Splash `ACTION_EMERGENCY + 4`; Agony's interrupt
-`ACTION_RAID + 3`; a rule's target `ACTION_RAID + 2`; back to Neptulon `ACTION_RAID + 1`; the
-elevator `ACTION_RAID`. `TottPositionMultiplier` holds every stock `MovementAction` and
-reach-spell action while the bot is in a keep-out or Magma Splash, in phase 3 of Ozumat, or on
-its way to the elevator; target picking (`AttackAction`) and `AvoidAoeAction` always pass.
+Magic under way at Ghur'sha `ACTION_EMERGENCY + 6`; hazard step `ACTION_EMERGENCY + 5`; Magma
+Splash `ACTION_EMERGENCY + 4`; Agony's interrupt `ACTION_RAID + 3`; a rule's target
+`ACTION_RAID + 2`; to Neptulon `ACTION_RAID + 1`; the elevator `ACTION_RAID`.
+`TottPositionMultiplier` holds every stock `MovementAction` and reach-spell action while the bot
+is in a keep-out or Magma Splash, in phase 3 of Ozumat, or on its way to the elevator; target
+picking (`AttackAction`), `AvoidAoeAction` and a summon (`SummonAction`) always pass. Steps out
+of a hazard or Magma Splash are cut short where something blocks the straight line; the walks to
+Neptulon and to the elevator follow the navmesh.
 
 The triggers look creatures up by entry each tick, like Blackrock Caverns' (patch 0092), only on
-map 643.
+map 643. The trigger for magic under way at Ghur'sha reads the bot's current spells and its
+pet's victim, with no lookup.
 
 ## Limits and open questions (dojo)
 
 None of this has run in game. The checklist for the dojo gates (plan Task 10):
 
-- Hazards: whether the step out ever ends inside another hazard, and whether a bot that finds
-  no free spot walks out through `MoveAway`.
+- Hazards: whether a bot that finds no clear spot walks out through `MoveAway`, and whether a
+  step cut short by a wall leaves it inside.
 - Erunak: whether melee reach him from 4 yd behind; whether ranged spots stay in line of sight.
 - Ghur'sha: whether the bots let the enslaved member go once the charm ends (their current
   target turns friendly); whether a held caster with a magic wand idles the whole of Absorb
-  Magic; that the picked interrupter's kick lands (a dodge or parry gives no `SpellHit`, and the
+  Magic; whether DoT ticks, procs, totems or a re-engaging pet heal him enough to matter (G7);
+  that the picked interrupter's kick lands (a dodge or parry gives no `SpellHit`, and the
   next tick picks again once its interrupt is on cooldown).
-- Ozumat: whether Ozumat is in line of sight and reach from Neptulon's platform in phase 3
-  (plan finding 4; R14 is built only if gate C4 fails); whether phase 1's invader rank pulls
-  the tank off the Mindlashers.
-- Elevator: whether the platform stands inside the trigger box with the 3 yd slack, and whether
+- Ozumat: whether melee reach Ozumat and every bot sees him from the spots on Neptulon's
+  Ozumat side in phase 3 (plan finding 4; R14 is built only if gate C4 fails).
+- Elevator: whether the navmesh path ends on the platform inside the lowered box, and whether
   playerbots' own far-follow teleports bots across first (gate G11).
