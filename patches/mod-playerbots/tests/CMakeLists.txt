@@ -106,6 +106,79 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
     "float BrcPositionMultiplier::GetValue(Action* action)" BrcPositionMultiplier)
 add_executable(brc_position_multiplier_test BrcPositionMultiplier.cpp)
 target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0094: Throne of the Tides' bot rules, the same way.
+add_executable(tott_rules_test TottRules.cpp)
+target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottPositionMultiplier::GetValue(Action* action)" TottPositionMultiplier)
+add_executable(tott_position_multiplier_test TottPositionMultiplier.cpp)
+target_include_directories(tott_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# ... the target and Absorb Magic multipliers, with the school a hit takes ...
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "uint32 HitSchoolMask(Player* bot, SpellInfo const* spellInfo)" TottHitSchoolMask)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottForcedTargetMultiplier::GetValue(Action* action)" TottForcedTargetMultiplier)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottAbsorbMagicMultiplier::GetValue(Action* action)" TottAbsorbMagicMultiplier)
+add_executable(tott_target_multipliers_test TottTargetMultipliers.cpp)
+target_include_directories(tott_target_multipliers_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the elevator a bot left on the other floor takes.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "uint32 TottElevatorFor(Player* bot)" TottElevatorFor)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "Position TottElevatorAim(Player* bot, AreaTrigger const* at)" TottElevatorAim)
+add_executable(tott_elevator_test TottElevator.cpp)
+target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the magic a bot already has under way at Ghur'sha when Absorb Magic comes up, with the hold on its pets
+# and guardians.
+set(tott_triggers "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp")
+set(tott_actions "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTActions.cpp")
+extract_method("${tott_triggers}" "bool Absorbing(Unit* unit)" TottAbsorbing)
+extract_method("${tott_triggers}" "bool TottStopsMagic(Player* bot, bool stop)" TottStopsMagic)
+extract_method("${tott_triggers}" "bool TottHoldsMinions(Player* bot, GuidVector const& attackers)" TottHoldsMinions)
+extract_method("${tott_triggers}" "bool TottAbsorbMagicTrigger::IsActive()" TottAbsorbMagicTrigger)
+extract_method("${tott_actions}" "bool TottStopMagicAction::Execute(Event /*event*/)" TottStopMagicExecute)
+extract_method("${tott_actions}" "bool TottStopMagicAction::isUseful()" TottStopMagicUseful)
+add_executable(tott_stops_magic_test TottStopsMagic.cpp)
+target_include_directories(tott_stops_magic_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the steps out of its hazards, with the hazard scan they rest on.
+extract_method("${tott_triggers}" "TottRules::Point PointOf(WorldObject const* object)" TottPointOf)
+extract_method("${tott_triggers}" "TottRules::Point PointOf(Position const& position)" TottPointOfPosition)
+extract_method("${tott_triggers}" "float SpellRadius(uint32 spellId)" TottSpellRadius)
+extract_method("${tott_triggers}" "uint32 SummonerEntry(Creature* creature)" TottSummonerEntry)
+extract_method("${tott_triggers}" "struct LiveHazard" TottLiveHazard)
+extract_method("${tott_triggers}" "std::vector<LiveHazard> LiveHazards(Player* bot, WorldObject* center, float range)"
+    TottLiveHazards)
+extract_method("${tott_triggers}" "std::vector<TottRules::Zone> ZonesOf(std::vector<LiveHazard> const& live)"
+    TottZonesOf)
+extract_method("${tott_triggers}" "bool TottSpotInMagmaSplash(Player* bot, Creature* erunak, Position const& spot)"
+    TottSpotInMagmaSplash)
+extract_method("${tott_triggers}"
+    "std::vector<Position> TottHazardSteps(Player* bot, Creature*& hazard, float& keepOut)" TottHazardSteps)
+extract_method("${tott_triggers}"
+    "std::vector<TottRules::Zone> TottHazardZones(Player* bot, WorldObject* center, float reach)" TottHazardZones)
+extract_method("${tott_actions}" "bool TottLeaveMagmaSplashAction::Execute(Event /*event*/)" TottLeaveMagmaSplash)
+add_executable(tott_steps_test TottSteps.cpp)
+target_include_directories(tott_steps_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the targets Ozumat's phases give, where a bot stands in phase 3, and the lookups of him under them.
+extract_method("${tott_triggers}" "struct KeptCreature" TottKeptCreature)
+extract_method("${tott_triggers}" "struct OzumatFight" TottOzumatFight)
+extract_method("${tott_triggers}" "struct OzumatSight" TottOzumatSight)
+extract_method("${tott_triggers}"
+    "Creature* KeptOrFound(Player* bot, KeptCreature& kept, WorldObject* from, uint32 entry)" TottKeptOrFound)
+extract_method("${tott_triggers}" "bool SeesOzumat(Player* bot, Creature* ozumat)" TottSeesOzumat)
+extract_method("${tott_triggers}"
+    "Creature* OzumatRunning(Player* bot, TottRules::OzumatPhase& phase, Creature*& ozumat)" TottOzumatRunning)
+extract_method("${tott_triggers}" "Unit* TottForcedTarget(Player* bot)" TottForcedTarget)
+extract_method("${tott_triggers}" "bool TottHoldsByNeptulon(Player* bot)" TottHoldsByNeptulon)
+extract_method("${tott_triggers}" "bool TottBackToNeptulon(Player* bot, Position& to)" TottBackToNeptulon)
+add_executable(tott_ozumat_test TottOzumat.cpp)
+target_include_directories(tott_ozumat_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -117,3 +190,10 @@ add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
 add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
 add_test(NAME brc_rules_test COMMAND brc_rules_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
+add_test(NAME tott_rules_test COMMAND tott_rules_test)
+add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
+add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
+add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
+add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
+add_test(NAME tott_steps_test COMMAND tott_steps_test)
+add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)
