@@ -12,9 +12,11 @@ from leeroy_mind.wow import DUNGEONS, MAP_NAMES, RAID_INSTANCES
 from .observed import Observed
 
 # The continent each instance the card names (wow.MAP_NAMES, the awareness card's names for a map)
-# lies on: "Icecrown Citadel, Northrend" is a stale continent, not a contradiction.
+# is entered from: "Icecrown Citadel, Northrend" is a stale continent, not a contradiction. Throne
+# of the Tides' entrance is its portal in Dalaran; Blackrock Caverns' is in Blackrock Mountain.
 INSTANCE_CONTINENT = {**{n: "Northrend" for n in (*RAID_INSTANCES.values(), *DUNGEONS.values())},
-                      "Onyxia's Lair": "Kalimdor", "the Culling of Stratholme": "Kalimdor"}
+                      "Onyxia's Lair": "Kalimdor", "the Culling of Stratholme": "Kalimdor",
+                      "Blackrock Caverns": "Eastern Kingdoms"}
 FACTS = "facts; keep to them"  # the grounding card's head
 # The perception block: its heading line and the lines under it, up to a blank line
 _BLOCK = re.compile(r"^(?:Recent events:|What just happened\b).*(?:\n.+)*", re.M)

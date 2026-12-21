@@ -311,6 +311,32 @@ RestartRoster DecideRestartRoster(std::uint32_t stageElapsedMs, std::uint32_t ab
 // keep their stricter recovery and never abandon a participant.
 inline constexpr std::uint32_t OfflineCleanupFailMs = 60000;
 bool AbandonLostMember(bool benchmark, bool lost, bool trainingJournal, std::uint32_t stageElapsedMs);
+// How long one body has failed the ownership proof, on its own clock (review O2): counted from the stage time it was
+// first found lost, and forgotten once it is held again.
+std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std::uint32_t>& lostSince);
+
+// A member heroic holds each body where it stands, with the AI's own check delay, from the tick Grouping records its
+// origin until it is sent (live 87ab1cfe: a body still walking at grouping was more than 5 yd from its origin 1.5 s
+// later, and its entry was refused). A body in a fight, dead, being teleported or riding (a taxi flight, a transport
+// or a vehicle, whose MotionMaster must not be cleared) is let go at once, and so is every held body once the job is
+// no longer setting up: a stop or a teardown never leaves an AI delayed past the job's next tick.
+inline constexpr std::uint32_t EntryHoldMs = 1000;
+enum class EntryHold { None, Hold, Release };
+EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
+    bool riding, bool held);
+// Review r1 I1: which bodies a heroic's setup holds. Its origin is recorded on Grouping's first tick, so a body is held
+// from then: one the job controls that is in the job's group, or that the job has not touched yet and is in no group
+// (admission took it groupless and masterless).
+bool EntryHoldOwns(bool controlled, bool inJobGroup, bool touched, bool grouped);
+// Review r1 M1: a hold stops the body when it first holds it, and again whenever it is moving: renewing only the AI's
+// delay would let a spline it started carry it on.
+bool EntryHoldStops(bool held, bool moving);
+// Review O1, r1 M2 and r2 N3: a heroic's body has lost the job in its handback when the job no longer controls it, when
+// it is in another group, when it is groupless though neither the job's disband nor the job's own removal (the job
+// took it out of the group, or released its master) put it there, or when its master was assigned and is now someone
+// other than the job's driver.
+bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool masterReleased,
+    bool removedByJob, bool foreignMaster);
 
 // After cleanup_failed was reported, an ordinary offline raid keeps its native slot
 // for this long, then releases it unless a member is still provably held (connected,
@@ -319,6 +345,63 @@ inline constexpr std::uint32_t OfflineSlotReleaseMs = 600000;
 enum class SlotRelease { Keep, Wait, Release };
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,
     std::uint32_t heldMembers);
+
+// A member heroic's teardown waits until every body it holds is in its copy or back at its origin. A held body that
+// wandered off by itself (live 2026-12-20: guid 363 within 1.5 s of grouping, three more within hours) never comes
+// back on its own: the job holds it, so nothing else moves it, and DecideSlotRelease keeps the slot because it is held
+// (15 h, and every cast body fenced busy:training_cleanup meanwhile). So once that rule's ten minutes have run, the
+// job returns such a body to the origin it recorded, as its teardown returns the bodies it sent in, and the teardown
+// then finishes on its own proofs (disband checkpoint, handback, settled receipt). Never a body with a training
+// journal (left as it is), another owner as well, or one between maps. Ordinary offline raids and benchmarks keep
+// the rule above. A body busy with someone (a fight, a duel or other PvP, a trade or invite, a pending bind, a queue) is
+// skipped for that tick, and a body that keeps leaving is returned at most StrayReturnLimit times.
+struct HeldBody
+{
+    bool placed = false; // In the job's copy or at its recorded origin.
+    bool trainingJournal = false;
+    bool otherOwner = false;
+    bool teleporting = false;
+    bool busy = false;
+    std::uint32_t returns = 0;
+};
+inline constexpr std::uint32_t StrayReturnLimit = 20;
+bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body);
+// The body ReturnHeldBody would return but for its StrayReturnLimit: log cleanup_return_exhausted once.
+bool StrayReturnsExhausted(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body);
+
+// What the game sees of one held body, before it is reduced to the facts above.
+struct StrayObservation
+{
+    bool inCopy = false, atOrigin = false;
+    bool journal = false, runTouched = false; // A run that touched the roster's settings is restored only in place.
+    bool realmOwner = false, dummyTrial = false, trainingDc = false;
+    bool teleporting = false;
+    bool combat = false, pvp = false, dealing = false, pendingBind = false, queued = false;
+    std::uint32_t returns = 0;
+};
+HeldBody StrayReturnFacts(StrayObservation const& seen);
+
+// Past its disband a member heroic still has to hand each body back and persist that. Releasing its slot meanwhile
+// hands the rest to recovery, which accepts a body only where it stands, so one that walked off would fence the
+// roster for good. Keep the slot while a handback is pending, for at most OfflineSlotReleaseMs after the disband.
+bool HoldSlotForHandbacks(bool memberDungeon, bool disbanded, bool handbackPending, std::uint32_t sinceDisbandMs);
+
+// Whether a job may end its leader's training-run registration. The leader must be its body under the driver, in
+// the copy. A member heroic's leader may also be back at its recorded origin in the job's group (its teardown
+// returns it there), and a member heroic that is giving its slot back may end its own registration outright: no
+// training handle is ever admitted to one, so ending it restores at most the leader's DC run it adopted at start
+// (live: training_run_cleared=false).
+bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool atOriginInGroup);
+// Whether the job's training receipt still lets it end that registration: the receipt exists, carries the job's token
+// and was not revoked. A member heroic giving its slot back may also use one a logout revoked (review N4): no training
+// handle is ever admitted to a heroic, so the token protects nothing there.
+bool TrainingReceiptAccepted(bool exists, bool revoked, bool ownToken, bool memberDungeon, bool releasing);
+
+// Whether an offline job's pending training cleanup fences a body. A member heroic's fence is its own roster: no
+// other body carries its training state (live 2026-12-20: every cast body fenced busy:training_cleanup for 15 h).
+bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster);
+// What a pending training cleanup keeps the death-loop rescue from: a member heroic's five only, or every body.
+char const* TrainingCleanupSkipScope(bool controllerPending, bool rosterOnly);
 
 // Configuration may release the cast pins while a job is running. These checks also apply during setup/restarts,
 // before the running-only policy can meaningfully count members or inspect encounter state.

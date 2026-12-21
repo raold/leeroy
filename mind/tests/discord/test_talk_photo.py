@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from conftest import run
+from conftest import drain, run
 from leeroy_mind.discord import store as ds
 from leeroy_mind.photos.images import stage
 from leeroy_mind.talk.turns import Turn, TurnKind
@@ -13,8 +13,7 @@ from selfies.fakes import mind_app
 
 
 async def photo_tasks(app):
-    while app.discord._photo_tasks:
-        await asyncio.gather(*list(app.discord._photo_tasks))
+    await drain(app.discord._photo_tasks)
 
 
 async def post_photo(app, channel='dm:101', text='new profile pic'):

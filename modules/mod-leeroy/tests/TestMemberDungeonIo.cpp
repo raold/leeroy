@@ -125,6 +125,7 @@ struct ObjectGuid
     uint32 low=0;
     template<HighGuid> static ObjectGuid Create(uint32 g) { return {g}; }
     uint32 GetCounter() const { return low; }
+    bool operator==(ObjectGuid const& other) const { return low == other.low; }
 };
 enum Difficulty { DUNGEON_DIFFICULTY_NORMAL, DUNGEON_DIFFICULTY_HEROIC };
 constexpr uint32 PLAYER_FLAGS_GROUP_LEADER=2;
@@ -162,7 +163,7 @@ public:
     struct Instance { uint32 GetEncounterCount(){return 4;} uint8 GetBossState(uint32){return 0;} } script;
     auto* GetInstanceScript(){return &script;}
     uint32 guid=101,map=1,instance=0,flags=0,teleports=0,saves=0;
-    float x=101,y=8,z=9; bool duel=false;
+    float x=101,y=8,z=9; bool duel=false,hasAi=true;
     Group* group=nullptr; PlayerbotAI ai; ReceiptSession session;
     Difficulty dungeon=DUNGEON_DIFFICULTY_NORMAL,raid=DUNGEON_DIFFICULTY_NORMAL;
     ObjectGuid GetGUID(){return {guid};} bool IsInWorld(){return true;} bool IsBeingTeleported(){return false;}
@@ -180,7 +181,7 @@ public:
     void TeleportTo(uint32 m,float a,float b,float c,float){++teleports;map=m;instance=0;x=a;y=b;z=c;}
     void SaveToDB(CharacterDatabaseTransaction trans,bool,bool){++saves;trans->Append("SAVE_CHARACTER");}
 };
-#define GET_PLAYERBOT_AI(player) (&(player)->ai)
+#define GET_PLAYERBOT_AI(player) ((player)->hasAi?&(player)->ai:nullptr)
 std::map<uint32,Player*> receiptConnected;
 Player* FindOnline(uint32 guid)
 {
@@ -222,7 +223,8 @@ struct LeeroyModule
 Json EncodeEvent(int64,Json const& event){return event;}
 namespace Leeroy::Training
 {
-bool DummyTrialOwns(uint32){return false;} bool HasTrainingJournal(uint32){return false;}
+std::set<uint32> receiptJournals;
+bool DummyTrialOwns(uint32){return false;} bool HasTrainingJournal(uint32 g){return receiptJournals.contains(g);}
 bool TrainingDcOwns(uint32){return false;} bool TrainingCleanupPending(){return false;}
 }
 namespace Leeroy::Realm
@@ -258,6 +260,7 @@ void Fresh(bool ready=true)
     loaded=exists=ready;retry=0;receiptClock=1000000;
     CharacterDatabase.queries.clear();CharacterDatabase.transactions.clear();
     receiptConnected.clear();receiptGroups.active=nullptr;receiptLive.clear();receiptEnabled=true;
+    Leeroy::Training::receiptJournals.clear();
     LeeroyModule::Instance().replies={};
     LeeroyModule::Instance().events.clear();
 }
@@ -533,6 +536,8 @@ struct Member
     uint32 originalDifficulty=0,originalDungeonDifficulty=0;
     bool originalLeaderFlag=false,changed=false,moved=false,handbackProved=false,abandoned=false;
     bool heroicEntryPending=false;
+    bool masterAssigned=false,masterReleased=false,finished=false,removedByJob=false;
+    std::optional<uint32> lostSince{};
 };
 struct Job
 {
@@ -543,12 +548,14 @@ struct Job
     uint32 elapsed=0,stageElapsed=0,progressElapsed=0,mutations=0,teardownVisits=0;
     OfflineProgressClock noProgress;
     uint64 rewardToken=0,trainingToken=0;
-    bool trainingSealed=false,announced=false,pinsInstalled=false;
+    bool trainingSealed=false,trainingRestored=false,releasing=false,announced=false,pinsInstalled=false;
     bool dcIssued=false,ownsGroup=true,present=true;
     std::string terminalReason,terminalState;
     std::vector<uint32> bosses;
     struct {uint32 timeoutMs=1800000;} limits;
     RaidJobMode mode=RaidJobMode::MemberDungeon;
+    bool groupReleased=false;
+    struct {std::uintptr_t player=0;} driverBody{};
 };
 std::unique_ptr<Job> active;
 bool Dungeon(Job const&){return true;}
@@ -560,10 +567,12 @@ struct Rewards {void Returning(uint64){} bool Contaminated(uint64){return false;
 auto& BenchmarkRewards(){return rewards;}
 bool TrainingAllowed(){return true;} bool FrontierReached(std::vector<uint8>const&,std::vector<uint32>const&){return false;}
 bool ClearTrainingRun(uint32,uint64){return true;}
+bool HasTrainingJournal(uint32 guid){return Leeroy::Training::HasTrainingJournal(guid);}
 }
 struct Proofs {void Seal(std::string const&) {}} proofs;
 auto& CleanupProofs(){return proofs;}
 void Enter(Job& job,Stage stage){job.stage=stage;job.stageElapsed=0;job.announced=false;++job.stops;}
+void KeepEntryHolds(Job&){}
 LeeroyCommandResult Fail(std::string const& error){return {false,error};}
 using Leeroy::EncodeAck;
 #include "MemberDungeonStop.inc"
@@ -581,6 +590,15 @@ bool Present(Job const& job,Player* player){return job.present&&player;}
 bool OwnsGroup(Job const& job,Group* group){return job.ownsGroup&&group;}
 Group* FindGroup(Job const&){return receiptGroups.active;}
 #include "MemberDungeonDisable.inc"
+// O1's job side (review r1 M5): the real HandbackLost, over these fakes.
+std::set<uint32> uncontrolled;
+bool Controlled(Job const&,Player* player){return player->hasAi&&!uncontrolled.contains(player->guid);}
+template<class T> std::uintptr_t Identity(T* object){return reinterpret_cast<std::uintptr_t>(object);}
+std::vector<std::pair<uint32,std::string>> cleanupFailures;
+void CleanupFailure(Job&,Member& member,std::string reason,bool){cleanupFailures.emplace_back(member.guid,reason);}
+#define LOG_WARN(...) ReceiptLog(__VA_ARGS__)
+#include "MemberDungeonLost.inc"
+#undef LOG_WARN
 std::vector<uint32> Requested(OfflineRaidCmd const& command)
 {
     auto members=command.members;members.insert(members.begin(),command.leaderGuid);return members;
@@ -598,8 +616,140 @@ bool ReleaseStuckSlot(Job const&){return false;}
 std::string lastFinishedOffline;
 #define DC_PB_CONFIG(...) true
 #include "MemberDungeonTick.inc"
+#include "MemberDungeonHandoff.inc"
 #undef DC_PB_CONFIG
 #undef LEEROY_HAS_DUNGEON_CLEAR
+}
+
+namespace
+{
+// A failed heroic's handback: body 102, assigned to the driver, in the job's group 90.
+struct HandbackScene
+{
+    ReceiptRunnerTest::Job job;
+    ReceiptRunnerTest::Member member{102,{}};
+    Player body,driver;
+    Group group;
+    HandbackScene(HandbackScene const&)=delete; // The driver's lease is its address.
+    HandbackScene()
+    {
+        Fresh();
+        ReceiptRunnerTest::cleanupFailures.clear();ReceiptRunnerTest::uncontrolled.clear();
+        job.stage=ReceiptRunnerTest::Stage::TearingDown;job.group={90};job.event.id="h";
+        job.driverBody.player=reinterpret_cast<std::uintptr_t>(&driver);
+        member.masterAssigned=true;
+        driver.guid=1;body.guid=102;body.ai.master=&driver;group.id=90;body.group=&group;
+    }
+    bool Pass(uint32 at){job.stageElapsed=at;return ReceiptRunnerTest::HandbackLost(job,member,&body);}
+};
+}
+
+// Review O1 through the real HandbackLost (review r1 M5): a heroic failed before its leader entered, the core dissolved
+// the group under a wanderer, and the job never disbanded it. The body is abandoned on its own clock, not before.
+LEEROY_TEST(MemberDungeonIoWandererIsAbandonedOnlyAfterItsOwnGrace)
+{
+    HandbackScene scene;
+    CHECK(!scene.Pass(0)); // In the job's group under the driver: not lost.
+    CHECK(!scene.member.lostSince.has_value());
+    scene.body.group=nullptr; // The core's dissolve.
+    CHECK(!scene.Pass(1000));
+    CHECK(scene.member.lostSince.has_value() && *scene.member.lostSince==1000u);
+    CHECK(!scene.Pass(1000+OfflineCleanupFailMs-1));
+    CHECK(ReceiptRunnerTest::cleanupFailures.empty() && !scene.member.abandoned);
+    CHECK(scene.Pass(1000+OfflineCleanupFailMs));
+    CHECK(scene.member.abandoned && scene.member.finished);
+    CHECK_EQ(ReceiptRunnerTest::cleanupFailures.size(),1u);
+    CHECK(ReceiptRunnerTest::cleanupFailures.at(0)==std::make_pair(102u,std::string("handback_lost")));
+}
+
+// Review r1 M2: the job's own removal of the body (its master released in the same pass) is not a loss, however long
+// the handback takes.
+LEEROY_TEST(MemberDungeonIoJobsOwnRemovalIsNeverAbandoned)
+{
+    HandbackScene scene;
+    scene.body.group=nullptr;scene.member.masterReleased=true;scene.body.ai.master=nullptr;
+    CHECK(!scene.Pass(1000));
+    CHECK(!scene.Pass(1000+2*OfflineCleanupFailMs));
+    CHECK(!scene.member.lostSince.has_value() && !scene.member.abandoned);
+    CHECK(ReceiptRunnerTest::cleanupFailures.empty());
+    // The exact disband the same.
+    HandbackScene disband;
+    disband.body.group=nullptr;disband.job.groupReleased=true;
+    CHECK(!disband.Pass(1000+2*OfflineCleanupFailMs) && !disband.member.abandoned);
+}
+
+// Review r2 N1: a body that lost its bot AI while still online (a logout under way, a human session taking it over) is
+// lost because the job no longer controls it, as before HandbackLost; its master is never read through a null AI.
+LEEROY_TEST(MemberDungeonIoBodyWithoutAnAiIsLostWithoutACrash)
+{
+    HandbackScene scene;
+    scene.body.hasAi=false;
+    CHECK(!scene.Pass(1000));
+    CHECK(scene.member.lostSince.has_value());
+    CHECK(!scene.Pass(1000+OfflineCleanupFailMs-1));
+    CHECK(scene.Pass(1000+OfflineCleanupFailMs));
+    CHECK(scene.member.abandoned);
+}
+
+// Review r2 N3: a setup that failed mid-Grouping leaves a body whose master was never assigned. The teardown's own
+// removal leaves it groupless and masterless; it is still the job's to return, however long that takes.
+LEEROY_TEST(MemberDungeonIoJobsOwnRemovalBeforeAnyMasterIsNeverAbandoned)
+{
+    HandbackScene scene;
+    scene.member.masterAssigned=false;scene.body.ai.master=nullptr;
+    scene.body.group=nullptr;scene.member.removedByJob=true;
+    CHECK(!scene.Pass(1000));
+    CHECK(!scene.Pass(1000+2*OfflineCleanupFailMs));
+    CHECK(!scene.member.lostSince.has_value() && !scene.member.abandoned);
+    // The core's dissolve of such a body, which the job did not remove, is still a loss.
+    HandbackScene dissolved;
+    dissolved.member.masterAssigned=false;dissolved.body.ai.master=nullptr;dissolved.body.group=nullptr;
+    CHECK(!dissolved.Pass(1000));
+    CHECK(dissolved.Pass(1000+OfflineCleanupFailMs));
+}
+
+// O1's other losses, a journal that keeps the body, and a loss that ends before its grace.
+LEEROY_TEST(MemberDungeonIoLostHandbackRulesThroughTheJob)
+{
+    {
+        HandbackScene scene; // Proof regained: its clock is forgotten, and a later loss starts its own grace.
+        scene.body.group=nullptr;
+        CHECK(!scene.Pass(1000));
+        scene.body.group=&scene.group;
+        CHECK(!scene.Pass(30000));
+        CHECK(!scene.member.lostSince.has_value());
+        scene.body.group=nullptr;
+        CHECK(!scene.Pass(40000));
+        CHECK(!scene.Pass(40000+OfflineCleanupFailMs-1));
+        CHECK(scene.Pass(40000+OfflineCleanupFailMs));
+    }
+    {
+        HandbackScene scene; // A journal keeps it: only a restore on that body can clear it.
+        Leeroy::Training::receiptJournals.insert(102);
+        scene.body.group=nullptr;
+        CHECK(!scene.Pass(1000));
+        CHECK(!scene.Pass(1000+2*OfflineCleanupFailMs) && !scene.member.abandoned);
+        Leeroy::Training::receiptJournals.clear();
+    }
+    {
+        HandbackScene scene; // Another group, another master, or the job's control lost: each is a loss.
+        Group other;other.id=91;scene.body.group=&other;
+        CHECK(!scene.Pass(0));
+        CHECK(scene.Pass(OfflineCleanupFailMs));
+    }
+    {
+        HandbackScene scene;
+        Player stranger;stranger.guid=7;scene.body.ai.master=&stranger;
+        CHECK(!scene.Pass(0));
+        CHECK(scene.Pass(OfflineCleanupFailMs));
+    }
+    {
+        HandbackScene scene;
+        ReceiptRunnerTest::uncontrolled.insert(102);
+        CHECK(!scene.Pass(0));
+        CHECK(scene.Pass(OfflineCleanupFailMs));
+        ReceiptRunnerTest::uncontrolled.clear();
+    }
 }
 
 LEEROY_TEST(MemberDungeonIoRunnerCheckpointWaitsWithoutAbortingOrAdvancing)
@@ -859,4 +1009,158 @@ LEEROY_TEST(MemberDungeonIoRecoveryPublishesUnsettledFailureAfterDelayedVerifica
     CHECK_EQ(events.size(),1u);CHECK(events.at(0).at("returned")==false);
     CHECK_EQ(events.at(0).at("reason"),"cleanup_failed:world_restart");
     CHECK_EQ(events.at(0).at("revision"),16);
+}
+
+namespace
+{
+// A failed heroic's receipt in recovery whose first body was abandoned and whose others were handed back.
+Json AbandonedFirstBody()
+{
+    auto data=Manifest();data["recovery_ms"]=receiptClock;
+    data["bodies"][0]["abandoned"]=true;
+    for(uint32 i=1;i<5;++i)
+    {
+        data["bodies"][i]["returned"]=true;data["handbacks"][std::to_string(101+i)]="test-start";
+    }
+    return data;
+}
+}
+
+// Live 2026-12-21: heroic 87ab1cfe's five were abandoned when its group was disbanded under it, and recovery never
+// settled it: every cast body it named stayed fenced. Once its group is gone an abandoned body has nothing to return.
+LEEROY_TEST(MemberDungeonIoAbandonedUnjournaledBodySettlesOnceItsGroupIsGone)
+{
+    Fresh();auto data=AbandonedFirstBody();
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    CHECK(DungeonRecoveryConflicts({101},false));
+    TickDungeonRecovery(5000);
+    CHECK(unverified.contains(receipt.id));
+    if(!unverified.contains(receipt.id))return;
+    auto next=unverified.at(receipt.id).after;
+    CHECK(next.at("settled")==true);CHECK(next.at("slot")==false);
+    CHECK(next.at("bodies")==data.at("bodies"));
+    Commit();TickDungeonRecovery(5000);Row(receipt,next,16);TickDungeonRecovery(5000);
+    CHECK(!outstanding.contains(receipt.id));
+    CHECK(!DungeonRecoveryConflicts({101},false));CHECK(!DungeonRecoveryConflicts({105},false));
+    auto const& events=LeeroyModule::Instance().events;
+    CHECK_EQ(events.size(),1u);CHECK(events.at(0).at("returned")==true);
+}
+
+LEEROY_TEST(MemberDungeonIoAbandonedBodyStaysFencedWhileItsGroupExists)
+{
+    Fresh();auto data=Manifest();data["recovery_ms"]=receiptClock;
+    for(auto& body:data["bodies"])body["abandoned"]=true;
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    Group group;for(uint32 guid=101;guid<=105;++guid)group.slots.push_back({{guid}});
+    receiptGroups.active=&group;
+    TickDungeonRecovery(5000);TickDungeonRecovery(5000);
+    CHECK(!unverified.contains(receipt.id));CHECK(!group.disbanded);
+    CHECK(outstanding.contains(receipt.id));CHECK(DungeonRecoveryConflicts({101},false));
+    CHECK(LeeroyModule::Instance().events.empty());
+}
+
+LEEROY_TEST(MemberDungeonIoJournaledAbandonedBodyIsNeverFreed)
+{
+    Fresh();auto data=AbandonedFirstBody();
+    Leeroy::Training::receiptJournals.insert(101); // Only a restore in place may clear it.
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    TickDungeonRecovery(5000);TickDungeonRecovery(5000);
+    CHECK(!unverified.contains(receipt.id));
+    CHECK(outstanding.contains(receipt.id));CHECK(DungeonRecoveryConflicts({101},false));
+    receiptClock+=OfflineCleanupFailMs+1;TickDungeonRecovery(5000);
+    if(unverified.contains(receipt.id))CHECK(unverified.at(receipt.id).after.at("settled")==false);
+    CHECK(outstanding.contains(receipt.id));
+}
+
+// Review r2 (N3): one body abandoned but still in its group, the others proving that group in the copy. Recovery must
+// not authorize or disband the group: the abandoned body would leave it with nothing owed back to it.
+LEEROY_TEST(MemberDungeonIoAbandonedBodyInItsGroupBlocksTheRecoveryDisband)
+{
+    Fresh();auto data=Manifest();Fresh();
+    data.erase("recovery_authorized");data.erase("return_scope");
+    data["bodies"][0]["abandoned"]=true;
+    DungeonReceipt receipt{"test-start",15,data};Remember(receipt);
+    Group group;for(uint32 guid=101;guid<=105;++guid)group.slots.push_back({{guid}});
+    receiptGroups.active=&group;
+    CHECK(!RecoverBodies(receipt));
+    CHECK_EQ(CharacterDatabase.queries.size(),4u); // One snapshot read for each body not abandoned.
+    for(auto& query:CharacterDatabase.queries)
+    {
+        query->result=Result({"602","47","10","8","9","1","0","90","0"});query->ready=true; // In the copy, grouped.
+    }
+    CHECK(!RecoverBodies(receipt));
+    CHECK(!group.disbanded);CHECK(CharacterDatabase.transactions.empty());CHECK(!unverified.contains(receipt.id));
+}
+
+// The live row's shape: revision 19, unsettled, slot already given back, all five abandoned, none returned, no
+// recovery authorization. The first restart after this release settles it.
+LEEROY_TEST(MemberDungeonIoRestartSettlesAReceiptWhoseFiveWereAbandoned)
+{
+    Fresh();auto data=Manifest();
+    data.erase("recovery_authorized");data.erase("return_scope");
+    data["effect"]="return_roster";data["actor"]=0;data["driver"]=3504;
+    data["terminal"]={{"type","job"},{"id","test-start"},{"kind","member_dungeon"},{"state","failed"},
+        {"reason","cleanup_failed:setup:teleporting:entry_refused"},{"guids",data["roster"]},{"instance_id",47},
+        {"kills",0},{"wipes",0}};
+    data["terminal_ms"]=receiptClock-60000;data["failure_verified_ms"]=receiptClock-50000;
+    data["recovery_ms"]=receiptClock-40000;data["slot"]=false;data["handbacks"]=Json::object();
+    for(auto& body:data["bodies"])
+    {
+        body["abandoned"]=true;body["returned"]=false;body["moved"]=body["guid"]==101;
+    }
+    Fresh(false);
+    CHECK(!Load());Answer(Result({"1"}));
+    CHECK(!Load());Answer(Result({"1"}));
+    CHECK(!Load());Answer(Result({"test-start","19",data.dump(),"0"}));
+    CHECK(Load());CHECK(outstanding.contains("test-start"));
+    for(uint32 guid=101;guid<=105;++guid)CHECK(DungeonRecoveryConflicts({guid},false));
+    TickDungeonRecovery(5000);
+    CHECK(unverified.contains("test-start"));
+    if(!unverified.contains("test-start"))return;
+    auto next=unverified.at("test-start").after;
+    CHECK(next.at("settled")==true);CHECK(next.at("slot")==false);
+    CHECK(next.at("terminal")==data.at("terminal"));CHECK(next.at("bodies")==data.at("bodies"));
+    Commit();TickDungeonRecovery(5000);Row({},next,20);TickDungeonRecovery(5000);
+    CHECK(!outstanding.contains("test-start"));
+    for(uint32 guid=101;guid<=105;++guid)CHECK(!DungeonRecoveryConflicts({guid},false));
+    auto const& events=LeeroyModule::Instance().events;
+    CHECK_EQ(events.size(),1u);
+    if(events.empty())return;
+    CHECK(events.at(0).at("returned")==true);CHECK_EQ(events.at(0).at("state"),"failed");
+    CHECK_EQ(events.at(0).at("reason"),"cleanup_failed:setup:teleporting:entry_refused");
+    CHECK_EQ(events.at(0).at("revision"),20);
+}
+
+// Live 2026-12-20: a failed heroic's pending training cleanup fenced every cast body busy:training_cleanup for 15 h.
+LEEROY_TEST(MemberDungeonIoFailedHeroicCleanupFencesOnlyItsFive)
+{
+    Fresh();
+    using namespace ReceiptRunnerTest;
+    active=std::make_unique<Job>();
+    active->stage=Stage::TearingDown;active->trainingSealed=true;active->event.trainingRun="tr_test_1";
+    active->event.guids={101,102,103,104,105};
+    for(uint32 guid=101;guid<=105;++guid)CHECK(ReceiptRunnerTest::OfflineTrainingCleanupFences(guid));
+    CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(106));CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(2000));
+    active->trainingRestored=true;CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(101));
+    active.reset();CHECK(!ReceiptRunnerTest::OfflineTrainingCleanupFences(101));
+}
+
+// Live 2026-12-20/21: heroic 87ab1cfe failed at setup and its cleanup never finished. Every .playerbots bot add25
+// then waited on its five members: the add stopped the job (a no-op while it tears down) and timed out at 30 s.
+LEEROY_TEST(MemberDungeonIoTearingDownHeroicIsNotAnAddHandoff)
+{
+    Fresh();
+    using namespace ReceiptRunnerTest;
+    active=std::make_unique<Job>();auto& job=*active;
+    job.event.id="stuck";job.event.guids={101,102,103,104,105};job.stage=Stage::Running;
+    CHECK_EQ(ReceiptRunnerTest::StoppableMemberDungeonFor(102),"stuck"); // A running heroic: the add's stop hands it back.
+    Stop(job,"setup:teleporting:entry_refused",true);
+    CHECK(job.stage==Stage::TearingDown);CHECK_EQ(job.stops,1u);
+    Stop(job,"preempted"); // What the add sends: nothing happens, nothing will return.
+    CHECK_EQ(job.terminalReason,"setup:teleporting:entry_refused");CHECK_EQ(job.stops,1u);
+    CHECK_EQ(ReceiptRunnerTest::MemberDungeonFor(102),"stuck"); // Still its members: their fences keep them out of the add.
+    CHECK(ReceiptRunnerTest::StoppableMemberDungeonFor(102).empty());
+    CHECK(ReceiptRunnerTest::StoppableMemberDungeonFor(999).empty());
+    active.reset();
+    CHECK(ReceiptRunnerTest::StoppableMemberDungeonFor(102).empty());
 }

@@ -68,7 +68,7 @@ _LATER_NAMES = (
     # Cataclysm
     "Deepholm|Vashj'ir|Twilight Highlands|Kezan|Lost Isles|Firelands|Molten Front|Skywall|"
     "End Time|Maw of Shu'ma|Gallywix|Ramkahen|Guardians of Hyjal|Avengers of Hyjal|"
-    "Throne of the Tides|Stonecore|Vortex Pinnacle|Halls of Origination|"
+    "Stonecore|Vortex Pinnacle|Halls of Origination|"  # Throne of the Tides is in the game here
     "Gilneas Liberation Front|Zephras Isle|Baradin's Wardens|Hellscream's Reach|"
     "(?:Justice|Valor|Conquest) Points?|[Pp]rime [Gg]lyphs?|Vanishing Powder|"
     "Dust of Disappearance|"

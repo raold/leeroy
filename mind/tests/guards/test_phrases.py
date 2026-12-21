@@ -60,6 +60,9 @@ def test_words_fold_the_casts_typing():
     ('we see the lich king', ('the', 'lich', 'king'), False),  # a game name typed in lowercase
     ('wipe in icecrown citadel again', ('icecrown', 'citadel', 'again'), False),
     ('death of me', ('death', 'of', 'me'), True),
+    ('we wipe on ozumat again', ('on', 'ozumat', 'again'), False),    # Throne of the Tides' boss
+    ('so we ran blackrock caverns', ('ran', 'blackrock', 'caverns'), False),
+    ('hey there beauty', ('hey', 'there', 'beauty'), True),  # BRC's Beauty: an everyday word too
 ])
 def test_eligible_phrases(text, phrase, eligible):
     _, found_ = phrases.candidates(text, frozenset({('rabbi',)}) | phrases.game_names())

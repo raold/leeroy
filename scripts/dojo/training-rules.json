@@ -25,7 +25,9 @@
         "SOAP.Enabled": {"value": "0", "why": "unused"},
         "ProcessPriority": {"value": "0", "why": "never raise the training worker above the owner's game"},
         "MinWorldUpdateTime": {"value": "10", "why": "at most one world update per 10 ms, the substep D07 fixes for the step driver; at the stock 1 ms an idle worker spends most of a core polling beside the owner's game"},
-        "Death.CorpseReclaimDelay.PvE": {"value": "0", "why": "live's value: from core #28716 a rez accept waits out the corpse-reclaim delay (playerbots #3116 holds it), so the stock 1 held every PvE rez accept until about 29 s after the death, which the live realm (0) never does; PvP keeps the stock delay"}
+        "Death.CorpseReclaimDelay.PvE": {"value": "0", "why": "live's value: from core #28716 a rez accept waits out the corpse-reclaim delay (playerbots #3116 holds it), so the stock 1 held every PvE rez accept until about 29 s after the death, which the live realm (0) never does; PvP keeps the stock delay"},
+        "Battleground.StoreStatistics.Enable": {"value": "1", "why": "record SotA demolishers and gates per player as a second receipt"},
+        "AccountInstancesPerHour": {"value": "1000", "why": "the core refuses a non-GM (the SEC_PLAYER fixture, the bots) a sixth new non-raid instance in an hour (stock 5; only a GM is let through); a fixture enters a fresh Blackrock Caverns instance for each stimulus and clear, so a refused entry would read as a failed run. Raid maps never count"}
       },
       "ordinary": {
         "Expansion": "2",
@@ -96,6 +98,27 @@
       "files": {
         "worldserver.conf": {
           "MaxPlayerLevel": {"value": "90", "why": "boot at the level 90 cap: the level 81-90 data, regen, gear, lift and bracket checks"}
+        }
+      }
+    },
+    "brc-foundation-stim": {
+      "about": "Phase 0's in-world stimuli (brc-dojo-gate 2b: F4, F6, F7, F8, F9, F10), `dojo found` on the OfflineAcceptance build: the level 90 cap, and mod-leeroy on for the synthetic guild only, so its follow rule, regear and arena sign-up run. Its identity is filled at provision from the dojo's own characters schema (Dojomaster on DOJORAID, leader of Dojo Acceptance), never a literal, and refused if it equals the live install's; the bridge stays on ports.leeroy.",
+      "files": {
+        "worldserver.conf": {
+          "MaxPlayerLevel": {"value": "90", "why": "the in-world checks run at the level 90 cap, as the boot test does"}
+        },
+        "modules/mod_leeroy.conf": {
+          "Leeroy.Enable": {"value": "1", "why": "F7's follow rule, F8's regear and F10's arena sign-up are mod-leeroy's own; off on every other training realm"},
+          "Leeroy.HumanGuid": {"fill": "fixture-owner", "why": "the synthetic guild's human, Dojomaster, as the dojo's characters schema has him"},
+          "Leeroy.GuildId": {"fill": "fixture-guild", "why": "the synthetic guild, Dojo Acceptance, as the dojo's characters schema has it"}
+        }
+      }
+    },
+    "sota-switch-off": {
+      "about": "SotA acceptance's switch-off control (PR #593, M3; review r2, Codex P1): one match with the SotA tactics off, the pre-PR state, which must leave the bots idle. `sota-acceptance` boots that case alone from a copy of the layout naming this overlay, beside the case's records, and puts the stock 1 back after; the layout itself never names it.",
+      "files": {
+        "modules/playerbots.conf": {
+          "Playerbots.SotaTactics": {"value": "0", "why": "the control's single change: neither battleground nor strand plays SotA, as before the PR"}
         }
       }
     }

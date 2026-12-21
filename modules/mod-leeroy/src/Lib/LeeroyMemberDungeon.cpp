@@ -128,9 +128,10 @@ bool DungeonStoredEvidence(std::string const& id, std::uint64_t revision, std::u
     if (auto proofs=data.find("handbacks"); proofs!=data.end())
     {
         for (auto const& start : *proofs) if (start!=id) return false;
-        if (settled)
+        if (settled) // An abandoned body has no handback to wait for.
             for (auto const& body : data.at("bodies"))
-                if (body.at("changed")==true && !DungeonHandbackRecorded(data,id,body.at("guid"))) return false;
+                if (body.at("changed")==true && body.at("abandoned")!=true &&
+                    !DungeonHandbackRecorded(data,id,body.at("guid"))) return false;
     }
     auto const& terminal = data.at("terminal");
     if (terminal.is_null()) return slot && !settled;
@@ -187,9 +188,10 @@ bool DungeonWriteAllowed(std::string const& id, std::uint64_t revision, Json con
             if ((previous==verified.end() || !previous->contains(guid)) && guid!=std::to_string(handbackGuid)) return false;
     if (verified.at("settled")==false && next.at("settled")==true)
     {
-        if (next.at("bodies")!=verified.at("bodies")) return false;
+        if (next.at("bodies")!=verified.at("bodies")) return false; // Never abandoned in the settling write.
         for (auto const& body : verified.at("bodies"))
-            if (body.at("changed")==true && !DungeonHandbackRecorded(verified,id,body.at("guid"))) return false;
+            if (body.at("changed")==true && body.at("abandoned")!=true &&
+                !DungeonHandbackRecorded(verified,id,body.at("guid"))) return false;
     }
     if (verified.at("slot")==true && next.at("slot")==false && next.at("settled")==false)
     {

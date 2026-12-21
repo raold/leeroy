@@ -242,11 +242,36 @@ master), and a failed teardown ownership proof. Each world tick native restores 
 driver for a member it still holds whose master is empty (`master_reasserted`).
 
 A restart drops a member still absent after 30 s from its gate when the present
-members meet the minimum (`restart_dropped`), else stops `too_few`. Once cleanup has
-failed, a member no longer held and without a training journal is abandoned
-(`cleanup_abandoned`). Ten minutes after `cleanup_failed`, an ordinary offline raid
+members meet the minimum (`restart_dropped`), else stops `too_few`. A member no longer
+held and without a training journal is abandoned 60 s after it was first found lost, each
+body on its own clock (`cleanup_abandoned reason=restore_ownership`). A member heroic also
+abandons a body it lost in its handback, such as one that wandered off before its leader
+entered and then lost the group (`cleanup_abandoned reason=handback_lost`); a body it took out of its group itself
+is not lost. Ten minutes after `cleanup_failed`, an ordinary offline raid
 releases its slot (`cleanup_released`) unless a member is still held (`cleanup_held`);
-journals and the cleanup receipt are retained. `Leeroy.CastArenaTeams.Leave` (default 1)
+journals and the cleanup receipt are retained. A member heroic first returns each body
+it still holds that wandered off, neither in its copy nor at its origin, to the origin it
+recorded (`cleanup_return guid= issued= returns= after_ms=`, retried every 30 s, at most
+20 times a body, then `cleanup_return_exhausted guid=` once and `cleanup_held`), so its
+teardown finishes on its own proofs. It does so only while it still has its driver and
+its own group, and never for a body with a training journal, another owner, between maps,
+or busy that tick (a fight, a duel or other PvP, a trade or invite, a pending bind, a
+queue). Past its disband it keeps its slot while a body's handback is unfinished or
+unpersisted, for at most ten minutes (`cleanup_slot_waits_handbacks guid= pending=`, once),
+and on release it ends its leader's training-run registration before the job goes, even
+past a cleanup receipt a logout revoked (`training_run_cleared=`). Its pending training cleanup fences only its own five
+(`busy:training_cleanup`), not the whole cast; the death-loop rescue's
+`cast_death_loop_skipped reason=training_cleanup` line says which (`scope=heroic_roster` or `all`). Recovery settles a
+receipt whose bodies were abandoned once their group is gone, unless one carries a
+training journal. A member heroic holds
+each body where it stands from the tick it records the body's origin until it sends it, its
+AI paused a second at a time and renewed each tick, a pending receipt write included, for at
+most its stage's 60 s setup bound, and
+stops it again if it finds it moving, so the entry check finds it at its origin. It lets a
+body go at once when it fights, dies, rides (a taxi flight, a transport or a vehicle) or is
+on its way, and every body on its first tick after setup ends. A heroic that is already
+tearing down is never a guild add's or string's handoff: a stop cannot end it, so its
+members keep their own fences and the add fills from others. `Leeroy.CastArenaTeams.Leave` (default 1)
 takes pinned cast members out of rated teams the owner does not captain
 (`cast_arena_team_left`); a cast captain of a bot team is kept (`cast_arena_team_kept`).
 Logs carry raid ids, guids, team ids and counts only. **Native rebuild required.**
@@ -1135,10 +1160,15 @@ training state or pending bot command leaves the body to its owner (nothing adde
   off and stalls no crossing. Moving npcs elsewhere (Yogg-Saron's Ominous Clouds) now move bots out of their way
   before they arrive, too.
 - Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
-  escape_members= interrupt_members= wake_members=` (escapes from moving npcs; casts they would have outlasted; members
-  whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more).
-- Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=`
-  for the hazard-aware bots of the owner's group, including zero-hit windows with observed poison. Counts come
+  escape_members= interrupt_members= wake_members= offline=` (escapes from moving npcs; casts they would have outlasted;
+  members whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more;
+  `offline=` is the running offline raid's fighters in its instance, whom the tick does not cover yet).
+- Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=
+  all_hit_events= offline_members=`. `hit_events` and the samples are for the hazard-aware bots of the owner's group,
+  including zero-hit windows with observed poison. `all_hit_events` counts every player hit in that instance, aware
+  or not (the owner and offline raid members included), so an instance where only uncovered players are hit gets its
+  own line with `bot_samples=0`. `offline_members` is how many of the running offline raid's fighters are in that
+  instance at the minute's end (0 elsewhere, and in the shutdown flush). Counts come
   from positive native damage events by creature 16027, before final health application; they are not damage
   totals or proof of a lethal hit. Fully absorbed/immune events and god-mode actors do not count. Exposure is
   sampled by the existing 500 ms hazard scan; a zero without exposure does not prove a safe crossing. Counters
@@ -1735,7 +1765,7 @@ a member whose own step already changed something keeps the old rule (unproved, 
 
 The same skip covers every other refusal of a leave member's own (`SkipsLeaveMember`,
 `MemberSkipReason`, an allow-list in `LeeroyRealmFailure.h` of the member's own fences, state and
-closure; anything else, such as `busy:training_cleanup`, which is pending for every body at once,
+closure; anything else, such as `busy:training_cleanup`, which an offline raid's cleanup holds on every body at once,
 `realm_off`, `busy:operation_identity`, `busy:realm_owner`, `lfg_cleanup_disabled` or a reason added
 later, keeps the old rule), only while its step's `changed` flag is unset, its step recorded no LFG group
 receipt and no shared cleanup touched it: its original raid group (`busy:raid_owner`),
@@ -2196,7 +2226,8 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
   once: the core looks crit and dodge per Agility up by the character's own level, so a druid, shaman, warlock, priest
   or hunter already above 80 drops to the rate its level 80 row implies.
 
-**Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones.
+**Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones,
+then Throne of the Tides' 21 (its three trinkets have no main stat, which the rules refuse, so they are left out).
 They keep their real ids, names and item levels, but their stats, damage and armour follow our own curve
 (`tools/level90_items.py`), and each looks like a stock item. The rows alone drop nowhere: the dungeon needs loot rows.
 
@@ -2223,7 +2254,8 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 - **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
   CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
   `JustRespawned()` for a creature that enters the world.
-- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy` and are unit-tested.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy` and `src/Lib/LeeroyTottPolicy` and are
+  unit-tested.
 
 **Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
 
@@ -2252,3 +2284,41 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 **The encounter record.** Each pull, wipe and kill logs one line, with players alive and player deaths since the pull:
 `brc_encounter boss=romogg|corla|karsh|beauty|obsidius event=engage|wipe|done ms= alive= deaths=`. A boss finished by a
 command has `ms=0`.
+
+**Throne of the Tides** (map 643, `src/Dungeons/ThroneOfTheTides`), normal mode. Where it differs from CPP on purpose:
+
+- The instance saves how far the opening events have gone and how many Tainted Sentries are dead. After a restart the
+  corridor, the broken coral, door 4 and a living Commander Ulthok come back as they were.
+- The instance kills each Unstable Corruption itself (CPP's Quiet Suicide has no 3.3.5a spell): 1 to 60 seconds after
+  its first spawn, then 60 seconds into each life. The fourth sentry's death opens door 4 and ends the group's respawns.
+  The corruptions still alive stay, as in CPP.
+- The scripts ask the instance to move the opening events on, and the instance alone decides whether they may.
+- Ulthok, a summon, comes back at home 30 seconds after a wipe through the core's own evade, so the instance does not
+  summon a second. His phases are 1 and 2: CPP's phase 0 matched every phase.
+- Naz'jar holds still at the centre while her shield is up (3.3.5a's Waterspout does not root), and counts her two
+  shields again after a wipe.
+- Squeeze and Enslave take an engaged member who is not the tank, alive and not charmed. Enslave also needs another
+  member to stay free, and lets go after 20 seconds or at half health. Nobody takes the charm or its strength into or
+  out of the instance, nor through a logout: a login outside it takes them off.
+- Erunak Stonespeaker and Mindbender Ghur'sha are ours: CPP has no script for them. Ghur'sha waits hidden on Erunak
+  until Erunak is down to half his health, then lets him go and fights. A wipe on Ghur'sha brings both back and starts
+  over; once Ghur'sha is dead, Erunak stays friendly, also after a restart.
+- TDB keeps Ghur'sha, Neptulon, Ozumat and the Faceless Sappers out of combat
+  (`CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT`). Ghur'sha's release and Neptulon's reset lift it, so Ghur'sha fights and
+  Ozumat's adds go for Neptulon. Ozumat and the sappers keep it, as in CPP: they are never in combat, which their spells
+  and the players' damage do not need.
+- Agony is no channel in 3.3.5a: Ghur'sha holds it for six seconds, and any spell that interrupts ends it. Absorb Magic
+  heals him by the magic damage it takes. Mind Fog sits under a random member for a minute.
+- Ozumat holds still where CPP's vehicle held him, within reach of the floor, and cannot be targeted until the waters
+  are cleansed. The blow that would kill him ends the encounter instead, as in CPP: the cache, the encounter credit, and
+  no kill XP (the dungeon's XP is tuned on the three bosses who die). Neptulon then leaves for good.
+- Neptulon's gossip is in the script. If he dies, or every player does, everything goes and he is back 30 seconds later.
+- The Behemoth's Shadow Blast is a jump.
+- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Tott::PlayerAuras`); Ozumat's go with the
+  blow that beats him.
+- Left out: the vehicles (Ozumat's, Squeeze's, Neptulon's grab), the camera, the teleporters, the falling rocks, the
+  heroic waterspouts and achievements, Ulthok's whispers and voice spells, and the paths of the floor adds.
+
+**The encounter record.** As Blackrock Caverns': `tott_encounter boss=nazjar|ulthok|ghursha|ozumat
+event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the opening events), `tott_sentry dead=`,
+`tott_enslave player=`, `tott_enslave_end player= ms=` and `tott_agony_interrupted spell=`, with ids and counts only.

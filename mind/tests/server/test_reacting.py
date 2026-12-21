@@ -3,7 +3,7 @@ import json
 import random
 from types import SimpleNamespace
 
-from conftest import make_persona, run
+from conftest import drain, make_persona, run
 from leeroy_mind.discord import store as ds
 from leeroy_mind.discord.presence import Presence
 from leeroy_mind.server import reacting
@@ -41,8 +41,7 @@ async def settle(reactor, clock):
     for _ in range(8):
         await asyncio.sleep(0)
     await clock.advance(901,step=901)
-    while reactor._tasks:
-        await asyncio.gather(*tuple(reactor._tasks))
+    await drain(reactor._tasks)
 
 
 def post(store,clock,*,author=1,channel='general',text='That raid was fun'):
@@ -267,8 +266,7 @@ def test_counter_failure_rolls_back_reaction(store,clock,monkeypatch):
         for _ in range(8):
             await asyncio.sleep(0)
         await clock.advance(901,step=901)
-        while reactor._tasks:
-            await asyncio.gather(*tuple(reactor._tasks),return_exceptions=True)
+        await drain(reactor._tasks,return_exceptions=True)
         assert store.conn.execute('SELECT count(*) FROM discord_reaction').fetchone()[0]==0
         await reactor.close()
     run(go())

@@ -5,6 +5,7 @@
 #include "HumanizerJob.h"
 #include "LeeroyHazardPolicy.h"
 #include "LeeroyHumanizer.h"
+#include "OfflineRaidJob.h"
 #include "Realm/RealmPorts.h"
 #include "CellImpl.h"
 #include "Config.h"
@@ -141,7 +142,8 @@ struct PoisonRoutes
 
 struct PoisonWindow
 {
-    std::uint64_t hitEvents = 0;
+    std::uint64_t hitEvents = 0;    // on the members the tick covers (aware)
+    std::uint64_t allHitEvents = 0; // on every player in the instance, covered or not
     std::uint64_t botSamples = 0;
     std::uint64_t hazardSamples = 0;
     PoisonRoutes routes;
@@ -213,6 +215,12 @@ void NotePoisonRoutes(MapKey key, PoisonRoutes const& routes, std::uint32_t guid
     total.maxHeightErrorMm = std::max(total.maxHeightErrorMm, routes.maxHeightErrorMm);
 }
 
+// The running offline raid's fighters in this instance (0 for every other instance), for its minute line.
+std::size_t OfflineMembersIn(MapKey key, OfflineFighters const& offline)
+{
+    return key == MapKey{offline.map, offline.instance} ? offline.guids.size() : 0;
+}
+
 class HazardDamage final : public UnitScript
 {
 public:
@@ -229,12 +237,19 @@ public:
             std::lock_guard<std::mutex> lock(snapshotLock);
             current = snapshot;
         }
-        if (!current) return;
-        auto const member = current->aware.find(victim->GetGUID().GetCounter());
         MapKey const key{victim->GetMapId(), victim->GetInstanceId()};
-        if (member == current->aware.end() || member->second != key) return;
+        bool aware = false;
+        if (current)
+        {
+            auto const member = current->aware.find(victim->GetGUID().GetCounter());
+            aware = member != current->aware.end() && member->second == key;
+        }
         std::lock_guard<std::mutex> lock(poisonLock);
-        if (auto* counter = PoisonCounter(key)) ++counter->hitEvents;
+        if (auto* counter = PoisonCounter(key))
+        {
+            ++counter->allHitEvents;
+            if (aware) ++counter->hitEvents;
+        }
     }
 };
 
@@ -931,7 +946,7 @@ void InterruptHeldCasts(std::vector<Player*> const& aware)
         HumanizerInterruptHeldCast(bot, hold);
 }
 
-void Summarise(std::uint64_t windowMs)
+void Summarise(std::uint64_t windowMs, OfflineFighters const& offline)
 {
     std::map<MapKey, PoisonWindow> poison;
     std::uint64_t overflow = 0;
@@ -944,8 +959,9 @@ void Summarise(std::uint64_t windowMs)
     }
     for (auto const& [key, counts] : poison)
     {
-        LOG_INFO("module.leeroy", "living_poison_minute map={} instance={} window_ms={} hit_events={} bot_samples={} hazard_samples={}",
-            key.first, key.second, windowMs, counts.hitEvents, counts.botSamples, counts.hazardSamples);
+        LOG_INFO("module.leeroy", "living_poison_minute map={} instance={} window_ms={} hit_events={} bot_samples={} hazard_samples={} all_hit_events={} offline_members={}",
+            key.first, key.second, windowMs, counts.hitEvents, counts.botSamples, counts.hazardSamples,
+            counts.allHitEvents, OfflineMembersIn(key, offline));
         auto const& routes = counts.routes;
         if (routes.attempts || routes.waits || routes.yielded)
             LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={} held_refused={} held_shut={} held_threat={} hold_max_ms={} held_members={} hold_at={},{},{} yielded={} yielded_shut={} ray_skipped={}",
@@ -984,9 +1000,9 @@ void Summarise(std::uint64_t windowMs)
     if (spots || exits || detours || escapes || interrupts || wakes)
         LOG_INFO("module.leeroy",
             "hazards_minute aware={} zones={} spot_members={} detour_members={} exit_members={} escape_members={} "
-            "interrupt_members={} wake_members={}",
+            "interrupt_members={} wake_members={} offline={}",
             current ? current->aware.size() : std::size_t(0), current ? current->zoneCount : std::size_t(0), spots,
-            detours, exits, escapes, interrupts, wakes);
+            detours, exits, escapes, interrupts, wakes, offline.guids.size());
 }
 
 #if LEEROY_HAS_HAZARD_FILTER
@@ -1708,7 +1724,7 @@ void TickHazards(std::uint32_t diffMs)
     summaryMs += diffMs;
     if (summaryMs >= 60000)
     {
-        Summarise(summaryMs);
+        Summarise(summaryMs, OfflineRaidFighters());
         summaryMs = 0;
     }
     if (diffMs < untilPass)
@@ -1812,7 +1828,7 @@ void AddHazardScripts() { new HazardDamage(); }
 
 void FlushHazardSummary()
 {
-    if (summaryMs) Summarise(summaryMs);
+    if (summaryMs) Summarise(summaryMs, {}); // at shutdown the offline raid's bodies may be gone already
     summaryMs = 0;
 }
 

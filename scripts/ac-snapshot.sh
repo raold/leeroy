@@ -48,22 +48,23 @@ log "configs: $(find "$OUT_CONF" -name '*.conf' | wc -l) files -> config/"
 
 # --- module patches ------------------------------------------------------
 # Local commits of a module repo (everything ahead of its upstream branch),
-# written to patches/<module>/. Only that directory is ever cleared.
+# written to patches/<module>/. Only that directory's *.patch files are ever
+# cleared: the notes and tests kept beside the series (TOTT.md, tests/) stay.
 export_patches() {
     local module="$1" repo="$AC_MODULES/$1" out="$OUT/patches/$1" upstream
     upstream="$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}')"
-    rm -rf "$out"
     mkdir -p "$out"
+    find "$out" -maxdepth 1 -type f -name '*.patch' -delete
     git -C "$repo" format-patch --quiet --no-signature -o "$out" "$upstream..HEAD"
     log "patches: $(find "$out" -name '*.patch' | wc -l) commits on top of $upstream -> patches/$module/"
 }
 export_patches mod-playerbots
 export_patches mod-ollama-chat
 # mod-dungeon-clear's local commits (Trial of the Crusader, the Ulduar Leviathan pass). A live checkout
-# without them exports none and clears patches/mod-dungeon-clear: apply the series (git am) first.
+# without them exports none and clears patches/mod-dungeon-clear's series: apply it (git am) first.
 export_patches mod-dungeon-clear
 # mod-individual-progression's local commit (level 80 and above may enter WotLK Onyxia). Same rule: a live
-# checkout without it exports none and clears patches/mod-individual-progression.
+# checkout without it exports none and clears patches/mod-individual-progression's series.
 export_patches mod-individual-progression
 
 # --- leak check ----------------------------------------------------------

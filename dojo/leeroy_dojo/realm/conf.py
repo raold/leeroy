@@ -15,6 +15,23 @@ class ConfError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Fill:
+    """A value provision reads from the dojo's own database, never one written in the rules."""
+    marker: str
+
+
+# Files an overlay may set that the rules do not render: each with its isolation keys, set by provision alone, and
+# the keys that are only ever filled, each by its one marker. An overlay that turns mod-leeroy on fills both.
+EXTRA_FILES = {
+    "modules/mod_leeroy.conf": {
+        "isolation": frozenset({"Leeroy.Bridge.Host", "Leeroy.Bridge.Port"}),
+        "fills": {"Leeroy.HumanGuid": "fixture-owner", "Leeroy.GuildId": "fixture-guild"},
+        "switch": "Leeroy.Enable",
+    },
+}
+
+
 def parse(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
     for line in text.splitlines():
@@ -85,6 +102,8 @@ def load_rules(path: Path, overlay: str | None = None) -> dict[str, FileRules]:
     if overlay not in overlays:
         raise ConfError(f"{path} has no overlay {overlay!r}")
     for name, values in overlays[overlay].items():
+        if name not in rules:
+            continue
         base = rules[name]
         rules[name] = FileRules(name, base.dist, base.isolation, {**base.training, **values},
                                 {k: v for k, v in base.ordinary.items() if k not in values},
@@ -92,10 +111,22 @@ def load_rules(path: Path, overlay: str | None = None) -> dict[str, FileRules]:
     return rules
 
 
-def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict[str, str]]]:
+def overlay_extras(path: Path, overlay: str | None) -> dict[str, dict[str, str | Fill]]:
+    """The chosen overlay's values for files the rules do not render (EXTRA_FILES), fills unresolved."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    rules = load_rules(path)
+    overlays = load_overlays(data.get("overlays", {}), rules)
+    if overlay is None:
+        return {}
+    if overlay not in overlays:
+        raise ConfError(f"{path} has no overlay {overlay!r}")
+    return {name: values for name, values in overlays[overlay].items() if name not in rules}
+
+
+def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict[str, str | Fill]]]:
     """Each overlay's values by file and key. An overlay is a reviewed exception a layout opts into by name: every
-    key names a file the rules cover, is not an isolation key (those are checked apart), and has a value and a
-    reason."""
+    key names a file the rules cover or one of EXTRA_FILES, is not an isolation key (those are checked apart), and
+    has a reason and a value, or, for an extra file's identity keys only, its fill marker."""
     if not isinstance(spec, dict):
         raise ConfError("overlays must be an object")
     overlays = {}
@@ -107,15 +138,33 @@ def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict
             raise ConfError(f"overlay {oname!r} has no keys for a file it names")
         overlays[oname] = {}
         for name, entries in files.items():
-            if name not in rules:
+            extra = EXTRA_FILES.get(name)
+            if name not in rules and extra is None:
                 raise ConfError(f"overlay {oname!r} names {name}, which the rules do not cover")
+            isolation = rules[name].isolation if name in rules else extra["isolation"]
+            fills = {} if extra is None else extra["fills"]
+            values: dict[str, str | Fill] = {}
             for key, entry in entries.items():
-                if key in rules[name].isolation:
+                if key in isolation:
                     raise ConfError(f"overlay {oname!r}: {key} in {name} is an isolation key, checked apart")
                 why = entry.get("why") if isinstance(entry, dict) else None
-                if not isinstance(entry, dict) or "value" not in entry or not isinstance(why, str) or not why.strip():
+                if not isinstance(entry, dict) or not isinstance(why, str) or not why.strip():
                     raise ConfError(f"overlay {oname!r}: {key} in {name} needs a value and a reason")
-            overlays[oname][name] = {key: str(entry["value"]) for key, entry in entries.items()}
+                if key in fills:
+                    if "value" in entry or entry.get("fill") != fills[key]:
+                        raise ConfError(f"overlay {oname!r}: {key} in {name} must be filled, from {fills[key]!r}")
+                    values[key] = Fill(fills[key])
+                elif "fill" in entry:
+                    raise ConfError(f"overlay {oname!r}: only an extra file's identity keys may be filled, "
+                                    f"not {key} in {name}")
+                elif "value" not in entry:
+                    raise ConfError(f"overlay {oname!r}: {key} in {name} needs a value and a reason")
+                else:
+                    values[key] = str(entry["value"])
+            if extra is not None and values.get(extra["switch"], "0") != "0" and not set(fills) <= set(values):
+                raise ConfError(f"overlay {oname!r}: {extra['switch']} on in {name} needs both "
+                                f"{' and '.join(sorted(fills))} filled")
+            overlays[oname][name] = values
     return overlays
 
 

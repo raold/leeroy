@@ -196,12 +196,100 @@ bool AbandonLostMember(bool benchmark, bool lost, bool trainingJournal, std::uin
     return !benchmark && lost && !trainingJournal && stageElapsedMs >= OfflineCleanupFailMs;
 }
 
+std::uint32_t LostFor(bool lost, std::uint32_t stageElapsedMs, std::optional<std::uint32_t>& lostSince)
+{
+    if (!lost)
+    {
+        lostSince.reset();
+        return 0;
+    }
+    if (!lostSince || *lostSince > stageElapsedMs) lostSince = stageElapsedMs;
+    return stageElapsedMs - *lostSince;
+}
+
+EntryHold DecideEntryHold(bool memberDungeon, bool settingUp, bool sent, bool fighting, bool alive, bool teleporting,
+    bool riding, bool held)
+{
+    if (memberDungeon && settingUp && !sent && !fighting && alive && !teleporting && !riding) return EntryHold::Hold;
+    return held ? EntryHold::Release : EntryHold::None;
+}
+
+bool EntryHoldOwns(bool controlled, bool inJobGroup, bool touched, bool grouped)
+{
+    return controlled && (inJobGroup || (!touched && !grouped));
+}
+
+bool EntryHoldStops(bool held, bool moving)
+{
+    return !held || moving;
+}
+
+bool HandbackBodyLost(bool controlled, bool grouped, bool inJobGroup, bool groupReleased, bool masterReleased,
+    bool removedByJob, bool foreignMaster)
+{
+    return !controlled || (grouped ? !inJobGroup : !(groupReleased || masterReleased || removedByJob)) || foreignMaster;
+}
+
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,
     std::uint32_t heldMembers)
 {
     if (benchmark || !failedReported) return SlotRelease::Keep;
     if (sinceReportMs < OfflineSlotReleaseMs) return SlotRelease::Wait;
     return heldMembers ? SlotRelease::Keep : SlotRelease::Release;
+}
+
+bool ReturnHeldBody(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body)
+{
+    return memberDungeon && !body.placed && !body.trainingJournal && !body.otherOwner && !body.teleporting
+        && !body.busy && body.returns < StrayReturnLimit
+        && DecideSlotRelease(false, failedReported, sinceReportMs, 0) == SlotRelease::Release;
+}
+
+bool StrayReturnsExhausted(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs, HeldBody const& body)
+{
+    HeldBody fresh = body;
+    fresh.returns = 0;
+    return body.returns >= StrayReturnLimit && ReturnHeldBody(memberDungeon, failedReported, sinceReportMs, fresh);
+}
+
+HeldBody StrayReturnFacts(StrayObservation const& seen)
+{
+    HeldBody body;
+    body.placed = seen.inCopy || seen.atOrigin;
+    body.trainingJournal = seen.journal || seen.runTouched;
+    body.otherOwner = seen.realmOwner || seen.dummyTrial || seen.trainingDc;
+    body.teleporting = seen.teleporting;
+    // CanProjectDungeonBody's gates for a body someone else is dealing with.
+    body.busy = seen.combat || seen.pvp || seen.dealing || seen.pendingBind || seen.queued;
+    body.returns = seen.returns;
+    return body;
+}
+
+bool HoldSlotForHandbacks(bool memberDungeon, bool disbanded, bool handbackPending, std::uint32_t sinceDisbandMs)
+{
+    return memberDungeon && disbanded && handbackPending && sinceDisbandMs < OfflineSlotReleaseMs;
+}
+
+bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool atOriginInGroup)
+{
+    if (memberDungeon && releasing) return true;
+    // As BenchmarkCanClearRun accepts its recovery location: a heroic's teardown returns its leader to its origin.
+    return masterIsDriver && (inCopy || (memberDungeon && atOriginInGroup));
+}
+
+bool TrainingReceiptAccepted(bool exists, bool revoked, bool ownToken, bool memberDungeon, bool releasing)
+{
+    return exists && ownToken && (!revoked || (memberDungeon && releasing));
+}
+
+bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster)
+{
+    return pending && (!memberDungeon || inRoster);
+}
+
+char const* TrainingCleanupSkipScope(bool controllerPending, bool rosterOnly)
+{
+    return !controllerPending && rosterOnly ? "heroic_roster" : "all";
 }
 
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)

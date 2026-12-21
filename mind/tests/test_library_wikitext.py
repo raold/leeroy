@@ -6,7 +6,8 @@ import pytest
 from leeroy_mind.library.wiki import page_content
 from leeroy_mind.library.wikitext import (
     expand_templates, is_disambiguation, is_era_heading, is_later_era, is_later_heading,
-    is_noise_heading, is_period_heading, kept_wikitext, page_is_later_era, wikitext_to_sections)
+    is_noise_heading, is_period_heading, kept_wikitext, names_later, page_is_later_era,
+    wikitext_to_sections)
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "library" / "wiki_page.json")
                      .read_text(encoding="utf-8"))["query"]["pages"][0]
@@ -421,6 +422,16 @@ def test_a_paragraph_is_cut_at_its_first_later_era_sentence():
     (sec,) = wikitext_to_sections(wt)
     assert sec.paragraphs == ["He fought at the Wrathgate.", "- A list line.\n- Another line.",
                               "Before that he served Tirion."]
+
+
+def test_throne_of_the_tides_is_in_the_game_and_the_stonecore_is_not():
+    """Throne of the Tides is installed here (map 643): a line naming it is no later-era line,
+    in the wiki's text or in the guild's chat (the "era" tell). The Stonecore is not, and still is."""
+    tides, stone = "We cleared Throne of the Tides.", "Then we went to the Stonecore."
+    assert not is_later_era(tides) and not names_later(tides)
+    assert is_later_era(stone) and names_later(stone)
+    (sec,) = wikitext_to_sections(f"== Runs ==\n{tides} {stone}\n")
+    assert sec.paragraphs == [tides]
 
 
 def test_a_later_era_list_item_takes_its_sub_items_and_a_term_its_items():

@@ -454,6 +454,31 @@ def _puppy(stimuli: dict) -> Gate:
     return Gate("C8", "pass" if good == len(rows) else "fail", f"Beauty out after both pulls in {good}/{len(rows)}")
 
 
+def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
+    """G8, G9, G10 and C8 from the stimuli's lines alone, as judge() has them: the stimulus runner's verdicts."""
+    return [_wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli), _puppy(stimuli)]
+
+
+def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
+    """S5's xp lines for judge()'s stimuli["xp"], from the runs' spans (the observer writes one for each player who
+    entered at XP_LEVEL, before the mech line), and why there are none. Below cap XP_LEVEL + 1 a clear at XP_LEVEL gains
+    nothing to judge: no lines, so G10 is no data, never a fail. A line the contract refuses is kept, so the judge
+    refuses it in turn."""
+    if cap <= XP_LEVEL:
+        return [], f"cap {cap}: S5 needs a cap of {XP_LEVEL + 1} or more"
+    out = []
+    for run in runs:
+        for line in run.lines:
+            try:
+                raw = _raw([line], "dojo_brc_stim")
+            except Malformed:
+                out.append(line)
+                continue
+            if raw and raw[0].get("name") == "xp":
+                out.append(line)
+    return out, ""
+
+
 def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     m = lambda p, k: p.mech[k]  # noqa: E731
     gates = {}

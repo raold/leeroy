@@ -1,0 +1,35 @@
+{
+ "name": "Throne of the Tides",
+ "map": 643,
+ "bosses": [
+  {"entry": 40586, "name": "Lady Naz'jar", "drops": 1, "items": [
+   {"id": 55195, "name": "Wrasse Handwraps", "role": "agility", "look": 37614},
+   {"id": 55198, "name": "Aurelian Mitre", "role": "caster", "look": 37294},
+   {"id": 55201, "name": "Entwined Nereis", "role": "tank", "look": 37591},
+   {"id": 55202, "name": "Periwinkle Cloak", "role": "caster", "look": 43283},
+   {"id": 55203, "name": "Lightning Whelk Axe", "role": "agility", "look": 37871}
+  ]},
+  {"entry": 40765, "name": "Commander Ulthok", "drops": 1, "items": [
+   {"id": 55204, "name": "Caridean Epaulettes", "role": "agility", "look": 37139},
+   {"id": 55205, "name": "Chromis Chestpiece", "role": "caster", "look": 37256},
+   {"id": 55206, "name": "Eagle Ray Cloak", "role": "strength", "look": 37647},
+   {"id": 55207, "name": "Harp Shell Pauldrons", "role": "caster", "look": 37690},
+   {"id": 55228, "name": "Cerith Spire Staff", "role": "caster", "look": 37384}
+  ]},
+  {"entry": 40788, "name": "Mindbender Ghur'sha", "drops": 1, "items": [
+   {"id": 55229, "name": "Anomuran Helm", "role": "strength", "look": 37237},
+   {"id": 55235, "name": "Decapod Slippers", "role": "caster", "look": 37176},
+   {"id": 55236, "name": "Anthia's Ring", "role": "caster", "look": 37869}
+  ]},
+  {"entry": 44566, "name": "Ozumat", "drops": 2, "items": [
+   {"id": 55249, "name": "Triton Legplates", "role": "tank", "look": 37292},
+   {"id": 55250, "name": "Nautilus Ring", "role": "agility", "look": 37685},
+   {"id": 55252, "name": "Whitefin Axe", "role": "strength", "look": 44191},
+   {"id": 55253, "name": "Wentletrap Vest", "role": "agility", "look": 37800},
+   {"id": 55254, "name": "Abalone Plate Armor", "role": "caster", "look": 37672},
+   {"id": 55255, "name": "Mnemiopsis Gloves", "role": "caster", "look": 37153},
+   {"id": 55258, "name": "Pipefish Cord", "role": "caster", "look": 37290},
+   {"id": 55259, "name": "Bioluminescent Lamp", "role": "caster", "look": 37364}
+  ]}
+ ]
+}

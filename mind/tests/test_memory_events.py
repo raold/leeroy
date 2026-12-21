@@ -7,7 +7,7 @@ from leeroy_mind.memory.writer import Embedder, MemoryWriter
 from leeroy_mind.protocol import (Achievement, BgEnd, BgJoin, BgLeave, BgRow, BgScore, BgStart, Boss, Death,
                                   LootWon, Zone)
 from leeroy_mind.testing.fake_llm import FakeLLM
-from leeroy_mind.wow import BOSS_NAMES, boss_name
+from leeroy_mind.wow import BOSS_NAMES, DUNGEONS, MAP_NAMES, boss_name
 
 HUMAN = 1
 ICC, SINDRA = 631, 11
@@ -336,6 +336,26 @@ def test_boss_name_falls_back_to_the_dungeons_before_the_boss():
     assert boss_name(601, 2) == "Anub'arak" and boss_name(649, 4) == "Anub'arak"
     assert boss_name(574, 2, "Ingvar") == "Ingvar"  # a bridge name still wins
     assert boss_name(576, 5) == boss_name(608, 0) == "the boss"  # left out on purpose: not fights
+
+
+def test_throne_of_the_tides_bosses_are_named():
+    """Map 643, the Cataclysm port's first 5-man: its instance script's four boss ids (mod-leeroy
+    ThroneOfTheTides.h DATA_*) by name, Ozumat's among them, which the encounter's end sets DONE
+    with nobody killing him; the map by its name."""
+    assert [boss_name(643, i) for i in range(4)] == [
+        "Lady Naz'jar", "Commander Ulthok", "Mindbender Ghur'sha", "Ozumat"]
+    assert DUNGEONS[643] == MAP_NAMES[643] == "Throne of the Tides"
+    assert boss_name(643, 4) == "the boss"
+
+
+def test_blackrock_caverns_bosses_are_named():
+    """Map 645, the port's Blackrock Caverns: its instance script's five boss ids (mod-leeroy
+    BlackrockCaverns.h DATA_*) by name; Corla as players say her, with no comma inside a list of
+    kills. Raz the Crazed's ids (5, 6) are the script's data, not boss ids."""
+    assert [boss_name(645, i) for i in range(5)] == [
+        "Rom'ogg Bonecrusher", "Corla", "Karsh Steelbender", "Beauty", "Ascendant Lord Obsidius"]
+    assert DUNGEONS[645] == MAP_NAMES[645] == "Blackrock Caverns"
+    assert boss_name(645, 5) == boss_name(645, 6) == "the boss"
 
 
 def test_boss_table_covers_the_wotlk_raids():

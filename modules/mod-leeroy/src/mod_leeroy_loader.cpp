@@ -14,6 +14,7 @@ void AddSC_leeroy_owner_move();
 void AddSC_leeroy_owner_flag();
 void AddSC_leeroy_arena_signup();
 void AddSC_leeroy_blackrock_caverns();
+void AddSC_leeroy_throne_of_the_tides();
 
 void Addmod_leeroyScripts()
 {
@@ -32,4 +33,5 @@ void Addmod_leeroyScripts()
     // After the realm and queue fences, which must see these packets first: hooks run in this order.
     AddSC_leeroy_arena_signup();
     AddSC_leeroy_blackrock_caverns();
+    AddSC_leeroy_throne_of_the_tides();
 }
