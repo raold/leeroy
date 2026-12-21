@@ -14,12 +14,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import cli, sota
+from leeroy_dojo.realm import cli, conf, sota
+from leeroy_dojo.realm.layout import LayoutError
 from leeroy_dojo.realm.offline_fixture import FixtureCheckpoint, validate_training
 from leeroy_dojo.realm.world import WorldError
 
 REPO = Path(__file__).resolve().parents[2]
 RUNTIME = REPO / "modules" / "mod-dojo" / "src" / "Runtime"
+RULES = REPO / "scripts" / "dojo" / "training-rules.json"
+SWITCH = "Playerbots.SotaTactics"
 
 
 def read(name: str) -> str:
@@ -208,13 +211,85 @@ class ReviewRoundOneNativeTest(unittest.TestCase):
         self.assertIn('PlayerScript("DojoSotaTeleports", {PLAYERHOOK_ON_BEFORE_TELEPORT})', sota)
         self.assertIn("new Teleports();", function_body(sota, "void AddSC_dojo_sota()"))
         hook = function_body(sota, "bool OnPlayerBeforeTeleport(")
-        for clause in ("!player->IsAlive()", "player->GetBgTeamId() != r.attackers", "player->GetPositionX() <= AtSeaX",
-                       "x > AtSeaX", "r.teleported[std::size_t(index)]", "++r.teleportedAshore;"):
+        # #593 review r2: a living fixture's fallback from a boat (a docked deck too, N3) or the sea, warmup included
+        # (Codex P2), counted for the round whose clock it fell in, the status read at the teleport (N7). The rules
+        # themselves are DojoSotaRules.h's (TestSotaRules.cpp).
+        for clause in ("FallbackTeleport(player->IsAlive(), player->GetTransport() != nullptr, player->GetPositionX(), "
+                       "x)", "bool const live = bg && bg->GetStatus() == STATUS_IN_PROGRESS;",
+                       "TeleportCredit(live, trial.inRound, open && open->attackers != TEAM_NEUTRAL) == Credit::Open",
+                       "player->GetBgTeamId() != r.attackers", "r.teleported[std::size_t(index)]",
+                       "++r.teleportedAshore;",
+                       "else trial.pendingSide[std::size_t(index)] = uint8(player->GetBgTeamId());"):
             with self.subTest(clause=clause):
                 self.assertIn(clause, hook)
+        for gone in ("!trial.inRound) return true;", "player->GetPositionX() <= AtSeaX", "x > AtSeaX"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, hook)
         self.assertNotIn("return false", hook, "the receipt never blocks a teleport")
         self.assertIn('{"teleported_ashore", teleportedAshore}', sota)
         self.assertIn("r.teleported.assign(guids.size(), false);", function_body(sota, "void BeginRound("))
+        observe = function_body(sota, "void Observe(")
+        fold = "r.teleportedAshore += FoldPending(pendingSide, r.teleported, uint8(r.attackers));"
+        self.assertIn(fold, observe)
+        self.assertLess(observe.index("if (r.attackers == TEAM_NEUTRAL) return;"), observe.index(fold))
+        self.assertLess(observe.index("if (!inRound || !IsSota()) return;"), observe.index(fold))
+        self.assertIn("pendingSide.assign(guids.size(), NoSide);", function_body(sota, "std::string Start("))
+        self.assertIn("pendingSide.clear();", function_body(sota, "void ClearMatch()"))
+        self.assertIn('#include "DojoSotaRules.h"', sota)
+        self.assertIn("static_assert(AtSeaX == Dojo::SotaRules::AtSeaX && TEAM_ALLIANCE == Dojo::SotaRules::Alliance "
+                      "&& TEAM_HORDE == Dojo::SotaRules::Horde && TEAM_NEUTRAL == Dojo::SotaRules::NoSide);", sota)
+
+    def test_the_led_receipt_says_which_boat_each_was_on(self):
+        """#593 review r2, N4: the boat each was on at the warmup's last sample, carried into the round it opens."""
+        sota = read("DojoSota.cpp")
+        warmup = function_body(sota, "void LeadWarmup(")
+        self.assertIn("warmBotBoat = BoatOf(bot);", warmup)
+        self.assertIn("warmHumanBoat = BoatOf(human);", warmup)
+        self.assertLess(warmup.index("warmHumanBoat = BoatOf(human);"), warmup.index("human->NearTeleportTo("))
+        begin = function_body(sota, "void BeginRound(")
+        self.assertIn("r.ledBotBoat = warmBotBoat;", begin)
+        self.assertIn("r.ledHumanBoat = warmHumanBoat;", begin)
+        self.assertIn("warmBotBoat = warmHumanBoat = -1;", begin)
+        self.assertIn('{"bot_boat", BoatName(ledBotBoat)}, {"human_boat", BoatName(ledHumanBoat)}', sota)
+        self.assertIn("warmBotBoat = warmHumanBoat = -1;", function_body(sota, "void ClearMatch()"))
+        self.assertIn("p->GetTransport() || p->GetPositionX() > AtSeaX ? int8(BoatSide(p->GetPositionY())) : int8(-1)",
+                      function_body(sota, "int8 BoatOf("))
+
+    def test_the_led_case_waits_for_him_between_maps_and_releases_his_invite(self):
+        """#593 review r2, N9: a null Human() while he changes maps is waited for until ArriveMs, as a fixture is, so
+        the case does not depend on which world script ticks first; an invite he never used is released."""
+        sota = read("DojoSota.cpp")
+        starting = function_body(sota, "void Starting()")
+        arrive = starting[starting.index("if (led && !humanArrived)"):]
+        self.assertIn("if (auto why = Dojo::HumanFixtureError(token); !why.empty()) { Fail(why); return; }", arrive)
+        self.assertIn("if (!human || human->IsBeingTeleported() || human->GetBattleground() != bg "
+                      "|| human->GetMap() != bg->FindBgMap())", arrive)
+        self.assertNotIn('if (!human) { Fail("human_lost"); return; }', starting)
+        cleaning = function_body(sota, "void Cleaning()")
+        self.assertIn("ReleaseInvite(p, in);", cleaning)
+        self.assertIn("ReleaseInvite(human, in);", cleaning)
+        self.assertLess(cleaning.index("ReleaseInvite(human, in);"),
+                        cleaning.index("humanEnded = Dojo::EndHumanFixture(token);"))
+        self.assertIn("if (human->IsBeingTeleported()) left = false;", cleaning)
+        release = function_body(sota, "static void ReleaseInvite(")
+        self.assertIn("in->DecreaseInvitedCount(p->GetBgTeamId());", release)
+        self.assertNotIn("DecreaseInvitedCount", cleaning)
+
+    def test_a_party_left_from_a_killed_case_is_left_before_the_led_case(self):
+        """#593 review r2, N9 (PM): the checkpoint keeps the characters database as prepared, so a party that a
+        killed poison, lead or vehicle run left Dojomaster in returns with every restore. The led start has him leave
+        it, as his level, health and deserter are reset; a battleground, its party or its queue stays unclean
+        (CheckHuman, TestSotaRules.cpp)."""
+        sota = read("DojoSota.cpp")
+        starting = function_body(sota, "void Starting()")
+        check = ("CheckHuman(party != nullptr, party && (party->isBGGroup() || party->isBFGroup()), "
+                 "human->InBattleground(), human->InBattlegroundQueue())")
+        self.assertIn(check, starting)
+        self.assertIn("if (start == HumanStart::LeaveParty)", starting)
+        self.assertIn("human->RemoveFromGroup();", starting)
+        self.assertIn('if (start != HumanStart::Clean) { Fail("unclean_human"); return; }', starting)
+        self.assertLess(starting.index("human->RemoveFromGroup();"), starting.index("human->GiveLevel(80);"))
+        self.assertNotIn("if (human->GetGroup() || human->InBattleground() || human->InBattlegroundQueue())", starting)
 
     def test_the_led_case_puts_dojomaster_in_the_last_alliance_slot(self):
         sota = read("DojoSota.cpp")
@@ -288,7 +363,8 @@ def roster(size):
 def led_round(attacking=False, **change):
     """A round's led receipts as the observer leaves them outside the led case."""
     return dict(dict(attacking=attacking, ashore_ms=-1, teleported=False, seated_samples=0, charge_samples=0,
-                     objective_casts=0, follow_samples=0, follow_near=0, master_lost_samples=0, human_ashore=False),
+                     objective_casts=0, follow_samples=0, follow_near=0, master_lost_samples=0, human_ashore=False,
+                     bot_boat=None, human_boat=None),
                 **change)
 
 
@@ -384,7 +460,8 @@ def led_match(size=15):
     for r in o["rounds"]:
         r["regions"] = dict(unknown_ms=[0] * (2 * size - 1), mismatch_ms=[0] * (2 * size - 1))
     first(o).update(attackers_count=size - 1, teleported_ashore=1,
-                    led=led_round(True, ashore_ms=9000, follow_samples=2400, follow_near=2300, human_ashore=True))
+                    led=led_round(True, ashore_ms=9000, follow_samples=2400, follow_near=2300, human_ashore=True,
+                                  bot_boat="west", human_boat="east"))
     o["rounds"][1].update(defenders_count=size - 1, led=led_round(follow_samples=2600, follow_near=2550))
     o["led"] = dict(o["led"], slot=0, human_joined=True, human_ended=True, master_moves=1)
     return o
@@ -632,6 +709,13 @@ class ReviewRoundOneVerdictTest(unittest.TestCase):
             "a malformed receipt": lambda o: first(o)["led"].update(ashore_ms="9000"),
             "a missing receipt": lambda o: o["rounds"][1].pop("led"),
             "no led block": lambda o: o.pop("led"),
+            # #593 review r2, N4: the registered case is Dojomaster on the other boat.
+            "dojomaster on the bot's boat": lambda o: first(o)["led"].update(human_boat="west"),
+            "the bot's boat not seen": lambda o: first(o)["led"].update(bot_boat=None),
+            "his boat not seen": lambda o: first(o)["led"].update(human_boat=None),
+            "a malformed boat": lambda o: first(o)["led"].update(bot_boat="north"),
+            "a boat receipt missing": lambda o: first(o)["led"].pop("human_boat"),
+            "a boat in the defending round": lambda o: o["rounds"][1]["led"].update(bot_boat=7),
         }
         for name, change in broken.items():
             with self.subTest(name):
@@ -642,6 +726,10 @@ class ReviewRoundOneVerdictTest(unittest.TestCase):
                 self.assertTrue(result["plumbing_problems"], result["problems"])
         self.assertEqual(sota.verdict(led_match(), token=TOKEN, mode="led", size=15, bg="ab")["plumbing_problems"],
                          ["unsupported case"])
+        same = led_match()
+        first(same)["led"].update(bot_boat="east", human_boat="east")
+        self.assertEqual(self.judge(same)["plumbing_problems"],
+                         ["round 1: Dojomaster and the led bot were both on the east boat at the warmup's end"])
         self.assertTrue(sota.verdict(led_match(), token=TOKEN, mode="normal", size=15)["plumbing_problems"])
 
 
@@ -942,6 +1030,23 @@ class RunPlanTest(unittest.TestCase):
         self.assertEqual(plan_names(size=7, matches=1, ab_baseline=False, switch_off=False, led=False),
                          ["sa-normal-1", "sa-negative"])
 
+    def test_the_readme_lists_what_each_of_its_commands_plans(self):
+        """#593 review r2, N5: the README's probe command is a probe-only run, and each of its three commands names
+        the cases the CLI plans for it."""
+        text = re.sub(r"\s+", " ", (REPO / "dojo" / "README.md").read_text(encoding="utf-8"))
+        found = re.findall(r"the (probe|smoke|receipts) `([^`]+)` \(([^)]*)\)", text)
+        self.assertEqual([name for name, _, _ in found], ["probe", "smoke", "receipts"])
+        parser = argparse.ArgumentParser()
+        cli.add_parser(parser.add_subparsers(dest="command"))
+        for name, flags, listed in found:
+            with self.subTest(name):
+                args = parser.parse_args(["realm", "--layout", "L", "sota-acceptance", *flags.split()])
+                planned = plan_names(size=args.size, matches=args.matches, negative=not args.no_negative,
+                                     ab_baseline=not args.no_ab_baseline, probe=args.probe,
+                                     switch_off=not args.no_switch_control, led=not args.no_led)
+                self.assertEqual([case.strip() for case in listed.split(",")], planned)
+        self.assertEqual(found[0][2], "probe")
+
     def test_impossible_plans_are_refused(self):
         for kw in (dict(size=7), dict(size=9, ab_baseline=False), dict(matches=-1), dict(matches=11),
                    dict(matches=0, negative=False, ab_baseline=False, switch_off=False, led=False)):
@@ -1171,18 +1276,24 @@ class ReviewRoundOneCaseTest(unittest.TestCase):
     (M2), poll loops capped by count as well as time (R1), the trace kept small (R2) and a past deadline (R3)."""
 
     def case(self, spec, change=lambda o: None, states=None, online=(None, None), deadlines=None, clock=None,
-             start_refused=False):
+             start_refused=False, switch="1", overlay=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
-        layout = SimpleNamespace(logs=root / "logs", configs=root / "configs", schemas={"characters": "dojo_characters"},
+        layout_file = root / "layout.json"
+        layout_file.write_text(json.dumps({"marker": "leeroy-dojo-training", "instance": "t1"}, indent=2) + "\n",
+                               encoding="utf-8")
+        self.layout_text = layout_file.read_text(encoding="utf-8")
+        layout = SimpleNamespace(path=str(layout_file), rules_overlay=overlay, logs=root / "logs",
+                                 configs=root / "configs", schemas={"characters": "dojo_characters"},
                                  server=SimpleNamespace(root_cnf=root / "root.cnf"))
+        self.layout = layout
         layout.logs.mkdir()
         out = root / "out"
         out.mkdir()
         client = FakeRa(change, states=states, start_refused=start_refused)
-        self.confs = {"Playerbots.PerfMonEnabled": "1", "Playerbots.SotaTactics": "1"}
-        self.sets, self.booted_with = [], []
+        self.confs = {"Playerbots.PerfMonEnabled": "1", **({SWITCH: switch} if switch is not None else {})}
+        self.sets, self.booted_with, self.booted_overlays = [], [], []
         self.guarded = []
         answers = iter(online)
 
@@ -1195,7 +1306,19 @@ class ReviewRoundOneCaseTest(unittest.TestCase):
             self.confs.update(values)
 
         def start(layout, log=print):
-            self.booted_with.append(self.confs.get("Playerbots.SotaTactics"))
+            # #593 review r2, Codex P1: the boot's own rules check, as preflight.ps1 runs it on playerbots.conf: the
+            # real training rules with the booted layout's overlay, against a stock .dist.
+            rules = conf.load_rules(RULES, layout.rules_overlay)["modules/playerbots.conf"]
+            dist = {**rules.ordinary, SWITCH: "1", "Playerbots.PerfMonEnabled": "1"}
+            problems = conf.check(rules, {**rules.ordinary, **rules.training, **self.confs}, dist)
+            if problems:
+                raise WorldError("preflight did not pass: " + "; ".join(problems))
+            self.booted_with.append(self.confs.get(SWITCH))
+            self.booted_overlays.append(layout.rules_overlay)
+
+        def load_layout(path):
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            return SimpleNamespace(**{**vars(layout), "path": str(path), "rules_overlay": data.get("rules_overlay")})
 
         def stop(layout, log=print):
             (layout.logs / "Playerbots.log").write_text(minute(1, "live", 0) + "\n" + PRINT_STATS + "\n", encoding="utf-8")
@@ -1203,6 +1326,7 @@ class ReviewRoundOneCaseTest(unittest.TestCase):
         patches = [patch.object(sota, "prepare_fixture", return_value=({}, "digest")),
                    patch.object(sota.raids, "provenance", return_value={"source": "candidate"}),
                    patch.object(sota.world, "start", side_effect=start),
+                   patch.object(sota, "load_layout", side_effect=load_layout, create=True),
                    patch.object(sota.world, "stop", side_effect=stop),
                    patch.object(sota.world, "ra", return_value=client),
                    patch.object(sota, "read_conf", side_effect=lambda path: dict(self.confs)),
@@ -1246,6 +1370,47 @@ class ReviewRoundOneCaseTest(unittest.TestCase):
             self.case(dict(name="sa-off", bg="sa", mode="normal", control="off"), start_refused=True)
         self.assertEqual(self.sets[-1], ("modules/playerbots.conf", {"Playerbots.SotaTactics": "1"}))
         self.assertEqual(self.confs["Playerbots.SotaTactics"], "1")
+
+    def test_the_switch_off_control_boots_through_the_rules_check_with_its_reviewed_overlay(self):
+        """#593 review r2, Codex P1: preflight refuses a non-stock key unless the rules cover it, so the control boots
+        from a copy of the layout that opts into the reviewed `sota-switch-off` overlay; the layout is never edited,
+        and every other case boots the layout as it is."""
+        self.case(dict(name="sa-off", bg="sa", mode="normal", control="off"))
+        self.assertEqual(self.booted_with, ["0"])
+        self.assertEqual(self.booted_overlays, ["sota-switch-off"])
+        self.assertEqual(Path(self.layout.path).read_text(encoding="utf-8"), self.layout_text)
+        self.case(dict(name="sa-normal-1", bg="sa", mode="normal"))
+        self.assertEqual(self.booted_overlays, [None])
+        self.case(dict(name="sa-led", bg="sa", mode="led"))
+        self.assertEqual(self.booted_overlays, [None])
+
+    def test_a_layout_with_its_own_overlay_cannot_host_the_switch_off_control(self):
+        with self.assertRaisesRegex(LayoutError, "rules_overlay"):
+            self.case(dict(name="sa-off", bg="sa", mode="normal", control="off"), overlay="brc-foundation")
+        sota.prepare_fixture.assert_not_called()
+        self.assertEqual((self.booted_with, self.sets), ([], []))
+
+    def test_a_switch_left_off_by_a_killed_control_is_put_back_before_the_first_boot(self):
+        """#593 review r2, N2: a hard kill skips the control's finally and leaves the switch at 0. The next case puts
+        the stock 1 back before anything boots, and the control restores the stock 1, not the value it read."""
+        case = self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), switch="0")
+        self.assertTrue(case["ok"], case["problems"])
+        self.assertEqual(self.sets, [("modules/playerbots.conf", {"Playerbots.SotaTactics": "1"})])
+        self.assertEqual(self.booted_with, ["1"])
+        self.case(dict(name="sa-off", bg="sa", mode="normal", control="off"), switch="0")
+        self.assertEqual(self.sets, [("modules/playerbots.conf", {"Playerbots.SotaTactics": "1"}),
+                                     ("modules/playerbots.conf", {"Playerbots.SotaTactics": "0"}),
+                                     ("modules/playerbots.conf", {"Playerbots.SotaTactics": "1"})])
+        self.assertEqual(self.booted_with, ["0"])
+
+    def test_any_other_switch_value_stops_the_case_naming_the_switch_and_the_fix(self):
+        for value in ("2", "off", "", None):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(LayoutError,
+                                            r"Playerbots\.SotaTactics.*`realm provision --configs-only`"):
+                    self.case(dict(name="sa-normal-1", bg="sa", mode="normal"), switch=value)
+                sota.prepare_fixture.assert_not_called()
+                self.assertEqual((self.booted_with, self.sets), ([], []))
 
     def test_the_led_case_starts_the_led_mode(self):
         def led(o):

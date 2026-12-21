@@ -20,3 +20,23 @@ class PresenceTest(unittest.TestCase):
         for error in (OSError("no python"), presence.subprocess.TimeoutExpired("ac-soap.py", 60)):
             with self.subTest(error=type(error).__name__), patch.object(presence.subprocess, "run", side_effect=error):
                 self.assertIsNone(presence.connected_players(layout))
+
+    def test_no_answer_is_asked_again_a_bounded_number_of_times_even_on_a_frozen_clock(self):
+        """#593 review r2, N6: the retry loop is capped by count as well as time, so a clock that never moves still
+        ends it, with the no-answer reason."""
+        layout = SimpleNamespace(production=dict(install_root="F:/live"))
+        asked = []
+
+        def unanswered(_layout):
+            asked.append(1)
+            if len(asked) > 100:
+                raise AssertionError("an unbounded retry loop")
+            return None
+
+        with patch.object(presence, "connected_players", side_effect=unanswered),                 patch.object(presence, "_now", return_value=0.0), patch.object(presence, "_sleep"):
+            stopped = presence.owner_offline(layout, log=lambda *_: None)
+        self.assertLessEqual(len(asked), presence.GUARD_WAIT_S // presence.GUARD_RETRY_S + 2)
+        self.assertEqual(stopped, f"the live realm did not answer for {presence.GUARD_WAIT_S // 60} min")
+        asked.clear()
+        with patch.object(presence, "connected_players", side_effect=[None, None, 0]),                 patch.object(presence, "_now", return_value=0.0), patch.object(presence, "_sleep"):
+            self.assertIsNone(presence.owner_offline(layout, log=lambda *_: None))

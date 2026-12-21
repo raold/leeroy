@@ -4492,8 +4492,23 @@ void TestLed()
         Check(std::find(ranks.begin(), ranks.end(), his) == ranks.end(), "led: at sea his bot is still never ranked");
         m.pos = WestShore;
         s.liveMs = 20000;
+        // Review round 2, N1: while he is still aboard (his boat at sea or docked) or in the water, his bot ashore holds
+        // on the beach: following him would walk it into the sea, where R9 teleports it back ashore, again and again.
+        Member& him = Find(s, 900);
         o = Of(s, his);
-        Check(o.act == Act::None && o.role == Role::None && o.follow, "led: ashore his bot follows him");
+        Check(o.act == Act::None && !o.follow, "led: ashore while he is still aboard at sea, his bot holds on the beach");
+        him.pos = EastDock;
+        s.boats[0].pos = EastDock;
+        s.boats[0].phase = BoatPhase::Docked;
+        o = Of(s, his);
+        Check(o.act == Act::None && !o.follow, "led: ashore while he is still on a docked boat, his bot holds");
+        him.boat = -1;
+        him.pos = Vec3{2000.0f, -600.0f, 0.0f};
+        o = Of(s, his);
+        Check(o.act == Act::None && !o.follow, "led: ashore while he is in the water, his bot holds");
+        him.pos = EastShore;
+        o = Of(s, his);
+        Check(o.act == Act::None && o.role == Role::None && o.follow, "led: ashore with him ashore, his bot follows him");
     }
     // I-1: on his own boat his bot rides and lands with him.
     {

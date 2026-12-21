@@ -368,6 +368,15 @@ if(NOT read_member MATCHES "${master_line}" OR NOT master_set_count EQUAL 1 OR N
     message(SEND_ERROR "sota_led_from_master: SotaWorld's ReadMember must set m.master once, to the bot's game-client "
                        "master from HasGameClientMaster(), and read no group or raid")
 endif()
+# Review round 2, N8: and nothing else in SotaWorld.cpp writes a member's master (a loop in Build that filled it from a
+# group or raid leader would pass the ReadMember pins).
+file(READ "${sota}/SotaWorld.cpp" sota_world_masters)
+string(REGEX MATCHALL "(\\.|->)master[ \t]*[-+*/|&^]?=[^=]" world_master_sets "${sota_world_masters}")
+list(LENGTH world_master_sets world_master_set_count)
+if(NOT world_master_set_count EQUAL 1)
+    message(SEND_ERROR "sota_master_set_once: SotaWorld.cpp must write a member's master exactly once, in ReadMember "
+                       "(found ${world_master_set_count})")
+endif()
 set(command_or "[ \n]*\\|\\|[ \n]*")
 set(commanded "\n *m\\.commanded = botAI && \\(botAI->HasStrategy\\(\"stay\", BOT_STATE_NON_COMBAT\\)${command_or}")
 string(APPEND commanded "botAI->HasStrategy\\(\"follow\", BOT_STATE_NON_COMBAT\\)${command_or}")
