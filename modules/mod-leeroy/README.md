@@ -246,7 +246,8 @@ members meet the minimum (`restart_dropped`), else stops `too_few`. A member no 
 held and without a training journal is abandoned 60 s after it was first found lost, each
 body on its own clock (`cleanup_abandoned reason=restore_ownership`). A member heroic also
 abandons a body it lost in its handback, such as one that wandered off before its leader
-entered and then lost the group (`cleanup_abandoned reason=handback_lost`). Ten minutes after `cleanup_failed`, an ordinary offline raid
+entered and then lost the group (`cleanup_abandoned reason=handback_lost`); a body it took out of its group itself
+is not lost. Ten minutes after `cleanup_failed`, an ordinary offline raid
 releases its slot (`cleanup_released`) unless a member is still held (`cleanup_held`);
 journals and the cleanup receipt are retained. A member heroic first returns each body
 it still holds that wandered off, neither in its copy nor at its origin, to the origin it
@@ -263,9 +264,11 @@ past a cleanup receipt a logout revoked (`training_run_cleared=`). Its pending t
 `cast_death_loop_skipped reason=training_cleanup` line says which (`scope=heroic_roster` or `all`). Recovery settles a
 receipt whose bodies were abandoned once their group is gone, unless one carries a
 training journal. A member heroic holds
-each body it has grouped but not yet sent where it stands, its AI paused a second at a time
-and renewed each tick, so the entry check finds it at its origin. It lets a body go at once
-when it fights, dies or is on its way, and every body when setup ends. A heroic that is already
+each body where it stands from the tick it records the body's origin until it sends it, its
+AI paused a second at a time and renewed each tick, a pending receipt write included, and
+stops it again if it finds it moving, so the entry check finds it at its origin. It lets a
+body go at once when it fights, dies, rides (a taxi flight, a transport or a vehicle) or is
+on its way, and every body on its first tick after setup ends. A heroic that is already
 tearing down is never a guild add's or string's handoff: a stop cannot end it, so its
 members keep their own fences and the add fills from others. `Leeroy.CastArenaTeams.Leave` (default 1)
 takes pinned cast members out of rated teams the owner does not captain
