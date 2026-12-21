@@ -31,7 +31,9 @@ Neptulon's gossip).
             neptulon_alive, sappers_killed, surge_all   Neptulon alive and Tidal Surge (76155) on every living member at
                                   the last second before Ozumat's beaten blow (the blow strips the surge from every
                                   player, and his done follows 3 s later), and Faceless Sappers killed in the kill pull
-            p3_ms                 kill pull: Ozumat attackable until done
+            p3_ms                 kill pull: phase 3, to his beaten blow (the 3 s after it are his outro), read
+                                  long: from the second before he is seen attackable to the first second the blow
+                                  is seen
             p3_dealers, p3_dealers_hit   the damage dealers alive at the last second before his beaten blow, and
                                   those of them who damaged Ozumat in the kill pull
             ozumat_reach          his combat reach seen in phase 3
