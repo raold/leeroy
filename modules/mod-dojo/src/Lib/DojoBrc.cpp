@@ -140,4 +140,45 @@ std::optional<FightLine> Pulls::End(Boss boss, bool kill, uint64_t nowMs)
 }
 
 void Pulls::Clear() { bosses = {}; }
+
+std::vector<std::pair<Boss, BossEvent>> BossWatch::Observe(std::array<uint8_t, BossCount> const& states)
+{
+    constexpr uint8_t NotStarted = 0, InProgress = 1, Fail = 2, Done = 3;
+    std::vector<std::pair<Boss, BossEvent>> events;
+    if (!started)
+    {
+        started = true;
+        return events;
+    }
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        Boss const boss = static_cast<Boss>(i);
+        uint8_t const state = states[i];
+        if (!open[i])
+        {
+            if (state == InProgress)
+            {
+                open[i] = true;
+                events.emplace_back(boss, BossEvent::Engage);
+            }
+        }
+        else if (state == Done)
+        {
+            open[i] = false;
+            events.emplace_back(boss, BossEvent::Kill);
+        }
+        else if (state == NotStarted || state == Fail)
+        {
+            open[i] = false;
+            events.emplace_back(boss, BossEvent::Wipe);
+        }
+    }
+    return events;
+}
+
+void BossWatch::Clear()
+{
+    started = false;
+    open = {};
+}
 }  // namespace Dojo::Brc

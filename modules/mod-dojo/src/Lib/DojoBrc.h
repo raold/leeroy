@@ -157,6 +157,27 @@ private:
     };
     std::array<State, BossCount> bosses{};
 };
+enum class BossEvent : uint8_t
+{
+    Engage,
+    Wipe,
+    Kill
+};
+
+// Each boss's encounter state as the instance reports it (the core's EncounterState: 0 not started, 1 in progress,
+// 2 fail, 3 done, 4 special, 5 to be decided), read on the map's update. The first reading is the starting point, not
+// an event. In progress opens a pull; done after it is a kill, not started or fail a wipe; a script's other states keep
+// it open. A boss done without a pull the watch saw start is no event: no fight is invented.
+class BossWatch
+{
+public:
+    std::vector<std::pair<Boss, BossEvent>> Observe(std::array<uint8_t, BossCount> const& states);
+    void Clear();
+
+private:
+    bool started = false;
+    std::array<bool, BossCount> open{};
+};
 }  // namespace Dojo::Brc
 
 #endif

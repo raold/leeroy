@@ -197,3 +197,65 @@ DOJO_TEST(BrcMechRaisesAndCounts)
     CHECK_EQ(mech.values[std::size_t(MechId::ChainUp)], 0u);
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::TankReleased)]), std::string("tank_released"));
 }
+
+namespace
+{
+using States = std::array<uint8_t, BossCount>;
+using Events = std::vector<std::pair<Boss, BossEvent>>;
+constexpr uint8_t NotStarted = 0, InProgress = 1, Fail = 2, Done = 3, Special = 4;
+
+Events One(Boss boss, BossEvent event) { return Events{ std::make_pair(boss, event) }; }
+}  // namespace
+
+DOJO_TEST(BrcBossWatchStartsFromItsFirstReading)
+{
+    BossWatch watch;
+    CHECK(watch.Observe(States{ Done, InProgress, NotStarted, NotStarted, NotStarted }).empty());
+    // A pull already under way when the watch began is not one it saw start: its end is no event either.
+    CHECK(watch.Observe(States{ Done, Done, NotStarted, NotStarted, NotStarted }).empty());
+}
+
+DOJO_TEST(BrcBossWatchTurnsStatesIntoPulls)
+{
+    BossWatch watch;
+    watch.Observe(States{ NotStarted, NotStarted, NotStarted, NotStarted, NotStarted });
+    Events got = watch.Observe(States{ InProgress, NotStarted, NotStarted, NotStarted, NotStarted });
+    CHECK(got == One(Boss::Romogg, BossEvent::Engage));
+    CHECK(watch.Observe(States{ InProgress, NotStarted, NotStarted, NotStarted, NotStarted }).empty());
+    got = watch.Observe(States{ Done, NotStarted, NotStarted, NotStarted, NotStarted });
+    CHECK(got == One(Boss::Romogg, BossEvent::Kill));
+
+    // A lost pull, however the script reports it, is one wipe.
+    got = watch.Observe(States{ Done, InProgress, NotStarted, NotStarted, NotStarted });
+    CHECK(got == One(Boss::Corla, BossEvent::Engage));
+    got = watch.Observe(States{ Done, Fail, NotStarted, NotStarted, NotStarted });
+    CHECK(got == One(Boss::Corla, BossEvent::Wipe));
+    CHECK(watch.Observe(States{ Done, NotStarted, NotStarted, NotStarted, NotStarted }).empty());
+
+    // A script's own phase state keeps the pull open.
+    watch.Observe(States{ Done, NotStarted, InProgress, NotStarted, NotStarted });
+    CHECK(watch.Observe(States{ Done, NotStarted, Special, NotStarted, NotStarted }).empty());
+    got = watch.Observe(States{ Done, NotStarted, Done, NotStarted, NotStarted });
+    CHECK(got == One(Boss::Karsh, BossEvent::Kill));
+}
+
+DOJO_TEST(BrcBossWatchNeverInventsAPull)
+{
+    BossWatch watch;
+    watch.Observe(States{ NotStarted, NotStarted, NotStarted, NotStarted, NotStarted });
+    CHECK(watch.Observe(States{ NotStarted, NotStarted, NotStarted, Done, NotStarted }).empty());
+}
+
+DOJO_TEST(BrcBossWatchReportsBossesInOrder)
+{
+    BossWatch watch;
+    watch.Observe(States{ NotStarted, NotStarted, NotStarted, NotStarted, NotStarted });
+    watch.Observe(States{ NotStarted, NotStarted, NotStarted, InProgress, NotStarted });
+    Events const got = watch.Observe(States{ InProgress, NotStarted, NotStarted, Done, InProgress });
+    Events want = One(Boss::Romogg, BossEvent::Engage);
+    want.emplace_back(Boss::Beauty, BossEvent::Kill);
+    want.emplace_back(Boss::Obsidius, BossEvent::Engage);
+    CHECK(got == want);
+    watch.Clear();
+    CHECK(watch.Observe(States{ Done, NotStarted, NotStarted, Done, InProgress }).empty());  // a fresh start
+}
