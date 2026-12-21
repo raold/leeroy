@@ -2,6 +2,7 @@
 
 #include "DojoBrc.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace Dojo::Brc
@@ -10,6 +11,11 @@ namespace
 {
 constexpr std::array<char const*, BossCount> BossNames = { "romogg", "corla", "karsh", "beauty", "obsidius" };
 constexpr uint64_t FlickerWindowMs = 10000;
+// A zealot's beam feeds it every 0.4 s while nobody stands in it; a gap this long means somebody held it meanwhile.
+constexpr uint64_t StretchGapMs = 1000;
+
+// The *_s_max counters' whole seconds, rounded up: a bar on them never passes a time over it.
+uint32_t WholeSeconds(uint64_t ms) { return static_cast<uint32_t>((ms + 999) / 1000); }
 
 std::string Rate(double value)
 {
@@ -186,5 +192,246 @@ void BossWatch::Clear()
     started = false;
     open = {};
     ignoring = {};
+}
+
+std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states, uint32_t razArea, bool stallBesideRaz,
+                                   uint64_t nowMs)
+{
+    std::vector<std::string> lines;
+    for (auto const& [boss, event] : watch.Observe(states))
+    {
+        if (event == BossEvent::Engage)
+        {
+            pulls.Engage(boss, nowMs);
+            switch (boss)
+            {
+                case Boss::Romogg:
+                    chainsUp.clear();
+                    chainsDead.clear();
+                    break;
+                case Boss::Corla:
+                    kicks = 0;
+                    beamHits = 0;
+                    break;
+                case Boss::Karsh:
+                    karshArmour = 0;
+                    karshStacks = 0;
+                    break;
+                case Boss::Obsidius:
+                    transformations = 0;
+                    if (!obsidiusEngaged)
+                    {
+                        obsidiusEngaged = true;
+                        mech.Raise(MechId::WardensDeadAtEngage, static_cast<uint32_t>(wardensDead.size()));
+                        mech.Flag(MechId::RazArea2, razArea == Id::RazAreaObsidius);
+                    }
+                    break;
+                default:
+                    break;
+            }
+            continue;
+        }
+        if (std::optional<FightLine> line = pulls.End(boss, event == BossEvent::Kill, nowMs))
+            lines.push_back(FormatFight(*line));
+        if (event == BossEvent::Kill)
+            KeepKillPull(boss);
+        if (boss == Boss::Corla)
+            StopClocks(nowMs);
+    }
+    if (stallBesideRaz)
+        mech.Add(MechId::RazStallNear);
+    return lines;
+}
+
+bool OthersRemain(std::vector<Present> const& present, uint64_t leaving)
+{
+    return std::any_of(present.begin(), present.end(),
+                       [leaving](Present const& p) { return p.guid != leaving && p.inWorld; });
+}
+
+void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
+{
+    uint32_t const loss = std::min(damage, health);
+    for (std::size_t i = 0; i < BossCount; ++i)
+        pulls.TankLoss(static_cast<Boss>(i), loss, maxHealth);
+}
+
+// A boss's kill pull: its own counters become the run's.
+void Run::KeepKillPull(Boss boss)
+{
+    switch (boss)
+    {
+        case Boss::Corla:
+            mech.Raise(MechId::DarkCommandInterrupts, kicks);
+            mech.Raise(MechId::BeamOnPlayer, beamHits);
+            break;
+        case Boss::Karsh:
+            mech.Raise(MechId::KarshArmour, karshArmour);
+            mech.Raise(MechId::KarshStacksMax, karshStacks);
+            break;
+        case Boss::Obsidius:
+            mech.Flag(MechId::Obsidius69, transformations >= 1);
+            mech.Flag(MechId::Obsidius34, transformations >= 2);
+            break;
+        default:
+            break;
+    }
+}
+
+void Run::Cast(uint32_t casterEntry, uint32_t spell)
+{
+    if (casterEntry == Id::Romogg && spell == Id::Skullcracker)
+        mech.Add(MechId::SkullCasts);
+    else if (casterEntry == Id::Obsidius && spell == Id::Transformation)
+        ++transformations;
+}
+
+void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
+{
+    if (casterEntry == Id::Corla && spell == Id::DarkCommand)
+        ++kicks;
+}
+
+void Run::SkullHit() { mech.Add(MechId::SkullHits); }
+
+void Run::ChainUp(uint64_t chain) { chainsUp.insert(chain); }
+
+void Run::Evolved(uint64_t zealot)
+{
+    if (evolved.insert(zealot).second)
+        mech.Raise(MechId::ZealotsEvolved, static_cast<uint32_t>(evolved.size()));
+}
+
+void Run::Died(Who who, uint64_t /*nowMs*/)
+{
+    if (who.IsPlayer())
+        return;
+    switch (who.entry)
+    {
+        case Id::Chain:
+            chainsUp.insert(who.guid);
+            chainsDead.insert(who.guid);
+            break;
+        case Id::Warden:
+            wardensDead.insert(who.guid);
+            break;
+        case Id::Romogg:
+        {
+            bool const up = !chainsUp.empty();
+            mech.Flag(MechId::ChainUp, up);
+            mech.Flag(MechId::ChainFirst, up && std::all_of(chainsUp.begin(), chainsUp.end(),
+                                                            [this](uint64_t chain) { return chainsDead.count(chain) > 0; }));
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
+                                          uint64_t nowMs, uint32_t maxStacks)
+{
+    std::vector<std::string> lines;
+    if (spell == Id::Evolution)
+    {
+        if (who.IsPlayer())
+        {
+            ++beamHits;
+            StopClock(who.guid, nowMs);  // back in a beam
+        }
+        else if (who.entry == Id::Zealot)
+        {
+            if (maxStacks > 0 && stacks >= maxStacks)
+                Evolved(who.guid);
+            auto [it, fresh] = stretches.try_emplace(who.guid, Stretch{ nowMs, nowMs });
+            Stretch& stretch = it->second;
+            if (!fresh && (nowMs < stretch.last || nowMs - stretch.last >= StretchGapMs))
+                stretch.start = nowMs;
+            stretch.last = nowMs;
+            mech.Raise(MechId::ZealotUnbeamedSMax, WholeSeconds(stretch.last - stretch.start));
+        }
+    }
+    else if (spell == Id::TwilightEvolution)
+    {
+        if (who.IsPlayer() && controlled.insert(who.guid).second)
+            mech.Add(MechId::MindControlled);
+    }
+    else if (spell == Id::SuperheatedArmour)
+    {
+        if (who.entry == Id::Karsh)
+        {
+            if (stacks == 1)
+                ++karshArmour;
+            karshStacks = std::max(karshStacks, stacks);
+        }
+    }
+    else if (who.IsPlayer() && stacks == 1 &&
+             std::find(Id::FlatSpells.begin(), Id::FlatSpells.end(), spell) != Id::FlatSpells.end())
+    {
+        for (int32_t amount : amounts)
+            if (amount != 0 && flats.emplace(spell, amount).second)
+                lines.push_back(FormatFlat(spell, amount));
+    }
+    return lines;
+}
+
+void Run::AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs)
+{
+    if (!who.IsPlayer())
+        return;
+    if (spell == Id::TwilightEvolution)
+        controlled.erase(who.guid);
+    else if (spell == Id::Evolution && expired && stacks >= Id::BeamLeaveStacks)
+    {
+        mech.Add(MechId::BeamLeft);
+        clocks[who.guid] = nowMs;
+    }
+}
+
+void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs)
+{
+    flicker.Note(bot, kind, from, to, nowMs);
+    mech.Raise(MechId::FlickerMax10s, flicker.Max());
+    if (kind == PlanKarsh && to == Plan::Stuck)
+        mech.Add(MechId::TankReleased);
+}
+
+std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, uint32_t razArea, uint64_t nowMs)
+{
+    if (closed)
+        return {};
+    std::vector<std::string> lines = Tick(states, razArea, false, nowMs);
+    std::vector<std::string> const rest = Close(nowMs);
+    lines.insert(lines.end(), rest.begin(), rest.end());
+    return lines;
+}
+
+std::vector<std::string> Run::Close(uint64_t nowMs)
+{
+    std::vector<std::string> lines;
+    if (closed)
+        return lines;
+    closed = true;
+    for (std::size_t i = 0; i < BossCount; ++i)
+        if (std::optional<FightLine> line = pulls.End(static_cast<Boss>(i), false, nowMs))
+            lines.push_back(FormatFight(*line));
+    StopClocks(nowMs);
+    lines.push_back(FormatMech(instance, mech));
+    return lines;
+}
+
+void Run::StopClock(uint64_t player, uint64_t nowMs)
+{
+    auto const it = clocks.find(player);
+    if (it == clocks.end())
+        return;
+    mech.Raise(MechId::BeamReturnSMax, WholeSeconds(nowMs >= it->second ? nowMs - it->second : 0));
+    clocks.erase(it);
+}
+
+void Run::StopClocks(uint64_t nowMs)
+{
+    while (!clocks.empty())
+        StopClock(clocks.begin()->first, nowMs);
 }
 }  // namespace Dojo::Brc

@@ -1,0 +1,387 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+#include "DojoBrcObserver.h"
+
+#if DOJO_TRAINING_BUILD
+#if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
+// The Blackrock Caverns gate's observer (plan D2): every map 645 instance gets the lines the judge
+// (dojo/leeroy_dojo/realm/brc.py) and the runner (realm/brc_runs.py) read. Its first player entering opens its run with
+// its pool lines (the pools roll in the map's constructor); its last player leaving closes it with the mech line, and a
+// party back in it afterwards opens a second span, which the runner calls no data. It reads the world and changes
+// nothing in it.
+#include "DojoBrc.h"
+#include "Ai/Dungeon/BRC/BRCPlanHook.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+#include "AiObjectContext.h"
+#include "AllMapScript.h"
+#include "AllSpellScript.h"
+#include "Creature.h"
+#include "GameTime.h"
+#include "InstanceScript.h"
+#include "Log.h"
+#include "Map.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
+#include "PoolMgr.h"
+#include "Spell.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "UnitScript.h"
+
+#include <list>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace
+{
+using namespace Dojo::Brc;
+
+constexpr uint32 TickMs = 1000;
+constexpr float RazNearYards = 15.0f;
+constexpr float SearchYards = 100.0f;
+
+static_assert(uint8(BrcPlanHook::Kind::Beam) == PlanBeam && uint8(BrcPlanHook::Kind::Karsh) == PlanKarsh,
+              "the Lib's plan kinds are playerbots' BrcPlanHook::Kind");
+
+// Map threads, the world thread and playerbots' plan hook all reach the runs.
+std::recursive_mutex observer;
+std::map<uint32, Run> runs;          // the open runs, by instance
+std::map<uint32, uint32> sinceTick;  // each open instance's time since its last tick
+
+uint64 Now() { return uint64(GameTime::GetGameTimeMS().count()); }
+
+bool Brc(Map const* map) { return map && map->GetId() == Id::Map && map->GetInstanceId() != 0; }
+
+Run* RunOf(Map const* map)
+{
+    if (!Brc(map))
+        return nullptr;
+    auto const it = runs.find(map->GetInstanceId());
+    return it == runs.end() ? nullptr : &it->second;
+}
+
+Who WhoOf(Unit const* unit) { return Who{ unit->GetGUID().GetRawValue(), unit->IsPlayer() ? 0u : unit->GetEntry() }; }
+
+void Write(std::vector<std::string> const& lines)
+{
+    for (std::string const& line : lines)
+        LOG_INFO("module.dojo", "{}", line);
+}
+
+// The pools with a creature spawn on map 645; the spawn data is loaded once and never changes.
+std::set<uint32> const& BrcPools()
+{
+    static std::set<uint32> const pools = [] {
+        std::set<uint32> out;
+        for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+            if (data.mapid == Id::Map && data.poolId)
+                out.insert(data.poolId);
+        return out;
+    }();
+    return pools;
+}
+
+// The Skullcracker and the blow it triggers.
+std::set<uint32> const& SkullSpells()
+{
+    static std::set<uint32> const spells = [] {
+        std::set<uint32> out{ Id::Skullcracker };
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(Id::Skullcracker))
+            for (SpellEffectInfo const& effect : info->Effects)
+                if (effect.TriggerSpell)
+                    out.insert(effect.TriggerSpell);
+        return out;
+    }();
+    return spells;
+}
+
+std::vector<std::string> PoolLines(Map* map)
+{
+    std::vector<std::string> lines;
+    SpawnedPoolData const& spawns = map->GetPoolData();
+    for (uint32 pool : BrcPools())
+    {
+        PoolTemplateData const* poolTemplate = sPoolMgr->GetPoolTemplate(pool);
+        PoolLine line{ map->GetInstanceId(), pool, spawns.GetSpawnedObjects(pool),
+                       poolTemplate ? poolTemplate->MaxLimit : 0, {} };
+        if (PoolGroup<Creature> const* group = sPoolMgr->GetPoolCreatureGroup(pool))
+            for (std::vector<PoolObject> const* members : { &group->GetExplicitlyChanced(), &group->GetEqualChanced() })
+                for (PoolObject const& member : *members)
+                    if (spawns.IsSpawnedObject<Creature>(member.guid))
+                        if (CreatureData const* data = sObjectMgr->GetCreatureData(member.guid))
+                            line.entries.push_back(data->id);
+        lines.push_back(FormatPool(line));
+    }
+    return lines;
+}
+
+void Open(Map* map)
+{
+    uint32 const instance = map->GetInstanceId();
+    if (runs.count(instance))
+        return;
+    std::vector<std::string> const lines = PoolLines(map);
+    runs.emplace(instance, Run(instance));
+    sinceTick[instance] = 0;
+    BrcPlanHook::Plans().Clear();
+    Write(lines);
+}
+
+// The five encounter states and Raz's area, as the instance has them now.
+std::array<uint8_t, BossCount> States(InstanceScript* script)
+{
+    std::array<uint8_t, BossCount> states{};
+    for (uint32 i = 0; i < BossCount; ++i)
+        states[i] = uint8(script ? script->GetBossState(i) : TO_BE_DECIDED);  // with no script, no pull ever starts
+    return states;
+}
+
+InstanceScript* ScriptOf(Map* map)
+{
+    InstanceMap* instanceMap = map->ToInstanceMap();
+    return instanceMap ? instanceMap->GetInstanceScript() : nullptr;
+}
+
+// The run, if it was still open. The last player leaving reads the bosses a last time (a kill in the second before is
+// a kill); a map unloading has no instance script to read any more.
+bool Close(uint32 instance, Map* leftBy = nullptr)
+{
+    auto const it = runs.find(instance);
+    if (it == runs.end())
+        return false;
+    InstanceScript* script = leftBy ? ScriptOf(leftBy) : nullptr;
+    std::vector<std::string> const lines =
+        leftBy ? it->second.Close(States(script), script ? script->GetData(Id::RazArea) : 0, Now())
+               : it->second.Close(Now());
+    runs.erase(it);
+    sinceTick.erase(instance);
+    Write(lines);
+    return true;
+}
+
+// Rom'ogg's chains alive about him.
+void SeeChains(Run& run, Unit* romogg)
+{
+    std::list<Creature*> chains;
+    romogg->GetCreatureListWithEntryInGrid(chains, Id::Chain, SearchYards);
+    for (Creature* chain : chains)
+        if (chain->IsAlive())
+            run.ChainUp(chain->GetGUID().GetRawValue());
+}
+
+// Rom'ogg's chains while he fights, and every zealot near Corla that has evolved (a backstop: the aura hook sees each
+// evolution as it happens).
+void Look(Run& run, InstanceScript* script)
+{
+    if (Creature* romogg = script->GetCreature(uint32(Boss::Romogg)); romogg && romogg->IsInCombat())
+        SeeChains(run, romogg);
+    if (Creature* corla = script->GetCreature(uint32(Boss::Corla)))
+    {
+        std::list<Creature*> zealots;
+        corla->GetCreatureListWithEntryInGrid(zealots, Id::EvolvedZealot, SearchYards);
+        for (Creature* zealot : zealots)
+            run.Evolved(zealot->GetGUID().GetRawValue());
+    }
+}
+
+void Tick(Map* map, uint32 diff)
+{
+    Run* run = RunOf(map);
+    if (!run)
+        return;
+    uint32& since = sinceTick[map->GetInstanceId()];
+    since += diff;
+    if (since < TickMs)
+        return;
+    since = 0;
+    InstanceScript* script = ScriptOf(map);
+    std::array<uint8_t, BossCount> const states = States(script);
+    uint32 const razArea = script ? script->GetData(Id::RazArea) : 0;
+    Creature* raz = script ? script->GetCreature(Id::RazData) : nullptr;
+    bool stallBesideRaz = false;
+    map->DoForAllPlayers([&](Player* player) {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+        if (!ai || !DcRun::Of(ai).enabled || !raz || !raz->IsAlive())
+            return;
+        bool const stalled = !ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty();
+        if (stalled && player->GetExactDist(raz) <= RazNearYards)
+            stallBesideRaz = true;
+    });
+    if (script)
+        Look(*run, script);
+    Write(run->Tick(states, razArea, stallBesideRaz, Now()));
+}
+
+Plan PlanOf(BrcRules::MovePlan plan)
+{
+    switch (plan)
+    {
+        case BrcRules::MovePlan::Stay:
+            return Plan::Stay;
+        case BrcRules::MovePlan::Go:
+            return Plan::Go;
+        default:
+            return Plan::Stuck;
+    }
+}
+
+// dungeon-clear's test runs come one at a time; with no run open, or two, a plan is nobody's.
+void OnPlan(uint64_t bot, BrcPlanHook::Kind kind, BrcRules::MovePlan from, BrcRules::MovePlan to)
+{
+    std::lock_guard<std::recursive_mutex> guard(observer);
+    if (runs.size() == 1)
+        runs.begin()->second.PlanChanged(bot, uint8(kind), PlanOf(from), PlanOf(to), Now());
+}
+
+class BrcMaps : public AllMapScript
+{
+public:
+    BrcMaps() : AllMapScript("DojoBrcMaps", {ALLMAPHOOK_ON_DESTROY_MAP, ALLMAPHOOK_ON_MAP_UPDATE,
+        ALLMAPHOOK_ON_PLAYER_ENTER_ALL, ALLMAPHOOK_ON_PLAYER_LEAVE_ALL}) { }
+    // An instance nobody enters (made, then the player sent home) opens no span.
+    void OnPlayerEnterAll(Map* map, Player* /*player*/) override
+    {
+        if (!Brc(map))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        Open(map);
+    }
+    void OnPlayerLeaveAll(Map* map, Player* player) override
+    {
+        if (!Brc(map))
+            return;
+        // The list still holds every player whose far teleport is not yet acknowledged; out of the world, they have
+        // left (dungeon-clear sends its five home in one loop).
+        std::vector<Present> present;
+        map->DoForAllPlayers([&](Player* listed) {
+            present.push_back(Present{ listed->GetGUID().GetRawValue(), listed->IsInWorld() });
+        });
+        if (OthersRemain(present, player->GetGUID().GetRawValue()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        Close(map->GetInstanceId(), map);
+    }
+    void OnDestroyMap(Map* map) override
+    {
+        if (!Brc(map))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        uint32 const instance = map->GetInstanceId();
+        if (Close(instance))
+            LOG_WARN("module.dojo", "Blackrock Caverns instance {} unloaded with its run still open; closed it then",
+                     instance);
+    }
+    void OnMapUpdate(Map* map, uint32 diff) override
+    {
+        if (!Brc(map))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        Tick(map, diff);
+    }
+};
+
+class BrcUnits : public UnitScript
+{
+public:
+    BrcUnits() : UnitScript("DojoBrcUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
+        UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH}) { }
+    void OnDamage(Unit* /*attacker*/, Unit* victim, uint32& damage) override
+    {
+        if (!damage || !victim || !victim->IsPlayer() || !Brc(victim->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(victim->FindMap()); run && PlayerbotAI::IsTank(victim->ToPlayer()))
+            run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth());
+    }
+    void ModifySpellDamageTaken(Unit* target, Unit* /*attacker*/, int32& damage, SpellInfo const* spellInfo) override
+    {
+        if (damage <= 0 || !target || !target->IsPlayer() || !spellInfo || !Brc(target->FindMap()) ||
+            !SkullSpells().count(spellInfo->Id))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(target->FindMap()))
+            run->SkullHit();
+    }
+    void OnAuraApply(Unit* unit, Aura* aura) override
+    {
+        if (!unit || !aura || !Brc(unit->FindMap()))
+            return;
+        std::vector<int32> amounts;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (AuraEffect const* effect = aura->GetEffect(i))
+                amounts.push_back(effect->GetAmount());
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(unit->FindMap()))
+            Write(run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), amounts, Now(),
+                                   aura->GetSpellInfo()->StackAmount));
+    }
+    void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
+    {
+        if (!unit || !application || !application->GetBase() || !Brc(unit->FindMap()))
+            return;
+        Aura const* aura = application->GetBase();
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(unit->FindMap()))
+            run->AuraRemoved(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), mode == AURA_REMOVE_BY_EXPIRE, Now());
+    }
+    void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
+    {
+        if (!unit || !Brc(unit->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(unit->FindMap()))
+        {
+            if (!unit->IsPlayer() && unit->GetEntry() == Id::Romogg)
+                SeeChains(*run, unit);  // a chain raised in his last second
+            run->Died(WhoOf(unit), Now());
+        }
+    }
+};
+
+class BrcSpells : public AllSpellScript
+{
+public:
+    BrcSpells() : AllSpellScript("DojoBrcSpells", {ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CAST_CANCEL}) { }
+    void OnSpellCast(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
+    {
+        if (!caster || !spellInfo || caster->IsPlayer() || !Brc(caster->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(caster->FindMap()))
+            run->Cast(caster->GetEntry(), spellInfo->Id);
+    }
+    // Dark Command (shadow) cut short by a kick: an interrupt locks the cast's school out before it cancels the cast
+    // (Spell::EffectInterruptCast), so the lockout tells a kick from an evade, a death or Corla's other ends.
+    void OnSpellCastCancel(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo, bool /*bySelf*/) override
+    {
+        if (!caster || !spellInfo || caster->IsPlayer() || caster->GetEntry() != Id::Corla ||
+            spellInfo->Id != Id::DarkCommand || !Brc(caster->FindMap()) ||
+            !caster->GetSpellHistory()->IsSchoolLocked(SPELL_SCHOOL_MASK_SHADOW))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(caster->FindMap()))
+            run->Interrupted(caster->GetEntry(), spellInfo->Id);
+    }
+};
+}  // namespace
+
+void AddSC_dojo_brc()
+{
+    new BrcMaps();
+    new BrcUnits();
+    new BrcSpells();
+    BrcPlanHook::Plans().SetObserver(&OnPlan);
+}
+#else
+void AddSC_dojo_brc() { }
+#endif
+#else
+void AddSC_dojo_brc() { }
+#endif
