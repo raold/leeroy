@@ -673,6 +673,12 @@ never asks for the spot, and `follow` keeps 85 yards from every lane. In `lead-c
   clamped the bots onto the ledge): on the trench's ledge, 9.5 to 18 yards from lane 1's walk, so its slimes engage
   the filter's moving leg (20 yards). A clamp that fails, or lands within 7 yards of a lane's walk or out of every
   lane's 20, fails the run (`lead_clamp_failed`, `lead_clamp_unsafe`).
+- The party is set down on its clamps only once a living slime walks lane 1 30 to 33 yards from its head, within 3
+  yards of its walk (`LedgeSlimeDue`): from there it comes within the moving leg's 20 yards of 7 to 9 of the 9 clamps
+  and still has at least 1.5 s of lane left. A fresh instance's spawner puts a slime on each lane every 5 s, the first
+  5 s after the instance loads, so a lead begun at once met no slime near the clamps. No such slime within 45 s fails
+  the run (`lead_slime_not_seen`). The lead block keeps the wait (`slime_wait_ms`), the slime's yards down lane 1
+  (`slime_along`) and the most living slimes seen at once (`slimes_seen`).
 - The lead begins on the first tick every member stands on its clamp. He stands across the trench 10 s
   (`LeadStandMs`), with follow wanting every member on, then walks (the server's own movement, as in `follow`) to
   (3050, -3136), on the hall's floor and beyond the hazard job's 70-yard scan of every lane. A path cut short is
@@ -688,9 +694,12 @@ The fixture records:
 - When each member first came within 10 yards of him after his stop (`near_ms`).
 - How long in the lead stock follow wanted each member on while the navmesh cut short the leg toward its follow spot
   (`cut_ms`): the probe that counts the ledge members, taken every tick of the lead.
-- Each member's `track` of the lead's first 15 s, one sample a second: where it stands, whether a spline runs and
-  where it goes, its motion type, what keeps it busy (FollowBusy's bits) and stock follow's test (`away`). It is for
-  reading what moved or held the party and plays no part in the verdict.
+- Each member's `track` of the whole lead (up to 110 s), one sample a second: where it stands, whether a spline runs
+  and where it goes, its motion type, what keeps it busy (FollowBusy's bits), stock follow's test (`away`), the
+  nearest living slime within 70 yards (`slime`, 2D yards, with the lane it walks, 1 to 3, or 0 off every lane) and how
+  many living slimes stand within the moving leg's 20 yards (`slimes_near`). It is for reading what moved or held the
+  party and plays no part in the verdict; the readout counts the members a slime was within 20 yards of in their first
+  sample (`slime_reach_members`).
 
 The case ends 3 s after every living member is near him, or 20 s after his stop. Pure accounting in
 `DojoPoisonGeometry.h` (`LeadHeld`, `LeadSample`, `LeadNear`) with native tests. The verdict also reads mod-leeroy's
@@ -702,10 +711,12 @@ and skipped counts, which newer builds log. It is plumbing if:
 - no member's `cut_ms` is above 0: the lead itself never met a navmesh refusal. mod-leeroy's routes lines are per
   minute from its job's start, so they also count the placing before the lead; only the fixture's count scopes the
   refusal to the lead (review r1fix M11);
-- mod-leeroy's own lines show no navmesh refusal: no path cut short (`PATHFIND_INCOMPLETE`, 4, in `rejected_types`)
-  and no walk given back (`yielded`). On a build that logs `yielded`, its moving leg must also have held a member or
-  given a walk back. The fixture's probe takes only the filter's first candidate, while the filter tries six, so the
+- mod-leeroy's own lines show no navmesh refusal: no path cut short (`path_rejected` with `PATHFIND_INCOMPLETE`, 4,
+  in `rejected_types`). The fixture's probe takes only the filter's first candidate, while the filter tries six, so the
   filter's own lines must show the refusal too (review r1 I3);
+- on a build that logs `yielded`, its moving leg gave no walk back (`yielded` 0): the run never showed the fix's own
+  effect (the PM's bar for #659, 2026-12-20: both the cut and a yield, where a build can log one). A build from before
+  the yield counters, the red baseline, has only the cut to show;
 - or the lanes' rules are not met (a slime seen, `living_poison_minute` windows).
 
 It fails the candidate on:

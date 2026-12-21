@@ -1408,17 +1408,23 @@ class LeadCrossTest(unittest.TestCase):
                  (LOG + fixed.replace("rejected_types=4", "rejected_types=8").replace("yielded=30", "yielded=0"),
                   "show no navmesh refusal"),
                  (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
-                  .replace("yielded=30", "yielded=0"), "never held a member or gave a walk back"))
+                  .replace("yielded=30", "yielded=0"), "never gave a walk back"),
+                 # The PM's bar for #659 (2026-12-20): on a build that logs yields, both kinds are needed. A walk
+                 # given back with no cut-short path counted, or holds with no walk given back, is not the fix seen.
+                 (LOG + fixed.replace("path_rejected=12", "path_rejected=0"), "show no navmesh refusal"),
+                 (LOG + fixed.replace("rejected_types=4", "rejected_types=8"), "show no navmesh refusal"),
+                 (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
+                  .replace("yielded=30", "yielded=0").replace("held_refused=0", "held_refused=3"),
+                  "never gave a walk back"),
+                 (LOG + fixed.replace("yielded=30", "yielded=0"), "never gave a walk back"))
         for text, words in cases:
             result = self.judge(lead_observation(), text=text)
             self.assertFalse(result["ok"])
             self.assertTrue(any(words in p for p in result["plumbing_problems"]), (words, result["plumbing_problems"]))
-        # Either kind of evidence is enough: a walk given back with no cut-short path counted, or a combat hold.
-        given = LOG + fixed.replace("path_rejected=12", "path_rejected=0")
-        self.assertTrue(self.judge(lead_observation(), text=given)["ok"])
-        combat = (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
-                  .replace("yielded=30", "yielded=0").replace("held_refused=0", "held_refused=3"))
-        self.assertTrue(self.judge(lead_observation(), text=combat)["ok"])
+        # A cut-short path and a walk given back together are the evidence; a build from before the yield counters
+        # (the red baseline) has only the cut to show.
+        self.assertTrue(self.judge(lead_observation(), text=LOG + fixed)["ok"])
+        self.assertTrue(self.judge(lead_observation(), text=LOG + OLDER_ROUTES)["ok"])
 
     def test_an_inconsistent_lead_block_is_invalid(self):
         self.assertTrue(poison.lead_valid(lead_block()))

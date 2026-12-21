@@ -45,8 +45,8 @@ The run measured something only if at least LEAD_MIN_LEDGE members stood against
 straight raycast 4 yards toward their own follow spot came back cut short), he stood LEAD_STAND_MS before he walked, he
 reached his stop, and mod-leeroy's own routes lines
 show the navmesh refusal: a path the navmesh cut short (`PATHFIND_INCOMPLETE` in `rejected_types`, with
-`path_rejected`) or a walk given back (`yielded`); on a build that logs `yielded`, its moving leg also held a member or
-gave a walk back. The gate is a red baseline (`gate(baseline=True)`: a build without the fix, fc56544b, fails on a
+`path_rejected`) and, on a build that logs `yielded`, a walk given back (`yielded` above 0), the fix's own effect. The
+gate is a red baseline (`gate(baseline=True)`: a build without the fix, fc56544b, fails on a
 hold or on reaching him) and then 3/3 passes on the candidate.
 """
 import json
@@ -611,20 +611,21 @@ def lead_summary(lead):
 
 
 def lead_evidence_problems(counts):
-    """Why mod-leeroy's own routes lines do not show that the lead met the ledge's hold (none: they do). Any build logs a
-    path the navmesh cut short; a build with the fix gives such a walk back (`yielded`), and a build that logs the holds
-    must show its moving leg acting."""
+    """Why mod-leeroy's own routes lines do not show that the lead met the ledge's hold and the fix acting on it (none:
+    they do). Every build must log a path the navmesh cut short (`path_rejected` with PATHFIND_INCOMPLETE in
+    `rejected_types`); a build that logs yields must also have given such a walk back (`yielded`), which is the fix's
+    own effect. A build from before the yield counters (the red baseline) has only the cut to show."""
     counts = counts or {}
     if not counts.get("routes_windows"):
         return ["mod-leeroy logged no living_poison_routes for the measured instance: the hazard filter planned no leg"]
-    cut = (counts.get("path_rejected") or 0) > 0 and (counts.get("rejected_types") or 0) & PATHFIND_INCOMPLETE
-    if not cut and not counts.get("yielded"):
-        return ["mod-leeroy's routes show no navmesh refusal (no path cut short, no walk given back): the run never "
-                "met the ledge's hold"]
-    if counts.get("yielded") is not None and not sum(counts.get(key) or 0 for key in
-                                                     ("yielded", "held_refused", "held_shut", "held_threat")):
-        return ["mod-leeroy's moving leg never held a member or gave a walk back: the run never met the ledge's hold"]
-    return []
+    problems = []
+    if not ((counts.get("path_rejected") or 0) > 0 and (counts.get("rejected_types") or 0) & PATHFIND_INCOMPLETE):
+        problems.append("mod-leeroy's routes show no navmesh refusal (no path cut short): the run never met the "
+                        "ledge's hold")
+    if counts.get("yielded") is not None and not counts["yielded"] > 0:
+        problems.append("mod-leeroy's moving leg never gave a walk back (yielded 0): the run never showed the fix "
+                        "acting")
+    return problems
 
 
 def lead_red(record):
