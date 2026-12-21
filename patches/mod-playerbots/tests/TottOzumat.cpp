@@ -279,6 +279,7 @@ int main()
     check(!TottForcedTarget(&tank) && !TottForcedTarget(&healer), "I3/R9: not for the tank or the healer");
     check(!TottHoldsByNeptulon(&dps), "R11: no hold by Neptulon in phase 1");
     check(searches[NPC_OZUMAT] == 1, "m4: phase 1 looks for Ozumat once");
+    check(searches[NPC_TOTT_NEPTULON] == 1, "N1: every bot of the instance finds Neptulon with one search");
     now += 999;
     TottForcedTarget(&dps);
     check(searches[NPC_OZUMAT] == 1, "m4: and not again within the second, by any bot of the instance");
@@ -301,10 +302,12 @@ int main()
         TottHoldsByNeptulon(&tank);
     }
     check(searches[NPC_OZUMAT] == 3, "m4: and then kept, with no search");
+    check(searches[NPC_TOTT_NEPTULON] == 1, "N1: Neptulon is kept too, tick after tick, for every bot");
     Player elsewhere = Member(104, At(neptulon, 100.0f, 10.0f));
     elsewhere.instanceId = 2;
     TottForcedTarget(&elsewhere);
     check(searches[NPC_OZUMAT] == 4, "m4: another instance looks for its own");
+    check(searches[NPC_TOTT_NEPTULON] == 2, "N1: and for its own Neptulon");
 
     // R11: phase 3, everyone but the healers on Ozumat, and everyone held by Neptulon.
     ozumat.flags = 0;
@@ -314,6 +317,9 @@ int main()
     Player blind = Member(105, At(neptulon, 100.0f, 10.0f));
     blind.sees = false;
     check(!TottForcedTarget(&blind), "R11: not while the bot cannot see him");
+    Player distant = Member(115, At(neptulon, 0.0f, 250.0f));
+    check(!TottForcedTarget(&distant) && !TottHoldsByNeptulon(&distant),
+          "N1: a bot more than 200 yd from Neptulon is not in his fight, though he is kept");
 
     // I5/R11 as amended: a melee bot out of his reach, or any bot that cannot see him, goes to Neptulon's Ozumat side;
     // the others stay within 20 yd of Neptulon.
@@ -393,6 +399,24 @@ int main()
     check(TottForcedTarget(&dps) == &invader && Is(asked, {NPC_OZUMAT_FACELESS_SAPPER, NPC_OZUMAT_BLIGHT_BEAST}),
           "m4: the next attempt's Ozumat is found at once");
     check(searches[NPC_OZUMAT] == before + 1, "m4: with one search");
+
+    // N1: with Neptulon gone, the instance looks for him at most once a second, and keeps the next one it finds.
+    Creature neptulonAgain = neptulon;
+    neptulonAgain.guid.raw = 11;
+    world = {&second};
+    now += 1000;
+    int const missing = searches[NPC_TOTT_NEPTULON];
+    check(!TottForcedTarget(&dps) && !TottHoldsByNeptulon(&tank), "no Neptulon, no fight to follow");
+    check(searches[NPC_TOTT_NEPTULON] == missing + 1, "N1: a missing Neptulon is looked for once");
+    now += 999;
+    TottForcedTarget(&dps);
+    TottHoldsByNeptulon(&tank);
+    check(searches[NPC_TOTT_NEPTULON] == missing + 1, "N1: and not again within the second, by any bot");
+    world.push_back(&neptulonAgain);
+    now += 1;
+    check(TottForcedTarget(&dps) == &invader, "N1: a second later the new Neptulon is found");
+    TottHoldsByNeptulon(&tank);
+    check(searches[NPC_TOTT_NEPTULON] == missing + 2, "N1: with one search, and kept");
 
     dps.map = 0;
     check(!TottForcedTarget(&dps) && !TottBackToNeptulon(&dps, to), "nothing outside Throne of the Tides");
