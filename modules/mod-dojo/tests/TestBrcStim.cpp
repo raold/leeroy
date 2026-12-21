@@ -8,9 +8,11 @@
 
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace Dojo::BrcStim;
+using namespace std::string_view_literals;
 using Dojo::Brc::Boss;
 
 DOJO_TEST(BrcStimParsesEachStimulus)
@@ -171,4 +173,51 @@ DOJO_TEST(BrcStimKeepsBeautyOutOnlyIfSheNeverJoins)
     watch.SawBeauty(true);
     watch.SawBeauty(false);  // once in, she stays counted in
     CHECK(!watch.BeautyOut());
+}
+
+DOJO_TEST(BrcStimWipeNeedsAFirstPullThatEngaged)
+{
+    CHECK_EQ(PullFailure(Kind::Wipe, false, false), "first_pull_failed"sv);  // no wipe, so nothing to read after one
+    CHECK(PullFailure(Kind::Wipe, false, true).empty());                     // the wipe follows
+    CHECK(PullFailure(Kind::Wipe, true, false).empty());   // the second pull is the reading: engaged=0 is its line
+    CHECK(PullFailure(Kind::Wipe, true, true).empty());
+    CHECK(PullFailure(Kind::Restart, false, false).empty());  // restart's one pull is the reading, engaged or not
+    CHECK(PullFailure(Kind::Restart, false, true).empty());
+}
+
+DOJO_TEST(BrcStimCountsASecondPullOnlyAfterACompletedReset)
+{
+    CHECK(ReturnFailure(true, true, false).empty());
+    CHECK_EQ(ReturnFailure(false, false, true), "obsidius_not_back"sv);  // never left: the first fight still going
+    CHECK_EQ(ReturnFailure(true, false, false), "obsidius_not_back"sv);  // gone, not back in time
+    CHECK_EQ(ReturnFailure(false, true, false), "obsidius_not_back"sv);  // standing, but he never left at his evade
+    CHECK_EQ(ReturnFailure(true, true, true), "obsidius_not_back"sv);    // back, and in a fight before the pull
+    CHECK(HomeFailure(false, false).empty());
+    CHECK_EQ(HomeFailure(true, false), "lucky_not_home"sv);   // still in the first fight
+    CHECK_EQ(HomeFailure(false, true), "lucky_not_home"sv);   // still evading home
+    CHECK_EQ(HomeFailure(true, true), "lucky_not_home"sv);
+}
+
+DOJO_TEST(BrcStimWritesThePuppyLineOnlyWhenBothPullsWereAnswered)
+{
+    CHECK(PuppyPullFailure(1, true).empty());
+    CHECK(PuppyPullFailure(2, true).empty());
+    CHECK_EQ(PuppyPullFailure(1, false), "puppy_pull1_unanswered"sv);  // no wipe, so no second pull to read
+    CHECK_EQ(PuppyPullFailure(2, false), "puppy_pull2_unanswered"sv);  // pulls=1 would read as C8's fail
+}
+
+DOJO_TEST(BrcStimKillsOnlyABossStillInItsFightWithEachOfItsAurasOn)
+{
+    KillMoment moment;
+    moment.bossInFight = true;
+    CHECK(KillFailure(moment).empty());
+    moment.charmed = true;  // 75732 charms the fixture by design: the line stands
+    CHECK(KillFailure(moment).empty());
+    moment.missing = { 76628 };  // an aura that never landed would pass G9 for nothing
+    CHECK_EQ(KillFailure(moment), "aura_not_landed"sv);
+    moment.bossInFight = false;  // the boss leaving is the first reason
+    CHECK_EQ(KillFailure(moment), "boss_left_before_kill"sv);
+    moment.missing.clear();
+    moment.charmed = false;
+    CHECK_EQ(KillFailure(moment), "boss_left_before_kill"sv);
 }

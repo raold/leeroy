@@ -112,6 +112,30 @@ private:
 
 // S1 and S2: how long a pull may take to engage Obsidius before it reads as not engaged.
 inline constexpr uint64_t EngageWaitMs = 10000;
+
+// The calls between a stimulus's line and a failure with none, which the judge reads as no data. Each gives the
+// failure, or an empty view to go on.
+// S1 and S2: a pull that engaged or whose wait ran out. Wipe's first pull must engage, or there is no wipe to read after
+// (first_pull_failed); wipe's second pull and restart's pull are the reading itself, engaged or not.
+std::string_view PullFailure(Kind kind, bool wiped, bool engaged);
+// S1: Obsidius after the wipe, read once he stands again or the wait ran out. The second pull counts only after a
+// completed reset: gone at his evade, back at his post with OnAppear's second over (`settled`) and in no fight, or it
+// would read the first fight still going (obsidius_not_back).
+std::string_view ReturnFailure(bool gone, bool settled, bool inFight);
+// S4: Lucky after the wipe, read once he is home or the wait ran out: out of his fight and done evading, or the second
+// pull would count the first fight still going (lucky_not_home).
+std::string_view HomeFailure(bool inFight, bool evading);
+// S4: a pull once Lucky answered it or the wait ran out. The line needs both pulls answered (puppy_pull1_unanswered,
+// puppy_pull2_unanswered).
+std::string_view PuppyPullFailure(uint32_t pull, bool answered);
+// S3: the kill's tick, read just before the kill.
+struct KillMoment
+{
+    bool bossInFight = false;       // alive, engaged and not evading
+    std::vector<uint32_t> missing;  // the boss's PlayerAuras the fixture lacks
+    bool charmed = false;           // recorded only: 75732 charms him by design, and the line stands
+};
+std::string_view KillFailure(KillMoment const& moment);  // boss_left_before_kill, aura_not_landed
 }  // namespace Dojo::BrcStim
 
 #endif

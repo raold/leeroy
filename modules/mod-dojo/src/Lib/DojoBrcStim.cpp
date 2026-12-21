@@ -196,4 +196,33 @@ void PuppyWatch::SawBeauty(bool engaged)
     if (engaged)
         out = false;
 }
+
+std::string_view PullFailure(Kind kind, bool wiped, bool engaged)
+{
+    return kind == Kind::Wipe && !wiped && !engaged ? "first_pull_failed" : std::string_view();
+}
+
+std::string_view ReturnFailure(bool gone, bool settled, bool inFight)
+{
+    return gone && settled && !inFight ? std::string_view() : "obsidius_not_back";
+}
+
+std::string_view HomeFailure(bool inFight, bool evading)
+{
+    return inFight || evading ? "lucky_not_home" : std::string_view();
+}
+
+std::string_view PuppyPullFailure(uint32_t pull, bool answered)
+{
+    if (answered)
+        return {};
+    return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
+}
+
+std::string_view KillFailure(KillMoment const& moment)
+{
+    if (!moment.bossInFight)
+        return "boss_left_before_kill";
+    return moment.missing.empty() ? std::string_view() : "aura_not_landed";
+}
 }  // namespace Dojo::BrcStim
