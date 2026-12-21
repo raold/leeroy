@@ -2158,7 +2158,8 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
   once: the core looks crit and dodge per Agility up by the character's own level, so a druid, shaman, warlock, priest
   or hunter already above 80 drops to the rate its level 80 row implies.
 
-**Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones.
+**Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones,
+then Throne of the Tides' 21 (its three trinkets have no main stat, which the rules refuse, so they are left out).
 They keep their real ids, names and item levels, but their stats, damage and armour follow our own curve
 (`tools/level90_items.py`), and each looks like a stock item. The rows alone drop nowhere: the dungeon needs loot rows.
 
