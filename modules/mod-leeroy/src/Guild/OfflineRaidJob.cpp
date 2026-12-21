@@ -2392,6 +2392,11 @@ std::string MemberDungeonFor([[maybe_unused]] uint32 guid)
     return {};
 }
 
+std::string StoppableMemberDungeonFor([[maybe_unused]] uint32 guid)
+{
+    return MemberDungeonFor(guid);
+}
+
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
 nlohmann::json DojoOfflineSnapshot()
 {

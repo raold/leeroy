@@ -598,6 +598,7 @@ bool ReleaseStuckSlot(Job const&){return false;}
 std::string lastFinishedOffline;
 #define DC_PB_CONFIG(...) true
 #include "MemberDungeonTick.inc"
+#include "MemberDungeonHandoff.inc"
 #undef DC_PB_CONFIG
 #undef LEEROY_HAS_DUNGEON_CLEAR
 }
@@ -859,4 +860,24 @@ LEEROY_TEST(MemberDungeonIoRecoveryPublishesUnsettledFailureAfterDelayedVerifica
     CHECK_EQ(events.size(),1u);CHECK(events.at(0).at("returned")==false);
     CHECK_EQ(events.at(0).at("reason"),"cleanup_failed:world_restart");
     CHECK_EQ(events.at(0).at("revision"),16);
+}
+
+// Live 2026-12-20/21: heroic 87ab1cfe failed at setup and its cleanup never finished. Every .playerbots bot add25
+// then waited on its five members: the add stopped the job (a no-op while it tears down) and timed out at 30 s.
+LEEROY_TEST(MemberDungeonIoTearingDownHeroicIsNotAnAddHandoff)
+{
+    Fresh();
+    using namespace ReceiptRunnerTest;
+    active=std::make_unique<Job>();auto& job=*active;
+    job.event.id="stuck";job.event.guids={101,102,103,104,105};job.stage=Stage::Running;
+    CHECK_EQ(ReceiptRunnerTest::StoppableMemberDungeonFor(102),"stuck"); // A running heroic: the add's stop hands it back.
+    Stop(job,"setup:teleporting:entry_refused",true);
+    CHECK(job.stage==Stage::TearingDown);CHECK_EQ(job.stops,1u);
+    Stop(job,"preempted"); // What the add sends: nothing happens, nothing will return.
+    CHECK_EQ(job.terminalReason,"setup:teleporting:entry_refused");CHECK_EQ(job.stops,1u);
+    CHECK_EQ(ReceiptRunnerTest::MemberDungeonFor(102),"stuck"); // Still its members: their fences keep them out of the add.
+    CHECK(ReceiptRunnerTest::StoppableMemberDungeonFor(102).empty());
+    CHECK(ReceiptRunnerTest::StoppableMemberDungeonFor(999).empty());
+    active.reset();
+    CHECK(ReceiptRunnerTest::StoppableMemberDungeonFor(102).empty());
 }

@@ -320,6 +320,22 @@ enum class SlotRelease { Keep, Wait, Release };
 SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t sinceReportMs,
     std::uint32_t heldMembers);
 
+// A member heroic's failed cleanup can hold its own bodies for good: they stay in its group under its driver
+// because the job holds them, and DecideSlotRelease keeps the slot because they are held (live 2026-12-20: 15 h,
+// and every cast body fenced busy:training_cleanup meanwhile). So once that rule's ten minutes have run, the job
+// hands back the bodies it still holds, as a finished teardown would: all of them or none. Not while any held
+// body carries a training journal (only a restore on that body may clear it, and handing the others back would
+// break up the group that is part of its proof), belongs to another owner as well, or is between maps.
+// Ordinary offline raids and benchmarks keep the rule above.
+struct HeldBody
+{
+    bool trainingJournal = false;
+    bool otherOwner = false;
+    bool teleporting = false;
+};
+bool HandBackHeldBodies(bool memberDungeon, bool failedReported, std::uint32_t sinceReportMs,
+    std::vector<HeldBody> const& held);
+
 // Configuration may release the cast pins while a job is running. These checks also apply during setup/restarts,
 // before the running-only policy can meaningfully count members or inspect encounter state.
 std::string OfflineRaidStopReason(bool humanOnline, bool moduleEnabled, bool keepCast,

@@ -605,6 +605,45 @@ LEEROY_TEST(OfflineRaid_StuckSlotStaysWhileAMemberIsProvablyHeld)
     CHECK(DecideSlotRelease(true, true, OfflineSlotReleaseMs * 10, 0) == SlotRelease::Keep); // Never a benchmark.
 }
 
+// Live 2026-12-20 15:45:56: heroic 87ab1cfe logged cleanup_held held=5 after_ms=600045 and kept its slot for 15 h.
+LEEROY_TEST(OfflineRaid_FailedHeroicHandsBackTheBodiesItHoldsOnceTheSlotWouldRelease)
+{
+    std::vector<HeldBody> const five(5);
+    CHECK(HandBackHeldBodies(true, true, 600045, five));
+    CHECK(HandBackHeldBodies(true, true, OfflineSlotReleaseMs, five));
+    CHECK(DecideSlotRelease(false, true, 600045, 0) == SlotRelease::Release); // With them back, the slot goes too.
+}
+
+LEEROY_TEST(OfflineRaid_FailedHeroicKeepsItsBodiesUntilTheSameTenMinutes)
+{
+    std::vector<HeldBody> const five(5);
+    CHECK(!HandBackHeldBodies(true, true, OfflineSlotReleaseMs - 1, five));
+    CHECK(!HandBackHeldBodies(true, false, OfflineSlotReleaseMs * 10, five)); // No cleanup_failed yet.
+    CHECK(!HandBackHeldBodies(true, true, OfflineSlotReleaseMs, {})); // Nothing held: the slot rule alone decides.
+}
+
+LEEROY_TEST(OfflineRaid_HeldBodyHandBackIsAllOrNone)
+{
+    std::vector<HeldBody> held(5);
+    held[2].trainingJournal = true; // Only a restore on that body clears it; the group is part of its proof.
+    CHECK(!HandBackHeldBodies(true, true, OfflineSlotReleaseMs * 10, held));
+    held[2] = {};
+    held[4].otherOwner = true;
+    CHECK(!HandBackHeldBodies(true, true, OfflineSlotReleaseMs * 10, held));
+    held[4] = {};
+    held[0].teleporting = true; // Between maps: try again on a later tick.
+    CHECK(!HandBackHeldBodies(true, true, OfflineSlotReleaseMs * 10, held));
+    held[0] = {};
+    CHECK(HandBackHeldBodies(true, true, OfflineSlotReleaseMs * 10, held));
+}
+
+LEEROY_TEST(OfflineRaid_OnlyMemberHeroicsHandBackHeldBodies)
+{
+    std::vector<HeldBody> const five(5);
+    // Ordinary offline raids and benchmarks keep cleanup_held as it is.
+    CHECK(!HandBackHeldBodies(false, true, OfflineSlotReleaseMs * 10, five));
+}
+
 LEEROY_TEST(OfflineRaid_EmptyDcRosterIsRefusedByNameNotByTimeout)
 {
     CHECK_EQ(DcRosterRefusal(0), "dc_no_bosses");

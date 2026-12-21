@@ -204,6 +204,11 @@ SlotRelease DecideSlotRelease(bool benchmark, bool failedReported, std::uint32_t
     return heldMembers ? SlotRelease::Keep : SlotRelease::Release;
 }
 
+bool HandBackHeldBodies(bool, bool, std::uint32_t, std::vector<HeldBody> const&)
+{
+    return false;
+}
+
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)
 {
     if (state.humanOnline)

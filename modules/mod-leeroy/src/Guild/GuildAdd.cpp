@@ -321,7 +321,7 @@ std::vector<std::string> Fill(Player* human, uint32 size, PendingAdd const* resu
         Player* bot = FindOnline(guid);
         auto token = ownerAsk && Realm::Config().dayPlans ? Realm::DayForMember(guid) : std::string{};
         bool const owned = !token.empty() && Realm::DayOwnsMember(token, guid);
-        if (!bot && (owned || (ownerAsk && !MemberDungeonFor(guid).empty())))
+        if (!bot && (owned || (ownerAsk && !StoppableMemberDungeonFor(guid).empty())))
             bot = ObjectAccessor::FindConnectedPlayer(Realm::PlayerGuid(guid));
         auto body = BodyOf(guid, bot, human, guildId, false, &outside, size);
         if (owned && bot)
@@ -331,7 +331,7 @@ std::vector<std::string> Fill(Player* human, uint32 size, PendingAdd const* resu
         }
         if (ownerAsk)
         {
-            auto dungeon = MemberDungeonFor(guid);
+            auto dungeon = StoppableMemberDungeonFor(guid);
             if (!dungeon.empty() && !HisFight(human) && !Realm::HasPreparedOwner(guid))
             {
                 PreviewDungeonBody(body,dungeon,guid);
