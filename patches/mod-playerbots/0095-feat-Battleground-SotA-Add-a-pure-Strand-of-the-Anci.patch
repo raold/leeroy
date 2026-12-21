@@ -1,4 +1,4 @@
-From a19617398a95d23729fa9f7a73f927b338a40d48 Mon Sep 17 00:00:00 2001
+From 30961de3c25ba1463777eed9049bc0cf18273f06 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:14:14 -0500
 Subject: [PATCH 95/96] feat(Battleground/SotA): Add a pure Strand of the
@@ -38,18 +38,18 @@ Adapted in part from iCore (github.com/vrzgames, mod-playerbots PR #2956, commit
 mod-playerbots PR #2974 by jaazielderio (github.com/jaazielderio, head 4fcb2bd017) was reviewed as prior art; no code
 is taken from it.
 ---
- src/Ai/Base/Sota/SotaPlan.cpp | 2454 +++++++++++++++++++++++++++++++++
- src/Ai/Base/Sota/SotaPlan.h   |  651 +++++++++
- 2 files changed, 3105 insertions(+)
+ src/Ai/Base/Sota/SotaPlan.cpp | 2455 +++++++++++++++++++++++++++++++++
+ src/Ai/Base/Sota/SotaPlan.h   |  652 +++++++++
+ 2 files changed, 3107 insertions(+)
  create mode 100644 src/Ai/Base/Sota/SotaPlan.cpp
  create mode 100644 src/Ai/Base/Sota/SotaPlan.h
 
 diff --git a/src/Ai/Base/Sota/SotaPlan.cpp b/src/Ai/Base/Sota/SotaPlan.cpp
 new file mode 100644
-index 00000000..c742e15c
+index 00000000..bf0c5574
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.cpp
-@@ -0,0 +1,2454 @@
+@@ -0,0 +1,2455 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1752,8 +1752,9 @@ index 00000000..c742e15c
 +            o.follow = false;
 +        }
 +        // Review round 2, N1: ashore while he is still aboard (at sea or docked) or in the water, it holds ashore.
-+        // Following him would walk it into the sea, where R9 teleports it back ashore, again and again.
-+        else if (m->side == s.attackers)
++        // Following him would walk it into the sea, where R9 teleports it back ashore, again and again. Round 3: the
++        // hold lasts through the warmup and LedHoldMs into the round; a master who never lands is then followed.
++        else if (m->side == s.attackers && (s.phase != Phase::Live || s.liveMs < LedHoldMs))
 +        {
 +            Member const* master = FindMember(s, m->master);
 +            if (master->boat >= 0 || master->pos.x > AtSeaX)
@@ -2506,10 +2507,10 @@ index 00000000..c742e15c
 +}  // namespace Sota
 diff --git a/src/Ai/Base/Sota/SotaPlan.h b/src/Ai/Base/Sota/SotaPlan.h
 new file mode 100644
-index 00000000..3ad23dae
+index 00000000..755c7415
 --- /dev/null
 +++ b/src/Ai/Base/Sota/SotaPlan.h
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,652 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -2638,6 +2639,7 @@ index 00000000..3ad23dae
 +constexpr float BoatHullRange = 15.0f;   // and is set aboard only this close (2D), so nobody rides beside the hull
 +constexpr float AtSeaX = 1700.0f;        // an attacker east of this x has not landed (ruling R9)
 +constexpr std::uint32_t TeleportAfterMs = 5000;  // live this long, an attacker still at sea is teleported (R9)
++constexpr std::uint32_t LedHoldMs = 60000;       // live this long, a led bot ashore no longer waits for its master
 +constexpr float RocketBlastMinRange = 10.0f;     // a cannon's Rocket Blast reaches 10-70 yd
 +constexpr float RocketBlastMaxRange = 70.0f;
 +constexpr float RelicGuardRange = 25.0f;  // defenders at the relic fight the attacker nearest it within this

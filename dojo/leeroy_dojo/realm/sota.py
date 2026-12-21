@@ -802,9 +802,14 @@ def native_bool(value, default=False):
 
 
 def switch_on(layout, log):
-    """#593 review r2, N2: Playerbots.SotaTactics reads its stock 1 before a case boots anything. A hard kill skips the
-    switch-off control's `finally` and leaves the 0 it wrote: that is put back. Any other value stops the case."""
-    value = read_conf(layout.configs / PLAYERBOTS_CONF).get(SWITCH)
+    """#593 review r2 N2, r3: Playerbots.SotaTactics reads its stock 1 before the run's preflight and before each case
+    boots anything. A hard kill skips the switch-off control's `finally` and leaves the 0 it wrote: exactly that 0 is
+    put back. A missing key (a broken render) or any other value stops the run as it is, naming the switch."""
+    values = read_conf(layout.configs / PLAYERBOTS_CONF)
+    if SWITCH not in values:
+        raise LayoutError(f"{PLAYERBOTS_CONF} has no {SWITCH}: run `realm provision --configs-only` to render the "
+                          "dojo's configs again")
+    value = values[SWITCH]
     if value == "0":
         offline._set(layout, PLAYERBOTS_CONF, {SWITCH: SWITCH_ON})
         log(f"sota: {SWITCH} was 0, as an interrupted switch-off control leaves it; restored to {SWITCH_ON}")
@@ -925,6 +930,9 @@ def run(layout, *, size=15, matches=3, negative=True, ab_baseline=True, probe=Fa
                  switch_off=switch_off, led=led)
     if world.running(layout):
         raise world.WorldError("SotA acceptance requires a stopped dedicated dojo realm")
+    # #593 review r3, D1: the preflight's rules check refuses the 0 a killed switch-off control leaves, so it is put
+    # back first.
+    switch_on(layout, log)
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))

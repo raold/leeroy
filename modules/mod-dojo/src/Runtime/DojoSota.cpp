@@ -914,6 +914,16 @@ struct Trial
         r.teleported.assign(guids.size(), false);
         r.ledBotBoat = warmBotBoat;
         r.ledHumanBoat = warmHumanBoat;
+        // Review round 3, M3: where each is as the round starts, which LeadLive puts him ashore from, unless one is
+        // still between places (a move at the warmup's last sample lands after it).
+        auto* human = Human();
+        auto* bot = LedBot();
+        if (human && bot && human->GetMap() == bot->GetMap() && !human->IsBeingTeleported()
+            && !bot->IsBeingTeleported())
+        {
+            r.ledBotBoat = BoatOf(bot);
+            r.ledHumanBoat = BoatOf(human);
+        }
         warmBotBoat = warmHumanBoat = -1;
         for (uint32 g = 0; g < GateCount && IsSota(); ++g)
         {
@@ -1069,6 +1079,7 @@ struct Trial
         auto const& start = BoatStarts[1 - BoatSide(bot->GetPositionY())];
         human->CastSpell(human, BoatSpell, true);
         human->NearTeleportTo(start[0], start[1], start[2], human->GetOrientation());
+        warmHumanBoat = int8(1 - BoatSide(bot->GetPositionY()));  // round 3, M3: where this move puts him
         ++masterMoves;
     }
     // The led case in a live round: when the Alliance attacks, he goes ashore at his boat's beach as the round starts;

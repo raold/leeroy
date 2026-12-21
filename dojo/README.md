@@ -401,7 +401,8 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   `sa-off-layout.json` beside its records, that names the reviewed overlay `sota-switch-off`
   (`training-rules.json`); the layout itself is never edited, and a layout that names its own `rules_overlay`
   cannot host the control (run it with `--no-switch-control`). A hard kill during the control skips that restore:
-  every case first puts a 0 left there back to 1, and any other value stops it with the fix,
+  the next run puts exactly that 0 back to 1 before its preflight (whose rules check would refuse it), and each case
+  checks again; a missing key or any other value stops the run as it is, naming the switch and the fix,
   `realm provision --configs-only`. It is judged like the no-`strand` control and fails with "switch-off control
   did not show the bug".
 - **The led match** (`sa-led`, mode `led`, SotA only) exercises spec point 4. Dojomaster, mod-dojo's scripted human
@@ -416,10 +417,11 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   - every other round bar except the spread, the beach demolishers, the gates, the graveyards and the defence
     (his side is one bot short and he holds the beach) still applies, the teleport share included.
   Plumbing: Dojomaster joins, the bot attacks in exactly one round, he is put ashore in it, the bot's master
-  never changes, and at the warm-up's last sample the bot and he were on different boats (`bot_boat` and
-  `human_boat` in the round's `led` receipts, review r2 N4). A party an interrupted case left him in comes back with
-  the checkpoint, so the led start has him leave it, as it resets his level, health and deserter; a battleground or
-  its queue still fails the case as `unclean_human` (N9).
+  never changes, and as the round starts the bot and he are on different boats (`bot_boat` and `human_boat` in the
+  round's `led` receipts, review r2 N4; read at the round's first sample, the one his landing is taken from, or at
+  the warm-up's last if either is still between places, review r3). A party an interrupted case left him in comes
+  back with the checkpoint, so the led start has him leave it, as it resets his level, health and deserter; a
+  battleground or its queue still fails the case as `unclean_human` (N9).
 - **The AB baseline** needs at least 2 minutes of live match and a cleanup. Its 14 min cap may stop it before a
   side wins.
 - **The probe:** every planner route (`probe`, `Sota::ProbeRoutes`) is a `PATHFIND_NORMAL` path that reaches its
