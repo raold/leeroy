@@ -1,6 +1,7 @@
-// Patch 0094: how a bot steps out of Throne of the Tides' hazards. TottHazardSteps, TottSpotInMagmaSplash and the
-// hazard scan under them come from the applied module; the creatures on the map, the bot and the spell tables are
-// game boundaries.
+// Patch 0094: how a bot steps out of Throne of the Tides' hazards. TottHazardSteps, the Magma Splash step,
+// TottSpotInMagmaSplash and the hazard scan under them come from the applied module; the creatures on the map, the bot,
+// its moves and the spell tables are game boundaries.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -13,6 +14,10 @@
 
 using uint8 = std::uint8_t;
 using uint32 = std::uint32_t;
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 namespace
 {
@@ -71,6 +76,13 @@ struct Position
     float GetPositionY() const { return y; }
     float GetPositionZ() const { return z; }
     float GetOrientation() const { return o; }
+    float GetExactDist2d(Position const* other) const { return std::hypot(x - other->x, y - other->y); }
+    // As the core gives it: the bearing to the spot, turned by this one's facing, within [0, 2 pi).
+    float GetRelativeAngle(Position const* other) const
+    {
+        float const angle = std::atan2(other->y - y, other->x - x) - o;
+        return angle - 2.0f * float(M_PI) * std::floor(angle / (2.0f * float(M_PI)));
+    }
 };
 
 float Between(Position const& a, Position const& b)
@@ -80,6 +92,7 @@ float Between(Position const& a, Position const& b)
 
 struct Creature;
 std::vector<Creature*> world;  // the creatures on the map
+int searches = 0;              // grid searches
 
 struct WorldObject : Position
 {
@@ -127,6 +140,7 @@ Unit* TempSummon::GetSummonerUnit() const { return summoner; }
 
 void WorldObject::GetCreatureListWithEntryInGrid(std::list<Creature*>& found, uint32 entry, float range) const
 {
+    ++searches;
     for (Creature* creature : world)
         if (creature->entry == entry && Between(*this, *creature) <= range)
             found.push_back(creature);
@@ -136,16 +150,21 @@ struct Player : Unit
 {
     uint32 map = TOTT_MAP_ID;
     bool tank = false;
+    bool ranged = false;
     uint32 GetMapId() const { return map; }
 };
 
 struct PlayerbotAI
 {
     static bool IsTank(Player const* bot) { return bot->tank; }
+    static bool IsRanged(Player const* bot) { return bot->ranged; }
 };
 
 float const HAZARD_SEARCH = 30.0f;
 float const MAGMA_SPLASH_FALLBACK = 20.0f;
+float const MELEE_BEHIND_ERUNAK = 4.0f;
+float const RANGED_MIN = 8.0f;
+float const RANGED_MAX = 20.0f;
 
 #include "TottPointOf.inc"
 #include "TottPointOfPosition.inc"
@@ -157,6 +176,31 @@ float const MAGMA_SPLASH_FALLBACK = 20.0f;
 #include "TottZonesOf.inc"
 #include "TottSpotInMagmaSplash.inc"
 #include "TottHazardSteps.inc"
+#include "TottHazardZones.inc"
+
+// R4 is decided elsewhere: here Erunak splashes the bot when a test says so.
+Creature* splashing = nullptr;
+Creature* TottSplashingErunak(Player*) { return splashing; }
+struct Event
+{
+};
+// The Magma Splash step, with the spots it walks to.
+class TottLeaveMagmaSplashAction
+{
+public:
+    explicit TottLeaveMagmaSplashAction(Player* player) : bot(player) {}
+    bool Execute(Event event);
+    std::vector<Position> walked;
+
+private:
+    bool MoveToSpot(Position const& to)
+    {
+        walked.push_back(to);
+        return true;
+    }
+    Player* bot;
+};
+#include "TottLeaveMagmaSplash.inc"
 
 namespace
 {
@@ -298,6 +342,27 @@ int main()
         check(ClearOf(NPC_OZUMAT_BLIGHT, BLIGHT_KEEP_OUT, step), "I1/R12: every step clears both Blights");
     inPuddle.map = 0;
     check(TottHazardSteps(&inPuddle, hazard, keepOut).empty() && !hazard, "no step outside Throne of the Tides");
+
+    // M8/R4 and m4: a melee bot in Magma Splash steps behind Erunak, to the first spot clear of every hazard. The
+    // hazard zones around him are built once for every spot it weighs, not once a spot.
+    world.clear();
+    erunak = Spawn(NPC_ERUNAK_STONESPEAKER, Position(0.0f, 0.0f, 50.0f));
+    Spawn(NPC_TOTT_WORLD_TRIGGER, Position(-9.0f, -3.0f, 50.0f), erunak);
+    Player splashed = Bot(Position(5.0f, 0.0f, 50.0f), false);
+    splashing = erunak;
+    TottLeaveMagmaSplashAction leave(&splashed);
+    searches = 0;
+    check(leave.Execute(Event()), "R4: a melee bot in front of him steps behind him");
+    check(searches == int(TottRules::HAZARDS.size()), "m4: one hazard scan for every spot it weighs");
+    Position const besideTheShard = At(*erunak, 150.0f, MELEE_BEHIND_ERUNAK);
+    check(leave.walked.size() == 1 && same(leave.walked[0].x, besideTheShard.x) &&
+              same(leave.walked[0].y, besideTheShard.y),
+          "M8/R4: straight behind him is in a shard's keep-out: it takes the next spot behind him");
+    // Both other spots behind him held too: it does not walk.
+    Spawn(NPC_TOTT_WORLD_TRIGGER, Position(-9.0f, 3.0f, 50.0f), erunak);
+    TottLeaveMagmaSplashAction hemmedIn(&splashed);
+    check(!hemmedIn.Execute(Event()) && hemmedIn.walked.empty(), "M8/R4: every spot behind him held: it stays");
+    splashing = nullptr;
 
     // M2/R4: Magma Splash counts the target's size, so its reach is the spell's radius, the bot's size and half a yard.
     // The arc is the spell_cone row's when there is one.

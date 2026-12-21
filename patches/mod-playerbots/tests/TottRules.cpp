@@ -105,27 +105,54 @@ int main()
     check((same(shardLine.a.x, 5.0f) && same(shardLine.b.x, 25.0f)) ||
               (same(shardLine.a.x, 25.0f) && same(shardLine.b.x, 5.0f)),
           "I1/R5: the shard line runs from the first shard to the last");
+    // Erunak stands at the line's near end, facing away from it, toward his tank.
+    Point const erunakAt{ 0.0f, 0.0f, 100.0f };
+    float const erunakFacing = HALF_TURN;
     Point const aimedAt{ 12.0f, 0.5f, 100.0f };
     check(InZones(aimedAt, line), "I1/R5: the member the line was aimed at stands in it");
-    Point const onLine = NearestOnSegment(aimedAt, shardLine.a, shardLine.b);
+    Point const onLine = NearestOnLine(aimedAt, shardLine.a, shardLine.b);
     check(same(onLine.x, 12.0f) && same(onLine.y, 0.0f), "I1/R5: the nearest point of the line is square to it");
     float const lineBearing = std::atan2(shardLine.b.y - shardLine.a.y, shardLine.b.x - shardLine.a.x);
-    std::vector<Point> const steps = StepsOut(aimedAt, onLine, lineBearing, shardKeepOut + 1.0f);
+    float const offLine = OffLine(lineBearing, erunakFacing);
+    std::vector<Point> const steps = StepsOut(aimedAt, onLine, offLine, shardKeepOut + 1.0f);
     check(steps.size() == 7, "I1: straight out, then 22.5, 45 and 90 degrees each way");
     check(same(steps[0].x, 12.0f) && same(steps[0].y, 7.0f) && same(steps[0].z, 100.0f),
           "I1/R5: it steps square off the line, a yard past the keep-out");
     check(!InZones(steps[0], line), "I1/R5: clear of every shard");
-    std::vector<Point> const alongLine = StepsOut(aimedAt, shards[1], lineBearing, shardKeepOut + 1.0f);
+    std::vector<Point> const alongLine = StepsOut(aimedAt, shards[1], offLine, shardKeepOut + 1.0f);
     check(InZones(alongLine[0], line), "I1/R5: away from the nearest shard alone runs along the line into the next");
     Point const onAxis{ 12.0f, 0.0f, 100.0f };
-    std::vector<Point> const offAxis = StepsOut(onAxis, NearestOnSegment(onAxis, shardLine.a, shardLine.b),
-                                                lineBearing, shardKeepOut + 1.0f);
+    std::vector<Point> const offAxis =
+        StepsOut(onAxis, NearestOnLine(onAxis, shardLine.a, shardLine.b), offLine, shardKeepOut + 1.0f);
     check(same(offAxis[0].x, 12.0f) && same(std::fabs(offAxis[0].y), 7.0f) && !InZones(offAxis[0], line),
           "I1/R5: a bot on the line itself steps square off it");
+    // m1: that side blocked, it steps square off on the other side, before any step along the line.
+    check(offAxis.size() == 12 && same(offAxis[5].x, 12.0f) && same(offAxis[5].y, -offAxis[0].y) &&
+              !InZones(offAxis[5], line),
+          "m1: a bot on the line tries the other side too");
     Point const pastEnd{ 28.0f, 0.0f, 100.0f };
-    std::vector<Point> const outward = StepsOut(pastEnd, NearestOnSegment(pastEnd, shardLine.a, shardLine.b),
-                                                lineBearing, shardKeepOut + 1.0f);
-    check(same(outward[0].x, 32.0f) && !InZones(outward[0], line), "I1/R5: one past the last shard steps on outward");
+    std::vector<Point> const outward =
+        StepsOut(pastEnd, NearestOnLine(pastEnd, shardLine.a, shardLine.b), offLine, shardKeepOut + 1.0f);
+    check(same(outward[0].x, 28.0f) && same(std::fabs(outward[0].y), 7.0f) && !InZones(outward[0], line),
+          "R2-I1: one past the last shard steps square off the line too");
+    // R2-I1: one on Erunak's side of the first shard, at R4's melee spot 4 yd behind him, measures from the line
+    // through the shards, not from the first shard: square off it, never along it through him.
+    Point const nearEnd{ 4.0f, 0.3f, 100.0f };
+    Point const nearFoot = NearestOnLine(nearEnd, shardLine.a, shardLine.b);
+    check(same(nearFoot.x, 4.0f) && same(nearFoot.y, 0.0f), "R2-I1: its nearest point lies on the line, short of it");
+    Point const nearStep = StepsOut(nearEnd, nearFoot, offLine, shardKeepOut + 1.0f)[0];
+    check(same(nearStep.x, 4.0f) && same(nearStep.y, 7.0f) && !InZones(nearStep, line),
+          "R2-I1: it steps square off the line, clear of every shard");
+    check(!InCone(erunakAt, erunakFacing, nearStep, ConeArc(0), KeepOut(20.0f, 20.0f, Margin(true, PLAYER_SIZE))),
+          "R2-I1: and out of his 3 yd ring and his cone");
+    check(same(NearestOnLine(nearEnd, shards[2], shards[2]).x, shards[2].x), "R5: one shard alone is a point");
+    // m1: which side a bot on the line steps to first: away from where Erunak faces, whichever way the grid lists
+    // the shards.
+    float const frontLeft = 60.0f * DEGREE;
+    check(AngleBetween(OffLine(frontLeft, 0.0f), 150.0f * DEGREE) < 0.01f &&
+              AngleBetween(OffLine(frontLeft + HALF_TURN, 0.0f), 150.0f * DEGREE) < 0.01f,
+          "m1: a line ahead of him and to his left: off it to the left, behind him");
+    check(AngleBetween(OffLine(frontLeft, HALF_TURN), 330.0f * DEGREE) < 0.01f, "m1: him turned about, the other side");
     for (Point const& step : steps)
         check(same(Distance(step, onLine), shardKeepOut + 1.0f), "I1: every step lands a yard past the keep-out");
     // Two phase 2 Blights side by side: straight away from one runs into the other, so the bot turns.
@@ -230,6 +257,8 @@ int main()
           "R11: it walks back to 15 yd of him, inside the 20 with room to spare");
     check(same(std::atan2(back.y - neptulon.y, back.x - neptulon.x), 100.0f * DEGREE),
           "R11: on its own side of him, toward him");
+    // m3: whether a bot is on a spot is measured on the ground: the floor by Neptulon is not at his height everywhere.
+    check(same(Distance2d({ 0.0f, 0.0f, 0.0f }, { 3.0f, 4.0f, 12.0f }), 5.0f), "m3: a distance on the ground");
     check(GoesToOzumatSide(true, false, true), "I5/R11: a melee bot out of Ozumat's reach goes to his side");
     check(!GoesToOzumatSide(true, true, true), "I5/R11: one in reach stays");
     check(!GoesToOzumatSide(false, false, true), "I5/R11: a ranged bot that sees him stays");

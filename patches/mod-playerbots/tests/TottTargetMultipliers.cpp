@@ -126,16 +126,11 @@ public:
 // The spell id an action's spell name stands for: here the name is the id.
 #define AI_VALUE2(type, name, param) type(std::stoul(param))
 
-// What the strategy's triggers say this tick. A scan is a grid search for Ghur'sha.
+// What the strategy's triggers say this tick. The fake Player has no grid search: the multipliers read what they need
+// off the action and its target, and a lookup brought back would not compile here.
 Creature ghursha;
 Unit* forced = nullptr;
-int scans = 0;
 Unit* TottForcedTarget(Player*) { return forced; }
-Creature* TottAbsorbingGhursha(Player*)
-{
-    ++scans;
-    return ghursha.absorbing ? &ghursha : nullptr;
-}
 
 class TottForcedTargetMultiplier
 {
@@ -169,6 +164,8 @@ constexpr uint32 MELEE_SPELL = 1;
 constexpr uint32 HEAL = 100;
 constexpr uint32 SHOOT_WAND = 5019;
 constexpr uint32 SHOOT_BOW = 3018;
+constexpr uint32 RANGED_SHOT = 7000;
+constexpr uint32 REPEATED_SHOT = 7001;
 
 float At(TottAbsorbMagicMultiplier& multiplier, Unit* target, uint32 spell)
 {
@@ -228,6 +225,15 @@ int main()
     shoot.school = PHYSICAL;
     spellBook[SHOOT_WAND] = shoot;
     spellBook[SHOOT_BOW] = shoot;
+    // Either mark of a shot is enough: the ranged class, or the auto-repeat.
+    SpellInfo rangedShot;
+    rangedShot.DmgClass = SPELL_DAMAGE_CLASS_RANGED;
+    rangedShot.school = PHYSICAL;
+    spellBook[RANGED_SHOT] = rangedShot;
+    SpellInfo repeatedShot;
+    repeatedShot.autoRepeat = true;
+    repeatedShot.school = PHYSICAL;
+    spellBook[REPEATED_SHOT] = repeatedShot;
 
     TottAbsorbMagicMultiplier absorb(&bot);
     ghursha.absorbing = true;
@@ -241,6 +247,8 @@ int main()
     wand.proto.Damage[0].DamageType = 2;  // fire
     bot.ranged = &wand;
     check(At(absorb, &ghursha, SHOOT_WAND) == 0.0f, "R6: a fire wand waits");
+    check(At(absorb, &ghursha, RANGED_SHOT) == 0.0f, "R6: a ranged shot from a fire wand waits, auto-repeat or not");
+    check(At(absorb, &ghursha, REPEATED_SHOT) == 0.0f, "R6: so does an auto-repeating one of any class");
     wand.proto.Damage[0].DamageType = 0;
     check(At(absorb, &ghursha, SHOOT_WAND) == 1.0f, "R6: a physical wand goes on");
     Item bow;
@@ -256,13 +264,6 @@ int main()
     bot.map = 0;
     check(At(absorb, &ghursha, SHADOW) == 1.0f, "no hold outside Throne of the Tides");
     bot.map = TOTT_MAP_ID;
-
-    // The multiplier runs for every cast the bot weighs: it reads Absorb Magic off the cast's own target, so a cast at
-    // anyone else, or at Ghur'sha, costs no grid search.
-    scans = 0;
-    At(absorb, &erunak, SHADOW);
-    At(absorb, &ghursha, SHADOW);
-    check(scans == 0, "Absorb Magic is read off the cast's target, with no scan");
 
     std::cout << "tott target multipliers: ok\n";
     return 0;
