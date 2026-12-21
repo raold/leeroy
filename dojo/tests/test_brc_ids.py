@@ -1,6 +1,7 @@
 """The Blackrock Caverns observer's ids (Dojo::Brc::Id in modules/mod-dojo/src/Lib/DojoBrc.h) against their sources:
-mod-leeroy's Blackrock Caverns scripts, playerbots' BRC strategy (patch 0092) and the judge. mod-dojo cannot include
-mod-leeroy's headers (a dojo core may build without it), so it keeps its own copy, and this keeps the copy honest."""
+mod-leeroy's Blackrock Caverns scripts, playerbots' BRC strategy (patch 0092) and the judge. The ids live in the Lib,
+which the native tests build without the core, and mod-leeroy's BlackrockCaverns.h pulls in the core's headers
+(CreatureAIImpl.h), so the Lib keeps its own copy, and this keeps the copy honest."""
 
 import re
 import unittest
