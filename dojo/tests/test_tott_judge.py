@@ -269,6 +269,16 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual(g.verdict, "pass")
         self.assertIn("lowest in a kill 30%", g.detail)
 
+    def test_an_ozumat_wipe_without_its_neptulon_reading_leaves_c4_without_data(self):
+        log = [line for line in lines(wipes=("ozumat",)) if not line.startswith("dojo_tott_neptulon pull=1 ")]
+        g = gates([run(log=log)] + [run() for _ in range(9)])["C4"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("run 1", g.detail)
+
+    def test_a_neptulon_reading_for_a_pull_ozumat_never_fought_leaves_c4_without_data(self):
+        log = lines(extra=("dojo_tott_neptulon pull=5 result=wipe min_pct=50",))
+        self.assertEqual(gates([run(log=log)] + [run() for _ in range(9)])["C4"].verdict, "no data")
+
     def test_the_sentries_stimulus_belongs_to_c3(self):
         self.assertEqual(verdict("C3", stimuli={**STIMULI, "sentries": ["dojo_tott_stim name=sentries door4_open=0 "
                                                                          "corruptions=0"]}), "fail")
