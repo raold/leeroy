@@ -248,9 +248,9 @@ bool CleanupFencesBody(bool pending, bool memberDungeon, bool inRoster)
     return pending && (!memberDungeon || inRoster);
 }
 
-char const* TrainingCleanupSkipScope(bool, bool)
+char const* TrainingCleanupSkipScope(bool controllerPending, bool rosterOnly)
 {
-    return "all";
+    return !controllerPending && rosterOnly ? "heroic_roster" : "all";
 }
 
 Decision Decide(OfflineRaidState const& state, OfflineRaidLimits const& limits)

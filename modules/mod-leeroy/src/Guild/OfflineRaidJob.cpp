@@ -2508,6 +2508,17 @@ bool OfflineTrainingCleanupFences([[maybe_unused]] uint32 guid)
 #endif
 }
 
+// Whether the pending offline training cleanup is a member heroic's, which fences only its five.
+bool OfflineTrainingCleanupRosterOnly()
+{
+#if LEEROY_HAS_DUNGEON_CLEAR
+    return active && Dungeon(*active) && active->trainingSealed && !active->trainingRestored
+        && !active->event.trainingRun.empty();
+#else
+    return false;
+#endif
+}
+
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
 nlohmann::json DojoOfflineSnapshot()
 {

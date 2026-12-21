@@ -35,6 +35,7 @@ bool RestoreOfflineTraining();
 bool OfflineTrainingCleanupPending();
 // Per body: a member heroic's pending cleanup fences only its own roster.
 bool OfflineTrainingCleanupFences(std::uint32_t guid);
+bool OfflineTrainingCleanupRosterOnly();
 bool OfflineRaidCanClearTraining(std::uint32_t leader, std::uint64_t token);
 bool BenchmarkRunning();
 bool BenchmarkOwnsRun(std::uint32_t leader);

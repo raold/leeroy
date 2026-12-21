@@ -254,9 +254,11 @@ teardown finishes on its own proofs. It does so only while it still has its driv
 its own group, and never for a body with a training journal, another owner, between maps,
 or busy that tick (a fight, a duel or other PvP, a trade or invite, a pending bind, a
 queue). Past its disband it keeps its slot while a body's handback is unfinished or
-unpersisted, for at most ten minutes, and on release it ends its leader's training-run
-registration before the job goes (`training_run_cleared=`). Its pending training cleanup
-fences only its own five (`busy:training_cleanup`), not the whole cast. Recovery settles a
+unpersisted, for at most ten minutes (`cleanup_slot_waits_handbacks guid= pending=`, once),
+and on release it ends its leader's training-run registration before the job goes
+(`training_run_cleared=`). Its pending training cleanup fences only its own five
+(`busy:training_cleanup`), not the whole cast; the death-loop rescue's
+`cast_death_loop_skipped reason=training_cleanup` line says which (`scope=heroic_roster` or `all`). Recovery settles a
 receipt whose bodies were abandoned once their group is gone, unless one carries a
 training journal. A heroic that is already
 tearing down is never a guild add's or string's handoff: a stop cannot end it, so its
