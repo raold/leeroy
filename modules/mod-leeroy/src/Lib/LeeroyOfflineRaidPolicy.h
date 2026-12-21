@@ -363,7 +363,8 @@ bool HoldSlotForHandbacks(bool memberDungeon, bool disbanded, bool handbackPendi
 // Whether a job may end its leader's training-run registration. The leader must be its body under the driver, in
 // the copy. A member heroic's leader may also be back at its recorded origin in the job's group (its teardown
 // returns it there), and a member heroic that is giving its slot back may end its own registration outright: no
-// training handle is ever admitted to one, so ending it restores nothing on a body (live: training_run_cleared=false).
+// training handle is ever admitted to one, so ending it restores at most the leader's DC run it adopted at start
+// (live: training_run_cleared=false).
 bool JobTrainingClearProved(bool memberDungeon, bool releasing, bool masterIsDriver, bool inCopy, bool atOriginInGroup);
 
 // Whether an offline job's pending training cleanup fences a body. A member heroic's fence is its own roster: no

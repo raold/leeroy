@@ -2435,7 +2435,8 @@ void TickOfflineRaid([[maybe_unused]] uint32 diffMs)
                 {
                     // A member heroic's receipt keeps its five fenced after the job is gone, so only the job's own
                     // proof can end its leader's registration (live: training_run_cleared=false). No training
-                    // handle is admitted to a heroic, so nothing is restored on a body here.
+                    // handle is admitted to a heroic: this restores at most the leader's DC run it adopted at start,
+                    // as an ordinary raid's release does.
                     job.releasing = true;
                     cleared = Training::ClearTrainingRun(leader, token);
                 }
