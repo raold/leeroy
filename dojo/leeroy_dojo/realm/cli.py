@@ -33,6 +33,7 @@ def add_parser(sub) -> None:
     offline.add_argument("--toc-worm-support", action="store_true", help="measure the candidate worm support in this isolated run")
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
+    cmds.add_parser("found", help="the level 90 foundation's in-world stimuli (F4, F6-F10) under brc-foundation-stim")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     yogg = cmds.add_parser("yogg-acceptance", help="observe one real Yogg brain-team wave and its actual illusion")
@@ -217,6 +218,13 @@ def run(args: argparse.Namespace) -> int:
             from .lead import run as run_lead
             report = run_lead(layout)
             print(f"Lead acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "found":
+            from . import found_run
+            report = found_run.run(layout)
+            print(f"Foundation stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            for gate in report.get("gates", []):
+                print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1
         elif command == "vehicle-acceptance":
             from .vehicles import run as run_vehicles

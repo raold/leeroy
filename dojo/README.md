@@ -842,6 +842,33 @@ This checks native command handling and game behaviour; it does not exercise
 Discord or the mind's natural-language recognition. Reports and timestamped
 observations are saved under `<data>/runs/*-lead-*/`.
 
+### The level 90 foundation's in-world checks
+
+`realm --layout <layout> found` runs phase 0's in-world stimuli (brc-dojo-gate
+2b: F4 in world, F6, F7, F8, F9's in-world half and F10) on the OfflineAcceptance
+build, with the layout under the `brc-foundation-stim` overlay (the level 90 cap
+and mod-leeroy on for the synthetic guild; see the rules overlay above). The world
+must be stopped. It switches mod-leeroy off, restores or prepares the synthetic
+guild's checkpoint, has `provision` fill mod-leeroy's identity from that guild's
+rows (and refuses the run unless they name the guild it prepared, and unless
+mod-leeroy's follow rule on map 645 and its arena sign-up are on), loads F6's
+dojo-only item with `load_sql` (`dojo/sql/found_f6_item.sql`, entry 990085), then
+boots the world. It runs each stimulus in turn through the native
+`dojo found start <stimulus> <token> [item]`, polling `dojo found status` (one
+`dojo-found {json}` line) to `done`: `regen`, `equip` (with 990085), `regear`,
+`arena`, `lift`, `charter`. The regear waits at `ready` while a fake mind sends one
+`gear_up` with `"regear": true` through the dojo's own bridge (127.0.0.1 on
+`ports.leeroy`, never 7878), then `dojo found finish <token>` lets it record. A
+failure inside a stimulus is kept and the next one runs; a refused start, a lost
+token, a stimulus past 300 s (`dojo found abort`) or an unproved cleanup stops the
+run. `found.judge` reads the stimuli's `dojo_found_*` lines and the regear job's
+events; the run passes only if all six gates pass, every stimulus ended clean
+with no failure, and the world stopped. mod-leeroy is switched off again after.
+Each stimulus's status trace, the native logs and `report.json` are saved under
+`<data>/runs/*-found-*/`. The native trials refuse unless the cap is 90, the
+playerbots level reset is off and mod-leeroy answers to Dojomaster's Dojo
+Acceptance.
+
 The separate raid acceptance build exercises the real playerbots strategies,
 core encounter scripts and mod-leeroy hazard filter. It uses a dedicated dojo
 layout, MySQL instance, synthetic `DOJORAID` account and two fixture characters.
