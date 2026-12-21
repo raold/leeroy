@@ -1,0 +1,199 @@
+"""The brc-foundation-stim overlay: mod-leeroy on for the synthetic guild only, its identity filled from the dojo's
+own characters schema and never the live install's, and the bridge on the dojo's own port (brc-dojo-gate 2b, the
+foundation's in-world stimuli)."""
+
+import copy
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from leeroy_dojo.realm import conf, mysql, provision
+from leeroy_dojo.realm.layout import LayoutError
+from test_realm import RULES, Synthetic
+
+STIM = "brc-foundation-stim"
+LEEROY = "modules/mod_leeroy.conf"
+OWNER, GUILD, DOJORAID = 1001, 42, 7
+DIST = ("Leeroy.Enable = 1\nLeeroy.HumanGuid = 0\nLeeroy.GuildId = 0\nLeeroy.Bridge.Host = \"127.0.0.1\"\n"
+        "Leeroy.Bridge.Port = 7878\nLeeroy.LevelFollow.Enable = 1\n")
+
+
+def rules_with(edit):
+    data = json.loads(RULES.read_text(encoding="utf-8"))
+    edit(data["overlays"][STIM]["files"])
+    return data
+
+
+class FakeDojoDb:
+    """Answers provision's three identity reads from the dojo's own schemas."""
+
+    def __init__(self, accounts=((DOJORAID,),), owners=((OWNER, DOJORAID),), guilds=((GUILD, OWNER),)):
+        self.answers = {"account": accounts, "characters": owners, "guild": guilds}
+        self.seen = []
+
+    def query(self, sql, database=None, timeout=None):
+        self.seen.append((database, sql))
+        for table, rows in self.answers.items():
+            if f"FROM {table} " in sql:
+                return [tuple(str(v) for v in row) for row in rows]
+        raise AssertionError(f"unexpected query {sql}")
+
+
+class OverlayRulesTest(unittest.TestCase):
+    def test_the_overlay_lifts_the_cap_and_fills_mod_leeroy_s_identity(self):
+        self.assertEqual(conf.load_rules(RULES, STIM)["worldserver.conf"].training["MaxPlayerLevel"], "90")
+        self.assertNotIn(LEEROY, conf.load_rules(RULES, STIM))
+        self.assertEqual(conf.overlay_extras(RULES, STIM), {LEEROY: {
+            "Leeroy.Enable": "1", "Leeroy.HumanGuid": conf.Fill("fixture-owner"),
+            "Leeroy.GuildId": conf.Fill("fixture-guild")}})
+
+    def test_no_other_overlay_and_no_overlay_turn_mod_leeroy_on(self):
+        self.assertEqual(conf.overlay_extras(RULES, None), {})
+        self.assertEqual(conf.overlay_extras(RULES, "brc-foundation"), {})
+
+    def refuses(self, edit, words):
+        path = Path(self.tmp) / "rules.json"
+        path.write_text(json.dumps(rules_with(edit)), encoding="utf-8")
+        with self.assertRaisesRegex(conf.ConfError, words):
+            conf.load_rules(path)
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="dojo-overlay-")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_fill_belongs_to_mod_leeroy_s_identity_only(self):
+        self.refuses(lambda f: f["worldserver.conf"].update(
+            MaxPlayerLevel={"fill": "fixture-owner", "why": "x"}), "only .* filled")
+        self.refuses(lambda f: f[LEEROY].update({"Leeroy.LevelFollow.Enable": {"fill": "fixture-guild", "why": "x"}}),
+                     "only .* filled")
+
+    def test_the_identity_is_never_a_literal(self):
+        self.refuses(lambda f: f[LEEROY].update({"Leeroy.HumanGuid": {"value": "5", "why": "x"}}), "must be filled")
+        self.refuses(lambda f: f[LEEROY].update({"Leeroy.GuildId": {"value": "5", "fill": "fixture-guild", "why": "x"}}),
+                     "must be filled")
+
+    def test_each_identity_key_takes_its_own_marker(self):
+        self.refuses(lambda f: f[LEEROY].update({"Leeroy.HumanGuid": {"fill": "fixture-guild", "why": "x"}}),
+                     "fixture-owner")
+
+    def test_the_bridge_is_an_isolation_key(self):
+        for key in ("Leeroy.Bridge.Port", "Leeroy.Bridge.Host"):
+            with self.subTest(key=key):
+                self.refuses(lambda f: f[LEEROY].update({key: {"value": "7878", "why": "x"}}), "isolation key")
+
+    def test_no_other_module_file(self):
+        self.refuses(lambda f: f.update({"modules/mod_other.conf": {"Other.Enable": {"value": "1", "why": "x"}}}),
+                     "do not cover")
+
+    def test_mod_leeroy_on_needs_both_identities_filled(self):
+        for key in ("Leeroy.HumanGuid", "Leeroy.GuildId"):
+            with self.subTest(key=key):
+                self.refuses(lambda f: f[LEEROY].pop(key), "both")
+
+    def test_every_entry_says_why(self):
+        self.refuses(lambda f: f[LEEROY].update({"Leeroy.GuildId": {"fill": "fixture-guild"}}), "reason")
+
+
+class OverlayProvisionTest(unittest.TestCase):
+    def setUp(self):
+        self.s = Synthetic()
+        (self.s.live_configs / "modules" / "mod_leeroy.conf").write_text(
+            "Leeroy.Enable = 1\nLeeroy.HumanGuid = 2002\nLeeroy.GuildId = 9\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.s.close()
+
+    def provision(self, db=None, overlay=STIM, configure=None, bridge=None, **edits):
+        lay = self.s.load(ports__leeroy=13444, **({"rules_overlay": overlay} if overlay else {}), **edits)
+        if bridge is not None:
+            lay.ports["leeroy"] = bridge  # past the layout's own refusal, to reach provision's
+        rules_file = Path(lay.roots["source"]) / provision.RULES
+        rules_file.parent.mkdir(parents=True, exist_ok=True)
+        rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
+        dist = lay.build_bin / "configs" / (LEEROY + ".dist")
+        dist.parent.mkdir(parents=True, exist_ok=True)
+        dist.write_text(DIST, encoding="utf-8")
+        (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
+            json.dumps(configure or {"raid_acceptance": True, "offline_acceptance": True}), encoding="utf-8")
+        db = db or FakeDojoDb()
+        with mock.patch.object(mysql, "read_client_cnf", return_value={"password": "fixture-only"}), \
+                mock.patch.object(mysql, "Client", return_value=db), \
+                mock.patch.object(mysql, "verify_identity", return_value=None), \
+                mock.patch.object(mysql, "restrict_to_owner", return_value="fixture ACL"), \
+                mock.patch.object(provision, "link_exe_configs", return_value=None):
+            provision.write_configs(lay, only={LEEROY}, log=lambda _: None)
+        return lay, conf.parse((lay.configs / LEEROY).read_text(encoding="utf-8")), db
+
+    def test_the_overlay_turns_mod_leeroy_on_for_the_synthetic_guild_on_the_dojo_s_port(self):
+        lay, got, db = self.provision()
+        self.assertEqual((got["Leeroy.Enable"], got["Leeroy.HumanGuid"], got["Leeroy.GuildId"]), ("1", "1001", "42"))
+        self.assertEqual((got["Leeroy.Bridge.Host"], got["Leeroy.Bridge.Port"]), ("127.0.0.1", "13444"))
+        self.assertNotEqual(got["Leeroy.Bridge.Port"], "7878")
+        self.assertEqual({database for database, _ in db.seen}, {lay.schemas["auth"], lay.schemas["characters"]})
+        self.assertTrue(all("acore_" not in sql for _, sql in db.seen))
+
+    def test_without_the_overlay_mod_leeroy_stays_off(self):
+        for overlay in (None, "brc-foundation"):
+            with self.subTest(overlay=overlay):
+                _, got, db = self.provision(overlay=overlay)
+                self.assertEqual((got["Leeroy.Enable"], got["Leeroy.HumanGuid"], got["Leeroy.GuildId"]), ("0", "0", "0"))
+                self.assertEqual(db.seen, [])
+
+    def test_the_synthetic_guild_s_identity_colliding_with_live_s_is_refused(self):
+        for live, words in (("Leeroy.HumanGuid = 1001\nLeeroy.GuildId = 9\n", "HumanGuid"),
+                            ("Leeroy.HumanGuid = 2002\nLeeroy.GuildId = 42\n", "GuildId")):
+            with self.subTest(live=live):
+                (self.s.live_configs / "modules" / "mod_leeroy.conf").write_text(live, encoding="utf-8")
+                with self.assertRaisesRegex(LayoutError, f"live install's {words}.*change the fixture"):
+                    self.provision()
+
+    def test_an_unreadable_live_identity_is_refused(self):
+        (self.s.live_configs / "modules" / "mod_leeroy.conf").unlink()
+        with self.assertRaisesRegex(LayoutError, "live mod_leeroy.conf"):
+            self.provision()
+
+    def test_the_identity_comes_only_from_the_dojo_s_fixture_rows(self):
+        for db, words in ((FakeDojoDb(accounts=()), "DOJORAID"),
+                          (FakeDojoDb(owners=()), "Dojomaster"),
+                          (FakeDojoDb(owners=((OWNER, DOJORAID), (OWNER + 1, DOJORAID))), "Dojomaster"),
+                          (FakeDojoDb(owners=((OWNER, DOJORAID + 1),)), "DOJORAID"),
+                          (FakeDojoDb(guilds=()), "Dojo Acceptance"),
+                          (FakeDojoDb(guilds=((GUILD, OWNER + 1),)), "leader"),
+                          (FakeDojoDb(owners=((0, DOJORAID),)), "Dojomaster")):
+            with self.subTest(words=words, answers=db.answers):
+                with self.assertRaisesRegex(LayoutError, words):
+                    self.provision(db=db)
+
+    def test_provision_itself_refuses_mod_leeroy_on_at_a_live_port(self):
+        with self.assertRaisesRegex(LayoutError, "live port"):
+            self.provision(bridge=7878)
+
+    def test_the_overlay_needs_the_offline_acceptance_build_s_bridge(self):
+        with self.assertRaisesRegex(LayoutError, "OfflineAcceptance"):
+            self.provision(configure={"raid_acceptance": True})
+
+
+class BridgeGuardTest(unittest.TestCase):
+    def test_mod_leeroy_on_means_loopback_on_the_dojo_s_own_port(self):
+        s = Synthetic()
+        try:
+            lay = s.load(ports__leeroy=13444)
+            on = {"Leeroy.Enable": "1", "Leeroy.Bridge.Host": "127.0.0.1", "Leeroy.Bridge.Port": "13444"}
+            self.assertIsNone(provision.bridge_refusal(lay, on))
+            self.assertIsNone(provision.bridge_refusal(lay, {**on, "Leeroy.Enable": "0", "Leeroy.Bridge.Port": "7878"}))
+            for edit in ({"Leeroy.Bridge.Port": "7878"}, {"Leeroy.Bridge.Port": "13445"}, {"Leeroy.Bridge.Port": ""},
+                         {"Leeroy.Bridge.Host": "0.0.0.0"}):
+                with self.subTest(edit=edit):
+                    self.assertIsNotNone(provision.bridge_refusal(lay, {**on, **edit}))
+            self.assertIsNotNone(provision.bridge_refusal(s.load(), on))
+        finally:
+            s.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

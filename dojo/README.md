@@ -1410,6 +1410,18 @@ in the file is checked on each load whether a layout names it or not.
 test, the first phase of the Blackrock Caverns gate. The armed worker still
 refuses a scenario at any cap but 80. A layout that switches overlays needs
 `provision --configs-only` before its next start.
+`brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
+in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
+overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but
+never its bridge (that stays on `ports.leeroy`), and its `Leeroy.HumanGuid` and
+`Leeroy.GuildId` only as the fill markers `fixture-owner` and `fixture-guild`:
+`provision` reads them from the dojo's own schemas by fixture name (Dojomaster
+on DOJORAID, leader of Dojo Acceptance; exactly one row each) and refuses them
+if either equals the live install's own value, read only from the live
+`mod_leeroy.conf`. On a collision, change the fixture. It also refuses
+mod-leeroy on with its bridge anywhere but `127.0.0.1:<ports.leeroy>`, and the
+preflight refuses a training `mod_leeroy.conf` that leaves mod-leeroy on for
+the live install's human or guild, overlay or not.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 

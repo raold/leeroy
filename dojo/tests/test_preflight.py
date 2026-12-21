@@ -638,6 +638,59 @@ class PreflightTest(unittest.TestCase):
                 code, report, output = self.run_preflight({**self.layout, "rules_overlay": bad})
                 self.assertIn("rules_overlay", self.failures(report).get("rules overlay", ""), output)
 
+    def test_the_stimulus_overlay_fills_mod_leeroy_s_identity_and_never_with_live_s(self):
+        world = self.train_configs / "worldserver.conf"
+        at_90 = world.read_text(encoding="utf-8").replace("MaxPlayerLevel = 80", "MaxPlayerLevel = 90")
+        leeroy = self.train_configs / "modules" / "mod_leeroy.conf"
+        live = self.live_configs / "modules" / "mod_leeroy.conf"
+        free = free_ports(1)[0]
+        stim = {**self.layout, "rules_overlay": "brc-foundation-stim"}
+
+        def trained(enable="1", owner="1001", guild="42"):
+            return (f"Leeroy.Enable = {enable}\nLeeroy.HumanGuid = {owner}\nLeeroy.GuildId = {guild}\n"
+                    f"Leeroy.Bridge.Host = 127.0.0.1\nLeeroy.Bridge.Port = {free}\n")
+
+        def identity(report):
+            return [(c["status"], c["detail"]) for c in report["checks"] if c["check"] == "config Leeroy identity"]
+
+        with self.with_file(world, at_90), self.with_file(live, "Leeroy.Enable = 1\nLeeroy.HumanGuid = 2002\nLeeroy.GuildId = 9\n"):
+            with self.with_file(leeroy, trained()):
+                code, report, output = self.run_preflight(stim)
+                self.assertEqual(self.failures(report), {}, output)
+                self.assertEqual(code, 0, output)
+                self.assertEqual([status for status, _ in identity(report)], ["ok"], output)
+            for layout, text, words in ((stim, trained(owner="2002"), "live install's Leeroy.HumanGuid"),
+                                        (stim, trained(guild="9"), "live install's Leeroy.GuildId"),
+                                        (self.layout, trained(owner="2002"), "live install's Leeroy.HumanGuid"),
+                                        (stim, trained(owner="0"), "Leeroy.HumanGuid is not filled"),
+                                        (stim, trained(enable="0"), "Leeroy.Enable")):
+                with self.subTest(text=text, overlay=layout.get("rules_overlay")), self.with_file(leeroy, text):
+                    code, report, output = self.run_preflight(layout)
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(words, self.failures(report).get("config Leeroy identity", ""), output)
+        rules = self.source / "scripts" / "dojo" / "training-rules.json"
+        original = json.loads(rules.read_text(encoding="utf-8"))
+        for name, edit, words in (
+                ("fill in a rule file", lambda f: f["worldserver.conf"].update(
+                    MaxPlayerLevel={"fill": "fixture-owner", "why": "x"}), "may be filled"),
+                ("literal identity", lambda f: f["modules/mod_leeroy.conf"].update(
+                    {"Leeroy.HumanGuid": {"value": "1001", "why": "x"}}), "must be filled"),
+                ("value beside its fill", lambda f: f["modules/mod_leeroy.conf"].update(
+                    {"Leeroy.HumanGuid": {"value": "1001", "fill": "fixture-owner", "why": "x"}}), "must be filled"),
+                ("wrong marker", lambda f: f["modules/mod_leeroy.conf"].update(
+                    {"Leeroy.GuildId": {"fill": "fixture-owner", "why": "x"}}), "must be filled"),
+                ("bridge", lambda f: f["modules/mod_leeroy.conf"].update(
+                    {"Leeroy.Bridge.Port": {"value": "7878", "why": "x"}}), "isolation"),
+                ("on without both", lambda f: f["modules/mod_leeroy.conf"].pop("Leeroy.GuildId"), "both"),
+                ("other module", lambda f: f.update({"modules/mod_other.conf": {"X": {"value": "1", "why": "x"}}}),
+                 "do not cover")):
+            data = json.loads(json.dumps(original))
+            edit(data["overlays"]["brc-foundation-stim"]["files"])
+            with self.subTest(name), self.with_file(world, at_90), self.with_file(rules, json.dumps(data)):
+                code, report, output = self.run_preflight(stim)
+                self.assertEqual(code, 1)
+                self.assertIn(words, self.failures(report).get("rules overlay", ""), output)
+
     def test_optional_stock_setting_is_checked_when_present(self):
         bot_conf = self.train_configs / "modules" / "playerbots.conf"
         bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"
