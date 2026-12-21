@@ -1595,8 +1595,13 @@ never its bridge (that stays on `ports.leeroy`), and its `Leeroy.HumanGuid` and
 `provision` reads them from the dojo's own schemas by fixture name (Dojomaster
 on DOJORAID, leader of Dojo Acceptance; exactly one row each) and refuses them
 if either equals the live install's own value, read only from the live
-`mod_leeroy.conf`. On a collision, change the fixture. It and the preflight
-both refuse mod-leeroy on with its bridge anywhere but
+`mod_leeroy.conf`. On a collision, change the fixture. The native factory
+creates the fixture's human last (`DojoFixtureOrder.h`), so a fresh realm,
+whose characters number from 1 like the live install's, never gives him its
+first guid. A realm prepared before that keeps its fixtures' guids, since only
+missing names are created: one whose human holds the live `Leeroy.HumanGuid`
+is refused until its fixture is prepared again on fresh schemas. `provision`
+and the preflight both refuse mod-leeroy on with its bridge anywhere but
 `127.0.0.1:<ports.leeroy>`, and the preflight refuses a training
 `mod_leeroy.conf` that leaves mod-leeroy on for the live install's human or
 guild, overlay or not. Because the fill reads the synthetic guild's rows,
