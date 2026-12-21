@@ -2,6 +2,7 @@
 #include "DojoOffline.h"
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
+#include "DojoFixtureOrder.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
 #include "AccountMgr.h"
@@ -323,7 +324,7 @@ struct OfflineFixture
     }
     std::string Identify(bool create)
     {
-        for (std::size_t i = 0; i < actors.size(); ++i)
+        for (std::size_t const i : Dojo::FixtureCreationOrder<Fixtures.size()>())
         {
             uint32 const account = AccountMgr::GetId(i ? "RNDBOTDOJO" : "DOJORAID");
             if (!account) return "fixture accounts DOJORAID and RNDBOTDOJO are required";
