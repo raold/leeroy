@@ -92,6 +92,7 @@ enum class MechId : std::size_t
     ErunakFriendly,
     AbsorbHealPct,
     EnslaveMsMax,
+    EnslaveUpdateMs,
     AgonyInterrupts,
     NeptulonAlive,
     SappersKilled,
@@ -119,9 +120,9 @@ enum class MechId : std::size_t
 
 inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames = {
     "done_mask", "nazjar_shields", "geyser_hits", "shock_interrupts", "fissure_streak_s_max", "erunak_release_pct",
-    "erunak_friendly", "absorb_heal_pct", "enslave_ms_max", "agony_interrupts", "neptulon_alive", "sappers_killed",
-    "surge_all", "p3_ms", "p3_dealers", "p3_dealers_hit", "ozumat_reach", "door1_samples", "door1_shut",
-    "defense_used", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead",
+    "erunak_friendly", "absorb_heal_pct", "enslave_ms_max", "enslave_update_ms", "agony_interrupts", "neptulon_alive",
+    "sappers_killed", "surge_all", "p3_ms", "p3_dealers", "p3_dealers_hit", "ozumat_reach", "door1_samples",
+    "door1_shut", "defense_used", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead",
     "door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s", "corruptions_120s", "corruptions_new",
     "charm_after_ms_max"
 };
@@ -152,8 +153,10 @@ struct Mech
     void SetRate(MechId id, double value) { rates[std::size_t(id)] = value; }
 };
 
-// The mech line closes a run's span and names its instance, which the runner pairs with the dc record (the judge does
-// not read it). A rate below zero, not finite or too large is written "invalid", which the judge reads as no data.
+// The open line starts a run's span, at its first player in, and the mech line closes it; both name the instance,
+// which the runner pairs with the dc record (the judge reads neither). A rate below zero, not finite or too large is
+// written "invalid", which the judge reads as no data.
+std::string FormatOpen(uint32_t instance);
 std::string FormatMech(uint32_t instance, Mech const& mech);
 std::string FormatFlat(uint32_t spell, int32_t amount);
 std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed);
@@ -176,6 +179,7 @@ struct Sample
     uint32_t neptulonHealth = 0;
     uint32_t neptulonMaxHealth = 0;
     bool ozumatAttackable = false;  // phase 3: selectable
+    bool ozumatBeaten = false;      // alive at 1 HP: his beaten blow has landed (his script keeps exactly 1)
     double ozumatReach = 0.0;
     bool surgeAll = false;          // Tidal Surge on every living member
     bool stalled = false;           // dungeon-clear's leader stalled
@@ -194,14 +198,22 @@ public:
 
     // Each second: the bosses' encounter states and the sample. Each pull that ends gives its fight line, an Ozumat
     // pull then its Neptulon line. The bosses' events come first, then the sample is read: the second of a boss's done
-    // is not one of its pull's samples, since his done can despawn what the pull is judged by (Ozumat's Complete
-    // clears the surge and despawns Neptulon as it sets done). The first reading is the run's start: event progress
-    // already past the defense system or Ulthok's arrival then is not this run's.
+    // is not one of its pull's samples, since his done can despawn what the pull is judged by. Ozumat's end readings
+    // (Neptulon, the surge, the damage dealers) stop at the last second before his beaten blow, which strips the surge
+    // from every player three seconds before his done. The first reading is the run's start: event progress already
+    // past the defense system or Ulthok's arrival then is not this run's.
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
     // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell);         // a cast that went off
-    void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick
+    void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: a cast cancelled, its school locked out
+    // A landed hit (not missed or immune) of a spell with an interrupt effect, from its cast's hook. Unrelenting Agony
+    // is an instant self-aura that no kick cancels: Ghur'sha's script ends it on such a hit while it runs and counts
+    // that (tott_agony_interrupted), and an instant spell's hits come before its cast hook, so a hit in the tick his
+    // Agony ended is that kick. One kick to each end.
+    void InterruptHit(uint32_t victimEntry, uint64_t nowMs);
+    // A creature's update and its interval: Ghur'sha's script ends an Enslave at his first update 20 s in.
+    void Updated(uint32_t entry, uint32_t diff);
     void SpellHit(Who victim, uint32_t spell, uint64_t nowMs);  // a spell's hit on a unit, damage or not
     void Heal(uint32_t targetEntry, uint32_t spell, uint32_t amount, uint32_t maxHealth);
     void Damage(uint64_t attacker, uint32_t victimEntry);  // a player's damage, at least one point
@@ -231,15 +243,17 @@ private:
         uint32_t geyserHits = 0;
         uint32_t shockKicks = 0;
         uint32_t fissureMax = 0;
-        std::map<uint64_t, std::pair<uint64_t, uint32_t>> fissure;  // a player: its last tick and its streak
+        std::map<uint64_t, std::pair<uint64_t, uint64_t>> fissure;  // a player: its streak's first and last hit
         uint32_t releasePct = 0;
         bool releasePending = false;
         double absorbPct = 0.0;
         uint32_t agonyKicks = 0;
+        std::optional<uint64_t> died;  // Ghur'sha's death
         uint32_t neptulonMinPct = 100;
         bool neptulonAlive = false;
         bool surgeAll = false;
         uint32_t sappers = 0;
+        std::optional<uint64_t> blow;    // Ozumat's beaten blow first seen: his end readings and phase 3 stop
         std::optional<uint64_t> phase3;  // its first sample
         double reach = 0.0;
         std::set<uint64_t> dealers;  // phase 3's last sample's
@@ -251,10 +265,12 @@ private:
     std::vector<std::string> End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs);
     void Read(Sample const& sample, uint64_t nowMs);
     void CloseEnslaves(uint64_t nowMs);
+    void EnslaveEnded(uint32_t ms, uint32_t updateMs);  // the longest keeps its update interval
 
     uint32_t instance;
     bool closed = false;
     bool started = false;
+    std::optional<uint64_t> lastRead;  // the last sample's time
     BossWatch watch;
     Pulls pulls;
     Mech mech;
@@ -275,9 +291,11 @@ private:
     std::optional<uint64_t> door4OpenAt;
     std::set<uint64_t> lastCorruptions;
     bool read65 = false;
-    std::optional<uint64_t> charmFrom;  // Ghur'sha's death, wipe or evade
+    std::optional<uint64_t> charmFrom;  // Ghur'sha's death; a wipe or evade: the second before it was seen
     std::set<uint64_t> charmWatch;      // the players charmed then
     std::map<uint64_t, uint64_t> enslaved;  // a player: when its Enslave began
+    uint32_t ghurshaUpdateMs = 0;           // his last update's interval
+    std::optional<uint64_t> agonyEnded;     // his last Agony's end, until a kick takes it
     std::set<std::pair<uint32_t, int32_t>> flats;
     struct Entrant
     {

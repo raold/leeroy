@@ -4,11 +4,11 @@
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
 // The Throne of the Tides gate's observer: every map 643 instance gets the lines the judge
-// (dojo/leeroy_dojo/realm/tott.py) reads. Its first player entering opens its run; its last player leaving closes it
-// with the mech line, and a party back in it afterwards opens a second span, which the runner calls no data. Each
-// second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts, kicks, hits, heals,
-// auras, deaths and kill XP. It reads the world and changes nothing in it. Blackrock Caverns' observer is
-// DojoBrcObserver.cpp: each keeps to its own map.
+// (dojo/leeroy_dojo/realm/tott.py) reads. Its first player entering opens its run with the open line; its last player
+// leaving closes it with the mech line, and a party back in it afterwards opens another run under the same instance id.
+// Each second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts, kicks, hits,
+// heals, auras, deaths, Ghur'sha's updates and kill XP. It reads the world and changes nothing in it. Blackrock
+// Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
 #include "DojoTott.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
@@ -112,6 +112,7 @@ Sample SampleOf(Map* map, InstanceScript* script)
         if (Creature* ozumat = script->GetCreature(Id::OzumatData))
         {
             sample.ozumatAttackable = ozumat->IsAlive() && !ozumat->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
+            sample.ozumatBeaten = ozumat->IsAlive() && ozumat->GetHealth() <= 1;
             sample.ozumatReach = ozumat->GetCombatReach();
         }
     }
@@ -147,6 +148,7 @@ void OpenRun(Map* map)
         return;
     runs.emplace(instance, Run(instance));
     sinceTick[instance] = 0;
+    Write({ FormatOpen(instance) });
 }
 
 // The run, if it was still open. The last player leaving reads the instance a last time (a kill in the second before is
@@ -233,8 +235,10 @@ class TottUnits : public UnitScript
 {
 public:
     TottUnits() : UnitScript("DojoTottUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
-        UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH}) { }
-    // A tank's loss, and a player's damage to Ozumat (a pet's counts for its owner).
+        UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH,
+        UNITHOOK_ON_UNIT_UPDATE}) { }
+    // A tank's loss, and a player's damage to Ozumat (a pet's counts for its owner). The hook comes after his script's
+    // DamageTaken, which caps every hit after his beaten blow to 0: those return here, so p3_dealers_hit stops at it.
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
         if (!damage || !victim || !Tott(victim->FindMap()))
@@ -298,28 +302,50 @@ public:
         if (Run* run = RunOf(unit->FindMap()))
             run->Died(WhoOf(unit), Now());
     }
+    // Ghur'sha's update interval, before his AI's update (Unit::Update calls this first): his script ends an Enslave
+    // in that update once 20 s of them have passed. Every other unit returns on its entry.
+    void OnUnitUpdate(Unit* unit, uint32 diff) override
+    {
+        if (!unit || !unit->IsCreature() || unit->GetEntry() != Id::Ghursha || !Tott(unit->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(unit->FindMap()))
+            run->Updated(Id::Ghursha, diff);
+    }
 };
 
 class TottSpells : public AllSpellScript
 {
 public:
     TottSpells() : AllSpellScript("DojoTottSpells", {ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CAST_CANCEL}) { }
-    void OnSpellCast(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
+    // The bosses' casts, and each landed hit (not missed or immune) of a spell with an interrupt effect. The hook comes
+    // at the end of Spell::cast, after an instant spell's hits: Ghur'sha's script has already ended Unrelenting Agony
+    // on such a hit by then.
+    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
     {
-        if (!caster || !spellInfo || caster->IsPlayer() || !Tott(caster->FindMap()))
+        if (!caster || !spellInfo)
+            return;
+        bool const interrupt = spell && spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
+        if ((caster->IsPlayer() && !interrupt) || !Tott(caster->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
-        if (Run* run = RunOf(caster->FindMap()))
+        Run* run = RunOf(caster->FindMap());
+        if (!run)
+            return;
+        if (!caster->IsPlayer())
             run->Cast(caster->GetEntry(), spellInfo->Id);
+        if (interrupt)
+            for (TargetInfo const& target : *spell->GetUniqueTargetInfo())
+                if (target.missCondition == SPELL_MISS_NONE && target.targetGUID.IsCreature())
+                    run->InterruptHit(target.targetGUID.GetEntry(), Now());
     }
-    // Shock Blast and Unrelenting Agony cut short by a kick: an interrupt locks the cast's school out before it cancels
-    // the cast (Spell::EffectInterruptCast), so the lockout tells a kick from an evade, a death or the cast's own end.
+    // Shock Blast cut short by a kick: an interrupt locks the cast's school out before it cancels the cast
+    // (Spell::EffectInterruptCast), so the lockout tells a kick from an evade, a death or the cast's own end.
     void OnSpellCastCancel(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo, bool /*bySelf*/) override
     {
-        if (!caster || !spellInfo || caster->IsPlayer() ||
-            !((caster->GetEntry() == Id::Nazjar && spellInfo->Id == Id::ShockBlast) ||
-              (caster->GetEntry() == Id::Ghursha && spellInfo->Id == Id::UnrelentingAgony)) ||
-            !Tott(caster->FindMap()) || !caster->GetSpellHistory()->IsSchoolLocked(spellInfo->GetSchoolMask()))
+        if (!caster || !spellInfo || caster->IsPlayer() || caster->GetEntry() != Id::Nazjar ||
+            spellInfo->Id != Id::ShockBlast || !Tott(caster->FindMap()) ||
+            !caster->GetSpellHistory()->IsSchoolLocked(spellInfo->GetSchoolMask()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(caster->FindMap()))

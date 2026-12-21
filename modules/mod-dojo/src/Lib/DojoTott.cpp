@@ -11,7 +11,8 @@ namespace
 {
 constexpr std::array<char const*, BossCount> BossNames = { "nazjar", "ulthok", "ghursha", "ozumat" };
 
-// Dark Fissure ticks each second: a player's next hit within this keeps its streak.
+// Dark Fissure ticks each second: a player's next hit within this keeps its streak, which counts the seconds it spans
+// (to the nearest, half up) and the first, so overlapping fissures in one second count it once.
 constexpr uint64_t FissureGapMs = 1500;
 // C3's corruption readings, after door 4 opened: Unstable Corruption's 60 s timer, its 3 s despawn and 2 s slack, then
 // the time a respawn would take.
@@ -67,6 +68,8 @@ std::string FormatNeptulon(uint32_t pull, bool kill, uint32_t minPct)
            " min_pct=" + std::to_string(minPct);
 }
 
+std::string FormatOpen(uint32_t instance) { return "dojo_tott_open instance=" + std::to_string(instance); }
+
 std::string FormatMech(uint32_t instance, Mech const& mech)
 {
     std::string line = "dojo_tott_mech instance=" + std::to_string(instance);
@@ -111,7 +114,8 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
         lines.push_back(FormatNeptulon(line->pull, kill, c.neptulonMinPct));
     if (boss == Boss::Ghursha)
     {
-        charmFrom = nowMs;
+        // Errs long: from his death, or the second before a wipe was seen, to the first second a player is seen free.
+        charmFrom = (kill && c.died) ? *c.died : lastRead.value_or(nowMs);
         charmWatch = sample.charmed;
     }
     if (!kill)
@@ -138,7 +142,7 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
             mech.Flag(MechId::NeptulonAlive, c.neptulonAlive);
             mech.Flag(MechId::SurgeAll, c.surgeAll);
             mech.Set(MechId::SappersKilled, c.sappers);
-            mech.Set(MechId::P3Ms, c.phase3 ? Ms(Since(*c.phase3, nowMs)) : 0);
+            mech.Set(MechId::P3Ms, c.phase3 ? Ms(Since(*c.phase3, c.blow.value_or(nowMs))) : 0);
             mech.Set(MechId::P3Dealers, static_cast<uint32_t>(c.dealers.size()));
             mech.Set(MechId::P3DealersHit, static_cast<uint32_t>(std::count_if(
                 c.dealers.begin(), c.dealers.end(), [&c](uint64_t dealer) { return c.hitters.count(dealer) > 0; })));
@@ -172,6 +176,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
 void Run::Read(Sample const& sample, uint64_t nowMs)
 {
     bool const first = !started;
+    bool useSeen = false;
     started = true;
     if (first)
     {
@@ -182,7 +187,8 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     {
         if (!defenseBefore && !defenseAt && sample.progress >= Id::DefenseSystemUsed)
         {
-            defenseAt = nowMs;
+            defenseAt = lastRead.value_or(nowMs);  // C2 errs long: from the second before its use was seen
+            useSeen = true;
             mech.Flag(MechId::DefenseUsed, true);
         }
         if (!ulthokBefore && defenseAt && !ulthokSeen && sample.progress >= Id::UlthokArrived)
@@ -192,7 +198,7 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
             mech.Set(MechId::UlthokAfterDefenseMs, Ms(Since(*defenseAt, nowMs)));
         }
     }
-    if (defenseAt && !ulthokSeen && sample.stalled && !wasStalled)
+    if (defenseAt && !ulthokSeen && sample.stalled && (!wasStalled || useSeen))  // a stall already on counts too
         mech.Add(MechId::StallsBeforeUlthok);
     wasStalled = sample.stalled;
 
@@ -234,12 +240,12 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     {
         for (auto it = charmWatch.begin(); it != charmWatch.end();)
             if (sample.charmed.count(*it))
+                ++it;
+            else
             {
                 mech.Raise(MechId::CharmAfterMsMax, Ms(Since(*charmFrom, nowMs)));
-                ++it;
-            }
-            else
                 it = charmWatch.erase(it);
+            }
     }
 
     if (Open(Boss::Ghursha) && Of(Boss::Ghursha).releasePending)
@@ -251,19 +257,26 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     if (Open(Boss::Ozumat))
     {
         PullCounts& c = Of(Boss::Ozumat);
-        uint32_t const neptulon =
-            sample.neptulonAlive ? FloorPct(sample.neptulonHealth, sample.neptulonMaxHealth) : 0;
-        c.neptulonMinPct = std::min(c.neptulonMinPct, neptulon);
-        c.neptulonAlive = sample.neptulonAlive;
-        c.surgeAll = sample.surgeAll;
+        if (!c.blow && sample.ozumatBeaten)
+            c.blow = nowMs;
+        if (!c.blow)
+        {
+            uint32_t const neptulon =
+                sample.neptulonAlive ? FloorPct(sample.neptulonHealth, sample.neptulonMaxHealth) : 0;
+            c.neptulonMinPct = std::min(c.neptulonMinPct, neptulon);
+            c.neptulonAlive = sample.neptulonAlive;
+            c.surgeAll = sample.surgeAll;
+            if (sample.ozumatAttackable)
+                c.dealers = sample.dealers;
+        }
         if (sample.ozumatAttackable)
         {
             if (!c.phase3)
                 c.phase3 = nowMs;
             c.reach = std::max(c.reach, sample.ozumatReach);
-            c.dealers = sample.dealers;
         }
     }
+    lastRead = nowMs;
 }
 
 void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
@@ -283,8 +296,21 @@ void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
 {
     if (casterEntry == Id::Nazjar && spell == Id::ShockBlast && Open(Boss::Nazjar))
         ++Of(Boss::Nazjar).shockKicks;
-    else if (casterEntry == Id::Ghursha && spell == Id::UnrelentingAgony && Open(Boss::Ghursha))
+}
+
+void Run::InterruptHit(uint32_t victimEntry, uint64_t nowMs)
+{
+    if (victimEntry != Id::Ghursha || agonyEnded != nowMs)
+        return;
+    agonyEnded.reset();
+    if (Open(Boss::Ghursha))
         ++Of(Boss::Ghursha).agonyKicks;
+}
+
+void Run::Updated(uint32_t entry, uint32_t diff)
+{
+    if (entry == Id::Ghursha)
+        ghurshaUpdateMs = diff;
 }
 
 void Run::SpellHit(Who victim, uint32_t spell, uint64_t nowMs)
@@ -296,11 +322,12 @@ void Run::SpellHit(Who victim, uint32_t spell, uint64_t nowMs)
     else if (spell == Id::FissureDamage && Open(Boss::Ulthok))
     {
         PullCounts& c = Of(Boss::Ulthok);
-        auto [it, fresh] = c.fissure.try_emplace(victim.guid, nowMs, 0u);
-        auto& [last, streak] = it->second;
-        streak = (!fresh && nowMs >= last && nowMs - last <= FissureGapMs) ? streak + 1 : 1;
+        auto [it, fresh] = c.fissure.try_emplace(victim.guid, nowMs, nowMs);
+        auto& [first, last] = it->second;
+        if (fresh || nowMs < last || nowMs - last > FissureGapMs)
+            first = nowMs;
         last = nowMs;
-        c.fissureMax = std::max(c.fissureMax, streak);
+        c.fissureMax = std::max(c.fissureMax, 1 + Ms((last - first + 500) / 1000));
     }
 }
 
@@ -335,19 +362,33 @@ void Run::AuraRemoved(Who who, uint32_t spell, uint64_t nowMs)
 {
     if (spell == Id::ErunakHeld && who.entry == Id::Erunak && Open(Boss::Ghursha) && Of(Boss::Ghursha).releasePct == 0)
         Of(Boss::Ghursha).releasePending = true;
+    if (spell == Id::UnrelentingAgony && who.entry == Id::Ghursha)
+        agonyEnded = nowMs;
     if (spell != Id::Enslave || !who.IsPlayer())
         return;
     auto const it = enslaved.find(who.guid);
     if (it == enslaved.end())
         return;
-    mech.Raise(MechId::EnslaveMsMax, Ms(Since(it->second, nowMs)));
+    EnslaveEnded(Ms(Since(it->second, nowMs)), ghurshaUpdateMs);
     enslaved.erase(it);
+}
+
+void Run::EnslaveEnded(uint32_t ms, uint32_t updateMs)
+{
+    if (ms <= mech.values[std::size_t(MechId::EnslaveMsMax)])
+        return;
+    mech.Set(MechId::EnslaveMsMax, ms);
+    mech.Set(MechId::EnslaveUpdateMs, updateMs);
 }
 
 void Run::Died(Who who, uint64_t nowMs)
 {
     if (who.entry == Id::Sapper && Open(Boss::Ozumat))
         ++Of(Boss::Ozumat).sappers;
+    if (who.entry == Id::Neptulon && Open(Boss::Ozumat) && !Of(Boss::Ozumat).blow)
+        Of(Boss::Ozumat).neptulonMinPct = 0;  // his death fails the attempt before a sample can read it
+    if (who.entry == Id::Ghursha && Open(Boss::Ghursha))
+        Of(Boss::Ghursha).died = nowMs;
     if (who.entry != Id::Sentry || ++sentriesDead != 4)
         return;
     fourthSentryAt = nowMs;
@@ -371,7 +412,7 @@ void Run::XpGained(uint64_t player, uint32_t amount)
 void Run::CloseEnslaves(uint64_t nowMs)
 {
     for (auto const& [player, since] : enslaved)
-        mech.Raise(MechId::EnslaveMsMax, Ms(Since(since, nowMs)));
+        EnslaveEnded(Ms(Since(since, nowMs)), 0);  // the run ended it, not his update
     enslaved.clear();
 }
 
