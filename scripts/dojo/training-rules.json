@@ -126,7 +126,13 @@
       "about": "The Cataclysm dungeon gates' realm (Blackrock Caverns, brc-dojo-gate D1, D3 and 2c; Throne of the Tides): each gate's sets (A at level 82, B at 80, S5 at 81, by `.dc test plan`) and stimuli (`realm brc-stim`, `realm tott-stim`), with mod-leeroy off. Live's cap since release 1221, and an add-class pool for dungeon-clear's test parties; nothing else differs from a training realm.",
       "files": {
         "worldserver.conf": {
-          "MaxPlayerLevel": {"value": "90", "why": "live's cap since release 1221 (PM ruling 2026-12-22, brc-dojo-gate 2c); the party levels stay 82, 80 and 81, and G10's xp line needs a cap above 81"}
+          "MaxPlayerLevel": {"value": "90", "why": "live's cap since release 1221 (PM ruling 2026-12-22, brc-dojo-gate 2c); the party levels stay 82, 80 and 81, and G10's xp line needs a cap above 81"},
+          "Appender.Errors": {"value": "2,3,0,Errors.log,w", "why": "G1 reads the boot's error and warning lines, which the sets runner takes from Errors.log (Server.log carries no level): the appender keeps warnings (level 3), not errors only (PM ruling 2026-12-22, stricter than live)"},
+          "Logger.root": {"value": "3,Console Server Errors", "why": "maps, entities, spells and scripts have no rule of their own and fall to root: their warnings and errors reach Errors.log (live routes root's errors there too)"},
+          "Logger.server": {"value": "4,Console Server Errors", "why": "server.loading's warnings and errors about the dungeon's rows reach Errors.log (the appender keeps level 3 and below)"},
+          "Logger.mmaps": {"value": "4,Server Errors", "why": "the dungeon's navigation mesh tiles: their warnings and errors reach Errors.log"},
+          "Logger.module": {"value": "4,Console Server Errors", "why": "mod-leeroy's dungeon scripts: their warnings and errors reach Errors.log"},
+          "Logger.spells.scripts": {"value": "3,Console Errors", "why": "the dungeon's spell scripts: their warnings join their errors in Errors.log; sql.sql stays as live has it (errors only), so SQL warnings are invisible on both sides"}
         },
         "modules/playerbots.conf": {
           "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (the dojo's Dojodriver, which dungeon-clear creates as a human warrior: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds of about 0.9998 (2 in 10,000 against), and the sets runner checks the pool before it starts"}

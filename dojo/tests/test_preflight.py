@@ -759,7 +759,8 @@ class PreflightTest(unittest.TestCase):
             with self.with_file(world, at_90 + lines(stock)), self.with_file(bots, pooled):
                 code, report, output = self.run_preflight(gate)
                 self.assertEqual(code, 1, output)
-                self.assertIn("Logger.root", self.failures(report).get("rules worldserver.conf", ""), output)
+                detail = self.failures(report).get("rules worldserver.conf", "")
+                self.assertTrue(any(k in detail for k in gate_logging), output)
             with self.with_file(world, gate_world):
                 code, report, output = self.run_preflight(gate)
                 self.assertEqual(code, 1, output)
