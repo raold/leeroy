@@ -1414,8 +1414,8 @@ for each map 643 instance on the first player entering, with `dojo_tott_open ins
 mech line on the last player leaving (out of the world counts as gone) or the map unloading (with a warning); a party
 back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
 run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's: `runs.spans` cuts either dungeon's spans by its
-(open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below); ToT's table for it
-comes with its own change.
+(open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below, under ToT's table
+`sets.TOTT`).
 
 Each second, on the instance's own map update, it reads the four encounter states and a sample: the event progress
 (instance data 4), doors 1 and 4, Erunak's health and whether he has turned friendly, Neptulon's health, whether Ozumat
@@ -1521,11 +1521,15 @@ from the production one: check which step failed before rebasing anything.
 
 ### The dungeon gates' sets
 
-`realm --layout <layout> sets --dungeon brc` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245, seeds
+`realm --layout <layout> sets --dungeon brc|tott` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245, seeds
 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
-registers them (sections 2c and 3), on a stopped realm under the `dungeon-gate` overlay with mod-leeroy off. One
-runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`): its dungeon-clear token, its sets, its span tags, its
-`install_cata.py` slugs, its stimuli report's kind, its xp lines, its judge and its clear rule.
+registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
+`dungeon-gate` overlay with mod-leeroy off. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
+`sets.TOTT`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its stimuli report's
+kind, its xp lines, its judge and its clear rule. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
+(`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
+`tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
 seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
