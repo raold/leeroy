@@ -374,6 +374,8 @@ DOJO_TEST(TottRunCountsTheAgonyKicksGhurshasScriptCounts)
     run.AuraRemoved(ghursha, Id::UnrelentingAgony, 12000);  // its own end
     run.InterruptHit(Id::Ghursha, 13000);                   // a tick later: not what ended it
     run.Interrupted(Id::Ghursha, Id::UnrelentingAgony);     // a cast cancelled: never his Agony
+    run.AuraRemoved(ghursha, Id::UnrelentingAgony, 15000);  // an end of his that only Erunak's hit follows
+    run.InterruptHit(Id::Erunak, 15000);                    // (not his kick)
     run.AuraRemoved(ghursha, Id::UnrelentingAgony, 20000);  // the script ends it on the kick's hit,
     run.InterruptHit(Id::Erunak, 20000);                    // (not him)
     run.InterruptHit(Id::Ghursha, 20000);                   // then the kick's cast hook: one kick
