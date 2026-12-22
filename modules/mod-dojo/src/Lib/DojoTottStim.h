@@ -1,0 +1,214 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+// The Throne of the Tides stimuli's pure parts (tot-dojo-gate S1-S4 and S6): what `dojo tott start` accepts, the quick
+// kill's clock (shared with Blackrock Caverns, DojoDungeon.h), Neptulon's gossip clock after S1's wipe and S6's watch
+// of the party up the elevator. Training builds drive them from the world (src/Runtime/DojoTottStimulus.cpp); their
+// lines are DojoTott.h's Format*Stim, and S5's XP comes from the observer's run.
+
+#ifndef MOD_DOJO_TOTT_STIM_H
+#define MOD_DOJO_TOTT_STIM_H
+
+#include "DojoDungeon.h"
+#include "DojoTott.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace Dojo::TottStim
+{
+enum class Kind : uint8_t
+{
+    Wipe,          // S1: a forced wipe in Ozumat's phase 2, then a new attempt
+    QuickKill,     // S3: one boss killed two seconds into its pull (Ozumat: into phase 3)
+    Elevator,      // S6: the fixture takes the up trigger with four playerbots 30 yd behind
+    RestartPrep,   // S2's first half: the defense system used, Ulthok not yet summoned, the fixture logged out inside
+    Restart,       // S2's second half, after the worldserver restarted: back in that instance, then Ulthok
+    SentriesPrep,  // S4's first half: the four sentries dead, the fixture logged out inside
+    Sentries       // S4's second half, after the restart: back in that instance, door 4 and the corruptions read
+};
+char const* KindName(Kind kind);  // wipe, quickkill, elevator, restart-prep, restart, sentries-prep, sentries
+
+struct Start
+{
+    Kind kind = Kind::Wipe;
+    std::string token;
+    Tott::Boss boss = Tott::Boss::Nazjar;  // quickkill's
+    uint32_t instance = 0;                 // restart's and sentries': the map 643 instance its prep left the fixture in
+};
+
+// `dojo tott start <name> <token> [<boss>|<instance>]`: quickkill takes a boss, restart and sentries an instance id
+// (1 or more), the rest nothing more. A refusal is one of unknown_stimulus, invalid_token, invalid_arguments,
+// unknown_boss, invalid_instance.
+struct Parsed
+{
+    std::optional<Start> start;
+    std::string refusal;
+};
+Parsed ParseStart(std::string_view args);
+
+// S3, shared with Blackrock Caverns: Ozumat's pull is the first sight of his phase 3.
+using Dungeon::AurasLeft;
+using Dungeon::QuickKill;
+using Dungeon::QuickKillAfterMs;
+using Dungeon::QuickKillLimitMs;
+using Dungeon::QuickSampleMs;
+// S3's kill checks and hazard exit, shared with Blackrock Caverns: a living Mind Fog is a pool of 76230's radius.
+using Dungeon::Candidate;
+using Dungeon::ExitSpot;
+using Dungeon::KillFailure;
+using Dungeon::KillMoment;
+using Dungeon::Pool;
+using Dungeon::PoolMargin;
+using Dungeon::Ring;
+using Dungeon::Spot;
+// S3's exit leaves the hazards it can. A pool at least ScanYards wide, the runtime's search about the fixture (44834's
+// 83608 covers the room), has no spot outside it: the exit leaves it out, so it still finds one clear of the rest, and
+// the count reads that pulse's aura on whoever it still reaches. The rings it tries lie 2, 8 and 14 yd past the widest
+// exit pool's radius plus the margin.
+inline constexpr float ScanYards = 150.0f;
+std::vector<Pool> ExitPools(std::vector<Pool> const& hazards);
+std::array<float, 3> ExitRings(std::vector<Pool> const& pools);
+// A Blight's pool is its pulse spell's widest effect radius. With none (no such spell, or no radius) it is no pool,
+// never one of 0 yd, and the receipt names the spell.
+std::optional<float> PulseReach(std::vector<float> const& radii);
+// S3's Ozumat: his three sappers die once he carries his Blight (83585), the order of a real fight, so the third
+// one's death takes it off him (Neptulon's script) before its first pulse, which would drop a Blight on the fixture
+// after the kill; else BlightWaitMs after all three were up, if it never came. He casts it 3.5 s after his summon,
+// 2 s after theirs. The receipt says which it was.
+inline constexpr uint64_t BlightWaitMs = 5000;
+enum class SappersCall : uint8_t
+{
+    Wait,
+    Blight,
+    Fallback
+};
+char const* SappersCallName(SappersCall call);  // wait, blight, fallback
+SappersCall SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs);
+
+// S1: from the wipe to Neptulon offering his gossip again. The wait runs past G8's 60 s, so a gossip that never comes
+// reads the whole wait (long, a fail), never under the bar.
+inline constexpr uint64_t GossipWaitMs = 90000;
+uint32_t GossipBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs);
+bool GossipWaitOver(uint64_t wipedMs, uint64_t nowMs);
+// S1's case: the first attempt reached phase 2 and the fixture's death failed it, or there is no wipe to read after
+// (phase2_not_reached, no_wipe). The new attempt's phase 2 is the reading itself.
+std::string_view WipeFailure(bool phase2Reached, bool wiped);
+// S2's case: the fixture inside Ulthok's summon trigger. Outside its box the handler drops the packet unread
+// (ulthok_trigger_not_entered: a setup fault, no reading).
+std::string_view UlthokTriggerFailure(bool inTrigger);
+
+// S6: where a member's teleport landed. The trigger's own target (within TargetYards), else within LeaderYards of the
+// leader (far-follow), else elsewhere. The target wins, so a leader still standing on it cannot make it a far-follow.
+inline constexpr float TargetYards = 1.0f;
+inline constexpr float LeaderYards = 10.0f;
+struct Point
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+enum class Destination : uint8_t
+{
+    Trigger,
+    Leader,
+    Other
+};
+char const* DestinationName(Destination to);  // trigger, leader, other
+Destination DestinationOf(Point to, Point triggerTarget, Point leader);
+float Yards(Point a, Point b);  // in three dimensions, as DestinationOf measures
+
+// How a member came up: far-follow (to the leader), trigger-walk (to the trigger's target, seen outside its box after
+// the leader went up: R13 or playerbots' own trigger follow walked it there), trigger-teleport (to the trigger's
+// target, never seen outside the box), other (up with no teleport seen, or one elsewhere) or none (never up).
+enum class Mover : uint8_t
+{
+    None,
+    FarFollow,
+    TriggerWalk,
+    TriggerTeleport,
+    Other
+};
+char const* MoverName(Mover mover);  // none, far-follow, trigger-walk, trigger-teleport, other
+
+// S6: a member is up once it stands no more than R13's floor gap below the trigger's target (patch 0094's FLOOR_GAP,
+// which test_tott_ids pins): further below, the strategy still sends it up.
+inline constexpr float FloorGapYards = 60.0f;
+bool Upstairs(float z, float topZ);
+
+// S6's watch, from the leader's arrival upstairs: each member's first arrival, the destination of its last teleport
+// before it, and whether it was seen outside the trigger box. It runs past G11's 30 s, so a late arrival reads long.
+inline constexpr uint64_t ElevatorWatchMs = 45000;
+class ElevatorWatch
+{
+public:
+    explicit ElevatorWatch(std::vector<uint64_t> guids);
+    void LeaderUp(uint64_t nowMs);                   // the first call counts
+    void Outside(uint64_t member);                   // seen outside the trigger's box
+    void Teleported(uint64_t member, Destination to);  // before the leader's arrival too
+    // The same from where it landed, by DestinationOf, keeping its yards to the target and the leader for the receipt.
+    void Teleported(uint64_t member, Point to, Point triggerTarget, Point leader);
+    void Upstairs(uint64_t member, uint64_t nowMs);  // seen upstairs; its first sight is its arrival
+    bool Done(uint64_t nowMs) const;                 // every member up, or ElevatorWatchMs after the leader
+    uint32_t Members() const;
+    uint32_t Reached() const;
+    uint32_t SlowestMs() const;  // the latest arrival after the leader's, among those up
+
+    struct Fact
+    {
+        uint64_t member = 0;
+        Mover mover = Mover::None;
+        std::optional<Destination> to;  // its last teleport's, before it was up
+        std::optional<float> targetYards;  // that teleport's landing from the trigger's target, when measured
+        std::optional<float> leaderYards;  // and from the leader
+        bool outside = false;
+        std::optional<uint32_t> afterMs;  // its arrival after the leader's
+    };
+    std::vector<Fact> Facts() const;  // in the members' order
+
+private:
+    struct Member
+    {
+        uint64_t guid = 0;
+        std::optional<Destination> to;
+        std::optional<float> targetYards, leaderYards;
+        bool outside = false;
+        std::optional<uint64_t> up;
+    };
+    Member* Find(uint64_t member);
+    std::vector<Member> members;
+    std::optional<uint64_t> leaderUp;
+};
+// S6's case: a party to watch, and the fixture upstairs by the trigger's own handler (no_party,
+// fixture_not_teleported).
+std::string_view ElevatorFailure(uint32_t members, bool fixtureUp);
+
+// S6's cleanup logs out whichever member is online, each tick. A login queued at the start (LoginRaidFixture) can land
+// up to PartyLoginMs later, so it is done once that window has passed with nobody online, and failed when someone is
+// still online PartyLogoutMs after the later of its own start and the window's end.
+inline constexpr uint64_t PartyLoginMs = 30000;
+inline constexpr uint64_t PartyLogoutMs = 30000;
+enum class PartyLogout : uint8_t
+{
+    Wait,
+    Done,
+    Failed
+};
+PartyLogout PartyLogoutState(bool anyOnline, uint64_t sinceLoginMs, uint64_t sinceLogoutMs);
+// What that cleanup does with one member online this tick: nothing while it is out of the world or teleporting, else
+// home to map 0 first, and there unbind it from map 643 if it is bound, and log it out.
+enum class PartyStep : uint8_t
+{
+    Skip,
+    Home,
+    UnbindAndLogout,
+    Logout
+};
+PartyStep PartyStepOf(bool inWorld, bool teleporting, bool home, bool bound);
+}  // namespace Dojo::TottStim
+
+#endif

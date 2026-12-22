@@ -1,0 +1,480 @@
+"""`realm tott-stim`: the Throne of the Tides gate's in-world stimuli (S1-S4, S6) on a stopped dojo realm with
+mod-leeroy off, in three boots: the wipe, a quick kill of each boss and the defense system's restart-prep; then S2's
+restart and the sentries' prep; then S4's look at door 4 and the elevator. G8, G9, G11 and C3's S4 half are judged from
+their lines."""
+
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from leeroy_dojo.realm import stim, tott, tott_stim
+from leeroy_dojo.realm.layout import LayoutError
+
+DEFENSE, SENTRIES = 41, 42
+LINES = {
+    "wipe": ["dojo_tott_stim name=wipe gossip_back_ms=20000 phase2=1"],
+    "elevator": ["dojo_tott_stim name=elevator members=4 reached=4 slowest_ms=6000"],
+    "restart-prep": [],
+    "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1"],
+    "sentries-prep": [],
+    "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
+    **{f"quickkill {b}": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=4000 auras_left=0"] for b in tott.BOSSES},
+}
+FACTS = {"restart-prep": {"instance": DEFENSE}, "sentries-prep": {"instance": SENTRIES}}
+ORDER = ([["wipe"]] + [["quickkill", b] for b in tott.BOSSES] + [["restart-prep"]] +
+         [["restart", str(DEFENSE)], ["sentries-prep"], ["sentries", str(SENTRIES)], ["elevator"]])
+SESSIONS = ["before-restarts", "defense-restart", "sentries-restart"]
+
+# AzerothCore (GPL-2.0), src/server/game/Server/WorldSession.cpp at 020e207d, lines 515-574: WorldSession::Update's
+# receive loop to the end of its in-world branch, whose two calls S6's native replay makes (DojoTottStimulus.cpp).
+RECEIVE_LOOP = """    while (m_Socket && _recvQueue.next(packet, updater))
+    {
+        _recvQueueCount.fetch_sub(1, std::memory_order_relaxed);
+        _recvQueueBytes.fetch_sub(packet->size(), std::memory_order_relaxed);
+
+        OpcodeClient opcode = static_cast<OpcodeClient>(packet->GetOpcode());
+        ClientOpcodeHandler const* opHandle = opcodeTable[opcode];
+
+        METRIC_DETAILED_TIMER("worldsession_update_opcode_time", METRIC_TAG("opcode", opHandle->Name));
+        LOG_DEBUG("network", "message id {} ({}) under READ", opcode, opHandle->Name);
+
+        WorldSession::DosProtection::Policy const evaluationPolicy = AntiDOS.EvaluateOpcode(*packet, currentTime);
+        switch (evaluationPolicy)
+        {
+            case WorldSession::DosProtection::Policy::Kick:
+            case WorldSession::DosProtection::Policy::Ban:
+                processedPackets = MAX_PROCESSED_PACKETS_IN_SAME_WORLDSESSION_UPDATE;
+                break;
+            case WorldSession::DosProtection::Policy::BlockingThrottle:
+                requeuePackets.push_back(packet);
+                deletePacket = false;
+                processedPackets = MAX_PROCESSED_PACKETS_IN_SAME_WORLDSESSION_UPDATE;
+                break;
+            default:
+                break;
+        }
+
+        if (evaluationPolicy == WorldSession::DosProtection::Policy::Process
+            || evaluationPolicy == WorldSession::DosProtection::Policy::Log)
+        {
+            try
+            {
+                switch (opHandle->Status)
+                {
+                case STATUS_LOGGEDIN:
+                    if (!_player)
+                    {
+                        // skip STATUS_LOGGEDIN opcode unexpected errors if player logout sometime ago - this can be network lag delayed packets
+                        //! If player didn't log out a while ago, it means packets are being sent while the server does not recognize
+                        //! the client to be in world yet. We will re-add the packets to the bottom of the queue and process them later.
+                        if (!m_playerRecentlyLogout)
+                        {
+                            //requeuePackets.push_back(packet);
+                            //deletePacket = false;
+
+                            LOG_DEBUG("network", "Delaying processing of message with status STATUS_LOGGEDIN: No players in the world for account id {}", GetAccountId());
+                        }
+                    }
+                    else if (_player->IsInWorld())
+                    {
+                        if (!sScriptMgr->CanPacketReceive(this, *packet))
+                            break;
+
+                        opHandle->Call(this, *packet);
+                        LogUnprocessedTail(packet);
+                    }
+
+                    // lag can cause STATUS_LOGGEDIN opcodes to arrive after the player started a transfer
+                    break;
+                case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:
+"""
+WORLD_SESSION = "src/server/game/Server/WorldSession.cpp"
+RUNTIME = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Runtime"
+NATIVE = RUNTIME / "DojoTottStimulus.cpp"
+
+
+def write_core(root, loop=RECEIVE_LOOP):
+    """A core tree whose WorldSession.cpp holds `loop` inside WorldSession::Update."""
+    path = Path(root) / WORLD_SESSION
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("void WorldSession::Update(uint32 diff, PacketFilter& updater)\n{\n" + loop +
+                    "                    break;\n    }\n}\n", encoding="utf-8")
+    return path
+
+
+class FakeNative:
+    """`dojo tott` as the native stimulus answers it: each logs in, then ends done with its lines and facts."""
+
+    def __init__(self, lines=None, refuse=(), fail=(), facts=None):
+        self.lines = LINES if lines is None else lines
+        self.refuse, self.fail = dict(refuse), dict(fail)
+        self.facts = FACTS if facts is None else facts
+        self.sent = []
+        self.trial = None
+
+    def command(self, text):
+        self.sent.append(text)
+        words = text.split()
+        if text.startswith("dojo tott start "):
+            key = words[3] if words[3] in ("restart", "sentries") else " ".join([words[3]] + words[5:])
+            if key in self.refuse:
+                return f"dojo tott: {self.refuse[key]}"
+            self.trial = dict(key=key, name=words[3], token=words[4], polls=0)
+            return "dojo tott: started"
+        if text == "dojo tott status":
+            t = self.trial
+            t["polls"] += 1
+            out = dict(kind="dojo-tott", format=1, stimulus=t["name"], token=t["token"], state="login", failure="",
+                       notes=[], lines=[], facts={}, elapsed_ms=t["polls"] * 500, cleanup=False)
+            if t["polls"] == 1:
+                return "dojo-tott " + json.dumps(out)
+            key = t["key"]
+            return "dojo-tott " + json.dumps(out | dict(
+                state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
+                lines=[] if key in self.fail else self.lines[key]))
+        return ""
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        for name in ("build", "data", "logs", "configs/modules", "source"):
+            (root / name).mkdir(parents=True)
+        self.world_session = write_core(root / "core")
+        (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
+        self.leeroy = root / "configs/modules/mod_leeroy.conf"
+        self.leeroy.write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        self.layout = SimpleNamespace(rules_overlay=None, roots=dict(build=str(root / "build"),
+                                      source=str(root / "source"), core=str(root / "core")),
+                                      configs=root / "configs", data=root / "data",
+                                      logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
+        self.running = False
+        self.native = FakeNative()
+        self.calls = []
+        self.live = []  # the live realm's answers to each presence check, in order; None (empty) once they run out
+        patches = dict(
+            running=patch.object(tott_stim.world, "running", side_effect=lambda _: self.running),
+            preflight=patch.object(tott_stim.world, "preflight", return_value={"ok": True}),
+            identity=patch.object(tott_stim.mysql, "verify_identity"),
+            client=patch.object(tott_stim.mysql, "Client"),
+            prov=patch.object(tott_stim.raids, "provenance", return_value=dict(revisions={})),
+            accounts=patch.object(tott_stim.offline, "_fixture_accounts"),
+            fixture=patch.object(tott_stim.offline, "prepare_fixture", return_value=(dict(guild=3), "d" * 64)),
+            logs=patch.object(tott_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
+            presence=patch.object(tott_stim.presence, "owner_offline", side_effect=self.presence),
+            start=patch.object(tott_stim.world, "start", side_effect=self.start),
+            stop=patch.object(tott_stim.world, "stop", side_effect=self.stop),
+            ra=patch.object(tott_stim.world, "ra", side_effect=self.ra),
+            sleep=patch.object(tott_stim.time, "sleep"))
+        for p in patches.values():
+            p.start()
+        self.addCleanup(patch.stopall)
+
+    def start(self, layout, log=print):
+        self.calls.append(("start",))
+        self.running = True
+
+    def stop(self, layout, log=print):
+        self.calls.append(("stop", len(self.native.sent)))
+        self.running = False
+
+    def presence(self, layout, log=print, label="A/B"):
+        self.calls.append(("presence", self.running, label))
+        return self.live.pop(0) if self.live else None
+
+    def keep_logs(self, layout, out, started_at):
+        self.calls.append(("logs", Path(out).name, self.running))
+        return {"Server.log": Path(out).name}
+
+    def ra(self, layout):
+        native, calls = self.native, self.calls
+
+        class Ctx:
+            def __enter__(self_inner):
+                calls.append(("ra",))
+                return native
+
+            def __exit__(self_inner, *exc):
+                return False
+        return Ctx()
+
+    def report(self):
+        report = tott_stim.run(self.layout, log=lambda _: None)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["ok"], report["ok"])
+        return report
+
+    def starts(self):
+        return [t.split()[3:4] + t.split()[5:] for t in self.native.sent if t.startswith("dojo tott start ")]
+
+    def verdicts(self, report):
+        return {g["name"]: g["verdict"] for g in report["gates"]}
+
+    def test_runs_every_stimulus_in_three_boots_and_judges_g8_g9_g11_and_c3_s4(self):
+        report = self.report()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.starts(), ORDER)
+        self.assertEqual([(g["name"], g["verdict"]) for g in report["gates"]],
+                         [("G8", "pass"), ("G9", "pass"), ("G11", "pass"), ("C3-S4", "pass")])
+        self.assertEqual(report["kind"], "dojo-tott-stim")
+        self.assertIn("G10", report["scope"])
+        self.assertTrue(report["stopped"])
+
+    def test_the_world_restarts_into_each_prepared_instance(self):
+        self.report()
+        self.assertEqual([c[0] for c in self.calls], ["presence", "start", "ra", "stop", "logs",
+                                                      "presence", "start", "ra", "stop", "logs",
+                                                      "presence", "start", "ra", "stop", "logs"])
+        stops = [c[1] for c in self.calls if c[0] == "stop"]
+        sent = [t.split()[3] for t in self.native.sent[:stops[0]] if t.startswith("dojo tott start ")]
+        self.assertEqual(sent[-1], "restart-prep")
+        sent = [t.split()[3] for t in self.native.sent[stops[0]:stops[1]] if t.startswith("dojo tott start ")]
+        self.assertEqual(sent, ["restart", "sentries-prep"])
+        self.assertEqual(self.native.sent[stops[1]:][0].split()[3], "sentries")
+
+    def test_each_boot_waits_for_an_empty_live_realm_and_keeps_its_own_logs(self):
+        report = self.report()
+        self.assertEqual([c[1:] for c in self.calls if c[0] == "presence"], [(False, "ToT stimuli")] * 3)
+        self.assertEqual([c[1:] for c in self.calls if c[0] == "logs"], [(s, False) for s in SESSIONS])
+        self.assertEqual(report["native_logs"], {s: {"Server.log": s} for s in SESSIONS})
+
+    def test_each_token_is_its_own_and_fits_the_native_rule(self):
+        self.report()
+        tokens = [t.split()[4] for t in self.native.sent if t.startswith("dojo tott start ")]
+        self.assertEqual(len(set(tokens)), len(tokens))
+        for token in tokens:
+            self.assertRegex(token, r"^tott-[a-z0-9-]{1,59}$")
+
+    def test_refused_with_mod_leeroy_on_or_under_the_foundation_overlay_before_any_change(self):
+        for overlay, text in ((None, "Leeroy.Enable = 1\n"), (None, ""),
+                              ("brc-foundation-stim", "Leeroy.Enable = 0\n")):
+            with self.subTest(overlay=overlay, text=text):
+                self.leeroy.write_text(text, encoding="utf-8")
+                self.layout.rules_overlay = overlay
+                with self.assertRaises(LayoutError):
+                    tott_stim.run(self.layout, log=lambda _: None)
+                self.assertEqual(self.calls, [])
+
+    def test_refused_before_any_change_when_the_cores_receive_loop_changed(self):
+        changed = RECEIVE_LOOP.replace("opHandle->Call(this, *packet);",
+                                       "sScriptMgr->OnPacketReceived(this, *packet);\nopHandle->Call(this, *packet);", 1)
+        write_core(Path(self.layout.roots["core"]), changed)
+        with self.assertRaises(LayoutError) as refused:
+            tott_stim.run(self.layout, log=lambda _: None)
+        self.assertIn(WORLD_SESSION, str(refused.exception))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.native.sent, [])
+
+    def test_a_gate_that_fails_fails_the_run(self):
+        late = LINES | {"elevator": ["dojo_tott_stim name=elevator members=4 reached=4 slowest_ms=31000"]}
+        self.native = FakeNative(lines=late)
+        report = self.report()
+        self.assertEqual(self.verdicts(report), {"G8": "pass", "G9": "pass", "G11": "fail", "C3-S4": "pass"})
+        self.assertFalse(report["ok"])
+        self.assertNotIn("error", report)
+
+    def test_a_sentries_prep_that_failed_is_never_restarted_into(self):
+        self.native = FakeNative(fail={"sentries-prep": "sentries_alive"})
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("sentries_alive", report["error"])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+        self.assertEqual(self.starts()[-1], ["sentries-prep"])
+        # S6 runs in the last boot, after S4's restart, so a failed prep leaves G11 unread too.
+        self.assertEqual(self.verdicts(report), {"G8": "pass", "G9": "pass", "G11": "no data", "C3-S4": "no data"})
+
+    def test_a_player_on_the_live_realm_before_the_last_boot_stops_it_with_the_rest_judged(self):
+        self.live = [None, None, "owner online"]
+        report = self.report()
+        self.assertIn("owner online", report["error"])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+        self.assertEqual(self.verdicts(report)["G8"], "pass")
+        self.assertEqual(self.verdicts(report)["C3-S4"], "no data")
+        self.assertTrue(report["stopped"])
+        self.assertEqual(list(report["native_logs"]), SESSIONS[:2])
+
+
+class ReceiveLoopPinTest(unittest.TestCase):
+    """S6 replays the receive loop's in-world calls on a socketless session (CanPacketReceive, then the opcode's
+    handler), skipping only its AntiDOS evaluation: the run reads the dojo realm's core and refuses a loop that
+    changed since 020e207d, so a step the core adds there shows up before the replay can miss it."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.core = Path(self.temp.name) / "core"
+
+    def refusal(self, loop):
+        write_core(self.core, loop)
+        return stim.core_pin_refusal(self.core, tott_stim.RECEIVE_LOOP)
+
+    def test_the_pin_matches_the_core_it_was_taken_from(self):
+        self.assertIsNone(self.refusal(RECEIVE_LOOP))
+        self.assertIn(tott_stim.RECEIVE_LOOP, tott_stim.DUNGEON.core_pins)
+        self.assertEqual(tott_stim.RECEIVE_LOOP.path, WORLD_SESSION)
+
+    def test_comments_and_spacing_change_nothing(self):
+        respaced = "\n".join("  " + line.strip() + "  // here" if "opHandle->Call" in line else line.strip()
+                             for line in RECEIVE_LOOP.splitlines()) + "\n"
+        self.assertIsNone(self.refusal("/* the loop */\n" + respaced))
+
+    def test_a_step_added_removed_or_moved_refuses(self):
+        cases = {
+            "added": RECEIVE_LOOP.replace("opHandle->Call(this, *packet);",
+                                          "sScriptMgr->OnPacketReceived(this, *packet); opHandle->Call(this, *packet);", 1),
+            "removed": RECEIVE_LOOP.replace("AntiDOS.EvaluateOpcode(*packet, currentTime)",
+                                            "WorldSession::DosProtection::Policy::Process", 1),
+            "moved": RECEIVE_LOOP.replace("if (!sScriptMgr->CanPacketReceive(this, *packet))\n                            break;\n\n"
+                                          "                        opHandle->Call(this, *packet);",
+                                          "opHandle->Call(this, *packet);\n"
+                                          "                        if (!sScriptMgr->CanPacketReceive(this, *packet))\n"
+                                          "                            break;", 1),
+        }
+        for name, loop in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(loop, RECEIVE_LOOP)
+                why = self.refusal(loop)
+                self.assertIsNotNone(why)
+                self.assertIn(WORLD_SESSION, why)
+
+    def test_a_missing_file_or_loop_refuses(self):
+        self.assertIn(WORLD_SESSION, stim.core_pin_refusal(self.core, tott_stim.RECEIVE_LOOP))
+        self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("while (m_Socket", "while (m_socket", 1)))
+        self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:", "", 1)))
+
+
+
+class NativeStimulusTest(unittest.TestCase):
+    """`dojo tott` itself (DojoTottStimulus.cpp), which CI compiles only in its disabled build: the replay makes the
+    receive loop's two in-world calls in the loop's order, the loader runs the stimulus, it answers the runner in the
+    runner's words, and S6's receipt names what the stimulus changed to replay a client's packet."""
+
+    def native(self):
+        self.assertTrue(NATIVE.exists(), "DojoTottStimulus.cpp")
+        return NATIVE.read_text(encoding="utf-8")
+
+    def test_the_replay_makes_the_loop_s_in_world_calls_in_its_order(self):
+        text = self.native()
+        found = re.search(r"^std::string Replay\(Player\* \w+, WorldPacket& \w+\)\n\{\n(.*?)^\}$", text, re.M | re.S)
+        self.assertIsNotNone(found, "one Replay(player, packet) in DojoTottStimulus.cpp")
+        body = found.group(1)
+        self.assertIn("STATUS_LOGGEDIN", body)
+        self.assertIn("IsInWorld()", body)
+        self.assertLess(body.index("sScriptMgr->CanPacketReceive("), body.index("->Call("))
+        comment = text[:found.start()].rsplit("\n\n", 1)[-1]
+        for word in ("WorldSession.cpp:515-609", "020e207d", "AntiDOS"):
+            self.assertIn(word, comment)
+
+    def test_the_loader_runs_it_and_it_answers_the_runner_s_words(self):
+        loader = (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8")
+        self.assertIn('#include "DojoTottStimulus.h"', loader)
+        self.assertIn("AddSC_dojo_tott_stimulus();", loader)
+        text = self.native()
+        self.assertEqual(text.count("void AddSC_dojo_tott_stimulus()"), 3)  # the stimulus, and the disabled builds'
+        for word in ('{ "tott", commands }', '"dojo tott: "', '"dojo-tott "', '{ "kind", "dojo-tott" }'):
+            self.assertIn(word, text)
+
+    def method(self, name):
+        found = re.search(rf"^    (?:void|bool) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        self.assertIsNotNone(found, f"one {name} in DojoTottStimulus.cpp")
+        return found.group(1)
+
+    def test_s6_s_cleanup_logs_out_every_member_online_each_tick_from_home(self):
+        """A login still in flight when S6 aborts lands later: each tick sends home, unbinds and logs out whoever of
+        the party is online, until the party's login window has passed with nobody online."""
+        body = self.method("Logout")
+        self.assertIn("S::PartyLogoutState(", body)
+        self.assertIn("S::PartyStepOf(", body)
+        self.assertIn("Dojo::LogoutRaidFixture(", body)
+        self.assertLess(body.index("TeleportTo(0,"), body.index("Dojo::LogoutRaidFixture("))
+        self.assertLess(body.index("PlayerUnbindInstance("), body.index("Dojo::LogoutRaidFixture("))
+        self.assertNotIn("Dojo::LogoutRaidFixture(", self.method("Cleanup"))
+
+    def test_s3_reads_ozumat_s_blights_as_hazards_and_kills_his_sappers_once_his_blight_is_on(self):
+        hazards = re.search(r"^std::vector<S::Pool> Hazards\(Player\* \w+\)\n\{\n(.*?)^\}$", self.native(),
+                            re.M | re.S)
+        self.assertIsNotNone(hazards, "one Hazards(player)")
+        for word in ("L::NPC_BLIGHT_OF_OZUMAT,", "L::NPC_BLIGHT_OF_OZUMAT_2"):
+            self.assertIn(word, self.native())
+        self.assertIn("Blights", hazards.group(1))
+        sappers = self.method("Sappers")
+        self.assertIn("S::SappersDue(", sappers)
+        for word in ('facts["sappers_due_by"]', 'facts["sappers_wait_ms"]', "S::SappersCallName("):
+            self.assertIn(word, sappers)
+        kill = self.method("Kill")
+        self.assertLess(kill.index('facts["blights_at_kill"]'), kill.index("Unit::DealDamage("))
+        self.assertIn('facts["blights_at_count"]', self.method("Sample"))
+
+    def test_s3_s_exit_leaves_a_room_wide_pulse_to_the_count(self):
+        """Nothing can be left from a pulse that covers the room (44834's 83608): the exit leaves it out and still
+        leaves the 10 yd ones, and the count, which leaves nothing out, fails on its aura if it still pulses."""
+        leave = self.method("LeaveHazards")
+        for word in ("S::ExitPools(", "S::ExitRings(", 'facts["exit_pools_at_kill"]'):
+            self.assertIn(word, leave)
+        self.assertNotIn("reach +=", leave)
+        self.assertNotIn("ExitPools", self.method("Sample"))
+        kill = self.method("Kill")
+        self.assertLess(kill.index("Unit::DealDamage("), kill.index('facts["blights_after_blow"]'))
+        self.assertLess(kill.index('facts["blights_after_blow"]'), kill.index("LeaveHazards("))
+        self.assertIn('facts["blight_pulses_missing"]', kill)
+        text = self.native()
+        self.assertIn("std::optional<float> PulseRadius(uint32 spell)", text)
+        self.assertIn("if (std::optional<float> const radius = PulseRadius(pulse))", text)
+
+    def test_the_way_in_is_the_portal_s_own_trigger(self):
+        text = self.native()
+        self.assertNotIn("GetMapEntranceTrigger", text)
+        self.assertIn("EntranceTrigger = 6201;", text)
+        self.assertIn("GetAreaTriggerTeleport(EntranceTrigger)", self.method("Login"))
+
+    def test_s2_outside_ulthok_s_trigger_is_a_setup_fault(self):
+        body = self.method("UlthokTriggerTaken")
+        check = "if (std::string_view why = S::UlthokTriggerFailure(inTrigger); !why.empty()) { Fail(why); return; }"
+        self.assertLess(body.index(check), body.index("Send("))
+
+    def test_s1_s_clock_starts_at_the_fixture_s_death(self):
+        phase_two = self.method("PhaseTwo")
+        self.assertLess(phase_two.index("Unit::Kill(ozumat, player);"), phase_two.index("wipedMs = elapsed;"))
+        self.assertNotIn("wipedMs =", self.method("Wipe"))
+        self.assertIn('facts["wipe_fail_ms"]', self.method("Wipe"))
+
+    def test_s6_s_rows_carry_each_teleport_s_raw_yards(self):
+        body = self.method("Watch")
+        for word in ('"to_target_yd"', '"to_leader_yd"'):
+            self.assertIn(word, body)
+        self.assertIn("sPlayerbotAIConfig.FollowDistance <= S::TargetYards", self.native())
+        self.assertIn('"follow_distance_within_target"', self.native())
+
+    def test_s6_s_receipt_names_what_the_replay_changed(self):
+        """The socketless fixture gets the PlayerbotMgr a socketed login gets (Playerbots.cpp:159), only under a
+        config that makes it no bot and logs no bots in with it, and the mgr is proved gone after its logout."""
+        text = self.native()
+        self.assertRegex(text, r"PlayerbotsMgr::instance\(\)\.AddPlayerbotData\(\w+, false\)")
+        for word in ("fixture_playerbot_mgr_added", "antidos_skipped", "fixture_playerbot_mgr_unsafe",
+                     "fixture_playerbot_mgr_gone", "Playerbots.cpp:159"):
+            self.assertIn(word, text)
+
+
+class CliTest(unittest.TestCase):
+    def test_realm_tott_stim_runs_the_stimuli_and_exits_on_their_verdict(self):
+        from leeroy_dojo import __main__ as entry
+        from test_realm import Synthetic
+        synthetic = Synthetic()
+        self.addCleanup(synthetic.close)
+        layout_path = synthetic.write()
+        for ok, code in ((True, 0), (False, 1)):
+            with self.subTest(ok=ok), patch.object(tott_stim, "run", return_value={"ok": ok, "out": "x"}) as run:
+                self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tott-stim"]), code)
+                self.assertEqual(run.call_count, 1)
+        with patch.object(tott_stim, "run", side_effect=LayoutError("mod-leeroy on")):
+            self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tott-stim"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

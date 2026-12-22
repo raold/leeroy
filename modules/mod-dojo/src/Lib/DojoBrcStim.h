@@ -46,47 +46,19 @@ struct Parsed
 };
 Parsed ParseStart(std::string_view args);
 
-// S3: the kill comes two seconds after the first sight of the pull, inside the registered five; the auras are counted one
-// second after it. A kill the world's ticks made later than five seconds is no quick kill.
-inline constexpr uint64_t QuickKillAfterMs = 2000;
-inline constexpr uint64_t QuickKillLimitMs = 5000;
-inline constexpr uint64_t QuickSampleMs = 1000;
-static_assert(QuickKillAfterMs < QuickKillLimitMs, "the kill comes inside the registered 5 s");
-
-class QuickKill
-{
-public:
-    void Engaged(uint64_t nowMs);          // the first sight of the pull; later calls change nothing
-    bool KillDue(uint64_t nowMs) const;    // engaged, not yet killed, QuickKillAfterMs gone
-    void Killed(uint64_t nowMs);
-    bool InTime() const;                   // killed no later than QuickKillLimitMs after the engage
-    bool SampleDue(uint64_t nowMs) const;  // killed, QuickSampleMs gone
-
-private:
-    std::optional<uint64_t> engaged;
-    std::optional<uint64_t> killed;
-};
-
-// G9's count: for each player the auras it has (any order, repeats allowed), how many of the boss's PlayerAuras they
-// hold between them, each counted once a player.
-uint32_t AurasLeft(std::vector<std::vector<uint32_t>> const& players, std::vector<uint32_t> const& bossAuras);
+// S3: the quick kill's clock and G9's count, shared with Throne of the Tides (DojoDungeon.h).
+using Dungeon::AurasLeft;
+using Dungeon::QuickKill;
+using Dungeon::QuickKillAfterMs;
+using Dungeon::QuickKillLimitMs;
+using Dungeon::QuickSampleMs;
 
 // S4's pull spot. Lucky stands 21 yd from Beauty, about her aggro range, so the fixture waits further off and the puppy
 // is sent to it: the first candidate the puppy can reach (ground, line of sight and a whole path, as the runtime finds)
 // that is more than its aggro range plus the margin from every other living hostile, in three dimensions.
-struct Spot
-{
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
-// count spots on a circle of the radius around the centre, the first due east (+x), counter-clockwise; z the centre's.
-std::vector<Spot> Ring(Spot center, float radius, unsigned count);
-struct Candidate
-{
-    Spot at;
-    bool reachable = false;
-};
+using Dungeon::Candidate;
+using Dungeon::Ring;
+using Dungeon::Spot;
 struct Watcher
 {
     Spot at;
@@ -97,18 +69,10 @@ std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, st
                                     float margin = PullMargin);
 
 // S3: after the kill the fixture leaves every pool a creature's persistent area aura left (Beauty's puppies' Lava
-// Drool), so G9 counts what the kill left on a player standing in no live hazard: a pool puts its aura back on whoever
-// stands in it. The exit is the first candidate reachable (ground and line of sight, as the runtime finds) at least
-// each pool's radius plus the margin from its centre, across the ground, height aside. The runtime's first candidate
-// is the fixture's own spot, so a fixture clear of every pool stays. None leaves no reading (no_pool_exit).
-struct Pool
-{
-    Spot at;
-    float radius = 0.0f;
-};
-inline constexpr float PoolMargin = 5.0f;
-std::optional<std::size_t> ExitSpot(std::vector<Candidate> const& candidates, std::vector<Pool> const& pools,
-                                    float margin = PoolMargin);
+// Drool), so G9 counts what the kill left on a player standing in no live hazard (DojoDungeon.h's ExitSpot).
+using Dungeon::ExitSpot;
+using Dungeon::Pool;
+using Dungeon::PoolMargin;
 
 // C8: the pulls the puppy answered, and whether Beauty stayed out at every look from the first pull on.
 class PuppyWatch
@@ -142,14 +106,9 @@ std::string_view HomeFailure(bool inFight, bool evading);
 // S4: a pull once Lucky answered it or the wait ran out. The line needs both pulls answered (puppy_pull1_unanswered,
 // puppy_pull2_unanswered).
 std::string_view PuppyPullFailure(uint32_t pull, bool answered);
-// S3: the kill's tick, read just before the kill.
-struct KillMoment
-{
-    bool bossInFight = false;       // alive, engaged and not evading
-    std::vector<uint32_t> missing;  // the boss's PlayerAuras the fixture lacks
-    bool charmed = false;           // recorded only: 75732 charms him by design, and the line stands
-};
-std::string_view KillFailure(KillMoment const& moment);  // boss_left_before_kill, aura_not_landed
+// S3: the kill's tick, read just before the kill, shared with Throne of the Tides (DojoDungeon.h).
+using Dungeon::KillFailure;
+using Dungeon::KillMoment;
 }  // namespace Dojo::BrcStim
 
 #endif

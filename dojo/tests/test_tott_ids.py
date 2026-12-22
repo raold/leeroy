@@ -16,6 +16,7 @@ POLICY = REPO / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyTottPolicy.h"
 STRATEGY = REPO / "patches" / "mod-playerbots"
 INSTANCE = SCRIPTS / "Instance.cpp"
 OBSERVER = REPO / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoTottObserver.cpp"
+STIM_LIB = REPO / "modules" / "mod-dojo" / "src" / "Lib" / "DojoTottStim.h"
 
 # Each Id constant: the file it comes from and the name it has there.
 SOURCES = {
@@ -139,6 +140,15 @@ class TottIdsTest(unittest.TestCase):
         self.assertEqual(re.findall(r"(\w+)=\{\}", formats[0]), list(tott.AGONY))
         line = formats[0].replace("{}", "1766")
         self.assertEqual(tott._rows([line], "tott_agony_interrupted", tott.AGONY), [{"spell": 1766}])
+
+    def test_the_elevator_s_top_floor_is_r13_s(self):
+        """S6 counts a member up by R13's own floor gap, so a member the strategy still sends up is not counted as
+        arrived, and one it would leave is not counted as below."""
+        ours = re.findall(r"inline constexpr float FloorGapYards = ([\d.]+)f;", STIM_LIB.read_text(encoding="utf-8"))
+        r13 = re.findall(r"^\+constexpr float FLOOR_GAP = ([\d.]+)f;", source_text("0094"), re.M)
+        self.assertEqual(len(ours), 1, "one FloorGapYards in DojoTottStim.h")
+        self.assertEqual(len(r13), 1, "one FLOOR_GAP in patch 0094")
+        self.assertEqual(float(ours[0]), float(r13[0]))
 
     def test_the_flat_spells_are_the_judge_s(self):
         self.assertEqual(lib_flat_spells(), tott.FLAT_SPELLS)

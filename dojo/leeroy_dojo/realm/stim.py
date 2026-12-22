@@ -1,0 +1,264 @@
+"""The dungeon gates' in-world stimuli on a stopped dojo realm: one runner for each dungeon's table (brc_stim's
+Blackrock Caverns, tott_stim's Throne of the Tides).
+
+A dungeon's native stimulus (`dojo <key>`, in modules/mod-dojo/src/Runtime/) runs each stimulus with the human fixture
+alone in a fresh normal instance of the dungeon's map, mod-leeroy off (the dungeons' scripts are registered whatever its
+switch says). The table's sessions run in order, the worldserver restarted between them: a stimulus whose argument is
+PREPARED goes back into the instance the session before's last stimulus left the fixture saved in. Before each boot the
+live realm must read 0 players (presence.owner_offline), and each session's native logs are kept in their own directory
+before the next boot overwrites them. The gates are judged from the stimuli's lines, and the report is always
+written."""
+
+import hashlib
+import json
+import re
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable
+
+from . import conf, mysql, offline, presence, raids, world
+from .found_run import POLL_S, SWITCH_ON, polls
+from .layout import LayoutError, read_conf
+from .ra import RaError
+
+LEEROY = "modules/mod_leeroy.conf"
+ABORT_WAIT_S = 60
+PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
+
+
+@dataclass(frozen=True)
+class CorePin:
+    """A span of the dojo realm's core source that a native stimulus copies, pinned by its digest: comments and spacing
+    aside, any change to it refuses the run, so the copy is read again before it can drift from the core."""
+    path: str  # under the core's root
+    start: str  # the span's first text
+    end: str  # the text after it, which ends it
+    sha256: str  # of the span with its comments gone and its whitespace collapsed
+    why: str  # what copies it, for the refusal
+
+
+def normalized(code):
+    code = re.sub(r"/\*.*?\*/", " ", code, flags=re.S)
+    code = re.sub(r"//[^\n]*", " ", code)
+    return " ".join(code.split())
+
+
+def core_pin_refusal(core, pin):
+    """Why the core at `core` no longer matches `pin`, or None."""
+    try:
+        text = (Path(core) / pin.path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"the dojo core has no {pin.path}; {pin.why}"
+    begin = text.find(pin.start)
+    end = text.find(pin.end, begin) if begin >= 0 else -1
+    if end < 0:
+        return f"{pin.path} no longer holds the span pinned for {pin.why}"
+    digest = hashlib.sha256(normalized(text[begin:end]).encode("utf-8")).hexdigest()
+    if digest != pin.sha256:
+        return (f"{pin.path} changed in the span pinned for {pin.why} (sha256 {digest[:12]}, pinned "
+                f"{pin.sha256[:12]}): read it again and re-pin it")
+    return None
+
+
+@dataclass(frozen=True)
+class Dungeon:
+    key: str  # the native command (`dojo <key>`), its status rows (`dojo-<key> `) and its tokens (`<key>-...`)
+    label: str  # in messages: "the <label> stimuli"
+    sessions: tuple  # each boot's stimuli, (name, arg) in order
+    session_names: tuple  # each boot's directory for its native logs
+    gates: tuple  # the gates the report keeps, in order
+    judge: Callable  # stimulus_gates(lines by stimulus name) -> gates
+    scope: str
+    overlay: str  # the rules overlay that turns mod-leeroy on, which the stimuli refuse
+    deadline_s: int  # one stimulus, start to cleanup proved: the native's own deadline, then the far teleport home
+    core_pins: tuple = ()  # CorePin: the core spans its native stimulus copies, checked before anything else
+
+
+def parse_status(reply, d):
+    prefix = f"dojo-{d.key} "
+    rows = [line.removeprefix(prefix) for line in reply.splitlines() if line.startswith(prefix)]
+    if len(rows) != 1:
+        raise world.WorldError(f"native {d.key} status missing or ambiguous")
+    return json.loads(rows[0])
+
+
+def await_abort(client, token, case, d):
+    """After `dojo <key> abort`: the stimulus's cleanup, up to ABORT_WAIT_S. True once it is done clean."""
+    deadline = time.monotonic() + ABORT_WAIT_S
+    for _ in range(polls(ABORT_WAIT_S)):
+        observed = parse_status(client.command(f"dojo {d.key} status"), d)
+        if observed.get("token") != token:
+            return False
+        case["observation"] = observed
+        if observed.get("state") in ("done", "cleanup_failed"):
+            return observed.get("state") == "done" and observed.get("cleanup") is True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(POLL_S)
+    return False
+
+
+def abort_past_deadline(client, label, token, case, d):
+    client.command(f"dojo {d.key} abort")
+    if not await_abort(client, token, case, d):
+        raise world.WorldError(f"{label}: the stimulus ran past its deadline, and its cleanup did not end clean "
+                               f"within {ABORT_WAIT_S} s")
+    raise world.WorldError(f"{label}: the stimulus ran past its deadline")
+
+
+def run_stimulus(client, name, arg, out, cases, log, d):
+    """One `dojo <key>` stimulus to its end. A refused start, a lost token, a deadline or an unproved cleanup raise: the
+    fixture is then not known to be clean for the next one. A failure inside the stimulus (no line) does not."""
+    label = name + (f"-{arg}" if arg is not None else "")
+    token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
+    case = dict(name=name, arg=arg, token=token, observation=None)
+    cases.append(case)
+    reply = client.command(f"dojo {d.key} start {name} {token}" + (f" {arg}" if arg is not None else ""))
+    if f"dojo {d.key}: started" not in reply:
+        case["refused"] = reply.strip()
+        raise world.WorldError(f"{label}: the stimulus was refused: {reply.strip()}")
+    deadline = time.monotonic() + d.deadline_s
+    observed = {}
+    with (out / f"{label}.jsonl").open("w", encoding="utf-8") as trace:
+        for _ in range(polls(d.deadline_s)):
+            observed = parse_status(client.command(f"dojo {d.key} status"), d)
+            trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
+            trace.flush()
+            if observed.get("token") != token:
+                raise world.WorldError(f"{label}: the stimulus's token changed")
+            case["observation"] = observed
+            if observed.get("state") in ("done", "cleanup_failed"):
+                break
+            if time.monotonic() >= deadline:
+                abort_past_deadline(client, label, token, case, d)
+            time.sleep(POLL_S)
+        else:
+            abort_past_deadline(client, label, token, case, d)
+    if observed.get("state") != "done" or observed.get("cleanup") is not True:
+        raise world.WorldError(f"{label}: the stimulus's cleanup is unproved ({observed.get('failure')})")
+    log(f"{d.key} {label}: {observed.get('failure') or 'done'}")
+    return case
+
+
+def prepared_instance(case):
+    """The instance a session's last stimulus left the fixture saved in. One that failed reports the instance it
+    entered, but its cleanup unbound the fixture from it."""
+    observed = case.get("observation") or {}
+    if observed.get("failure"):
+        raise world.WorldError(f"{case['name']} failed ({observed['failure']}): no instance to restart into")
+    instance = (observed.get("facts") or {}).get("instance")
+    if type(instance) is not int or instance <= 0:
+        raise world.WorldError(f"{case['name']}: no instance to restart into")
+    return instance
+
+
+def stimuli_of(cases):
+    """Each stimulus's lines by name, as the judge reads them."""
+    out = {}
+    for c in cases:
+        out.setdefault(c["name"], []).extend((c.get("observation") or {}).get("lines") or [])
+    return out
+
+
+def passed(report, d):
+    cases = report["stimuli"]
+    clean = len(cases) == sum(len(s) for s in d.sessions) and all(
+        (c.get("observation") or {}).get("cleanup") is True and not (c.get("observation") or {}).get("failure")
+        for c in cases)
+    return (clean and [g["name"] for g in report["gates"]] == list(d.gates)
+            and all(g["verdict"] == "pass" for g in report["gates"]) and report["stopped"]
+            and not any(k in report for k in ("error", "verdict_error", "logs_error", "shutdown_error")))
+
+
+def leeroy_refusal(layout, d):
+    """Why mod-leeroy may be on: the stimuli run the human fixture alone, with none of mod-leeroy's own rules."""
+    if getattr(layout, "rules_overlay", None) == d.overlay:
+        return f"the {d.overlay} overlay turns mod-leeroy on; the {d.label} stimuli run without it"
+    path = layout.configs / LEEROY
+    settings = read_conf(path) if path.is_file() else {}
+    if settings.get("Leeroy.Enable", "1").lower() in SWITCH_ON:
+        return f"{LEEROY} leaves mod-leeroy on; the {d.label} stimuli run with Leeroy.Enable = 0"
+    return None
+
+
+def owner_offline(layout, log, d):
+    """Each boot of the dojo's realm waits for a live realm with nobody on it, as the A/B wrappers' do."""
+    if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
+        raise world.WorldError(f"the live realm stops the {d.label} stimuli before a boot: {stopped}")
+
+
+def run(layout, d, log=print):
+    why = leeroy_refusal(layout, d)
+    if why:
+        raise LayoutError(why)
+    for pin in d.core_pins:
+        if why := core_pin_refusal(layout.roots["core"], pin):
+            raise LayoutError(why)
+    if world.running(layout):
+        raise world.WorldError(f"the {d.label} stimuli require a stopped dedicated dojo realm")
+    configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
+    if not configured.get("offline_acceptance"):
+        raise LayoutError(f"the {d.label} stimuli require the OfflineAcceptance build (its human fixture)")
+    owner_offline(layout, log, d)
+    preflight = world.preflight(layout)
+    mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
+    source = raids.provenance(layout)
+    offline._fixture_accounts(layout, log)
+    out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])
+    out.mkdir(parents=True, exist_ok=False)
+    report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, preflight=preflight,
+                  overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
+                  native_logs={}, scope=d.scope)
+    booted = []  # (session, boot time) of each boot whose native logs are not kept yet
+
+    def boot(session):
+        booted.append((session, time.time()))
+        world.start(layout, log=log)
+
+    def keep_logs():
+        # A worldserver rewrites Server.log when it boots: each session's logs go to their own directory first.
+        while booted:
+            session, started_at = booted.pop(0)
+            (out / session).mkdir(exist_ok=True)
+            report["native_logs"][session] = offline.retain_runtime_logs(layout, out / session, started_at)
+
+    try:
+        prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
+        report["fixture"] = prepared
+        case = None
+        for index, (session, stimuli) in enumerate(zip(d.session_names, d.sessions)):
+            instance = None
+            if index:
+                instance = prepared_instance(case)
+                world.stop(layout, log=log)
+                keep_logs()
+                owner_offline(layout, log, d)
+            boot(session)
+            with world.ra(layout) as client:
+                for name, arg in stimuli:
+                    case = run_stimulus(client, name, instance if arg == PREPARED else arg, out, report["stimuli"],
+                                        log, d)
+    except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
+        report["error"] = str(error)
+    finally:
+        try:
+            if world.running(layout):
+                world.stop(layout, log=log)
+            report["stopped"] = not world.running(layout)
+        except Exception as error:
+            report["shutdown_error"] = f"{type(error).__name__}: {error}"
+        if report["stopped"]:
+            try:
+                keep_logs()
+            except Exception as error:
+                report["logs_error"] = f"{type(error).__name__}: {error}"
+        try:
+            judged = d.judge(stimuli_of(report["stimuli"]))
+            report["gates"] = [asdict(g) for g in judged if g.name in d.gates]
+        except Exception as error:  # a malformed observation must never cost the receipt
+            report["verdict_error"] = f"{type(error).__name__}: {error}"
+        report["ok"] = passed(report, d)
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report

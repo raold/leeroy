@@ -8,3 +8,8 @@
 {"kind": "flat", "fields": {"spell": 76155, "amount": 2000}, "line": "dojo_tott_flat spell=76155 amount=2000"}
 {"kind": "flat", "fields": {"spell": 76155, "amount": -500}, "line": "dojo_tott_flat spell=76155 amount=-500"}
 {"kind": "xp", "fields": {"level": 81, "gained": 560000, "needed": 1704400}, "line": "dojo_tott_stim name=xp level=81 gained=560000 needed=1704400"}
+{"kind": "wipe", "fields": {"gossip_back_ms": 21000, "phase2": 1}, "line": "dojo_tott_stim name=wipe gossip_back_ms=21000 phase2=1"}
+{"kind": "restart", "fields": {"ulthok_summoned": 1, "engaged": 0}, "line": "dojo_tott_stim name=restart ulthok_summoned=1 engaged=0"}
+{"kind": "quickkill", "fields": {"boss": "ozumat", "kill_ms": 2050, "auras_left": 1}, "line": "dojo_tott_stim name=quickkill boss=ozumat kill_ms=2050 auras_left=1"}
+{"kind": "sentries", "fields": {"door4_open": 1, "corruptions": 0}, "line": "dojo_tott_stim name=sentries door4_open=1 corruptions=0"}
+{"kind": "elevator", "fields": {"members": 4, "reached": 3, "slowest_ms": 31000}, "line": "dojo_tott_stim name=elevator members=4 reached=3 slowest_ms=31000"}
