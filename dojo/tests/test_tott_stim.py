@@ -21,7 +21,7 @@ LINES = {
     "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1"],
     "sentries-prep": [],
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
-    **{f"quickkill {b}": [f"dojo_tott_stim name=quickkill boss={b} auras_left=0"] for b in tott.BOSSES},
+    **{f"quickkill {b}": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=4000 auras_left=0"] for b in tott.BOSSES},
 }
 FACTS = {"restart-prep": {"instance": DEFENSE}, "sentries-prep": {"instance": SENTRIES}}
 ORDER = ([["wipe"]] + [["quickkill", b] for b in tott.BOSSES] + [["elevator"], ["restart-prep"]] +
