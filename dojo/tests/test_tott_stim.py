@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import tott, tott_stim
+from leeroy_dojo.realm import stim, tott, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 
 DEFENSE, SENTRIES = 41, 42
@@ -27,6 +27,80 @@ FACTS = {"restart-prep": {"instance": DEFENSE}, "sentries-prep": {"instance": SE
 ORDER = ([["wipe"]] + [["quickkill", b] for b in tott.BOSSES] + [["elevator"], ["restart-prep"]] +
          [["restart", str(DEFENSE)], ["sentries-prep"], ["sentries", str(SENTRIES)]])
 SESSIONS = ["before-restarts", "defense-restart", "sentries-restart"]
+
+# AzerothCore (GPL-2.0), src/server/game/Server/WorldSession.cpp at 020e207d, lines 515-574: WorldSession::Update's
+# receive loop to the end of its in-world branch, whose two calls S6's native replay makes (DojoTottStimulus.cpp).
+RECEIVE_LOOP = """    while (m_Socket && _recvQueue.next(packet, updater))
+    {
+        _recvQueueCount.fetch_sub(1, std::memory_order_relaxed);
+        _recvQueueBytes.fetch_sub(packet->size(), std::memory_order_relaxed);
+
+        OpcodeClient opcode = static_cast<OpcodeClient>(packet->GetOpcode());
+        ClientOpcodeHandler const* opHandle = opcodeTable[opcode];
+
+        METRIC_DETAILED_TIMER("worldsession_update_opcode_time", METRIC_TAG("opcode", opHandle->Name));
+        LOG_DEBUG("network", "message id {} ({}) under READ", opcode, opHandle->Name);
+
+        WorldSession::DosProtection::Policy const evaluationPolicy = AntiDOS.EvaluateOpcode(*packet, currentTime);
+        switch (evaluationPolicy)
+        {
+            case WorldSession::DosProtection::Policy::Kick:
+            case WorldSession::DosProtection::Policy::Ban:
+                processedPackets = MAX_PROCESSED_PACKETS_IN_SAME_WORLDSESSION_UPDATE;
+                break;
+            case WorldSession::DosProtection::Policy::BlockingThrottle:
+                requeuePackets.push_back(packet);
+                deletePacket = false;
+                processedPackets = MAX_PROCESSED_PACKETS_IN_SAME_WORLDSESSION_UPDATE;
+                break;
+            default:
+                break;
+        }
+
+        if (evaluationPolicy == WorldSession::DosProtection::Policy::Process
+            || evaluationPolicy == WorldSession::DosProtection::Policy::Log)
+        {
+            try
+            {
+                switch (opHandle->Status)
+                {
+                case STATUS_LOGGEDIN:
+                    if (!_player)
+                    {
+                        // skip STATUS_LOGGEDIN opcode unexpected errors if player logout sometime ago - this can be network lag delayed packets
+                        //! If player didn't log out a while ago, it means packets are being sent while the server does not recognize
+                        //! the client to be in world yet. We will re-add the packets to the bottom of the queue and process them later.
+                        if (!m_playerRecentlyLogout)
+                        {
+                            //requeuePackets.push_back(packet);
+                            //deletePacket = false;
+
+                            LOG_DEBUG("network", "Delaying processing of message with status STATUS_LOGGEDIN: No players in the world for account id {}", GetAccountId());
+                        }
+                    }
+                    else if (_player->IsInWorld())
+                    {
+                        if (!sScriptMgr->CanPacketReceive(this, *packet))
+                            break;
+
+                        opHandle->Call(this, *packet);
+                        LogUnprocessedTail(packet);
+                    }
+
+                    // lag can cause STATUS_LOGGEDIN opcodes to arrive after the player started a transfer
+                    break;
+                case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:
+"""
+WORLD_SESSION = "src/server/game/Server/WorldSession.cpp"
+
+
+def write_core(root, loop=RECEIVE_LOOP):
+    """A core tree whose WorldSession.cpp holds `loop` inside WorldSession::Update."""
+    path = Path(root) / WORLD_SESSION
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("void WorldSession::Update(uint32 diff, PacketFilter& updater)\n{\n" + loop +
+                    "                    break;\n    }\n}\n", encoding="utf-8")
+    return path
 
 
 class FakeNative:
@@ -69,11 +143,13 @@ class RunTest(unittest.TestCase):
         root = Path(self.temp.name)
         for name in ("build", "data", "logs", "configs/modules", "source"):
             (root / name).mkdir(parents=True)
+        self.world_session = write_core(root / "core")
         (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
         self.leeroy = root / "configs/modules/mod_leeroy.conf"
         self.leeroy.write_text("Leeroy.Enable = 0\n", encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay=None, roots=dict(build=str(root / "build"),
-                                      source=str(root / "source")), configs=root / "configs", data=root / "data",
+                                      source=str(root / "source"), core=str(root / "core")),
+                                      configs=root / "configs", data=root / "data",
                                       logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
@@ -182,6 +258,16 @@ class RunTest(unittest.TestCase):
                     tott_stim.run(self.layout, log=lambda _: None)
                 self.assertEqual(self.calls, [])
 
+    def test_refused_before_any_change_when_the_cores_receive_loop_changed(self):
+        changed = RECEIVE_LOOP.replace("opHandle->Call(this, *packet);",
+                                       "sScriptMgr->OnPacketReceived(this, *packet);\nopHandle->Call(this, *packet);", 1)
+        write_core(Path(self.layout.roots["core"]), changed)
+        with self.assertRaises(LayoutError) as refused:
+            tott_stim.run(self.layout, log=lambda _: None)
+        self.assertIn(WORLD_SESSION, str(refused.exception))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.native.sent, [])
+
     def test_a_gate_that_fails_fails_the_run(self):
         late = LINES | {"elevator": ["dojo_tott_stim name=elevator members=4 reached=4 slowest_ms=31000"]}
         self.native = FakeNative(lines=late)
@@ -208,6 +294,55 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.verdicts(report)["C3-S4"], "no data")
         self.assertTrue(report["stopped"])
         self.assertEqual(list(report["native_logs"]), SESSIONS[:2])
+
+
+class ReceiveLoopPinTest(unittest.TestCase):
+    """S6 replays the receive loop's in-world calls on a socketless session (CanPacketReceive, then the opcode's
+    handler), skipping only its AntiDOS evaluation: the run reads the dojo realm's core and refuses a loop that
+    changed since 020e207d, so a step the core adds there shows up before the replay can miss it."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.core = Path(self.temp.name) / "core"
+
+    def refusal(self, loop):
+        write_core(self.core, loop)
+        return stim.core_pin_refusal(self.core, tott_stim.RECEIVE_LOOP)
+
+    def test_the_pin_matches_the_core_it_was_taken_from(self):
+        self.assertIsNone(self.refusal(RECEIVE_LOOP))
+        self.assertIn(tott_stim.RECEIVE_LOOP, tott_stim.DUNGEON.core_pins)
+        self.assertEqual(tott_stim.RECEIVE_LOOP.path, WORLD_SESSION)
+
+    def test_comments_and_spacing_change_nothing(self):
+        respaced = "\n".join("  " + line.strip() + "  // here" if "opHandle->Call" in line else line.strip()
+                             for line in RECEIVE_LOOP.splitlines()) + "\n"
+        self.assertIsNone(self.refusal("/* the loop */\n" + respaced))
+
+    def test_a_step_added_removed_or_moved_refuses(self):
+        cases = {
+            "added": RECEIVE_LOOP.replace("opHandle->Call(this, *packet);",
+                                          "sScriptMgr->OnPacketReceived(this, *packet); opHandle->Call(this, *packet);", 1),
+            "removed": RECEIVE_LOOP.replace("AntiDOS.EvaluateOpcode(*packet, currentTime)",
+                                            "WorldSession::DosProtection::Policy::Process", 1),
+            "moved": RECEIVE_LOOP.replace("if (!sScriptMgr->CanPacketReceive(this, *packet))\n                            break;\n\n"
+                                          "                        opHandle->Call(this, *packet);",
+                                          "opHandle->Call(this, *packet);\n"
+                                          "                        if (!sScriptMgr->CanPacketReceive(this, *packet))\n"
+                                          "                            break;", 1),
+        }
+        for name, loop in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(loop, RECEIVE_LOOP)
+                why = self.refusal(loop)
+                self.assertIsNotNone(why)
+                self.assertIn(WORLD_SESSION, why)
+
+    def test_a_missing_file_or_loop_refuses(self):
+        self.assertIn(WORLD_SESSION, stim.core_pin_refusal(self.core, tott_stim.RECEIVE_LOOP))
+        self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("while (m_Socket", "while (m_socket", 1)))
+        self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:", "", 1)))
 
 
 class CliTest(unittest.TestCase):
