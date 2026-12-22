@@ -4,6 +4,7 @@ then S2's restart and the sentries' prep; then S4's look at door 4. G8, G9, G11 
 lines."""
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,6 +93,8 @@ RECEIVE_LOOP = """    while (m_Socket && _recvQueue.next(packet, updater))
                 case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:
 """
 WORLD_SESSION = "src/server/game/Server/WorldSession.cpp"
+RUNTIME = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Runtime"
+NATIVE = RUNTIME / "DojoTottStimulus.cpp"
 
 
 def write_core(root, loop=RECEIVE_LOOP):
@@ -343,6 +346,47 @@ class ReceiveLoopPinTest(unittest.TestCase):
         self.assertIn(WORLD_SESSION, stim.core_pin_refusal(self.core, tott_stim.RECEIVE_LOOP))
         self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("while (m_Socket", "while (m_socket", 1)))
         self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:", "", 1)))
+
+
+
+class NativeStimulusTest(unittest.TestCase):
+    """`dojo tott` itself (DojoTottStimulus.cpp), which CI compiles only in its disabled build: the replay makes the
+    receive loop's two in-world calls in the loop's order, the loader runs the stimulus, it answers the runner in the
+    runner's words, and S6's receipt names what the stimulus changed to replay a client's packet."""
+
+    def native(self):
+        self.assertTrue(NATIVE.exists(), "DojoTottStimulus.cpp")
+        return NATIVE.read_text(encoding="utf-8")
+
+    def test_the_replay_makes_the_loop_s_in_world_calls_in_its_order(self):
+        text = self.native()
+        found = re.search(r"^std::string Replay\(Player\* \w+, WorldPacket& \w+\)\n\{\n(.*?)^\}$", text, re.M | re.S)
+        self.assertIsNotNone(found, "one Replay(player, packet) in DojoTottStimulus.cpp")
+        body = found.group(1)
+        self.assertIn("STATUS_LOGGEDIN", body)
+        self.assertIn("IsInWorld()", body)
+        self.assertLess(body.index("sScriptMgr->CanPacketReceive("), body.index("->Call("))
+        comment = text[:found.start()].rsplit("\n\n", 1)[-1]
+        for word in ("WorldSession.cpp:515-609", "020e207d", "AntiDOS"):
+            self.assertIn(word, comment)
+
+    def test_the_loader_runs_it_and_it_answers_the_runner_s_words(self):
+        loader = (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8")
+        self.assertIn('#include "DojoTottStimulus.h"', loader)
+        self.assertIn("AddSC_dojo_tott_stimulus();", loader)
+        text = self.native()
+        self.assertEqual(text.count("void AddSC_dojo_tott_stimulus()"), 3)  # the stimulus, and the disabled builds'
+        for word in ('{ "tott", commands }', '"dojo tott: "', '"dojo-tott "', '{ "kind", "dojo-tott" }'):
+            self.assertIn(word, text)
+
+    def test_s6_s_receipt_names_what_the_replay_changed(self):
+        """The socketless fixture gets the PlayerbotMgr a socketed login gets (Playerbots.cpp:159), only under a
+        config that makes it no bot and logs no bots in with it, and the mgr is proved gone after its logout."""
+        text = self.native()
+        self.assertRegex(text, r"PlayerbotsMgr::instance\(\)\.AddPlayerbotData\(\w+, false\)")
+        for word in ("fixture_playerbot_mgr_added", "antidos_skipped", "fixture_playerbot_mgr_unsafe",
+                     "fixture_playerbot_mgr_gone", "Playerbots.cpp:159"):
+            self.assertIn(word, text)
 
 
 class CliTest(unittest.TestCase):
