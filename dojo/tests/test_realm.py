@@ -18,6 +18,9 @@ from leeroy_dojo.realm.ra import RaClient, RaError
 
 REPO = Path(__file__).resolve().parents[2]
 RULES = REPO / "scripts" / "dojo" / "training-rules.json"
+GATE_LOGGING = {"Appender.Errors": "2,3,0,Errors.log,w", "Logger.root": "3,Console Server Errors",
+                "Logger.server": "4,Console Server Errors", "Logger.mmaps": "4,Server Errors",
+                "Logger.module": "4,Console Server Errors", "Logger.spells.scripts": "3,Console Errors"}
 LIVE_PW = "livepw-4q8z"
 
 
@@ -313,17 +316,34 @@ class RulesTest(unittest.TestCase):
             changed |= set(b.ordinary) - set(after.ordinary)
             self.assertEqual(changed, {"MaxPlayerLevel"} if name == "worldserver.conf" else set(), name)
 
-    def test_the_dungeon_gate_overlay_lifts_the_cap_and_opens_only_the_add_class_pool(self):
+    def test_the_dungeon_gate_overlay_writes_g1_s_warnings_where_the_sets_runner_reads_them(self):
+        """PM ruling 2026-12-22 (brc-dojo-gate 2c): G1 reads "error or warning lines", and the sets runner takes them
+        from Errors.log. Every logger a load message naming a dungeon's map, rows or scripts can come from (root, which
+        maps, entities, spells and scripts fall to; server.loading; mmaps; module; spells.scripts) reaches the Errors
+        appender at warning level or more, and the appender keeps warnings. sql.sql stays as live has it (errors only),
+        so SQL warnings are invisible on both sides."""
+        world = conf.load_rules(RULES, "dungeon-gate")["worldserver.conf"].training
+        appender = world["Appender.Errors"].split(",")
+        self.assertEqual((appender[0], appender[1], appender[3]), ("2", "3", "Errors.log"))
+        for logger in ("Logger.root", "Logger.server", "Logger.mmaps", "Logger.module", "Logger.spells.scripts"):
+            level, routes = world[logger].split(",", 1)
+            self.assertGreaterEqual(int(level), 3, logger)
+            self.assertIn("Errors", routes.split(), logger)
+        self.assertNotIn("Logger.sql.sql", world)
+
+    def test_the_dungeon_gate_overlay_changes_only_the_cap_the_pool_and_g1_s_logging(self):
         """brc-dojo-gate D1, D3 and 2c (2026-12-22), shared with Throne of the Tides' gate: the sets run `.dc test plan`
-        at live's cap 90, and dungeon-clear draws each party from playerbots' add-class pool, so the pool is the only
-        other change. It names no mod_leeroy.conf, so mod-leeroy stays off and both dungeons' stimuli (`realm brc-stim`,
-        `realm tott-stim`) run under the same overlay."""
+        at live's cap 90, dungeon-clear draws each party from playerbots' add-class pool, and G1's warnings go to
+        Errors.log; nothing else changes. It names no mod_leeroy.conf, so mod-leeroy stays off and both dungeons'
+        stimuli (`realm brc-stim`, `realm tott-stim`) run under the same overlay."""
         base = conf.load_rules(RULES)
         gate = conf.load_rules(RULES, "dungeon-gate")
         self.assertEqual(gate["worldserver.conf"].training["MaxPlayerLevel"], "90")
         self.assertEqual(base["modules/playerbots.conf"].training["Playerbots.AddClassAccountPoolSize"], "0")
         self.assertEqual(gate["modules/playerbots.conf"].training["Playerbots.AddClassAccountPoolSize"], "20")
-        expected = {"worldserver.conf": {"MaxPlayerLevel"},
+        world = gate["worldserver.conf"].training
+        self.assertEqual({k: world[k] for k in GATE_LOGGING}, GATE_LOGGING)
+        expected = {"worldserver.conf": {"MaxPlayerLevel", *GATE_LOGGING},
                     "modules/playerbots.conf": {"Playerbots.AddClassAccountPoolSize"}}
         for name in base:
             b, after = base[name], gate[name]
