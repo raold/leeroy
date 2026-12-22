@@ -6,6 +6,7 @@
 #include "DojoPoisonGeometry.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
+#include "Guild/HazardJob.h"
 #include "Guild/RaidAssembly.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AccountMgr.h"
@@ -27,6 +28,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -38,11 +40,13 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "UnitScript.h"
+#include "WaypointMgr.h"
 #include "WorldScript.h"
 #include <algorithm>
 #include <array>
 #include <map>
 #include <cmath>
+#include <list>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -114,9 +118,10 @@ constexpr float LegArrivalYards = 2.f;
 // `lead-cross`: the hazard filter's moving leg under the owner's own lead. On 2026-12-19 his party stood at the hall's
 // ledge while the slimes walked: the spot pickers had clamped the bots onto it, and the filter held each bot on its
 // spot because the navmesh cut every straight leg toward him. No clear: the members take his addN habits (as
-// `follow`) and wait on the clear's way out of the hall while the setup kills Patchwerk. Then he is set down across the
-// trench (DojoPoisonGeometry.h, LedgeOwner) and each member where the core's own clamp from its start (LedgeStarts)
-// toward him stops, against the trench's ledge. He is made unattackable for the case, so no slime blows up on him: the
+// `follow`) and wait on the clear's way out of the hall while the setup kills Patchwerk, and on for the lanes: once a
+// slime walks lane 1 where the moving leg reaches the clamps (DojoPoisonGeometry.h, LedgeSlimeDue), he is set down
+// across the trench (LedgeOwner) and each member where the core's own clamp from its start (LedgeStarts) toward him
+// stops, against the trench's ledge. He is made unattackable for the case, so no slime blows up on him: the
 // real player dodges his own, and his party is what is judged. The lead begins on the first tick every member stands on
 // its clamp: he stands LeadStandMs, then walks to his stop (MovePoint, as `follow`; a path cut short is walked on from
 // where it ended, LeadMoveTries walks in all). The case records:
@@ -126,8 +131,16 @@ constexpr float LegArrivalYards = 2.f;
 // - when each member first came within LeadNearYards of him after his stop.
 // It ends LeadNearEndMs after every living member is near him, or LeadAfterStopMs after his stop.
 constexpr uint32 LeadDeadlineMs = 90000, LeadAfterStopMs = 20000, LeadNearEndMs = 3000;
-// Each member's track of the lead, for reading what moves or holds it: one sample a second for its first 15 s.
-constexpr uint32 LeadTrackMs = 15000, LeadTrackEveryMs = 1000;
+// Each member's track of the lead, for reading what moves or holds it: one sample a second for the whole lead.
+constexpr uint32 LeadTrackMs = 110000, LeadTrackEveryMs = 1000;
+static_assert(LeadTrackMs >= LeadDeadlineMs + LeadAfterStopMs);
+// Each sample's nearest living slime within LeadSlimeYards (Observe's reach) and the living slimes within the moving
+// leg's reach (kHazardMovingNearYards), in the plane.
+constexpr float LeadSlimeYards = 70.f, LeadSlimeNearYards = 20.f;
+// The wait for the lanes before the party is set down, and how far round him it looks for their slimes from the clear's
+// way out (lane 1's walk lies 78 to 100 yards off).
+constexpr uint32 LeadSlimeWaitMs = 45000;
+constexpr float LeadSlimeSearchYards = 110.f;
 constexpr uint32 LeadMoveTries = 3, LeadMoveGraceMs = 1000;
 constexpr float LeadStillYards = 0.05f; // a member with no spline that moved less than this in a tick did not move
 constexpr float LedgeClampYards = 1.5f; // a member stands on its clamp within this
@@ -139,6 +152,12 @@ public:
     explicit DummyAttack(PlayerbotAI* ai) : AttackAction(ai, "dojo dummy attack") { }
     bool Begin(Unit* target) { return Attack(target); }
 };
+
+// A position or distance in the lead's track, to a tenth of a yard.
+double Tenth(float value)
+{
+    return std::round(double(value) * 10.0) / 10.0;
+}
 
 struct Death
 {
@@ -273,7 +292,7 @@ struct Trial
     // clamp, against the ledge then, its holds, where it stood last tick, where its hold under way and its longest
     // began, when it came near him after his stop (ms after it, -1: never), and how long, in the lead, stock follow
     // wanted it on while the navmesh cut short the leg toward its follow spot.
-    bool leadSetOut = false;
+    bool leadSetOut = false, leadEnded = false;
     int32 leadStopMs = -1, leadWalkMs = -1;
     std::array<std::array<float, 3>, Names.size()> ledgeClamp{};
     uint32 leadMoves = 0, leadMoveMs = 0, ledgeMembers = 0;
@@ -282,9 +301,32 @@ struct Trial
     std::array<std::array<float, 2>, Names.size()> leadLast{}, leadRunFrom{}, leadHoldAt{};
     std::array<int32, Names.size()> leadNear{};
     std::array<uint32, Names.size()> leadCutMs{};
+    // Each member's combat time in the lead and when it first was in combat (observe ms, -1: never), and each creature
+    // a member was in combat with: its entry, its spawn id (the world database's guid; 0 for a summon) and when a member
+    // first was. A fight in the lead is the verdict's `lead_combat`, never a hold.
+    struct LeadFought
+    {
+        uint32 entry = 0;
+        ObjectGuid::LowType spawnId = 0;
+        uint32 firstMs = 0;
+    };
+    std::array<uint32, Names.size()> leadCombatMs{};
+    std::array<int32, Names.size()> leadCombatFrom{};
+    std::map<ObjectGuid, LeadFought> leadFought;
+    // The lead route's clear at set-down (ClearLeadRoute): his own path from his stand to his stop, its path type (-1:
+    // none yet), the instance's spawn mode, every creature it killed (entry, spawn id, spawn mask) and any found alive in
+    // the band when the lead was to begin (LeadRouteDead).
+    std::vector<Dojo::Poison::PlanePoint> leadRoute;
+    int32 leadRouteType = -1, leadRouteSpawnMode = -1;
+    json leadRouteCleared = json::array(), leadRouteLive = json::array();
     // Each member's track (LeadTrackMs) and when its next sample is due (observe ms).
     std::array<json, Names.size()> leadTrack{};
     uint32 leadTrackNextMs = 0;
+    // The wait for the lanes: when it set the party down (its phase's ms, -1: never), the slime's yards down lane 1
+    // then (-1: none), and the most living slimes it saw at once.
+    int32 leadSlimeWaitMs = -1;
+    float leadSlimeAlong = -1.f;
+    uint32 leadSlimesSeen = 0;
 
     Player* Actor(std::size_t i) const
     {
@@ -296,7 +338,11 @@ struct Trial
         auto found = std::find(actors.begin(), actors.end(), guid);
         return found == actors.end() ? -1 : int(found - actors.begin());
     }
-    void Phase(std::string const& next) { state = next; phaseMs = 0; }
+    void Phase(std::string const& next)
+    {
+        if (leadSetOut && !leadEnded && next == "cleanup") { leadEnded = true; LeadMark("end"); }
+        state = next; phaseMs = 0;
+    }
     void Fail(std::string const& why) { if (failure.empty()) failure = why; Phase("cleanup"); }
 
     std::string Start(std::string const& id, std::string const& how)
@@ -343,10 +389,14 @@ struct Trial
         legSpline = {}; legIndex = {}; followStarts = {}; followMoved = {}; followStill = {}; followArrived = {};
         followMoving = {}; followLost = {};
         walkTicks = walkCombatTicks = 0;
-        leadSetOut = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0; ledgeAt = {};
-        ledgeClamp = {}; leadHolds = {};
+        leadSetOut = false; leadEnded = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0;
+        ledgeAt = {}; ledgeClamp = {}; leadHolds = {};
         leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
+        leadCombatMs = {}; leadCombatFrom.fill(-1); leadFought.clear();
+        leadRoute.clear(); leadRouteType = leadRouteSpawnMode = -1;
+        leadRouteCleared = json::array(); leadRouteLive = json::array();
         leadTrack.fill(json::array()); leadTrackNextMs = 0;
+        leadSlimeWaitMs = -1; leadSlimeAlong = -1.f; leadSlimesSeen = 0;
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -476,12 +526,7 @@ struct Trial
             }
             if (phaseMs < 3000) return;  // let the grid, the hall's slimes and the members' own AI settle
             // A bot that fell a few yards in or buffed itself below Smart Rest's triggers would latch the party at once.
-            for (std::size_t i = 0; i < actors.size(); ++i)
-                if (auto* p = Actor(i))
-                {
-                    p->SetFullHealth();
-                    if (p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
-                }
+            TopUp();
             if (scenario == "clouds")
             {
                 // No clear: the party fights the dummy where it stands, under its owner.
@@ -501,9 +546,9 @@ struct Trial
             }
             if (scenario == "lead-cross")
             {
-                // No clear: with Patchwerk dead, he is set down across the trench and the party against its ledge.
-                if (!PlaceLedge(human)) return;
-                Phase("ledge");
+                // No clear: with Patchwerk dead, the party waits for the lanes where it stands; then he is set down
+                // across the trench and the party against its ledge.
+                Phase("stream");
                 return;
             }
             DungeonClear(human, true);
@@ -528,6 +573,33 @@ struct Trial
             ready = true; acted = true; observeMs = 0;
             Phase("observe");
         }
+        else if (state == "stream")
+        {
+            // The lead waits for the lanes (DojoPoisonGeometry.h, LedgeSlimeDue): the party stays on the clear's way
+            // out until a living slime walks lane 1 where the moving leg reaches the clamps, is topped up again as the
+            // setup left it, and is set down. None within LeadSlimeWaitMs fails the run, with the most slimes it saw.
+            if (phaseMs >= LeadSlimeWaitMs) { Fail("lead_slime_not_seen"); return; }
+            if (!human || human->IsBeingTeleported()) return;
+            std::list<Creature*> slimes;
+            human->GetCreatureListWithEntryInGrid(slimes, LivingPoison, LeadSlimeSearchYards);
+            uint32 alive = 0;
+            Creature* due = nullptr;
+            for (Creature* slime : slimes)
+                if (slime && slime->IsAlive())
+                {
+                    ++alive;
+                    if (!due && Dojo::Poison::LedgeSlimeDue(slime->GetPositionX(), slime->GetPositionY()))
+                        due = slime;
+                }
+            leadSlimesSeen = std::max(leadSlimesSeen, alive);
+            if (!due) return;
+            leadSlimeWaitMs = int32(phaseMs);
+            leadSlimeAlong = Dojo::Poison::LaneAt(due->GetPositionX(), due->GetPositionY(), 0).along;
+            TopUp();
+            if (!ClearLeadRoute(human)) return;
+            if (!PlaceLedge(human)) return;
+            Phase("ledge");
+        }
         else if (state == "ledge")
         {
             // The lead begins on the first tick he stands across the trench and every member on its clamp, alive: with
@@ -543,6 +615,7 @@ struct Trial
                     || p->GetExactDist2d(ledgeClamp[i][0], ledgeClamp[i][1]) > LedgeClampYards)
                     return;
             }
+            if (!LeadRouteDead(human)) return;
             ready = true; acted = true; observeMs = 0;
             LeadBegin();
             Phase("observe");
@@ -1035,6 +1108,17 @@ struct Trial
         legStartMs = observeMs;
     }
 
+    // Every member at full health and mana.
+    void TopUp()
+    {
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            if (auto* p = Actor(i))
+            {
+                p->SetFullHealth();
+                if (p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
+            }
+    }
+
     // The lead-cross case: he stands across the trench, unattackable, and each member where the core's own clamp from
     // its start toward him stops (Map::CheckCollisionAndGetValidCoords, as live's spot pickers clamped them), facing
     // him. False, with the run failed, when a member is off his map, a clamp fails, or one lands out of the lanes' rule.
@@ -1061,6 +1145,86 @@ struct Trial
             p->NearTeleportTo(x, y, z, Position::NormalizeOrientation(std::atan2(LedgeOwner.y - y, LedgeOwner.x - x)));
         }
         return true;
+    }
+
+    // Where a creature stands, where it spawned and every waypoint of its path, in the plane: a patrol is in the lead's
+    // band if its walk ever brings it there.
+    static std::vector<Dojo::Poison::PlanePoint> CreaturePlaces(Creature* c)
+    {
+        std::vector<Dojo::Poison::PlanePoint> places{{c->GetPositionX(), c->GetPositionY()}};
+        if (CreatureData const* data = sObjectMgr->GetCreatureData(c->GetSpawnId()))
+            places.push_back({data->posX, data->posY});
+        if (uint32 const pathId = c->GetWaypointPath())
+            if (WaypointPath const* path = sWaypointMgr->GetPath(pathId))
+                for (WaypointNode const& node : path->Nodes)
+                    places.push_back({node.X, node.Y});
+        return places;
+    }
+
+    // Trash for the lead's route: alive, hostile to players and selectable, no pet, totem or trigger (the hall's
+    // spawner of the slimes is not selectable), never a boss or a slime (DojoPoisonGeometry.h, KillableOnRoute).
+    static bool RouteTrash(Creature* c)
+    {
+        return c && c->IsAlive() && !c->IsPet() && !c->IsTotem() && !c->IsTrigger()
+            && !c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && c->IsHostileToPlayers()
+            && Dojo::Poison::KillableOnRoute(c->GetEntry(), c->IsDungeonBoss());
+    }
+
+    // At set-down, before the party is placed: his own path from his stand to his stop, as his MovePoint's
+    // PathGenerator will give it, and every trash creature of the instance in the band round it (InLeadBand) killed,
+    // patrols by their whole path, each kill listed. 2026-12-22: 05b95829's lead crossed the Construct quarter's trash
+    // west of the corridor ClearCorridor clears, and its 0/3 judged the fight.
+    bool ClearLeadRoute(Player* human)
+    {
+        using namespace Dojo::Poison;
+        Map* map = human->GetMap();
+        leadRouteSpawnMode = int32(map->GetSpawnMode());
+        float minX = std::min(LedgeOwner.x, LedgeStop.x), maxX = std::max(LedgeOwner.x, LedgeStop.x);
+        float minY = std::min(LedgeOwner.y, LedgeStop.y), maxY = std::max(LedgeOwner.y, LedgeStop.y);
+        LoadBox(map, minX, maxX, minY, maxY);
+        PathGenerator path(human);
+        path.CalculatePath(LedgeOwner.x, LedgeOwner.y, LedgeOwner.z, LedgeStop.x, LedgeStop.y, LedgeStop.z, false);
+        leadRouteType = int32(path.GetPathType());
+        if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2) { Fail("lead_route_path"); return false; }
+        leadRoute.clear();
+        for (auto const& point : path.GetPath())
+        {
+            leadRoute.push_back({point.x, point.y});
+            minX = std::min(minX, point.x); maxX = std::max(maxX, point.x);
+            minY = std::min(minY, point.y); maxY = std::max(maxY, point.y);
+        }
+        LoadBox(map, minX, maxX, minY, maxY);
+        for (auto const& [spawnId, c] : map->GetCreatureBySpawnIdStore())
+        {
+            if (!(RouteTrash(c) && AnyInLeadBand(CreaturePlaces(c), leadRoute)))
+                continue;
+            CreatureData const* data = sObjectMgr->GetCreatureData(c->GetSpawnId());
+            leadRouteCleared.push_back({{"entry", c->GetEntry()}, {"guid", c->GetSpawnId()},
+                {"spawn_mask", data ? int(data->spawnMask) : 0}});
+            Unit::Kill(c, c, false);
+        }
+        return true;
+    }
+
+    // Every grid (and its navmesh tile) within the stop's reach of a box, so its creatures are in the spawn store.
+    static void LoadBox(Map* map, float minX, float maxX, float minY, float maxY)
+    {
+        using namespace Dojo::Poison;
+        for (float x = minX - LeadStopClearYards; x <= maxX + LeadStopClearYards + 40.f; x += 40.f)
+            for (float y = minY - LeadStopClearYards; y <= maxY + LeadStopClearYards + 40.f; y += 40.f) map->LoadGrid(x, y);
+    }
+
+    // On the tick the lead is to begin: no trash creature alive in the band. One alive (a respawn, a patrol the clear
+    // missed) fails the run with what lived: plumbing, never a verdict.
+    bool LeadRouteDead(Player* human)
+    {
+        for (auto const& [spawnId, c] : human->GetMap()->GetCreatureBySpawnIdStore())
+            if (RouteTrash(c) && Dojo::Poison::AnyInLeadBand(CreaturePlaces(c), leadRoute))
+                leadRouteLive.push_back({{"entry", c->GetEntry()}, {"guid", c->GetSpawnId()}});
+        if (leadRouteLive.empty())
+            return true;
+        Fail("lead_route_live");
+        return false;
     }
 
     // The hazard filter's first candidate, checked as the filter checks it: the leg LedgeProbeYards toward the
@@ -1096,6 +1260,17 @@ struct Trial
                 leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
             }
         leadSetOut = true;
+        LeadMark("begin");
+    }
+
+    // mod-leeroy logs its routes per minute, on one timer for every instance: flushed at each edge of the lead, with
+    // the mark logged after the flush, its lines between this instance's begin and end marks count the lead alone
+    // (the verdict's lead-scoped routes, no setup or cleanup in them). An early flush changes no hold: a member's hold
+    // clock lives outside the window and survives it.
+    void LeadMark(char const* at)
+    {
+        Leeroy::Guild::FlushHazardSummary();
+        LOG_INFO("module.dojo", "dojo_poison_lead_mark map=533 instance={} at={}", instance, at);
     }
 
     // He walks for his stop (the server's own movement), from where he stands.
@@ -1135,23 +1310,45 @@ struct Trial
             if (track)
             {
                 // Where it stands, its spline and where that goes, its motion type, what keeps it busy and stock
-                // follow's test, as this tick sees them.
+                // follow's test, as this tick sees them; the nearest living slime (its lane by the walk it stands on)
+                // and the living slimes within the moving leg's reach in the plane, as the filter reads them.
                 bool const spline = !p->movespline->Finalized();
                 json dest = nullptr;
                 if (spline)
                 {
                     auto const to = p->movespline->FinalDestination();
-                    dest = {to.x, to.y};
+                    dest = {Tenth(to.x), Tenth(to.y)};
                 }
-                leadTrack[i].push_back({{"ms", observeMs}, {"at", {p->GetPositionX(), p->GetPositionY()}},
-                    {"spline", spline}, {"dest", dest},
+                json nearest = nullptr;
+                int lane = 0;
+                if (Creature* slime = p->FindNearestCreature(LivingPoison, LeadSlimeYards))
+                {
+                    nearest = Tenth(p->GetExactDist2d(slime));
+                    lane = Dojo::Poison::SlimeLane(slime->GetPositionX(), slime->GetPositionY()) + 1;
+                }
+                std::list<Creature*> within;
+                p->GetCreatureListWithEntryInGrid(within, LivingPoison, LeadSlimeNearYards + 1.f);
+                uint32 const slimesNear = uint32(std::count_if(within.begin(), within.end(), [p](Creature* c)
+                    { return c && c->IsAlive() && p->GetExactDist2d(c) <= LeadSlimeNearYards; }));
+                leadTrack[i].push_back({{"ms", observeMs},
+                    {"at", {Tenth(p->GetPositionX()), Tenth(p->GetPositionY())}}, {"spline", spline}, {"dest", dest},
                     {"motion", int(p->GetMotionMaster()->GetCurrentMovementGeneratorType())},
-                    {"busy", now.busy}, {"away", now.away}});
+                    {"busy", now.busy}, {"away", now.away}, {"slime", nearest}, {"lane", lane},
+                    {"slimes_near", slimesNear}});
             }
             // The navmesh's refusal met in the lead itself (review r1fix M11): stock follow wants the member on, and
             // the filter's straight candidate toward its follow spot is cut short.
             if (now.away && AgainstLedge(p))
                 leadCutMs[i] += diff;
+            if (p->IsInCombat())
+            {
+                leadCombatMs[i] += diff;
+                if (leadCombatFrom[i] < 0) leadCombatFrom[i] = int32(observeMs);
+                for (auto const& [other, ref] : p->GetCombatManager().GetPvECombatRefs())
+                    if (Unit* unit = ref ? ref->GetOther(p) : nullptr)
+                        if (Creature* c = unit->ToCreature())
+                            leadFought.try_emplace(other, LeadFought{c->GetEntry(), c->GetSpawnId(), observeMs});
+            }
             if (LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff))
                 leadRunFrom[i] = leadLast[i];
             if (leadHolds[i].runMs && leadHolds[i].runMs == leadHolds[i].maxMs)
@@ -1369,11 +1566,26 @@ struct Trial
         for (std::size_t i = 0; i < actors.size(); ++i)
             leadMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"ledge", ledgeAt[i]},
                 {"hold_max_ms", leadHolds[i].maxMs}, {"hold_at", leadHoldAt[i]}, {"near_ms", leadNear[i]},
-                {"cut_ms", leadCutMs[i]}, {"track", leadTrack[i]}});
+                {"cut_ms", leadCutMs[i]}, {"combat_ms", leadCombatMs[i]}, {"combat_from_ms", leadCombatFrom[i]},
+                {"track", leadTrack[i]}});
+        std::vector<LeadFought> fought;
+        for (auto const& [guid, f] : leadFought) fought.push_back(f);
+        std::sort(fought.begin(), fought.end(), [](LeadFought const& a, LeadFought const& b)
+            { return a.firstMs != b.firstMs ? a.firstMs < b.firstMs : a.spawnId < b.spawnId; });
+        json leadRouteJson = {{"band_yards", Dojo::Poison::LeadRouteClearYards},
+            {"stop_yards", Dojo::Poison::LeadStopClearYards}, {"path_type", leadRouteType},
+            {"path_points", leadRoute.size()}, {"spawn_mode", leadRouteSpawnMode}, {"cleared", leadRouteCleared},
+            {"live", leadRouteLive}};
+        json leadFoughtJson = json::array();
+        for (auto const& f : fought)
+            leadFoughtJson.push_back({{"entry", f.entry}, {"guid", f.spawnId}, {"first_ms", f.firstMs}});
         json leadJson = {{"set_out", leadSetOut}, {"stop_ms", leadStopMs}, {"moves", leadMoves}, {"walk_ms", leadWalkMs},
             {"ledge_members", ledgeMembers}, {"stop", {Dojo::Poison::LedgeStop.x, Dojo::Poison::LedgeStop.y}},
             {"probe_yards", Dojo::Poison::LedgeProbeYards}, {"hold_limit_ms", Dojo::Poison::LeadHoldLimitMs},
             {"near_yards", Dojo::Poison::LeadNearYards}, {"near_within_ms", Dojo::Poison::LeadNearWithinMs},
+            {"slime_wait_ms", leadSlimeWaitMs}, {"slime_along", leadSlimeAlong}, {"slimes_seen", leadSlimesSeen},
+            {"slime_from_yards", Dojo::Poison::LedgeSlimeFromYards},
+            {"slime_to_yards", Dojo::Poison::LedgeSlimeToYards}, {"combat", leadFoughtJson}, {"route", leadRouteJson},
             {"members", leadMembers}};
         json followJson = {{"legs", walkLeg}, {"planned", Dojo::Poison::WalkLegs}, {"leg_walk_ms", legWalkMs},
             {"leg_window_ms", legWindowMs}, {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks},

@@ -1281,25 +1281,40 @@ OLDER_ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_reject
 
 
 def lead_track():
-    """A member's first two samples in the lead: at rest on its clamp while follow wants it on, then a walk round."""
-    return [dict(ms=50, at=[3113.3, -3162.3], spline=False, dest=None, motion=0, busy=0, away=True),
-            dict(ms=1050, at=[3112.1, -3163.0], spline=True, dest=[3097.0, -3173.0], motion=8, busy=0, away=True)]
+    """A member's first two samples in the lead: at rest on its clamp while follow wants it on with a lane 1 slime 14
+    yards off, then a walk round with it 16 yards off."""
+    return [dict(ms=50, at=[3113.3, -3162.3], spline=False, dest=None, motion=0, busy=0, away=True, slime=14.2, lane=1,
+                 slimes_near=1),
+            dict(ms=1050, at=[3112.1, -3163.0], spline=True, dest=[3097.0, -3173.0], motion=8, busy=0, away=True,
+                 slime=16.0, lane=1, slimes_near=1)]
 
 
-def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
+def lead_member(i, ledge=True, hold=900, near=4000, cut=600, combat=0, combat_from=-1):
     return dict(slot=i, guid=100 + i, ledge=ledge, hold_max_ms=hold, hold_at=[3165.0, -3172.0], near_ms=near,
-                cut_ms=cut, track=lead_track())
+                cut_ms=cut, combat_ms=combat, combat_from_ms=combat_from, track=lead_track())
+
+
+def lead_route(**changes):
+    """The lead route's clear: his own path of 14 points (PATHFIND_NORMAL) in the instance's spawn mode 0 (10-player),
+    two of the trash in its band killed at set-down, none alive when the lead began."""
+    route = dict(band_yards=25.0, stop_yards=40.0, path_type=1, path_points=14, spawn_mode=0,
+                 cleared=[dict(entry=16018, guid=128082, spawn_mask=3), dict(entry=16022, guid=128098, spawn_mask=3)],
+                 live=[])
+    route.update(changes)
+    return route
 
 
 def lead_block(members=None, **changes):
-    """The native lead block of a clean run: the lead began with every member clamped against the trench's ledge and
-    him across it, he stood there 10 s, walked once to his stop, and every member stood near him 4 s after it, none
-    held longer than 0.9 s; in the lead, the navmesh cut short the leg toward a member's follow spot while stock
-    follow wanted it on for 0.6 s of each member's lead."""
+    """The native lead block of a clean run: the party was set down 14.5 s into the wait for the lanes, with a lane 1
+    slime 31.2 yards down its walk and 6 slimes seen at once; the lead began with every member clamped against the
+    trench's ledge and him across it, he stood there 10 s, walked once to his stop, and every member stood near him 4 s
+    after it, none held longer than 0.9 s; in the lead, the navmesh cut short the leg toward a member's follow spot
+    while stock follow wanted it on for 0.6 s of each member's lead."""
     members = members if members is not None else [lead_member(i) for i in range(9)]
     block = dict(set_out=True, stop_ms=21000, moves=1, walk_ms=10000, ledge_members=sum(m["ledge"] for m in members),
                  stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
-                 members=members)
+                 slime_wait_ms=14500, slime_along=31.2, slimes_seen=6, slime_from_yards=30.0, slime_to_yards=33.0,
+                 combat=[], route=lead_route(), members=members)
     block.update(changes)
     return block
 
@@ -1324,8 +1339,16 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((summary["ledge_members"], summary["hold_max_ms"], summary["held_over_limit"],
                           summary["near_max_ms"], summary["not_near"], summary["cut_ms"], summary["cut_members"]),
                          (9, 900, 0, 4000, 0, 5400, 9))
-        # Each member's track of the lead's first 15 s reaches the report as the fixture took it.
+        # Each member's track of the lead reaches the report as the fixture took it, with the wait for the lanes and
+        # the members a slime was within the moving leg's 20 yards of when the lead began.
         self.assertEqual([m["track"] for m in summary["members"]], [lead_track()] * 9)
+        self.assertEqual((summary["slime_wait_ms"], summary["slime_along"], summary["slimes_seen"],
+                          summary["slime_reach_members"]), (14500, 31.2, 6, 9))
+        members = [lead_member(i) for i in range(9)]
+        for m in members[:3]:
+            m["track"][0].update(slime=24.0, slimes_near=0)
+        members[3]["track"][0].update(slime=None, lane=0, slimes_near=0)
+        self.assertEqual(poison.lead_summary(lead_block(members))["slime_reach_members"], 5)
         self.assertEqual(result["measured"]["routes"], dict(
             routes_windows=1, hold_max_ms=1800, rejected_types=4, path_rejected=12, waits=6, held_refused=0,
             held_shut=4, held_threat=2, yielded=30, yielded_shut=6, ray_skipped=55))
@@ -1365,6 +1388,55 @@ class LeadCrossTest(unittest.TestCase):
         died = self.judge(lead_observation(deaths=[dict(slot=3, killer_entry=16027, at_ms=9000, by_living_poison=True)]))
         self.assertIn("a member died to the Living Poison", died["behavior_problems"])
 
+    def test_a_fight_in_the_lead_is_plumbing_never_a_verdict(self):
+        # 2026-12-22: on 05b95829 every member's "hold" was a fight with Construct-quarter trash the lead route crossed
+        # (Sludge Belcher 16029, Bile Retcher 16018), and LeadHeld has no combat term: a fight says nothing of follow.
+        fights = [dict(entry=16029, guid=97736, first_ms=28100), dict(entry=16018, guid=128082, first_ms=32200)]
+        members = [lead_member(i, hold=14000, near=-1, combat=16500, combat_from=25500 + 500 * i) for i in range(9)]
+        result = self.judge(lead_observation(lead=lead_block(members, combat=fights)))
+        self.assertFalse(result["ok"])
+        self.assertEqual([p for p in result["plumbing_problems"] if p.startswith("lead_combat")],
+                         ["lead_combat: 9 members fought in the lead, the first from 25.5 s (16029 guid 97736 at 28.1 s, "
+                          "16018 guid 128082 at 32.2 s): a fight is never a verdict on follow"])
+        self.assertEqual(result["behavior_problems"], [])
+        # The readout carries each member's combat time, the members that fought and what they fought.
+        summary = result["measured"]["lead"]
+        self.assertEqual([m["combat_ms"] for m in summary["members"]], [16500] * 9)
+        self.assertEqual([m["combat_from_ms"] for m in summary["members"]], [25500 + 500 * i for i in range(9)])
+        self.assertEqual((summary["combat_ms"], summary["combat_members"], summary["combat"]), (148500, 9, fights))
+        # One member's one tick is a fight too.
+        one = [lead_member(i) for i in range(9)]
+        one[6] = lead_member(6, combat=17, combat_from=40000)
+        single = self.judge(lead_observation(lead=lead_block(one, combat=[dict(entry=16022, guid=128098,
+                                                                            first_ms=40000)])))
+        self.assertIn("lead_combat: 1 members fought in the lead, the first from 40.0 s (16022 guid 128098 at 40.0 s): "
+                      "a fight is never a verdict on follow", single["plumbing_problems"])
+        # A clean lead reports no fight.
+        clean = self.judge(lead_observation())
+        self.assertTrue(clean["ok"], clean["problems"])
+        self.assertEqual((clean["measured"]["lead"]["combat_ms"], clean["measured"]["lead"]["combat_members"],
+                          clean["measured"]["lead"]["combat"]), (0, 0, []))
+
+    def test_the_lead_route_s_clear_is_reported_and_a_survivor_or_a_foreign_spawn_is_plumbing(self):
+        result = self.judge(lead_observation())
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(result["measured"]["lead"]["route"], lead_route())
+        # A trash creature alive in the band when the lead began: the native run fails, with what lived.
+        live = lead_route(live=[dict(entry=16029, guid=128136), dict(entry=16022, guid=128097)])
+        unset = [lead_member(i, ledge=False, near=-1, cut=0) for i in range(9)]
+        failed = self.judge(lead_observation(failure="lead_route_live", lead=lead_block(
+            unset, set_out=False, stop_ms=-1, moves=0, walk_ms=-1, route=live)))
+        self.assertEqual(failed["plumbing_problems"], ["native fixture failure: lead_route_live (16029 guid 128136, "
+                                                       "16022 guid 128097)"])
+        # A creature the clear killed that is no spawn of this instance's difficulty (spawnMask checked, not assumed).
+        foreign = lead_route(cleared=[dict(entry=16018, guid=361320, spawn_mask=4)])
+        result = self.judge(lead_observation(lead=lead_block(route=foreign)))
+        self.assertIn("lead_route_spawn_mask: 16018 guid 361320 (spawn mask 4) is no spawn of the instance's spawn mode 0",
+                      result["plumbing_problems"])
+        # A clear that killed nothing did not run where the trash is.
+        nothing = self.judge(lead_observation(lead=lead_block(route=lead_route(cleared=[]))))
+        self.assertIn("the lead route's clear killed no trash", nothing["plumbing_problems"])
+
     def test_a_run_that_met_no_ledge_or_never_reached_his_stop_is_plumbing(self):
         few = [lead_member(i, ledge=i < 4) for i in range(9)]
         cases = ((dict(lead=lead_block(few)), "4 of 9 members stood against the ledge"),
@@ -1395,17 +1467,23 @@ class LeadCrossTest(unittest.TestCase):
                  (LOG + fixed.replace("rejected_types=4", "rejected_types=8").replace("yielded=30", "yielded=0"),
                   "show no navmesh refusal"),
                  (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
-                  .replace("yielded=30", "yielded=0"), "never held a member or gave a walk back"))
+                  .replace("yielded=30", "yielded=0"), "never gave a walk back"),
+                 # The PM's bar for #659 (2026-12-20): on a build that logs yields, both kinds are needed. A walk
+                 # given back with no cut-short path counted, or holds with no walk given back, is not the fix seen.
+                 (LOG + fixed.replace("path_rejected=12", "path_rejected=0"), "show no navmesh refusal"),
+                 (LOG + fixed.replace("rejected_types=4", "rejected_types=8"), "show no navmesh refusal"),
+                 (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
+                  .replace("yielded=30", "yielded=0").replace("held_refused=0", "held_refused=3"),
+                  "never gave a walk back"),
+                 (LOG + fixed.replace("yielded=30", "yielded=0"), "never gave a walk back"))
         for text, words in cases:
             result = self.judge(lead_observation(), text=text)
             self.assertFalse(result["ok"])
             self.assertTrue(any(words in p for p in result["plumbing_problems"]), (words, result["plumbing_problems"]))
-        # Either kind of evidence is enough: a walk given back with no cut-short path counted, or a combat hold.
-        given = LOG + fixed.replace("path_rejected=12", "path_rejected=0")
-        self.assertTrue(self.judge(lead_observation(), text=given)["ok"])
-        combat = (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
-                  .replace("yielded=30", "yielded=0").replace("held_refused=0", "held_refused=3"))
-        self.assertTrue(self.judge(lead_observation(), text=combat)["ok"])
+        # A cut-short path and a walk given back together are the evidence; a build from before the yield counters
+        # (the red baseline) has only the cut to show.
+        self.assertTrue(self.judge(lead_observation(), text=LOG + fixed)["ok"])
+        self.assertTrue(self.judge(lead_observation(), text=LOG + OLDER_ROUTES)["ok"])
 
     def test_an_inconsistent_lead_block_is_invalid(self):
         self.assertTrue(poison.lead_valid(lead_block()))
@@ -1421,6 +1499,35 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b["members"][4].update(ledge="yes"),
                 lambda b: b["members"][5].update(cut_ms=-1),
                 lambda b: b["members"][6].update(cut_ms=0.5),
+                lambda b: b["members"][6].update(combat_ms=-1),
+                lambda b: b["members"][6].update(combat_ms=0.5),
+                lambda b: b["members"][6].pop("combat_ms"),
+                lambda b: b["members"][6].update(combat_from_ms=-2),
+                lambda b: b["members"][6].update(combat_ms=500),            # combat time with no time it began
+                lambda b: b["members"][6].update(combat_from_ms=3000),      # a time it began with no combat time
+                lambda b: b.pop("combat"),
+                lambda b: b.update(combat={}),
+                lambda b: b.update(combat=[dict(entry=16029, guid=97736)]),
+                lambda b: b.update(combat=[dict(entry=0, guid=97736, first_ms=100)]),
+                lambda b: b.update(combat=[dict(entry=16029, guid=97736, first_ms=-1)]),
+                lambda b: b.update(combat=[dict(entry=16029, guid="97736", first_ms=100)]),
+                # a creature fought with no member in combat
+                lambda b: b.update(combat=[dict(entry=16029, guid=97736, first_ms=100)]),
+                lambda b: b.pop("route"),
+                lambda b: b["route"].update(band_yards=30.0),              # the native band drifted from the verdict's
+                lambda b: b["route"].update(stop_yards=25.0),
+                lambda b: b["route"].update(path_points=1),                 # a lead with no path of his to clear round
+                lambda b: b["route"].update(path_type=-1),
+                lambda b: b["route"].update(path_type=5),                   # a lead begun on no whole navmesh path
+                lambda b: b["route"].update(path_type=17),
+                lambda b: b["route"].update(spawn_mode=-1),
+                lambda b: b["route"].update(path_points=14.0),
+                lambda b: b["route"].update(cleared={}),
+                lambda b: b["route"].update(cleared=[dict(entry=16018, guid=128082)]),
+                lambda b: b["route"].update(cleared=[dict(entry=16018, guid=128082, spawn_mask=256)]),
+                lambda b: b["route"].update(cleared=[dict(entry=0, guid=128082, spawn_mask=3)]),
+                lambda b: b["route"].update(live=[dict(entry=16029)]),
+                lambda b: b["route"].update(live=[dict(entry=16029, guid=128136)]),  # a lead begun with trash alive
                 lambda b: b.update(stop_ms=-1),                            # near before his stop
                 lambda b: b.update(set_out=False),                         # walks and a stop with no lead
                 lambda b: b.update(moves=True),
@@ -1432,10 +1539,26 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b.pop("walk_ms"),
                 lambda b: b["members"][7].pop("track"),
                 lambda b: b["members"][7].update(track={}),
-                # 17 samples, one a second from 0 to 16 s: more than the track's 16
-                lambda b: b["members"][7].update(track=[dict(lead_track()[0], ms=1000 * k) for k in range(17)]),
+                # 112 samples, one a second from 0 to 111 s: more than the track's 111
+                lambda b: b["members"][7].update(track=[dict(lead_track()[0], ms=1000 * k) for k in range(112)]),
                 lambda b: b["members"][8]["track"][1].update(ms=50),        # not after the sample before
-                lambda b: b["members"][8]["track"][1].update(ms=16001),     # past the track's window
+                lambda b: b["members"][8]["track"][1].update(ms=111001),    # past the track's window
+                lambda b: b["members"][8]["track"][0].update(slime="near"),
+                lambda b: b["members"][8]["track"][0].update(slime=-1.0),
+                lambda b: b["members"][8]["track"][0].update(lane=4),       # three lanes
+                lambda b: b["members"][8]["track"][0].update(lane=1.0),
+                lambda b: b["members"][8]["track"][0].update(slimes_near=-1),
+                lambda b: b["members"][8]["track"][0].pop("slimes_near"),
+                lambda b: b["members"][8]["track"][0].update(slime=None),   # a slime within 20 yards, none nearest
+                lambda b: b["members"][8]["track"][0].update(slime=None, slimes_near=0),  # a lane with no slime
+                lambda b: b.update(slime_from_yards=29.0),                  # the native window drifted
+                lambda b: b.update(slime_to_yards=34.0),
+                lambda b: b.update(slime_wait_ms=-1),                       # set down with no wait for the lanes
+                lambda b: b.update(slime_wait_ms=14500.0),
+                lambda b: b.update(slime_along=29.9),                       # set down for a slime out of the window
+                lambda b: b.update(slime_along="31"),
+                lambda b: b.update(slimes_seen=0),                          # set down for a slime it never saw
+                lambda b: b.pop("slime_along"),
                 lambda b: b["members"][8]["track"][0].update(ms=50.0),
                 lambda b: b["members"][8]["track"][1].update(dest=None),    # a spline with no destination
                 lambda b: b["members"][8]["track"][0].update(dest=[3100.0, -3170.0]),  # a destination, no spline
@@ -1464,21 +1587,125 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"], none["rejected_types"]),
                          (0, None, None, None))
 
-    def test_the_native_lead_block_tracks_each_member_each_second_of_the_lead_s_first_15_s(self):
+    def test_the_routes_lines_between_the_lead_marks_count_the_lead_alone(self):
+        # The fixture flushes mod-leeroy's minute counts at each edge of the lead and marks it after the flush, so the
+        # lines between the marks hold the lead and nothing of the setup or the cleanup (the PM, 2026-12-20: no
+        # setup-time yields).
+        mark = "dojo_poison_lead_mark map=533 instance={instance} at={at}\n"
+        before = ROUTES.format(hold=9500).replace("yielded=30", "yielded=7").replace("rejected_types=4", "rejected_types=8")
+        text = (before + mark.format(instance=8, at="begin") + mark.format(instance=7, at="begin")
+                + ROUTES.format(hold=1200) + ROUTES.format(hold=2600).replace("instance=7", "instance=8")
+                + ROUTES.format(hold=2600) + mark.format(instance=7, at="end") + before)
+        found = poison.log_counts(text, 7)
+        self.assertEqual((found["routes_windows"], found["hold_max_ms"], found["yielded"]), (4, 9500, 74))
+        lead = found["lead_routes"]
+        self.assertEqual((lead["routes_windows"], lead["hold_max_ms"], lead["yielded"], lead["path_rejected"],
+                          lead["rejected_types"], lead["waits"]), (2, 2600, 60, 24, 4, 12))
+        self.assertEqual(set(lead), set(poison.ROUTE_KEYS))
+        # Only a begin and then an end of the measured instance scope the lead: otherwise there is no lead count.
+        for broken in (ROUTES.format(hold=1200),
+                       mark.format(instance=7, at="begin") + ROUTES.format(hold=1200),
+                       mark.format(instance=8, at="begin") + ROUTES.format(hold=1200) + mark.format(instance=8, at="end"),
+                       mark.format(instance=7, at="end") + ROUTES.format(hold=1200) + mark.format(instance=7, at="begin"),
+                       (mark.format(instance=7, at="begin") + mark.format(instance=7, at="end")) * 2):
+            self.assertIsNone(poison.log_counts(broken, 7)["lead_routes"], broken)
+        # A lead whose minutes logged no routes line is a count of none, not a missing one.
+        empty = poison.log_counts(mark.format(instance=7, at="begin") + mark.format(instance=7, at="end"), 7)
+        self.assertEqual((empty["lead_routes"]["routes_windows"], empty["lead_routes"]["yielded"]), (0, None))
+
+    def test_the_lead_cross_readout_carries_the_lead_scoped_routes(self):
+        mark = "dojo_poison_lead_mark map=533 instance=7 at={at}\n"
+        text = LOG + ROUTES.format(hold=9000) + mark.format(at="begin") + ROUTES.format(hold=1800) + mark.format(at="end")
+        measured = self.judge(lead_observation(), text=text)["measured"]
+        self.assertEqual((measured["routes"]["routes_windows"], measured["routes_lead"]["routes_windows"],
+                          measured["routes_lead"]["hold_max_ms"]), (2, 1, 1800))
+        self.assertIsNone(self.judge(lead_observation(), text=LOG + ROUTES.format(hold=1800))["measured"]["routes_lead"])
+
+    def test_the_native_lead_flushes_mod_leeroy_s_minute_and_marks_each_edge(self):
         source = NativeSourceTest.source
-        self.assertEqual((poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS), (15000, 1000))
+        self.assertIn('#include "Guild/HazardJob.h"', source)
+        mark = source[source.index("void LeadMark(char const* at)"):]
+        mark = mark[:mark.index("\n    }\n")]
+        # The flush comes before the mark, so the lines after a mark are windows of that side of the edge only.
+        self.assertLess(mark.index("Leeroy::Guild::FlushHazardSummary();"),
+                        mark.index('LOG_INFO("module.dojo", "dojo_poison_lead_mark map=533 instance={} at={}", '
+                                   'instance, at);'))
+        begin = source[source.index("void LeadBegin()"):source.index("// He walks for his stop")]
+        self.assertLess(begin.index("leadSetOut = true;"), begin.index('LeadMark("begin");'))
+        # The end is marked once, on the way to cleanup from any phase of the lead (its own end, or a failure).
+        phase = source[source.index("void Phase(std::string const& next)"):source.index("void Fail(")]
+        self.assertIn('if (leadSetOut && !leadEnded && next == "cleanup") { leadEnded = true; LeadMark("end"); }', phase)
+        self.assertIn("leadSetOut = false; leadEnded = false;", source)
+
+    def test_the_native_lead_records_each_member_s_combat_and_what_it_fought(self):
+        source = NativeSourceTest.source
+        tick = source[source.index("void LeadTick(Player* human, uint32 diff)"):source.index(
+            "// The owner walks with his party")]
+        # Each living member's combat time in the lead, when it began, and each creature it was in combat with, once,
+        # with when a member first was (its spawn id: the world database's guid).
+        fight = tick[tick.index("if (p->IsInCombat())"):]
+        self.assertIn("leadCombatMs[i] += diff;", fight)
+        self.assertIn("if (leadCombatFrom[i] < 0) leadCombatFrom[i] = int32(observeMs);", fight)
+        self.assertIn("for (auto const& [other, ref] : p->GetCombatManager().GetPvECombatRefs())", fight)
+        self.assertIn("leadFought.try_emplace(other, LeadFought{c->GetEntry(), c->GetSpawnId(), observeMs});", fight)
+        self.assertLess(tick.index("if (!p || !p->IsAlive())"), tick.index("if (p->IsInCombat())"))
+        self.assertIn("leadCombatMs = {}; leadCombatFrom.fill(-1); leadFought.clear();", source)
+        self.assertIn('{"combat_ms", leadCombatMs[i]}, {"combat_from_ms", leadCombatFrom[i]}', source)
+        self.assertIn('{"combat", leadFoughtJson}', source)
+
+    def test_the_native_lead_route_clear_kills_the_band_at_set_down_and_checks_it_when_the_lead_begins(self):
+        source = NativeSourceTest.source
+        clear = source[source.index("bool ClearLeadRoute(Player* human)"):source.index("bool LeadRouteDead(Player* human)")]
+        # His own path from his stand to his stop, as his MovePoint's PathGenerator gives it, with the grids (and their
+        # navmesh tiles) of both ends loaded first: without a tile the generator gives a straight shortcut, and the band
+        # would shrink to the segment. Anything but a whole navmesh path fails the run.
+        compute = clear.index("path.CalculatePath(LedgeOwner.x, LedgeOwner.y, LedgeOwner.z, LedgeStop.x, LedgeStop.y,"
+                              " LedgeStop.z, false);")
+        self.assertLess(clear.index("LoadBox(map, minX, maxX, minY, maxY);"), compute)
+        self.assertIn('if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2) { Fail("lead_route_path"); '
+                      'return false; }', clear)
+        self.assertIn("RouteTrash(c) && AnyInLeadBand(CreaturePlaces(c), leadRoute)", clear)
+        self.assertIn("Unit::Kill(c, c, false);", clear)
+        places = source[source.index("static std::vector<Dojo::Poison::PlanePoint> CreaturePlaces(Creature* c)"):]
+        places = places[:places.index("\n    }\n")]
+        for where in ("c->GetPositionX(), c->GetPositionY()", "data->posX, data->posY", "node.X, node.Y"):
+            self.assertIn(where, places)
+        trash = source[source.index("static bool RouteTrash(Creature* c)"):]
+        trash = trash[:trash.index("\n    }\n")]
+        self.assertIn("KillableOnRoute(c->GetEntry(), c->IsDungeonBoss())", trash)
+        self.assertIn("!c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)", trash)
+        # At set-down, before the party is placed; checked again on the tick the lead begins.
+        stream = source[source.index('else if (state == "stream")'):source.index('else if (state == "ledge")')]
+        self.assertLess(stream.index("if (!ClearLeadRoute(human)) return;"), stream.index("if (!PlaceLedge(human)) return;"))
+        ledge = source[source.index('else if (state == "ledge")'):source.index('else if (state == "engage")')]
+        self.assertLess(ledge.index("if (!LeadRouteDead(human)) return;"), ledge.index("LeadBegin();"))
+        self.assertIn('Fail("lead_route_live");', source)
+        self.assertIn('{"route", leadRouteJson}', source)
+
+    def test_the_native_lead_block_tracks_each_member_each_second_of_the_whole_lead(self):
+        source = NativeSourceTest.source
+        self.assertEqual((poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS), (110000, 1000))
         self.assertIn("LeadTrackMs = %d, LeadTrackEveryMs = %d;" % (poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS),
                       source)
+        self.assertIn("static_assert(LeadTrackMs >= LeadDeadlineMs + LeadAfterStopMs);", source)
         tick = source[source.index("void LeadTick(Player* human, uint32 diff)"):source.index(
             "// The owner walks with his party")]
         # One sample a second while the window lasts, taken from the tick's own view of the member.
         self.assertIn("bool const track = leadTrackNextMs <= LeadTrackMs && observeMs >= leadTrackNextMs;", tick)
         self.assertIn("if (track)" + chr(10) + "            leadTrackNextMs += LeadTrackEveryMs;", tick)
-        for field in ('{"ms", observeMs}', '{"at", {p->GetPositionX(), p->GetPositionY()}}', '{"spline", spline}',
-                      "p->movespline->FinalDestination()",
+        for field in ('{"ms", observeMs}', '{"at", {Tenth(p->GetPositionX()), Tenth(p->GetPositionY())}}',
+                      '{"spline", spline}', "p->movespline->FinalDestination()", "dest = {Tenth(to.x), Tenth(to.y)};",
                       '{"motion", int(p->GetMotionMaster()->GetCurrentMovementGeneratorType())}',
-                      '{"busy", now.busy}', '{"away", now.away}'):
+                      '{"busy", now.busy}', '{"away", now.away}', '{"slime", nearest}', '{"lane", lane}',
+                      '{"slimes_near", slimesNear}'):
             self.assertIn(field, tick)
+        # The nearest living slime (its lane by the walk it stands on) and the living slimes within the moving leg's
+        # 20 yards, in the plane, as the filter's own test reads them.
+        self.assertIn("p->FindNearestCreature(LivingPoison, LeadSlimeYards)", tick)
+        self.assertIn("lane = Dojo::Poison::SlimeLane(slime->GetPositionX(), slime->GetPositionY()) + 1;", tick)
+        self.assertIn("p->GetCreatureListWithEntryInGrid(within, LivingPoison, LeadSlimeNearYards + 1.f);", tick)
+        self.assertIn("c && c->IsAlive() && p->GetExactDist2d(c) <= LeadSlimeNearYards", tick)
+        self.assertIn("LeadSlimeNearYards = 20.f", source)
         self.assertIn('{"track", leadTrack[i]}', source)
         self.assertIn("leadTrack.fill(json::array()); leadTrackNextMs = 0;", source)
 
@@ -1487,10 +1714,27 @@ class LeadCrossTest(unittest.TestCase):
         geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
             encoding="utf-8")
         self.assertIn('&& how != "lead-cross")', source)
-        # His addN habits, no clear: the arrive branch sets the party down and leaves before `dc on`.
+        # His addN habits, no clear: the arrive branch waits for the lanes and leaves before `dc on`.
         branch = source[source.index('if (scenario == "lead-cross")\n'):source.index("DungeonClear(human, true);")]
-        self.assertIn("if (!PlaceLedge(human)) return;", branch)   # a failed clamp fails the run, never its phase
-        self.assertIn('Phase("ledge");', branch)
+        self.assertIn('Phase("stream");', branch)
+        self.assertNotIn("PlaceLedge", branch)
+        # The wait for the lanes: the party is set down once a living slime walks lane 1 in the window, topped up
+        # first, and the run fails if none comes in time.
+        stream = source[source.index('else if (state == "stream")'):source.index('else if (state == "ledge")')]
+        self.assertIn('if (phaseMs >= LeadSlimeWaitMs) { Fail("lead_slime_not_seen"); return; }', stream)
+        self.assertIn("human->GetCreatureListWithEntryInGrid(slimes, LivingPoison, LeadSlimeSearchYards);", stream)
+        self.assertIn("Dojo::Poison::LedgeSlimeDue(slime->GetPositionX(), slime->GetPositionY())", stream)
+        self.assertIn("leadSlimesSeen = std::max(leadSlimesSeen, alive);", stream)
+        self.assertIn("leadSlimeWaitMs = int32(phaseMs);", stream)
+        self.assertLess(stream.index("TopUp();"), stream.index("if (!PlaceLedge(human)) return;"))
+        self.assertLess(stream.index("if (!PlaceLedge(human)) return;"), stream.index('Phase("ledge");'))
+        for field in ('{"slime_wait_ms", leadSlimeWaitMs}', '{"slime_along", leadSlimeAlong}',
+                      '{"slimes_seen", leadSlimesSeen}', '{"slime_from_yards", Dojo::Poison::LedgeSlimeFromYards}',
+                      '{"slime_to_yards", Dojo::Poison::LedgeSlimeToYards}'):
+            self.assertIn(field, source)
+        self.assertIn("leadSlimeWaitMs = -1; leadSlimeAlong = -1.f; leadSlimesSeen = 0;", source)
+        self.assertIn("LedgeSlimeFromYards = %g.f, LedgeSlimeToYards = %g.f;" % (poison.LEDGE_SLIME_FROM_YARDS,
+                                                                                poison.LEDGE_SLIME_TO_YARDS), geometry)
         self.assertNotIn('DungeonClear(human, true)', source[source.index("void LeadTick"):source.index(
             "void FollowOwner")])
         # He is unattackable for the case and restored at cleanup; he walks by the server's own movement.

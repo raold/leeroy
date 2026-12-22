@@ -31,9 +31,12 @@ starts never moved); the humanizer A/B (`humanizer-ab --case poison-follow`) rea
 hall's ledge while slimes walked: the spot pickers had clamped the bots onto it, and the navmesh cut every straight leg
 toward him. Here the members take his addN habits with no clear. He stands across the trench east of the lanes' ends,
 and each member stands where the core's own clamp (CheckCollisionAndGetValidCoords) from its start on the hall's floor
-toward him stops, against the trench's ledge, with lane 1's slimes within 20 yards. He stands there LEAD_STAND_MS, then
-walks to (3050, -3136); the walk round to him goes through the trench's south end. He is unattackable, so no slime blows
-up on him. It passes with:
+toward him stops, against the trench's ledge, with lane 1's slimes within 20 yards. The party is set down only once a
+slime walks lane 1 between LEDGE_SLIME_FROM_YARDS and LEDGE_SLIME_TO_YARDS from its head, within the moving leg's 20
+yards of the clamps (a fresh instance's lanes start 5 s after it loads, and a lead begun at once met no slime near the
+clamps); none in time fails the run (`lead_slime_not_seen`). He stands there LEAD_STAND_MS, then walks to (3050, -3136);
+the walk round to him goes through the trench's south end. He is unattackable, so no slime blows up on him. It passes
+with:
 - no hit and no death;
 - no member held for more than 3 s in a row: standing still while stock follow wanted it to move, as the fixture sees
   it, and mod-leeroy's own `living_poison_routes hold_max_ms` when the build logs it;
@@ -42,8 +45,8 @@ The run measured something only if at least LEAD_MIN_LEDGE members stood against
 straight raycast 4 yards toward their own follow spot came back cut short), he stood LEAD_STAND_MS before he walked, he
 reached his stop, and mod-leeroy's own routes lines
 show the navmesh refusal: a path the navmesh cut short (`PATHFIND_INCOMPLETE` in `rejected_types`, with
-`path_rejected`) or a walk given back (`yielded`); on a build that logs `yielded`, its moving leg also held a member or
-gave a walk back. The gate is a red baseline (`gate(baseline=True)`: a build without the fix, fc56544b, fails on a
+`path_rejected`) and, on a build that logs `yielded`, a walk given back (`yielded` above 0), the fix's own effect. The
+gate is a red baseline (`gate(baseline=True)`: a build without the fix, fc56544b, fails on a
 hold or on reaching him) and then 3/3 passes on the candidate.
 """
 import json
@@ -87,14 +90,24 @@ FOLLOW_STILL_SHARE = 0.02
 LEAD_MIN_LEDGE = 5
 # He stands across the trench this long before he walks (DojoPoisonGeometry.h, LeadStandMs).
 LEAD_STAND_MS = 10000
-# Each member's track of the lead: one sample a second for its first 15 s (DojoPoison.cpp, LeadTrackMs), the
+# Each member's track of the lead: one sample a second for the whole lead (DojoPoison.cpp, LeadTrackMs), the
 # fixture's own view of the member at that tick (where it stands, its spline and where it goes, its motion type,
-# FollowBusy's bits and stock follow's test). For reading what moved or held the party, never for the verdict.
-LEAD_TRACK_MS = 15000
+# FollowBusy's bits and stock follow's test, the nearest living slime in yards and its lane 1-3, 0 on none, and the
+# living slimes within the moving leg's 20 yards). For reading what moved or held the party, never for the verdict.
+LEAD_TRACK_MS = 110000
 LEAD_TRACK_EVERY_MS = 1000
+# The party is set down while a slime walks lane 1 this far from its head (DojoPoisonGeometry.h, LedgeSlimeFromYards).
+LEDGE_SLIME_FROM_YARDS = 30.0
+LEDGE_SLIME_TO_YARDS = 33.0
 LEAD_HOLD_LIMIT_MS = 3000
 LEAD_NEAR_YARDS = 10.0
 LEAD_NEAR_WITHIN_MS = 15000
+# The lead route's clear at set-down (2026-12-22, DojoPoisonGeometry.h InLeadBand): the trash within 25 yards of his
+# own path or the segment from his stand to his stop, and within 40 of his stop, killed; none alive when the lead began.
+LEAD_ROUTE_CLEAR_YARDS = 25.0
+LEAD_STOP_CLEAR_YARDS = 40.0
+# PathGenerator's PATHFIND_NORMAL alone: a whole navmesh path (no shortcut, partial or straight line without a tile).
+LEAD_ROUTE_PATH_NORMAL = 1
 # mod-leeroy's per-minute `living_poison_routes` fields that the lead-cross case reads: the longest hold is a maximum
 # over the windows, the rejected path types an OR, the rest are sums. `path_rejected`, `rejected_types` and `waits`
 # (each answer that held a member where it stood) are logged by every build; the hold, yield and skip counts by newer
@@ -185,8 +198,12 @@ def finished_in_window(crossed_ms, leader_ms, window_ms=CROSS_WINDOW_MS):
 
 def log_counts(text, instance):
     """What mod-leeroy's own log says about the measured instance: only counts and codes are read. Also which native rez
-    starts were group rez's own (GROUP_REZ_CAST's pairing above)."""
+    starts were group rez's own (GROUP_REZ_CAST's pairing above), and the routes of the lead alone (`lead_routes`): the
+    lead-cross fixture flushes mod-leeroy's minute counts at each edge of its lead and marks the edge after the flush,
+    so the routes lines between one begin and one end mark of the instance count the lead and nothing else (None
+    without exactly that pair)."""
     windows, blocked, refused, group_rez, logged, unpaired, spots, routes = [], {}, {}, [], [], 0, [], []
+    marks, lead_lines = [], []
     starts = []  # (line index, fields) of the native rez starts not yet claimed
     for index, line in enumerate(text.splitlines()):
         if "living_poison_minute" in line:
@@ -201,6 +218,12 @@ def log_counts(text, instance):
             f = _fields(line)
             if f.get("map") == "533" and f.get("instance", "").isdigit() and int(f["instance"]) == instance:
                 routes.append(f)
+                if marks == ["begin"]:
+                    lead_lines.append(f)
+        elif "dojo_poison_lead_mark" in line:
+            f = _fields(line)
+            if f.get("map") == "533" and f.get("instance", "").isdigit() and int(f["instance"]) == instance:
+                marks.append(f.get("at"))
         elif "group_rez_blocked" in line:
             reason = _fields(line).get("reason")
             if reason:
@@ -230,20 +253,21 @@ def log_counts(text, instance):
                     break
             else:
                 unpaired += 1
-    def route(key, combine):
-        values = [int(f[key]) for f in routes if f.get(key, "").isdigit()]
-        return combine(values) if values else None
-
     def either(values):
         found = 0
         for value in values:
             found |= value
         return found
 
-    return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows),
-                routes_windows=len(routes), hold_max_ms=route("hold_max_ms", max),
-                rejected_types=route("rejected_types", either),
-                **{key: route(key, sum) for key in ROUTE_SUMS},
+    def totals(lines):
+        def route(key, combine):
+            values = [int(f[key]) for f in lines if f.get(key, "").isdigit()]
+            return combine(values) if values else None
+        return dict(routes_windows=len(lines), hold_max_ms=route("hold_max_ms", max),
+                    rejected_types=route("rejected_types", either), **{key: route(key, sum) for key in ROUTE_SUMS})
+
+    return dict(windows=len(windows), hit_events=sum(w["hit_events"] for w in windows), **totals(routes),
+                lead_routes=totals(lead_lines) if marks == ["begin", "end"] else None,
                 bot_samples=sum(w["bot_samples"] for w in windows),
                 hazard_samples=sum(w["hazard_samples"] for w in windows),
                 group_rez_blocked=blocked, group_rez_refused=refused, group_rez_start_ids=sorted(group_rez),
@@ -519,6 +543,14 @@ def lead_track_valid(track):
         if dest is not None and (not isinstance(dest, list) or len(dest) != 2
                                  or any(type(v) not in (int, float) for v in dest)):
             return False
+        slime, lane, near = sample.get("slime"), sample.get("lane"), sample.get("slimes_near")
+        if slime is not None and (type(slime) not in (int, float) or slime < 0):
+            return False
+        if type(lane) is not int or not 0 <= lane <= 3 or type(near) is not int or near < 0:
+            return False
+        # A lane or a slime within 20 yards only with a nearest slime.
+        if slime is None and (lane or near):
+            return False
     return True
 
 
@@ -533,6 +565,16 @@ def lead_valid(lead):
     if (lead["hold_limit_ms"] != LEAD_HOLD_LIMIT_MS or lead["near_within_ms"] != LEAD_NEAR_WITHIN_MS
             or type(lead.get("near_yards")) not in (int, float) or lead["near_yards"] != LEAD_NEAR_YARDS):
         return False
+    # The wait for the lanes: when it set the party down (-1: never), the slime's yards down lane 1 then, the most
+    # living slimes it saw at once, and its window, which must be the verdict's.
+    if (type(lead.get("slime_wait_ms")) is not int or lead["slime_wait_ms"] < -1
+            or type(lead.get("slime_along")) not in (int, float) or type(lead.get("slimes_seen")) is not int
+            or lead["slimes_seen"] < 0 or lead.get("slime_from_yards") != LEDGE_SLIME_FROM_YARDS
+            or lead.get("slime_to_yards") != LEDGE_SLIME_TO_YARDS):
+        return False
+    if lead["set_out"] and (lead["slime_wait_ms"] < 0 or lead["slimes_seen"] < 1
+                            or not LEDGE_SLIME_FROM_YARDS <= lead["slime_along"] <= LEDGE_SLIME_TO_YARDS):
+        return False
     members = lead.get("members")
     if not isinstance(members, list) or len(members) != 9:
         return False
@@ -540,7 +582,10 @@ def lead_valid(lead):
         if (not isinstance(m, dict) or type(m.get("slot")) is not int or type(m.get("ledge")) is not bool
                 or type(m.get("hold_max_ms")) is not int or m["hold_max_ms"] < 0
                 or type(m.get("near_ms")) is not int or m["near_ms"] < -1
-                or type(m.get("cut_ms")) is not int or m["cut_ms"] < 0):
+                or type(m.get("cut_ms")) is not int or m["cut_ms"] < 0
+                or type(m.get("combat_ms")) is not int or m["combat_ms"] < 0
+                or type(m.get("combat_from_ms")) is not int or m["combat_from_ms"] < -1
+                or (m["combat_ms"] > 0) != (m["combat_from_ms"] >= 0)):
             return False
         at = m.get("hold_at")
         if not isinstance(at, list) or len(at) != 2 or any(type(v) not in (int, float) for v in at):
@@ -548,6 +593,18 @@ def lead_valid(lead):
         if not lead_track_valid(m.get("track")):
             return False
     if sorted(m["slot"] for m in members) != list(range(9)):
+        return False
+    # What the members were in combat with in the lead: each creature once, with when a member first was. A creature
+    # fought needs a member in combat.
+    fought = lead.get("combat")
+    if not isinstance(fought, list) or any(
+            not isinstance(c, dict) or type(c.get("entry")) is not int or c["entry"] <= 0
+            or type(c.get("guid")) is not int or c["guid"] < 0
+            or type(c.get("first_ms")) is not int or c["first_ms"] < 0 for c in fought):
+        return False
+    if fought and not any(m["combat_ms"] for m in members):
+        return False
+    if not lead_route_valid(lead.get("route"), lead["set_out"]):
         return False
     if lead["ledge_members"] != sum(m["ledge"] for m in members) or lead["stop_ms"] < -1 or lead["moves"] < 0:
         return False
@@ -559,16 +616,47 @@ def lead_valid(lead):
     if lead["stop_ms"] >= 0 and (lead["moves"] == 0 or lead["stop_ms"] < lead["walk_ms"]):
         return False
     # Near is counted from his stop only, and the navmesh's refusal from the lead's start.
-    if not lead["set_out"] and any(m["cut_ms"] for m in members):
+    if not lead["set_out"] and any(m["cut_ms"] or m["combat_ms"] for m in members):
         return False
     return lead["stop_ms"] >= 0 or all(m["near_ms"] == -1 for m in members)
+
+
+def _route_creatures(items, *keys):
+    return isinstance(items, list) and all(
+        isinstance(c, dict) and type(c.get("entry")) is int and c["entry"] > 0 and type(c.get("guid")) is int
+        and c["guid"] >= 0 and all(type(c.get(k)) is int and 0 <= c[k] <= 255 for k in keys) for c in items)
+
+
+def lead_route_valid(route, set_out):
+    """The lead route's clear: its band (the verdict's own), his path's type and points, the instance's spawn mode, what
+    it killed at set-down (entry, spawn id, spawn mask) and what lived in the band when the lead was to begin. A lead
+    that began had a whole navmesh path of his to clear round and nothing alive in the band."""
+    if (not isinstance(route, dict) or route.get("band_yards") != LEAD_ROUTE_CLEAR_YARDS
+            or route.get("stop_yards") != LEAD_STOP_CLEAR_YARDS
+            or any(type(route.get(k)) is not int for k in ("path_type", "path_points", "spawn_mode"))
+            or route["path_type"] < -1 or route["path_points"] < 0 or route["spawn_mode"] < -1
+            or not _route_creatures(route.get("cleared"), "spawn_mask") or not _route_creatures(route.get("live"))):
+        return False
+    return not set_out or (route["path_type"] == LEAD_ROUTE_PATH_NORMAL and route["path_points"] >= 2
+                           and route["spawn_mode"] >= 0 and not route["live"])
+
+
+def _route_live_detail(o):
+    """The entries a `lead_route_live` failure found alive in the band, read defensively: the run failed."""
+    route = (o.get("lead") or {}).get("route") if isinstance(o.get("lead"), dict) else None
+    live = route.get("live") if isinstance(route, dict) else None
+    if not _route_creatures(live) or not live:
+        return ""
+    return " (" + ", ".join(f"{c['entry']} guid {c['guid']}" for c in live) + ")"
 
 
 def lead_summary(lead):
     """The lead-cross case's readout: when he walked, his stop and walks, the ledge count, the longest hold and the
     members over the limit, when each member came near him after his stop (never: -1), and how long in the lead the
     navmesh cut short the leg toward a member's follow spot while stock follow wanted it on (`cut_ms`, each member's
-    and their sum), and each member's track of the lead's first 15 s."""
+    and their sum), the wait for the lanes (when it set the party down, the slime's yards down lane 1 then, the most
+    slimes seen at once) and the members a living slime was within 20 yards of in their first sample of the lead, and
+    each member's track of the lead."""
     members = sorted(lead["members"], key=lambda m: m["slot"])
     near = [m["near_ms"] for m in members]
     return dict(walk_ms=lead["walk_ms"], stop_ms=lead["stop_ms"], moves=lead["moves"], ledge_members=lead["ledge_members"],
@@ -577,25 +665,31 @@ def lead_summary(lead):
                 near_max_ms=max(near) if min(near) >= 0 else None,
                 not_near=sum(1 for n in near if n < 0 or n > LEAD_NEAR_WITHIN_MS),
                 cut_ms=sum(m["cut_ms"] for m in members), cut_members=sum(1 for m in members if m["cut_ms"]),
+                slime_wait_ms=lead["slime_wait_ms"], slime_along=lead["slime_along"], slimes_seen=lead["slimes_seen"],
+                slime_reach_members=sum(1 for m in members if m["track"] and m["track"][0]["slimes_near"] > 0),
+                combat_ms=sum(m["combat_ms"] for m in members),
+                combat_members=sum(1 for m in members if m["combat_ms"]), combat=lead["combat"], route=lead["route"],
                 members=[dict(slot=m["slot"], ledge=m["ledge"], hold_max_ms=m["hold_max_ms"], hold_at=m["hold_at"],
-                              near_ms=m["near_ms"], cut_ms=m["cut_ms"], track=m["track"]) for m in members])
+                              near_ms=m["near_ms"], cut_ms=m["cut_ms"], combat_ms=m["combat_ms"],
+                              combat_from_ms=m["combat_from_ms"], track=m["track"]) for m in members])
 
 
 def lead_evidence_problems(counts):
-    """Why mod-leeroy's own routes lines do not show that the lead met the ledge's hold (none: they do). Any build logs a
-    path the navmesh cut short; a build with the fix gives such a walk back (`yielded`), and a build that logs the holds
-    must show its moving leg acting."""
+    """Why mod-leeroy's own routes lines do not show that the lead met the ledge's hold and the fix acting on it (none:
+    they do). Every build must log a path the navmesh cut short (`path_rejected` with PATHFIND_INCOMPLETE in
+    `rejected_types`); a build that logs yields must also have given such a walk back (`yielded`), which is the fix's
+    own effect. A build from before the yield counters (the red baseline) has only the cut to show."""
     counts = counts or {}
     if not counts.get("routes_windows"):
         return ["mod-leeroy logged no living_poison_routes for the measured instance: the hazard filter planned no leg"]
-    cut = (counts.get("path_rejected") or 0) > 0 and (counts.get("rejected_types") or 0) & PATHFIND_INCOMPLETE
-    if not cut and not counts.get("yielded"):
-        return ["mod-leeroy's routes show no navmesh refusal (no path cut short, no walk given back): the run never "
-                "met the ledge's hold"]
-    if counts.get("yielded") is not None and not sum(counts.get(key) or 0 for key in
-                                                     ("yielded", "held_refused", "held_shut", "held_threat")):
-        return ["mod-leeroy's moving leg never held a member or gave a walk back: the run never met the ledge's hold"]
-    return []
+    problems = []
+    if not ((counts.get("path_rejected") or 0) > 0 and (counts.get("rejected_types") or 0) & PATHFIND_INCOMPLETE):
+        problems.append("mod-leeroy's routes show no navmesh refusal (no path cut short): the run never met the "
+                        "ledge's hold")
+    if counts.get("yielded") is not None and not counts["yielded"] > 0:
+        problems.append("mod-leeroy's moving leg never gave a walk back (yielded 0): the run never showed the fix "
+                        "acting")
+    return problems
 
 
 def lead_red(record):
@@ -658,6 +752,7 @@ def verdict(o, counts, *, token, case):
                         if case == "follow" and follow_valid(o.get("follow")) else None,
                         lead=lead_summary(o["lead"]) if case == "lead-cross" and lead_valid(o.get("lead")) else None,
                         routes={key: (counts or {}).get(key) for key in ROUTE_KEYS} if case == "lead-cross" else None,
+                        routes_lead=(counts or {}).get("lead_routes") if case == "lead-cross" else None,
                         group_raise_lag_ms=group_raise_lag(group_starts, o["raised_ms"])
                         if case == "rez-solo" and group_starts and type(o.get("raised_ms")) is int else None)
         return dict(ok=not plumbing and not behavior, problems=plumbing + behavior, plumbing_problems=plumbing,
@@ -694,7 +789,8 @@ def verdict(o, counts, *, token, case):
     if plumbing:
         return result()
     if o["failure"]:
-        plumbing.append(f"native fixture failure: {o['failure']}")
+        detail = _route_live_detail(o) if o["failure"] == "lead_route_live" else ""
+        plumbing.append(f"native fixture failure: {o['failure']}{detail}")
         return result()
     # The setup killed corridor trash and nothing else: exactly the intended encounters are DONE, so no boss died as
     # "trash" and dc's next boss is Grobbulus.
@@ -762,6 +858,24 @@ def verdict(o, counts, *, token, case):
             if lead["set_out"] and not any(m["cut_ms"] for m in lead["members"]):
                 plumbing.append("no member met a navmesh refusal in the lead (stock follow wanting it on while the leg "
                                 "toward its follow spot was cut short): the lead never met the hold")
+            # The lead route's clear (2026-12-22): every creature it killed a spawn of this instance's difficulty, and
+            # some killed (the route crosses the Construct quarter's trash; none means the clear never ran there).
+            route = lead["route"]
+            for c in route["cleared"]:
+                if route["spawn_mode"] >= 0 and not (c["spawn_mask"] >> route["spawn_mode"]) & 1:
+                    plumbing.append(f"lead_route_spawn_mask: {c['entry']} guid {c['guid']} (spawn mask {c['spawn_mask']})"
+                                    f" is no spawn of the instance's spawn mode {route['spawn_mode']}")
+            if lead["set_out"] and not route["cleared"]:
+                plumbing.append("the lead route's clear killed no trash")
+            # A member in combat in the lead is driven by the fight, not follow, and LeadHeld has no combat term: the
+            # run says nothing of follow (2026-12-22, the trash the lead route crossed on 05b95829).
+            fought = [m for m in lead["members"] if m["combat_ms"]]
+            if fought:
+                first = min(m["combat_from_ms"] for m in fought)
+                what = ", ".join(f"{c['entry']} guid {c['guid']} at {c['first_ms'] / 1000:.1f} s"
+                                 for c in sorted(lead["combat"], key=lambda c: (c["first_ms"], c["guid"])))
+                plumbing.append(f"lead_combat: {len(fought)} members fought in the lead, the first from {first / 1000:.1f} s"
+                                f" ({what or 'no creature recorded'}): a fight is never a verdict on follow")
         # mod-leeroy's own evidence that the run met the hold. Its routes lines are per minute from the job's start, so
         # they also count the placing before the lead; the fixture's `cut_ms` above is what scopes the refusal to the
         # lead.
