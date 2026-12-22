@@ -1541,21 +1541,26 @@ runner holds the realm between runs:
   share a guid), refusing the run while any is missing.
 - **Each boot** waits for an empty live realm, then keeps `Server.log` and `Errors.log` as they stand before its first
   plan, as that session's boot log (G1 is judged on every boot: an id named in any of them fails, and otherwise a boot
-  that never reached World Initialized is no data; a world that fails to start keeps its boot log too). It then counts
+  that never reached World Initialized is no data; a world that fails to start keeps its boot log too, but only logs
+  written since it began: one that failed before opening them has an empty boot, never the last world's). It then counts
   the add-class pool on the driver's side by SELECT, up to ten times 30 s apart (a fresh realm's first boot may still
   be writing it), and stops if any class still has fewer than two.
-- **Each run** ends when its record reaches `dc_testruns.jsonl`. One past 3600 s is stopped (`.dc test plan stop`) and
-  marked manual. If the world goes down under a run, the run is crashed (a failed run, not missing data), the session's
+- **Each run** is kept in `state.json` as soon as dungeon-clear accepts its plan, and ends when its record reaches
+  `dc_testruns.jsonl`. One past 3600 s is marked manual, then stopped (`.dc test plan stop`). An attempt cut off before
+  its result (RA dropped, the runner died) keeps its place: its record if one came, a failed run otherwise, and it is
+  never run again. If the world goes down under a run, the run is crashed (a failed run, not missing data), the session's
   logs are kept, and the next boot goes on at the next seed.
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
-  `--resume <run dir>` goes on with what is left, refused under another build or other `--sql-out` files. `--only A`
+  `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
+  `MaxPlayerLevel`. `--only A`
   (or B, S5; repeatable) runs some sets now and leaves the rest for a resume.
 
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance) leaves its run without lines: every gate reading lines is no data for it,
 and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build (none,
-with the reason, when there is none), and S5's xp lines from its clear at the provisioned `MaxPlayerLevel`.
+with the reason, when there is none), and S5's xp lines from its clear at the `MaxPlayerLevel` the run began at. The
+first judgment's stimuli are kept in `state.json`, so judging again never reads a newer report or another cap.
 `state.json` keeps the runs' records; `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the
 gates, the runs left, the crashed and manual counts, and the boots.
 
