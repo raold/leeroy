@@ -104,7 +104,7 @@ inline constexpr uint64_t ElevatorWatchMs = 45000;
 class ElevatorWatch
 {
 public:
-    explicit ElevatorWatch(std::vector<uint64_t> members);
+    explicit ElevatorWatch(std::vector<uint64_t> guids);
     void LeaderUp(uint64_t nowMs);                   // the first call counts
     void Outside(uint64_t member);                   // seen outside the trigger's box
     void Teleported(uint64_t member, Destination to);

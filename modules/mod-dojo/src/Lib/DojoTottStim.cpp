@@ -191,7 +191,8 @@ uint32_t ElevatorWatch::Members() const { return static_cast<uint32_t>(members.s
 
 uint32_t ElevatorWatch::Reached() const
 {
-    return static_cast<uint32_t>(std::count_if(members.begin(), members.end(), [](Member const& m) { return m.up; }));
+    auto const up = [](Member const& m) { return m.up.has_value(); };
+    return static_cast<uint32_t>(std::count_if(members.begin(), members.end(), up));
 }
 
 uint32_t ElevatorWatch::SlowestMs() const
