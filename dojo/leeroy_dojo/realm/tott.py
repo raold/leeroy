@@ -97,6 +97,10 @@ SET_82, SET_80 = 10, 5
 CLEARS_82, CLEARS_80 = 9, 3
 TOUGH, TOUGH_NEED = ("nazjar", "ulthok", "ghursha"), 2
 XP_LEVEL = 81
+# G1: both slugs' staged rows as ids.load_ids reads their --sql-out files (tot-creatures-plan.md setup notes):
+# creature_template 39 + gameobject_template 14 entries, creature 171 + gameobject 13 guids (177 numbers, 7 in
+# both), spell_dbc 129.
+LOAD_COUNTS = {"entries": 53, "guids": 177, "spells": 129}
 FLAT_SPELLS = (76155,)
 QUICK_KILL_AURAS = (80564, 75992, 76026, 76094, 76207, 76213, 76230, 76155, 83561, 83608)
 QUICK_KILL_MS = 5000  # S3: within 5 s of the pull (Ozumat's: of phase 3)
@@ -499,8 +503,8 @@ def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
     return g.xp_lines(runs, cap, STIM_TAG, XP_LEVEL)
 
 
-def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | None, ids: LoadIds,
-          counts: dict[str, int] | None = None) -> list[Gate]:
+def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
+          ids: LoadIds, counts: dict[str, int] | None = None) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `counts` are
     the installed rows' sizes the dry run printed (G1)."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]

@@ -1,5 +1,5 @@
 """`realm sets`: a dungeon gate's sets (A, B and S5) on a stopped dojo realm under the `dungeon-gate` overlay, one
-runner for every dungeon's table (BRC here; brc-dojo-gate.md sections 2c and 3).
+runner for every dungeon's table (BRC and ToT here; brc-dojo-gate.md sections 2c and 3).
 
 Each seed runs as its own one-run plan, `.dc test plan start <key> total=1 concurrent=1 level=L ilvl=I seed=S`:
 dungeon-clear seeds a plan's launch `seedBase + launched`, so seed S alone is the registered plan's run S, comp
@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import brc, gates, ids, mysql, offline, presence, raids, runs, world
+from . import brc, gates, ids, mysql, offline, presence, raids, runs, tott, world
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -80,7 +80,19 @@ BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
            specs=(SetSpec("A", 82, 245, 1, 10), SetSpec("B", 80, 232, 11, 5), SetSpec("S5", 81, 245, 16, 1)),
            tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
            stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge)
-TABLES = {"brc": BRC}
+
+
+def _tott_judge(set_82, set_80, stimuli, boots, load_ids) -> list:
+    """tott.judge at the counts the staged rows' dry run gave (G1)."""
+    return tott.judge(set_82, set_80, stimuli, boots, load_ids, tott.LOAD_COUNTS)
+
+
+TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
+            specs=(SetSpec("A", 82, 245, 1, 10), SetSpec("B", 80, 232, 11, 5), SetSpec("S5", 81, 245, 16, 1)),
+            tags=("dojo_tott_open", "dojo_tott_mech"),
+            slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"),
+            stim_kind="dojo-tott-stim", xp_lines=tott.xp_lines, judge=_tott_judge)
+TABLES = {"brc": BRC, "tott": TOTT}
 
 
 def sql_path(layout, slug: str) -> Path:
