@@ -106,7 +106,7 @@ constexpr float NearYards = 4.0f;
 constexpr float GossipYards = 2.0f;      // inside INTERACTION_DISTANCE with both reaches
 constexpr float UseYards = 1.5f;         // inside a gameobject's interaction distance
 constexpr float BehindYards = 30.0f;
-constexpr float ScanYards = 150.0f;
+using S::ScanYards;  // the search about the fixture, which also bounds S3's exit pools
 constexpr float Pi = 3.14159265f;
 constexpr uint32 MindFogSummon = 76234;  // Ghur'sha's Mind Fog: its duration is the fog's
 constexpr uint32 MindFogAura = 76230;    // the fog's enemy area aura on itself, one of his PlayerAuras
@@ -327,14 +327,14 @@ struct PoolWorker
     void Visit(std::unordered_map<ObjectGuid, T*>&) { }
 };
 
-// The largest radius among a spell's effects: an area pulse's reach.
-float PulseRadius(uint32 spell)
+// The largest radius among a spell's effects, an area pulse's reach: none when the spell is missing or has no radius.
+std::optional<float> PulseRadius(uint32 spell)
 {
-    float radius = 0.0f;
+    std::vector<float> radii;
     if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spell))
         for (SpellEffectInfo const& effect : info->GetEffects())
-            radius = std::max(radius, effect.CalcRadius());
-    return radius;
+            radii.push_back(effect.CalcRadius());
+    return S::PulseReach(radii);
 }
 
 // Each living Blight of Ozumat within ScanYards of the fixture, with its pulse.
@@ -353,7 +353,7 @@ std::vector<std::pair<Creature*, uint32>> LivingBlights(Player* player)
 }
 
 // Every live hazard about the fixture: the map's pools, each living Mind Fog as a pool of its aura's radius, and each
-// living Blight of Ozumat as one of its pulse's (83608's covers the room: nowhere is out of it).
+// living Blight of Ozumat as one of its pulse's, if the spell gives one (83608's covers the room: S::ExitPools).
 std::vector<S::Pool> Hazards(Player* player)
 {
     PoolWorker worker;
@@ -370,8 +370,9 @@ std::vector<S::Pool> Hazards(Player* player)
         if (fog->IsAlive())
             worker.pools.push_back({ { fog->GetPositionX(), fog->GetPositionY(), fog->GetPositionZ() }, radius });
     for (auto const& [blight, pulse] : LivingBlights(player))
-        worker.pools.push_back({ { blight->GetPositionX(), blight->GetPositionY(), blight->GetPositionZ() },
-                                 PulseRadius(pulse) });
+        if (std::optional<float> const radius = PulseRadius(pulse))
+            worker.pools.push_back({ { blight->GetPositionX(), blight->GetPositionY(), blight->GetPositionZ() },
+                                     *radius });
     return worker.pools;
 }
 
@@ -869,9 +870,11 @@ struct Trial
             sappersUpMs = elapsed;
         Creature* ozumat = ByData(map, L::DATA_OZUMAT);
         bool const blight = ozumat && ozumat->HasAura(OzumatBlight);
-        if (!S::SappersDue(blight, elapsed - *sappersUpMs))
+        S::SappersCall const call = S::SappersDue(blight, elapsed - *sappersUpMs);
+        if (call == S::SappersCall::Wait)
             return;
-        facts["ozumat_blight_at_sappers"] = blight;
+        facts["sappers_due_by"] = S::SappersCallName(call);
+        facts["sappers_wait_ms"] = elapsed - *sappersUpMs;
         for (Creature* sapper : sappers)
             Unit::Kill(player, sapper);
         facts["sappers_killed"] = sappers.size();
@@ -923,7 +926,7 @@ struct Trial
         bool const inTrigger = player->IsInAreaTriggerRadius(at);
         facts["in_trigger"] = inTrigger;
         // Outside its box the handler drops the packet unread (MiscHandler.cpp:754-759): a setup fault, no reading.
-        if (!inTrigger) { Fail("ulthok_trigger_not_entered"); return; }
+        if (std::string_view why = S::UlthokTriggerFailure(inTrigger); !why.empty()) { Fail(why); return; }
         WorldPacket packet(CMSG_AREATRIGGER, 4);
         packet << uint32(at->entry);
         if (!Send(player, packet, "areatrigger_ulthok"))
@@ -1099,9 +1102,17 @@ struct Trial
         if (start.boss == Boss::Ozumat)
         {
             facts["blights_at_kill"] = LivingBlights(player).size();
+            json missing = json::array();
+            for (auto const& blight : Blights)
+                if (!PulseRadius(blight.second))
+                    missing.push_back(blight.second);
+            facts["blight_pulses_missing"] = missing;
             Unit::DealDamage(player, boss, boss->GetHealth());
             bool const beaten = boss->IsAlive() && boss->GetHealth() == 1;
             facts["ozumat_beaten"] = beaten;
+            // The blow's ACTION_COMPLETE_ENCOUNTER unsummons Neptulon's summons, his Blights among them, which leave
+            // the world and their auras in that call (Map::AddObjectToRemoveList runs CleanupsBeforeDelete).
+            facts["blights_after_blow"] = LivingBlights(player).size();
             if (!beaten) { Fail("ozumat_not_beaten"); return; }
         }
         else
@@ -1112,24 +1123,24 @@ struct Trial
         Phase("sample");
     }
 
-    // Right after the kill the fixture stands in no live hazard, so the count reads what the kill left and not what a
-    // hazard puts back: his own spot when it is clear of them all, else the first exit on rings about him.
+    // Right after the kill the fixture stands in no live hazard it can leave, so the count reads what the kill left and
+    // not what a hazard puts back: his own spot when it is clear of them all, else the first exit on rings about him.
+    // A pulse that covers the room is no exit pool (S::ExitPools): the count reads its aura on him.
     bool LeaveHazards(Player* player)
     {
-        std::vector<S::Pool> const pools = Hazards(player);
+        std::vector<S::Pool> const hazards = Hazards(player);
+        std::vector<S::Pool> const pools = S::ExitPools(hazards);
         std::vector<S::Candidate> candidates{ Here(player) };
         std::optional<std::size_t> chosen = S::ExitSpot(candidates, pools);
         if (!chosen)
         {
-            float reach = 0.0f;
-            for (S::Pool const& pool : pools)
-                reach = std::max(reach, pool.radius);
-            reach += S::PoolMargin;
-            for (S::Candidate const& c : Candidates(player, { reach + 2.0f, reach + 8.0f, reach + 14.0f }, false))
+            std::array<float, 3> const rings = S::ExitRings(pools);
+            for (S::Candidate const& c : Candidates(player, { rings[0], rings[1], rings[2] }, false))
                 candidates.push_back(c);
             chosen = S::ExitSpot(candidates, pools);
         }
-        facts["hazards_at_kill"] = pools.size();
+        facts["hazards_at_kill"] = hazards.size();
+        facts["exit_pools_at_kill"] = pools.size();
         facts["left_hazard"] = chosen.value_or(0) > 0;
         if (!chosen)
             return false;
@@ -1500,16 +1511,23 @@ struct Trial
             if (!bot)
                 continue;
             online = true;
-            if (!bot->IsInWorld() || bot->IsBeingTeleported())
-                continue;
-            if (bot->GetMapId() != 0)
+            bool const bound =
+                sInstanceSaveMgr->PlayerGetBoundInstance(guid, L::MapId, DUNGEON_DIFFICULTY_NORMAL) != nullptr;
+            switch (S::PartyStepOf(bot->IsInWorld(), bot->IsBeingTeleported(), bot->GetMapId() == 0, bound))
             {
-                bot->TeleportTo(0, HomePoint.GetPositionX(), HomePoint.GetPositionY(), HomePoint.GetPositionZ(), 0.f);
-                continue;
+                case S::PartyStep::Skip:
+                    break;
+                case S::PartyStep::Home:
+                    bot->TeleportTo(0, HomePoint.GetPositionX(), HomePoint.GetPositionY(), HomePoint.GetPositionZ(),
+                                    0.f);
+                    break;
+                case S::PartyStep::UnbindAndLogout:
+                    sInstanceSaveMgr->PlayerUnbindInstance(guid, L::MapId, DUNGEON_DIFFICULTY_NORMAL, true, bot);
+                    [[fallthrough]];
+                case S::PartyStep::Logout:
+                    Dojo::LogoutRaidFixture(guid);
+                    break;
             }
-            if (sInstanceSaveMgr->PlayerGetBoundInstance(guid, L::MapId, DUNGEON_DIFFICULTY_NORMAL))
-                sInstanceSaveMgr->PlayerUnbindInstance(guid, L::MapId, DUNGEON_DIFFICULTY_NORMAL, true, bot);
-            Dojo::LogoutRaidFixture(guid);
         }
         switch (S::PartyLogoutState(online, elapsed, phaseMs))
         {

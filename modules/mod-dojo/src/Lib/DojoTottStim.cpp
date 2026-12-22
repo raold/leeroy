@@ -91,9 +91,49 @@ Parsed ParseStart(std::string_view args)
     return parsed;
 }
 
-bool SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs)
+std::vector<Pool> ExitPools(std::vector<Pool> const& hazards)
 {
-    return ozumatBlight || sinceAllUpMs >= BlightWaitMs;
+    std::vector<Pool> pools;
+    std::copy_if(hazards.begin(), hazards.end(), std::back_inserter(pools),
+                 [](Pool const& pool) { return pool.radius < ScanYards; });
+    return pools;
+}
+
+std::array<float, 3> ExitRings(std::vector<Pool> const& pools)
+{
+    float reach = 0.0f;
+    for (Pool const& pool : pools)
+        reach = std::max(reach, pool.radius);
+    reach += PoolMargin;
+    return { { reach + 2.0f, reach + 8.0f, reach + 14.0f } };
+}
+
+std::optional<float> PulseReach(std::vector<float> const& radii)
+{
+    float reach = 0.0f;
+    for (float radius : radii)
+        reach = std::max(reach, radius);
+    if (reach <= 0.0f)
+        return std::nullopt;
+    return reach;
+}
+
+char const* SappersCallName(SappersCall call)
+{
+    switch (call)
+    {
+        case SappersCall::Wait: return "wait";
+        case SappersCall::Blight: return "blight";
+        case SappersCall::Fallback: return "fallback";
+    }
+    return "";
+}
+
+SappersCall SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs)
+{
+    if (ozumatBlight)
+        return SappersCall::Blight;
+    return sinceAllUpMs >= BlightWaitMs ? SappersCall::Fallback : SappersCall::Wait;
 }
 
 uint32_t GossipBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs)
@@ -109,6 +149,11 @@ std::string_view WipeFailure(bool phase2Reached, bool wiped)
     if (!phase2Reached)
         return "phase2_not_reached";
     return wiped ? std::string_view() : "no_wipe";
+}
+
+std::string_view UlthokTriggerFailure(bool inTrigger)
+{
+    return inTrigger ? std::string_view() : "ulthok_trigger_not_entered";
 }
 
 char const* DestinationName(Destination to)
@@ -278,5 +323,14 @@ PartyLogout PartyLogoutState(bool anyOnline, uint64_t sinceLoginMs, uint64_t sin
         return PartyLogout::Done;
     uint64_t const waited = std::min(sinceLogoutMs, sinceLoginMs - PartyLoginMs);
     return waited >= PartyLogoutMs ? PartyLogout::Failed : PartyLogout::Wait;
+}
+
+PartyStep PartyStepOf(bool inWorld, bool teleporting, bool home, bool bound)
+{
+    if (!inWorld || teleporting)
+        return PartyStep::Skip;
+    if (!home)
+        return PartyStep::Home;
+    return bound ? PartyStep::UnbindAndLogout : PartyStep::Logout;
 }
 }  // namespace Dojo::TottStim

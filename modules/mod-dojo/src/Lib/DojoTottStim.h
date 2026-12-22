@@ -11,6 +11,7 @@
 #include "DojoDungeon.h"
 #include "DojoTott.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -65,12 +66,29 @@ using Dungeon::Pool;
 using Dungeon::PoolMargin;
 using Dungeon::Ring;
 using Dungeon::Spot;
+// S3's exit leaves the hazards it can. A pool at least ScanYards wide, the runtime's search about the fixture (44834's
+// 83608 covers the room), has no spot outside it: the exit leaves it out, so it still finds one clear of the rest, and
+// the count reads that pulse's aura on whoever it still reaches. The rings it tries lie 2, 8 and 14 yd past the widest
+// exit pool's radius plus the margin.
+inline constexpr float ScanYards = 150.0f;
+std::vector<Pool> ExitPools(std::vector<Pool> const& hazards);
+std::array<float, 3> ExitRings(std::vector<Pool> const& pools);
+// A Blight's pool is its pulse spell's widest effect radius. With none (no such spell, or no radius) it is no pool,
+// never one of 0 yd, and the receipt names the spell.
+std::optional<float> PulseReach(std::vector<float> const& radii);
 // S3's Ozumat: his three sappers die once he carries his Blight (83585), the order of a real fight, so the third
 // one's death takes it off him (Neptulon's script) before its first pulse, which would drop a Blight on the fixture
 // after the kill; else BlightWaitMs after all three were up, if it never came. He casts it 3.5 s after his summon,
-// 2 s after theirs.
+// 2 s after theirs. The receipt says which it was.
 inline constexpr uint64_t BlightWaitMs = 5000;
-bool SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs);
+enum class SappersCall : uint8_t
+{
+    Wait,
+    Blight,
+    Fallback
+};
+char const* SappersCallName(SappersCall call);  // wait, blight, fallback
+SappersCall SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs);
 
 // S1: from the wipe to Neptulon offering his gossip again. The wait runs past G8's 60 s, so a gossip that never comes
 // reads the whole wait (long, a fail), never under the bar.
@@ -80,6 +98,9 @@ bool GossipWaitOver(uint64_t wipedMs, uint64_t nowMs);
 // S1's case: the first attempt reached phase 2 and the fixture's death failed it, or there is no wipe to read after
 // (phase2_not_reached, no_wipe). The new attempt's phase 2 is the reading itself.
 std::string_view WipeFailure(bool phase2Reached, bool wiped);
+// S2's case: the fixture inside Ulthok's summon trigger. Outside its box the handler drops the packet unread
+// (ulthok_trigger_not_entered: a setup fault, no reading).
+std::string_view UlthokTriggerFailure(bool inTrigger);
 
 // S6: where a member's teleport landed. The trigger's own target (within TargetYards), else within LeaderYards of the
 // leader (far-follow), else elsewhere. The target wins, so a leader still standing on it cannot make it a far-follow.
@@ -178,6 +199,16 @@ enum class PartyLogout : uint8_t
     Failed
 };
 PartyLogout PartyLogoutState(bool anyOnline, uint64_t sinceLoginMs, uint64_t sinceLogoutMs);
+// What that cleanup does with one member online this tick: nothing while it is out of the world or teleporting, else
+// home to map 0 first, and there unbind it from map 643 if it is bound, and log it out.
+enum class PartyStep : uint8_t
+{
+    Skip,
+    Home,
+    UnbindAndLogout,
+    Logout
+};
+PartyStep PartyStepOf(bool inWorld, bool teleporting, bool home, bool bound);
 }  // namespace Dojo::TottStim
 
 #endif
