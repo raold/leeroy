@@ -121,6 +121,17 @@
           "Playerbots.SotaTactics": {"value": "0", "why": "the control's single change: neither battleground nor strand plays SotA, as before the PR"}
         }
       }
+    },
+    "brc-gate": {
+      "about": "The Blackrock Caverns gate's sets (A at level 82, B at 80, S5 at 81: `.dc test plan`, brc-dojo-gate D1, D3 and 2c) and its stimuli S1-S4 (`realm brc-stim`), on one realm with mod-leeroy off. Live's cap since release 1221, and an add-class pool for dungeon-clear's test parties; nothing else differs from a training realm.",
+      "files": {
+        "worldserver.conf": {
+          "MaxPlayerLevel": {"value": "90", "why": "live's cap since release 1221 (PM ruling 2026-12-22, brc-dojo-gate 2c); the party levels stay 82, 80 and 81, and G10's xp line needs a cap above 81"}
+        },
+        "modules/playerbots.conf": {
+          "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (Dcdriver, a human: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds above 0.9998, and the sets runner checks the pool before it starts"}
+        }
+      }
     }
   }
 }
