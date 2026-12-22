@@ -4,6 +4,7 @@ is the registered plan's run s), which lets the runner check the owner, the hard
 
 import argparse
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -379,6 +380,89 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(again["gates"], report["gates"])
         self.assertEqual(len(self.judged), 2)
         self.assertEqual([r.record["compSeed"] for r in self.judged[1]["a"]], [1, 2, 3])
+
+    def stim(self, stamp, name, source="abc"):
+        d = self.root / "data/runs" / f"{stamp}-brc-stim-{name}"
+        d.mkdir()
+        stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
+        (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=dict(source=source),
+                                                       stimuli=stimuli)), encoding="utf-8")
+
+    def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
+        """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
+        report; the inputs of its first judgment are kept in its directory."""
+        self.stim("20261222_100000", "first")
+        report = self.run_sets()
+        (self.root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 80\n", encoding="utf-8")
+        self.stim("20261222_130000", "later")
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(self.judged[1]["stimuli"]["xp"], ["xp runs=1 cap=90"])
+        self.assertEqual(self.judged[1]["stimuli"]["wipe"], ["wipe from first"])
+        self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-first")
+        self.assertEqual(again["gates"], report["gates"])
+
+    def test_a_resume_under_another_cap_is_refused(self):
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        (self.root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 80\n", encoding="utf-8")
+        with self.assertRaises(LayoutError):
+            sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
+
+    def test_a_start_that_fails_before_the_world_opens_its_logs_borrows_no_other_boot_s_log(self):
+        """Codex P2 on #692: the logs a failed start finds are the preceding world's unless written since it began;
+        that boot is then empty (no data for G1), never another session's evidence."""
+        self.log("Server.log", "Using configuration file worldserver.conf", READY)
+        self.log("Errors.log", "Table `creature` has creature (GUID: 1645001) with wrong map")
+        for name in ("Server.log", "Errors.log"):
+            os.utime(self.logs / name, (500.0, 500.0))
+        with patch.object(sets.world, "start", side_effect=sets.world.WorldError("port 8085 in use")):
+            report = self.run_sets()
+        self.assertIn("port 8085", report["error"])
+        out = Path(report["out"])
+        self.assertEqual((out / "s1" / "boot-Server.log").read_text(encoding="utf-8"), "")
+        self.assertEqual((out / "s1" / "boot-Errors.log").read_text(encoding="utf-8"), "")
+        self.run_sets(resume=out)
+        boots = self.judged[0]["boots"]
+        self.assertEqual((boots[0].lines, boots[0].errors), ((), ()))
+
+    def ra_drops_on_stop(self, after_record):
+        command = self.dc.command
+
+        def drop(text):
+            if text.startswith(".dc test plan stop "):
+                if after_record:
+                    command(text)
+                raise sets.RaError("RA connection closed")
+            return command(text)
+        self.dc.command = drop
+
+    def test_a_plan_cut_off_by_ra_while_it_is_stopped_keeps_its_record_and_is_never_run_again(self):
+        """Codex P2 on #692: the stop wrote its record, then RA dropped. The attempt stays in the sample as the
+        manual run it was; a resume goes on at the next seed."""
+        self.dc.hang = {2}
+        self.ra_drops_on_stop(after_record=True)
+        report = self.run_sets()
+        self.assertIn("RA connection closed", report["error"])
+        self.dc.command = FakeDc.command.__get__(self.dc)
+        self.run_sets(resume=Path(report["out"]))
+        self.assertEqual([t.split()[-1] for t in self.starts()], ["seed=1", "seed=2", "seed=3", "seed=11", "seed=12",
+                                                                   "seed=16"])
+        [j] = self.judged
+        self.assertEqual([r.record["compSeed"] for r in j["a"]], [1, 2, 3])
+        self.assertEqual([r.manual for r in j["a"]], [False, True, False])
+
+    def test_a_plan_cut_off_by_ra_before_its_record_fails_and_is_never_run_again(self):
+        self.dc.hang = {2}
+        self.ra_drops_on_stop(after_record=False)
+        report = self.run_sets()
+        self.assertEqual(json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))["runs"][1]
+                         ["plan"], "tp-2")
+        self.dc.command = FakeDc.command.__get__(self.dc)
+        self.run_sets(resume=Path(report["out"]))
+        self.assertEqual(len(self.starts()), 6)
+        [j] = self.judged
+        self.assertEqual([(r.crashed, r.manual) for r in j["a"]], [(False, False), (True, True), (False, False)])
+
 
 class BrcTableTest(unittest.TestCase):
     def test_brc_s_table_is_the_registered_sets(self):
