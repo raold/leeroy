@@ -1413,8 +1413,9 @@ mod-leeroy's) writes them to `Server.log` under `module.dojo`. As the Blackrock 
 for each map 643 instance on the first player entering, with `dojo_tott_open instance=<id>`, and closes it with the
 mech line on the last player leaving (out of the world counts as gone) or the map unloading (with a warning); a party
 back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
-run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's for `brc_runs.spans`; the ToT runner that cuts the spans
-and pairs them with dungeon-clear's records is not written yet.
+run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's: `runs.spans` cuts either dungeon's spans by its
+(open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below); ToT's table for it
+comes with its own change.
 
 Each second, on the instance's own map update, it reads the four encounter states and a sample: the event progress
 (instance data 4), doors 1 and 4, Erunak's health and whether he has turned friendly, Neptulon's health, whether Ozumat
@@ -1517,6 +1518,41 @@ registration block in `Playerbots.cpp`, drop 0002/0003 and re-check 0004 (merged
 refresh them from the new PR heads. The nightly `patches` workflow then fails at its "Apply the dojo's patch series"
 step, and the `patch-drift` issue it opens (whose text names `patches/mod-playerbots`) comes from the dojo series, not
 from the production one: check which step failed before rebasing anything.
+
+### The dungeon gates' sets
+
+`realm --layout <layout> sets --dungeon brc` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245, seeds
+1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
+registers them (sections 2c and 3), on a stopped realm under the `dungeon-gate` overlay with mod-leeroy off. One
+runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`): its dungeon-clear token, its sets, its span tags, its
+`install_cata.py` slugs, its stimuli report's kind, its xp lines and its judge.
+
+Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
+seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
+runner holds the realm between runs:
+
+- **Before the first boot** it refuses another overlay, mod-leeroy on, a world already running, and a missing or
+  unreadable `--sql-out` file (`<data>/sql/<slug>.sql`, the files `sql-load` took). It reads G1's ids from those files
+  (`realm/ids.py`: creature entries, spawn guids, `spell_dbc` spells and script names), and asks the dojo world (SELECT
+  only) for every entry, guid and spell, refusing the run while any is missing.
+- **Each boot** waits for an empty live realm, then keeps `Server.log` and `Errors.log` as they stand before its first
+  plan, as that session's boot log (G1 is judged on every boot: an id named in any of them fails, and otherwise a boot
+  that never reached World Initialized is no data). It then counts the add-class pool on the driver's side by SELECT,
+  and stops if any class has fewer than two.
+- **Each run** ends when its record reaches `dc_testruns.jsonl`. One past 3600 s is stopped (`.dc test plan stop`) and
+  marked manual. If the world goes down under a run, the run is crashed (a failed run, not missing data), the session's
+  logs are kept, and the next boot goes on at the next seed.
+- **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
+  `--resume <run dir>` goes on with what is left, refused under another build or other `--sql-out` files. `--only A`
+  (or B, S5; repeatable) runs some sets now and leaves the rest for a resume.
+
+Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
+`Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
+not unique (a party back in a closed instance) leaves its run without lines: every gate reading lines is no data for it,
+and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build (none,
+with the reason, when there is none), and S5's xp lines from its clear at the provisioned `MaxPlayerLevel`.
+`state.json` keeps the runs' records; `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the
+gates, the runs left, the crashed and manual counts, and the boots.
 
 ### Build with the harness
 
