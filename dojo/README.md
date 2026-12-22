@@ -1375,6 +1375,32 @@ calls, and its native tests pin them.
   creature it engages through `EngageWithTarget` too, and adds only `CallAssistance`, which the puppies'
   `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same.
 
+### Throne of the Tides gate: the judge
+
+`realm/tott.py` judges the Throne of the Tides gate from its pre-registered bars, G1-G12 and the checklist C1-C7, the
+way `brc.py` judges Blackrock Caverns; the parts both share (the `key=value` line contract, runs, the boot log, and
+the load, clears, fight-length, deaths, not-trivial, stimulus and XP bars) live in `realm/gates.py`, and
+`gates.judge("tott" | "brc", ...)` picks the dungeon. `judge(set_82, set_80, stimuli, boot, ids, counts)` reads
+mod-leeroy's `tott_encounter` lines and the observer's `dojo_tott_fight`, `dojo_tott_neptulon`, `dojo_tott_mech`,
+`dojo_tott_flat` and `dojo_tott_stim` lines, whose fields the module's docstring fixes. A clear is the instance's own
+four boss states done (the mech line's `done_mask`), never dungeon-clear's `bossesKilled`, which counts objectives.
+G1's `counts` are the installed rows' sizes the dry run printed; without them G1 is `no data`. Ozumat has his own
+floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 once three set A kills miss it. C1,
+C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
+the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading and makes
+the bar `no data`, never a pass; C3 also takes S4's restart line. A run whose lines a bar needs are unusable is unread
+the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
+a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
+no data fails the bar; the median bars (G4-G6) stay `no data`. A run's `done_mask` must name exactly the bosses with
+done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
+`tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
+may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
+Ozumat's end readings come from the last second before his beaten blow, which strips Tidal Surge 3 s before his
+done. G12 reads no reach in a kill with no damage dealer left, but
+still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
+kill reads nothing. It fails closed the same way, and C6 (Tidal Surge's flat amounts) and C7 (Ozumat's reach) are
+reported, not judged.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
