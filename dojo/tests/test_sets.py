@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, sets
+from leeroy_dojo.realm import brc, cli, gates, ids, sets
 from leeroy_dojo.realm.layout import LayoutError
 
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -327,6 +327,12 @@ class SetsTest(unittest.TestCase):
                 sets.run(self.layout, self.table, log=lambda _: None)
         self.assertEqual([c for c in self.calls if c[0] == "start"], [])
 
+    def test_the_dojo_world_is_checked_for_each_source_of_the_sets_sql_files(self):
+        with patch.object(sets, "missing_rows", return_value={}) as loaded:
+            sets.run(self.layout, self.table, log=lambda _: None)
+        paths = tuple(sets.sql_path(self.layout, s) for s in self.table.slugs)
+        loaded.assert_called_once_with(self.layout, ids.by_source(paths))
+
     def test_stimuli_come_from_the_newest_stim_report_of_the_same_build(self):
         runs = self.root / "data/runs"
         for stamp, source, name in (("20261222_090000", "abc", "old"), ("20261222_100000", "abc", "new"),
@@ -420,22 +426,38 @@ class SqlTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return fake
 
+    @staticmethod
+    def sources(**kinds):
+        out = {key: frozenset() for key in ids.NUMBERS}
+        out.update({tuple(k.split("__")): frozenset(v) for k, v in kinds.items()})
+        return out
+
     def test_missing_rows_counts_what_the_dojo_world_lacks_of_each_kind(self):
-        load_ids = gates.LoadIds(entries=frozenset({1, 2}), guids=frozenset(range(10, 1210)), spells=frozenset({7}),
-                                 scripts=frozenset({"x"}))
+        sources = self.sources(creature_template__entry={1, 2}, creature__guid=range(10, 1210), spell_dbc__ID={7})
         fake = self.client({"FROM `creature_template`": [["2"]], "FROM `creature`": lambda sql: [[str(
             min(500, sql.count(",") + 1) if "`guid`" in sql else 0)]], "FROM `spell_dbc`": [["0"]]})
-        got = sets.missing_rows(self.layout, load_ids)
+        got = sets.missing_rows(self.layout, sources)
         self.assertEqual(got, {"spells": 1})
         self.assertTrue(all(db == "dojo_world" for _, db in fake.asked))
         self.assertTrue(all(sql.startswith("SELECT COUNT(*) FROM ") for sql, _ in fake.asked))
         self.assertEqual(sum(1 for sql, _ in fake.asked if "FROM `creature`" in sql), 3)
 
     def test_missing_guids_are_counted(self):
-        load_ids = gates.LoadIds(entries=frozenset({1}), guids=frozenset({10, 11, 12}), spells=frozenset({7}),
-                                 scripts=frozenset({"x"}))
+        sources = self.sources(creature_template__entry={1}, creature__guid={10, 11, 12}, spell_dbc__ID={7})
         self.client({"FROM `creature_template`": [["1"]], "FROM `creature`": [["1"]], "FROM `spell_dbc`": [["1"]]})
-        self.assertEqual(sets.missing_rows(self.layout, load_ids), {"guids": 2})
+        self.assertEqual(sets.missing_rows(self.layout, sources), {"guids": 2})
+
+    def test_a_creature_and_a_gameobject_sharing_a_guid_are_each_counted_in_their_own_table(self):
+        """Throne of the Tides: 7 of its creature and gameobject guids share a number. The creature's row being there
+        must not count the gameobject's as there too, and a gameobject entry is looked up in gameobject_template."""
+        sources = self.sources(creature_template__entry={1}, gameobject_template__entry={204338},
+                               creature__guid={5}, gameobject__guid={5}, spell_dbc__ID={7})
+        fake = self.client({"FROM `creature_template`": [["1"]], "FROM `gameobject_template`": [["1"]],
+                            "FROM `creature`": [["1"]], "FROM `gameobject`": [["0"]], "FROM `spell_dbc`": [["1"]]})
+        self.assertEqual(sets.missing_rows(self.layout, sources), {"guids": 1})
+        self.assertIn(("SELECT COUNT(*) FROM `gameobject` WHERE `guid` IN (5)", "dojo_world"), fake.asked)
+        self.assertIn(("SELECT COUNT(*) FROM `gameobject_template` WHERE `entry` IN (204338)", "dojo_world"),
+                      fake.asked)
 
     def test_the_pool_counts_alliance_characters_of_add_class_accounts_by_class(self):
         fake = self.client({"playerbots_account_type": [["5"], ["6"], ["x7"]],

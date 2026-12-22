@@ -28,6 +28,10 @@ INSERT INTO `creature_text` (`CreatureID`, `Text`) VALUES (39665, 'Boss ''Script
 COMMIT;
 """
 
+GAMEOBJECTS_SQL = """INSERT INTO `gameobject_template` (`entry`, `type`, `name`, `ScriptName`) VALUES (204338, 0, 'Door', 'go_tott_door');
+INSERT INTO `gameobject` (`guid`, `id`, `map`, `position_x`) VALUES (5401003, 204338, 643, 1.5);
+"""
+
 
 class LoadIdsTest(unittest.TestCase):
     def setUp(self):
@@ -44,6 +48,32 @@ class LoadIdsTest(unittest.TestCase):
         self.assertEqual(got.spells, frozenset({76478}))
         self.assertEqual(got.scripts, frozenset({"instance_blackrock_caverns", "boss_romogg", "spell_romogg_quake",
                                                  "at_brc_raz"}))
+
+    def test_gameobject_entries_and_guids_join_their_kinds(self):
+        """Throne of the Tides' rows carry its doors, lift and exit portal: a boot line naming a gameobject's entry or
+        spawn guid names the dungeon's rows as much as a creature's does."""
+        self.creatures_sql.write_text(CREATURES_SQL.replace("COMMIT;\n", GAMEOBJECTS_SQL + "COMMIT;\n"),
+                                      encoding="utf-8", newline="\n")
+        got = ids.load_ids((self.map_sql, self.creatures_sql))
+        self.assertEqual(got.entries, frozenset({39665, 39679, 204338}))
+        self.assertEqual(got.guids, frozenset({1645001, 1645002, 5401003}))
+        self.assertIn("go_tott_door", got.scripts)
+
+    def test_each_source_keeps_its_own_ids_where_a_creature_and_a_gameobject_share_a_guid(self):
+        self.creatures_sql.write_text(CREATURES_SQL.replace("COMMIT;\n", GAMEOBJECTS_SQL.replace("5401003", "1645001")
+                                                            + "COMMIT;\n"), encoding="utf-8", newline="\n")
+        got = ids.by_source((self.map_sql, self.creatures_sql))
+        self.assertEqual(got[("creature", "guid")], frozenset({1645001, 1645002}))
+        self.assertEqual(got[("gameobject", "guid")], frozenset({1645001}))
+        self.assertEqual(got[("creature_template", "entry")], frozenset({39665, 39679}))
+        self.assertEqual(got[("gameobject_template", "entry")], frozenset({204338}))
+        self.assertEqual(got[("spell_dbc", "ID")], frozenset({76478}))
+        self.assertEqual(ids.load_ids((self.map_sql, self.creatures_sql)).guids, frozenset({1645001, 1645002}))
+
+    def test_a_source_with_no_rows_is_empty_not_missing(self):
+        got = ids.by_source((self.map_sql,))
+        self.assertEqual(set(got), set(ids.NUMBERS))
+        self.assertTrue(all(v == frozenset() for v in got.values()))
 
     def test_one_file_gives_only_its_own_rows(self):
         got = ids.load_ids((self.map_sql,))
