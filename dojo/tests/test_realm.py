@@ -313,6 +313,24 @@ class RulesTest(unittest.TestCase):
             changed |= set(b.ordinary) - set(after.ordinary)
             self.assertEqual(changed, {"MaxPlayerLevel"} if name == "worldserver.conf" else set(), name)
 
+    def test_the_brc_gate_overlay_lifts_the_cap_and_opens_only_the_add_class_pool(self):
+        """brc-dojo-gate D1, D3 and 2c (2026-12-22): the sets run `.dc test plan` at live's cap 90, and dungeon-clear
+        draws each party from playerbots' add-class pool, so the pool is the only other change. It names no
+        mod_leeroy.conf, so mod-leeroy stays off and `realm brc-stim` runs under the same overlay."""
+        base = conf.load_rules(RULES)
+        gate = conf.load_rules(RULES, "brc-gate")
+        self.assertEqual(gate["worldserver.conf"].training["MaxPlayerLevel"], "90")
+        self.assertEqual(base["modules/playerbots.conf"].training["Playerbots.AddClassAccountPoolSize"], "0")
+        self.assertEqual(gate["modules/playerbots.conf"].training["Playerbots.AddClassAccountPoolSize"], "20")
+        expected = {"worldserver.conf": {"MaxPlayerLevel"},
+                    "modules/playerbots.conf": {"Playerbots.AddClassAccountPoolSize"}}
+        for name in base:
+            b, after = base[name], gate[name]
+            changed = {k for k in set(b.training) | set(after.training) if b.training.get(k) != after.training.get(k)}
+            changed |= set(b.ordinary) - set(after.ordinary)
+            self.assertEqual(changed, expected.get(name, set()), name)
+        self.assertEqual(conf.overlay_extras(RULES, "brc-gate"), {})
+
     def test_pve_corpse_reclaim_delay_is_live_s_and_the_stock_one_is_refused(self):
         """Core #28716 holds a rez accept for the corpse-reclaim delay; the dojo runs live's PvE 0 so a rez gate sees
         what live sees. PvP stays at its stock value, and a config left at the stock PvE 1 no longer passes."""

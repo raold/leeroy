@@ -723,6 +723,32 @@ class PreflightTest(unittest.TestCase):
                 self.assertEqual(code, 1, output)
                 self.assertIn(key, self.failures(report).get("rules modules/playerbots.conf", ""), output)
 
+    def test_the_brc_gate_overlay_admits_the_cap_and_the_add_class_pool_together(self):
+        """brc-dojo-gate D1 and 2c: the sets' realm runs at cap 90 with 20 add-class accounts for dungeon-clear's
+        parties. Without the overlay both are refused; under it, a pool left at the training 0 is refused too."""
+        world = self.train_configs / "worldserver.conf"
+        bots = self.train_configs / "modules" / "playerbots.conf"
+        world_text, bots_text = world.read_text(encoding="utf-8"), bots.read_text(encoding="utf-8")
+        at_90 = world_text.replace("MaxPlayerLevel = 80", "MaxPlayerLevel = 90")
+        pooled = bots_text.replace("Playerbots.AddClassAccountPoolSize = 0", "Playerbots.AddClassAccountPoolSize = 20")
+        self.assertNotEqual(at_90, world_text)
+        self.assertNotEqual(pooled, bots_text)
+        gate = {**self.layout, "rules_overlay": "brc-gate"}
+        with self.with_file(world, at_90), self.with_file(bots, pooled):
+            code, report, output = self.run_preflight(self.layout)
+            self.assertEqual(code, 1, output)
+            self.assertIn("MaxPlayerLevel", self.failures(report).get("rules worldserver.conf", ""), output)
+            self.assertIn("Playerbots.AddClassAccountPoolSize",
+                          self.failures(report).get("rules modules/playerbots.conf", ""), output)
+            code, report, output = self.run_preflight(gate)
+            self.assertEqual(self.failures(report), {}, output)
+            self.assertEqual(code, 0, output)
+        with self.with_file(world, at_90):
+            code, report, output = self.run_preflight(gate)
+            self.assertEqual(code, 1, output)
+            self.assertIn("Playerbots.AddClassAccountPoolSize",
+                          self.failures(report).get("rules modules/playerbots.conf", ""), output)
+
     def test_optional_stock_setting_is_checked_when_present(self):
         bot_conf = self.train_configs / "modules" / "playerbots.conf"
         bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"
