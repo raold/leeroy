@@ -9,7 +9,9 @@ live realm must read 0 players (presence.owner_offline), and each session's nati
 before the next boot overwrites them. The gates are judged from the stimuli's lines, and the report is always
 written."""
 
+import hashlib
 import json
+import re
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -27,6 +29,40 @@ PREPARED = "prepared"  # a stimulus argument: the instance the session before le
 
 
 @dataclass(frozen=True)
+class CorePin:
+    """A span of the dojo realm's core source that a native stimulus copies, pinned by its digest: comments and spacing
+    aside, any change to it refuses the run, so the copy is read again before it can drift from the core."""
+    path: str  # under the core's root
+    start: str  # the span's first text
+    end: str  # the text after it, which ends it
+    sha256: str  # of the span with its comments gone and its whitespace collapsed
+    why: str  # what copies it, for the refusal
+
+
+def normalized(code):
+    code = re.sub(r"/\*.*?\*/", " ", code, flags=re.S)
+    code = re.sub(r"//[^\n]*", " ", code)
+    return " ".join(code.split())
+
+
+def core_pin_refusal(core, pin):
+    """Why the core at `core` no longer matches `pin`, or None."""
+    try:
+        text = (Path(core) / pin.path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"the dojo core has no {pin.path}; {pin.why}"
+    begin = text.find(pin.start)
+    end = text.find(pin.end, begin) if begin >= 0 else -1
+    if end < 0:
+        return f"{pin.path} no longer holds the span pinned for {pin.why}"
+    digest = hashlib.sha256(normalized(text[begin:end]).encode("utf-8")).hexdigest()
+    if digest != pin.sha256:
+        return (f"{pin.path} changed in the span pinned for {pin.why} (sha256 {digest[:12]}, pinned "
+                f"{pin.sha256[:12]}): read it again and re-pin it")
+    return None
+
+
+@dataclass(frozen=True)
 class Dungeon:
     key: str  # the native command (`dojo <key>`), its status rows (`dojo-<key> `) and its tokens (`<key>-...`)
     label: str  # in messages: "the <label> stimuli"
@@ -37,6 +73,7 @@ class Dungeon:
     scope: str
     overlay: str  # the rules overlay that turns mod-leeroy on, which the stimuli refuse
     deadline_s: int  # one stimulus, start to cleanup proved: the native's own deadline, then the far teleport home
+    core_pins: tuple = ()  # CorePin: the core spans its native stimulus copies, checked before anything else
 
 
 def parse_status(reply, d):
@@ -156,6 +193,9 @@ def run(layout, d, log=print):
     why = leeroy_refusal(layout, d)
     if why:
         raise LayoutError(why)
+    for pin in d.core_pins:
+        if why := core_pin_refusal(layout.roots["core"], pin):
+            raise LayoutError(why)
     if world.running(layout):
         raise world.WorldError(f"the {d.label} stimuli require a stopped dedicated dojo realm")
     configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
