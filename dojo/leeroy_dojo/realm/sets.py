@@ -49,6 +49,7 @@ POLL_S = 30
 START_TRIES = 20  # a plan refused (a plan still draining, the driver not ready) is asked again START_RETRY_S apart
 START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
+STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
 FAULTS_IN_ROW = 2  # plans in a row that never launched a run stop the sets: a systematic fault burns no seeds
 LEDGERS = ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE")  # dungeon-clear's overrides of where records and plans go
@@ -242,6 +243,8 @@ def run_one(client, layout, table: Sets, spec: SetSpec, seed: int, log, on_start
         gone = not world.running(layout)
         record = find_record(layout, plan)
         launch, ended = plan_events(_dc_log(layout), plan)
+        if record is None and (gone or ended):
+            record = find_record(layout, plan)  # dc writes the record before END: read it again past END or the world
         launched_by(record, launch)
         if record is not None or (run is not None and (gone or ended)):
             return the_run(record, False, gone)
@@ -262,6 +265,8 @@ def run_one(client, layout, table: Sets, spec: SetSpec, seed: int, log, on_start
         if record is not None or ended or not world.running(layout):
             break
         time.sleep(POLL_S)
+    if record is None:
+        record = find_record(layout, plan)  # as above: a record and END that landed between the two reads
     launched_by(record, launch)
     if run is None:
         raise PreLaunch(f"{label}: plan {plan} never launched a run in {LAUNCH_WAIT_S} s")
@@ -286,6 +291,8 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
     for entry in list(state["runs"]):
         if entry.pop("pending", False):
             entry["record"] = find_record(layout, entry["plan"])
+            if entry["record"] is None:  # once more before it is called crashed: a crashed seed never runs again
+                entry["record"] = find_record(layout, entry["plan"])
             entry["crashed"] = entry["record"] is None
             if entry["record"] is not None and (why := mismatch(entry["record"], specs[entry["set"]], entry["seed"])):
                 state["runs"].remove(entry)
@@ -358,7 +365,7 @@ def stim_report(layout, table: Sets, source) -> tuple[dict, str]:
         except (OSError, ValueError):
             continue
         if (isinstance(report, dict) and report.get("kind") == table.stim_kind and report.get("source") == source
-                and not report.get("error")):
+                and not any(k in report for k in STIM_ABORTS)):
             return stimuli_of(report.get("stimuli") or []), path.parent.name
     return {}, f"no {table.stim_kind} report of this build that did not abort"
 

@@ -1567,10 +1567,13 @@ runner holds the realm between runs:
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance) leaves its run without lines: every gate reading lines is no data for it,
-and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that did
-not abort (none, with the reason, when there is none). S5's xp lines come from its run only if it was a clear, by the
-table's rule (BRC's is G2's: five bosses in time, never crashed or manual); otherwise G10 is no data, with the reason
-in the report's `xp`. They are read at the `MaxPlayerLevel` the run began at. The first judgment's stimuli are kept
+and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
+finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none). A
+report whose own gates failed still counts: its observations are the build's, and an older report never stands in. S5's
+xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
+crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's
+`xp`. A run is called crashed only after its record is read once more past its END line or the world's end
+(dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first judgment's stimuli are kept
 in `state.json`, so judging again never reads a newer report or another cap. `--judge` refuses an unfinished run and
 leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a rename), and keeps the
 runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates, the runs left, the

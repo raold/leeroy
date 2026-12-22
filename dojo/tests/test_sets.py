@@ -147,7 +147,8 @@ class PlanEventsTest(unittest.TestCase):
     WORLD_1 = (
         "2026-12-22 09:00:00 TESTPLAN START tp-20261222-090000 dungeon=brc total=1 concurrent=1 level=82 heroic=0 "
         "seedBase=1 gear=ilvl245 gm=Dojogm\n"
-        "2026-12-22 09:00:01 [DC:Dojotank] run-instance transition: last=0 now=1 clearedAnchors=0 skipped=0 (mask=0x0)\n"
+        "2026-12-22 09:00:01 [DC:Dojotank] run-instance transition: last=0 now=1 clearedAnchors=0 skipped=0 "
+        "(mask=0x0)\n"
         "2026-12-22 09:00:05 TESTPLAN tp-20261222-090000 launched tr-20261222-090005-7 brc (1/1)\n"
         "2026-12-22 09:00:06 TESTPLAN tp-1 launched tr-1 brc (1/\u221e)\n"
         "2026-12-22 09:40:00 TESTPLAN END tp-20261222-090000 result=completed runs=1/1 ok=1 fail=0 duration=2400s\n"
@@ -933,8 +934,8 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
 
     def test_the_launch_wait_is_dungeon_clear_s_longest_driver_wait(self):
-        """N2: dungeon-clear's driver wait is 120 s by default and at most 600 s (DcSettingsRegistry.h); a driver that is
-        not ready ends the plan, which the runner sees at once. The wait only bounds a plan that hangs with no END."""
+        """N2: dungeon-clear's driver wait is 120 s by default and at most 600 s (DcSettingsRegistry.h); a driver that
+        is not ready ends the plan, which the runner sees at once. The wait only bounds a plan that hangs with no END."""
         self.assertEqual(sets.LAUNCH_WAIT_S, 600)
 
     def test_a_launch_after_dungeon_clear_s_default_driver_wait_is_not_stopped(self):
