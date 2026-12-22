@@ -1,5 +1,6 @@
 """The Throne of the Tides observer's lines: modules/mod-dojo/tests/fixtures/tott_lines.jsonl, which the C++ tests
-format byte for byte (TestTott.cpp), read back through the judge's own parsers. The open line starts a run's span
+format byte for byte (TestTott.cpp), read back through the judge's own parsers: the run's lines and every
+stimulus's. The open line starts a run's span
 and the mech line ends it; both name the instance, which the runner pairs with the dc record and the judge does not
 read."""
 
@@ -44,8 +45,8 @@ class TottLinesGoldenTest(unittest.TestCase):
             raw, = gates.raw([case["line"]], "dojo_tott_mech")
             self.assertEqual(list(raw), ["instance", *tott.MECH])
 
-    def test_the_fixture_covers_every_run_line(self):
-        self.assertEqual({c["kind"] for c in load_cases()}, set(TAGS) | {"xp"})
+    def test_the_fixture_covers_every_line_and_stimulus(self):
+        self.assertEqual({c["kind"] for c in load_cases()}, set(TAGS) | set(tott.STIM))
 
 
 if __name__ == "__main__":

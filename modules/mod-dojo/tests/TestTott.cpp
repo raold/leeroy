@@ -66,6 +66,18 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "xp")
         return FormatXpStim(f.at("level").get<uint32_t>(), f.at("gained").get<uint32_t>(),
                             f.at("needed").get<uint32_t>());
+    if (kind == "wipe")
+        return FormatWipeStim(f.at("gossip_back_ms").get<uint32_t>(), f.at("phase2") == 1);
+    if (kind == "restart")
+        return FormatRestartStim(f.at("ulthok_summoned") == 1, f.at("engaged") == 1);
+    if (kind == "quickkill")
+        return FormatQuickKillStim(TottBossOf(f.at("boss")), f.at("kill_ms").get<uint32_t>(),
+                                   f.at("auras_left").get<uint32_t>());
+    if (kind == "sentries")
+        return FormatSentriesStim(f.at("door4_open") == 1, f.at("corruptions").get<uint32_t>());
+    if (kind == "elevator")
+        return FormatElevatorStim(f.at("members").get<uint32_t>(), f.at("reached").get<uint32_t>(),
+                                  f.at("slowest_ms").get<uint32_t>());
     return "unknown kind " + kind;
 }
 }  // namespace
@@ -73,7 +85,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(10));
+    CHECK_EQ(cases.size(), std::size_t(15));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }
