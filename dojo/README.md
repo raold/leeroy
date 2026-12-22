@@ -1299,20 +1299,25 @@ hit of any spell with an interrupt effect while it runs and logs `tott_agony_int
 come before its cast hook, so a landed hit (not missed or immune) in the tick his Agony ended is that kick; the judge
 checks the count against the script's lines. A spell that makes its caster cast 32747 Interrupt (Hammer of Justice,
 Silencing Shot, Maim and Feral Charge's bear form) ends his Agony too, even when the spell itself missed, so both the
-script and the observer count it as a kick (accepted, PM 2026-12-21). A tick handles the boss events before it reads the
-sample, so a boss's done second is not one of its pull's samples. Ozumat's end readings (`neptulon_alive`, `surge_all`,
-`p3_dealers`, `p3_dealers_hit` and the Neptulon line's lowest health) come from the last second before his beaten blow
-(the first sample that finds him alive at 1 HP), which strips Tidal Surge from every player three seconds before his
-done; without a blow seen, from the last second before his done. Every hook returns at once off map 643. Its ids are in
+script and the observer count it as a kick (accepted, PM 2026-12-21). Two rare cases make the counts differ, and that
+run's G7 then has no reading, never a pass: a pet's interrupt (a Felhunter's Spell Lock) on the Absorb Magic cast
+Ghur'sha starts in the map update his Agony ends, which the observer counts and the script does not; and Agony's own 10
+s expiry while his script still holds it running (its end event held over 4 s, as at a wipe), after which the script
+counts the next interrupt hit and the observer does not. A tick handles the boss events before it reads the sample, so a
+boss's done second is not one of its pull's samples. Ozumat's end readings (`neptulon_alive`, `surge_all`, `p3_dealers`,
+`p3_dealers_hit` and the Neptulon line's lowest health) come from the last second before his beaten blow (the first
+sample that finds him alive at 1 HP), which strips Tidal Surge from every player three seconds before his done; without
+a blow seen, from the last second before his done. Every hook returns at once off map 643. Its ids are in
 `Dojo::Tott::Id` in the Lib, and `dojo/tests/test_tott_ids.py` checks the copy against mod-leeroy's scripts,
 `LeeroyTottPolicy.h`, patch 0094 and the judge; it also checks that each creature and door the observer reads by
 instance data is registered under that data in `Instance.cpp`, and that the instance's encounter names are the judge's.
 
 The bosses' own counters come from their kill pull: each starts afresh at the boss's engage and is kept at its kill, so
 a wiped pull adds nothing. They are `nazjar_shields`, `geyser_hits` and `shock_interrupts` (Naz'jar),
-`fissure_streak_s_max` (Ulthok: the longest run of one fissure's ticks on one player, each within 1.5 s of the one
-before; each fissure ticks as its own caster, so a second spent in two overlapping fissures counts once, whatever the
-offset between their ticks), `erunak_release_pct` (his
+`fissure_streak_s_max` (Ulthok: each fissure ticks as its own caster, and a player's streak is the larger of two
+readings, each a run of hits within 1.5 s of the one before: one fissure's ticks on him, and the whole seconds his hits
+from any fissure span, plus the first. A player who steps from one fissure into the next keeps his streak, and a second
+spent in two overlapping fissures counts once, whatever the offset between their ticks), `erunak_release_pct` (his
 health, rounded to nearest, on the second after his hold ends), `erunak_friendly`, `absorb_heal_pct` and
 `agony_interrupts` (Ghur'sha), and `neptulon_alive`, `surge_all`, `sappers_killed`, `p3_ms`, `p3_dealers`,
 `p3_dealers_hit` and `ozumat_reach` (Ozumat; the Neptulon line, after each of his fight lines, carries the pull's lowest

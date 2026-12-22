@@ -11,8 +11,10 @@ namespace
 {
 constexpr std::array<char const*, BossCount> BossNames = { "nazjar", "ulthok", "ghursha", "ozumat" };
 
-// Each Dark Fissure ticks each second as its own caster: a player's streak in one fissure is its ticks on him, each
-// within this of the one before, so a second spent in two overlapping fissures counts once, whatever their offset.
+// Each Dark Fissure ticks each second as its own caster. A player's streak is the larger of two readings, each a run of
+// hits within this of the one before: one fissure's ticks on him, which one clock's jitter cannot cut, and the whole
+// seconds his hits from any fissure span, plus the first, which carries the streak from one fissure into the next and
+// counts a second spent in two overlapping fissures once, whatever their offset (PM ruling, #688 review r2).
 constexpr uint64_t FissureGapMs = 1500;
 // C3's corruption readings, after door 4 opened: Unstable Corruption's 60 s timer, its 3 s despawn and 2 s slack, then
 // the time a respawn would take.
@@ -350,14 +352,20 @@ void Run::SpellHit(Who victim, uint32_t spell, uint64_t nowMs, uint64_t caster)
     else if (spell == Id::FissureDamage && Open(Boss::Ulthok))
     {
         PullCounts& c = Of(Boss::Ulthok);
+        auto [chain, fresh] = c.fissureChain.try_emplace(victim.guid, nowMs, nowMs);
+        auto& [first, last] = chain->second;
+        if (fresh || nowMs < last || nowMs - last > FissureGapMs)
+            first = nowMs;
+        last = nowMs;
         PullCounts::Streak& s = c.fissure[{ victim.guid, caster }];
-        if (s.ticks && nowMs == s.last)
-            return;  // one tick's second hit
-        if (!s.ticks || nowMs < s.last || nowMs - s.last > FissureGapMs)
-            s.ticks = 0;
-        ++s.ticks;
-        s.last = nowMs;
-        c.fissureMax = std::max(c.fissureMax, s.ticks);
+        if (!s.ticks || nowMs != s.last)  // a tick that hits twice counts once
+        {
+            if (!s.ticks || nowMs < s.last || nowMs - s.last > FissureGapMs)
+                s.ticks = 0;
+            ++s.ticks;
+            s.last = nowMs;
+        }
+        c.fissureMax = std::max<uint32_t>({ c.fissureMax, s.ticks, 1 + Ms((last - first) / 1000) });
     }
 }
 

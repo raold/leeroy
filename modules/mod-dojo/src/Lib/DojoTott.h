@@ -256,6 +256,7 @@ private:
             uint32_t ticks = 0;
         };
         std::map<std::pair<uint64_t, uint64_t>, Streak> fissure;  // a player in one fissure
+        std::map<uint64_t, std::pair<uint64_t, uint64_t>> fissureChain;  // a player's hits, any fissure: first, last
         uint32_t releasePct = 0;
         bool releasePending = false;
         double absorbPct = 0.0;
