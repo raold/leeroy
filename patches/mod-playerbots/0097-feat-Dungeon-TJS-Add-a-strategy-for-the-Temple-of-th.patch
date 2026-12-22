@@ -1,0 +1,399 @@
+From 647be5fc206a484e14c14a5c57a636379104c0c5 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:20:40 -0500
+Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
+ Serpent
+
+Red stage: TJSRules.h carries the rules' interface with stub bodies, and the position multiplier and Wash Away trigger are stubs, so the rule tests fail by name. The strategy follows.
+---
+ src/Ai/Dungeon/TJS/TJSMultipliers.cpp |  13 ++
+ src/Ai/Dungeon/TJS/TJSMultipliers.h   |  20 ++
+ src/Ai/Dungeon/TJS/TJSRules.h         | 285 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/TJS/TJSTriggers.cpp    |  16 ++
+ src/Ai/Dungeon/TJS/TJSTriggers.h      |  15 ++
+ 5 files changed, 349 insertions(+)
+ create mode 100644 src/Ai/Dungeon/TJS/TJSMultipliers.cpp
+ create mode 100644 src/Ai/Dungeon/TJS/TJSMultipliers.h
+ create mode 100644 src/Ai/Dungeon/TJS/TJSRules.h
+ create mode 100644 src/Ai/Dungeon/TJS/TJSTriggers.cpp
+ create mode 100644 src/Ai/Dungeon/TJS/TJSTriggers.h
+
+diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.cpp b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
+new file mode 100644
+index 00000000..6ec4e5b1
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
+@@ -0,0 +1,13 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "TJSMultipliers.h"
++
++float TjsPositionMultiplier::GetValue(Action* action)
++{
++    (void)action;
++    return 1.0f;
++}
+diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.h b/src/Ai/Dungeon/TJS/TJSMultipliers.h
+new file mode 100644
+index 00000000..175919a3
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSMultipliers.h
+@@ -0,0 +1,20 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_TJSMULTIPLIERS_H
++#define PLAYERBOTS_TJSMULTIPLIERS_H
++
++#include "Multiplier.h"
++
++// No stock move takes a bot back into a Hydrolance volley, Sha Residue or Jade Fire, or into the pool under Wash Away.
++class TjsPositionMultiplier : public Multiplier
++{
++public:
++    TjsPositionMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "tjs position") {}
++    float GetValue(Action* action) override;
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/TJS/TJSRules.h b/src/Ai/Dungeon/TJS/TJSRules.h
+new file mode 100644
+index 00000000..70e11f6a
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSRules.h
+@@ -0,0 +1,285 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_TJSRULES_H
++#define PLAYERBOTS_TJSRULES_H
++
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++// Temple of the Jade Serpent (map 960), ported from Mists of Pandaria. Its scripts are mod-leeroy's.
++enum TempleOfTheJadeSerpentIds : std::uint32_t
++{
++    TJS_MAP_ID = 960,
++
++    NPC_WISE_MARI = 56448,
++    NPC_CORRUPT_LIVING_WATER = 56511,
++    NPC_CORRUPT_DROPLET_SPLIT = 56658,  // the droplets a Corrupt Living Water splits into
++    NPC_HYDROLANCE_TRIGGER = 56542,
++    SPELL_HYDROLANCE_VISUAL = 106055,        // Mari's 4 s cast: a volley's warning
++    SPELL_HYDROLANCE_PULSE = 106098,         // then her 1.75 s aura, which walks 106104 out along her facing
++    SPELL_HYDROLANCE_PULSE_DAMAGE = 106104,
++    SPELL_HYDROLANCE_SIDE = 106105,          // Left and Right: five spots on that side
++    SPELL_HYDROLANCE_BOTTOM = 106267,        // Bottom: every 56542 within 50 yd of Mari casts it on itself
++    SPELL_WASH_AWAY = 106331,
++    SPELL_SHA_RESIDUE = 106653,
++
++    NPC_ZAO_SUN = 56915,
++    NPC_ZAO_SUNSEEKER = 58826,
++    NPC_HAUNTING_SHA = 58856,
++    NPC_STRIFE = 59051,
++    NPC_PERIL = 59726,
++    SPELL_INTENSITY = 113315,
++
++    NPC_LIU_FLAMEHEART = 56732,
++    NPC_YU_LON = 56762,
++    NPC_DRAGON_WAVE = 56789,
++    NPC_JADE_FIRE = 56893,
++    // A Jade Fire puddle carries 107108, which casts this every second. Jade Fire 107045 is not the puddle: its radius
++    // index 28 is 50000 yd.
++    SPELL_JADE_FIRE_PULSE = 107110,
++
++    NPC_SHA_OF_DOUBT = 56439,
++    NPC_FIGMENT_OF_DOUBT = 56792,
++    SPELL_BOUNDS_OF_REALITY = 117665,
++    SPELL_TOUCH_OF_NOTHINGNESS = 106113,
++};
++
++// Temple of the Jade Serpent's decisions that need no game objects, so a plain C++ test can check them.
++namespace TjsRules
++{
++// A spell cast at a spot hits a target whose middle is within its radius, so a bot keeps this much more.
++constexpr float KEEP_OUT_MARGIN = 1.0f;
++constexpr float HALF_TURN = 3.14159265f;
++
++// R2: the facing Mari turns to for each volley (mod-leeroy's TjsPolicy::HydroFacing).
++constexpr float FACING_LEFT = 5.25f;
++constexpr float FACING_RIGHT = 3.55f;
++constexpr float FACING_BOTTOM = 1.23f;
++// 106098 lasts 1.75 s and ticks every 250 ms; each tick casts 106104 2 yd farther along her facing, the first at her.
++constexpr int PULSE_TICKS = 7;
++constexpr float PULSE_STEP = 2.0f;
++// The Bottom volley's triggers: those within this distance of Mari cast it.
++constexpr float BOTTOM_TRIGGER_REACH = 50.0f;
++// The radii in our spell data, for a spell the core does not have.
++constexpr float SIDE_FALLBACK = 5.0f;
++constexpr float BOTTOM_FALLBACK = 8.0f;
++constexpr float PULSE_FALLBACK = 3.5f;
++// R3: Sha Residue's radius.
++constexpr float RESIDUE_FALLBACK = 5.0f;
++// R4: the top of the wading pool (Finding 11). Wash Away spares a bot above it, on the walkway.
++constexpr float WADING_HIGH = 174.45f;
++// R6: a trial foe this many Intensity stacks up waits for the other.
++constexpr std::uint32_t INTENSITY_HOLD = 8;
++// R7: the puddle pulse's radius; a wave's reach either side of its path, and how far it runs (mod-leeroy's WaveTravel).
++constexpr float JADE_FIRE_FALLBACK = 3.5f;
++constexpr float WAVE_REACH = 5.0f;
++constexpr float WAVE_TRAVEL = 100.0f;
++
++struct Point
++{
++    float x;
++    float y;
++    float z;
++};
++
++// R2: the five spots of the Left and the Right volley. Positions from alexkulya/pandaria_5.4.8 at e6b18fd2,
++// src/server/scripts/Pandaria/TempleOfTheJadeSerpent/boss_wise_mari.cpp, which carries this notice:
++//   This file is part of the Pandaria 5.4.8 Project. See THANKS file for Copyright information
++//   This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public
++//   License as published by the Free Software Foundation; either version 2 of the License, or (at your option) any
++//   later version.
++inline constexpr std::array<Point, 5> HYDROLANCE_LEFT = {{
++    {1061.411f, -2570.721f, 174.2403f},
++    {1058.921f, -2573.487f, 174.2403f},
++    {1055.910f, -2575.674f, 174.2403f},
++    {1052.511f, -2577.188f, 174.2403f},
++    {1048.871f, -2577.961f, 174.2403f},
++}};
++inline constexpr std::array<Point, 5> HYDROLANCE_RIGHT = {{
++    {1035.333f, -2573.693f, 174.2403f},
++    {1032.795f, -2570.971f, 174.2403f},
++    {1030.878f, -2567.781f, 174.2403f},
++    {1029.667f, -2564.263f, 174.2403f},
++    {1029.213f, -2560.569f, 174.2403f},
++}};
++
++inline float Distance(Point a, Point b)
++{
++    (void)a;
++    (void)b;
++    return 0.0f;
++}
++
++inline float KeepOut(float spellRadius, float fallback)
++{
++    (void)spellRadius;
++    (void)fallback;
++    return 0.0f;
++}
++
++inline bool Inside(Point bot, Point at, float keepOut)
++{
++    (void)bot;
++    (void)at;
++    (void)keepOut;
++    return false;
++}
++
++// A live hazard's keep-out.
++struct Zone
++{
++    Point at;
++    float keepOut;
++};
++
++inline bool InZones(Point spot, std::vector<Zone> const& zones)
++{
++    (void)spot;
++    (void)zones;
++    return false;
++}
++
++inline float AngleBetween(float a, float b)
++{
++    (void)a;
++    (void)b;
++    return 0.0f;
++}
++
++// R1: Mari's phase 1 kill order, lowest first; -1 for a target the rule leaves alone.
++inline int MariRank(std::uint32_t entry)
++{
++    (void)entry;
++    return -1;
++}
++
++// R2
++enum class Volley
++{
++    Left,
++    Right,
++    Bottom
++};
++
++// A volley is coming while Mari casts its visual or carries its pulse.
++inline bool VolleyComing(bool castingVisual, bool carriesPulse)
++{
++    (void)castingVisual;
++    (void)carriesPulse;
++    return false;
++}
++
++// The volley whose facing is nearest Mari's orientation.
++inline Volley VolleyOf(float orientation)
++{
++    (void)orientation;
++    return Volley::Bottom;
++}
++
++inline float FacingOf(Volley volley)
++{
++    (void)volley;
++    return 0.0f;
++}
++
++// The pulse's spots: every PULSE_STEP from Mari along `facing`, PULSE_TICKS of them, at her height.
++inline std::vector<Point> PulseSpots(Point mari, float facing)
++{
++    (void)mari;
++    (void)facing;
++    return {};
++}
++
++// Where a volley lands: Left or Right, that side's five spots; Bottom, the triggers within BOTTOM_TRIGGER_REACH of
++// Mari; and for every volley the pulse's spots along its facing. Each keep-out is its spell's radius plus the margin.
++inline std::vector<Zone> VolleyZones(Volley volley, Point mari, std::vector<Point> const& bottomTriggers,
++                                     float sideKeepOut, float bottomKeepOut, float pulseKeepOut)
++{
++    (void)volley;
++    (void)mari;
++    (void)bottomTriggers;
++    (void)sideKeepOut;
++    (void)bottomKeepOut;
++    (void)pulseKeepOut;
++    return {};
++}
++
++// R4: while Mari carries Wash Away, a bot at or below the wading pool's top climbs to the walkway.
++inline bool LeavesPool(bool washAway, float z)
++{
++    (void)washAway;
++    (void)z;
++    return false;
++}
++
++// R5: the suns' kill order, lowest first; -1 for a target the rule leaves alone.
++inline int SunsRank(std::uint32_t entry, bool ranged, bool selectable)
++{
++    (void)entry;
++    (void)ranged;
++    (void)selectable;
++    return -1;
++}
++
++// R6: a damage dealer does not hit a trial foe INTENSITY_HOLD or more stacks up while the living other has fewer.
++inline bool MayAttackTrialFoe(std::uint32_t stacks, std::uint32_t otherStacks, bool otherAlive)
++{
++    (void)stacks;
++    (void)otherStacks;
++    (void)otherAlive;
++    return true;
++}
++
++// R7: within WAVE_REACH of a wave's path: from where it is, WAVE_TRAVEL ahead along its facing.
++inline bool InWavePath(Point bot, Point wave, float facing)
++{
++    (void)bot;
++    (void)wave;
++    (void)facing;
++    return false;
++}
++
++// R8: once Yu'lon can be hit, everyone attacks her; Liu cannot be.
++inline int LiuRank(std::uint32_t entry, bool yulonAttackable)
++{
++    (void)entry;
++    (void)yulonAttackable;
++    return -1;
++}
++
++// R9: the figments fall by their member's role, the healer's first, then the damage dealers', then the tank's.
++enum class Role
++{
++    Tank,
++    Healer,
++    Dps
++};
++
++inline int FigmentRank(Role member)
++{
++    (void)member;
++    return 0;
++}
++
++inline bool MayAttackSha(bool boundsUp)
++{
++    (void)boundsUp;
++    return true;
++}
++
++// R10: a healer with a magic dispel takes Touch of Nothingness off.
++inline bool DispelsTouch(bool isHealer, bool dispelsMagic)
++{
++    (void)isHealer;
++    (void)dispelsMagic;
++    return false;
++}
++}  // namespace TjsRules
++
++#endif
+diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.cpp b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
+new file mode 100644
+index 00000000..2d05b43a
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
+@@ -0,0 +1,16 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "TJSTriggers.h"
++
++#include "Creature.h"
++#include "TJSRules.h"
++
++bool TjsWashAwayUp(Creature* mari)
++{
++    (void)mari;
++    return false;
++}
+diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.h b/src/Ai/Dungeon/TJS/TJSTriggers.h
+new file mode 100644
+index 00000000..f1e62d1c
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSTriggers.h
+@@ -0,0 +1,15 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_TJSTRIGGERS_H
++#define PLAYERBOTS_TJSTRIGGERS_H
++
++class Creature;
++
++// R4: whether Wash Away is on Mari.
++bool TjsWashAwayUp(Creature* mari);
++
++#endif
