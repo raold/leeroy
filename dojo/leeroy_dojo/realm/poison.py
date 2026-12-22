@@ -576,7 +576,10 @@ def lead_valid(lead):
         if (not isinstance(m, dict) or type(m.get("slot")) is not int or type(m.get("ledge")) is not bool
                 or type(m.get("hold_max_ms")) is not int or m["hold_max_ms"] < 0
                 or type(m.get("near_ms")) is not int or m["near_ms"] < -1
-                or type(m.get("cut_ms")) is not int or m["cut_ms"] < 0):
+                or type(m.get("cut_ms")) is not int or m["cut_ms"] < 0
+                or type(m.get("combat_ms")) is not int or m["combat_ms"] < 0
+                or type(m.get("combat_from_ms")) is not int or m["combat_from_ms"] < -1
+                or (m["combat_ms"] > 0) != (m["combat_from_ms"] >= 0)):
             return False
         at = m.get("hold_at")
         if not isinstance(at, list) or len(at) != 2 or any(type(v) not in (int, float) for v in at):
@@ -584,6 +587,16 @@ def lead_valid(lead):
         if not lead_track_valid(m.get("track")):
             return False
     if sorted(m["slot"] for m in members) != list(range(9)):
+        return False
+    # What the members were in combat with in the lead: each creature once, with when a member first was. A creature
+    # fought needs a member in combat.
+    fought = lead.get("combat")
+    if not isinstance(fought, list) or any(
+            not isinstance(c, dict) or type(c.get("entry")) is not int or c["entry"] <= 0
+            or type(c.get("guid")) is not int or c["guid"] < 0
+            or type(c.get("first_ms")) is not int or c["first_ms"] < 0 for c in fought):
+        return False
+    if fought and not any(m["combat_ms"] for m in members):
         return False
     if lead["ledge_members"] != sum(m["ledge"] for m in members) or lead["stop_ms"] < -1 or lead["moves"] < 0:
         return False
@@ -595,7 +608,7 @@ def lead_valid(lead):
     if lead["stop_ms"] >= 0 and (lead["moves"] == 0 or lead["stop_ms"] < lead["walk_ms"]):
         return False
     # Near is counted from his stop only, and the navmesh's refusal from the lead's start.
-    if not lead["set_out"] and any(m["cut_ms"] for m in members):
+    if not lead["set_out"] and any(m["cut_ms"] or m["combat_ms"] for m in members):
         return False
     return lead["stop_ms"] >= 0 or all(m["near_ms"] == -1 for m in members)
 
@@ -617,8 +630,11 @@ def lead_summary(lead):
                 cut_ms=sum(m["cut_ms"] for m in members), cut_members=sum(1 for m in members if m["cut_ms"]),
                 slime_wait_ms=lead["slime_wait_ms"], slime_along=lead["slime_along"], slimes_seen=lead["slimes_seen"],
                 slime_reach_members=sum(1 for m in members if m["track"] and m["track"][0]["slimes_near"] > 0),
+                combat_ms=sum(m["combat_ms"] for m in members),
+                combat_members=sum(1 for m in members if m["combat_ms"]), combat=lead["combat"],
                 members=[dict(slot=m["slot"], ledge=m["ledge"], hold_max_ms=m["hold_max_ms"], hold_at=m["hold_at"],
-                              near_ms=m["near_ms"], cut_ms=m["cut_ms"], track=m["track"]) for m in members])
+                              near_ms=m["near_ms"], cut_ms=m["cut_ms"], combat_ms=m["combat_ms"],
+                              combat_from_ms=m["combat_from_ms"], track=m["track"]) for m in members])
 
 
 def lead_evidence_problems(counts):
@@ -804,6 +820,15 @@ def verdict(o, counts, *, token, case):
             if lead["set_out"] and not any(m["cut_ms"] for m in lead["members"]):
                 plumbing.append("no member met a navmesh refusal in the lead (stock follow wanting it on while the leg "
                                 "toward its follow spot was cut short): the lead never met the hold")
+            # A member in combat in the lead is driven by the fight, not follow, and LeadHeld has no combat term: the
+            # run says nothing of follow (2026-12-22, the trash the lead route crossed on 05b95829).
+            fought = [m for m in lead["members"] if m["combat_ms"]]
+            if fought:
+                first = min(m["combat_from_ms"] for m in fought)
+                what = ", ".join(f"{c['entry']} guid {c['guid']} at {c['first_ms'] / 1000:.1f} s"
+                                 for c in sorted(lead["combat"], key=lambda c: (c["first_ms"], c["guid"])))
+                plumbing.append(f"lead_combat: {len(fought)} members fought in the lead, the first from {first / 1000:.1f} s"
+                                f" ({what or 'no creature recorded'}): a fight is never a verdict on follow")
         # mod-leeroy's own evidence that the run met the hold. Its routes lines are per minute from the job's start, so
         # they also count the placing before the lead; the fixture's `cut_ms` above is what scopes the refusal to the
         # lead.

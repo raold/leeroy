@@ -299,6 +299,18 @@ struct Trial
     std::array<std::array<float, 2>, Names.size()> leadLast{}, leadRunFrom{}, leadHoldAt{};
     std::array<int32, Names.size()> leadNear{};
     std::array<uint32, Names.size()> leadCutMs{};
+    // Each member's combat time in the lead and when it first was in combat (observe ms, -1: never), and each creature
+    // a member was in combat with: its entry, its spawn id (the world database's guid; 0 for a summon) and when a member
+    // first was. A fight in the lead is the verdict's `lead_combat`, never a hold.
+    struct LeadFought
+    {
+        uint32 entry = 0;
+        ObjectGuid::LowType spawnId = 0;
+        uint32 firstMs = 0;
+    };
+    std::array<uint32, Names.size()> leadCombatMs{};
+    std::array<int32, Names.size()> leadCombatFrom{};
+    std::map<ObjectGuid, LeadFought> leadFought;
     // Each member's track (LeadTrackMs) and when its next sample is due (observe ms).
     std::array<json, Names.size()> leadTrack{};
     uint32 leadTrackNextMs = 0;
@@ -372,6 +384,7 @@ struct Trial
         leadSetOut = false; leadEnded = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0;
         ledgeAt = {}; ledgeClamp = {}; leadHolds = {};
         leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
+        leadCombatMs = {}; leadCombatFrom.fill(-1); leadFought.clear();
         leadTrack.fill(json::array()); leadTrackNextMs = 0;
         leadSlimeWaitMs = -1; leadSlimeAlong = -1.f; leadSlimesSeen = 0;
         active = true;
@@ -1235,6 +1248,15 @@ struct Trial
             // the filter's straight candidate toward its follow spot is cut short.
             if (now.away && AgainstLedge(p))
                 leadCutMs[i] += diff;
+            if (p->IsInCombat())
+            {
+                leadCombatMs[i] += diff;
+                if (leadCombatFrom[i] < 0) leadCombatFrom[i] = int32(observeMs);
+                for (auto const& [other, ref] : p->GetCombatManager().GetPvECombatRefs())
+                    if (Unit* unit = ref ? ref->GetOther(p) : nullptr)
+                        if (Creature* c = unit->ToCreature())
+                            leadFought.try_emplace(other, LeadFought{c->GetEntry(), c->GetSpawnId(), observeMs});
+            }
             if (LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff))
                 leadRunFrom[i] = leadLast[i];
             if (leadHolds[i].runMs && leadHolds[i].runMs == leadHolds[i].maxMs)
@@ -1452,14 +1474,22 @@ struct Trial
         for (std::size_t i = 0; i < actors.size(); ++i)
             leadMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"ledge", ledgeAt[i]},
                 {"hold_max_ms", leadHolds[i].maxMs}, {"hold_at", leadHoldAt[i]}, {"near_ms", leadNear[i]},
-                {"cut_ms", leadCutMs[i]}, {"track", leadTrack[i]}});
+                {"cut_ms", leadCutMs[i]}, {"combat_ms", leadCombatMs[i]}, {"combat_from_ms", leadCombatFrom[i]},
+                {"track", leadTrack[i]}});
+        std::vector<LeadFought> fought;
+        for (auto const& [guid, f] : leadFought) fought.push_back(f);
+        std::sort(fought.begin(), fought.end(), [](LeadFought const& a, LeadFought const& b)
+            { return a.firstMs != b.firstMs ? a.firstMs < b.firstMs : a.spawnId < b.spawnId; });
+        json leadFoughtJson = json::array();
+        for (auto const& f : fought)
+            leadFoughtJson.push_back({{"entry", f.entry}, {"guid", f.spawnId}, {"first_ms", f.firstMs}});
         json leadJson = {{"set_out", leadSetOut}, {"stop_ms", leadStopMs}, {"moves", leadMoves}, {"walk_ms", leadWalkMs},
             {"ledge_members", ledgeMembers}, {"stop", {Dojo::Poison::LedgeStop.x, Dojo::Poison::LedgeStop.y}},
             {"probe_yards", Dojo::Poison::LedgeProbeYards}, {"hold_limit_ms", Dojo::Poison::LeadHoldLimitMs},
             {"near_yards", Dojo::Poison::LeadNearYards}, {"near_within_ms", Dojo::Poison::LeadNearWithinMs},
             {"slime_wait_ms", leadSlimeWaitMs}, {"slime_along", leadSlimeAlong}, {"slimes_seen", leadSlimesSeen},
             {"slime_from_yards", Dojo::Poison::LedgeSlimeFromYards},
-            {"slime_to_yards", Dojo::Poison::LedgeSlimeToYards}, {"members", leadMembers}};
+            {"slime_to_yards", Dojo::Poison::LedgeSlimeToYards}, {"combat", leadFoughtJson}, {"members", leadMembers}};
         json followJson = {{"legs", walkLeg}, {"planned", Dojo::Poison::WalkLegs}, {"leg_walk_ms", legWalkMs},
             {"leg_window_ms", legWindowMs}, {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks},
             {"combat_ticks", walkCombatTicks}, {"members", followMembers}};

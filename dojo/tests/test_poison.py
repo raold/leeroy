@@ -1289,9 +1289,9 @@ def lead_track():
                  slime=16.0, lane=1, slimes_near=1)]
 
 
-def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
+def lead_member(i, ledge=True, hold=900, near=4000, cut=600, combat=0, combat_from=-1):
     return dict(slot=i, guid=100 + i, ledge=ledge, hold_max_ms=hold, hold_at=[3165.0, -3172.0], near_ms=near,
-                cut_ms=cut, track=lead_track())
+                cut_ms=cut, combat_ms=combat, combat_from_ms=combat_from, track=lead_track())
 
 
 def lead_block(members=None, **changes):
@@ -1304,7 +1304,7 @@ def lead_block(members=None, **changes):
     block = dict(set_out=True, stop_ms=21000, moves=1, walk_ms=10000, ledge_members=sum(m["ledge"] for m in members),
                  stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
                  slime_wait_ms=14500, slime_along=31.2, slimes_seen=6, slime_from_yards=30.0, slime_to_yards=33.0,
-                 members=members)
+                 combat=[], members=members)
     block.update(changes)
     return block
 
@@ -1378,6 +1378,35 @@ class LeadCrossTest(unittest.TestCase):
         died = self.judge(lead_observation(deaths=[dict(slot=3, killer_entry=16027, at_ms=9000, by_living_poison=True)]))
         self.assertIn("a member died to the Living Poison", died["behavior_problems"])
 
+    def test_a_fight_in_the_lead_is_plumbing_never_a_verdict(self):
+        # 2026-12-22: on 05b95829 every member's "hold" was a fight with Construct-quarter trash the lead route crossed
+        # (Sludge Belcher 16029, Bile Retcher 16018), and LeadHeld has no combat term: a fight says nothing of follow.
+        fights = [dict(entry=16029, guid=97736, first_ms=28100), dict(entry=16018, guid=128082, first_ms=32200)]
+        members = [lead_member(i, hold=14000, near=-1, combat=16500, combat_from=25500 + 500 * i) for i in range(9)]
+        result = self.judge(lead_observation(lead=lead_block(members, combat=fights)))
+        self.assertFalse(result["ok"])
+        self.assertEqual([p for p in result["plumbing_problems"] if p.startswith("lead_combat")],
+                         ["lead_combat: 9 members fought in the lead, the first from 25.5 s (16029 guid 97736 at 28.1 s, "
+                          "16018 guid 128082 at 32.2 s): a fight is never a verdict on follow"])
+        self.assertEqual(result["behavior_problems"], [])
+        # The readout carries each member's combat time, the members that fought and what they fought.
+        summary = result["measured"]["lead"]
+        self.assertEqual([m["combat_ms"] for m in summary["members"]], [16500] * 9)
+        self.assertEqual([m["combat_from_ms"] for m in summary["members"]], [25500 + 500 * i for i in range(9)])
+        self.assertEqual((summary["combat_ms"], summary["combat_members"], summary["combat"]), (148500, 9, fights))
+        # One member's one tick is a fight too.
+        one = [lead_member(i) for i in range(9)]
+        one[6] = lead_member(6, combat=17, combat_from=40000)
+        single = self.judge(lead_observation(lead=lead_block(one, combat=[dict(entry=16022, guid=128098,
+                                                                            first_ms=40000)])))
+        self.assertIn("lead_combat: 1 members fought in the lead, the first from 40.0 s (16022 guid 128098 at 40.0 s): "
+                      "a fight is never a verdict on follow", single["plumbing_problems"])
+        # A clean lead reports no fight.
+        clean = self.judge(lead_observation())
+        self.assertTrue(clean["ok"], clean["problems"])
+        self.assertEqual((clean["measured"]["lead"]["combat_ms"], clean["measured"]["lead"]["combat_members"],
+                          clean["measured"]["lead"]["combat"]), (0, 0, []))
+
     def test_a_run_that_met_no_ledge_or_never_reached_his_stop_is_plumbing(self):
         few = [lead_member(i, ledge=i < 4) for i in range(9)]
         cases = ((dict(lead=lead_block(few)), "4 of 9 members stood against the ledge"),
@@ -1440,6 +1469,20 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b["members"][4].update(ledge="yes"),
                 lambda b: b["members"][5].update(cut_ms=-1),
                 lambda b: b["members"][6].update(cut_ms=0.5),
+                lambda b: b["members"][6].update(combat_ms=-1),
+                lambda b: b["members"][6].update(combat_ms=0.5),
+                lambda b: b["members"][6].pop("combat_ms"),
+                lambda b: b["members"][6].update(combat_from_ms=-2),
+                lambda b: b["members"][6].update(combat_ms=500),            # combat time with no time it began
+                lambda b: b["members"][6].update(combat_from_ms=3000),      # a time it began with no combat time
+                lambda b: b.pop("combat"),
+                lambda b: b.update(combat={}),
+                lambda b: b.update(combat=[dict(entry=16029, guid=97736)]),
+                lambda b: b.update(combat=[dict(entry=0, guid=97736, first_ms=100)]),
+                lambda b: b.update(combat=[dict(entry=16029, guid=97736, first_ms=-1)]),
+                lambda b: b.update(combat=[dict(entry=16029, guid="97736", first_ms=100)]),
+                # a creature fought with no member in combat
+                lambda b: b.update(combat=[dict(entry=16029, guid=97736, first_ms=100)]),
                 lambda b: b.update(stop_ms=-1),                            # near before his stop
                 lambda b: b.update(set_out=False),                         # walks and a stop with no lead
                 lambda b: b.update(moves=True),
@@ -1548,6 +1591,22 @@ class LeadCrossTest(unittest.TestCase):
         phase = source[source.index("void Phase(std::string const& next)"):source.index("void Fail(")]
         self.assertIn('if (leadSetOut && !leadEnded && next == "cleanup") { leadEnded = true; LeadMark("end"); }', phase)
         self.assertIn("leadSetOut = false; leadEnded = false;", source)
+
+    def test_the_native_lead_records_each_member_s_combat_and_what_it_fought(self):
+        source = NativeSourceTest.source
+        tick = source[source.index("void LeadTick(Player* human, uint32 diff)"):source.index(
+            "// The owner walks with his party")]
+        # Each living member's combat time in the lead, when it began, and each creature it was in combat with, once,
+        # with when a member first was (its spawn id: the world database's guid).
+        fight = tick[tick.index("if (p->IsInCombat())"):]
+        self.assertIn("leadCombatMs[i] += diff;", fight)
+        self.assertIn("if (leadCombatFrom[i] < 0) leadCombatFrom[i] = int32(observeMs);", fight)
+        self.assertIn("for (auto const& [other, ref] : p->GetCombatManager().GetPvECombatRefs())", fight)
+        self.assertIn("leadFought.try_emplace(other, LeadFought{c->GetEntry(), c->GetSpawnId(), observeMs});", fight)
+        self.assertLess(tick.index("if (!p || !p->IsAlive())"), tick.index("if (p->IsInCombat())"))
+        self.assertIn("leadCombatMs = {}; leadCombatFrom.fill(-1); leadFought.clear();", source)
+        self.assertIn('{"combat_ms", leadCombatMs[i]}, {"combat_from_ms", leadCombatFrom[i]}', source)
+        self.assertIn('{"combat", leadFoughtJson}', source)
 
     def test_the_native_lead_block_tracks_each_member_each_second_of_the_whole_lead(self):
         source = NativeSourceTest.source
