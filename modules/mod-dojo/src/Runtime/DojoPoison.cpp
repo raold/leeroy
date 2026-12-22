@@ -27,6 +27,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
+#include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -43,6 +44,7 @@
 #include <map>
 #include <cmath>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -58,8 +60,9 @@ namespace
 // to Grobbulus, the owner's live failure (2026-12-05: dungeon-clear's target was Grobbulus, then Gluth, at each slime
 // contact). Everything up to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the next boss is
 // Grobbulus, beyond the hall. `cross` starts between the first two lane heads, so the clear walks the lanes' whole length;
-// `rest` and `rez` start halfway down it, where the party parks. `clouds` is the humanizer's urgent case, away from the
-// lanes (see CloudRounds); `follow` is its follow case, farther still (see WalkFirstMs).
+// `rest`, `rez` and `rez-dc` start halfway down it, where the party parks. `clouds` is the humanizer's urgent case, away from the
+// lanes (see CloudRounds); `follow` is its follow case, farther still (see WalkFirstMs). `lead-cross` is the
+// owner's own lead with his party clamped against the trench's ledge and him across it (see LeadStandMs).
 constexpr float CrossX = 3141.f, CrossY = -3121.f, CrossZ = 293.4f;  // between the first two lane heads, 8+ yards from both
 constexpr float DoorX = 3149.f, DoorY = -3142.f, DoorZ = 293.4f;
 constexpr float LaneEndY = -3162.f;
@@ -108,6 +111,26 @@ constexpr float DummyX = SoloX + 6.f, DummyY = SoloY - 2.5f;
 // between; 8 legs of 9 members give the A/B its 30 follow delays in a single run.
 constexpr uint32 WalkFirstMs = 5000, WalkStopMs = 8000, LegDeadlineMs = 10000;
 constexpr float LegArrivalYards = 2.f;
+// `lead-cross`: the hazard filter's moving leg under the owner's own lead. On 2026-12-19 his party stood at the hall's
+// ledge while the slimes walked: the spot pickers had clamped the bots onto it, and the filter held each bot on its
+// spot because the navmesh cut every straight leg toward him. No clear: the members take his addN habits (as
+// `follow`) and wait on the clear's way out of the hall while the setup kills Patchwerk. Then he is set down across the
+// trench (DojoPoisonGeometry.h, LedgeOwner) and each member where the core's own clamp from its start (LedgeStarts)
+// toward him stops, against the trench's ledge. He is made unattackable for the case, so no slime blows up on him: the
+// real player dodges his own, and his party is what is judged. The lead begins on the first tick every member stands on
+// its clamp: he stands LeadStandMs, then walks to his stop (MovePoint, as `follow`; a path cut short is walked on from
+// where it ended, LeadMoveTries walks in all). The case records:
+// - how many members stood against the ledge when the lead began (a straight raycast LedgeProbeYards toward the
+//   member's own follow spot cut short, as the filter's first candidate meets it);
+// - each member's longest hold (LeadHeld: no move while stock follow wants one and nothing keeps it busy);
+// - when each member first came within LeadNearYards of him after his stop.
+// It ends LeadNearEndMs after every living member is near him, or LeadAfterStopMs after his stop.
+constexpr uint32 LeadDeadlineMs = 90000, LeadAfterStopMs = 20000, LeadNearEndMs = 3000;
+// Each member's track of the lead, for reading what moves or holds it: one sample a second for its first 15 s.
+constexpr uint32 LeadTrackMs = 15000, LeadTrackEveryMs = 1000;
+constexpr uint32 LeadMoveTries = 3, LeadMoveGraceMs = 1000;
+constexpr float LeadStillYards = 0.05f; // a member with no spline that moved less than this in a tick did not move
+constexpr float LedgeClampYards = 1.5f; // a member stands on its clamp within this
 
 // The members' attack on the dummy, as mod-leeroy's dummy trials start theirs: playerbots' own attack action.
 class DummyAttack : public AttackAction
@@ -204,7 +227,8 @@ struct Trial
     uint32 raised = 0, rezUnsafe = 0, raisedMs = 0, latchedSamples = 0, nextTrailMs = 0, wipedMs = 0, corridorCleared = 0;
     uint32 rezAttempts = 0, nextRezId = 1;
     bool patchwerkDead = false;
-    // rez-solo: every member's spot when the body fell, the nearest other rezzer to the body then, and dc off.
+    // rez and rez-solo: dc off once the body lay; rez-solo also: every member's spot when the body fell and the
+    // nearest other rezzer to the body then.
     std::array<std::array<float, 2>, Names.size()> fellAt{};
     float soloRezzerYards = 0.f;
     bool soloDcOff = false;
@@ -244,6 +268,23 @@ struct Trial
     std::array<std::vector<uint32>, Names.size()> followMoves{};
     std::array<std::vector<FollowRecord>, Names.size()> followRecords{};
     uint64 walkTicks = 0, walkCombatTicks = 0;
+    // lead-cross: whether the lead began, when he first walked and when he stopped (observe ms, -1: not yet), his walks
+    // and when the last began, how many members stood against the ledge when the lead began, and each member's: its
+    // clamp, against the ledge then, its holds, where it stood last tick, where its hold under way and its longest
+    // began, when it came near him after his stop (ms after it, -1: never), and how long, in the lead, stock follow
+    // wanted it on while the navmesh cut short the leg toward its follow spot.
+    bool leadSetOut = false;
+    int32 leadStopMs = -1, leadWalkMs = -1;
+    std::array<std::array<float, 3>, Names.size()> ledgeClamp{};
+    uint32 leadMoves = 0, leadMoveMs = 0, ledgeMembers = 0;
+    std::array<bool, Names.size()> ledgeAt{};
+    std::array<Dojo::Poison::LeadHold, Names.size()> leadHolds{};
+    std::array<std::array<float, 2>, Names.size()> leadLast{}, leadRunFrom{}, leadHoldAt{};
+    std::array<int32, Names.size()> leadNear{};
+    std::array<uint32, Names.size()> leadCutMs{};
+    // Each member's track (LeadTrackMs) and when its next sample is due (observe ms).
+    std::array<json, Names.size()> leadTrack{};
+    uint32 leadTrackNextMs = 0;
 
     Player* Actor(std::size_t i) const
     {
@@ -265,7 +306,8 @@ struct Trial
         if (Dojo::State().plan.state != Dojo::RuntimeState::Armed || Dojo::State().manifest) return "fixture_not_armed";
         if (id.empty() || id.size() > 64 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
             return "invalid_token";
-        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-solo" && how != "clouds" && how != "follow")
+        if (how != "cross" && how != "rest" && how != "rez" && how != "rez-dc" && how != "rez-solo" && how != "clouds" && how != "follow"
+            && how != "lead-cross")
             return "invalid_case";
         uint32 const account = AccountMgr::GetId("RNDBOTDOJO");
         for (std::size_t i = 0; i < actors.size(); ++i)
@@ -301,6 +343,10 @@ struct Trial
         legSpline = {}; legIndex = {}; followStarts = {}; followMoved = {}; followStill = {}; followArrived = {};
         followMoving = {}; followLost = {};
         walkTicks = walkCombatTicks = 0;
+        leadSetOut = false; leadStopMs = leadWalkMs = -1; leadMoves = leadMoveMs = ledgeMembers = 0; ledgeAt = {};
+        ledgeClamp = {}; leadHolds = {};
+        leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
+        leadTrack.fill(json::array()); leadTrackNextMs = 0;
         active = true;
         for (auto guid : actors) Dojo::LoginRaidFixture(guid);
         Phase("login");
@@ -379,9 +425,9 @@ struct Trial
                 auto* p = Actor(i);
                 if (!party->AddMember(p)) { Fail("fixture_group_join"); return; }
                 GET_PLAYERBOT_AI(p)->SetMaster(human);
-                // The follow case's party is his own addN group, as live forms it (GuildAdd: stock follow under him);
-                // the others are a filled raid's.
-                if (scenario == "follow") Leeroy::Guild::RaidHabits(p, human);
+                // The follow and lead-cross cases' party is his own addN group, as live forms it (GuildAdd: stock
+                // follow under him); the others are a filled raid's.
+                if (scenario == "follow" || scenario == "lead-cross") Leeroy::Guild::RaidHabits(p, human);
                 else RaidHabits(p);
                 p->SetRaidDifficulty(RAID_DIFFICULTY_10MAN_NORMAL);
                 p->SetFullHealth();
@@ -389,7 +435,8 @@ struct Trial
             }
             // The raid's main tank is the leader the clear elects, as the offline job designates it.
             party->SetGroupMemberFlag(actors[0], true, MEMBER_FLAG_MAINTANK);
-            bool const solo = scenario == "rez-solo" || scenario == "clouds" || scenario == "follow";
+            bool const solo = scenario == "rez-solo" || scenario == "clouds" || scenario == "follow"
+                || scenario == "lead-cross";
             float const startX = scenario == "cross" ? CrossX : solo ? SoloX : DoorX;
             float const startY = scenario == "cross" ? CrossY : solo ? SoloY : DoorY;
             float const startZ = scenario == "cross" ? CrossZ : solo ? SoloZ : DoorZ;
@@ -452,6 +499,13 @@ struct Trial
                 Phase("gather");
                 return;
             }
+            if (scenario == "lead-cross")
+            {
+                // No clear: with Patchwerk dead, he is set down across the trench and the party against its ledge.
+                if (!PlaceLedge(human)) return;
+                Phase("ledge");
+                return;
+            }
             DungeonClear(human, true);
             Phase("primed");
         }
@@ -472,6 +526,25 @@ struct Trial
                     return;
             }
             ready = true; acted = true; observeMs = 0;
+            Phase("observe");
+        }
+        else if (state == "ledge")
+        {
+            // The lead begins on the first tick he stands across the trench and every member on its clamp, alive: with
+            // him across it from the start, follow wants every member on at once, so there is no settle.
+            if (phaseMs >= PlaceDeadlineMs) { Fail("lead_party_not_placed"); return; }
+            auto const& owner = Dojo::Poison::LedgeOwner;
+            if (!human || human->IsBeingTeleported() || human->GetExactDist2d(owner.x, owner.y) > LegArrivalYards)
+                return;
+            for (std::size_t i = 0; i < actors.size(); ++i)
+            {
+                auto* p = Actor(i);
+                if (!p || !p->IsAlive() || p->IsBeingTeleported() || p->GetInstanceId() != instance
+                    || p->GetExactDist2d(ledgeClamp[i][0], ledgeClamp[i][1]) > LedgeClampYards)
+                    return;
+            }
+            ready = true; acted = true; observeMs = 0;
+            LeadBegin();
             Phase("observe");
         }
         else if (state == "engage")
@@ -507,10 +580,17 @@ struct Trial
                 for (std::size_t i = 0; i < actors.size(); ++i)
                     if (auto* p = Actor(i); p && p->getPowerType() == POWER_MANA) p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA) / 20);
             }
-            else if (scenario == "rez")
+            else if (scenario == "rez" || scenario == "rez-dc")
             {
                 auto* p = Actor(Victim);
                 if (p) { wasDead[Victim] = false; p->KillPlayer(); }
+                // rez: dungeon-clear's own rez is switched off with the clear once the body lies, as in rez-solo, so it
+                // cannot reach the body before group rez. rez-dc keeps the clear leading throughout (outcome only).
+                if (scenario == "rez")
+                {
+                    DungeonClear(human, false);
+                    soloDcOff = Leader() == nullptr;
+                }
             }
             else if (scenario == "rez-solo")
             {
@@ -559,6 +639,7 @@ struct Trial
             Observe(human, diff);
             if (scenario == "clouds" && state == "observe") CloudTick(human, diff);
             if (scenario == "follow" && state == "observe") WalkTick(human, diff);
+            if (scenario == "lead-cross" && state == "observe") LeadTick(human, diff);
         }
         else if (state == "cleanup")
         {
@@ -581,6 +662,7 @@ struct Trial
                 }
             if (human)
             {
+                if (scenario == "lead-cross") human->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
                 human->CombatStop(true);
                 if (!human->IsAlive()) { human->ResurrectPlayer(1.f); human->SpawnCorpseBones(); }
                 human->TeleportTo(0, -8949.95f, -132.493f, 83.5312f, 0.f);
@@ -835,6 +917,21 @@ struct Trial
     // arm the humanizer's gate), lies farther from it than the formation's stop distance, measured as stock measures it
     // (WorldObject::GetDistance, from the member's edge). A formation that follows a named target has no spot: never
     // away.
+    // Stock follow's spot for a member: its formation's location under its master (none while the formation follows a
+    // named target, or on another map). Playerbots asks mod-leeroy's hazard filter about this spot.
+    static bool FollowSpot(Player* p, Position& spot)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+        Formation* formation = ai ? ai->GetAiObjectContext()->GetValue<Formation*>("formation")->Get() : nullptr;
+        if (!formation || !formation->GetTargetName().empty())
+            return false;
+        WorldLocation const loc = formation->GetLocation();
+        if (Formation::IsNullLocation(loc) || loc.GetMapId() != p->GetMapId())
+            return false;
+        spot.Relocate(loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ());
+        return true;
+    }
+
     static bool FollowAway(Player* p)
     {
         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
@@ -938,6 +1035,161 @@ struct Trial
         legStartMs = observeMs;
     }
 
+    // The lead-cross case: he stands across the trench, unattackable, and each member where the core's own clamp from
+    // its start toward him stops (Map::CheckCollisionAndGetValidCoords, as live's spot pickers clamped them), facing
+    // him. False, with the run failed, when a member is off his map, a clamp fails, or one lands out of the lanes' rule.
+    bool PlaceLedge(Player* human)
+    {
+        using namespace Dojo::Poison;
+        human->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
+        float const rowX = (LedgeStarts.front().x + LedgeStarts.back().x) * 0.5f;
+        human->NearTeleportTo(LedgeOwner.x, LedgeOwner.y, LedgeOwner.z,
+            Position::NormalizeOrientation(std::atan2(LedgeStarts.front().y - LedgeOwner.y, rowX - LedgeOwner.x)));
+        for (std::size_t i = 0; i < actors.size(); ++i)
+        {
+            auto* p = Actor(i);
+            if (!p || p->GetMap() != human->GetMap()) { Fail("lead_party_not_placed"); return false; }
+            WalkPoint const& start = LedgeStarts[i];
+            float x = LedgeOwner.x, y = LedgeOwner.y, z = LedgeOwner.z;
+            if (!human->GetMap()->CheckCollisionAndGetValidCoords(p, start.x, start.y, start.z, x, y, z))
+            {
+                Fail("lead_clamp_failed");
+                return false;
+            }
+            if (!LedgeClampOk(x, y)) { Fail("lead_clamp_unsafe"); return false; }
+            ledgeClamp[i] = {x, y, z};
+            p->NearTeleportTo(x, y, z, Position::NormalizeOrientation(std::atan2(LedgeOwner.y - y, LedgeOwner.x - x)));
+        }
+        return true;
+    }
+
+    // The hazard filter's first candidate, checked as the filter checks it: the leg LedgeProbeYards toward the
+    // member's own follow spot (the spot playerbots asks the hazard filter about), a straight navmesh raycast. Cut short
+    // (PATHFIND_INCOMPLETE), the member stands against the ledge. No follow spot, or one within the leg: it does not.
+    static bool AgainstLedge(Player* p)
+    {
+        using namespace Dojo::Poison;
+        Position spot;
+        if (!FollowSpot(p, spot))
+            return false;
+        float const dx = spot.GetPositionX() - p->GetPositionX(), dy = spot.GetPositionY() - p->GetPositionY();
+        float const yards = std::hypot(dx, dy);
+        if (yards <= LedgeProbeYards)
+            return false;
+        float const part = LedgeProbeYards / yards;
+        PathGenerator path(p);
+        path.SetUseRaycast(true);
+        path.CalculatePath(p->GetPositionX() + dx * part, p->GetPositionY() + dy * part, p->GetPositionZ());
+        return (path.GetPathType() & PATHFIND_INCOMPLETE) != 0;
+    }
+
+    // The lead begins: the members against the ledge are counted, and each member's last spot is where it stands. He
+    // walks LeadStandMs later (LeadTick).
+    void LeadBegin()
+    {
+        ledgeMembers = 0;
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            if (auto* p = Actor(i))
+            {
+                ledgeAt[i] = AgainstLedge(p);
+                ledgeMembers += ledgeAt[i] ? 1 : 0;
+                leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
+            }
+        leadSetOut = true;
+    }
+
+    // He walks for his stop (the server's own movement), from where he stands.
+    void LeadWalk(Player* human)
+    {
+        using namespace Dojo::Poison;
+        human->GetMotionMaster()->MovePoint(0, LedgeStop.x, LedgeStop.y, LedgeStop.z, FORCED_MOVEMENT_RUN);
+        if (leadWalkMs < 0)
+            leadWalkMs = int32(observeMs);
+        ++leadMoves;
+        leadMoveMs = observeMs;
+    }
+
+    // The lead-cross case's own tick, while it observes:
+    // - each living member's hold (LeadHeld), where it began, and its first tick near him after his stop;
+    // - his stand across the trench, then his walk watched to his stop, walked on from where it ended short;
+    // - the end.
+    void LeadTick(Player* human, uint32 diff)
+    {
+        using namespace Dojo::Poison;
+        if (!human->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE))
+            human->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
+        bool everyone = true;
+        bool const track = leadTrackNextMs <= LeadTrackMs && observeMs >= leadTrackNextMs;
+        for (std::size_t i = 0; i < actors.size(); ++i)
+        {
+            auto* p = Actor(i);
+            if (!p || !p->IsAlive())
+            {
+                leadHolds[i].runMs = 0;
+                continue;
+            }
+            float const step = std::hypot(p->GetPositionX() - leadLast[i][0], p->GetPositionY() - leadLast[i][1]);
+            leadLast[i] = {p->GetPositionX(), p->GetPositionY()};
+            FollowTick const now = FollowNow(p, false);
+            bool const moving = !p->movespline->Finalized() || step > LeadStillYards;
+            if (track)
+            {
+                // Where it stands, its spline and where that goes, its motion type, what keeps it busy and stock
+                // follow's test, as this tick sees them.
+                bool const spline = !p->movespline->Finalized();
+                json dest = nullptr;
+                if (spline)
+                {
+                    auto const to = p->movespline->FinalDestination();
+                    dest = {to.x, to.y};
+                }
+                leadTrack[i].push_back({{"ms", observeMs}, {"at", {p->GetPositionX(), p->GetPositionY()}},
+                    {"spline", spline}, {"dest", dest},
+                    {"motion", int(p->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+                    {"busy", now.busy}, {"away", now.away}});
+            }
+            // The navmesh's refusal met in the lead itself (review r1fix M11): stock follow wants the member on, and
+            // the filter's straight candidate toward its follow spot is cut short.
+            if (now.away && AgainstLedge(p))
+                leadCutMs[i] += diff;
+            if (LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff))
+                leadRunFrom[i] = leadLast[i];
+            if (leadHolds[i].runMs && leadHolds[i].runMs == leadHolds[i].maxMs)
+                leadHoldAt[i] = leadRunFrom[i];
+            if (leadStopMs >= 0)
+                LeadNear(leadNear[i], observeMs - uint32(leadStopMs), p->GetExactDist2d(human));
+            everyone = everyone && leadNear[i] >= 0;
+        }
+        if (track)
+            leadTrackNextMs += LeadTrackEveryMs;
+        if (leadStopMs < 0)
+        {
+            if (observeMs > LeadDeadlineMs) { Fail("lead_owner_timeout"); return; }
+            if (leadMoves == 0)
+            {
+                // He stands across the trench LeadStandMs before he walks.
+                if (observeMs < LeadStandMs) return;
+                LeadWalk(human);
+                return;
+            }
+            // His spline starts on a later tick than the MovePoint that asks for it.
+            if (observeMs < leadMoveMs + LeadMoveGraceMs || !human->movespline->Finalized())
+                return;
+            if (human->GetExactDist2d(LedgeStop.x, LedgeStop.y) <= LegArrivalYards)
+            {
+                leadStopMs = int32(observeMs);
+                return;
+            }
+            if (leadMoves >= LeadMoveTries) { Fail("lead_owner_unreached"); return; }
+            // A path cut at the pathfinder's length limit ends short: on from where he stands.
+            LeadWalk(human);
+            return;
+        }
+        uint32 const since = observeMs - uint32(leadStopMs);
+        if ((everyone && since >= LeadNearEndMs) || since >= LeadAfterStopMs)
+            Phase("cleanup");
+    }
+
     // The owner walks with his party; the fixture's player has no client, so he is set down beside the leader.
     void FollowOwner(Player* human)
     {
@@ -1037,7 +1289,7 @@ struct Trial
                 Phase("cleanup");
         }
         else if (scenario == "rest" && observeMs >= 120000) Phase("cleanup");
-        else if ((scenario == "rez" || scenario == "rez-solo") && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
+        else if ((scenario == "rez" || scenario == "rez-dc" || scenario == "rez-solo") && (observeMs >= 200000 || (raised && observeMs > raisedMs + 8000
                 && std::none_of(wasDead, wasDead + Names.size(), [](bool d) { return d; })))) Phase("cleanup");
     }
 
@@ -1113,6 +1365,16 @@ struct Trial
                 {"moving", followMoving[i]}, {"lost", followLost[i]}, {"open", legs[i].open}, {"moves", followMoves[i]},
                 {"records", records}});
         }
+        json leadMembers = json::array();
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            leadMembers.push_back({{"slot", i}, {"guid", actors[i].GetCounter()}, {"ledge", ledgeAt[i]},
+                {"hold_max_ms", leadHolds[i].maxMs}, {"hold_at", leadHoldAt[i]}, {"near_ms", leadNear[i]},
+                {"cut_ms", leadCutMs[i]}, {"track", leadTrack[i]}});
+        json leadJson = {{"set_out", leadSetOut}, {"stop_ms", leadStopMs}, {"moves", leadMoves}, {"walk_ms", leadWalkMs},
+            {"ledge_members", ledgeMembers}, {"stop", {Dojo::Poison::LedgeStop.x, Dojo::Poison::LedgeStop.y}},
+            {"probe_yards", Dojo::Poison::LedgeProbeYards}, {"hold_limit_ms", Dojo::Poison::LeadHoldLimitMs},
+            {"near_yards", Dojo::Poison::LeadNearYards}, {"near_within_ms", Dojo::Poison::LeadNearWithinMs},
+            {"members", leadMembers}};
         json followJson = {{"legs", walkLeg}, {"planned", Dojo::Poison::WalkLegs}, {"leg_walk_ms", legWalkMs},
             {"leg_window_ms", legWindowMs}, {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks},
             {"combat_ticks", walkCombatTicks}, {"members", followMembers}};
@@ -1130,7 +1392,7 @@ struct Trial
                 {"stock_rez_reach", sPlayerbotAIConfig.SpellDistance * 2}, {"body", {SoloBodyX, SoloBodyY}},
                 {"party", {SoloX, SoloY}}}}, {"rez_starts", rez}, {"rez_attempts", rezAttempts},
             {"deaths", killed}, {"bodies", bodies}, {"members", members}, {"clouds", cloudsJson},
-            {"follow", followJson}};
+            {"follow", followJson}, {"lead", leadJson}};
     }
 };
 Trial trial;
@@ -1149,7 +1411,8 @@ public:
     {
         std::istringstream in{std::string(args)};
         std::string token, how, extra; in >> token >> how >> extra;
-        if (!extra.empty()) h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-solo|clouds|follow");
+        if (!extra.empty())
+            h->SendSysMessage("dojo poison: expected token cross|rest|rez|rez-dc|rez-solo|clouds|follow|lead-cross");
         else h->SendSysMessage("dojo poison: " + trial.Start(token, how));
         return true;
     }
@@ -1243,9 +1506,19 @@ public:
         std::list<Creature*> slimes;
         body->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);
         player->GetCreatureListWithEntryInGrid(slimes, LivingPoison, 60.f);
+        // The distinct live slimes it judged by, and how many were walking: the count to set beside group rez's own
+        // scan line (`group_rez_scan`) for the same cast. Each round both bodies, so a slime may be listed twice.
+        std::set<ObjectGuid> counted;
+        uint32 slimesSeen = 0, slimesWalking = 0;
         for (Creature* slime : slimes)
         {
             if (!slime->IsAlive()) continue;
+            if (counted.insert(slime->GetGUID()).second)
+            {
+                ++slimesSeen;
+                if (slime->movespline && slime->movespline->Initialized() && !slime->movespline->Finalized())
+                    ++slimesWalking;
+            }
             float dx = slime->GetPositionX(), dy = slime->GetPositionY(), dz = 0.f;
             if (!slime->GetMotionMaster()->GetDestination(dx, dy, dz)) { dx = slime->GetPositionX(); dy = slime->GetPositionY(); }
             auto const atBody = Dojo::Poison::Threat(body->GetPositionX(), body->GetPositionY(), slime->GetPositionX(),
@@ -1263,8 +1536,9 @@ public:
         start.casterBodyYards = player->GetExactDist2d(body);
         trial.rezStarts.push_back(start);
         if (start.casterUnsafe) ++trial.rezUnsafe;
-        LOG_INFO("module.dojo", "dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}", start.id,
-            player->GetGUID().GetCounter(), body->GetGUID().GetCounter(), info->Id, start.casterUnsafe ? 1 : 0);
+        LOG_INFO("module.dojo", "dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={} slimes={} walking={}",
+            start.id, player->GetGUID().GetCounter(), body->GetGUID().GetCounter(), info->Id, start.casterUnsafe ? 1 : 0,
+            slimesSeen, slimesWalking);
     }
 };
 }

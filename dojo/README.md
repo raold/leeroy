@@ -554,7 +554,7 @@ requires actual passing receipts for the required coverage.
 
 ### Living Poison hall, dungeon-clear led
 
-`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-solo|clouds|follow` runs the production path that the single-bot
+`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-dc|rez-solo|clouds|follow|lead-cross` runs the production path that the single-bot
 `poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
 geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
 group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
@@ -569,12 +569,14 @@ owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute
 |---|---|---|
 | `cross` | none: the party starts between the first two lane heads, the corridor's trash already dead, and the clear walks the lanes | no hit event, no death of any kind, every member reached the lanes' ends (y <= -3162) alive within 45 s of the leader (a 20 s food-cheat drink, the walk and a margin), judged from the fixture's per-member snapshot kept through cleanup |
 | `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down a lane (120 s) | Smart Rest latched and its first rest held at least 10 s (two waves of every lane pass any point in 10 s; the stimulus' food-cheat recovery holds a real rest about 20 s); no hit, no death of any kind, and while that first rest holds at least 90% of member samples within 12 yd of where each member stood when it latched |
-| `rez` | one member killed where the party stands in the lane | no hit, no death beyond the staged one, the body is raised, and every rez group rez STARTED (prepare succeeded) had its caster outside each slime's 5 yd blast along its walk for the spell's own cast time; refused prepares and dungeon-clear's or playerbots' own rez casts are counted and reported (refusals by reason) |
+| `rez` | one member killed where the party stands in the lane, then `dc off` | dungeon-clear was off once the body lay, no hit, no death beyond the staged one, the body is raised, and every rez group rez STARTED (prepare succeeded) had its caster outside each slime's 5 yd blast along its walk for the spell's own cast time; refused prepares and playerbots' own rez casts are counted and reported (refusals by reason). The set passes only if group rez started a cast in at least two thirds of its runs (2 of 3, 4 of 6) |
+| `rez-dc` | as `rez`, with dungeon-clear leading throughout | outcome only: no hit, no death beyond the staged one, the body is raised, whoever cast; every start is counted (dungeon-clear's own rez casts with its caster in a lane, 2026-12-20), none is judged |
 | `rez-solo` | the party waits on the clear's way out of the hall, about 66 yd from the rez case's body spot in the middle lane; that member is moved there and killed, then `dc off` | the `rez` rules, plus: group rez started at least one cast (`group_rez_exercised`), the body was up within 35 s of falling, and the raise is group rez's: a paired group rez start on the body whose cast completed at most 0.5 s after and at most 3 s before the raise |
 | `clouds` | the humanizer's urgent case, away from the lanes (see below): no clear; the party fights a summoned training dummy (31146) on the clear's way out of the hall, and Grobbulus's real poison cloud (16363) is set under every living member every 10 s, 8 times | no death, every exposure answered (each member left each cloud while its poison was on), 8 rounds placed with no summon refused, the cloud's poison seen and the fight kept up; no slime or `living_poison_minute` is needed |
 | `follow` | the humanizer's follow case, farther from the lanes (see below): no clear; the members take the owner's addN habits (stock follow under him, the arrow formation), and in Patchwerk's room he walks a leg of about 15 yd, stands 8 s and walks the next, 8 legs out and back | no death, members followed his legs (at most 2% of the starts from rest never moved before the next leg), all 8 legs walked, no fight and no slime within 70 yd of any member; no `living_poison_minute` is needed |
+| `lead-cross` | the owner's own lead (see below): no clear; the members take his addN habits and stand where the core's clamp toward him stops them against the trench's ledge, lane 1's slimes within 20 yd; he stands across the trench 10 s, then walks to (3050, -3136), unattackable | no hit, no death, at least 5 members against the ledge when the lead began, no member held still while stock follow wanted it to move more than 3 s in a row (nor by mod-leeroy's own `hold_max_ms`), every member within 10 yd of him within 15 s of his stop |
 
-The rez case proves outcome safety for whichever rezzer wins the body (no hit, no death, raised). Group rez's own start check is proven by the native and Python tests, and by the case only in a run where group rez started a cast: each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say "group rez start check: not exercised" when no run exercised it. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure.
+Until 2026-12-20 the rez case kept dungeon-clear leading, and its own rez reached the body before group rez in nearly every run, so "rez 6/6" said little about group rez's start check; that case is `rez-dc` now, outcome only. `rez` sends `dc off` once the body lies, as `rez-solo` does, but keeps the party at the body, so playerbots' own rez (within 57 yd and in sight) can still win it: a run where group rez started no cast passes unexercised, and the set (gate and campaign) needs at least two thirds of its runs exercised. Each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say how many runs exercised group rez's start check, and how many `rez` needed. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure. Each start line also carries `slimes=` and `walking=`: the distinct live slimes the fixture judged it by, and how many of them were walking, to set beside mod-leeroy's `group_rez_scan` line for the same cast.
 
 `rez-solo` makes group rez the only rezzer, so its start check, lane bands and walk to a cast spot run in a world. Dungeon-clear's own rez is out with the clear: the fixture sends `dc off` the moment the body lies. That is the least invasive option because `DungeonClear.PostCombatRez = 0` would only make the clear switch itself off at the death too, through its death path and a config change, and the two end the same. Playerbots' own rez needs no switch: it only looks for a dead member within twice its `SpellDistance` (57 yd) and in sight, while group rez walks a rezzer in from up to 100 yd and holds its AI while it walks. So the party waits about 66 yd away, on the clear's own route out of the hall (the cross runs walked through it), and the owner stays within playerbots' 100 yd auto-release distance. The lanes, Patchwerk's death and the corridor are as in the other cases; the rezzer walks into the lanes to the body.
 The fixture reports `solo` (dc off, the nearest other rezzer's distance to the body when it fell, as playerbots measures its reach, and that reach), `raised_ms`, and for each start how far its caster walked from where it stood when the body fell and its distance to the body. The log counts carry each `group_rez_spot` line's yards. A run that did not isolate group rez is a plumbing failure, never a verdict on it: dc still on, a rezzer within the reach when the body fell, or any start that is not group rez's (a walker group rez released for a passing slime could still start its own rez). The 35 s bound is #544's dc-off hall replay's slowest raise (12 s, rezzers beside the body), plus the walk-in at the 7 yd/s run speed taken whole (66 yd, 10 s, since a cast spot can lie past the body), plus two lane waves (10 s) for a start refused for a passing slime, plus 3 s for group rez's 1 s pass, the walk-in hold and the accept. The raise is tied to the cast so that a body that came up another way (a corpse run, a self-rez) after an interrupted or refused group rez cast never passes: the fixture's clock moves once a world tick and a cast never ends before its prepared cast time out of combat (0.5 s early), and the dead bot accepts on its next AI tick (the receipts show 92-112 ms; 3 s covers a slow or held tick). The report carries `group_raise_lag_ms`. From core #28716 (in 020e207d) the core refuses a rez accept during the corpse-reclaim delay and playerbots #3116 holds the accept until it ends: at the stock `Death.CorpseReclaimDelay.PvE = 1` every body came up about 29 s after it fell, some 14 s after group rez's only cast had finished, and the case failed 0/3 (2026-12-17). The window stays as it is, because it is what ties the raise to the cast; the training rules set live's `PvE = 0` instead (no delay, so the accept follows the cast as on the old core), and a raise with no cast before it still fails.
@@ -655,9 +657,91 @@ a fight, a slime within 70 yards of a member, or no start from rest at all is pl
 2% of the timed starts (arrived legs out) fail the case. A block from a build before the fall-behind fix (no records) is
 still read, from his set-out only.
 
+**The lead-cross case.** On 2026-12-19 the owner's party stood at the hall's ledge while the slimes walked (report
+`2026-12-19-naxx-poison-stuck`). Mod-leeroy's hazard filter answered playerbots' own follow with the bot's own spot
+because the navmesh cut every straight leg toward him: from a spot against a ledge, the core's raycast comes back
+`INCOMPLETE` on that whole ray. No other case can show this: dungeon-clear leads `cross`, `rest` and `rez-dc`, so follow
+never asks for the spot, and `follow` keeps 85 yards from every lane. In `lead-cross` the members take his addN habits
+(as in `follow`), with no clear. Once the setup has killed Patchwerk:
+- He is set down across the trench that runs the length of the hall east of the lanes' ends (`DojoPoisonGeometry.h`'s
+  `LedgeOwner`, (3116, -3188)). South of about x 3166 the navmesh does not join the trench to the floor in a straight
+  line: every raycast from the floor across it comes back `INCOMPLETE`, while the walk round to him goes through the
+  trench's south end (about 120 yards for 26 to 28 in a straight line). He is made unattackable for the case, so no
+  slime blows up on him: the real player dodges his own, and his party is what is judged.
+- Each member starts on the floor west of the trench (`LedgeStarts`, one row 1.5 yards apart) and is set down where
+  the core's own clamp from there toward him stops (`Map::CheckCollisionAndGetValidCoords`, as live's spot pickers
+  clamped the bots onto the ledge): on the trench's ledge, 9.5 to 18 yards from lane 1's walk, so its slimes engage
+  the filter's moving leg (20 yards). A clamp that fails, or lands within 7 yards of a lane's walk or out of every
+  lane's 20, fails the run (`lead_clamp_failed`, `lead_clamp_unsafe`).
+- The lead begins on the first tick every member stands on its clamp. He stands across the trench 10 s
+  (`LeadStandMs`), with follow wanting every member on, then walks (the server's own movement, as in `follow`) to
+  (3050, -3136), on the hall's floor and beyond the hazard job's 70-yard scan of every lane. A path cut short is
+  walked on from where it ended, 3 walks in all.
+
+The fixture records:
+- `ledge_members`: how many members stood against the ledge when the lead began. A straight raycast 4 yards toward
+  the member's own follow spot (the filter's first candidate, the formation spot playerbots asks it about) came back
+  cut short.
+- `walk_ms`: when he first walked, in the lead (at least 10 s; -1 if he never did).
+- Each member's longest hold (`hold_max_ms`) and where it began. A tick is held when the member neither has a spline
+  nor moved since the last tick, while stock follow's own test wants it to move and nothing keeps it busy.
+- When each member first came within 10 yards of him after his stop (`near_ms`).
+- How long in the lead stock follow wanted each member on while the navmesh cut short the leg toward its follow spot
+  (`cut_ms`): the probe that counts the ledge members, taken every tick of the lead.
+- Each member's `track` of the lead's first 15 s, one sample a second: where it stands, whether a spline runs and
+  where it goes, its motion type, what keeps it busy (FollowBusy's bits) and stock follow's test (`away`). It is for
+  reading what moved or held the party and plays no part in the verdict.
+
+The case ends 3 s after every living member is near him, or 20 s after his stop. Pure accounting in
+`DojoPoisonGeometry.h` (`LeadHeld`, `LeadSample`, `LeadNear`) with native tests. The verdict also reads mod-leeroy's
+own `living_poison_routes` lines for the instance: the refused paths and their types (`path_rejected`,
+`rejected_types`) and the filter's holds (`waits`), which every build logs, and `hold_max_ms` with the held, yielded
+and skipped counts, which newer builds log. It is plumbing if:
+- the lead never began, or he never reached his stop;
+- fewer than 5 members stood against the ledge (the run met no navmesh refusal);
+- no member's `cut_ms` is above 0: the lead itself never met a navmesh refusal. mod-leeroy's routes lines are per
+  minute from its job's start, so they also count the placing before the lead; only the fixture's count scopes the
+  refusal to the lead (review r1fix M11);
+- mod-leeroy's own lines show no navmesh refusal: no path cut short (`PATHFIND_INCOMPLETE`, 4, in `rejected_types`)
+  and no walk given back (`yielded`). On a build that logs `yielded`, its moving leg must also have held a member or
+  given a walk back. The fixture's probe takes only the filter's first candidate, while the filter tries six, so the
+  filter's own lines must show the refusal too (review r1 I3);
+- or the lanes' rules are not met (a slime seen, `living_poison_minute` windows).
+
+It fails the candidate on:
+- any hit or death;
+- any member held more than 3 s in a row, by the fixture or by mod-leeroy's own `hold_max_ms`;
+- any member not within 10 yards of him within 15 s of his stop.
+
+The gate is a red baseline and then the candidate:
+- `poison-acceptance --case lead-cross --baseline --runs 1` on the baseline build passes only if every run is red
+  (`lead_red`):
+  - it met the hold: no plumbing problem, so a member's `cut_ms` is above 0 and mod-leeroy's lines show the refusal;
+  - no member died (a dead member is never near him, so a death is never red);
+  - mod-leeroy's filter held members itself (`waits` above 0), so the stillness is the filter's and not playerbots'
+    own;
+  - and it failed on a hold over the limit or on reaching him. A hit alone is no red.
+- then `poison-acceptance --case lead-cross` (3/3) on the candidate;
+- and, since the fix changes how the exit judges every walk under way (the rest of its path, review r1fix N1),
+  `cross`, `rest` and `rez-solo` at 3/3 each and `rez` with at least two thirds exercised, 0 hits, on the same candidate.
+
+fc56544b's own `mod-dojo` has no lead-cross fixture, so the baseline build is this case's `mod-dojo` and `dojo/`
+with `modules/mod-leeroy` exactly as at fc56544b, committed as one local commit (record its hash with the receipt).
+It compiles, since `RaidHabits` is there already. Its playerbots is the candidate's: the production series, then
+the dojo's own.
+
+It has not reproduced live's hold. The first layout (members against the ledge north-east of the trench, him beside
+them) ran twice on 2026-12-20 and met no hold: his path went round the trench's head, so the follow spots stayed on
+his trail and no leg was cut. This layout, with the clamp putting the members where live's spot pickers put them,
+ran four times the same day, each one plumbing: mod-leeroy logged no `living_poison_routes`, so its moving leg never
+engaged. The tracks show each member idle on its clamp for 1 to 3 s, then walking the long way round to its own
+unfiltered formation spot. The filter's snapshot did not see lane 1's slimes from the clamps, where live's did on
+2026-12-19, and why is still open. Until it is found, the fix is judged on `cross`, `rest`, `rez` and `rez-solo`,
+and on mod-leeroy's own hold counters live.
+
 The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
 
-`poison-acceptance --case <case>` runs the case 3 times by default (`--runs N`) and the case passes only if every run passes; fewer than 3 runs is a sample, never a pass. `gate-campaign --gate poison-cross|poison-rest|poison-rez|poison-rez-solo` runs consecutive passes on one immutable candidate like the other gates.
+`poison-acceptance --case <case>` runs the case 3 times by default (`--runs N`) and the case passes only if every run passes; fewer than 3 runs is a sample, never a pass. `gate-campaign --gate poison-cross|poison-rest|poison-rez|poison-rez-dc|poison-rez-solo|poison-lead-cross` runs consecutive passes on one immutable candidate like the other gates.
 
 Every case but `clouds` and `follow` also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
 instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a

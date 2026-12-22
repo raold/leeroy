@@ -31,7 +31,8 @@ def observation(case="cross", token="run"):
                 deaths=[], bodies=[], members=members, corridor_cleared=40, setup_boss_states=[3 if i in poison.SETUP_DONE else 0 for i in range(15)],
                 setup_completed_mask=poison.SETUP_MASK, rest_latched=case == "rest", rest_latch_ms=3000, latched_samples=900,
                 first_rest_ms=25000 if case == "rest" else 0, first_rest_samples=900 if case == "rest" else 0,
-                patchwerk_dead=True)
+                patchwerk_dead=True, solo=dict(dc_off=case in ("rez", "rez-solo"), rezzer_yards=0.0,
+                                               stock_rez_reach=57.0, body=[3151.5, -3147.0], party=[3201.0, -3190.0]))
 
 
 REZ_START = "dojo_poison_rez_start id={id} caster_guid=4 body_guid=10 spell=48950 caster_unsafe={unsafe}\n"
@@ -148,7 +149,7 @@ class VerdictTest(unittest.TestCase):
                 self.assertTrue(result["plumbing_problems"])
 
     def test_a_hit_fails_every_case(self):
-        for case in ("cross", "rest", "rez"):
+        for case in ("cross", "rest", "rez", "rez-dc"):
             with self.subTest(case=case):
                 self.assertTrue(self.judge(case)["ok"])
                 self.assertFalse(self.judge(case, poison_hit_events=1)["ok"])
@@ -209,6 +210,28 @@ class VerdictTest(unittest.TestCase):
         clear = dict(unsafe, caster_unsafe=False)
         self.assertTrue(self.judge("rez", log=group, rez_starts=[clear])["ok"])
 
+    def test_the_rez_case_runs_with_the_clear_off_once_the_body_lies(self):
+        # dungeon-clear's own rez reaches the body first while it leads: the run then says nothing of group rez's start.
+        self.assertIs(self.judge("rez")["measured"]["dc_off"], True)
+        for solo in (dict(dc_off=False), {}, None):
+            with self.subTest(solo=solo):
+                result = self.judge("rez", solo=solo)
+                self.assertFalse(result["ok"])
+                self.assertIn("dungeon-clear was still on once the body lay: its own rez could race group rez",
+                              result["plumbing_problems"])
+
+    def test_rez_dc_is_outcome_only(self):
+        # The old rez case, dungeon-clear leading throughout: the body raised and no slime hit, whoever cast. It does
+        # not gate group rez's start check, so an unsafe group rez start there is counted, not failed.
+        unsafe = dict(id=1, caster=2, target=7, spell=48950, at_ms=5000, cast_ms=8183, caster_unsafe=True, body_reached=True)
+        group = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1) + "group_rez_cast guid=4 body=10 spell=48950\n", 7)
+        result = self.judge("rez-dc", log=group, rez_starts=[unsafe], rez_starts_unsafe=1, solo=dict(dc_off=False))
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(result["measured"]["group_rez_unsafe_starts"], 1)
+        self.assertIsNone(result["measured"]["dc_off"])
+        self.assertFalse(self.judge("rez-dc", raised=0)["ok"])
+        self.assertFalse(self.judge("rez-dc", poison_hit_events=1)["ok"])
+
     def test_the_gate_and_campaign_lines_say_whether_group_rez_was_exercised(self):
         def runs(*flags):
             return dict(runs=[dict(measured=dict(group_rez_exercised=f)) for f in flags])
@@ -217,6 +240,9 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(poison.group_rez_note(runs(True, False, True) | dict(group_rez_exercised_runs=2)),
                          "; group rez start check: exercised in 2/3 runs")
         self.assertEqual(poison.group_rez_note(dict(runs=[])), "")
+        self.assertEqual(poison.group_rez_note(runs(True, False, False) | dict(group_rez_exercised_runs=1,
+                                                                            group_rez_exercised_needed=2)),
+                         "; group rez start check: exercised in 1/3 runs, at least 2 needed")
 
     def test_a_refused_prepare_alone_is_not_an_unsafe_start(self):
         refused = poison.log_counts(LOG + "group_rez_cast_refused guid=4 body=10 result=67\n", 7)
@@ -527,7 +553,8 @@ class NativeSourceTest(unittest.TestCase):
         self.assertNotIn("spell->GetCastTime()", self.source)
         # Judged at the caster only; the start line the verdict attributes by.
         self.assertIn("start.casterUnsafe = start.casterUnsafe || atCaster.reaches;", self.source)
-        self.assertIn('"dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={}"', self.source)
+        self.assertIn('"dojo_poison_rez_start id={} caster_guid={} body_guid={} spell={} caster_unsafe={} slimes={} walking={}"',
+                      self.source)
 
 
 SOLO = dict(dc_off=True, rezzer_yards=66.0, stock_rez_reach=57.0, body=[3151.5, -3147.0], party=[3201.0, -3190.0])
@@ -650,7 +677,9 @@ class RezSoloTest(unittest.TestCase):
         result = self.judge(log=log, rez_starts=[dict(SOLO_START), other])
         self.assertIn("a rez cast that was not group rez's started (dungeon-clear's or playerbots' own): group rez was not alone", result["plumbing_problems"])
 
-    def test_the_plain_rez_case_still_needs_no_group_rez_start(self):
+    def test_a_rez_run_without_a_group_rez_cast_passes_unexercised(self):
+        # Playerbots' own rez can reach the body first with the party this near: the run passes, and the set counts
+        # it as not exercised (gate: at least two thirds of the runs must be).
         result = poison.verdict(observation("rez"), counts(), token="run", case="rez")
         self.assertTrue(result["ok"])
         self.assertIs(result["measured"]["group_rez_exercised"], False)
@@ -671,6 +700,38 @@ class RezSoloTest(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["group_rez_exercised_runs"], 3)
 
+    def test_the_rez_set_passes_only_with_two_thirds_of_its_runs_exercised(self):
+        def gate(case, exercised):
+            with tempfile.TemporaryDirectory() as folder:
+                layout = SimpleNamespace(data=Path(folder))
+                (layout.data / "runs").mkdir()
+                results = iter([dict(ok=True, stopped=True, out="a", measured=dict(group_rez_exercised=e)) for e in exercised])
+                with patch.object(poison, "run", lambda layout, *, case, log=print: next(results)):
+                    return poison.gate(layout, case=case, runs=len(exercised), log=lambda *_: None)
+        self.assertEqual([poison.rez_exercised_needed(n) for n in (3, 4, 5, 6, 9)], [2, 3, 4, 4, 6])
+        self.assertTrue(gate("rez", [True, False, True])["ok"])
+        short = gate("rez", [True, False, False])
+        self.assertFalse(short["ok"])
+        self.assertEqual((short["group_rez_exercised_runs"], short["group_rez_exercised_needed"]), (1, 2))
+        self.assertTrue(gate("rez", [True, True, False, True, False, True])["ok"])
+        self.assertFalse(gate("rez", [True, True, False, True, False, False])["ok"])
+        # rez-dc gates no start check; rez-solo holds every run to a cast on its own (behaviour, per run).
+        dc = gate("rez-dc", [False, False, False])
+        self.assertTrue(dc["ok"])
+        self.assertNotIn("group_rez_exercised_runs", dc)
+        self.assertNotIn("group_rez_exercised_needed", gate("rez-solo", [True, True, True]))
+
+    def test_the_native_fixture_switches_the_clear_off_once_the_rez_body_lies_and_rez_dc_keeps_it(self):
+        source = NativeSourceTest.source
+        self.assertIn('how != "rez-dc"', source)
+        primed = source[source.index('else if (state == "primed")'):source.index('else if (state == "stage")')]
+        rez = primed[primed.index('scenario == "rez" || scenario == "rez-dc"'):primed.index('scenario == "rez-solo"')]
+        self.assertLess(rez.index("p->KillPlayer();"), rez.index("DungeonClear(human, false);"))
+        self.assertIn('if (scenario == "rez")', rez)
+        self.assertIn("soloDcOff = Leader() == nullptr;", rez)
+        self.assertIn('(scenario == "rez" || scenario == "rez-dc" || scenario == "rez-solo")', source)
+        self.assertIn("cross|rest|rez|rez-dc|rez-solo|clouds", source)
+
     def test_the_native_fixture_stages_the_solo_body_and_switches_the_clear_off(self):
         source = NativeSourceTest.source
         self.assertIn('how != "rez-solo"', source)
@@ -684,8 +745,11 @@ class RezSoloTest(unittest.TestCase):
 
 class CampaignWiringTest(unittest.TestCase):
     def test_the_three_cases_are_campaign_gates_that_recheck_the_saved_verdict(self):
-        self.assertTrue({"poison-cross", "poison-rest", "poison-rez", "poison-rez-solo"} <= set(campaign.GATES))
+        self.assertTrue({"poison-cross", "poison-rest", "poison-rez", "poison-rez-solo", "poison-lead-cross"}
+                        <= set(campaign.GATES))
+        self.assertEqual(campaign.GATES["poison-lead-cross"], ("poison", ("lead-cross",)))
         self.assertEqual(campaign.GATES["poison-rez-solo"], ("poison", ("rez-solo",)))
+        self.assertEqual(campaign.GATES["poison-rez-dc"], ("poison", ("rez-dc",)))
         source = dict(revisions={"source": "c"})
         o = observation("rez", token="t")
         checked = poison.verdict(o, counts(), token="t", case="rez")
@@ -701,6 +765,41 @@ class CampaignWiringTest(unittest.TestCase):
         self.assertTrue(wrong_source[0])
         missing = campaign._assess(dict(child, cases=[]), "poison-rez", source)
         self.assertTrue(missing[0])
+
+    def test_a_rez_campaign_needs_two_thirds_of_its_runs_exercised(self):
+        source = dict(revisions={"source": "c"})
+        started = dict(id=1, caster=2, target=7, spell=48950, at_ms=5000, cast_ms=8183, caster_unsafe=False, body_reached=True)
+        group = LOG + REZ_START.format(id=1, unsafe=0) + "group_rez_cast guid=4 body=10 spell=48950\n"
+
+        def campaign_of(exercised):
+            flags, made = iter(exercised), []
+            with tempfile.TemporaryDirectory() as folder:
+                layout = SimpleNamespace(data=Path(folder))
+
+                def child(layout, gate, log):
+                    flag = next(flags)
+                    made.append(flag)
+                    o = observation("rez", token=f"t{len(made)}")
+                    o.update(rez_starts=[dict(started)] if flag else [])
+                    found = poison.log_counts(group if flag else LOG, 7)
+                    checked = poison.verdict(o, found, token=o["token"], case="rez")
+                    out = layout.data / "runs" / f"child-{len(made)}"
+                    out.mkdir(parents=True)
+                    report = json.loads(json.dumps(dict(checked, kind="dojo-poison-acceptance", format=1, stopped=True,
+                                                        source=source, log_counts=found, out=str(out),
+                                                        cases=[dict(name="rez", observation=o)])))
+                    (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
+                    return report
+                with (patch.object(campaign.world, "running", return_value=False),
+                      patch.object(campaign.raids, "provenance", return_value=source),
+                      patch.object(campaign, "_execute", side_effect=child)):
+                    return campaign.run(layout, gate="poison-rez", runs=len(exercised), log=lambda _: None)
+        passed = campaign_of([True, False, True])
+        self.assertTrue(passed["ok"], passed["plumbing_problems"] + passed["behavior_problems"])
+        short = campaign_of([True, False, False])
+        self.assertFalse(short["ok"])
+        self.assertIn("group rez cast in 1 of 3 runs, under the 2 needed: the rez case did not exercise its start check",
+                      short["plumbing_problems"])
 
 
 def with_moves(member, moves=None):
@@ -1001,7 +1100,8 @@ class FollowTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('how != "follow"', source)
         # His addN habits (stock follow under him, the arrow formation), never the filled raid's `-follow`.
-        self.assertIn('if (scenario == "follow") Leeroy::Guild::RaidHabits(p, human);', source)
+        self.assertIn('if (scenario == "follow" || scenario == "lead-cross") Leeroy::Guild::RaidHabits(p, human);',
+                      source)
         self.assertIn('#include "Guild/RaidAssembly.h"', source)
         # No clear in this case, and the owner walks by the server's own movement, not a teleport.
         follow_branch = source[source.index('if (scenario == "follow")\n'):source.index("DungeonClear(human, true);")]
@@ -1170,6 +1270,350 @@ class FollowRunTest(unittest.TestCase):
         self.assertTrue(report["ok"], report.get("problems"))
         self.mocks["feed"].assert_not_called()
         self.assertTrue(any(c == "dojo poison start dojo-x follow" for c in self.client.sent))
+
+
+ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_rejected=12 end_rejected=0 collision_rejected=0 "
+          "budget_rejected=0 waits=6 rejected_types=4 max_height_error_mm=310 held_refused=0 held_shut=4 held_threat=2 "
+          "hold_max_ms={hold} held_members=3 hold_at=3165,-3172,294 yielded=30 yielded_shut=6 ray_skipped=55\n")
+# The routes line of a build from before the hold counters (fc56544b, the red baseline): its refusals only.
+OLDER_ROUTES = ("living_poison_routes map=533 instance=7 attempts=40 path_rejected=12 end_rejected=0 "
+                "collision_rejected=0 budget_rejected=0 waits=6 rejected_types=4 max_height_error_mm=310\n")
+
+
+def lead_track():
+    """A member's first two samples in the lead: at rest on its clamp while follow wants it on, then a walk round."""
+    return [dict(ms=50, at=[3113.3, -3162.3], spline=False, dest=None, motion=0, busy=0, away=True),
+            dict(ms=1050, at=[3112.1, -3163.0], spline=True, dest=[3097.0, -3173.0], motion=8, busy=0, away=True)]
+
+
+def lead_member(i, ledge=True, hold=900, near=4000, cut=600):
+    return dict(slot=i, guid=100 + i, ledge=ledge, hold_max_ms=hold, hold_at=[3165.0, -3172.0], near_ms=near,
+                cut_ms=cut, track=lead_track())
+
+
+def lead_block(members=None, **changes):
+    """The native lead block of a clean run: the lead began with every member clamped against the trench's ledge and
+    him across it, he stood there 10 s, walked once to his stop, and every member stood near him 4 s after it, none
+    held longer than 0.9 s; in the lead, the navmesh cut short the leg toward a member's follow spot while stock
+    follow wanted it on for 0.6 s of each member's lead."""
+    members = members if members is not None else [lead_member(i) for i in range(9)]
+    block = dict(set_out=True, stop_ms=21000, moves=1, walk_ms=10000, ledge_members=sum(m["ledge"] for m in members),
+                 stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
+                 members=members)
+    block.update(changes)
+    return block
+
+
+def lead_observation(token="run", **changes):
+    o = observation("lead-cross", token=token)
+    o.update(lead=lead_block())
+    o.update(changes)
+    return o
+
+
+class LeadCrossTest(unittest.TestCase):
+    """The owner's own lead from the hall's ledge across the lanes' ends: a hold is for a slime, never the navmesh."""
+
+    def judge(self, o, text=LOG + ROUTES.format(hold=1800)):
+        return poison.verdict(o, poison.log_counts(text, 7), token="run", case="lead-cross")
+
+    def test_a_clean_lead_passes_and_reports_the_filter_s_own_holds(self):
+        result = self.judge(lead_observation())
+        self.assertTrue(result["ok"], result["problems"])
+        summary = result["measured"]["lead"]
+        self.assertEqual((summary["ledge_members"], summary["hold_max_ms"], summary["held_over_limit"],
+                          summary["near_max_ms"], summary["not_near"], summary["cut_ms"], summary["cut_members"]),
+                         (9, 900, 0, 4000, 0, 5400, 9))
+        # Each member's track of the lead's first 15 s reaches the report as the fixture took it.
+        self.assertEqual([m["track"] for m in summary["members"]], [lead_track()] * 9)
+        self.assertEqual(result["measured"]["routes"], dict(
+            routes_windows=1, hold_max_ms=1800, rejected_types=4, path_rejected=12, waits=6, held_refused=0,
+            held_shut=4, held_threat=2, yielded=30, yielded_shut=6, ray_skipped=55))
+        # A build from before the counters logs only its refusals: the cut-short paths are the evidence, and the
+        # fixture's own hold rule stands.
+        older = self.judge(lead_observation(), text=LOG + OLDER_ROUTES)
+        self.assertTrue(older["ok"], older["problems"])
+        self.assertIsNone(older["measured"]["routes"]["hold_max_ms"])
+
+    def test_a_member_held_over_three_seconds_fails_the_candidate(self):
+        members = [lead_member(i) for i in range(9)]
+        members[4] = lead_member(4, hold=3001)
+        result = self.judge(lead_observation(lead=lead_block(members)))
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertTrue(any("1 members stood still" in p and "3001 ms" in p for p in result["behavior_problems"]),
+                        result["behavior_problems"])
+        self.assertTrue(self.judge(lead_observation(lead=lead_block([lead_member(i, hold=3000) for i in range(9)])))["ok"])
+        # mod-leeroy's own count of a filter hold fails it too, whatever the fixture saw.
+        filtered = self.judge(lead_observation(), text=LOG + ROUTES.format(hold=3400))
+        self.assertTrue(any("hazard filter held a member 3400 ms" in p for p in filtered["behavior_problems"]),
+                        filtered["behavior_problems"])
+
+    def test_every_member_must_come_near_him_within_fifteen_seconds_of_his_stop(self):
+        members = [lead_member(i) for i in range(9)]
+        members[2] = lead_member(2, near=15001)
+        members[7] = lead_member(7, near=-1)
+        result = self.judge(lead_observation(lead=lead_block(members)))
+        self.assertEqual(result["plumbing_problems"], [])
+        self.assertIn("2 members were not within 10 yards of him within 15 s of his stop", result["behavior_problems"])
+        self.assertIsNone(result["measured"]["lead"]["near_max_ms"])
+        edge = [lead_member(i, near=15000) for i in range(9)]
+        self.assertTrue(self.judge(lead_observation(lead=lead_block(edge)))["ok"])
+
+    def test_a_hit_or_a_death_fails_the_lead(self):
+        hit = self.judge(lead_observation(poison_hit_events=1))
+        self.assertIn("a member took Living Poison damage", hit["behavior_problems"])
+        died = self.judge(lead_observation(deaths=[dict(slot=3, killer_entry=16027, at_ms=9000, by_living_poison=True)]))
+        self.assertIn("a member died to the Living Poison", died["behavior_problems"])
+
+    def test_a_run_that_met_no_ledge_or_never_reached_his_stop_is_plumbing(self):
+        few = [lead_member(i, ledge=i < 4) for i in range(9)]
+        cases = ((dict(lead=lead_block(few)), "4 of 9 members stood against the ledge"),
+                 (dict(lead=lead_block([lead_member(i, near=-1) for i in range(9)], stop_ms=-1, moves=3)),
+                  "never reached his stop"),
+                 (dict(lead=lead_block([lead_member(i, cut=0) for i in range(9)])),
+                  "no member met a navmesh refusal in the lead"),
+                 (dict(lead=lead_block([lead_member(i, ledge=False, near=-1, cut=0) for i in range(9)], set_out=False,
+                                       stop_ms=-1, moves=0, walk_ms=-1)), "lead never began"),
+                 (dict(lead=lead_block([lead_member(i, near=-1) for i in range(9)], stop_ms=-1, moves=0, walk_ms=-1)),
+                  "never reached his stop"),
+                 (dict(slime_seen_samples=0), "no Living Poison slime"),
+                 (dict(lead=None), "invalid lead"))
+        for changes, words in cases:
+            result = self.judge(lead_observation(**changes))
+            self.assertFalse(result["ok"])
+            self.assertTrue(any(words in p for p in result["plumbing_problems"]), (words, result["plumbing_problems"]))
+        windowless = self.judge(lead_observation(), text="")
+        self.assertTrue(any("never logged living_poison_minute" in p for p in windowless["plumbing_problems"]))
+
+    def test_a_run_mod_leeroy_saw_no_navmesh_refusal_in_is_plumbing(self):
+        # Review r1 I3: the fixture probes toward his stop only; the filter tests each member's formation spot as he
+        # runs, so its own lines must show the refusal too.
+        fixed = ROUTES.format(hold=1800)
+        cases = ((LOG, "logged no living_poison_routes"),
+                 (LOG + OLDER_ROUTES.replace("rejected_types=4", "rejected_types=8"), "show no navmesh refusal"),
+                 (LOG + OLDER_ROUTES.replace("path_rejected=12", "path_rejected=0"), "show no navmesh refusal"),
+                 (LOG + fixed.replace("rejected_types=4", "rejected_types=8").replace("yielded=30", "yielded=0"),
+                  "show no navmesh refusal"),
+                 (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
+                  .replace("yielded=30", "yielded=0"), "never held a member or gave a walk back"))
+        for text, words in cases:
+            result = self.judge(lead_observation(), text=text)
+            self.assertFalse(result["ok"])
+            self.assertTrue(any(words in p for p in result["plumbing_problems"]), (words, result["plumbing_problems"]))
+        # Either kind of evidence is enough: a walk given back with no cut-short path counted, or a combat hold.
+        given = LOG + fixed.replace("path_rejected=12", "path_rejected=0")
+        self.assertTrue(self.judge(lead_observation(), text=given)["ok"])
+        combat = (LOG + fixed.replace("held_shut=4", "held_shut=0").replace("held_threat=2", "held_threat=0")
+                  .replace("yielded=30", "yielded=0").replace("held_refused=0", "held_refused=3"))
+        self.assertTrue(self.judge(lead_observation(), text=combat)["ok"])
+
+    def test_an_inconsistent_lead_block_is_invalid(self):
+        self.assertTrue(poison.lead_valid(lead_block()))
+        for broken in (
+                lambda b: b.update(ledge_members=8),                       # the count disagrees with the rows
+                lambda b: b.update(hold_limit_ms=5000),                    # the native limit drifted from the verdict's
+                lambda b: b.update(near_yards=12.0),
+                lambda b: b["members"].pop(),
+                lambda b: b["members"][0].update(slot=4),
+                lambda b: b["members"][1].update(hold_max_ms=-5),
+                lambda b: b["members"][2].update(near_ms=-2),
+                lambda b: b["members"][3].update(hold_at=[1.0]),
+                lambda b: b["members"][4].update(ledge="yes"),
+                lambda b: b["members"][5].update(cut_ms=-1),
+                lambda b: b["members"][6].update(cut_ms=0.5),
+                lambda b: b.update(stop_ms=-1),                            # near before his stop
+                lambda b: b.update(set_out=False),                         # walks and a stop with no lead
+                lambda b: b.update(moves=True),
+                lambda b: b.update(walk_ms=9999),                          # he stood under LEAD_STAND_MS
+                lambda b: b.update(walk_ms=-1),                            # a walk with no time it began
+                lambda b: b.update(walk_ms=10000.0),
+                lambda b: b.update(walk_ms=22000),                         # his stop before his walk
+                lambda b: b.update(moves=0, walk_ms=-1),                   # a stop with no walk
+                lambda b: b.pop("walk_ms"),
+                lambda b: b["members"][7].pop("track"),
+                lambda b: b["members"][7].update(track={}),
+                # 17 samples, one a second from 0 to 16 s: more than the track's 16
+                lambda b: b["members"][7].update(track=[dict(lead_track()[0], ms=1000 * k) for k in range(17)]),
+                lambda b: b["members"][8]["track"][1].update(ms=50),        # not after the sample before
+                lambda b: b["members"][8]["track"][1].update(ms=16001),     # past the track's window
+                lambda b: b["members"][8]["track"][0].update(ms=50.0),
+                lambda b: b["members"][8]["track"][1].update(dest=None),    # a spline with no destination
+                lambda b: b["members"][8]["track"][0].update(dest=[3100.0, -3170.0]),  # a destination, no spline
+                lambda b: b["members"][8]["track"][1].update(dest=[3097.0]),
+                lambda b: b["members"][8]["track"][0].update(busy=16),      # FollowBusy has four bits
+                lambda b: b["members"][8]["track"][0].update(away=1),
+                lambda b: b["members"][8]["track"][0].update(at=[3113.3]),
+                lambda b: b["members"][8]["track"][0].update(motion=-1),
+                lambda b: b["members"][8]["track"][0].pop("spline")):
+            block = lead_block()
+            broken(block)
+            self.assertFalse(poison.lead_valid(block), broken)
+
+    def test_routes_lines_count_only_the_measured_instance(self):
+        text = (ROUTES.format(hold=1200) + ROUTES.format(hold=2600)
+                + ROUTES.format(hold=9000).replace("instance=7", "instance=8")
+                + ROUTES.format(hold=9000).replace("map=533", "map=649"))
+        found = poison.log_counts(text, 7)
+        self.assertEqual((found["routes_windows"], found["hold_max_ms"], found["held_shut"], found["yielded"],
+                          found["yielded_shut"], found["ray_skipped"], found["path_rejected"], found["waits"]),
+                         (2, 2600, 8, 60, 12, 110, 24, 12))
+        self.assertEqual(found["rejected_types"], 4)
+        mixed = poison.log_counts(OLDER_ROUTES + OLDER_ROUTES.replace("rejected_types=4", "rejected_types=8"), 7)
+        self.assertEqual((mixed["rejected_types"], mixed["path_rejected"], mixed["yielded"]), (12, 24, None))
+        none = poison.log_counts(LOG, 7)
+        self.assertEqual((none["routes_windows"], none["hold_max_ms"], none["held_refused"], none["rejected_types"]),
+                         (0, None, None, None))
+
+    def test_the_native_lead_block_tracks_each_member_each_second_of_the_lead_s_first_15_s(self):
+        source = NativeSourceTest.source
+        self.assertEqual((poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS), (15000, 1000))
+        self.assertIn("LeadTrackMs = %d, LeadTrackEveryMs = %d;" % (poison.LEAD_TRACK_MS, poison.LEAD_TRACK_EVERY_MS),
+                      source)
+        tick = source[source.index("void LeadTick(Player* human, uint32 diff)"):source.index(
+            "// The owner walks with his party")]
+        # One sample a second while the window lasts, taken from the tick's own view of the member.
+        self.assertIn("bool const track = leadTrackNextMs <= LeadTrackMs && observeMs >= leadTrackNextMs;", tick)
+        self.assertIn("if (track)" + chr(10) + "            leadTrackNextMs += LeadTrackEveryMs;", tick)
+        for field in ('{"ms", observeMs}', '{"at", {p->GetPositionX(), p->GetPositionY()}}', '{"spline", spline}',
+                      "p->movespline->FinalDestination()",
+                      '{"motion", int(p->GetMotionMaster()->GetCurrentMovementGeneratorType())}',
+                      '{"busy", now.busy}', '{"away", now.away}'):
+            self.assertIn(field, tick)
+        self.assertIn('{"track", leadTrack[i]}', source)
+        self.assertIn("leadTrack.fill(json::array()); leadTrackNextMs = 0;", source)
+
+    def test_the_native_fixture_clamps_the_party_to_the_ledge_and_he_stands_across_it_before_he_walks(self):
+        source = NativeSourceTest.source
+        geometry = (Path(__file__).resolve().parents[2] / "modules/mod-dojo/src/Lib/DojoPoisonGeometry.h").read_text(
+            encoding="utf-8")
+        self.assertIn('&& how != "lead-cross")', source)
+        # His addN habits, no clear: the arrive branch sets the party down and leaves before `dc on`.
+        branch = source[source.index('if (scenario == "lead-cross")\n'):source.index("DungeonClear(human, true);")]
+        self.assertIn("if (!PlaceLedge(human)) return;", branch)   # a failed clamp fails the run, never its phase
+        self.assertIn('Phase("ledge");', branch)
+        self.assertNotIn('DungeonClear(human, true)', source[source.index("void LeadTick"):source.index(
+            "void FollowOwner")])
+        # He is unattackable for the case and restored at cleanup; he walks by the server's own movement.
+        self.assertIn("human->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);", source)
+        self.assertIn('if (scenario == "lead-cross") human->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE);', source)
+        self.assertIn("MovePoint(0, LedgeStop.x, LedgeStop.y, LedgeStop.z, FORCED_MOVEMENT_RUN);", source)
+        # Each member stands where the core's own clamp puts it (live's spot pickers), from its start toward him across
+        # the trench, and the run fails if the clamp fails or lands out of the lanes' rule.
+        place = source[source.index("bool PlaceLedge(Player* human)"):source.index("static bool AgainstLedge")]
+        self.assertIn("->CheckCollisionAndGetValidCoords(p, start.x, start.y, start.z, x, y, z)", place)
+        self.assertIn('Fail("lead_clamp_failed")', place)
+        self.assertIn('if (!LedgeClampOk(x, y)) { Fail("lead_clamp_unsafe"); return false; }', place)
+        # He stands across the trench LeadStandMs before he walks; the lead and its counts begin with the stand.
+        tick = source[source.index("void LeadTick"):source.index("void FollowOwner")]
+        self.assertIn("if (observeMs < LeadStandMs) return;", tick)
+        self.assertIn("leadWalkMs = int32(observeMs);", source)
+        self.assertIn('{"walk_ms", leadWalkMs}', source)
+        # Against the ledge as the filter meets it: the leg toward the member's own follow spot (the filter's first
+        # candidate; the 2026-12-20 baseline runs probed toward his stop and missed it), a straight navmesh raycast
+        # cut short.
+        probe = source[source.index("static bool AgainstLedge"):source.index("void LeadBegin")]
+        self.assertIn("if (!FollowSpot(p, spot))", probe)
+        self.assertNotIn("LedgeStop", probe)
+        self.assertIn("path.SetUseRaycast(true);", probe)
+        self.assertIn("(path.GetPathType() & PATHFIND_INCOMPLETE) != 0", probe)
+        # A hold: no move while stock follow's own test wants one and nothing keeps it busy.
+        self.assertIn("LeadSample(leadHolds[i], LeadHeld(moving, now.away, now.busy), diff)", source)
+        # The refusal in the lead itself (review r1fix M11): each tick of the lead, stock follow wanting the member on
+        # and the leg toward its follow spot cut short.
+        self.assertIn("if (now.away && AgainstLedge(p))\n                leadCutMs[i] += diff;", source)
+        self.assertIn('{"cut_ms", leadCutMs[i]}', source)
+        self.assertIn("LeadNear(leadNear[i], observeMs - uint32(leadStopMs), p->GetExactDist2d(human));", source)
+        self.assertIn('{"lead", leadJson}', source)
+        # The native limits are the verdict's.
+        self.assertIn("LeadHoldLimitMs = %d, LeadNearWithinMs = %d;" % (poison.LEAD_HOLD_LIMIT_MS,
+                                                                       poison.LEAD_NEAR_WITHIN_MS), geometry)
+        self.assertIn("LeadNearYards = %g.f;" % poison.LEAD_NEAR_YARDS, geometry)
+        self.assertIn("inline constexpr std::array<WalkPoint, 9> LedgeStarts", geometry)
+        self.assertIn("LeadStandMs = %d;" % poison.LEAD_STAND_MS, geometry)
+        self.assertGreaterEqual(poison.LEAD_STAND_MS, 10000)
+
+
+class LeadCrossBaselineTest(unittest.TestCase):
+    """The red baseline (review r1 I3): on a build without the fix (fc56544b) lead-cross must meet the ledge's hold and
+    fail on it, before 3/3 passes on the candidate count."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.layout = SimpleNamespace(data=Path(self.temp.name))
+
+    @staticmethod
+    def record(o, text=LOG + OLDER_ROUTES):
+        return dict(out="o", stopped=True, error=None,
+                    **poison.verdict(o, poison.log_counts(text, 7), token="run", case="lead-cross"))
+
+    def held(self):
+        members = [lead_member(i) for i in range(9)]
+        members[4] = lead_member(4, hold=45000, near=-1)
+        return lead_observation(lead=lead_block(members))
+
+    def test_only_a_run_that_met_the_hold_and_failed_on_it_is_red(self):
+        self.assertTrue(poison.lead_red(self.record(self.held())))
+        far = [lead_member(i, near=20000) for i in range(9)]
+        self.assertTrue(poison.lead_red(self.record(lead_observation(lead=lead_block(far)))))
+        self.assertTrue(poison.lead_red(self.record(lead_observation(), text=LOG + ROUTES.format(hold=3400))))
+        self.assertFalse(poison.lead_red(self.record(lead_observation())))                   # it passed
+        self.assertFalse(poison.lead_red(self.record(lead_observation(poison_hit_events=1))))  # a hit is no hold
+        self.assertFalse(poison.lead_red(self.record(self.held(), text=LOG)))                 # no refusal: plumbing
+        uncut = [lead_member(i, cut=0) for i in range(9)]
+        uncut[4] = lead_member(4, hold=45000, near=-1, cut=0)
+        self.assertFalse(poison.lead_red(self.record(lead_observation(lead=lead_block(uncut)))))  # only the settle
+        self.assertFalse(poison.lead_red(self.record(self.held(), text=LOG + OLDER_ROUTES.replace("waits=6", "waits=0"))))
+        stuck = dict(self.record(self.held()), stopped=False)
+        self.assertFalse(poison.lead_red(stuck))
+
+    def test_a_death_is_never_red(self):
+        # Review r1fix M8: a dead member never comes near him, so `not_near` alone would make a death red.
+        members = [lead_member(i) for i in range(9)]
+        members[3] = lead_member(3, near=-1)
+        death = [dict(slot=3, killer_entry=16029, at_ms=9000, by_living_poison=False)]
+        record = self.record(lead_observation(lead=lead_block(members), deaths=death))
+        self.assertEqual((record["measured"]["lead"]["not_near"], record["measured"]["member_deaths"]), (1, 1))
+        self.assertFalse(poison.lead_red(record))
+        # Not even with a hold over the limit beside it: the run is no clean receipt of the hold.
+        held = self.held()
+        held["deaths"] = death
+        self.assertFalse(poison.lead_red(self.record(held)))
+        self.assertTrue(poison.lead_red(self.record(self.held())))
+
+    def test_the_baseline_gate_passes_only_when_every_run_is_red(self):
+        def gate(records, runs):
+            with patch.object(poison, "run", side_effect=list(records)):
+                return poison.gate(self.layout, case="lead-cross", runs=runs, baseline=True, log=lambda _: None)
+        red = self.record(self.held())
+        report = gate([red], 1)
+        self.assertEqual((report["ok"], report["red_runs"], report["sample_only"], report["baseline"]),
+                         (True, 1, False, True))
+        self.assertEqual(report["runs"][0]["plumbing_problems"], [])
+        self.assertFalse(gate([red, self.record(lead_observation())], 2)["ok"])
+        with self.assertRaises(LayoutError):
+            poison.gate(self.layout, case="follow", runs=1, baseline=True)
+
+
+class LeadCrossRunTest(unittest.TestCase):
+    setUp, start, stop, retain, ra = RunTest.setUp, RunTest.start, RunTest.stop, RunTest.retain, RunTest.ra
+
+    def test_the_lead_case_runs_with_the_mechanic_feed_and_without_smart_rest(self):
+        seen = {}
+
+        def start(layout, log=print):
+            seen["dc"] = (self.root / "configs/modules/mod_dungeon_clear.conf").read_text(encoding="utf-8")
+            self.start(layout)
+        self.mocks["start"].side_effect = start
+        self.log_text = LOG + ROUTES.format(hold=1500)
+        self.client = FakeClient([lead_observation(token="dojo-x")])
+        with patch.object(poison.uuid, "uuid4", return_value=SimpleNamespace(hex="x")):
+            report = poison.run(self.layout, case="lead-cross", log=lambda _: None)
+        self.assertTrue(report["ok"], report.get("problems"))
+        self.mocks["feed"].assert_called_once()
+        self.assertTrue(any(c == "dojo poison start dojo-x lead-cross" for c in self.client.sent))
+        self.assertIn("SmartRest = 0", seen["dc"])
+        self.assertEqual(report["log_counts"]["hold_max_ms"], 1500)
 
 
 if __name__ == "__main__":
