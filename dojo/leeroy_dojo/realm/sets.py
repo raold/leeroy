@@ -101,13 +101,14 @@ def refusal(layout, table: Sets) -> str | None:
     return None
 
 
-def missing_rows(layout, load_ids) -> dict[str, int]:
-    """How many of G1's entries, guids and spells the dojo world lacks (SELECT only, on the dojo's own schema)."""
+def missing_rows(layout, sources) -> dict[str, int]:
+    """How many of G1's entries, guids and spells (ids.by_source: each table's own) the dojo world lacks, by kind
+    (SELECT only, on the dojo's own schema). Each source is counted in its own table: a creature's row never stands
+    in for a gameobject's of the same guid."""
     client = mysql.Client(layout, layout.server.root_cnf)
-    out = {}
-    for kind, table, column in (("entries", "creature_template", "entry"), ("guids", "creature", "guid"),
-                                ("spells", "spell_dbc", "ID")):
-        wanted = sorted(getattr(load_ids, kind))
+    out: dict[str, int] = {}
+    for (table, column), ids_ in sorted(sources.items()):
+        wanted = sorted(ids_)
         found = 0
         for i in range(0, len(wanted), 500):
             chunk = ",".join(str(int(n)) for n in wanted[i:i + 500])
@@ -115,7 +116,8 @@ def missing_rows(layout, load_ids) -> dict[str, int]:
                                 layout.schemas["world"])
             found += int(rows[0][0])
         if found != len(wanted):
-            out[kind] = len(wanted) - found
+            kind = ids.NUMBERS[(table, column)]
+            out[kind] = out.get(kind, 0) + len(wanted) - found
     return out
 
 
@@ -276,7 +278,7 @@ def run(layout, table: Sets, only=None, resume=None, log=print) -> dict:
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     source = raids.provenance(layout)
-    if gaps := missing_rows(layout, load_ids):
+    if gaps := missing_rows(layout, ids.by_source(paths)):
         raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
                           + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
     sql = ids.fingerprints(paths)
