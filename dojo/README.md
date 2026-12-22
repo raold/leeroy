@@ -1863,13 +1863,14 @@ at the overlay's value with both ids filled.
 brc-dojo-gate D1, D3 and 2c; Throne of the Tides): live's cap 90 and
 `Playerbots.AddClassAccountPoolSize = 20`, with mod-leeroy off, so one realm
 runs both dungeons' stimuli (`realm brc-stim`, `realm tott-stim`) and their
-sets' `.dc test plan` runs with no new provision between them. The pool is
-where `.dc test start` finds its party: one character per class, five distinct
-classes, from the driver's faction only (Dcdriver is a human, so Alliance), one
-run at a time. A bot's faction is a coin flip when playerbots creates it, so 20
-accounts leave every class at least two characters on that side with odds of
-about 0.9998 (2 in 10,000 against). The accounts and their characters are
-created at the realm's first start under the overlay.
+sets' `.dc test plan` runs with no new provision between them. The pool is where
+`.dc test start` finds its party: one character per class, five distinct
+classes, from the driver's faction only (the dojo's Dojodriver, which
+dungeon-clear creates as a human warrior, so Alliance), one run at a time. A
+bot's faction is a coin flip when playerbots creates it, so 20 accounts leave
+every class at least two characters on that side with odds of about 0.9998 (2 in
+10,000 against). The accounts and their characters are created at the realm's
+first start under the overlay.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 
