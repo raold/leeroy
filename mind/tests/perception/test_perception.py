@@ -228,6 +228,14 @@ def test_location_contradiction():
     assert not location_contradiction("- Location: Somewhere, Northrend", maps)
 
 
+def test_the_jade_serpent_temple_lies_where_its_portal_is():
+    """The Temple of the Jade Serpent is entered by its portal in Dalaran (the portal room's
+    seventh niche): Northrend is a stale continent for it, Kalimdor a contradiction."""
+    maps = {"Temple of the Jade Serpent": "the Temple of the Jade Serpent"}
+    assert not location_contradiction("Location: Temple of the Jade Serpent, Northrend", maps)
+    assert location_contradiction("Location: Temple of the Jade Serpent, Kalimdor", maps)
+
+
 def test_the_ported_dungeons_lie_where_their_entrances_are():
     """Throne of the Tides is entered by its portal in Dalaran, Blackrock Caverns in Blackrock
     Mountain: a stale continent is Northrend for one and the Eastern Kingdoms for the other."""

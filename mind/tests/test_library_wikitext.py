@@ -434,6 +434,21 @@ def test_throne_of_the_tides_is_in_the_game_and_the_stonecore_is_not():
     assert sec.paragraphs == [tides]
 
 
+def test_the_jade_serpent_temple_is_in_the_game_and_the_other_pandaria_dungeons_are_not():
+    """The Temple of the Jade Serpent is installed here (map 960): a line naming it or its
+    Lorewalker Stonestep is no later-era line. Lorewalker Cho, the Lorewalkers and the five-mans
+    this server lacks still are."""
+    temple, lore = "We cleared the Temple of the Jade Serpent.", "Lorewalker Stonestep told the story twice."
+    brewery = "Then we went to Stormstout Brewery."
+    for line in (temple, lore):
+        assert not is_later_era(line) and not names_later(line), line
+    for line in (brewery, "Lorewalker Cho sent us.", "The Lorewalkers keep the stories.",
+                 "Gate of the Setting Sun next.", "Siege of Niuzao Temple next.", "Mogu'shan Palace next."):
+        assert is_later_era(line) and names_later(line), line
+    (sec,) = wikitext_to_sections(f"== Runs ==\n{temple} {lore} {brewery}\n")
+    assert sec.paragraphs == [f"{temple} {lore}"]
+
+
 def test_a_later_era_list_item_takes_its_sub_items_and_a_term_its_items():
     wt = ("== Pets ==\n;Northrend\n*Wolvar Pup\n*Oracle Hatchling\n;Kul Tiras / Zandalar\n"
           "*Saurolisk Scale\n*Crab Shell\n;Outland\n*Elekk Collar\n"
