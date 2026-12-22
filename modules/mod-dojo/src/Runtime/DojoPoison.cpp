@@ -28,6 +28,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -39,6 +40,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "UnitScript.h"
+#include "WaypointMgr.h"
 #include "WorldScript.h"
 #include <algorithm>
 #include <array>
@@ -311,6 +313,12 @@ struct Trial
     std::array<uint32, Names.size()> leadCombatMs{};
     std::array<int32, Names.size()> leadCombatFrom{};
     std::map<ObjectGuid, LeadFought> leadFought;
+    // The lead route's clear at set-down (ClearLeadRoute): his own path from his stand to his stop, its path type (-1:
+    // none yet), the instance's spawn mode, every creature it killed (entry, spawn id, spawn mask) and any found alive in
+    // the band when the lead was to begin (LeadRouteDead).
+    std::vector<Dojo::Poison::PlanePoint> leadRoute;
+    int32 leadRouteType = -1, leadRouteSpawnMode = -1;
+    json leadRouteCleared = json::array(), leadRouteLive = json::array();
     // Each member's track (LeadTrackMs) and when its next sample is due (observe ms).
     std::array<json, Names.size()> leadTrack{};
     uint32 leadTrackNextMs = 0;
@@ -385,6 +393,8 @@ struct Trial
         ledgeAt = {}; ledgeClamp = {}; leadHolds = {};
         leadLast = {}; leadRunFrom = {}; leadHoldAt = {}; leadNear.fill(-1); leadCutMs = {};
         leadCombatMs = {}; leadCombatFrom.fill(-1); leadFought.clear();
+        leadRoute.clear(); leadRouteType = leadRouteSpawnMode = -1;
+        leadRouteCleared = json::array(); leadRouteLive = json::array();
         leadTrack.fill(json::array()); leadTrackNextMs = 0;
         leadSlimeWaitMs = -1; leadSlimeAlong = -1.f; leadSlimesSeen = 0;
         active = true;
@@ -586,6 +596,7 @@ struct Trial
             leadSlimeWaitMs = int32(phaseMs);
             leadSlimeAlong = Dojo::Poison::LaneAt(due->GetPositionX(), due->GetPositionY(), 0).along;
             TopUp();
+            if (!ClearLeadRoute(human)) return;
             if (!PlaceLedge(human)) return;
             Phase("ledge");
         }
@@ -604,6 +615,7 @@ struct Trial
                     || p->GetExactDist2d(ledgeClamp[i][0], ledgeClamp[i][1]) > LedgeClampYards)
                     return;
             }
+            if (!LeadRouteDead(human)) return;
             ready = true; acted = true; observeMs = 0;
             LeadBegin();
             Phase("observe");
@@ -1135,6 +1147,86 @@ struct Trial
         return true;
     }
 
+    // Where a creature stands, where it spawned and every waypoint of its path, in the plane: a patrol is in the lead's
+    // band if its walk ever brings it there.
+    static std::vector<Dojo::Poison::PlanePoint> CreaturePlaces(Creature* c)
+    {
+        std::vector<Dojo::Poison::PlanePoint> places{{c->GetPositionX(), c->GetPositionY()}};
+        if (CreatureData const* data = sObjectMgr->GetCreatureData(c->GetSpawnId()))
+            places.push_back({data->posX, data->posY});
+        if (uint32 const pathId = c->GetWaypointPath())
+            if (WaypointPath const* path = sWaypointMgr->GetPath(pathId))
+                for (WaypointNode const& node : path->Nodes)
+                    places.push_back({node.X, node.Y});
+        return places;
+    }
+
+    // Trash for the lead's route: alive, hostile to players and selectable, no pet, totem or trigger (the hall's
+    // spawner of the slimes is not selectable), never a boss or a slime (DojoPoisonGeometry.h, KillableOnRoute).
+    static bool RouteTrash(Creature* c)
+    {
+        return c && c->IsAlive() && !c->IsPet() && !c->IsTotem() && !c->IsTrigger()
+            && !c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && c->IsHostileToPlayers()
+            && Dojo::Poison::KillableOnRoute(c->GetEntry(), c->IsDungeonBoss());
+    }
+
+    // At set-down, before the party is placed: his own path from his stand to his stop, as his MovePoint's
+    // PathGenerator will give it, and every trash creature of the instance in the band round it (InLeadBand) killed,
+    // patrols by their whole path, each kill listed. 2026-12-22: 05b95829's lead crossed the Construct quarter's trash
+    // west of the corridor ClearCorridor clears, and its 0/3 judged the fight.
+    bool ClearLeadRoute(Player* human)
+    {
+        using namespace Dojo::Poison;
+        Map* map = human->GetMap();
+        leadRouteSpawnMode = int32(map->GetSpawnMode());
+        float minX = std::min(LedgeOwner.x, LedgeStop.x), maxX = std::max(LedgeOwner.x, LedgeStop.x);
+        float minY = std::min(LedgeOwner.y, LedgeStop.y), maxY = std::max(LedgeOwner.y, LedgeStop.y);
+        LoadBox(map, minX, maxX, minY, maxY);
+        PathGenerator path(human);
+        path.CalculatePath(LedgeOwner.x, LedgeOwner.y, LedgeOwner.z, LedgeStop.x, LedgeStop.y, LedgeStop.z, false);
+        leadRouteType = int32(path.GetPathType());
+        if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2) { Fail("lead_route_path"); return false; }
+        leadRoute.clear();
+        for (auto const& point : path.GetPath())
+        {
+            leadRoute.push_back({point.x, point.y});
+            minX = std::min(minX, point.x); maxX = std::max(maxX, point.x);
+            minY = std::min(minY, point.y); maxY = std::max(maxY, point.y);
+        }
+        LoadBox(map, minX, maxX, minY, maxY);
+        for (auto const& [spawnId, c] : map->GetCreatureBySpawnIdStore())
+        {
+            if (!(RouteTrash(c) && AnyInLeadBand(CreaturePlaces(c), leadRoute)))
+                continue;
+            CreatureData const* data = sObjectMgr->GetCreatureData(c->GetSpawnId());
+            leadRouteCleared.push_back({{"entry", c->GetEntry()}, {"guid", c->GetSpawnId()},
+                {"spawn_mask", data ? int(data->spawnMask) : 0}});
+            Unit::Kill(c, c, false);
+        }
+        return true;
+    }
+
+    // Every grid (and its navmesh tile) within the stop's reach of a box, so its creatures are in the spawn store.
+    static void LoadBox(Map* map, float minX, float maxX, float minY, float maxY)
+    {
+        using namespace Dojo::Poison;
+        for (float x = minX - LeadStopClearYards; x <= maxX + LeadStopClearYards + 40.f; x += 40.f)
+            for (float y = minY - LeadStopClearYards; y <= maxY + LeadStopClearYards + 40.f; y += 40.f) map->LoadGrid(x, y);
+    }
+
+    // On the tick the lead is to begin: no trash creature alive in the band. One alive (a respawn, a patrol the clear
+    // missed) fails the run with what lived: plumbing, never a verdict.
+    bool LeadRouteDead(Player* human)
+    {
+        for (auto const& [spawnId, c] : human->GetMap()->GetCreatureBySpawnIdStore())
+            if (RouteTrash(c) && Dojo::Poison::AnyInLeadBand(CreaturePlaces(c), leadRoute))
+                leadRouteLive.push_back({{"entry", c->GetEntry()}, {"guid", c->GetSpawnId()}});
+        if (leadRouteLive.empty())
+            return true;
+        Fail("lead_route_live");
+        return false;
+    }
+
     // The hazard filter's first candidate, checked as the filter checks it: the leg LedgeProbeYards toward the
     // member's own follow spot (the spot playerbots asks the hazard filter about), a straight navmesh raycast. Cut short
     // (PATHFIND_INCOMPLETE), the member stands against the ledge. No follow spot, or one within the leg: it does not.
@@ -1480,6 +1572,10 @@ struct Trial
         for (auto const& [guid, f] : leadFought) fought.push_back(f);
         std::sort(fought.begin(), fought.end(), [](LeadFought const& a, LeadFought const& b)
             { return a.firstMs != b.firstMs ? a.firstMs < b.firstMs : a.spawnId < b.spawnId; });
+        json leadRouteJson = {{"band_yards", Dojo::Poison::LeadRouteClearYards},
+            {"stop_yards", Dojo::Poison::LeadStopClearYards}, {"path_type", leadRouteType},
+            {"path_points", leadRoute.size()}, {"spawn_mode", leadRouteSpawnMode}, {"cleared", leadRouteCleared},
+            {"live", leadRouteLive}};
         json leadFoughtJson = json::array();
         for (auto const& f : fought)
             leadFoughtJson.push_back({{"entry", f.entry}, {"guid", f.spawnId}, {"first_ms", f.firstMs}});
@@ -1489,7 +1585,8 @@ struct Trial
             {"near_yards", Dojo::Poison::LeadNearYards}, {"near_within_ms", Dojo::Poison::LeadNearWithinMs},
             {"slime_wait_ms", leadSlimeWaitMs}, {"slime_along", leadSlimeAlong}, {"slimes_seen", leadSlimesSeen},
             {"slime_from_yards", Dojo::Poison::LedgeSlimeFromYards},
-            {"slime_to_yards", Dojo::Poison::LedgeSlimeToYards}, {"combat", leadFoughtJson}, {"members", leadMembers}};
+            {"slime_to_yards", Dojo::Poison::LedgeSlimeToYards}, {"combat", leadFoughtJson}, {"route", leadRouteJson},
+            {"members", leadMembers}};
         json followJson = {{"legs", walkLeg}, {"planned", Dojo::Poison::WalkLegs}, {"leg_walk_ms", legWalkMs},
             {"leg_window_ms", legWindowMs}, {"stop_ms", WalkStopMs}, {"member_ticks", walkTicks},
             {"combat_ticks", walkCombatTicks}, {"members", followMembers}};

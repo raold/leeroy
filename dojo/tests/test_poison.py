@@ -1294,6 +1294,16 @@ def lead_member(i, ledge=True, hold=900, near=4000, cut=600, combat=0, combat_fr
                 cut_ms=cut, combat_ms=combat, combat_from_ms=combat_from, track=lead_track())
 
 
+def lead_route(**changes):
+    """The lead route's clear: his own path of 14 points (PATHFIND_NORMAL) in the instance's spawn mode 0 (10-player),
+    two of the trash in its band killed at set-down, none alive when the lead began."""
+    route = dict(band_yards=25.0, stop_yards=40.0, path_type=1, path_points=14, spawn_mode=0,
+                 cleared=[dict(entry=16018, guid=128082, spawn_mask=3), dict(entry=16022, guid=128098, spawn_mask=3)],
+                 live=[])
+    route.update(changes)
+    return route
+
+
 def lead_block(members=None, **changes):
     """The native lead block of a clean run: the party was set down 14.5 s into the wait for the lanes, with a lane 1
     slime 31.2 yards down its walk and 6 slimes seen at once; the lead began with every member clamped against the
@@ -1304,7 +1314,7 @@ def lead_block(members=None, **changes):
     block = dict(set_out=True, stop_ms=21000, moves=1, walk_ms=10000, ledge_members=sum(m["ledge"] for m in members),
                  stop=[3050.0, -3136.0], probe_yards=4.0, hold_limit_ms=3000, near_yards=10.0, near_within_ms=15000,
                  slime_wait_ms=14500, slime_along=31.2, slimes_seen=6, slime_from_yards=30.0, slime_to_yards=33.0,
-                 combat=[], members=members)
+                 combat=[], route=lead_route(), members=members)
     block.update(changes)
     return block
 
@@ -1407,6 +1417,26 @@ class LeadCrossTest(unittest.TestCase):
         self.assertEqual((clean["measured"]["lead"]["combat_ms"], clean["measured"]["lead"]["combat_members"],
                           clean["measured"]["lead"]["combat"]), (0, 0, []))
 
+    def test_the_lead_route_s_clear_is_reported_and_a_survivor_or_a_foreign_spawn_is_plumbing(self):
+        result = self.judge(lead_observation())
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(result["measured"]["lead"]["route"], lead_route())
+        # A trash creature alive in the band when the lead began: the native run fails, with what lived.
+        live = lead_route(live=[dict(entry=16029, guid=128136), dict(entry=16022, guid=128097)])
+        unset = [lead_member(i, ledge=False, near=-1, cut=0) for i in range(9)]
+        failed = self.judge(lead_observation(failure="lead_route_live", lead=lead_block(
+            unset, set_out=False, stop_ms=-1, moves=0, walk_ms=-1, route=live)))
+        self.assertEqual(failed["plumbing_problems"], ["native fixture failure: lead_route_live (16029 guid 128136, "
+                                                       "16022 guid 128097)"])
+        # A creature the clear killed that is no spawn of this instance's difficulty (spawnMask checked, not assumed).
+        foreign = lead_route(cleared=[dict(entry=16018, guid=361320, spawn_mask=4)])
+        result = self.judge(lead_observation(lead=lead_block(route=foreign)))
+        self.assertIn("lead_route_spawn_mask: 16018 guid 361320 (spawn mask 4) is no spawn of the instance's spawn mode 0",
+                      result["plumbing_problems"])
+        # A clear that killed nothing did not run where the trash is.
+        nothing = self.judge(lead_observation(lead=lead_block(route=lead_route(cleared=[]))))
+        self.assertIn("the lead route's clear killed no trash", nothing["plumbing_problems"])
+
     def test_a_run_that_met_no_ledge_or_never_reached_his_stop_is_plumbing(self):
         few = [lead_member(i, ledge=i < 4) for i in range(9)]
         cases = ((dict(lead=lead_block(few)), "4 of 9 members stood against the ledge"),
@@ -1483,6 +1513,21 @@ class LeadCrossTest(unittest.TestCase):
                 lambda b: b.update(combat=[dict(entry=16029, guid="97736", first_ms=100)]),
                 # a creature fought with no member in combat
                 lambda b: b.update(combat=[dict(entry=16029, guid=97736, first_ms=100)]),
+                lambda b: b.pop("route"),
+                lambda b: b["route"].update(band_yards=30.0),              # the native band drifted from the verdict's
+                lambda b: b["route"].update(stop_yards=25.0),
+                lambda b: b["route"].update(path_points=1),                 # a lead with no path of his to clear round
+                lambda b: b["route"].update(path_type=-1),
+                lambda b: b["route"].update(path_type=5),                   # a lead begun on no whole navmesh path
+                lambda b: b["route"].update(path_type=17),
+                lambda b: b["route"].update(spawn_mode=-1),
+                lambda b: b["route"].update(path_points=14.0),
+                lambda b: b["route"].update(cleared={}),
+                lambda b: b["route"].update(cleared=[dict(entry=16018, guid=128082)]),
+                lambda b: b["route"].update(cleared=[dict(entry=16018, guid=128082, spawn_mask=256)]),
+                lambda b: b["route"].update(cleared=[dict(entry=0, guid=128082, spawn_mask=3)]),
+                lambda b: b["route"].update(live=[dict(entry=16029)]),
+                lambda b: b["route"].update(live=[dict(entry=16029, guid=128136)]),  # a lead begun with trash alive
                 lambda b: b.update(stop_ms=-1),                            # near before his stop
                 lambda b: b.update(set_out=False),                         # walks and a stop with no lead
                 lambda b: b.update(moves=True),
@@ -1607,6 +1652,35 @@ class LeadCrossTest(unittest.TestCase):
         self.assertIn("leadCombatMs = {}; leadCombatFrom.fill(-1); leadFought.clear();", source)
         self.assertIn('{"combat_ms", leadCombatMs[i]}, {"combat_from_ms", leadCombatFrom[i]}', source)
         self.assertIn('{"combat", leadFoughtJson}', source)
+
+    def test_the_native_lead_route_clear_kills_the_band_at_set_down_and_checks_it_when_the_lead_begins(self):
+        source = NativeSourceTest.source
+        clear = source[source.index("bool ClearLeadRoute(Player* human)"):source.index("bool LeadRouteDead(Player* human)")]
+        # His own path from his stand to his stop, as his MovePoint's PathGenerator gives it, with the grids (and their
+        # navmesh tiles) of both ends loaded first: without a tile the generator gives a straight shortcut, and the band
+        # would shrink to the segment. Anything but a whole navmesh path fails the run.
+        compute = clear.index("path.CalculatePath(LedgeOwner.x, LedgeOwner.y, LedgeOwner.z, LedgeStop.x, LedgeStop.y,"
+                              " LedgeStop.z, false);")
+        self.assertLess(clear.index("LoadBox(map, minX, maxX, minY, maxY);"), compute)
+        self.assertIn('if (path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2) { Fail("lead_route_path"); '
+                      'return false; }', clear)
+        self.assertIn("RouteTrash(c) && AnyInLeadBand(CreaturePlaces(c), leadRoute)", clear)
+        self.assertIn("Unit::Kill(c, c, false);", clear)
+        places = source[source.index("static std::vector<Dojo::Poison::PlanePoint> CreaturePlaces(Creature* c)"):]
+        places = places[:places.index("\n    }\n")]
+        for where in ("c->GetPositionX(), c->GetPositionY()", "data->posX, data->posY", "node.X, node.Y"):
+            self.assertIn(where, places)
+        trash = source[source.index("static bool RouteTrash(Creature* c)"):]
+        trash = trash[:trash.index("\n    }\n")]
+        self.assertIn("KillableOnRoute(c->GetEntry(), c->IsDungeonBoss())", trash)
+        self.assertIn("!c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)", trash)
+        # At set-down, before the party is placed; checked again on the tick the lead begins.
+        stream = source[source.index('else if (state == "stream")'):source.index('else if (state == "ledge")')]
+        self.assertLess(stream.index("if (!ClearLeadRoute(human)) return;"), stream.index("if (!PlaceLedge(human)) return;"))
+        ledge = source[source.index('else if (state == "ledge")'):source.index('else if (state == "engage")')]
+        self.assertLess(ledge.index("if (!LeadRouteDead(human)) return;"), ledge.index("LeadBegin();"))
+        self.assertIn('Fail("lead_route_live");', source)
+        self.assertIn('{"route", leadRouteJson}', source)
 
     def test_the_native_lead_block_tracks_each_member_each_second_of_the_whole_lead(self):
         source = NativeSourceTest.source

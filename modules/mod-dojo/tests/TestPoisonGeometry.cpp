@@ -641,3 +641,49 @@ DOJO_TEST(a_member_still_walking_in_is_not_timed_and_a_facing_turn_is_no_move)
     CHECK(FollowMoves(false, 0.f, 0.6f));  // or a displacement past half a yard
     CHECK(!FollowMoves(false, 6.f, 0.f)); // an old spline is no new start
 }
+
+DOJO_TEST(the_lead_route_band_holds_the_trash_his_own_path_and_his_stop_reach)
+{
+    // 2026-12-22: 05b95829's lead-cross 0/3 was a fight with trash the lead crossed off the straight line from
+    // LedgeOwner to LedgeStop. His own path, as gate run poisongate-lead-cross-ed6fddab recorded it (run 1, slot 0's
+    // track 15-26 s, following him round the trench's south end), from his stand to his stop:
+    std::array<PlanePoint, 10> const walked{{{3116.f, -3188.f}, {3100.6f, -3207.4f}, {3087.1f, -3214.6f},
+        {3079.3f, -3216.4f}, {3075.7f, -3211.4f}, {3075.4f, -3203.4f}, {3073.7f, -3187.3f}, {3070.1f, -3171.8f},
+        {3062.5f, -3157.7f}, {3050.f, -3136.f}}};
+    std::span<PlanePoint const> const none;
+    // Surgical Assistant 128098 (10-player: spawnMask 3), standing 26 yards off the segment and off his stop, 9.9 from
+    // where his party stood round it: in by the stop's 40 yards, path or not.
+    PlanePoint const assistant{3026.32f, -3146.59f};
+    CHECK(SegmentYards(assistant, Plane(LedgeOwner), Plane(LedgeStop)) > LeadRouteClearYards);
+    CHECK(std::hypot(assistant.x - LedgeStop.x, assistant.y - LedgeStop.y) > LeadRouteClearYards);
+    CHECK(InLeadBand(assistant, none));
+    CHECK(InLeadBand(assistant, walked));
+    // Sludge Belcher 128136 (spawnMask 3) spawns inside the cleared corridor and patrols out of it: its waypoint 4
+    // lies 42 yards off the segment, beside his own path. Only the path and the waypoint together hold it.
+    PlanePoint const spawn{3118.06f, -3238.51f}, waypoint4{3088.78f, -3219.72f};
+    CHECK(!InLeadBand(waypoint4, none));
+    CHECK(InLeadBand(waypoint4, walked));
+    CHECK(!InLeadBand(spawn, walked));
+    std::array<PlanePoint, 2> const belcher{spawn, waypoint4};
+    CHECK(AnyInLeadBand(belcher, walked));
+    CHECK(!AnyInLeadBand(std::span<PlanePoint const>(belcher).first(1), walked));
+    // The band's own edges: 25 yards round the segment, 40 round his stop, nothing beyond.
+    CHECK(InLeadBand({3067.65f, -3181.48f}, none));   // 24.8 yards off the segment's middle, 48.8 from his stop
+    CHECK(!InLeadBand({3067.40f, -3181.79f}, none));  // 25.2 off it on that side
+    CHECK(!InLeadBand({3098.60f, -3142.21f}, none));  // and 25.2 off it on the other
+    CHECK(InLeadBand({3050.f - 39.9f, -3136.f}, none));
+    CHECK(!InLeadBand({3050.f - 40.1f, -3136.f}, none));
+    CHECK(SegmentYards({3200.f, -3188.f}, Plane(LedgeOwner), Plane(LedgeStop)) == 84.f);  // past an end: the end
+}
+
+DOJO_TEST(the_lead_route_kills_trash_of_any_place_but_never_a_boss_or_a_slime)
+{
+    CHECK(KillableOnRoute(16022, false));          // Surgical Assistant, wherever it stands
+    CHECK(KillableOnRoute(16029, false));          // Sludge Belcher
+    CHECK(!KillableOnRoute(16022, true));          // the core's own boss flag
+    CHECK(!KillableOnRoute(LivingPoison, false));  // the slimes are what the case is about
+    CHECK(!KillableOnRoute(Patchwerk, false) && !KillableOnRoute(Grobbulus, false) && !KillableOnRoute(Gluth, false));
+    // The corridor's own rule is the route's within its bounds.
+    CHECK(KillableAsTrash(16022, false, 3141.f, -3237.f) == KillableOnRoute(16022, false));
+    CHECK(!KillableAsTrash(LivingPoison, false, 3141.f, -3237.f));
+}

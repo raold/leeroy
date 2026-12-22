@@ -102,6 +102,12 @@ LEDGE_SLIME_TO_YARDS = 33.0
 LEAD_HOLD_LIMIT_MS = 3000
 LEAD_NEAR_YARDS = 10.0
 LEAD_NEAR_WITHIN_MS = 15000
+# The lead route's clear at set-down (2026-12-22, DojoPoisonGeometry.h InLeadBand): the trash within 25 yards of his
+# own path or the segment from his stand to his stop, and within 40 of his stop, killed; none alive when the lead began.
+LEAD_ROUTE_CLEAR_YARDS = 25.0
+LEAD_STOP_CLEAR_YARDS = 40.0
+# PathGenerator's PATHFIND_NORMAL alone: a whole navmesh path (no shortcut, partial or straight line without a tile).
+LEAD_ROUTE_PATH_NORMAL = 1
 # mod-leeroy's per-minute `living_poison_routes` fields that the lead-cross case reads: the longest hold is a maximum
 # over the windows, the rejected path types an OR, the rest are sums. `path_rejected`, `rejected_types` and `waits`
 # (each answer that held a member where it stood) are logged by every build; the hold, yield and skip counts by newer
@@ -598,6 +604,8 @@ def lead_valid(lead):
         return False
     if fought and not any(m["combat_ms"] for m in members):
         return False
+    if not lead_route_valid(lead.get("route"), lead["set_out"]):
+        return False
     if lead["ledge_members"] != sum(m["ledge"] for m in members) or lead["stop_ms"] < -1 or lead["moves"] < 0:
         return False
     if not lead["set_out"] and (lead["moves"] or lead["stop_ms"] >= 0 or lead["ledge_members"]):
@@ -611,6 +619,35 @@ def lead_valid(lead):
     if not lead["set_out"] and any(m["cut_ms"] or m["combat_ms"] for m in members):
         return False
     return lead["stop_ms"] >= 0 or all(m["near_ms"] == -1 for m in members)
+
+
+def _route_creatures(items, *keys):
+    return isinstance(items, list) and all(
+        isinstance(c, dict) and type(c.get("entry")) is int and c["entry"] > 0 and type(c.get("guid")) is int
+        and c["guid"] >= 0 and all(type(c.get(k)) is int and 0 <= c[k] <= 255 for k in keys) for c in items)
+
+
+def lead_route_valid(route, set_out):
+    """The lead route's clear: its band (the verdict's own), his path's type and points, the instance's spawn mode, what
+    it killed at set-down (entry, spawn id, spawn mask) and what lived in the band when the lead was to begin. A lead
+    that began had a whole navmesh path of his to clear round and nothing alive in the band."""
+    if (not isinstance(route, dict) or route.get("band_yards") != LEAD_ROUTE_CLEAR_YARDS
+            or route.get("stop_yards") != LEAD_STOP_CLEAR_YARDS
+            or any(type(route.get(k)) is not int for k in ("path_type", "path_points", "spawn_mode"))
+            or route["path_type"] < -1 or route["path_points"] < 0 or route["spawn_mode"] < -1
+            or not _route_creatures(route.get("cleared"), "spawn_mask") or not _route_creatures(route.get("live"))):
+        return False
+    return not set_out or (route["path_type"] == LEAD_ROUTE_PATH_NORMAL and route["path_points"] >= 2
+                           and route["spawn_mode"] >= 0 and not route["live"])
+
+
+def _route_live_detail(o):
+    """The entries a `lead_route_live` failure found alive in the band, read defensively: the run failed."""
+    route = (o.get("lead") or {}).get("route") if isinstance(o.get("lead"), dict) else None
+    live = route.get("live") if isinstance(route, dict) else None
+    if not _route_creatures(live) or not live:
+        return ""
+    return " (" + ", ".join(f"{c['entry']} guid {c['guid']}" for c in live) + ")"
 
 
 def lead_summary(lead):
@@ -631,7 +668,7 @@ def lead_summary(lead):
                 slime_wait_ms=lead["slime_wait_ms"], slime_along=lead["slime_along"], slimes_seen=lead["slimes_seen"],
                 slime_reach_members=sum(1 for m in members if m["track"] and m["track"][0]["slimes_near"] > 0),
                 combat_ms=sum(m["combat_ms"] for m in members),
-                combat_members=sum(1 for m in members if m["combat_ms"]), combat=lead["combat"],
+                combat_members=sum(1 for m in members if m["combat_ms"]), combat=lead["combat"], route=lead["route"],
                 members=[dict(slot=m["slot"], ledge=m["ledge"], hold_max_ms=m["hold_max_ms"], hold_at=m["hold_at"],
                               near_ms=m["near_ms"], cut_ms=m["cut_ms"], combat_ms=m["combat_ms"],
                               combat_from_ms=m["combat_from_ms"], track=m["track"]) for m in members])
@@ -752,7 +789,8 @@ def verdict(o, counts, *, token, case):
     if plumbing:
         return result()
     if o["failure"]:
-        plumbing.append(f"native fixture failure: {o['failure']}")
+        detail = _route_live_detail(o) if o["failure"] == "lead_route_live" else ""
+        plumbing.append(f"native fixture failure: {o['failure']}{detail}")
         return result()
     # The setup killed corridor trash and nothing else: exactly the intended encounters are DONE, so no boss died as
     # "trash" and dc's next boss is Grobbulus.
@@ -820,6 +858,15 @@ def verdict(o, counts, *, token, case):
             if lead["set_out"] and not any(m["cut_ms"] for m in lead["members"]):
                 plumbing.append("no member met a navmesh refusal in the lead (stock follow wanting it on while the leg "
                                 "toward its follow spot was cut short): the lead never met the hold")
+            # The lead route's clear (2026-12-22): every creature it killed a spawn of this instance's difficulty, and
+            # some killed (the route crosses the Construct quarter's trash; none means the clear never ran there).
+            route = lead["route"]
+            for c in route["cleared"]:
+                if route["spawn_mode"] >= 0 and not (c["spawn_mask"] >> route["spawn_mode"]) & 1:
+                    plumbing.append(f"lead_route_spawn_mask: {c['entry']} guid {c['guid']} (spawn mask {c['spawn_mask']})"
+                                    f" is no spawn of the instance's spawn mode {route['spawn_mode']}")
+            if lead["set_out"] and not route["cleared"]:
+                plumbing.append("the lead route's clear killed no trash")
             # A member in combat in the lead is driven by the fight, not follow, and LeadHeld has no combat term: the
             # run says nothing of follow (2026-12-22, the trash the lead route crossed on 05b95829).
             fought = [m for m in lead["members"] if m["combat_ms"]]

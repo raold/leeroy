@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 
 namespace Dojo::Poison
@@ -25,13 +26,20 @@ inline bool InCorridor(float x, float y)
     return x >= CorridorMinX && x <= CorridorMaxX && y >= CorridorMinY && y <= CorridorMaxY;
 }
 
-// `dungeonBoss` is the core's own flag; the entries are named as well so that a creature template that lacks it
+// Trash wherever it stands (the lead route's clear, InLeadBand): never a boss, and never a slime, which the cases are
+// about. `dungeonBoss` is the core's own flag; the entries are named as well so that a creature template that lacks it
 // can never be killed as trash.
-inline bool KillableAsTrash(std::uint32_t entry, bool dungeonBoss, float x, float y)
+inline bool KillableOnRoute(std::uint32_t entry, bool dungeonBoss)
 {
     if (dungeonBoss || entry == Patchwerk || entry == Grobbulus || entry == Gluth || entry == LivingPoison)
         return false;
-    return InCorridor(x, y);
+    return true;
+}
+
+// The corridor's trash: the route's rule, within the corridor's bounds.
+inline bool KillableAsTrash(std::uint32_t entry, bool dungeonBoss, float x, float y)
+{
+    return KillableOnRoute(entry, dungeonBoss) && InCorridor(x, y);
 }
 
 struct SlimeThreat
@@ -296,6 +304,42 @@ inline constexpr std::array<WalkPoint, 9> LedgeStarts{{{3112.0f, -3150.f, 294.06
 inline constexpr WalkPoint LedgeOwner{3116.f, -3188.f, 294.06f};
 inline constexpr WalkPoint LedgeStop{3050.f, -3136.f, 294.24f};
 inline constexpr std::uint32_t LeadStandMs = 10000;
+// The lead's route, cleared of trash at set-down (2026-12-22): 05b95829's 0/3 was a fight with the Construct quarter's
+// trash the lead crossed west of the corridor the setup clears (ClearCorridor). His walk is the core's own path round
+// the trench's south end, up to 45 yards off the straight line, so the band is LeadRouteClearYards round both his own
+// path (as PathGenerator gives it at set-down) and the segment LedgeOwner->LedgeStop, and LeadStopClearYards round his
+// stop, where his party spreads up to 17 yards in its formation and trash sees 20. A creature is in it by where it
+// stands, where it spawned or any waypoint of its path (AnyInLeadBand over those places).
+inline constexpr float LeadRouteClearYards = 25.f, LeadStopClearYards = 40.f;
+struct PlanePoint
+{
+    float x = 0.f, y = 0.f;
+};
+inline constexpr PlanePoint Plane(WalkPoint p) { return {p.x, p.y}; }
+// The distance in the plane from `p` to the segment a-b (to a, if they are one point).
+inline float SegmentYards(PlanePoint p, PlanePoint a, PlanePoint b)
+{
+    float const dx = b.x - a.x, dy = b.y - a.y;
+    float const length2 = dx * dx + dy * dy;
+    float const t = length2 > 0.f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length2, 0.f, 1.f) : 0.f;
+    return std::hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+inline bool InLeadBand(PlanePoint p, std::span<PlanePoint const> path)
+{
+    if (std::hypot(p.x - LedgeStop.x, p.y - LedgeStop.y) <= LeadStopClearYards
+        || SegmentYards(p, Plane(LedgeOwner), Plane(LedgeStop)) <= LeadRouteClearYards)
+        return true;
+    if (path.size() == 1)
+        return SegmentYards(p, path[0], path[0]) <= LeadRouteClearYards;
+    for (std::size_t i = 1; i < path.size(); ++i)
+        if (SegmentYards(p, path[i - 1], path[i]) <= LeadRouteClearYards)
+            return true;
+    return false;
+}
+inline bool AnyInLeadBand(std::span<PlanePoint const> places, std::span<PlanePoint const> path)
+{
+    return std::any_of(places.begin(), places.end(), [path](PlanePoint p) { return InLeadBand(p, path); });
+}
 // A clamp the case keeps: within the moving leg's reach of a lane's walk (kHazardMovingNearYards, 20), so the filter
 // answers follow there, and at least 7 yards off every walk, so no slime blows up on a member as it stands.
 inline constexpr float LedgeLaneReachYards = 20.f, LedgeLaneClearYards = 7.f;
