@@ -1536,8 +1536,9 @@ runner holds the realm between runs:
 
 - **Before the first boot** it refuses another overlay, mod-leeroy on, a world already running, and a missing or
   unreadable `--sql-out` file (`<data>/sql/<slug>.sql`, the files `sql-load` took). It reads G1's ids from those files
-  (`realm/ids.py`: creature entries, spawn guids, `spell_dbc` spells and script names), and asks the dojo world (SELECT
-  only) for every entry, guid and spell, refusing the run while any is missing.
+  (`realm/ids.py`: creature and gameobject entries, creature and gameobject spawn guids, `spell_dbc` spells and script
+  names), and asks the dojo world (SELECT only) for every one, each in its own table (a creature and a gameobject may
+  share a guid), refusing the run while any is missing.
 - **Each boot** waits for an empty live realm, then keeps `Server.log` and `Errors.log` as they stand before its first
   plan, as that session's boot log (G1 is judged on every boot: an id named in any of them fails, and otherwise a boot
   that never reached World Initialized is no data; a world that fails to start keeps its boot log too). It then counts
