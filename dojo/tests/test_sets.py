@@ -496,6 +496,7 @@ class TottTableTest(unittest.TestCase):
                          ("tott", "dungeon-gate", ("dojo_tott_open", "dojo_tott_mech"),
                           ("throne-of-the-tides", "throne-of-the-tides-creatures"), "dojo-tott-stim"))
         self.assertIs(t.xp_lines, tott.xp_lines)
+        self.assertIs(t.cleared, tott.cleared)
         self.assertEqual(t.specs[2].command(t.key, 16),
                          ".dc test plan start tott total=1 concurrent=1 level=81 ilvl=245 seed=16")
 

@@ -140,6 +140,16 @@ class ClearsTest(unittest.TestCase):
                                                               mech={"done_mask": 1})]
                 self.assertEqual(verdict("G2", set_82=runs), "fail")
 
+    def test_cleared_is_g2_s_clear_for_the_sets_runner(self):
+        """The runner judges S5's xp from a clear only (#692 review r1): tott.cleared is the clear G2 and G3 count, all
+        four bosses done within 3000 s, never a steered or crashed run, and None when the run is unreadable."""
+        for case, want in ((run(), True), (run(duration=3000), True), (run(duration=3001), False),
+                           (run(skip=("ulthok", "ghursha", "ozumat"), mech={"done_mask": 1}), False),
+                           (run(manual=True), False), (run(crashed=True), False),
+                           (run(crashed=True, record=None), False), (run(mech=False), None), (run(record=None), None)):
+            with self.subTest(case=case):
+                self.assertIs(tott.cleared(case), want)
+
     def test_a_run_without_its_mech_line_or_record_is_no_data(self):
         for bad in (run(mech=False), run(record=None), run(record={"bossesKilled": 10})):
             with self.subTest(bad=bad):
