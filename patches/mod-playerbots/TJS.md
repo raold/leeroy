@@ -38,7 +38,14 @@ Right 3.55, Bottom 1.23 radians) is nearest hers. A bot in any keep-out steps to
 clear of every live hazard, not only the one it stands in: rings 4, 7, 10, 13 and 16 yd around it,
 each tried straight away from the keep-out it stands in, then turned 45 and 90 degrees each way,
 then 135, then back (out of a wave's path, square off the way it runs). A step is cut short where
-something blocks the straight line. The triggers (56542, 56861, 56789, 56893) are never targets.
+something blocks the straight line. When no ring spot is clear, the bot weighs the ring spots it can
+walk to (each cut short where the line is blocked) and takes the one farthest from the nearest live
+hazard's edge, but only if that beats where it stands (2026-12-22). It logs this once per hazard per
+bot: `tjs_hazard_step reason=least_bad bot= hazard= guid= from= to=`. `hazard` is the spell for
+Hydrolance and Sha Residue, or the creature's entry for Jade Fire and a wave; `guid` is the creature's
+low GUID, or 0 for a fixed spot or a pool; `from` and `to` are the yards outside the nearest edge
+(below 0 inside it) where the bot stands and where it steps. The triggers (56542, 56861, 56789,
+56893) are never targets.
 
 ## The fights
 
@@ -72,7 +79,8 @@ their measure.
 None of this has run in game. The checklist for the dojo gates (plan Task 10):
 
 - Hydrolance: whether the bots are out before the volley lands (the warning is 4 s); whether a
-  step cut short by a wall leaves a bot inside; whether a bot that finds no clear spot stays in.
+  step cut short by a wall leaves a bot inside; how often a bot is boxed in (`reason=least_bad`),
+  and whether the least-bad step takes it out of the hit.
 - Wash Away: whether the walkway spot the floor probe finds is reachable along the navmesh from
   both pools, and whether every bot is out before it is washed.
 - The trial: whether holding at 8 stacks keeps Strife and Peril within the encounter's limit.

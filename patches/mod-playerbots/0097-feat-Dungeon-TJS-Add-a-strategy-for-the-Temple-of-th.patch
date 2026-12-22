@@ -1,31 +1,31 @@
-From 0ec17df288e47041ce63c41c577a0ab2f7d3048e Mon Sep 17 00:00:00 2001
+From ff7a5cc91484dcb9bef8818adde41614f03f5dac Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 18:11:51 -0500
+Date: Tue, 22 Dec 2026 18:16:07 -0500
 Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
  Serpent
 
 Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leeroy scripts its encounters. The mop-tjs strategy, applied on map 960, teaches the bots the fights: they step out of Hydrolance volleys, Sha Residue pools, Jade Fire and Serpent Waves; climb to the walkway while Wise Mari carries Wash Away; take the targets each fight sets (Mari's waters, the suns, the trial foes, Yu'lon, the figments); and their healers dispel Touch of Nothingness. The pure rules live in TJSRules.h. Every check gates on the encounter's boss state before it looks at the world.
 
-Red stage for the least-bad step: NearestEdge and LeastBad are stubs.
+A bot that finds no spot clear of every hazard takes the reachable one farthest from the nearest hazard's edge, if that beats where it stands, and logs it once per hazard.
 ---
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  src/Ai/Dungeon/MopDungeonActionContext.h      |  12 +
  src/Ai/Dungeon/MopDungeonTriggerContext.h     |  12 +
  src/Ai/Dungeon/TJS/TJSActionContext.h         |  31 ++
- src/Ai/Dungeon/TJS/TJSActions.cpp             |  56 +++
- src/Ai/Dungeon/TJS/TJSActions.h               |  59 +++
+ src/Ai/Dungeon/TJS/TJSActions.cpp             |  97 ++++
+ src/Ai/Dungeon/TJS/TJSActions.h               |  69 +++
  src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  38 ++
  src/Ai/Dungeon/TJS/TJSMultipliers.h           |  29 ++
- src/Ai/Dungeon/TJS/TJSRules.h                 | 347 ++++++++++++++++
- src/Ai/Dungeon/TJS/TJSStrategy.cpp            |  50 +++
+ src/Ai/Dungeon/TJS/TJSRules.h                 | 372 ++++++++++++++
+ src/Ai/Dungeon/TJS/TJSStrategy.cpp            |  50 ++
  src/Ai/Dungeon/TJS/TJSStrategy.h              |  23 +
  src/Ai/Dungeon/TJS/TJSTriggerContext.h        |  31 ++
- src/Ai/Dungeon/TJS/TJSTriggers.cpp            | 392 ++++++++++++++++++
- src/Ai/Dungeon/TJS/TJSTriggers.h              |  88 ++++
+ src/Ai/Dungeon/TJS/TJSTriggers.cpp            | 452 ++++++++++++++++++
+ src/Ai/Dungeon/TJS/TJSTriggers.h              |  96 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
  src/Bot/PlayerbotAI.cpp                       |   9 +-
- 17 files changed, 1181 insertions(+), 3 deletions(-)
+ 17 files changed, 1325 insertions(+), 3 deletions(-)
  create mode 100644 src/Ai/Dungeon/MopDungeonActionContext.h
  create mode 100644 src/Ai/Dungeon/MopDungeonTriggerContext.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSActionContext.h
@@ -143,10 +143,10 @@ index 00000000..a42bb575
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.cpp b/src/Ai/Dungeon/TJS/TJSActions.cpp
 new file mode 100644
-index 00000000..9425e3ce
+index 00000000..e58007f2
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.cpp
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,97 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -157,8 +157,15 @@ index 00000000..9425e3ce
 +
 +#include <string>
 +
++#include "Log.h"
 +#include "Playerbots.h"
 +#include "TJSTriggers.h"
++
++namespace
++{
++// A long life over many runs must not grow a bot's logged hazards without end.
++std::size_t const LOGGED_HAZARDS_CAP = 256;
++}  // namespace
 +
 +bool TjsMovementAction::MoveToSpot(Position const& to)
 +{
@@ -179,10 +186,44 @@ index 00000000..9425e3ce
 +
 +bool TjsLeaveHazardAction::Execute(Event /*event*/)
 +{
-+    for (Position const& step : TjsHazardSteps(bot))
-+        if (MoveToSpot(step))
++    TjsHazards const hazards = TjsLiveHazards(bot);
++    std::vector<Position> const ring = TjsStepSpots(bot, hazards);
++    for (Position const& spot : ring)
++        if (TjsClearOf(hazards, {spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()}) && MoveToSpot(spot))
 +            return true;
-+    return false;
++    return StepLeastBad(hazards, ring);
++}
++
++// Hemmed in on every side (PM, 2026-12-22): among the ring spots the bot can walk to, where a blocked line cuts the
++// walk short, the one farthest from the nearest hazard's edge, and only if it beats where the bot stands.
++bool TjsLeaveHazardAction::StepLeastBad(TjsHazards const& hazards, std::vector<Position> const& ring)
++{
++    std::vector<TjsRules::Point> reachable;
++    for (Position const& spot : ring)
++    {
++        float x = spot.GetPositionX();
++        float y = spot.GetPositionY();
++        float z = spot.GetPositionZ();
++        if (bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
++                                                           bot->GetPositionZ(), x, y, z))
++            reachable.push_back({x, y, z});
++    }
++    TjsRules::Point const at = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
++    int const pick = TjsRules::LeastBad(at, reachable, hazards.zones, hazards.waves);
++    if (pick < 0)
++        return false;
++    TjsRules::Point const to = reachable[static_cast<std::size_t>(pick)];
++    TjsRules::Edge const from = TjsRules::NearestEdge(at, hazards.zones, hazards.waves);
++    if (_loggedHazards.size() >= LOGGED_HAZARDS_CAP)
++        _loggedHazards.clear();
++    if (_loggedHazards.insert(TjsHazardKey(hazards, from.hazard)).second)
++    {
++        TjsHazardTag const tag = TjsTagOf(hazards, from.hazard);
++        LOG_INFO("playerbots", "tjs_hazard_step reason=least_bad bot={} hazard={} guid={} from={:.1f} to={:.1f}",
++                 bot->GetGUID().GetCounter(), tag.source, tag.guid, from.clearance,
++                 TjsRules::NearestEdge(to, hazards.zones, hazards.waves).clearance);
++    }
++    return MovePathed(Position(to.x, to.y, to.z));
 +}
 +
 +bool TjsLeavePoolAction::Execute(Event /*event*/)
@@ -205,10 +246,10 @@ index 00000000..9425e3ce
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.h b/src/Ai/Dungeon/TJS/TJSActions.h
 new file mode 100644
-index 00000000..ea1d1595
+index 00000000..25bd8d74
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.h
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,69 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -218,9 +259,14 @@ index 00000000..ea1d1595
 +#ifndef PLAYERBOTS_TJSACTIONS_H
 +#define PLAYERBOTS_TJSACTIONS_H
 +
++#include <unordered_set>
++#include <vector>
++
 +#include "Action.h"
 +#include "AttackAction.h"
 +#include "MovementActions.h"
++
++struct TjsHazards;
 +
 +// Every Temple of the Jade Serpent move; TjsPositionMultiplier lets these through and holds the stock ones.
 +class TjsMovementAction : public MovementAction
@@ -241,6 +287,11 @@ index 00000000..ea1d1595
 +public:
 +    TjsLeaveHazardAction(PlayerbotAI* botAI) : TjsMovementAction(botAI, "tjs leave hazard") {}
 +    bool Execute(Event event) override;
++
++private:
++    bool StepLeastBad(TjsHazards const& hazards, std::vector<Position> const& ring);
++    // The hazards this bot has logged a least-bad step for (TjsHazardKey).
++    std::unordered_set<uint64> _loggedHazards;
 +};
 +
 +// R4
@@ -349,10 +400,10 @@ index 00000000..c0a8d950
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSRules.h b/src/Ai/Dungeon/TJS/TJSRules.h
 new file mode 100644
-index 00000000..c460b43f
+index 00000000..037fdcc0
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSRules.h
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,372 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -364,8 +415,10 @@ index 00000000..c460b43f
 +
 +#include <array>
 +#include <cmath>
++#include <cstddef>
 +#include <cstdint>
 +#include <initializer_list>
++#include <limits>
 +#include <vector>
 +
 +// Temple of the Jade Serpent (map 960), ported from Mists of Pandaria. Its scripts are mod-leeroy's.
@@ -617,17 +670,20 @@ index 00000000..c460b43f
 +    return !otherAlive || stacks < INTENSITY_HOLD || otherStacks >= stacks;
 +}
 +
-+// R7: within WAVE_REACH of a wave's path: from where it is, WAVE_TRAVEL ahead along its facing. The waves run along
-+// the floor, so the path is measured flat.
-+inline bool InWavePath(Point bot, Point wave, float facing)
++// R7: how far a spot stands from a wave's path: from where the wave is, WAVE_TRAVEL ahead along its facing. The
++// waves run along the floor, so the path is measured flat.
++inline float WaveOffset(Point bot, Point wave, float facing)
 +{
 +    float const dx = bot.x - wave.x;
 +    float const dy = bot.y - wave.y;
 +    float const along = std::fmin(std::fmax(dx * std::cos(facing) + dy * std::sin(facing), 0.0f), WAVE_TRAVEL);
 +    float const offX = dx - std::cos(facing) * along;
 +    float const offY = dy - std::sin(facing) * along;
-+    return std::sqrt(offX * offX + offY * offY) < WAVE_REACH;
++    return std::sqrt(offX * offX + offY * offY);
 +}
++
++// R7: within WAVE_REACH of a wave's path.
++inline bool InWavePath(Point bot, Point wave, float facing) { return WaveOffset(bot, wave, facing) < WAVE_REACH; }
 +
 +// R2, R3 and R7: a Serpent Wave and the way it runs.
 +struct Wave
@@ -646,10 +702,23 @@ index 00000000..c460b43f
 +
 +inline Edge NearestEdge(Point spot, std::vector<Zone> const& zones, std::vector<Wave> const& waves)
 +{
-+    (void)spot;
-+    (void)zones;
-+    (void)waves;
-+    return {0.0f, -1};
++    Edge edge = {std::numeric_limits<float>::max(), -1};
++    int hazard = 0;
++    for (Zone const& zone : zones)
++    {
++        float const clearance = Distance(spot, zone.at) - zone.keepOut;
++        if (clearance < edge.clearance)
++            edge = {clearance, hazard};
++        ++hazard;
++    }
++    for (Wave const& wave : waves)
++    {
++        float const clearance = WaveOffset(spot, wave.at, wave.facing) - WAVE_REACH;
++        if (clearance < edge.clearance)
++            edge = {clearance, hazard};
++        ++hazard;
++    }
++    return edge;
 +}
 +
 +// With no clear spot (PM, 2026-12-22): the spot farthest from the nearest hazard's edge, if it beats where the bot
@@ -657,11 +726,18 @@ index 00000000..c460b43f
 +inline int LeastBad(Point at, std::vector<Point> const& spots, std::vector<Zone> const& zones,
 +                    std::vector<Wave> const& waves)
 +{
-+    (void)at;
-+    (void)spots;
-+    (void)zones;
-+    (void)waves;
-+    return -1;
++    int best = -1;
++    float bestClearance = NearestEdge(at, zones, waves).clearance;
++    for (std::size_t i = 0; i < spots.size(); ++i)
++    {
++        float const clearance = NearestEdge(spots[i], zones, waves).clearance;
++        if (clearance > bestClearance)
++        {
++            best = static_cast<int>(i);
++            bestClearance = clearance;
++        }
++    }
++    return best;
 +}
 +
 +// R8: once Yu'lon can be hit, everyone attacks her; Liu cannot be.
@@ -824,10 +900,10 @@ index 00000000..ac00f122
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.cpp b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
 new file mode 100644
-index 00000000..7ca71d7b
+index 00000000..204728b2
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,452 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -938,39 +1014,58 @@ index 00000000..7ca71d7b
 +    return best;
 +}
 +
-+// R2: the keep-outs of the volley Mari is warning of or landing; none while she does neither.
-+std::vector<TjsRules::Zone> VolleyZones(Player* bot)
++// R2: the keep-outs of the volley Mari is warning of or landing, with their tags; none while she does neither.
++void VolleyHazards(Player* bot, TjsHazards& hazards)
 +{
 +    Creature* mari = TjsBoss(bot, TJS_BOSS_MARI);
 +    if (!mari || !TjsRules::VolleyComing(mari->FindCurrentSpellBySpellId(SPELL_HYDROLANCE_VISUAL) != nullptr,
 +                                         mari->HasAura(SPELL_HYDROLANCE_PULSE)))
-+        return {};
++        return;
 +    // She turns to the volley's facing as she starts it.
 +    TjsRules::Volley const volley = TjsRules::VolleyOf(mari->GetOrientation());
++    TjsRules::Point const at = PointOf(mari);
 +    std::vector<TjsRules::Point> triggers;
++    std::vector<uint32> triggerGuids;
 +    if (volley == TjsRules::Volley::Bottom)
 +    {
 +        std::list<Creature*> found;
 +        mari->GetCreatureListWithEntryInGrid(found, NPC_HYDROLANCE_TRIGGER, TjsRules::BOTTOM_TRIGGER_REACH);
 +        for (Creature* trigger : found)
++        {
 +            triggers.push_back(PointOf(trigger));
++            triggerGuids.push_back(trigger->GetGUID().GetCounter());
++        }
 +    }
-+    return TjsRules::VolleyZones(
-+        volley, PointOf(mari), triggers, TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_SIDE), TjsRules::SIDE_FALLBACK),
-+        TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_BOTTOM), TjsRules::BOTTOM_FALLBACK),
-+        TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_PULSE_DAMAGE), TjsRules::PULSE_FALLBACK));
++    for (TjsRules::Zone const& zone : TjsRules::VolleyZones(
++             volley, at, triggers, TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_SIDE), TjsRules::SIDE_FALLBACK),
++             TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_BOTTOM), TjsRules::BOTTOM_FALLBACK),
++             TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_PULSE_DAMAGE), TjsRules::PULSE_FALLBACK)))
++        hazards.zones.push_back(zone);
++    // The rule's order: the triggers it keeps (within its reach of Mari, in turn) or the side's spots, then the pulse.
++    if (volley == TjsRules::Volley::Bottom)
++    {
++        for (std::size_t i = 0; i < triggers.size(); ++i)
++            if (TjsRules::Distance(triggers[i], at) <= TjsRules::BOTTOM_TRIGGER_REACH)
++                hazards.zoneTags.push_back({SPELL_HYDROLANCE_BOTTOM, triggerGuids[i]});
++    }
++    else
++        for (std::size_t i = 0; i < TjsRules::HYDROLANCE_LEFT.size(); ++i)
++            hazards.zoneTags.push_back({SPELL_HYDROLANCE_SIDE, 0});
++    for (int i = 0; i < TjsRules::PULSE_TICKS; ++i)
++        hazards.zoneTags.push_back({SPELL_HYDROLANCE_PULSE_DAMAGE, 0});
 +}
 +
 +// R3: each Corrupt Living Water leaves a Sha Residue pool where it dies, a dynamic object of 106653.
-+std::vector<TjsRules::Zone> ResidueZones(Player* bot)
++void ResidueHazards(Player* bot, TjsHazards& hazards)
 +{
-+    std::vector<TjsRules::Zone> zones;
 +    if (!EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_MARI))
-+        return zones;
++        return;
 +    float const keepOut = TjsRules::KeepOut(SpellRadius(SPELL_SHA_RESIDUE), TjsRules::RESIDUE_FALLBACK);
 +    for (Position const& pool : EncounterHelpers::GetDynamicObjectPositions(bot, HAZARD_SEARCH, SPELL_SHA_RESIDUE))
-+        zones.push_back({PointOf(pool), keepOut});
-+    return zones;
++    {
++        hazards.zones.push_back({PointOf(pool), keepOut});
++        hazards.zoneTags.push_back({SPELL_SHA_RESIDUE, 0});
++    }
 +}
 +
 +// R7: Liu's Jade Fire puddles, kept out of by their pulse 107110, and her Serpent Waves.
@@ -983,12 +1078,18 @@ index 00000000..7ca71d7b
 +    bot->GetCreatureListWithEntryInGrid(puddles, NPC_JADE_FIRE, HAZARD_SEARCH);
 +    for (Creature* puddle : puddles)
 +        if (puddle->IsAlive())
++        {
 +            hazards.zones.push_back({PointOf(puddle), keepOut});
++            hazards.zoneTags.push_back({NPC_JADE_FIRE, puddle->GetGUID().GetCounter()});
++        }
 +    std::list<Creature*> waves;
 +    bot->GetCreatureListWithEntryInGrid(waves, NPC_DRAGON_WAVE, TjsRules::WAVE_TRAVEL + TjsRules::WAVE_REACH);
 +    for (Creature* wave : waves)
 +        if (wave->IsAlive())
++        {
 +            hazards.waves.push_back({PointOf(wave), wave->GetOrientation()});
++            hazards.waveTags.push_back({NPC_DRAGON_WAVE, wave->GetGUID().GetCounter()});
++        }
 +}
 +
 +// R6: the other trial foe while the one ahead in Intensity waits for it; else null.
@@ -1047,9 +1148,23 @@ index 00000000..7ca71d7b
 +    return mari->HasAura(SPELL_WASH_AWAY);
 +}
 +
-+bool TjsInHydrolance(Player* bot) { return bot->IsAlive() && TjsRules::InZones(PointOf(bot), VolleyZones(bot)); }
++bool TjsInHydrolance(Player* bot)
++{
++    if (!bot->IsAlive())
++        return false;
++    TjsHazards hazards;
++    VolleyHazards(bot, hazards);
++    return TjsRules::InZones(PointOf(bot), hazards.zones);
++}
 +
-+bool TjsInShaResidue(Player* bot) { return bot->IsAlive() && TjsRules::InZones(PointOf(bot), ResidueZones(bot)); }
++bool TjsInShaResidue(Player* bot)
++{
++    if (!bot->IsAlive())
++        return false;
++    TjsHazards hazards;
++    ResidueHazards(bot, hazards);
++    return TjsRules::InZones(PointOf(bot), hazards.zones);
++}
 +
 +bool TjsInJadeFire(Player* bot)
 +{
@@ -1073,9 +1188,8 @@ index 00000000..7ca71d7b
 +    TjsHazards hazards;
 +    if (bot->GetMapId() != TJS_MAP_ID)
 +        return hazards;
-+    hazards.zones = VolleyZones(bot);
-+    for (TjsRules::Zone const& zone : ResidueZones(bot))
-+        hazards.zones.push_back(zone);
++    VolleyHazards(bot, hazards);
++    ResidueHazards(bot, hazards);
 +    FireHazards(bot, hazards);
 +    return hazards;
 +}
@@ -1084,18 +1198,41 @@ index 00000000..7ca71d7b
 +{
 +    if (TjsRules::InZones(spot, hazards.zones))
 +        return false;
-+    for (TjsWave const& wave : hazards.waves)
++    for (TjsRules::Wave const& wave : hazards.waves)
 +        if (TjsRules::InWavePath(spot, wave.at, wave.facing))
 +            return false;
 +    return true;
 +}
 +
-+std::vector<Position> TjsHazardSteps(Player* bot)
++TjsHazardTag TjsTagOf(TjsHazards const& hazards, int hazard)
++{
++    if (hazard < 0)
++        return {0, 0};
++    std::size_t const index = static_cast<std::size_t>(hazard);
++    if (index < hazards.zones.size())
++        return index < hazards.zoneTags.size() ? hazards.zoneTags[index] : TjsHazardTag{0, 0};
++    std::size_t const wave = index - hazards.zones.size();
++    return wave < hazards.waveTags.size() ? hazards.waveTags[wave] : TjsHazardTag{0, 0};
++}
++
++uint64 TjsHazardKey(TjsHazards const& hazards, int hazard)
++{
++    TjsHazardTag const tag = TjsTagOf(hazards, hazard);
++    uint32 where = tag.guid;
++    // A fixed spot or a pool has no creature: it is known by the yard it lies on.
++    if (!where && hazard >= 0 && static_cast<std::size_t>(hazard) < hazards.zones.size())
++    {
++        TjsRules::Point const at = hazards.zones[static_cast<std::size_t>(hazard)].at;
++        where = (uint32(uint16(int16(std::lround(at.x)))) << 16) | uint16(int16(std::lround(at.y)));
++    }
++    return (uint64(tag.source) << 32) | where;
++}
++
++std::vector<Position> TjsStepSpots(Player* bot, TjsHazards const& hazards)
 +{
 +    std::vector<Position> steps;
 +    if (bot->GetMapId() != TJS_MAP_ID || !bot->IsAlive())
 +        return steps;
-+    TjsHazards const hazards = TjsLiveHazards(bot);
 +    TjsRules::Point const at = PointOf(bot);
 +    // Away from the nearest keep-out the bot stands in; out of a wave's path, square off the way it runs.
 +    float away = 0.0f;
@@ -1110,7 +1247,7 @@ index 00000000..7ca71d7b
 +        }
 +    }
 +    if (nearest < 0.0f)
-+        for (TjsWave const& wave : hazards.waves)
++        for (TjsRules::Wave const& wave : hazards.waves)
 +            if (TjsRules::InWavePath(at, wave.at, wave.facing))
 +            {
 +                float const side =
@@ -1123,8 +1260,7 @@ index 00000000..7ca71d7b
 +        {
 +            TjsRules::Point const spot = {at.x + std::cos(away + turn) * ring, at.y + std::sin(away + turn) * ring,
 +                                          at.z};
-+            if (TjsClearOf(hazards, spot))
-+                steps.emplace_back(spot.x, spot.y, spot.z);
++            steps.emplace_back(spot.x, spot.y, spot.z);
 +        }
 +    return steps;
 +}
@@ -1222,10 +1358,10 @@ index 00000000..7ca71d7b
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.h b/src/Ai/Dungeon/TJS/TJSTriggers.h
 new file mode 100644
-index 00000000..c98b56e1
+index 00000000..dcc740bc
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,96 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1247,18 +1383,22 @@ index 00000000..c98b56e1
 +class Player;
 +class Unit;
 +
-+// A Serpent Wave and the way it runs.
-+struct TjsWave
++// What a hazard is, for the log: the spell it hurts with (Hydrolance, Sha Residue) or its creature's entry (Jade Fire,
++// a Serpent Wave), and the creature's low GUID, 0 for a fixed spot or a pool.
++struct TjsHazardTag
 +{
-+    TjsRules::Point at;
-+    float facing;
++    uint32 source;
++    uint32 guid;
 +};
 +
-+// Every live hazard a bot keeps out of now: the keep-outs of R2, R3 and R7's puddles, and R7's waves.
++// Every live hazard a bot keeps out of now: the keep-outs of R2, R3 and R7's puddles, and R7's waves, each with its
++// tag.
 +struct TjsHazards
 +{
 +    std::vector<TjsRules::Zone> zones;
-+    std::vector<TjsWave> waves;
++    std::vector<TjsRules::Wave> waves;
++    std::vector<TjsHazardTag> zoneTags;
++    std::vector<TjsHazardTag> waveTags;
 +};
 +
 +// A boss of this dungeon while its encounter runs (mod-leeroy's boss state IN_PROGRESS), alive; else null.
@@ -1275,8 +1415,12 @@ index 00000000..c98b56e1
 +bool TjsLeavesPool(Player* bot);
 +TjsHazards TjsLiveHazards(Player* bot);
 +bool TjsClearOf(TjsHazards const& hazards, TjsRules::Point spot);
-+// R2, R3 and R7: the spots a bot in a hazard may step to, nearest first, each clear of every live hazard.
-+std::vector<Position> TjsHazardSteps(Player* bot);
++// R2, R3 and R7: the spots a bot in a hazard weighs, nearest first, clear or not.
++std::vector<Position> TjsStepSpots(Player* bot, TjsHazards const& hazards);
++// The tag of a hazard by its place in NearestEdge's order (the zones, then the waves); {0, 0} for none.
++TjsHazardTag TjsTagOf(TjsHazards const& hazards, int hazard);
++// One hazard's key, for logging it once: its tag, and for a fixed spot or a pool, where it lies.
++uint64 TjsHazardKey(TjsHazards const& hazards, int hazard);
 +// R4: the nearest spot on the walkway, away from Mari, clear of every live hazard; false when there is none.
 +bool TjsWalkwaySpot(Player* bot, Position& to);
 +// R1, R5, R6, R8 and R9: the target a rule gives the bot now, else null. Never for a healer, and only one the bot can
