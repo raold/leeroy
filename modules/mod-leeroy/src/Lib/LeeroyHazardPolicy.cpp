@@ -756,6 +756,13 @@ bool HazardMovingComes(HazardPoint p, std::vector<HazardZone> const& zones, floa
     return MovingComes(p, zones, reach, seconds);
 }
 
+HazardBlaster HazardBlasterOf(HazardPoint at, std::optional<HazardPoint> segment, std::optional<HazardPoint> end,
+    float speed, float burst, bool lane)
+{
+    HazardZone const led = HazardLeadZone({at.x, at.y, at.z, burst}, lane && end ? end : segment, speed);
+    return {at, led.vx, led.vy, led.until, burst, lane};
+}
+
 bool HazardBlastComes(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds)
 {
     for (HazardBlaster const& npc : npcs)

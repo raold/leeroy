@@ -642,17 +642,18 @@ struct BlastScanner
             }
             float const burst = HazardBurstRadius(*rule, RadiusOf(rule->burst, unit), RadiusOf(rule->blast, unit),
                 unit->GetCombatReach());
-            std::optional<HazardPoint> next;
+            // Its current segment and its walk's end: a lane walker is led to the end (HazardBlasterOf).
+            std::optional<HazardPoint> segment, end;
             float speed = 0.0f;
             if (walking)
             {
                 G3D::Vector3 const point = spline->CurrentDestination();
-                next = HazardPoint{point.x, point.y, point.z};
+                G3D::Vector3 const last = spline->FinalDestination();
+                segment = HazardPoint{point.x, point.y, point.z};
+                end = HazardPoint{last.x, last.y, last.z};
                 speed = spline->Velocity();
             }
-            HazardPoint const at = PointOf(unit);
-            HazardZone const led = HazardLeadZone({at.x, at.y, at.z, burst}, next, speed);
-            npcs.push_back({at, led.vx, led.vy, led.until, burst, rule->walks});
+            npcs.push_back(HazardBlasterOf(PointOf(unit), segment, end, speed, burst, rule->walks));
         }
     }
 

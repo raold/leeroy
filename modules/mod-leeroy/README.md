@@ -1125,6 +1125,12 @@ training state or pending bot command leaves the body to its owner (nothing adde
   unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the walk-in holds is let
   go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside;
   left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never came into range.
+  The scan leads a lane walker to its walk's end, not to its spline's next point (`HazardBlasterOf`, 2026-12-22): the
+  core walks a Living Poison along a smoothed navmesh path, a point every 4 yards, even for its MovePoint without one
+  (PointMovementGenerator asks MoveTo for a path either way), so the next point showed a slime's next 4 yards only, its
+  blast and its band stopped there, and the dojo rez gate's runs 2-4 began three casts 2.6-4.7 yards off the middle lane
+  ahead of an oncoming slime (`Hazard_ALaneWalkerIsLedToItsWalksEndNotItsNextPathPoint`); a walker on no lane keeps
+  its next point (`Hazard_AWalkerOnNoLaneKeepsItsCurrentSegment`).
   Two scan lines say what these checks had to go on (2026-12-20: in 18 dojo rez runs group rez refused a start for a
   slime once, though its lane bands refuse every spot by the middle lane). `group_rez_scan reason=cast|hazard caster=
   body= blasters= walkers= lane_walkers= refused= blast= band= beyond= phase= friendly= standing=` comes from the scan
