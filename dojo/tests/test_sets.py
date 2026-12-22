@@ -569,6 +569,13 @@ class SetsTest(unittest.TestCase):
         self.assertTrue(report["ok"], report)
         self.assertEqual(self.seeds_started()[3:], [2, 3, 11, 12, 16])
 
+    def test_faults_apart_are_not_in_a_row(self):
+        self.dc.refuse = {2: 1, 3: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 3, 11, 12, 16])
+        self.assertEqual(report["faults"], 2)
+
     def test_a_world_that_dies_before_the_launch_is_a_setup_fault_not_a_crashed_run(self):
         self.dc.die = {2: 1}
         report = self.run_sets()
@@ -630,6 +637,14 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.calls[:3], [("logs", "s1"), ("presence", False), ("start",)])
         [j] = self.judged
         self.assertEqual([len(r.lines) for r in j["a"][:2]], [3, 3])
+
+    def test_a_killed_session_never_takes_another_world_s_logs_at_resume(self):
+        out = self.run_killed(lambda: "tp-3" in self.dc.plans)
+        (self.logs / "Server.log").write_text("Using configuration file other.conf\nanother world\n", encoding="utf-8")
+        self.run_sets(resume=out)
+        self.assertNotIn(("logs", "s1"), self.calls)
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["sessions"][0]["native_logs_lost"], "Server.log is another world's")
 
     def test_a_session_whose_stop_fails_still_keeps_its_logs(self):
         stops = [sets.world.WorldError("worldserver did not exit")]
@@ -816,6 +831,14 @@ class BrcTableTest(unittest.TestCase):
                          ("brc", "dungeon-gate", ("dojo_brc_pool", "dojo_brc_mech"),
                           ("blackrock-caverns", "blackrock-caverns-creatures"), "dojo-brc-stim"))
         self.assertIs(t.xp_lines, brc.xp_lines)
+        self.assertIs(t.cleared, brc.cleared)
+
+    def test_a_crashed_or_manual_run_is_never_a_brc_clear(self):
+        record = dict(bossesKilled=5, durationS=600, deaths=[])
+        for run in (gates.Run(record=None, lines=[], manual=False, crashed=True),
+                    gates.Run(record=record, lines=[], manual=True, crashed=False)):
+            with self.subTest(manual=run.manual, crashed=run.crashed):
+                self.assertFalse(brc.cleared(run))
 
     def test_brc_s_judge_is_brc_judge_over_every_boot(self):
         boot = brc.Boot(lines=(READY,), errors=())

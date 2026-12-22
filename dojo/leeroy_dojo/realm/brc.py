@@ -283,6 +283,12 @@ def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
     return g.xp_lines(runs, cap, "dojo_brc_stim", XP_LEVEL)
 
 
+def cleared(run: Run) -> bool | None:
+    """A clear as G2 and G3 count it: all five bosses within the clear limit, never a crashed or manual run; None when
+    the record is unusable."""
+    return _Parsed.of(run).cleared()
+
+
 def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     m = lambda p, k: p.mech[k]  # noqa: E731
     gates = {}
