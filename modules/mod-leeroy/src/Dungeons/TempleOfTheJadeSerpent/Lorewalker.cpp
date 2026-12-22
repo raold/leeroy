@@ -22,7 +22,8 @@
 // in our data) and the trial's valor points (no currencies here). Not pandaria's: the instance holds Lorewalker's
 // boss state, starts and ends his story and wipes it; a wipe sends him home for the next Scroll; the instance
 // corrupts Zao (I14) and the Haunting Shas only fly to him for the show; only players and pets hurt Strife and Peril;
-// the first of them to die drops nothing (F-B); Intensity's proc gate starts open (M15).
+// the first of them to die drops nothing (F-B); Intensity's proc gate starts open (M15), and its stacks are counted
+// after the hit's own stack lands, so the tenth stack, not the eleventh, becomes Ultimate Power.
 
 #include "TempleOfTheJadeSerpent.h"
 #include "Boss.h"
@@ -719,6 +720,7 @@ class spell_tjs_intensity : public AuraScript
         return attacker && attacker->IsPlayer();
     }
 
+    // AfterEffectProc: the core casts the proc's Intensity stack between OnEffectProc and AfterEffectProc.
     void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& /*eventInfo*/)
     {
         Unit* owner = GetUnitOwner();
@@ -774,7 +776,7 @@ class spell_tjs_intensity : public AuraScript
     void Register() override
     {
         DoCheckProc += AuraCheckProcFn(spell_tjs_intensity::CheckProc);
-        OnEffectProc += AuraEffectProcFn(spell_tjs_intensity::HandleProc, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
+        AfterEffectProc += AuraEffectProcFn(spell_tjs_intensity::HandleProc, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
         OnEffectPeriodic += AuraEffectPeriodicFn(spell_tjs_intensity::HandlePeriodic, EFFECT_1,
             SPELL_AURA_PERIODIC_DUMMY);
         AfterEffectRemove += AuraEffectRemoveFn(spell_tjs_intensity::HandleRemove, EFFECT_1,

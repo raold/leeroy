@@ -19,9 +19,10 @@ namespace Leeroy::TjsPolicy
 std::string EncounterLine(std::string_view boss, std::string_view event, std::uint32_t ms, unsigned alive,
     unsigned deaths, std::string_view reason = {});
 
-// The save, after the core's header and boss states: the courtyard kills and whether Liu was summoned. "T J S 2", so a
-// pandaria save ("T J S" then its door and Liu numbers) is refused at its fourth character and loads nothing.
-inline constexpr char const* SaveHeader = "TJS2";
+// The save, after the core's header and boss states: the courtyard kills and whether Liu was summoned. "T J S B", so a
+// pandaria save ("T J S" then its door and Liu numbers) is refused at its fourth character and loads nothing. The core
+// keeps only a header's letters, so the fourth is a letter: B, the second format.
+inline constexpr char const* SaveHeader = "TJSB";
 inline constexpr std::uint32_t SavedCourtyardAt = 0;
 inline constexpr std::uint32_t SavedLiuSummonedAt = 1;
 inline constexpr std::uint32_t SavedCount = 2;

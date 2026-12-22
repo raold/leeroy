@@ -21,11 +21,12 @@
 // Left out: the courtyard's trash and the twin dragons door (Trash.cpp); Liu's writes of her own state and the door's,
 // which BossAI and the instance's DoorData make (F-H); her line at the breath, a text group our data does not have.
 // Not pandaria's: the breath kills Liu itself, for the policy's killer, where pandaria had her cast Quiet Suicide;
-// Yu'lon's lethal hit is the beaten blow, which takes the fight's auras off the players and puts out the Jade Fire
-// (C6); two guards on Liu finish a breath that never kills (I16) or never comes (N-M7); Yu'lon comes by a triggered
-// cast and outlives Liu to fly off, and Liu's evade sends her away; no blow of the players' kills Liu once Yu'lon is
-// due; Liu keeps the Sha's hold through a wipe; the flight paths keep their first point; with nobody alive to take
-// her kill it waits for someone, checked each second, and once Yu'lon is beaten nothing evades Liu (F-M).
+// Yu'lon's lethal hit is the beaten blow, which takes the fight's auras off the players, stops Liu's waves and then
+// puts out the Jade Fire (C6); two guards on Liu finish a breath that never kills (I16) or never comes (N-M7);
+// Yu'lon comes by a triggered cast and outlives Liu to fly off, and Liu's evade sends her away; no blow of the
+// players' kills Liu once Yu'lon is due; Liu keeps the Sha's hold through a wipe; the flight paths keep their first
+// point; with nobody alive to take her kill it waits for someone, checked each second, and once Yu'lon is beaten
+// nothing evades Liu (F-M).
 
 #include "Boss.h"
 #include "CreatureScript.h"
@@ -244,8 +245,12 @@ struct boss_liu_flameheart : public JadeBossAI
 
     void DoAction(int32 action) override
     {
-        if (action == ACTION_LIU_BEATEN)
-            beaten = true;
+        if (action != ACTION_LIU_BEATEN)
+            return;
+
+        // A wave still crossing the room would lay Jade Fire after Yu'lon's sweep.
+        beaten = true;
+        summons.DespawnEntry(NPC_DRAGON_WAVE);
     }
 
     // A wipe. Once Yu'lon is beaten nothing resets Liu: her death still has to come and give the kill (F-M).
@@ -427,20 +432,22 @@ struct boss_yu_lon_tjs : public ScriptedAI
         for (uint32 aura : PlayerAuras(BossLiu))
             instance->DoRemoveAurasDueToSpellOnPlayers(aura);
 
+        // Liu stops her waves first, or one still crossing the room lays new fire after the sweep.
+        Creature* liu = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_LIU));
+        if (liu && liu->IsAIEnabled)
+            liu->AI()->DoAction(ACTION_LIU_BEATEN);
+
         std::list<Creature*> fires;
         me->GetCreatureListWithEntryInGrid(fires, NPC_JADE_FIRE, JadeFireSweep);
         for (Creature* fire : fires)
             fire->DespawnOrUnsummon();
 
-        Creature* liu = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_LIU));
         if (!liu)
         {
             events.ScheduleEvent(EVENT_LEAVE, 2s);
             return;
         }
 
-        if (liu->IsAIEnabled)
-            liu->AI()->DoAction(ACTION_LIU_BEATEN);
         GuardTheBreath(liu, 25s, "no_breath");
 
         // Her chase would cut the flight short.
