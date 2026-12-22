@@ -43,7 +43,8 @@ class FakeDc:
     span to Server.log and its record to dc_testruns.jsonl after `polls` status polls, then `TESTPLAN END <plan>`
     (`drain` polls later). Seeds in `crash` kill the world after the launch, seeds in `hang` never end. The fault
     modes take a count of plans per seed: `refuse` ends the plan with no launch (BadRoster), `die` kills the world
-    before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed."""
+    before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed.
+    `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -51,6 +52,7 @@ class FakeDc:
         self.pending = pending  # replies of "driver logging in" before the first start
         self.refuse, self.die, self.idle, self.slow, self.wrong = {}, {}, {}, {}, {}
         self.drain = 0
+        self.late, self.slow_stop = {}, set()
         self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
 
@@ -69,17 +71,20 @@ class FakeDc:
                 getattr(self, mode)[seed] -= 1
             plan = f"tp-{len(self.plans) + 1}"
             self.instance += 1
+            late = self.late.get(seed, 0) if mode is None else 0
             self.plans[plan] = dict(seed=seed, level=int(fields["level"]), ilvl=int(fields["ilvl"]), polls=0,
-                                    instance=self.instance, done=False, ended=False, mode=mode, drain=None)
+                                    instance=self.instance, done=False, ended=False, mode=mode, drain=None, late=late)
             if mode == "refuse":
                 self.test.log("DungeonClear.log", f"TESTPLAN {plan} aborting: BadRoster")
                 self.end(plan, "aborted", 0)
-            elif mode is None:
+            elif mode is None and not late:
                 self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
             return f"Test plan started: {plan} brc total=1 concurrent=1 gear=ilvl{fields['ilvl']} seedBase={seed}"
         if text.startswith(".dc test plan stop "):
             plan = text.split()[-1]
-            if plan in self.plans and self.plans[plan]["mode"] == "idle":
+            if plan in self.slow_stop:
+                pass
+            elif plan in self.plans and (self.plans[plan]["mode"] == "idle" or self.plans[plan]["late"]):
                 self.end(plan, "stopped", 0)
             elif plan in self.plans:
                 self.finish(plan, stopped=True)
@@ -96,6 +101,11 @@ class FakeDc:
                     p["drain"] -= 1
                     if p["drain"] <= 0:
                         self.end(plan, "completed", 1)
+                continue
+            if p["late"]:
+                p["late"] -= 1
+                if not p["late"]:
+                    self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
                 continue
             p["polls"] += 1
             if p["mode"] == "die" or (p["seed"] in self.crash and p["polls"] >= 1):
@@ -128,6 +138,69 @@ class FakeDc:
         self.plans[plan]["done"] = self.plans[plan]["ended"] = True
         self.test.log("DungeonClear.log", f"TESTPLAN END {plan} result={result} runs={launched}/1 ok={launched} "
                                           f"fail=0 duration=60s")
+
+
+class PlanEventsTest(unittest.TestCase):
+    """N4: DungeonClear.log as dungeon-clear writes it (DcTestPlanManager.cpp:211, 656, 702, 831): appended across
+    worlds with no rotation, other plans' and other components' lines between, and a last line still being written."""
+
+    WORLD_1 = (
+        "2026-12-22 09:00:00 TESTPLAN START tp-20261222-090000 dungeon=brc total=1 concurrent=1 level=82 heroic=0 "
+        "seedBase=1 gear=ilvl245 gm=Dojogm\n"
+        "2026-12-22 09:00:01 [DC:Dojotank] run-instance transition: last=0 now=1 clearedAnchors=0 skipped=0 (mask=0x0)\n"
+        "2026-12-22 09:00:05 TESTPLAN tp-20261222-090000 launched tr-20261222-090005-7 brc (1/1)\n"
+        "2026-12-22 09:00:06 TESTPLAN tp-1 launched tr-1 brc (1/\u221e)\n"
+        "2026-12-22 09:40:00 TESTPLAN END tp-20261222-090000 result=completed runs=1/1 ok=1 fail=0 duration=2400s\n"
+        "2026-12-22 09:40:01 TESTPLAN tp-10 launched tr-10 brc (1/1)\n"
+        "2026-12-22 09:40:02 TESTPLAN END tp-10 result=completed runs=1/1 ok=1 fail=0 duration=1s\n")
+    WORLD_2 = (
+        "2026-12-22 10:00:00 TESTPLAN START tp-20261222-100000 dungeon=brc total=1 concurrent=1 level=80 heroic=0 "
+        "seedBase=11 gear=ilvl232 gm=Dojogm\n"
+        "2026-12-22 10:00:02 TESTPLAN tp-20261222-100000 launch refused: CapHit\n"
+        "2026-12-22 10:00:07 TESTPLAN tp-20261222-100000 launched tr-20261222-100007-1 brc (1/1)\n")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "DungeonClear.log"
+
+    def events(self, text, plan):
+        self.path.write_bytes(text.encode("utf-8"))
+        return sets.plan_events((self.path, self.path.parent / "missing.log"), plan)
+
+    def test_each_plan_reads_only_its_own_lines_across_appended_worlds(self):
+        text = self.WORLD_1 + self.WORLD_2
+        self.assertEqual(self.events(text, "tp-20261222-090000"), ("tr-20261222-090005-7", True))
+        self.assertEqual(self.events(text, "tp-20261222-100000"), ("tr-20261222-100007-1", False))
+        self.assertEqual(self.events(text, "tp-20261222-110000"), (None, False))
+
+    def test_a_plan_id_that_is_another_s_prefix_never_reads_the_other_s_lines(self):
+        text = self.WORLD_1 + self.WORLD_2
+        self.assertEqual(self.events(text, "tp-1"), ("tr-1", False))
+        self.assertEqual(self.events(text, "tp-10"), ("tr-10", True))
+        self.assertEqual(self.events(self.WORLD_1.replace("tp-1 launched tr-1 brc (1/\u221e)\n", ""), "tp-1"),
+                         (None, False))
+
+    def test_a_refused_launch_is_not_a_launch(self):
+        refused = self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0]
+        self.assertEqual(self.events(refused, "tp-20261222-100000"), (None, False))
+
+    def test_a_last_line_still_being_written_counts_once_its_marker_is_whole(self):
+        """The launch line is written after the launch and END after the plan ended, so a line cut after its marker is
+        the fact; one cut inside its marker is not yet. A world killed mid-line leaves it so for good: a launch must
+        never be missed then, or a launched seed would run again."""
+        base = self.WORLD_1 + self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0]
+        plan = "tp-20261222-100000"
+        for tail, want in (("2026-12-22 10:00:07 TESTPLAN tp-20261222-100000 launc", (None, False)),
+                           ("2026-12-22 10:00:07 TESTPLAN tp-20261222-100000 launched ", (None, False)),
+                           ("2026-12-22 10:00:07 TESTPLAN tp-20261222-100000 launched tr-2", ("tr-2", False))):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.events(base + tail, plan), want)
+        launched = base + "2026-12-22 10:00:07 TESTPLAN tp-20261222-100000 launched tr-20261222-100007-1 brc (1/1)\n"
+        for tail, ended in (("2026-12-22 10:41:00 TESTPLAN END tp-20261222-100000", False),
+                            ("2026-12-22 10:41:00 TESTPLAN END tp-20261222-100000 res", True)):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.events(launched + tail, plan), ("tr-20261222-100007-1", ended))
 
 
 class Killed(BaseException):
@@ -429,10 +502,10 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(len(self.judged), 2)
         self.assertEqual([r.record["compSeed"] for r in self.judged[1]["a"]], [1, 2, 3])
 
-    def stim(self, stamp, name, source="abc", kind="dojo-brc-stim", **extra):
+    def stim(self, stamp, name, source="abc", kind="dojo-brc-stim", stimuli=None, **extra):
         d = self.root / "data/runs" / f"{stamp}-brc-stim-{name}"
         d.mkdir()
-        stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
+        stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
         (d / "report.json").write_text(json.dumps(dict(kind=kind, source=dict(source=source), stimuli=stimuli,
                                                        **extra)), encoding="utf-8")
 
@@ -803,6 +876,113 @@ class SetsTest(unittest.TestCase):
         [j] = self.judged
         self.assertEqual(j["stimuli"]["wipe"], ["wipe from complete"])
         self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-complete")
+
+    # review r2 of #692
+    def test_a_record_that_lands_between_the_record_read_and_the_log_read_is_never_lost(self):
+        """N1: dungeon-clear writes the record, then END; both land after a poll read no record and before it read the
+        log. A crashed seed is never run again, so this clear must not be lost."""
+        self.dc.hang = {2}
+        real = sets.plan_events
+
+        def events(paths, plan):
+            p = self.dc.plans.get(plan)
+            if plan == "tp-2" and p and not p["done"] and p["polls"] >= 2:
+                self.dc.finish(plan)
+            return real(paths, plan)
+        with patch.object(sets, "plan_events", side_effect=events):
+            report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        [j] = self.judged
+        self.assertEqual([(r.crashed, r.record["compSeed"]) for r in j["a"]], [(False, 1), (False, 2), (False, 3)])
+        self.assertEqual(report["crashed"], 0)
+
+    def test_a_stopped_run_s_record_that_lands_between_the_two_reads_is_never_lost(self):
+        """N1, the stop path: the record and END of a run stopped at the cap land between its two reads."""
+        self.dc.hang, self.dc.slow_stop = {2}, {"tp-2"}
+        real = sets.plan_events
+
+        def events(paths, plan):
+            p = self.dc.plans.get(plan)
+            if plan == "tp-2" and p and not p["done"] and ".dc test plan stop tp-2" in self.dc.sent:
+                self.dc.finish(plan, stopped=True)
+            return real(paths, plan)
+        with patch.object(sets, "plan_events", side_effect=events):
+            report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual([(r.manual, r.crashed) for r in j["a"]], [(False, False), (True, False), (False, False)])
+        self.assertEqual((report["manual"], report["crashed"]), (1, 0))
+
+    def test_a_cut_off_run_s_record_that_lands_just_after_its_read_at_resume_is_never_lost(self):
+        """N1, the settle: the runner died after the launch; at resume the record lands just after the first read."""
+        self.dc.hang = {2}
+        out = self.run_killed(lambda: "tp-2" in self.dc.plans and self.dc.plans["tp-2"]["polls"] >= 2)
+        self.assertEqual([r["seed"] for r in json.loads((out / "state.json").read_text())["runs"]], [1, 2])
+        real, landed = sets.find_record, []
+
+        def find(layout, plan):
+            got = real(layout, plan)
+            if plan == "tp-2" and not landed:
+                landed.append(plan)
+                self.dc.finish(plan)
+            return got
+        with patch.object(sets, "find_record", side_effect=find):
+            report = self.run_sets(resume=out)
+        self.assertEqual(landed, ["tp-2"])
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["crashed"], 0)
+        self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+
+    def test_the_launch_wait_is_dungeon_clear_s_longest_driver_wait(self):
+        """N2: dungeon-clear's driver wait is 120 s by default and at most 600 s (DcSettingsRegistry.h); a driver that is
+        not ready ends the plan, which the runner sees at once. The wait only bounds a plan that hangs with no END."""
+        self.assertEqual(sets.LAUNCH_WAIT_S, 600)
+
+    def test_a_launch_after_dungeon_clear_s_default_driver_wait_is_not_stopped(self):
+        """N2: the launch comes at about 150 s, past dc's default 120 s driver wait."""
+        self.dc.late = {2: 5}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertNotIn(".dc test plan stop tp-2", self.dc.sent)
+        self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+        self.assertEqual((report["faults"], report["manual"]), (0, 0))
+
+    def test_a_stim_report_that_did_not_finish_cleanly_is_passed_over(self):
+        """N3: stim.passed's error keys each mark a report that did not finish cleanly."""
+        self.stim("20261222_090000", "complete")
+        self.stim("20261222_100000", "verdict", verdict_error="KeyError: G8")
+        self.stim("20261222_110000", "logs", logs_error="OSError: Server.log")
+        self.stim("20261222_120000", "shutdown", shutdown_error="WorldError: did not exit")
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["wipe"], ["wipe from complete"])
+        self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-complete")
+
+    def test_a_stim_report_whose_own_gates_failed_is_still_the_newest_of_its_build(self):
+        """N3: a failed verdict is an observation. Reaching past it for an older report would loosen G8, G9 and G11."""
+        self.stim("20261222_090000", "older")
+        self.stim("20261222_100000", "failed", ok=False, gates=[dict(name="G8", verdict="fail")])
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["wipe"], ["wipe from failed"])
+        self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-failed")
+
+    def test_s5_s_cleared_xp_overrides_a_stim_report_s_own_xp(self):
+        self.stim("20261222_100000", "with-xp", stimuli=[
+            dict(name="wipe", observation=dict(lines=["wipe from with-xp"])),
+            dict(name="xp", observation=dict(lines=["xp from the stim run"]))])
+        self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["xp"], ["xp runs=1 cap=90"])
+        self.assertEqual(j["stimuli"]["wipe"], ["wipe from with-xp"])
+
+    def test_a_stim_report_s_own_xp_never_stands_in_for_an_s5_that_did_not_clear(self):
+        self.stim("20261222_100000", "with-xp", stimuli=[
+            dict(name="xp", observation=dict(lines=["xp from the stim run"]))])
+        self.dc.crash = {16}
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["xp"], [])
+        self.assertEqual(report["xp"], "S5's run was not a clear")
 
     def test_the_owner_online_after_the_last_seed_is_no_pause(self):
         """M7."""
