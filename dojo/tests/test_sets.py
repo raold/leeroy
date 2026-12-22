@@ -273,6 +273,35 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.starts(), [])
         self.assertFalse(self.running)
 
+    def test_a_pool_still_being_written_is_counted_again_before_it_is_called_short(self):
+        full, counts = dict(self.pool), [{**self.pool, 5: 0}, {**self.pool, 5: 1}]
+        with patch.object(sets, "pool_counts", side_effect=lambda layout: counts.pop(0) if counts else full):
+            report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+
+    def test_a_pool_that_stays_short_is_refused_after_its_last_count(self):
+        self.pool[5] = 1
+        with patch.object(sets, "pool_counts", side_effect=lambda layout: dict(self.pool)) as counted:
+            self.run_sets()
+        self.assertEqual(counted.call_count, sets.POOL_TRIES)
+
+    def test_a_world_that_fails_to_start_keeps_its_boot_log_for_g1(self):
+        def fail(layout, log=print):
+            self.start(layout, log)
+            (self.logs / "Server.log").write_text("Using configuration file worldserver.conf\n", encoding="utf-8")
+            self.running = False
+            raise sets.world.WorldError("worldserver exited during start")
+        with patch.object(sets.world, "start", side_effect=fail):
+            report = self.run_sets()
+        self.assertIn("exited during start", report["error"])
+        out = Path(report["out"])
+        self.assertEqual((out / "s1" / "boot-Server.log").read_text(encoding="utf-8"),
+                         "Using configuration file worldserver.conf\n")
+        self.run_sets(resume=out)
+        boots = self.judged[0]["boots"]
+        self.assertEqual(len(boots), 2)
+        self.assertEqual(boots[0].lines, ("Using configuration file worldserver.conf",))
+
     def test_refused_before_any_change(self):
         cases = (("rules_overlay", "brc-foundation-stim"), ("rules_overlay", None))
         for attr, value in cases:
