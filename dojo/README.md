@@ -1526,30 +1526,43 @@ from the production one: check which step failed before rebasing anything.
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
 `sets.TOTT`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its stimuli report's
-kind, its xp lines and its judge. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs are
-`throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
-(`dojo-tott-stim`), and its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`).
+kind, its xp lines, its judge and its clear rule. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
+(`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
+`tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
 seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
 runner holds the realm between runs:
 
-- **Before the first boot** it refuses another overlay, mod-leeroy on, a world already running, and a missing or
+- **Before the first boot** it refuses another overlay, mod-leeroy on, a world already running, `DC_TESTRUNS_FILE` or
+  `DC_TESTPLANS_FILE` set (dungeon-clear would write its records elsewhere), and a missing or
   unreadable `--sql-out` file (`<data>/sql/<slug>.sql`, the files `sql-load` took). It reads G1's ids from those files
   (`realm/ids.py`: creature and gameobject entries, creature and gameobject spawn guids, `spell_dbc` spells and script
   names), and asks the dojo world (SELECT only) for every one, each in its own table (a creature and a gameobject may
   share a guid), refusing the run while any is missing.
-- **Each boot** waits for an empty live realm, then keeps `Server.log` and `Errors.log` as they stand before its first
-  plan, as that session's boot log (G1 is judged on every boot: an id named in any of them fails, and otherwise a boot
-  that never reached World Initialized is no data; a world that fails to start keeps its boot log too, but only logs
-  written since it began: one that failed before opening them has an empty boot, never the last world's). It then counts
-  the add-class pool on the driver's side by SELECT, up to ten times 30 s apart (a fresh realm's first boot may still
-  be writing it), and stops if any class still has fewer than two.
-- **Each run** is kept in `state.json` as soon as dungeon-clear accepts its plan, and ends when its record reaches
-  `dc_testruns.jsonl`. One past 3600 s is marked manual, then stopped (`.dc test plan stop`). An attempt cut off before
-  its result (RA dropped, the runner died) keeps its place: its record if one came, a failed run otherwise, and it is
-  never run again. If the world goes down under a run, the run is crashed (a failed run, not missing data), the session's
-  logs are kept, and the next boot goes on at the next seed.
+- **Each boot** waits for an empty live realm. It then counts the add-class pool on the driver's side by SELECT, up to
+  ten times 30 s apart (a fresh realm's first boot may still be writing it), and stops if any class still has fewer
+  than two. It keeps `Server.log` and `Errors.log` as they stand before its first plan, as that session's boot log. G1
+  is judged on every boot: an id named in any of them fails, and otherwise a boot that never reached World Initialized
+  is no data. A world that fails to start keeps its boot log too, but only logs written since it began. A session
+  whose world wrote neither log is not a boot: G1 leaves it out, and the report counts it (`not_booted`).
+- **Each run** is followed in DungeonClear.log by its plan's `TESTPLAN <plan> launched <run>` and `TESTPLAN END
+  <plan>` lines. A seed is the sample's from its launch, and is kept in `state.json` then. It ends when its record
+  reaches `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl), or the sets stop.
+  A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan stop`). No plan starts
+  before the last one's END line (up to 300 s after its record).
+- **A setup fault is never a run.** A plan that ends with no launch (a refused comp, a stall, no driver), a world that
+  goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. The fault is kept in
+  `state.json`, and the seed runs again, on a new boot if the world went down. Two faults in a row stop the sets with
+  the seed left to run, so a systematic fault burns no seeds.
+- **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
+  if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
+  again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
+  and the next boot goes on at the next seed. A world found down between runs is booted again at the next seed. A
+  session's native logs are kept when its world stops, even when the stop fails. If the runner died before keeping
+  them, `--resume` keeps them before its first boot, but only if that session's boot log still heads `Server.log`
+  (otherwise they are another world's, and the session records them as lost).
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
   `MaxPlayerLevel`. `--only A`
@@ -1558,11 +1571,14 @@ runner holds the realm between runs:
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance) leaves its run without lines: every gate reading lines is no data for it,
-and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build (none,
-with the reason, when there is none), and S5's xp lines from its clear at the `MaxPlayerLevel` the run began at. The
-first judgment's stimuli are kept in `state.json`, so judging again never reads a newer report or another cap.
-`state.json` keeps the runs' records; `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the
-gates, the runs left, the crashed and manual counts, and the boots.
+and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that did
+not abort (none, with the reason, when there is none). S5's xp lines come from its run only if it was a clear, by the
+table's rule (BRC's is G2's: five bosses in time, never crashed or manual); otherwise G10 is no data, with the reason
+in the report's `xp`. They are read at the `MaxPlayerLevel` the run began at. The first judgment's stimuli are kept
+in `state.json`, so judging again never reads a newer report or another cap. `--judge` refuses an unfinished run and
+leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a rename), and keeps the
+runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates, the runs left, the
+crashed, manual, fault and not-booted counts, and the boots.
 
 ### Build with the harness
 

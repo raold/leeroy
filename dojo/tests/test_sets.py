@@ -39,13 +39,19 @@ class Clock:
 
 
 class FakeDc:
-    """dungeon-clear over RA: each one-run plan writes its span to Server.log and its record to dc_testruns.jsonl
-    after `polls` status polls; seeds in `crash` kill the world instead, and seeds in `hang` never end."""
+    """dungeon-clear over RA: each one-run plan logs `TESTPLAN <plan> launched <run>` to DungeonClear.log, writes its
+    span to Server.log and its record to dc_testruns.jsonl after `polls` status polls, then `TESTPLAN END <plan>`
+    (`drain` polls later). Seeds in `crash` kill the world after the launch, seeds in `hang` never end. The fault
+    modes take a count of plans per seed: `refuse` ends the plan with no launch (BadRoster), `die` kills the world
+    before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
         self.crash, self.hang = set(crash), set(hang)
         self.pending = pending  # replies of "driver logging in" before the first start
+        self.refuse, self.die, self.idle, self.slow, self.wrong = {}, {}, {}, {}, {}
+        self.drain = 0
+        self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
 
     def command(self, text):
@@ -55,28 +61,49 @@ class FakeDc:
                 self.pending -= 1
                 return "Test plan not started: the test driver is logging in"
             fields = dict(w.split("=") for w in text.split()[5:])
+            seed = int(fields["seed"])
+            if any(not p["ended"] for p in self.plans.values()):
+                self.overlaps += 1
+            mode = next((m for m in ("refuse", "die", "idle") if getattr(self, m).get(seed, 0) > 0), None)
+            if mode:
+                getattr(self, mode)[seed] -= 1
             plan = f"tp-{len(self.plans) + 1}"
             self.instance += 1
-            self.plans[plan] = dict(seed=int(fields["seed"]), level=int(fields["level"]), polls=0,
-                                    instance=self.instance, done=False)
-            self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
-            return f"Test plan started: {plan} brc total=1 concurrent=1 gear=ilvl{fields['ilvl']} seedBase={fields['seed']}"
+            self.plans[plan] = dict(seed=seed, level=int(fields["level"]), ilvl=int(fields["ilvl"]), polls=0,
+                                    instance=self.instance, done=False, ended=False, mode=mode, drain=None)
+            if mode == "refuse":
+                self.test.log("DungeonClear.log", f"TESTPLAN {plan} aborting: BadRoster")
+                self.end(plan, "aborted", 0)
+            elif mode is None:
+                self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
+            return f"Test plan started: {plan} brc total=1 concurrent=1 gear=ilvl{fields['ilvl']} seedBase={seed}"
         if text.startswith(".dc test plan stop "):
             plan = text.split()[-1]
-            self.finish(plan, stopped=True)
+            if plan in self.plans and self.plans[plan]["mode"] == "idle":
+                self.end(plan, "stopped", 0)
+            elif plan in self.plans:
+                self.finish(plan, stopped=True)
             return f"stopping {plan}"
         return ""
 
     def tick(self):
-        """One status poll's worth of progress for the plan in flight."""
+        """One status poll's worth of progress for the plans in flight."""
         for plan, p in self.plans.items():
+            if p["ended"]:
+                continue
             if p["done"]:
+                if p["drain"] is not None:
+                    p["drain"] -= 1
+                    if p["drain"] <= 0:
+                        self.end(plan, "completed", 1)
                 continue
             p["polls"] += 1
-            if p["seed"] in self.crash and p["polls"] >= 1:
+            if p["mode"] == "die" or (p["seed"] in self.crash and p["polls"] >= 1):
                 self.test.running = False
-                p["done"] = True
-            elif p["seed"] not in self.hang and p["polls"] >= self.polls:
+                p["done"] = p["ended"] = True
+            elif p["mode"] == "idle":
+                continue
+            elif p["seed"] not in self.hang and p["polls"] >= self.slow.get(p["seed"], self.polls):
                 self.finish(plan)
 
     def finish(self, plan, stopped=False):
@@ -87,10 +114,24 @@ class FakeDc:
         i = p["instance"]
         self.test.log("Server.log", f"dojo_brc_pool instance={i} pool=900", f"brc_encounter seed={p['seed']}",
                       f"dojo_brc_mech instance={i}")
-        record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], compSeed=p["seed"],
-                      bossesKilled=0 if stopped else 5, durationS=60, deaths=[])
+        record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
+                      compSeed=self.wrong.get(p["seed"], p["seed"]), bossesKilled=0 if stopped else 5, durationS=60,
+                      deaths=[])
         with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
+        if self.drain and not stopped:
+            p["drain"] = self.drain
+        else:
+            self.end(plan, "stopped" if stopped else "completed", 1)
+
+    def end(self, plan, result, launched):
+        self.plans[plan]["done"] = self.plans[plan]["ended"] = True
+        self.test.log("DungeonClear.log", f"TESTPLAN END {plan} result={result} runs={launched}/1 ok={launched} "
+                                          f"fail=0 duration=60s")
+
+
+class Killed(BaseException):
+    """A hard kill of the runner: nothing after it is the runner's own doing."""
 
 
 class SetsTest(unittest.TestCase):
@@ -111,7 +152,8 @@ class SetsTest(unittest.TestCase):
         self.judged = []
         self.table = sets.Sets(key="brc", label="Test", overlay="dungeon-gate", specs=SPECS,
                                tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("test-dungeon", "test-dungeon-creatures"),
-                               stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge)
+                               stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
+                               cleared=self.cleared)
         self.running = False
         self.dc = FakeDc(self)
         self.calls = []
@@ -144,6 +186,10 @@ class SetsTest(unittest.TestCase):
     def xp_lines(self, runs, cap):
         return [f"xp runs={len(runs)} cap={cap}"], ""
 
+    @staticmethod
+    def cleared(run):
+        return not run.manual and not run.crashed and run.record["bossesKilled"] == 5
+
     def judge(self, a, b, stimuli, boots, load_ids):
         self.judged.append(dict(a=a, b=b, stimuli=stimuli, boots=boots, ids=load_ids))
         return [gates.Gate("G1", "pass", "x")]
@@ -151,6 +197,8 @@ class SetsTest(unittest.TestCase):
     def start(self, layout, log=print):
         self.calls.append(("start",))
         self.running = True
+        for p in self.dc.plans.values():  # a new world: no plan of the last one is still running
+            p["done"] = p["ended"] = True
         for name in ("Server.log", "Errors.log", "DungeonClear.log"):
             (self.logs / name).write_text("", encoding="utf-8")
         self.log("Server.log", "Using configuration file worldserver.conf", READY)
@@ -381,12 +429,12 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(len(self.judged), 2)
         self.assertEqual([r.record["compSeed"] for r in self.judged[1]["a"]], [1, 2, 3])
 
-    def stim(self, stamp, name, source="abc"):
+    def stim(self, stamp, name, source="abc", kind="dojo-brc-stim", **extra):
         d = self.root / "data/runs" / f"{stamp}-brc-stim-{name}"
         d.mkdir()
         stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
-        (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=dict(source=source),
-                                                       stimuli=stimuli)), encoding="utf-8")
+        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=dict(source=source), stimuli=stimuli,
+                                                       **extra)), encoding="utf-8")
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
@@ -421,9 +469,12 @@ class SetsTest(unittest.TestCase):
         out = Path(report["out"])
         self.assertEqual((out / "s1" / "boot-Server.log").read_text(encoding="utf-8"), "")
         self.assertEqual((out / "s1" / "boot-Errors.log").read_text(encoding="utf-8"), "")
-        self.run_sets(resume=out)
+        self.assertFalse(json.loads((out / "state.json").read_text(encoding="utf-8"))["sessions"][0]["booted"])
+        report = self.run_sets(resume=out)
         boots = self.judged[0]["boots"]
-        self.assertEqual((boots[0].lines, boots[0].errors), ((), ()))
+        self.assertEqual(len(boots), 1)
+        self.assertEqual(boots[0].lines, ("Using configuration file worldserver.conf", READY))
+        self.assertEqual(report["not_booted"], 1)
 
     def ra_drops_on_stop(self, after_record):
         command = self.dc.command
@@ -464,6 +515,313 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([(r.crashed, r.manual) for r in j["a"]], [(False, False), (True, True), (False, False)])
 
 
+    def run_killed(self, when):
+        """Run until `when()` holds after a status poll, then die as a hard kill does: state.json as it stood then,
+        no log kept, and the world stopped by hand."""
+        snap = {}
+
+        def poll():
+            self.dc.tick()
+            if when():
+                [out] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
+                snap["out"], snap["state"] = out, (out / "state.json").read_bytes()
+                raise Killed()
+        self.clock.on_sleep = poll
+        with self.assertRaises(Killed):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.clock.on_sleep = lambda: self.dc.tick()
+        out = snap["out"]
+        (out / "state.json").write_bytes(snap["state"])
+        for kept in out.glob("s*/*.log"):
+            if not kept.name.startswith("boot-"):
+                kept.unlink()
+        self.running = False
+        self.calls.clear()
+        return out
+
+    def seeds_started(self):
+        return [int(t.split("seed=")[1]) for t in self.starts()]
+
+    # C1: a plan that never launches a run is a setup fault, never a run
+
+    def test_a_plan_that_ends_without_launching_is_a_setup_fault_and_its_seed_runs_again(self):
+        self.dc.refuse = {2: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+        self.assertNotIn(".dc test plan stop tp-2", self.dc.sent)
+        self.assertLess(self.clock.now - 1000.0, 600)
+        [j] = self.judged
+        self.assertEqual([(r.record["compSeed"], r.crashed, r.manual) for r in j["a"]],
+                         [(1, False, False), (2, False, False), (3, False, False)])
+        self.assertEqual((report["faults"], report["crashed"], report["manual"]), (1, 0, 0))
+
+    def test_two_plans_in_a_row_that_never_launch_stop_the_sets_and_leave_the_seed_to_run_again(self):
+        self.dc.refuse = {2: 2}
+        report = self.run_sets()
+        self.assertIn("never launched", report["error"])
+        self.assertEqual(self.seeds_started(), [1, 2, 2])
+        self.assertFalse(self.running)
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([r["seed"] for r in state["runs"]], [1])
+        self.assertEqual([f["seed"] for f in state["faults"]], [2, 2])
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started()[3:], [2, 3, 11, 12, 16])
+
+    def test_faults_apart_are_not_in_a_row(self):
+        self.dc.refuse = {2: 1, 3: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 3, 11, 12, 16])
+        self.assertEqual(report["faults"], 2)
+
+    def test_a_world_that_dies_before_the_launch_is_a_setup_fault_not_a_crashed_run(self):
+        self.dc.die = {2: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+        self.assertEqual((report["faults"], report["crashed"]), (1, 0))
+
+    def test_a_plan_that_has_not_launched_within_the_launch_wait_is_stopped_and_run_again(self):
+        self.dc.idle = {2: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertIn(".dc test plan stop tp-2", self.dc.sent)
+        self.assertLess(self.clock.now - 1000.0, sets.HARD_CAP_S)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+        self.assertEqual((report["faults"], report["manual"]), (1, 0))
+
+    def test_no_plan_starts_while_the_last_one_has_not_ended(self):
+        self.dc.drain = 3
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.dc.overlaps, 0)
+
+    def test_a_plan_that_never_ends_after_its_record_stops_the_sets(self):
+        self.dc.drain = 10 ** 6
+        report = self.run_sets()
+        self.assertIn("has not ended", report["error"])
+        self.assertEqual(self.seeds_started(), [1])
+        self.assertEqual(self.dc.overlaps, 0)
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(r["seed"], r["record"]["compSeed"]) for r in state["runs"]], [(1, 1)])
+
+    # I1: a seed is the sample's once it launched, never before
+
+    def test_a_seed_cut_off_before_its_launch_runs_again_on_resume(self):
+        self.dc.idle = {2: 1}
+        out = self.run_killed(lambda: self.dc.plans.get("tp-2", {}).get("polls", 0) >= 1)
+        report = self.run_sets(resume=out)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+        [j] = self.judged
+        self.assertEqual([(r.record["compSeed"], r.crashed) for r in j["a"]], [(1, False), (2, False), (3, False)])
+        self.assertEqual(report["faults"], 1)
+
+    def test_a_launched_seed_cut_off_by_a_kill_is_a_crashed_run_on_resume_never_run_again(self):
+        self.dc.hang = {2}
+        out = self.run_killed(lambda: self.dc.plans.get("tp-2", {}).get("polls", 0) >= 1)
+        report = self.run_sets(resume=out)
+        self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+        [j] = self.judged
+        self.assertEqual([(r.crashed, r.record is None) for r in j["a"]], [(False, False), (True, True), (False, False)])
+        self.assertEqual((report["crashed"], report["faults"]), (1, 0))
+
+    # I3: a session's native logs survive a kill or a failed stop
+
+    def test_a_killed_session_keeps_its_logs_at_resume_before_the_next_boot(self):
+        out = self.run_killed(lambda: "tp-3" in self.dc.plans)
+        self.run_sets(resume=out)
+        self.assertEqual(self.calls[:3], [("logs", "s1"), ("presence", False), ("start",)])
+        [j] = self.judged
+        self.assertEqual([len(r.lines) for r in j["a"][:2]], [3, 3])
+
+    def test_a_killed_session_never_takes_another_world_s_logs_at_resume(self):
+        out = self.run_killed(lambda: "tp-3" in self.dc.plans)
+        (self.logs / "Server.log").write_text("Using configuration file other.conf\nanother world\n", encoding="utf-8")
+        self.run_sets(resume=out)
+        self.assertNotIn(("logs", "s1"), self.calls)
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["sessions"][0]["native_logs_lost"], "Server.log is another world's")
+
+    def test_a_session_whose_stop_fails_still_keeps_its_logs(self):
+        stops = [sets.world.WorldError("worldserver did not exit")]
+
+        def stop(layout, log=print):
+            self.calls.append(("stop",))
+            if stops:
+                raise stops.pop()
+            self.running = False
+        with patch.object(sets.world, "stop", side_effect=stop):
+            report = self.run_sets()
+        self.assertIn("did not exit", report["shutdown_error"])
+        self.assertIn(("logs", "s1"), self.calls)
+
+    # I4: G10 reads S5's xp only from a clear
+
+    def test_s5_s_xp_comes_only_from_a_cleared_run(self):
+        self.dc.hang = {16}
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["xp"], [])
+        self.assertIn("not a clear", report["xp"])
+
+    def test_s5_s_cleared_run_gives_its_xp(self):
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["xp"], ["xp runs=1 cap=90"])
+        self.assertEqual(report["xp"], "")
+
+    # I5: the owner check before a boot has teeth
+
+    def assert_presence_before_each_start(self):
+        for i, call in enumerate(self.calls):
+            if call == ("start",):
+                self.assertEqual(self.calls[i - 1], ("presence", False), self.calls)
+
+    def test_the_owner_online_at_the_first_boot_starts_nothing(self):
+        for answer in ("owner online", "the live realm did not answer for 10 min"):
+            with self.subTest(answer=answer):
+                self.calls.clear()
+                self.dc.sent.clear()
+                self.live = [answer]
+                report = self.run_sets()
+                self.assertEqual(report["paused"], answer)
+                self.assertEqual(self.calls, [("presence", False)])
+                self.assertEqual(self.starts(), [])
+                self.assertEqual(report["left"], {"A": 3, "B": 2, "S5": 1})
+
+    def test_the_owner_online_before_the_reboot_after_a_crash_starts_nothing_more(self):
+        self.dc.crash = {2}
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual(report["paused"], "owner online")
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+        self.assertEqual(self.seeds_started(), [1, 2])
+        self.assert_presence_before_each_start()
+
+    def test_every_boot_follows_an_owner_check_of_its_own(self):
+        self.dc.crash = {2, 12}
+        self.run_sets()
+        self.assertEqual([c[0] for c in self.calls].count("start"), 3)
+        self.assert_presence_before_each_start()
+
+    # Minors
+
+    def test_the_boot_log_is_kept_as_it_stood_before_the_first_plan(self):
+        """M1: the pool's wait is part of the boot G1 reads."""
+        full = dict(self.pool)
+
+        def counted(layout):
+            self.log("Server.log", "Loaded 30 add-class characters")
+            return full
+        with patch.object(sets, "pool_counts", side_effect=counted):
+            report = self.run_sets()
+        boot = (Path(report["out"]) / "s1" / "boot-Server.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(boot[-1], "Loaded 30 add-class characters")
+
+    def test_the_hard_cap_is_an_hour_from_the_plan(self):
+        """M2: a record at 3570 s is the run's own; a plan still running at 3600 s is stopped and marked manual."""
+        self.assertEqual(sets.HARD_CAP_S, 3600)
+        self.dc.slow = {1: 119, 2: 121}
+        stops = []
+        command = self.dc.command
+
+        def timed(text):
+            if text.startswith(".dc test plan stop "):
+                stops.append((text.split()[-1], self.clock.now))
+            return command(text)
+        self.dc.command = timed
+        self.run_sets()
+        [j] = self.judged
+        self.assertEqual([r.manual for r in j["a"]], [False, True, False])
+        self.assertEqual([s[0] for s in stops], ["tp-2"])
+        self.assertEqual(stops[0][1] - (1000.0 + 119 * sets.POLL_S), sets.HARD_CAP_S)
+
+    def test_a_record_that_is_not_the_seed_s_run_is_refused(self):
+        """M3: the record must be the run the runner asked for: its seed, level and gear."""
+        self.dc.wrong = {2: 99}
+        report = self.run_sets()
+        self.assertIn("compSeed 99", report["error"])
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([r["seed"] for r in state["runs"]], [1])
+        self.assertEqual([f["seed"] for f in state["faults"]], [2])
+
+    def test_a_world_that_went_down_between_runs_is_booted_again_at_the_next_seed(self):
+        """M4."""
+        answers = iter([None, "down"])
+
+        def presence(layout, log=print, label=""):
+            self.calls.append(("presence", self.running))
+            if next(answers, None) == "down":
+                self.running = False
+            return None
+        with patch.object(sets.presence, "owner_offline", side_effect=presence):
+            report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+        [j] = self.judged
+        self.assertEqual([r.crashed for r in j["a"]], [False, False, False])
+
+    def test_a_save_cut_off_before_it_lands_leaves_the_last_state_whole(self):
+        """M5."""
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        before = (out / "state.json").read_bytes()
+        with patch.object(sets.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                sets._save(out, dict(json.loads(before), runs=[]))
+        self.assertEqual((out / "state.json").read_bytes(), before)
+
+    def test_an_aborted_or_another_kind_s_stim_report_is_passed_over(self):
+        """M6."""
+        self.stim("20261222_090000", "complete")
+        self.stim("20261222_100000", "aborted", error="worldserver exited")
+        self.stim("20261222_110000", "other-kind", kind="dojo-tott-stim")
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["wipe"], ["wipe from complete"])
+        self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-complete")
+
+    def test_the_owner_online_after_the_last_seed_is_no_pause(self):
+        """M7."""
+        self.live = [None] * 6 + ["owner online"]
+        report = self.run_sets()
+        self.assertIsNone(report["paused"])
+        self.assertTrue(report["ok"], report)
+
+    def test_judging_an_unfinished_run_is_refused_and_keeps_its_report(self):
+        """M10."""
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        before = (out / "report.json").read_bytes()
+        with self.assertRaises(LayoutError):
+            sets.rejudge(self.layout, self.table, out)
+        self.assertEqual((out / "report.json").read_bytes(), before)
+
+    def test_changed_sql_out_files_are_refused_on_resume_and_on_judging_again(self):
+        """M11."""
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        (self.root / "data/sql/test-dungeon.sql").write_text(SQL + SQL, encoding="utf-8")
+        with self.assertRaises(LayoutError):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        (self.root / "data/sql/test-dungeon.sql").write_text(SQL, encoding="utf-8")
+        report = self.run_sets(resume=out)
+        (self.root / "data/sql/test-dungeon.sql").write_text(SQL + SQL, encoding="utf-8")
+        with self.assertRaises(LayoutError):
+            sets.rejudge(self.layout, self.table, Path(report["out"]))
+
+    def test_a_redirected_dungeon_clear_ledger_is_refused_before_any_change(self):
+        """M12: records or plan summaries written elsewhere would never be found."""
+        for name in ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: "elsewhere.jsonl"}):
+                with self.assertRaises(LayoutError):
+                    sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual(self.calls, [])
+
 class BrcTableTest(unittest.TestCase):
     def test_brc_s_table_is_the_registered_sets(self):
         t = sets.BRC
@@ -473,6 +831,14 @@ class BrcTableTest(unittest.TestCase):
                          ("brc", "dungeon-gate", ("dojo_brc_pool", "dojo_brc_mech"),
                           ("blackrock-caverns", "blackrock-caverns-creatures"), "dojo-brc-stim"))
         self.assertIs(t.xp_lines, brc.xp_lines)
+        self.assertIs(t.cleared, brc.cleared)
+
+    def test_a_crashed_or_manual_run_is_never_a_brc_clear(self):
+        record = dict(bossesKilled=5, durationS=600, deaths=[])
+        for run in (gates.Run(record=None, lines=[], manual=False, crashed=True),
+                    gates.Run(record=record, lines=[], manual=True, crashed=False)):
+            with self.subTest(manual=run.manual, crashed=run.crashed):
+                self.assertFalse(brc.cleared(run))
 
     def test_brc_s_judge_is_brc_judge_over_every_boot(self):
         boot = brc.Boot(lines=(READY,), errors=())
