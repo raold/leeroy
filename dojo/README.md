@@ -1297,7 +1297,9 @@ Tidal Surge as auras, Ghur'sha's update interval, deaths (the sappers', the sent
 kill XP for the xp stimulus. Unrelenting Agony is an instant self-aura that no kick cancels: his script ends it on the
 hit of any spell with an interrupt effect while it runs and logs `tott_agony_interrupted`, and an instant spell's hits
 come before its cast hook, so a landed hit (not missed or immune) in the tick his Agony ended is that kick; the judge
-checks the count against the script's lines. A tick handles the boss events before it reads the
+checks the count against the script's lines. A spell that makes its caster cast 32747 Interrupt (Hammer of Justice,
+Silencing Shot, Maim and Feral Charge's bear form) ends his Agony too, even when the spell itself missed, so both the
+script and the observer count it as a kick (accepted, PM 2026-12-21). A tick handles the boss events before it reads the
 sample, so a boss's done second is not one of its pull's samples. Ozumat's end readings (`neptulon_alive`, `surge_all`,
 `p3_dealers`, `p3_dealers_hit` and the Neptulon line's lowest health) come from the last second before his beaten blow
 (the first sample that finds him alive at 1 HP), which strips Tidal Surge from every player three seconds before his
