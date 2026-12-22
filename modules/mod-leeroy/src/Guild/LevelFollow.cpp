@@ -332,7 +332,8 @@ void ReloadLevelFollow()
     if (enabled && sConfigMgr->GetOption<bool>("Playerbots.ResetBotLevel.Enabled", false, false)
         && !sConfigMgr->GetOption<bool>("Playerbots.ResetBotLevel.IgnoreGuildBotsWithRealPlayers", false, false))
         LOG_WARN("module.leeroy", "level_follow_conflict key=Playerbots.ResetBotLevel.Enabled");
-    auto parsed = ParseLevelFollowMaps(sConfigMgr->GetOption<std::string>("Leeroy.LevelFollow.Maps", "960,645"));
+    auto parsed = ParseLevelFollowMaps(
+        sConfigMgr->GetOption<std::string>("Leeroy.LevelFollow.Maps", std::string(kLevelFollowMapsDefault)));
     if (parsed.bad)
         LOG_WARN("module.leeroy", "Leeroy.LevelFollow.Maps: {} entries are no map id and were left out", parsed.bad);
     maps = std::move(parsed.ids);
