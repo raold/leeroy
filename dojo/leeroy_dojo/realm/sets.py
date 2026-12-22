@@ -610,5 +610,8 @@ def run(layout, table: Sets, only=None, resume=None, log=print) -> dict:
                 _save(out, state)
             except Exception as error:  # a malformed observation must never cost the receipt
                 report["judge_error"] = f"{type(error).__name__}: {error}"
+        # the gates are judged either way; the run is a pass only with its world confirmed down and its attempts settled
+        report["ok"] = (report["ok"] and report["stopped"]
+                        and not any(k in report for k in ("shutdown_error", "settle_error", "judge_error")))
         (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

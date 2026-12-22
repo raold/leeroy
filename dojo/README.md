@@ -1574,7 +1574,9 @@ in the report's `xp`. They are read at the `MaxPlayerLevel` the run began at. Th
 in `state.json`, so judging again never reads a newer report or another cap. `--judge` refuses an unfinished run and
 leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a rename), and keeps the
 runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates, the runs left, the
-crashed, manual, fault and not-booted counts, and the boots.
+crashed, manual, fault and not-booted counts, and the boots. The gates are judged even when the last stop failed, but
+the run passes only with its world confirmed down and every attempt settled (no `shutdown_error`, `settle_error` or
+`judge_error`).
 
 ### Build with the harness
 
