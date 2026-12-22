@@ -327,6 +327,23 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(report["no_lines"], {})
 
 
+    def test_only_runs_the_named_sets_and_judges_once_all_are_done(self):
+        report = self.run_sets(only=("S5",))
+        self.assertEqual([t.split()[-1] for t in self.starts()], ["seed=16"])
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["left"], {"A": 3, "B": 2})
+        self.assertEqual(self.judged, [])
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(len(self.starts()), 6)
+
+    def test_a_finished_run_is_judged_again_from_its_directory_alone(self):
+        report = self.run_sets()
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["gates"], report["gates"])
+        self.assertEqual(len(self.judged), 2)
+        self.assertEqual([r.record["compSeed"] for r in self.judged[1]["a"]], [1, 2, 3])
+
 class BrcTableTest(unittest.TestCase):
     def test_brc_s_table_is_the_registered_sets(self):
         t = sets.BRC
