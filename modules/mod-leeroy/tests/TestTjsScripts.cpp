@@ -300,6 +300,29 @@ LEEROY_TEST(TjsScripts_InstanceSavesThroughThePolicy)
         "instance->SummonCreature(NPC_LIU_FLAMEHEART, LiuSpawnPosition)"));
 }
 
+// F-K: a Scroll created dead (a restart, its 2 h respawn saved) comes back at the next update, only before the
+// story, and the task checks the rule again when it runs.
+LEEROY_TEST(TjsScripts_ScrollComesBackAfterARestart)
+{
+    std::string const create =
+        Block(Code(ReadTjs("Instance.cpp")), "void OnCreatureCreate(Creature* creature) override");
+    std::string const scroll = Branch(create, "case NPC_SCROLL:");
+    CHECK(Before(scroll, "ScrollComesBack(", "scheduler.Schedule("));
+    std::size_t const task = scroll.find("scheduler.Schedule(");
+    CHECK(task != std::string::npos && Before(scroll.substr(task), "ScrollComesBack(", "Respawn("));
+}
+
+// F-L: the core starts every boss at TO_BE_DECIDED and swallows its first state change; BossAI settles it at the
+// boss's spawn, and Lorewalker has none, so the instance settles his when he is created.
+LEEROY_TEST(TjsScripts_LorewalkerStateSettlesAtHisSpawn)
+{
+    std::string const create =
+        Block(Code(ReadTjs("Instance.cpp")), "void OnCreatureCreate(Creature* creature) override");
+    std::string const lorewalker = Branch(create, "case NPC_LOREWALKER_STONESTEP:");
+    CHECK(Before(lorewalker, "GetBossState(DATA_LOREWALKER) == TO_BE_DECIDED",
+        "SetBossState(DATA_LOREWALKER, NOT_STARTED)"));
+}
+
 // Liu comes at the courtyard's 17th kill, counted and saved through the policy; pandaria summoned her 5 yd above the
 // floor, ours stands on it (180.069).
 LEEROY_TEST(TjsScripts_LiuAtTheSeventeenthKill)
@@ -585,6 +608,28 @@ LEEROY_TEST(TjsScripts_MariKillWaitsForALivingPlayer)
 
     std::string const killer = Block(Code(ReadTjs("Boss.h")), "inline Player* Killer(Creature* victim)");
     CHECK(Before(killer, "Members(victim->GetMap())", "IsAlive()"));
+}
+
+// F-M: Liu's kill waits for a living player as Mari's does. The breath and both guards give it through one helper,
+// which retries each second while there is no killer and makes the killer the loot recipient if there was none;
+// once Yu'lon is beaten, nothing evades Liu back to full health.
+LEEROY_TEST(TjsScripts_LiuKillWaitsForALivingPlayer)
+{
+    std::string const text = Code(ReadTjs("Liu.cpp"));
+    std::string const give = Block(text, "void GiveLiuTheKill(Creature* liu)");
+    CHECK(Before(give, "Killer(liu)", "AddEventAtOffset("));
+    CHECK(Before(give, "AddEventAtOffset(", "1s"));
+    CHECK(Before(give, "if (!liu->GetLootRecipient())", "SetLootRecipient(killer)"));
+    CHECK(Before(give, "SetLootRecipient(killer)", "Unit::Kill(killer, liu)"));
+    CHECK(text.find("Unit::Kill(") == text.rfind("Unit::Kill("));
+    CHECK(Has(Block(text, "void GuardTheBreath("), "GiveLiuTheKill(liu)"));
+    CHECK(Has(Block(text, "class spell_liu_flameheart_cleansing_breath"), "GiveLiuTheKill(liu)"));
+
+    std::string const liu = Block(text, "struct boss_liu_flameheart");
+    std::string const evade = Block(liu, "void EnterEvadeMode(EvadeReason why) override");
+    CHECK(Before(evade, "if (beaten)", "return;"));
+    CHECK(Before(evade, "return;", "JadeBossAI::EnterEvadeMode("));
+    CHECK(Has(Block(text, "struct boss_yu_lon_tjs"), "DoAction(ACTION_LIU_BEATEN)"));
 }
 
 // F-B: the first trial foe to die drops nothing, its loot emptied, not just made unlootable.

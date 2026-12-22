@@ -142,6 +142,11 @@ Point WaterFoot(float x, float y);
 // Mari's combat reach and bounding radius, kept through her display and scale changes.
 inline constexpr float MariReach = 16.5f;
 
+// F-K: the Scroll starts Lorewalker's story, and a restart brings it back dead with its 2 h respawn. The instance
+// respawns it only before the story: Lorewalker not started (0) or failed (2), never in progress (1), where a grid
+// reload would offer a second start, nor done (3).
+bool ScrollComesBack(bool scrollDead, std::uint32_t loreState);
+
 // The fifth Haunting Sha's death corrupts Zao.
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated);
 

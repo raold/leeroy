@@ -339,6 +339,16 @@ LEEROY_TEST(TjsPolicy_LivingWaterLandsInThePool)
 }
 
 // I14: the instance corrupts Zao itself at the fifth Haunting Sha.
+// F-K: a restart brings the Scroll back dead; only a story that has not started may have it back.
+LEEROY_TEST(TjsPolicy_ScrollComesBackOnlyBeforeTheStory)
+{
+    CHECK(ScrollComesBack(true, NotStarted));
+    CHECK(ScrollComesBack(true, Fail));
+    CHECK(!ScrollComesBack(true, InProgress));
+    CHECK(!ScrollComesBack(true, Done));
+    CHECK(!ScrollComesBack(false, NotStarted));
+}
+
 LEEROY_TEST(TjsPolicy_ZaoCorruptsAtTheFifthSha)
 {
     CHECK(!ZaoCorruptsAt(0));

@@ -157,6 +157,12 @@ Point WaterFoot(float x, float y)
         [&distance](Point const& a, Point const& b) { return distance(a) < distance(b); });
 }
 
+// Red: a stub, so the tests fail by name.
+bool ScrollComesBack(bool /*scrollDead*/, std::uint32_t /*loreState*/)
+{
+    return false;
+}
+
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated)
 {
     return sunsDefeated == ZaoAfterShas;
