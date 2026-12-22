@@ -114,6 +114,16 @@ nlohmann::json EngagedFacts(std::vector<Engager> engaged, std::vector<Watcher> c
     return out;
 }
 
+bool LuckyLate(uint32_t /*waitedMs*/)
+{
+    return false;
+}
+
+std::vector<Spot> GridProbes(Spot /*centre*/, float /*radius*/)
+{
+    return {};
+}
+
 void PuppyWatch::Pulled(bool puppyEngaged)
 {
     if (puppyEngaged)

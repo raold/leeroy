@@ -6,6 +6,7 @@
 #include "DojoBrcStim.h"
 #include "TestHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -202,6 +203,58 @@ DOJO_TEST(BrcStimNamesEveryCreatureEngagedOnASpotThatWasNotQuiet)
     nlohmann::json const none = EngagedFacts({}, watchers);
     CHECK(none.is_array());
     CHECK(none.empty());
+}
+
+DOJO_TEST(BrcStimWaitsTenSecondsForBeautysPuppies)
+{
+    // Run 2 (2026-12-22) looked for Lucky 100 ms in, before Beauty had summoned him.
+    CHECK_EQ(LuckyWaitMs, uint32_t(10000));
+    CHECK(!LuckyLate(0));
+    CHECK(!LuckyLate(9999));
+    CHECK(LuckyLate(10000));
+    CHECK(LuckyLate(60000));
+}
+
+DOJO_TEST(BrcStimKeepsTheSpotOutOfLuckysOwnReach)
+{
+    // Run 1 (2026-12-22): a spot on the 20 yd ring about a wandering Lucky, who was no watcher, was not quiet.
+    CHECK_EQ(PuppyRings.front(), 20.0f);
+    CHECK_EQ(PuppyRings.back(), 40.0f);
+    CHECK(std::is_sorted(PuppyRings.begin(), PuppyRings.end()));
+    // Lucky at the ring's centre, a watcher with a 20 yd aggro range: with the 8 yd margin the 20 and 25 yd rings are not
+    // clear and the 30 yd one is, which stays 25 yd off him after a 5 yd wander toward it.
+    std::vector<Watcher> const lucky = { { { 0.0f, 0.0f, 0.0f }, 20.0f, 7 } };
+    std::vector<Candidate> rings;
+    for (float radius : PuppyRings)
+        rings.push_back({ { radius, 0.0f, 0.0f }, true });
+    CHECK_EQ(PullSpot(rings, lucky).value_or(99), std::size_t(2));
+    // A Lucky that sees 30 yd leaves only the outer ring.
+    CHECK_EQ(PullSpot(rings, { { { 0.0f, 0.0f, 0.0f }, 30.0f, 7 } }).value_or(99), std::size_t(4));
+}
+
+DOJO_TEST(BrcStimLoadsEveryGridTheWatchersCanReachAboutBeauty)
+{
+    CHECK(2.0f * PuppyPreloadYards < GridYards);
+    auto cell = [](float v) { return static_cast<long>(std::floor(v / GridYards)); };
+    // Beauty's own spawn in map 645 (about 50 yd from a grid line), then centres on, beside and across grid lines.
+    std::vector<Spot> const centres = { { 102.9f, 584.0f, 76.0f }, { 0.0f, 0.0f, 0.0f }, { 533.3f, 533.3f, 0.0f },
+                                        { -10.0f, 266.0f, 0.0f }, { 400.0f, -300.0f, 0.0f }, { 600.0f, 1000.0f, 0.0f } };
+    for (Spot const& centre : centres)
+    {
+        std::vector<Spot> const probes = GridProbes(centre, PuppyPreloadYards);
+        CHECK_EQ(probes.size(), std::size_t(5));
+        // Every grid a point of the square lies in holds a probe (the square sampled every 10 yd, edges included).
+        int uncovered = 0;
+        for (int i = -12; i <= 12; ++i)
+            for (int j = -12; j <= 12; ++j)
+            {
+                long const gx = cell(centre.x + 10.0f * float(i)), gy = cell(centre.y + 10.0f * float(j));
+                bool const covered = std::any_of(probes.begin(), probes.end(),
+                                                 [&](Spot const& p) { return cell(p.x) == gx && cell(p.y) == gy; });
+                uncovered += covered ? 0 : 1;
+            }
+        CHECK_EQ(uncovered, 0);
+    }
 }
 
 DOJO_TEST(BrcStimLeavesEveryPoolByItsRadiusPlusFive)
