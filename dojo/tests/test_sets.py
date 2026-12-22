@@ -2,6 +2,7 @@
 `dungeon-gate` overlay. Each seed is its own plan (dungeon-clear seeds a launch `seedBase + launched`, so seed=s total=1
 is the registered plan's run s), which lets the runner check the owner, the hard cap and the world between runs."""
 
+import argparse
 import json
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, gates, sets
+from leeroy_dojo.realm import brc, cli, gates, sets
 from leeroy_dojo.realm.layout import LayoutError
 
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -361,6 +362,31 @@ class BrcTableTest(unittest.TestCase):
         got = sets.BRC.judge([], [], {}, (boot, boot), ids)
         self.assertEqual([g.name for g in got], [g.name for g in brc.judge([], [], {}, (boot, boot), ids)])
         self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
+
+
+class CliTest(unittest.TestCase):
+    @staticmethod
+    def parse(*argv):
+        parser = argparse.ArgumentParser()
+        cli.add_parser(parser.add_subparsers(dest="command"))
+        return parser.parse_args(["realm", "--layout", "L", "sets", *argv])
+
+    def test_sets_runs_resumes_or_judges_again_a_dungeon_s_table(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None)
+        left = dict(ok=False, out="o", gates=[], left={"A": 1}, paused=None)
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=done) as run, \
+                patch.object(sets, "rejudge", return_value=left) as rejudge:
+            self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--only", "S5", "--only", "A", "--resume", "D")),
+                             0)
+            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"))
+            self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
+            rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+
+    def test_unknown_dungeons_and_sets_are_refused_by_the_parser(self):
+        for argv in (("--dungeon", "nowhere"), ("--dungeon", "brc", "--only", "C"), ()):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                self.parse(*argv)
 
 
 if __name__ == "__main__":
