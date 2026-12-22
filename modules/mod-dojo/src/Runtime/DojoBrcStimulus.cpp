@@ -208,7 +208,7 @@ std::vector<S::Watcher> Watchers(WorldObject* centre, Player* player, std::set<O
 
 // Spots on rings about `from` that `from` can see, on ground, and with `walk` reaches along the navmesh in a
 // near-straight line.
-std::vector<S::Candidate> Candidates(Unit* from, std::initializer_list<float> radii, bool walk = true)
+std::vector<S::Candidate> Candidates(Unit* from, std::vector<float> const& radii, bool walk = true)
 {
     std::vector<S::Candidate> out;
     Map* map = from->GetMap();
@@ -772,14 +772,25 @@ struct Trial
     {
         Creature* beauty = BossCreature(map, Boss::Beauty);
         if (!beauty || !beauty->IsAlive()) { Fail("beauty_missing"); return; }
+        if (First())  // the watchers' reach crosses a grid line from her
+            for (S::Spot const& probe : S::GridProbes({ beauty->GetPositionX(), beauty->GetPositionY(),
+                                                        beauty->GetPositionZ() }, S::PuppyPreloadYards))
+                map->LoadGrid(probe.x, probe.y);
         std::list<Creature*> puppies;
         beauty->GetCreatureListWithEntryInGrid(puppies, L::NPC_LUCKY, 40.0f);
         auto const found = std::find_if(puppies.begin(), puppies.end(), [](Creature* c) { return c->IsAlive(); });
-        if (found == puppies.end()) { Fail("lucky_missing"); return; }
+        if (found == puppies.end())
+        {
+            if (S::LuckyLate(phaseMs))  // she summons them when she appears
+                Fail("lucky_missing");
+            return;
+        }
         Creature* puppy = *found;
         lucky = puppy->GetGUID();
-        std::vector<S::Candidate> const candidates = Candidates(puppy, { 20.0f, 25.0f, 30.0f });
-        watchers = Watchers(puppy, player, { lucky });
+        facts["lucky_wait_ms"] = phaseMs;
+        std::vector<S::Candidate> const candidates =
+            Candidates(puppy, std::vector<float>(S::PuppyRings.begin(), S::PuppyRings.end()));
+        watchers = Watchers(puppy, player, {});  // Lucky too: he wanders, and the spot must be quiet until his pull
         std::optional<std::size_t> const chosen = S::PullSpot(candidates, watchers);
         if (!chosen) { Fail("no_pull_spot"); return; }
         spot = candidates[*chosen].at;

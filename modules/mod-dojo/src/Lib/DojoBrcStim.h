@@ -75,7 +75,7 @@ std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, st
 // S4's account of a spot that was not quiet (pull_spot_not_quiet; PM, 2026-12-22): every creature engaged with the
 // fixture there, nearest first (equal distances by guid), as objects {entry, guid, distance, aggro, in_los, watcher}.
 // distance is centre to centre in three dimensions, as PullSpot measures; aggro its aggro range against the fixture;
-// in_los whether it sees him; watcher whether the spot was chosen against it. Lucky, the pull's target, is never one.
+// in_los whether it sees him; watcher whether the spot was chosen against it (Lucky is one, as are the others it saw).
 struct Engager
 {
     uint32_t entry = 0;

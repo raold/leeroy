@@ -114,14 +114,18 @@ nlohmann::json EngagedFacts(std::vector<Engager> engaged, std::vector<Watcher> c
     return out;
 }
 
-bool LuckyLate(uint32_t /*waitedMs*/)
+bool LuckyLate(uint32_t waitedMs)
 {
-    return false;
+    return waitedMs >= LuckyWaitMs;
 }
 
-std::vector<Spot> GridProbes(Spot /*centre*/, float /*radius*/)
+std::vector<Spot> GridProbes(Spot centre, float radius)
 {
-    return {};
+    return { centre,
+             { centre.x - radius, centre.y - radius, centre.z },
+             { centre.x - radius, centre.y + radius, centre.z },
+             { centre.x + radius, centre.y - radius, centre.z },
+             { centre.x + radius, centre.y + radius, centre.z } };
 }
 
 void PuppyWatch::Pulled(bool puppyEngaged)
