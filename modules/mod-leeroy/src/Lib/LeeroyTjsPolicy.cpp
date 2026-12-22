@@ -95,9 +95,9 @@ Variant PickVariant(std::uint32_t roll, std::uint32_t forced)
     return roll == 0 ? Variant::Suns : Variant::Trial;
 }
 
-std::uint32_t ToldVariant(Variant /*variant*/)
+std::uint32_t ToldVariant(Variant variant)
 {
-    return 0;
+    return static_cast<std::uint32_t>(variant == Variant::Suns ? ForcedVariant::Suns : ForcedVariant::Trial);
 }
 
 std::pair<float, float> Ahead(float x, float y, float o, float d)

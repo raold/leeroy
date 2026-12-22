@@ -68,6 +68,8 @@ enum DataId : uint32
     DATA_HYDRO_PHASE,
     // GetData: the courtyard kills so far (the saved count).
     DATA_COURTYARD_KILLS,
+    // GetData: the story Lorewalker told last, in TjsPolicy::ForcedVariant's numbers (0 before his first).
+    DATA_LOREWALKER_VARIANT,
     // GetGuidData only: the summons, which ObjectData must never hold.
     DATA_ZAO_GUID,
     DATA_YU_LON_GUID

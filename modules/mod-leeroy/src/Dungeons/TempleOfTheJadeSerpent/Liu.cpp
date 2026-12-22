@@ -21,12 +21,12 @@
 // Left out: the courtyard's trash and the twin dragons door (Trash.cpp); Liu's writes of her own state and the door's,
 // which BossAI and the instance's DoorData make (F-H); her line at the breath, a text group our data does not have.
 // Not pandaria's: the breath kills Liu itself, for the policy's killer, where pandaria had her cast Quiet Suicide;
-// Yu'lon's lethal hit is the beaten blow, which takes the fight's auras off the players, stops Liu's waves and then
-// puts out the Jade Fire (C6); two guards on Liu finish a breath that never kills (I16) or never comes (N-M7);
-// Yu'lon comes by a triggered cast and outlives Liu to fly off, and Liu's evade sends her away; no blow of the
-// players' kills Liu once Yu'lon is due; Liu keeps the Sha's hold through a wipe; the flight paths keep their first
-// point; with nobody alive to take her kill it waits for someone, checked each second, and once Yu'lon is beaten
-// nothing evades Liu (F-M).
+// Yu'lon's lethal hit, or her death by any other way, is the beaten blow, which takes the fight's auras off the
+// players, stops Liu's waves and then puts out the Jade Fire (C6, M1); two guards on Liu finish a breath that never
+// kills (I16) or never comes (N-M7); Yu'lon comes by a triggered cast and outlives Liu to fly off, and Liu's evade
+// sends her away; no blow of the players' kills Liu once Yu'lon is due; Liu keeps the Sha's hold through a wipe; the
+// flight paths keep their first point; with nobody alive to take her kill it waits for someone, checked each second,
+// a guard then saying so rather than start a second wait (M2), and once Yu'lon is beaten nothing evades Liu (F-M).
 
 #include "Boss.h"
 #include "CreatureScript.h"
@@ -44,7 +44,8 @@
 
 #include <array>
 #include <list>
-#include <string_view>
+#include <string>
+#include <utility>
 
 namespace Leeroy::Tjs
 {
@@ -118,6 +119,11 @@ enum Actions : int32
     ACTION_LIU_BEATEN = 2   // Liu: Yu'lon is beaten, and only the breath ends the fight now
 };
 
+enum LiuData : uint32
+{
+    LIU_KILL_WAITING = 0    // Liu: her kill is due and waits for a living player to take it
+};
+
 enum Phases : uint8
 {
     PHASE_SERPENT = 1,
@@ -168,6 +174,8 @@ void GiveLiuTheKill(Creature* liu)
     Player* killer = Killer(liu);
     if (!killer)
     {
+        if (liu->IsAIEnabled)
+            liu->AI()->SetData(LIU_KILL_WAITING, 1);
         liu->m_Events.AddEventAtOffset([liu] { GiveLiuTheKill(liu); }, 1s);
         return;
     }
@@ -177,12 +185,20 @@ void GiveLiuTheKill(Creature* liu)
     Unit::Kill(killer, liu);
 }
 
-void GuardTheBreath(Creature* liu, Milliseconds delay, std::string_view reason)
+// M3: the reason is the guard's own copy, whatever its caller passed. M2: a kill already waiting for a living player
+// keeps its own retries; the guard only says so.
+void GuardTheBreath(Creature* liu, Milliseconds delay, std::string reason)
 {
-    liu->m_Events.AddEventAtOffset([liu, reason]
+    liu->m_Events.AddEventAtOffset([liu, reason = std::move(reason)]
     {
         if (!liu->IsAlive())
             return;
+
+        if (liu->IsAIEnabled && liu->AI()->GetData(LIU_KILL_WAITING))
+        {
+            Note(liu->GetInstanceScript(), DATA_LIU, "breath_retry", "no_killer");
+            return;
+        }
 
         Note(liu->GetInstanceScript(), DATA_LIU, "breath_retry", reason);
         GiveLiuTheKill(liu);
@@ -206,6 +222,7 @@ struct boss_liu_flameheart : public JadeBossAI
     {
         _Reset();
         beaten = false;
+        killWaiting = false;
         phase = PHASE_SERPENT;
         SetInvincibility(false);
         me->SetReactState(REACT_AGGRESSIVE);
@@ -251,6 +268,17 @@ struct boss_liu_flameheart : public JadeBossAI
         // A wave still crossing the room would lay Jade Fire after Yu'lon's sweep.
         beaten = true;
         summons.DespawnEntry(NPC_DRAGON_WAVE);
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        return (type == LIU_KILL_WAITING && killWaiting) ? 1 : 0;
+    }
+
+    void SetData(uint32 type, uint32 value) override
+    {
+        if (type == LIU_KILL_WAITING)
+            killWaiting = value != 0;
     }
 
     // A wipe. Once Yu'lon is beaten nothing resets Liu: her death still has to come and give the kill (F-M).
@@ -364,6 +392,7 @@ struct boss_liu_flameheart : public JadeBossAI
 
     uint8 phase = PHASE_SERPENT;
     bool beaten = false;
+    bool killWaiting = false;
 };
 
 struct boss_yu_lon_tjs : public ScriptedAI
@@ -385,6 +414,13 @@ struct boss_yu_lon_tjs : public ScriptedAI
             return;
 
         damage = 0;
+        if (!beaten)
+            Beaten();
+    }
+
+    // M1: a kill outside DamageTaken (a game master's .die runs Unit::Kill) is the beaten blow too.
+    void JustDied(Unit* /*killer*/) override
+    {
         if (!beaten)
             Beaten();
     }
@@ -445,6 +481,13 @@ struct boss_yu_lon_tjs : public ScriptedAI
         if (!liu)
         {
             events.ScheduleEvent(EVENT_LEAVE, 2s);
+            return;
+        }
+
+        // M1: dead, she can't fly to breathe, so Liu's guard gives the kill a second later.
+        if (!me->IsAlive())
+        {
+            GuardTheBreath(liu, 1s, "no_breath");
             return;
         }
 

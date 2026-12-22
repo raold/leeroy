@@ -21,7 +21,8 @@
 // Left out: the challenge mode and its scenario. Not pandaria's: every door is DoorData (F-H), the save is the core's
 // with the courtyard count and Liu's summoning (F-H), Liu comes back after a restart, Lorewalker's story is his boss
 // state, a wipe clears both of its stories (I12), the instance corrupts Zao (I14), and Lorewalker's credit comes from
-// the map with him as its source (F-C), and the Scroll comes back after a restart before the story (F-K).
+// the map with him as its source (F-C), and the Scroll comes back after a restart before the story (F-K) and after a
+// wipe, by its spawn id once its corpse has decayed (C1).
 
 #include "TempleOfTheJadeSerpent.h"
 #include "Boss.h"
@@ -191,13 +192,14 @@ struct instance_temple_of_the_jade_serpent : public JadeInstance
                 break;
             case NPC_SCROLL:
                 scrollGUID = creature->GetGUID();
+                scrollSpawnId = creature->GetSpawnId();
                 // F-K: only its death starts the story, and a restart brings it back dead with its 2 h respawn.
                 if (ScrollComesBack(creature->isDead(), GetBossState(DATA_LOREWALKER)))
                     scheduler.Schedule(1s, [this](TaskContext)
                     {
                         Creature* scroll = instance->GetCreature(scrollGUID);
-                        if (scroll && ScrollComesBack(scroll->isDead(), GetBossState(DATA_LOREWALKER)))
-                            scroll->Respawn();
+                        if (ScrollComesBack(!scroll || scroll->isDead(), GetBossState(DATA_LOREWALKER)))
+                            BringBackScroll(scroll);
                     });
                 break;
             case NPC_WISE_DRAGON:
@@ -401,6 +403,8 @@ struct instance_temple_of_the_jade_serpent : public JadeInstance
         {
             case DATA_LOREWALKER_FORCED_VARIANT:
                 return forcedVariant;
+            case DATA_LOREWALKER_VARIANT:
+                return toldVariant;
             case DATA_TRIAL:
                 return trialDefeated;
             case DATA_SUN_STATE:
@@ -517,6 +521,21 @@ private:
         }
     }
 
+    // C1: the Scroll comes back whether or not its dead object still exists. In compatibility mode its corpse stays an
+    // object and Respawn() is the only way back. Under dynamic respawn (this realm: Respawn.ForceCompatibilityMode = 0,
+    // TJS's spawns in the default group) the corpse's decay, about 150 s after the death, destroys the object, and the
+    // map brings the spawn back by its id within 5 s; its creation then sets scrollGUID again. A living one stays.
+    void BringBackScroll(Creature* scroll)
+    {
+        if (!scroll)
+        {
+            if (scrollSpawnId)
+                instance->ForceCreatureRespawn(scrollSpawnId);
+        }
+        else if (scroll->isDead())
+            scroll->Respawn();
+    }
+
     // The Scroll's death: Lorewalker tells one of his two stories, and the library's corrupted creatures give up their
     // sha to it.
     void BeginLorewalker(Unit* scroll)
@@ -525,6 +544,7 @@ private:
             return;
 
         Variant const variant = PickVariant(urand(0, 1), forcedVariant);
+        toldVariant = ToldVariant(variant);
         SetBossState(DATA_LOREWALKER, IN_PROGRESS);
 
         if (Creature* lorewalker = instance->GetCreature(lorewalkerGUID))
@@ -664,8 +684,7 @@ private:
         if (Creature* osong = instance->GetCreature(osongGUID))
             osong->DespawnOrUnsummon(1500ms);
 
-        if (Creature* scroll = instance->GetCreature(scrollGUID))
-            scroll->Respawn();
+        BringBackScroll(instance->GetCreature(scrollGUID));
 
         for (ObjectGuid const& guid : suns)
         {
@@ -731,6 +750,7 @@ private:
     ObjectGuid zaoGUID;
     ObjectGuid osongGUID;
     ObjectGuid scrollGUID;
+    ObjectGuid::LowType scrollSpawnId = 0;
     ObjectGuid perilGUID;
     ObjectGuid strifeGUID;
     ObjectGuid liuGUID;
@@ -742,6 +762,8 @@ private:
     std::vector<ObjectGuid> sunTriggers;
     std::vector<ObjectGuid> shaSummoned;
     uint32 forcedVariant = 0;
+    // M6: the story told last (TjsPolicy::ToldVariant), kept through a wipe; 0 before the first.
+    uint32 toldVariant = 0;
     uint32 sunsDefeated = 0;
     uint32 trialDefeated = 0;
     uint32 washTicks = 0;

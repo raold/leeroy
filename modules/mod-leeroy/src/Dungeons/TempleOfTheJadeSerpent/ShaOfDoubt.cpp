@@ -24,7 +24,8 @@
 // Not pandaria's: Touch of Nothingness goes on one member through AddAura (F-J); the figments come from a triggered
 // cast, one for each living member (M15), and take their role from their member's spec; a figment holds its member
 // in place of Draw Doubt's fixate and kills itself once it releases its doubt (I4); the end of Bounds of Reality is
-// logged with its cause (I3); the fight's auras come off the players at the Sha's death and evade (C6).
+// logged with its cause (I3), and a figment counts only for the Bounds that made it (M4); the fight's auras come off
+// the players at the Sha's death and evade (C6).
 
 #include "Boss.h"
 #include "CreatureScript.h"
@@ -85,9 +86,11 @@ enum FigmentEvents : uint32
     EVENT_FIGMENT_SPELL = 10
 };
 
-enum Actions : int32
+// M4: a figment asks the Sha for the number of the Bounds that made it, and tells him its death with that number.
+enum ShaData : uint32
 {
-    ACTION_FIGMENT_DIE = 0
+    BOUNDS_GENERATION = 0,
+    FIGMENT_DIED = 1
 };
 
 enum Texts : uint8
@@ -241,10 +244,16 @@ struct boss_sha_of_doubt : public JadeBossAI
         events.ScheduleEvent(EVENT_BOUNDS_OF_REALITY, 8s, 12s);
     }
 
-    // A figment died: once every figment of this Bounds of Reality is dead, the Sha comes back into reality.
-    void DoAction(int32 action) override
+    uint32 GetData(uint32 type) const override
     {
-        if (action != ACTION_FIGMENT_DIE || !boundsUp)
+        return type == BOUNDS_GENERATION ? bounds : 0;
+    }
+
+    // A figment died: once every figment of this Bounds of Reality is dead, the Sha comes back into reality. One left
+    // from an earlier Bounds counts for nothing (M4).
+    void SetData(uint32 type, uint32 generation) override
+    {
+        if (type != FIGMENT_DIED || !boundsUp || generation != bounds)
             return;
 
         if (++figmentsDead < figmentsMade)
@@ -351,6 +360,7 @@ private:
         Talk(TALK_FIGMENT);
         me->CastSpell(me, SPELL_BOUNDS_OF_REALITY, true);
         boundsUp = me->HasAura(SPELL_BOUNDS_OF_REALITY);
+        ++bounds;
         figmentsDead = 0;
 
         std::vector<Player*> const members = Members(me->GetMap());
@@ -396,6 +406,8 @@ private:
 
     uint32 figmentsMade = 0;
     uint32 figmentsDead = 0;
+    // M4: the current Bounds' number, never reset, so no figment of an earlier pull's Bounds shares it.
+    uint32 bounds = 0;
     bool boundsUp = false;
 };
 
@@ -411,6 +423,10 @@ struct npc_figment_of_doubt : public ScriptedAI
     {
         me->CastSpell(me, SPELL_SHADOWFORM, true);
         me->CastSpell(me, SPELL_GROW, true);
+
+        Creature* sha = instance ? ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_SHA_OF_DOUBT)) : nullptr;
+        if (sha && sha->IsAIEnabled)
+            bounds = sha->AI()->GetData(BOUNDS_GENERATION);
 
         Player* member = summoner ? summoner->ToPlayer() : nullptr;
         if (!member)
@@ -447,7 +463,7 @@ struct npc_figment_of_doubt : public ScriptedAI
 
         if (Creature* sha = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_SHA_OF_DOUBT)))
             if (sha->IsAIEnabled)
-                sha->AI()->DoAction(ACTION_FIGMENT_DIE);
+                sha->AI()->SetData(FIGMENT_DIED, bounds);
     }
 
     void UpdateAI(uint32 diff) override
@@ -512,6 +528,8 @@ private:
     InstanceScript* const instance;
     ObjectGuid memberGUID;
     FigmentRole role = FigmentRole::None;
+    // M4: the number of the Bounds that made it.
+    uint32 bounds = 0;
 };
 
 // Release Doubt: its damage only on players, its heal only on the Sha. Both effects are area targets with no
