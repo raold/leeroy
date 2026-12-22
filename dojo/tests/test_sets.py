@@ -1,0 +1,350 @@
+"""`realm sets`: a dungeon gate's sets (A, B and S5) as one-run `.dc test plan`s on a stopped dojo realm under the
+`dungeon-gate` overlay. Each seed is its own plan (dungeon-clear seeds a launch `seedBase + launched`, so seed=s total=1
+is the registered plan's run s), which lets the runner check the owner, the hard cap and the world between runs."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from leeroy_dojo.realm import brc, gates, sets
+from leeroy_dojo.realm.layout import LayoutError
+
+READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
+SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
+SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+        self.on_sleep = lambda: None
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.on_sleep()
+
+    def strftime(self, fmt, *args):
+        return "20261222_120000"
+
+
+class FakeDc:
+    """dungeon-clear over RA: each one-run plan writes its span to Server.log and its record to dc_testruns.jsonl
+    after `polls` status polls; seeds in `crash` kill the world instead, and seeds in `hang` never end."""
+
+    def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
+        self.test, self.polls = test, polls
+        self.crash, self.hang = set(crash), set(hang)
+        self.pending = pending  # replies of "driver logging in" before the first start
+        self.sent, self.plans, self.instance = [], {}, 100
+
+    def command(self, text):
+        self.sent.append(text)
+        if text.startswith(".dc test plan start "):
+            if self.pending:
+                self.pending -= 1
+                return "Test plan not started: the test driver is logging in"
+            fields = dict(w.split("=") for w in text.split()[5:])
+            plan = f"tp-{len(self.plans) + 1}"
+            self.instance += 1
+            self.plans[plan] = dict(seed=int(fields["seed"]), level=int(fields["level"]), polls=0,
+                                    instance=self.instance, done=False)
+            self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
+            return f"Test plan started: {plan} brc total=1 concurrent=1 gear=ilvl{fields['ilvl']} seedBase={fields['seed']}"
+        if text.startswith(".dc test plan stop "):
+            plan = text.split()[-1]
+            self.finish(plan, stopped=True)
+            return f"stopping {plan}"
+        return ""
+
+    def tick(self):
+        """One status poll's worth of progress for the plan in flight."""
+        for plan, p in self.plans.items():
+            if p["done"]:
+                continue
+            p["polls"] += 1
+            if p["seed"] in self.crash and p["polls"] >= 1:
+                self.test.running = False
+                p["done"] = True
+            elif p["seed"] not in self.hang and p["polls"] >= self.polls:
+                self.finish(plan)
+
+    def finish(self, plan, stopped=False):
+        p = self.plans[plan]
+        if p["done"]:
+            return
+        p["done"] = True
+        i = p["instance"]
+        self.test.log("Server.log", f"dojo_brc_pool instance={i} pool=900", f"brc_encounter seed={p['seed']}",
+                      f"dojo_brc_mech instance={i}")
+        record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], compSeed=p["seed"],
+                      bossesKilled=0 if stopped else 5, durationS=60, deaths=[])
+        with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+
+class SetsTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        for name in ("build", "data/sql", "data/runs", "logs", "runtime", "configs/modules"):
+            (root / name).mkdir(parents=True)
+        self.root, self.runtime, self.logs = root, root / "runtime", root / "logs"
+        (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
+        for slug in ("test-dungeon", "test-dungeon-creatures"):
+            (root / "data/sql" / f"{slug}.sql").write_text(SQL, encoding="utf-8")
+        self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
+                                      logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
+                                      server=SimpleNamespace(root_cnf="x"), schemas={})
+        self.judged = []
+        self.table = sets.Sets(key="brc", label="Test", overlay="dungeon-gate", specs=SPECS,
+                               tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("test-dungeon", "test-dungeon-creatures"),
+                               stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge)
+        self.running = False
+        self.dc = FakeDc(self)
+        self.calls = []
+        self.live = []  # the live realm's answers, in order; None (empty) once they run out
+        self.pool = {c: 3 for c in sets.CLASSES}
+        self.clock = Clock()
+        self.clock.on_sleep = lambda: self.dc.tick()
+        patches = dict(
+            running=patch.object(sets.world, "running", side_effect=lambda _: self.running),
+            preflight=patch.object(sets.world, "preflight", return_value={"ok": True}),
+            identity=patch.object(sets.mysql, "verify_identity"),
+            client=patch.object(sets.mysql, "Client"),
+            prov=patch.object(sets.raids, "provenance", return_value=dict(source="abc")),
+            logs=patch.object(sets.offline, "retain_runtime_logs", side_effect=self.keep_logs),
+            presence=patch.object(sets.presence, "owner_offline", side_effect=self.presence),
+            start=patch.object(sets.world, "start", side_effect=self.start),
+            stop=patch.object(sets.world, "stop", side_effect=self.stop),
+            ra=patch.object(sets.world, "ra", side_effect=self.ra),
+            pool=patch.object(sets, "pool_counts", side_effect=lambda layout: dict(self.pool)),
+            loaded=patch.object(sets, "missing_rows", return_value={}),
+            time=patch.object(sets, "time", self.clock))
+        for p in patches.values():
+            p.start()
+        self.addCleanup(patch.stopall)
+
+    def log(self, name, *lines):
+        with (self.logs / name).open("a", encoding="utf-8") as f:
+            f.writelines(line + "\n" for line in lines)
+
+    def xp_lines(self, runs, cap):
+        return [f"xp runs={len(runs)} cap={cap}"], ""
+
+    def judge(self, a, b, stimuli, boots, load_ids):
+        self.judged.append(dict(a=a, b=b, stimuli=stimuli, boots=boots, ids=load_ids))
+        return [gates.Gate("G1", "pass", "x")]
+
+    def start(self, layout, log=print):
+        self.calls.append(("start",))
+        self.running = True
+        for name in ("Server.log", "Errors.log", "DungeonClear.log"):
+            (self.logs / name).write_text("", encoding="utf-8")
+        self.log("Server.log", "Using configuration file worldserver.conf", READY)
+        self.log("Errors.log", "Table `creature` has creature (GUID: 7) with wrong map")
+
+    def stop(self, layout, log=print):
+        self.calls.append(("stop",))
+        self.running = False
+
+    def presence(self, layout, log=print, label="A/B"):
+        self.calls.append(("presence", self.running))
+        return self.live.pop(0) if self.live else None
+
+    def keep_logs(self, layout, out, started_at):
+        self.calls.append(("logs", Path(out).name))
+        kept = {}
+        for name in ("Server.log", "DungeonClear.log"):
+            if (self.logs / name).exists():
+                (Path(out) / name).write_bytes((self.logs / name).read_bytes())
+                kept[name] = "sha"
+        return kept
+
+    def ra(self, layout):
+        dc = self.dc
+
+        class Ctx:
+            def __enter__(self_inner):
+                return dc
+
+            def __exit__(self_inner, *exc):
+                return False
+        return Ctx()
+
+    def run_sets(self, **kw):
+        report = sets.run(self.layout, self.table, log=lambda _: None, **kw)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["ok"], report["ok"])
+        return report
+
+    def starts(self):
+        return [t for t in self.dc.sent if t.startswith(".dc test plan start ")]
+
+    def test_runs_every_seed_as_its_own_one_run_plan_in_order(self):
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.starts(), [
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1",
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=2",
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=3",
+            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=11",
+            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=12",
+            ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 seed=16"])
+        self.assertEqual([c[0] for c in self.calls], ["presence", "start"] + ["presence"] * 6 + ["stop", "logs"])
+
+    def test_the_judge_gets_each_set_s_runs_with_their_own_lines_and_the_boot_up_to_the_first_run(self):
+        self.run_sets()
+        [j] = self.judged
+        self.assertEqual([r.record["compSeed"] for r in j["a"]], [1, 2, 3])
+        self.assertEqual([r.record["compSeed"] for r in j["b"]], [11, 12])
+        self.assertEqual(j["a"][1].lines, ["dojo_brc_pool instance=102 pool=900", "brc_encounter seed=2",
+                                           "dojo_brc_mech instance=102"])
+        self.assertEqual(j["stimuli"]["xp"], ["xp runs=1 cap=90"])
+        [boot] = j["boots"]
+        self.assertEqual(boot.lines, ("Using configuration file worldserver.conf", READY))
+        self.assertEqual(boot.errors, ("Table `creature` has creature (GUID: 7) with wrong map",))
+        self.assertEqual(j["ids"].guids, frozenset({1645001}))
+
+    def test_a_start_refused_while_the_driver_logs_in_is_asked_again(self):
+        self.dc.pending = 2
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(len(self.starts()), 8)
+
+    def test_a_run_past_the_hard_cap_is_stopped_and_marked_manual(self):
+        self.dc.hang = {2}
+        self.run_sets()
+        self.assertIn(".dc test plan stop tp-2", self.dc.sent)
+        [j] = self.judged
+        self.assertEqual([r.manual for r in j["a"]], [False, True, False])
+        self.assertGreaterEqual(self.clock.now - 1000.0, sets.HARD_CAP_S)
+
+    def test_a_crash_fails_its_run_and_the_next_boot_resumes_at_the_next_seed(self):
+        self.dc.crash = {2}
+        report = self.run_sets()
+        self.assertEqual([t.split()[-1] for t in self.starts()],
+                         ["seed=1", "seed=2", "seed=3", "seed=11", "seed=12", "seed=16"])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+        [j] = self.judged
+        self.assertEqual([(r.crashed, r.record is None) for r in j["a"]], [(False, False), (True, True), (False, False)])
+        self.assertEqual(len(j["boots"]), 2)
+        self.assertEqual(report["crashed"], 1)
+
+    def test_the_owner_coming_online_between_runs_pauses_and_a_resume_runs_only_what_is_left(self):
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["paused"], "owner online")
+        self.assertEqual(len(self.starts()), 2)
+        self.assertFalse(self.running)
+        self.assertEqual(self.judged, [])
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertTrue(report["ok"], report)
+        self.assertEqual([t.split()[-1] for t in self.starts()][2:],
+                         ["seed=3", "seed=11", "seed=12", "seed=16"])
+        [j] = self.judged
+        self.assertEqual([r.record["compSeed"] for r in j["a"]], [1, 2, 3])
+        self.assertEqual(len(j["boots"]), 2)
+
+    def test_a_resume_under_another_build_is_refused(self):
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        with patch.object(sets.raids, "provenance", return_value=dict(source="other")):
+            with self.assertRaises(LayoutError):
+                sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
+
+    def test_a_short_add_class_pool_stops_before_any_plan(self):
+        self.pool[5] = 1
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertIn("class 5: 1", report["error"])
+        self.assertEqual(self.starts(), [])
+        self.assertFalse(self.running)
+
+    def test_refused_before_any_change(self):
+        cases = (("rules_overlay", "brc-foundation-stim"), ("rules_overlay", None))
+        for attr, value in cases:
+            with self.subTest(**{attr: value}):
+                setattr(self.layout, attr, value)
+                with self.assertRaises(LayoutError):
+                    sets.run(self.layout, self.table, log=lambda _: None)
+                self.layout.rules_overlay = "dungeon-gate"
+        for text in ("Leeroy.Enable = 1\n", ""):
+            with self.subTest(leeroy=text):
+                (self.root / "configs/modules/mod_leeroy.conf").write_text(text, encoding="utf-8")
+                with self.assertRaises(LayoutError):
+                    sets.run(self.layout, self.table, log=lambda _: None)
+        (self.root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        (self.root / "data/sql/test-dungeon-creatures.sql").unlink()
+        with self.assertRaises(LayoutError):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual(self.calls, [])
+
+    def test_rows_missing_from_the_dojo_world_are_refused(self):
+        with patch.object(sets, "missing_rows", return_value={"guids": 3}):
+            with self.assertRaises(LayoutError):
+                sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual([c for c in self.calls if c[0] == "start"], [])
+
+    def test_stimuli_come_from_the_newest_stim_report_of_the_same_build(self):
+        runs = self.root / "data/runs"
+        for stamp, source, name in (("20261222_090000", "abc", "old"), ("20261222_100000", "abc", "new"),
+                                    ("20261222_110000", "other", "foreign")):
+            d = runs / f"{stamp}-brc-stim-{name}"
+            d.mkdir()
+            stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
+            (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=dict(source=source),
+                                                           stimuli=stimuli)), encoding="utf-8")
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(j["stimuli"]["wipe"], ["wipe from new"])
+        self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-new")
+
+    def test_without_a_stim_report_of_the_same_build_the_stimuli_are_left_out_with_the_reason(self):
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual(set(j["stimuli"]), {"xp"})
+        self.assertIn("no dojo-brc-stim report", report["stimuli_report"])
+
+    def test_the_report_carries_ids_and_counts_not_log_text(self):
+        report = self.run_sets()
+        text = (Path(report["out"]) / "report.json").read_text(encoding="utf-8")
+        self.assertNotIn("brc_encounter", text)
+        self.assertNotIn("wrong map", text)
+        self.assertEqual(report["sql"], {f"{s}.sql": sets.ids.fingerprints(
+            (self.root / "data/sql" / f"{s}.sql",))[f"{s}.sql"] for s in self.table.slugs})
+        self.assertEqual(report["no_lines"], {})
+
+
+class BrcTableTest(unittest.TestCase):
+    def test_brc_s_table_is_the_registered_sets(self):
+        t = sets.BRC
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
+                         [("A", 82, 245, 1, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
+        self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.stim_kind),
+                         ("brc", "dungeon-gate", ("dojo_brc_pool", "dojo_brc_mech"),
+                          ("blackrock-caverns", "blackrock-caverns-creatures"), "dojo-brc-stim"))
+        self.assertIs(t.xp_lines, brc.xp_lines)
+
+    def test_brc_s_judge_is_brc_judge_over_every_boot(self):
+        boot = brc.Boot(lines=(READY,), errors=())
+        ids = brc.LoadIds(entries=frozenset(range(39650, 39683)), guids=frozenset(range(1645001, 1645212)),
+                          spells=frozenset(range(76400, 76503)), scripts=frozenset({"boss_romogg"}))
+        got = sets.BRC.judge([], [], {}, (boot, boot), ids)
+        self.assertEqual([g.name for g in got], [g.name for g in brc.judge([], [], {}, (boot, boot), ids)])
+        self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
+
+
+if __name__ == "__main__":
+    unittest.main()
