@@ -9,6 +9,9 @@
 
 #include "DojoBrc.h"
 
+#include <nlohmann/json.hpp>
+
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -63,10 +66,41 @@ struct Watcher
 {
     Spot at;
     float aggro = 0.0f;  // its aggro range against the fixture
+    uint64_t guid = 0;   // its guid's counter, so a spot that was not quiet can say whether it was counted
 };
 inline constexpr float PullMargin = 8.0f;
 std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, std::vector<Watcher> const& watchers,
                                     float margin = PullMargin);
+
+// S4's account of a spot that was not quiet (pull_spot_not_quiet; PM, 2026-12-22): every creature engaged with the
+// fixture there, nearest first (equal distances by guid), as objects {entry, guid, distance, aggro, in_los, watcher}.
+// distance is centre to centre in three dimensions, as PullSpot measures; aggro its aggro range against the fixture;
+// in_los whether it sees him; watcher whether the spot was chosen against it (Lucky is one, as are the others it saw).
+struct Engager
+{
+    uint32_t entry = 0;
+    uint64_t guid = 0;  // the guid's counter
+    float distance = 0.0f;
+    float aggro = 0.0f;
+    bool inLos = false;
+};
+nlohmann::json EngagedFacts(std::vector<Engager> engaged, std::vector<Watcher> const& watchers);
+
+// S4's spot, as the first two real runs (2026-12-22) taught it:
+// - Beauty summons her puppies when she appears, so the spot waits for a living Lucky within 40 yd of her and ends
+//   lucky_missing only once LuckyWaitMs has passed.
+// - Lucky is a watcher too: he wanders 5 yd about his post, and the fixture must stand quiet until his pull. With his
+//   aggro range and the margin the near rings are not clear, so the rings reach 40 yd.
+// - The grids about Beauty are loaded first, out to PuppyPreloadYards (Lucky within 40 yd of her, the watchers 80 yd
+//   about him): she stands about 50 yd from a grid line.
+inline constexpr uint32_t LuckyWaitMs = 10000;
+bool LuckyLate(uint32_t waitedMs);
+inline constexpr std::array<float, 5> PuppyRings = { 20.0f, 25.0f, 30.0f, 35.0f, 40.0f };
+inline constexpr float PuppyPreloadYards = 120.0f;
+inline constexpr float GridYards = 533.3333f;  // a map grid's side (SIZE_OF_GRIDS)
+// Points that between them lie in every grid a square of half-side `radius` about `centre` touches: its centre and its
+// corners. Holds while the square is narrower than a grid.
+std::vector<Spot> GridProbes(Spot centre, float radius);
 
 // S3: after the kill the fixture leaves every pool a creature's persistent area aura left (Beauty's puppies' Lava
 // Drool), so G9 counts what the kill left on a player standing in no live hazard (DojoDungeon.h's ExitSpot).

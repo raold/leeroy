@@ -201,13 +201,14 @@ std::vector<S::Watcher> Watchers(WorldObject* centre, Player* player, std::set<O
     std::vector<S::Watcher> out;
     for (Creature* c : around)
         if (c->IsAlive() && !skip.count(c->GetGUID()) && c->IsHostileTo(player))
-            out.push_back({ { c->GetPositionX(), c->GetPositionY(), c->GetPositionZ() }, c->GetAggroRange(player) });
+            out.push_back({ { c->GetPositionX(), c->GetPositionY(), c->GetPositionZ() }, c->GetAggroRange(player),
+                            c->GetGUID().GetCounter() });
     return out;
 }
 
 // Spots on rings about `from` that `from` can see, on ground, and with `walk` reaches along the navmesh in a
 // near-straight line.
-std::vector<S::Candidate> Candidates(Unit* from, std::initializer_list<float> radii, bool walk = true)
+std::vector<S::Candidate> Candidates(Unit* from, std::vector<float> const& radii, bool walk = true)
 {
     std::vector<S::Candidate> out;
     Map* map = from->GetMap();
@@ -289,6 +290,7 @@ struct Trial
     S::Spot spot{};
     ObjectGuid lucky;
     uint32 pull = 0;
+    std::vector<S::Watcher> watchers;  // the spot was chosen against these
 
     Player* Human() const { return Dojo::HumanFixture(start.token); }
     // The first tick of a phase, once.
@@ -339,6 +341,7 @@ struct Trial
         clock = S::QuickKill();
         watch = S::PuppyWatch();
         lucky.Clear();
+        watchers.clear();
         active = true;
         Phase("login");
         return "started";
@@ -769,14 +772,26 @@ struct Trial
     {
         Creature* beauty = BossCreature(map, Boss::Beauty);
         if (!beauty || !beauty->IsAlive()) { Fail("beauty_missing"); return; }
+        if (First())  // the watchers' reach crosses a grid line from her
+            for (S::Spot const& probe : S::GridProbes({ beauty->GetPositionX(), beauty->GetPositionY(),
+                                                        beauty->GetPositionZ() }, S::PuppyPreloadYards))
+                map->LoadGrid(probe.x, probe.y);
         std::list<Creature*> puppies;
         beauty->GetCreatureListWithEntryInGrid(puppies, L::NPC_LUCKY, 40.0f);
         auto const found = std::find_if(puppies.begin(), puppies.end(), [](Creature* c) { return c->IsAlive(); });
-        if (found == puppies.end()) { Fail("lucky_missing"); return; }
+        if (found == puppies.end())
+        {
+            if (S::LuckyLate(phaseMs))  // she summons them when she appears
+                Fail("lucky_missing");
+            return;
+        }
         Creature* puppy = *found;
         lucky = puppy->GetGUID();
-        std::vector<S::Candidate> const candidates = Candidates(puppy, { 20.0f, 25.0f, 30.0f });
-        std::optional<std::size_t> const chosen = S::PullSpot(candidates, Watchers(puppy, player, { lucky }));
+        facts["lucky_wait_ms"] = phaseMs;
+        std::vector<S::Candidate> const candidates =
+            Candidates(puppy, std::vector<float>(S::PuppyRings.begin(), S::PuppyRings.end()));
+        watchers = Watchers(puppy, player, {});  // Lucky too: he wanders, and the spot must be quiet until his pull
+        std::optional<std::size_t> const chosen = S::PullSpot(candidates, watchers);
         if (!chosen) { Fail("no_pull_spot"); return; }
         spot = candidates[*chosen].at;
         facts["spot_from_lucky"] = puppy->GetDistance(spot.x, spot.y, spot.z);
@@ -785,9 +800,23 @@ struct Trial
         Phase("quiet");
     }
 
+    // pull_spot_not_quiet's account: every creature engaged with the fixture, and whether the spot counted it.
+    void RecordEngaged(Player* player)
+    {
+        CombatManager const& combat = player->GetCombatManager();
+        std::vector<S::Engager> engaged;
+        for (auto const& entry : combat.GetPvECombatRefs())
+            if (Unit* other = entry.second->GetOther(player))
+                if (Creature* c = other->ToCreature())
+                    engaged.push_back({ c->GetEntry(), c->GetGUID().GetCounter(), player->GetExactDist(c),
+                                        c->GetAggroRange(player), c->IsWithinLOSInMap(player) });
+        facts["engaged"] = S::EngagedFacts(std::move(engaged), watchers);
+        facts["engaged_refs"] = combat.GetPvECombatRefs().size() + combat.GetPvPCombatRefs().size();
+    }
+
     void Quiet(Player* player, Map* map)
     {
-        if (pull == 0 && player->IsInCombat()) { Fail("pull_spot_not_quiet"); return; }
+        if (pull == 0 && player->IsInCombat()) { RecordEngaged(player); Fail("pull_spot_not_quiet"); return; }
         if (pull > 0)
             watch.SawBeauty(BeautyIn(map));
         if (phaseMs >= QuietMs)

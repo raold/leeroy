@@ -1452,15 +1452,30 @@ calls, and its native tests pin them.
   kill the line counts each of that boss's auras each player in the instance still has; a 76628 still on him then is
   a stuck aura. `pool_alive_at_count` and `in_pool_at_count` say whether a pool still stood then and whether he was in
   one, reported, not judged. `boss_state_after` is the instance's encounter state then.
-- **S4 puppy.** Lucky is pulled to a spot 20-30 yd away that the fixture can reach and nothing else would see
-  (`spot_from_lucky`, `spot_from_beauty`); the first pull ends with the fixture killed, Lucky goes home, the fixture
+- **S4 puppy.** Lucky is pulled to a spot 20-40 yd away that the fixture can reach and that no hostile, Lucky
+  included, would see (`spot_from_lucky`, `spot_from_beauty`). Registered 2026-12-22, before the next run, after the
+  first two real runs faulted in S4 (`pull_spot_not_quiet`, then `lucky_missing`):
+  - Beauty summons her puppies when she appears, so the spot waits up to 10 s (`LuckyWaitMs`) for a living Lucky
+    within 40 yd of her (`lucky_wait_ms`) and ends `lucky_missing` only after it;
+  - the grids about her are loaded first, out to 120 yd (Lucky 40 yd from her, the watchers 80 yd about him), since
+    she stands about 50 yd from a grid line;
+  - Lucky is a watcher: he wanders 5 yd about his post, and his aggro range plus the 8 yd margin keeps the fixture
+    quiet until the pull, which is why the rings reach 40 yd.
+
+  The first pull ends with the fixture killed, Lucky goes home, the fixture
   is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line
   counts the pulls Lucky answered (`pull1_answered`, `pull2_answered`), and is written only when he answered both: an
   unanswered pull ends `puppy_pull1_unanswered` or `puppy_pull2_unanswered`, and Lucky not home, out of his fight and
   done evading, within 20 s of the wipe ends `lucky_not_home`, so a second pull never counts the first fight still
   going. Each pull is Lucky's own `AI()->AttackStart` on the fixture rather than the approved `EngageWithTarget`: for a
   creature it engages through `EngageWithTarget` too, and adds only `CallAssistance`, which the puppies'
-  `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same.
+  `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same. A fixture already in combat at the
+  spot before the first pull ends `pull_spot_not_quiet`, and its facts say why (2026-12-22, after the first real run
+  ended there):
+  - `engaged` lists every creature in his combat references, nearest first, each as `entry`, `guid`, `distance`
+    (centre to centre in 3D, as the spot's check measures), `aggro` (its aggro range against him), `in_los` and
+    `watcher` (whether the spot was chosen against it);
+  - `engaged_refs` counts every combat reference, so a combat flag with nobody listed shows as such.
 
 ### Throne of the Tides gate: the judge
 

@@ -94,6 +94,40 @@ std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, st
     return std::nullopt;
 }
 
+nlohmann::json EngagedFacts(std::vector<Engager> engaged, std::vector<Watcher> const& watchers)
+{
+    std::sort(engaged.begin(), engaged.end(), [](Engager const& a, Engager const& b) {
+        if (a.distance < b.distance)
+            return true;
+        if (b.distance < a.distance)
+            return false;
+        return a.guid < b.guid;
+    });
+    nlohmann::json out = nlohmann::json::array();
+    for (Engager const& e : engaged)
+    {
+        bool const watcher = std::any_of(watchers.begin(), watchers.end(),
+                                         [&](Watcher const& w) { return w.guid != 0 && w.guid == e.guid; });
+        out.push_back(nlohmann::json{ { "entry", e.entry }, { "guid", e.guid }, { "distance", e.distance },
+                                      { "aggro", e.aggro }, { "in_los", e.inLos }, { "watcher", watcher } });
+    }
+    return out;
+}
+
+bool LuckyLate(uint32_t waitedMs)
+{
+    return waitedMs >= LuckyWaitMs;
+}
+
+std::vector<Spot> GridProbes(Spot centre, float radius)
+{
+    return { centre,
+             { centre.x - radius, centre.y - radius, centre.z },
+             { centre.x - radius, centre.y + radius, centre.z },
+             { centre.x + radius, centre.y - radius, centre.z },
+             { centre.x + radius, centre.y + radius, centre.z } };
+}
+
 void PuppyWatch::Pulled(bool puppyEngaged)
 {
     if (puppyEngaged)
