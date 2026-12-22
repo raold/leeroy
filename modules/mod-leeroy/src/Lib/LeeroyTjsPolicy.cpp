@@ -19,6 +19,9 @@ constexpr float WadingFront = 20.0f;
 constexpr float WadingBehind = 14.0f;
 constexpr float LowerReach = 30.0f;
 constexpr std::uint32_t ZaoAfterShas = 5;
+// The core's encounter states before a story: not started, or failed.
+constexpr std::uint32_t LoreNotStarted = 0;
+constexpr std::uint32_t LoreFailed = 2;
 
 // The four fountain feet on the wading floor, each 8 yd from its trigger toward the room's centre (Task 4's navcheck).
 constexpr std::array<Point, 4> Feet = { {
@@ -157,10 +160,9 @@ Point WaterFoot(float x, float y)
         [&distance](Point const& a, Point const& b) { return distance(a) < distance(b); });
 }
 
-// Red: a stub, so the tests fail by name.
-bool ScrollComesBack(bool /*scrollDead*/, std::uint32_t /*loreState*/)
+bool ScrollComesBack(bool scrollDead, std::uint32_t loreState)
 {
-    return false;
+    return scrollDead && (loreState == LoreNotStarted || loreState == LoreFailed);
 }
 
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated)

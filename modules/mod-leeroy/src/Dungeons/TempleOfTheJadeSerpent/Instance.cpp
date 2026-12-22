@@ -21,7 +21,7 @@
 // Left out: the challenge mode and its scenario. Not pandaria's: every door is DoorData (F-H), the save is the core's
 // with the courtyard count and Liu's summoning (F-H), Liu comes back after a restart, Lorewalker's story is his boss
 // state, a wipe clears both of its stories (I12), the instance corrupts Zao (I14), and Lorewalker's credit comes from
-// the map with him as its source (F-C).
+// the map with him as its source (F-C), and the Scroll comes back after a restart before the story (F-K).
 
 #include "TempleOfTheJadeSerpent.h"
 #include "Boss.h"
@@ -183,10 +183,22 @@ struct instance_temple_of_the_jade_serpent : public JadeInstance
                 break;
             case NPC_LOREWALKER_STONESTEP:
                 lorewalkerGUID = creature->GetGUID();
+                // F-L: BossAI settles a boss's state at its spawn; he has none, and the core swallows the first
+                // change of a state still TO_BE_DECIDED (a fresh instance), which would lose the story's start.
+                if (GetBossState(DATA_LOREWALKER) == TO_BE_DECIDED)
+                    SetBossState(DATA_LOREWALKER, NOT_STARTED);
                 creature->CastSpell(creature, SPELL_ROOT_SELF, true);
                 break;
             case NPC_SCROLL:
                 scrollGUID = creature->GetGUID();
+                // F-K: only its death starts the story, and a restart brings it back dead with its 2 h respawn.
+                if (ScrollComesBack(creature->isDead(), GetBossState(DATA_LOREWALKER)))
+                    scheduler.Schedule(1s, [this](TaskContext)
+                    {
+                        Creature* scroll = instance->GetCreature(scrollGUID);
+                        if (scroll && ScrollComesBack(scroll->isDead(), GetBossState(DATA_LOREWALKER)))
+                            scroll->Respawn();
+                    });
                 break;
             case NPC_WISE_DRAGON:
             case NPC_WELL:

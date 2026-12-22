@@ -24,7 +24,8 @@
 // Yu'lon's lethal hit is the beaten blow, which takes the fight's auras off the players and puts out the Jade Fire
 // (C6); two guards on Liu finish a breath that never kills (I16) or never comes (N-M7); Yu'lon comes by a triggered
 // cast and outlives Liu to fly off, and Liu's evade sends her away; no blow of the players' kills Liu once Yu'lon is
-// due; Liu keeps the Sha's hold through a wipe; the flight paths keep their first point.
+// due; Liu keeps the Sha's hold through a wipe; the flight paths keep their first point; with nobody alive to take
+// her kill it waits for someone, checked each second, and once Yu'lon is beaten nothing evades Liu (F-M).
 
 #include "Boss.h"
 #include "CreatureScript.h"
@@ -112,7 +113,8 @@ enum Events : uint32
 enum Actions : int32
 {
     ACTION_SERPENT_WAVE = 0,
-    ACTION_JADE_WAVE = 1
+    ACTION_JADE_WAVE = 1,
+    ACTION_LIU_BEATEN = 2   // Liu: Yu'lon is beaten, and only the breath ends the fight now
 };
 
 enum Phases : uint8
@@ -155,6 +157,25 @@ std::array<G3D::Vector3, 3> const YuLonLeavePath =
 // I16 and N-M7: Liu falls only to the breath. If she still stands `delay` after the breath's cast ("no_kill") or after
 // Yu'lon's lethal hit ("no_breath"), she is killed as the breath kills. The guard is Liu's own event: she never
 // despawns, and her reset at a wipe cancels it.
+// F-M: the kill goes to the policy's killer, who becomes the loot recipient if there was none. With nobody alive to
+// take it, it waits for someone, checked each second on Liu's own events.
+void GiveLiuTheKill(Creature* liu)
+{
+    if (!liu->IsAlive())
+        return;
+
+    Player* killer = Killer(liu);
+    if (!killer)
+    {
+        liu->m_Events.AddEventAtOffset([liu] { GiveLiuTheKill(liu); }, 1s);
+        return;
+    }
+
+    if (!liu->GetLootRecipient())
+        liu->SetLootRecipient(killer);
+    Unit::Kill(killer, liu);
+}
+
 void GuardTheBreath(Creature* liu, Milliseconds delay, std::string_view reason)
 {
     liu->m_Events.AddEventAtOffset([liu, reason]
@@ -163,8 +184,7 @@ void GuardTheBreath(Creature* liu, Milliseconds delay, std::string_view reason)
             return;
 
         Note(liu->GetInstanceScript(), DATA_LIU, "breath_retry", reason);
-        if (Player* killer = Killer(liu))
-            Unit::Kill(killer, liu);
+        GiveLiuTheKill(liu);
     }, delay);
 }
 
@@ -184,6 +204,7 @@ struct boss_liu_flameheart : public JadeBossAI
     void Reset() override
     {
         _Reset();
+        beaten = false;
         phase = PHASE_SERPENT;
         SetInvincibility(false);
         me->SetReactState(REACT_AGGRESSIVE);
@@ -221,8 +242,18 @@ struct boss_liu_flameheart : public JadeBossAI
             summons.Summon(summon);
     }
 
+    void DoAction(int32 action) override
+    {
+        if (action == ACTION_LIU_BEATEN)
+            beaten = true;
+    }
+
+    // A wipe. Once Yu'lon is beaten nothing resets Liu: her death still has to come and give the kill (F-M).
     void EnterEvadeMode(EvadeReason why) override
     {
+        if (beaten)
+            return;
+
         me->ClearUnitState(UNIT_STATE_ROOT);
         me->RemoveUnitFlag(UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
 
@@ -327,6 +358,7 @@ struct boss_liu_flameheart : public JadeBossAI
     }
 
     uint8 phase = PHASE_SERPENT;
+    bool beaten = false;
 };
 
 struct boss_yu_lon_tjs : public ScriptedAI
@@ -407,6 +439,8 @@ struct boss_yu_lon_tjs : public ScriptedAI
             return;
         }
 
+        if (liu->IsAIEnabled)
+            liu->AI()->DoAction(ACTION_LIU_BEATEN);
         GuardTheBreath(liu, 25s, "no_breath");
 
         // Her chase would cut the flight short.
@@ -541,8 +575,7 @@ class spell_liu_flameheart_cleansing_breath : public SpellScript
         if (!liu || liu->GetEntry() != NPC_LIU_FLAMEHEART || !liu->IsAlive())
             return;
 
-        if (Player* killer = Killer(liu))
-            Unit::Kill(killer, liu);
+        GiveLiuTheKill(liu);
     }
 
     void Register() override
