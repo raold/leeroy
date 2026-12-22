@@ -3,7 +3,6 @@
 #include "DojoBrc.h"
 
 #include <algorithm>
-#include <cmath>
 
 namespace Dojo::Brc
 {
@@ -14,21 +13,9 @@ constexpr uint64_t FlickerWindowMs = 10000;
 // A zealot's beam feeds it every 0.4 s while nobody stands in it; a gap this long means somebody held it meanwhile.
 constexpr uint64_t StretchGapMs = 1000;
 
-// The *_s_max counters' whole seconds, rounded up: a bar on them never passes a time over it.
-uint32_t WholeSeconds(uint64_t ms) { return static_cast<uint32_t>((ms + 999) / 1000); }
-
-std::string Rate(double value)
-{
-    if (!std::isfinite(value) || value < 0.0 || value > 1e12)
-        return "invalid";
-    uint64_t const hundredths = static_cast<uint64_t>(std::llround(value * 100.0));
-    std::string fraction = std::to_string(hundredths % 100);
-    if (fraction.size() < 2)
-        fraction.insert(0, 1, '0');
-    return std::to_string(hundredths / 100) + "." + fraction;
-}
-
-std::string Bit(bool on) { return on ? "1" : "0"; }
+using Dungeon::Bit;
+using Dungeon::Rate;
+using Dungeon::WholeSeconds;
 
 bool GoStuck(Plan from, Plan to)
 {
@@ -116,84 +103,6 @@ void Flicker::Clear()
     most = 0;
 }
 
-bool Pulls::Engage(Boss boss, uint64_t nowMs)
-{
-    State& state = bosses[static_cast<std::size_t>(boss)];
-    if (state.open)
-        return false;
-    state.open = true;
-    state.start = nowMs;
-    state.lossPct = 0.0;
-    ++state.pulls;
-    return true;
-}
-
-void Pulls::TankLoss(Boss boss, uint32_t damage, uint32_t maxHealth)
-{
-    State& state = bosses[static_cast<std::size_t>(boss)];
-    if (state.open && maxHealth > 0)
-        state.lossPct += 100.0 * damage / maxHealth;
-}
-
-std::optional<FightLine> Pulls::End(Boss boss, bool kill, uint64_t nowMs)
-{
-    State& state = bosses[static_cast<std::size_t>(boss)];
-    if (!state.open)
-        return std::nullopt;
-    state.open = false;
-    uint64_t const ms = nowMs >= state.start ? nowMs - state.start : 0;
-    double const seconds = static_cast<double>(ms > 0 ? ms : 1) / 1000.0;
-    return FightLine{ boss, state.pulls, kill, ms, state.lossPct / seconds };
-}
-
-void Pulls::Clear() { bosses = {}; }
-
-std::vector<std::pair<Boss, BossEvent>> BossWatch::Observe(std::array<uint8_t, BossCount> const& states)
-{
-    constexpr uint8_t NotStarted = 0, InProgress = 1, Fail = 2, Done = 3;
-    std::vector<std::pair<Boss, BossEvent>> events;
-    if (!started)
-    {
-        started = true;
-        for (std::size_t i = 0; i < BossCount; ++i)
-            ignoring[i] = states[i] != NotStarted && states[i] != Fail && states[i] != Done;
-        return events;
-    }
-    for (std::size_t i = 0; i < BossCount; ++i)
-    {
-        Boss const boss = static_cast<Boss>(i);
-        uint8_t const state = states[i];
-        if (ignoring[i])
-            ignoring[i] = state != NotStarted && state != Fail && state != Done;
-        else if (!open[i])
-        {
-            if (state == InProgress)
-            {
-                open[i] = true;
-                events.emplace_back(boss, BossEvent::Engage);
-            }
-        }
-        else if (state == Done)
-        {
-            open[i] = false;
-            events.emplace_back(boss, BossEvent::Kill);
-        }
-        else if (state == NotStarted || state == Fail)
-        {
-            open[i] = false;
-            events.emplace_back(boss, BossEvent::Wipe);
-        }
-    }
-    return events;
-}
-
-void BossWatch::Clear()
-{
-    started = false;
-    open = {};
-    ignoring = {};
-}
-
 std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states, uint32_t razArea, bool stallBesideRaz,
                                    uint64_t nowMs)
 {
@@ -241,12 +150,6 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
     if (stallBesideRaz)
         mech.Add(MechId::RazStallNear);
     return lines;
-}
-
-bool OthersRemain(std::vector<Present> const& present, uint64_t leaving)
-{
-    return std::any_of(present.begin(), present.end(),
-                       [leaving](Present const& p) { return p.guid != leaving && p.inWorld; });
 }
 
 void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)

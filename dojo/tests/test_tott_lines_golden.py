@@ -1,0 +1,52 @@
+"""The Throne of the Tides observer's lines: modules/mod-dojo/tests/fixtures/tott_lines.jsonl, which the C++ tests
+format byte for byte (TestTott.cpp), read back through the judge's own parsers. The open line starts a run's span
+and the mech line ends it; both name the instance, which the runner pairs with the dc record and the judge does not
+read."""
+
+import json
+import unittest
+from pathlib import Path
+
+from leeroy_dojo.realm import gates, tott
+
+FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_lines.jsonl"
+TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FIGHT),
+        "neptulon": ("dojo_tott_neptulon", tott.NEPTULON), "mech": ("dojo_tott_mech", tott.MECH),
+        "flat": ("dojo_tott_flat", tott.FLAT)}
+
+
+def load_cases():
+    return [json.loads(line) for line in FIXTURE.read_bytes().decode("utf-8").split("\n") if line.strip()]
+
+
+class TottLinesGoldenTest(unittest.TestCase):
+    def test_every_line_reads_back_as_its_fields(self):
+        for case in load_cases():
+            with self.subTest(line=case["line"]):
+                kind, fields = case["kind"], dict(case["fields"])
+                if kind in tott.STIM:
+                    raw, = gates.raw([case["line"]], tott.STIM_TAG)
+                    self.assertEqual(raw.pop("name"), kind)
+                    typed = gates.typed(raw, tott.STIM[kind], kind, tott.BOSSES)
+                else:
+                    tag, schema = TAGS[kind]
+                    raw, = gates.raw([case["line"]], tag)
+                    typed = gates.typed(raw, schema, tag, tott.BOSSES)
+                if kind == "mech":
+                    instance = raw.pop("instance")
+                    self.assertTrue(gates.COUNT.fullmatch(instance))
+                    self.assertEqual(int(instance), fields.pop("instance"))
+                self.assertEqual(set(raw), set(typed), "a field the judge does not read")
+                self.assertEqual(typed, fields)
+
+    def test_the_mech_line_carries_every_field_in_order(self):
+        for case in (c for c in load_cases() if c["kind"] == "mech"):
+            raw, = gates.raw([case["line"]], "dojo_tott_mech")
+            self.assertEqual(list(raw), ["instance", *tott.MECH])
+
+    def test_the_fixture_covers_every_run_line(self):
+        self.assertEqual({c["kind"] for c in load_cases()}, set(TAGS) | {"xp"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,6 +10,7 @@
 #include "DojoFoundStimulus.h"
 #include "DojoBrcObserver.h"
 #include "DojoBrcStimulus.h"
+#include "DojoTottObserver.h"
 
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
@@ -2055,6 +2056,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_found_stimulus();
     AddSC_dojo_brc();
     AddSC_dojo_brc_stimulus();
+    AddSC_dojo_tott();
 }
 #else
 void AddSC_dojo_raid() { }

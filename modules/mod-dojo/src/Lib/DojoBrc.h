@@ -1,11 +1,13 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
 // The Blackrock Caverns observer's pure parts: the lines the gate's judge (dojo/leeroy_dojo/realm/brc.py) reads, the
-// C5 flicker window, the pull tracker and the run each map 645 instance keeps. Training builds feed them from the world
-// (src/Runtime/DojoBrcObserver.cpp).
+// C5 flicker window and the run each map 645 instance keeps; the pull tracker and the boss watch are DojoDungeon's.
+// Training builds feed them from the world (src/Runtime/DojoBrcObserver.cpp).
 
 #ifndef MOD_DOJO_BRC_H
 #define MOD_DOJO_BRC_H
+
+#include "DojoDungeon.h"
 
 #include <array>
 #include <cstddef>
@@ -64,15 +66,7 @@ inline constexpr uint32_t XpStimLevel = 81;
 char const* BossName(Boss boss);
 std::optional<Boss> BossFromName(std::string_view name);
 
-// One boss pull. The rate is the tank's loss in percent of its maximum health per second of the pull.
-struct FightLine
-{
-    Boss boss;
-    uint32_t pull;
-    bool kill;
-    uint64_t ms;
-    double tankLossPctPerSecond;
-};
+using FightLine = Dungeon::FightLine<Boss>;
 
 // A rate below zero, not finite or too large to write is written "invalid", which the judge reads as no data.
 std::string FormatFight(FightLine const& line);
@@ -175,68 +169,12 @@ private:
     uint32_t most = 0;
 };
 
-// Each boss's pulls, numbered from 1, at most one open at a time.
-class Pulls
-{
-public:
-    bool Engage(Boss boss, uint64_t nowMs);  // false when that boss's pull is already open
-    void TankLoss(Boss boss, uint32_t damage, uint32_t maxHealth);  // ignored with no open pull or no health
-    std::optional<FightLine> End(Boss boss, bool kill, uint64_t nowMs);  // none when nothing is open
-    void Clear();
-
-private:
-    struct State
-    {
-        uint32_t pulls = 0;
-        bool open = false;
-        uint64_t start = 0;
-        double lossPct = 0.0;
-    };
-    std::array<State, BossCount> bosses{};
-};
-enum class BossEvent : uint8_t
-{
-    Engage,
-    Wipe,
-    Kill
-};
-
-// Each boss's encounter state as the instance reports it (the core's EncounterState: 0 not started, 1 in progress,
-// 2 fail, 3 done, 4 special, 5 to be decided), read on the map's update. The first reading is the starting point, not
-// an event: a boss in any other state then (a pull already under way) is ignored until it first reaches not started,
-// fail or done, so no pull starts mid-fight. In progress opens a pull; done after it is a kill, not started or fail a
-// wipe; a script's other states keep it open. A boss done without a pull the watch saw start is no event: no fight is
-// invented.
-class BossWatch
-{
-public:
-    std::vector<std::pair<Boss, BossEvent>> Observe(std::array<uint8_t, BossCount> const& states);
-    void Clear();
-
-private:
-    bool started = false;
-    std::array<bool, BossCount> open{};
-    std::array<bool, BossCount> ignoring{};
-};
-
-// A player on the map's list when one leaves. A far teleport takes a player out of the world before the leave hook,
-// but its map reference is dropped only when the teleport is acknowledged, so dungeon-clear's five, sent home in one
-// loop, are all still listed at each leave.
-struct Present
-{
-    uint64_t guid;
-    bool inWorld;
-};
-// Whether anyone but the leaving player is still in the instance: listed and in the world.
-bool OthersRemain(std::vector<Present> const& present, uint64_t leaving);
-
-// A unit as the run sees it; a player has no entry.
-struct Who
-{
-    uint64_t guid;
-    uint32_t entry;
-    bool IsPlayer() const { return entry == 0; }
-};
+using Dungeon::BossEvent;
+using Pulls = Dungeon::Pulls<Boss, BossCount>;
+using BossWatch = Dungeon::BossWatch<Boss, BossCount>;
+using Dungeon::OthersRemain;
+using Dungeon::Present;
+using Dungeon::Who;
 
 // One map 645 instance, from its pool lines to its mech line: the runtime feeds it the world's events and logs the
 // lines it returns. The counters the bars word "in every X kill" come from that boss's kill pull: the chain flags,

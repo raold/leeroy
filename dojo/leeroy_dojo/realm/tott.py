@@ -8,6 +8,9 @@ Neptulon's gossip).
 
     tott_encounter boss=<boss> event=engage|wipe|done ms=<count> alive=<count> deaths=<count>
         one engage per pull, one wipe per lost pull, at most one done per boss
+    dojo_tott_open instance=<count>
+        one per run, at its first player in: it and the mech line bound the run's span and name its instance, which the
+        runner pairs with the dc record; the judge reads neither
     dojo_tott_fight boss=<boss> pull=<count1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate>
         one per boss pull; exactly one kill line for each boss with a done line, none for any other
     dojo_tott_neptulon pull=<count1> result=kill|wipe min_pct=<count>
@@ -19,7 +22,8 @@ Neptulon's gossip).
             nazjar_shields        kill pull: Waterspout Shield phases
             geyser_hits           kill pull: players hit by Geyser Eruption (75700)
             shock_interrupts      kill pull: Shock Blast (76008) interrupted
-            fissure_streak_s_max  kill pull: most seconds in a row one player took Dark Fissure damage
+            fissure_streak_s_max  kill pull: most seconds in a row one player took Dark Fissure damage: the larger of
+                                  one fissure's ticks and the whole seconds his hits from any fissure span, plus one
             erunak_release_pct    kill pull: Erunak's health % on the first second after his hold (76616) ended; 0 never
             erunak_friendly       at Ghur'sha's done, Erunak friendly
             absorb_heal_pct       kill pull: Absorb Magic's heals (76308) in % of Ghur'sha's maximum health
@@ -107,6 +111,8 @@ ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 8
 ENCOUNTER = {"boss": "boss", "event": ("engage", "wipe", "done"), "ms": "count", "alive": "count", "deaths": "count"}
 FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "count", "tank_loss_pct_s": "rate"}
 NEPTULON = {"pull": "count1", "result": ("kill", "wipe"), "min_pct": "count"}
+OPEN_TAG = "dojo_tott_open"
+OPEN = {"instance": "count"}
 AGONY = {"spell": "count"}
 MECH_FIELDS = (
     ("done_mask", "count"), ("nazjar_shields", "count"), ("geyser_hits", "count"), ("shock_interrupts", "count"),

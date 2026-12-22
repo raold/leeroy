@@ -1401,6 +1401,70 @@ still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull
 kill reads nothing. It fails closed the same way, and C6 (Tidal Surge's flat amounts) and C7 (Ozumat's reach) are
 reported, not judged.
 
+### Throne of the Tides gate: the observer
+
+mod-dojo's `src/Lib/DojoTott.{h,cpp}` writes the judge's ToT lines: one formatter per line kind, and a run
+(`Dojo::Tott::Run`, with native tests) on the pull tracker and boss watch it shares with Blackrock Caverns
+(`src/Lib/DojoDungeon.h`). The shared fixture `modules/mod-dojo/tests/fixtures/tott_lines.jsonl` holds one case per
+line kind: the native tests format each case byte for byte, and `dojo/tests/test_tott_lines_golden.py` reads each line
+back through the judge's parsers, with the mech fields in `MECH_FIELDS` order. `src/Runtime/DojoTottObserver.cpp`
+(training builds with offline acceptance, registered with raid acceptance's scripts, since ToT's scripts are
+mod-leeroy's) writes them to `Server.log` under `module.dojo`. As the Blackrock Caverns observer does, it opens a run
+for each map 643 instance on the first player entering, with `dojo_tott_open instance=<id>`, and closes it with the
+mech line on the last player leaving (out of the world counts as gone) or the map unloading (with a warning); a party
+back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
+run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's for `brc_runs.spans`; the ToT runner that cuts the spans
+and pairs them with dungeon-clear's records is not written yet.
+
+Each second, on the instance's own map update, it reads the four encounter states and a sample: the event progress
+(instance data 4), doors 1 and 4, Erunak's health and whether he has turned friendly, Neptulon's health, whether Ozumat
+is attackable (alive and selectable) and his combat reach, whether every living player has Tidal Surge, the living
+damage dealers, the charmed players, whether any dungeon-clear bot is stalled, and the living Unstable Corruptions
+(spawns the instance script despawns and respawns under the same spawn id). The hooks add Waterspout Shield's casts,
+Shock Blast's kicks (the school lockout tells a kick from the cast's other ends, as for Corla), Unrelenting Agony's
+kicks as Ghur'sha's script counts them, Geyser Eruption's and Dark Fissure's (76085) hits on players (before absorbs),
+Absorb Magic's heals on Ghur'sha as cast, players' and their pets' damage to Ozumat, Erunak's hold (76616), Enslave and
+Tidal Surge as auras, Ghur'sha's update interval, deaths (the sappers', the sentries', Ghur'sha's and Neptulon's), and
+kill XP for the xp stimulus. Unrelenting Agony is an instant self-aura that no kick cancels: his script ends it on the
+hit of any spell with an interrupt effect while it runs and logs `tott_agony_interrupted`, and an instant spell's hits
+come before its cast hook, so a landed hit (not missed or immune) in the tick his Agony ended is that kick; the judge
+checks the count against the script's lines. A spell that makes its caster cast 32747 Interrupt (Hammer of Justice,
+Silencing Shot, Maim and Feral Charge's bear form) ends his Agony too, even when the spell itself missed, so both the
+script and the observer count it as a kick (accepted, PM 2026-12-21). Two rare cases make the counts differ, and that
+run's G7 then has no reading, never a pass: a pet's interrupt (a Felhunter's Spell Lock) on the Absorb Magic cast
+Ghur'sha starts in the map update his Agony ends, which the observer counts and the script does not; and Agony's own 10
+s expiry while his script still holds it running (its end event held over 4 s, as at a wipe), after which the script
+counts the next interrupt hit and the observer does not. A tick handles the boss events before it reads the sample, so a
+boss's done second is not one of its pull's samples. Ozumat's end readings (`neptulon_alive`, `surge_all`, `p3_dealers`,
+`p3_dealers_hit` and the Neptulon line's lowest health) come from the last second before his beaten blow (the first
+sample that finds him alive at 1 HP), which strips Tidal Surge from every player three seconds before his done; without
+a blow seen, from the last second before his done. Every hook returns at once off map 643. Its ids are in
+`Dojo::Tott::Id` in the Lib, and `dojo/tests/test_tott_ids.py` checks the copy against mod-leeroy's scripts,
+`LeeroyTottPolicy.h`, patch 0094 and the judge; it also checks that each creature and door the observer reads by
+instance data is registered under that data in `Instance.cpp`, and that the instance's encounter names are the judge's.
+
+The bosses' own counters come from their kill pull: each starts afresh at the boss's engage and is kept at its kill, so
+a wiped pull adds nothing. They are `nazjar_shields`, `geyser_hits` and `shock_interrupts` (Naz'jar),
+`fissure_streak_s_max` (Ulthok: each fissure ticks as its own caster, and a player's streak is the larger of two
+readings, each a run of hits within 1.5 s of the one before: one fissure's ticks on him, and the whole seconds his hits
+from any fissure span, plus the first. A player who steps from one fissure into the next keeps his streak, and a second
+spent in two overlapping fissures counts once, whatever the offset between their ticks), `erunak_release_pct` (his
+health, rounded to nearest, on the second after his hold ends), `erunak_friendly`, `absorb_heal_pct` and
+`agony_interrupts` (Ghur'sha), and `neptulon_alive`, `surge_all`, `sappers_killed`, `p3_ms`, `p3_dealers`,
+`p3_dealers_hit` and `ozumat_reach` (Ozumat; the Neptulon line, after each of his fight lines, carries the pull's lowest
+Neptulon health, rounded down, 0 if he died). `p3_ms` runs from the second before Ozumat is first seen attackable to the
+first second his beaten blow is seen (to his done if none is): it errs long, by under two seconds, so a phase 3 over 90
+s never reads under it; the three seconds after the blow are his outro. His script caps every hit after the blow to
+nothing, so `p3_dealers_hit` stops at the blow too. The rest cover the whole run: `enslave_ms_max` and
+`enslave_update_ms` (the longest Enslave, and Ghur'sha's update interval it ended in: his script ends it at his first
+update 20 s in; one still on at close ends then, with 0), door 1 sampled outside Ulthok's fights, the defense system and
+Ulthok's summon (transitions after the first reading only, timed from the second before the use was seen, so it errs
+long) and the stalls between them (one already on when the use is seen counts), door 4 timed from the fourth sentry's
+death (opened only if it was seen shut at the sample before), the corruptions read at the first samples 65 s and 120 s
+after door 4 opened (`corruptions_read` once both are taken), and the longest a player stayed charmed after Ghur'sha's
+kill or wipe, read long: from his death (a wipe: the second before it was seen) to the first second the player is seen
+free, or to the run's close if never.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both
