@@ -1,0 +1,29 @@
+{
+ "name": "Temple of the Jade Serpent",
+ "map": 960,
+ "bosses": [
+  {"entry": 56448, "name": "Wise Mari", "drops": 1, "items": [
+   {"id": 80860, "name": "Waterburst Helm", "role": "caster", "look": 43311},
+   {"id": 80861, "name": "Riverbed Chestguard", "role": "strength", "look": 43310},
+   {"id": 80862, "name": "Treads of Corrupted Water", "role": "caster", "look": 37640}
+  ]},
+  {"entry": 56843, "name": "Lorewalker Stonestep", "drops": 1, "items": [
+   {"id": 80863, "name": "Stonestep Boots", "role": "tank", "look": 37712},
+   {"id": 80864, "name": "Girdle of Endemic Anger", "role": "caster", "look": 37850},
+   {"id": 80865, "name": "Sunheart Waistband", "role": "caster", "look": 37845}
+  ]},
+  {"entry": 56732, "name": "Liu Flameheart", "drops": 1, "items": [
+   {"id": 80866, "name": "Cape of Entanglement", "role": "caster", "look": 37174},
+   {"id": 80867, "name": "Serpentstrike Shoulderpads", "role": "strength", "look": 37698},
+   {"id": 80872, "name": "Firebelcher Hand Cannon", "role": "agility", "look": 37692}
+  ]},
+  {"entry": 56439, "name": "Sha of Doubt", "drops": 2, "items": [
+   {"id": 80868, "name": "Doubtridden Shoulderguards", "role": "agility", "look": 37593},
+   {"id": 80869, "name": "Hopecrusher Gauntlets", "role": "agility", "look": 37639},
+   {"id": 80870, "name": "Chestguard of Despair", "role": "caster", "look": 37219},
+   {"id": 80871, "name": "Neverdare Shoulders", "role": "caster", "look": 37875},
+   {"id": 80873, "name": "Dubious Handaxe", "role": "strength", "look": 37260},
+   {"id": 80874, "name": "Staff of Trembling Will", "role": "caster", "look": 37617}
+  ]}
+ ]
+}

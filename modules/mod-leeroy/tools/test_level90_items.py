@@ -280,6 +280,7 @@ def read(path):
 class CommittedBatch:
     """The committed SQL of one batch: STEM names the batch file and its SQL."""
     STEM = None
+    LEVEL, REQUIRED, CASTER_SPELL_POWER = 308, 78, 952  # item level, required level, a caster weapon's spell power
 
     @classmethod
     def setUpClass(cls):
@@ -300,7 +301,8 @@ class CommittedBatch:
             stats = items.stats_of(row)
             if row["class"] == 2 and (row["InventoryType"] == 21 or
                                       row["InventoryType"] == 17 and self.entries[i]["role"] == "caster"):
-                self.assertEqual(952, stats.pop(45), "a caster weapon pays for this with its damage")
+                self.assertEqual(self.CASTER_SPELL_POWER, stats.pop(45),
+                                 "a caster weapon pays for this with its damage")
             limit = items.stat_limit(row["ItemLevel"], row["InventoryType"])
             self.assertLessEqual(items.weighted(stats), limit, row["name"])
             if row["InventoryType"] != 12:
@@ -319,10 +321,10 @@ class CommittedBatch:
                               "DisplayInfoID": row["displayid"], "InventoryType": row["InventoryType"],
                               "SheatheType": row["sheath"]}, self.dbc[i], row["name"])
 
-    def test_every_row_is_a_level_78_rare_that_binds(self):
+    def test_every_row_is_a_rare_that_binds_at_the_batch_level(self):
         for row in self.templates.values():
             columns = ("ItemLevel", "RequiredLevel", "Quality", "bonding")
-            self.assertEqual((308, 78, 3, 1), tuple(row[c] for c in columns), row["name"])
+            self.assertEqual((self.LEVEL, self.REQUIRED, 3, 1), tuple(row[c] for c in columns), row["name"])
             self.assertEqual((-1, -1), (row["AllowableClass"], row["AllowableRace"]), row["name"])
 
     def test_the_sql_can_run_twice(self):
@@ -335,14 +337,15 @@ class CommittedBatch:
         for i, row in self.templates.items():
             slot, caster = row["InventoryType"], self.entries[i]["role"] == "caster"
             if row["class"] == 4:
-                self.assertEqual(items.armour(row["subclass"], slot, 308), row["armor"], row["name"])
+                self.assertEqual(items.armour(row["subclass"], slot, self.LEVEL), row["armor"], row["name"])
                 self.assertEqual(283 if row["subclass"] == 6 else 0, row["block"], row["name"])
                 self.assertEqual((0, 0), (row["dmg_min1"], row["dmg_max1"]), row["name"])
                 continue
             kind = {13: "one-hand", 21: "caster one-hand", 15: "ranged", 26: "wand" if caster else "ranged",
                     17: "caster two-hand" if caster else "two-hand"}[slot]
             dps = (row["dmg_min1"] + row["dmg_max1"]) / 2 * 1000 / row["delay"]
-            self.assertAlmostEqual(items.WEAPON_DPS[kind] * items.budget(308) / 371, dps, delta=0.6, msg=row["name"])
+            self.assertAlmostEqual(items.WEAPON_DPS[kind] * items.budget(self.LEVEL) / 371, dps, delta=0.6,
+                                   msg=row["name"])
             self.assertEqual((0, 0), (row["armor"], row["block"]), row["name"])
 
     def test_it_only_writes_the_two_tables(self):
@@ -399,6 +402,31 @@ class ThroneOfTheTides(CommittedBatch, unittest.TestCase):
         self.assertEqual({55228: 0, 55252: 0}, {i: r["armor"] for i, r in self.templates.items()
                                                 if r["InventoryType"] == 17})
         self.assertEqual(952, items.stats_of(self.templates[55228])[45], "the staff's spell power")
+
+
+class TempleOfTheJadeSerpent(CommittedBatch, unittest.TestCase):
+    """Normal mode, Mists of Pandaria: item level 410 at its own required level 85. The 463 heroic copies and Je'lyu
+    87544 are left out. Lorewalker Stonestep's list drops from his trial foes (the creature rows hold it)."""
+    STEM = "temple_of_the_jade_serpent"
+    LEVEL, REQUIRED, CASTER_SPELL_POWER = 410, 85, 1253
+
+    def test_the_sql_holds_exactly_the_batch(self):
+        want = list(range(80860, 80875))
+        self.assertEqual(15, len(want))
+        self.holds_exactly(want)
+
+    def test_the_drop_list(self):
+        self.assertEqual([(56448, 1, 3), (56843, 1, 3), (56732, 1, 3), (56439, 2, 6)],
+                         [(b["entry"], b["drops"], len(b["items"])) for b in self.batch["bosses"]])
+
+    def test_no_trinket_and_no_spell(self):
+        self.assertEqual({}, {i: r["spellid_1"] for i, r in self.templates.items() if r["spellid_1"]})
+        self.assertFalse([r["name"] for r in self.templates.values() if r["InventoryType"] == 12])
+
+    def test_the_weapons(self):
+        self.assertEqual({80872: 26, 80873: 13, 80874: 17}, {i: r["InventoryType"] for i, r in self.templates.items()
+                                                             if r["class"] == 2})
+        self.assertEqual(1253, items.stats_of(self.templates[80874])[45], "the staff's spell power")
 
 
 if __name__ == "__main__":
