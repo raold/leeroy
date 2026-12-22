@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, sets
+from leeroy_dojo.realm import brc, cli, gates, sets, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -393,6 +393,51 @@ class BrcTableTest(unittest.TestCase):
         self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
 
 
+class TottTableTest(unittest.TestCase):
+    """ToT's sets (tot-creatures-plan.md setup notes 2026-12-22): BRC's specs and overlay, the observer's open and mech
+    tags, its two slugs' --sql-out files, its stim kind, and G1 at the counts the staged rows' dry run gave."""
+
+    def test_tott_s_table_is_registered_with_its_sets(self):
+        t = sets.TABLES["tott"]
+        self.assertIs(t, sets.TOTT)
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
+                         [("A", 82, 245, 1, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
+        self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.stim_kind),
+                         ("tott", "dungeon-gate", ("dojo_tott_open", "dojo_tott_mech"),
+                          ("throne-of-the-tides", "throne-of-the-tides-creatures"), "dojo-tott-stim"))
+        self.assertIs(t.xp_lines, tott.xp_lines)
+        self.assertEqual(t.specs[2].command(t.key, 16),
+                         ".dc test plan start tott total=1 concurrent=1 level=81 ilvl=245 seed=16")
+
+    def test_tott_s_load_counts_are_the_staged_rows(self):
+        """Both slugs' rows as load_ids reads them: creature_template 39 + gameobject_template 14 entries; creature 171
+        + gameobject 13 guids, 177 numbers (7 are both); spell_dbc 129."""
+        self.assertEqual(tott.LOAD_COUNTS, {"entries": 53, "guids": 177, "spells": 129})
+
+    @staticmethod
+    def ids(entries=53, guids=177, spells=129):
+        return tott.LoadIds(entries=frozenset(range(39600, 39600 + entries)),
+                            guids=frozenset(range(5401000, 5401000 + guids)),
+                            spells=frozenset(range(74000, 74000 + spells)), scripts=frozenset({"boss_lady_nazjar"}))
+
+    def test_tott_s_judge_is_tott_judge_at_the_pinned_counts_over_every_boot(self):
+        boot = tott.Boot(lines=(READY,), errors=())
+        hit = tott.Boot(lines=(READY,), errors=("ERROR: Creature (GUID: 5401003) has a broken model",))
+        got = sets.TOTT.judge([], [], {}, (boot, boot), self.ids())
+        self.assertEqual([g.name for g in got],
+                         [g.name for g in tott.judge([], [], {}, (boot, boot), self.ids(), tott.LOAD_COUNTS)])
+        self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
+        self.assertEqual({g.name: g.verdict for g in sets.TOTT.judge([], [], {}, (boot, hit), self.ids())}["G1"],
+                         "fail")
+
+    def test_ids_of_other_sizes_are_no_data_for_tott_s_g1(self):
+        boot = tott.Boot(lines=(READY,), errors=())
+        for wrong in (self.ids(entries=39), self.ids(guids=171), self.ids(guids=184), self.ids(spells=103)):
+            with self.subTest(sizes=(len(wrong.entries), len(wrong.guids), len(wrong.spells))):
+                got = {g.name: g.verdict for g in sets.TOTT.judge([], [], {}, (boot,), wrong)}
+                self.assertEqual(got["G1"], "no data")
+
+
 class FakeClient:
     """The dojo's mysql.Client: answers by the first key its query contains, and keeps each query and schema."""
 
@@ -472,6 +517,16 @@ class CliTest(unittest.TestCase):
             run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"))
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
             rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+
+    def test_sets_takes_tott_s_table(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None)
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=done) as run, \
+                patch.object(sets, "rejudge", return_value=done) as rejudge:
+            self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--only", "S5")), 0)
+            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None)
+            self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
+            rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
 
     def test_unknown_dungeons_and_sets_are_refused_by_the_parser(self):
         for argv in (("--dungeon", "nowhere"), ("--dungeon", "brc", "--only", "C"), ()):
