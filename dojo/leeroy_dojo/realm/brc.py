@@ -283,6 +283,12 @@ def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
     return g.xp_lines(runs, cap, "dojo_brc_stim", XP_LEVEL)
 
 
+def cleared(run: Run) -> bool | None:
+    """A clear as G2 and G3 count it: all five bosses within the clear limit, never a crashed or manual run; None when
+    the record is unusable."""
+    return _Parsed.of(run).cleared()
+
+
 def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     m = lambda p, k: p.mech[k]  # noqa: E731
     gates = {}
@@ -341,11 +347,11 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     return gates
 
 
-def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | None,
+def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
           ids: LoadIds) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `boot` is the
     boot log from the world's start to the first run and its error and warning lines (None when there is no boot
-    log); a log that never reached World Initialized is no data."""
+    log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data."""
     a = [_Parsed.of(r) for r in set_82]
     b = [_Parsed.of(r) for r in set_80]
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),

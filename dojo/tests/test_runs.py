@@ -1,0 +1,62 @@
+"""The dungeon gates' run assembly over any dungeon's boundary tags (runs.spans, runs.pair): Blackrock Caverns' spans
+open at `dojo_brc_pool` and Throne of the Tides' at `dojo_tott_open`, and both close at their `_mech` line."""
+
+import unittest
+
+from leeroy_dojo.realm import brc_runs, runs
+
+BRC = ("dojo_brc_pool", "dojo_brc_mech")
+TOTT = ("dojo_tott_open", "dojo_tott_mech")
+
+
+def tott_span(instance, body=("tott_encounter boss=nazjar event=engage ms=0 alive=5 deaths=0",)):
+    return [f"dojo_tott_open instance={instance}", *body, f"dojo_tott_mech instance={instance} geyser=0"]
+
+
+def record(instance, run_id="r1"):
+    return {"runId": run_id, "instanceId": instance}
+
+
+class TagsTest(unittest.TestCase):
+    def test_a_tott_span_runs_from_its_open_line_through_its_mech_line(self):
+        log = ["boot", *tott_span(7, ("a",)), "between", *tott_span(8)]
+        self.assertEqual([(s.instance, s.lines, s.broken) for s in runs.spans(log, TOTT)],
+                         [(7, tott_span(7, ("a",)), None), (8, tott_span(8), None)])
+
+    def test_reasons_name_each_boundary_by_its_tag_s_last_word(self):
+        found = runs.spans(["dojo_tott_mech instance=9 geyser=0"], TOTT)
+        self.assertEqual([s.broken for s in found], ["instance 9: mech line without its open line"])
+        found = runs.spans(["dojo_tott_open instance=9"], TOTT)
+        self.assertEqual([s.broken for s in found], ["instance 9: no mech line"])
+
+    def test_another_dungeon_s_lines_are_ordinary_lines(self):
+        log = tott_span(7, ("dojo_brc_pool instance=3 pool=900", "dojo_brc_mech instance=3"))
+        self.assertEqual([(s.instance, s.broken) for s in runs.spans(log, TOTT)], [(7, None)])
+
+    def test_brc_runs_is_the_same_assembly_under_brc_s_tags(self):
+        log = ["dojo_brc_pool instance=12 pool=900", "x", "dojo_brc_mech instance=12",
+               "dojo_brc_pool instance=13 pool=900", "dojo_brc_pool instance=14 pool=900", "dojo_brc_mech instance=14",
+               "dojo_brc_mech instance=15", "dojo_brc_pool instance=x"]
+        cut = lambda found: [(s.instance, s.lines, s.broken) for s in found]
+        self.assertEqual(cut(brc_runs.spans(log)), cut(runs.spans(log, BRC)))
+        records = [record(12), record(13, "r2"), record(15, "r3")]
+        self.assertEqual(brc_runs.pair(brc_runs.spans(log), records), runs.pair(runs.spans(log, BRC), records))
+
+
+class ReentryTest(unittest.TestCase):
+    """A party back in a closed instance opens a second span under its id: pair keeps the record and gives it no
+    lines (fail-closed), and the report counts each reason with its ids left out."""
+
+    def test_a_second_span_under_one_instance_leaves_its_record_without_lines(self):
+        log = tott_span(7) + tott_span(7)
+        [run] = runs.pair(runs.spans(log, TOTT), [record(7)])
+        self.assertEqual((run.lines, run.no_lines), ([], "instance 7: 2 spans"))
+
+    def test_reasons_are_counted_without_their_ids(self):
+        found = runs.spans(tott_span(7) + tott_span(7) + tott_span(8), TOTT)
+        paired = runs.pair(found, [record(7), record(8, "r2"), record(9, "r3"), {"runId": "r4"}])
+        self.assertEqual(runs.reason_counts(paired), {"2 spans": 1, "no span": 1, "record: no instance": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()
