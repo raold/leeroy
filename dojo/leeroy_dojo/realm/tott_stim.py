@@ -1,12 +1,14 @@
 """`realm tott-stim`: the Throne of the Tides gate's in-world stimuli (S1-S4 and S6) on a stopped dojo realm, through
-the shared runner (stim.py) with the Blackrock Caverns stimuli's rules: the human fixture alone in a fresh normal
-instance of map 643, mod-leeroy off (its Throne of the Tides scripts are registered whatever its switch says).
+the shared runner (stim.py) with the Blackrock Caverns stimuli's rules: the human fixture in a fresh normal instance of
+map 643 (alone, except S6's four playerbots from the synthetic RNDBOTDOJO account), mod-leeroy off (its Throne of the
+Tides scripts are registered whatever its switch says).
 
 The native stimulus (modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp, `dojo tott`) runs three boots. The first: S1's
-wipe, S3's quick kill of each boss, S6's elevator, and S2's restart-prep, which leaves the fixture saved in an instance
-whose defense system is used and Ulthok not yet summoned. The second: S2's restart into that instance, then S4's
-sentries-prep, which leaves the fixture saved in another with the four sentries dead. The third: S4's look at door 4
-after the restart. A normal dungeon keeps one saved instance a character, so each prep has its own boot. G8, G9, G11
+wipe, S3's quick kill of each boss, and S2's restart-prep, which leaves the fixture saved in an instance whose defense
+system is used and Ulthok not yet summoned. The second: S2's restart into that instance, then S4's sentries-prep, which
+leaves the fixture saved in another with the four sentries dead. The third: S4's look at door 4 after the restart, then
+S6's elevator, last because its party and the fixture's PlayerbotMgr carry the most new cleanup: a failure there costs
+no other stimulus. A normal dungeon keeps one saved instance a character, so each prep has its own boot. G8, G9, G11
 and C3's S4 half are judged from their lines (tott.stimulus_gates); G10 is S5's clear at level 81 in the sets, whose xp
 lines tott.xp_lines takes from the runs.
 
@@ -21,8 +23,7 @@ from .found_run import OVERLAY
 from .stim import PREPARED, CorePin, Dungeon
 from .stim import run as run_dungeon
 
-FIRST_BOOT = (("wipe", None),) + tuple(("quickkill", b) for b in tott.BOSSES) + (("elevator", None),
-                                                                                   ("restart-prep", None))
+FIRST_BOOT = (("wipe", None),) + tuple(("quickkill", b) for b in tott.BOSSES) + (("restart-prep", None),)
 SESSIONS = ("before-restarts", "defense-restart", "sentries-restart")  # each boot's directory for its native logs
 GATES = ("G8", "G9", "G11", "C3-S4")
 STIMULUS_DEADLINE_S = 480  # the native's own 360 s (S1 reaches Ozumat's phase 2 twice, 96 s in), cleanup, home
@@ -35,7 +36,8 @@ RECEIVE_LOOP = CorePin(path="src/server/game/Server/WorldSession.cpp",
                        why="the replay of its in-world calls in DojoTottStimulus.cpp")
 
 DUNGEON = Dungeon(key="tott", label="ToT",
-                  sessions=(FIRST_BOOT, (("restart", PREPARED), ("sentries-prep", None)), (("sentries", PREPARED),)),
+                  sessions=(FIRST_BOOT, (("restart", PREPARED), ("sentries-prep", None)),
+                            (("sentries", PREPARED), ("elevator", None))),
                   session_names=SESSIONS, gates=GATES, judge=tott.stimulus_gates,
                   scope="S1-S4 and S6: G8, G9, G11 and C3's S4 half; G10 comes from S5's clear at level 81 in the "
                         "sets (tott.xp_lines)",

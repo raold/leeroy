@@ -65,6 +65,12 @@ using Dungeon::Pool;
 using Dungeon::PoolMargin;
 using Dungeon::Ring;
 using Dungeon::Spot;
+// S3's Ozumat: his three sappers die once he carries his Blight (83585), the order of a real fight, so the third
+// one's death takes it off him (Neptulon's script) before its first pulse, which would drop a Blight on the fixture
+// after the kill; else BlightWaitMs after all three were up, if it never came. He casts it 3.5 s after his summon,
+// 2 s after theirs.
+inline constexpr uint64_t BlightWaitMs = 5000;
+bool SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs);
 
 // S1: from the wipe to Neptulon offering his gossip again. The wait runs past G8's 60 s, so a gossip that never comes
 // reads the whole wait (long, a fail), never under the bar.
@@ -93,6 +99,7 @@ enum class Destination : uint8_t
 };
 char const* DestinationName(Destination to);  // trigger, leader, other
 Destination DestinationOf(Point to, Point triggerTarget, Point leader);
+float Yards(Point a, Point b);  // in three dimensions, as DestinationOf measures
 
 // How a member came up: far-follow (to the leader), trigger-walk (to the trigger's target, seen outside its box after
 // the leader went up: R13 or playerbots' own trigger follow walked it there), trigger-teleport (to the trigger's
@@ -122,6 +129,8 @@ public:
     void LeaderUp(uint64_t nowMs);                   // the first call counts
     void Outside(uint64_t member);                   // seen outside the trigger's box
     void Teleported(uint64_t member, Destination to);  // before the leader's arrival too
+    // The same from where it landed, by DestinationOf, keeping its yards to the target and the leader for the receipt.
+    void Teleported(uint64_t member, Point to, Point triggerTarget, Point leader);
     void Upstairs(uint64_t member, uint64_t nowMs);  // seen upstairs; its first sight is its arrival
     bool Done(uint64_t nowMs) const;                 // every member up, or ElevatorWatchMs after the leader
     uint32_t Members() const;
@@ -133,6 +142,8 @@ public:
         uint64_t member = 0;
         Mover mover = Mover::None;
         std::optional<Destination> to;  // its last teleport's, before it was up
+        std::optional<float> targetYards;  // that teleport's landing from the trigger's target, when measured
+        std::optional<float> leaderYards;  // and from the leader
         bool outside = false;
         std::optional<uint32_t> afterMs;  // its arrival after the leader's
     };
@@ -143,6 +154,7 @@ private:
     {
         uint64_t guid = 0;
         std::optional<Destination> to;
+        std::optional<float> targetYards, leaderYards;
         bool outside = false;
         std::optional<uint64_t> up;
     };
@@ -153,6 +165,19 @@ private:
 // S6's case: a party to watch, and the fixture upstairs by the trigger's own handler (no_party,
 // fixture_not_teleported).
 std::string_view ElevatorFailure(uint32_t members, bool fixtureUp);
+
+// S6's cleanup logs out whichever member is online, each tick. A login queued at the start (LoginRaidFixture) can land
+// up to PartyLoginMs later, so it is done once that window has passed with nobody online, and failed when someone is
+// still online PartyLogoutMs after the later of its own start and the window's end.
+inline constexpr uint64_t PartyLoginMs = 30000;
+inline constexpr uint64_t PartyLogoutMs = 30000;
+enum class PartyLogout : uint8_t
+{
+    Wait,
+    Done,
+    Failed
+};
+PartyLogout PartyLogoutState(bool anyOnline, uint64_t sinceLoginMs, uint64_t sinceLogoutMs);
 }  // namespace Dojo::TottStim
 
 #endif

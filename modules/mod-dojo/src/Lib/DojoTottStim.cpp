@@ -3,6 +3,7 @@
 #include "DojoTottStim.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <limits>
 #include <utility>
@@ -90,6 +91,11 @@ Parsed ParseStart(std::string_view args)
     return parsed;
 }
 
+bool SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs)
+{
+    return ozumatBlight || sinceAllUpMs >= BlightWaitMs;
+}
+
 uint32_t GossipBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs)
 {
     uint64_t const end = backMs.value_or(nowMs);
@@ -121,6 +127,12 @@ Destination DestinationOf(Point to, Point triggerTarget, Point leader)
     if (Within(to, triggerTarget, TargetYards))
         return Destination::Trigger;
     return Within(to, leader, LeaderYards) ? Destination::Leader : Destination::Other;
+}
+
+float Yards(Point a, Point b)
+{
+    double const dx = double(a.x) - b.x, dy = double(a.y) - b.y, dz = double(a.z) - b.z;
+    return static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz));
 }
 
 char const* MoverName(Mover mover)
@@ -170,7 +182,21 @@ void ElevatorWatch::Teleported(uint64_t member, Destination to)
 {
     Member* m = Find(member);
     if (m && !m->up)
+    {
         m->to = to;
+        m->targetYards.reset();
+        m->leaderYards.reset();
+    }
+}
+
+void ElevatorWatch::Teleported(uint64_t member, Point to, Point triggerTarget, Point leader)
+{
+    Member* m = Find(member);
+    if (!m || m->up)
+        return;
+    m->to = DestinationOf(to, triggerTarget, leader);
+    m->targetYards = Yards(to, triggerTarget);
+    m->leaderYards = Yards(to, leader);
 }
 
 void ElevatorWatch::Upstairs(uint64_t member, uint64_t nowMs)
@@ -214,6 +240,8 @@ std::vector<ElevatorWatch::Fact> ElevatorWatch::Facts() const
         Fact fact;
         fact.member = m.guid;
         fact.to = m.to;
+        fact.targetYards = m.targetYards;
+        fact.leaderYards = m.leaderYards;
         fact.outside = m.outside;
         if (m.up)
         {
@@ -240,5 +268,15 @@ std::string_view ElevatorFailure(uint32_t members, bool fixtureUp)
     if (members == 0)
         return "no_party";
     return fixtureUp ? std::string_view() : "fixture_not_teleported";
+}
+
+PartyLogout PartyLogoutState(bool anyOnline, uint64_t sinceLoginMs, uint64_t sinceLogoutMs)
+{
+    if (sinceLoginMs < PartyLoginMs)
+        return PartyLogout::Wait;
+    if (!anyOnline)
+        return PartyLogout::Done;
+    uint64_t const waited = std::min(sinceLogoutMs, sinceLoginMs - PartyLoginMs);
+    return waited >= PartyLogoutMs ? PartyLogout::Failed : PartyLogout::Wait;
 }
 }  // namespace Dojo::TottStim

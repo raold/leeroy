@@ -286,7 +286,8 @@ class RunTest(unittest.TestCase):
         self.assertIn("sentries_alive", report["error"])
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
         self.assertEqual(self.starts()[-1], ["sentries-prep"])
-        self.assertEqual(self.verdicts(report), {"G8": "pass", "G9": "pass", "G11": "pass", "C3-S4": "no data"})
+        # S6 runs in the last boot, after S4's restart, so a failed prep leaves G11 unread too.
+        self.assertEqual(self.verdicts(report), {"G8": "pass", "G9": "pass", "G11": "no data", "C3-S4": "no data"})
 
     def test_a_player_on_the_live_realm_before_the_last_boot_stops_it_with_the_rest_judged(self):
         self.live = [None, None, "owner online"]

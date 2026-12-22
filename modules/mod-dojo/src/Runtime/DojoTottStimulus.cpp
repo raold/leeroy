@@ -101,7 +101,6 @@ constexpr uint32 CorruptionsMs = 65000;  // every corruption's first life ends w
 constexpr uint32 PartyMs = 30000;        // S6's four logged in, and later teleported in
 constexpr uint32 LeaderUpMs = 5000;      // the fixture upstairs after the trigger's handler
 constexpr uint32 HomeMs = 30000;         // the far teleport home
-constexpr uint32 LogoutMs = 30000;       // S6's four logged out
 constexpr uint32 ReloginMs = 30000;      // the fixture logged in again, for S6's mgr check
 constexpr float NearYards = 4.0f;
 constexpr float GossipYards = 2.0f;      // inside INTERACTION_DISTANCE with both reaches
@@ -112,6 +111,14 @@ constexpr float Pi = 3.14159265f;
 constexpr uint32 MindFogSummon = 76234;  // Ghur'sha's Mind Fog: its duration is the fog's
 constexpr uint32 MindFogAura = 76230;    // the fog's enemy area aura on itself, one of his PlayerAuras
 constexpr uint32 ElevatorUp = 30000;     // R13's up trigger (patches/mod-playerbots/TOTT.md, patch 0094)
+// The portal's areatrigger_teleport row. The elevator's 30000 and 30001 also lead into map 643, so the first row the
+// world finds into the map may be an elevator stop.
+constexpr uint32 EntranceTrigger = 6201;
+constexpr uint32 OzumatBlight = 83585;   // Ozumat.cpp's SPELL_BLIGHT_OF_OZUMAT, on him 3.5 s after his summon
+// Ozumat's Blights (44801 from his Blight's pulses, 44834 from phase 3's start) and the pulse their auras cast every
+// 0.5 s on whoever is within its radius (83525's 83561, 83607's 83608).
+constexpr std::array<std::pair<uint32, uint32>, 2> Blights = { { { L::NPC_BLIGHT_OF_OZUMAT, 83561 },
+                                                                  { L::NPC_BLIGHT_OF_OZUMAT_2, 83608 } } };
 constexpr uint32 NeptulonStart = GOSSIP_ACTION_INFO_DEF + 1;  // Ozumat.cpp's GOSSIP_ACTION_START
 constexpr char const* UlthokSummonScript = "at_tott_commander_ulthok_summon";
 constexpr std::array<char const*, 4> PartyNames = { "Dojotank", "Dojoheala", "Dojodpsa", "Dojodpsb" };
@@ -168,7 +175,8 @@ std::string DataRefusal()
     if (!instance || !instance->ScriptId || sObjectMgr->GetScriptName(instance->ScriptId) != L::ScriptName ||
         !ScriptRegistry<InstanceMapScript>::GetScriptById(instance->ScriptId))
         return "tott_script_unresolved";
-    if (!sObjectMgr->GetMapEntranceTrigger(L::MapId))
+    AreaTriggerTeleport const* entrance = sObjectMgr->GetAreaTriggerTeleport(EntranceTrigger);
+    if (!entrance || entrance->target_mapId != L::MapId)
         return "tott_entrance_missing";
     SpawnTable const& t = Table();
     if (t.nazjar.size() != 1 || t.erunak.size() != 1 || t.neptulon.size() != 1 || t.sentries.size() != 4 ||
@@ -319,7 +327,33 @@ struct PoolWorker
     void Visit(std::unordered_map<ObjectGuid, T*>&) { }
 };
 
-// Every live hazard about the fixture: the map's pools, and each living Mind Fog as a pool of its aura's radius.
+// The largest radius among a spell's effects: an area pulse's reach.
+float PulseRadius(uint32 spell)
+{
+    float radius = 0.0f;
+    if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spell))
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            radius = std::max(radius, effect.CalcRadius());
+    return radius;
+}
+
+// Each living Blight of Ozumat within ScanYards of the fixture, with its pulse.
+std::vector<std::pair<Creature*, uint32>> LivingBlights(Player* player)
+{
+    std::vector<std::pair<Creature*, uint32>> living;
+    for (auto const& [entry, pulse] : Blights)
+    {
+        std::list<Creature*> found;
+        player->GetCreatureListWithEntryInGrid(found, entry, ScanYards);
+        for (Creature* blight : found)
+            if (blight->IsInWorld() && blight->IsAlive())
+                living.emplace_back(blight, pulse);
+    }
+    return living;
+}
+
+// Every live hazard about the fixture: the map's pools, each living Mind Fog as a pool of its aura's radius, and each
+// living Blight of Ozumat as one of its pulse's (83608's covers the room: nowhere is out of it).
 std::vector<S::Pool> Hazards(Player* player)
 {
     PoolWorker worker;
@@ -335,6 +369,9 @@ std::vector<S::Pool> Hazards(Player* player)
     for (Creature* fog : fogs)
         if (fog->IsAlive())
             worker.pools.push_back({ { fog->GetPositionX(), fog->GetPositionY(), fog->GetPositionZ() }, radius });
+    for (auto const& [blight, pulse] : LivingBlights(player))
+        worker.pools.push_back({ { blight->GetPositionX(), blight->GetPositionY(), blight->GetPositionZ() },
+                                 PulseRadius(pulse) });
     return worker.pools;
 }
 
@@ -425,6 +462,7 @@ struct Trial
     S::QuickKill clock;
     bool forced = false, summoned = false;
     uint32 ulthokTrigger = 0;
+    std::optional<uint64> sappersUpMs;
     // S6
     std::vector<ObjectGuid> party;
     ObjectGuid partyGroup;
@@ -495,6 +533,10 @@ struct Trial
             // him a bot (`self`), and with BotAutologin it logs his account's characters in.
             if (sPlayerbotAIConfig.SelfBotLevel > 2 || sPlayerbotAIConfig.BotAutologin)
                 return "fixture_playerbot_mgr_unsafe";
+            // A far-followed bot lands FollowDistance from the leader, who stands on the trigger's target: within
+            // TargetYards it would read as the trigger's own teleport.
+            if (sPlayerbotAIConfig.FollowDistance <= S::TargetYards)
+                return "follow_distance_within_target";
             uint32 const account = AccountMgr::GetId("RNDBOTDOJO");
             for (char const* name : PartyNames)
             {
@@ -516,6 +558,7 @@ struct Trial
         wipedMs = 0;
         gossipBackMs.reset();
         clock = S::QuickKill();
+        sappersUpMs.reset();
         ulthokTrigger = trigger;
         party = members;
         partyGroup.Clear();
@@ -624,9 +667,9 @@ struct Trial
                 player);
             Note("unbound_old_instance");
         }
-        // The world's own way in: map 643's entrance area trigger.
-        AreaTriggerTeleport const* entrance = sObjectMgr->GetMapEntranceTrigger(L::MapId);
-        if (!entrance) { Fail("tott_entrance_missing"); return; }
+        // The world's own way in: the portal's area trigger.
+        AreaTriggerTeleport const* entrance = sObjectMgr->GetAreaTriggerTeleport(EntranceTrigger);
+        if (!entrance || entrance->target_mapId != L::MapId) { Fail("tott_entrance_missing"); return; }
         if (!player->TeleportTo(L::MapId, entrance->target_X, entrance->target_Y, entrance->target_Z,
             entrance->target_Orientation))
         { Fail("entry_refused"); return; }
@@ -766,6 +809,7 @@ struct Trial
         if (!reached) { Fail(S::WipeFailure(false, false)); return; }
         facts["phase2_ms"] = phaseMs;
         Unit::Kill(ozumat, player);  // the wipe: the instance fails the attempt with no player alive
+        wipedMs = elapsed;           // S1's clock starts at his death, not at the FAIL it causes
         Phase("wipe");
     }
 
@@ -777,7 +821,6 @@ struct Trial
             return;
         if (!failed) { Fail(S::WipeFailure(true, false)); return; }
         wiped = true;
-        wipedMs = elapsed;
         facts["wipe_fail_ms"] = phaseMs;
         if (!player->IsAlive())
         {
@@ -804,7 +847,7 @@ struct Trial
         Phase("cleanup");
     }
 
-    // S3's Ozumat: his three sappers, killed once all are summoned.
+    // S3's Ozumat: his three sappers, killed once all are summoned and he carries his Blight (S::SappersDue).
     void Sappers(Player* player, Map* map)
     {
         KeepWhole(player, map);
@@ -822,6 +865,13 @@ struct Trial
                 Fail("sappers_missing");
             return;
         }
+        if (!sappersUpMs)
+            sappersUpMs = elapsed;
+        Creature* ozumat = ByData(map, L::DATA_OZUMAT);
+        bool const blight = ozumat && ozumat->HasAura(OzumatBlight);
+        if (!S::SappersDue(blight, elapsed - *sappersUpMs))
+            return;
+        facts["ozumat_blight_at_sappers"] = blight;
         for (Creature* sapper : sappers)
             Unit::Kill(player, sapper);
         facts["sappers_killed"] = sappers.size();
@@ -870,7 +920,10 @@ struct Trial
             return;
         }
         facts["progress_before_trigger"] = script->GetData(L::DATA_CURRENT_EVENT_PROGRESS);
-        facts["in_trigger"] = player->IsInAreaTriggerRadius(at);
+        bool const inTrigger = player->IsInAreaTriggerRadius(at);
+        facts["in_trigger"] = inTrigger;
+        // Outside its box the handler drops the packet unread (MiscHandler.cpp:754-759): a setup fault, no reading.
+        if (!inTrigger) { Fail("ulthok_trigger_not_entered"); return; }
         WorldPacket packet(CMSG_AREATRIGGER, 4);
         packet << uint32(at->entry);
         if (!Send(player, packet, "areatrigger_ulthok"))
@@ -1045,6 +1098,7 @@ struct Trial
         if (std::string_view why = S::KillFailure(moment); !why.empty()) { Fail(why); return; }
         if (start.boss == Boss::Ozumat)
         {
+            facts["blights_at_kill"] = LivingBlights(player).size();
             Unit::DealDamage(player, boss, boss->GetHealth());
             bool const beaten = boss->IsAlive() && boss->GetHealth() == 1;
             facts["ozumat_beaten"] = beaten;
@@ -1093,6 +1147,7 @@ struct Trial
             return;
         std::vector<S::Pool> const hazards = Hazards(player);
         facts["hazard_alive_at_count"] = !hazards.empty();
+        facts["blights_at_count"] = LivingBlights(player).size();
         facts["in_hazard_at_count"] = !S::ExitSpot({ Here(player) }, hazards).has_value();
         std::vector<std::vector<uint32_t>> players;
         map->DoForAllPlayers([&](Player* p) {
@@ -1304,7 +1359,7 @@ struct Trial
         S::Point const leader{ player->GetPositionX(), player->GetPositionY(), player->GetPositionZ() };
         for (Teleport const& t : TakeTeleports())
             if (t.map == L::MapId && std::find(party.begin(), party.end(), t.guid) != party.end())
-                elevator.Teleported(t.guid.GetRawValue(), S::DestinationOf({ t.x, t.y, t.z }, top, leader));
+                elevator.Teleported(t.guid.GetRawValue(), S::Point{ t.x, t.y, t.z }, top, leader);
         bool const fixtureUp = S::Upstairs(player->GetPositionZ(), top.z);
         if (fixtureUp)
             elevator.LeaderUp(elapsed);
@@ -1334,6 +1389,8 @@ struct Trial
                 { "outside", fact.outside } };
             row["to"] = fact.to ? json(S::DestinationName(*fact.to)) : json(nullptr);
             row["after_ms"] = fact.afterMs ? json(*fact.afterMs) : json(nullptr);
+            row["to_target_yd"] = fact.targetYards ? json(*fact.targetYards) : json(nullptr);
+            row["to_leader_yd"] = fact.leaderYards ? json(*fact.leaderYards) : json(nullptr);
             members.push_back(row);
         }
         facts["members"] = members;
@@ -1362,7 +1419,8 @@ struct Trial
         Phase("done");
     }
 
-    // S6's party first, masterless, ungrouped and logging out before the fixture leaves; then the fixture.
+    // S6's party first, masterless, ungrouped and sent home before the fixture leaves (Logout logs them out); then the
+    // fixture.
     void Cleanup()
     {
         watching.store(false, std::memory_order_release);
@@ -1373,11 +1431,12 @@ struct Trial
                 GET_PLAYERBOT_AI(bot)->SetMaster(nullptr);
                 if (bot->GetGroup() && bot->GetGroup()->GetGUID() == partyGroup)
                     bot->GetGroup()->Disband();
+                if (bot->GetMapId() == L::MapId && !bot->IsBeingTeleported())
+                    bot->TeleportTo(0, HomePoint.GetPositionX(), HomePoint.GetPositionY(), HomePoint.GetPositionZ(),
+                        0.f);
             }
         if (player && player->GetGroup() && player->GetGroup()->GetGUID() == partyGroup)
             player->GetGroup()->Disband();
-        for (ObjectGuid guid : party)
-            Dojo::LogoutRaidFixture(guid);
         if (!player)
         {
             Release();
@@ -1420,7 +1479,7 @@ struct Trial
         cleanup = Dojo::EndHumanFixture(start.token);
         if (!cleanup)
             failure += failure.empty() ? "human_cleanup_failed" : "; human_cleanup_failed";
-        if (cleanup && !party.empty())
+        if (!party.empty())
         {
             Phase("logout");
             return;
@@ -1428,16 +1487,41 @@ struct Trial
         Finish({});
     }
 
-    // S6: the four gone, then, if the fixture had his mgr, him logged in again to prove it went with his logout.
+    // S6: each tick, whoever of the four is online goes home to map 0, is unbound from map 643 there and logged out
+    // (DojoPoison's way), a login still in flight at an abort included: done once the party's login window has passed
+    // with nobody online (S::PartyLogoutState). Then, if the fixture had his mgr, him logged in again to prove it went
+    // with his logout.
     void Logout()
     {
         bool online = false;
         for (ObjectGuid guid : party)
-            online = online || ObjectAccessor::FindConnectedPlayer(guid) != nullptr;
-        if (online && phaseMs < LogoutMs)
-            return;
-        if (online) { Finish("party_cleanup_failed"); return; }
-        if (!mgrAdded) { Finish({}); return; }
+        {
+            Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
+            if (!bot)
+                continue;
+            online = true;
+            if (!bot->IsInWorld() || bot->IsBeingTeleported())
+                continue;
+            if (bot->GetMapId() != 0)
+            {
+                bot->TeleportTo(0, HomePoint.GetPositionX(), HomePoint.GetPositionY(), HomePoint.GetPositionZ(), 0.f);
+                continue;
+            }
+            if (sInstanceSaveMgr->PlayerGetBoundInstance(guid, L::MapId, DUNGEON_DIFFICULTY_NORMAL))
+                sInstanceSaveMgr->PlayerUnbindInstance(guid, L::MapId, DUNGEON_DIFFICULTY_NORMAL, true, bot);
+            Dojo::LogoutRaidFixture(guid);
+        }
+        switch (S::PartyLogoutState(online, elapsed, phaseMs))
+        {
+            case S::PartyLogout::Wait:
+                return;
+            case S::PartyLogout::Failed:
+                Finish("party_cleanup_failed");
+                return;
+            case S::PartyLogout::Done:
+                break;
+        }
+        if (!mgrAdded || !cleanup) { Finish({}); return; }
         if (std::string why = Dojo::BeginHumanFixture(start.token); !why.empty()) { Finish(why); return; }
         Phase("relogin");
     }

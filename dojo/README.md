@@ -1338,18 +1338,20 @@ free, or to the run's close if never.
 
 `realm --layout <layout> tott-stim` runs the gate's in-world stimuli S1-S4 and S6 (G8, G9, G11 and C3's S4 half) with
 the Blackrock Caverns stimuli's rules, above: the OfflineAcceptance build, mod-leeroy off (its Throne of the Tides
-scripts are registered whatever `Leeroy.Enable` says), the same refusals, the human fixture alone, and the live realm
+scripts are registered whatever `Leeroy.Enable` says), the same refusals, the human fixture (alone, except S6's four
+playerbots from the synthetic RNDBOTDOJO account), and the live realm
 asked for 0 players before each boot. Both share one runner, `realm/stim.py`, which takes a dungeon's table
 (`brc_stim.DUNGEON`, `tott_stim.DUNGEON`): its native command, its boots in order, its gates and its judge. Throne of
 the Tides needs three boots, because a normal dungeon keeps one saved instance a character and S2 and S4 each restart
 into their own:
 
-- `before-restarts/`: `wipe` (S1), `quickkill` for each of `nazjar`, `ulthok`, `ghursha` and `ozumat` (S3), `elevator`
-  (S6), then `restart-prep`, which leaves the fixture saved where the defense system is used and Ulthok not yet
-  summoned;
+- `before-restarts/`: `wipe` (S1), `quickkill` for each of `nazjar`, `ulthok`, `ghursha` and `ozumat` (S3), then
+  `restart-prep`, which leaves the fixture saved where the defense system is used and Ulthok not yet summoned;
 - `defense-restart/`: `restart <instance>` into that instance (S2), then `sentries-prep`, which leaves him saved in
   another with the four sentries dead;
-- `sentries-restart/`: `sentries <instance>`, door 4 and the corruptions after the restart (S4).
+- `sentries-restart/`: `sentries <instance>`, door 4 and the corruptions after the restart (S4), then `elevator` (S6),
+  last because its party and the fixture's PlayerbotMgr carry the most new cleanup: a failure there costs no other
+  stimulus.
 
 Each goes through the native `dojo tott start <stimulus> <token> [boss | instance]` and `dojo tott status` (one
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the
