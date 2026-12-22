@@ -11,8 +11,8 @@ namespace
 {
 constexpr std::array<char const*, BossCount> BossNames = { "nazjar", "ulthok", "ghursha", "ozumat" };
 
-// Dark Fissure ticks each second: a player's next hit within this keeps its streak, which counts the seconds it spans
-// (to the nearest, half up) and the first, so overlapping fissures in one second count it once.
+// Each Dark Fissure ticks each second as its own caster: a player's streak in one fissure is its ticks on him, each
+// within this of the one before, so a second spent in two overlapping fissures counts once, whatever their offset.
 constexpr uint64_t FissureGapMs = 1500;
 // C3's corruption readings, after door 4 opened: Unstable Corruption's 60 s timer, its 3 s despawn and 2 s slack, then
 // the time a respawn would take.
@@ -341,7 +341,7 @@ void Run::Updated(uint32_t entry, uint32_t diff)
         ghurshaUpdateMs = diff;
 }
 
-void Run::SpellHit(Who victim, uint32_t spell, uint64_t nowMs)
+void Run::SpellHit(Who victim, uint32_t spell, uint64_t nowMs, uint64_t caster)
 {
     if (!victim.IsPlayer())
         return;
@@ -350,12 +350,14 @@ void Run::SpellHit(Who victim, uint32_t spell, uint64_t nowMs)
     else if (spell == Id::FissureDamage && Open(Boss::Ulthok))
     {
         PullCounts& c = Of(Boss::Ulthok);
-        auto [it, fresh] = c.fissure.try_emplace(victim.guid, nowMs, nowMs);
-        auto& [first, last] = it->second;
-        if (fresh || nowMs < last || nowMs - last > FissureGapMs)
-            first = nowMs;
-        last = nowMs;
-        c.fissureMax = std::max(c.fissureMax, 1 + Ms((last - first + 500) / 1000));
+        PullCounts::Streak& s = c.fissure[{ victim.guid, caster }];
+        if (s.ticks && nowMs == s.last)
+            return;  // one tick's second hit
+        if (!s.ticks || nowMs < s.last || nowMs - s.last > FissureGapMs)
+            s.ticks = 0;
+        ++s.ticks;
+        s.last = nowMs;
+        c.fissureMax = std::max(c.fissureMax, s.ticks);
     }
 }
 

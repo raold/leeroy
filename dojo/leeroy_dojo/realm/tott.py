@@ -22,7 +22,8 @@ Neptulon's gossip).
             nazjar_shields        kill pull: Waterspout Shield phases
             geyser_hits           kill pull: players hit by Geyser Eruption (75700)
             shock_interrupts      kill pull: Shock Blast (76008) interrupted
-            fissure_streak_s_max  kill pull: most seconds in a row one player took Dark Fissure damage
+            fissure_streak_s_max  kill pull: most seconds in a row one player took one Dark Fissure's damage
+                                  (each fissure's ticks on its own, so overlapping fissures count a second once)
             erunak_release_pct    kill pull: Erunak's health % on the first second after his hold (76616) ended; 0 never
             erunak_friendly       at Ghur'sha's done, Erunak friendly
             absorb_heal_pct       kill pull: Absorb Magic's heals (76308) in % of Ghur'sha's maximum health
@@ -44,13 +45,16 @@ Neptulon's gossip).
                                   after his done, and those that found it shut
             defense_used          the defense system (203199) used
             ulthok_summoned, ulthok_after_defense_ms, stalls_before_ulthok   Ulthok summoned after its use, how long
-                                  after, and dc stalls between them
+                                  after (read long: from the second before the use is seen), and dc stalls between
+                                  them
             sentry4_dead          the fourth Tainted Sentry (40925) died
             door4_opened, door4_after_ms   door 4 (204341) opened, and how long after the fourth sentry's death
             corruptions_read      both corruption readings taken: the run lasted 120 s past door 4's opening
             corruptions_65s, corruptions_120s, corruptions_new   Unstable Corruptions alive 65 s and 120 s after door 4
                                   opened, and corruption lives begun after it (alive, and not at the second before)
-            charm_after_ms_max    the longest a player stayed charmed after Ghur'sha's death, a wipe or an evade
+            charm_after_ms_max    the longest a player stayed charmed after Ghur'sha's death, a wipe or an evade,
+                                  read long: from his death (a wipe or an evade: the second before it is seen) to the
+                                  first second the player is seen free, or to the run's close
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag>            S1

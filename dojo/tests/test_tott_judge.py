@@ -192,6 +192,27 @@ class NoDataTest(unittest.TestCase):
                 g = gates(mixed({"extra": [bad]}, 1))
                 self.assertIn("no data", {g[n].verdict for n in ("G2", "G4", "G6")}, bad)
 
+    def test_a_malformed_line_blanks_exactly_the_bars_that_read_its_kind(self):
+        """#686 review r1 (h): each bar names the bad line, and a bar that does not read that kind keeps its verdict."""
+        good = {name: gate.verdict for name, gate in gates().items()}
+        cases = {
+            "dojo_tott_mech instance=7 done_mask=x":
+                ("dojo_tott_mech: bad done_mask", {"G2", "G5", "G7", "G12", "C1", "C2", "C3", "C5", "C7"}),
+            "tott_encounter boss=romogg event=done ms=1 alive=5 deaths=0":
+                ("tott_encounter: bad boss", {"G4", "G5", "G6", "G7", "G12", "C2", "C3", "C4", "C5", "C7"}),
+            "dojo_tott_fight boss=ozumat pull=0 result=kill ms=1 tank_loss_pct_s=1":
+                ("dojo_tott_fight: bad pull", {"G6", "G7", "G12", "C4"}),
+        }
+        for bad, (why, blank) in cases.items():
+            with self.subTest(bad=bad):
+                g = gates(mixed({"extra": [bad]}, 1))
+                for name, gate in g.items():
+                    if name in blank:
+                        self.assertEqual(gate.verdict, "no data", name)
+                        self.assertIn(f"run 1: {why}", gate.detail, name)
+                    else:
+                        self.assertEqual(gate.verdict, good[name], name)
+
     def test_a_done_mask_that_disagrees_with_the_done_lines_is_no_data(self):
         """#686 review r1 M5: a boss in the mask without its done line would count as cleared and drop out of every
         kill bar's population."""
@@ -230,6 +251,18 @@ class DeathsAndToughnessTest(unittest.TestCase):
         self.assertEqual(verdict("G5", set_82=mixed({"wipes": ("nazjar",)}, 3)), "fail")
         self.assertEqual(verdict("G5", set_82=mixed({"wipes": ("nazjar",)}, 2)), "pass")
 
+    def test_a_tough_boss_with_no_kill_line_is_no_data(self):
+        """#686 review r1 (h): G6 reads each of the first three bosses' kills; one never killed is no data, while
+        Ozumat's kills are not G6's to read."""
+        never = {"nazjar": 14, "ulthok": 13, "ghursha": 11}
+        for boss, mask in never.items():
+            with self.subTest(boss=boss):
+                g = gates([run(skip=(boss,), mech={"done_mask": mask}) for _ in range(10)])["G6"]
+                self.assertEqual(g.verdict, "no data")
+                self.assertEqual(g.detail, f"{boss}: no kill lines")
+        self.assertEqual(verdict("G6", set_82=[run(skip=("ozumat",), mech={"done_mask": 7}) for _ in range(10)]),
+                         "pass")
+
     def test_two_of_the_first_three_bosses_hurt_the_tank(self):
         self.assertEqual(verdict("G6", set_82=[run(tank={"nazjar": 1.0}) for _ in range(10)]), "pass")
         self.assertEqual(verdict("G6", set_82=[run(tank={"nazjar": 1.0, "ulthok": 1.9, "ozumat": 9.0})
@@ -237,6 +270,20 @@ class DeathsAndToughnessTest(unittest.TestCase):
 
 
 class MechanicsTest(unittest.TestCase):
+    def test_an_every_kill_bar_with_no_kill_reads_nothing(self):
+        """#686 review r1 (h): G7's bars over every kill of one boss have no reading, never a pass, when no read run
+        killed him; with Ozumat never killed, nothing else in G7 fails, and the bar is no data."""
+        cases = {"nazjar": (14, 0, "both shield phases in Naz'jar kills"),
+                 "ghursha": (11, 4, "Erunak let go at 45-50%, then friendly"),
+                 "ozumat": (7, 8, "Neptulon alive, three sappers dead, Tidal Surge on everyone")}
+        for boss, (mask, part, label) in cases.items():
+            with self.subTest(boss=boss):
+                runs = [tott._Parsed.of(run(skip=(boss,), mech={"done_mask": mask}), i) for i in range(1, 11)]
+                self.assertEqual(tott._mechanics(runs, 0)[part], (None, f"{label}: no runs to judge"))
+        g = gates([run(skip=("ozumat",), mech={"done_mask": 7}) for _ in range(10)])["G7"]
+        self.assertEqual(g.verdict, "no data")
+        self.assertIn("Neptulon alive, three sappers dead, Tidal Surge on everyone: no runs to judge", g.detail)
+
     CASES = (  # gate, mech override, runs with it, verdict
         ("G7", {"nazjar_shields": 1}, 1, "fail"),
         ("G7", {"geyser_hits": 1}, 2, "pass"), ("G7", {"geyser_hits": 1}, 3, "fail"),

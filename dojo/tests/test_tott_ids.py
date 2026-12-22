@@ -129,6 +129,17 @@ class TottIdsTest(unittest.TestCase):
                 "enum B : uint32\n{\n    P = COUNT, // p\n    Q\n};")
         self.assertEqual(enumerators(text), {"X": 0, "Y": 1, "COUNT": 2, "P": 2, "Q": 3})
 
+    def test_the_script_s_agony_kick_line_is_the_one_the_judge_reads(self):
+        """#688 review r2 m4: G7 checks the observer's agony_interrupts against these lines, so the script's format must
+        be what the judge parses: the tag, then exactly AGONY's fields."""
+        text = (SCRIPTS / "ErunakGhursha.cpp").read_text(encoding="utf-8")
+        formats = re.findall(r'LOG_\w+\(\s*"module\.leeroy",\s*"(tott_agony_interrupted\b[^"]*)"', text)
+        self.assertEqual(len(formats), 1, "one tott_agony_interrupted line in Ghur'sha's script")
+        self.assertRegex(formats[0], r"^tott_agony_interrupted( \w+=\{\})+$")
+        self.assertEqual(re.findall(r"(\w+)=\{\}", formats[0]), list(tott.AGONY))
+        line = formats[0].replace("{}", "1766")
+        self.assertEqual(tott._rows([line], "tott_agony_interrupted", tott.AGONY), [{"spell": 1766}])
+
     def test_the_flat_spells_are_the_judge_s(self):
         self.assertEqual(lib_flat_spells(), tott.FLAT_SPELLS)
 
