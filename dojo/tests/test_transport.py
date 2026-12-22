@@ -132,6 +132,17 @@ class TransportTest(unittest.TestCase):
         self.event("connected")
         self.assertLessEqual(len(self.server._threads), 1 + 2 + 2)   # accept, the live pair and one closing pair
 
+    def test_a_reader_whose_connection_closed_before_it_ran_ends_quietly(self):
+        """stop() or the writer can close a connection before its reader thread's first line runs (seen on a loaded
+        machine as WinError 10038 in dojo-read-6 at teardown): that reader ends without raising."""
+        self.peer()
+        self.event("connected")
+        conn = self.server._active
+        self.server._kill(conn)
+        self.event("disconnected")
+        self.server._read_loop(conn)   # what that reader's thread runs, late
+        self.assertIsNone(self.server.poll(0.1), "the connection was reported gone once")
+
     def test_a_second_controller_is_refused(self):
         p1 = self.peer()
         self.event("connected")

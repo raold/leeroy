@@ -175,6 +175,9 @@ class LoopbackServer:
             except OSError:
                 return
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # Blocking before any thread can see it: a socket timeout would also cut the writer's sendall short, and
+            # a reader setting it itself could find the socket already closed by stop() or the writer.
+            sock.settimeout(None)
             with self._lock:
                 refuse = self._active is not None or self._controls_queued >= self.control_backlog
                 if not refuse:
@@ -210,7 +213,6 @@ class LoopbackServer:
     def _read_loop(self, conn: _Connection) -> None:
         limit = self.bounds.max_line_bytes
         buffer = bytearray()
-        conn.sock.settimeout(None)   # blocking: a socket timeout would also cut the writer's sendall short
         try:
             while True:
                 with self._lock:
