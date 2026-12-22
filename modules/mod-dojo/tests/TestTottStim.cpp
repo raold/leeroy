@@ -171,6 +171,20 @@ DOJO_TEST(TottStimWatchesEachMemberUpTheElevator)
     CHECK_EQ(all.SlowestMs(), 4000u);
 }
 
+DOJO_TEST(TottStimKeepsATeleportFromBeforeTheLeaderArrived)
+{
+    // The relayed trigger can move a member before the fixture's own teleport lands, and the runtime reads each
+    // teleport once: its destination still counts.
+    constexpr uint64_t A = 1;
+    ElevatorWatch watch({ A });
+    watch.Teleported(A, Destination::Trigger);
+    watch.LeaderUp(1000);
+    watch.Upstairs(A, 1500);
+    ElevatorWatch::Fact const fact = watch.Facts().front();
+    CHECK(fact.to == std::optional<Destination>(Destination::Trigger));
+    CHECK(fact.mover == Mover::TriggerTeleport);
+}
+
 DOJO_TEST(TottStimNeedsTheFixtureUpAndAPartyForTheElevator)
 {
     CHECK_EQ(std::string(ElevatorFailure(0, true)), std::string("no_party"));
