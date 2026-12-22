@@ -15,6 +15,7 @@ void AddSC_leeroy_owner_flag();
 void AddSC_leeroy_arena_signup();
 void AddSC_leeroy_blackrock_caverns();
 void AddSC_leeroy_throne_of_the_tides();
+void AddSC_leeroy_temple_of_the_jade_serpent();
 
 void Addmod_leeroyScripts()
 {
@@ -34,4 +35,5 @@ void Addmod_leeroyScripts()
     AddSC_leeroy_arena_signup();
     AddSC_leeroy_blackrock_caverns();
     AddSC_leeroy_throne_of_the_tides();
+    AddSC_leeroy_temple_of_the_jade_serpent();
 }

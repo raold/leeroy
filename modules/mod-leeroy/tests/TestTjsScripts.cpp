@@ -273,7 +273,7 @@ LEEROY_TEST(TjsScripts_InstanceSavesThroughThePolicy)
 {
     std::string const instance = Code(ReadTjs("Instance.cpp"));
     std::string const made =
-        Block(instance, "explicit instance_temple_of_the_jade_serpent(Map* map) : InstanceScript(map)");
+        Block(instance, "explicit instance_temple_of_the_jade_serpent(Map* map) : JadeInstance(map)");
     CHECK(Has(made, "SetHeaders(SaveHeader);"));
     CHECK(Has(made, "SetBossNumber(ENCOUNTER_COUNT);"));
     CHECK(Has(made, "DeclareSave(*this);"));
@@ -561,6 +561,30 @@ LEEROY_TEST(TjsScripts_ScriptedKillsUseTheKiller)
         CHECK(Has(text, "Killer("));
         CHECK(Has(text, "Unit::Kill("));
     }
+}
+
+// F-M: once Mari kneels, her kill waits for a living player, checked each second. The first living player in the map
+// takes it, and becomes the loot recipient if none was set; nothing evades her back to full health meanwhile.
+LEEROY_TEST(TjsScripts_MariKillWaitsForALivingPlayer)
+{
+    std::string const mari = Block(Code(ReadTjs("WiseMari.cpp")), "struct boss_wise_mari");
+    std::string const give = Block(mari, "void GiveTheKill()");
+    CHECK(Before(give, "Killer(me)", "ScheduleEvent(EVENT_KILL, 1s)"));
+    CHECK(Before(give, "ScheduleEvent(EVENT_KILL, 1s)", "return;"));
+    CHECK(Before(give, "return;", "Unit::Kill(killer, me)"));
+    CHECK(Before(give, "if (!me->GetLootRecipient())", "SetLootRecipient(killer)"));
+    CHECK(Before(give, "SetLootRecipient(killer)", "Unit::Kill(killer, me)"));
+    CHECK(Has(Branch(mari, "case EVENT_KILL:"), "GiveTheKill()"));
+
+    std::string const evade = Block(mari, "void EnterEvadeMode(EvadeReason why) override");
+    CHECK(Before(evade, "if (beaten)", "return;"));
+    CHECK(Before(evade, "return;", "JadeBossAI::EnterEvadeMode("));
+    std::string const update = Block(mari, "void UpdateAI(uint32 diff) override");
+    CHECK(Before(update, "cosmeticEvents.Update(", "if (beaten)"));
+    CHECK(Before(update, "if (beaten)", "events.Update("));
+
+    std::string const killer = Block(Code(ReadTjs("Boss.h")), "inline Player* Killer(Creature* victim)");
+    CHECK(Before(killer, "Members(victim->GetMap())", "IsAlive()"));
 }
 
 // F-B: the first trial foe to die drops nothing, its loot emptied, not just made unlootable.
