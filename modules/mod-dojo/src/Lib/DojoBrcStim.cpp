@@ -75,20 +75,6 @@ Parsed ParseStart(std::string_view args)
     return parsed;
 }
 
-std::vector<Spot> Ring(Spot center, float radius, unsigned count)
-{
-    std::vector<Spot> ring;
-    ring.reserve(count);
-    double const step = count ? 2.0 * 3.14159265358979323846 / count : 0.0;
-    for (unsigned i = 0; i < count; ++i)
-    {
-        double const angle = step * i;
-        ring.push_back({ static_cast<float>(center.x + radius * std::cos(angle)),
-                         static_cast<float>(center.y + radius * std::sin(angle)), center.z });
-    }
-    return ring;
-}
-
 std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, std::vector<Watcher> const& watchers,
                                     float margin)
 {
@@ -101,25 +87,6 @@ std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, st
             double const dx = c.at.x - w.at.x, dy = c.at.y - w.at.y, dz = c.at.z - w.at.z;
             double const reach = static_cast<double>(w.aggro) + margin;
             return dx * dx + dy * dy + dz * dz > reach * reach;
-        });
-        if (clear)
-            return i;
-    }
-    return std::nullopt;
-}
-
-std::optional<std::size_t> ExitSpot(std::vector<Candidate> const& candidates, std::vector<Pool> const& pools,
-                                    float margin)
-{
-    for (std::size_t i = 0; i < candidates.size(); ++i)
-    {
-        Candidate const& c = candidates[i];
-        if (!c.reachable)
-            continue;
-        bool const clear = std::all_of(pools.begin(), pools.end(), [&](Pool const& pool) {
-            double const dx = c.at.x - pool.at.x, dy = c.at.y - pool.at.y;
-            double const reach = static_cast<double>(pool.radius) + margin;
-            return dx * dx + dy * dy >= reach * reach;
         });
         if (clear)
             return i;
@@ -159,12 +126,5 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
     if (answered)
         return {};
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
-}
-
-std::string_view KillFailure(KillMoment const& moment)
-{
-    if (!moment.bossInFight)
-        return "boss_left_before_kill";
-    return moment.missing.empty() ? std::string_view() : "aura_not_landed";
 }
 }  // namespace Dojo::BrcStim

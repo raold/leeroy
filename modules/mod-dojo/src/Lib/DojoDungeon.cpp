@@ -115,4 +115,44 @@ uint32_t AurasLeft(std::vector<std::vector<uint32_t>> const& players, std::vecto
             left += boss.count(aura) ? 1 : 0;
     return left;
 }
+
+std::vector<Spot> Ring(Spot center, float radius, unsigned count)
+{
+    std::vector<Spot> ring;
+    ring.reserve(count);
+    double const step = count ? 2.0 * 3.14159265358979323846 / count : 0.0;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        double const angle = step * i;
+        ring.push_back({ static_cast<float>(center.x + radius * std::cos(angle)),
+                         static_cast<float>(center.y + radius * std::sin(angle)), center.z });
+    }
+    return ring;
+}
+
+std::optional<std::size_t> ExitSpot(std::vector<Candidate> const& candidates, std::vector<Pool> const& pools,
+                                    float margin)
+{
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+    {
+        Candidate const& c = candidates[i];
+        if (!c.reachable)
+            continue;
+        bool const clear = std::all_of(pools.begin(), pools.end(), [&](Pool const& pool) {
+            double const dx = c.at.x - pool.at.x, dy = c.at.y - pool.at.y;
+            double const reach = static_cast<double>(pool.radius) + margin;
+            return dx * dx + dy * dy >= reach * reach;
+        });
+        if (clear)
+            return i;
+    }
+    return std::nullopt;
+}
+
+std::string_view KillFailure(KillMoment const& moment)
+{
+    if (!moment.bossInFight)
+        return "boss_left_before_kill";
+    return moment.missing.empty() ? std::string_view() : "aura_not_landed";
+}
 }  // namespace Dojo::Dungeon

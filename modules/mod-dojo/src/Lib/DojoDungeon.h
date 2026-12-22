@@ -216,6 +216,47 @@ private:
 // A quick kill's reading: for each player the auras it has (any order, repeats allowed), how many of the boss's
 // PlayerAuras they hold between them, each counted once a player.
 uint32_t AurasLeft(std::vector<std::vector<uint32_t>> const& players, std::vector<uint32_t> const& bossAuras);
+
+// Spots on the ground about a centre, which a stimulus's runtime makes candidates of (ground, line of sight and a
+// path, as it finds them), for Blackrock Caverns' and Throne of the Tides' stimuli.
+struct Spot
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+// count spots on a circle of the radius around the centre, the first due east (+x), counter-clockwise; z the centre's.
+std::vector<Spot> Ring(Spot center, float radius, unsigned count);
+struct Candidate
+{
+    Spot at;
+    bool reachable = false;
+};
+
+// A quick kill's hazard exit: after the kill the fixture leaves every live hazard (a creature's persistent area aura's
+// pool, or a creature's enemy area aura such as Ghur'sha's Mind Fog, each read as a pool of its radius), so the count
+// reads what the kill left on a player standing in none: a hazard puts its aura back on whoever stands in it. The exit
+// is the first reachable candidate at least each pool's radius plus the margin from its centre, across the ground,
+// height aside. The runtime's first candidate is the fixture's own spot, so a fixture clear of every pool stays. None
+// leaves no reading (no_pool_exit).
+struct Pool
+{
+    Spot at;
+    float radius = 0.0f;
+};
+inline constexpr float PoolMargin = 5.0f;
+std::optional<std::size_t> ExitSpot(std::vector<Candidate> const& candidates, std::vector<Pool> const& pools,
+                                    float margin = PoolMargin);
+
+// A quick kill's tick, read just before the kill. No line unless the boss is still in its fight and every one of its
+// PlayerAuras the kill puts on the fixture landed.
+struct KillMoment
+{
+    bool bossInFight = false;       // alive, engaged and not evading
+    std::vector<uint32_t> missing;  // the boss's PlayerAuras the fixture lacks
+    bool charmed = false;           // recorded only: Corla's 75732 and Ghur'sha's Enslave charm him by design
+};
+std::string_view KillFailure(KillMoment const& moment);  // boss_left_before_kill, aura_not_landed
 }  // namespace Dojo::Dungeon
 
 #endif

@@ -56,6 +56,15 @@ using Dungeon::QuickKill;
 using Dungeon::QuickKillAfterMs;
 using Dungeon::QuickKillLimitMs;
 using Dungeon::QuickSampleMs;
+// S3's kill checks and hazard exit, shared with Blackrock Caverns: a living Mind Fog is a pool of 76230's radius.
+using Dungeon::Candidate;
+using Dungeon::ExitSpot;
+using Dungeon::KillFailure;
+using Dungeon::KillMoment;
+using Dungeon::Pool;
+using Dungeon::PoolMargin;
+using Dungeon::Ring;
+using Dungeon::Spot;
 
 // S1: from the wipe to Neptulon offering his gossip again. The wait runs past G8's 60 s, so a gossip that never comes
 // reads the whole wait (long, a fail), never under the bar.
@@ -97,6 +106,11 @@ enum class Mover : uint8_t
     Other
 };
 char const* MoverName(Mover mover);  // none, far-follow, trigger-walk, trigger-teleport, other
+
+// S6: a member is up once it stands no more than R13's floor gap below the trigger's target (patch 0094's FLOOR_GAP,
+// which test_tott_ids pins): further below, the strategy still sends it up.
+inline constexpr float FloorGapYards = 60.0f;
+bool Upstairs(float z, float topZ);
 
 // S6's watch, from the leader's arrival upstairs: each member's first arrival, the destination of its last teleport
 // before it, and whether it was seen outside the trigger box. It runs past G11's 30 s, so a late arrival reads long.

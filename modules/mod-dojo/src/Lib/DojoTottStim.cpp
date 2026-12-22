@@ -230,6 +230,11 @@ std::vector<ElevatorWatch::Fact> ElevatorWatch::Facts() const
     return facts;
 }
 
+bool Upstairs(float z, float topZ)
+{
+    return topZ - z <= FloorGapYards;
+}
+
 std::string_view ElevatorFailure(uint32_t members, bool fixtureUp)
 {
     if (members == 0)
