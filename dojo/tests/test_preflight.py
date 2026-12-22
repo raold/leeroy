@@ -723,6 +723,50 @@ class PreflightTest(unittest.TestCase):
                 self.assertEqual(code, 1, output)
                 self.assertIn(key, self.failures(report).get("rules modules/playerbots.conf", ""), output)
 
+    def test_the_dungeon_gate_overlay_admits_the_cap_the_pool_and_g1_s_logging_together(self):
+        """brc-dojo-gate D1 and 2c (both Cataclysm gates): the sets' realm runs at cap 90 with 20 add-class accounts for
+        dungeon-clear's parties, and writes G1's warnings to Errors.log (PM ruling 2026-12-22). Without the overlay
+        the cap and the pool are refused; under it, a pool left at the training 0 or the stock logging is refused."""
+        stock = {"Appender.Errors": "2,2,0,Errors.log,w", "Logger.root": "2,Console Server",
+                 "Logger.server": "4,Console Server", "Logger.mmaps": "4,Server", "Logger.module": "4,Console Server",
+                 "Logger.spells.scripts": "2,Console Errors"}
+        gate_logging = {"Appender.Errors": "2,3,0,Errors.log,w", "Logger.root": "3,Console Server Errors",
+                        "Logger.server": "4,Console Server Errors", "Logger.mmaps": "4,Server Errors",
+                        "Logger.module": "4,Console Server Errors", "Logger.spells.scripts": "3,Console Errors"}
+        dist = self.dist_configs / "worldserver.conf.dist"
+        world = self.train_configs / "worldserver.conf"
+        bots = self.train_configs / "modules" / "playerbots.conf"
+        dist_text, world_text = dist.read_text(encoding="utf-8"), world.read_text(encoding="utf-8")
+        bots_text = bots.read_text(encoding="utf-8")
+        lines = lambda values: "".join(f'{k} = "{v}"\n' for k, v in values.items())
+        at_90 = world_text.replace("MaxPlayerLevel = 80", "MaxPlayerLevel = 90")
+        gate_world = at_90 + lines(gate_logging)
+        pooled = bots_text.replace("Playerbots.AddClassAccountPoolSize = 0", "Playerbots.AddClassAccountPoolSize = 20")
+        self.assertNotEqual(at_90, world_text)
+        self.assertNotEqual(pooled, bots_text)
+        gate = {**self.layout, "rules_overlay": "dungeon-gate"}
+        with self.with_file(dist, dist_text + lines(stock)):
+            with self.with_file(world, at_90 + lines(stock)), self.with_file(bots, pooled):
+                code, report, output = self.run_preflight(self.layout)
+                self.assertEqual(code, 1, output)
+                self.assertIn("MaxPlayerLevel", self.failures(report).get("rules worldserver.conf", ""), output)
+                self.assertIn("Playerbots.AddClassAccountPoolSize",
+                              self.failures(report).get("rules modules/playerbots.conf", ""), output)
+            with self.with_file(world, gate_world), self.with_file(bots, pooled):
+                code, report, output = self.run_preflight(gate)
+                self.assertEqual(self.failures(report), {}, output)
+                self.assertEqual(code, 0, output)
+            with self.with_file(world, at_90 + lines(stock)), self.with_file(bots, pooled):
+                code, report, output = self.run_preflight(gate)
+                self.assertEqual(code, 1, output)
+                detail = self.failures(report).get("rules worldserver.conf", "")
+                self.assertTrue(any(k in detail for k in gate_logging), output)
+            with self.with_file(world, gate_world):
+                code, report, output = self.run_preflight(gate)
+                self.assertEqual(code, 1, output)
+                self.assertIn("Playerbots.AddClassAccountPoolSize",
+                              self.failures(report).get("rules modules/playerbots.conf", ""), output)
+
     def test_optional_stock_setting_is_checked_when_present(self):
         bot_conf = self.train_configs / "modules" / "playerbots.conf"
         bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"
