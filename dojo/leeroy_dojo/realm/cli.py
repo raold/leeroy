@@ -37,6 +37,13 @@ def add_parser(sub) -> None:
     cmds.add_parser("brc-stim", help="the Blackrock Caverns gate's in-world stimuli (S1-S4: G8, G9, C8), mod-leeroy off")
     cmds.add_parser("tott-stim",
                     help="the Throne of the Tides gate's stimuli (S1-S4, S6: G8, G9, G11, C3-S4), mod-leeroy off")
+    from .sets import TABLES
+    dungeon_sets = cmds.add_parser("sets", help="a dungeon gate's sets (A, B, S5) as one-run .dc test plans by seed, "
+                                   "under the dungeon-gate overlay, judged once every set is done")
+    dungeon_sets.add_argument("--dungeon", required=True, choices=sorted(TABLES))
+    dungeon_sets.add_argument("--only", action="append", choices=("A", "B", "S5"), help="run only these sets")
+    dungeon_sets.add_argument("--resume", type=Path, help="go on with the run in this directory")
+    dungeon_sets.add_argument("--judge", type=Path, help="judge the run in this directory again; runs nothing")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
@@ -251,6 +258,21 @@ def run(args: argparse.Namespace) -> int:
             from . import tott_stim
             report = tott_stim.run(layout)
             print(f"ToT stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            for gate in report.get("gates", []):
+                print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
+        elif command == "sets":
+            from . import sets
+            table = sets.TABLES[args.dungeon]
+            if args.judge:
+                report = sets.rejudge(layout, table, args.judge)
+            else:
+                report = sets.run(layout, table, only=tuple(args.only) if args.only else None, resume=args.resume)
+            state = ("passed" if report["ok"] else f"paused: {report['paused']}" if report.get("paused")
+                     else "NOT passed")
+            print(f"{table.label} sets: {state} ({report['out']})")
+            if report.get("left"):
+                print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1
