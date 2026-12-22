@@ -207,6 +207,13 @@ cat > "$scratch/modules.vcxproj" <<'EOF'
       <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_CONF_DIR="C:/Program Files (x86)/AzerothCore";NOMINMAX</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="L:\core\modules\mod-leeroy\src\Lib\Probe.cpp">
+      <PreprocessorDefinitions Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">%(PreprocessorDefinitions);WRONG_FILE_CONFIG</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">%(PreprocessorDefinitions);DOJO_TRAINING_BUILD=1;DOJO_RAID_ACCEPTANCE=1</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="L:\core\modules\mod-leeroy\src\Lib\Other.cpp" />
+  </ItemGroup>
 </Project>
 EOF
 output=$(cd "$scripts/verify" && "$python" -c 'import sys
@@ -226,6 +233,23 @@ has '/external:IC:/Program Files/MySQL/include'
 has '"/D_CONF_DIR=\"C:/Program Files (x86)/AzerothCore\""'
 lacks 'WRONG_CONFIG'
 lacks '/IL:\core\modules\mod-leeroy'
+# ... and a file's own defines: the dojo's training build sets DOJO_* per file, and without them `cl /Zs` parses
+# nothing under the guard (an `#error` there passed). Probe.cpp stands for that file.
+output=$(cd "$scripts/verify" && "$python" -c 'import sys
+from pathlib import Path
+import msvc_syntax as m
+module = sys.argv[3]
+args = m.options(m.settings(Path(sys.argv[1])), sys.argv[2], module)
+defines = m.file_defines(Path(sys.argv[1]), sys.argv[2], module)
+for name in ("Probe.cpp", "Other.cpp"):
+    own = m.arguments(args, defines, Path(module) / "src" / "Lib" / name)
+    print(name + ": " + " ".join(own[len(args):]))' \
+    "$scratch/modules.vcxproj" 'L:\core\modules\mod-leeroy' checkout/mod-leeroy 2>&1 | tr -d '\r' || true)
+has 'Probe.cpp: /DDOJO_TRAINING_BUILD=1 /DDOJO_RAID_ACCEPTANCE=1'
+has 'Other.cpp: '
+lacks 'Other.cpp: /D'
+lacks 'WRONG_FILE_CONFIG'
+lacks '%('
 
 # --- numbering: a branch's migration against the merge target's --------------------------------
 g "$leeroy" checkout --quiet -b numbering
