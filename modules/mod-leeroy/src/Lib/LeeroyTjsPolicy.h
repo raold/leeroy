@@ -98,6 +98,9 @@ enum class ForcedVariant : std::uint32_t
 // roll is urand(0, 1), pandaria's draw: 0 the suns, 1 the trial.
 Variant PickVariant(std::uint32_t roll, std::uint32_t forced);
 
+// M6: the story told, for the observer, in ForcedVariant's numbers, so a forced run reads its own forcing back.
+std::uint32_t ToldVariant(Variant variant);
+
 // The point d yards along orientation o from (x, y), with no combat reach: pandaria's
 // GetPositionWithDistInOrientation.
 std::pair<float, float> Ahead(float x, float y, float o, float d);

@@ -248,6 +248,19 @@ LEEROY_TEST(TjsPolicy_ForcedVariantWins)
     CHECK(PickVariant(1, 7) == Variant::Trial); // an unknown forcing is no forcing
 }
 
+// M6: the observer reads the story told in the forcing's numbers, 0 being none told yet, so a forced run reads its
+// own forcing back whatever the roll.
+LEEROY_TEST(TjsPolicy_ToldVariantReadsAsItsForcing)
+{
+    std::uint32_t const suns = static_cast<std::uint32_t>(ForcedVariant::Suns);
+    std::uint32_t const trial = static_cast<std::uint32_t>(ForcedVariant::Trial);
+    CHECK_EQ(ToldVariant(Variant::Suns), suns);
+    CHECK_EQ(ToldVariant(Variant::Trial), trial);
+    for (std::uint32_t roll : { 0u, 1u })
+        for (std::uint32_t forced : { suns, trial })
+            CHECK_EQ(ToldVariant(PickVariant(roll, forced)), forced);
+}
+
 // N-M2: pandaria's GetPositionWithDistInOrientation, with no combat reach.
 LEEROY_TEST(TjsPolicy_AheadAddsNoReach)
 {

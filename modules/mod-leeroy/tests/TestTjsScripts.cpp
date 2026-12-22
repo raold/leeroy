@@ -81,6 +81,21 @@ bool Has(std::string const& text, std::string const& part)
     return text.find(part) != std::string::npos;
 }
 
+// `text` from the first `part` on, else empty.
+std::string From(std::string const& text, std::string const& part)
+{
+    std::size_t const at = text.find(part);
+    return at == std::string::npos ? std::string() : text.substr(at);
+}
+
+std::size_t Count(std::string const& text, std::string const& part)
+{
+    std::size_t count = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size()))
+        ++count;
+    return count;
+}
+
 // The code of a file without its comments.
 std::string Code(std::string const& text)
 {
@@ -301,15 +316,14 @@ LEEROY_TEST(TjsScripts_InstanceSavesThroughThePolicy)
 }
 
 // F-K: a Scroll created dead (a restart, its 2 h respawn saved) comes back at the next update, only before the
-// story, and the task checks the rule again when it runs.
+// story, and the task checks the rule again when it runs, through the helper that needs no object (C1).
 LEEROY_TEST(TjsScripts_ScrollComesBackAfterARestart)
 {
     std::string const create =
         Block(Code(ReadTjs("Instance.cpp")), "void OnCreatureCreate(Creature* creature) override");
     std::string const scroll = Branch(create, "case NPC_SCROLL:");
     CHECK(Before(scroll, "ScrollComesBack(", "scheduler.Schedule("));
-    std::size_t const task = scroll.find("scheduler.Schedule(");
-    CHECK(task != std::string::npos && Before(scroll.substr(task), "ScrollComesBack(", "Respawn("));
+    CHECK(Before(From(scroll, "scheduler.Schedule("), "ScrollComesBack(", "BringBackScroll(scroll)"));
 }
 
 // F-L: the core starts every boss at TO_BE_DECIDED and swallows its first state change; BossAI settles it at the
@@ -668,4 +682,113 @@ LEEROY_TEST(TjsScripts_LorewalkerCreditHasASource)
     CHECK(std::regex_search(all, std::regex(
         R"re(UpdateEncounterState\(\s*ENCOUNTER_CREDIT_KILL_CREATURE\s*,\s*)re"
         R"re(NPC_LOREWALKER_STONESTEP\s*,\s*lorewalker\s*\))re")));
+}
+
+// C1 (review r1): under dynamic respawn (this realm) the Scroll's corpse decays about 150 s after its death and takes
+// its object with it. Both ways back, the wipe reset and F-K's restart, go through one helper: with no object the
+// map respawns the stored spawn id; a dead object respawns itself, the only way back in compatibility mode; a living
+// Scroll is left alone. Nothing else respawns the Scroll through its object.
+LEEROY_TEST(TjsScripts_ScrollComesBackWithoutItsObject)
+{
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    std::string const create = Block(instance, "void OnCreatureCreate(Creature* creature) override");
+    CHECK(Has(Branch(create, "case NPC_SCROLL:"), "scrollSpawnId = creature->GetSpawnId();"));
+    CHECK(Has(instance, "ObjectGuid::LowType scrollSpawnId = 0;"));
+
+    std::string const back = Block(instance, "void BringBackScroll(Creature* scroll)");
+    CHECK(Before(back, "if (!scroll)", "instance->ForceCreatureRespawn(scrollSpawnId)"));
+    CHECK(Before(back, "instance->ForceCreatureRespawn(scrollSpawnId)", "scroll->isDead()"));
+    CHECK(Before(back, "scroll->isDead()", "scroll->Respawn()"));
+    CHECK_EQ(Count(instance, "scroll->Respawn()"), std::size_t(1));
+
+    CHECK(Has(Block(instance, "void ResetLorewalker()"), "BringBackScroll(instance->GetCreature(scrollGUID));"));
+    std::string const restart = From(Branch(create, "case NPC_SCROLL:"), "scheduler.Schedule(");
+    CHECK(Before(restart, "ScrollComesBack(!scroll || scroll->isDead(),", "BringBackScroll(scroll)"));
+}
+
+// C1, from three's audit: a DB spawn respawned under dynamic respawn is a new object with a new guid, so every guid
+// the instance keeps is set at each creation, straight after its case label, never behind an empty check or a
+// once-flag. The instance keeps no GameObject guid: its doors are DoorData.
+LEEROY_TEST(TjsScripts_EveryCreationSetsItsGuid)
+{
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    std::string const create = Block(instance, "void OnCreatureCreate(Creature* creature) override");
+    std::regex const first(R"re(case\s+\w+:\s*\w+GUID = creature->GetGUID\(\);)re");
+    std::size_t const straight = static_cast<std::size_t>(
+        std::distance(std::sregex_iterator(create.begin(), create.end(), first), std::sregex_iterator()));
+    CHECK(straight >= 10);
+    CHECK_EQ(straight, Count(create, "GUID = creature->GetGUID();"));
+    CHECK(!Has(create, "IsEmpty()"));
+    CHECK(!Has(instance, "OnGameObjectCreate"));
+}
+
+// M1 (review r1): a kill outside DamageTaken (a GM's .die runs Unit::Kill) is Yu'lon's beaten blow too. Dead, she
+// can't fly to breathe, so Liu's guard gives the kill a second later.
+LEEROY_TEST(TjsScripts_YulonsDeathIsTheBeatenBlow)
+{
+    std::string const yulon = Block(Code(ReadTjs("Liu.cpp")), "struct boss_yu_lon_tjs");
+    CHECK(Before(Block(yulon, "void JustDied(Unit* /*killer*/) override"), "if (!beaten)", "Beaten();"));
+    std::string const beaten = Block(yulon, "void Beaten()");
+    CHECK(Before(beaten, "DoAction(ACTION_LIU_BEATEN)", "if (!me->IsAlive())"));
+    CHECK(Before(beaten, "if (!me->IsAlive())", "GuardTheBreath(liu, 25s, \"no_breath\")"));
+    std::string const dead = From(beaten, "if (!me->IsAlive())");
+    CHECK(Before(dead, "GuardTheBreath(liu, 1s, \"no_breath\")", "return;"));
+    CHECK(Before(dead, "return;", "Movement::MoveSplineInit init(me);"));
+}
+
+// M2 (review r1): once the breath has landed and only the kill waits for a living player, a guard logs that by its
+// own reason and starts no second wait. M3: the guard keeps its reason as a string of its own, never a view.
+LEEROY_TEST(TjsScripts_AWaitingKillIsNotARetry)
+{
+    std::string const text = Code(ReadTjs("Liu.cpp"));
+    std::string const give = Block(text, "void GiveLiuTheKill(Creature* liu)");
+    CHECK(Before(give, "if (!killer)", "SetData(LIU_KILL_WAITING, 1)"));
+    CHECK(Before(give, "SetData(LIU_KILL_WAITING, 1)", "AddEventAtOffset("));
+
+    std::string const guard = Block(text, "void GuardTheBreath(Creature* liu, Milliseconds delay, std::string reason)");
+    CHECK(Has(guard, "reason = std::move(reason)"));
+    std::string const waiting = From(guard, "GetData(LIU_KILL_WAITING)");
+    CHECK(Before(waiting, "\"no_killer\"", "return;"));
+    CHECK(Before(waiting, "return;", "GiveLiuTheKill(liu)"));
+    CHECK(!Has(text, "std::string_view reason"));
+
+    std::string const liu = Block(text, "struct boss_liu_flameheart");
+    CHECK(Has(Block(liu, "void Reset() override"), "killWaiting = false;"));
+    CHECK(Has(Block(liu, "uint32 GetData(uint32 type) const override"), "killWaiting"));
+    CHECK(Has(Block(liu, "void SetData(uint32 type, uint32 value) override"), "killWaiting"));
+}
+
+// M4 (review r1): a figment counts only for the Bounds of Reality that made it. Each Bounds is numbered, never reset
+// with a pull; a figment takes the number at its summoning and reports its death with it.
+LEEROY_TEST(TjsScripts_FigmentsCountForTheirOwnBounds)
+{
+    std::string const text = Code(ReadTjs("ShaOfDoubt.cpp"));
+    std::string const sha = Block(text, "struct boss_sha_of_doubt");
+    CHECK(Before(Block(sha, "void BoundsOfReality()"), "++bounds;", "SPELL_FIGMENT_OF_DOUBT_2"));
+    CHECK(!Has(Block(sha, "void Reset() override"), "bounds = 0;"));
+    CHECK(Has(Block(sha, "uint32 GetData(uint32 type) const override"), "BOUNDS_GENERATION"));
+    std::string const died = Block(sha, "void SetData(uint32 type, uint32 generation) override");
+    CHECK(Before(died, "generation != bounds", "++figmentsDead"));
+
+    std::string const figment = Block(text, "struct npc_figment_of_doubt");
+    CHECK(Has(Block(figment, "void IsSummonedBy(WorldObject* summoner) override"), "GetData(BOUNDS_GENERATION)"));
+    CHECK(Has(Block(figment, "void JustDied(Unit* /*killer*/) override"), "SetData(FIGMENT_DIED, bounds)"));
+    CHECK(!Has(text, "ACTION_FIGMENT_DIE"));
+}
+
+// M6 (review r1): GetData(DATA_LOREWALKER_VARIANT) is the story Lorewalker told last, set as he starts it (before his
+// engage line) and kept through a wipe, so the observer reads it rather than guess it from the summons.
+LEEROY_TEST(TjsScripts_LorewalkerTellsWhichStory)
+{
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    CHECK(Has(Code(ReadTjs("TempleOfTheJadeSerpent.h")), "DATA_LOREWALKER_VARIANT"));
+    std::string const told = From(Block(instance, "uint32 GetData(uint32 type) const override"),
+        "case DATA_LOREWALKER_VARIANT:");
+    CHECK(Before(told, "case DATA_LOREWALKER_VARIANT:", "return toldVariant;"));
+    CHECK(told.find("return") == told.find("return toldVariant;"));
+
+    std::string const begin = Block(instance, "void BeginLorewalker(Unit* scroll)");
+    CHECK(Before(begin, "PickVariant(", "toldVariant = ToldVariant(variant);"));
+    CHECK(Before(begin, "toldVariant = ToldVariant(variant);", "SetBossState(DATA_LOREWALKER, IN_PROGRESS)"));
+    CHECK(!Has(Block(instance, "void ResetLorewalker()"), "toldVariant"));
 }
