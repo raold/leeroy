@@ -29,7 +29,7 @@ std::map<std::filesystem::path, std::string> Sources()
             continue;
 
         std::ifstream in(entry.path(), std::ios::binary);
-        std::istringstream lines(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+        std::istringstream lines(std::string{std::istreambuf_iterator<char>(in), {}});
         std::string code;
         for (std::string line; std::getline(lines, line);)
             code += std::regex_replace(line, comment, "") + "\n";
