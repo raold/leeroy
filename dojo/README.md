@@ -726,7 +726,7 @@ the wrong switch, a knob off, an invalid switch, a torn line, missing receipts o
 every measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
 report.json`) keeps plumbing and behaviour problems apart, with each side's pooled and per-run numbers. Its notes name
 each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers.
-Before each boot it reads the live realm's players through the live install's own `scripts/ac-soap.py "server info"` (as `deathwhisper-ab` does, `realm/presence.py`): a player stops the A/B there (conf restored, `not_exercised` on the complete pairs, note "stopped: owner online"); no answer is asked again every 60 s for 15 minutes.
+Before each boot it reads the live realm's players as `deathwhisper-ab` does (`realm/presence.py`: none while no live worldserver.exe runs, else the live install's own `scripts/ac-soap.py "server info"`): a player stops the A/B there (conf restored, `not_exercised` on the complete pairs, note "stopped: owner online"); no answer is asked again every 60 s for 15 minutes.
 pmon sees only the work inside the bots' AI updates; the humanizer's world-tick pass and the hazard and mechanic jobs'
 held-cast scans are timed natively instead (`world_us`) and judged by the world cost line. The minutes span the whole
 run while pmon's sample spans the job, so that figure errs high.
@@ -909,10 +909,13 @@ instance, health and mana and the slot that saw it (`seen_from`), so a dead or r
 stop-casts). It runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
 writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for the control, 1 for the treatment) into the
 realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards. Before each boot it
-asks the live realm for its players through the live install's own `scripts/ac-soap.py "server info"` (the layout's
-`production.install_root`): anything but `Connected players: 0` stops the A/B there (conf restored, `not_exercised`,
-note "stopped: owner online"); no answer is asked again every 60 s for up to 15 minutes, then the A/B goes on at 0 or
-stops.
+reads the live realm's players (`realm/presence.py`, the layout's `production.install_root`). While no process runs
+from the live install's `build/bin/RelWithDebInfo/worldserver.exe` (compared as Windows compares paths) there are none:
+no worldserver, no world session, character select included (PM, 2026-12-22). While one runs, the live install's own
+`scripts/ac-soap.py "server info"` must give the count. Both are read again at every boot. Anything but 0 stops the A/B
+there (conf restored, `not_exercised`, note "stopped: owner online"). No answer, a failed process list or a
+worldserver.exe whose path cannot be read is unknown, never 0: it is asked again every 60 s for up to 15 minutes, then
+the A/B goes on at 0 or stops.
 `deathwhisper-ab --receipts DIR...` judges runs made another way, in run order, two to a pair (each run's arm is its
 `mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. A
 receipt counts once: the same folder (resolved) or run token given again is plumbing before any pair is counted. Each
