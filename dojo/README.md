@@ -1870,7 +1870,12 @@ dungeon-clear creates as a human warrior, so Alliance), one run at a time. A
 bot's faction is a coin flip when playerbots creates it, so 20 accounts leave
 every class at least two characters on that side with odds of about 0.9998 (2 in
 10,000 against). The accounts and their characters are created at the realm's
-first start under the overlay.
+first start under the overlay. It also writes G1's warnings where the sets
+runner reads them (PM ruling 2026-12-22, stricter than live): `Appender.Errors`
+keeps level 3 (warnings) as well as errors, and root (which maps, entities,
+spells and scripts fall to), `server`, `mmaps`, `module` and `spells.scripts`
+all reach it at warning level or more. `sql.sql` stays as live has it, errors
+only, so SQL warnings are invisible on both sides.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
 
