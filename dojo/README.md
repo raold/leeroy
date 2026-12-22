@@ -1376,7 +1376,13 @@ calls, and its native tests pin them.
   done evading, within 20 s of the wipe ends `lucky_not_home`, so a second pull never counts the first fight still
   going. Each pull is Lucky's own `AI()->AttackStart` on the fixture rather than the approved `EngageWithTarget`: for a
   creature it engages through `EngageWithTarget` too, and adds only `CallAssistance`, which the puppies'
-  `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same.
+  `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same. A fixture already in combat at the
+  spot before the first pull ends `pull_spot_not_quiet`, and its facts say why (2026-12-22, after the first real run
+  ended there):
+  - `engaged` lists every creature in his combat references, nearest first, each as `entry`, `guid`, `distance`
+    (centre to centre in 3D, as the spot's check measures), `aggro` (its aggro range against him), `in_los` and
+    `watcher` (whether the spot was chosen against it; Lucky never is);
+  - `engaged_refs` counts every combat reference, so a combat flag with nobody listed shows as such.
 
 ### Throne of the Tides gate: the judge
 
