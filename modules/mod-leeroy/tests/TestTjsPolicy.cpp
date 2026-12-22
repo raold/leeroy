@@ -1,0 +1,416 @@
+// This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+
+#include "LeeroyTjsPolicy.h"
+#include "TestHarness.h"
+
+#include <cctype>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace Leeroy::TjsPolicy;
+
+namespace
+{
+// The core's encounter states (InstanceScript.h).
+enum : std::uint32_t
+{
+    NotStarted = 0,
+    InProgress = 1,
+    Fail = 2,
+    Done = 3,
+    Special = 4,
+    ToBeDecided = 5
+};
+
+// The instance's save as the core writes it and reads it back (InstanceScript.cpp: SetHeaders, Load, GetSaveData):
+// each header character, each boss state, then each persistent number, all followed by a space. SetHeaders keeps only
+// a header's letters. A header that differs refuses the whole save; a boss caught in progress, failing or special
+// loads as not started.
+struct CoreSave
+{
+    std::string headers;
+    std::vector<std::uint32_t> bosses = std::vector<std::uint32_t>(4, NotStarted);
+    std::vector<std::uint32_t> data;
+
+    void SetHeaders(std::string const& given)
+    {
+        for (char header : given)
+            if (std::isalpha(static_cast<unsigned char>(header)))
+                headers.push_back(header);
+    }
+
+    void SetPersistentDataCount(std::uint32_t count) { data.resize(count); }
+    std::uint32_t GetPersistentData(std::uint32_t index) const { return index < data.size() ? data[index] : 0; }
+
+    void StorePersistentData(std::uint32_t index, std::uint32_t value)
+    {
+        if (index < data.size())
+            data[index] = value;
+    }
+
+    std::string Write() const
+    {
+        std::ostringstream out;
+        for (char header : headers)
+            out << header << ' ';
+        for (std::uint32_t state : bosses)
+            out << state << ' ';
+        for (std::uint32_t value : data)
+            out << value << ' ';
+        return out.str();
+    }
+
+    bool Read(std::string const& text)
+    {
+        std::istringstream in(text);
+        for (char header : headers)
+        {
+            char got = 0;
+            in >> got;
+            if (got != header)
+                return false;
+        }
+
+        for (std::uint32_t& state : bosses)
+        {
+            std::uint32_t got = 0;
+            in >> got;
+            if (got == InProgress || got == Fail || got == Special)
+                got = NotStarted;
+            if (got < ToBeDecided)
+                state = got;
+        }
+
+        for (std::uint32_t& value : data)
+            in >> value;
+        return true;
+    }
+};
+
+// A fresh instance of ours, before any Load.
+CoreSave Fresh()
+{
+    CoreSave save;
+    save.SetHeaders(SaveHeader);
+    DeclareSave(save);
+    return save;
+}
+
+bool Near(float a, float b)
+{
+    return std::fabs(a - b) < 0.001f;
+}
+}
+
+LEEROY_TEST(TjsPolicy_EncounterLine)
+{
+    CHECK_EQ(EncounterLine("mari", "engage", 0, 5, 0), "tjs_encounter boss=mari event=engage ms=0 alive=5 deaths=0");
+    CHECK_EQ(EncounterLine("sha", "bounds_end", 61000, 4, 1, "figments"),
+        "tjs_encounter boss=sha event=bounds_end ms=61000 alive=4 deaths=1 reason=figments");
+    CHECK_EQ(EncounterLine("liu", "breath_retry", 9000, 5, 0, "no_breath"),
+        "tjs_encounter boss=liu event=breath_retry ms=9000 alive=5 deaths=0 reason=no_breath");
+}
+
+LEEROY_TEST(TjsPolicy_LiuAtTheSeventeenthKill)
+{
+    CHECK(LiuAfterKills == 17);
+    CHECK(!LiuDue(0));
+    CHECK(!LiuDue(9));
+    CHECK(!LiuDue(16));
+    CHECK(LiuDue(17));
+}
+
+// Liu is a summon: a restart loses her, and only the save knows she came.
+LEEROY_TEST(TjsPolicy_LiuResummonedOnlyWhenSummonedAndNotDone)
+{
+    CHECK(ResummonLiu(true, false));
+    CHECK(!ResummonLiu(true, true));
+    CHECK(!ResummonLiu(false, false));
+    CHECK(!ResummonLiu(false, true));
+}
+
+LEEROY_TEST(TjsPolicy_TwinDoorNeedsBoth)
+{
+    CHECK(!TwinDoorOpen(false, false, false));
+    CHECK(!TwinDoorOpen(true, false, false));
+    CHECK(!TwinDoorOpen(false, true, false));
+    CHECK(TwinDoorOpen(true, true, false));
+}
+
+// M15: Liu's fight shuts the twin door behind the group.
+LEEROY_TEST(TjsPolicy_TwinDoorShutsForLiu)
+{
+    CHECK(!TwinDoorOpen(true, true, true));
+    CHECK(!TwinDoorOpen(true, false, true));
+}
+
+LEEROY_TEST(TjsPolicy_OtherDoorsFollowTheirBosses)
+{
+    CHECK(!ExitsOpen(false, false));
+    CHECK(!ExitsOpen(true, false));
+    CHECK(!ExitsOpen(false, true));
+    CHECK(ExitsOpen(true, true));
+
+    CHECK(!ShaDoorOpen(false, false));
+    CHECK(ShaDoorOpen(true, false));
+    CHECK(!ShaDoorOpen(true, true));
+
+    CHECK(MariDoorOpen(false));
+    CHECK(!MariDoorOpen(true));
+}
+
+// S2: a restart with Mari and Lorewalker done and 9 of the 17 courtyard adds dead; then the rest come.
+LEEROY_TEST(TjsPolicy_SaveDataRoundTrips)
+{
+    CoreSave before = Fresh();
+    before.bosses = { Done, Done, NotStarted, NotStarted };
+    SaveCourtyardKills(before, 9);
+
+    CoreSave after = Fresh();
+    CHECK(after.Read(before.Write()));
+    CHECK(after.bosses == before.bosses);
+    CHECK_EQ(SavedCourtyardKills(after), 9u);
+    CHECK(!SavedLiuSummoned(after));
+    CHECK(!ResummonLiu(SavedLiuSummoned(after), after.bosses[BossLiu] == Done));
+
+    std::uint32_t kills = SavedCourtyardKills(after);
+    while (!LiuDue(kills))
+        ++kills;
+    CHECK_EQ(kills, 17u);
+    SaveCourtyardKills(after, kills);
+    SaveLiuSummoned(after);
+
+    // A second restart before Liu dies brings her back; one after her death does not.
+    CoreSave again = Fresh();
+    CHECK(again.Read(after.Write()));
+    CHECK_EQ(SavedCourtyardKills(again), 17u);
+    CHECK(ResummonLiu(SavedLiuSummoned(again), again.bosses[BossLiu] == Done));
+
+    again.bosses[BossLiu] = Done;
+    CoreSave last = Fresh();
+    CHECK(last.Read(again.Write()));
+    CHECK(!ResummonLiu(SavedLiuSummoned(last), last.bosses[BossLiu] == Done));
+
+    // A boss caught in progress loads as not started.
+    CoreSave mid = Fresh();
+    mid.bosses = { Done, InProgress, NotStarted, NotStarted };
+    CoreSave read = Fresh();
+    CHECK(read.Read(mid.Write()));
+    CHECK_EQ(read.bosses[BossLorewalker], static_cast<std::uint32_t>(NotStarted));
+}
+
+// The door comes from the loaded boss states, the core's own path, so a restart cannot lose it.
+LEEROY_TEST(TjsPolicy_TwinDoorAppliedOnLoad)
+{
+    CoreSave before = Fresh();
+    before.bosses = { Done, Done, NotStarted, NotStarted };
+    CoreSave after = Fresh();
+    CHECK(after.Read(before.Write()));
+    CHECK(TwinDoorOpen(after.bosses[BossMari] == Done, after.bosses[BossLorewalker] == Done,
+        after.bosses[BossLiu] == InProgress));
+    CHECK(ExitsOpen(after.bosses[BossMari] == Done, after.bosses[BossLorewalker] == Done));
+}
+
+// pandaria's save ("T J S", the four states, its door, its Liu) is refused whole: nothing of it lands in our numbers.
+// The core keeps only a header's letters, so ours is all letters and longer than pandaria's (Codex P1 on #696).
+LEEROY_TEST(TjsPolicy_OldSaveStringIsRejected)
+{
+    CHECK_EQ(Fresh().headers, std::string(SaveHeader));
+    CHECK(Fresh().headers != "TJS");
+    CoreSave after = Fresh();
+    CHECK(!after.Read("T J S 3 3 3 0 3 3"));
+    CHECK(after.bosses == std::vector<std::uint32_t>(4, NotStarted));
+    CHECK_EQ(SavedCourtyardKills(after), 0u);
+    CHECK(!SavedLiuSummoned(after));
+}
+
+LEEROY_TEST(TjsPolicy_IsWipeOnlyWithNobodyAlive)
+{
+    CHECK(IsWipe(0));
+    CHECK(!IsWipe(1));
+    CHECK(!IsWipe(5));
+}
+
+LEEROY_TEST(TjsPolicy_ForcedVariantWins)
+{
+    CHECK(PickVariant(0, 0) == Variant::Suns);
+    CHECK(PickVariant(1, 0) == Variant::Trial);
+    CHECK(PickVariant(0, 2) == Variant::Trial);
+    CHECK(PickVariant(1, 1) == Variant::Suns);
+    CHECK(PickVariant(1, 2) == Variant::Trial);
+    CHECK(PickVariant(0, 1) == Variant::Suns);
+    CHECK(PickVariant(1, 7) == Variant::Trial); // an unknown forcing is no forcing
+}
+
+// M6: the observer reads the story told in the forcing's numbers, 0 being none told yet, so a forced run reads its
+// own forcing back whatever the roll.
+LEEROY_TEST(TjsPolicy_ToldVariantReadsAsItsForcing)
+{
+    std::uint32_t const suns = static_cast<std::uint32_t>(ForcedVariant::Suns);
+    std::uint32_t const trial = static_cast<std::uint32_t>(ForcedVariant::Trial);
+    CHECK_EQ(ToldVariant(Variant::Suns), suns);
+    CHECK_EQ(ToldVariant(Variant::Trial), trial);
+    for (std::uint32_t roll : { 0u, 1u })
+        for (std::uint32_t forced : { suns, trial })
+            CHECK_EQ(ToldVariant(PickVariant(roll, forced)), forced);
+}
+
+// N-M2: pandaria's GetPositionWithDistInOrientation, with no combat reach.
+LEEROY_TEST(TjsPolicy_AheadAddsNoReach)
+{
+    auto const [x, y] = Ahead(0.0f, 0.0f, 0.0f, 18.0f);
+    CHECK(Near(x, 18.0f));
+    CHECK(Near(y, 0.0f));
+
+    auto const [x2, y2] = Ahead(900.559f, -2620.396f, 1.5707964f, 15.0f); // pi / 2
+    CHECK(Near(x2, 900.559f));
+    CHECK(Near(y2, -2620.396f + 15.0f));
+}
+
+// N3-I1: the facing per volley and pandaria's order.
+LEEROY_TEST(TjsPolicy_HydroFacingPerPhase)
+{
+    CHECK(Near(HydroFacing(static_cast<std::uint32_t>(HydroPhase::Bottom)), 1.23f));
+    CHECK(Near(HydroFacing(static_cast<std::uint32_t>(HydroPhase::Right)), 3.55f));
+    CHECK(Near(HydroFacing(static_cast<std::uint32_t>(HydroPhase::Left)), 5.25f));
+    CHECK(Near(HydroFacing(0), 1.23f));
+    CHECK(NextHydroPhase(static_cast<std::uint32_t>(HydroPhase::Bottom)) == HydroPhase::Left);
+    CHECK(NextHydroPhase(static_cast<std::uint32_t>(HydroPhase::Left)) == HydroPhase::Right);
+    CHECK(NextHydroPhase(static_cast<std::uint32_t>(HydroPhase::Right)) == HydroPhase::Bottom);
+}
+
+LEEROY_TEST(TjsPolicy_ScriptedKillPicksTheRightKiller)
+{
+    CHECK_EQ(Killer(7, { 3, 7, 9 }), 7u);
+    CHECK_EQ(Killer(7, { 3, 9 }), 3u); // the recipient is gone or dead
+    CHECK_EQ(Killer(0, { 9, 3 }), 9u);
+    CHECK_EQ(Killer(7, {}), 0u);
+    CHECK_EQ(Killer(0, {}), 0u);
+}
+
+// Review focus 1: a member dead before Bounds of Reality gets no figment, so Bounds can end.
+LEEROY_TEST(TjsPolicy_FigmentsOnlyForLivingMembers)
+{
+    CHECK_EQ(FigmentCount({ true, true, true, true, true }), 5u);
+    CHECK_EQ(FigmentCount({ true, false, true, true, true }), 4u);
+    CHECK_EQ(FigmentCount({ false, false }), 0u);
+    CHECK_EQ(FigmentCount({}), 0u);
+}
+
+// Finding 11: the dry walkway at 174.698 and its slopes to 174.74 are spared; the pools are not.
+LEEROY_TEST(TjsPolicy_WashAwaySparesTheWalkway)
+{
+    CHECK(OutOfPool(174.698f));
+    CHECK(OutOfPool(174.74f));
+    CHECK(!OutOfPool(174.157f));
+    CHECK(!OutOfPool(170.2f));
+}
+
+LEEROY_TEST(TjsPolicy_CorruptedWatersHitsOnlyThePool)
+{
+    for (float z : { 174.157f, 174.05f, 174.40f })
+    {
+        CHECK(InWadingPool(z, 10.0f, true));
+        CHECK(InWadingPool(z, 10.0f, false));
+    }
+    CHECK(InLowerPool(170.189f, 25.0f));
+
+    CHECK(!InWadingPool(174.698f, 10.0f, true));
+    CHECK(!InLowerPool(174.698f, 10.0f));
+    CHECK(!InWadingPool(170.93f, 10.0f, true));
+    CHECK(!InLowerPool(170.93f, 10.0f));
+
+    // pandaria's reach: 20 yd in front of the room's centre, 14 behind it, 30 for the lower pool.
+    CHECK(InWadingPool(174.16f, 19.9f, true));
+    CHECK(!InWadingPool(174.16f, 20.1f, true));
+    CHECK(InWadingPool(174.16f, 13.9f, false));
+    CHECK(!InWadingPool(174.16f, 14.1f, false));
+    CHECK(InLowerPool(170.2f, 29.9f));
+    CHECK(!InLowerPool(170.2f, 30.1f));
+}
+
+// Each fountain trigger's water lands at its own foot, on the wading floor.
+LEEROY_TEST(TjsPolicy_LivingWaterLandsInThePool)
+{
+    struct Case
+    {
+        Point trigger;
+        Point foot;
+    };
+    Case const cases[] = {
+        { { 1059.94f, -2581.65f, 176.14f }, { 1055.74f, -2574.84f, 174.17f } },
+        { { 1023.31f, -2569.70f, 176.034f }, { 1030.78f, -2566.83f, 174.17f } },
+        { { 1022.74f, -2544.29f, 173.776f }, { 1029.37f, -2548.76f, 174.21f } },
+        { { 1075.23f, -2561.33f, 173.876f }, { 1067.23f, -2561.13f, 174.15f } },
+    };
+    std::set<std::pair<float, float>> feet;
+    for (Case const& c : cases)
+    {
+        Point const got = WaterFoot(c.trigger.x, c.trigger.y);
+        CHECK(Near(got.x, c.foot.x));
+        CHECK(Near(got.y, c.foot.y));
+        CHECK(Near(got.z, c.foot.z));
+        CHECK(InWadingPool(got.z, 0.0f, true));
+        feet.insert({ got.x, got.y });
+    }
+    CHECK_EQ(feet.size(), std::size_t(4));
+}
+
+// I14: the instance corrupts Zao itself at the fifth Haunting Sha.
+// F-K: a restart brings the Scroll back dead; only a story that has not started may have it back.
+LEEROY_TEST(TjsPolicy_ScrollComesBackOnlyBeforeTheStory)
+{
+    CHECK(ScrollComesBack(true, NotStarted));
+    CHECK(ScrollComesBack(true, Fail));
+    CHECK(!ScrollComesBack(true, InProgress));
+    CHECK(!ScrollComesBack(true, Done));
+    CHECK(!ScrollComesBack(false, NotStarted));
+}
+
+LEEROY_TEST(TjsPolicy_ZaoCorruptsAtTheFifthSha)
+{
+    CHECK(!ZaoCorruptsAt(0));
+    CHECK(!ZaoCorruptsAt(4));
+    CHECK(ZaoCorruptsAt(5));
+}
+
+// I11: whichever foe dies first, the other holds the loot.
+LEEROY_TEST(TjsPolicy_TrialLootOnTheSecondFoe)
+{
+    CHECK_EQ(TrialLootHolder(StrifeEntry), PerilEntry);
+    CHECK_EQ(TrialLootHolder(PerilEntry), StrifeEntry);
+    CHECK_EQ(StrifeEntry, 59051u);
+    CHECK_EQ(PerilEntry, 59726u);
+}
+
+LEEROY_TEST(TjsPolicy_MariKeepsHerReach)
+{
+    CHECK(Near(MariReach, 16.5f));
+}
+
+// C6: what each fight leaves on players, from the converted rows: the aura effects of the boss's and its summons'
+// spells whose targets reach a player. Mari: Sha Residue's pool, the fountain's Corrupted Waters and Dry. Lorewalker:
+// none, every spell of his story is on its caster or only deals damage. Liu: both Serpent Strikes' bleeds. The Sha:
+// Touch of Nothingness and the figment's Draw Doubt on its member. Trash auras (Serrated Slash, Songbird Serenade,
+// Shadows of Doubt, Shattered Resolve) are no boss's, and the buffs a kill gives are never taken back.
+LEEROY_TEST(TjsPolicy_QuickKillFreesEveryone)
+{
+    auto set = [](std::vector<std::uint32_t> const& v) { return std::set<std::uint32_t>(v.begin(), v.end()); };
+    CHECK(set(PlayerAuras(BossMari)) == std::set<std::uint32_t>({ 106653, 115167, 128437 }));
+    CHECK(PlayerAuras(BossLorewalker).empty());
+    CHECK(set(PlayerAuras(BossLiu)) == std::set<std::uint32_t>({ 106823, 106841 }));
+    CHECK(set(PlayerAuras(BossSha)) == std::set<std::uint32_t>({ 106113, 106290 }));
+    CHECK(PlayerAuras(4).empty());
+    CHECK(PlayerAuras(99).empty());
+
+    CHECK(set(DoneBuffs()) == std::set<std::uint32_t>({ 122714, 121483, 118714 }));
+    for (std::uint32_t boss = 0; boss < 4; ++boss)
+        for (std::uint32_t aura : PlayerAuras(boss))
+            CHECK(!set(DoneBuffs()).count(aura));
+}
