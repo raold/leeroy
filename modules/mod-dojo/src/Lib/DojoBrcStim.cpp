@@ -5,55 +5,15 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
-#include <set>
 #include <utility>
 
 namespace Dojo::BrcStim
 {
 namespace
 {
-constexpr std::size_t TokenMax = 64;
-
-std::vector<std::string_view> Words(std::string_view args)
-{
-    std::vector<std::string_view> words;
-    std::size_t i = 0;
-    while (i < args.size())
-    {
-        while (i < args.size() && (args[i] == ' ' || args[i] == '\t'))
-            ++i;
-        std::size_t const begin = i;
-        while (i < args.size() && args[i] != ' ' && args[i] != '\t')
-            ++i;
-        if (i > begin)
-            words.push_back(args.substr(begin, i - begin));
-    }
-    return words;
-}
-
-bool ValidToken(std::string_view token)
-{
-    if (token.empty() || token.size() > TokenMax)
-        return false;
-    return std::all_of(token.begin(), token.end(),
-                       [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
-}
-
-std::optional<uint32_t> InstanceId(std::string_view text)
-{
-    if (text.empty() || text.size() > 10)
-        return std::nullopt;
-    uint64_t value = 0;
-    for (char const c : text)
-    {
-        if (c < '0' || c > '9')
-            return std::nullopt;
-        value = value * 10 + static_cast<uint64_t>(c - '0');
-    }
-    if (value == 0 || value > UINT32_MAX)
-        return std::nullopt;
-    return static_cast<uint32_t>(value);
-}
+using Dungeon::InstanceId;
+using Dungeon::ValidToken;
+using Dungeon::Words;
 
 constexpr Kind Kinds[] = { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill, Kind::Puppy };
 
@@ -113,43 +73,6 @@ Parsed ParseStart(std::string_view args)
     Parsed parsed;
     parsed.start = std::move(start);
     return parsed;
-}
-
-void QuickKill::Engaged(uint64_t nowMs)
-{
-    if (!engaged)
-        engaged = nowMs;
-}
-
-bool QuickKill::KillDue(uint64_t nowMs) const
-{
-    return engaged && !killed && nowMs >= *engaged + QuickKillAfterMs;
-}
-
-void QuickKill::Killed(uint64_t nowMs)
-{
-    if (!killed)
-        killed = nowMs;
-}
-
-bool QuickKill::InTime() const
-{
-    return engaged && killed && *killed >= *engaged && *killed - *engaged <= QuickKillLimitMs;
-}
-
-bool QuickKill::SampleDue(uint64_t nowMs) const
-{
-    return killed && nowMs >= *killed + QuickSampleMs;
-}
-
-uint32_t AurasLeft(std::vector<std::vector<uint32_t>> const& players, std::vector<uint32_t> const& bossAuras)
-{
-    std::set<uint32_t> const boss(bossAuras.begin(), bossAuras.end());
-    uint32_t left = 0;
-    for (std::vector<uint32_t> const& auras : players)
-        for (uint32_t const aura : std::set<uint32_t>(auras.begin(), auras.end()))
-            left += boss.count(aura) ? 1 : 0;
-    return left;
 }
 
 std::vector<Spot> Ring(Spot center, float radius, unsigned count)

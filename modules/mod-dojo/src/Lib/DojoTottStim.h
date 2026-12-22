@@ -1,0 +1,144 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+// The Throne of the Tides stimuli's pure parts (tot-dojo-gate S1-S4 and S6): what `dojo tott start` accepts, the quick
+// kill's clock (shared with Blackrock Caverns, DojoDungeon.h), Neptulon's gossip clock after S1's wipe and S6's watch
+// of the party up the elevator. Training builds drive them from the world (src/Runtime/DojoTottStimulus.cpp); their
+// lines are DojoTott.h's Format*Stim, and S5's XP comes from the observer's run.
+
+#ifndef MOD_DOJO_TOTT_STIM_H
+#define MOD_DOJO_TOTT_STIM_H
+
+#include "DojoDungeon.h"
+#include "DojoTott.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace Dojo::TottStim
+{
+enum class Kind : uint8_t
+{
+    Wipe,          // S1: a forced wipe in Ozumat's phase 2, then a new attempt
+    QuickKill,     // S3: one boss killed two seconds into its pull (Ozumat: into phase 3)
+    Elevator,      // S6: the fixture takes the up trigger with four playerbots 30 yd behind
+    RestartPrep,   // S2's first half: the defense system used, Ulthok not yet summoned, the fixture logged out inside
+    Restart,       // S2's second half, after the worldserver restarted: back in that instance, then Ulthok
+    SentriesPrep,  // S4's first half: the four sentries dead, the fixture logged out inside
+    Sentries       // S4's second half, after the restart: back in that instance, door 4 and the corruptions read
+};
+char const* KindName(Kind kind);  // wipe, quickkill, elevator, restart-prep, restart, sentries-prep, sentries
+
+struct Start
+{
+    Kind kind = Kind::Wipe;
+    std::string token;
+    Tott::Boss boss = Tott::Boss::Nazjar;  // quickkill's
+    uint32_t instance = 0;                 // restart's and sentries': the map 643 instance its prep left the fixture in
+};
+
+// `dojo tott start <name> <token> [<boss>|<instance>]`: quickkill takes a boss, restart and sentries an instance id
+// (1 or more), the rest nothing more. A refusal is one of unknown_stimulus, invalid_token, invalid_arguments,
+// unknown_boss, invalid_instance.
+struct Parsed
+{
+    std::optional<Start> start;
+    std::string refusal;
+};
+Parsed ParseStart(std::string_view args);
+
+// S3, shared with Blackrock Caverns: Ozumat's pull is the first sight of his phase 3.
+using Dungeon::AurasLeft;
+using Dungeon::QuickKill;
+using Dungeon::QuickKillAfterMs;
+using Dungeon::QuickKillLimitMs;
+using Dungeon::QuickSampleMs;
+
+// S1: from the wipe to Neptulon offering his gossip again. The wait runs past G8's 60 s, so a gossip that never comes
+// reads the whole wait (long, a fail), never under the bar.
+inline constexpr uint64_t GossipWaitMs = 90000;
+uint32_t GossipBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs);
+bool GossipWaitOver(uint64_t wipedMs, uint64_t nowMs);
+// S1's case: the first attempt reached phase 2 and the fixture's death failed it, or there is no wipe to read after
+// (phase2_not_reached, no_wipe). The new attempt's phase 2 is the reading itself.
+std::string_view WipeFailure(bool phase2Reached, bool wiped);
+
+// S6: where a member's teleport landed. The trigger's own target (within TargetYards), else within LeaderYards of the
+// leader (far-follow), else elsewhere. The target wins, so a leader still standing on it cannot make it a far-follow.
+inline constexpr float TargetYards = 1.0f;
+inline constexpr float LeaderYards = 10.0f;
+struct Point
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+enum class Destination : uint8_t
+{
+    Trigger,
+    Leader,
+    Other
+};
+char const* DestinationName(Destination to);  // trigger, leader, other
+Destination DestinationOf(Point to, Point triggerTarget, Point leader);
+
+// How a member came up: far-follow (to the leader), trigger-walk (to the trigger's target, seen outside its box after
+// the leader went up: R13 or playerbots' own trigger follow walked it there), trigger-teleport (to the trigger's
+// target, never seen outside the box), other (up with no teleport seen, or one elsewhere) or none (never up).
+enum class Mover : uint8_t
+{
+    None,
+    FarFollow,
+    TriggerWalk,
+    TriggerTeleport,
+    Other
+};
+char const* MoverName(Mover mover);  // none, far-follow, trigger-walk, trigger-teleport, other
+
+// S6's watch, from the leader's arrival upstairs: each member's first arrival, the destination of its last teleport
+// before it, and whether it was seen outside the trigger box. It runs past G11's 30 s, so a late arrival reads long.
+inline constexpr uint64_t ElevatorWatchMs = 45000;
+class ElevatorWatch
+{
+public:
+    explicit ElevatorWatch(std::vector<uint64_t> members);
+    void LeaderUp(uint64_t nowMs);                   // the first call counts
+    void Outside(uint64_t member);                   // seen outside the trigger's box
+    void Teleported(uint64_t member, Destination to);
+    void Upstairs(uint64_t member, uint64_t nowMs);  // seen upstairs; its first sight is its arrival
+    bool Done(uint64_t nowMs) const;                 // every member up, or ElevatorWatchMs after the leader
+    uint32_t Members() const;
+    uint32_t Reached() const;
+    uint32_t SlowestMs() const;  // the latest arrival after the leader's, among those up
+
+    struct Fact
+    {
+        uint64_t member = 0;
+        Mover mover = Mover::None;
+        std::optional<Destination> to;  // its last teleport's, before it was up
+        bool outside = false;
+        std::optional<uint32_t> afterMs;  // its arrival after the leader's
+    };
+    std::vector<Fact> Facts() const;  // in the members' order
+
+private:
+    struct Member
+    {
+        uint64_t guid = 0;
+        std::optional<Destination> to;
+        bool outside = false;
+        std::optional<uint64_t> up;
+    };
+    Member* Find(uint64_t member);
+    std::vector<Member> members;
+    std::optional<uint64_t> leaderUp;
+};
+// S6's case: a party to watch, and the fixture upstairs by the trigger's own handler (no_party,
+// fixture_not_teleported).
+std::string_view ElevatorFailure(uint32_t members, bool fixtureUp);
+}  // namespace Dojo::TottStim
+
+#endif

@@ -19,6 +19,7 @@ constexpr uint64_t FissureGapMs = 1500;
 constexpr uint64_t CorruptionFirstMs = 65000;
 constexpr uint64_t CorruptionLastMs = 120000;
 
+using Dungeon::Bit;
 using Dungeon::Rate;
 namespace Encounter = Dungeon::Encounter;
 
@@ -91,6 +92,33 @@ std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed)
 {
     return "dojo_tott_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
            " needed=" + std::to_string(needed);
+}
+
+std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2)
+{
+    return "dojo_tott_stim name=wipe gossip_back_ms=" + std::to_string(gossipBackMs) + " phase2=" + Bit(phase2);
+}
+
+std::string FormatRestartStim(bool ulthokSummoned, bool engaged)
+{
+    return "dojo_tott_stim name=restart ulthok_summoned=" + Bit(ulthokSummoned) + " engaged=" + Bit(engaged);
+}
+
+std::string FormatQuickKillStim(Boss boss, uint32_t killMs, uint32_t aurasLeft)
+{
+    return std::string("dojo_tott_stim name=quickkill boss=") + BossName(boss) + " kill_ms=" + std::to_string(killMs) +
+           " auras_left=" + std::to_string(aurasLeft);
+}
+
+std::string FormatSentriesStim(bool door4Open, uint32_t corruptions)
+{
+    return "dojo_tott_stim name=sentries door4_open=" + Bit(door4Open) + " corruptions=" + std::to_string(corruptions);
+}
+
+std::string FormatElevatorStim(uint32_t members, uint32_t reached, uint32_t slowestMs)
+{
+    return "dojo_tott_stim name=elevator members=" + std::to_string(members) + " reached=" + std::to_string(reached) +
+           " slowest_ms=" + std::to_string(slowestMs);
 }
 
 void Run::Engage(Boss boss, uint64_t nowMs)

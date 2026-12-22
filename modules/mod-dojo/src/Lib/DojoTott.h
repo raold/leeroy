@@ -160,6 +160,12 @@ std::string FormatOpen(uint32_t instance);
 std::string FormatMech(uint32_t instance, Mech const& mech);
 std::string FormatFlat(uint32_t spell, int32_t amount);
 std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed);
+// The stimuli's lines (DojoTottStim.h; src/Runtime/DojoTottStimulus.cpp), each with tott.py's STIM fields in order.
+std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2);
+std::string FormatRestartStim(bool ulthokSummoned, bool engaged);
+std::string FormatQuickKillStim(Boss boss, uint32_t killMs, uint32_t aurasLeft);
+std::string FormatSentriesStim(bool door4Open, uint32_t corruptions);
+std::string FormatElevatorStim(uint32_t members, uint32_t reached, uint32_t slowestMs);
 
 using Dungeon::BossEvent;
 using Dungeon::Who;

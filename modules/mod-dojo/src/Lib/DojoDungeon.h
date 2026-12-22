@@ -1,9 +1,10 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
 // The dungeon observers' shared pure parts (DojoBrc, DojoTott): each boss's pulls and the tank's loss in them, the
-// watch that turns an instance's encounter states into engage, wipe and kill, who is still in an instance when a
-// player leaves, and the number formats every dungeon's lines use. A dungeon's Lib names its bosses (an enum whose
-// values are the instance's encounter numbers, 0 to N - 1) and instantiates the templates with them.
+// watch that turns an instance's encounter states into engage, wipe and kill, who is still in an instance when a player
+// leaves, and the number formats every dungeon's lines use; and their stimuli's (DojoBrcStim, DojoTottStim): the start
+// command's words, the quick kill's clock and the auras a quick kill leaves. A dungeon's Lib names its bosses (an enum
+// whose values are the instance's encounter numbers, 0 to N - 1) and instantiates the templates with them.
 
 #ifndef MOD_DOJO_DUNGEON_H
 #define MOD_DOJO_DUNGEON_H
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -181,6 +183,39 @@ struct Who
     uint32_t entry;
     bool IsPlayer() const { return entry == 0; }
 };
+
+// A stimulus's start command: its words (split on spaces and tabs), its token (1-64 of a-z, 0-9 and '-') and an
+// instance id (decimal, 1 to 4294967295).
+std::vector<std::string_view> Words(std::string_view args);
+bool ValidToken(std::string_view token);
+std::optional<uint32_t> InstanceId(std::string_view text);
+
+// A quick kill comes two seconds after the first sight of the pull, inside the registered five; the auras are counted
+// one second after it. A kill the world's ticks made later than five seconds is no quick kill.
+inline constexpr uint64_t QuickKillAfterMs = 2000;
+inline constexpr uint64_t QuickKillLimitMs = 5000;
+inline constexpr uint64_t QuickSampleMs = 1000;
+static_assert(QuickKillAfterMs < QuickKillLimitMs, "the kill comes inside the registered 5 s");
+
+class QuickKill
+{
+public:
+    void Engaged(uint64_t nowMs);          // the first sight of the pull; later calls change nothing
+    bool KillDue(uint64_t nowMs) const;    // engaged, not yet killed, QuickKillAfterMs gone
+    void Killed(uint64_t nowMs);
+    bool InTime() const;                   // killed no later than QuickKillLimitMs after the engage
+    bool SampleDue(uint64_t nowMs) const;  // killed, QuickSampleMs gone
+    // The kill's time after the engage; none before the kill, or if the clock went back.
+    std::optional<uint64_t> KillMs() const;
+
+private:
+    std::optional<uint64_t> engaged;
+    std::optional<uint64_t> killed;
+};
+
+// A quick kill's reading: for each player the auras it has (any order, repeats allowed), how many of the boss's
+// PlayerAuras they hold between them, each counted once a player.
+uint32_t AurasLeft(std::vector<std::vector<uint32_t>> const& players, std::vector<uint32_t> const& bossAuras);
 }  // namespace Dojo::Dungeon
 
 #endif

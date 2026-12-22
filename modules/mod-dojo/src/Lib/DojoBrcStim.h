@@ -46,30 +46,12 @@ struct Parsed
 };
 Parsed ParseStart(std::string_view args);
 
-// S3: the kill comes two seconds after the first sight of the pull, inside the registered five; the auras are counted one
-// second after it. A kill the world's ticks made later than five seconds is no quick kill.
-inline constexpr uint64_t QuickKillAfterMs = 2000;
-inline constexpr uint64_t QuickKillLimitMs = 5000;
-inline constexpr uint64_t QuickSampleMs = 1000;
-static_assert(QuickKillAfterMs < QuickKillLimitMs, "the kill comes inside the registered 5 s");
-
-class QuickKill
-{
-public:
-    void Engaged(uint64_t nowMs);          // the first sight of the pull; later calls change nothing
-    bool KillDue(uint64_t nowMs) const;    // engaged, not yet killed, QuickKillAfterMs gone
-    void Killed(uint64_t nowMs);
-    bool InTime() const;                   // killed no later than QuickKillLimitMs after the engage
-    bool SampleDue(uint64_t nowMs) const;  // killed, QuickSampleMs gone
-
-private:
-    std::optional<uint64_t> engaged;
-    std::optional<uint64_t> killed;
-};
-
-// G9's count: for each player the auras it has (any order, repeats allowed), how many of the boss's PlayerAuras they
-// hold between them, each counted once a player.
-uint32_t AurasLeft(std::vector<std::vector<uint32_t>> const& players, std::vector<uint32_t> const& bossAuras);
+// S3: the quick kill's clock and G9's count, shared with Throne of the Tides (DojoDungeon.h).
+using Dungeon::AurasLeft;
+using Dungeon::QuickKill;
+using Dungeon::QuickKillAfterMs;
+using Dungeon::QuickKillLimitMs;
+using Dungeon::QuickSampleMs;
 
 // S4's pull spot. Lucky stands 21 yd from Beauty, about her aggro range, so the fixture waits further off and the puppy
 // is sent to it: the first candidate the puppy can reach (ground, line of sight and a whole path, as the runtime finds)
