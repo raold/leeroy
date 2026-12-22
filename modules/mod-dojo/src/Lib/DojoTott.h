@@ -214,7 +214,8 @@ public:
     void InterruptHit(uint32_t victimEntry, uint64_t nowMs);
     // A creature's update and its interval: Ghur'sha's script ends an Enslave at his first update 20 s in.
     void Updated(uint32_t entry, uint32_t diff);
-    void SpellHit(Who victim, uint32_t spell, uint64_t nowMs);  // a spell's hit on a unit, damage or not
+    // A spell's hit on a unit, damage or not, by its caster (each Dark Fissure ticks as its own; 0: none known).
+    void SpellHit(Who victim, uint32_t spell, uint64_t nowMs, uint64_t caster = 0);
     void Heal(uint32_t targetEntry, uint32_t spell, uint32_t amount, uint32_t maxHealth);
     void Damage(uint64_t attacker, uint32_t victimEntry);  // a player's damage, at least one point
     // An aura applied or stacked (stacks: after it), with each aura effect's amount. A FLAT spell's first stack on a
@@ -243,7 +244,12 @@ private:
         uint32_t geyserHits = 0;
         uint32_t shockKicks = 0;
         uint32_t fissureMax = 0;
-        std::map<uint64_t, std::pair<uint64_t, uint64_t>> fissure;  // a player: its streak's first and last hit
+        struct Streak
+        {
+            uint64_t last = 0;  // its last tick
+            uint32_t ticks = 0;
+        };
+        std::map<std::pair<uint64_t, uint64_t>, Streak> fissure;  // a player in one fissure
         uint32_t releasePct = 0;
         bool releasePending = false;
         double absorbPct = 0.0;

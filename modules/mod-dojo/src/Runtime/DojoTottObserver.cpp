@@ -254,14 +254,14 @@ public:
                 run->Damage(player->GetGUID().GetRawValue(), Id::Ozumat);
     }
     // Geyser Eruption's and Dark Fissure's hits on players.
-    void ModifySpellDamageTaken(Unit* target, Unit* /*attacker*/, int32& damage, SpellInfo const* spellInfo) override
+    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
     {
         if (damage <= 0 || !target || !target->IsPlayer() || !spellInfo ||
             (spellInfo->Id != Id::GeyserEruption && spellInfo->Id != Id::FissureDamage) || !Tott(target->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(target->FindMap()))
-            run->SpellHit(WhoOf(target), spellInfo->Id, Now());
+            run->SpellHit(WhoOf(target), spellInfo->Id, Now(), attacker ? attacker->GetGUID().GetRawValue() : 0);
     }
     // Absorb Magic's heals on Ghur'sha, as cast (overheal included): the spell damage the party fed his shield.
     // Unit::HealBySpell passes the healer first; this heal is his own on himself, so either unit is him.
