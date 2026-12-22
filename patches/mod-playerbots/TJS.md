@@ -1,0 +1,81 @@
+# Temple of the Jade Serpent (patch 0097)
+
+Temple of the Jade Serpent is the first Mists of Pandaria 5-man ported to this server, as map 960.
+mod-leeroy scripts its four encounters (`modules/mod-leeroy/src/Dungeons/TempleOfTheJadeSerpent/`);
+patch 0097 teaches the bots the fights. `PlayerbotAI::ApplyInstanceStrategies` adds the `mop-tjs`
+strategy on map 960, like every other dungeon strategy. Healing and interrupts stay stock; the one
+dispel the strategy adds is Touch of Nothingness's (R10).
+
+The pure rules (the ids, the hazards and their keep-outs, the volleys, the target ranks, the pool's
+floor) live in `src/Ai/Dungeon/TJS/TJSRules.h` and are tested by `tests/TjsRules.cpp`. The other
+tests compile real code from the patched module against fakes: `TjsPositionMultiplier.cpp` the
+position multiplier and `TjsWashAway.cpp` `TjsWashAwayUp`. The `patches` workflow builds and runs
+them all.
+
+Each check reads the encounter's boss state first (mod-leeroy's `DATA_WISE_MARI` 0,
+`DATA_LOREWALKER` 1, `DATA_LIU` 2 and `DATA_SHA_OF_DOUBT` 3, through `EncounterHelpers::IsBossInProgress`),
+so outside a running encounter no trigger looks at the world. The bosses are read by the GUIDs the
+instance keeps (`GetGuidData`), not looked for.
+
+## Hazards (R2, R3, R7)
+
+A bot keeps out of each hazard by the radius of the spell it hurts with, read from `SpellInfo` at
+run time, plus 1 yd; without the spell, the radius it has in the converted data. Distances are the
+core's, in three dimensions, except a wave's path, which runs along the floor.
+
+| Hazard | Spell | Keep-out with the converted data |
+|---|---|---|
+| Hydrolance, Left and Right: five fixed spots on that side of Wise Mari (56448) | 106105 | 6 yd |
+| Hydrolance, Bottom: every Hydrolance trigger (56542) within 50 yd of Mari | 106267 | 9 yd |
+| Hydrolance's pulse: 7 spots, every 2 yd from Mari along the volley's facing | 106104 | 4.5 yd |
+| Sha Residue: the pool each Corrupt Living Water (56511) leaves where it dies, a dynamic object | 106653 | 6 yd |
+| Liu's Jade Fire (56893) | 107110 | 4.5 yd |
+| A Serpent Wave (56789): 5 yd either side of its path, from where it is to 100 yd ahead | none | 5 yd |
+
+A volley is coming while Mari casts its warning (106055, 4 s) or carries its pulse (106098); she
+turns to the volley's facing as she starts it, so the volley is the one whose facing (Left 5.25,
+Right 3.55, Bottom 1.23 radians) is nearest hers. A bot in any keep-out steps to the nearest spot
+clear of every live hazard, not only the one it stands in: rings 4, 7, 10, 13 and 16 yd around it,
+each tried straight away from the keep-out it stands in, then turned 45 and 90 degrees each way,
+then 135, then back (out of a wave's path, square off the way it runs). A step is cut short where
+something blocks the straight line. The triggers (56542, 56861, 56789, 56893) are never targets.
+
+## The fights
+
+| Encounter | What the bots do |
+|---|---|
+| Wise Mari (56448) | **R1:** the damage dealers and the tank attack the Corrupt Living Water (56511) first, then the droplets it splits into (56658). **R2, R3:** above. **R4:** while Mari carries Wash Away (106331, a self-aura, not a channel), a bot whose height is at or below the wading pool's top (z 174.45; the wading pool's floor is at 174.16-174.17, the lower pool's at 170.19-170.21, the walkway's at 174.70) walks along the navmesh to the walkway: rings 5 to 25 yd straight away from Mari, then turned 30, 60 and 90 degrees each way, taking the first spot whose floor (`Map::GetHeight` from 5 yd above the walkway, in the bot's phase) is above 174.45 and clear of every live hazard. |
+| Lorewalker Stonestep (56843) | **The suns (R5):** ranged attack the suns (56915) once they can be selected, then the Haunting Shas (58856); melee and the tank attack the Haunting Shas first; then everyone attacks Zao (58826). **The trial (R6):** a damage dealer leaves Strife (59051) or Peril (59726) once it has 8 or more stacks of Intensity and the living other has fewer, and attacks the other; the tank keeps both. |
+| Liu Flameheart (56732) | **R7:** above. **R8:** once Yu'lon (56762) can be hit, the damage dealers and the tank attack her. |
+| Sha of Doubt (56439) | **R9:** while Bounds of Reality (117665) is on him, he is a target exclusion and the figments fall by their member's role: the healer's first, then the damage dealers', then the tank's. A figment's member is its summoner (each member casts 106936 on itself). **R10:** a healer with Dispel Magic or Cleanse takes Touch of Nothingness (106113) off a member within 40 yd. |
+
+A target a rule gives (R1, R5, R6, R8, R9) must be alive, selectable, attackable, hostile and in
+line of sight; while one exists `dps assist`, `tank assist` and `dps aoe` are held so they do not
+pull the bot back to the usual choice every tick. Healers get no target from any rule.
+
+## Priorities and holds
+
+Hazard step `ACTION_EMERGENCY + 5`; out of the pool `ACTION_EMERGENCY + 4`; Touch of Nothingness's
+dispel `ACTION_DISPEL + 1`; a rule's target `ACTION_RAID + 2`. `TjsPositionMultiplier` holds every
+stock `MovementAction` and reach-spell action while the bot stands in a keep-out, or in the pool
+under Wash Away; target picking (`AttackAction`), `AvoidAoeAction` and a summon (`SummonAction`)
+always pass.
+
+The scans follow Throne of the Tides' (patch 0094) and run only while their encounter's boss state
+is `IN_PROGRESS`: Mari's fight scans the dynamic objects within 30 yd for Sha Residue, and the
+Hydrolance triggers around Mari during a Bottom volley only; Liu's scans for puddles (30 yd) and
+waves (105 yd); a rule's target is looked for by entry within 60 yd. The dojo's `pmon` receipt is
+their measure.
+
+## Limits and open questions (dojo)
+
+None of this has run in game. The checklist for the dojo gates (plan Task 10):
+
+- Hydrolance: whether the bots are out before the volley lands (the warning is 4 s); whether a
+  step cut short by a wall leaves a bot inside; whether a bot that finds no clear spot stays in.
+- Wash Away: whether the walkway spot the floor probe finds is reachable along the navmesh from
+  both pools, and whether every bot is out before it is washed.
+- The trial: whether holding at 8 stacks keeps Strife and Peril within the encounter's limit.
+- Liu: whether a bot stepping square off a wave's path clears it in time.
+- Sha of Doubt: whether the figments' summoner is still their member when the bots look (a member
+  who died or left leaves its figment ranked as a damage dealer's).

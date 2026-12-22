@@ -1,29 +1,277 @@
-From 647be5fc206a484e14c14a5c57a636379104c0c5 Mon Sep 17 00:00:00 2001
+From 3bf43d2374e92926695310c5b40896b800542618 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 17:20:40 -0500
+Date: Tue, 22 Dec 2026 17:56:23 -0500
 Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
  Serpent
 
-Red stage: TJSRules.h carries the rules' interface with stub bodies, and the position multiplier and Wash Away trigger are stubs, so the rule tests fail by name. The strategy follows.
+Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leeroy scripts its encounters. The mop-tjs strategy, applied on map 960, teaches the bots the fights: they step out of Hydrolance volleys, Sha Residue pools, Jade Fire and Serpent Waves; climb to the walkway while Wise Mari carries Wash Away; take the targets each fight sets (Mari's waters, the suns, the trial foes, Yu'lon, the figments); and their healers dispel Touch of Nothingness. The pure rules live in TJSRules.h. Every check gates on the encounter's boss state before it looks at the world.
 ---
- src/Ai/Dungeon/TJS/TJSMultipliers.cpp |  13 ++
- src/Ai/Dungeon/TJS/TJSMultipliers.h   |  20 ++
- src/Ai/Dungeon/TJS/TJSRules.h         | 285 ++++++++++++++++++++++++++
- src/Ai/Dungeon/TJS/TJSTriggers.cpp    |  16 ++
- src/Ai/Dungeon/TJS/TJSTriggers.h      |  15 ++
- 5 files changed, 349 insertions(+)
+ src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
+ src/Ai/Dungeon/MopDungeonActionContext.h      |  12 +
+ src/Ai/Dungeon/MopDungeonTriggerContext.h     |  12 +
+ src/Ai/Dungeon/TJS/TJSActionContext.h         |  31 ++
+ src/Ai/Dungeon/TJS/TJSActions.cpp             |  56 +++
+ src/Ai/Dungeon/TJS/TJSActions.h               |  59 +++
+ src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  38 ++
+ src/Ai/Dungeon/TJS/TJSMultipliers.h           |  29 ++
+ src/Ai/Dungeon/TJS/TJSRules.h                 | 312 ++++++++++++++
+ src/Ai/Dungeon/TJS/TJSStrategy.cpp            |  50 +++
+ src/Ai/Dungeon/TJS/TJSStrategy.h              |  23 +
+ src/Ai/Dungeon/TJS/TJSTriggerContext.h        |  31 ++
+ src/Ai/Dungeon/TJS/TJSTriggers.cpp            | 392 ++++++++++++++++++
+ src/Ai/Dungeon/TJS/TJSTriggers.h              |  88 ++++
+ src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
+ src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
+ src/Bot/PlayerbotAI.cpp                       |   9 +-
+ 17 files changed, 1146 insertions(+), 3 deletions(-)
+ create mode 100644 src/Ai/Dungeon/MopDungeonActionContext.h
+ create mode 100644 src/Ai/Dungeon/MopDungeonTriggerContext.h
+ create mode 100644 src/Ai/Dungeon/TJS/TJSActionContext.h
+ create mode 100644 src/Ai/Dungeon/TJS/TJSActions.cpp
+ create mode 100644 src/Ai/Dungeon/TJS/TJSActions.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSMultipliers.cpp
  create mode 100644 src/Ai/Dungeon/TJS/TJSMultipliers.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSRules.h
+ create mode 100644 src/Ai/Dungeon/TJS/TJSStrategy.cpp
+ create mode 100644 src/Ai/Dungeon/TJS/TJSStrategy.h
+ create mode 100644 src/Ai/Dungeon/TJS/TJSTriggerContext.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSTriggers.cpp
  create mode 100644 src/Ai/Dungeon/TJS/TJSTriggers.h
 
+diff --git a/src/Ai/Dungeon/DungeonStrategyContext.h b/src/Ai/Dungeon/DungeonStrategyContext.h
+index 71f03797..22d31a57 100644
+--- a/src/Ai/Dungeon/DungeonStrategyContext.h
++++ b/src/Ai/Dungeon/DungeonStrategyContext.h
+@@ -26,6 +26,7 @@
+ #include "RampStrategy.h"
+ #include "SethStrategy.h"
+ #include "Strategy.h"
++#include "TJSStrategy.h"
+ #include "TOCStrategy.h"
+ #include "TOTTStrategy.h"
+ #include "UBStrategy.h"
+@@ -67,6 +68,7 @@ public:
+         creators["wotlk-fos"] = &DungeonStrategyContext::wotlk_fos;     // The Forge of Souls
+         creators["cata-brc"] = &DungeonStrategyContext::cata_brc;       // Blackrock Caverns (Cataclysm)
+         creators["cata-tott"] = &DungeonStrategyContext::cata_tott;     // Throne of the Tides (Cataclysm)
++        creators["mop-tjs"] = &DungeonStrategyContext::mop_tjs;         // Temple of the Jade Serpent (Pandaria)
+     }
+ 
+ private:
+@@ -94,6 +96,7 @@ private:
+     static Strategy* wotlk_toc(PlayerbotAI* botAI) { return new WotlkDungeonToCStrategy(botAI); }
+     static Strategy* cata_brc(PlayerbotAI* botAI) { return new CataDungeonBrcStrategy(botAI); }
+     static Strategy* cata_tott(PlayerbotAI* botAI) { return new CataDungeonTottStrategy(botAI); }
++    static Strategy* mop_tjs(PlayerbotAI* botAI) { return new MopDungeonTjsStrategy(botAI); }
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/MopDungeonActionContext.h b/src/Ai/Dungeon/MopDungeonActionContext.h
+new file mode 100644
+index 00000000..a4d74970
+--- /dev/null
++++ b/src/Ai/Dungeon/MopDungeonActionContext.h
+@@ -0,0 +1,12 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_MOPDUNGEONACTIONCONTEXT_H
++#define PLAYERBOTS_MOPDUNGEONACTIONCONTEXT_H
++
++#include "TJSActionContext.h"
++
++#endif
+diff --git a/src/Ai/Dungeon/MopDungeonTriggerContext.h b/src/Ai/Dungeon/MopDungeonTriggerContext.h
+new file mode 100644
+index 00000000..b6425c02
+--- /dev/null
++++ b/src/Ai/Dungeon/MopDungeonTriggerContext.h
+@@ -0,0 +1,12 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_MOPDUNGEONTRIGGERCONTEXT_H
++#define PLAYERBOTS_MOPDUNGEONTRIGGERCONTEXT_H
++
++#include "TJSTriggerContext.h"
++
++#endif
+diff --git a/src/Ai/Dungeon/TJS/TJSActionContext.h b/src/Ai/Dungeon/TJS/TJSActionContext.h
+new file mode 100644
+index 00000000..a42bb575
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSActionContext.h
+@@ -0,0 +1,31 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_TJSACTIONCONTEXT_H
++#define PLAYERBOTS_TJSACTIONCONTEXT_H
++
++#include "NamedObjectContext.h"
++#include "TJSActions.h"
++
++class MopDungeonTjsActionContext : public NamedObjectContext<Action>
++{
++public:
++    MopDungeonTjsActionContext()
++    {
++        creators["tjs leave hazard"] = &MopDungeonTjsActionContext::leave_hazard;
++        creators["tjs leave pool"] = &MopDungeonTjsActionContext::leave_pool;
++        creators["tjs attack forced target"] = &MopDungeonTjsActionContext::attack_forced_target;
++        creators["tjs dispel touch"] = &MopDungeonTjsActionContext::dispel_touch;
++    }
++
++private:
++    static Action* leave_hazard(PlayerbotAI* botAI) { return new TjsLeaveHazardAction(botAI); }
++    static Action* leave_pool(PlayerbotAI* botAI) { return new TjsLeavePoolAction(botAI); }
++    static Action* attack_forced_target(PlayerbotAI* botAI) { return new TjsAttackForcedTargetAction(botAI); }
++    static Action* dispel_touch(PlayerbotAI* botAI) { return new TjsDispelTouchAction(botAI); }
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/TJS/TJSActions.cpp b/src/Ai/Dungeon/TJS/TJSActions.cpp
+new file mode 100644
+index 00000000..9425e3ce
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSActions.cpp
+@@ -0,0 +1,56 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "TJSActions.h"
++
++#include <string>
++
++#include "Playerbots.h"
++#include "TJSTriggers.h"
++
++bool TjsMovementAction::MoveToSpot(Position const& to)
++{
++    float x = to.GetPositionX();
++    float y = to.GetPositionY();
++    float z = to.GetPositionZ();
++    if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
++                                                        bot->GetPositionZ(), x, y, z))
++        return false;
++    return MovePathed(Position(x, y, z));
++}
++
++bool TjsMovementAction::MovePathed(Position const& to)
++{
++    return MoveTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false, false, false, true,
++                  MovementPriority::MOVEMENT_COMBAT);
++}
++
++bool TjsLeaveHazardAction::Execute(Event /*event*/)
++{
++    for (Position const& step : TjsHazardSteps(bot))
++        if (MoveToSpot(step))
++            return true;
++    return false;
++}
++
++bool TjsLeavePoolAction::Execute(Event /*event*/)
++{
++    Position to;
++    return TjsWalkwaySpot(bot, to) && MovePathed(to);
++}
++
++bool TjsAttackForcedTargetAction::Execute(Event /*event*/)
++{
++    Unit* target = TjsForcedTarget(bot);
++    return target && Attack(target);
++}
++
++bool TjsDispelTouchAction::Execute(Event /*event*/)
++{
++    std::string spell;
++    Player* member = TjsTouchToDispel(bot, spell);
++    return member && botAI->CastSpell(spell, member);
++}
+diff --git a/src/Ai/Dungeon/TJS/TJSActions.h b/src/Ai/Dungeon/TJS/TJSActions.h
+new file mode 100644
+index 00000000..ea1d1595
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSActions.h
+@@ -0,0 +1,59 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_TJSACTIONS_H
++#define PLAYERBOTS_TJSACTIONS_H
++
++#include "Action.h"
++#include "AttackAction.h"
++#include "MovementActions.h"
++
++// Every Temple of the Jade Serpent move; TjsPositionMultiplier lets these through and holds the stock ones.
++class TjsMovementAction : public MovementAction
++{
++public:
++    TjsMovementAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
++
++protected:
++    // A step close by: cut short where something blocks the straight line.
++    bool MoveToSpot(Position const& to);
++    // A walk along the navmesh.
++    bool MovePathed(Position const& to);
++};
++
++// R2, R3 and R7
++class TjsLeaveHazardAction : public TjsMovementAction
++{
++public:
++    TjsLeaveHazardAction(PlayerbotAI* botAI) : TjsMovementAction(botAI, "tjs leave hazard") {}
++    bool Execute(Event event) override;
++};
++
++// R4
++class TjsLeavePoolAction : public TjsMovementAction
++{
++public:
++    TjsLeavePoolAction(PlayerbotAI* botAI) : TjsMovementAction(botAI, "tjs leave pool") {}
++    bool Execute(Event event) override;
++};
++
++// R1, R5, R6, R8 and R9
++class TjsAttackForcedTargetAction : public AttackAction
++{
++public:
++    TjsAttackForcedTargetAction(PlayerbotAI* botAI) : AttackAction(botAI, "tjs attack forced target") {}
++    bool Execute(Event event) override;
++};
++
++// R10
++class TjsDispelTouchAction : public Action
++{
++public:
++    TjsDispelTouchAction(PlayerbotAI* botAI) : Action(botAI, "tjs dispel touch") {}
++    bool Execute(Event event) override;
++};
++
++#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.cpp b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
 new file mode 100644
-index 00000000..6ec4e5b1
+index 00000000..6a04dc78
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,38 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -32,17 +280,42 @@ index 00000000..6ec4e5b1
 +
 +#include "TJSMultipliers.h"
 +
++#include "AttackAction.h"
++#include "ChooseTargetActions.h"
++#include "GenericSpellActions.h"
++#include "MovementActions.h"
++#include "Playerbots.h"
++#include "ReachTargetActions.h"
++#include "TJSActions.h"
++#include "TJSTriggers.h"
++#include "UseMeetingStoneAction.h"
++
++float TjsForcedTargetMultiplier::GetValue(Action* action)
++{
++    if (!dynamic_cast<DpsAssistAction*>(action) && !dynamic_cast<TankAssistAction*>(action) &&
++        !dynamic_cast<DpsAoeAction*>(action))
++        return 1.0f;
++    return TjsForcedTarget(bot) ? 0.0f : 1.0f;
++}
++
 +float TjsPositionMultiplier::GetValue(Action* action)
 +{
-+    (void)action;
++    if (!dynamic_cast<MovementAction*>(action) && !dynamic_cast<CastReachTargetSpellAction*>(action))
++        return 1.0f;
++    // A target choice is an AttackAction, a step out of fire still comes first, and a summon from the leader runs.
++    if (dynamic_cast<TjsMovementAction*>(action) || dynamic_cast<AttackAction*>(action) ||
++        dynamic_cast<AvoidAoeAction*>(action) || dynamic_cast<SummonAction*>(action) || bot->GetMapId() != TJS_MAP_ID)
++        return 1.0f;
++    if (TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsLeavesPool(bot) || TjsInJadeFire(bot))
++        return 0.0f;
 +    return 1.0f;
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.h b/src/Ai/Dungeon/TJS/TJSMultipliers.h
 new file mode 100644
-index 00000000..175919a3
+index 00000000..c0a8d950
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSMultipliers.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,29 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -54,7 +327,16 @@ index 00000000..175919a3
 +
 +#include "Multiplier.h"
 +
-+// No stock move takes a bot back into a Hydrolance volley, Sha Residue or Jade Fire, or into the pool under Wash Away.
++// Only a forced target is attacked while a rule gives one: no stock assist or area attack runs.
++class TjsForcedTargetMultiplier : public Multiplier
++{
++public:
++    TjsForcedTargetMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "tjs forced target") {}
++    float GetValue(Action* action) override;
++};
++
++// While a bot stands in a Hydrolance volley, Sha Residue or Jade Fire, or in the pool under Wash Away, no stock move
++// runs: the strategy's own step takes it out.
 +class TjsPositionMultiplier : public Multiplier
 +{
 +public:
@@ -65,10 +347,10 @@ index 00000000..175919a3
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSRules.h b/src/Ai/Dungeon/TJS/TJSRules.h
 new file mode 100644
-index 00000000..70e11f6a
+index 00000000..5db4c10e
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSRules.h
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,312 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -81,6 +363,7 @@ index 00000000..70e11f6a
 +#include <array>
 +#include <cmath>
 +#include <cstdint>
++#include <initializer_list>
 +#include <vector>
 +
 +// Temple of the Jade Serpent (map 960), ported from Mists of Pandaria. Its scripts are mod-leeroy's.
@@ -88,19 +371,26 @@ index 00000000..70e11f6a
 +{
 +    TJS_MAP_ID = 960,
 +
++    // mod-leeroy's boss ids (its DATA_* encounter ids), whose GetBossState and GetGuidData answer for each boss.
++    TJS_BOSS_MARI = 0,
++    TJS_BOSS_LOREWALKER = 1,
++    TJS_BOSS_LIU = 2,
++    TJS_BOSS_SHA = 3,
++
 +    NPC_WISE_MARI = 56448,
 +    NPC_CORRUPT_LIVING_WATER = 56511,
 +    NPC_CORRUPT_DROPLET_SPLIT = 56658,  // the droplets a Corrupt Living Water splits into
 +    NPC_HYDROLANCE_TRIGGER = 56542,
-+    SPELL_HYDROLANCE_VISUAL = 106055,        // Mari's 4 s cast: a volley's warning
-+    SPELL_HYDROLANCE_PULSE = 106098,         // then her 1.75 s aura, which walks 106104 out along her facing
++    SPELL_HYDROLANCE_VISUAL = 106055,  // Mari's 4 s cast: a volley's warning
++    SPELL_HYDROLANCE_PULSE = 106098,   // then her 1.75 s aura, which walks 106104 out along her facing
 +    SPELL_HYDROLANCE_PULSE_DAMAGE = 106104,
-+    SPELL_HYDROLANCE_SIDE = 106105,          // Left and Right: five spots on that side
-+    SPELL_HYDROLANCE_BOTTOM = 106267,        // Bottom: every 56542 within 50 yd of Mari casts it on itself
++    SPELL_HYDROLANCE_SIDE = 106105,    // Left and Right: five spots on that side
++    SPELL_HYDROLANCE_BOTTOM = 106267,  // Bottom: every 56542 within 50 yd of Mari casts it on itself
 +    SPELL_WASH_AWAY = 106331,
 +    SPELL_SHA_RESIDUE = 106653,
 +
 +    NPC_ZAO_SUN = 56915,
++    NPC_ZAO_SUN_TRIGGER = 56861,  // where a sun rises; mod-leeroy makes it hostile, so it is never a target
 +    NPC_ZAO_SUNSEEKER = 58826,
 +    NPC_HAUNTING_SHA = 58856,
 +    NPC_STRIFE = 59051,
@@ -182,25 +472,16 @@ index 00000000..70e11f6a
 +
 +inline float Distance(Point a, Point b)
 +{
-+    (void)a;
-+    (void)b;
-+    return 0.0f;
++    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
 +}
 +
++// A spell's radius from the core's spell data (0 when it has none) and the margin; without it, the radius in our data.
 +inline float KeepOut(float spellRadius, float fallback)
 +{
-+    (void)spellRadius;
-+    (void)fallback;
-+    return 0.0f;
++    return (spellRadius > 0.0f ? spellRadius : fallback) + KEEP_OUT_MARGIN;
 +}
 +
-+inline bool Inside(Point bot, Point at, float keepOut)
-+{
-+    (void)bot;
-+    (void)at;
-+    (void)keepOut;
-+    return false;
-+}
++inline bool Inside(Point bot, Point at, float keepOut) { return Distance(bot, at) < keepOut; }
 +
 +// A live hazard's keep-out.
 +struct Zone
@@ -211,23 +492,32 @@ index 00000000..70e11f6a
 +
 +inline bool InZones(Point spot, std::vector<Zone> const& zones)
 +{
-+    (void)spot;
-+    (void)zones;
++    for (Zone const& zone : zones)
++        if (Inside(spot, zone.at, zone.keepOut))
++            return true;
 +    return false;
 +}
 +
++// The smaller angle between two orientations, whatever turns they carry.
 +inline float AngleBetween(float a, float b)
 +{
-+    (void)a;
-+    (void)b;
-+    return 0.0f;
++    float const turn = 2.0f * HALF_TURN;
++    float const d = std::fmod(std::fabs(a - b), turn);
++    return d > HALF_TURN ? turn - d : d;
 +}
 +
 +// R1: Mari's phase 1 kill order, lowest first; -1 for a target the rule leaves alone.
 +inline int MariRank(std::uint32_t entry)
 +{
-+    (void)entry;
-+    return -1;
++    switch (entry)
++    {
++        case NPC_CORRUPT_LIVING_WATER:
++            return 0;
++        case NPC_CORRUPT_DROPLET_SPLIT:
++            return 1;
++        default:
++            return -1;
++    }
 +}
 +
 +// R2
@@ -239,32 +529,42 @@ index 00000000..70e11f6a
 +};
 +
 +// A volley is coming while Mari casts its visual or carries its pulse.
-+inline bool VolleyComing(bool castingVisual, bool carriesPulse)
-+{
-+    (void)castingVisual;
-+    (void)carriesPulse;
-+    return false;
-+}
-+
-+// The volley whose facing is nearest Mari's orientation.
-+inline Volley VolleyOf(float orientation)
-+{
-+    (void)orientation;
-+    return Volley::Bottom;
-+}
++inline bool VolleyComing(bool castingVisual, bool carriesPulse) { return castingVisual || carriesPulse; }
 +
 +inline float FacingOf(Volley volley)
 +{
-+    (void)volley;
-+    return 0.0f;
++    switch (volley)
++    {
++        case Volley::Left:
++            return FACING_LEFT;
++        case Volley::Right:
++            return FACING_RIGHT;
++        case Volley::Bottom:
++            break;
++    }
++    return FACING_BOTTOM;
++}
++
++// The volley whose facing is nearest Mari's orientation: she turns to it as she starts the volley.
++inline Volley VolleyOf(float orientation)
++{
++    Volley nearest = Volley::Left;
++    for (Volley volley : {Volley::Right, Volley::Bottom})
++        if (AngleBetween(orientation, FacingOf(volley)) < AngleBetween(orientation, FacingOf(nearest)))
++            nearest = volley;
++    return nearest;
 +}
 +
 +// The pulse's spots: every PULSE_STEP from Mari along `facing`, PULSE_TICKS of them, at her height.
 +inline std::vector<Point> PulseSpots(Point mari, float facing)
 +{
-+    (void)mari;
-+    (void)facing;
-+    return {};
++    std::vector<Point> spots;
++    for (int i = 0; i < PULSE_TICKS; ++i)
++    {
++        float const along = PULSE_STEP * static_cast<float>(i);
++        spots.push_back({mari.x + std::cos(facing) * along, mari.y + std::sin(facing) * along, mari.z});
++    }
++    return spots;
 +}
 +
 +// Where a volley lands: Left or Right, that side's five spots; Bottom, the triggers within BOTTOM_TRIGGER_REACH of
@@ -272,56 +572,65 @@ index 00000000..70e11f6a
 +inline std::vector<Zone> VolleyZones(Volley volley, Point mari, std::vector<Point> const& bottomTriggers,
 +                                     float sideKeepOut, float bottomKeepOut, float pulseKeepOut)
 +{
-+    (void)volley;
-+    (void)mari;
-+    (void)bottomTriggers;
-+    (void)sideKeepOut;
-+    (void)bottomKeepOut;
-+    (void)pulseKeepOut;
-+    return {};
++    std::vector<Zone> zones;
++    if (volley == Volley::Bottom)
++    {
++        for (Point const& trigger : bottomTriggers)
++            if (Distance(trigger, mari) <= BOTTOM_TRIGGER_REACH)
++                zones.push_back({trigger, bottomKeepOut});
++    }
++    else
++    {
++        for (Point const& spot : volley == Volley::Left ? HYDROLANCE_LEFT : HYDROLANCE_RIGHT)
++            zones.push_back({spot, sideKeepOut});
++    }
++    for (Point const& spot : PulseSpots(mari, FacingOf(volley)))
++        zones.push_back({spot, pulseKeepOut});
++    return zones;
 +}
 +
 +// R4: while Mari carries Wash Away, a bot at or below the wading pool's top climbs to the walkway.
-+inline bool LeavesPool(bool washAway, float z)
-+{
-+    (void)washAway;
-+    (void)z;
-+    return false;
-+}
++inline bool LeavesPool(bool washAway, float z) { return washAway && z <= WADING_HIGH; }
 +
-+// R5: the suns' kill order, lowest first; -1 for a target the rule leaves alone.
++// R5: the suns' kill order, lowest first; -1 for a target the rule leaves alone. Ranged take the suns once they can
++// be selected, melee the Haunting Shas, which ranged take too once no sun is up; then everyone takes Zao.
 +inline int SunsRank(std::uint32_t entry, bool ranged, bool selectable)
 +{
-+    (void)entry;
-+    (void)ranged;
-+    (void)selectable;
-+    return -1;
++    switch (entry)
++    {
++        case NPC_ZAO_SUN:
++            return ranged && selectable ? 0 : -1;
++        case NPC_HAUNTING_SHA:
++            return ranged ? 1 : 0;
++        case NPC_ZAO_SUNSEEKER:
++            return 2;
++        default:
++            return -1;
++    }
 +}
 +
 +// R6: a damage dealer does not hit a trial foe INTENSITY_HOLD or more stacks up while the living other has fewer.
 +inline bool MayAttackTrialFoe(std::uint32_t stacks, std::uint32_t otherStacks, bool otherAlive)
 +{
-+    (void)stacks;
-+    (void)otherStacks;
-+    (void)otherAlive;
-+    return true;
++    return !otherAlive || stacks < INTENSITY_HOLD || otherStacks >= stacks;
 +}
 +
-+// R7: within WAVE_REACH of a wave's path: from where it is, WAVE_TRAVEL ahead along its facing.
++// R7: within WAVE_REACH of a wave's path: from where it is, WAVE_TRAVEL ahead along its facing. The waves run along
++// the floor, so the path is measured flat.
 +inline bool InWavePath(Point bot, Point wave, float facing)
 +{
-+    (void)bot;
-+    (void)wave;
-+    (void)facing;
-+    return false;
++    float const dx = bot.x - wave.x;
++    float const dy = bot.y - wave.y;
++    float const along = std::fmin(std::fmax(dx * std::cos(facing) + dy * std::sin(facing), 0.0f), WAVE_TRAVEL);
++    float const offX = dx - std::cos(facing) * along;
++    float const offY = dy - std::sin(facing) * along;
++    return std::sqrt(offX * offX + offY * offY) < WAVE_REACH;
 +}
 +
 +// R8: once Yu'lon can be hit, everyone attacks her; Liu cannot be.
 +inline int LiuRank(std::uint32_t entry, bool yulonAttackable)
 +{
-+    (void)entry;
-+    (void)yulonAttackable;
-+    return -1;
++    return yulonAttackable && entry == NPC_YU_LON ? 0 : -1;
 +}
 +
 +// R9: the figments fall by their member's role, the healer's first, then the damage dealers', then the tank's.
@@ -334,32 +643,154 @@ index 00000000..70e11f6a
 +
 +inline int FigmentRank(Role member)
 +{
-+    (void)member;
-+    return 0;
++    switch (member)
++    {
++        case Role::Healer:
++            return 0;
++        case Role::Dps:
++            return 1;
++        case Role::Tank:
++            break;
++    }
++    return 2;
 +}
 +
-+inline bool MayAttackSha(bool boundsUp)
-+{
-+    (void)boundsUp;
-+    return true;
-+}
++// R9: nobody attacks the Sha while Bounds of Reality is on him.
++inline bool MayAttackSha(bool boundsUp) { return !boundsUp; }
 +
 +// R10: a healer with a magic dispel takes Touch of Nothingness off.
-+inline bool DispelsTouch(bool isHealer, bool dispelsMagic)
-+{
-+    (void)isHealer;
-+    (void)dispelsMagic;
-+    return false;
-+}
++inline bool DispelsTouch(bool isHealer, bool dispelsMagic) { return isHealer && dispelsMagic; }
 +}  // namespace TjsRules
++
++#endif
+diff --git a/src/Ai/Dungeon/TJS/TJSStrategy.cpp b/src/Ai/Dungeon/TJS/TJSStrategy.cpp
+new file mode 100644
+index 00000000..b440c921
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSStrategy.cpp
+@@ -0,0 +1,50 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "TJSStrategy.h"
++
++#include <list>
++
++#include "Playerbots.h"
++#include "TJSMultipliers.h"
++#include "TJSTriggers.h"
++
++namespace
++{
++float const EXCLUSION_RANGE = 100.0f;
++}
++
++void MopDungeonTjsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
++{
++    triggers.push_back(new TriggerNode("tjs hazard", {NextAction("tjs leave hazard", ACTION_EMERGENCY + 5)}));
++    triggers.push_back(new TriggerNode("tjs wash away", {NextAction("tjs leave pool", ACTION_EMERGENCY + 4)}));
++    triggers.push_back(
++        new TriggerNode("tjs touch of nothingness", {NextAction("tjs dispel touch", ACTION_DISPEL + 1)}));
++    triggers.push_back(new TriggerNode("tjs forced target", {NextAction("tjs attack forced target", ACTION_RAID + 2)}));
++}
++
++void MopDungeonTjsStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
++{
++    multipliers.push_back(new TjsForcedTargetMultiplier(botAI));
++    multipliers.push_back(new TjsPositionMultiplier(botAI));
++}
++
++// Never a target: the hostile triggers mod-leeroy's scripts use, and the Sha while Bounds of Reality is on him (R9).
++void MopDungeonTjsStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType /*type*/)
++{
++    Player* bot = botAI->GetBot();
++    if (bot->GetMapId() != TJS_MAP_ID)
++        return;
++    for (uint32 entry : {uint32(NPC_HYDROLANCE_TRIGGER), uint32(NPC_ZAO_SUN_TRIGGER), uint32(NPC_DRAGON_WAVE),
++                         uint32(NPC_JADE_FIRE), uint32(NPC_SHA_OF_DOUBT)})
++    {
++        std::list<Creature*> found;
++        bot->GetCreatureListWithEntryInGrid(found, entry, EXCLUSION_RANGE);
++        for (Creature* creature : found)
++            if (entry != NPC_SHA_OF_DOUBT || !TjsRules::MayAttackSha(creature->HasAura(SPELL_BOUNDS_OF_REALITY)))
++                exclusions.insert(creature->GetGUID());
++    }
++}
+diff --git a/src/Ai/Dungeon/TJS/TJSStrategy.h b/src/Ai/Dungeon/TJS/TJSStrategy.h
+new file mode 100644
+index 00000000..835dd8f7
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSStrategy.h
+@@ -0,0 +1,23 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_TJSSTRATEGY_H
++#define PLAYERBOTS_TJSSTRATEGY_H
++
++#include "Strategy.h"
++
++class MopDungeonTjsStrategy : public Strategy
++{
++public:
++    MopDungeonTjsStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
++    std::string const getName() override { return "mop-tjs"; }
++    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
++    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
++    bool HasTargetExclusions() const override { return true; }
++    void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/TJS/TJSTriggerContext.h b/src/Ai/Dungeon/TJS/TJSTriggerContext.h
+new file mode 100644
+index 00000000..ac00f122
+--- /dev/null
++++ b/src/Ai/Dungeon/TJS/TJSTriggerContext.h
+@@ -0,0 +1,31 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_TJSTRIGGERCONTEXT_H
++#define PLAYERBOTS_TJSTRIGGERCONTEXT_H
++
++#include "NamedObjectContext.h"
++#include "TJSTriggers.h"
++
++class MopDungeonTjsTriggerContext : public NamedObjectContext<Trigger>
++{
++public:
++    MopDungeonTjsTriggerContext()
++    {
++        creators["tjs hazard"] = &MopDungeonTjsTriggerContext::hazard;
++        creators["tjs wash away"] = &MopDungeonTjsTriggerContext::wash_away;
++        creators["tjs forced target"] = &MopDungeonTjsTriggerContext::forced_target;
++        creators["tjs touch of nothingness"] = &MopDungeonTjsTriggerContext::touch_of_nothingness;
++    }
++
++private:
++    static Trigger* hazard(PlayerbotAI* botAI) { return new TjsHazardTrigger(botAI); }
++    static Trigger* wash_away(PlayerbotAI* botAI) { return new TjsWashAwayTrigger(botAI); }
++    static Trigger* forced_target(PlayerbotAI* botAI) { return new TjsForcedTargetTrigger(botAI); }
++    static Trigger* touch_of_nothingness(PlayerbotAI* botAI) { return new TjsTouchOfNothingnessTrigger(botAI); }
++};
 +
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.cpp b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
 new file mode 100644
-index 00000000..2d05b43a
+index 00000000..7ca71d7b
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,392 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -368,20 +799,396 @@ index 00000000..2d05b43a
 +
 +#include "TJSTriggers.h"
 +
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <initializer_list>
++#include <list>
++#include <utility>
++
 +#include "Creature.h"
-+#include "TJSRules.h"
++#include "EncounterHelpers.h"
++#include "Group.h"
++#include "InstanceScript.h"
++#include "Map.h"
++#include "ObjectAccessor.h"
++#include "Playerbots.h"
++#include "SpellAuras.h"
++#include "SpellInfo.h"
++#include "SpellMgr.h"
++#include "TemporarySummon.h"
++
++namespace
++{
++float const HAZARD_SEARCH = 30.0f;  // the largest keep-out is 9 yd, and a step lands within 15 yd of the bot
++float const TARGET_RANGE = 60.0f;
++float const DISPEL_RANGE = 40.0f;
++// A step out of a hazard: rings around the bot, nearest first, and bearings from the way away from the hazard.
++constexpr std::array<float, 5> STEP_RINGS = {4.0f, 7.0f, 10.0f, 13.0f, 16.0f};
++constexpr std::array<float, 8> STEP_TURNS = {0.0f,
++                                             TjsRules::HALF_TURN / 4,
++                                             -TjsRules::HALF_TURN / 4,
++                                             TjsRules::HALF_TURN / 2,
++                                             -TjsRules::HALF_TURN / 2,
++                                             3 * TjsRules::HALF_TURN / 4,
++                                             -3 * TjsRules::HALF_TURN / 4,
++                                             TjsRules::HALF_TURN};
++// The climb out of the pool: rings away from Mari, the floor read from above the walkway.
++constexpr std::array<float, 5> WALKWAY_RINGS = {5.0f, 10.0f, 15.0f, 20.0f, 25.0f};
++constexpr std::array<float, 7> WALKWAY_TURNS = {0.0f,
++                                                TjsRules::HALF_TURN / 6,
++                                                -TjsRules::HALF_TURN / 6,
++                                                TjsRules::HALF_TURN / 3,
++                                                -TjsRules::HALF_TURN / 3,
++                                                TjsRules::HALF_TURN / 2,
++                                                -TjsRules::HALF_TURN / 2};
++float const FLOOR_PROBE = 5.0f;
++
++TjsRules::Point PointOf(WorldObject const* object)
++{
++    return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
++}
++
++TjsRules::Point PointOf(Position const& position)
++{
++    return {position.GetPositionX(), position.GetPositionY(), position.GetPositionZ()};
++}
++
++// The largest radius of the spell's effects, or 0 when there is no such spell.
++float SpellRadius(uint32 spellId)
++{
++    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
++    if (!spellInfo)
++        return 0.0f;
++    float radius = 0.0f;
++    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
++        radius = std::max(radius, spellInfo->Effects[i].CalcRadius());
++    return radius;
++}
++
++bool Attackable(Player* bot, Unit* unit)
++{
++    return unit && unit->IsAlive() && !unit->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) &&
++           !unit->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) && !bot->IsFriendlyTo(unit) && bot->IsWithinLOSInMap(unit);
++}
++
++// The attackable creature of the lowest rank near the bot, the nearest to it of that rank. A rank below 0 is no
++// target.
++template <class Rank>
++Unit* Ranked(Player* bot, std::initializer_list<uint32> entries, Rank rank)
++{
++    Unit* best = nullptr;
++    int bestRank = 0;
++    float bestDistance = 0.0f;
++    for (uint32 entry : entries)
++    {
++        std::list<Creature*> found;
++        bot->GetCreatureListWithEntryInGrid(found, entry, TARGET_RANGE);
++        for (Creature* creature : found)
++        {
++            int const order = rank(creature);
++            if (order < 0 || !Attackable(bot, creature))
++                continue;
++            float const distance = bot->GetExactDist(creature);
++            if (!best || order < bestRank || (order == bestRank && distance < bestDistance))
++            {
++                best = creature;
++                bestRank = order;
++                bestDistance = distance;
++            }
++        }
++    }
++    return best;
++}
++
++// R2: the keep-outs of the volley Mari is warning of or landing; none while she does neither.
++std::vector<TjsRules::Zone> VolleyZones(Player* bot)
++{
++    Creature* mari = TjsBoss(bot, TJS_BOSS_MARI);
++    if (!mari || !TjsRules::VolleyComing(mari->FindCurrentSpellBySpellId(SPELL_HYDROLANCE_VISUAL) != nullptr,
++                                         mari->HasAura(SPELL_HYDROLANCE_PULSE)))
++        return {};
++    // She turns to the volley's facing as she starts it.
++    TjsRules::Volley const volley = TjsRules::VolleyOf(mari->GetOrientation());
++    std::vector<TjsRules::Point> triggers;
++    if (volley == TjsRules::Volley::Bottom)
++    {
++        std::list<Creature*> found;
++        mari->GetCreatureListWithEntryInGrid(found, NPC_HYDROLANCE_TRIGGER, TjsRules::BOTTOM_TRIGGER_REACH);
++        for (Creature* trigger : found)
++            triggers.push_back(PointOf(trigger));
++    }
++    return TjsRules::VolleyZones(
++        volley, PointOf(mari), triggers, TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_SIDE), TjsRules::SIDE_FALLBACK),
++        TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_BOTTOM), TjsRules::BOTTOM_FALLBACK),
++        TjsRules::KeepOut(SpellRadius(SPELL_HYDROLANCE_PULSE_DAMAGE), TjsRules::PULSE_FALLBACK));
++}
++
++// R3: each Corrupt Living Water leaves a Sha Residue pool where it dies, a dynamic object of 106653.
++std::vector<TjsRules::Zone> ResidueZones(Player* bot)
++{
++    std::vector<TjsRules::Zone> zones;
++    if (!EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_MARI))
++        return zones;
++    float const keepOut = TjsRules::KeepOut(SpellRadius(SPELL_SHA_RESIDUE), TjsRules::RESIDUE_FALLBACK);
++    for (Position const& pool : EncounterHelpers::GetDynamicObjectPositions(bot, HAZARD_SEARCH, SPELL_SHA_RESIDUE))
++        zones.push_back({PointOf(pool), keepOut});
++    return zones;
++}
++
++// R7: Liu's Jade Fire puddles, kept out of by their pulse 107110, and her Serpent Waves.
++void FireHazards(Player* bot, TjsHazards& hazards)
++{
++    if (!EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_LIU))
++        return;
++    float const keepOut = TjsRules::KeepOut(SpellRadius(SPELL_JADE_FIRE_PULSE), TjsRules::JADE_FIRE_FALLBACK);
++    std::list<Creature*> puddles;
++    bot->GetCreatureListWithEntryInGrid(puddles, NPC_JADE_FIRE, HAZARD_SEARCH);
++    for (Creature* puddle : puddles)
++        if (puddle->IsAlive())
++            hazards.zones.push_back({PointOf(puddle), keepOut});
++    std::list<Creature*> waves;
++    bot->GetCreatureListWithEntryInGrid(waves, NPC_DRAGON_WAVE, TjsRules::WAVE_TRAVEL + TjsRules::WAVE_REACH);
++    for (Creature* wave : waves)
++        if (wave->IsAlive())
++            hazards.waves.push_back({PointOf(wave), wave->GetOrientation()});
++}
++
++// R6: the other trial foe while the one ahead in Intensity waits for it; else null.
++Unit* TrialTarget(Player* bot)
++{
++    Creature* strife = bot->FindNearestCreature(NPC_STRIFE, TARGET_RANGE);
++    Creature* peril = bot->FindNearestCreature(NPC_PERIL, TARGET_RANGE);
++    if (!strife || !peril)
++        return nullptr;
++    auto const stacks = [](Creature* foe) -> uint32
++    {
++        Aura const* intensity = foe->GetAura(SPELL_INTENSITY);
++        return intensity ? intensity->GetStackAmount() : 0;
++    };
++    for (auto [held, other] : {std::pair{strife, peril}, std::pair{peril, strife}})
++        if (held->IsAlive() && !TjsRules::MayAttackTrialFoe(stacks(held), stacks(other), other->IsAlive()))
++            return Attackable(bot, other) ? other : nullptr;
++    return nullptr;
++}
++
++// R9: the role of the member whose doubt a figment is.
++TjsRules::Role RoleOf(Creature* figment)
++{
++    TempSummon const* summon = figment->ToTempSummon();
++    Unit* summoner = summon ? summon->GetSummonerUnit() : nullptr;
++    Player* member = summoner ? summoner->ToPlayer() : nullptr;
++    if (member && PlayerbotAI::IsTank(member))
++        return TjsRules::Role::Tank;
++    if (member && PlayerbotAI::IsHeal(member))
++        return TjsRules::Role::Healer;
++    return TjsRules::Role::Dps;
++}
++
++// R10: the bot's magic dispel, else empty.
++std::string MagicDispel(PlayerbotAI* botAI)
++{
++    for (char const* name : {"dispel magic", "cleanse"})
++        if (botAI->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get())
++            return name;
++    return {};
++}
++}  // namespace
++
++Creature* TjsBoss(Player* bot, uint32 boss)
++{
++    if (!EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, boss))
++        return nullptr;
++    Creature* creature = ObjectAccessor::GetCreature(*bot, bot->GetInstanceScript()->GetGuidData(boss));
++    return creature && creature->IsAlive() ? creature : nullptr;
++}
 +
 +bool TjsWashAwayUp(Creature* mari)
 +{
-+    (void)mari;
++    if (!mari || !mari->IsAlive())
++        return false;
++    return mari->HasAura(SPELL_WASH_AWAY);
++}
++
++bool TjsInHydrolance(Player* bot) { return bot->IsAlive() && TjsRules::InZones(PointOf(bot), VolleyZones(bot)); }
++
++bool TjsInShaResidue(Player* bot) { return bot->IsAlive() && TjsRules::InZones(PointOf(bot), ResidueZones(bot)); }
++
++bool TjsInJadeFire(Player* bot)
++{
++    if (!bot->IsAlive())
++        return false;
++    TjsHazards hazards;
++    FireHazards(bot, hazards);
++    return !TjsClearOf(hazards, PointOf(bot));
++}
++
++bool TjsLeavesPool(Player* bot)
++{
++    if (!bot->IsAlive())
++        return false;
++    Creature* mari = TjsBoss(bot, TJS_BOSS_MARI);
++    return mari && TjsRules::LeavesPool(TjsWashAwayUp(mari), bot->GetPositionZ());
++}
++
++TjsHazards TjsLiveHazards(Player* bot)
++{
++    TjsHazards hazards;
++    if (bot->GetMapId() != TJS_MAP_ID)
++        return hazards;
++    hazards.zones = VolleyZones(bot);
++    for (TjsRules::Zone const& zone : ResidueZones(bot))
++        hazards.zones.push_back(zone);
++    FireHazards(bot, hazards);
++    return hazards;
++}
++
++bool TjsClearOf(TjsHazards const& hazards, TjsRules::Point spot)
++{
++    if (TjsRules::InZones(spot, hazards.zones))
++        return false;
++    for (TjsWave const& wave : hazards.waves)
++        if (TjsRules::InWavePath(spot, wave.at, wave.facing))
++            return false;
++    return true;
++}
++
++std::vector<Position> TjsHazardSteps(Player* bot)
++{
++    std::vector<Position> steps;
++    if (bot->GetMapId() != TJS_MAP_ID || !bot->IsAlive())
++        return steps;
++    TjsHazards const hazards = TjsLiveHazards(bot);
++    TjsRules::Point const at = PointOf(bot);
++    // Away from the nearest keep-out the bot stands in; out of a wave's path, square off the way it runs.
++    float away = 0.0f;
++    float nearest = -1.0f;
++    for (TjsRules::Zone const& zone : hazards.zones)
++    {
++        float const distance = TjsRules::Distance(at, zone.at);
++        if (distance < zone.keepOut && (nearest < 0.0f || distance < nearest))
++        {
++            nearest = distance;
++            away = std::atan2(at.y - zone.at.y, at.x - zone.at.x);
++        }
++    }
++    if (nearest < 0.0f)
++        for (TjsWave const& wave : hazards.waves)
++            if (TjsRules::InWavePath(at, wave.at, wave.facing))
++            {
++                float const side =
++                    -(at.x - wave.at.x) * std::sin(wave.facing) + (at.y - wave.at.y) * std::cos(wave.facing);
++                away = wave.facing + (side < 0.0f ? -TjsRules::HALF_TURN / 2 : TjsRules::HALF_TURN / 2);
++                break;
++            }
++    for (float ring : STEP_RINGS)
++        for (float turn : STEP_TURNS)
++        {
++            TjsRules::Point const spot = {at.x + std::cos(away + turn) * ring, at.y + std::sin(away + turn) * ring,
++                                          at.z};
++            if (TjsClearOf(hazards, spot))
++                steps.emplace_back(spot.x, spot.y, spot.z);
++        }
++    return steps;
++}
++
++bool TjsWalkwaySpot(Player* bot, Position& to)
++{
++    Creature* mari = TjsBoss(bot, TJS_BOSS_MARI);
++    if (!mari)
++        return false;
++    TjsHazards const hazards = TjsLiveHazards(bot);
++    float const away =
++        std::atan2(bot->GetPositionY() - mari->GetPositionY(), bot->GetPositionX() - mari->GetPositionX());
++    for (float ring : WALKWAY_RINGS)
++        for (float turn : WALKWAY_TURNS)
++        {
++            float const x = bot->GetPositionX() + std::cos(away + turn) * ring;
++            float const y = bot->GetPositionY() + std::sin(away + turn) * ring;
++            // INVALID_HEIGHT, where no floor is found, is far below the walkway.
++            float const ground =
++                bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, TjsRules::WADING_HIGH + FLOOR_PROBE);
++            if (TjsRules::LeavesPool(true, ground) || !TjsClearOf(hazards, {x, y, ground}))
++                continue;
++            to.Relocate(x, y, ground);
++            return true;
++        }
 +    return false;
++}
++
++Unit* TjsForcedTarget(Player* bot)
++{
++    if (bot->GetMapId() != TJS_MAP_ID || !bot->IsAlive() || PlayerbotAI::IsHeal(bot))
++        return nullptr;
++    if (EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_MARI))
++        return Ranked(bot, {NPC_CORRUPT_LIVING_WATER, NPC_CORRUPT_DROPLET_SPLIT},
++                      [](Creature* add) { return TjsRules::MariRank(add->GetEntry()); });
++    if (EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_LOREWALKER))
++    {
++        bool const ranged = PlayerbotAI::IsRanged(bot);
++        if (Unit* sun = Ranked(
++                bot, {NPC_ZAO_SUN, NPC_HAUNTING_SHA, NPC_ZAO_SUNSEEKER}, [ranged](Creature* foe)
++                { return TjsRules::SunsRank(foe->GetEntry(), ranged, !foe->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)); }))
++            return sun;
++        // R6 is the damage dealers'; the tank keeps both foes.
++        return PlayerbotAI::IsTank(bot) ? nullptr : TrialTarget(bot);
++    }
++    if (EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_LIU))
++        return Ranked(bot, {NPC_YU_LON}, [](Creature* yulon)
++                      { return TjsRules::LiuRank(yulon->GetEntry(), !yulon->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE)); });
++    Creature* sha = TjsBoss(bot, TJS_BOSS_SHA);
++    if (sha && sha->HasAura(SPELL_BOUNDS_OF_REALITY))
++        return Ranked(bot, {NPC_FIGMENT_OF_DOUBT},
++                      [](Creature* figment) { return TjsRules::FigmentRank(RoleOf(figment)); });
++    return nullptr;
++}
++
++Player* TjsTouchToDispel(Player* bot, std::string& spell)
++{
++    if (!bot->IsAlive() || !EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_SHA))
++        return nullptr;
++    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
++    Group* group = bot->GetGroup();
++    if (!botAI || !group)
++        return nullptr;
++    bool const healer = PlayerbotAI::IsHeal(bot);
++    spell = healer ? MagicDispel(botAI) : std::string();
++    if (!TjsRules::DispelsTouch(healer, !spell.empty()))
++        return nullptr;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (member && member->IsAlive() && member->HasAura(SPELL_TOUCH_OF_NOTHINGNESS) &&
++            bot->IsWithinDistInMap(member, DISPEL_RANGE) && botAI->CanCastSpell(spell, member))
++            return member;
++    }
++    return nullptr;
++}
++
++bool TjsHazardTrigger::IsActive()
++{
++    return bot->GetMapId() == TJS_MAP_ID && (TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsInJadeFire(bot));
++}
++
++bool TjsWashAwayTrigger::IsActive() { return bot->GetMapId() == TJS_MAP_ID && TjsLeavesPool(bot); }
++
++bool TjsForcedTargetTrigger::IsActive()
++{
++    Unit* target = TjsForcedTarget(bot);
++    return target && AI_VALUE(Unit*, "current target") != target;
++}
++
++bool TjsTouchOfNothingnessTrigger::IsActive()
++{
++    std::string spell;
++    return bot->GetMapId() == TJS_MAP_ID && TjsTouchToDispel(bot, spell);
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.h b/src/Ai/Dungeon/TJS/TJSTriggers.h
 new file mode 100644
-index 00000000..f1e62d1c
+index 00000000..c98b56e1
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,88 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -391,9 +1198,145 @@ index 00000000..f1e62d1c
 +#ifndef PLAYERBOTS_TJSTRIGGERS_H
 +#define PLAYERBOTS_TJSTRIGGERS_H
 +
-+class Creature;
++#include <string>
++#include <vector>
 +
++#include "Define.h"
++#include "Position.h"
++#include "TJSRules.h"
++#include "Trigger.h"
++
++class Creature;
++class Player;
++class Unit;
++
++// A Serpent Wave and the way it runs.
++struct TjsWave
++{
++    TjsRules::Point at;
++    float facing;
++};
++
++// Every live hazard a bot keeps out of now: the keep-outs of R2, R3 and R7's puddles, and R7's waves.
++struct TjsHazards
++{
++    std::vector<TjsRules::Zone> zones;
++    std::vector<TjsWave> waves;
++};
++
++// A boss of this dungeon while its encounter runs (mod-leeroy's boss state IN_PROGRESS), alive; else null.
++Creature* TjsBoss(Player* bot, uint32 boss);
 +// R4: whether Wash Away is on Mari.
 +bool TjsWashAwayUp(Creature* mari);
++// R2: whether the bot stands in the zones of the Hydrolance volley Mari is warning of or landing.
++bool TjsInHydrolance(Player* bot);
++// R3: whether the bot stands within a Sha Residue pool's keep-out.
++bool TjsInShaResidue(Player* bot);
++// R7: whether the bot stands within a Jade Fire puddle's keep-out or a Serpent Wave's path ahead of it.
++bool TjsInJadeFire(Player* bot);
++// R4: whether the bot stands in the pool while Wash Away is on Mari.
++bool TjsLeavesPool(Player* bot);
++TjsHazards TjsLiveHazards(Player* bot);
++bool TjsClearOf(TjsHazards const& hazards, TjsRules::Point spot);
++// R2, R3 and R7: the spots a bot in a hazard may step to, nearest first, each clear of every live hazard.
++std::vector<Position> TjsHazardSteps(Player* bot);
++// R4: the nearest spot on the walkway, away from Mari, clear of every live hazard; false when there is none.
++bool TjsWalkwaySpot(Player* bot, Position& to);
++// R1, R5, R6, R8 and R9: the target a rule gives the bot now, else null. Never for a healer, and only one the bot can
++// see and attack.
++Unit* TjsForcedTarget(Player* bot);
++// R10: the member a healer takes Touch of Nothingness off, else null; spell is set to the dispel.
++Player* TjsTouchToDispel(Player* bot, std::string& spell);
++
++class TjsHazardTrigger : public Trigger
++{
++public:
++    TjsHazardTrigger(PlayerbotAI* botAI) : Trigger(botAI, "tjs hazard") {}
++    bool IsActive() override;
++};
++
++class TjsWashAwayTrigger : public Trigger
++{
++public:
++    TjsWashAwayTrigger(PlayerbotAI* botAI) : Trigger(botAI, "tjs wash away") {}
++    bool IsActive() override;
++};
++
++class TjsForcedTargetTrigger : public Trigger
++{
++public:
++    TjsForcedTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "tjs forced target") {}
++    bool IsActive() override;
++};
++
++class TjsTouchOfNothingnessTrigger : public Trigger
++{
++public:
++    TjsTouchOfNothingnessTrigger(PlayerbotAI* botAI) : Trigger(botAI, "tjs touch of nothingness") {}
++    bool IsActive() override;
++};
 +
 +#endif
+diff --git a/src/Bot/Engine/BuildSharedActionContexts.cpp b/src/Bot/Engine/BuildSharedActionContexts.cpp
+index a1879353..691eb79e 100644
+--- a/src/Bot/Engine/BuildSharedActionContexts.cpp
++++ b/src/Bot/Engine/BuildSharedActionContexts.cpp
+@@ -19,6 +19,7 @@
+ #include "KaraActionContext.h"
+ #include "MCActionContext.h"
+ #include "MagActionContext.h"
++#include "MopDungeonActionContext.h"
+ #include "NaxxActionContext.h"
+ #include "OSActionContext.h"
+ #include "OnyActionContext.h"
+@@ -89,4 +90,5 @@ void AiObjectContext::BuildSharedActionContexts(
+     actionContexts.Add(new WotlkDungeonToCActionContext());
+     actionContexts.Add(new CataDungeonBrcActionContext());
+     actionContexts.Add(new CataDungeonTottActionContext());
++    actionContexts.Add(new MopDungeonTjsActionContext());
+ }
+diff --git a/src/Bot/Engine/BuildSharedTriggerContexts.cpp b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+index 69523ac8..2d471c4f 100644
+--- a/src/Bot/Engine/BuildSharedTriggerContexts.cpp
++++ b/src/Bot/Engine/BuildSharedTriggerContexts.cpp
+@@ -18,6 +18,7 @@
+ #include "KaraTriggerContext.h"
+ #include "MCTriggerContext.h"
+ #include "MagTriggerContext.h"
++#include "MopDungeonTriggerContext.h"
+ #include "NaxxTriggerContext.h"
+ #include "OSTriggerContext.h"
+ #include "OnyTriggerContext.h"
+@@ -89,4 +90,5 @@ void AiObjectContext::BuildSharedTriggerContexts(
+     triggerContexts.Add(new WotlkDungeonToCTriggerContext());
+     triggerContexts.Add(new CataDungeonBrcTriggerContext());
+     triggerContexts.Add(new CataDungeonTottTriggerContext());
++    triggerContexts.Add(new MopDungeonTjsTriggerContext());
+ }
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index e84ee960..5f62c486 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -1782,9 +1782,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
+     static const std::vector<std::string> allInstanceStrategies =
+     {
+         "aq20", "aq40", "blacktemple", "bwl", "cata-brc", "cata-tott", "gruulslair", "hyjal", "icc", "karazhan",
+-        "magtheridon", "maraudon", "moltencore", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech",
+-        "tbc-mgt", "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
+-        "wotlk-dtk", "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex",
++        "magtheridon", "maraudon", "moltencore", "mop-tjs", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac",
++        "tbc-mech", "tbc-mgt", "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an",
++        "wotlk-cos", "wotlk-dtk", "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex",
+         "wotlk-occ", "wotlk-ok", "wotlk-os", "wotlk-pos", "wotlk-toc", "wotlk-uk", "wotlk-up",
+         "wotlk-vh", "zulaman", "zulgurub", "toc"
+     };
+@@ -1939,6 +1939,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
+         case 724:
+             strategyName = "rs";  // Ruby Sanctum
+             break;
++        case 960:
++            strategyName = "mop-tjs";  // Temple of the Jade Serpent, ported from Mists of Pandaria
++            break;
+         default:
+             break;
+     }
