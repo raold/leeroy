@@ -191,6 +191,24 @@ int main()
     check(!InWavePath({106.0f, 0.0f, 0.0f}, wave, 0.0f), "R7: past the wave's run is clear");
     check(InWavePath({0.0f, 30.0f, 0.0f}, wave, HALF_TURN / 2.0f), "R7: the path follows the wave's facing");
 
+    // R2, R3, R7 with no clear spot (PM, 2026-12-22): the least bad one, farthest from the nearest hazard's edge, and
+    // only if it beats where the bot stands. Two overlapping 20 yd keep-outs box in every ring spot.
+    std::vector<Zone> const boxed = {{{0.0f, 0.0f, 0.0f}, 20.0f}, {{10.0f, 0.0f, 0.0f}, 20.0f}};
+    std::vector<Point> const ring = {{16.0f, 0.0f, 0.0f}, {0.0f, 12.0f, 0.0f}, {-16.0f, 0.0f, 0.0f}};
+    Edge const center = NearestEdge({0.0f, 0.0f, 0.0f}, boxed, {});
+    check(same(center.clearance, -20.0f) && center.hazard == 0, "least bad: 20 yd inside the first keep-out");
+    Edge const east = NearestEdge(ring[0], boxed, {});
+    check(same(east.clearance, -14.0f) && east.hazard == 1, "least bad: the deeper keep-out is the nearest edge");
+    check(same(NearestEdge(ring[1], boxed, {}).clearance, -8.0f), "least bad: 12 yd north is 8 yd inside");
+    check(LeastBad({0.0f, 0.0f, 0.0f}, ring, boxed, {}) == 2, "least bad: boxed in, it takes the spot 4 yd inside");
+    check(LeastBad({-16.0f, 0.0f, 0.0f}, ring, boxed, {}) == -1, "least bad: already at the least bad spot, it stays");
+    std::vector<Zone> const distant = {{{100.0f, 100.0f, 0.0f}, 5.0f}};
+    Edge const inWave = NearestEdge({30.0f, 2.0f, 0.0f}, distant, {{wave, 0.0f}});
+    check(same(inWave.clearance, -3.0f) && inWave.hazard == 1, "least bad: a wave counts after the zones");
+    Edge const none = NearestEdge({0.0f, 0.0f, 0.0f}, {}, {});
+    check(none.hazard == -1 && none.clearance > 0.0f, "least bad: no hazard, no edge");
+    check(LeastBad({0.0f, 0.0f, 0.0f}, ring, {}, {}) == -1, "least bad: nothing to leave, no step");
+
     // R8: once Yu'lon can be hit, everyone attacks her.
     check(LiuRank(NPC_YU_LON, true) == 0, "R8: Yu'lon first");
     check(LiuRank(NPC_LIU_FLAMEHEART, true) == -1, "R8: never Liu then");

@@ -1,10 +1,12 @@
-From 3bf43d2374e92926695310c5b40896b800542618 Mon Sep 17 00:00:00 2001
+From 0ec17df288e47041ce63c41c577a0ab2f7d3048e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 17:56:23 -0500
+Date: Tue, 22 Dec 2026 18:11:51 -0500
 Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
  Serpent
 
 Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leeroy scripts its encounters. The mop-tjs strategy, applied on map 960, teaches the bots the fights: they step out of Hydrolance volleys, Sha Residue pools, Jade Fire and Serpent Waves; climb to the walkway while Wise Mari carries Wash Away; take the targets each fight sets (Mari's waters, the suns, the trial foes, Yu'lon, the figments); and their healers dispel Touch of Nothingness. The pure rules live in TJSRules.h. Every check gates on the encounter's boss state before it looks at the world.
+
+Red stage for the least-bad step: NearestEdge and LeastBad are stubs.
 ---
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  src/Ai/Dungeon/MopDungeonActionContext.h      |  12 +
@@ -14,7 +16,7 @@ Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leero
  src/Ai/Dungeon/TJS/TJSActions.h               |  59 +++
  src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  38 ++
  src/Ai/Dungeon/TJS/TJSMultipliers.h           |  29 ++
- src/Ai/Dungeon/TJS/TJSRules.h                 | 312 ++++++++++++++
+ src/Ai/Dungeon/TJS/TJSRules.h                 | 347 ++++++++++++++++
  src/Ai/Dungeon/TJS/TJSStrategy.cpp            |  50 +++
  src/Ai/Dungeon/TJS/TJSStrategy.h              |  23 +
  src/Ai/Dungeon/TJS/TJSTriggerContext.h        |  31 ++
@@ -23,7 +25,7 @@ Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leero
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
  src/Bot/PlayerbotAI.cpp                       |   9 +-
- 17 files changed, 1146 insertions(+), 3 deletions(-)
+ 17 files changed, 1181 insertions(+), 3 deletions(-)
  create mode 100644 src/Ai/Dungeon/MopDungeonActionContext.h
  create mode 100644 src/Ai/Dungeon/MopDungeonTriggerContext.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSActionContext.h
@@ -347,10 +349,10 @@ index 00000000..c0a8d950
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSRules.h b/src/Ai/Dungeon/TJS/TJSRules.h
 new file mode 100644
-index 00000000..5db4c10e
+index 00000000..c460b43f
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSRules.h
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,347 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -625,6 +627,41 @@ index 00000000..5db4c10e
 +    float const offX = dx - std::cos(facing) * along;
 +    float const offY = dy - std::sin(facing) * along;
 +    return std::sqrt(offX * offX + offY * offY) < WAVE_REACH;
++}
++
++// R2, R3 and R7: a Serpent Wave and the way it runs.
++struct Wave
++{
++    Point at;
++    float facing;
++};
++
++// How far a spot stands outside the nearest live hazard's edge, below 0 inside one, and which hazard that is: its
++// place among the zones, then among the waves; -1 when there is none.
++struct Edge
++{
++    float clearance;
++    int hazard;
++};
++
++inline Edge NearestEdge(Point spot, std::vector<Zone> const& zones, std::vector<Wave> const& waves)
++{
++    (void)spot;
++    (void)zones;
++    (void)waves;
++    return {0.0f, -1};
++}
++
++// With no clear spot (PM, 2026-12-22): the spot farthest from the nearest hazard's edge, if it beats where the bot
++// stands; -1 when none does.
++inline int LeastBad(Point at, std::vector<Point> const& spots, std::vector<Zone> const& zones,
++                    std::vector<Wave> const& waves)
++{
++    (void)at;
++    (void)spots;
++    (void)zones;
++    (void)waves;
++    return -1;
 +}
 +
 +// R8: once Yu'lon can be hit, everyone attacks her; Liu cannot be.
