@@ -632,6 +632,26 @@ LEEROY_TEST(TjsScripts_LiuKillWaitsForALivingPlayer)
     CHECK(Has(Block(text, "struct boss_yu_lon_tjs"), "DoAction(ACTION_LIU_BEATEN)"));
 }
 
+// Codex P2 on #696: the core runs OnEffectProc before the proc's own Intensity stack lands and AfterEffectProc after
+// it, so only AfterEffectProc sees the tenth stack on the hit that lands it.
+LEEROY_TEST(TjsScripts_IntensityCountsAfterTheStackLands)
+{
+    std::string const intensity = Block(Code(ReadTjs("Lorewalker.cpp")), "class spell_tjs_intensity");
+    CHECK(Has(intensity, "AfterEffectProc += AuraEffectProcFn(spell_tjs_intensity::HandleProc, EFFECT_0,"));
+    CHECK(!Has(intensity, "OnEffectProc"));
+}
+
+// Codex P2 on #696: Liu's waves go at the beaten blow, before Yu'lon's Jade Fire sweep, or a wave still crossing the
+// room lays new fire after it.
+LEEROY_TEST(TjsScripts_BeatenBlowStopsTheWaves)
+{
+    std::string const text = Code(ReadTjs("Liu.cpp"));
+    std::string const liu = Block(Block(text, "struct boss_liu_flameheart"), "void DoAction(int32 action) override");
+    CHECK(Before(liu, "ACTION_LIU_BEATEN", "summons.DespawnEntry(NPC_DRAGON_WAVE)"));
+    std::string const beaten = Block(Block(text, "struct boss_yu_lon_tjs"), "void Beaten()");
+    CHECK(Before(beaten, "DoAction(ACTION_LIU_BEATEN)", "GetCreatureListWithEntryInGrid(fires, NPC_JADE_FIRE"));
+}
+
 // F-B: the first trial foe to die drops nothing, its loot emptied, not just made unlootable.
 LEEROY_TEST(TjsScripts_FirstTrialFoeDropsNothing)
 {

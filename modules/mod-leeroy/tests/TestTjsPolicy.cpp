@@ -3,6 +3,7 @@
 #include "LeeroyTjsPolicy.h"
 #include "TestHarness.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -27,14 +28,22 @@ enum : std::uint32_t
     ToBeDecided = 5
 };
 
-// The instance's save as the core writes it and reads it back (InstanceScript.cpp: Load, GetSaveData): each header
-// character, each boss state, then each persistent number, all followed by a space. A header that differs refuses the
-// whole save; a boss caught in progress, failing or special loads as not started.
+// The instance's save as the core writes it and reads it back (InstanceScript.cpp: SetHeaders, Load, GetSaveData):
+// each header character, each boss state, then each persistent number, all followed by a space. SetHeaders keeps only
+// a header's letters. A header that differs refuses the whole save; a boss caught in progress, failing or special
+// loads as not started.
 struct CoreSave
 {
     std::string headers;
     std::vector<std::uint32_t> bosses = std::vector<std::uint32_t>(4, NotStarted);
     std::vector<std::uint32_t> data;
+
+    void SetHeaders(std::string const& given)
+    {
+        for (char header : given)
+            if (std::isalpha(static_cast<unsigned char>(header)))
+                headers.push_back(header);
+    }
 
     void SetPersistentDataCount(std::uint32_t count) { data.resize(count); }
     std::uint32_t GetPersistentData(std::uint32_t index) const { return index < data.size() ? data[index] : 0; }
@@ -88,7 +97,7 @@ struct CoreSave
 CoreSave Fresh()
 {
     CoreSave save;
-    save.headers = SaveHeader;
+    save.SetHeaders(SaveHeader);
     DeclareSave(save);
     return save;
 }
@@ -209,9 +218,11 @@ LEEROY_TEST(TjsPolicy_TwinDoorAppliedOnLoad)
 }
 
 // pandaria's save ("T J S", the four states, its door, its Liu) is refused whole: nothing of it lands in our numbers.
+// The core keeps only a header's letters, so ours is all letters and longer than pandaria's (Codex P1 on #696).
 LEEROY_TEST(TjsPolicy_OldSaveStringIsRejected)
 {
-    CHECK_EQ(std::string(SaveHeader), std::string("TJS2"));
+    CHECK_EQ(Fresh().headers, std::string(SaveHeader));
+    CHECK(Fresh().headers != "TJS");
     CoreSave after = Fresh();
     CHECK(!after.Read("T J S 3 3 3 0 3 3"));
     CHECK(after.bosses == std::vector<std::uint32_t>(4, NotStarted));
