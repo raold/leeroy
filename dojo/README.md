@@ -1537,8 +1537,9 @@ runner holds the realm between runs:
   only) for every entry, guid and spell, refusing the run while any is missing.
 - **Each boot** waits for an empty live realm, then keeps `Server.log` and `Errors.log` as they stand before its first
   plan, as that session's boot log (G1 is judged on every boot: an id named in any of them fails, and otherwise a boot
-  that never reached World Initialized is no data). It then counts the add-class pool on the driver's side by SELECT,
-  and stops if any class has fewer than two.
+  that never reached World Initialized is no data; a world that fails to start keeps its boot log too). It then counts
+  the add-class pool on the driver's side by SELECT, up to ten times 30 s apart (a fresh realm's first boot may still
+  be writing it), and stops if any class still has fewer than two.
 - **Each run** ends when its record reaches `dc_testruns.jsonl`. One past 3600 s is stopped (`.dc test plan stop`) and
   marked manual. If the world goes down under a run, the run is crashed (a failed run, not missing data), the session's
   logs are kept, and the next boot goes on at the next seed.

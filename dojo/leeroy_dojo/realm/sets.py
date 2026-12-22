@@ -43,6 +43,8 @@ STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its r
 CLASSES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
 ALLIANCE = (1, 3, 4, 7, 11)  # playerbots' PrepareAddclassCache
 POOL_NEED = 2
+POOL_TRIES = 10  # a fresh realm's first boot may still be writing the pool: counted again POOL_RETRY_S apart
+POOL_RETRY_S = 30
 STARTED = re.compile(r"Test plan started: (\S+) ")
 
 
@@ -315,16 +317,23 @@ def run(layout, table: Sets, only=None, resume=None, log=print) -> dict:
         (out / session["name"]).mkdir(exist_ok=True)
         state["sessions"].append(session)
         _save(out, state)
-        world.start(layout, log=log)
-        for name in ("Server.log", "Errors.log"):
-            lines = _lines(Path(layout.logs) / name)
-            (out / session["name"] / f"boot-{name}").write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
-            session[f"boot_{name.split('.')[0].lower()}_lines"] = len(lines)
-        short = {c: n for c, n in pool_counts(layout).items() if n < POOL_NEED}
-        if short:
-            raise world.WorldError(f"the add-class pool holds fewer than {POOL_NEED} on the driver's side: "
-                                   + ", ".join(f"class {c}: {n}" for c, n in sorted(short.items())))
-        return None
+        try:
+            world.start(layout, log=log)
+        finally:  # a world that failed to start still leaves its boot log for G1
+            for name in ("Server.log", "Errors.log"):
+                lines = _lines(Path(layout.logs) / name)
+                (out / session["name"] / f"boot-{name}").write_text("".join(f"{x}\n" for x in lines),
+                                                                    encoding="utf-8")
+                session[f"boot_{name.split('.')[0].lower()}_lines"] = len(lines)
+            _save(out, state)
+        for attempt in range(POOL_TRIES):
+            short = {c: n for c, n in pool_counts(layout).items() if n < POOL_NEED}
+            if not short:
+                return None
+            if attempt + 1 < POOL_TRIES:
+                time.sleep(POOL_RETRY_S)
+        raise world.WorldError(f"the add-class pool holds fewer than {POOL_NEED} on the driver's side: "
+                               + ", ".join(f"class {c}: {n}" for c, n in sorted(short.items())))
 
     try:
         for spec, seed in todo:
