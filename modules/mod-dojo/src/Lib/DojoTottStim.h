@@ -121,7 +121,7 @@ public:
     explicit ElevatorWatch(std::vector<uint64_t> guids);
     void LeaderUp(uint64_t nowMs);                   // the first call counts
     void Outside(uint64_t member);                   // seen outside the trigger's box
-    void Teleported(uint64_t member, Destination to);
+    void Teleported(uint64_t member, Destination to);  // before the leader's arrival too
     void Upstairs(uint64_t member, uint64_t nowMs);  // seen upstairs; its first sight is its arrival
     bool Done(uint64_t nowMs) const;                 // every member up, or ElevatorWatchMs after the leader
     uint32_t Members() const;

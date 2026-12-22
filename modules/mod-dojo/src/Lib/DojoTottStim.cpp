@@ -168,7 +168,7 @@ void ElevatorWatch::Outside(uint64_t member)
 
 void ElevatorWatch::Teleported(uint64_t member, Destination to)
 {
-    Member* m = leaderUp ? Find(member) : nullptr;
+    Member* m = Find(member);
     if (m && !m->up)
         m->to = to;
 }
