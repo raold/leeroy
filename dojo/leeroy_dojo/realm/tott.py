@@ -22,7 +22,8 @@ Neptulon's gossip).
             nazjar_shields        kill pull: Waterspout Shield phases
             geyser_hits           kill pull: players hit by Geyser Eruption (75700)
             shock_interrupts      kill pull: Shock Blast (76008) interrupted
-            fissure_streak_s_max  kill pull: most seconds in a row one player took Dark Fissure damage
+            fissure_streak_s_max  kill pull: most seconds in a row one player took one Dark Fissure's damage
+                                  (each fissure's ticks on its own, so overlapping fissures count a second once)
             erunak_release_pct    kill pull: Erunak's health % on the first second after his hold (76616) ended; 0 never
             erunak_friendly       at Ghur'sha's done, Erunak friendly
             absorb_heal_pct       kill pull: Absorb Magic's heals (76308) in % of Ghur'sha's maximum health
