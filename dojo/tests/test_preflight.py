@@ -700,6 +700,29 @@ class PreflightTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(words, self.failures(report).get("rules overlay", ""), output)
 
+    def test_the_sota_switch_off_overlay_admits_only_the_control_s_switch(self):
+        """#593 review r2, Codex P1: the SotA switch-off control boots through this preflight with its reviewed overlay;
+        without it the same configuration is refused, naming the switch, and with it the stock value is refused."""
+        bots = self.train_configs / "modules" / "playerbots.conf"
+        dist = self.dist_configs / "modules" / "playerbots.conf.dist"
+        key = "Playerbots.SotaTactics"
+        original_conf = bots.read_text(encoding="utf-8")
+        control = {**self.layout, "rules_overlay": "sota-switch-off"}
+        with self.with_file(dist, dist.read_text(encoding="utf-8") + f"{key} = 1\n"):
+            with self.with_file(bots, original_conf + f"{key} = 0\n"):
+                code, report, output = self.run_preflight(self.layout)
+                self.assertEqual(code, 1, output)
+                self.assertIn(key, self.failures(report).get("rules modules/playerbots.conf", ""), output)
+                code, report, output = self.run_preflight(control)
+                self.assertEqual(self.failures(report), {}, output)
+                self.assertEqual(code, 0, output)
+            with self.with_file(bots, original_conf + f"{key} = 1\n"):
+                code, report, output = self.run_preflight(self.layout)
+                self.assertEqual(code, 0, output)
+                code, report, output = self.run_preflight(control)
+                self.assertEqual(code, 1, output)
+                self.assertIn(key, self.failures(report).get("rules modules/playerbots.conf", ""), output)
+
     def test_optional_stock_setting_is_checked_when_present(self):
         bot_conf = self.train_configs / "modules" / "playerbots.conf"
         bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"

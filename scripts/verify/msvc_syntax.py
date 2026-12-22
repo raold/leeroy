@@ -4,7 +4,8 @@
 CI compiles with clang on Linux; the live release is MSVC with <windows.h> in reach, so a few
 failures show up only there. This reads the RelWithDebInfo|x64 compile settings (include
 directories, /external:I, defines, language standard, warnings) from the live build's
-modules.vcxproj, points every mod-leeroy path at the checkout under test, and runs
+modules.vcxproj, adds each file's own defines (the dojo's training build sets its DOJO_*
+guards per file), points every mod-leeroy path at the checkout under test, and runs
 `cl /Zs` on each selected file. /Zs parses and type-checks without writing anything, and
 the compiler runs in a temporary directory: the build tree is only read.
 
@@ -114,6 +115,31 @@ def options(cfg: dict[str, str], live: str, module: str) -> list[str]:
             seen.add(norm(directory))
             args.append("/I" + directory)
     return args
+
+
+def file_defines(vcxproj: Path, live: str, module: str) -> dict[str, list[str]]:
+    """Each listed file's own RelWithDebInfo|x64 defines as /D arguments, keyed by its path in the
+    checkout under test. MSBuild adds them to the project's for that file alone: without them a
+    body under such a guard (the dojo's DOJO_TRAINING_BUILD) is never parsed."""
+    try:
+        root = ET.parse(vcxproj).getroot()
+    except (OSError, ET.ParseError) as exc:
+        raise Refused(f"cannot read {vcxproj.name}: {type(exc).__name__}") from exc
+    found: dict[str, list[str]] = {}
+    for item in root.iterfind("m:ItemGroup/m:ClCompile", NS):
+        include = item.get("Include")
+        if not include:
+            continue
+        for element in item.findall("m:PreprocessorDefinitions", NS):
+            if CONFIG in (element.get("Condition") or ""):
+                defines = (d.strip() for d in (element.text or "").split(";"))
+                found[norm(remap(include, live, module))] = ["/D" + d for d in defines if d and not d.startswith("%(")]
+    return found
+
+
+def arguments(args: list[str], defines: dict[str, list[str]], cpp: Path) -> list[str]:
+    """One file's cl arguments: the project's, then the file's own defines."""
+    return args + defines.get(norm(str(cpp)), [])
 
 
 def response_line(arg: str) -> str:
@@ -239,21 +265,27 @@ def main(argv: list[str]) -> int:
         return 0
     try:
         cl_args = options(settings(args.vcxproj), args.live_module, str(module))
+        defines = file_defines(args.vcxproj, args.live_module, str(module))
         env = vcvars_env()
     except Refused as exc:
         print(f"FAIL msvc: {exc}")
         return 1
     failed = 0
     with tempfile.TemporaryDirectory(prefix="leeroy-verify-msvc-") as work:
-        rsp = Path(work) / "cl.rsp"
-        rsp.write_text("\n".join(response_line(a) for a in cl_args) + "\n", encoding="utf-8")
+        rsps = []
+        for index, cpp in enumerate(chosen):
+            rsp = Path(work) / f"cl-{index}.rsp"
+            rsp.write_text("\n".join(response_line(a) for a in arguments(cl_args, defines, cpp)) + "\n",
+                           encoding="utf-8")
+            rsps.append(rsp)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            jobs = [pool.submit(compile_one, cpp, rsp, env, work) for cpp in chosen]
+            jobs = [pool.submit(compile_one, cpp, rsp, env, work) for cpp, rsp in zip(chosen, rsps)]
             for job in jobs:
                 cpp, code, lines, seconds = job.result()
                 name = cpp.relative_to(module.parent.parent).as_posix()
+                own = " ".join(d[2:] for d in defines.get(norm(str(cpp)), []))
                 if code == 0 and not lines:
-                    print(f"ok   msvc {name} ({seconds:.0f} s)")
+                    print(f"ok   msvc {name} ({seconds:.0f} s" + (f"; its own defines {own})" if own else ")"))
                     continue
                 failed += 1
                 print(f"FAIL msvc {name} (exit {code})")
