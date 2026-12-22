@@ -9,6 +9,8 @@
 
 #include "DojoBrc.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -63,10 +65,25 @@ struct Watcher
 {
     Spot at;
     float aggro = 0.0f;  // its aggro range against the fixture
+    uint64_t guid = 0;   // its guid's counter, so a spot that was not quiet can say whether it was counted
 };
 inline constexpr float PullMargin = 8.0f;
 std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, std::vector<Watcher> const& watchers,
                                     float margin = PullMargin);
+
+// S4's account of a spot that was not quiet (pull_spot_not_quiet; PM, 2026-12-22): every creature engaged with the
+// fixture there, nearest first (equal distances by guid), as objects {entry, guid, distance, aggro, in_los, watcher}.
+// distance is centre to centre in three dimensions, as PullSpot measures; aggro its aggro range against the fixture;
+// in_los whether it sees him; watcher whether the spot was chosen against it. Lucky, the pull's target, is never one.
+struct Engager
+{
+    uint32_t entry = 0;
+    uint64_t guid = 0;  // the guid's counter
+    float distance = 0.0f;
+    float aggro = 0.0f;
+    bool inLos = false;
+};
+nlohmann::json EngagedFacts(std::vector<Engager> engaged, std::vector<Watcher> const& watchers);
 
 // S3: after the kill the fixture leaves every pool a creature's persistent area aura left (Beauty's puppies' Lava
 // Drool), so G9 counts what the kill left on a player standing in no live hazard (DojoDungeon.h's ExitSpot).

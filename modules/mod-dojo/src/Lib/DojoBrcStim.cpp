@@ -94,6 +94,11 @@ std::optional<std::size_t> PullSpot(std::vector<Candidate> const& candidates, st
     return std::nullopt;
 }
 
+nlohmann::json EngagedFacts(std::vector<Engager> /*engaged*/, std::vector<Watcher> const& /*watchers*/)
+{
+    return nlohmann::json::array();
+}
+
 void PuppyWatch::Pulled(bool puppyEngaged)
 {
     if (puppyEngaged)

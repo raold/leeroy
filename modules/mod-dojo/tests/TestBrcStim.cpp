@@ -157,6 +157,53 @@ DOJO_TEST(BrcStimPullsAPuppyFromTheFirstReachableSpotNobodyElseWouldSee)
     CHECK(PullSpot({ { { 1.0f, 1.0f, 1.0f }, true } }, {}).has_value());
 }
 
+DOJO_TEST(BrcStimNamesEveryCreatureEngagedOnASpotThatWasNotQuiet)
+{
+    // The spot was chosen against Beauty (guid 11) and a trash pack member (guid 12); Lucky (guid 7) is the pull's own
+    // target and never a watcher; guid 30 is a creature the watchers never collected.
+    std::vector<Watcher> const watchers = { { { 0.0f, 0.0f, 0.0f }, 20.0f, 11 }, { { 90.0f, 0.0f, 0.0f }, 12.0f, 12 } };
+    std::vector<Engager> const engaged = {
+        { 40002, 30, 41.5f, 45.0f, true },  // farthest, unseen by the watchers
+        { 39700, 11, 23.0f, 20.0f, false },
+        { 40008, 7, 18.0f, 21.0f, true },   // Lucky, nearest
+    };
+    nlohmann::json const facts = EngagedFacts(engaged, watchers);
+    CHECK(facts.is_array());
+    CHECK_EQ(facts.size(), std::size_t(3));
+    if (facts.size() == 3)
+    {
+        // Nearest first.
+        CHECK_EQ(facts[0].value("guid", uint64_t(0)), uint64_t(7));
+        CHECK_EQ(facts[1].value("guid", uint64_t(0)), uint64_t(11));
+        CHECK_EQ(facts[2].value("guid", uint64_t(0)), uint64_t(30));
+        // Every field, on Lucky.
+        CHECK_EQ(facts[0].value("entry", uint32_t(0)), uint32_t(40008));
+        CHECK(std::fabs(facts[0].value("distance", 0.0f) - 18.0f) < 0.001f);
+        CHECK(std::fabs(facts[0].value("aggro", 0.0f) - 21.0f) < 0.001f);
+        CHECK_EQ(facts[0].value("in_los", false), true);
+        CHECK_EQ(facts[0].value("watcher", true), false);
+        // Beauty was a watcher and does not see him; the far one was never collected.
+        CHECK_EQ(facts[1].value("watcher", false), true);
+        CHECK_EQ(facts[1].value("in_los", true), false);
+        CHECK_EQ(facts[2].value("watcher", true), false);
+        CHECK_EQ(facts[0].size(), std::size_t(6));  // exactly the six keys
+    }
+
+    // Equal distances order by guid, so the facts read the same each time.
+    nlohmann::json const tied = EngagedFacts({ { 1, 9, 5.0f, 10.0f, true }, { 2, 4, 5.0f, 10.0f, true } }, {});
+    CHECK_EQ(tied.size(), std::size_t(2));
+    if (tied.size() == 2)
+    {
+        CHECK_EQ(tied[0].value("guid", uint64_t(0)), uint64_t(4));
+        CHECK_EQ(tied[1].value("guid", uint64_t(0)), uint64_t(9));
+    }
+
+    // Nobody engaged is an empty list, never null.
+    nlohmann::json const none = EngagedFacts({}, watchers);
+    CHECK(none.is_array());
+    CHECK(none.empty());
+}
+
 DOJO_TEST(BrcStimLeavesEveryPoolByItsRadiusPlusFive)
 {
     std::vector<Pool> const pools{ { { 0.0f, 0.0f, 0.0f }, 5.0f }, { { 30.0f, 0.0f, 0.0f }, 8.0f } };
