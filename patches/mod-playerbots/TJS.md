@@ -38,8 +38,8 @@ Right 3.55, Bottom 1.23 radians) is nearest hers. A bot in any keep-out steps to
 clear of every live hazard, not only the one it stands in: rings 4, 7, 10, 13 and 16 yd around it,
 each tried straight away from the keep-out it stands in, then turned 45 and 90 degrees each way,
 then 135, then back (out of a wave's path, square off the way it runs). A step is cut short where
-something blocks the straight line. When no ring spot is clear, the bot weighs the ring spots it can
-walk to (each cut short where the line is blocked) and takes the one farthest from the nearest live
+something blocks the straight line, and the spot the walk then ends on is the one that must be clear.
+When no such end is clear, the bot weighs those ends and takes the one farthest from the nearest live
 hazard's edge, but only if that beats where it stands (2026-12-22). It logs this once per hazard per
 bot: `tjs_hazard_step reason=least_bad bot= hazard= guid= from= to=`. `hazard` is the spell for
 Hydrolance and Sha Residue, or the creature's entry for Jade Fire and a wave; `guid` is the creature's

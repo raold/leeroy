@@ -1,19 +1,19 @@
-From ff7a5cc91484dcb9bef8818adde41614f03f5dac Mon Sep 17 00:00:00 2001
+From 9e2271d99e24efb75d662a55d5111d58f5c73ee2 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 18:16:07 -0500
+Date: Tue, 22 Dec 2026 18:18:49 -0500
 Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
  Serpent
 
 Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leeroy scripts its encounters. The mop-tjs strategy, applied on map 960, teaches the bots the fights: they step out of Hydrolance volleys, Sha Residue pools, Jade Fire and Serpent Waves; climb to the walkway while Wise Mari carries Wash Away; take the targets each fight sets (Mari's waters, the suns, the trial foes, Yu'lon, the figments); and their healers dispel Touch of Nothingness. The pure rules live in TJSRules.h. Every check gates on the encounter's boss state before it looks at the world.
 
-A bot that finds no spot clear of every hazard takes the reachable one farthest from the nearest hazard's edge, if that beats where it stands, and logs it once per hazard.
+A step out of a hazard is judged where the walk ends, after collision cuts it short. A bot that finds no such end clear of every hazard takes the one farthest from the nearest hazard's edge, if that beats where it stands, and logs it once per hazard.
 ---
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  src/Ai/Dungeon/MopDungeonActionContext.h      |  12 +
  src/Ai/Dungeon/MopDungeonTriggerContext.h     |  12 +
  src/Ai/Dungeon/TJS/TJSActionContext.h         |  31 ++
- src/Ai/Dungeon/TJS/TJSActions.cpp             |  97 ++++
- src/Ai/Dungeon/TJS/TJSActions.h               |  69 +++
+ src/Ai/Dungeon/TJS/TJSActions.cpp             |  95 ++++
+ src/Ai/Dungeon/TJS/TJSActions.h               |  71 +++
  src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  38 ++
  src/Ai/Dungeon/TJS/TJSMultipliers.h           |  29 ++
  src/Ai/Dungeon/TJS/TJSRules.h                 | 372 ++++++++++++++
@@ -143,10 +143,10 @@ index 00000000..a42bb575
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.cpp b/src/Ai/Dungeon/TJS/TJSActions.cpp
 new file mode 100644
-index 00000000..e58007f2
+index 00000000..3624a467
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.cpp
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,95 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -167,7 +167,7 @@ index 00000000..e58007f2
 +std::size_t const LOGGED_HAZARDS_CAP = 256;
 +}  // namespace
 +
-+bool TjsMovementAction::MoveToSpot(Position const& to)
++bool TjsMovementAction::WalkEnd(Position const& to, TjsRules::Point& end)
 +{
 +    float x = to.GetPositionX();
 +    float y = to.GetPositionY();
@@ -175,7 +175,8 @@ index 00000000..e58007f2
 +    if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
 +                                                        bot->GetPositionZ(), x, y, z))
 +        return false;
-+    return MovePathed(Position(x, y, z));
++    end = {x, y, z};
++    return true;
 +}
 +
 +bool TjsMovementAction::MovePathed(Position const& to)
@@ -187,27 +188,24 @@ index 00000000..e58007f2
 +bool TjsLeaveHazardAction::Execute(Event /*event*/)
 +{
 +    TjsHazards const hazards = TjsLiveHazards(bot);
-+    std::vector<Position> const ring = TjsStepSpots(bot, hazards);
-+    for (Position const& spot : ring)
-+        if (TjsClearOf(hazards, {spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()}) && MoveToSpot(spot))
++    std::vector<TjsRules::Point> reachable;
++    for (Position const& spot : TjsStepSpots(bot, hazards))
++    {
++        TjsRules::Point end{};
++        if (!WalkEnd(spot, end))
++            continue;
++        // A wall can cut a step short inside a hazard: where the walk ends is what must be clear (Codex P2).
++        if (TjsClearOf(hazards, end) && MovePathed(Position(end.x, end.y, end.z)))
 +            return true;
-+    return StepLeastBad(hazards, ring);
++        reachable.push_back(end);
++    }
++    return StepLeastBad(hazards, reachable);
 +}
 +
-+// Hemmed in on every side (PM, 2026-12-22): among the ring spots the bot can walk to, where a blocked line cuts the
-+// walk short, the one farthest from the nearest hazard's edge, and only if it beats where the bot stands.
-+bool TjsLeaveHazardAction::StepLeastBad(TjsHazards const& hazards, std::vector<Position> const& ring)
++// Hemmed in on every side (PM, 2026-12-22): among the ends of the walks toward the ring spots, the one farthest from
++// the nearest hazard's edge, and only if it beats where the bot stands.
++bool TjsLeaveHazardAction::StepLeastBad(TjsHazards const& hazards, std::vector<TjsRules::Point> const& reachable)
 +{
-+    std::vector<TjsRules::Point> reachable;
-+    for (Position const& spot : ring)
-+    {
-+        float x = spot.GetPositionX();
-+        float y = spot.GetPositionY();
-+        float z = spot.GetPositionZ();
-+        if (bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
-+                                                           bot->GetPositionZ(), x, y, z))
-+            reachable.push_back({x, y, z});
-+    }
 +    TjsRules::Point const at = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
 +    int const pick = TjsRules::LeastBad(at, reachable, hazards.zones, hazards.waves);
 +    if (pick < 0)
@@ -246,10 +244,10 @@ index 00000000..e58007f2
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.h b/src/Ai/Dungeon/TJS/TJSActions.h
 new file mode 100644
-index 00000000..25bd8d74
+index 00000000..f8c49377
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,71 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -265,6 +263,7 @@ index 00000000..25bd8d74
 +#include "Action.h"
 +#include "AttackAction.h"
 +#include "MovementActions.h"
++#include "TJSRules.h"
 +
 +struct TjsHazards;
 +
@@ -275,8 +274,9 @@ index 00000000..25bd8d74
 +    TjsMovementAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
 +
 +protected:
-+    // A step close by: cut short where something blocks the straight line.
-+    bool MoveToSpot(Position const& to);
++    // Where a step close by toward `to` ends: cut short where something blocks the straight line; false when there is
++    // no way at all.
++    bool WalkEnd(Position const& to, TjsRules::Point& end);
 +    // A walk along the navmesh.
 +    bool MovePathed(Position const& to);
 +};
@@ -289,7 +289,7 @@ index 00000000..25bd8d74
 +    bool Execute(Event event) override;
 +
 +private:
-+    bool StepLeastBad(TjsHazards const& hazards, std::vector<Position> const& ring);
++    bool StepLeastBad(TjsHazards const& hazards, std::vector<TjsRules::Point> const& reachable);
 +    // The hazards this bot has logged a least-bad step for (TjsHazardKey).
 +    std::unordered_set<uint64> _loggedHazards;
 +};
