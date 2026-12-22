@@ -1,0 +1,121 @@
+From 15d25485e1364102c8f1681faf3872aad1e36fbf Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:06:39 -0500
+Subject: [PATCH] feat(Ai/Base): Let other modules refuse a bot's rez start
+
+A bot cannot move while it casts a rez. In a room with walking hazards,
+the stock resurrect action started a rez where a slime reached the bot
+before the cast ended. It also raced another module's own rez on the
+same body: when that rez was refused for the global cooldown, the stock
+action started on the same body.
+
+PlayerbotHazardFilter gets RezStartRefused. The stock resurrect action
+asks it before the cast, after the reach prerequisite. On a refusal the
+action fails, so the bot holds and asks again on a later tick. Another
+module's rez can ask the same question, with its own cast range, and
+walk to the spot that the filter returns inside that range. The default
+answer is false, so nothing changes until a module installs a filter
+that refuses. PLAYERBOTS_HAZARD_FILTER_REZ_START tells a module that
+this playerbots asks.
+
+Every class rez derives from ResurrectPartyMemberAction, so revive,
+redemption, resurrection, ancestral spirit and rebirth all ask.
+---
+ src/Ai/Base/Actions/GenericSpellActions.cpp | 23 +++++++++++++++++++++
+ src/Ai/Base/Actions/GenericSpellActions.h   |  1 +
+ src/Ai/Base/Actions/PlayerbotHazardFilter.h | 18 ++++++++++++++--
+ 3 files changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Base/Actions/GenericSpellActions.cpp b/src/Ai/Base/Actions/GenericSpellActions.cpp
+index 2d916de2..2563062b 100644
+--- a/src/Ai/Base/Actions/GenericSpellActions.cpp
++++ b/src/Ai/Base/Actions/GenericSpellActions.cpp
+@@ -14,6 +14,7 @@
+ #include "Opcodes.h"
+ #include "Player.h"
+ #include "PlayerbotAI.h"
++#include "PlayerbotHazardFilter.h"
+ #include "Playerbots.h"
+ #include "ServerFacade.h"
+ #include "WorldPacket.h"
+@@ -388,6 +389,28 @@ bool CastHealingSpellAction::isUseful() { return CastAuraSpellAction::isUseful()
+ 
+ bool CastAoeHealSpellAction::isUseful() { return CastSpellAction::isUseful(); }
+ 
++bool ResurrectPartyMemberAction::Execute(Event event)
++{
++    // Another module can refuse this start (PlayerbotHazardFilter). The bot then holds and asks again on a later
++    // tick. The reach prerequisite already moved the bot into cast range.
++    if (PlayerbotHazardFilter* filter = PlayerbotHazardFilter::Get())
++    {
++        Unit* target = GetTarget();
++        if (Player* body = target ? target->ToPlayer() : nullptr)
++        {
++            uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
++            SpellInfo const* spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
++            float x = bot->GetPositionX();
++            float y = bot->GetPositionY();
++            float z = bot->GetPositionZ();
++            if (filter->RezStartRefused(bot, body, spellInfo ? spellInfo->CalcCastTime(bot) : 0, range, x, y, z))
++                return false;
++        }
++    }
++
++    return CastSpellAction::Execute(event);
++}
++
+ CastCureSpellAction::CastCureSpellAction(
+     PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell)
+ {
+diff --git a/src/Ai/Base/Actions/GenericSpellActions.h b/src/Ai/Base/Actions/GenericSpellActions.h
+index 2cb3e252..ebb0c17e 100644
+--- a/src/Ai/Base/Actions/GenericSpellActions.h
++++ b/src/Ai/Base/Actions/GenericSpellActions.h
+@@ -234,6 +234,7 @@ public:
+             Action::getPrerequisites()
+         );
+     }
++    bool Execute(Event event) override;
+ };
+ 
+ class CurePartyMemberAction : public CastSpellAction, public PartyMemberActionNameSupport
+diff --git a/src/Ai/Base/Actions/PlayerbotHazardFilter.h b/src/Ai/Base/Actions/PlayerbotHazardFilter.h
+index 97b3c728..b7bb1be5 100644
+--- a/src/Ai/Base/Actions/PlayerbotHazardFilter.h
++++ b/src/Ai/Base/Actions/PlayerbotHazardFilter.h
+@@ -8,12 +8,16 @@
+ #define PLAYERBOTS_PLAYERBOTHAZARDFILTER_H
+ 
+ #include <atomic>
++#include <cstdint>
++
++// The filter has RezStartRefused. A module uses this to know that playerbots asks it before a rez starts.
++#define PLAYERBOTS_HAZARD_FILTER_REZ_START 1
+ 
+ class Player;
+ 
+ // Lets another module keep the bots it chooses off ground hazards. Nothing changes until a module installs a
+-// filter (once, before maps update). Both calls then run on the bot's map thread, for every bot that follows
+-// or avoids aoe, so a filter answers false at once for a bot it does not handle.
++// filter (once, before maps update). Every call then runs on the bot's map thread, for every bot that follows,
++// avoids aoe or starts a rez, so a filter answers false at once for a bot it does not handle.
+ class PlayerbotHazardFilter
+ {
+ public:
+@@ -26,6 +30,16 @@ public:
+     // The bot stands in a hazard: where to step out to. Consulted after the stock avoid aoe cases.
+     virtual bool HazardExit(Player* bot, float& x, float& y, float& z) = 0;
+ 
++    // The bot will start a rez on body, with a cast of castMs. A bot cannot move while it casts. Return true to
++    // refuse this start: for example, the module's own rez holds the body, or a hazard reaches the spot first.
++    // x, y, z hold the bot's position. On a refusal, set them to a spot to cast from, or keep them to hold.
++    // A spot to cast from lies within range (the caller's cast range) of the body.
++    virtual bool RezStartRefused(Player* /*bot*/, Player* /*body*/, std::uint32_t /*castMs*/, float /*range*/,
++                                 float& /*x*/, float& /*y*/, float& /*z*/)
++    {
++        return false;
++    }
++
+     static PlayerbotHazardFilter* Get() { return Slot().load(std::memory_order_acquire); }
+     static void Set(PlayerbotHazardFilter* filter) { Slot().store(filter, std::memory_order_release); }
+ 

@@ -109,8 +109,17 @@ REZ_CASES = ("rez", "rez-dc", "rez-solo")
 # The cases that gate group rez's start check. `rez` switches dungeon-clear off once the body lies, so its own rez cannot
 # reach the body first; playerbots' own rez still can with the party this near, so a `rez` set passes only if group rez
 # started a cast in at least two thirds of its runs (rez_exercised_needed). `rez-solo` holds every run to one. `rez-dc`
-# keeps dungeon-clear leading throughout and is outcome-only: the body raised and no slime hit, whoever cast.
+# keeps dungeon-clear leading throughout: the body raised and no slime hit, whoever cast.
 START_CASES = ("rez", "rez-solo")
+# (A), PR #671, registered 2026-12-21 before any (A) run, widened the same day by the PM's ruling: dungeon-clear's
+# `rez party` and playerbots' stock resurrect ask the hazard filter before they cast, so in every rez case every start
+# that is not group rez's must have its caster clear of each slime's blast path for its cast time. In rez-dc, group
+# rez's own starts stay counted only (rez and rez-solo judge them); rez-solo also counts any such start as broken
+# staging.
+OTHER_START_CASES = REZ_CASES
+OTHER_UNSAFE = ("a rez cast that was not group rez's (dungeon-clear's or playerbots' own) started with its caster in a "
+                "slime's blast path for its cast time")
+PAIRING = "the rez starts in the log and in the observation do not pair up"
 
 
 def rez_exercised_needed(runs):
@@ -626,6 +635,7 @@ def verdict(o, counts, *, token, case):
     starts = o.get("rez_starts") if _starts_valid(o.get("rez_starts")) else None
     group_ids = set((counts or {}).get("group_rez_start_ids") or [])
     group_starts = [s for s in starts if s["id"] in group_ids] if starts is not None else None
+    other_starts = [s for s in starts if s["id"] not in group_ids] if starts is not None else None
 
     def result():
         measured = dict(case=case, poison_hit_events=o.get("poison_hit_events"),
@@ -640,6 +650,7 @@ def verdict(o, counts, *, token, case):
                         group_rez_unsafe_starts=sum(1 for s in group_starts if s["caster_unsafe"]) if group_starts is not None else None,
                         # dungeon-clear's `rez party` or playerbots' own rez: any start group rez did not make
                         dc_rez_starts=len(starts) - len(group_starts) if starts is not None else None,
+                        dc_rez_unsafe_starts=sum(1 for s in other_starts if s["caster_unsafe"]) if other_starts is not None else None,
                         group_rez_exercised=bool(group_starts) if group_starts is not None else None,
                         first_rest_ms=o.get("first_rest_ms"), patchwerk_dead=o.get("patchwerk_dead"),
                         group_rez_blocked=(counts or {}).get("group_rez_blocked"),
@@ -786,7 +797,11 @@ def verdict(o, counts, *, token, case):
         logged = counts.get("rez_start_ids")
         if counts.get("group_rez_unpaired") or not isinstance(logged, list) \
                 or sorted(logged) != sorted(s["id"] for s in starts):
-            plumbing.append("the rez starts in the log and in the observation do not pair up")
+            plumbing.append(PAIRING)
+    # Judged even beside a plumbing problem (rez-solo's broken staging is one): an unsafe start is the candidate's own
+    # failure. Not when the starts do not pair up, since group rez's cannot then be told from the others.
+    if case in OTHER_START_CASES and PAIRING not in plumbing and any(s["caster_unsafe"] for s in other_starts):
+        behavior.append(OTHER_UNSAFE)
     if plumbing:
         return result()
     if o["poison_hit_events"] or (counts or {}).get("hit_events"):

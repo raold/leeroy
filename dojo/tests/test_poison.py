@@ -199,13 +199,21 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["measured"]["group_rez_unsafe_starts"], 1)
         self.assertIs(result["measured"]["group_rez_exercised"], True)
-        # The same start by dungeon-clear's or playerbots' own rez (no group_rez_cast for it): counted, not judged, and
-        # the run says group rez's start check was not exercised.
-        other = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1), 7)
-        result = self.judge("rez", log=other, rez_starts=[unsafe], rez_starts_unsafe=1)
-        self.assertTrue(result["ok"])
+        # A start by dungeon-clear's or playerbots' own rez (no group_rez_cast for it) with its caster clear: counted,
+        # and the run says group rez's start check was not exercised.
+        other = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=0), 7)
+        result = self.judge("rez", log=other, rez_starts=[dict(unsafe, caster_unsafe=False)])
+        self.assertTrue(result["ok"], result["problems"])
         self.assertEqual((result["measured"]["group_rez_starts"], result["measured"]["dc_rez_starts"]), (0, 1))
         self.assertIs(result["measured"]["group_rez_exercised"], False)
+        # (A), PR #671, ruled 2026-12-21 before any (A) run: stock resurrect asks the hazard filter too, so the same
+        # start with its caster in a blast path fails in rez as in every rez case.
+        other = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1), 7)
+        result = self.judge("rez", log=other, rez_starts=[unsafe], rez_starts_unsafe=1)
+        self.assertFalse(result["ok"])
+        self.assertIn("a rez cast that was not group rez's (dungeon-clear's or playerbots' own) started with its caster "
+                      "in a slime's blast path for its cast time", result["behavior_problems"])
+        self.assertEqual(result["measured"]["dc_rez_unsafe_starts"], 1)
         # A group rez start whose caster stands clear: passes, whatever happens at the body.
         clear = dict(unsafe, caster_unsafe=False)
         self.assertTrue(self.judge("rez", log=group, rez_starts=[clear])["ok"])
@@ -231,6 +239,32 @@ class VerdictTest(unittest.TestCase):
         self.assertIsNone(result["measured"]["dc_off"])
         self.assertFalse(self.judge("rez-dc", raised=0)["ok"])
         self.assertFalse(self.judge("rez-dc", poison_hit_events=1)["ok"])
+
+    def test_rez_dc_fails_a_start_that_is_not_group_rez_s_with_its_caster_in_a_blast_path(self):
+        """(A), PR #671, registered 2026-12-21 before any (A) run: dungeon-clear's `rez party` and playerbots' stock
+        resurrect now ask the hazard filter before they cast, so in rez-dc every start that is not group rez's must
+        have its caster clear of each slime's blast path for its cast time. Group rez's own starts there stay counted
+        only (rez and rez-solo gate them). Red on the build before (A), as 2026-12-20's stop-rule rez set showed."""
+        unsafe = dict(id=1, caster=2, target=7, spell=49277, at_ms=5000, cast_ms=8183, caster_unsafe=True, body_reached=True)
+        other = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1), 7)
+        result = self.judge("rez-dc", log=other, rez_starts=[unsafe], rez_starts_unsafe=1, solo=dict(dc_off=False))
+        self.assertFalse(result["ok"])
+        self.assertIn("a rez cast that was not group rez's (dungeon-clear's or playerbots' own) started with its caster "
+                      "in a slime's blast path for its cast time", result["behavior_problems"])
+        self.assertEqual((result["measured"]["dc_rez_starts"], result["measured"]["dc_rez_unsafe_starts"]), (1, 1))
+        # The same start with its caster clear passes, and the count says so.
+        clear = self.judge("rez-dc", log=other, rez_starts=[dict(unsafe, caster_unsafe=False)], solo=dict(dc_off=False))
+        self.assertTrue(clear["ok"], clear["problems"])
+        self.assertEqual(clear["measured"]["dc_rez_unsafe_starts"], 0)
+        # Beside a group rez start: only the other start is judged.
+        group = poison.log_counts(LOG + REZ_START.format(id=1, unsafe=1) + "group_rez_cast guid=4 body=10 spell=48950\n"
+                                  + REZ_START.format(id=2, unsafe=0), 7)
+        both = [dict(unsafe, spell=48950), dict(unsafe, id=2, caster_unsafe=False)]
+        result = self.judge("rez-dc", log=group, rez_starts=both, rez_starts_unsafe=1, solo=dict(dc_off=False))
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual((result["measured"]["group_rez_unsafe_starts"], result["measured"]["dc_rez_unsafe_starts"]), (1, 0))
+        # Ruled 2026-12-21 (the PM, before any (A) run): every rez case holds every other start to the same bar.
+        self.assertEqual(poison.OTHER_START_CASES, poison.REZ_CASES)
 
     def test_the_gate_and_campaign_lines_say_whether_group_rez_was_exercised(self):
         def runs(*flags):
@@ -676,6 +710,21 @@ class RezSoloTest(unittest.TestCase):
         log = SOLO_LOG + "dojo_poison_rez_start id=2 caster_guid=6 body_guid=10 spell=49277 caster_unsafe=0\n"
         result = self.judge(log=log, rez_starts=[dict(SOLO_START), other])
         self.assertIn("a rez cast that was not group rez's started (dungeon-clear's or playerbots' own): group rez was not alone", result["plumbing_problems"])
+        self.assertEqual(result["behavior_problems"], [])
+        # (A), ruled 2026-12-21: such a start with its caster in a blast path is also the candidate's failure, beside
+        # the staging's plumbing problem, so the receipt says so.
+        unsafe_log = log.replace("spell=49277 caster_unsafe=0", "spell=49277 caster_unsafe=1")
+        result = self.judge(log=unsafe_log, rez_starts=[dict(SOLO_START), dict(other, caster_unsafe=True)],
+                            rez_starts_unsafe=1)
+        self.assertFalse(result["ok"])
+        self.assertIn("a rez cast that was not group rez's started (dungeon-clear's or playerbots' own): group rez was not alone", result["plumbing_problems"])
+        self.assertIn("a rez cast that was not group rez's (dungeon-clear's or playerbots' own) started with its caster "
+                      "in a slime's blast path for its cast time", result["behavior_problems"])
+        # When the log and the observation do not pair up, group rez's starts cannot be told apart: nothing is judged.
+        unpaired = self.judge(log=unsafe_log, rez_starts=[dict(SOLO_START), dict(other, id=3, caster_unsafe=True)],
+                              rez_starts_unsafe=1)
+        self.assertIn("the rez starts in the log and in the observation do not pair up", unpaired["plumbing_problems"])
+        self.assertEqual(unpaired["behavior_problems"], [])
 
     def test_a_rez_run_without_a_group_rez_cast_passes_unexercised(self):
         # Playerbots' own rez can reach the body first with the party this near: the run passes, and the set counts

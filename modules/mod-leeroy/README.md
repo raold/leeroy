@@ -1124,6 +1124,22 @@ training state or pending bot command leaves the body to its owner (nothing adde
   unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the walk-in holds is let
   go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside;
   left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never came into range.
+  The scan leads a lane walker to its walk's end, not to its spline's next point (`HazardBlasterOf`, 2026-12-22): the
+  core walks a Living Poison along a smoothed navmesh path, a point every 4 yards, even for its MovePoint without one
+  (PointMovementGenerator asks MoveTo for a path either way), so the next point showed a slime's next 4 yards only, its
+  blast and its band stopped there, and the dojo rez gate's runs 2-4 began three casts 2.6-4.7 yards off the middle lane
+  ahead of an oncoming slime (`Hazard_ALaneWalkerIsLedToItsWalksEndNotItsNextPathPoint`); a walker on no lane keeps
+  its next point (`Hazard_AWalkerOnNoLaneKeepsItsCurrentSegment`).
+  Every other rez asks before it starts (playerbots patch 0093, `PlayerbotHazardFilter::RezStartRefused`):
+  playerbots' own resurrect (redemption, resurrection, ancestral spirit, revive, rebirth) asks before its cast and
+  holds on a refusal; dungeon-clear's rez rung (dc 0014) asks once in range and walks to the cast spot it is given,
+  inside its own 20 yards. `RezStartVerdictFor` refuses while group rez holds the body (a rezzer chosen for it, a rez
+  under way, or a cast refused for a moment, through that rezzer's 3 s pass-over: in 5 of 6 dojo rez runs on
+  2026-12-20 playerbots' own rez started on the body after group rez's first cast was refused for the global cooldown),
+  and, for his group's cast bots, where group rez's own start rule refuses the caster's spot on a scan made then, with
+  a spot from the same search (`CastSpot`) when one exists. `group_rez_start_refused caster= body=
+  verdict=claimed|hazard spot=` comes once a minute per rezzer and verdict. Offline raids are not served: the hazard
+  filter and group rez serve his online group only.
   A replay of the dungeon-clear
   rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a
   rezzer and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught;

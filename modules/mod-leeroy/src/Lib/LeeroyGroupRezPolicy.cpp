@@ -1,5 +1,6 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LeeroyGroupRezPolicy.h"
+#include <algorithm>
 
 namespace Leeroy::Guild
 {
@@ -202,5 +203,45 @@ bool GroupRezBlockLogDue(std::map<GroupRezBlock, std::uint64_t>& logged, GroupRe
         return false;
     logged[block] = now;
     return true;
+}
+
+void NoteGroupRezClaim(GroupRezClaims& claims, std::uint32_t body, GroupRezStep step, bool underWay,
+    bool transientRefusal, std::uint64_t now)
+{
+    bool const rezzer = step == GroupRezStep::Cast || step == GroupRezStep::Approach || step == GroupRezStep::Drink;
+    if (!rezzer && !underWay)
+        return;
+    std::uint64_t const until = now + kGroupRezClaimMs + (rezzer && transientRefusal ? kGroupRezRetryMs : 0);
+    std::uint64_t& held = claims[body];
+    held = std::max(held, until);
+}
+
+bool GroupRezClaimed(GroupRezClaims const& claims, std::uint32_t body, std::uint64_t now)
+{
+    auto const found = claims.find(body);
+    return found != claims.end() && now < found->second;
+}
+
+void PruneGroupRezClaims(GroupRezClaims& claims, std::uint64_t now)
+{
+    std::erase_if(claims, [&](auto const& item) { return now >= item.second; });
+}
+
+RezStartVerdict DecideRezStart(bool claimed, bool handled, bool hazardRefused)
+{
+    if (claimed)
+        return RezStartVerdict::Claimed;
+    return handled && hazardRefused ? RezStartVerdict::Hazard : RezStartVerdict::Allow;
+}
+
+char const* RezStartVerdictCode(RezStartVerdict verdict)
+{
+    switch (verdict)
+    {
+        case RezStartVerdict::Claimed: return "claimed";
+        case RezStartVerdict::Hazard: return "hazard";
+        case RezStartVerdict::Allow: break;
+    }
+    return "allow";
 }
 }

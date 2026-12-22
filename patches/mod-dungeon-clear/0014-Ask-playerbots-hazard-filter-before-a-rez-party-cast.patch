@@ -1,0 +1,83 @@
+From 982a9321a322d6677e86de390d3effdfe1e11b0e Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:00:24 -0500
+Subject: [PATCH] Ask playerbots' hazard filter before a rez party cast starts
+
+A rezzer cannot move for the whole cast. In range of the body, the rez
+party rung cast from wherever it stood, with no hazard input: in
+Naxxramas' slime rooms it started rezzes in a slime's lane. In the
+owner's group it could also race mod-leeroy's group rez on a body that
+group rez already holds.
+
+Before the settle and the cast, the rung now asks playerbots'
+PlayerbotHazardFilter::RezStartRefused (local playerbots patch 0093),
+with its own 20 yd cast range. On a refusal with a spot, it walks there
+at combat priority and owns the tick; the in-range branch casts from it
+once the filter allows. With no spot it holds and yields the tick, as
+for a refused cast. The 90 s recovery timeout backstops a body that
+never clears. Without a filter, or on a playerbots without the check,
+nothing changes.
+---
+ .../DungeonClear/Action/DcFollowerActions.cpp | 42 +++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
+index 0432044..3336885 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
+@@ -30,6 +30,9 @@
+ #include "PathGenerator.h"
+ #include "Player.h"
+ #include "PlayerbotAIConfig.h"
++#if __has_include("PlayerbotHazardFilter.h")
++#include "PlayerbotHazardFilter.h"
++#endif
+ #include "Position.h"
+ #include "ServerFacade.h"
+ #include "SharedDefines.h"
+@@ -2394,6 +2397,45 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+         return true;
+     }
+ 
++    // NOT ON A BODY ANOTHER REZ HOLDS, AND NOT WHERE A HAZARD REACHES US. A rezzer
++    // cannot move for the whole cast. A module that keeps bots off ground hazards
++    // (playerbots' PlayerbotHazardFilter) may refuse this start: its own rez already
++    // raises the body, or a walking hazard (Naxxramas' slimes) reaches this spot
++    // before the cast and the step out after it end. With a spot to cast from, walk
++    // there and own the tick, as the approach above does; the in-range branch casts
++    // from it once the filter allows. With none, hold and yield the tick, as for a
++    // refused cast. The recovery timeout backstops a body that never clears.
++#ifdef PLAYERBOTS_HAZARD_FILTER_REZ_START
++    if (PlayerbotHazardFilter* filter = PlayerbotHazardFilter::Get())
++    {
++        SpellInfo const* known = DcRezRecovery::KnownResurrectSpell(bot);
++        uint32 const castMs = known ? known->CalcCastTime(bot) : 0;
++        float const atX = bot->GetPositionX();
++        float const atY = bot->GetPositionY();
++        float const atZ = bot->GetPositionZ();
++        float x = atX;
++        float y = atY;
++        float z = atZ;
++        if (filter->RezStartRefused(bot, target, castMs, DC_REZ_CAST_RANGE, x, y, z))
++        {
++            if (x == atX && y == atY && z == atZ)
++            {
++                DC_PULL_TRACE("[DC:{}] rez party: start on {} refused, holding", bot->GetName(),
++                              target->GetName());
++                return false;
++            }
++            DC_PULL_TRACE("[DC:{}] rez party: start on {} refused, to a cast spot {:.1f}yd off",
++                          bot->GetName(), target->GetName(), bot->GetExactDist(x, y, z));
++            if (!bot->isMoving())
++                DcMovement::ClearMovementWait(bot);
++            DcMoveTo(bot->GetMapId(), x, y, z, /*idle*/ false, /*react*/ false,
++                     /*normal_only*/ false, /*exact_waypoint*/ false,
++                     MovementPriority::MOVEMENT_COMBAT);
++            return true;
++        }
++    }
++#endif
++
+     // In range: settle (a cast can't start mid-glide), then fire the class rez AT
+     // THE ELECTED CORPSE.
+     //

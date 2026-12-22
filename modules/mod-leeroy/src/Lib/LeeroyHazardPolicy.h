@@ -259,6 +259,13 @@ struct HazardBlaster
     float burst = 0;
     bool lane = false; // it walks a lane: straight to a known end, where it stands (its rule `walks`: Living Poison)
 };
+// The blaster a scan keeps for one such npc at `at`, from what its spline makes for: the end of the segment it walks
+// now (`segment`) and of its whole walk (`end`), at `speed` yards a second (none of them when it does not walk). A lane
+// walker is led to its walk's end: the core walks it there along a smoothed navmesh path, a point every 4 yards, so its
+// current segment shows only its next few yards (dojo rez gate, 2026-12-22). Any other npc keeps its current segment:
+// an Ominous Cloud circles, and the last point of its spline says nothing of where it goes.
+HazardBlaster HazardBlasterOf(HazardPoint at, std::optional<HazardPoint> segment, std::optional<HazardPoint> end,
+    float speed, float burst, bool lane);
 // A rez is not begun where such an npc comes within its burst plus the caster's reach of the caster, on its floor,
 // within `seconds` (the cast and kHazardEscapeAfterCast): the caster stands still all that time, and anyone setting
 // the npc off near it catches it, so the trigger distance the step aside keeps (HazardMovingComes) is not enough.

@@ -2042,6 +2042,46 @@ LEEROY_TEST(Hazard_ARezCasterKeepsOutOfASlimesBlastNotJustItsTrigger)
     CHECK(!HazardBlastComes({7.0f, -20, 0}, {halted}, reach, cast));
 }
 
+// Dojo rez gate 2026-12-22 (runs 2-4): the core walks a Living Poison to its lane's end along a smoothed navmesh path,
+// a point every 4 yards (PointMovementGenerator calls MoveTo with generatePath true even for a MovePoint without one),
+// so its spline's current segment ends at most 4 yards ahead. A scan that led it only there saw a slime 12 yards up the
+// lane come no nearer than its next point, and passed a caster 2.6 yards off the lane in its path.
+LEEROY_TEST(Hazard_ALaneWalkerIsLedToItsWalksEndNotItsNextPathPoint)
+{
+    float const reach = 1.5f;
+    float const cast = 10.0f + kHazardEscapeAfterCast;
+    ProximityHazardRule const rule = *ProximityHazardFor(16027);
+    float const burst = HazardBurstRadius(rule, 5.0f, 0.0f, 1.0f);
+    HazardBlaster const slime =
+        HazardBlasterOf({0, 12, 0}, HazardPoint{0, 8, 0}, HazardPoint{0, -20, 0}, 2.5f, burst, rule.walks);
+    CHECK(slime.lane);
+    CHECK(std::fabs(slime.vx) < 0.001f && std::fabs(slime.vy + 2.5f) < 0.001f);
+    CHECK(std::fabs(slime.until - 12.8f) < 0.001f); // the 32 yards to its lane's end, at its own speed
+    HazardPoint const caster{2.6f, 0, 0};
+    CHECK(HazardBlastComes(caster, {slime}, reach, cast));
+    CHECK(!HazardOutOfBands(caster, HazardLaneBands({slime}, reach)));
+    CHECK(HazardRezStartRefused(caster, {slime}, reach, cast));
+    // Not walking (no spline): it stands where it is, on its lane.
+    HazardBlaster const halted = HazardBlasterOf({0, -20, 0}, std::nullopt, std::nullopt, 0.0f, burst, rule.walks);
+    CHECK(halted.vx == 0.0f && halted.vy == 0.0f && halted.until == 0.0f && halted.lane);
+}
+
+// A walk's end leads a lane walker only: an npc whose rule walks no lane keeps its current segment. Yogg-Saron's Ominous
+// Cloud circles the room, so the last point of its spline says nothing of where it goes next.
+LEEROY_TEST(Hazard_AWalkerOnNoLaneKeepsItsCurrentSegment)
+{
+    ProximityHazardRule const rule = *ProximityHazardFor(33292);
+    CHECK(!rule.walks);
+    float const burst = HazardBurstRadius(rule, 0.0f, 0.0f, 1.0f);
+    HazardBlaster const cloud =
+        HazardBlasterOf({40, 40, 0}, HazardPoint{44, 40, 0}, HazardPoint{40, 80, 0}, 1.0f, burst, rule.walks);
+    CHECK(!cloud.lane);
+    CHECK(std::fabs(cloud.vx - 1.0f) < 0.001f && std::fabs(cloud.vy) < 0.001f);
+    CHECK(std::fabs(cloud.until - 4.0f) < 0.001f);
+    // Nothing is projected toward that last point: a spot the cloud would pass on the way there is not judged.
+    CHECK(!HazardBlastComes({40, 52, 0}, {cloud}, 1.5f, 11.0f));
+}
+
 // Dojo 072354: group rez began the tank's 10 s Redemption 20.2 yards down the middle lane, 2.5 yards off its line; the
 // slime that reached it spawned at the lane's head 0.08 s before the cast, after the last pass (one every 0.5 s), so
 // the snapshot the start was judged on did not hold it. The start is judged on a scan made at that moment.

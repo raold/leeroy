@@ -106,6 +106,11 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
     "float BrcPositionMultiplier::GetValue(Action* action)" BrcPositionMultiplier)
 add_executable(brc_position_multiplier_test BrcPositionMultiplier.cpp)
 target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0093: the stock resurrect asks another module's hazard filter before the cast, and holds on a refusal.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/GenericSpellActions.cpp"
+    "bool ResurrectPartyMemberAction::Execute(" ResurrectExecute)
+add_executable(rez_start_refused_test RezStartRefused.cpp)
+target_include_directories(rez_start_refused_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -552,6 +557,7 @@ add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
 add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
 add_test(NAME brc_rules_test COMMAND brc_rules_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
+add_test(NAME rez_start_refused_test COMMAND rez_start_refused_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
