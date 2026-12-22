@@ -1866,7 +1866,7 @@ is where `.dc test start` finds its party: one character per class, five
 distinct classes, from the driver's faction only (Dcdriver is a human, so
 Alliance), one run at a time. A bot's faction is a coin flip when playerbots
 creates it, so 20 accounts leave every class at least two characters on that
-side with odds above 0.9998. The accounts and their characters are created at
+side with odds of about 0.9998 (2 in 10,000 against). The accounts and their characters are created at
 the realm's first start under the overlay.
 `TempDir` stays inside the instance, because the core's updater writes its
 mysql option file there.
