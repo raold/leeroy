@@ -271,6 +271,12 @@ class _Parsed:
         return self.bad.get("record") or self.bad["mech"]
 
 
+def cleared(run: Run) -> bool | None:
+    """A clear as G2 and G3 count it: all four bosses done within the clear limit, never a crashed or manual run; None
+    when the record or the mech line is unusable."""
+    return _Parsed.of(run).cleared()
+
+
 def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, unread_aware: bool = False) -> Gate:
     """A bar over set A. A run missing one of its kinds is unread: the bar is no data, never a pass. An unread-aware
     bar (parts_of(read runs, unread count)) still fails when the read runs fail it whatever the unread ones hold; the
