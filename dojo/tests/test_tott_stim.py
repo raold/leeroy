@@ -1,7 +1,7 @@
 """`realm tott-stim`: the Throne of the Tides gate's in-world stimuli (S1-S4, S6) on a stopped dojo realm with
-mod-leeroy off, in three boots: the wipe, a quick kill of each boss, the elevator and the defense system's restart-prep;
-then S2's restart and the sentries' prep; then S4's look at door 4. G8, G9, G11 and C3's S4 half are judged from their
-lines."""
+mod-leeroy off, in three boots: the wipe, a quick kill of each boss and the defense system's restart-prep; then S2's
+restart and the sentries' prep; then S4's look at door 4 and the elevator. G8, G9, G11 and C3's S4 half are judged from
+their lines."""
 
 import json
 import re
@@ -25,8 +25,8 @@ LINES = {
     **{f"quickkill {b}": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=4000 auras_left=0"] for b in tott.BOSSES},
 }
 FACTS = {"restart-prep": {"instance": DEFENSE}, "sentries-prep": {"instance": SENTRIES}}
-ORDER = ([["wipe"]] + [["quickkill", b] for b in tott.BOSSES] + [["elevator"], ["restart-prep"]] +
-         [["restart", str(DEFENSE)], ["sentries-prep"], ["sentries", str(SENTRIES)]])
+ORDER = ([["wipe"]] + [["quickkill", b] for b in tott.BOSSES] + [["restart-prep"]] +
+         [["restart", str(DEFENSE)], ["sentries-prep"], ["sentries", str(SENTRIES)], ["elevator"]])
 SESSIONS = ["before-restarts", "defense-restart", "sentries-restart"]
 
 # AzerothCore (GPL-2.0), src/server/game/Server/WorldSession.cpp at 020e207d, lines 515-574: WorldSession::Update's
@@ -378,6 +378,56 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertEqual(text.count("void AddSC_dojo_tott_stimulus()"), 3)  # the stimulus, and the disabled builds'
         for word in ('{ "tott", commands }', '"dojo tott: "', '"dojo-tott "', '{ "kind", "dojo-tott" }'):
             self.assertIn(word, text)
+
+    def method(self, name):
+        found = re.search(rf"^    (?:void|bool) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        self.assertIsNotNone(found, f"one {name} in DojoTottStimulus.cpp")
+        return found.group(1)
+
+    def test_s6_s_cleanup_logs_out_every_member_online_each_tick_from_home(self):
+        """A login still in flight when S6 aborts lands later: each tick sends home, unbinds and logs out whoever of
+        the party is online, until the party's login window has passed with nobody online."""
+        body = self.method("Logout")
+        self.assertIn("S::PartyLogoutState(", body)
+        self.assertIn("Dojo::LogoutRaidFixture(", body)
+        self.assertLess(body.index("TeleportTo(0,"), body.index("Dojo::LogoutRaidFixture("))
+        self.assertLess(body.index("PlayerUnbindInstance("), body.index("Dojo::LogoutRaidFixture("))
+        self.assertNotIn("Dojo::LogoutRaidFixture(", self.method("Cleanup"))
+
+    def test_s3_reads_ozumat_s_blights_as_hazards_and_kills_his_sappers_once_his_blight_is_on(self):
+        hazards = re.search(r"^std::vector<S::Pool> Hazards\(Player\* \w+\)\n\{\n(.*?)^\}$", self.native(),
+                            re.M | re.S)
+        self.assertIsNotNone(hazards, "one Hazards(player)")
+        for word in ("L::NPC_BLIGHT_OF_OZUMAT,", "L::NPC_BLIGHT_OF_OZUMAT_2"):
+            self.assertIn(word, self.native())
+        self.assertIn("Blights", hazards.group(1))
+        self.assertIn("S::SappersDue(", self.method("Sappers"))
+        kill = self.method("Kill")
+        self.assertLess(kill.index('facts["blights_at_kill"]'), kill.index("Unit::DealDamage("))
+        self.assertIn('facts["blights_at_count"]', self.method("Sample"))
+
+    def test_the_way_in_is_the_portal_s_own_trigger(self):
+        text = self.native()
+        self.assertNotIn("GetMapEntranceTrigger", text)
+        self.assertIn("EntranceTrigger = 6201;", text)
+        self.assertIn("GetAreaTriggerTeleport(EntranceTrigger)", self.method("Login"))
+
+    def test_s2_outside_ulthok_s_trigger_is_a_setup_fault(self):
+        body = self.method("UlthokTriggerTaken")
+        self.assertLess(body.index('Fail("ulthok_trigger_not_entered")'), body.index("Send("))
+
+    def test_s1_s_clock_starts_at_the_fixture_s_death(self):
+        phase_two = self.method("PhaseTwo")
+        self.assertLess(phase_two.index("Unit::Kill(ozumat, player);"), phase_two.index("wipedMs = elapsed;"))
+        self.assertNotIn("wipedMs =", self.method("Wipe"))
+        self.assertIn('facts["wipe_fail_ms"]', self.method("Wipe"))
+
+    def test_s6_s_rows_carry_each_teleport_s_raw_yards(self):
+        body = self.method("Watch")
+        for word in ('"to_target_yd"', '"to_leader_yd"'):
+            self.assertIn(word, body)
+        self.assertIn("sPlayerbotAIConfig.FollowDistance <= S::TargetYards", self.native())
+        self.assertIn('"follow_distance_within_target"', self.native())
 
     def test_s6_s_receipt_names_what_the_replay_changed(self):
         """The socketless fixture gets the PlayerbotMgr a socketed login gets (Playerbots.cpp:159), only under a

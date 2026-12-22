@@ -171,6 +171,51 @@ DOJO_TEST(TottStimWatchesEachMemberUpTheElevator)
     CHECK_EQ(all.SlowestMs(), 4000u);
 }
 
+DOJO_TEST(TottStimMeasuresATeleportsYardsInThreeDimensions)
+{
+    CHECK(std::fabs(Yards({ 1.0f, 2.0f, 3.0f }, { 4.0f, 6.0f, 15.0f }) - 13.0f) < 1e-4f);
+    CHECK(Yards({ 5.0f, 5.0f, 5.0f }, { 5.0f, 5.0f, 5.0f }) == 0.0f);
+}
+
+DOJO_TEST(TottStimKeepsEachTeleportsRawYards)
+{
+    // Playerbots' default FollowDistance lands a far-follow 1.5 yd from a leader standing on the target: the label
+    // reads leader, and the receipt keeps both yards so the label can be read again.
+    constexpr uint64_t A = 1, B = 2;
+    Point const top{ 0.0f, 0.0f, 100.0f };
+    ElevatorWatch watch({ A, B });
+    watch.Teleported(A, Point{ 1.5f, 0.0f, 100.0f }, top, top);
+    watch.LeaderUp(1000);
+    watch.Upstairs(A, 1200);
+    watch.Teleported(A, Point{ 0.0f, 0.0f, 100.0f }, top, top);  // after its arrival: not its way up
+    std::vector<ElevatorWatch::Fact> facts = watch.Facts();
+    CHECK(facts[0].to == std::optional<Destination>(Destination::Leader));
+    CHECK(facts[0].targetYards.has_value() && std::fabs(*facts[0].targetYards - 1.5f) < 1e-4f);
+    CHECK(facts[0].leaderYards.has_value() && std::fabs(*facts[0].leaderYards - 1.5f) < 1e-4f);
+    CHECK(!facts[1].targetYards && !facts[1].leaderYards);
+    // A later teleport told by its destination alone leaves no stale yards.
+    watch.Teleported(B, Point{ 5.0f, 0.0f, 100.0f }, top, top);
+    watch.Teleported(B, Destination::Trigger);
+    facts = watch.Facts();
+    CHECK(facts[1].to == std::optional<Destination>(Destination::Trigger));
+    CHECK(!facts[1].targetYards && !facts[1].leaderYards);
+}
+
+DOJO_TEST(TottStimLogsS6sPartyOutPastAnyLateLogin)
+{
+    // An abort 2 s in: nobody online yet, but a login queued at the start can still land.
+    CHECK(PartyLogoutState(false, 2000, 0) == PartyLogout::Wait);
+    CHECK(PartyLogoutState(false, PartyLoginMs - 1, 27999) == PartyLogout::Wait);
+    CHECK(PartyLogoutState(false, PartyLoginMs, 28000) == PartyLogout::Done);
+    // A late login, logged out again each tick, has the whole PartyLogoutMs past the login window.
+    CHECK(PartyLogoutState(true, PartyLoginMs + PartyLogoutMs - 1, PartyLogoutMs + 27999) == PartyLogout::Wait);
+    CHECK(PartyLogoutState(true, PartyLoginMs + PartyLogoutMs, PartyLogoutMs + 28000) == PartyLogout::Failed);
+    // After a whole stimulus: the logout's own PartyLogoutMs.
+    CHECK(PartyLogoutState(true, 200000, PartyLogoutMs - 1) == PartyLogout::Wait);
+    CHECK(PartyLogoutState(true, 200000, PartyLogoutMs) == PartyLogout::Failed);
+    CHECK(PartyLogoutState(false, 200500, 500) == PartyLogout::Done);
+}
+
 DOJO_TEST(TottStimKeepsATeleportFromBeforeTheLeaderArrived)
 {
     // The relayed trigger can move a member before the fixture's own teleport lands, and the runtime reads each
@@ -219,6 +264,16 @@ DOJO_TEST(TottStimKillsOnlyABossStillInItsFightWithEveryAuraOn)
     CHECK_EQ(KillFailure(moment), "aura_not_landed"sv);
     moment.bossInFight = false;
     CHECK_EQ(KillFailure(moment), "boss_left_before_kill"sv);
+}
+
+DOJO_TEST(TottStimKillsOzumatsSappersOnceHeCarriesHisBlight)
+{
+    // His Blight comes 2 s after them: the third sapper's death takes it off him only once it is there.
+    CHECK(!SappersDue(false, 0));
+    CHECK(!SappersDue(false, BlightWaitMs - 1));
+    CHECK(SappersDue(true, 0));
+    // Never on him: nothing for their deaths to take off, so they die anyway.
+    CHECK(SappersDue(false, BlightWaitMs));
 }
 
 DOJO_TEST(TottStimTellsTheTopFloorByR13sFloorGap)
