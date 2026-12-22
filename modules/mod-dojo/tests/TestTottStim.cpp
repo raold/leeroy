@@ -1,17 +1,21 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
 // The Throne of the Tides stimuli's pure parts (tot-dojo-gate S1-S4 and S6): what `dojo tott start` accepts, the quick
-// kill's clock, Neptulon's gossip clock after the wipe, and the elevator's watch.
+// kill's clock, its kill checks and hazard exit (shared with Blackrock Caverns), Neptulon's gossip clock after the
+// wipe, and the elevator's watch and floors.
 
 #include "DojoTottStim.h"
 #include "TestHarness.h"
 
+#include <cmath>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace Dojo::TottStim;
 using Dojo::Tott::Boss;
+using namespace std::string_view_literals;
 
 DOJO_TEST(TottStimParsesEachStimulus)
 {
@@ -172,4 +176,44 @@ DOJO_TEST(TottStimNeedsTheFixtureUpAndAPartyForTheElevator)
     CHECK_EQ(std::string(ElevatorFailure(0, true)), std::string("no_party"));
     CHECK_EQ(std::string(ElevatorFailure(4, false)), std::string("fixture_not_teleported"));
     CHECK(ElevatorFailure(4, true).empty());
+}
+
+DOJO_TEST(TottStimLeavesAMindFogByItsRadiusPlusFive)
+{
+    // Ghur'sha's Mind Fog is a creature's enemy area aura: the runtime reads a living fog as a pool of the aura's
+    // radius.
+    std::vector<Pool> const fogs{ { { 0.0f, 0.0f, 0.0f }, 6.0f } };
+    std::vector<Spot> const ring = Ring({ 0.0f, 0.0f, 2.0f }, 11.0f, 8);
+    CHECK_EQ(ring.size(), std::size_t(8));
+    std::vector<Candidate> candidates{ { { 1.0f, 0.0f, 2.0f }, true } };  // the fixture's own spot, in the fog
+    for (Spot const& spot : ring)
+        candidates.push_back({ spot, true });
+    CHECK_EQ(ExitSpot(candidates, fogs).value_or(99), std::size_t(1));
+    CHECK(std::fabs(candidates[1].at.x - 11.0f) < 0.01f && std::fabs(candidates[1].at.z - 2.0f) < 0.01f);
+    CHECK(!ExitSpot({ { { 10.9f, 0.0f, 0.0f }, true } }, fogs).has_value());
+    CHECK_EQ(PoolMargin, 5.0f);
+}
+
+DOJO_TEST(TottStimKillsOnlyABossStillInItsFightWithEveryAuraOn)
+{
+    KillMoment moment;
+    moment.bossInFight = true;
+    CHECK(KillFailure(moment).empty());
+    moment.charmed = true;  // Ghur'sha's Enslave charms the fixture by design
+    CHECK(KillFailure(moment).empty());
+    moment.missing = { 76230 };
+    CHECK_EQ(KillFailure(moment), "aura_not_landed"sv);
+    moment.bossInFight = false;
+    CHECK_EQ(KillFailure(moment), "boss_left_before_kill"sv);
+}
+
+DOJO_TEST(TottStimTellsTheTopFloorByR13sFloorGap)
+{
+    static_assert(FloorGapYards == 60.0f, "R13's FLOOR_GAP (patch 0094), which test_tott_ids pins");
+    constexpr float Top = 700.0f;
+    CHECK(Upstairs(Top, Top));
+    CHECK(Upstairs(Top + 4.0f, Top));  // above the stop's floor
+    CHECK(Upstairs(Top - 60.0f, Top));  // R13 sends a member up only past the gap
+    CHECK(!Upstairs(Top - 60.5f, Top));
+    CHECK(!Upstairs(Top - 200.0f, Top));
 }
