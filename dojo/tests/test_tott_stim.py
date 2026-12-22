@@ -390,6 +390,7 @@ class NativeStimulusTest(unittest.TestCase):
         the party is online, until the party's login window has passed with nobody online."""
         body = self.method("Logout")
         self.assertIn("S::PartyLogoutState(", body)
+        self.assertIn("S::PartyStepOf(", body)
         self.assertIn("Dojo::LogoutRaidFixture(", body)
         self.assertLess(body.index("TeleportTo(0,"), body.index("Dojo::LogoutRaidFixture("))
         self.assertLess(body.index("PlayerUnbindInstance("), body.index("Dojo::LogoutRaidFixture("))
@@ -402,10 +403,29 @@ class NativeStimulusTest(unittest.TestCase):
         for word in ("L::NPC_BLIGHT_OF_OZUMAT,", "L::NPC_BLIGHT_OF_OZUMAT_2"):
             self.assertIn(word, self.native())
         self.assertIn("Blights", hazards.group(1))
-        self.assertIn("S::SappersDue(", self.method("Sappers"))
+        sappers = self.method("Sappers")
+        self.assertIn("S::SappersDue(", sappers)
+        for word in ('facts["sappers_due_by"]', 'facts["sappers_wait_ms"]', "S::SappersCallName("):
+            self.assertIn(word, sappers)
         kill = self.method("Kill")
         self.assertLess(kill.index('facts["blights_at_kill"]'), kill.index("Unit::DealDamage("))
         self.assertIn('facts["blights_at_count"]', self.method("Sample"))
+
+    def test_s3_s_exit_leaves_a_room_wide_pulse_to_the_count(self):
+        """Nothing can be left from a pulse that covers the room (44834's 83608): the exit leaves it out and still
+        leaves the 10 yd ones, and the count, which leaves nothing out, fails on its aura if it still pulses."""
+        leave = self.method("LeaveHazards")
+        for word in ("S::ExitPools(", "S::ExitRings(", 'facts["exit_pools_at_kill"]'):
+            self.assertIn(word, leave)
+        self.assertNotIn("reach +=", leave)
+        self.assertNotIn("ExitPools", self.method("Sample"))
+        kill = self.method("Kill")
+        self.assertLess(kill.index("Unit::DealDamage("), kill.index('facts["blights_after_blow"]'))
+        self.assertLess(kill.index('facts["blights_after_blow"]'), kill.index("LeaveHazards("))
+        self.assertIn('facts["blight_pulses_missing"]', kill)
+        text = self.native()
+        self.assertIn("std::optional<float> PulseRadius(uint32 spell)", text)
+        self.assertIn("if (std::optional<float> const radius = PulseRadius(pulse))", text)
 
     def test_the_way_in_is_the_portal_s_own_trigger(self):
         text = self.native()
@@ -415,7 +435,8 @@ class NativeStimulusTest(unittest.TestCase):
 
     def test_s2_outside_ulthok_s_trigger_is_a_setup_fault(self):
         body = self.method("UlthokTriggerTaken")
-        self.assertLess(body.index('Fail("ulthok_trigger_not_entered")'), body.index("Send("))
+        check = "if (std::string_view why = S::UlthokTriggerFailure(inTrigger); !why.empty()) { Fail(why); return; }"
+        self.assertLess(body.index(check), body.index("Send("))
 
     def test_s1_s_clock_starts_at_the_fixture_s_death(self):
         phase_two = self.method("PhaseTwo")

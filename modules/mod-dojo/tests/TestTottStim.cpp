@@ -7,6 +7,7 @@
 #include "DojoTottStim.h"
 #include "TestHarness.h"
 
+#include <array>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -253,6 +254,39 @@ DOJO_TEST(TottStimLeavesAMindFogByItsRadiusPlusFive)
     CHECK_EQ(PoolMargin, 5.0f);
 }
 
+DOJO_TEST(TottStimExitsTheTenYardBlightPastARoomWidePulse)
+{
+    // After Ozumat's blow: a Blight of 83561 (10 yd) on the fixture, and one of 83608, whose pulse covers the room.
+    // Nowhere is out of the second, so the exit leaves it out and still finds a spot clear of the first; the count then
+    // reads its aura on whoever it still reaches.
+    Spot const here{ 0.0f, 0.0f, 2.0f };
+    std::vector<Pool> const hazards{ { here, 10.0f }, { { 30.0f, 0.0f, 2.0f }, 50000.0f } };
+    std::vector<Pool> const pools = ExitPools(hazards);
+    CHECK_EQ(pools.size(), std::size_t(1));
+    CHECK(!pools.empty() && pools[0].radius == 10.0f);
+    std::array<float, 3> const rings = ExitRings(pools);
+    CHECK(std::fabs(rings[0] - (10.0f + PoolMargin + 2.0f)) < 0.01f);
+    CHECK(std::fabs(rings[1] - (10.0f + PoolMargin + 8.0f)) < 0.01f);
+    CHECK(std::fabs(rings[2] - (10.0f + PoolMargin + 14.0f)) < 0.01f);
+    std::vector<Candidate> candidates{ { here, true } };
+    for (float radius : rings)
+        for (Spot const& spot : Ring(here, radius, 16))
+            candidates.push_back({ spot, true });
+    CHECK_EQ(ExitSpot(candidates, pools).value_or(99), std::size_t(1));
+    CHECK(!ExitSpot(candidates, hazards).has_value());  // with the room-wide pulse kept, no spot is clear
+    // The line is the runtime's search, ScanYards: a pool just inside it is still one to leave.
+    CHECK_EQ(ScanYards, 150.0f);
+    CHECK_EQ(ExitPools({ { here, ScanYards - 0.5f } }).size(), std::size_t(1));
+    CHECK(ExitPools({ { here, ScanYards } }).empty());
+}
+
+DOJO_TEST(TottStimReadsABlightsPulseByItsWidestRadiusAndNoneAsNoPool)
+{
+    CHECK(PulseReach({ 0.0f, 10.0f, 0.0f }).value_or(0.0f) == 10.0f);
+    CHECK(!PulseReach({}).has_value());            // no such spell
+    CHECK(!PulseReach({ 0.0f, 0.0f }).has_value());  // no radius: never a 0 yd pool
+}
+
 DOJO_TEST(TottStimKillsOnlyABossStillInItsFightWithEveryAuraOn)
 {
     KillMoment moment;
@@ -269,11 +303,33 @@ DOJO_TEST(TottStimKillsOnlyABossStillInItsFightWithEveryAuraOn)
 DOJO_TEST(TottStimKillsOzumatsSappersOnceHeCarriesHisBlight)
 {
     // His Blight comes 2 s after them: the third sapper's death takes it off him only once it is there.
-    CHECK(!SappersDue(false, 0));
-    CHECK(!SappersDue(false, BlightWaitMs - 1));
-    CHECK(SappersDue(true, 0));
-    // Never on him: nothing for their deaths to take off, so they die anyway.
-    CHECK(SappersDue(false, BlightWaitMs));
+    CHECK(SappersDue(false, 0) == SappersCall::Wait);
+    CHECK(SappersDue(false, BlightWaitMs - 1) == SappersCall::Wait);
+    CHECK(SappersDue(true, 0) == SappersCall::Blight);
+    CHECK(SappersDue(true, BlightWaitMs + 1000) == SappersCall::Blight);  // his Blight, whenever it came
+    // Never on him: nothing for their deaths to take off, so they die anyway, and the receipt says it was the wait.
+    CHECK(SappersDue(false, BlightWaitMs) == SappersCall::Fallback);
+    CHECK_EQ(std::string_view(SappersCallName(SappersCall::Wait)), "wait"sv);
+    CHECK_EQ(std::string_view(SappersCallName(SappersCall::Blight)), "blight"sv);
+    CHECK_EQ(std::string_view(SappersCallName(SappersCall::Fallback)), "fallback"sv);
+}
+
+DOJO_TEST(TottStimNeedsTheFixtureInsideUlthoksTrigger)
+{
+    // Outside its box the handler drops the packet unread: a setup fault, no reading for G8.
+    CHECK_EQ(UlthokTriggerFailure(false), "ulthok_trigger_not_entered"sv);
+    CHECK(UlthokTriggerFailure(true).empty());
+}
+
+DOJO_TEST(TottStimSendsAMemberHomeBeforeItsUnbindAndLogout)
+{
+    CHECK(PartyStepOf(false, false, true, true) == PartyStep::Skip);  // not in the world yet
+    CHECK(PartyStepOf(true, true, true, true) == PartyStep::Skip);    // on its way somewhere
+    // Inside map 643 it is never unbound or logged out: home first.
+    CHECK(PartyStepOf(true, false, false, true) == PartyStep::Home);
+    CHECK(PartyStepOf(true, false, false, false) == PartyStep::Home);
+    CHECK(PartyStepOf(true, false, true, true) == PartyStep::UnbindAndLogout);
+    CHECK(PartyStepOf(true, false, true, false) == PartyStep::Logout);
 }
 
 DOJO_TEST(TottStimTellsTheTopFloorByR13sFloorGap)
