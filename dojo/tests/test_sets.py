@@ -364,6 +364,67 @@ class BrcTableTest(unittest.TestCase):
         self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
 
 
+class FakeClient:
+    """The dojo's mysql.Client: answers by the first key its query contains, and keeps each query and schema."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def query(self, sql, database=None):
+        self.asked.append((sql, database))
+        for key, rows in self.answers.items():
+            if key in sql:
+                return rows(sql) if callable(rows) else rows
+        raise AssertionError(sql)
+
+
+class SqlTest(unittest.TestCase):
+    """The runner's two reads of the dojo's own schemas (SELECT only)."""
+
+    layout = SimpleNamespace(server=SimpleNamespace(root_cnf="x"),
+                             schemas=dict(world="dojo_world", characters="dojo_chars", playerbots="dojo_bots"))
+
+    def client(self, answers):
+        fake = FakeClient(answers)
+        patcher = patch.object(sets.mysql, "Client", return_value=fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+    def test_missing_rows_counts_what_the_dojo_world_lacks_of_each_kind(self):
+        load_ids = gates.LoadIds(entries=frozenset({1, 2}), guids=frozenset(range(10, 1210)), spells=frozenset({7}),
+                                 scripts=frozenset({"x"}))
+        fake = self.client({"FROM `creature_template`": [["2"]], "FROM `creature`": lambda sql: [[str(
+            min(500, sql.count(",") + 1) if "`guid`" in sql else 0)]], "FROM `spell_dbc`": [["0"]]})
+        got = sets.missing_rows(self.layout, load_ids)
+        self.assertEqual(got, {"spells": 1})
+        self.assertTrue(all(db == "dojo_world" for _, db in fake.asked))
+        self.assertTrue(all(sql.startswith("SELECT COUNT(*) FROM ") for sql, _ in fake.asked))
+        self.assertEqual(sum(1 for sql, _ in fake.asked if "FROM `creature`" in sql), 3)
+
+    def test_missing_guids_are_counted(self):
+        load_ids = gates.LoadIds(entries=frozenset({1}), guids=frozenset({10, 11, 12}), spells=frozenset({7}),
+                                 scripts=frozenset({"x"}))
+        self.client({"FROM `creature_template`": [["1"]], "FROM `creature`": [["1"]], "FROM `spell_dbc`": [["1"]]})
+        self.assertEqual(sets.missing_rows(self.layout, load_ids), {"guids": 2})
+
+    def test_the_pool_counts_alliance_characters_of_add_class_accounts_by_class(self):
+        fake = self.client({"playerbots_account_type": [["5"], ["6"], ["x7"]],
+                            "FROM characters": [["1", "3"], ["5", "1"], ["10", "4"]]})
+        got = sets.pool_counts(self.layout)
+        self.assertEqual(got, {**{c: 0 for c in sets.CLASSES}, 1: 3, 5: 1})
+        (accounts_sql, accounts_db), (chars_sql, chars_db) = fake.asked
+        self.assertEqual(accounts_db, "dojo_bots")
+        self.assertIn("account_type = 2", accounts_sql)
+        self.assertEqual(chars_db, "dojo_chars")
+        self.assertIn("account IN (5,6)", chars_sql)
+        self.assertIn("race IN (1,3,4,7,11)", chars_sql)
+
+    def test_no_add_class_accounts_is_an_empty_pool(self):
+        fake = self.client({"playerbots_account_type": []})
+        self.assertEqual(sets.pool_counts(self.layout), {c: 0 for c in sets.CLASSES})
+        self.assertEqual(len(fake.asked), 1)
+
 class CliTest(unittest.TestCase):
     @staticmethod
     def parse(*argv):
