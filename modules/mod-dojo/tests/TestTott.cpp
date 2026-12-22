@@ -272,25 +272,74 @@ DOJO_TEST(TottRunMeasuresTheLongestDarkFissureStreak)
     CHECK_EQ(MechOf(run).at("fissure_streak_s_max"), std::string("3"));
 }
 
+// Each Dark Fissure ticks 76085 as its own caster (Ulthok.cpp's spell_ulthok_dark_fissure), so a streak is one
+// fissure's ticks on one player.
+constexpr uint64_t FissureOne = 0xF1550001, FissureTwo = 0xF1550002;
+
 DOJO_TEST(TottRunCountsADarkFissureStreakInSecondsNotHits)
 {
     Run run(TottInstance);
     run.Tick(Calm(), {}, 0);
     run.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000);
-    for (uint64_t t : { 2000, 2400, 3000, 3400 })
-        run.SpellHit(TottPlayer(A), Id::FissureDamage, t);  // two overlapping fissures' clocks: two seconds
+    for (uint64_t t : { 2000, 3000 })
+    {
+        run.SpellHit(TottPlayer(A), Id::FissureDamage, t, FissureOne);  // two overlapping fissures: two seconds
+        run.SpellHit(TottPlayer(A), Id::FissureDamage, t + 400, FissureTwo);
+    }
     for (uint64_t t : { 10000, 11020, 11980 })
-        run.SpellHit(TottPlayer(B), Id::FissureDamage, t);  // one fissure's clock, a little late and early: three
+        run.SpellHit(TottPlayer(B), Id::FissureDamage, t, FissureOne);  // one fissure's clock, late and early: three
+    run.SpellHit(TottPlayer(B), Id::FissureDamage, 11980, FissureOne);  // a tick that hits twice is still one second
     run.Tick(Only(Boss::Ulthok, Enc::Done), {}, 30000);
     CHECK_EQ(MechOf(run).at("fissure_streak_s_max"), std::string("3"));
+}
 
-    Run overlap(TottInstance);
-    overlap.Tick(Calm(), {}, 0);
-    overlap.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000);
-    for (uint64_t t : { 2000, 2400, 3000, 3400 })
-        overlap.SpellHit(TottPlayer(A), Id::FissureDamage, t);
-    overlap.Tick(Only(Boss::Ulthok, Enc::Done), {}, 30000);
-    CHECK_EQ(MechOf(overlap).at("fissure_streak_s_max"), std::string("2"));
+// #688 review r2 N1: whatever the offset between two overlapping fissures' ticks, each second in them counts once.
+DOJO_TEST(TottRunReadsEachDarkFissuresOwnStreak)
+{
+    for (uint64_t offset : { 0, 1, 250, 400, 499, 500, 600, 750, 900, 999 })
+    {
+        Run run(TottInstance);
+        run.Tick(Calm(), {}, 0);
+        run.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000);
+        for (uint64_t t : { 2000, 3000 })
+        {
+            run.SpellHit(TottPlayer(A), Id::FissureDamage, t, FissureOne);
+            run.SpellHit(TottPlayer(A), Id::FissureDamage, t + offset, FissureTwo);
+        }
+        run.Tick(Only(Boss::Ulthok, Enc::Done), {}, 30000);
+        CHECK_MSG(MechOf(run).at("fissure_streak_s_max") == "2", "offset " + std::to_string(offset));
+    }
+
+    Run review(TottInstance);  // the review's case: 2000, 2600, 3000, 3600 is two seconds, not three
+    review.Tick(Calm(), {}, 0);
+    review.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000);
+    review.SpellHit(TottPlayer(A), Id::FissureDamage, 2000, FissureOne);
+    review.SpellHit(TottPlayer(A), Id::FissureDamage, 2600, FissureTwo);
+    review.SpellHit(TottPlayer(A), Id::FissureDamage, 3000, FissureOne);
+    review.SpellHit(TottPlayer(A), Id::FissureDamage, 3600, FissureTwo);
+    review.Tick(Only(Boss::Ulthok, Enc::Done), {}, 30000);
+    CHECK_EQ(MechOf(review).at("fissure_streak_s_max"), std::string("2"));
+
+    Run longer(TottInstance);  // a third second in one fissure is three, the other's ticks beside it or not
+    longer.Tick(Calm(), {}, 0);
+    longer.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000);
+    for (uint64_t t : { 2000, 3000, 4000 })
+        longer.SpellHit(TottPlayer(A), Id::FissureDamage, t, FissureOne);
+    for (uint64_t t : { 2600, 3600 })
+        longer.SpellHit(TottPlayer(A), Id::FissureDamage, t, FissureTwo);
+    longer.Tick(Only(Boss::Ulthok, Enc::Done), {}, 30000);
+    CHECK_EQ(MechOf(longer).at("fissure_streak_s_max"), std::string("3"));
+
+    Run apart(TottInstance);  // two fissures, two players: neither's streak is the other's
+    apart.Tick(Calm(), {}, 0);
+    apart.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000);
+    for (uint64_t t : { 2000, 3000 })
+    {
+        apart.SpellHit(TottPlayer(A), Id::FissureDamage, t, FissureOne);
+        apart.SpellHit(TottPlayer(B), Id::FissureDamage, t + 500, FissureOne);
+    }
+    apart.Tick(Only(Boss::Ulthok, Enc::Done), {}, 30000);
+    CHECK_EQ(MechOf(apart).at("fissure_streak_s_max"), std::string("2"));
 }
 
 DOJO_TEST(TottRunReadsErunakOnTheSecondAfterHisHoldEnds)
