@@ -659,6 +659,25 @@ class SetsTest(unittest.TestCase):
         self.assertIn("did not exit", report["shutdown_error"])
         self.assertIn(("logs", "s1"), self.calls)
 
+    def test_a_run_whose_world_did_not_stop_is_never_a_pass(self):
+        """Codex P2 on #692: the gates are still judged, but the run is not ok while its world may still be running."""
+        def stop(layout, log=print):
+            self.calls.append(("stop",))
+            raise sets.world.WorldError("worldserver did not exit")
+        with patch.object(sets.world, "stop", side_effect=stop):
+            report = self.run_sets()
+        self.assertEqual(len(self.judged), 1)
+        self.assertEqual([g["verdict"] for g in report["gates"]], ["pass"])
+        self.assertFalse(report["stopped"])
+        self.assertIn("did not exit", report["shutdown_error"])
+        self.assertFalse(report["ok"])
+
+    def test_a_run_whose_attempts_could_not_be_settled_is_never_a_pass(self):
+        with patch.object(sets, "_settle", side_effect=OSError("disk gone")):
+            report = self.run_sets()
+        self.assertIn("disk gone", report["settle_error"])
+        self.assertFalse(report["ok"])
+
     # I4: G10 reads S5's xp only from a clear
 
     def test_s5_s_xp_comes_only_from_a_cleared_run(self):
