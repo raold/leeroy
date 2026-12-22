@@ -178,17 +178,32 @@ def set_gate(name: str, runs: list, size: int, kinds: tuple[str, ...], parts_of)
     return gate(name, parts_of(runs))
 
 
-def load(boot: Boot | None, ids: LoadIds, counts: dict[str, int] | None, map_id: int, label: str) -> Gate:
+def load(boot: Boot | tuple[Boot, ...] | None, ids: LoadIds, counts: dict[str, int] | None, map_id: int,
+         label: str) -> Gate:
     """G1: no error or warning line of the boot log names the map, an entry, guid or spell of the dungeon's installed
     rows, or one of its script names. `counts` are the sizes the dry run printed; ids of other sizes were read from the
-    wrong rows, and no counts at all is no data."""
+    wrong rows, and no counts at all is no data. `boot` may be every boot of the sets (brc-dojo-gate 2c, G1 on every
+    boot): an id named in any initialised boot fails, and otherwise any boot that never reached World Initialized is
+    no data, so it never hides behind one that did."""
     sizes = {"entries": len(ids.entries), "guids": len(ids.guids), "spells": len(ids.spells)}
     if not counts or sizes != counts or not ids.scripts:
         return Gate("G1", "no data", f"{label} ids " + " ".join(f"{k}={v}/{(counts or {}).get(k, '?')}"
                                                               for k, v in sizes.items())
                     + f" scripts={len(ids.scripts)}")
-    if boot is None:
+    if boot is None or boot == ():
         return Gate("G1", "no data", "no boot log")
+    if isinstance(boot, Boot):
+        return _load_one(boot, ids, map_id, label)
+    judged = [_load_one(b, ids, map_id, label) for b in boot]
+    for verdict in ("fail", "no data"):
+        bad = [i for i, gate in enumerate(judged, 1) if gate.verdict == verdict]
+        if bad:
+            return Gate("G1", verdict, "; ".join(f"boot {i} of {len(judged)}: {judged[i - 1].detail}" for i in bad))
+    errors = sum(len(b.errors) for b in boot)
+    return Gate("G1", "pass", f"{len(judged)} boots, {errors} error and warning lines, none names a {label} id")
+
+
+def _load_one(boot: Boot, ids: LoadIds, map_id: int, label: str) -> Gate:
     if not any(WORLD_READY.search(line) for line in boot.lines):
         return Gate("G1", "no data", f"the boot log ({len(boot.lines)} lines) never reached World Initialized")
     on_map = map_line(map_id)
