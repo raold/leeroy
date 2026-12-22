@@ -421,6 +421,23 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(verdict("G1", boot=named), "no data")
         self.assertEqual(verdict("G1", boot=brc.Boot(lines=(READY,), errors=())), "pass")
 
+    def test_every_boot_of_the_sets_is_judged(self):
+        """brc-dojo-gate 2c (2026-12-22): G1 on every boot. The sets runner passes each session's boot: a BRC id in
+        any initialised boot fails it, and otherwise one boot that never reached World Initialized is no data, so it
+        never hides behind a boot that did."""
+        clean = brc.Boot(lines=(READY,), errors=())
+        hit = brc.Boot(lines=(READY,), errors=("Creature (Entry: 39665) has wrong faction",))
+        short = brc.Boot(lines=("Using configuration file worldserver.conf",), errors=())
+        self.assertEqual(verdict("G1", boot=(clean, clean, clean)), "pass")
+        self.assertEqual(verdict("G1", boot=(clean,)), verdict("G1", boot=clean))
+        self.assertEqual(verdict("G1", boot=(clean, hit, clean)), "fail")
+        self.assertEqual(verdict("G1", boot=(clean, short)), "no data")
+        self.assertEqual(verdict("G1", boot=(short, hit)), "fail")
+        self.assertEqual(verdict("G1", boot=()), "no data")
+        g = gates(boot=(clean, hit))["G1"]
+        self.assertIn("boot 2", g.detail)
+        self.assertNotIn("wrong faction", g.detail)
+
     def test_the_registered_id_counts_are_required(self):
         short = brc.LoadIds(entries=frozenset(range(39650, 39682)), guids=IDS.guids, spells=IDS.spells,
                             scripts=IDS.scripts)

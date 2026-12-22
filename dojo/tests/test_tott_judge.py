@@ -243,6 +243,17 @@ class NoDataTest(unittest.TestCase):
         boot = tott.Boot(lines=BOOT.lines, errors=("WARN: creature 40590 has no model",))
         self.assertEqual(verdict("G1", boot=boot), "fail")
 
+    def test_g1_judges_every_boot_of_the_sets(self):
+        """G1 on every boot (as brc-dojo-gate 2c): an id hit in any initialised boot fails, and otherwise a boot that
+        never reached World Initialized is no data."""
+        hit = tott.Boot(lines=BOOT.lines, errors=("ERROR: map 643 has no grid",))
+        short = tott.Boot(lines=("Using configuration file worldserver.conf",), errors=())
+        self.assertEqual(verdict("G1", boot=(BOOT, BOOT)), "pass")
+        self.assertEqual(verdict("G1", boot=(BOOT, hit)), "fail")
+        self.assertEqual(verdict("G1", boot=(BOOT, short)), "no data")
+        self.assertEqual(verdict("G1", boot=(short, hit)), "fail")
+        self.assertEqual(verdict("G1", boot=()), "no data")
+
 
 class DeathsAndToughnessTest(unittest.TestCase):
     def test_deaths(self):
