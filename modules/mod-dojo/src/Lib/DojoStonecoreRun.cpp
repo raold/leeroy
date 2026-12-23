@@ -213,7 +213,19 @@ std::optional<std::pair<uint32_t, bool>> FollowerPack::DeathsAndWipe(uint64_t cl
     return std::make_pair(count, std::any_of(wipes.begin(), wipes.end(), inside));
 }
 
-std::string MoveWord(std::string_view action) { return std::string(action); }
+std::string MoveWord(std::string_view action)
+{
+    std::string word;
+    for (char const c : action)
+    {
+        char const lower = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        bool const kept = (lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') || lower == '_';
+        if (word.empty() && !(lower >= 'a' && lower <= 'z'))
+            continue;  // it starts with a letter
+        word += kept ? lower : '_';
+    }
+    return word.empty() ? std::string("unknown") : word;
+}
 
 Boss HazardBoss(Hazard kind)
 {
@@ -250,7 +262,7 @@ std::vector<Reentry> ReentryWatch::Sample(std::vector<MemberSample> const& membe
             State& s = it->second;
             if (!fresh && !s.in && ms >= s.lastIn && ms - s.lastIn <= ReentryMs)
                 out.push_back({ HazardBoss(kind), m.number, m.role, kind, Ms32(ms - s.lastIn),
-                                m.move.empty() ? std::string("unknown") : m.move });
+                                MoveWord(m.move) });
             s.in = true;
             s.lastIn = ms;
         }
