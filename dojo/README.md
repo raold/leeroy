@@ -1728,7 +1728,8 @@ side volleys' spots and the three pulse lines, each kept out by its spell's radi
 degrees from 22 to 30 yd, on ground in her line of sight). Fewer than the 10 triggers fails `stand_triggers_short` and
 no clear landing `no_clear_stand`, both with `stand_triggers`. Each placement is a player's near teleport with its
 answer kept (`NearTo`; the run refuses a core whose `Unit::NearTeleportTo` changed), read once a later tick finds the
-fixture within 1 yd (flat) of it, within 5 s. A refused stand fails `stand_teleport_refused` and one never reached
+fixture within 1 yd (flat) of it, within 5 s. The core moves the fixture as it sends the teleport, so the 5 s bound is
+really on the acknowledgement and the 1 yd check is defence. A refused stand fails `stand_teleport_refused` and one never reached
 `stand_not_reached`; only a reached one writes `stand_triggers`, `stand_offset`, `stand_distance`, `stand_clear`,
 `stand_z` (the landing's floor) and `stand_dz` (its height over her, diagnostic only). Once her pull was seen, a dead
 fixture reads `fixture_died` before anything else, and losing her pull reads `fixture_died` or `mari_wiped`. The

@@ -203,7 +203,8 @@ std::string_view MeleeFailure(uint32_t placements, bool reached);
 
 // A placement, Mari's stand or the trial's melee (#716 review r1 M5). A near teleport is accepted at once and done when
 // it is acknowledged, so the fixture has arrived once a later tick finds it within ArriveYards (flat) of where it was
-// sent, by ArriveWaitMs; after that it never came.
+// sent, by ArriveWaitMs; after that it never came. The core moves the fixture as it sends the teleport, so the bound
+// is really on the acknowledgement; the ArriveYards check is defence (#716 review r2 N1).
 inline constexpr float ArriveYards = 1.0f;
 inline constexpr uint64_t ArriveWaitMs = 5000;
 enum class Arrival : uint8_t
