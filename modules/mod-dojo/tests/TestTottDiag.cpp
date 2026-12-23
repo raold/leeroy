@@ -46,7 +46,8 @@ std::string DiagFormat(nlohmann::json const& c)
             f.at("charmed").get<int>() != 0, f.at("enslaved_hp").get<double>(), f.at("ghursha_hp").get<double>() });
     if (kind == "release")
         return ReleaseLine({ f.at("ms").get<uint64_t>(), f.at("enslaved").get<uint64_t>(),
-            f.at("held_ms").get<uint64_t>(), f.at("hp").get<double>(), f.at("alive").get<int>() != 0,
+            f.at("held_ms").get<uint64_t>(), f.at("hp").get<double>(), f.at("max").get<uint64_t>(),
+            f.at("alive").get<int>() != 0,
             f.at("by").get<uint64_t>(), CharOf(f.at("by_role")), f.at("cut").get<int>() != 0 });
     if (kind == "damage")
         return DamageLine({ f.at("ms").get<uint64_t>(), f.at("enslaved").get<uint64_t>(), f.at("by").get<uint64_t>(),
@@ -175,6 +176,8 @@ DOJO_TEST(TottDiagTallyNamesWhoTookTheHeldMemberToHalf)
     CHECK_EQ(t.CrossedBy(), uint64_t(77));
     t.Hit(4101, 't', 10, 900, 0);       // no maximum health: counted, never a crossing
     CHECK_EQ(t.CrossedBy(), uint64_t(77));
+    t.Hit(4199, 'x', 0, 1000, 1000);    // a zero hit (a full absorb, a no-damage call): no source, no hit
+    t.Hit(4104, 'd', 0, 600, 1000);
     std::vector<Tally::Source> const& all = t.Sources();  // in first-hit order
     CHECK_EQ(all.size(), std::size_t(4));
     if (all.size() == 4)

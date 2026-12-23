@@ -233,6 +233,15 @@ class WorldStartRefusesTest(unittest.TestCase):
             self.assertRegex(str(caught.exception), "Logger.playerbots|LogInGroupOnly|tott-r8-trace")
         self.spawn.assert_not_called()
 
+    def test_preflight_runs_before_the_refusal(self):
+        """Review r2's N5: the refusal sits after preflight, as ruled."""
+        order, real = [], trace.refusal
+        world.preflight.side_effect = lambda *a, **k: order.append("preflight") or {}
+        with patch.object(trace, "refusal", side_effect=lambda layout: order.append("refusal") or real(layout)), \
+                self.assertRaises(LayoutError):
+            world.start(self.layout(*TRACED), log=lambda _: None)
+        self.assertEqual(order, ["preflight", "refusal"])
+
     def test_the_opt_in_and_an_untraced_realm_boot(self):
         with self.assertRaises(Booted):
             world.start(self.layout(*TRACED), log=lambda _: None, trace_ok=True)
@@ -242,8 +251,14 @@ class WorldStartRefusesTest(unittest.TestCase):
     def test_only_the_capture_s_runner_opts_in(self):
         realm = Path(world.__file__).parent
         users = sorted(p.name for p in realm.glob("*.py") if "trace_ok" in p.read_text(encoding="utf-8"))
-        self.assertEqual(users, ["stim.py", "world.py"])
-        self.assertIn("world.start(layout, log=log, trace_ok=d.trace)", (realm / "stim.py").read_text(encoding="utf-8"))
+        self.assertEqual(users, ["offline.py", "stim.py", "world.py"])
+        runner = (realm / "stim.py").read_text(encoding="utf-8")
+        self.assertIn("world.start(layout, log=log, trace_ok=d.trace)", runner)
+        self.assertIn("offline.prepare_fixture(layout, log, trace_ok=d.trace)", runner)  # review r2's N3
+        fixture = (realm / "offline.py").read_text(encoding="utf-8")
+        self.assertEqual(fixture.count("trace_ok"), 2)
+        self.assertIn("def prepare_fixture(layout, log=print, *, trace_ok=False):", fixture)
+        self.assertIn("world.start(layout, log=log, trace_ok=trace_ok)", fixture)
 
     def test_the_raid_acceptance_never_boots_a_traced_realm(self):
         with patch.object(raids.mysql, "verify_identity"), patch.object(raids.mysql, "Client"), \
@@ -255,6 +270,12 @@ class WorldStartRefusesTest(unittest.TestCase):
         checkpoint.return_value.restore.return_value = None
         with patch.object(offline, "FixtureCheckpoint", checkpoint):
             self.refused(lambda: offline.prepare_fixture(self.layout(*TRACED), log=lambda _: None))
+
+    def test_the_offline_fixture_passes_the_capture_s_opt_in_through(self):
+        checkpoint = MagicMock()
+        checkpoint.return_value.restore.return_value = None
+        with patch.object(offline, "FixtureCheckpoint", checkpoint), self.assertRaises(Booted):
+            offline.prepare_fixture(self.layout(*TRACED), log=lambda _: None, trace_ok=True)
 
     def test_the_sota_fixture_never_boots_a_traced_realm(self):
         checkpoint = MagicMock()

@@ -3,8 +3,11 @@ engine tries while Ghur'sha holds a member under Enslave, and reads it by the re
 (.superpowers ghursha-r8-capture-design.md). The registered ToT stimuli and their judge stay byte-identical: a pin
 holds their files."""
 
+import dataclasses
 import hashlib
+import importlib
 import json
+import pkgutil
 import re
 import tempfile
 import unittest
@@ -48,6 +51,7 @@ ROSTER = [f"dojo_tott_r8_roster bot={TANK} name=Dojotank role=t",
           f"dojo_tott_r8_roster bot={ROGUE} name=Dojodpsd role=d"]
 NAMES = {TANK: "Dojotank", HEALER: "Dojohealb", MAGE: "Dojodpsa", ROGUE: "Dojodpsd"}
 ROLES = {TANK: "t", HEALER: "h", MAGE: "d", ROGUE: "d"}
+MAX = 20000  # the held member's maximum health on the release line
 
 
 def sample(ms, enslaved=0, hp=0.0, ctarget=0, victim=0, engaged=1, hostile=1, dead=(), forced=True, reasons=None,
@@ -72,10 +76,10 @@ def sample(ms, enslaved=0, hp=0.0, ctarget=0, victim=0, engaged=1, hostile=1, de
     return out
 
 
-def release(enslaved, held, hp, by=0, by_role="-", cut=0, alive=1):
+def release(enslaved, held, hp, by=0, by_role="-", cut=0, alive=1, max_hp=MAX):
     """The capture's release line: read on the tick it saw the member free, before the hold healed anyone."""
-    return (f"dojo_tott_r8_release ms={10000 + held} enslaved={enslaved} held_ms={held} hp={hp:.2f} alive={alive} "
-            f"by={by} by_role={by_role} cut={cut}")
+    return (f"dojo_tott_r8_release ms={10000 + held} enslaved={enslaved} held_ms={held} hp={hp:.2f} max={max_hp} "
+            f"alive={alive} by={by} by_role={by_role} cut={cut}")
 
 
 def damage(enslaved, by, role, amount, hits=1):
@@ -106,7 +110,8 @@ def flicker(bots, times):
     return out
 
 
-def window(enslaved, hps, between, held=20050, at=None, by=0, by_role="-", cut=0, damages=(), released=True, **kw):
+def window(enslaved, hps, between, held=20050, at=None, by=0, by_role="-", cut=0, damages=(), released=True, alive=1,
+           max_hp=MAX, **kw):
     """A window: one sample per hp, `between` lines after the first, then the capture's release line (held `held` ms,
     the member at `at`, by default its last sampled hp) with its damage lines, then the free sample. By default the
     hold ran its full 20 s."""
@@ -116,7 +121,7 @@ def window(enslaved, hps, between, held=20050, at=None, by=0, by_role="-", cut=0
         if i == 0:
             lines += between
     if released:
-        lines.append(release(enslaved, held, hps[-1] if at is None else at, by, by_role, cut))
+        lines.append(release(enslaved, held, hps[-1] if at is None else at, by, by_role, cut, alive, max_hp))
         lines += list(damages)
     return lines + sample(10000 + 200 * len(hps))
 
@@ -142,6 +147,27 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(d.slugs, tott_stim.DUNGEON.slugs)
         self.assertFalse(tott_stim.DUNGEON.trace)
 
+    def test_a_traced_run_never_carries_a_gate(self):
+        """Review r2's N4: the opt-in rests on the Dungeon's trace; a gate given it would boot traced. stim.run refuses
+        the two together before it reads anything."""
+        gated = dataclasses.replace(tott_diag.DUNGEON, gates=tott_stim.DUNGEON.gates)
+        with patch.object(stim, "leeroy_refusal") as first, self.assertRaises(LayoutError) as caught:
+            stim.run(SimpleNamespace(), gated, log=lambda _: None)
+        self.assertIn("gate", str(caught.exception))
+        first.assert_not_called()
+
+    def test_the_capture_is_the_only_traced_dungeon(self):
+        realm = importlib.import_module("leeroy_dojo.realm")
+        traced = []
+        for info in pkgutil.iter_modules(realm.__path__):
+            module = importlib.import_module(f"leeroy_dojo.realm.{info.name}")
+            traced += [(info.name, name) for name, value in vars(module).items()
+                       if isinstance(value, stim.Dungeon) and value.trace]
+        self.assertEqual(traced, [("tott_diag", "DUNGEON")])
+        written = sorted(p.name for p in Path(realm.__path__[0]).glob("*.py")
+                         if "trace=True" in p.read_text(encoding="utf-8"))
+        self.assertEqual(written, ["tott_diag.py"])
+
 
 class ReadingsTest(unittest.TestCase):
     def reading(self, lines, ends=None):
@@ -160,8 +186,9 @@ class ReadingsTest(unittest.TestCase):
 
     def test_r8_works_when_an_attack_lands_and_the_member_breaks_at_half(self):
         attack = [act(TANK, "tott attack forced target"), act(ROGUE, "tott attack forced target")]
+        hits = [damage(MAGE, ROGUE, "d", 6000, 8), damage(MAGE, TANK, "t", 4100, 6)]
         result = self.reading(window(MAGE, [90.0, 70.0, 49.5], attack, ctarget=MAGE, victim=MAGE, held=8000,
-                                     by=ROGUE, by_role="d"))
+                                     by=ROGUE, by_role="d", damages=hits))
         self.assertEqual(result["reading"], "R8 works")
 
     def test_inconclusive_level_when_r8_holds_its_target_and_the_member_stays_above_half(self):
@@ -217,7 +244,7 @@ class ReadingsTest(unittest.TestCase):
         was 55.40, its release line says 49.80 after 12 s."""
         attack = [act(TANK, tott_diag.ATTACK), act(ROGUE, tott_diag.ATTACK)]
         result = self.reading(window(MAGE, [90.0, 75.0, 60.0, 55.4], attack, ctarget=MAGE, victim=MAGE, held=12000,
-                                     at=49.8, by=ROGUE, by_role="d"))
+                                     at=49.8, by=ROGUE, by_role="d", damages=[damage(MAGE, ROGUE, "d", 10040, 9)]))
         self.assertEqual(result["reading"], "R8 works")
         w, = result["windows"]
         self.assertEqual((w["held_ms"], w["release_hp"], w["full"], w["broke"], w["by"]),
@@ -225,17 +252,71 @@ class ReadingsTest(unittest.TestCase):
 
     def test_a_flicker_that_still_breaks_the_charm_is_not_h1(self):
         result = self.reading(window(MAGE, [96.0, 80.0, 60.0], flicker([TANK, ROGUE], 3), held=9000, at=48.0, by=TANK,
-                                     by_role="t"))
+                                     by_role="t", damages=[damage(MAGE, TANK, "t", 10400, 11)]))
         self.assertEqual(result["reading"], "R8 works")
 
-    def test_a_break_counts_for_r8_only_when_a_non_healer_took_the_member_to_half(self):
-        """I3: under the hold the priest may smite the enslaved member; its break is not R8's."""
+    def test_a_break_counts_for_r8_only_when_non_healers_dealt_half_the_member_s_health(self):
+        """I3 as ruled after review r2: under the hold the priest may smite the enslaved member. A break is R8's only if
+        the tank's and the damage dealers' damage in the window reached half the member's maximum health (the release
+        line's max); the hit that crossed half decides nothing. Otherwise the largest other source names it."""
         attack = [act(TANK, tott_diag.ATTACK)]
-        other = "inconclusive: other damage"
-        for by, role, reading in ((HEALER, "h", "inconclusive: healer"), (987654321, "x", other), (0, "-", other)):
-            with self.subTest(role=role):
-                result = self.reading(window(MAGE, [90.0, 60.0], attack, held=9000, at=50.0, by=by, by_role=role))
+        other, adds = "inconclusive: other damage", 987654321
+        cases = (("exactly half, the healer crossing", [damage(MAGE, TANK, "t", 6000), damage(MAGE, ROGUE, "d", 4000),
+                                                         damage(MAGE, HEALER, "h", 500)], HEALER, "h", "R8 works"),
+                 ("one short of half", [damage(MAGE, TANK, "t", 9999), damage(MAGE, HEALER, "h", 200)], TANK, "t",
+                  "inconclusive: healer"),
+                 ("the adds the largest other", [damage(MAGE, TANK, "t", 3000), damage(MAGE, HEALER, "h", 2000),
+                                                 damage(MAGE, adds, "x", 5100)], adds, "x", other),
+                 ("nobody else", [damage(MAGE, TANK, "t", 3000)], 0, "-", other))
+        for name, hits, by, role, reading in cases:
+            with self.subTest(case=name):
+                result = self.reading(window(MAGE, [90.0, 60.0], attack, held=9000, at=50.0, by=by, by_role=role,
+                                             damages=hits))
                 self.assertEqual(result["windows"][0]["reading"], reading)
+
+    def test_a_priest_s_smites_with_a_rogue_s_crossing_swing_are_not_r8_s_break(self):
+        """Review r2's N1: the priest deals 11,000 and the rogue 400, and the rogue's swing takes the member across half
+        after 12 s. The break is the healer's, never R8's."""
+        attack = [act(TANK, tott_diag.ATTACK), act(ROGUE, tott_diag.ATTACK)]
+        hits = [damage(MAGE, HEALER, "h", 11000, 9), damage(MAGE, ROGUE, "d", 400)]
+        w, = self.reading(window(MAGE, [90.0, 70.0, 55.0], attack, held=12000, at=48.0, by=ROGUE, by_role="d",
+                                 damages=hits, max_hp=22000))["windows"]
+        self.assertEqual(w["reading"], "inconclusive: healer")
+        self.assertEqual((w["max_hp"], w["nonhealer_damage"], w["by_role"]), (22000, 400, "d"))
+
+    def test_a_member_who_died_mid_hold_is_inconclusive_died_and_left_out(self):
+        h1 = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
+        died = window(ROGUE, [99.0, 60.0], flicker([TANK, MAGE], 1), held=6000, at=0.0, alive=0)
+        result = self.reading(h1 + died)
+        self.assertEqual([w["reading"] for w in result["windows"]], ["H1", "inconclusive: died"])
+        self.assertEqual(result["reading"], "H1")
+
+    def test_a_hold_too_short_to_sample_is_inconclusive_unsampled_and_left_out(self):
+        """Review r2's N2: a hold shorter than one 200 ms sample has a release and no window: it is read as its own
+        unsampled window, never an error that wastes the run."""
+        h1 = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
+        short = [release(ROGUE, 150, 100.0), damage(ROGUE, 77, "x", 120)]
+        result = self.reading(h1 + short + sample(11000))
+        self.assertEqual([w["reading"] for w in result["windows"]], ["H1", "inconclusive: unsampled"])
+        self.assertEqual(result["reading"], "H1")
+        self.assertEqual((result["windows"][1]["enslaved"], result["windows"][1]["held_ms"]), (ROGUE, 150))
+        self.assertEqual(result["windows"][1]["damage"], {"77": 120})
+        self.assertEqual(result["unseen_holds"], [])
+
+    def test_the_same_member_held_again_at_once_is_a_new_window(self):
+        n = len(sample(0))
+        first = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))[:-n]  # no free sample before the next hold
+        result = self.reading(first + window(MAGE, [95.0, 89.0, 83.0], flicker([TANK, ROGUE], 3)))
+        self.assertEqual([w["reading"] for w in result["windows"]], ["H1", "H1"])
+
+    def test_an_end_line_with_no_hold_the_capture_saw_is_listed_not_an_error(self):
+        """Review r2's N2: a resisted Enslave still logs mod-leeroy's end line at once. Each whole release pairs with the
+        next end line of its own member within the slack; the end lines left unpaired are listed."""
+        lines = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
+        ends = [f"tott_enslave_end player={TANK} ms=200", f"tott_enslave_end player={MAGE} ms=20050"]
+        result = self.reading(lines, ends)
+        self.assertEqual(result["reading"], "H1")
+        self.assertEqual(result["unseen_holds"], [{"player": TANK, "ms": 200}])
 
     def test_a_window_the_fight_or_the_capture_cut_short_is_left_out(self):
         h1 = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
@@ -256,6 +337,8 @@ class ReadingsTest(unittest.TestCase):
                 self.assertEqual(result["reading"], "error: cross-check")
         ok = self.reading(lines, ["other server lines", f"tott_enslave_end player={MAGE} ms=20700"])
         self.assertEqual(ok["reading"], "H1")
+        wrong = self.reading(lines, [f"tott_enslave_end player={ROGUE} ms=20050"])
+        self.assertEqual(wrong["unseen_holds"], [{"player": ROGUE, "ms": 20050}])
 
     def test_a_window_without_its_release_line_is_an_error(self):
         lines = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3), released=False)
@@ -283,10 +366,10 @@ class ReadingsTest(unittest.TestCase):
         self.assertEqual(w["useless"], {"tott forced target": 1})
 
     def test_the_healer_s_hold_on_the_enslaved_and_the_damage_by_source_are_reported(self):
-        hits = [damage(MAGE, ROGUE, "d", 3000, 4), damage(MAGE, HEALER, "h", 800, 2), damage(MAGE, 77, "x", 0)]
+        hits = [damage(MAGE, ROGUE, "d", 3000, 4), damage(MAGE, HEALER, "h", 800, 2), damage(MAGE, 77, "x", 40)]
         w, = self.reading(window(MAGE, [96.0, 90.0], [], healer_target=MAGE, damages=hits))["windows"]
         self.assertEqual(w["healer_on_enslaved"], 2)
-        self.assertEqual(w["damage"], {"Dojodpsd": 3000, "Dojohealb": 800, "77": 0})
+        self.assertEqual(w["damage"], {"Dojodpsd": 3000, "Dojohealb": 800, "77": 40})
 
 
 class LinesGoldenTest(unittest.TestCase):
@@ -369,8 +452,8 @@ class RunTest(unittest.TestCase):
                                configs=configs(self.root / "configs", values), data=self.root / "data",
                                logs=self.root / "logs", server=SimpleNamespace(root_cnf="x"))
 
-    def prepare(self, layout, log=print):
-        self.calls.append(("checkpoint",))
+    def prepare(self, layout, log=print, trace_ok=False):
+        self.calls.append(("checkpoint", trace_ok))
         return dict(guild=3), "d" * 64
 
     def start(self, layout, log=print, trace_ok=False):
@@ -403,7 +486,7 @@ class RunTest(unittest.TestCase):
         self.assertTrue(report["ok"], report.get("error"))
         self.assertEqual([t.split()[:4] for t in self.native.sent if " start " in t],
                          [["dojo", "tottdiag", "start", "ghursha"]])
-        self.assertEqual(self.calls[0], ("checkpoint",))  # the fixture's saved state comes back before the boot
+        self.assertEqual(self.calls[0], ("checkpoint", True))  # its saved state first; a boot there may opt in too
         self.assertIn(("start", True), self.calls)  # the one runner that opts in to world.start's trace refusal
         self.assertEqual(report["readings"]["reading"], "H1")
         on_disk = json.loads((Path(report["out"]) / "readings.json").read_text(encoding="utf-8"))
@@ -483,7 +566,8 @@ class NativeDiagTest(unittest.TestCase):
         self.assertIn("Cut(since);", watch)
         released, write = self.method("Released"), self.method("WriteRelease")
         self.assertIn("clock.Tick(", released)
-        for word in ("GetHealthPct()", "S::ReleaseLine(", "S::DamageLine(", "tally.CrossedBy()", "tally.Reset()"):
+        for word in ("GetHealthPct()", "GetMaxHealth()", "S::ReleaseLine(", "S::DamageLine(", "tally.CrossedBy()",
+                     "tally.Reset()"):
             self.assertIn(word, write)
         for body in (released, write):
             for word in ("SetHealth", "CastSpell", "ModifyHealth"):

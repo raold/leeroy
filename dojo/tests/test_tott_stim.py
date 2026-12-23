@@ -186,7 +186,7 @@ class RunTest(unittest.TestCase):
             client=patch.object(tott_stim.mysql, "Client"),
             prov=patch.object(tott_stim.raids, "provenance", return_value=dict(revisions={})),
             accounts=patch.object(tott_stim.offline, "_fixture_accounts"),
-            fixture=patch.object(tott_stim.offline, "prepare_fixture", return_value=(dict(guild=3), "d" * 64)),
+            fixture=patch.object(tott_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(tott_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
             presence=patch.object(tott_stim.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(tott_stim.world, "start", side_effect=self.start),
@@ -197,6 +197,10 @@ class RunTest(unittest.TestCase):
             p.start()
         self.addCleanup(patch.stopall)
         stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"))
+
+    def prepare(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
+        return dict(guild=3), "d" * 64
 
     def start(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never opt in to world.start's trace refusal")

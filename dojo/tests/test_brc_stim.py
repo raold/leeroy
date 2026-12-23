@@ -124,7 +124,8 @@ class RunTest(unittest.TestCase):
         self.addCleanup(patch.stopall)
         stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
 
-    def prepare(self, layout, log=print):
+    def prepare(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
         self.calls.append(("prepare", self.running))
         return dict(guild=3, owner=9), "d" * 64
 
