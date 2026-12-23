@@ -1,4 +1,4 @@
-From b43e6077d8570e133eb7a49966008c063b0576c0 Mon Sep 17 00:00:00 2001
+From a6a6153db4d373cb4b37d83b89156cc6eb532d53 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 01:12:41 -0500
 Subject: [PATCH] feat(Dungeon/BRC): Put the tank, the healer and rooted melee
@@ -10,7 +10,7 @@ The tank attacks the chain while rooted and Rom'ogg attacks nobody: he stops his
 
 A rooted melee bot out of melee reach of its chain shoots it with its class's own playerbots actions, the first that runs: Death Coil, Icy Touch, Howling Blast for a death knight; Earth Shock, Flame Shock, Lightning Bolt for a shaman; Judgement of Wisdom, Exorcism, Hammer of Wrath for a paladin; Heroic Throw, then Shoot for a warrior; Shoot for a rogue. A cat druid has nothing clean and shoots nothing. A bot already auto-shooting its chain does not cast Shoot again, since a recast restarts the auto-shot's timer.
 
-Turning to the chain cuts short a damage cast at Rom'ogg, so the next cast lands on the chain; a heal or a buff is never cut, nor a cast at anything else. The engine does not run while a cast is being cast, so a spell listener on the chain's own channel (75441, cast as the chain comes up) asks each bot that turns to the chain to stop such a cast; the attack action itself cuts a channel. The chain multiplier holds the tank's own target pick as well as the damage dealers' while the bot has a chain to kill.
+Turning to the chain cuts short a damage cast at Rom'ogg, so the next cast lands on the chain; a heal or a buff is never cut, nor a cast at anything else. The engine does not run while a cast is being cast, so a spell listener on the chain's own channel (75441, cast as the chain comes up) asks each bot the chain rule already sends to the chain to stop such a cast. Nobody is rooted yet at that moment, so those are the damage dealers; the tank and the healer finish theirs. A bot takes the request after the near teleport's pause, so only a cast still running then is cut. The attack action itself cuts a channel. The chain multiplier holds the tank's own target pick as well as the damage dealers' while the bot has a chain to kill.
 
 The boosts and trinkets wait while Rom'ogg is engaged and no chain is up near him, so each lands in a chain's window, the same one for every bot: use trinket, Bloodlust, Heroism, Elemental Mastery, Feral Spirit, Fire Elemental Totem, Icy Veins, Arcane Power, Combustion, Presence of Mind, Mirror Image, Rapid Fire, Bestial Wrath, Readiness, Berserk, Force of Nature, Starfall, Death Wish, Recklessness, Adrenaline Rush, Avenging Wrath, Summon Gargoyle, Empower Rune Weapon, Hysteria, Metamorphosis and Power Infusion. Killing Spree, Bladestorm, Army of the Dead, Evocation and the warlocks' lasting pets are left out. The pure rules live in BRCRules.h.
 ---

@@ -185,14 +185,13 @@ int main()
     check(built.count("icy veins") && built.at("icy veins") == std::vector<std::string>{ "icy veins" } &&
               built.count("death wish") && built.at("death wish") == std::vector<std::string>{ "death wish" },
           "the built names are read, a constructor's and a macro's");
-    std::size_t resolved = 0;
+    // Name by name: a held boost no action context builds, or one built under another name, fails here.
     for (char const* name : BrcRules::ChainBurstNames())
-        for (std::string const& actual : built.count(name) ? built.at(name) : std::vector<std::string>{})
-        {
+    {
+        check(built.count(name) && !built.at(name).empty(), std::string("no action is built for \"") + name + "\"");
+        for (std::string const& actual : built.at(name))
             check(actual == name, std::string("the action built for \"") + name + "\" is named \"" + actual + "\"");
-            ++resolved;
-        }
-    check(resolved >= held, "every held boost resolves to an action");
+    }
 
     // The strategy's triggers and actions are in the dungeon's contexts, and each action carries its key.
     fs::path const brc = ai / "Dungeon" / "BRC";
