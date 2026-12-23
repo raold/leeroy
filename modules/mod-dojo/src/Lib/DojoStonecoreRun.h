@@ -59,6 +59,12 @@ public:
     std::optional<uint64_t> Moved(Intro which) const;
     // intro_order_ok: unset until Slabhide's intro moved, then whether Corborus's moved before it.
     std::optional<bool> OrderOk() const;
+
+private:
+    bool baseline = false;
+    uint32_t last = 0;
+    std::array<std::optional<uint64_t>, 2> moved{};
+    std::array<bool, 2> attackable{};
 };
 
 // C1's gone lines (PM, #733): each of the 14's first remove from the world, ms from Corborus's intro moved. One before
@@ -72,6 +78,12 @@ public:
     std::optional<std::string> Removed(uint32_t entry, uint32_t guid, uint64_t ms);
     void Sample(std::set<uint32_t> const& present, uint64_t ms, bool closing = false);  // the 14's guids in the world
     std::optional<bool> Gone10s() const;
+
+private:
+    std::optional<uint64_t> moved;
+    std::set<uint32_t> seen;
+    std::vector<std::tuple<uint32_t, uint32_t, uint64_t>> waiting;  // entry, guid, ms
+    std::optional<bool> gone10s;
 };
 
 // C3's door lines (PM, #733): each change of a wall, with Slabhide's pull as the boss-state hook sees it (0 before her
@@ -86,6 +98,23 @@ public:
     std::optional<std::string> Changed(uint32_t entry, uint32_t guid, bool closed, uint64_t ms);
     std::optional<uint64_t> ClosedMs(uint64_t closeMs) const;     // walls_closed_ms
     std::optional<uint64_t> OpenAfterMs(uint64_t closeMs) const;  // walls_open_after_ms
+
+private:
+    struct Change
+    {
+        uint32_t pull = 0;
+        bool closed = false;
+        uint64_t ms = 0;
+    };
+    // The wall's first change in the kill pull of that state, at or after the given time.
+    std::optional<uint64_t> First(uint32_t guid, bool closed, uint64_t from) const;
+
+    uint32_t pull = 0;
+    uint64_t engaged = 0;
+    std::optional<uint32_t> killPull;
+    uint64_t killEngaged = 0;
+    uint64_t done = 0;
+    std::map<uint32_t, std::vector<Change>> changes;
 };
 
 // R6's longest Gravity Well streak on one player in a pull: the larger of one well's ticks in a row (a tick that hits
@@ -96,6 +125,16 @@ class WellStreak
 public:
     void Hit(uint64_t player, uint64_t well, uint64_t ms);
     uint32_t Max() const;
+
+private:
+    struct Ticks
+    {
+        uint64_t last = 0;
+        uint32_t count = 0;
+    };
+    std::map<std::pair<uint64_t, uint64_t>, Ticks> wells;      // a player in one well
+    std::map<uint64_t, std::pair<uint64_t, uint64_t>> chains;  // a player's hits, any well: first, last
+    uint32_t max = 0;
 };
 
 // C4's pack pull (P3): from the first pack member engaged to the last one dead, or the run's close while any engaged
@@ -110,6 +149,15 @@ public:
     void Up(uint64_t player);
     uint32_t EngagedCount() const;
     std::optional<std::pair<uint32_t, bool>> DeathsAndWipe(uint64_t closeMs) const;  // fol_deaths, fol_wipe
+
+private:
+    std::set<uint64_t> engaged;
+    std::set<uint64_t> dead;
+    std::optional<uint64_t> first;
+    uint64_t lastDeath = 0;
+    std::set<uint64_t> down;
+    std::vector<uint64_t> deaths;  // each party death's time
+    std::vector<uint64_t> wipes;   // each time the fifth went down
 };
 
 // M4's re-entry watch (P2): from 200 ms samples, a member back inside a hazard (the observer's own, from the world)
@@ -131,6 +179,14 @@ class ReentryWatch
 {
 public:
     std::vector<Reentry> Sample(std::vector<MemberSample> const& members, uint64_t ms);
+
+private:
+    struct State
+    {
+        bool in = false;
+        uint64_t lastIn = 0;
+    };
+    std::map<std::tuple<uint32_t, Hazard, uint64_t>, State> states;  // member, hazard kind, hazard id
 };
 }  // namespace Dojo::Stonecore
 

@@ -4,12 +4,14 @@ every stimulus's, with R11's step line. The open line starts a run's span and th
 instance, which the sets runner pairs with the dc record and the judge does not read."""
 
 import json
+import re
 import unittest
 from pathlib import Path
 
 from leeroy_dojo.realm import gates, stonecore
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "sc_lines.jsonl"
+RUN_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreRun.h"
 TAGS = {"open": (stonecore.OPEN_TAG, stonecore.OPEN), "fight": (stonecore.FIGHT_TAG, stonecore.FIGHT),
         "intro": (stonecore.INTRO_TAG, stonecore.INTRO), "gone": (stonecore.GONE_TAG, stonecore.GONE),
         "door": (stonecore.DOOR_TAG, stonecore.DOOR),
@@ -89,6 +91,20 @@ class StonecoreLinesGoldenTest(unittest.TestCase):
         for case in (c for c in load_cases() if c["kind"] == "mech"):
             raw, = gates.raw([case["line"]], stonecore.MECH_TAG)
             self.assertEqual(list(raw), ["instance", *stonecore.MECH])
+
+
+class RunIdsTest(unittest.TestCase):
+    """The observer's run writes C1's gone lines for the judge's 14 and C3's door lines for its two walls: the C++
+    lists (DojoStonecoreRun.h) are the judge's own."""
+
+    def test_the_gone_members_and_the_walls_are_the_judge_s(self):
+        text = RUN_H.read_bytes().decode("utf-8")
+        members = re.search(r"GoneMembers = \{ \{(.*?)\} \};", text, re.S).group(1)
+        self.assertEqual({int(g): int(e) for g, e in re.findall(r"\{ (\d+), (\d+) \}", members)},
+                         stonecore.GONE_EXPECTED)
+        walls = re.search(r"WallGuids = \{ ([\d, ]+) \};", text).group(1)
+        entry = re.search(r"WallEntry = (\d+);", text).group(1)
+        self.assertEqual({int(g): int(entry) for g in walls.split(",")}, stonecore.WALLS_EXPECTED)
 
 
 if __name__ == "__main__":
