@@ -19,17 +19,31 @@
 //                  Playerbots.log. Ends at his death or reset, three closed Enslave windows, or 120 s.
 // Then everyone goes home to map 0 unbound from map 643, the fixture stops being a GM there, the four log out, and
 // the fixture logs in once more to prove his PlayerbotMgr went with his logout and his GM flag with the fight.
+//
+// Naz'jar's case (`start nazjar`; .superpowers nazjar-capture-design.md, corrected before any data) puts the same four
+// 25 yd from her spawn along its facing, outside her aggro at level 80, and records her fight with no hold:
+//   nz_pull        forced on the tank after 3 s unless she engaged first (the pull line says which, with the nearest
+//                  bot's distance); when she is first seen engaged, every bot's health and power set full, once;
+//   watch_nz       every tick, first the events (her adds' deaths, then her shield's lines from what the aura hooks
+//                  left, each down line with the core's removal mode and the adds alive after this tick's deaths, Shock
+//                  Blast's lines from the spell hooks with each kick paired with its kicker, then the party's deaths),
+//                  and every 200 ms the sampler: her line, one per member, one per living add of hers, one per bot.
+//                  Ends at her death, the wipe, her reset or 420 s. The hooks are inert outside this watch's instance.
+// The ruled re-run (`start nazjar <token> held`) holds the party whole, as Ghur'sha's case does, until her second
+// shield ends. Each case opens with its own line before its roster, so the cases of one boot share Playerbots.log.
 
 #include "DojoHuman.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
 #include "DojoTott.h"
+#include "DojoTottNazjar.h"
 #include "DojoTottR8.h"
 #include "DojoTottStim.h"
 #include "TOTTTriggers.h"
 #include "ThroneOfTheTides.h"
 #include "AccountMgr.h"
 #include "AiObjectContext.h"
+#include "AllSpellScript.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
@@ -49,11 +63,17 @@
 #include "PlayerbotMgr.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
+#include "SpellAuras.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
+#include "TemporarySummon.h"
 #include "UnitScript.h"
 #include "WorldScript.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -72,6 +92,9 @@ namespace L = Leeroy::Tott;
 constexpr char const* FixtureName = "Dojomaster";
 constexpr uint32 FixtureLevel = 80;
 constexpr uint32 TrialMs = 300000;      // the capture, cleanup aside: logins, entry, the pull and 120 s of watch
+constexpr uint32 NazjarTrialMs = 600000;  // Naz'jar's case, cleanup aside: logins, entry, the pull and 420 s of watch
+constexpr float NazjarYards = 25.0f;      // the four from her spawn along its facing: her aggro at 80 is about 22 yd
+constexpr float AddYards = 60.0f;         // her room, where her adds come through the windows
 constexpr uint32 EnterMs = 30000;       // the far teleport into map 643
 constexpr uint32 PartyMs = 30000;       // the four logged in, and later teleported in
 constexpr uint32 ForceAfterMs = 3000;   // a pull nobody answered by proximity is forced on the tank
@@ -102,8 +125,21 @@ std::vector<SpawnRef> const& ErunakSpawns()
     return spawns;
 }
 
-// Why the world cannot hold the capture: map 643's instance script, its entrance and Erunak's one spawn.
-std::string DataRefusal()
+// Naz'jar's spawns in map 643, read once the same way.
+std::vector<SpawnRef> const& NazjarSpawns()
+{
+    static std::vector<SpawnRef> const spawns = [] {
+        std::vector<SpawnRef> found;
+        for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+            if (data.mapid == L::MapId && data.id == L::BOSS_LADY_NAZJAR)
+                found.emplace_back(spawnId, &data);
+        return found;
+    }();
+    return spawns;
+}
+
+// Why the world cannot hold the case: map 643's instance script, its entrance and the case's boss's one spawn.
+std::string DataRefusal(S::Case kind)
 {
     InstanceTemplate const* instance = sObjectMgr->GetInstanceTemplate(L::MapId);
     if (!instance || !instance->ScriptId || sObjectMgr->GetScriptName(instance->ScriptId) != L::ScriptName ||
@@ -112,7 +148,7 @@ std::string DataRefusal()
     AreaTriggerTeleport const* entrance = sObjectMgr->GetAreaTriggerTeleport(EntranceTrigger);
     if (!entrance || entrance->target_mapId != L::MapId)
         return "tott_entrance_missing";
-    if (ErunakSpawns().size() != 1)
+    if (kind == S::Case::Nazjar ? NazjarSpawns().size() != 1 : ErunakSpawns().size() != 1)
         return "tott_spawns_missing";
     return {};
 }
@@ -131,6 +167,52 @@ Creature* ErunakIn(Map* map)
         return c;
     map->LoadGrid(spawn.second->posX, spawn.second->posY);
     return Spawned(map, spawn.first);
+}
+
+// Naz'jar in this instance, her grid loaded first if it is not there yet.
+Creature* NazjarIn(Map* map)
+{
+    SpawnRef const& spawn = NazjarSpawns().front();
+    if (Creature* c = Spawned(map, spawn.first))
+        return c;
+    map->LoadGrid(spawn.second->posX, spawn.second->posY);
+    return Spawned(map, spawn.first);
+}
+
+// Her fight: her AI's engagement holds through each shield (passive, at the centre) and ends at her evade.
+bool NazjarInFight(Creature* nazjar)
+{
+    return nazjar && nazjar->IsAlive() && !nazjar->IsInEvadeMode() && nazjar->IsEngaged();
+}
+
+// Her adds, living or not (a corpse stays 4 s): the Honor Guard and Tempest Witches she summoned.
+std::vector<Creature*> HerAdds(Creature* nazjar)
+{
+    std::vector<Creature*> out;
+    for (uint32 entry : { uint32(L::NPC_NAZJAR_HONOR_GUARD), uint32(L::NPC_NAZJAR_TEMPEST_WITCH) })
+    {
+        std::list<Creature*> found;
+        nazjar->GetCreatureListWithEntryInGrid(found, entry, AddYards);
+        for (Creature* c : found)
+            if (TempSummon const* summon = c->ToTempSummon(); summon && summon->GetSummonerGUID() == nazjar->GetGUID())
+                out.push_back(c);
+    }
+    return out;
+}
+
+// The core's AuraRemoveMode, by the name the shield_down line carries.
+char const* ModeName(AuraRemoveMode mode)
+{
+    switch (mode)
+    {
+        case AURA_REMOVE_NONE: return "none";
+        case AURA_REMOVE_BY_DEFAULT: return "default";
+        case AURA_REMOVE_BY_CANCEL: return "cancel";
+        case AURA_REMOVE_BY_ENEMY_SPELL: return "enemy_spell";
+        case AURA_REMOVE_BY_EXPIRE: return "expire";
+        case AURA_REMOVE_BY_DEATH: return "death";
+    }
+    return "none";
 }
 
 Creature* GhurshaIn(Map* map)
@@ -167,6 +249,21 @@ struct Trial
     S::EnslaveClock clock;
     S::Tally tally;
     std::mutex tallyMutex;  // the damage hook runs in map updates; kept whole if they ever run on worker threads
+    // Naz'jar's case: her shields, her adds and the party's deaths, read each tick, and what her hooks leave for it.
+    struct ShieldEvent
+    {
+        uint64 ms;
+        bool applied;
+        AuraRemoveMode mode;
+    };
+    uint32 pulledAt = 0;
+    S::ShieldClock shields;
+    S::AddWatch adds;
+    S::Deaths deaths;
+    std::vector<ShieldEvent> nzShield;
+    std::vector<std::string> nzLines;
+    S::KickPairing kicks;
+    std::mutex nzMutex;  // her hooks run in map updates; kept whole if they ever run on worker threads
 
     Player* Human() const { return Dojo::HumanFixture(start.token); }
     bool IsParty(ObjectGuid guid) const { return std::find(party.begin(), party.end(), guid) != party.end(); }
@@ -200,7 +297,7 @@ struct Trial
             return parsed.refusal;
         if (Dojo::State().plan.state != Dojo::RuntimeState::Armed || Dojo::State().manifest)
             return "fixture_not_armed";
-        if (std::string why = DataRefusal(); !why.empty())
+        if (std::string why = DataRefusal(parsed.start->kind); !why.empty())
             return why;
         // The capture is the engine's trace: without it there is nothing to read.
         if (!sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG) || sPlayerbotAIConfig.LogInGroupOnly)
@@ -237,6 +334,16 @@ struct Trial
             std::lock_guard<std::mutex> lock(tallyMutex);
             tally.Reset();
         }
+        pulledAt = 0;
+        shields = S::ShieldClock();
+        adds = S::AddWatch();
+        deaths = S::Deaths();
+        {
+            std::lock_guard<std::mutex> lock(nzMutex);
+            nzShield.clear();
+            nzLines.clear();
+            kicks = S::KickPairing();
+        }
         party = members;
         partyGroup.Clear();
         partyRefused = false;
@@ -257,7 +364,7 @@ struct Trial
         if (state == "home") { Home(); return; }
         if (state == "logout") { Logout(); return; }
         if (state == "relogin") { Relogin(); return; }
-        if (elapsed > TrialMs) { Fail("tott_deadline"); return; }
+        if (elapsed > (start.kind == S::Case::Nazjar ? NazjarTrialMs : TrialMs)) { Fail("tott_deadline"); return; }
         if (state == "login") { Login(); return; }
         Player* player = Human();
         if (!player) { Fail("tott_body_changed"); return; }
@@ -273,6 +380,8 @@ struct Trial
         else if (state == "pull") Pull(player, map);
         else if (state == "let_go") LetGo(map);
         else if (state == "watch") Watch(map);
+        else if (state == "nz_pull") PullNazjar(map);
+        else if (state == "watch_nz") WatchNazjar(map);
     }
 
     bool PartyReady() const
@@ -350,8 +459,10 @@ struct Trial
     // and out of every attack, and changes no faction, visibility or security.
     void Party(Player* player)
     {
-        Creature* erunak = ErunakIn(player->GetMap());
-        if (!erunak || !erunak->IsAlive()) { Fail("erunak_missing"); return; }
+        LOG_INFO("playerbots", "{}", S::CaseLine(start.kind, start.held));
+        bool const nazjarCase = start.kind == S::Case::Nazjar;
+        Creature* boss = nazjarCase ? NazjarIn(player->GetMap()) : ErunakIn(player->GetMap());
+        if (!boss || !boss->IsAlive()) { Fail(nazjarCase ? "nazjar_missing" : "erunak_missing"); return; }
         auto* group = new Group();
         if (!group->Create(player)) { delete group; Fail("party_group_creation"); return; }
         sGroupMgr->AddGroup(group);
@@ -370,8 +481,9 @@ struct Trial
         player->SetGameMaster(true);
         facts["fixture_gm"] = player->IsGameMaster();
         float x, y, z;
-        erunak->GetNearPoint(player, x, y, z, player->GetCombatReach(), PartyYards, erunak->GetOrientation());
-        player->NearTeleportTo(x, y, z, erunak->GetAngle(x, y) + Pi);
+        boss->GetNearPoint(player, x, y, z, player->GetCombatReach(), nazjarCase ? NazjarYards : PartyYards,
+            boss->GetOrientation());
+        player->NearTeleportTo(x, y, z, boss->GetAngle(x, y) + Pi);
         Phase("bring");
     }
 
@@ -400,7 +512,7 @@ struct Trial
             }
             if (bot->GetInstanceId() != instance) { Fail("party_instance_split"); return; }
         }
-        if (in) { Phase("pull"); return; }
+        if (in) { Phase(start.kind == S::Case::Nazjar ? "nz_pull" : "pull"); return; }
         if (phaseMs >= PartyMs)
             Fail("party_entry_timeout");
     }
@@ -587,6 +699,245 @@ struct Trial
         }
     }
 
+    // Naz'jar pulled: by a bot that walked into her reach, else forced on the tank after 3 s. When she is first seen
+    // engaged, every bot's health and power set full once, directly (no spell, heal or threat), and the watch's clock
+    // starts. Only the ruled re-run holds.
+    void PullNazjar(Map* map)
+    {
+        if (S::NazjarHolds(start.held, 0))
+            Hold(map);
+        Creature* nazjar = NazjarIn(map);
+        Player* tank = Member(0);
+        if (!nazjar || !nazjar->IsAlive()) { Fail("nazjar_missing"); return; }
+        if (!tank) { Fail("tank_missing"); return; }
+        if (!nazjar->IsEngaged())
+        {
+            if (!forced && phaseMs >= ForceAfterMs)
+            {
+                forced = true;
+                facts["forced_nazjar_pull"] = true;
+                if (nazjar->IsAIEnabled)
+                    nazjar->AI()->AttackStart(tank);
+            }
+            if (phaseMs >= EngageWaitMs)
+                Fail("nazjar_no_pull");
+            return;
+        }
+        float nearest = -1.0f;
+        for (std::size_t i = 0; i < party.size(); ++i)
+        {
+            Player* bot = Member(i);
+            if (!bot || bot->GetMap() != map || !bot->IsAlive())
+                continue;
+            bot->SetHealth(bot->GetMaxHealth());
+            bot->SetPower(bot->getPowerType(), bot->GetMaxPower(bot->getPowerType()));
+            float const yards = bot->GetExactDist(nazjar);
+            if (nearest < 0.0f || yards < nearest)
+                nearest = yards;
+        }
+        pulledAt = elapsed;
+        LOG_INFO("playerbots", "{}", S::PullLine(0, !forced, nearest));
+        facts["pulled_early"] = !forced;
+        Phase("watch_nz");
+    }
+
+    // Naz'jar's watch, every tick: the events first, then the re-run's hold (only until her second shield ends), then
+    // every 200 ms the sampler. Ends at her death, the wipe, her reset or 420 s from the pull.
+    void WatchNazjar(Map* map)
+    {
+        uint64 const since = NowMs();
+        Creature* nazjar = NazjarIn(map);
+        if (!nazjar) { Fail("nazjar_missing"); return; }
+        Events(map, nazjar, since);
+        if (S::NazjarHolds(start.held, shields.Done()))
+            Hold(map);
+        if (!lastSampleMs || since >= *lastSampleMs + S::SampleMs)
+        {
+            SampleNazjar(map, nazjar, since);
+            lastSampleMs = since;
+        }
+        bool wiped = true;
+        for (std::size_t i = 0; i < party.size(); ++i)
+        {
+            Player* bot = Member(i);
+            if (!bot) { Fail("party_member_lost"); return; }
+            wiped = wiped && !bot->IsAlive();
+        }
+        S::Ending const ending = S::NazjarEndOf(!nazjar->IsAlive(), NazjarInFight(nazjar), wiped, since);
+        if (ending == S::Ending::None)
+            return;
+        LOG_INFO("playerbots", "{}", S::EndLine(since, ending));
+        facts["ending"] = S::EndingName(ending);
+        facts["shields_raised"] = shields.Raised();
+        facts["shields_done"] = shields.Done();
+        facts["shield_up_at_end"] = shields.Up();
+        facts["samples"] = samples;
+        facts["watch_ms"] = since;
+        Phase("cleanup");
+    }
+
+    // The events, each tick before anything else: a kick nobody named by now, her adds' deaths, her shield's lines from
+    // what the aura hooks left (adds_alive counted after this tick's deaths), the spell hooks' lines, then the party's
+    // deaths with her health.
+    void Events(Map* /*map*/, Creature* nazjar, uint64 since)
+    {
+        std::vector<ShieldEvent> shieldEvents;
+        std::vector<std::string> lines;
+        {
+            std::lock_guard<std::mutex> lock(nzMutex);
+            if (std::optional<S::KickPairing::Kick> const unnamed = kicks.Flush(since))
+                nzLines.push_back(S::ShockLine(S::Shock::Kicked, unnamed->ms, unnamed->by));
+            shieldEvents.swap(nzShield);
+            lines.swap(nzLines);
+        }
+        std::vector<S::AddWatch::Seen> seen;
+        for (Creature* add : HerAdds(nazjar))
+            seen.push_back(S::AddWatch::Seen{ RawOf(add), add->GetEntry(), add->IsAlive() });
+        for (S::AddWatch::Died const& died : adds.Tick(seen))
+            LOG_INFO("playerbots", "{}", S::AddDiedLine(since, died.add, died.entry, shields.Raised(),
+                since >= shields.LastUpMs() ? since - shields.LastUpMs() : 0));
+        for (ShieldEvent const& e : shieldEvents)
+        {
+            if (e.applied)
+            {
+                if (std::optional<uint32> const shield = shields.Applied(e.ms))
+                    LOG_INFO("playerbots", "{}", S::ShieldUpLine(e.ms, *shield));
+            }
+            else if (std::optional<S::ShieldClock::Drop> const drop = shields.Removed(e.ms))
+                LOG_INFO("playerbots", "{}", S::ShieldDownLine(e.ms, drop->shield, adds.Alive(), drop->heldMs,
+                    ModeName(e.mode)));
+        }
+        for (std::string const& line : lines)
+            LOG_INFO("playerbots", "{}", line);
+        for (std::size_t i = 0; i < party.size(); ++i)
+            if (Player* bot = Member(i); bot && deaths.Tick(RawOf(bot), bot->IsAlive()))
+                LOG_INFO("playerbots", "{}", S::DeathLine(since, RawOf(bot), double(nazjar->GetHealthPct())));
+    }
+
+    // Her line, one per member, one per add of hers still alive and one per bot (#728's, with TottEngaged on her),
+    // through the playerbots logger in order with the engine's trace. Every value is a read.
+    void SampleNazjar(Map* map, Creature* nazjar, uint64 ms)
+    {
+        Spell const* casting = nazjar->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        LOG_INFO("playerbots", "{}", S::BossLine({ ms, double(nazjar->GetHealthPct()),
+            nazjar->HasAura(T::Id::WaterspoutShield), casting ? casting->GetSpellInfo()->Id : 0u }));
+        ++samples;
+        std::vector<std::pair<Player*, Unit*>> bots;  // each bot in her map, with its "current target"
+        for (std::size_t i = 0; i < party.size(); ++i)
+        {
+            Player* bot = Member(i);
+            if (!bot || bot->GetMap() != map)
+                continue;
+            Unit* current = GET_PLAYERBOT_AI(bot)->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+            bots.emplace_back(bot, current);
+            Powers const power = bot->getPowerType();
+            LOG_INFO("playerbots", "{}", S::MemberLine({ ms, RawOf(bot),
+                S::RoleOf(PlayerbotAI::IsTank(bot), PlayerbotAI::IsHeal(bot)), double(bot->GetHealthPct()),
+                double(bot->GetPowerPct(power)), bot->IsAlive() }));
+        }
+        for (Creature* add : HerAdds(nazjar))
+        {
+            if (!add->IsAlive())
+                continue;
+            uint32 on = 0;
+            for (auto const& [bot, current] : bots)
+                if (bot->IsAlive() && !PlayerbotAI::IsHeal(bot) && current == add)
+                    ++on;
+            LOG_INFO("playerbots", "{}", S::AddLine({ ms, RawOf(add), add->GetEntry(), double(add->GetHealthPct()),
+                RawOf(add->GetVictim()), on }));
+        }
+        for (auto const& [bot, current] : bots)
+        {
+            PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+            S::BotSample s{};
+            s.ms = ms;
+            s.bot = RawOf(bot);
+            s.role = S::RoleOf(PlayerbotAI::IsTank(bot), PlayerbotAI::IsHeal(bot));
+            s.alive = bot->IsAlive();
+            s.engine = S::EngineOf(uint8(ai->GetState()));
+            s.ctarget = RawOf(current);
+            s.victim = RawOf(bot->GetVictim());
+            s.forced = RawOf(TottForcedTarget(bot));
+            s.engaged = TottEngaged(bot, T::Id::Nazjar) != nullptr;
+            // R8's checks on the member Ghur'sha holds: no such member in her fight.
+            s.hostile = s.range = s.los = s.sel = false;
+            LOG_INFO("playerbots", "{}", S::BotLine(s));
+        }
+    }
+
+    uint64 NowMs() const { return uint64(elapsed - pulledAt); }
+
+    // Her hooks' gate: an active capture, in Naz'jar's case, while it watches her fight, then the unit in its own
+    // instance. Every Naz'jar hook returns on it first.
+    bool Hears(Unit const* unit) const
+    {
+        return S::Listens(active, start.kind == S::Case::Nazjar, state == "watch_nz") && unit &&
+            unit->GetMapId() == L::MapId && unit->GetInstanceId() == instance;
+    }
+
+    void Line(std::string line)
+    {
+        std::lock_guard<std::mutex> lock(nzMutex);
+        nzLines.push_back(std::move(line));
+    }
+
+    // Her shield's aura applied (a refresh is not a new one: ShieldClock) or removed, with the core's removal mode.
+    void OnShield(Unit* unit, uint32 spellId, bool applied, AuraRemoveMode mode)
+    {
+        if (spellId != T::Id::WaterspoutShield || !unit->IsCreature() || unit->GetEntry() != T::Id::Nazjar)
+            return;
+        std::lock_guard<std::mutex> lock(nzMutex);
+        nzShield.push_back(ShieldEvent{ NowMs(), applied, mode });
+    }
+
+    // Her Shock Blast begun: its victim, as the spell targets it.
+    void OnShockPrepare(Spell* spell, Unit* caster, SpellInfo const* info)
+    {
+        if (!spell || !info || info->Id != T::Id::ShockBlast || !caster->IsCreature() ||
+            caster->GetEntry() != T::Id::Nazjar)
+            return;
+        Line(S::ShockLine(S::Shock::Cast, NowMs(), spell->m_targets.GetUnitTargetGUID().GetRawValue()));
+    }
+
+    // Her Shock Blast done (its victim); or a party member's interrupt, or its pet's, landed on her: the kicker, paired
+    // with the cast it cut in the same tick (an instant kick's cast hook comes after her cast's cancel).
+    void OnShockCast(Spell* spell, Unit* caster, SpellInfo const* info)
+    {
+        if (!spell || !info)
+            return;
+        if (caster->IsCreature() && caster->GetEntry() == T::Id::Nazjar)
+        {
+            if (info->Id == T::Id::ShockBlast)
+                Line(S::ShockLine(S::Shock::Done, NowMs(), spell->m_targets.GetUnitTargetGUID().GetRawValue()));
+            return;
+        }
+        Player* owner = caster->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!owner || !IsParty(owner->GetGUID()) || !info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST))
+            return;
+        bool landed = false;
+        for (TargetInfo const& target : *spell->GetUniqueTargetInfo())
+            if (target.missCondition == SPELL_MISS_NONE && target.targetGUID.IsCreature() &&
+                target.targetGUID.GetEntry() == T::Id::Nazjar)
+                landed = true;
+        if (!landed)
+            return;
+        std::lock_guard<std::mutex> lock(nzMutex);
+        if (std::optional<S::KickPairing::Kick> const kick = kicks.Interrupter(RawOf(owner), NowMs()))
+            nzLines.push_back(S::ShockLine(S::Shock::Kicked, kick->ms, kick->by));
+    }
+
+    // Her Shock Blast cut with its school locked: a kick (an interrupt locks the school before it cancels the cast,
+    // Spell::EffectInterruptCast), never her own shield's interruption, an evade or a death.
+    void OnShockCancel(Unit* caster, SpellInfo const* info)
+    {
+        if (!info || info->Id != T::Id::ShockBlast || !caster->IsCreature() || caster->GetEntry() != T::Id::Nazjar ||
+            !caster->GetSpellHistory()->IsSchoolLocked(info->GetSchoolMask()))
+            return;
+        std::lock_guard<std::mutex> lock(nzMutex);
+        if (std::optional<S::KickPairing::Kick> const kick = kicks.Cancelled(NowMs()))
+            nzLines.push_back(S::ShockLine(S::Shock::Kicked, kick->ms, kick->by));
+    }
+
     void Cleanup()
     {
         Player* player = Human();
@@ -742,8 +1093,9 @@ struct Trial
     json Status() const
     {
         return { { "kind", "dojo-tottdiag" }, { "format", 1 }, { "case", S::CaseName(start.kind) },
-            { "token", start.token }, { "state", state }, { "failure", failure }, { "notes", notes },
-            { "lines", json::array() }, { "facts", facts }, { "elapsed_ms", elapsed }, { "cleanup", cleanup } };
+            { "held", start.held }, { "token", start.token }, { "state", state }, { "failure", failure },
+            { "notes", notes }, { "lines", json::array() }, { "facts", facts }, { "elapsed_ms", elapsed },
+            { "cleanup", cleanup } };
     }
 };
 Trial trial;
@@ -785,6 +1137,55 @@ public:
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override { trial.OnDamage(attacker, victim, damage); }
 };
 
+// Naz'jar's case's spell hooks: Shock Blast begun, done or cut, and a party member's interrupt landing on her. Each
+// returns at once unless the capture's open Naz'jar watch holds the caster's instance (Trial::Hears).
+class NazjarSpells : public AllSpellScript
+{
+public:
+    NazjarSpells() : AllSpellScript("DojoTottDiagNazjarSpells", { ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST,
+        ALLSPELLHOOK_ON_CAST_CANCEL }) { }
+    void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* info) override
+    {
+        if (!trial.Hears(caster))
+            return;
+        trial.OnShockPrepare(spell, caster, info);
+    }
+    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* info, bool /*skipCheck*/) override
+    {
+        if (!trial.Hears(caster))
+            return;
+        trial.OnShockCast(spell, caster, info);
+    }
+    void OnSpellCastCancel(Spell* /*spell*/, Unit* caster, SpellInfo const* info, bool /*bySelf*/) override
+    {
+        if (!trial.Hears(caster))
+            return;
+        trial.OnShockCancel(caster, info);
+    }
+};
+
+// Her shield's aura hooks, inert the same way: the apply hook names a shield, the remove hook ends it with its mode.
+class NazjarShield : public UnitScript
+{
+public:
+    NazjarShield()
+        : UnitScript("DojoTottDiagNazjarShield", true, { UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE }) { }
+    void OnAuraApply(Unit* unit, Aura* aura) override
+    {
+        if (!trial.Hears(unit))
+            return;
+        if (aura)
+            trial.OnShield(unit, aura->GetId(), true, AURA_REMOVE_NONE);
+    }
+    void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
+    {
+        if (!trial.Hears(unit))
+            return;
+        if (application && application->GetBase())
+            trial.OnShield(unit, application->GetBase()->GetId(), false, mode);
+    }
+};
+
 class Ticks : public WorldScript
 {
 public:
@@ -797,6 +1198,8 @@ void AddSC_dojo_tott_diag()
 {
     new Commands();
     new EnslavedDamage();
+    new NazjarSpells();
+    new NazjarShield();
     new Ticks();
 }
 #else

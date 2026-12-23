@@ -35,6 +35,8 @@ char const* CaseName(Case kind)
     {
         case Case::Ghursha:
             return "ghursha";
+        case Case::Nazjar:
+            return "nazjar";
     }
     return "";
 }
@@ -42,14 +44,19 @@ char const* CaseName(Case kind)
 Parsed ParseStart(std::string_view args)
 {
     std::vector<std::string_view> const words = Dungeon::Words(args);
-    if (words.empty() || words[0] != CaseName(Case::Ghursha))
+    std::optional<Case> kind;
+    for (Case c : { Case::Ghursha, Case::Nazjar })
+        if (!words.empty() && words[0] == CaseName(c))
+            kind = c;
+    if (!kind)
         return Refuse("unknown_case");
     if (words.size() < 2 || !Dungeon::ValidToken(words[1]))
         return Refuse("invalid_token");
-    if (words.size() != 2)
+    bool const held = *kind == Case::Nazjar && words.size() == 3 && words[2] == "held";
+    if (words.size() != (held ? 3u : 2u))
         return Refuse("invalid_arguments");
     Parsed parsed;
-    parsed.start = Start{ Case::Ghursha, std::string(words[1]) };
+    parsed.start = Start{ *kind, std::string(words[1]), held };
     return parsed;
 }
 
@@ -192,6 +199,7 @@ char const* EndingName(Ending ending)
         case Ending::Reset: return "reset";
         case Ending::Windows: return "windows";
         case Ending::Deadline: return "deadline";
+        case Ending::Wipe: return "wipe";
     }
     return "";
 }
