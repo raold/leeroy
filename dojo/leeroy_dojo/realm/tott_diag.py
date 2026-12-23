@@ -4,7 +4,7 @@ but the enslaved one whole, and samples each bot's targeting every 200 ms into P
 per-action trace lands too, under the tott-r8-trace overlay. Each hold's end is read on the tick it happens, before the
 hold heals anyone, with the damage on the member by source, and checked against mod-leeroy's own tott_enslave_end in
 Server.log. The readings registered before the run (.superpowers ghursha-r8-capture-design.md, re-registered after
-review r1) then name the cause of run 1's untouched Enslave windows, or none."""
+review r1 and ruled after review r2) then name the cause of run 1's untouched Enslave windows, or none."""
 
 import json
 import re
@@ -25,7 +25,8 @@ SLACK_MS = 1000  # the capture's per-tick hold against his clock, at most
 FLICKERS = 3  # H1: attack, then drop, at least this often for every free non-healer in a window
 HELD = 2  # consecutive samples of a bot's current target and victim on the enslaved member
 ATTACK, DROP, TRIGGER = "tott attack forced target", "drop target", "tott forced target"
-LEFT_OUT = ("inconclusive: party", "inconclusive: cut")  # never part of the overall reading
+LEFT_OUT = ("inconclusive: party", "inconclusive: cut", "inconclusive: died",  # never part of the overall reading
+            "inconclusive: unsampled")
 
 ROSTER, PARTY, BOT = "dojo_tott_r8_roster", "dojo_tott_r8_party", "dojo_tott_r8"
 RELEASE, DAMAGE = "dojo_tott_r8_release", "dojo_tott_r8_damage"
@@ -36,8 +37,8 @@ SCHEMAS = {
     "bot": (BOT, {"ms": "count", "bot": "count", "role": ("t", "h", "d"), "alive": "flag",
                   "engine": ("c", "n", "d", "r", "?"), "ctarget": "count", "victim": "count", "forced": "count",
                   "engaged": "flag", "hostile": "flag", "range": "flag", "los": "flag", "sel": "flag"}),
-    "release": (RELEASE, {"ms": "count", "enslaved": "count", "held_ms": "count", "hp": "rate", "alive": "flag",
-                          "by": "count", "by_role": ("t", "h", "d", "x", "-"), "cut": "flag"}),
+    "release": (RELEASE, {"ms": "count", "enslaved": "count", "held_ms": "count", "hp": "rate", "max": "count",
+                          "alive": "flag", "by": "count", "by_role": ("t", "h", "d", "x", "-"), "cut": "flag"}),
     "damage": (DAMAGE, {"ms": "count", "enslaved": "count", "by": "count", "role": ("t", "h", "d", "x"),
                         "amount": "count", "hits": "count"}),
 }
@@ -106,8 +107,17 @@ def refusal(samples) -> dict:
 
 def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
     """One window by the registered readings: its release line (read before the hold heals anyone) and mod-leeroy's
-    end line for it decide whether it ran full or broke; the trace and the samples say what R8 did."""
+    end line for it decide whether it ran full or broke; the trace and the samples say what R8 did. A break is R8's
+    only if the tank's and the damage dealers' damage in the window reached half the member's maximum health."""
     enslaved, release = w["enslaved"], w["release"]
+
+    def who(raw: int) -> str:
+        return roster[raw][0] if raw in roster else str(raw)
+
+    damage = {who(d["by"]): d["amount"] for d in w["damage"]}
+    if not w["party"]:  # a hold shorter than one sample: its release, no window of its own (review r2's N2)
+        return dict(enslaved=enslaved, held_ms=release["held_ms"], release_hp=release["hp"], max_hp=release["max"],
+                    cut=bool(release["cut"]), damage=damage, reading="inconclusive: unsampled")
     by_bot: dict[int, list] = {}
     for s in w["bots"]:
         by_bot.setdefault(s["bot"], []).append(s)
@@ -125,10 +135,6 @@ def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
     for _, multiplier, action in w["useless"]:
         if action == ATTACK:
             useless[multiplier] = useless.get(multiplier, 0) + 1
-
-    def who(raw: int) -> str:
-        return roster[raw][0] if raw in roster else str(raw)
-
     out = dict(enslaved=enslaved, from_ms=w["party"][0]["ms"], to_ms=w["party"][-1]["ms"],
                min_hp=min(p["enslaved_hp"] for p in w["party"]), non_healers=sorted(names),
                alternations={name: alternations(acts[name]) for name in sorted(names)},
@@ -136,13 +142,14 @@ def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
                triggered=fired, r8_results=results, useless=useless,
                healer_on_enslaved=sum(1 for bot in healers for s in by_bot.get(bot, ())
                                       if enslaved in (s["ctarget"], s["victim"])),
-               damage={who(d["by"]): d["amount"] for d in w["damage"]})
+               damage=damage)
     samples = [s for bot in free for s in by_bot[bot]]
     engaged_hostile = [s for s in samples if s["engaged"] and s["hostile"]]
     if release is None:
         return out | dict(reading="error: no release")
-    out |= dict(held_ms=release["held_ms"], release_hp=release["hp"], by=who(release["by"]) if release["by"] else None,
-                by_role=release["by_role"], cut=bool(release["cut"]))
+    nonhealer = sum(d["amount"] for d in w["damage"] if d["role"] in ("t", "d"))
+    out |= dict(held_ms=release["held_ms"], release_hp=release["hp"], max_hp=release["max"], nonhealer_damage=nonhealer,
+                by=who(release["by"]) if release["by"] else None, by_role=release["by_role"], cut=bool(release["cut"]))
     if release["cut"]:
         return out | dict(reading="inconclusive: cut")
     if end is None or end[0] != enslaved or abs(end[1] - release["held_ms"]) > SLACK_MS:
@@ -151,14 +158,15 @@ def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
     broke = not full and release["hp"] <= HALF and bool(release["alive"])
     out |= dict(end_ms=end[1], full=full, broke=broke)
     if not full and not broke:
-        reading = "inconclusive: cut"
+        reading = "inconclusive: cut" if release["alive"] else "inconclusive: died"
     elif len(free) < 2:
         reading = "inconclusive: party"
     elif full and all(n >= FLICKERS for n in out["alternations"].values()):
         reading = "H1"
     elif broke and out["attacks"]:
-        reading = {"t": "R8 works", "d": "R8 works", "h": "inconclusive: healer"}.get(release["by_role"],
-                                                                                    "inconclusive: other damage")
+        largest = max((d for d in w["damage"] if d["role"] not in ("t", "d")), key=lambda d: d["amount"], default=None)
+        reading = ("R8 works" if release["max"] and 2 * nonhealer >= release["max"]
+                   else "inconclusive: healer" if largest and largest["role"] == "h" else "inconclusive: other damage")
     elif out["attacks"]:
         reading = "inconclusive: level" if any(held(by_bot[bot], enslaved) for bot in free) else "unexplained"
     elif all(not s["engaged"] for s in samples):
@@ -178,10 +186,11 @@ def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
 def readings(lines, server_lines=()) -> dict:
     """The registered readings over a Playerbots.log and the same run's Server.log: each Enslave window (consecutive
     samples holding the same member, with the trace lines logged between them and the capture's release and damage
-    lines for it), each whole release checked against mod-leeroy's tott_enslave_end in order, then the reading every
-    decisive window agrees on."""
+    lines for it; a release no sample saw is a window of its own), each whole release checked against the next
+    tott_enslave_end of its own member within the slack (end lines nothing pairs are listed as unseen holds), then the
+    reading every decisive window agrees on."""
     roster: dict[int, tuple[str, str]] = {}
-    windows, current, samples = [], None, 0
+    windows, current, last, samples = [], None, None, 0
     for line in lines:
         line = STAMP.sub("", line, count=1)
         kind = _kind(line)
@@ -199,16 +208,19 @@ def readings(lines, server_lines=()) -> dict:
                 current = dict(enslaved=p["enslaved"], party=[p], bots=[], actions=[], fired=[], useless=[],
                                release=None, damage=[])
                 windows.append(current)
-        elif kind in ("release", "damage"):
+        elif kind == "release":
             r = parse(kind, line)
-            if not windows or windows[-1]["enslaved"] != r["enslaved"]:
-                raise gates.Malformed(f"{SCHEMAS[kind][0]}: no window holds {r['enslaved']}")
-            if kind == "damage":
-                windows[-1]["damage"].append(r)
-            elif windows[-1]["release"] is not None:
-                raise gates.Malformed(f"{RELEASE}: a second release for {r['enslaved']}")
-            else:
-                windows[-1]["release"] = r
+            last = windows[-1] if windows else None
+            if last is None or last["enslaved"] != r["enslaved"] or last["release"] is not None:
+                last = dict(enslaved=r["enslaved"], party=[], bots=[], actions=[], fired=[], useless=[], release=None,
+                            damage=[])
+                windows.append(last)
+            last["release"], current = r, None  # the hold is over: a member held again opens a new window
+        elif kind == "damage":
+            r = parse(kind, line)
+            if last is None or last["enslaved"] != r["enslaved"]:
+                raise gates.Malformed(f"{DAMAGE}: no release just before it for {r['enslaved']}")
+            last["damage"].append(r)
         elif current is None:
             continue
         elif kind == "bot":
@@ -220,19 +232,23 @@ def readings(lines, server_lines=()) -> dict:
         elif m := USELESS.match(line):
             current["useless"].append((m.group(1), m.group(2), m.group(3)))
     ends = [(int(m.group(1)), int(m.group(2))) for line in server_lines if (m := END.search(line))]
-    judged, k = [], 0
+    judged, at, paired = [], 0, set()
     for w in windows:
-        end = None
-        if w["release"] is not None and not w["release"]["cut"]:
-            end = ends[k] if k < len(ends) else None
-            k += 1
+        end, r = None, w["release"]
+        if r is not None and not r["cut"]:
+            j = next((j for j in range(at, len(ends))
+                      if ends[j][0] == r["enslaved"] and abs(ends[j][1] - r["held_ms"]) <= SLACK_MS), None)
+            if j is not None:
+                end, at = ends[j], j + 1
+                paired.add(j)
         judged.append(classify(w, roster, end))
     errors = [w["reading"] for w in judged if w["reading"].startswith("error")]
     decisive = [w["reading"] for w in judged if w["reading"] not in LEFT_OUT]
     reading = (errors[0] if errors else "inconclusive" if not decisive
                else decisive[0] if len(set(decisive)) == 1 else "mixed")
+    unseen = [dict(player=p, ms=ms) for j, (p, ms) in enumerate(ends) if j not in paired]
     return dict(reading=reading, samples=samples, roster={str(k): list(v) for k, v in sorted(roster.items())},
-                windows=judged)
+                windows=judged, unseen_holds=unseen)
 
 
 def run(layout, log=print):

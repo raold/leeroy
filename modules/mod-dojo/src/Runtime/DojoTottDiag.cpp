@@ -502,7 +502,8 @@ struct Trial
                 member = bot;
         std::lock_guard<std::mutex> lock(tallyMutex);
         S::Release const release{ since, ended.enslaved, ended.toMs - ended.fromMs,
-            member ? double(member->GetHealthPct()) : 0.0, member && member->IsAlive(), tally.CrossedBy(),
+            member ? double(member->GetHealthPct()) : 0.0, member ? uint64(member->GetMaxHealth()) : 0,
+            member && member->IsAlive(), tally.CrossedBy(),
             tally.CrossedRole(), cut };
         LOG_INFO("playerbots", "{}", S::ReleaseLine(release));
         for (S::Tally::Source const& s : tally.Sources())

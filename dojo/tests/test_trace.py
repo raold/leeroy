@@ -256,7 +256,7 @@ class WorldStartRefusesTest(unittest.TestCase):
         self.assertIn("world.start(layout, log=log, trace_ok=d.trace)", runner)
         self.assertIn("offline.prepare_fixture(layout, log, trace_ok=d.trace)", runner)  # review r2's N3
         fixture = (realm / "offline.py").read_text(encoding="utf-8")
-        self.assertEqual(fixture.count("trace_ok"), 2)
+        self.assertEqual(fixture.count("trace_ok"), 3)  # the signature, and the one boot that passes it on
         self.assertIn("def prepare_fixture(layout, log=print, *, trace_ok=False):", fixture)
         self.assertIn("world.start(layout, log=log, trace_ok=trace_ok)", fixture)
 

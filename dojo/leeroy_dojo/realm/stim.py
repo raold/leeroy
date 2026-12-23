@@ -272,6 +272,8 @@ def owner_offline(layout, log, d):
 
 
 def run(layout, d, log=print):
+    if d.trace and d.gates:
+        raise LayoutError(f"the {d.label} run carries both the engine trace and a gate: a traced run is never a gate")
     why = leeroy_refusal(layout, d)
     if why:
         raise LayoutError(why)
@@ -311,7 +313,7 @@ def run(layout, d, log=print):
             report["native_logs"][session] = offline.retain_runtime_logs(layout, out / session, started_at)
 
     try:
-        prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
+        prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log, trace_ok=d.trace)
         report["fixture"] = prepared
         case = None
         for index, (session, stimuli) in enumerate(zip(d.session_names, d.sessions)):

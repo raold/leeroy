@@ -79,7 +79,8 @@ std::string BotLine(BotSample const& sample)
 std::string ReleaseLine(Release const& release)
 {
     return "dojo_tott_r8_release ms=" + std::to_string(release.ms) + " enslaved=" + std::to_string(release.enslaved) +
-           " held_ms=" + std::to_string(release.heldMs) + " hp=" + Pct(release.hp) + " alive=" + Flag(release.alive) +
+           " held_ms=" + std::to_string(release.heldMs) + " hp=" + Pct(release.hp) +
+           " max=" + std::to_string(release.maxHealth) + " alive=" + Flag(release.alive) +
            " by=" + std::to_string(release.by) + " by_role=" + std::string(1, release.byRole) +
            " cut=" + Flag(release.cut);
 }
@@ -155,6 +156,8 @@ std::optional<EnslaveClock::Ended> EnslaveClock::Cut(uint64_t ms)
 
 void Tally::Hit(uint64_t by, char role, uint64_t damage, uint64_t healthBefore, uint64_t maxHealth)
 {
+    if (!damage)  // a full absorb or a no-damage call: no hit
+        return;
     auto it = std::find_if(sources.begin(), sources.end(), [by](Source const& s) { return s.by == by; });
     if (it == sources.end())
         it = sources.insert(sources.end(), Source{ by, role, 0, 0 });

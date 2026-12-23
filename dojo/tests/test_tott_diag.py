@@ -310,8 +310,8 @@ class ReadingsTest(unittest.TestCase):
         self.assertEqual([w["reading"] for w in result["windows"]], ["H1", "H1"])
 
     def test_an_end_line_with_no_hold_the_capture_saw_is_listed_not_an_error(self):
-        """Review r2's N2: a resisted Enslave still logs mod-leeroy's end line at once. Each whole release pairs with the
-        next end line of its own member within the slack; the end lines left unpaired are listed."""
+        """Review r2's N2: a resisted Enslave still logs mod-leeroy's end line at once. Each whole release pairs with
+        the next end line of its own member within the slack; the end lines left unpaired are listed."""
         lines = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
         ends = [f"tott_enslave_end player={TANK} ms=200", f"tott_enslave_end player={MAGE} ms=20050"]
         result = self.reading(lines, ends)

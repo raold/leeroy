@@ -75,6 +75,7 @@ struct Release
     uint64_t enslaved;
     uint64_t heldMs;    // from the first tick the capture saw 76207 on it to the first tick without
     double hp;          // its health then
+    uint64_t maxHealth; // its maximum health then: a break is R8's only if non-healer damage reached half of it
     bool alive;
     uint64_t by;        // the attacker whose hit last took it from above half to half or less, or 0
     char byRole;        // t, h or d for a party bot, x for anyone else, - for none
@@ -91,8 +92,8 @@ std::string RosterLine(Roster const& roster);     // dojo_tott_r8_roster bot= na
 std::string PartyLine(PartySample const& sample); // dojo_tott_r8_party ms= enslaved= charmed= enslaved_hp= ghursha_hp=
 std::string BotLine(BotSample const& sample);     // dojo_tott_r8 ms= bot= role= alive= engine= ctarget= victim= forced=
                                                   // engaged= hostile= range= los= sel=
-std::string ReleaseLine(Release const& release);  // dojo_tott_r8_release ms= enslaved= held_ms= hp= alive= by= by_role=
-                                                  // cut=
+std::string ReleaseLine(Release const& release);  // dojo_tott_r8_release ms= enslaved= held_ms= hp= max= alive= by=
+                                                  // by_role= cut=
 std::string DamageLine(DamageSource const& hit);  // dojo_tott_r8_damage ms= enslaved= by= role= amount= hits=
 
 char RoleOf(bool tank, bool healer);  // h for a healer, t for a tank, d otherwise

@@ -1759,9 +1759,11 @@ and judge stay byte-identical (`test_tott_diag.py` pins their files). It runs th
 dungeon-gate's keys plus the playerbots engine trace, `Logger.playerbots = "5,Playerbots"` (every action each bot
 tries each tick, at debug, to Playerbots.log only) and `Playerbots.LogInGroupOnly = 0`. `realm/trace.py` holds the
 one refusal, and `world.start` applies it after preflight for every runner that boots a world: none boots with that
-overlay named or either key set unless its caller opts in (`trace_ok`), and only the capture's runner does. The
-stimuli's shared runner, the sets (`tott.sh`, the BRC and TJS chains) and the foundation's stimuli also refuse it
-early, before they touch the world. The check fails closed: a missing `worldserver.conf` or `modules/playerbots.conf`,
+overlay named or either key set unless its caller opts in (`trace_ok`), and only the capture's runner does, for its
+own boots and for the fixture checkpoint's boot when none is saved yet (`offline.prepare_fixture`). It refuses a
+traced `Dungeon` that carries a gate, and `tott_diag.DUNGEON` is the only traced one. The stimuli's shared runner,
+the sets (`tott.sh`, the BRC and TJS chains) and the foundation's stimuli also refuse it early, before they touch the
+world. The check fails closed: a missing `worldserver.conf` or `modules/playerbots.conf`,
 a logger level it cannot read, or a `LogInGroupOnly` that is not one of the core's true spellings (`1`, `y`, `on`,
 `yes`, `true`, any case) is refused. So a capture's configuration never reaches a gate's measurements. After a
 capture, name `dungeon-gate` again and `provision --configs-only` before the next gate run.
@@ -1774,9 +1776,10 @@ S3's blow with the tank as attacker lets Ghur'sha go, and from then on:
 
 - each tick, first, the end of a hold is read: on the first tick the capture sees the member free (Ghur'sha freed it
   in the map update that just ran), before the hold heals anyone, it writes one `dojo_tott_r8_release` line (the
-  hold's length by the capture's own per-tick clock, the member's health then, and who last took it from above half
-  to half or less, with that one's role) and one `dojo_tott_r8_damage` line per source of damage on it during the
-  hold (a pet's or totem's hit counts as its owner's). A hold still open at the end is written with `cut=1`. The
+  hold's length by the capture's own per-tick clock, the member's health and maximum health then, and who last took
+  it from above half to half or less, with that one's role) and one `dojo_tott_r8_damage` line per source of damage
+  on it during the hold (a pet's or totem's hit counts as its owner's; a hit of 0 counts for none). A hold still open
+  at the end is written with `cut=1`. The
   damage comes from a unit hook that is inert unless the capture is watching a member of its own party, in its own
   instance, under 76207;
 - the hold keeps every living member not under Enslave whole each tick by setting its health (no spell, heal, threat
@@ -1790,14 +1793,18 @@ S3's blow with the tank as attacker lets Ghur'sha go, and from then on:
 It ends at Ghur'sha's death or reset, three closed Enslave windows (about 10, 40 and 70 s after his release) or 120 s,
 then cleans up as S6 does, removing 76213 beside 76207. The fixture stops being a GM once home on map 0, and a
 fixture still a GM when it logs in again fails the run (`fixture_gm_left`). `tott_diag.readings` reads the retained
-Playerbots.log and Server.log by the readings re-registered after review r1, before any run. Each window's release
-line is checked against mod-leeroy's own `tott_enslave_end` in order (the same member, within 1 s), or the run reads
-`error: cross-check`. A window is full when his clock reached 20 s, and it broke when it ended early with the member
-alive at 50% or less. Per window: `error: no release`, `inconclusive: cut` (cut by the capture's end, or ended early
-without a break: left out of the overall reading), `inconclusive: party` (fewer than two free non-healers), `H1` (a
-full window in which every free non-healer alternates `tott attack forced target` and `drop target` at least three
-times), `R8 works` (a break after R8's attack, by a tank's or a damage dealer's hit), `inconclusive: healer` or
-`inconclusive: other damage` (a break by the priest's hit, or by anyone else's), `inconclusive: level` (R8 holds its
+Playerbots.log and Server.log by the readings re-registered after review r1 and ruled after review r2, before any
+run. Each whole release line is checked against the next `tott_enslave_end` of mod-leeroy's for the same member,
+within 1 s, or the window reads `error: cross-check`; end lines nothing pairs (a resisted Enslave logs one at once)
+are listed as `unseen_holds`. A window is full when his clock reached 20 s, and it broke when it ended early with the
+member alive at 50% or less. Per window: `error: no release`, `inconclusive: unsampled` (a hold shorter than one
+sample: its release line and no samples), `inconclusive: cut` (cut by the capture's end, or ended early without a
+break), `inconclusive: died` (the member died before the hold ended), `inconclusive: party` (fewer than two free
+non-healers; these four are left out of the overall reading), `H1` (a full window in which every free non-healer
+alternates `tott attack forced target` and `drop target` at least three times), `R8 works` (a break after R8's
+attack, with the tank's and damage dealers' damage in the window at least half the member's maximum health; which hit
+crossed half decides nothing), `inconclusive: healer` or `inconclusive: other damage` (a break short of that, named by
+the largest other source of damage: the priest, or anyone else), `inconclusive: level` (R8 holds its
 target but the window runs full), `H4`/`H3`/`H2` (R8 never attacks: never engaged, never a valid enemy, or forced but
 never triggered), `R8 refuses the target` (forced stays 0 in every engaged and hostile sample, with the sampled
 reasons counted) or `unexplained`. Each window also keeps R8's failed results, the multipliers that made its attack
