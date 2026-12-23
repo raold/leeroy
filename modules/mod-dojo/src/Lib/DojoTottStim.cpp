@@ -151,9 +151,9 @@ std::string_view WipeFailure(bool phase2Reached, bool wiped)
     return wiped ? std::string_view() : "no_wipe";
 }
 
-bool GossipSettled(uint64_t sinceLoadMs)
+bool GossipSettled(uint64_t sinceLoadMs, uint32_t ticksSinceLoad)
 {
-    return sinceLoadMs >= SettleMs;
+    return sinceLoadMs >= GossipSettleMs && ticksSinceLoad >= GossipSettleTicks;
 }
 
 std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive)
@@ -166,6 +166,11 @@ char const* EncounterStateName(uint32_t state)
     static constexpr std::array<char const*, 6> Names = {
         "not_started", "in_progress", "fail", "done", "special", "to_be_decided" };
     return state < Names.size() ? Names[state] : "unknown";
+}
+
+std::string_view ReleaseFailure(bool blowLanded)
+{
+    return blowLanded ? "erunak_release_lost" : "ghursha_not_released";
 }
 
 std::string_view UlthokTriggerFailure(bool inTrigger)

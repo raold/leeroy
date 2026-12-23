@@ -1749,16 +1749,28 @@ ended clean with no failure, and the world stopped. G10 is S5's clear at level 8
 Reports go under `<data>/runs/*-tott-stim-*/`.
 
 A creature the stimulus loads (`Map::LoadGrid`) runs its `JustRespawned`, hence its `Reset`, at its first `Update`:
-the first map pass after the load, near a player or not. Neptulon's `Reset` sets his encounter back to NOT_STARTED, so
-each of his gossips (S1's two, S3's Ozumat) waits 2 s from his load or his return (`GossipSettled`), and from his start
-to the stimulus's own wipe or kill an encounter out of IN_PROGRESS with the fixture alive fails at once as
-`neptulon_reset_after_start`, with `ozumat_state_after_start` naming the state it fell to. On 2026-12-23 the first S3
-stim gossiped in the tick before that pass: started, set back 11 ms later, and no phase 2 (`phase2_not_reached` after
+in the first full pass of its dungeon map after the load, near a player or not. A dungeon map gets a full pass only in
+`MapMgr::Update`'s step 2, every third world tick. Neptulon's `Reset` sets his encounter back to NOT_STARTED, so each of
+his gossips (S1's two, S3's Ozumat) waits 2 s and 3 world ticks from the tick he was loaded or seen back
+(`GossipSettled`). From his start to the stimulus's own wipe or kill (his beaten blow, for S3's Ozumat), an encounter
+out of IN_PROGRESS with the fixture alive fails at once as `neptulon_reset_after_start`, with
+`ozumat_state_after_start` naming the state it fell to, `start_undone_phase` the phase that saw it, and
+`start_undone_ms` the time since his start. On 2026-12-23 the wipe stimulus (S1), in the stim run on the S3 build,
+gossiped in the tick before that pass: started, set back 11 ms later, and no phase 2 (`phase2_not_reached` after
 110 s). It cannot happen live: a player's approach loads his grid and runs his first update long before any gossip.
-Every other start the stimuli make on a freshly loaded grid (Naz'jar's and Erunak's pulls here, every Blackrock Caverns
-boss) is safe without the wait: the BossAI pulls because `BossAI::_Reset` returns at once for a dead or engaged boss,
-and Erunak because his `Reset` never touches a boss state. `tott_stim.BOSS_RESET` pins that opening
-(ScriptedCreature.cpp:648-656 at 020e207d), so a core move that drops it refuses the run.
+
+The other starts the stimuli make on a freshly loaded grid, and why each is safe without the wait:
+
+| Start | What a late first `Reset` does | Why it is safe |
+|---|---|---|
+| Naz'jar's pull (S3) | `BossAI::_Reset` returns at once for an engaged boss; her own `Reset` tail still runs | it sets no boss state back |
+| Naz'jar's kill in S2's prep and S3 Ulthok's prep | `BossAI::_Reset` returns at once for a dead boss | nothing of hers runs |
+| Erunak's pull and blow (S3 Ghur'sha) | his `Reset` sets no boss state, but clears the release his blow set (`_releasePending`) | the visibility notify delay puts his first full pass before a proximity pull, and the forced pull is at 3 s (5/5 runs released in 11-22 ms); a blow at his floor with no release after fails as `erunak_release_lost`, apart from `ghursha_not_released` |
+| Blackrock Caverns' bosses (`brc_stim`) | the same `BossAI::_Reset` guard; derived tails still run (Romogg's area index, Karsh's armor, Beauty's puppies and Obsidius's shadows at `JustRespawned`) | none sets a boss state back. `BOSS_RESET` is **not** in `brc_stim`'s core pins (its registration is untouched): a ToT run refusing on it is the canary, and BRC's own pins belong to its fight-from stimuli |
+
+`tott_stim.BOSS_RESET` pins `BossAI::_Reset`'s opening (ScriptedCreature.cpp:648-656 at 020e207d), so a core move
+that drops either guard refuses the ToT run. A text pin cannot say what `Creature::IsEngaged()` means; that stays a
+limit.
 
 ### Temple of the Jade Serpent gate: the judge
 

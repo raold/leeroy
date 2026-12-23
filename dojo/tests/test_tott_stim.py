@@ -511,9 +511,9 @@ class NativeStimulusTest(unittest.TestCase):
         """Erunak's late first Reset clears the release his blow set: the blow at his floor with no Ghur'sha in his
         fight after is erunak_release_lost, apart from a blow that never took him there."""
         erunak = self.method("Erunak")
+        self.assertLess(erunak.index("if (First())"), erunak.index("blowLanded = false;"))  # each attempt's own blow
         blow = erunak.index("Unit::DealDamage(player, erunak,")
-        self.assertLess(blow, erunak.index("blowLanded = "))
-        self.assertIn("L::ErunakReleased(", erunak[blow:])
+        self.assertIn("blowLanded = erunak->IsAlive() && L::ErunakReleased(", erunak[blow:])
         self.assertIn("Fail(S::ReleaseFailure(blowLanded));", self.method("LetGo"))
         self.assertNotIn('Fail("ghursha_not_released")', self.native())
 

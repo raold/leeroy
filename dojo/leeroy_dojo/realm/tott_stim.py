@@ -16,13 +16,16 @@ S6 takes the elevator's up trigger as a client does. The fixture's session has n
 reads its queue, and the native stimulus makes that loop's two in-world calls itself: CanPacketReceive, then the
 opcode's handler. RECEIVE_LOOP pins the loop it copies, so a step the core adds there refuses the run.
 
-A creature the native stimulus loads (Map::LoadGrid) runs its JustRespawned, hence its Reset, at its first Update, the
-first map pass after the load. Neptulon's Reset sets his encounter back, so his gossip waits 2 s for it (GossipSettled
-in DojoTottStim.h) and a start undone later fails at once as neptulon_reset_after_start (2026-12-23: S3's first stim
-gossiped in the tick before that pass, and his phase 2 never came). Every other start the stimuli make on a freshly
-loaded grid is a BossAI pull, which a late Reset leaves alone because BossAI::_Reset returns at once for a dead or
-engaged boss; BOSS_RESET pins that opening, so a core move that drops it refuses the run before a gate reads a pull it
-set back."""
+A creature the native stimulus loads (Map::LoadGrid) runs its JustRespawned, hence its Reset, at its first Update, in
+the first full pass of its dungeon map after the load (MapMgr's step 2, every third world tick). Neptulon's Reset sets
+his encounter back, so his gossip waits 2 s and 3 world ticks from the tick he was loaded or seen back (GossipSettled
+in DojoTottStim.h), and a start undone later fails at once as neptulon_reset_after_start (2026-12-23: the wipe
+stimulus, S1, in the stim run on the S3 build gossiped in the tick before that pass, and his phase 2 never came). The
+BossAI starts the stimuli make on a freshly loaded grid (Naz'jar's pull, and his kill in S2's and S3 Ulthok's preps)
+are left alone by a late Reset because BossAI::_Reset returns at once for a dead or engaged boss; BOSS_RESET pins that
+opening, so a core move that drops it refuses the run before a gate reads a pull it set back. Erunak is no BossAI: his
+Reset sets no boss state but clears the release his blow set, and a blow at his floor with no release after fails as
+erunak_release_lost."""
 
 import time  # noqa: F401  (stim's clock: test_tott_stim patches it through this module)
 
