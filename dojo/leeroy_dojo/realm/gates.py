@@ -60,7 +60,7 @@ class Boot:
 @dataclass
 class Gate:
     name: str
-    verdict: str  # pass, fail, no data, report
+    verdict: str  # pass, fail, no data, report; partial: every gate of a --seeds run (sets.py), never judged
     detail: str
 
 

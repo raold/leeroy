@@ -25,7 +25,11 @@ The judge runs once every set is done, from the run's directory alone (`rejudge`
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
 of the same build that did not abort (none, with the reason, when there is none) and S5's xp lines, from a clear only,
 at the cap the run began under. state.json keeps the run's records (written whole or not at all); report.json keeps
-ids and counts only."""
+ids and counts only.
+
+`--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
+seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
+one, and every gate reads PARTIAL, never a verdict, so a release gate refuses its report."""
 
 from __future__ import annotations
 
@@ -58,6 +62,7 @@ ALLIANCE = (1, 3, 4, 7, 11)  # playerbots' PrepareAddclassCache
 POOL_NEED = 2
 POOL_TRIES = 10  # a fresh realm's first boot may still be writing the pool: counted again POOL_RETRY_S apart
 POOL_RETRY_S = 30
+PARTIAL = "partial run: no gate verdict"  # every gate of a --seeds run
 STARTED = re.compile(r"Test plan started: (\S+) ")
 
 
@@ -418,6 +423,8 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     else:
         stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
     judged = table.judge(a, b, stimuli, boots, load_ids)
+    if state.get("partial") is not None:  # the gates name themselves; none of them judges a partial run
+        judged = [gates.Gate(g.name, "partial", PARTIAL) for g in judged]
     report["gates"] = [asdict(g) for g in judged]
     every = [r for rs in sets_runs.values() for r in rs]
     report["no_lines"] = runs.reason_counts(every)
@@ -429,6 +436,26 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     return report
 
 
+def _seeds_of(spec: SetSpec, partial: dict | None) -> tuple[int, ...]:
+    """A set's seeds in this run: all of them, or a partial run's first N (none of a set it does not name)."""
+    return spec.seeds() if partial is None else spec.seeds()[:partial.get(spec.name, 0)]
+
+
+def _partial(table: Sets, seeds: dict | None, only) -> dict[str, int] | None:
+    """--seeds as the run keeps it, in the table's order; refused when it names no set, a set the table lacks, or a count
+    outside 1 to the set's own, or comes with --only (it names its own sets)."""
+    if seeds is None:
+        return None
+    if only:
+        raise LayoutError("--seeds names its own sets; it does not go with --only")
+    totals = {spec.name: spec.total for spec in table.specs}
+    bad = [f"{k}={n}" for k, n in seeds.items() if k not in totals or type(n) is not int or not 1 <= n <= totals[k]]
+    if not seeds or bad:
+        raise LayoutError("--seeds takes SET=N, N from 1 to the set's own count ("
+                          + ", ".join(f"{k} {n}" for k, n in totals.items()) + "): " + (", ".join(bad) or "none given"))
+    return {spec.name: seeds[spec.name] for spec in table.specs if spec.name in seeds}
+
+
 def _counts(state: dict, report: dict) -> None:
     report["faults"] = len(state.get("faults", []))
     report["not_booted"] = sum(1 for s in state["sessions"] if s.get("booted") is False)
@@ -436,7 +463,8 @@ def _counts(state: dict, report: dict) -> None:
 
 def _left(table: Sets, state: dict) -> dict[str, int]:
     done = {(r["set"], r["seed"]) for r in state["runs"]}
-    left = {spec.name: sum(1 for s in spec.seeds() if (spec.name, s) not in done) for spec in table.specs}
+    left = {spec.name: sum(1 for s in _seeds_of(spec, state.get("partial")) if (spec.name, s) not in done)
+            for spec in table.specs}
     return {k: v for k, v in left.items() if v}
 
 
@@ -449,6 +477,8 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
         raise LayoutError("the --sql-out files changed since the run; G1 would judge other rows")
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
                   sql=state["sql"], left=_left(table, state), paused=None)
+    if state.get("partial") is not None:
+        report["partial"] = state["partial"]
     if report["left"]:
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
                           + " left); --resume it")
@@ -459,6 +489,7 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
 
 
 def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> dict:
+    partial = _partial(table, seeds, only)
     if why := refusal(layout, table):
         raise LayoutError(why)
     if world.running(layout):
@@ -481,6 +512,11 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
         if state.get("kind") != f"dojo-{table.key}-sets" or state.get("source") != source:
             raise LayoutError("the run to resume was another dungeon's or another build's; start a new one")
+        if seeds is not None and partial != state.get("partial"):
+            raise LayoutError(f"the run began with --seeds {state.get('partial') or 'none (every seed)'}; resume it "
+                              "without --seeds or with the same")
+        if only and state.get("partial") is not None:
+            raise LayoutError("the run is partial (--seeds); it resumes without --only")
         if state.get("sql") != sql:
             raise LayoutError("the --sql-out files changed since the run began; start a new one")
         if state.get("cap") != cap:
@@ -497,12 +533,16 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         out.mkdir(parents=True, exist_ok=False)
         state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap, sessions=[], runs=[],
                      faults=[], inflight=None)
+        if partial is not None:
+            state["partial"] = partial
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
                   preflight=preflight, overlay=table.overlay, paused=None)
+    if state.get("partial") is not None:
+        report["partial"] = state["partial"]
     done = {(r["set"], r["seed"]) for r in state["runs"]}
     todo = [(spec, seed) for spec in table.specs if not only or spec.name in only
-            for seed in spec.seeds() if (spec.name, seed) not in done]
+            for seed in _seeds_of(spec, state.get("partial")) if (spec.name, seed) not in done]
     session = None
     last_plan = None
 
