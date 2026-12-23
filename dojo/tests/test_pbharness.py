@@ -325,6 +325,7 @@ class RunTest(Base):
             mock.patch.object(world, "running", return_value=False),
             mock.patch.object(world, "preflight_report", return_value=(0, {"ok": True, "checks": []})),
             mock.patch.object(world, "preflight", return_value={"ok": True, "checks": []}),
+            mock.patch.object(world.fggame, "watch", return_value=None),
             mock.patch.object(world, "_require_mysql", return_value=None),
             mock.patch.object(world, "_ports_free", return_value=None),
             mock.patch.object(pbharness, "candidate", return_value={"revisions": {"source": "a" * 40}}),
