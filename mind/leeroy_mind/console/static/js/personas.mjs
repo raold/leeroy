@@ -517,7 +517,7 @@ $("p-act-nudge").addEventListener("click", function () { reach($("p-dials").quer
 // The dials: read from mind.db (/api/tuning); every change and preview goes to the running
 // mind's tune op (/api/tune), which checks it again and says why when it refuses. Preview text
 // is shown here only: never stored, logged or sent anywhere else.
-var TUNE = null, tuneBusy = false, lastPreview = "", gWhere = {};
+var TUNE = null, tuneBusy = false, tuneAgain = false, lastPreview = "", gWhere = {};
 var WHO = { women: "women only", party: "drinkers and smokers only" };
 function tuneView() { return obj(obj(TUNE).view); }
 function tuneLive() { return !!TUNE && obj(TUNE.mind).ok === true && obj(TUNE.control).enabled !== false; }
@@ -594,7 +594,11 @@ function tuneAsk(args, what) {
       if (PREVIEW === asked) { asked.r = r; drawPreview(true); }
       if (r.ok === true) { lastPreview = previewKey(args.scope, args.target, args.dial, args.value); }
     } else if (r.ok !== true) { emit("note", what + " refused: " + str(r.error)); }
-    else { emit("note", what + ": " + str(r.message)); pollTuning(); }
+    else {
+      if (args.action === "set") { delete MOVED[anchorOf(args)]; }  // set or cleared: the stored value draws again
+      emit("note", what + ": " + str(r.message));
+      pollTuning();
+    }
     return r;
   }, function () {
     if (preview && PREVIEW === asked) { asked.r = { ok: false, error: "The console could not be reached." }; drawPreview(true); }
@@ -605,10 +609,13 @@ function setValue(scope, target, dial, value, what) {
   return tuneAsk({ action: "set", scope: scope, target: target, dial: dial, value: value,
                    previewed: lastPreview === previewKey(scope, target, dial, value) }, what);
 }
+// A slider value moved and not yet set or cleared, by the dial's row: it stays through each redraw of the dials (a
+// poll's reply, another change), so a reply landing between the move and Set never sends the stored value instead.
+var MOVED = {};
 // One dial: its name and what it moves, a slider, and Preview / Set / Clear
 function dialRow(box, o) {
   var row = el("div", "dial" + (o.off ? " off" : ""));
-  row.dataset.previewKey = [o.scope, o.target, o.dial].join("|");
+  var key = row.dataset.previewKey = [o.scope, o.target, o.dial].join("|");
   var nm = el("div", "nm", o.label);
   if (o.sub) { nm.appendChild(el("small", "", o.sub)); }
   row.appendChild(nm);
@@ -616,10 +623,14 @@ function dialRow(box, o) {
   if (o.off) { ctl.appendChild(el("span", "muted", o.off)); }
   else {
     var range = el("input");
-    range.type = "range"; range.min = o.lo; range.max = o.hi; range.step = 1; range.value = o.start;
+    var start = Object.prototype.hasOwnProperty.call(MOVED, key) ? MOVED[key] : o.start;
+    range.type = "range"; range.min = o.lo; range.max = o.hi; range.step = 1; range.value = start;
     range.setAttribute("aria-label", o.label);
-    var shown = el("span", "v", String(o.start));
-    range.addEventListener("input", function () { shown.textContent = (o.signed && range.value > 0 ? "+" : "") + range.value; });
+    var shown = el("span", "v", String(start));
+    range.addEventListener("input", function () {
+      MOVED[key] = Number(range.value);
+      shown.textContent = (o.signed && range.value > 0 ? "+" : "") + range.value;
+    });
     ctl.appendChild(range); ctl.appendChild(shown);
     var live = tuneLive();
     [["Preview", function () { tuneAsk({ action: "preview", scope: o.scope, target: o.target, dial: o.dial,
@@ -796,9 +807,13 @@ $("t-gsave").addEventListener("click", function () {
   tuneAsk({ action: "group", id: null, name: $("t-gname").value, where: gWhere }, "group " + $("t-gname").value)
     .then(function (r) { if (r && r.ok === true) { gWhere = {}; $("t-gname").value = ""; whereText(); } });
 });
+// One read at a time. A refresh asked while one is out (a change's, the tuning event's, a member opened) reads once
+// more when it ends, so the last read drawn began after the last ask, never before a change it would hide.
 function pollTuning() {
-  if (tuneBusy || S.tab !== "personas") { return; }
+  if (S.tab !== "personas") { return; }
+  if (tuneBusy) { tuneAgain = true; return; }
   tuneBusy = true;
+  tuneAgain = false;
   api("/api/tuning", { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
     return r.json().then(function (j) { return { status: r.status, j: j }; });
@@ -807,7 +822,10 @@ function pollTuning() {
     if (x.status === 200) { TUNE = x.j; renderTuning(); }
     else { setText("t-lead", str(x.j.error) || "mind.db could not be read."); }
   }, function () { /* the strip says it */ })
-    .then(function () { tuneBusy = false; });
+    .then(function () {
+      tuneBusy = false;
+      if (tuneAgain) { pollTuning(); }
+    });
 }
 whereText();
 
