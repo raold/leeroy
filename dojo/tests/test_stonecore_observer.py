@@ -94,13 +94,30 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertIn("SampleNow(map, *run, t);", body)
 
     def test_it_reads_the_world_and_writes_none_of_it(self):
-        """Task 9's observer changes nothing: no instance data, flags, XP or state of its own making."""
+        """Task 9's observer changes nothing: no instance data, flags, XP or state of its own making. A call is the
+        name where an identifier starts, so the hooks it overrides (OnBeforeSetBossState, OnPlayerGiveXP) are no
+        call; nor is a by-reference argument (damage, amount) ever assigned."""
         text = observer()
         for write in ("SetData(", "SetBossState(", "SetUInt32Value(", "SetUnitFlag(", "RemoveUnitFlag(",
                       "SetGoState(", "GiveXP(", "->Kill(", "CastSpell(", "AddAura("):
             with self.subTest(write=write):
-                self.assertNotIn(write, text)
-        self.assertEqual(re.findall(r"\bdamage\s*=(?!=)", text), [])
+                self.assertEqual(re.findall(r"(?<!\w)" + re.escape(write), text), [])
+        self.assertEqual(re.findall(r"\b(?:damage|amount)\s*[-+*/|&]?=(?!=)", text), [])
+
+    def test_its_write_check_sees_a_call_and_not_a_hook_of_the_same_name(self):
+        hook = "void OnBeforeSetBossState(uint32 id) override {}\nvoid OnPlayerGiveXP(uint32& amount) override {}"
+        def calls(name, code):
+            return len(re.findall(r"(?<!\w)" + re.escape(name), code))
+        self.assertEqual(calls("SetBossState(", hook) + calls("GiveXP(", hook), 0)
+        self.assertEqual(calls("SetBossState(", "instance->SetBossState(1, DONE);"), 1)
+        self.assertEqual(calls("GiveXP(", "player->GiveXP(5, nullptr);"), 1)
+        assigned = r"\b(?:damage|amount)\s*[-+*/|&]?=(?!=)"
+        for line in ("amount = 0;", "damage -= 5;", "amount *= 2;"):
+            with self.subTest(line=line):
+                self.assertEqual(len(re.findall(assigned, line)), 1)
+        for line in ("if (damage == 0)", "amount >= 5", "damage <= x", "uint32& amount"):
+            with self.subTest(line=line):
+                self.assertEqual(re.findall(assigned, line), [])
 
     def test_a_cast_is_cut_off_only_by_a_kick(self):
         """Force Grip interrupted means the school lock an interrupt sets before it cancels the cast (item 9)."""
