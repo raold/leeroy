@@ -95,9 +95,9 @@ std::vector<std::string> Wipe(Run& run, Boss boss, uint64_t nowMs, Sample const&
     return run.Tick(Only(boss, Enc::NotStarted), sample, nowMs);
 }
 
-HitInfo Landed(uint32_t landed, uint32_t volley = 0, FloorBand band = FloorBand::Dry, Who caster = Who{ 0, 0 })
+TjsHit Landed(uint32_t landed, uint32_t volley = 0, FloorBand band = FloorBand::Dry, Who caster = Who{ 0, 0 })
 {
-    HitInfo hit;
+    TjsHit hit;
     hit.caster = caster;
     hit.landed = landed;
     hit.maxHealth = 50000;
@@ -297,7 +297,7 @@ DOJO_TEST(TjsRunWritesAHitLineWithTheDamageAMemberLost)
     run.Entered(P1, 86, Needed86);
     run.Entered(P2, 86, Needed86);
     Engage(run, Boss::Mari, 2000);
-    HitInfo hit = Landed(3000, 1, FloorBand::Wading, Npc(700, 56542));
+    TjsHit hit = Landed(3000, 1, FloorBand::Wading, Npc(700, 56542));
     hit.role = Role::Healer;
     run.SpellHit(Player(P2), Id::HydrolanceBottom, hit, 12500);
     std::optional<std::string> const line = run.Lost(Player(P2), 700, 2500, 12500);  // after armor and absorb
@@ -316,7 +316,7 @@ DOJO_TEST(TjsRunWritesAHitLineWithTheDamageAMemberLost)
     CHECK(!run.Lost(Player(P1), 700, 2500, 15000));  // and the mismatch dropped it
     run.SpellHit(Player(P1), Id::HydrolanceBottom, hit, 16000);  // nor a later millisecond's
     CHECK(!run.Lost(Player(P1), 700, 2500, 16001));
-    HitInfo noHealth = hit;
+    TjsHit noHealth = hit;
     noHealth.maxHealth = 0;
     run.SpellHit(Player(P1), Id::HydrolanceBottom, noHealth, 17000);
     CHECK(!run.Lost(Player(P1), 700, 2500, 17000));
@@ -325,7 +325,7 @@ DOJO_TEST(TjsRunWritesAHitLineWithTheDamageAMemberLost)
     CHECK(!run.Lost(Player(P1), 700, 2500, 19000));  // damage with no hit kept
 
     Engage(run, Boss::Sha, 20000);  // the Sha's melee is spell 0
-    HitInfo melee = Landed(6000, 0, FloorBand::Dry, Npc(600, Id::Sha));
+    TjsHit melee = Landed(6000, 0, FloorBand::Dry, Npc(600, Id::Sha));
     run.SpellHit(Player(P1), Id::ShaMelee, melee, 21000);
     std::optional<std::string> const sha = run.Lost(Player(P1), 600, 5000, 21000);
     CHECK(sha && *sha == "dojo_tjs_hit spell=0 victim=1 role=dps src=56439 ms=1000 floor_band=dry pct=10.00");
@@ -358,6 +358,9 @@ DOJO_TEST(TjsRunClassesTheFloorUnderAHit)
     CHECK(BandOf(170.25f, 30.0f, true) == FloorBand::Dry);
     CHECK(BandOf(170.00f, 5.0f, true) == FloorBand::Dry);
     CHECK(BandOf(172.00f, 5.0f, true) == FloorBand::Dry);
+    CHECK(BandOf(NoHeight, 5.0f, true) == FloorBand::Unknown);  // GetHeight found no floor: never dry (M3)
+    CHECK(BandOf(-200000.0f, 25.0f, false) == FloorBand::Unknown);  // VMAP_INVALID_HEIGHT_VALUE, what it gives
+    CHECK(BandOf(NoHeight + 1.0f, 5.0f, true) == FloorBand::Dry);
 }
 
 DOJO_TEST(TjsRunCountsCorruptedWatersByTheFloorOverEveryMariPull)
@@ -375,14 +378,16 @@ DOJO_TEST(TjsRunCountsCorruptedWatersByTheFloorOverEveryMariPull)
     run.SpellHit(Player(P4), Id::CorruptedWaters, Landed(1000, 0, FloorBand::Dry), 11500);
     CHECK(!run.Lost(Player(P4), 0, 0, 11500));  // absorbed to 0 on dry floor: C6 still counts it (Q4)
     run.SpellHit(Player(P5), Id::CorruptedWaters, Landed(0, 0, FloorBand::Dry), 11600);  // nothing landed
+    run.SpellHit(Player(P2), Id::CorruptedWaters, Landed(1000, 0, FloorBand::Unknown), 11700);  // no floor read
     ticks.watersTicks = 5;
     Hold(run, Boss::Mari, 12000, ticks);
     Kill(run, Boss::Mari, 13000);
     std::map<std::string, std::string> const mech = MechOf(run);
     CHECK_EQ(mech.at("waters_ticks"), std::string("8"));
-    CHECK_EQ(mech.at("waters_hits"), std::string("4"));
+    CHECK_EQ(mech.at("waters_hits"), std::string("5"));
     CHECK_EQ(mech.at("waters_hits_dry"), std::string("2"));
     CHECK_EQ(mech.at("waters_hits_wading"), std::string("1"));
+    CHECK_EQ(mech.at("waters_hits_unknown"), std::string("1"));
 }
 
 DOJO_TEST(TjsRunReadsMarisChainsInHerKillPull)
@@ -399,6 +404,32 @@ DOJO_TEST(TjsRunReadsMarisChainsInHerKillPull)
     CHECK_EQ(mech.at("burst_end_to_bubble_gone_ms"), std::string("500"));
     CHECK_EQ(mech.at("bubble_gone_seen"), std::string("1"));
     CHECK_EQ(mech.at("bubble_stuck_pulls"), std::string("0"));
+
+    // The core's order: Bubble Burst's own effect (164, on her) takes the bubble off in handle_immediate, before
+    // the cast's hook, in one millisecond (C2).
+    Run core = Opened();
+    Engage(core, Boss::Mari, 1000);
+    FourWaters(core, 110, 7000);
+    core.Prepared(Id::Mari, Id::BubbleBurst, 15500);
+    core.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 20000);
+    core.Cast(Id::Mari, Id::BubbleBurst, 20000);
+    Kill(core, Boss::Mari, 60000);
+    std::map<std::string, std::string> const c = MechOf(core);
+    CHECK_EQ(c.at("burst_end_to_bubble_gone_ms"), std::string("0"));
+    CHECK_EQ(c.at("bubble_gone_seen"), std::string("1"));
+    CHECK_EQ(c.at("bubble_stuck_pulls"), std::string("0"));
+
+    Run early = Opened();  // a remove before Bubble Burst began is not its going
+    Engage(early, Boss::Mari, 1000);
+    FourWaters(early, 110, 7000);
+    early.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 15000);
+    early.Prepared(Id::Mari, Id::BubbleBurst, 15500);
+    early.Cast(Id::Mari, Id::BubbleBurst, 20000);
+    Kill(early, Boss::Mari, 60000);
+    std::map<std::string, std::string> const e = MechOf(early);
+    CHECK_EQ(e.at("burst_end_to_bubble_gone_ms"), std::string("40000"));
+    CHECK_EQ(e.at("bubble_gone_seen"), std::string("0"));
+    CHECK_EQ(e.at("bubble_stuck_pulls"), std::string("1"));
 
     Run held = Opened();  // the bubble still on at her kill: read to the kill, never past it (Q20)
     Engage(held, Boss::Mari, 1000);
@@ -441,6 +472,18 @@ DOJO_TEST(TjsRunReadsMarisLastPullWithoutAKillToItsClose)
     CHECK_EQ(g.at("burst_end_to_bubble_gone_ms"), std::string("2000"));  // at 2000, not stuck
     CHECK_EQ(g.at("bubble_gone_seen"), std::string("1"));
     CHECK_EQ(g.at("bubble_stuck_pulls"), std::string("0"));
+
+    Run core = Opened();  // the core's order without a kill: the remove, then the cast, in one millisecond (C2)
+    Engage(core, Boss::Mari, 1000);
+    FourWaters(core, 110, 7000);
+    core.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    core.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 17000);
+    core.Cast(Id::Mari, Id::BubbleBurst, 17000);
+    Wipe(core, Boss::Mari, 40000);
+    std::map<std::string, std::string> const k = MechOf(core);
+    CHECK_EQ(k.at("burst_end_to_bubble_gone_ms"), std::string("0"));
+    CHECK_EQ(k.at("bubble_gone_seen"), std::string("1"));
+    CHECK_EQ(k.at("bubble_stuck_pulls"), std::string("0"));
 
     Run reset = Opened();  // her reset takes the bubble off: that is no going (AuraEnd::Evade)
     Engage(reset, Boss::Mari, 1000);
@@ -911,10 +954,10 @@ DOJO_TEST(TjsRunWritesEachMembersXpAtClose)
     run.XpGained(P2, 500);    // no rate before it: gained, but nothing to scale
     Death paying;
     paying.paying = true;
-    paying.deadEntrants = { P3 };
+    run.Down(P3);
     run.Died(Npc(4000, 59555), paying, 2000);   // a library elite that paid, P3 dead at it
     run.Died(Npc(4001, 59544), Plain(), 3000);  // an elite that paid nothing
-    paying.deadEntrants = {};
+    run.Up(P3);
     run.Died(Npc(4002, Id::LesserSha), paying, 4000);
     run.KillRate(P1, 0.28);
     run.XpGained(P1, 2000);
@@ -937,6 +980,48 @@ DOJO_TEST(TjsRunWritesEachMembersXpAtClose)
     CHECK_EQ(Lines(quiet, "dojo_tjs_mech").size(), std::size_t(1));
 }
 
+DOJO_TEST(TjsRunCountsEachPayingKillForEveryMemberDownAtIt)
+{
+    // dead_kills: each paying kill a member was down for, in the instance or not (dead there, a ghost on a corpse run
+    // or back as one); a member living away from it is not excused (I1).
+    Run run = Opened();
+    run.Entered(P1, 86, Needed86);
+    run.Entered(P2, 86, Needed86);
+    run.Entered(P3, 86, Needed86);         // living throughout, away from the kills: judged
+    run.Entered(P4, 86, Needed86, false);  // a ghost at its first entry
+    run.Entered(P5, 86, Needed86);
+    Sample told;
+    told.told = Variant::Suns;
+    run.Tick(Calm(), told, 1000);
+    Death paying;
+    paying.paying = true;
+    run.Died(Player(P1), PartyLeft(4), 1500);  // dead in the instance
+    run.Down(P2);                              // dead outside it
+    run.Died(Npc(4000, 59555), paying, 2000);  // P1, P2 and P4 down
+    run.Up(P1);
+    run.Entered(P2, 86, Needed86, false);      // back as a ghost: still down
+    run.Died(Npc(4001, 59555), paying, 3000);  // P2 and P4
+    run.Up(P4);
+    run.Died(Npc(4002, 59555), paying, 4000);  // P2
+    run.Entered(P2, 86, Needed86, true);       // back alive
+    run.Down(99);                              // not a member: nothing
+    run.Died(Npc(4003, 59555), paying, 5000);  // none
+    run.Down(P5);
+    run.Died(Npc(4004, 59544), Plain(), 6000);  // a kill that paid nothing counts for no one
+    std::vector<std::string> const xp = Lines(run.Close(10000), "dojo_tjs_xp");
+    CHECK_EQ(xp.size(), std::size_t(5));
+    if (xp.size() != 5)
+        return;
+    char const* const want[] = { "1", "3", "0", "2", "0" };
+    for (std::size_t i = 0; i < 5; ++i)
+    {
+        std::map<std::string, std::string> const f = Fields(xp[i]);
+        CHECK_EQ(f.at("member"), std::to_string(i + 1));
+        CHECK_EQ(f.at("dead_kills"), std::string(want[i]));
+        CHECK_EQ(f.at("paying_kills"), std::string("4"));
+    }
+}
+
 DOJO_TEST(TjsRunSetupTakesOneForcePerInstanceAndZeroesXpOnce)
 {
     RunSetup setup;
@@ -946,17 +1031,25 @@ DOJO_TEST(TjsRunSetupTakesOneForcePerInstanceAndZeroesXpOnce)
     CHECK(setup.Pending() == Variant::Suns);
     CHECK(setup.Force(Variant::Trial) == "force_pending");  // the plan before never took its force
     CHECK(setup.Pending() == Variant::Suns);
-    CHECK(setup.Consume(7) == Variant::Suns);
+    CHECK(setup.Consume(7, false) == Variant::Suns);
     CHECK(!setup.Pending());
-    CHECK(setup.Consume(7) == Variant::Suns);  // the same after
-    CHECK(setup.Consume(8) == Variant::None);  // none waited
+    CHECK(setup.Consume(7, false) == Variant::Suns);  // the same after
+    CHECK(setup.Consume(8, false) == Variant::None);  // none waited
     CHECK(setup.ForcedOf(7) == Variant::Suns);
     CHECK(setup.ForcedOf(8) == Variant::None);
     CHECK(!setup.ForcedOf(9));
     CHECK(setup.Force(Variant::Trial).empty());
     setup.Clear();
     CHECK(!setup.Pending());
-    CHECK(setup.Consume(9) == Variant::None);
+    CHECK(setup.Consume(9, false) == Variant::None);
+    CHECK(setup.Force(Variant::Trial).empty());
+    CHECK(setup.Consume(10, true) == Variant::None);  // a stimulus's instance leaves it for the sets instance (M4)
+    CHECK(setup.Pending() == Variant::Trial);
+    CHECK(setup.ForcedOf(10) == Variant::None);
+    CHECK(setup.Consume(10, false) == Variant::None);  // its own, once
+    CHECK(setup.Pending() == Variant::Trial);
+    CHECK(setup.Consume(11, false) == Variant::Trial);
+    CHECK(!setup.Pending());
 
     CHECK(setup.ZeroXp(7, P1));
     CHECK(!setup.ZeroXp(7, P1));  // a corpse run's return

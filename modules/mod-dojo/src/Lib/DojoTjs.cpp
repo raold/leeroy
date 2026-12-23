@@ -19,7 +19,7 @@ constexpr std::array<char const*, LorewalkerCaseCount> CaseNames = { "suns2", "s
                                                                      "scroll-decay" };
 constexpr std::array<char const*, 3> VariantNames = { "none", "suns", "trial" };
 constexpr std::array<char const*, 3> RoleNames = { "tank", "healer", "dps" };
-constexpr std::array<char const*, 3> BandNames = { "wading", "lower", "dry" };
+constexpr std::array<char const*, 4> BandNames = { "wading", "lower", "dry", "unknown" };
 
 std::string Ids(std::vector<uint32_t> const& ids)
 {

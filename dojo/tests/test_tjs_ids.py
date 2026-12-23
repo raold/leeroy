@@ -15,6 +15,7 @@ LIB_CPP = REPO / "modules" / "mod-dojo" / "src" / "Lib" / "DojoTjsRun.cpp"
 TJS_LIB = REPO / "modules" / "mod-dojo" / "src" / "Lib" / "DojoTjs.h"
 SCRIPTS = REPO / "modules" / "mod-leeroy" / "src" / "Dungeons" / "TempleOfTheJadeSerpent"
 POLICY = REPO / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyTjsPolicy.cpp"
+POLICY_H = REPO / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyTjsPolicy.h"
 STIMULUS = REPO / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoTjsStimulus.cpp"
 
 HEADER = "TempleOfTheJadeSerpent.h"
@@ -112,6 +113,20 @@ def hit_bosses() -> dict[str, set[int]]:
     return out
 
 
+def enum_values(text: str, name: str) -> dict[str, int]:
+    """An enum class's names and numbers, an implicit one following the one before."""
+    found = re.search(rf"enum class {name}\b[^{{]*\{{([^}}]*)\}}", text)
+    values, next_value = {}, 0
+    for item in (found.group(1) if found else "").split(","):
+        item = re.sub(r"//.*", "", item).strip()
+        if not item:
+            continue
+        key, _, value = (part.strip() for part in item.partition("="))
+        next_value = int(value) if value else next_value
+        values[key] = next_value
+        next_value += 1
+    return values
+
 class TjsIdsTest(unittest.TestCase):
     def test_every_id_is_its_source_s(self):
         ids = lib_ids()
@@ -140,6 +155,16 @@ class TjsIdsTest(unittest.TestCase):
             with self.subTest(band=name):
                 self.assertEqual(lib_float(name), float(re.search(rf"constexpr float {name} = ([\d.]+)f;",
                                                                   policy).group(1)))
+
+    def test_the_variants_are_numbered_as_mod_leeroys(self):
+        """r1 M2: the observer casts DATA_LOREWALKER_VARIANT to Dojo::Tjs::Variant and writes a force's number into
+        DATA_LOREWALKER_FORCED_VARIANT: both are mod-leeroy's ForcedVariant numbering, which ToldVariant writes."""
+        dojo = enum_values(TJS_LIB.read_text(encoding="utf-8"), "Variant")
+        self.assertEqual(dojo, {"None": 0, "Suns": 1, "Trial": 2})
+        self.assertEqual(enum_values(POLICY_H.read_text(encoding="utf-8"), "ForcedVariant"), dojo)
+        told = (r"std::uint32_t ToldVariant\(Variant variant\)\n\{\n\s*return static_cast<std::uint32_t>\("
+                r"variant == Variant::Suns \? ForcedVariant::Suns : ForcedVariant::Trial\);")
+        self.assertTrue(re.search(told, POLICY.read_text(encoding="utf-8")), "ToldVariant writes ForcedVariant's")
 
     def test_the_room_centre_is_wise_maris(self):
         found = re.search(r"Position const RoomCenter = \{ ([^}]*) \};",

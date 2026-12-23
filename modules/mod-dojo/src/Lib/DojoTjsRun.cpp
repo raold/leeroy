@@ -386,7 +386,7 @@ void Run::Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
     }
 }
 
-void Run::SpellHit(Who victim, uint32_t spell, HitInfo const& hit, uint64_t nowMs)
+void Run::SpellHit(Who victim, uint32_t spell, TjsHit const& hit, uint64_t nowMs)
 {
     if (!victim.IsPlayer() || hit.landed == 0)
         return;
@@ -645,7 +645,15 @@ void Run::DoorChanged(uint32_t goEntry, bool opened, std::array<uint8_t, BossCou
         at = nowMs;
 }
 
-void Run::Entered(uint64_t player, uint32_t level, uint32_t needed)
+void Run::Down(uint64_t)
+{
+}
+
+void Run::Up(uint64_t)
+{
+}
+
+void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, bool)
 {
     if (closed || entrants.count(player))
         return;
@@ -771,7 +779,7 @@ void RunSetup::Clear()
     pending.reset();
 }
 
-Variant RunSetup::Consume(uint32_t instance)
+Variant RunSetup::Consume(uint32_t instance, bool)
 {
     auto const [it, fresh] = forced.try_emplace(instance, pending.value_or(Variant::None));
     if (fresh)

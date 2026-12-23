@@ -101,6 +101,8 @@ inline constexpr float RoomCenterX = 1046.941f;
 inline constexpr float RoomCenterY = -2560.606f;
 inline constexpr float RoomCenterZ = 174.9552f;
 inline constexpr float RoomCenterO = 4.33f;
+// The core's INVALID_HEIGHT (GridTerrainData.h): a GetHeight at or below it found no floor, and the band is unknown.
+inline constexpr float NoHeight = -100000.0f;
 FloorBand BandOf(float floorZ, float distance, bool inFrontArc);
 
 using Dungeon::BossEvent;
@@ -150,8 +152,9 @@ struct Sample
     std::array<std::optional<bool>, DoorCount> doors{};  // open; none while the door is not loaded
 };
 
-// A watched spell's hit on a player, from the spell-hit hooks (before armor and absorb).
-struct HitInfo
+// A watched spell's hit on a player, from the spell-hit hooks (before armor and absorb). Not HitInfo: the core's
+// Unit.h has a global enum of that name.
+struct TjsHit
 {
     Who caster{ 0, 0 };
     uint32_t landed = 0;  // the hit as it landed; 0 for none
@@ -185,7 +188,7 @@ public:
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);      // a cast that went off (a player: entry 0)
     // A watched spell's landed hit: counted in its boss's open pull when anything landed (Q4, even absorbed to 0). A
     // HIT_SPELLS hit on a member is kept for the damage that follows it.
-    void SpellHit(Who victim, uint32_t spell, HitInfo const& hit, uint64_t nowMs);
+    void SpellHit(Who victim, uint32_t spell, TjsHit const& hit, uint64_t nowMs);
     // The damage a player lost, after armor and absorb. Its kept hit, from the same attacker in the same millisecond,
     // gives its hit line when the damage and the maximum health are above 0; anything else drops the kept hit.
     std::optional<std::string> Lost(Who victim, uint64_t attacker, uint32_t damage, uint64_t nowMs);
@@ -200,8 +203,13 @@ public:
     void Credited(uint32_t creditEntry, bool updated);  // the instance's encounter credit (updated: a new bit)
     // A door's state change, with the bosses' states as the hook sees them (set before the door's update).
     void DoorChanged(uint32_t goEntry, bool open, std::array<uint8_t, BossCount> const& states, uint64_t nowMs);
-    // A member's first entry stands: its level and that level's XP to the next.
-    void Entered(uint64_t player, uint32_t level, uint32_t needed);
+    // A member's first entry stands: its level and that level's XP to the next. Each entry also says whether the
+    // member is alive (a ghost's return is not).
+    void Entered(uint64_t player, uint32_t level, uint32_t needed, bool alive = true);
+    // A member's death and resurrection, on any map: a paying kill counts in dead_kills for each member down at it,
+    // inside the instance or not (a corpse run's ghost); a member living elsewhere is not excused (I1).
+    void Down(uint64_t player);
+    void Up(uint64_t player);
     void KillRate(uint64_t player, double xpRate);  // the core's rate for the kill whose XP comes next
     void XpGained(uint64_t player, uint32_t amount);
     // The party has gone: each open pull is lost, then the chains are read, the xp lines (none without a told
@@ -357,8 +365,9 @@ public:
     std::string_view Force(Variant variant);
     void Clear();
     std::optional<Variant> Pending() const { return pending; }
-    // The force an instance takes, once: the pending one at its first call, None when none waits; the same after.
-    Variant Consume(uint32_t instance);
+    // The force an instance takes, once: the pending one at its first call, None when none waits; the same after. A
+    // stimulus's instance takes None and leaves a pending force for the sets instance after it.
+    Variant Consume(uint32_t instance, bool stimulus);
     std::optional<Variant> ForcedOf(uint32_t instance) const;
     bool ZeroXp(uint32_t instance, uint64_t player);  // true the first time the member enters the instance
 

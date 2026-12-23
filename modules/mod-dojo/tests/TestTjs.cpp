@@ -66,7 +66,8 @@ Role TjsRoleOf(nlohmann::json const& value)
 FloorBand TjsBandOf(nlohmann::json const& value)
 {
     std::string const name = value.get<std::string>();
-    return name == "wading" ? FloorBand::Wading : name == "lower" ? FloorBand::Lower : FloorBand::Dry;
+    return name == "wading" ? FloorBand::Wading : name == "lower" ? FloorBand::Lower
+         : name == "unknown" ? FloorBand::Unknown : FloorBand::Dry;
 }
 
 std::string TjsFormat(nlohmann::json const& c)
@@ -267,6 +268,7 @@ DOJO_TEST(TjsNamesEachVariantRoleAndBand)
     static_assert(static_cast<int>(Variant::Suns) == 1 && static_cast<int>(Variant::Trial) == 2, "the instance's data");
     CHECK_EQ(std::string(RoleName(Role::Healer)), std::string("healer"));
     CHECK_EQ(std::string(FloorBandName(FloorBand::Wading)), std::string("wading"));
+    CHECK_EQ(std::string(FloorBandName(FloorBand::Unknown)), std::string("unknown"));
 }
 
 DOJO_TEST(TjsGained5ScalesAKillToTheFiveMemberShare)

@@ -12,6 +12,10 @@ RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTjsObserver.cpp")
 OBSERVER_H = RUNTIME / "DojoTjsObserver.h"
 RAID = RUNTIME / "DojoRaid.cpp"
+STIMULUS = RUNTIME / "DojoTjsStimulus.cpp"
+STIMULUS_H = RUNTIME / "DojoTjsStimulus.h"
+LIB = ROOT / "modules" / "mod-dojo" / "src" / "Lib"
+LIB_HEADERS = ("DojoTjs.h", "DojoTjsRun.h", "DojoDungeon.h")
 FIXTURES = RUNTIME / "DojoFixtures.cpp"
 GOLDEN = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures"
 KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerRewardKillRewarder\s*\(")
@@ -24,7 +28,18 @@ GOLDEN_SHA256 = {
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",
          "ModifySpellDamageTaken", "ModifyPeriodicDamageAurasTick", "ModifyMeleeDamage", "ModifyHealReceived",
          "OnAuraApply", "OnAuraRemove", "OnUnitDeath", "OnSpellPrepare", "OnSpellCast", "OnCreatureAddWorld",
-         "OnGameObjectStateChanged", "OnAfterUpdateEncounterState", "OnPlayerGiveXP", "OnPlayerRewardKillRewarder")
+         "OnGameObjectStateChanged", "OnAfterUpdateEncounterState", "OnPlayerGiveXP", "OnPlayerRewardKillRewarder",
+         "OnPlayerJustDied", "OnPlayerResurrect")
+# The core's global types the observer's headers carry: a Lib type of the same name is ambiguous under the observer's
+# using-directive (r1 C1: the core's enum HitInfo, Unit.h:96).
+CORE_GLOBALS = frozenset({
+    "CharmType", "VictimState", "HitInfo", "UnitModifierFlatType", "UnitModifierPctType", "WeaponDamageRange",
+    "UnitMods", "BaseModGroup", "BaseModType", "WeaponAttackType", "CombatRating", "DamageEffectType",
+    "DiminishingLevels", "MeleeHitOutcome", "ExtraAttackSpells", "CurrentSpellTypes", "ReactStates",
+    "CommandStates", "ReactiveType", "SpellCooldownFlags", "Map", "InstanceMap", "Unit", "Player", "Creature",
+    "GameObject", "WorldObject", "Object", "Spell", "SpellInfo", "Aura", "AuraApplication", "AuraEffect", "Position",
+    "ObjectGuid", "InstanceScript", "Group", "Item", "Loot", "Pet", "Corpse", "KillRewarder", "ChatHandler",
+    "Quest", "Battleground", "PlayerbotAI"})
 APPLY_LOADOUT_XP = ("    if (player->GetLevel() != l.level)\n    {\n        player->GiveLevel(uint8(l.level));\n"
                     "        player->SetUInt32Value(PLAYER_XP, 0);\n    }\n")
 
@@ -32,6 +47,19 @@ APPLY_LOADOUT_XP = ("    if (player->GetLevel() != l.level)\n    {\n        play
 def observer() -> str:
     path = ROOT / OBSERVER
     return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def body_of(text: str, name: str) -> str:
+    """The body of the first method named name, by its braces; empty when there is none."""
+    found = re.search(rf"\b{name}\([^{{;]*\)[^{{;]*\{{", text)
+    if not found:
+        return ""
+    depth, start = 0, found.end() - 1
+    for i in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[start:i + 1]
+    return ""
 
 
 def kill_rewarder_users():
@@ -109,6 +137,67 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertTrue("SetData(" in text, "the force is written into the instance")
         self.assertHas(text, r"FormatOpen\([^;]*ForcedOf\(")
         self.assertHas(text, r"ZeroXp\([^;]*\)\)\s*\n\s*player->SetUInt32Value\(PLAYER_XP, 0\);")
+
+    def test_a_stimulus_instance_leaves_a_pending_force(self):
+        """r1 M4: only a sets instance takes a pending force; an instance made while the stimulus runs takes none."""
+        text = observer()
+        self.assertHas(text, r"void OnCreateMap\([^)]*\)[^{]*\{[^}]*Consume\([^;]*DojoTjsStimulusActive\(\)\)")
+        self.assertTrue('#include "DojoTjsStimulus.h"' in text, "the observer includes the stimulus's header")
+        self.assertTrue("bool DojoTjsStimulusActive();" in STIMULUS_H.read_text(encoding="utf-8"))
+        self.assertHas(STIMULUS.read_text(encoding="utf-8"),
+                       r"\nbool DojoTjsStimulusActive\(\)\n\{\n\s*return trial\.active;\n\}")
+
+    def test_the_stimulus_is_active_from_its_start_through_its_last_instance(self):
+        """r1 M4's condition: trial.active is set once, by the start that returns "started" before its login phase (map
+        960 is entered only in the phases after it), and cleared only where a terminal phase follows."""
+        stim = STIMULUS.read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"\bactive = true;", stim)), 1)
+        self.assertHas(stim, r'\bactive = true;\n\s*Phase\("login"\);\n\s*return "started";')
+        clears = re.findall(r"\bactive = false;\n\s*(Phase\([^;]*\));", stim)
+        self.assertEqual(len(clears), len(re.findall(r"\bactive = false;", stim)), "each clear is followed by a phase")
+        for phase in clears:
+            self.assertIn(phase, ('Phase("done")', 'Phase("cleanup_failed")',
+                                  'Phase(cleanup ? "done" : "cleanup_failed")'))
+
+    def test_an_absorbed_hit_drops_its_kept_hit(self):
+        """r1 M1: a watched hit absorbed to 0 still reaches Lost, which drops its kept hit; the damage test comes after
+        the player branch."""
+        body = body_of(observer(), "OnDamage")
+        player = body.find("ToPlayer()")
+        self.assertTrue(player >= 0, "OnDamage has its player branch")
+        self.assertNotIn("!damage", body[:player])
+        self.assertTrue("Lost(" in body, "the player branch calls Lost")
+
+    def test_a_member_down_or_up_on_any_map_reaches_the_run(self):
+        """r1 I1: a paying kill counts for each member down at it, inside the instance or not; the two player hooks
+        carry each death and resurrection to the runs (the Lib keeps them for that run's entrants only)."""
+        text = observer()
+        for hook, call in (("OnPlayerJustDied", "Down("), ("OnPlayerResurrect", "Up(")):
+            with self.subTest(hook=hook):
+                body = body_of(text, hook)
+                self.assertTrue(call in body, f"{hook} calls {call}")
+                self.assertNotIn("Tjs(", body)  # any map
+        for hook in ("PLAYERHOOK_ON_PLAYER_JUST_DIED", "PLAYERHOOK_ON_PLAYER_RESURRECT"):
+            self.assertTrue(hook in text, f"{hook} is registered")
+        self.assertHas(text, r"Entered\([^;]*IsAlive\(\)")
+        self.assertNotIn("deadEntrants", text)
+
+    def test_a_floor_not_found_is_no_band_reading(self):
+        """r1 M3: the Lib's NoHeight is the core's INVALID_HEIGHT; at or below it the band is unknown, never dry."""
+        self.assertHas(observer(), r"static_assert\(NoHeight == INVALID_HEIGHT")
+
+    def test_no_lib_type_shares_a_core_global_s_name(self):
+        """r1 C1: under the observer's using-directive a Lib type named as a global of the core is ambiguous, which only
+        the MSVC /Zs would see (CI never compiles the runtime)."""
+        names = set()
+        for header in LIB_HEADERS:
+            text = (LIB / header).read_text(encoding="utf-8")
+            names |= set(re.findall(r"^(?:template\s*<[^>]*>\s*)?(?:struct|class|enum class|enum|union)\s+(\w+)",
+                                    text, re.M))
+            names |= set(re.findall(r"^using\s+(\w+)\s*=", text, re.M))
+        self.assertTrue({"Run", "Sample", "Death"} <= names, "the Lib's types are read")
+        self.assertEqual(names & CORE_GLOBALS, set())
+        self.assertFalse(re.search(r"\bHitInfo\b", observer()), "the observer names no HitInfo")
 
     def test_only_the_tjs_setup_writes_xp_beside_apply_loadouts_level_change(self):
         """BRC's and ToT's start XP stay as they were: ApplyLoadout zeroes it only on a level change, and the only
