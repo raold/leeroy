@@ -354,7 +354,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
         # The native driver creates its character, but account creation queues
         # an async write and its immediate lookup can fail. Provision the fixed
         # account while stopped, after restoring any older fixture checkpoint.
-        provision.ensure_accounts(layout, "DOJODRIVER", log=log)
+        provision.ensure_accounts(layout, provision.DRIVER_ACCOUNT, log=log)
         _set(layout, "modules/mod_leeroy.conf", {"Leeroy.Enable": "1", "Leeroy.GuildId": str(prepared["guild"]),
                                                 "Leeroy.HumanGuid": str(prepared["owner"]),
                                                 "Leeroy.Mechanics.Enable": "0" if target == "toc-slime-pools-control" else "1",
