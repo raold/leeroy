@@ -583,6 +583,17 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertIn('Fail("melee_teleport_refused")', melee)
         self.assertNotIn("NearTeleportTo(", melee)
 
+    def test_the_stall_clock_never_runs_through_a_placement_s_wait(self):
+        """A placement may take ArriveWaitMs, up to three times, before a blow can land: StacksStalled's 10 s count
+        from the fixture in place while no stack has risen, so a late arrival never reads stacks_stalled. S7 (a)'s
+        reading still counts from the pull."""
+        swing = " ".join(self.method("Swing").split())
+        restart = "if (maxStack == 0) lastRiseMs = elapsed;"
+        self.assertIn(restart, swing)
+        self.assertLess(swing.index("S::MeleeFailure(placements, false)"), swing.index(restart))
+        self.assertLess(swing.index(restart), swing.index("IsWithinMeleeRange("))
+        self.assertEqual(swing.count("pullMs ="), 1)
+
     def test_only_mari_s_reach_is_a_constant_and_it_is_the_script_s(self):
         """#716 review r1 M7: the fixture's reach is read live; Mari's is P::MariReach, which her script holds her at."""
         self.assertNotIn("FixtureReach", STIM_H.read_text(encoding="utf-8"))
