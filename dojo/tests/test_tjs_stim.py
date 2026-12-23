@@ -238,7 +238,7 @@ class NativeStimulusTest(unittest.TestCase):
         return NATIVE.read_text(encoding="utf-8")
 
     def method(self, name):
-        found = re.search(rf"^    (?:void|bool) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        found = re.search(rf"^    (?:void|bool|std::string) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
         self.assertIsNotNone(found, f"one {name} in DojoTjsStimulus.cpp")
         return found.group(1)
 

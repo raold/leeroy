@@ -77,6 +77,10 @@ using Dungeon::QuickKillLimitMs;
 using Dungeon::QuickSampleMs;
 using Dungeon::Ring;
 using Dungeon::Spot;
+// The exit's pools and rings are ToT's (a pool as wide as the search has no spot outside it).
+using TottStim::ExitPools;
+using TottStim::ExitRings;
+using TottStim::ScanYards;
 // burst_not_seen, zao_not_corrupted, yulon_not_summoned, bounds_not_seen
 std::string_view MomentFailure(Tjs::Boss boss);
 
@@ -133,9 +137,17 @@ private:
 
 // S6: niche 7's entrance trigger, the temple's exit, and the registered points (G11). The bots' watch is the
 // elevator's; the level-79 fixture is refused when it stays within 1 yd of where it stood.
+using TottStim::DestinationName;
+using TottStim::ElevatorWatch;
 using TottStim::ElevatorWatchMs;
+using TottStim::MoverName;
 using TottStim::Point;
 using TottStim::Yards;
+// Its party logs in and out as ToT's S6 party does.
+using TottStim::PartyLogout;
+using TottStim::PartyLogoutState;
+using TottStim::PartyStep;
+using TottStim::PartyStepOf;
 inline constexpr uint32_t EntranceTrigger = 7854;
 inline constexpr uint32_t ExitTrigger = 7687;
 inline constexpr Point EntranceArrival{ 953.37f, -2487.5f, 180.43f };
