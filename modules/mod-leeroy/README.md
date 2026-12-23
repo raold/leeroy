@@ -836,7 +836,7 @@ offline raid).
 
 While he is on a listed map past level 80, the guild members in his group are raised to his level, and
 again whenever he levels up there. `Leeroy.LevelFollow.Enable` (default 1) and `Leeroy.LevelFollow.Maps`
-(default `"960,645,643"`) apply on `.reload config`. Pure policy is `Lib/LeeroyLevelFollowPolicy.*` (unit tests
+(default `"960,645,643,725"`) apply on `.reload config`. Pure policy is `Lib/LeeroyLevelFollowPolicy.*` (unit tests
 `TestLevelFollowPolicy.cpp`); the world-thread side is `Guild/LevelFollow.cpp`, once a second and at most
 five members a pass. `TestLevelFollowAdapter.cpp` runs that file's rule, journal, restore and commands.
 
@@ -2214,8 +2214,8 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 - **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
   CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
   `JustRespawned()` for a creature that enters the world.
-- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy` and `src/Lib/LeeroyTottPolicy` and are
-  unit-tested.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy`, `src/Lib/LeeroyTottPolicy` and
+  `src/Lib/LeeroyStonecorePolicy` and are unit-tested.
 
 **Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
 
@@ -2282,3 +2282,28 @@ command has `ms=0`.
 **The encounter record.** As Blackrock Caverns': `tott_encounter boss=nazjar|ulthok|ghursha|ozumat
 event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the opening events), `tott_sentry dead=`,
 `tott_enslave player=`, `tott_enslave_end player= ms=` and `tott_agony_interrupted spell=`, with ids and counts only.
+
+**The Stonecore** (map 725, `src/Dungeons/Stonecore`), normal mode. Where it differs from CPP on purpose:
+
+- Slabhide's intro waits for Corborus's: CPP lets a player who reaches its trigger first start it, which strands
+  Corborus behind his door. The instance saves how far the event has gone through `Lib/LeeroyStonecorePolicy`.
+- Corborus and Slabhide are the instance's summons: a boss that wins goes for good and the instance summons it again
+  30 seconds later, at the spot the event has reached, and only while none is in the world. After a restart it summons
+  the ones that are not dead. Ozruk and Azil stand in the rows and come back 30 seconds after a win, as in CPP.
+- Millhouse and his two formations are found by entry, formation and spawn id, not by stored guids. At Corborus's
+  intro they go for a week, and any that the map creates again after it go at once, also after a restart.
+- The two teleporters are area triggers (30002 at the entrance, 30003 in Slabhide's room) that answer once Slabhide is
+  dead. CPP's teleporter creatures and their spell clicks are not in the rows.
+- No vehicles (3.3.5a has none of these). Ozruk's eight Bouncer Spikes stand 3 yd round him and follow him, and go
+  before Shatter. Force Grip stuns its victim where they stand for as long as Azil channels it and hurts them every
+  1.2 s; she is interruptible only then, and her other abilities wait for the channel. The three Seismic Shards rise
+  25 yd where they are summoned and hover; each launch sends the next one at its target's spot, and it goes a few
+  seconds later. Earth Fury lands Azil on the floor beside her dais, where melee can reach her and her chase has a
+  path, rather than on top of it.
+- Slabhide can be brought to 1 health in the air but dies only on the ground (CPP's rule, kept in the policy).
+- A boss that wins or dies takes its lasting auras off the players (`Leeroy::Stonecore::PlayerAuras`).
+- Left out: the heroic Crystal Shards, Crystal Storm, Paralyze and Rupture, Twilight Documents, the Winter Veil hat,
+  Millhouse's knockdown emote, and the scripts for the Crystal Barrage aura and the vehicle shard launch.
+
+**The encounter record.** As Blackrock Caverns': `sc_encounter boss=corborus|slabhide|ozruk|azil
+event=engage|wipe|done ms= alive= deaths=`, with ids and counts only.

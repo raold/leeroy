@@ -45,13 +45,31 @@ bool SummonBoss(bool done, bool inWorld);
 // A lost fight brings the boss back this long after it leaves.
 inline constexpr std::chrono::seconds FailRespawn{30};
 
-// The instance saves the event index through these, with itself as the store (its InstanceScript's persistent data).
+// A saved number that is no event index reads as none.
+EventIndex EventIndexOf(std::uint32_t saved);
+
+inline constexpr std::uint32_t SavedEventIndexAt = 0;
+inline constexpr std::uint32_t SavedCount = 1;
+
+// The instance saves the event index only through these, with itself as the store (its InstanceScript's persistent
+// data), so the tests can round-trip the same calls on a store that behaves like the core's.
 template <typename Store>
-void DeclareSave(Store& store);
+void DeclareSave(Store& store)
+{
+    store.SetPersistentDataCount(SavedCount);
+}
+
 template <typename Store>
-void SaveEventIndex(Store& store, EventIndex index);
+void SaveEventIndex(Store& store, EventIndex index)
+{
+    store.StorePersistentData(SavedEventIndexAt, static_cast<std::uint32_t>(index));
+}
+
 template <typename Store>
-EventIndex SavedEventIndex(Store const& store);
+EventIndex SavedEventIndex(Store const& store)
+{
+    return EventIndexOf(store.GetPersistentData(SavedEventIndexAt));
+}
 
 // The Millhouse event: Millhouse and his two formations, which the rows lead with these spawn ids.
 inline constexpr std::uint32_t MillhouseEntry = 43391;
