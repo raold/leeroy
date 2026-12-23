@@ -84,6 +84,18 @@ DOJO_TEST(TottNazjarKickPairingNamesTheKickerInEitherOrderWithinItsTick)
     CHECK(later && later->by == 0);
 }
 
+DOJO_TEST(TottNazjarAKickIsHerCancelledCastsOwnSchoolLocked)
+{
+    // The PM's check: a school lock lasts seconds and outlasts its kick, so a cancel counts only when one of the
+    // cancelled cast's own schools is locked at it. Masks as the core's SpellSchoolMask: 8 nature, 16 frost.
+    CHECK(!CutByKick(0, 8));              // nothing locked: her shield's interrupt, an evade or a death
+    CHECK(!CutByKick(16, 8));             // an earlier lock on another school, still running: no kick
+    CHECK(!CutByKick(127u & ~8u, 8));     // every other school locked: still no kick
+    CHECK(CutByKick(8, 8));               // its own school locked at the cancel: a kick
+    CHECK(CutByKick(16 | 8, 8));          // its own among others
+    CHECK(CutByKick(8, 16 | 8));          // one of a multi-school cast's schools, as IsSchoolLocked reads a mask
+}
+
 DOJO_TEST(TottNazjarHooksListenOnlyToAnOpenNazjarWatch)
 {
     // The PM's condition: inert without a capture, in Ghur'sha's case, or outside its watch (the map and instance

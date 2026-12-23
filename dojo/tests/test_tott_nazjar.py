@@ -470,13 +470,25 @@ class NativeNazjarTest(unittest.TestCase):
 
     def test_a_kick_is_shock_blast_cut_with_its_school_locked_and_its_kicker_a_landed_interrupt(self):
         cancel, cast = self.method("OnShockCancel"), self.method("OnShockCast")
-        for word in ("T::Id::ShockBlast", "IsSchoolLocked(info->GetSchoolMask())", "kicks.Cancelled("):
+        for word in ("T::Id::ShockBlast", "S::CutByKick(locked, info->GetSchoolMask())", "kicks.Cancelled("):
             self.assertIn(word, cancel)
         for word in ("SPELL_EFFECT_INTERRUPT_CAST", "SPELL_MISS_NONE", "kicks.Interrupter(", "IsParty(",
                      "S::ShockLine(S::Shock::Done"):
             self.assertIn(word, cast)
         self.assertIn("kicks.Flush(", self.method("Events"))
         self.assertIn("S::ShockLine(S::Shock::Cast", self.method("OnShockPrepare"))
+
+    def test_a_kick_reads_the_cancelled_cast_s_own_schools_never_any_lock(self):
+        """PM: a school lock outlasts its kick, so the cancel hook reads the locked schools one at a time and counts a
+        kick only when one of the cancelled cast's own is locked (S::CutByKick; its cases in TestTottNazjar.cpp)."""
+        cancel = self.method("OnShockCancel")
+        self.assertIn("for (uint32 school = SPELL_SCHOOL_NORMAL; school < MAX_SPELL_SCHOOL; ++school)", cancel)
+        self.assertIn("IsSchoolLocked(SpellSchoolMask(1u << school))", cancel)
+        self.assertIn("S::CutByKick(locked, info->GetSchoolMask())", cancel)
+        self.assertLess(cancel.index("IsSchoolLocked("), cancel.index("S::CutByKick("))
+        self.assertLess(cancel.index("S::CutByKick("), cancel.index("kicks.Cancelled("))
+        self.assertEqual(self.native().count("IsSchoolLocked("), 1)  # no other reading of a lock anywhere
+        self.assertNotIn("SPELL_SCHOOL_MASK_ALL", cancel)
 
     def test_the_shield_lines_come_from_the_aura_hooks_with_the_core_s_removal_mode(self):
         on = self.method("OnShield")
