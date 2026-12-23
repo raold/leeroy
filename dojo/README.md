@@ -1474,7 +1474,8 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     same game-time ms (`melee`, `spell:<id>`, `dot:<id>`), `none` when no such hook came; `blow_dmg` and `overkill`
     (that hit past the health it met). The game-time ms is set once per world tick, so a hook and its own damage share
     it, and a tag left by a swing that missed (the melee hook runs before the roll) or a hit fully absorbed is never
-    taken by a later hit. The core runs the periodic damage hook for heal ticks too, so each heal drops its pair's tag
+    taken by a later tick's hit. A tag lasts its whole ms, so both parts of a two-school melee hit are `melee`. The
+    core runs the periodic damage hook for heal ticks too, so each heal drops its pair's tag
     as it lands (`OnHeal`, on every heal path, a full overheal included): a member's own HoT never becomes the blow of
     the lava or fall that follows;
   - `taken5`: the damage landed in the 5 s before the death by source (`<filed>/<blow kind>`, filed as `killer` is,
@@ -1492,13 +1493,15 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, hits with damage worked out on a shadow (40817) by a
     member or its pet, by the member's role, one per attacker (a pet its own), shadow and game-time ms (a player's
     swing works out two damage parts). They are counted before the shadows' absorb (76164 takes all damage, so none
-    lands) and, for melee, before the roll, so misses, dodges and parries count: an upper bound on Twitchy's (76167,
-    which turns the shadow on its last attacker) procs; `veil_max_t`, `veil_max_h`, `veil_max_d`, the most
-    Crepuscular Veil (76189, healing taken down) stacks on a member, by role; `shadow_melee`, the shadows' landed hits
-    on members, counted as Veil applications and stacks (76190 procs one on each); `shadows_engage`, `shadows_t1`,
-    `shadows_t2`, each shadow's victim (in guid order: `t`, `h`, `d`, `-` for none or not a member) at the first
-    second one has a victim, and at the first second 6 s or more after each Transformation; `none` when not read, or
-    read with no live shadow in reach.
+    lands) and, for melee, before the roll, so misses, dodges and parries count. That bounds the procs that can turn a
+    shadow (Twitchy, 76167, turns it on its last attacker), but it is not a strict upper bound on them: several hits by
+    one attacker on one shadow in one tick (two DoTs ticking together, a swing and an instant strike, an extra-attack
+    burst) count once. A repeat proc in the same tick names the same attacker, so no turn is missed; `veil_max_t`,
+    `veil_max_h`, `veil_max_d`, the most Crepuscular Veil (76189, healing taken down) stacks on a member, by role;
+    `shadow_melee`, the shadows' landed hits on members, counted as Veil applications and stacks (76190 procs one on
+    each); `shadows_engage`, `shadows_t1`, `shadows_t2`, each shadow's victim (in guid order: `t`, `h`, `d`, `-` for
+    none or not a member) at the first second one has a victim, and at the first second 6 s or more after each
+    Transformation; `none` when not read, or read with no live shadow in reach.
   - `dojo_brc_karsh`: `heatwave_hits` and `heatwave_nontank`, Heat Wave (75851) hits on members and on those not the
     tank; `reheat_stacks`, the Superheated (75846) stack each reheat reached, a reheat ending when no stack comes for 2
     s (`none` without one).

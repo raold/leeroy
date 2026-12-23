@@ -1439,9 +1439,6 @@ DOJO_TEST(BrcDeathLineFilesHarmWithoutAnAttackerAsEnv)
                                              "taken5=env/none=6000 heal5=0 alive=3" });
 }
 
-// The core runs the periodic damage hook for heal ticks too (HandlePeriodicHealAurasTick), and lava or a fall comes from
-// the member itself: the same pair as its own HoT. The heal's own hook (ModifyHealReceived) comes straight after the
-// tick's, before the heal lands, so the tick's tag goes there, a tick that heals nothing (fully overhealed) included.
 DOJO_TEST(BrcHealTickLeavesNoBlowForALaterEnvironmentalHit)
 {
     // The core runs the periodic damage hook for heal ticks too (HandlePeriodicHealAurasTick), and lava or a fall comes

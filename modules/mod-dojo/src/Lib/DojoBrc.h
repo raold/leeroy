@@ -467,9 +467,10 @@ public:
     // dojo_brc_karsh). A spell's damage worked out on a member (before absorbs), with its caster:
     void LaterSpellHit(uint32_t spell, uint64_t caster, Role role, uint64_t victim, uint32_t rawDamage);
     void MemberAura(uint32_t spell, Role role, uint32_t stacks);  // an aura applied or stacked on a member
-    // A hit with damage worked out on a shadow by a member or its pet (role: the owner's), Twitchy's proc at most: one
-    // per attacker, shadow and game-time ms, since a player's swing works out two damage parts. A Veil applied or
-    // stacked (MemberAura) is a shadow's landed melee hit.
+    // A hit with damage worked out on a shadow by a member or its pet (role: the owner's), one per attacker, shadow and
+    // game-time ms, since a player's swing works out two damage parts: a bound on the procs that can turn a shadow, not
+    // their count, since it takes misses too, and several hits by one attacker on one shadow in one tick count once.
+    // A Veil applied or stacked (MemberAura) is a shadow's landed melee hit.
     void ShadowStruck(uint64_t attacker, uint64_t shadow, Role role, uint64_t nowMs);
     // Each second: each shadow's victim's role, none when it has none or it is not a member. The first reading with a
     // victim is the engage's; the first at least ShadowReadMs after each Transformation, that one's.
@@ -477,7 +478,8 @@ public:
     // Round 2: the killing-blow line. A hook that says what kind of hit an attacker is landing on a member comes first,
     // then its damage (as it lands, with the health it met), which takes the hook of the same attacker if it came in
     // the same game-time ms (set once per world tick, so a hook and its damage share it: a missed swing or an absorbed
-    // hit leaves a tag no later hit takes); a member's healing taken; its death, which writes its line and starts its
+    // hit leaves a tag no later tick's hit takes, and each part of a two-school melee hit takes its swing's); a
+    // member's healing taken; its death, which writes its line and starts its
     // ledger afresh.
     void PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell, uint64_t nowMs);
     void Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,

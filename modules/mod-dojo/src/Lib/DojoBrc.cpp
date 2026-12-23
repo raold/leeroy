@@ -543,14 +543,12 @@ void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint3
 {
     BlowKind kind = BlowKind::None;
     uint32_t spell = 0;
-    if (auto const hook = preHits.find({ victim, attacker }); hook != preHits.end())
+    // The tag stays for the rest of its ms, so a two-school melee hit's second part takes it too; the next PreHit
+    // sweeps it, and the member's death clears its own.
+    if (auto const hook = preHits.find({ victim, attacker }); hook != preHits.end() && hook->second.ms == nowMs)
     {
-        if (hook->second.ms == nowMs)
-        {
-            kind = hook->second.kind;
-            spell = hook->second.spell;
-        }
-        preHits.erase(hook);
+        kind = hook->second.kind;
+        spell = hook->second.spell;
     }
     Ledger& ledger = ledgers[victim];
     ledger.hits.push_back({ nowMs, FiledText(filedUnder) + "/" + BlowText(kind, spell), damage });
