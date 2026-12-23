@@ -338,6 +338,14 @@ def gone(guid, ms=3000, entry=None):
 
 
 GONES = tuple(gone(guid) for guid in GONE)
+# Slabhide's two rock walls (gameobject 204381), by guid, from the staged gameobject rows (PM 2026-12-23, #733: C3
+# reads their state-change event lines against her engage and done).
+WALLS = {5403003: 204381, 5403004: 204381}
+
+
+def door(guid, state, ms, pull=1, entry=None):
+    """A wall's state change: pull is Slabhide's pull it came in (0 before her first engage), ms since its engage."""
+    return f"dojo_sc_door entry={WALLS[guid] if entry is None else entry} guid={guid} pull={pull} state={state} ms={ms}"
 GOLDS = ("dojo_sc_gold entry=42808 copper=12000 items=", "dojo_sc_gold entry=42810 copper=14000 items=33470")
 LOOT = {"corborus": (55792, 55793, 55794, 55796), "slabhide": (55797, 55798, 55799, 55801),
         "ozruk": (55802, 55803, 55804, 55811), "azil": (55812, 55813, 55815, 55817, 55818, 55819, 55820)}
@@ -357,9 +365,11 @@ def xp_line(member, **over):
 
 
 def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), encounter=True, intros=INTROS,
-              gones=GONES, loot=None, golds=GOLDS, hits=HITS, xp=(), extra=()):
-    """One run's Server.log span: the open line, the intros, each pull's sc_encounter and fight lines, each kill's loot,
-    the gold, the hits, and the mech line at the close. A skipped boss is never killed: its kill fields read na."""
+              gones=GONES, doors=None, loot=None, golds=GOLDS, hits=HITS, xp=(), extra=()):
+    """One run's Server.log span: the open line, the intros, each pull's sc_encounter and fight lines (with the walls'
+    lines in Slabhide's kill pull: closed 4 s after engage, open 0.8 s after done, unless doors is given), each kill's
+    loot, the gold, the hits, and the mech line at the close. A skipped boss is never killed: its kill fields read
+    na."""
     kill = {**KILL_MS, **(kill_ms or {})}
     fields = None
     if mech is not False:
@@ -367,7 +377,7 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
         for boss in skip:
             fields |= {k: "na" for k in KILL_FIELDS[boss]}
         fields |= (mech or {})
-    out = ["dojo_sc_open instance=7 seed=1", *intros, *gones]
+    out = ["dojo_sc_open instance=7", *intros, *gones]
     for boss in wipes:
         if encounter:
             out += [enc(boss, "engage"), enc(boss, "wipe", 40000, 0, 5)]
@@ -377,9 +387,14 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
             continue
         d = (boss_deaths or {}).get(boss, 0)
         rate = tank.get(boss, 2.5) if isinstance(tank, dict) else tank
+        pull = 2 if boss in wipes else 1
+        walls = (doors if doors is not None else
+                 tuple(door(w, "closed", 4000, pull) for w in WALLS) + tuple(door(w, "open", kill[boss] + 800, pull)
+                                                                             for w in WALLS))
         if encounter:
             out += [enc(boss, "engage"), enc(boss, "done", kill[boss], 5 - d, d)]
-        pull = 2 if boss in wipes else 1
+        if boss == "slabhide":
+            out += list(walls)
         out.append(f"dojo_sc_fight boss={boss} pull={pull} result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f}")
         items = (loot or {}).get(boss, GOOD_LOOT[boss])
         out.append(f"dojo_sc_loot boss={boss} items={items} credit=5")
@@ -696,7 +711,7 @@ class FlagDisagreementTest(unittest.TestCase):
     unusable, its run unread and named in every gate that reads it, while C1 and C2 read the event lines themselves.
     The disagreement only ever makes a verdict stricter: it never turns a fail into no data."""
 
-    MECH_GATES = ("G7", "C3", "C4", "C5", "C9", "C10")
+    MECH_GATES = ("G7", "C4", "C5", "C9", "C10")
     EARLY = (intro("slabhide", "sent", 50000, 0), intro("slabhide", "moved", 50400, 2)) + INTROS[:3]
 
     def unread_in_mech_gates(self, got, run, field):
@@ -731,7 +746,7 @@ class FlagDisagreementTest(unittest.TestCase):
 
     def test_the_disagreement_never_turns_a_fail_into_no_data(self):
         for name, over in (("G7", {"corb_submerges": 0}), ("C1", {"last_group_party_kills": 1}),
-                           ("C3", {"walls_closed_ms": 6001}), ("C5", {"summons_alive_5s_azil": 1}),
+                           ("C5", {"summons_alive_5s_azil": 1}),
                            ("C9", {"azil_evades": 1}), ("C10", {"azil_p3_melee_hits": 0})):
             with self.subTest(gate=name):
                 runs = set_a(replace={1: dict(intros=self.EARLY, mech={"intro_order_ok": 1} | over)})
@@ -756,13 +771,94 @@ class FlagDisagreementTest(unittest.TestCase):
 
 
 class WallsTest(unittest.TestCase):
-    """C3: every Slabhide kill, walls 204381 closed by 6 s after engage and open within 2 s after done."""
+    """C3: every Slabhide kill, both rock walls 204381 closed by 6 s after her engage and open within 2 s after her
+    done, read from their dojo_sc_door event lines in the kill pull (PM 2026-12-23, #733, R10). A missing line is not
+    closed or not open. walls_closed_ms and walls_open_after_ms stay as the cross-check under the stricter-only
+    rule."""
 
-    def test_each_reading(self):
-        self.assertEqual(verdict_of("C3", a=set_a(mech={"walls_closed_ms": 6000, "walls_open_after_ms": 2000})),
-                         "pass")
-        self.assertEqual(verdict_of("C3", a=set_a(replace={0: dict(mech={"walls_closed_ms": 6001})})), "fail")
-        self.assertEqual(verdict_of("C3", a=set_a(replace={0: dict(mech={"walls_open_after_ms": 2001})})), "fail")
+    KILL = KILL_MS["slabhide"]
+
+    def walls(self, closed=(4000, 4000), opened=(800, 800), pull=1):
+        return tuple(door(w, "closed", c, pull) for w, c in zip(WALLS, closed) if c is not None) + \
+            tuple(door(w, "open", self.KILL + o, pull) for w, o in zip(WALLS, opened) if o is not None)
+
+    def test_good_runs_pass(self):
+        self.assertEqual(verdict_of("C3"), "pass")
+
+    def test_each_wall_closed_by_6_s_after_engage(self):
+        self.assertEqual(verdict_of("C3", a=set_a(doors=self.walls(closed=(6000, 6000)))), "pass")
+        for closed in ((6001, 4000), (4000, 6001)):
+            with self.subTest(closed=closed):
+                runs = set_a(replace={0: dict(doors=self.walls(closed=closed), mech={"walls_closed_ms": 6001})})
+                self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_each_wall_open_within_2_s_after_done(self):
+        self.assertEqual(verdict_of("C3", a=set_a(doors=self.walls(opened=(0, 2000)))), "pass")
+        for opened in ((2001, 800), (800, 2001)):
+            with self.subTest(opened=opened):
+                runs = set_a(replace={0: dict(doors=self.walls(opened=opened), mech={"walls_open_after_ms": 2001})})
+                self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_a_missing_line_is_not_closed_or_not_open(self):
+        for over, field in ((dict(closed=(4000, None)), "walls_closed_ms"),
+                            (dict(opened=(None, 800)), "walls_open_after_ms")):
+            with self.subTest(over=over):
+                runs = set_a(replace={3: dict(doors=self.walls(**over), mech={field: 999999})})
+                self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_an_open_before_the_done_is_not_the_open_after_it(self):
+        early = self.walls() + (door(5403003, "open", 9000),)
+        self.assertEqual(verdict_of("C3", a=set_a(doors=early)), "pass")
+        runs = set_a(replace={0: dict(doors=self.walls(opened=(None, 800)) + (door(5403003, "open", 9000),),
+                                      mech={"walls_open_after_ms": 999999})})
+        self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_only_the_kill_pull_s_lines_count(self):
+        wiped = tuple(door(w, "closed", 9000, 1) for w in WALLS) + tuple(door(w, "open", 99000, 1) for w in WALLS)
+        runs = set_a(wipes=("slabhide",), doors=wiped + self.walls(pull=2))
+        self.assertEqual(verdict_of("C3", a=runs), "pass")
+        runs = set_a(replace={0: dict(wipes=("slabhide",), doors=self.walls(pull=1),
+                                      mech={"walls_closed_ms": 999999, "walls_open_after_ms": 999999})})
+        self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_a_change_before_her_first_engage_is_read_as_no_pull(self):
+        loaded = tuple(door(w, "open", "na", pull=0) for w in WALLS)
+        self.assertEqual(verdict_of("C3", a=set_a(doors=loaded + self.walls())), "pass")
+
+    def test_a_door_line_names_only_the_two_walls_and_its_pull_s_time(self):
+        for extra in (door(5403003, "closed", 4000, entry=207343), "dojo_sc_door entry=204381 guid=5403002 pull=1 "
+                      "state=closed ms=4000", door(5403003, "open", "na", pull=1), door(5403003, "open", 5, pull=0)):
+            with self.subTest(extra=extra):
+                gate = judged(a=set_a(replace={4: dict(doors=self.walls() + (extra,))}))["C3"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 5", gate.detail)
+
+    def test_the_walls_are_the_staged_rows(self):
+        self.assertEqual((stonecore.WALLS_CLOSED_MS, stonecore.WALLS_OPEN_MS), (6000, 2000))
+        self.assertEqual(dict(stonecore.WALLS_EXPECTED), WALLS)
+
+    def test_the_event_lines_decide_never_the_mech_fields(self):
+        late = set_a(replace={0: dict(doors=self.walls(closed=(7000, 4000)))})
+        self.assertEqual(verdict_of("C3", a=late), "fail")
+        self.assertEqual(verdict_of("C3", a=set_a(replace={0: dict(mech={"walls_open_after_ms": 2001})})), "pass")
+
+    def test_the_fields_against_the_door_lines_are_a_disagreement(self):
+        for run, over in ((dict(doors=self.walls(closed=(7000, 4000))), "walls_closed_ms"),
+                          (dict(mech={"walls_closed_ms": 6001}), "walls_closed_ms"),
+                          (dict(doors=self.walls(opened=(800, 2500))), "walls_open_after_ms"),
+                          (dict(mech={"walls_open_after_ms": 2001}), "walls_open_after_ms")):
+            with self.subTest(run=run):
+                got = judged(a=set_a(replace={2: run}))
+                for name in FlagDisagreementTest.MECH_GATES:
+                    self.assertEqual(got[name].verdict, "no data")
+                    self.assertIn("run 3", got[name].detail)
+                    self.assertIn(over, got[name].detail)
+
+    def test_the_disagreement_never_turns_a_fail_into_no_data(self):
+        runs = set_a(replace={1: dict(doors=self.walls(closed=(7000, 4000)), mech={"corb_submerges": 0})})
+        got = judged(a=runs)
+        self.assertEqual((got["G7"].verdict, got["C3"].verdict), ("fail", "fail"))
+        self.assertIn("run 2", got["G7"].detail)
 
 
 class FollowersTest(unittest.TestCase):
