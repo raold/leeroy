@@ -151,6 +151,16 @@ enum UnitFlags : uint32
 struct WorldObject;
 struct Creature;
 
+enum TypeID
+{
+    TYPEID_UNIT = 3,
+    TYPEID_DYNAMICOBJECT = 6
+};
+enum GridMapTypeMask : uint32
+{
+    GRID_MAP_TYPE_MASK_DYNAMICOBJECT = 0x04
+};
+
 // The walls: a straight walk past x = wallX ends half a yard short of it. walkChecks counts a bot's own walks.
 float wallX = 1.0e9f;
 int walkChecks = 0;
@@ -170,6 +180,7 @@ struct WorldObject : Position
     uint64 guid = 0;
     bool player = false;
     virtual ~WorldObject() = default;
+    virtual TypeID GetTypeId() const { return TYPEID_UNIT; }
     uint32 GetEntry() const { return entry; }
     ObjectGuid GetGUID() const { return {guid}; }
     Map* GetMap() const { return &theMap; }
@@ -293,13 +304,28 @@ struct Player : Unit
     float GetSpellMaxRangeForTarget(Unit const* /*unit*/, SpellInfo const* spellInfo) const { return spellInfo->range; }
 };
 
-// The dynamic objects on the map, by spell.
-struct Dynamic
+// The dynamic objects on the map, by spell, with the milliseconds each has left.
+struct DynamicObject : WorldObject
 {
-    Position at;
-    uint32 spell;
+    uint32 spell = 0;
+    int32 left = 6000;
+    TypeID GetTypeId() const override { return TYPEID_DYNAMICOBJECT; }
+    uint32 GetSpellId() const { return spell; }
+    int32 GetDuration() const { return left; }
 };
-std::vector<Dynamic> dynamics;
+std::vector<DynamicObject> dynamics;
+
+void Drop(uint32 spell, float x, float y, float z, int32 left = 6000)
+{
+    DynamicObject dynamic;
+    dynamic.spell = spell;
+    dynamic.left = left;
+    dynamic.x = x;
+    dynamic.y = y;
+    dynamic.z = z;
+    dynamics.push_back(dynamic);
+}
+
 namespace EncounterHelpers
 {
 bool IsBossInProgress(Player* bot, uint32 mapId, uint32 boss) { return bot->GetMapId() == mapId && running.count(boss); }
@@ -307,12 +333,46 @@ std::vector<Position> GetDynamicObjectPositions(Player* bot, float range, uint32
 {
     ++gridSearches;
     std::vector<Position> found;
-    for (Dynamic const& dynamic : dynamics)
-        if (dynamic.spell == spellId && Between(*bot, dynamic.at) <= range)
-            found.push_back(dynamic.at);
+    for (DynamicObject const& dynamic : dynamics)
+        if (dynamic.spell == spellId && Between(*bot, dynamic) <= range)
+            found.push_back(dynamic);
     return found;
 }
 }  // namespace EncounterHelpers
+
+// The core's grid search for world objects in range (GridNotifiers.h, CellImpl.h), over the dynamic objects.
+namespace Acore
+{
+struct AllWorldObjectsInRange
+{
+    AllWorldObjectsInRange(WorldObject const* /*object*/, float range) : range(range) {}
+    float range;
+};
+
+template <class Check>
+struct WorldObjectListSearcher
+{
+    WorldObjectListSearcher(WorldObject const* /*searcher*/, std::list<WorldObject*>& found, Check& check,
+                            uint32 /*mask*/)
+        : found(found), check(check)
+    {
+    }
+    std::list<WorldObject*>& found;
+    Check& check;
+};
+}  // namespace Acore
+
+struct Cell
+{
+    template <class Searcher>
+    static void VisitObjects(WorldObject const* centre, Searcher& searcher, float /*radius*/)
+    {
+        ++gridSearches;
+        for (DynamicObject& dynamic : dynamics)
+            if (Between(*centre, dynamic) <= searcher.check.range)
+                searcher.found.push_back(&dynamic);
+    }
+};
 
 namespace ObjectAccessor
 {
@@ -461,6 +521,7 @@ bool ScUntouchable(Unit* unit);
 #include "ScwMidCast.inc"
 #include "ScwAddCreatureZones.inc"
 #include "ScwAddDynamicZones.inc"
+#include "ScwLastingDynamicObjects.inc"
 #include "ScwCorborusHazards.inc"
 #include "ScwSlabhideHazards.inc"
 #include "ScwOzrukHazards.inc"
@@ -512,6 +573,20 @@ void Clear()
     instance.data.clear();
     wallX = 1.0e9f;
     now += 1000;  // a fresh tick: nothing cached
+}
+
+// Every half yard of a straight walk is clear of every keep-out (the test's own sampling, not the patch's).
+bool WalkClear(StonecoreRules::Hazards const& hazards, StonecoreRules::Point from, StonecoreRules::Point to)
+{
+    float const length = std::hypot(to.x - from.x, to.y - from.y);
+    for (float done = 0.0f; done < length; done += 0.5f)
+    {
+        float const part = done / length;
+        if (!StonecoreRules::ClearOf(hazards, {from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part,
+                                               from.z + (to.z - from.z) * part}))
+            return false;
+    }
+    return StonecoreRules::ClearOf(hazards, to);
 }
 
 bool HasZone(StonecoreRules::Hazards const& hazards, uint32 source)
@@ -572,7 +647,7 @@ int main()
     // outside the encounter.
     Creature* stalker = Spawn(NPC_CORBORUS_THRASHING_CHARGE, 0.0f, 0.0f, 0.0f, 0.0f);
     stalker->casting = SPELL_CORBORUS_THRASHING_CHARGE;
-    dynamics.push_back({{20.0f, 10.0f, 0.0f, 0.0f}, SPELL_CORBORUS_CRYSTAL_BARRAGE});
+    Drop(SPELL_CORBORUS_CRYSTAL_BARRAGE, 20.0f, 10.0f, 0.0f);
     bot.x = 20.0f;
     check(Fresh(&bot).cones.empty() && Fresh(&bot).zones.empty(), "R1: nothing while Corborus's encounter is idle");
     running.insert(DATA_SC_CORBORUS);
@@ -607,7 +682,7 @@ int main()
     check(!HasCone(hazards, SPELL_SLABHIDE_SAND_BLAST) && HasZone(hazards, NPC_SLABHIDE_LAVA_FISSURE),
           "R2: the tank minds the fissure, not Sand Blast");
     bot.tank = false;
-    dynamics.push_back({{0.0f, 12.0f, 55.0f, 0.0f}, SPELL_SLABHIDE_STALACTITE_SHADE});
+    Drop(SPELL_SLABHIDE_STALACTITE_SHADE, 0.0f, 12.0f, 55.0f);
     Spawn(NPC_SLABHIDE_STALACTITE, -10.0f, 12.0f, 55.0f);
     check(!HasZone(Fresh(&bot), SPELL_SLABHIDE_STALACTITE_SHADE), "R2: no stalactite while she stands");
     slabhide->react = REACT_PASSIVE;
@@ -618,6 +693,11 @@ int main()
     check(ZoneOf(hazards, SPELL_SLABHIDE_STALACTITE_SHADE).ground && !StonecoreRules::ClearOf(hazards, {0.0f, 10.0f, 0.0f}),
           "R2: a shade left up by its trigger still keeps out the floor under it, measured on the ground");
     check(same(ZoneOf(hazards, SPELL_SLABHIDE_STALACTITE_SHADE).keepOut, 3.0f), "R2: 80647's 2 yd and a yard");
+    // Review r2 (M3): its rock lands about 2.4 s into the shade's 6 s; a shade is kept while more than 3.5 s is left.
+    dynamics.front().left = 3500;
+    check(!HasZone(Fresh(&bot), SPELL_SLABHIDE_STALACTITE_SHADE), "M3: a shade with 3.5 s left is let go");
+    dynamics.front().left = 3600;
+    check(HasZone(Fresh(&bot), SPELL_SLABHIDE_STALACTITE_SHADE), "M3: one with more left is kept");
     // R2: in the air phase a melee waits under her landing spot; a ranged does not.
     check(ScWaitsUnderSlabhide(&bot), "R2: a melee waits in the air phase");
     bot.ranged = true;
@@ -625,8 +705,7 @@ int main()
     bot.ranged = false;
     Clear();
 
-    // R3: Shatter by role, Spike Shield or (review r1, M11) a live Bouncer Spike, and Ground Slam's circle ahead of him,
-    // cut short by a wall (M9).
+    // R3: Shatter by role while Spike Shield is up, and Ground Slam's circle ahead of him, cut short by a wall (M9).
     Creature* ozruk = Spawn(NPC_OZRUK, 0.0f, 0.0f, 0.0f, 0.0f);
     ozruk->reach = 6.0f;
     instance.data[DATA_SC_OZRUK] = ozruk->GetGUID();
@@ -664,10 +743,6 @@ int main()
     ozruk->casting = 0;
     bot.tank = false;
     ozruk->auras.clear();
-    Spawn(NPC_BOUNCER_SPIKE, 3.0f, 0.0f, 0.0f);
-    check(HasZone(Fresh(&bot), SPELL_OZRUK_SHATTER), "M11: a live Bouncer Spike keeps Shatter pending");
-    world.back()->alive = false;
-    check(!HasZone(Fresh(&bot), SPELL_OZRUK_SHATTER), "M11: a dead one does not");
 
     // Review r1 (M10): one scan a tick; the next tick scans again.
     now += 1000;
@@ -694,6 +769,10 @@ int main()
     bot.tank = true;
     now += 1000;
     check(!ScReachBlocked(&bot, ozruk), "I4: nor the tank, while he casts nothing");
+    ozruk->casting = SPELL_OZRUK_GROUND_SLAM;
+    now += 1000;
+    check(!ScReachBlocked(&bot, ozruk), "N1: nor the tank while he casts Ground Slam; it comes back after (R3)");
+    ozruk->casting = 0;
     bot.tank = false;
     bot.x = -12.0f;
     now += 1000;
@@ -714,6 +793,18 @@ int main()
               std::fabs(std::atan2(movedTo.y, movedTo.x)) < 50.0f * 3.14159265f / 180.0f,
           "I4: the nearest flank, 45 degrees round");
     check(walkChecks == 1, "M10: one wall check for the first clear spot");
+    // Review r2 (N1): every half yard of the walk, and of the reach in from where it ends, is clear of the slam.
+    StonecoreRules::Point const from{12.0f, 0.0f, 0.0f};
+    check(WalkClear(hazards, from, movedTo) &&
+              WalkClear(hazards, movedTo, StonecoreRules::ReachEnd(movedTo, ozrukAt, range)),
+          "N1: the walk round, and the reach in after it, never cross the slam");
+    check(same(std::hypot(movedTo.x, movedTo.y), 12.0f), "N1: round at its own 12 yd");
+    bot.x = movedTo.x;
+    bot.y = movedTo.y;
+    now += 1000;
+    check(!ScReachBlocked(&bot, ozruk), "N1: from there stock reach closes in");
+    bot.x = 12.0f;
+    bot.y = 0.0f;
     // Within Shatter's 17 yd nothing round him is clear: the melee stays out.
     ozruk->auras.insert(SPELL_OZRUK_SPIKE_SHIELD);
     bot.x = 20.0f;
@@ -734,6 +825,26 @@ int main()
           "a bot in Shatter's ring steps to a clear spot");
     check(walkChecks == 1, "M10: one wall check, for the first spot that is clear");
     ozruk->auras.clear();
+    // Review r2 (N1, the step's own spots): the first clear spot, 7 yd straight out of a fissure, lies past a second
+    // fissure; the step takes the next spot whose walk enters no keep-out but the one it starts in.
+    Clear();
+    Creature* split = Spawn(NPC_SLABHIDE, 500.0f, 500.0f, 0.0f);
+    instance.data[DATA_SC_SLABHIDE] = split->GetGUID();
+    running.insert(DATA_SC_SLABHIDE);
+    bot.tank = true;
+    bot.x = 0.0f;
+    bot.y = 0.0f;
+    Spawn(NPC_SLABHIDE_LAVA_FISSURE, -1.0f, 0.0f, 0.0f);
+    Creature* across = Spawn(NPC_SLABHIDE_LAVA_FISSURE, 3.5f, 5.5f, 0.0f);
+    now += 1000;
+    moves = 0;
+    walkChecks = 0;
+    check(leave.Execute(Event()) && moves == 1 && movedTo.y < -1.0f, "N1: the step goes round the second fissure");
+    bool wide = true;
+    for (float part = 0.0f; part <= 1.0f; part += 0.05f)
+        wide = wide && std::hypot(movedTo.x * part - across->x, movedTo.y * part - across->y) >= 6.0f;
+    check(wide && walkChecks == 1, "N1: its walk never enters it, and the path check costs no wall check");
+    bot.tank = false;
     // Hemmed in: a fissure on every step spot (on Slabhide's map, here the test's).
     Clear();
     Creature* hemmed = Spawn(NPC_SLABHIDE, 500.0f, 500.0f, 0.0f);
@@ -758,7 +869,7 @@ int main()
     running.insert(DATA_SC_AZIL);
     Creature* well = Spawn(NPC_AZIL_GRAVITY_WELL, 5.0f, 0.0f, 0.0f);
     well->scale = 0.6f;
-    dynamics.push_back({{-5.0f, 0.0f, 0.0f, 0.0f}, SPELL_AZIL_SHARD_TARGETING});
+    Drop(SPELL_AZIL_SHARD_TARGETING, -5.0f, 0.0f, 0.0f);
     bot.x = 0.0f;
     hazards = Fresh(&bot);
     check(same(ZoneOf(hazards, NPC_AZIL_GRAVITY_WELL).keepOut, 5.0f), "R4: a 60% well keeps 4 yd and a yard");

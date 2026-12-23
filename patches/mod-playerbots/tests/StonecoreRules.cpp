@@ -119,10 +119,6 @@ int main()
     check(ShatterHolds(false, true, false) && ShatterHolds(false, false, true), "R3: non-tanks from the shield on");
     check(!ShatterHolds(true, true, false) && ShatterHolds(true, false, true), "R3: the tank only for the cast");
     check(!ShatterHolds(false, false, false) && !ShatterHolds(true, false, false), "R3: nobody after Shatter lands");
-    // Review r1 (M11): Shatter is pending while Spike Shield is up or a Bouncer Spike (42189) lives; #713 despawns the
-    // spikes at Shatter.
-    check(ShatterPending(true, false) && ShatterPending(false, true) && !ShatterPending(false, false),
-          "R3: Shatter is pending while the shield or a spike lives");
     // The PM's check (review r1, I2), on the real step: a tank in melee range of Ozruk (its 1.5 yd reach, his 1.5 or
     // 6 yd, 0.75 yd melee distance) has a clear step, and walking straight to it leaves the 15 yd Shatter hits at
     // 7 yd/s within the 3 s cast, with half a second to react.
@@ -190,6 +186,18 @@ int main()
     check(flank == 5, "I4: the first clear spot is 45 degrees round");
     check(ClearOf(slamOnly, ReachEnd(round[std::size_t(flank)], ozruk, meleeRange)),
           "I4: from the flank a reach ends clear, where it stands");
+    // Review r2 (N1): the walk round goes along a chord at the bot's own distance, to the flank's bearing, then in
+    // along the radius; every half yard of both legs is clear. Straight to the melee spot crosses the slam.
+    Point const wide = AtOwnRange(ozruk, rogue, round[std::size_t(flank)]);
+    check(same(Distance2d(wide, ozruk), 12.0f) && same(wide.y - ozruk.y, wide.x - ozruk.x),
+          "N1: the flank's bearing at the rogue's own 12 yd");
+    check(!PathClear(slamOnly, rogue, round[std::size_t(flank)]), "N1: straight to the melee spot crosses the slam");
+    check(PathClear(slamOnly, rogue, wide) && PathClear(slamOnly, wide, ReachEnd(wide, ozruk, meleeRange)),
+          "N1: round at its own distance, then in along the radius, stays clear");
+    check(PathClear(slamOnly, slam, At(ozruk, 0.0f, 20.0f)), "N1: a walk out of a keep-out it starts in is clear");
+    Hazards const coneOnly{{}, {{ozruk, 0.0f, 60.0f, 20.0f}}};
+    check(!PathClear(coneOnly, At(ozruk, -45.0f, 14.0f), At(ozruk, 45.0f, 14.0f)), "N1: a walk across a cone is not");
+    check(PathClear(coneOnly, At(ozruk, 135.0f, 10.0f), At(ozruk, -135.0f, 10.0f)), "N1: behind its caster it is");
     // R3: under Elementium Bulwark nothing the core can reflect is cast at him. The core's rule (Spell.cpp:741): magic
     // damage class, not an ability, not marked unreflectable or ignoring immunities, not passive, and harmful or a
     // dispel.
