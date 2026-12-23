@@ -155,6 +155,12 @@ DOJO_TEST(StonecoreStimPhase2FailureNamesItsCauseOnly)
         CHECK_EQ(S(Phase2Failure(other)), std::string("azil_no_phase2"));
 }
 
+DOJO_TEST(StonecoreStimTeleportFailureNamesItsCauseOnly)
+{
+    CHECK_EQ(S(TeleportFailure(true)), std::string("teleport_not_taken"));
+    CHECK_EQ(S(TeleportFailure(false)), std::string("fixture_not_at_trigger"));
+}
+
 DOJO_TEST(StonecoreStimKindNamesAreTheRunnersWords)
 {
     CHECK_EQ(std::string(KindName(Kind::QuickKill)), std::string("quickkill"));

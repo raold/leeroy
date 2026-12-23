@@ -135,6 +135,11 @@ struct Phase2Moment
 };
 std::string_view Phase2Failure(Phase2Moment const& moment);
 
+// S6 measures the teleporter itself (the PM's ruling of 2026-12-23). Given up LeaderUpMs after 30002 fired with the
+// fixture not in Slabhide's room: teleport_not_taken when he stood in its box on the tick it fired, the teleporter's
+// own fault and C7's FAIL (his reading is written); else fixture_not_at_trigger, the harness's (no data).
+std::string_view TeleportFailure(bool fixtureInBox);
+
 // The steps a stimulus walks, in order (task9-stim-design.md section 2). Corborus and Slabhide are fought only after
 // their intros, and Slabhide's intro only once Corborus is dead (it waits for his); Ozruk and Azil are rows, fought
 // where they stand. Each step's word is its R11 step line's.

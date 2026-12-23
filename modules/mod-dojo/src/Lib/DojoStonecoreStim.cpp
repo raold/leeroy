@@ -155,6 +155,8 @@ std::string_view AzilStartFailure(AzilMoment const& moment)
     return tail ? "azil_reset_after_start" : std::string_view();
 }
 
+std::string_view TeleportFailure(bool) { return {}; }
+
 std::string_view Phase2Failure(Phase2Moment const& moment)
 {
     bool const cause = moment.alive && moment.engaged && moment.inProgress && !moment.furyBegan;

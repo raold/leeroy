@@ -286,6 +286,12 @@ class C7Test(unittest.TestCase):
         self.assertEqual(self.c7(teleport(last_ms=30001)), "fail")
         self.assertEqual(self.c7(teleport(in_room=3)), "fail")
 
+    def test_a_teleporter_that_never_moved_him_fails_and_a_box_he_never_reached_is_no_data(self):
+        """The PM's ruling of 2026-12-23: teleport_not_taken writes his reading, nobody in her room, beside the fire
+        step's timeout; fixture_not_at_trigger writes no line, so only that timeout is left."""
+        self.assertEqual(self.c7(step("teleport", "fire", "timeout"), teleport(in_room=0, last_ms=0)), "fail")
+        self.assertEqual(self.c7(step("teleport", "fire", "timeout")), "no data")
+
     def test_a_party_of_another_size_is_not_the_registered_stimulus(self):
         self.assertEqual(self.c7(teleport(members=3, in_room=3)), "no data")
         self.assertEqual(self.c7(), "no data")

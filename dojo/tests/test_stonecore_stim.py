@@ -414,6 +414,22 @@ class NativeStimulusTest(unittest.TestCase):
                 self.assertNotRegex(body, r"phaseMs\s*[<>]=?")  # time alone never gives up
                 self.assertIn("Step(false);", body)  # R11: the step that timed out names itself
 
+    def test_s6_s_teleporter_fails_on_its_box_and_a_box_never_reached_is_no_data(self):
+        """S6 measures the teleporter itself (the PM's ruling of 2026-12-23): the fixture's box read on the tick 30002
+        fires; given up with him not in her room, teleport_not_taken writes his reading (C7's FAIL) and
+        fixture_not_at_trigger fails the stimulus (no data)."""
+        fire = self.method("Fire")
+        self.assertIn("fireInBox = teleporter && player->IsInAreaTriggerRadius(teleporter);", fire)
+        self.assertLess(fire.index("fireInBox = "), fire.index("SendTrigger(player, TeleporterTrigger"))
+        watch = self.method("Watch")
+        self.assertLess(watch.index("clock.GivenUp(LeaderUpMs)"), watch.index("Step(false);"))
+        self.assertLess(watch.index("Step(false);"), watch.index("Lost(S::TeleportFailure(fireInBox));"))
+        self.assertNotIn("ElevatorFailure", self.native())
+        lost = self.method("Lost")
+        reading = lost.index('why == "teleport_not_taken"')
+        self.assertLess(reading, lost.index("Fail(why);"))  # the other cause falls through to the failure
+        self.assertIn("C::FormatTeleportStim(", lost)
+
     def test_the_quick_kill_puts_the_boss_s_auras_on_the_fixture_before_its_blow(self):
         kill = self.method("Kill")
         for word in ("kill.KillDue(elapsed)", "L::PlayerAuras(", "D::KillFailure(moment)"):
