@@ -12,7 +12,8 @@ that ends with no launch (a refusal, a stall, no driver), a world that dies befo
 LAUNCH_WAIT_S is a setup fault, never a run: the seed runs again, and FAULTS_IN_ROW of them in a row stop the sets.
 No plan starts before the last one's END line. A table with forces (TJS: the Lorewalker's story, R7) sends
 `.dojo <key> force <variant>` before each plan, and its exact answer is required; after a setup fault in a world still
-up, `.dojo <key> force clear` must answer `cleared` (a new world holds no force). Any other answer stops the sets.
+up, `.dojo <key> force clear` must answer `cleared` (a new world holds no force). Any other answer stops the sets, and
+the report keeps its code, never the console's text. state.json keeps each seed's variant and each fault's clear.
 
 Before each boot the live realm must read 0 players (presence.owner_offline), and again after each run: the owner
 coming online stops the world and pauses the sets, and `--resume DIR` goes on with what is left. Then, the world still
@@ -23,7 +24,7 @@ logs not written since the session began are none, and a session whose world wro
 native logs, kept before the next boot overwrites them, even when the stop fails, and at resume when the runner died
 before it kept them. Before the first boot: the table's `--sql-out` files
 (`<data>/sql/<slug>.sql`, and its layers' read through G1's tables) give G1's ids, and every entry, guid and spell of
-them must be in the dojo world; after each
+them must be in the dojo world, as must the table's `world_rows` (a layer's rows no G1 number names); after each
 boot, the add-class pool must hold POOL_NEED characters of every class on the driver's side (Alliance).
 
 The judge runs once every set is done, from the run's directory alone (`rejudge`): each session's Server.log cut into
@@ -100,6 +101,7 @@ class Sets:
     cleared: Callable  # (run) -> True for a clear, False or None otherwise: G10 reads S5's xp from a clear only
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
+    world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number names, one each
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -127,8 +129,13 @@ TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
 
 
 def _tjs_judge(set_86, set_85, stimuli, boots, load_ids) -> list:
-    """tjs.judge at the counts of its four files' staged rows (G1)."""
-    return tjs.judge(set_86, set_85, stimuli, boots, load_ids, tjs.LOAD_COUNTS)
+    """tjs.judge at the counts of its four files' staged rows (G1). Ids without the instance script, which only
+    jade-serpent-960's UPDATE gives, were read from other rows: G1 is no data, never a pass (#723 r1 I1)."""
+    judged = tjs.judge(set_86, set_85, stimuli, boots, load_ids, tjs.LOAD_COUNTS)
+    if tjs.INSTANCE_SCRIPT in load_ids.scripts:
+        return judged
+    return [gates.Gate("G1", "no data", f"{tjs.LABEL} ids lack {tjs.INSTANCE_SCRIPT}") if g.name == "G1" else g
+            for g in judged]
 
 
 def _tjs_variant(spec: SetSpec, seed: int) -> str:
@@ -145,7 +152,9 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            tags=("dojo_tjs_open", "dojo_tjs_mech"),
            slugs=("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures"),
            stim_kind="dojo-tjs-stim", xp_lines=None, judge=_tjs_judge, cleared=tjs.cleared,
-           variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"))
+           variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
+           world_rows=(("map_dbc", (("ID", tjs.MAP),)),
+                       ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))))
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS}
 
 
@@ -178,6 +187,27 @@ def pool_counts(layout) -> dict[int, int]:
             if int(cls) in counts:
                 counts[int(cls)] = int(n)
     return counts
+
+
+def _literal(value) -> str:
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, str) and re.fullmatch(r"\w+", value):
+        return f"'{value}'"
+    raise ValueError(f"a world_rows value must be a plain name or number, not this {type(value).__name__}")
+
+
+def missing_world_rows(layout, checks) -> list[str]:
+    """Each check (table, ((column, value), ...)) that does not select exactly one row of the dojo world (SELECT only,
+    its own schema), named by its table and values."""
+    asked = [(table, where, " AND ".join(f"`{c}` = {_literal(v)}" for c, v in where)) for table, where in checks]
+    client = mysql.Client(layout, layout.server.root_cnf)
+    out = []
+    for table, where, condition in asked:
+        rows = client.query(f"SELECT COUNT(*) FROM `{table}` WHERE {condition}", layout.schemas["world"])
+        if int(rows[0][0]) != 1:
+            out.append(f"{table} " + " ".join(f"{c}={v}" for c, v in where))
+    return out
 
 
 def find_record(layout, plan: str) -> dict | None:
@@ -233,12 +263,22 @@ def mismatch(record: dict, spec: SetSpec, seed: int) -> str | None:
     return (", ".join(bad) + f", asked seed {seed} level {spec.level} ilvl {spec.ilvl}") if bad else None
 
 
+def _answer(reply: str, key: str) -> str:
+    """A force's answer as the report keeps it: the observer's code or word, never the console's own text."""
+    if found := re.fullmatch(rf"dojo {key} force: refused (\w+)", reply):
+        return f"refused {found.group(1)}"
+    if found := re.fullmatch(rf"dojo {key} force: (\w+)", reply):
+        return f"answered {found.group(1)}"
+    return f"an unexpected answer ({len(reply)} chars)"
+
+
 def force(client, table: Sets, word: str, label: str) -> None:
     """`.dojo <key> force <word>`: the observer's exact answer, else the sets stop."""
     want = f"dojo {table.key} force: " + ("cleared" if word == "clear" else word)
     reply = (client.command(f".dojo {table.key} force {word}") or "").strip()
     if reply != want:
-        raise world.WorldError(f"{label}: .dojo {table.key} force {word} answered {reply[:80]!r}, not {want!r}")
+        raise world.WorldError(f"{label}: .dojo {table.key} force {word} got {_answer(reply, table.key)}, "
+                               f"not {want!r}")
 
 
 def _paths(layout, table: Sets) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -450,6 +490,8 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
             stimuli["xp"], report["xp"] = table.xp_lines(clears, state["cap"])
         else:
             stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
+    else:
+        report["xp"] = f"no S5: G10 reads set A's own dojo_{table.key}_xp lines"
     judged = table.judge(a, b, stimuli, boots, load_ids)
     if state.get("partial") is not None:  # the gates name themselves; none of them judges a partial run
         judged = [gates.Gate(g.name, "partial", PARTIAL) for g in judged]
@@ -535,6 +577,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
     if gaps := missing_rows(layout, ids.by_source(paths, layers=layers)):
         raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
                           + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
+    if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
+        raise LayoutError(f"the dojo world lacks rows of the {table.label} layers: " + ", ".join(absent)
+                          + "; sql-load them first")
     sql = ids.fingerprints(paths + layers)
     cap = _cap(layout)
     if resume:
@@ -575,6 +620,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
             for seed in _seeds_of(spec, state.get("partial")) if (spec.name, seed) not in done]
     session = None
     last_plan = None
+
+    def planned(spec, seed) -> dict:
+        return {} if table.variants is None else dict(variant=table.variants(spec, seed))
 
     def end_session():
         nonlocal session, last_plan
@@ -628,7 +676,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
             entry: dict = {}
 
             def started(plan, spec=spec, seed=seed):
-                state["inflight"] = dict(set=spec.name, seed=seed, session=session["name"], plan=plan)
+                state["inflight"] = dict(set=spec.name, seed=seed, session=session["name"], plan=plan,
+                                         **planned(spec, seed))
                 _save(out, state)
 
             def launched(plan, run, entry=entry):
@@ -647,7 +696,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
                     result = run_one(client, layout, table, spec, seed, log, on_start=started, on_launch=launched,
                                      on_stop=stopping)
             except PreLaunch as fault:
-                cut = state["inflight"] or dict(set=spec.name, seed=seed, session=session["name"], plan=None)
+                cut = state["inflight"] or dict(set=spec.name, seed=seed, session=session["name"], plan=None,
+                                                **planned(spec, seed))
                 state["faults"].append(dict(cut, why=str(fault)))
                 state["inflight"] = None
                 _save(out, state)
@@ -656,14 +706,25 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
                 if faults_in_row >= FAULTS_IN_ROW:
                     raise world.WorldError(f"{faults_in_row} plans in a row never launched a run; the last: {fault}")
                 last_plan = cut["plan"]
+                if table.variants is not None and world.running(layout):  # the force no instance took is pending
+                    label = f"{table.label} set {spec.name} seed {seed}"
+                    try:
+                        with world.ra(layout) as client:
+                            force(client, table, "clear", label)
+                    except (RaError, world.WorldError):
+                        if world.running(layout):
+                            raise
+                        log(f"{label}: the world went down before the clear")
+                    else:
+                        state["faults"][-1]["force"] = "cleared"
+                        _save(out, state)
+                        log(f"{label}: cleared the pending force")
                 if not world.running(layout):
+                    if table.variants is not None:  # a new world holds no force
+                        state["faults"][-1].setdefault("force", "world down")
+                        _save(out, state)
                     end_session()
                     continue
-                if table.variants is not None:  # the force no instance took is still pending in this world
-                    label = f"{table.label} set {spec.name} seed {seed}"
-                    with world.ra(layout) as client:
-                        force(client, table, "clear", label)
-                    log(f"{label}: cleared the pending force")
                 if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                     report["paused"] = stopped
                     break

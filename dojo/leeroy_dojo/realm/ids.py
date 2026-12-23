@@ -6,9 +6,11 @@ the rows give the core. `by_source` keeps each table's ids apart (a creature and
 `load_ids` is their union by kind. A row that does not parse refuses the whole file: G1 must never judge other rows
 than the loaded ones. A spell layer writes its other DBC tables positionally, without a column list: read for some
 tables only (`tables`), the others' lines are passed over. A dungeon's layers (`layers`) are read that way through
-G1's own tables (ID_TABLES). A script name an UPDATE sets is one of G1's names too (a revised instance script), read as
-strictly as a row: only a known script column, never an id, and an UPDATE that touches one in any other shape than
-`UPDATE `t` SET `c` = <value>, ... WHERE ...;` refuses the file. Errors name files and line numbers only."""
+G1's own tables (ID_TABLES). A script name an UPDATE sets is one of G1's names too (a revised instance script):
+detected broadly, read narrowly (#723 r1 I1). Any line holding UPDATE, in any case, outside quotes and comment lines,
+that names a script table or column, runs on past its line, holds a second statement or names a qualified table must
+read as `UPDATE `t` SET `c` = <value>, ... WHERE ...;` with each script column's value quoted, or it refuses the file.
+Only a known script column gives a name, and an UPDATE never gives an id. Errors name files and line numbers only."""
 
 from __future__ import annotations
 
@@ -27,8 +29,11 @@ ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
 TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
-UPDATED = re.compile(r"UPDATE `(\w+)`")
-UPDATE = re.compile(r"UPDATE `(\w+)` SET (.+?) WHERE .+;")
+QUOTED = re.compile(r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\"")
+STATEMENT = re.compile(r"\bUPDATE\b", re.I)
+SCRIPT_WORD = re.compile(r"\b(?:" + "|".join(sorted({name for pair in SCRIPTS for name in pair})) + r")\b", re.I)
+QUALIFIED = re.compile(r"\bUPDATE\s+`?\w+`?\s*\.", re.I)
+UPDATE = re.compile(r"UPDATE `(\w+)` SET (.+?) WHERE [^;]+;")
 ASSIGN = re.compile(r"`(\w+)` = (" + VALUE.pattern + ")")
 
 
@@ -98,21 +103,23 @@ def _assignments(text: str) -> list[tuple[str, str]] | None:
         at += 2
 
 
-def updated_scripts(path: Path, tables=None):
-    """The script names the file's UPDATEs set in a known script column (of its `tables` only); an UPDATE naming such a
-    column in a shape it does not read refuses the file."""
+def updated_scripts(path: Path):
+    """The script names the file's UPDATEs set in a known script column. A line holding UPDATE (quoted text and comment
+    lines aside) that names a script table or column, runs on past its line, holds a second statement or names a
+    qualified table, and is not one canonical UPDATE, refuses the file."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as error:
         raise SqlOutError(f"{Path(path).name}: cannot read it ({type(error).__name__})") from None
     for number, line in enumerate(text.splitlines(), 1):
-        named = UPDATED.match(line)
-        if not named or (tables is not None and named.group(1) not in tables):
+        bare = QUOTED.sub("''", line).rstrip()
+        if line.lstrip().startswith(("--", "#")) or not STATEMENT.search(bare):
             continue
-        columns = {column for table, column in SCRIPTS if table == named.group(1)}
-        if not columns & set(re.findall(r"`(\w+)`", line[named.end():])):
+        single = bare.endswith(";") and ";" not in bare[:-1]
+        if single and not SCRIPT_WORD.search(bare) and not QUALIFIED.search(bare):
             continue
-        m = UPDATE.fullmatch(line)
+        m = UPDATE.fullmatch(line) if single else None
+        columns = {column for table, column in SCRIPTS if m and table == m.group(1)}
         assigned = _assignments(m.group(2)) if m else None
         if assigned is None or any(column in columns and not value.startswith("'") for column, value in assigned):
             raise SqlOutError(f"{Path(path).name} line {number}: not an UPDATE of a script name this reader knows")
@@ -132,7 +139,7 @@ def _read(paths, tables=None, layers=()) -> tuple[dict[tuple[str, str], frozense
     numbers: dict[tuple[str, str], set[int]] = {source: set() for source in NUMBERS}
     scripts: set[str] = set()
     for path, only in [(p, tables) for p in paths] + [(p, ID_TABLES) for p in layers]:
-        scripts.update(updated_scripts(path, only))
+        scripts.update(updated_scripts(path))
         for index, (table, row) in enumerate(rows(path, only), 1):
             for column, value in row.items():
                 if (table, column) in NUMBERS:

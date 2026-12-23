@@ -115,6 +115,7 @@ from .gates import Boot, Gate, LoadIds, Malformed, Run  # noqa: F401
 
 MAP = 960
 LABEL = "Temple of the Jade Serpent"
+INSTANCE_SCRIPT = "instance_temple_of_the_jade_serpent"  # set only by jade-serpent-960's UPDATE (--revise-exit)
 BOSSES = ("mari", "lorewalker", "liu", "sha")  # the instance's encounter numbers 0-3
 # S4's Lorewalker wipes: the three registered cases (G8), then the Scroll's slow return (C1-S4).
 CASES = ("suns2", "strife6", "peril-dead", "scroll-decay")
