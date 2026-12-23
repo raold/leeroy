@@ -17,6 +17,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -182,6 +183,9 @@ struct MemberSample
     bool deadband = false;
 };
 Boss HazardBoss(Hazard kind);  // the boss whose pull a hazard is fought in
+// A playerbots action's name as the reentry line's move, the word the judge reads ([a-z][a-z0-9_]*): lowercased, each
+// other character an underscore, cut to its first letter; "unknown" when nothing is left.
+std::string MoveWord(std::string_view action);
 class ReentryWatch
 {
 public:

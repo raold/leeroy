@@ -859,3 +859,20 @@ DOJO_TEST(StonecoreRunWritesBossLootAtTheCloseAndEliteGoldAtTheDeath)
                          "dojo_sc_loot boss=slabhide items=55790 credit=4\n"
                          "dojo_sc_loot boss=ozruk items= credit=0\n"));
 }
+
+DOJO_TEST(StonecoreMoveWordIsTheJudgesWord)
+{
+    CHECK_EQ(MoveWord("move out of enemy contact"), std::string("move_out_of_enemy_contact"));
+    CHECK_EQ(MoveWord("Flee"), std::string("flee"));
+    CHECK_EQ(MoveWord("2 avoid-aoe"), std::string("avoid_aoe"));
+    CHECK_EQ(MoveWord("follow"), std::string("follow"));
+    CHECK_EQ(MoveWord(""), std::string("unknown"));
+    CHECK_EQ(MoveWord(" 42 "), std::string("unknown"));
+    ReentryWatch w;
+    InHazard const fissure{ Hazard::Fissure, 9 };
+    w.Sample({ In(1, { fissure }) }, 1000);
+    w.Sample({ In(1, {}) }, 1200);
+    CHECK_EQ(Lines(w.Sample({ In(1, { fissure }, "move out of enemy contact") }, 1400)),
+             std::string("dojo_sc_reentry boss=slabhide victim=1 role=dps hazard=fissure out_ms=200 "
+                         "move=move_out_of_enemy_contact\n"));
+}

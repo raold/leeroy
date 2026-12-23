@@ -213,6 +213,8 @@ std::optional<std::pair<uint32_t, bool>> FollowerPack::DeathsAndWipe(uint64_t cl
     return std::make_pair(count, std::any_of(wipes.begin(), wipes.end(), inside));
 }
 
+std::string MoveWord(std::string_view action) { return std::string(action); }
+
 Boss HazardBoss(Hazard kind)
 {
     switch (kind)
