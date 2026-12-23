@@ -212,27 +212,40 @@ class OneSessionRa:
     backlog and are served one at a time, in order. Each session first waits out its telnet negotiation window
     (RASession::Start), whether or not the client is still there, before its Username prompt. A port probe that
     connected and left still costs that wait, ahead of whoever queued behind it. The port listens only from the world's
-    start (`listen`) to its stop (`close`). Commands go to dungeon-clear."""
+    start (`listen`) to its stop (`close`). Commands go to dungeon-clear.
+
+    The accept polls, so `close` can end it: on Linux a socket closed under a thread blocked in accept() keeps
+    listening until that accept returns."""
 
     def __init__(self, dc, negotiation_s=0.2):
         self.dc, self.negotiation_s = dc, negotiation_s
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
+        self.closing = threading.Event()
+        self.thread = None
 
     def listen(self):
         self.sock.listen(128)
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.sock.settimeout(0.05)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
 
     def close(self):
+        self.closing.set()
+        if self.thread is not None:
+            self.thread.join(10)
         self.sock.close()
 
     def _serve(self):
-        while True:
+        while not self.closing.is_set():
             try:
                 conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
+            conn.settimeout(None)
             with conn:
                 time.sleep(self.negotiation_s)
                 try:
