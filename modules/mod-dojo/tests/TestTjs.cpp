@@ -260,6 +260,17 @@ DOJO_TEST(TjsMechWritesNaForAKillFieldNothingWrote)
     for (char const* want : { " waters=0 ", " mari_credit=0 ", " essence_pct=0.00 ", " bounds_casts=0 ",
                               " hydro_members_max=0 ", " yulon_pct=na ", " burst=na " })
         CHECK(after.find(want) != std::string::npos);
+    // #726 r1 M1: every writer's refusal marks nothing.
+    Mech refused;
+    CHECK(!refused.SetRate(MechId::Waters, 1.0));
+    CHECK(!refused.Add(MechId::EssencePct));
+    CHECK(!refused.Raise(MechId::YulonPct, 2));
+    CHECK(!refused.Flag(MechId::MariReach, true));
+    CHECK(!refused.Set(MechId::EssencePct, 3));
+    CHECK(refused.written.none());
+    std::string const none = FormatMech(7, refused) + " ";
+    for (char const* want : { " waters=na ", " essence_pct=na ", " yulon_pct=na ", " mari_reach=na " })
+        CHECK(none.find(want) != std::string::npos);
 }
 
 DOJO_TEST(TjsMechSettersRefuseTheWrongSlot)

@@ -208,6 +208,21 @@ DOJO_TEST(TjsRunWritesNaForEachKillFieldOfABossItDidNotKill)
         for (char const* name : lastPull)
             CHECK(mech.at(name) != "na");
     }
+    // #726 r1 M2: one of Mari and Liu pulled, the other never: each one's last-pull fields follow its own pulls.
+    std::array<char const*, 4> const mariLast = { "waters", "burst", "water4_to_burst_ms",
+                                                  "burst_end_to_bubble_gone_ms" };
+    std::array<char const*, 3> const liuLast = { "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms" };
+    for (Boss pulled : { Boss::Mari, Boss::Liu })
+    {
+        Run run = Opened();
+        Engage(run, pulled, 1000);
+        Wipe(run, pulled, 6000);
+        std::map<std::string, std::string> const mech = MechOf(run);
+        for (char const* name : mariLast)
+            CHECK_EQ(mech.at(name) == "na", pulled != Boss::Mari);
+        for (char const* name : liuLast)
+            CHECK_EQ(mech.at(name) == "na", pulled != Boss::Liu);
+    }
 }
 
 DOJO_TEST(TjsRunWritesAFightLinePerPullAndTheMechLineAtClose)

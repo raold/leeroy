@@ -1276,6 +1276,32 @@ class KillFieldsNaTest(unittest.TestCase):
                     p = self.parsed(skip=(boss,), wipes=(boss,), mech={"done_mask": mask, f: "na"})
                     self.assertIn(f"{boss}'s {f}", p.bad.get("mech", ""))
 
+    def test_a_suspect_mask_stays_no_reading_with_the_kill_fields_na(self):
+        """#726 r1 I1: the script logged the Sha's DONE and the observer's mask lacks it, his kill fields na: the mask is
+        suspect, so the run is no clear reading. G2 is no data beside a real non-clear, never a fail, and G10 names the
+        run."""
+        missed = {"mech": {"done_mask": 7} | na_of("sha")}
+        lost = {"skip": ("sha",), "mech": {"done_mask": 7}}
+        got = judged(a=set_a({0: missed, 1: lost}))
+        self.assertEqual(got["G2"].verdict, "no data")
+        self.assertIn("run 1: dojo_tjs_mech: done_mask does not match the done lines", got["G10"].detail)
+        self.assertTrue(self.parsed(**missed).mask_suspect)
+
+    def test_c5_names_a_pull_the_observer_never_saw_with_usable_fight_lines(self):
+        """#726 r1 M3: the script saw the boss's last pull and the observer wrote no fight line for it: its kill fields
+        are all na, the mech line is usable, and C5 names the run unread."""
+        for boss, mask, why in (("mari", 14, "run 4: the observer saw no Mari pull, no reading"),
+                                ("liu", 11, "run 4: the observer saw no Liu pull, no reading")):
+            with self.subTest(boss=boss):
+                log = [ln for ln in run_lines("suns", mech={"done_mask": mask} | na_of(boss))
+                       if not ln.startswith((f"tjs_encounter boss={boss} event=done", f"dojo_tjs_fight boss={boss} "))]
+                p = self.parsed(log=log)
+                self.assertNotIn("mech", p.bad, p.bad)
+                self.assertNotIn("fight", p.bad, p.bad)
+                gate = judged(a=set_a({3: {"log": log}}))["C5"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn(why, gate.detail)
+
     def test_c5_names_a_pull_the_observer_never_saw_when_the_fight_lines_are_unusable(self):
         """With the fight lines unusable the mech line's last-pull fields cannot be checked against them: a last pull
         the script saw and the observer did not is unread for C5, named, and never a crash."""
@@ -1460,7 +1486,8 @@ class SetsLinesTest(unittest.TestCase):
                 self.assertEqual(got["G2"].verdict, "pass")
 
     def test_the_done_mask_must_name_the_done_lines(self):
-        got = judged(a=set_a({0: {"mech": {"done_mask": 7}}}))
+        """The observer missed the Sha's DONE that the script logged: his kill fields are na (#726 r1 I1)."""
+        got = judged(a=set_a({0: {"mech": {"done_mask": 7} | na_of("sha")}}))
         self.assertEqual(got["G2"].verdict, "no data")
 
     def test_a_wipe_or_done_outside_a_pull_is_malformed(self):
