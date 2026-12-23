@@ -14,6 +14,7 @@
 #include "DojoTottStimulus.h"
 #include "DojoTjsObserver.h"
 #include "DojoTjsStimulus.h"
+#include "DojoStonecoreObserver.h"
 
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
@@ -2063,6 +2064,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_tott_stimulus();
     AddSC_dojo_tjs_stimulus();
     AddSC_dojo_tjs();
+    AddSC_dojo_stonecore();
 }
 #else
 void AddSC_dojo_raid() { }
