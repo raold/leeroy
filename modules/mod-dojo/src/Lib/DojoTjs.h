@@ -128,7 +128,6 @@ enum class MechId : std::size_t
     BubbleDmg,
     Phase1Ms,
     HydroVolleys,
-    HydroRearms,
     HydroPairs,
     HydroMembersMax,
     WashSeen,
@@ -180,6 +179,7 @@ enum class MechId : std::size_t
     BurstEndToBubbleGoneMs,
     BubbleStuckPulls,
     LethalToBreathMs,
+    LethalSeen,
     BreathToDoneMs,
     WatersTicks,
     WatersHits,
@@ -194,17 +194,17 @@ enum class MechId : std::size_t
 };
 
 inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames = {
-    "done_mask", "waters", "burst", "bubble_dmg", "phase1_ms", "hydro_volleys", "hydro_rearms", "hydro_pairs",
-    "hydro_members_max", "wash_seen", "wash_ticks", "wash_hits_max", "variant", "suns_dead", "zao_corrupted",
-    "intensity_max_59051", "intensity_max_59726", "ultimate_casts", "essence_pct", "yulon_pct", "jade_fire_puddles",
-    "jade_fire_streak_s_max", "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen",
-    "release_heals", "touch_dispels", "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit",
-    "door_mari_wrong", "twin_opened", "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early",
-    "door_sha_wrong", "kill17_ms", "liu_summoned", "liu_after_ms", "mari_loot", "mari_credit", "liu_loot", "liu_credit",
-    "lore_credit", "lore_holder", "lore_loot", "first_loot_empty", "figments_expected", "figments_made",
-    "figments_wrong", "water4_to_burst_ms", "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "lethal_to_breath_ms",
-    "breath_to_done_ms", "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading",
-    "touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"
+    "done_mask", "waters", "burst", "bubble_dmg", "phase1_ms", "hydro_volleys", "hydro_pairs", "hydro_members_max",
+    "wash_seen", "wash_ticks", "wash_hits_max", "variant", "suns_dead", "zao_corrupted", "intensity_max_59051",
+    "intensity_max_59726", "ultimate_casts", "essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max",
+    "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals", "touch_dispels",
+    "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "door_mari_wrong", "twin_opened",
+    "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early", "door_sha_wrong", "kill17_ms", "liu_summoned",
+    "liu_after_ms", "mari_loot", "mari_credit", "liu_loot", "liu_credit", "lore_credit", "lore_holder", "lore_loot",
+    "first_loot_empty", "figments_expected", "figments_made", "figments_wrong", "water4_to_burst_ms",
+    "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms",
+    "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading", "touch_applications",
+    "touch_holders_max", "nothingness_pulses", "nothingness_hits"
 };
 static_assert(
     [] {
@@ -253,9 +253,10 @@ struct Mech
 };
 
 // The open line starts a run's span, at its first player in, and the mech line closes it; both name the instance,
-// which the sets runner pairs with the dc record (the judge reads neither). A rate below zero, not finite or too
-// large is written "invalid", which the judge reads as no data.
-std::string FormatOpen(uint32_t instance);
+// which the sets runner pairs with the dc record (the judge reads neither instance). The open line also carries the
+// force the training build's hook applied, which the judge reads for A9 and the per-variant bars (A21 Q2). A rate
+// below zero, not finite or too large is written "invalid", which the judge reads as no data.
+std::string FormatOpen(uint32_t instance, Variant forced);
 std::string FormatMech(uint32_t instance, Mech const& mech);
 
 // S4's reading. The Scroll's slow case adds its corpse's wait, its unlooted gold and the story's new start.

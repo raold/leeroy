@@ -355,7 +355,7 @@ class LinesTest(unittest.TestCase):
 # registered and the observer contract as ruled by the PM on 2026-12-22, A1-A11).
 
 KILL_MS = {"mari": 150000, "lorewalker": 100000, "liu": 120000, "sha": 150000}
-MARI_MECH = dict(done_mask=15, waters=4, burst=1, bubble_dmg=0, phase1_ms=60000, hydro_volleys=3, hydro_rearms=0,
+MARI_MECH = dict(done_mask=15, waters=4, burst=1, bubble_dmg=0, phase1_ms=60000, hydro_volleys=3,
                  hydro_pairs=4, hydro_members_max=2, wash_seen=5, wash_ticks=12, wash_hits_max=2)
 SUNS_MECH = dict(variant="suns", suns_dead=5, zao_corrupted=1, intensity_max_59051=0, intensity_max_59726=0,
                  ultimate_casts=0, suns_selectable=5, sun_ms_max=20000, shas_released=5, sha_ms_max=8000,

@@ -88,7 +88,10 @@ std::optional<double> Gained5(uint32_t amount, double xpRate)
     return amount * FiveMemberRate / xpRate;
 }
 
-std::string FormatOpen(uint32_t instance) { return "dojo_tjs_open instance=" + N(instance); }
+std::string FormatOpen(uint32_t instance, Variant forced)
+{
+    return "dojo_tjs_open instance=" + N(instance) + " forced=" + VariantName(forced);
+}
 
 std::string FormatMech(uint32_t instance, Mech const& mech)
 {
