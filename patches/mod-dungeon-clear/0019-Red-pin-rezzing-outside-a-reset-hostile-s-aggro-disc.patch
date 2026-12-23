@@ -1,0 +1,381 @@
+From 5da3aeab8f9db62456d36facb5c9675b9e11081d Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:53:37 -0500
+Subject: [PATCH] Red: pin rezzing outside a reset hostile's aggro disc and the
+ self-res hold
+
+Tests for DcAggroDisc, the pure kernel behind raising a member next to a
+reset or idle hostile: disc membership (3D, as Creature::CanStartAttack
+measures), the chord test for a path, cast spots round the body at the
+spell's range, the step out of a disc, the rez approach's choice, and
+the self-res hold as ruled on 2026-12-23. The header is a stub that
+compiles and answers wrong, so the suite fails until the kernel lands.
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   |  86 ++++++
+ t/TestAggroDisc.cpp                           | 251 ++++++++++++++++++
+ 3 files changed, 338 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
+ create mode 100644 t/TestAggroDisc.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index bca9ab3..6d0a457 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -80,6 +80,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestSmartRest.cpp"
+             "${MOD_PATH}/t/TestLeaderElection.cpp"
+             "${MOD_PATH}/t/TestPostCombatRez.cpp"
++            "${MOD_PATH}/t/TestAggroDisc.cpp"
+             "${MOD_PATH}/t/TestStrandedRecovery.cpp"
+             "${MOD_PATH}/t/TestFightInPlace.cpp"
+             "${MOD_PATH}/t/TestBossPullback.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
+new file mode 100644
+index 0000000..d4cc23a
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
+@@ -0,0 +1,86 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCAGGRODISC_H
++#define _PLAYERBOT_DCAGGRODISC_H
++
++#include <cmath>
++#include <cstddef>
++#include <vector>
++
++// Red stub: the API the tests pin, with answers that are not yet right.
++namespace DcAggroDisc
++{
++    struct Point
++    {
++        float x = 0.0f;
++        float y = 0.0f;
++        float z = 0.0f;
++    };
++
++    struct Disc
++    {
++        Point at;
++        float r = 0.0f;
++    };
++
++    inline float Dist(Point a, Point b)
++    {
++        float const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
++        return std::sqrt(dx * dx + dy * dy + dz * dz);
++    }
++
++    inline bool Inside(Point, std::vector<Disc> const&) { return false; }
++
++    inline bool PathClear(std::vector<Point> const&, std::vector<Disc> const&) { return true; }
++
++    inline std::vector<Point> CastSpots(Point, Point, float, std::vector<Disc> const&, std::size_t = 8)
++    {
++        return {};
++    }
++
++    inline bool StepOut(Point, std::vector<Disc> const&, float, Point&) { return false; }
++
++    enum class Approach
++    {
++        Straight,
++        CastHere,
++        WalkToSpot,
++        StepOut,
++        Hold
++    };
++
++    struct ApproachInputs
++    {
++        Point rezzer;
++        Point body;
++        float spotRange = 28.0f;
++        bool  losFromHere = false;
++    };
++
++    inline Approach DecideApproach(ApproachInputs const&, std::vector<Disc> const&) { return Approach::Straight; }
++
++    enum class SelfResHold
++    {
++        None,
++        Wipe,
++        Evading,
++        InDisc
++    };
++
++    struct SelfResInputs
++    {
++        bool enabled = true;
++        bool dungeonMap = false;
++        bool anyMemberEngaged = false;
++        bool hostileInCombatNear = false;
++        bool hostileEvadingNear = false;
++        bool corpseInDisc = false;
++    };
++
++    inline SelfResHold DecideSelfResHold(SelfResInputs const&) { return SelfResHold::None; }
++}
++
++#endif  // _PLAYERBOT_DCAGGRODISC_H
+diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
+new file mode 100644
+index 0000000..235d7cf
+--- /dev/null
++++ b/t/TestAggroDisc.cpp
+@@ -0,0 +1,251 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include "DcAggroDisc.h"
++
++using DcAggroDisc::Approach;
++using DcAggroDisc::ApproachInputs;
++using DcAggroDisc::Disc;
++using DcAggroDisc::Point;
++using DcAggroDisc::SelfResHold;
++using DcAggroDisc::SelfResInputs;
++
++namespace
++{
++    Disc DiscAt(float x, float y, float r, float z = 0.0f)
++    {
++        Disc d;
++        d.at = {x, y, z};
++        d.r = r;
++        return d;
++    }
++
++    // A rezzer coming for a body with a 30yd class rez (28yd once the margin is taken off).
++    ApproachInputs Walk(Point rezzer, Point body, bool los = true)
++    {
++        ApproachInputs in;
++        in.rezzer = rezzer;
++        in.body = body;
++        in.spotRange = 28.0f;
++        in.losFromHere = los;
++        return in;
++    }
++
++    SelfResInputs InDungeon()
++    {
++        SelfResInputs in;
++        in.enabled = true;
++        in.dungeonMap = true;
++        return in;
++    }
++}
++
++// ---- membership -----------------------------------------------------------------
++
++TEST(DcAggroDiscTest, InsideJustUnderTheRadiusAndOutsideJustOver)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 23)};
++    EXPECT_TRUE(DcAggroDisc::Inside({22.9f, 0, 0}, discs));
++    EXPECT_FALSE(DcAggroDisc::Inside({23.1f, 0, 0}, discs));
++}
++
++TEST(DcAggroDiscTest, ADiscOneFloorBelowDoesNotCount)
++{
++    // 3D, as Creature::CanStartAttack measures: 15yd across and 20yd down is 25yd away.
++    std::vector<Disc> const discs{DiscAt(0, 0, 23, -20.0f)};
++    EXPECT_FALSE(DcAggroDisc::Inside({15.0f, 0, 0}, discs));
++    EXPECT_TRUE(DcAggroDisc::Inside({5.0f, 0, -15.0f}, discs));
++}
++
++TEST(DcAggroDiscTest, NoDiscsMeansNothingIsInside)
++{
++    EXPECT_FALSE(DcAggroDisc::Inside({0, 0, 0}, {}));
++}
++
++// ---- paths ----------------------------------------------------------------------
++
++TEST(DcAggroDiscTest, AChordThroughADiscIsNotClearEvenWithBothEndsOutside)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 10)};
++    EXPECT_FALSE(DcAggroDisc::PathClear({{-20, 2, 0}, {20, 2, 0}}, discs));
++    EXPECT_TRUE(DcAggroDisc::PathClear({{-20, 12, 0}, {20, 12, 0}}, discs));
++}
++
++TEST(DcAggroDiscTest, APathThatBendsIntoADiscIsNotClear)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 10)};
++    EXPECT_FALSE(DcAggroDisc::PathClear({{-20, 20, 0}, {0, 5, 0}, {20, 20, 0}}, discs));
++    EXPECT_TRUE(DcAggroDisc::PathClear({{-20, 20, 0}, {0, 15, 0}, {20, 20, 0}}, discs));
++}
++
++TEST(DcAggroDiscTest, AnEmptyPathIsNeverClear)
++{
++    EXPECT_FALSE(DcAggroDisc::PathClear({}, {}));
++}
++
++// ---- cast spots -----------------------------------------------------------------
++
++TEST(DcAggroDiscTest, ABodyOnTheBossesSpawnStillHasASpotAtTheSpellsRange)
++{
++    // Rom'ogg's shape: the tank died on the boss's spawn. 28yd out (the 30yd rez less 2) clears a 23yd disc.
++    std::vector<Disc> const discs{DiscAt(0, 0, 23)};
++    std::vector<Point> const spots = DcAggroDisc::CastSpots({-40, 0, 0}, {0, 0, 0}, 28.0f, discs);
++    ASSERT_FALSE(spots.empty());
++    EXPECT_NEAR(spots.front().x, -28.0f, 0.01f);  // on the rezzer's own side of the body
++    EXPECT_NEAR(spots.front().y, 0.0f, 0.01f);
++    for (Point const& p : spots)
++        EXPECT_FALSE(DcAggroDisc::Inside(p, discs));
++}
++
++TEST(DcAggroDiscTest, ABodyInsideTheDiscGetsSpotsAwayFromItsCentre)
++{
++    // The disc's centre stands 10yd east of the body: no spot on the east side clears it.
++    std::vector<Disc> const discs{DiscAt(10, 0, 23)};
++    std::vector<Point> const spots = DcAggroDisc::CastSpots({0, -40, 0}, {0, 0, 0}, 28.0f, discs);
++    ASSERT_FALSE(spots.empty());
++    EXPECT_NEAR(spots.front().y, -28.0f, 0.01f);
++    for (Point const& p : spots)
++    {
++        EXPECT_LT(p.x, 1.0f);
++        EXPECT_GE(DcAggroDisc::Dist(p, {10, 0, 0}), 23.0f);
++    }
++}
++
++TEST(DcAggroDiscTest, NoSpotWhenTheDiscCoversTheWholeRing)
++{
++    // A 40yd disc 5yd from the body: nowhere 28yd from the body clears it.
++    std::vector<Disc> const discs{DiscAt(5, 0, 40)};
++    EXPECT_TRUE(DcAggroDisc::CastSpots({-50, 0, 0}, {0, 0, 0}, 28.0f, discs).empty());
++}
++
++TEST(DcAggroDiscTest, SpotsComeNearestToTheRezzerFirst)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 10)};
++    Point const rezzer{0, 40, 0};
++    std::vector<Point> const spots = DcAggroDisc::CastSpots(rezzer, {0, 0, 0}, 28.0f, discs);
++    ASSERT_EQ(spots.size(), 8u);
++    for (std::size_t i = 1; i < spots.size(); ++i)
++        EXPECT_LE(DcAggroDisc::Dist(spots[i - 1], rezzer), DcAggroDisc::Dist(spots[i], rezzer));
++    EXPECT_NEAR(spots.front().y, 28.0f, 0.01f);
++}
++
++// ---- stepping out ---------------------------------------------------------------
++
++TEST(DcAggroDiscTest, StepOutLeavesTheDiscStraightAwayFromItsCentre)
++{
++    // Round 1 A8: the rezzer stood 0.9yd from a body 19.7yd from Rom'ogg's spawn when he came home.
++    std::vector<Disc> const discs{DiscAt(19.7f, 0, 23)};
++    Point out;
++    ASSERT_TRUE(DcAggroDisc::StepOut({0.9f, 0, 0}, discs, 2.0f, out));
++    EXPECT_NEAR(out.x, 19.7f - 25.0f, 0.01f);
++    EXPECT_NEAR(out.y, 0.0f, 0.01f);
++    EXPECT_FALSE(DcAggroDisc::Inside(out, discs));
++}
++
++TEST(DcAggroDiscTest, StepOutIsFalseOutsideEveryDisc)
++{
++    Point out;
++    EXPECT_FALSE(DcAggroDisc::StepOut({100, 0, 0}, {DiscAt(0, 0, 10)}, 2.0f, out));
++}
++
++// ---- the rez approach -----------------------------------------------------------
++
++TEST(DcAggroDiscTest, NoDiscKeepsTodaysWalk)
++{
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({-60, 0, 0}, {0, 0, 0}), {}), Approach::Straight);
++}
++
++TEST(DcAggroDiscTest, ADiscOffTheWalkKeepsTodaysWalk)
++{
++    // The hostile stands 40yd north of the line; its 23yd disc never reaches the walk or the body.
++    std::vector<Disc> const discs{DiscAt(0, 40, 23)};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({-60, 0, 0}, {0, 0, 0}), discs), Approach::Straight);
++}
++
++TEST(DcAggroDiscTest, ABodyInsideADiscNeedsASpotForARezzerOutOfRange)
++{
++    // Rom'ogg in A1, A9 and A10: the tank's body 6yd from the boss's home, the rezzer 60yd out.
++    std::vector<Disc> const discs{DiscAt(6, 0, 23)};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({-60, 0, 0}, {0, 0, 0}), discs), Approach::WalkToSpot);
++}
++
++TEST(DcAggroDiscTest, AWalkThatCutsThroughADiscNeedsASpot)
++{
++    std::vector<Disc> const discs{DiscAt(-30, 0, 10)};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({-60, 0, 0}, {0, 0, 0}), discs), Approach::WalkToSpot);
++}
++
++TEST(DcAggroDiscTest, ARezzerAlreadyInRangeAndSightCastsFromWhereItStands)
++{
++    std::vector<Disc> const discs{DiscAt(6, 0, 23)};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({-25, 0, 0}, {0, 0, 0}), discs), Approach::CastHere);
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({-25, 0, 0}, {0, 0, 0}, /*los*/ false), discs),
++              Approach::WalkToSpot);
++}
++
++TEST(DcAggroDiscTest, ARezzerStandingInADiscStepsOutFirst)
++{
++    std::vector<Disc> const discs{DiscAt(19.7f, 0, 23)};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({0.9f, 0, 0}, {0, 0, 0}), discs), Approach::StepOut);
++}
++
++// ---- the self-res hold (PM ruling 2026-12-23) -----------------------------------
++
++TEST(DcAggroDiscTest, SelfResRunsStockOutsideDungeons)
++{
++    SelfResInputs in = InDungeon();
++    in.dungeonMap = false;
++    in.corpseInDisc = true;
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(in), SelfResHold::None);
++}
++
++TEST(DcAggroDiscTest, SelfResRunsStockWithTheSettingOff)
++{
++    SelfResInputs in = InDungeon();
++    in.enabled = false;
++    in.corpseInDisc = true;
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(in), SelfResHold::None);
++}
++
++TEST(DcAggroDiscTest, SelfResRunsStockWhileThePartyStillFights)
++{
++    // A Reincarnation back into a fight the party is still winning is not the case to stop.
++    SelfResInputs in = InDungeon();
++    in.anyMemberEngaged = true;
++    in.hostileInCombatNear = true;
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(in), SelfResHold::None);
++}
++
++TEST(DcAggroDiscTest, SelfResHoldsOnceTheWipeHasBegun)
++{
++    SelfResInputs in = InDungeon();
++    in.anyMemberEngaged = false;
++    in.hostileInCombatNear = true;
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(in), SelfResHold::Wipe);
++}
++
++TEST(DcAggroDiscTest, SelfResHoldsWhileAHostileNearTheCorpseResets)
++{
++    SelfResInputs in = InDungeon();
++    in.anyMemberEngaged = true;
++    in.hostileEvadingNear = true;
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(in), SelfResHold::Evading);
++}
++
++TEST(DcAggroDiscTest, SelfResHoldsWhileTheCorpseLiesInTheDiscOfAHostileNotInTheFight)
++{
++    // Throne of the Tides seed 1: the shaman's corpse 19.9yd from Erunak's spawn after the wipe.
++    SelfResInputs in = InDungeon();
++    in.corpseInDisc = true;
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(in), SelfResHold::InDisc);
++}
++
++TEST(DcAggroDiscTest, SelfResRunsAfterAKill)
++{
++    // Nobody engaged, nothing in combat, nothing resetting, no disc: the fight was won.
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(InDungeon()), SelfResHold::None);
++}
