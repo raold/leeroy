@@ -471,6 +471,10 @@ public:
     void Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
                  uint64_t nowMs);
     void Healed(uint64_t player, uint32_t amount, uint64_t nowMs);
+    // A heal is worked out on a member, before it lands (a fully overhealed one included): a pending hook of the same
+    // pair was that periodic heal's own tick, since the core runs the periodic damage hook for heal ticks too, so it
+    // goes, and a later hit of the pair (lava or a fall is the member's own) never takes it.
+    void HealComing(uint64_t member, uint64_t healer);
     std::vector<std::string> MemberDied(uint64_t player, Role role, std::optional<uint32_t> killer, uint32_t alive,
                                         uint64_t nowMs);
     // A player's death stops no beam clock (dying is not back); one while a Skullcracker is cast is noted for its

@@ -1472,7 +1472,9 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     `none` for no killer;
   - `blow`: the last hit that landed, its kind from the hook that came before its damage for the same attacker
     (`melee`, `spell:<id>`, `dot:<id>`), `none` when no such hook came; `blow_dmg` and `overkill` (that hit past the
-    health it met);
+    health it met). The core runs the periodic damage hook for heal ticks too, so a heal's own hook
+    (`ModifyHealReceived`, before it lands, a fully overhealed tick included) drops the pair's pending tag: a member's
+    own HoT never becomes the blow of the lava or fall that follows;
   - `taken5`: the damage landed in the 5 s before the death by source (`<filed>/<blow kind>`), the top 4 first, then
     `other`; `heal5`, the effective healing taken in those 5 s; `alive`, the other members alive.
   - It replaces the run record's `deaths[].opponent` for attribution: that is dungeon-clear's engagement latch, not the

@@ -534,7 +534,7 @@ class BrcUnits : public UnitScript
 public:
     BrcUnits() : UnitScript("DojoBrcUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
         UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH, UNITHOOK_MODIFY_MELEE_DAMAGE,
-        UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_ON_HEAL}) { }
+        UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_HEAL_RECEIVED}) { }
     // Round 2: the kind of hit an attacker is landing on a member, before its damage (OnDamage) lands.
     static void PreHit(Unit* target, Unit* attacker, BlowKind kind, uint32 spell)
     {
@@ -567,6 +567,17 @@ public:
             PreHit(target, attacker, BlowKind::Dot, spellInfo->Id);
         LaterHit(target, attacker, spellInfo, damage);
         SeeShadowHit(target, attacker);
+    }
+    // A heal on a member, before it lands: the core runs ModifyPeriodicDamageAurasTick for a heal tick as well, so that
+    // tick's tag goes here, an overheal included (OnHeal sees only the health a heal gave). A direct heal comes with the
+    // pair reversed (HealBySpell); dropping that pair's tag is harmless.
+    void ModifyHealReceived(Unit* target, Unit* healer, uint32& /*heal*/, SpellInfo const* /*spellInfo*/) override
+    {
+        if (!target || !target->IsPlayer() || !Brc(target->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(target->FindMap()))
+            run->HealComing(target->GetGUID().GetRawValue(), healer ? healer->GetGUID().GetRawValue() : 0);
     }
     void OnHeal(Unit* /*healer*/, Unit* receiver, uint32& gain) override
     {

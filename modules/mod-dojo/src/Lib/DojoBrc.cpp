@@ -531,6 +531,11 @@ void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint3
     ledger.overkill = damage > health ? damage - health : 0;
 }
 
+void Run::HealComing(uint64_t member, uint64_t healer)
+{
+    preHits.erase({ member, healer });
+}
+
 void Run::Healed(uint64_t player, uint32_t amount, uint64_t nowMs)
 {
     if (amount == 0)
