@@ -80,9 +80,9 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
                                  within 7 s, or Bubble Burst and 106062 still on her 2 s after its cast ended (A20)
             bubble_gone_seen     (run) flag: 106062 left her after the last Mari pull's Bubble Burst; without her DONE,
                                  it reads a gone time at or under 2 s as not stuck (A22 N1)
-            lethal_to_breath_ms, lethal_seen, breath_to_done_ms   C5's Liu chain; lethal_seen (run) flags that the
-                                 observer saw Yu'lon's lethal hit, without which a Liu kill's chain is no reading
-                                 (A21 Q17)
+            lethal_to_breath_ms, lethal_seen, breath_to_done_ms   C5's Liu chain (the kill's, else the last pull's);
+                                 lethal_seen flags that the observer saw Yu'lon's lethal hit, without which a Liu
+                                 kill's chain is no reading (A21 Q17)
             waters_ticks, waters_hits, waters_hits_dry, waters_hits_wading   (run, every Mari pull) DATA_WATERS_TICKS
                                  and Corrupted Waters 115167 hits, by the collision floor under the victim
             waters_hits_unknown  (run, every Mari pull) those hits with no floor found: C6 reads its run as
@@ -471,11 +471,6 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
-        if "mech" not in p.bad and "encounter" not in p.bad:
-            mask = p.mech["done_mask"]
-            if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):
-                p.bad["mech"] = "dojo_tjs_mech: done_mask does not match the done lines"
-                p.mask_suspect = True
         return p
 
     def _record(self):
@@ -539,6 +534,11 @@ class _Parsed:
         rows = _rows(self.run.lines, "dojo_tjs_mech", MECH)
         if len(rows) != 1:
             raise Malformed("dojo_tjs_mech: missing" if not rows else "dojo_tjs_mech: twice")
+        if "encounter" not in self.bad:  # first: a DONE the observer missed also leaves its kill fields na (#726 r1 I1)
+            mask = rows[0]["done_mask"]
+            if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(self.done):
+                self.mask_suspect = True
+                raise Malformed("dojo_tjs_mech: done_mask does not match the done lines")
         self._kill_fields(rows[0])
         self.mech = rows[0]
 
@@ -1083,7 +1083,7 @@ def _liu_guard(p: _Parsed):
         return not retried and lethal <= BREATH_MS and breath <= BREATH_DONE_MS, ""
     last = p.pulls.get("liu", [])[-1:]
     if last and any(e == "beaten" for e, _ in last[0].events):
-        if lethal is None or breath is None:  # the script's pull, none on the observer's line (fight lines unusable)
+        if lethal is None or breath is None:  # the script's pull, none on the observer's line
             return None, f"run {p.number}: the observer saw no Liu pull, no reading"
         if lethal + breath >= LIU_STUCK_MS:
             return False, ""

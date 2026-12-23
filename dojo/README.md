@@ -1770,8 +1770,11 @@ Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit
 could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it. The judge
 reads a kill field's `na` as None (`tjs.KILL_FIELDS`, `LAST_PULL`; `gates`' `<kind>|na`). A boss with a done line needs
 every one of its kill fields. With the fight lines usable, a boss without its kill needs `na` in the others, and its
-last-pull fields set exactly when the observer wrote a fight line for it. Otherwise the run's mech line is unusable. C5
-names a last pull that the script saw and the observer did not as unread.
+last-pull fields set exactly when the observer wrote a fight line for it. Otherwise the run's mech line is unusable, so
+the run is no data for every bar that reads the mech line, never a pass (the stricter reading, PM 2026-12-23). The done
+mask is checked against the done lines first: a DONE the observer missed leaves its boss's kill fields `na` too, and the
+mask stays suspect, so the run is no clear reading rather than a non-clear. C5 names a last pull that the script saw and
+the observer did not as unread.
 
 ### Temple of the Jade Serpent gate: the observer
 
