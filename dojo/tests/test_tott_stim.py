@@ -476,5 +476,13 @@ class CliTest(unittest.TestCase):
             self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tott-stim"]), 1)
 
 
+
+class DeadlineTest(unittest.TestCase):
+    def test_every_stimulus_keeps_the_table_s_one_deadline(self):
+        self.assertEqual(tott_stim.DUNGEON.deadlines, ())
+        for session in tott_stim.DUNGEON.sessions:
+            for name, arg in session:
+                self.assertEqual(stim.deadline_s(tott_stim.DUNGEON, name, arg), tott_stim.DUNGEON.deadline_s)
+
 if __name__ == "__main__":
     unittest.main()

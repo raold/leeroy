@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, brc_stim
+from leeroy_dojo.realm import brc, brc_stim, stim
 from leeroy_dojo.realm.layout import LayoutError
 
 INSTANCE = 41
@@ -350,6 +350,14 @@ class CliTest(unittest.TestCase):
         with patch.object(brc_stim, "run", side_effect=LayoutError("mod-leeroy on")):
             self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "brc-stim"]), 1)
 
+
+
+class DeadlineTest(unittest.TestCase):
+    def test_every_stimulus_keeps_the_table_s_one_deadline(self):
+        self.assertEqual(brc_stim.DUNGEON.deadlines, ())
+        for session in brc_stim.DUNGEON.sessions:
+            for name, arg in session:
+                self.assertEqual(stim.deadline_s(brc_stim.DUNGEON, name, arg), brc_stim.DUNGEON.deadline_s)
 
 if __name__ == "__main__":
     unittest.main()
