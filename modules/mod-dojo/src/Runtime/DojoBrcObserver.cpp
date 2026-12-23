@@ -9,8 +9,9 @@
 // party back in it afterwards opens a second span, which the runner calls no data. Each player entering is also noted
 // with its level, and the kill XP each is given counted, for S5's xp line at close. It reads the world and changes
 // nothing in it. Round 0 (2026-12-22) adds Rom'ogg's diagnostic lines: Call for Help's hits and the allies already
-// fighting as it began, each Skullcracker begun and each player its blow hits, and the bots' chain and Skullcracker
-// plans; the judge reads none of them.
+// fighting as it began, each chain from its channel to its end with its damage by role, each Skullcracker begun, each
+// player its blow hits and each blow as it lands, and the bots' chain and Skullcracker plans; the judge reads none of
+// them.
 #include "DojoBrc.h"
 #include "Ai/Dungeon/BRC/BRCPlanHook.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
@@ -44,6 +45,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -140,6 +142,23 @@ bool Rooted(Player const* player)
     return player->HasUnitState(UNIT_STATE_ROOT) || player->HasAuraType(SPELL_AURA_MOD_ROOT);
 }
 
+// A player's role as playerbots reads it.
+Role RoleOf(Player* player)
+{
+    return PlayerbotAI::IsTank(player) ? Role::Tank : PlayerbotAI::IsHeal(player) ? Role::Healer : Role::Dps;
+}
+
+// The damage dealers alive on the map.
+uint32 DpsAlive(Map* map)
+{
+    uint32 alive = 0;
+    map->DoForAllPlayers([&](Player* player) {
+        if (player->IsAlive() && RoleOf(player) == Role::Dps)
+            ++alive;
+    });
+    return alive;
+}
+
 // The allies in Call for Help's reach already fighting as it begins: its hits put every one of them in combat before
 // the cast hook runs.
 std::vector<uint64_t> FightingAllies(Unit* caster, SpellInfo const* spellInfo)
@@ -225,9 +244,14 @@ void SeeChains(Run& run, Unit* romogg, uint64 now)
 {
     std::list<Creature*> chains;
     romogg->GetCreatureListWithEntryInGrid(chains, Id::Chain, SearchYards);
+    std::optional<uint32> dpsAlive;  // a chain its aura missed comes with the damage dealers alive as the scan saw it
     for (Creature* chain : chains)
         if (chain->IsAlive())
-            run.ChainUp(chain->GetGUID().GetRawValue(), now);
+        {
+            if (!dpsAlive)
+                dpsAlive = DpsAlive(romogg->GetMap());
+            run.ChainUp(chain->GetGUID().GetRawValue(), now, *dpsAlive);
+        }
 }
 
 // Rom'ogg's chains while he fights, and every zealot near Corla that has evolved (a backstop: the aura hook sees each
@@ -350,12 +374,26 @@ class BrcUnits : public UnitScript
 public:
     BrcUnits() : UnitScript("DojoBrcUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
         UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH}) { }
-    void OnDamage(Unit* /*attacker*/, Unit* victim, uint32& damage) override
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
-        if (!damage || !victim || !victim->IsPlayer() || !Brc(victim->FindMap()))
+        if (!damage || !victim || !Brc(victim->FindMap()))
+            return;
+        // Round 0: a chain's damage as it lands, a pet's its owner's.
+        bool const chain = !victim->IsPlayer() && victim->GetEntry() == Id::Chain;
+        if (!victim->IsPlayer() && !chain)
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
-        if (Run* run = RunOf(victim->FindMap()); run && PlayerbotAI::IsTank(victim->ToPlayer()))
+        Run* run = RunOf(victim->FindMap());
+        if (!run)
+            return;
+        if (chain)
+        {
+            if (Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr)
+                run->ChainDamaged(victim->GetGUID().GetRawValue(), player->GetGUID().GetRawValue(), RoleOf(player),
+                                  damage, Now());
+            return;
+        }
+        if (PlayerbotAI::IsTank(victim->ToPlayer()))
             run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth());
     }
     void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
@@ -366,9 +404,11 @@ public:
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(target->FindMap()))
         {
-            Player const* player = target->ToPlayer();
-            double const yards = attacker ? double(target->GetExactDist2d(attacker)) : -1.0;  // none: written invalid
-            Write(run->SkullHit(player->GetGUID().GetCounter(), yards, Rooted(player), uint32(damage),
+            // Before armour, block, resilience and absorbs: OnDamage has the damage that lands, the landed line its
+            // kills. Yards 3D, centre to centre, as the blow's area check.
+            Player* player = target->ToPlayer();
+            double const yards = attacker ? double(target->GetExactDist(attacker)) : -1.0;  // none: written invalid
+            Write(run->SkullHit(player->GetGUID().GetRawValue(), RoleOf(player), yards, Rooted(player), uint32(damage),
                                 target->GetHealth(), target->GetMaxHealth()));
         }
     }
@@ -382,8 +422,13 @@ public:
                 amounts.push_back(effect->GetAmount());
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
+        {
+            // Round 0: a chain is up at its channel, applied as it is summoned.
+            if (!unit->IsPlayer() && unit->GetEntry() == Id::Chain && aura->GetId() == Id::ChainsChannel)
+                run->ChainUp(unit->GetGUID().GetRawValue(), Now(), DpsAlive(unit->GetMap()), true);
             Write(run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), amounts, Now(),
                                    aura->GetSpellInfo()->StackAmount));
+        }
     }
     void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
     {
@@ -392,7 +437,11 @@ public:
         Aura const* aura = application->GetBase();
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
+        {
+            if (!unit->IsPlayer() && unit->GetEntry() == Id::Chain && aura->GetId() == Id::ChainsChannel)
+                run->ChainChannelEnded(unit->GetGUID().GetRawValue(), Now());  // a death's end comes first
             run->AuraRemoved(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), mode == AURA_REMOVE_BY_EXPIRE, Now());
+        }
     }
     void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
     {
@@ -432,6 +481,16 @@ public:
                     hit.push_back(target.targetGUID.GetRawValue());
             run->CallForHelpHit(hit);
         }
+        // The Skullcracker has gone off: its blow (cast at its launch) is done, its hits and their deaths in.
+        if (caster->GetEntry() == Id::Romogg && spellInfo->Id == Id::Skullcracker)
+        {
+            std::vector<LandedPlayer> players;
+            caster->GetMap()->DoForAllPlayers([&](Player* player) {
+                players.push_back(LandedPlayer{ player->GetGUID().GetRawValue(), player->IsAlive(),
+                                                double(player->GetExactDist(caster)), Rooted(player) });
+            });
+            Write(run->SkullcrackerLanded(players, SkullReach(), Now()));
+        }
     }
     // Round 0: Call for Help and the Skullcracker as Rom'ogg begins them.
     void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo) override
@@ -445,7 +504,7 @@ public:
             return;
         if (spellInfo->Id == Id::CallForHelp)
         {
-            run->CallForHelpBegins(FightingAllies(caster, spellInfo));
+            run->CallForHelpBegins(FightingAllies(caster, spellInfo), Now());
             return;
         }
         uint32 chainsUp = 0;
@@ -454,17 +513,24 @@ public:
         for (Creature* chain : chains)
             if (chain->IsAlive())
                 ++chainsUp;
+        uint32 alive = 0;
         uint32 inReach = 0;
         uint32 rooted = 0;
+        uint32 inDanger = 0;
         float const reach = SkullReach();
         caster->GetMap()->DoForAllPlayers([&](Player* player) {
-            if (!player->IsAlive() || player->GetExactDist2d(caster) > reach)
+            if (!player->IsAlive())
+                return;
+            ++alive;
+            if (player->GetExactDist2d(caster) < BotDangerYards)  // the bots' zone, 2D as playerbots reads it
+                ++inDanger;
+            if (player->GetExactDist(caster) > reach)  // the blow's, 3D as the core's area check
                 return;
             ++inReach;
             if (Rooted(player))
                 ++rooted;
         });
-        Write(run->SkullcrackerBegins(chainsUp, inReach, rooted, Now()));
+        Write(run->SkullcrackerBegins(chainsUp, alive, inReach, rooted, inDanger, Now()));
     }
     // Dark Command (shadow) cut short by a kick: an interrupt locks the cast's school out before it cancels the cast
     // (Spell::EffectInterruptCast), so the lockout tells a kick from an evade, a death or Corla's other ends.

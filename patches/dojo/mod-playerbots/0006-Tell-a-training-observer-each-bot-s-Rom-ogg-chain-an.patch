@@ -1,6 +1,6 @@
-From 64c9b0f73b96b121cbb304173537f3c98cc5ee2e Mon Sep 17 00:00:00 2001
+From 87debc7d0998b0a1623632371fc732b9588b74b9 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 20:16:08 -0500
+Date: Tue, 22 Dec 2026 21:27:22 -0500
 Subject: [PATCH] Tell a training observer each bot's Rom'ogg chain and
  Skullcracker plans
 
@@ -11,8 +11,8 @@ in it and rooted). Like the beam and Karsh plans, a training observer hears
 only changes, and nothing changes what a bot does.
 ---
  src/Ai/Dungeon/BRC/BRCPlanHook.h   |  8 +++++---
- src/Ai/Dungeon/BRC/BRCTriggers.cpp | 15 ++++++++++++++-
- 2 files changed, 19 insertions(+), 4 deletions(-)
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 21 ++++++++++++++++++++-
+ 2 files changed, 25 insertions(+), 4 deletions(-)
 
 diff --git a/src/Ai/Dungeon/BRC/BRCPlanHook.h b/src/Ai/Dungeon/BRC/BRCPlanHook.h
 index c471eca8..aec759e2 100644
@@ -39,14 +39,15 @@ index c471eca8..aec759e2 100644
  
  // Called outside the tracker's lock, on whichever map thread updated the bot.
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 5f6796fe..f1f55441 100644
+index 5f6796fe..f2e1b3e1 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -337,10 +337,23 @@ Unit* BrcShadowOnBot(Player* bot)
+@@ -337,10 +337,29 @@ Unit* BrcShadowOnBot(Player* bot)
  bool BrcChainsOfWoeTrigger::IsActive()
  {
      Unit* chain = BrcChainToKill(bot);
-+    if (BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER))
++    // Dojo seam (dojo-only): a chain to kill means Rom'ogg is engaged, so only a bot with none looks him up again.
++    if (chain || BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER))
 +        Noted(bot, BrcPlanHook::Kind::Chain, chain ? BrcRules::MovePlan::Go : BrcRules::MovePlan::Stay);
      return chain && AI_VALUE(Unit*, "current target") != chain;
  }
@@ -55,12 +56,17 @@ index 5f6796fe..f1f55441 100644
 +bool BrcSkullcrackerTrigger::IsActive()
 +{
 +    bool const danger = BrcSkullcrackerDanger(bot);
++    // Dojo seam (dojo-only): the plan's own lookup of Rom'ogg. The answer stays 0092's, so the dojo runs live's code.
 +    if (Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER))
 +    {
 +        bool const inReach = romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) &&
 +                             bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
-+        Noted(bot, BrcPlanHook::Kind::Skull,
-+              !inReach ? BrcRules::MovePlan::Stay : danger ? BrcRules::MovePlan::Go : BrcRules::MovePlan::Stuck);
++        BrcRules::MovePlan plan = BrcRules::MovePlan::Stay;
++        if (inReach && danger)
++            plan = BrcRules::MovePlan::Go;
++        else if (inReach)
++            plan = BrcRules::MovePlan::Stuck;  // in it and rooted
++        Noted(bot, BrcPlanHook::Kind::Skull, plan);
 +    }
 +    return danger;
 +}

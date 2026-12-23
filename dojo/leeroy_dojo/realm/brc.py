@@ -28,9 +28,9 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
     dojo_brc_stim name=xp level=81 gained=<count> needed=<count, >= 1>
         every stimulus line names its own stimulus
 
-Round 0's Rom'ogg lines (`dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`, registered 2026-12-22 before
-their run) are diagnostics for choosing a tuning change: no gate reads them, and a span carries them like any other
-line.
+Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
+`dojo_brc_skull_landed`, registered 2026-12-22 before their run) are diagnostics for choosing a tuning change: no gate
+reads them, and a span carries them like any other line.
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer). A crashed run without a record is evidence of a failed run, not missing data. A run the runner could not

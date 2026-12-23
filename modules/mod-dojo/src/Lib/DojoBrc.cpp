@@ -85,15 +85,66 @@ std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed)
            " needed=" + std::to_string(needed);
 }
 
-std::string FormatRomogg(RomoggLine const&) { return {}; }
+std::string FormatRomogg(RomoggLine const& line)
+{
+    return "dojo_brc_romogg instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " result=" + (line.kill ? "kill" : "wipe") + " ms=" + std::to_string(line.ms) +
+           " clock=" + (line.clockExact ? "cfh" : "tick") + " helpers=" + std::to_string(line.helpers) +
+           " helpers_fighting=" + std::to_string(line.helpersFighting) + " chains=" + std::to_string(line.chains) +
+           " chains_killed=" + std::to_string(line.chainsKilled) + " skull_begun=" + std::to_string(line.skullBegun) +
+           " skull_landed=" + std::to_string(line.skullLanded) + " skull_hits=" + std::to_string(line.skullHits) +
+           " chain_bots=" + std::to_string(line.chainBots) + " run_bots=" + std::to_string(line.runBots) +
+           " stuck_bots=" + std::to_string(line.stuckBots);
+}
 
-std::string FormatChain(ChainLine const&) { return {}; }
+std::string FormatChain(ChainLine const& line)
+{
+    char const* const end = line.end == ChainEnd::Death ? "death" : line.end == ChainEnd::Channel ? "channel" : "pull";
+    char const* const anchor =
+        line.anchor == ChainAnchor::Aura ? "aura" : line.anchor == ChainAnchor::Scan ? "scan" : "late";
+    return "dojo_brc_chain instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " chain=" + std::to_string(line.chain) + " up_ms=" + std::to_string(line.upMs) +
+           " end_ms=" + std::to_string(line.endMs) + " killed=" + Bit(line.end == ChainEnd::Death) + " end=" + end +
+           " anchor=" + anchor + " dps_alive=" + std::to_string(line.dpsAlive) +
+           " dps_hit=" + std::to_string(line.dpsHit) + " tank_hit=" + Bit(line.tankHit) +
+           " heal_hit=" + Bit(line.healHit) + " dmg_d=" + std::to_string(line.dmgDps) +
+           " dmg_t=" + std::to_string(line.dmgTank) + " dmg_h=" + std::to_string(line.dmgHealer);
+}
 
-std::string FormatSkull(SkullLine const&) { return {}; }
+std::string FormatSkull(SkullLine const& line)
+{
+    return "dojo_brc_skull instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " cast=" + std::to_string(line.cast) + " at_ms=" + std::to_string(line.atMs) +
+           " chains_up=" + std::to_string(line.chainsUp) + " alive=" + std::to_string(line.alive) +
+           " in_reach=" + std::to_string(line.inReach) + " rooted_in_reach=" + std::to_string(line.rootedInReach) +
+           " in_danger=" + std::to_string(line.inDanger);
+}
 
-std::string FormatSkullHit(SkullHitLine const&) { return {}; }
+std::string FormatSkullHit(SkullHitLine const& line)
+{
+    char const* const role = line.role == Role::Tank ? "t" : line.role == Role::Healer ? "h" : "d";
+    char const* const plan = !line.plan                  ? "none"
+                             : *line.plan == Plan::Stay ? "stay"
+                             : *line.plan == Plan::Go   ? "go"
+                                                         : "stuck";
+    return "dojo_brc_skull_hit instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " cast=" + std::to_string(line.cast) + " player=" + std::to_string(line.player) + " role=" + role +
+           " yd=" + Rate(line.yards) + " rooted=" + Bit(line.rooted) + " plan=" + plan +
+           " raw_dmg=" + std::to_string(line.rawDamage) + " hp=" + std::to_string(line.health) +
+           " max_hp=" + std::to_string(line.maxHealth);
+}
 
-std::string FormatSkullLanded(SkullLandedLine const&) { return {}; }
+std::string FormatSkullLanded(SkullLandedLine const& line)
+{
+    return "dojo_brc_skull_landed instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " cast=" + std::to_string(line.cast) + " at_ms=" + std::to_string(line.atMs) +
+           " alive=" + std::to_string(line.alive) + " in_reach=" + std::to_string(line.inReach) +
+           " rooted_in_reach=" + std::to_string(line.rootedInReach) + " free_out=" + std::to_string(line.freeOut) +
+           " rooted_out=" + std::to_string(line.rootedOut) + " hits=" + std::to_string(line.hits) +
+           " killed=" + std::to_string(line.killed) + " killed_t=" + std::to_string(line.killedTank) +
+           " killed_h=" + std::to_string(line.killedHealer) + " killed_d=" + std::to_string(line.killedDps) +
+           " died_in_cast=" + std::to_string(line.diedInCast);
+}
 
 void Flicker::Note(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs)
 {
@@ -129,6 +180,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                     chainsDead.clear();
                     romoggOpen = true;
                     ++romoggPulls;
+                    if (!romogg.clock)
+                        romogg.clock = nowMs;  // no Call for Help began it: the tick's, up to a second late
                     break;
                 case Boss::Corla:
                     kicks = 0;
@@ -214,21 +267,72 @@ void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
         ++kicks;
 }
 
-std::vector<std::string> Run::SkullHit(uint64_t, Role, double, bool, uint32_t, uint32_t, uint32_t)
+std::vector<std::string> Run::SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
+                                       uint32_t health, uint32_t maxHealth)
 {
     mech.Add(MechId::SkullHits);
-    return {};
+    ++romogg.skullHits;
+    romogg.victims.emplace(player, Victim{ role, rooted, yards });
+    std::optional<Plan> plan;
+    if (auto const known = skullPlans.find(player); known != skullPlans.end())
+        plan = known->second;
+    return { FormatSkullHit({ instance, CurrentRomoggPull(), romogg.skullBegun, player, role, yards, rooted, plan,
+                              rawDamage, health, maxHealth }) };
 }
 
-void Run::ChainUp(uint64_t chain, uint64_t, uint32_t, bool) { chainsUp.insert(chain); }
+Run::Chain& Run::RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor, uint32_t dpsAlive)
+{
+    auto const known = romogg.chains.find(chain);
+    if (known != romogg.chains.end())
+        return known->second;
+    Chain made{};
+    made.number = static_cast<uint32_t>(romogg.chains.size()) + 1;
+    made.upMs = nowMs;
+    made.anchor = anchor;
+    made.dpsAlive = dpsAlive;
+    return romogg.chains.emplace(chain, std::move(made)).first->second;
+}
 
-void Run::ChainChannelEnded(uint64_t, uint64_t) { }
+void Run::ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive, bool exact)
+{
+    chainsUp.insert(chain);
+    RomoggChain(chain, nowMs, exact ? ChainAnchor::Aura : ChainAnchor::Scan, dpsAlive);
+}
 
-void Run::ChainDamaged(uint64_t, uint64_t, Role, uint32_t, uint64_t) { }
+void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs)
+{
+    if (auto const known = romogg.chains.find(chain); known != romogg.chains.end() && !known->second.channelEndMs)
+        known->second.channelEndMs = nowMs;
+}
 
-void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t)
+void Run::ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t damage, uint64_t nowMs)
+{
+    Chain& up = RomoggChain(chain, nowMs, ChainAnchor::Late, 0);
+    switch (role)
+    {
+        case Role::Tank:
+            up.tankHit = true;
+            up.dmgTank += damage;
+            break;
+        case Role::Healer:
+            up.healHit = true;
+            up.dmgHealer += damage;
+            break;
+        case Role::Dps:
+            up.dpsHitters.insert(player);
+            up.dmgDps += damage;
+            break;
+    }
+}
+
+void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t nowMs)
 {
     romogg.fightingNear.insert(fightingNear.begin(), fightingNear.end());
+    if (!romoggOpen)
+    {
+        romogg.clock = nowMs;  // the last one before the tick sees his engage
+        romogg.clockExact = true;
+    }
 }
 
 void Run::CallForHelpHit(std::vector<uint64_t> const& targets)
@@ -236,23 +340,96 @@ void Run::CallForHelpHit(std::vector<uint64_t> const& targets)
     romogg.helpers.insert(targets.begin(), targets.end());
 }
 
-std::vector<std::string> Run::SkullcrackerBegins(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t)
+std::vector<std::string> Run::SkullcrackerBegins(uint32_t chainsUpNow, uint32_t alive, uint32_t inReach,
+                                                 uint32_t rootedInReach, uint32_t inDanger, uint64_t nowMs)
 {
-    return {};
+    ++romogg.skullBegun;
+    romogg.casting = true;
+    romogg.victims.clear();
+    romogg.castDeaths.clear();
+    return { FormatSkull({ instance, CurrentRomoggPull(), romogg.skullBegun, RomoggMs(nowMs), chainsUpNow, alive,
+                           inReach, rootedInReach, inDanger }) };
 }
 
-std::vector<std::string> Run::SkullcrackerLanded(std::vector<LandedPlayer> const&, double, uint64_t) { return {}; }
+std::vector<std::string> Run::SkullcrackerLanded(std::vector<LandedPlayer> const& players, double reach, uint64_t nowMs)
+{
+    SkullLandedLine line{};
+    line.instance = instance;
+    line.pull = CurrentRomoggPull();
+    line.cast = romogg.skullBegun;
+    line.atMs = RomoggMs(nowMs);
+    for (LandedPlayer const& player : players)
+    {
+        auto const victim = romogg.victims.find(player.guid);
+        bool const hit = victim != romogg.victims.end();
+        if (!hit && !player.alive)
+            continue;  // dead before the blow came
+        double const yards = hit ? victim->second.yards : player.yards;
+        bool const rooted = hit ? victim->second.rooted : player.rooted;
+        ++line.alive;
+        if (yards <= reach)
+        {
+            ++line.inReach;
+            line.rootedInReach += rooted ? 1 : 0;
+        }
+        else
+            ++(rooted ? line.rootedOut : line.freeOut);
+        if (hit && !player.alive)
+        {
+            ++line.killed;
+            Role const role = victim->second.role;
+            ++(role == Role::Tank ? line.killedTank : role == Role::Healer ? line.killedHealer : line.killedDps);
+        }
+    }
+    line.hits = static_cast<uint32_t>(romogg.victims.size());
+    line.diedInCast = static_cast<uint32_t>(std::count_if(
+        romogg.castDeaths.begin(), romogg.castDeaths.end(),
+        [this](uint64_t player) { return romogg.victims.count(player) == 0; }));
+    ++romogg.skullLanded;
+    romogg.casting = false;
+    romogg.victims.clear();
+    romogg.castDeaths.clear();
+    return { FormatSkullLanded(line) };
+}
 
 uint32_t Run::CurrentRomoggPull() const { return romoggOpen ? romoggPulls : romoggPulls + 1; }
 
-uint64_t Run::RomoggMs(uint64_t) const { return 0; }
-
-// His pull's round-0 lines; what the next pull does starts afresh.
-std::vector<std::string> Run::RomoggEnded(FightLine const&, uint64_t)
+uint64_t Run::RomoggMs(uint64_t nowMs) const
 {
+    return romogg.clock && nowMs >= *romogg.clock ? nowMs - *romogg.clock : 0;
+}
+
+// His pull's round-0 lines: a chain line for each chain in the order they came, then his line. What the next pull
+// does starts afresh.
+std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
+{
+    std::vector<Chain const*> chains;
+    for (auto const& entry : romogg.chains)
+        chains.push_back(&entry.second);
+    std::sort(chains.begin(), chains.end(), [](Chain const* a, Chain const* b) { return a->number < b->number; });
+    std::vector<std::string> out;
+    uint32_t killed = 0;
+    for (Chain const* chain : chains)
+    {
+        ChainEnd const end = chain->diedMs ? ChainEnd::Death : chain->channelEndMs ? ChainEnd::Channel : ChainEnd::Pull;
+        uint64_t const endAt = chain->diedMs ? *chain->diedMs : chain->channelEndMs ? *chain->channelEndMs : nowMs;
+        killed += end == ChainEnd::Death ? 1 : 0;
+        out.push_back(FormatChain({ instance, line.pull, chain->number, RomoggMs(chain->upMs), RomoggMs(endAt), end,
+                                    chain->anchor, chain->dpsAlive, static_cast<uint32_t>(chain->dpsHitters.size()),
+                                    chain->tankHit, chain->healHit, chain->dmgDps, chain->dmgTank, chain->dmgHealer }));
+    }
+    uint32_t const fighting = static_cast<uint32_t>(std::count_if(
+        romogg.helpers.begin(), romogg.helpers.end(),
+        [this](uint64_t helper) { return romogg.fightingNear.count(helper) > 0; }));
+    out.push_back(FormatRomogg({ instance, line.pull, line.kill, line.ms, romogg.clockExact,
+                                 static_cast<uint32_t>(romogg.helpers.size()), fighting,
+                                 static_cast<uint32_t>(chains.size()), killed, romogg.skullBegun, romogg.skullLanded,
+                                 romogg.skullHits, static_cast<uint32_t>(romogg.chainBots.size()),
+                                 static_cast<uint32_t>(romogg.runBots.size()),
+                                 static_cast<uint32_t>(romogg.stuckBots.size()) }));
     romogg = RomoggPull{};
     romoggOpen = false;
-    return {};
+    return out;
 }
 
 void Run::Evolved(uint64_t zealot)
@@ -261,15 +438,21 @@ void Run::Evolved(uint64_t zealot)
         mech.Raise(MechId::ZealotsEvolved, static_cast<uint32_t>(evolved.size()));
 }
 
-void Run::Died(Who who, uint64_t /*nowMs*/)
+void Run::Died(Who who, uint64_t nowMs)
 {
     if (who.IsPlayer())
+    {
+        if (romogg.casting)
+            romogg.castDeaths.insert(who.guid);
         return;
+    }
     switch (who.entry)
     {
         case Id::Chain:
             chainsUp.insert(who.guid);
             chainsDead.insert(who.guid);
+            if (Chain& chain = RomoggChain(who.guid, nowMs, ChainAnchor::Late, 0); !chain.diedMs)
+                chain.diedMs = nowMs;
             break;
         case Id::Warden:
             wardensDead.insert(who.guid);
@@ -357,6 +540,8 @@ void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t n
             romogg.runBots.insert(bot);
         else if (kind == PlanSkull && to == Plan::Stuck)
             romogg.stuckBots.insert(bot);
+        if (kind == PlanSkull)
+            skullPlans[bot] = to;
         return;
     }
     flicker.Note(bot, kind, from, to, nowMs);

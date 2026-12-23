@@ -162,6 +162,10 @@ inline constexpr uint8_t PlanKarsh = 1;
 inline constexpr uint8_t PlanChain = 2;
 inline constexpr uint8_t PlanSkull = 3;
 
+// The bots' Skullcracker danger zone, 2D from Rom'ogg: playerbots' SKULLCRACKER_SAFE (patch 0092), which
+// test_brc_ids.py keeps equal. The blow itself reaches 12 yd, 3D.
+inline constexpr float BotDangerYards = 16.0f;
+
 // A player's role as playerbots reads it (PlayerbotAI::IsTank, IsHeal), written t, h or d.
 enum class Role : uint8_t
 {
@@ -346,8 +350,7 @@ public:
     std::vector<std::string> SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
                                       uint32_t health, uint32_t maxHealth);
     // A Chains of Woe up: at its channel's aura (exact, applied as it is summoned), else a sighting by the scan. The
-    // first stands, unless its aura comes after; a dead chain is never up again. dpsAlive: damage dealers alive as it
-    // came.
+    // first knowledge of a chain stands, so a dead chain is never up again. dpsAlive: damage dealers alive as it came.
     void ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive = 0, bool exact = false);
     void ChainChannelEnded(uint64_t chain, uint64_t nowMs);
     // Damage a player, or its pet (the owner's), did to a chain, after mitigation. A chain first known by its damage,
@@ -397,6 +400,8 @@ private:
     std::vector<std::string> RomoggEnded(FightLine const& line, uint64_t nowMs);  // his chain lines, then his line
     uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
     uint64_t RomoggMs(uint64_t nowMs) const;  // from the round-0 clock: 0 before it starts
+    struct Chain;
+    Chain& RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor, uint32_t dpsAlive);  // known, else new
     void StopClock(uint64_t player, uint64_t nowMs);
     void StopClocks(uint64_t nowMs);
 
