@@ -372,6 +372,7 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertNotIn("Beside(player, mari)", mari)
         self.assertIn("Stand(player, mari)", mari)
         stand = self.method("Stand")
+        self.assertIn("GetCreatureListWithEntryInGrid(found, L::NPC_HYDROLANCE_TRIGGER, S::BottomReach)", stand)
         for word in ("L::NPC_HYDROLANCE_TRIGGER", "S::BottomReach", "S::SideSpots", "P::MariReach", "S::MariStand(",
                      "P::HydroFacing(uint32(P::HydroPhase::Bottom))", "P::HydroFacing(uint32(P::HydroPhase::Left))",
                      "P::HydroFacing(uint32(P::HydroPhase::Right))", 'facts["stand_offset"]', 'facts["stand_distance"]',
@@ -389,6 +390,9 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertIn("mariPulled || phaseMs >= EngageWaitMs", mari)
         self.assertLess(mari.index("S::MariLoss("), mari.index("mariPulled = true;"))
         self.assertNotIn('"mari_no_pull"', self.native())
+        start = self.method("Start")
+        for word in ("mariPulled = false", "placements = 0"):
+            self.assertIn(word, start)
 
     def test_the_trial_s_fixture_stands_inside_the_core_s_melee_range(self):
         """stim-fix B: Strife cannot move, and Beside lands 2.67 yd short of melee for any reach; the fixture is placed

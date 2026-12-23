@@ -210,7 +210,8 @@ DOJO_TEST(TjsStimMariStandsOnEveryVolleysKeepOut)
     v.reach = 16.5f;
     v.facings = { 0.0f };
     v.sideSpots = { Point{ 0.0f, -18.0f, 0.0f } };
-    v.triggers = { Point{ 20.0f, 5.0f, 0.0f }, Point{ 70.0f, 0.0f, 0.0f } };  // the second beyond the 50 yd
+    // The triggers as her script finds them (the runtime's own search within BottomReach): each is kept out.
+    v.triggers = { Point{ 20.0f, 5.0f, 0.0f } };
     std::vector<Zone> const zones = HydroZones(v);
     CHECK_EQ(zones.size(), std::size_t(1 + 1 + PulseTicks));
     std::size_t bottom = 0, side = 0, pulse = 0;
@@ -340,8 +341,8 @@ DOJO_TEST(TjsStimMariStandNeedsATrigger)
     // No trigger seen proves no spot clear of the Bottom volley: no stand, however open the room.
     Volleys v;
     v.reach = 16.5f;
-    CHECK(!MariStand(v, 0.0f, Flat).has_value());
-    v.triggers = { Point{ 60.0f, 0.0f, 0.0f } };  // beyond her 50 yd: not one she fires
+    v.sideSpots = { Point{ 0.0f, -18.0f, 0.0f } };
+    v.facings = { 0.0f };
     CHECK(!MariStand(v, 0.0f, Flat).has_value());
     v.triggers = { Point{ 49.0f, 0.0f, 0.0f } };
     CHECK(MariStand(v, 0.0f, Flat).has_value());
