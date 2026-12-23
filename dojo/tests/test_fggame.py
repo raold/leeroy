@@ -124,6 +124,21 @@ class WorldStartHoldTest(unittest.TestCase):
                 self.assertIn("fg_game", str(caught.exception))
                 self.assertEqual(self.order, ["preflight", ("hold", world.FG_GAME_CAP_S)])
 
+    def test_a_ready_check_runs_after_the_hold_and_before_anything_starts(self):
+        """r1 M-4: the caller's last check (the live realm read again) runs after the hold, right before the boot; its
+        error refuses the boot before anything runs."""
+        ready = lambda: self.order.append("ready")  # noqa: E731
+        self.assertEqual(world.start(self.lay, log=lambda _: None, fg_watch=self.hold(None), ready=ready), 4242)
+        self.assertEqual(self.order, ["preflight", ("hold", world.FG_GAME_CAP_S), "ready", "mysql", "ports", "spawn"])
+
+        def refuse():
+            self.order.append("ready")
+            raise world.WorldError("the live realm stops the Stonecore stimuli before a boot: owner online")
+        self.order.clear()
+        with self.assertRaises(world.WorldError):
+            world.start(self.lay, log=lambda _: None, fg_watch=self.hold(None), ready=refuse)
+        self.assertEqual(self.order, ["preflight", ("hold", world.FG_GAME_CAP_S), "ready"])
+
     def test_the_default_hold_is_the_check_s_watch_on_its_configured_script(self):
         script = Path(self.temp.name) / "fg_game.py"
         with mock.patch.object(world.fggame, "watch", return_value=None) as watch, \

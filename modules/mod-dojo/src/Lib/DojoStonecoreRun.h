@@ -219,6 +219,7 @@ struct CreatureDeath
     bool elite = false;           // of elite rank or above
     std::vector<uint32_t> items;  // its loot's item ids, quest items included
     uint32_t copper = 0;
+    bool summon = false;          // a TempSummon (IsSummon): out of C8's gold population (r1 I-6)
 };
 
 // The run: one map 725 instance from its first player in to its last player out. Times are the runtime's clock, and

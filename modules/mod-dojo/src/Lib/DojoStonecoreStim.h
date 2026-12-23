@@ -92,6 +92,7 @@ struct IntroMoment
     bool corborusPresent = false;
     bool corborusAi = false;
     uint32_t progress = 0;
+    bool inBox = false;  // the fixture in the trigger's box on the tick it went out (Player::IsInAreaTriggerRadius)
 };
 std::string_view IntroFailure(IntroMoment const& moment);
 
@@ -121,6 +122,7 @@ struct AzilMoment
     bool shield = false;
     bool furyShield = false;
     bool casting = false;
+    bool vanished = false;  // her copy off the map, or dead with no corpse: a despawn (her evade), never a kill
 };
 std::string_view AzilStartFailure(AzilMoment const& moment);
 

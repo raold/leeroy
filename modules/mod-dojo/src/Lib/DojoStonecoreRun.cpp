@@ -777,7 +777,7 @@ std::optional<std::string> Run::Died(CreatureDeath const& death)
         return std::nullopt;
     }
     if (death.elite && death.recipient)
-        return FormatGold(death.entry, death.copper, death.items);
+        return FormatGold(death.entry, death.summon, death.copper, death.items);
     return std::nullopt;
 }
 

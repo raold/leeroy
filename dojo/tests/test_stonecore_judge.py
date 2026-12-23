@@ -31,7 +31,8 @@ def step(name, which, result="ok"):
 def wipe(boss, **over):
     """S1 (Corborus) and S2 (Slabhide): the forced wipe, then the boss summoned again and killed."""
     base = {"boss": boss, "back_ms": 21000, "back_dist": "1.50", "killed": 1, "summon_alive_before_max": 0,
-            "alive_max": 1, "walls_open_ms": 800 if boss == "slabhide" else "na"}
+            "alive_max": 1, "walls_open_ms": 800 if boss == "slabhide" else "na",
+            "walls_closed_at_wipe": 1 if boss == "slabhide" else "na"}
     return stim("wipe", **(base | over))
 
 
@@ -43,17 +44,18 @@ def restart(point, **over):
     """S4: the first restart between Corborus's intro and his death, the second between Slabhide's and hers."""
     first = point == "corborus"
     base = {"point": point, "boss_dist": "1.20", "attackable": 1, "door_open": 1,
-            "path_yd": "140.0" if first else "na", "near_millhouse": 0 if first else "na"}
+            "planned_path_yd": "140.0" if first else "na", "near_millhouse": 0 if first else "na"}
     return stim("restart", **(base | over))
 
 
 def softlock(**over):
-    return stim("softlock", **({"slab_moved_before": 0, "progress_max": 1, "cleared": 1, "order_ok": 1} | over))
+    return stim("softlock", **({"in_box": 1, "slab_moved_before": 0, "progress_max": 1, "cleared": 1, "order_ok": 1}
+                               | over))
 
 
 def azil_wipe(**over):
-    return stim("azil-wipe", **({"into_p2_ms": 24000, "followers_gone_ms": 6000, "back_ms": 25000,
-                                 "back_dist": "2.00", "attackable": 1, "killed": 1} | over))
+    return stim("azil-wipe", **({"into_p2_ms": 24000, "followers_at_wipe": 3, "followers_gone_ms": 6000,
+                                 "back_ms": 25000, "back_dist": "2.00", "attackable": 1, "killed": 1} | over))
 
 
 def teleport(**over):
@@ -148,6 +150,16 @@ class G8Test(unittest.TestCase):
     def test_the_walls_are_read_at_slabhide_only(self):
         self.assertEqual(self.g8(wipe("corborus", walls_open_ms=100), wipe("slabhide")), "no data")
         self.assertEqual(self.g8(wipe("corborus"), wipe("slabhide", walls_open_ms="na")), "no data")
+
+    def test_s2_needs_the_walls_closed_at_the_wipe(self):
+        """r1 I-4: "open within 2 s" presumes they were closed. S2's line reads both walls on the wipe's tick (R7's
+        floor): open there fails; a line without the reading, or one at Corborus's wipe, is malformed (no data)."""
+        s1 = wipe("corborus")
+        self.assertEqual(self.g8(s1, wipe("slabhide")), "pass")
+        self.assertEqual(self.g8(s1, wipe("slabhide", walls_closed_at_wipe=0)), "fail")
+        self.assertEqual(self.g8(s1, wipe("slabhide").replace(" walls_closed_at_wipe=1", "")), "no data")
+        self.assertEqual(self.g8(wipe("corborus", walls_closed_at_wipe=1), wipe("slabhide")), "no data")
+        self.assertEqual(self.g8(s1, wipe("slabhide", walls_closed_at_wipe="na")), "no data")
 
 
 class G9Test(unittest.TestCase):
@@ -250,6 +262,16 @@ class C2bTest(unittest.TestCase):
     def test_without_s7_c2b_is_no_data(self):
         self.assertEqual(self.c2b(), "no data")
 
+    def test_the_hold_counts_only_with_the_fixture_proved_in_6070_s_box(self):
+        """r1 C-1: the core drops a trigger from outside its box silently, and a hold the instance never saw reads
+        exactly as a guard that held. The line proves the box (in_box=1, read on the replay's tick); out of it, or
+        without the field, it is no data, never a pass."""
+        self.assertEqual(self.c2b(softlock(in_box=1)), "pass")
+        self.assertEqual(self.c2b(softlock(in_box=0)), "no data")
+        self.assertEqual(self.c2b(softlock(in_box=0, cleared=0)), "no data")
+        self.assertEqual(self.c2b(softlock().replace(" in_box=1", "")), "no data")
+        self.assertEqual(self.c2b(softlock(in_box=0), softlock(slab_moved_before=1)), "fail")
+
 
 class C5bTest(unittest.TestCase):
     """S8: a forced wipe at Azil at least 20 s into her phase 2 (P9). Within 10 s no follower she summoned is alive,
@@ -273,6 +295,13 @@ class C5bTest(unittest.TestCase):
         self.assertEqual(self.c5b(azil_wipe(into_p2_ms=19999)), "no data")
         self.assertEqual(self.c5b(azil_wipe(into_p2_ms=20000)), "pass")
         self.assertEqual(self.c5b(), "no data")
+
+    def test_a_wipe_with_none_of_her_followers_alive_tests_nothing(self):
+        """r1 I-5: the bar is her waves cleared; with no summoned follower alive on the wipe's tick it is no data."""
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=1)), "pass")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0)), "no data")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=0)), "no data")
+        self.assertEqual(self.c5b(azil_wipe().replace(" followers_at_wipe=3", "")), "no data")
 
 
 class C7Test(unittest.TestCase):
@@ -352,7 +381,8 @@ WALLS = {5403003: 204381, 5403004: 204381}
 def door(guid, state, ms, pull=1, entry=None):
     """A wall's state change: pull is Slabhide's pull it came in (0 before her first engage), ms since its engage."""
     return f"dojo_sc_door entry={WALLS[guid] if entry is None else entry} guid={guid} pull={pull} state={state} ms={ms}"
-GOLDS = ("dojo_sc_gold entry=42808 copper=12000 items=", "dojo_sc_gold entry=42810 copper=14000 items=33470")
+GOLDS = ("dojo_sc_gold entry=42808 summon=0 copper=12000 items=",
+         "dojo_sc_gold entry=42810 summon=0 copper=14000 items=33470")
 LOOT = {"corborus": (55792, 55793, 55794, 55796), "slabhide": (55797, 55798, 55799, 55801),
         "ozruk": (55802, 55803, 55804, 55811), "azil": (55812, 55813, 55815, 55817, 55818, 55819, 55820)}
 GOOD_LOOT = {"corborus": "55792", "slabhide": "55797", "ozruk": "55802", "azil": "55812,55819"}
@@ -963,14 +993,14 @@ class LootTest(unittest.TestCase):
             with self.subTest(dropped=dropped):
                 self.assertEqual(c8(a=set_a(replace={0: dict(loot={"slabhide": f"55797,{dropped}"})})).verdict,
                                  "fail")
-                golds = (f"dojo_sc_gold entry=42808 copper=12000 items=33470,{dropped}",)
+                golds = (f"dojo_sc_gold entry=42808 summon=0 copper=12000 items=33470,{dropped}",)
                 self.assertEqual(c8(a=set_a(replace={0: dict(golds=golds)})).verdict, "fail")
 
     def test_elite_gold_within_its_band(self):
         """Task 9 step 1: 9,999 fails."""
         for copper, verdict in ((9999, "fail"), (10000, "pass"), (15000, "pass"), (15001, "fail")):
             with self.subTest(copper=copper):
-                golds = (f"dojo_sc_gold entry=42808 copper={copper} items=",)
+                golds = (f"dojo_sc_gold entry=42808 summon=0 copper={copper} items=",)
                 self.assertEqual(c8(a=set_a(replace={0: dict(golds=golds)})).verdict, verdict)
 
     def test_an_item_not_installed_fails_and_no_item_table_is_no_data(self):
@@ -991,6 +1021,21 @@ class LootTest(unittest.TestCase):
         gate = c8(a=set_a(skip=BOSSES, wipes=BOSSES), b=set_b(skip=BOSSES, wipes=BOSSES))
         self.assertEqual(gate.verdict, "no data")
         self.assertIn("no kills", gate.detail)
+
+    def test_summon_kills_are_out_of_the_gold_population_and_reported(self):
+        """r1 I-6, the PM's ruling of 2026-12-23: C8's gold population is elites placed in creature rows, found before
+        data. An elite summon (43014, 43159, 43743: rank 1, no gold by design, none placed in map 725) is marked
+        summon=1: never in or out of the band, its loot still read for dropped ids, its count reported."""
+        imp = "dojo_sc_gold entry=43014 summon=1 copper=0 items="
+        gate = c8(a=set_a(replace={0: dict(golds=GOLDS + (imp,))}))
+        self.assertEqual(gate.verdict, "pass")
+        self.assertIn("summon kills set aside 1", gate.detail)
+        self.assertIn("summon kills set aside 0", c8().detail)
+        alone = c8(a=set_a(golds=(imp,)), b=set_b(golds=()))
+        self.assertEqual(alone.verdict, "no data")  # summons alone are no population
+        self.assertIn("no elite gold", alone.detail)
+        dropped = f"dojo_sc_gold entry=43014 summon=1 copper=0 items={next(iter(stonecore.DROPPED))}"
+        self.assertEqual(c8(a=set_a(replace={0: dict(golds=GOLDS + (dropped,))})).verdict, "fail")
 
     def test_set_b_s_kills_are_judged_too(self):
         runs = set_b()
@@ -1155,10 +1200,12 @@ class WatchTest(unittest.TestCase):
         self.assertIn("run 4: no dc lines", detail)
 
     def test_m5_is_read_from_the_first_restart(self):
-        stimuli = clean() | {"restart": [restart("corborus", path_yd="512.0", near_millhouse=1),
+        """r1 M-5 (the PM's ruling of 2026-12-23): S4 runs no dc resume, so M5 is the planned path PathGenerator gives
+        from the restart to Corborus, named as such (report-only)."""
+        stimuli = clean() | {"restart": [restart("corborus", planned_path_yd="512.0", near_millhouse=1),
                                          restart("slabhide")]}
         detail = judged(stimuli=stimuli)["W"].detail
-        self.assertIn("512.0", detail)
+        self.assertIn("planned path 512.0 yd", detail)
 
     def test_the_watch_lines_never_change_a_verdict(self):
         """PM 2026-12-23 (#733): W is report-only. Every watch reading at its loudest, a stalled hook among them, moves
@@ -1168,7 +1215,7 @@ class WatchTest(unittest.TestCase):
                     extra=(reentry("corborus", "set_behind", "charge"),) * 4
                     + (reentry("ozruk", "tank_face", "slam"),) * 2 + ("dojo_sc_m1 entry=43430 ms=2500",),
                     dc=DC_LINES[:1])
-        stimuli = clean() | {"restart": [restart("corborus", path_yd="900.0", near_millhouse=1),
+        stimuli = clean() | {"restart": [restart("corborus", planned_path_yd="900.0", near_millhouse=1),
                                          restart("slabhide")]}
         for base in ({}, {"kill_ms": {"slabhide": 29999}}):
             with self.subTest(base=base):

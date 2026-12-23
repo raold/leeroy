@@ -100,16 +100,17 @@ DOJO_TEST(StonecoreIntroSentRepeatsMovedAndAttackableOnce)
     CHECK_EQ(w.Sent(Intro::Corborus, 0, 60200),
              std::string("dojo_sc_intro intro=corborus step=sent ms=60200 progress=0"));
     CHECK_EQ(Txt(w.Progress(0, 0)), std::string("<none>"));  // the baseline
-    CHECK_EQ(Txt(w.Progress(0, 200)), std::string("<none>"));
-    CHECK_EQ(Txt(w.Progress(1, 60500)), std::string("dojo_sc_intro intro=corborus step=moved ms=60500 progress=1"));
+    CHECK_EQ(Txt(w.Progress(0, 60300)), std::string("<none>"));
+    CHECK_EQ(Txt(w.Progress(1, 60500)), std::string("dojo_sc_intro intro=corborus step=moved ms=60300 progress=1"));
     CHECK_EQ(Txt(w.Progress(1, 60700)), std::string("<none>"));
     CHECK_EQ(Txt(w.Attackable(Intro::Corborus, 1, 68000)),
              std::string("dojo_sc_intro intro=corborus step=attackable ms=68000 progress=1"));
     CHECK_EQ(Txt(w.Attackable(Intro::Corborus, 1, 69000)), std::string("<none>"));
-    CHECK_EQ(Num(w.Moved(Intro::Corborus)), std::string("60500"));
+    CHECK_EQ(Num(w.Moved(Intro::Corborus)), std::string("60300"));
     CHECK_EQ(Num(w.Moved(Intro::Slabhide)), std::string("<none>"));
     CHECK_EQ(Flag(w.OrderOk()), std::string("<none>"));  // na until Slabhide's moved
-    CHECK_EQ(Txt(w.Progress(2, 400400)), std::string("dojo_sc_intro intro=slabhide step=moved ms=400400 progress=2"));
+    CHECK_EQ(Txt(w.Progress(1, 400200)), std::string("<none>"));
+    CHECK_EQ(Txt(w.Progress(2, 400400)), std::string("dojo_sc_intro intro=slabhide step=moved ms=400200 progress=2"));
     CHECK_EQ(Flag(w.OrderOk()), std::string("1"));
 }
 
@@ -118,22 +119,34 @@ DOJO_TEST(StonecoreIntroBaselineIsNoMoveAndAJumpMovesSlabhideOnly)
     IntroWatch resumed;
     CHECK_EQ(Txt(resumed.Progress(1, 0)), std::string("<none>"));
     CHECK_EQ(Num(resumed.Moved(Intro::Corborus)), std::string("<none>"));
-    CHECK_EQ(Txt(resumed.Progress(2, 5000)), std::string("dojo_sc_intro intro=slabhide step=moved ms=5000 progress=2"));
+    CHECK_EQ(Txt(resumed.Progress(1, 4800)), std::string("<none>"));
+    CHECK_EQ(Txt(resumed.Progress(2, 5000)), std::string("dojo_sc_intro intro=slabhide step=moved ms=4800 progress=2"));
     CHECK_EQ(Flag(resumed.OrderOk()), std::string("0"));
 
     IntroWatch jump;  // Corborus died without his intro: 0 to 2
     CHECK_EQ(Txt(jump.Progress(0, 0)), std::string("<none>"));
-    CHECK_EQ(Txt(jump.Progress(2, 9000)), std::string("dojo_sc_intro intro=slabhide step=moved ms=9000 progress=2"));
+    CHECK_EQ(Txt(jump.Progress(0, 8800)), std::string("<none>"));
+    CHECK_EQ(Txt(jump.Progress(2, 9000)), std::string("dojo_sc_intro intro=slabhide step=moved ms=8800 progress=2"));
     CHECK_EQ(Num(jump.Moved(Intro::Corborus)), std::string("<none>"));
     CHECK_EQ(Flag(jump.OrderOk()), std::string("0"));
 
     IntroWatch odd;  // a value past 2 is none of the intros; a fall and a rise again moves nothing twice
     CHECK_EQ(Txt(odd.Progress(0, 0)), std::string("<none>"));
     CHECK_EQ(Txt(odd.Progress(3, 100)), std::string("<none>"));
-    CHECK_EQ(Txt(odd.Progress(1, 200)), std::string("dojo_sc_intro intro=corborus step=moved ms=200 progress=1"));
+    CHECK_EQ(Txt(odd.Progress(1, 200)), std::string("dojo_sc_intro intro=corborus step=moved ms=100 progress=1"));
     CHECK_EQ(Txt(odd.Progress(0, 300)), std::string("<none>"));
     CHECK_EQ(Txt(odd.Progress(1, 400)), std::string("<none>"));
-    CHECK_EQ(Num(odd.Moved(Intro::Corborus)), std::string("200"));
+    CHECK_EQ(Num(odd.Moved(Intro::Corborus)), std::string("100"));  // the sample past 2 is still the one before
+}
+
+DOJO_TEST(StonecoreIntroMovedIsTheSampleBeforeTheRise)
+{
+    // r1 I-3, R4: a duration starts at the sample before its start was seen, so C1's gone times err long, never short.
+    IntroWatch w;
+    w.Progress(0, 600);
+    w.Progress(0, 800);
+    CHECK_EQ(Txt(w.Progress(1, 1000)), std::string("dojo_sc_intro intro=corborus step=moved ms=800 progress=1"));
+    CHECK_EQ(Num(w.Moved(Intro::Corborus)), std::string("800"));
 }
 
 DOJO_TEST(StonecoreGoneLinesWaitForTheMovedAndKeepTheFirst)
@@ -412,13 +425,14 @@ DOJO_TEST(StonecoreRunWritesTheIntroAndGoneLinesFromItsOpen)
     CHECK_EQ(run.IntroSent(Intro::Corborus, 0, Open + 60000),
              std::string("dojo_sc_intro intro=corborus step=sent ms=60000 progress=0"));
     CHECK_EQ(Txt(run.Removed(43391, 5403001, Open + 55000)), std::string("<none>"));
+    CHECK_EQ(Lines(run.Progress(0, Open + 60300)), std::string(""));
     CHECK_EQ(Lines(run.Progress(1, Open + 60500)),
-             std::string("dojo_sc_intro intro=corborus step=moved ms=60500 progress=1\n"
-                         "dojo_sc_gone entry=43391 guid=5403001 ms=-5500\n"));
+             std::string("dojo_sc_intro intro=corborus step=moved ms=60300 progress=1\n"
+                         "dojo_sc_gone entry=43391 guid=5403001 ms=-5300\n"));
     CHECK_EQ(Txt(run.Attackable(Intro::Corborus, 1, Open + 68000)),
              std::string("dojo_sc_intro intro=corborus step=attackable ms=68000 progress=1"));
     CHECK_EQ(Txt(run.Removed(43537, 5403002, Open + 67500)),
-             std::string("dojo_sc_gone entry=43537 guid=5403002 ms=7000"));
+             std::string("dojo_sc_gone entry=43537 guid=5403002 ms=7200"));
 }
 
 DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
@@ -427,6 +441,7 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     States states = Calm();
     run.BossStates(states, Open);
     run.Progress(0, Open);
+    run.Progress(0, Open + 60300);
     run.Progress(1, Open + 60500);
     for (Member const& m : GoneMembers)
         run.Removed(m.entry, m.guid, Open + 67500);
@@ -795,18 +810,27 @@ DOJO_TEST(StonecoreRunDeadbandSumsMembersInItAfterEachGroundSlam)
     run.Sample({}, { band(1, true) }, Open + 710000);  // no slam yet
     run.CastStarted(Ozruk, 78903, Open + 718500);
     run.CastDone(Ozruk, 78903, Open + 720000);
-    run.Sample({}, { band(1, true), band(2, true), band(3, false) }, Open + 720200);
-    run.Sample({}, { band(1, true), band(2, true), band(3, false) }, Open + 720400);
-    run.Sample({}, { band(1, true) }, Open + 725000);  // 5 s after its end: still in
-    run.Sample({}, { band(1, true) }, Open + 725200);  // past
+    // r1 M-3: each sample in the window counts the real time since the sample before it (from the slam's end at the
+    // earliest), never a flat SampleMs: a sample waits for a whole world pass, so its interval runs past 200 ms.
+    for (uint64_t t = 720300; t <= 725400; t += 300)
+    {
+        std::vector<MemberSample> members = { band(1, true) };
+        if (t <= 720600)
+        {
+            members.push_back(band(2, true));
+            members.push_back(band(3, false));
+        }
+        run.Sample({}, members, Open + t);  // member 1 to 724800, 5 s after the end; 725100 is past
+    }
+    run.Sample({}, { band(4, true) }, Open + 739800);  // the next slam not ended yet: in no window
     run.CastDone(Ozruk, 78903, Open + 740000);
-    run.Sample({}, { band(4, true) }, Open + 741000);
+    run.Sample({}, { band(4, true) }, Open + 740300);
     Finish(run, states, Boss::Ozruk, 800000);
     std::vector<std::string> const closing = run.Close(states, {}, Open + 900000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
-    CHECK_EQ(Fields(closing.back())["deadband_s"], std::string("1.20"));
+    CHECK_EQ(Fields(closing.back())["deadband_s"], std::string("5.70"));  // 4.80 + 0.60 + 0.30
 }
 
 namespace
@@ -867,7 +891,10 @@ DOJO_TEST(StonecoreRunWritesBossLootAtTheCloseAndEliteGoldAtTheDeath)
 {
     Run run(7, Open);
     CHECK_EQ(Txt(run.Died(Death(43430, true, true, { 55000 }, 12345))),
-             std::string("dojo_sc_gold entry=43430 copper=12345 items=55000"));
+             std::string("dojo_sc_gold entry=43430 summon=0 copper=12345 items=55000"));
+    CreatureDeath imp = Death(43014, true, true);  // r1 I-6: an elite summon, no gold by design, marked for the judge
+    imp.summon = true;
+    CHECK_EQ(Txt(run.Died(imp)), std::string("dojo_sc_gold entry=43014 summon=1 copper=0 items="));
     CHECK_EQ(Txt(run.Died(Death(42428, true, false, {}, 50))), std::string("<none>"));   // not elite
     CHECK_EQ(Txt(run.Died(Death(43430, false, true, {}, 0))), std::string("<none>"));    // not the party's
     run.Credited(43438, 5);

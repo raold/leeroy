@@ -194,7 +194,7 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
     clean_tmp(layout)
 
 
-def start(layout: Layout, timeout: float = 900, log=print, *, fg_watch=None) -> int:
+def start(layout: Layout, timeout: float = 900, log=print, *, fg_watch=None, ready=None) -> int:
     """Boot the realm's worldserver and wait for RA. After preflight, the boot holds on the foreground-game check
     (fg_watch, a reader the tests stub; by default fggame.watch on its configured script); a busy or unknown hold
     refuses it before anything runs."""

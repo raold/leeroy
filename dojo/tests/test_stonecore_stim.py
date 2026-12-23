@@ -223,15 +223,37 @@ class DungeonRecordTest(unittest.TestCase):
         shared.assert_called_once_with("layout", stonecore_stim.DUNGEON, print)
 
 
+def guarded_start(self, layout, log=print, ready=None):
+    """world.start as the guarded runner calls it (r1 M-4): its fg_game hold, then `ready`, the live realm read again
+    right before the boot; a refusal there leaves the realm unbooted."""
+    if ready is not None:
+        self.calls.append(("fg hold",))
+        ready()
+    self.calls.append(("start",))
+    self.running = True
+
+
+class SlowNative(test_brc_stim.FakeNative):
+    """`dojo brc` with each stimulus still running at its first three polls, done at its fourth."""
+
+    def status(self):
+        out = super().status()
+        if self.trial["polls"] < 4 and out["state"] == "done":
+            return out | dict(state="pull", failure="", lines=[], facts={}, notes=[], cleanup=False)
+        return out
+
+
 class GuardedRunTest(unittest.TestCase):
     """The shared runner's guards the Stonecore stimuli take (the PM's rulings of 2026-12-23): Q1, two reads of the
-    live realm 5 min apart before each boot; Q2, the live realm read again between stimuli; Q4, fg_game's now()
-    through each stimulus, at most every FG_NOW_S. Either stop the run, named, and the stimulus they caught is void:
-    never judged. Driven through Blackrock Caverns' runner fakes with the guards turned on."""
+    live realm 5 min apart before each boot, and once more after world.start's fg_game hold, right before it (r1
+    M-4); Q2, the live realm read again between stimuli; Q4, fg_game's now() at each of the runner's RA polls through
+    each stimulus (design §2, r1 M-4). Either stops the run, named, and the stimulus they caught is void: never judged.
+    Driven through Blackrock Caverns' runner fakes with the guards turned on."""
 
     _brc = test_brc_stim.RunTest
-    setUp, prepare, start, presence, keep_logs, stop, ra, starts = (
-        _brc.setUp, _brc.prepare, _brc.start, _brc.presence, _brc.keep_logs, _brc.stop, _brc.ra, _brc.starts)
+    setUp, prepare, presence, keep_logs, stop, ra, starts = (
+        _brc.setUp, _brc.prepare, _brc.presence, _brc.keep_logs, _brc.stop, _brc.ra, _brc.starts)
+    start = guarded_start
     GUARDED = replace(brc_stim.DUNGEON, presence_gap_s=300, live_guards=True)
 
     def run_with(self, d, fg=()):
@@ -265,7 +287,7 @@ class GuardedRunTest(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls], ["presence", "presence"])
 
     def test_a_player_between_stimuli_stops_the_session_and_voids_the_stimulus_before(self):
-        self.live = [None, None, "owner online"]
+        self.live = [None, None, None, "owner online"]  # the boot's two reads, the one after its fg hold, then between
         report = self.run_with(self.GUARDED)
         self.assertEqual(self.starts(), [["wipe"]])
         wipe, = report["stimuli"]
@@ -285,8 +307,7 @@ class GuardedRunTest(unittest.TestCase):
 
     def test_a_busy_check_mid_stimulus_aborts_it_void(self):
         self.native = test_brc_stim.FakeNative(never_done={"wipe"})
-        with patch.object(stim, "FG_NOW_S", 0):
-            report = self.run_with(self.GUARDED, fg=[None, "fg_game: busy"])
+        report = self.run_with(self.GUARDED, fg=[None, "fg_game: busy"])
         self.assertIn("dojo brc abort", self.native.sent)
         self.assertEqual(self.starts(), [["wipe"]])
         self.assertEqual(report["stimuli"][0]["void"], "fg_game: busy")
@@ -294,12 +315,34 @@ class GuardedRunTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(report["stopped"])
 
-    def test_the_check_runs_at_most_every_fg_now_s_through_a_stimulus(self):
-        self.assertEqual(stim.FG_NOW_S, 30)
+    def test_the_check_runs_at_each_ra_poll_through_a_stimulus(self):
+        """r1 M-4: design §2's guard, at each of the runner's RA polls, never throttled."""
+        self.native = SlowNative()
         report = self.run_with(self.GUARDED)
         self.assertTrue(report["ok"], report)
-        stimuli = sum(len(s) for s in self.GUARDED.sessions)
-        self.assertEqual(self.fg_reads, 2 * stimuli)  # its first poll, then between: each ends within FG_NOW_S
+        polls = sum(1 for text in self.native.sent if text == "dojo brc status")
+        self.assertEqual(polls, 4 * sum(len(s) for s in self.GUARDED.sessions))
+        self.assertEqual(self.fg_reads, polls)  # each poll but a stimulus's last, then one between each two
+        self.assertFalse(hasattr(stim, "FG_NOW_S"))
+
+    def test_each_guarded_boot_reads_the_live_realm_again_after_its_fg_hold(self):
+        """r1 M-4: world.start may hold up to FG_GAME_CAP_S on fg_game after the two reads 5 min apart; the live realm
+        is read once more after that hold, right before the worldserver starts."""
+        report = self.run_with(self.GUARDED)
+        self.assertTrue(report["ok"], report)
+        kinds = [c[0] for c in self.calls]
+        boots = [i for i, k in enumerate(kinds) if k == "start"]
+        self.assertEqual(len(boots), len(self.GUARDED.sessions))
+        for i in boots:
+            self.assertEqual(kinds[i - 2:i], ["fg hold", "presence"])
+
+    def test_a_player_after_the_fg_hold_stops_the_boot(self):
+        self.live = [None, None, "owner online"]
+        report = self.run_with(self.GUARDED)
+        self.assertIn("owner online", report["error"])
+        self.assertEqual(self.starts(), [])
+        self.assertNotIn("start", [c[0] for c in self.calls])
+        self.assertFalse(report["ok"])
 
     def test_without_the_guards_neither_check_runs(self):
         report = self.run_with(brc_stim.DUNGEON)
@@ -367,7 +410,8 @@ class StonecoreRunTest(unittest.TestCase):
     six stimulus gates, and S6's two causes as the PM ruled them on 2026-12-23."""
 
     _tjs = test_tjs_stim.RunTest
-    start, stop, presence, keep_logs, ra = (_tjs.start, _tjs.stop, _tjs.presence, _tjs.keep_logs, _tjs.ra)
+    stop, presence, keep_logs, ra = (_tjs.stop, _tjs.presence, _tjs.keep_logs, _tjs.ra)
+    start = guarded_start
     ORDER = ([["quickkill", b] for b in stonecore.BOSSES]
              + [["wipe", "corborus"], ["wipe", "slabhide"], ["azil-wipe"], ["softlock"], ["restart-prep", "corborus"],
                 ["restart", "77"], ["restart-prep", "slabhide"], ["restart", "78"], ["teleport"]])
@@ -544,6 +588,80 @@ class NativeStimulusTest(unittest.TestCase):
         reading = lost.index('why == "teleport_not_taken"')
         self.assertLess(reading, lost.index("Fail(why);"))  # the other cause falls through to the failure
         self.assertIn("C::FormatTeleportStim(", lost)
+
+    def test_every_trigger_replay_needs_the_fixture_in_its_box_or_fails_on_placement(self):
+        """r1 C-1 and I-1: the core drops a trigger from outside its box before any script runs
+        (MiscHandler.cpp:754-759). Each replay reads the box on its tick; out of it the stimulus fails
+        fixture_not_at_trigger (no line: no data), never an instance fault, never a C2b reading."""
+        send = self.method("SendTrigger")
+        self.assertIn("bool const inBox = at && player->IsInAreaTriggerRadius(at);", send)
+        self.assertLess(send.index("bool const inBox"), send.index('Fail("fixture_not_at_trigger");'))
+        self.assertLess(send.index('Fail("fixture_not_at_trigger");'), send.index("Send(player, packet, what)"))
+        box = self.method("Box")
+        self.assertLess(box.index('SendTrigger(player, SlabhideTrigger, "box")'), box.index("boxInBox = true;"))
+        self.assertLess(box.index("boxInBox = true;"), box.index('Phase("hold");'))
+        for name in ("CorborusIntro", "SlabhideIntro"):
+            with self.subTest(name=name):
+                body = self.method(name)
+                self.assertLess(body.index("SendTrigger("), body.index("introInBox = true;"))
+        self.assertIn("moment.inBox = introInBox;", self.method("CorborusIntro"))
+        lost = self.method("Lost")
+        softlock_read = lost[lost.index("bool const softlockRead"):lost.index("bool const teleportRead")]
+        self.assertNotIn("fixture_not_at_trigger", softlock_read)
+        self.assertEqual(self.native().count("C::FormatSoftlockStim(boxInBox, "), 2)  # Lost's and the clear's
+
+    def test_each_wipe_reads_its_precondition_on_the_wipe_s_tick(self):
+        """r1 I-4 and I-5: S2's two walls closed, and S8's summoned followers alive, read on the tick of the wipe."""
+        hold = self.method("WipeHold")
+        self.assertIn("wallsClosedAtWipe = WallsClosed(map);", hold)
+        self.assertLess(hold.index("wallsClosedAtWipe = "), hold.index("Unit::Kill(boss, player);"))
+        into = self.method("IntoPhase2")
+        self.assertIn("followersAtWipe = Copies(map, L::NPC_DEVOUT_FOLLOWER, true);", into)
+        self.assertLess(into.index("followersAtWipe = "), into.index("Unit::Kill(azil, player);"))
+        closed = self.method("WallsClosed")
+        self.assertIn("!Open(", closed)
+        line = self.method("WipeLine")
+        for word in ("w.wallsClosedAtWipe = wallsClosedAtWipe;", "w.followersAtWipe = followersAtWipe;"):
+            self.assertIn(word, line)
+
+    def test_s6_s_party_starts_30_yd_behind_the_fixture_on_its_approach(self):
+        """r1 I-7, the registered S6 (stonecore-plan.md:334-335, a party of four 30 yd behind): the three are put
+        BehindYards along the fixture's approach, the navmesh path from the instance's arrival point to him, never on
+        his spot, and follow him in."""
+        text = self.native()
+        self.assertRegex(text, r"constexpr float BehindYards = 30\.0f;")
+        found = re.search(r"BehindSpot\(Player\* \w+\)\n    \{\n(.*?)^    \}$", text, re.M | re.S)
+        self.assertIsNotNone(found, "one BehindSpot(player)")
+        for word in ("GetMapEntranceTrigger(", "PathGenerator", "PATHFIND_NOPATH", "BehindYards"):
+            self.assertIn(word, found.group(1))
+        behind = self.method("Behind")
+        self.assertIn("BehindSpot(player)", behind)
+        self.assertIn('Fail("party_behind_unreachable")', behind)
+        self.assertNotIn("player->GetPositionX()", behind)
+
+    def test_azil_s_evade_is_named_on_its_cause(self):
+        """r1 M-1: her evade despawns her in the same call, so the next tick finds her copy gone or dead with no
+        corpse (DeathState::Dead, never a kill's corpse): azil_evaded."""
+        held = self.method("AzilHeld")
+        self.assertIn("moment.vanished = ", held)
+        self.assertIn("DeathState::Dead", held)
+        self.assertLess(held.index("moment.vanished = "), held.index("S::AzilStartFailure(moment)"))
+
+    def test_phase2_not_reached_is_named_only_with_earth_fury_never_begun(self):
+        """r1 M-2: furyBegan is read on every tick of the wait, never assumed: her fury shield, Earth Fury's visual
+        (79002) or her flight."""
+        p2 = self.method("Phase2")
+        self.assertNotIn("moment.furyBegan = false;", p2)
+        self.assertIn("moment.furyBegan = furyBegan;", p2)
+        self.assertIn("AzilFuryVisual", p2)
+        self.assertLess(p2.index("furyBegan = furyBegan ||"), p2.index("clock.GivenUp(Phase2WaitMs)"))
+        self.assertRegex(self.native(), r"AzilFuryVisual = 79002")
+
+    def test_m5_is_the_planned_path(self):
+        """r1 M-5: PathGenerator's path from the restart to Corborus, named as planned (no tank walks it in S4)."""
+        read = self.method("Read")
+        self.assertIn("r.plannedPathYd = path.getPathLength();", read)
+        self.assertNotIn("pathYd", read.replace("plannedPathYd", ""))
 
     def test_the_quick_kill_puts_the_boss_s_auras_on_the_fixture_before_its_blow(self):
         kill = self.method("Kill")
