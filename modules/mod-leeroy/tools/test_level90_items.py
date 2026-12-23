@@ -429,5 +429,31 @@ class TempleOfTheJadeSerpent(CommittedBatch, unittest.TestCase):
         self.assertEqual(1253, items.stats_of(self.templates[80874])[45], "the staff's spell power")
 
 
+class Stonecore(CommittedBatch, unittest.TestCase):
+    """Normal mode: item level 316 at required level 81. Its trinkets 55795, 55810, 55814 and 55816 carry no main stat,
+    which these rules refuse, and 55800 and 55821 are no gear in the source (class 15): the six are left out. Tear of
+    Blood procs on heals in the source, so it gets a stock healer's proc."""
+    STEM = "stonecore"
+    LEVEL, REQUIRED = 316, 81
+
+    def test_the_sql_holds_exactly_the_batch(self):
+        want = [55792, 55793, 55794, 55796, 55797, 55798, 55799, 55801, 55802, 55803, 55804, 55811, 55812, 55813,
+                55815, 55817, 55818, 55819, 55820]
+        self.assertEqual(19, len(want))
+        self.holds_exactly(want)
+
+    def test_the_drop_list(self):
+        self.assertEqual([(43438, 1, 4), (43214, 1, 4), (42188, 1, 4), (42333, 2, 7)],
+                         [(b["entry"], b["drops"], len(b["items"])) for b in self.batch["bosses"]])
+
+    def test_the_trinket_has_its_spell(self):
+        spells = {i: (r["spellid_1"], r["spelltrigger_1"]) for i, r in self.templates.items() if r["spellid_1"]}
+        self.assertEqual({55819: (64738, 1)}, spells)
+
+    def test_the_weapons(self):
+        self.assertEqual({55796: 13, 55801: 13, 55811: 17, 55813: 13, 55815: 17},
+                         {i: r["InventoryType"] for i, r in self.templates.items() if r["class"] == 2})
+
+
 if __name__ == "__main__":
     unittest.main()
