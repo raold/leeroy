@@ -46,6 +46,8 @@ None of this has run in game. The checklist for the dojo gates (plan Task 10):
   12 yd, and The Skullcracker (begun about 3 s after the chain, landing about 12 s later) hits
   whoever is still rooted. The dojo's round-0 lines (`dojo/README.md`) say who hit the chain,
   when it died and who the blow killed.
+- What counts as a Call for Help join in those lines, and when one lands in another pull: the
+  round-0 block of `dojo/README.md`.
 - The near teleport pauses a bot: its ack (`HandleTeleportAck`) calls
   `SetNextCheckDelay(urand(1000, 2000))`, so every bot stands idle for 1-2 s after Chains of Woe
   pulls it in, out of the 12-15 s before the blow lands.
