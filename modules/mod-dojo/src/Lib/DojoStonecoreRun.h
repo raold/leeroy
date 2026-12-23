@@ -247,9 +247,12 @@ private:
     struct PullCounts
     {
         std::array<uint32_t, std::size_t(MechId::Count)> n{};
+        uint64_t engaged = 0;  // since the open
         double deadbandS = 0.0;
         WellStreak wells;
+        std::optional<uint32_t> landMs;
     };
+    void Count(MechId field);
     uint64_t Since(uint64_t nowMs) const;
     std::vector<std::string> Apply(std::array<uint8_t, BossCount> const& states, uint64_t ms);
     std::optional<std::string> End(Boss boss, bool kill, uint64_t ms);
@@ -267,6 +270,12 @@ private:
     WallWatch walls;
     FollowerPack pack;
     ReentryWatch reentry;
+    std::optional<uint64_t> firstSent;  // Corborus's intro, for M1
+    std::set<uint64_t> m1Seen;
+    bool packEngaged = false;
+    bool azilEngaged = false;
+    uint32_t preEngageHits = 0;
+    uint32_t lastGroupKills = 0;
 };
 }  // namespace Dojo::Stonecore
 

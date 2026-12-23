@@ -438,7 +438,11 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     run.MemberDown(1, Open + 905000);
     run.FollowerDied(101, Open + 930000);
     Pull(run, states, Boss::Ozruk, 800000, 990000);
-    Pull(run, states, Boss::Azil, 1000000, 1170000);
+    states = With(states, Boss::Azil, Enc::InProgress);
+    run.BossStates(states, Open + 1000000);
+    run.AzilLanded(Open + 1100000);  // azil_land_ms is written only after her landing (R9, P8)
+    states = With(states, Boss::Azil, Enc::Done);
+    run.BossStates(states, Open + 1170000);
     std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
     CHECK(run.Closed());
     CHECK(!closing.empty());

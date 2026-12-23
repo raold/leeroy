@@ -270,6 +270,53 @@ MechId ReentriesOf(Boss boss)
     }
     return MechId::ReentriesAzil;
 }
+
+constexpr uint32_t CorborusEntry = 43438, SlabhideEntry = 43214, OzrukEntry = 42188, AzilEntry = 42333;
+constexpr uint32_t ChargeStalker = 43743, LavaFissure = 43242, SeismicShard = 42355;
+constexpr uint32_t WellDamage = 79249;
+constexpr uint64_t M1Ms = 10000;
+
+struct Cast
+{
+    uint32_t caster;
+    uint32_t spell;
+    MechId field;
+};
+constexpr std::array<Cast, 9> CastsDone = { {
+    { CorborusEntry, 81629, MechId::CorbSubmerges },
+    { ChargeStalker, 81828, MechId::CorbCharges },
+    { LavaFissure, 80800, MechId::SlabFissures },
+    { SlabhideEntry, 80807, MechId::SlabSandblasts },
+    { SlabhideEntry, 80656, MechId::SlabAir },
+    { OzrukEntry, 78807, MechId::OzrShatters },
+    { OzrukEntry, 78903, MechId::OzrSlams },
+    { SeismicShard, 79014, MechId::AzilShards },
+    { AzilEntry, 79340, MechId::AzilWells } } };
+constexpr Cast GripBegun{ AzilEntry, 79351, MechId::AzilGrips };
+constexpr Cast GripInterrupted{ AzilEntry, 79351, MechId::AzilGripInterrupts };
+
+// HIT_SPELLS, each with its boss and the field it counts in (Count: a line only).
+struct HitRule
+{
+    uint32_t spell;
+    Boss boss;
+    MechId field;
+    bool nonTanks;
+};
+constexpr std::array<HitRule, 8> HitRules = { {
+    { 81828, Boss::Corborus, MechId::CorbChargeHits, false },
+    { 80800, Boss::Slabhide, MechId::SlabFissureHits, false },
+    { 80807, Boss::Slabhide, MechId::SlabSandblastNontankHits, true },
+    { 78807, Boss::Ozruk, MechId::OzrShatterHits, false },
+    { 78903, Boss::Ozruk, MechId::OzrSlamNontankHits, true },
+    { 79014, Boss::Azil, MechId::AzilShardHits, false },
+    { WellDamage, Boss::Azil, MechId::Count, false },
+    { 79358, Boss::Azil, MechId::Count, false } } };
+
+bool OfTheFourteen(uint32_t entry)
+{
+    return std::any_of(GoneMembers.begin(), GoneMembers.end(), [entry](Member const& m) { return m.entry == entry; });
+}
 }  // namespace
 
 Run::Run(uint32_t instance, uint64_t openMs) : instance(instance), openMs(openMs) { }
@@ -306,8 +353,11 @@ std::vector<std::string> Run::Apply(std::array<uint8_t, BossCount> const& states
                 continue;
             open[i] = true;
             counts[i] = PullCounts{};
+            counts[i].engaged = ms;
             if (boss == Boss::Slabhide)
                 walls.Engage(ms);
+            if (boss == Boss::Azil)
+                azilEngaged = true;
         }
         else if (std::optional<std::string> line = End(boss, event == Dungeon::BossEvent::Kill, ms))
             lines.push_back(std::move(*line));
@@ -330,7 +380,10 @@ void Run::TankLoss(uint32_t damage, uint32_t maxHealth)
 
 std::string Run::IntroSent(Intro which, uint32_t progress, uint64_t nowMs)
 {
-    return intro.Sent(which, progress, Since(nowMs));
+    uint64_t const ms = Since(nowMs);
+    if (which == Intro::Corborus && !firstSent)
+        firstSent = ms;
+    return intro.Sent(which, progress, ms);
 }
 
 std::vector<std::string> Run::Progress(uint32_t value, uint64_t nowMs)
@@ -362,19 +415,98 @@ std::optional<std::string> Run::WallChanged(uint32_t entry, uint32_t guid, bool 
     return walls.Changed(entry, guid, closedNow, Since(nowMs));
 }
 
-void Run::FollowerEngaged(uint64_t guid, uint64_t nowMs) { pack.Engaged(guid, Since(nowMs)); }
+void Run::FollowerEngaged(uint64_t guid, uint64_t nowMs)
+{
+    packEngaged = true;
+    pack.Engaged(guid, Since(nowMs));
+}
 void Run::FollowerDied(uint64_t guid, uint64_t nowMs) { pack.Died(guid, Since(nowMs)); }
 void Run::MemberDown(uint64_t player, uint64_t nowMs) { pack.Down(player, Since(nowMs)); }
 void Run::MemberUp(uint64_t player) { pack.Up(player); }
-void Run::CastStarted(uint32_t, uint32_t, uint64_t) { }
-void Run::CastDone(uint32_t, uint32_t, uint64_t) { }
-void Run::CastInterrupted(uint32_t, uint32_t, uint64_t) { }
-std::optional<std::string> Run::MemberHit(Hit, uint64_t, uint32_t, uint32_t, uint64_t) { return std::nullopt; }
-void Run::AzilEvaded(uint64_t) { }
-void Run::AzilLanded(uint64_t) { }
-void Run::MeleeOnAzil(uint64_t) { }
-std::optional<std::string> Run::PartyDamage(uint32_t, uint64_t, uint64_t) { return std::nullopt; }
-void Run::PartyKill(uint32_t, bool) { }
+void Run::Count(MechId field)
+{
+    std::optional<Boss> const boss = KillOf(field);
+    if (!closed && boss && open[std::size_t(*boss)])
+        ++counts[std::size_t(*boss)].n[std::size_t(field)];
+}
+
+void Run::CastStarted(uint32_t casterEntry, uint32_t spell, uint64_t)
+{
+    if (casterEntry == GripBegun.caster && spell == GripBegun.spell)
+        Count(GripBegun.field);
+}
+
+void Run::CastDone(uint32_t casterEntry, uint32_t spell, uint64_t)
+{
+    for (Cast const& cast : CastsDone)
+        if (cast.caster == casterEntry && cast.spell == spell)
+            Count(cast.field);
+}
+
+void Run::CastInterrupted(uint32_t casterEntry, uint32_t spell, uint64_t)
+{
+    if (casterEntry == GripInterrupted.caster && spell == GripInterrupted.spell)
+        Count(GripInterrupted.field);
+}
+
+std::optional<std::string> Run::MemberHit(Hit hit, uint64_t wellGuid, uint32_t damage, uint32_t maxHealth,
+                                          uint64_t nowMs)
+{
+    auto const rule = std::find_if(HitRules.begin(), HitRules.end(),
+                                   [&hit](HitRule const& r) { return r.spell == hit.spell; });
+    if (closed || rule == HitRules.end() || !open[std::size_t(rule->boss)])
+        return std::nullopt;
+    uint64_t const ms = Since(nowMs);
+    PullCounts& c = counts[std::size_t(rule->boss)];
+    if (rule->field != MechId::Count && (!rule->nonTanks || hit.role != Role::Tank))
+        ++c.n[std::size_t(rule->field)];
+    if (hit.spell == WellDamage)
+        c.wells.Hit(hit.victim, wellGuid, ms);
+    if (maxHealth == 0)
+        return std::nullopt;
+    hit.ms = Ms32(ms > c.engaged ? ms - c.engaged : 0);
+    hit.pct = 100.0 * damage / maxHealth;
+    return FormatHit(hit);
+}
+
+void Run::AzilEvaded(uint64_t) { Count(MechId::AzilEvades); }
+
+void Run::AzilLanded(uint64_t nowMs)
+{
+    PullCounts& c = counts[std::size_t(Boss::Azil)];
+    uint64_t const ms = Since(nowMs);
+    if (!closed && open[std::size_t(Boss::Azil)] && !c.landMs)
+        c.landMs = Ms32(ms > c.engaged ? ms - c.engaged : 0);
+}
+
+void Run::MeleeOnAzil(uint64_t)
+{
+    if (counts[std::size_t(Boss::Azil)].landMs)
+        Count(MechId::AzilP3MeleeHits);
+}
+
+std::optional<std::string> Run::PartyDamage(uint32_t victimEntry, uint64_t victimGuid, uint64_t nowMs)
+{
+    if (closed)
+        return std::nullopt;
+    uint64_t const ms = Since(nowMs);
+    if (victimEntry == AzilEntry && packEngaged && !azilEngaged)
+        ++preEngageHits;
+    if (!firstSent || ms < *firstSent || ms - *firstSent > M1Ms)
+        return std::nullopt;
+    bool const member = std::any_of(GoneMembers.begin(), GoneMembers.end(), [&](Member const& m) {
+        return m.entry == victimEntry && m.guid == victimGuid;
+    });
+    if (!member || !m1Seen.insert(victimGuid).second)
+        return std::nullopt;
+    return FormatM1(victimEntry, Ms32(ms - *firstSent));
+}
+
+void Run::PartyKill(uint32_t entry, bool inLastGroupBox)
+{
+    if (!closed && inLastGroupBox && OfTheFourteen(entry))
+        ++lastGroupKills;
+}
 
 std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
                                      uint64_t nowMs)
@@ -418,6 +550,8 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
         mech.Flag(MechId::IntroOrderOk, *order);
     if (std::optional<bool> const goneBy = gone.Gone10s())
         mech.Flag(MechId::MillhouseGone10s, *goneBy);
+    mech.Set(MechId::LastGroupPartyKills, lastGroupKills);
+    mech.Set(MechId::AzilPreEngageHits, preEngageHits);
     mech.Set(MechId::FolEngaged, pack.EngagedCount());
     if (std::optional<std::pair<uint32_t, bool>> const window = pack.DeathsAndWipe(ms))
     {
@@ -430,10 +564,25 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
         if (!boss || !kills[std::size_t(*boss)])
             continue;
         PullCounts const& c = *kills[std::size_t(*boss)];
-        if (IsRate(static_cast<MechId>(id)))
-            mech.SetRate(static_cast<MechId>(id), c.deadbandS);
-        else
-            mech.Set(static_cast<MechId>(id), c.n[id]);
+        switch (static_cast<MechId>(id))
+        {
+            case MechId::WallsClosedMs:
+            case MechId::WallsOpenAfterMs:
+                break;  // from the walls, below
+            case MechId::AzilLandMs:
+                if (c.landMs)
+                    mech.Set(MechId::AzilLandMs, *c.landMs);
+                break;
+            case MechId::AzilWellStreakSMax:
+                mech.Set(MechId::AzilWellStreakSMax, c.wells.Max());
+                break;
+            case MechId::DeadbandS:
+                mech.SetRate(MechId::DeadbandS, c.deadbandS);
+                break;
+            default:
+                mech.Set(static_cast<MechId>(id), c.n[id]);
+                break;
+        }
     }
     if (kills[std::size_t(Boss::Slabhide)])
     {
@@ -442,8 +591,6 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
         if (std::optional<uint64_t> const opened = walls.OpenAfterMs(ms))
             mech.Set(MechId::WallsOpenAfterMs, Ms32(*opened));
     }
-    if (std::optional<PullCounts> const& azil = kills[std::size_t(Boss::Azil)])
-        mech.Set(MechId::AzilWellStreakSMax, azil->wells.Max());
     closed = true;
     lines.push_back(FormatMech(instance, mech));
     return lines;
