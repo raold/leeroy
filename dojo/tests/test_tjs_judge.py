@@ -12,6 +12,7 @@ from leeroy_dojo.realm import gates, tjs
 TJS_SOURCES = (Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
                / "TempleOfTheJadeSerpent")
 POLICY = Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyTjsPolicy.cpp"
+STIM_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoTjsStim.h"
 
 
 def line(name, **fields):
@@ -96,6 +97,10 @@ class S7Test(unittest.TestCase):
     def test_the_cast_within_3_s_of_the_tenth_stack(self):
         self.check("a", "pass", ultimate_ms=3000)
         self.check("a", "fail", ultimate_ms=3001)
+
+    def test_a_cast_before_the_tenth_stack_fails(self):
+        """#706 review r2 N3: the runtime writes such a cast past every bar (S::UltimateShortMs, UINT32_MAX)."""
+        self.check("a", "fail", ultimate_ms=4294967295)
 
     def test_the_stacks_gone_at_the_cast(self):
         self.check("a", "fail", intensity_after=1)
@@ -270,6 +275,15 @@ class RestartAndS5Test(unittest.TestCase):
         self.assertEqual(verdicts(clean() | {"restart": [restart(exits_open=0)]})["C1-S2"], "fail")
         self.assertEqual(verdicts(clean() | {"restart": [restart(twin_open=0)]})["C1-S2"], "fail")
         self.assertEqual(verdicts(clean() | {"restart": []})["C1-S2"], "no data")
+
+    def test_a_lost_count_s_restart_line_fails_g8_and_c2(self):
+        """#706 review r2 N1: a restart that found a count other than nine writes its line with the count as found and
+        Liu's whole wait (the runtime's S::LiuWaitMs), so G8 S2 and C2-S2 fail; never no data."""
+        wait = int(re.search(r"LiuWaitMs = (\d+);", STIM_H.read_text(encoding="utf-8")).group(1))
+        for found in (0, 8):
+            got = verdicts(clean() | {"restart": [restart(kills_saved=found, liu_ms=wait)]})
+            self.assertEqual(got["G8"], "fail", found)
+            self.assertEqual(got["C2-S2"], "fail", found)
 
     def test_c2_s2_liu_summoned_within_10_s_of_the_17th_kill(self):
         self.assertEqual(verdicts(clean() | {"restart": [restart(liu_ms=10000)]})["C2-S2"], "pass")

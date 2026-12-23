@@ -114,6 +114,7 @@ DOJO_TEST(TjsStimS7ReadsTheTriggersLong)
     static_assert(StacksStalledMs == 10000, "no rise in 10 s");
     CHECK_EQ(UltimateMs(20000, std::optional<uint64_t>(21500), 22000), 1500u);
     CHECK_EQ(UltimateMs(20000, std::nullopt, 20000 + UltimateWaitMs), static_cast<uint32_t>(UltimateWaitMs));
+    static_assert(UltimateShortMs == std::numeric_limits<uint32_t>::max(), "a cast short of 10 stacks fails");
     static_assert(UltimateWaitMs > 3000, "a cast later than G7's 3 s reads past the bar, never under it");
     static_assert(ReleaseWatchMs == 45000, "design D5: read until 45 s after the Bounds");
     static_assert(IntensityCap == 10, "Ultimate Power at the 10th stack");
@@ -131,6 +132,12 @@ DOJO_TEST(TjsStimS2CountsTheCourtyard)
     CHECK(PrepFailure(9).empty());
     CHECK_EQ(LiuMs(5000, std::optional<uint64_t>(9000), 9500), 4000u);
     CHECK_EQ(LiuMs(5000, std::nullopt, 5000 + LiuWaitMs), static_cast<uint32_t>(LiuWaitMs));
+    // A restart short of its 17th kill: a count other than nine is the reading failing, written; nine found is the
+    // courtyard's own loss (#706 review r2 N1).
+    CHECK(CountLost(0));
+    CHECK(CountLost(8));
+    CHECK(CountLost(10));
+    CHECK(!CountLost(9));
     static_assert(LiuWaitMs > 10000, "a summon later than C2's 10 s reads past the bar, never under it");
 }
 

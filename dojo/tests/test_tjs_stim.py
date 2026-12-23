@@ -374,6 +374,21 @@ class NativeStimulusTest(unittest.TestCase):
         for word in ('"instance_lost"', "S::LiuMs(", "S::CourtyardPrepKills", "S::CourtyardKills"):
             self.assertIn(word, text)
 
+    def test_s2_s_lost_count_writes_the_restart_line_never_no_data(self):
+        """#706 review r2 N1: a restart short of its 17th kill with a count other than nine is the reading failing."""
+        courtyard = self.method("Courtyard")
+        self.assertIn("start.kind == S::Kind::Restart && S::CountLost(killsSaved)", courtyard)
+        self.assertLess(courtyard.index("S::CountLost(killsSaved)"), courtyard.index('Fail("courtyard_short")'))
+        self.assertIn("T::FormatRestartStim(killsSaved, twinOpen, exitsOpen, uint32(S::LiuWaitMs))", courtyard)
+
+    def test_s7a_waits_only_while_its_reading_can_pass_and_writes_a_short_cast(self):
+        """#706 review r2 N2 and N3: a recast or a stack left is written at once; a cast before the 10th stack is
+        written past every bar, not stacks_stalled."""
+        swing = self.method("Swing")
+        self.assertIn("casts == 1 && intensityAfter == 0 && strife->HasAura(UltimatePower)", swing)
+        self.assertIn("S::UltimateShortMs", swing)
+        self.assertLess(swing.index("S::UltimateShortMs"), swing.index("S::S7Failure(S::S7Part::A, true, true)"))
+
     def test_s5_kills_a_member_55_s_after_the_first_bounds_and_counts_touch_holders_from_the_hooks(self):
         text = self.native()
         for word in ("S::KillAfterFirstBoundsMs", "S::FigmentsFailure(", ".Application(", ".Sample(",
