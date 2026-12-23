@@ -7,10 +7,14 @@ the rows give the core. `by_source` keeps each table's ids apart (a creature and
 than the loaded ones. A spell layer writes its other DBC tables positionally, without a column list: read for some
 tables only (`tables`), the others' lines are passed over. A dungeon's layers (`layers`) are read that way through
 G1's own tables (ID_TABLES). A script name an UPDATE sets is one of G1's names too (a revised instance script):
-detected broadly, read narrowly (#723 r1 I1). Any line holding UPDATE, in any case, outside quotes and comment lines,
-that names a script table or column, runs on past its line, holds a second statement or names a qualified table must
-read as `UPDATE `t` SET `c` = <value>, ... WHERE ...;` with each script column's value quoted, or it refuses the file.
-Only a known script column gives a name, and an UPDATE never gives an id. Errors name files and line numbers only."""
+detected broadly, read narrowly (#723 r1 I1, r2 M2). Comment lines (`--`, `#`) aside, a line left with a quote open (a
+literal over two lines) refuses the file; a quote inside a backticked identifier opens no string. Any line holding
+UPDATE, in any case, outside quoted literals, that names a script table or column, does not end at its `;` (a trailing
+`--` comment included), holds a second statement or names a qualified table must read as
+`UPDATE `t` SET `c` = <value>, ... WHERE ...;` with each script column's value quoted, or it refuses the file, even
+when it sets no script. Only a known script column gives a name, and an UPDATE never gives an id. The reader is
+stricter than the installers need, so an annotated or hand-edited UPDATE fails loudly. Errors name files and line
+numbers only."""
 
 from __future__ import annotations
 
@@ -29,7 +33,8 @@ ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
 TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
-QUOTED = re.compile(r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\"")
+TOKEN = re.compile(r"(`[^`]*`)|'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\"")  # an identifier, or a literal
+IDENTIFIER = re.compile(r"`[^`]*`")
 STATEMENT = re.compile(r"\bUPDATE\b", re.I)
 SCRIPT_WORD = re.compile(r"\b(?:" + "|".join(sorted({name for pair in SCRIPTS for name in pair})) + r")\b", re.I)
 QUALIFIED = re.compile(r"\bUPDATE\s+`?\w+`?\s*\.", re.I)
@@ -104,16 +109,21 @@ def _assignments(text: str) -> list[tuple[str, str]] | None:
 
 
 def updated_scripts(path: Path):
-    """The script names the file's UPDATEs set in a known script column. A line holding UPDATE (quoted text and comment
-    lines aside) that names a script table or column, runs on past its line, holds a second statement or names a
-    qualified table, and is not one canonical UPDATE, refuses the file."""
+    """The script names the file's UPDATEs set in a known script column. Comment lines aside, a line with a quote left
+    open refuses the file, and so does a line holding UPDATE (outside its literals) that names a script table or
+    column, does not end at its `;`, holds a second statement or names a qualified table, and is not one canonical
+    UPDATE."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as error:
         raise SqlOutError(f"{Path(path).name}: cannot read it ({type(error).__name__})") from None
     for number, line in enumerate(text.splitlines(), 1):
-        bare = QUOTED.sub("''", line).rstrip()
-        if line.lstrip().startswith(("--", "#")) or not STATEMENT.search(bare):
+        if line.lstrip().startswith(("--", "#")):
+            continue
+        bare = TOKEN.sub(lambda m: m.group(1) or " 0 ", line).rstrip()  # identifiers kept, each literal blanked
+        if any(quote in IDENTIFIER.sub("", bare) for quote in "'\""):
+            raise SqlOutError(f"{Path(path).name} line {number}: a quote left open; not one statement a line")
+        if not STATEMENT.search(bare):
             continue
         single = bare.endswith(";") and ";" not in bare[:-1]
         if single and not SCRIPT_WORD.search(bare) and not QUALIFIED.search(bare):

@@ -711,7 +711,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
                     try:
                         with world.ra(layout) as client:
                             force(client, table, "clear", label)
-                    except (RaError, world.WorldError):
+                    except (RaError, world.WorldError, OSError):  # a dead world refuses RA's connect (OSError)
                         if world.running(layout):
                             raise
                         log(f"{label}: the world went down before the clear")

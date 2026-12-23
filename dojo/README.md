@@ -1877,10 +1877,12 @@ runner holds the realm between runs:
   (`realm/ids.py`: creature and gameobject entries, creature and gameobject spawn guids, `spell_dbc` spells and script
   names), and asks the dojo world (SELECT only) for every one, each in its own table (a creature and a gameobject may
   share a guid), refusing the run while any is missing. A script name an UPDATE sets counts too
-  (`ids.updated_scripts`): any line holding UPDATE, in any case, that names a script table or column, runs on past its
-  line, holds a second statement or names a qualified table must read as one canonical
-  `` UPDATE `t` SET `c` = <value>, ... WHERE ...; ``, or the file is refused with its line number. An UPDATE never
-  gives an id.
+  (`ids.updated_scripts`): comment lines (`--`, `#`) aside, any line holding UPDATE, in any case and outside its
+  literals, that names a script table or column, does not end at its `;`, holds a second statement or names a
+  qualified table must read as one canonical `` UPDATE `t` SET `c` = <value>, ... WHERE ...; ``, even when it sets no
+  script, or the file is refused with its line number; so is any line left with a quote open (a quote inside a
+  backticked identifier opens none). An UPDATE never gives an id. The reader is stricter than the installers need on
+  purpose: an annotated UPDATE (a trailing `-- comment`) or a hand-edited one refuses the file loudly, never quietly.
 - **Each boot** waits for an empty live realm. It then counts the add-class pool on the driver's side by SELECT, up to
   ten times 30 s apart (a fresh realm's first boot may still be writing it), and stops if any class still has fewer
   than two. It keeps `Server.log` and `Errors.log` as they stand before its first plan, as that session's boot log. G1
