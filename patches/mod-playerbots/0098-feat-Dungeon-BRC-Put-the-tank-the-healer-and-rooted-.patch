@@ -1,43 +1,168 @@
-From a40f419efc0469f9e4aaaa3a4c1ab0c377e477ea Mon Sep 17 00:00:00 2001
+From e21a70c6c1dff09c04d3b56719fcde4fb592031a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 01:12:41 -0500
 Subject: [PATCH] feat(Dungeon/BRC): Put the tank, the healer and rooted melee
  on Rom'ogg's chain
 
-Red stub: the declarations the new Blackrock Caverns tests need, each
-returning 0092's answer, so only the new assertions fail.
----
- src/Ai/Dungeon/BRC/BRCMultipliers.cpp |  6 +++
- src/Ai/Dungeon/BRC/BRCMultipliers.h   |  8 ++++
- src/Ai/Dungeon/BRC/BRCRules.h         | 61 +++++++++++++++++++++++++++
- 3 files changed, 75 insertions(+)
+Rom'ogg's Chains of Woe roots everyone near it, and The Skullcracker lands on whoever is still rooted when it ends, about 12.5 s after the chain comes up. Only the damage dealers attacked it, and a rooted melee dealer out of reach landed nothing, so the chain often lived too long. This patch changes only Rom'ogg's chain on map 645; every other answer stays the stock one.
 
+The tank attacks the chain while rooted and Rom'ogg casts The Skullcracker, when he swings at nobody; outside the cast, and when not rooted, it tanks as before. The healer attacks it while rooted, behind a guard: it breaks off to heal when anyone living is below 50% or the tank below 60%, and goes back only once everyone living is at 70% or more. The guard remembers, healer by healer, which side of that gap it is on, and forgets once no chain is up. Mana never counts. Damage dealers attack it as before.
+
+A rooted melee bot out of melee reach of its chain shoots it with its class's own playerbots actions, the first that runs: Death Coil, Icy Touch, Howling Blast for a death knight; Earth Shock, Flame Shock, Lightning Bolt for a shaman; Judgement, Exorcism, Hammer of Wrath for a paladin; Heroic Throw, then Shoot for a warrior; Shoot for a rogue. A cat druid has nothing clean and shoots nothing.
+
+Turning to the chain cuts short a damage cast at anything else, so the next cast lands on the chain; a heal or a buff is never cut. The chain multiplier holds the tank's own target pick as well as the damage dealers' while the bot has a chain to kill.
+
+The boosts and trinkets wait while Rom'ogg is engaged and no chain is up, so each lands in a chain's window: use trinket, Bloodlust, Heroism, Elemental Mastery, Feral Spirit, Fire Elemental Totem, Icy Veins, Arcane Power, Combustion, Presence of Mind, Mirror Image, Rapid Fire, Bestial Wrath, Readiness, Berserk, Force of Nature, Starfall, Death Wish, Recklessness, Adrenaline Rush, Avenging Wrath, Summon Gargoyle, Empower Rune Weapon, Hysteria, Metamorphosis and Power Infusion. Killing Spree, Bladestorm, Army of the Dead, Evocation and the warlocks' lasting pets are left out. The pure rules live in BRCRules.h.
+---
+ src/Ai/Dungeon/BRC/BRCActionContext.h  |   2 +
+ src/Ai/Dungeon/BRC/BRCActions.cpp      |  26 +++-
+ src/Ai/Dungeon/BRC/BRCActions.h        |   8 ++
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp  |  10 +-
+ src/Ai/Dungeon/BRC/BRCMultipliers.h    |  11 +-
+ src/Ai/Dungeon/BRC/BRCRules.h          | 162 +++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp     |   2 +
+ src/Ai/Dungeon/BRC/BRCTriggerContext.h |   2 +
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     |  77 ++++++++++--
+ src/Ai/Dungeon/BRC/BRCTriggers.h       |  14 ++-
+ 10 files changed, 301 insertions(+), 13 deletions(-)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
+index e67013dd..622189f5 100644
+--- a/src/Ai/Dungeon/BRC/BRCActionContext.h
++++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
+@@ -22,6 +22,7 @@ public:
+         creators["brc karsh lava"] = &CataDungeonBrcActionContext::karsh_lava;
+         creators["brc beauty spread"] = &CataDungeonBrcActionContext::beauty_spread;
+         creators["brc obsidius shadow"] = &CataDungeonBrcActionContext::obsidius_shadow;
++        creators["brc chain ranged"] = &CataDungeonBrcActionContext::chain_ranged;
+     }
+ 
+ private:
+@@ -32,6 +33,7 @@ private:
+     static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
+     static Action* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadAction(botAI); }
+     static Action* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowAction(botAI); }
++    static Action* chain_ranged(PlayerbotAI* botAI) { return new BrcChainRangedAction(botAI); }
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index e8c6abee..72a38d75 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -8,9 +8,12 @@
+ 
+ #include <cmath>
+ 
++#include "BRCRules.h"
+ #include "BRCTriggers.h"
+ #include "Group.h"
+ #include "Playerbots.h"
++#include "Spell.h"
++#include "SpellInfo.h"
+ 
+ namespace
+ {
+@@ -75,7 +78,28 @@ bool BrcMovementAction::StepOutOf(Position const& center, float radius)
+ bool BrcAttackChainsOfWoeAction::Execute(Event /*event*/)
+ {
+     Unit* chain = BrcChainToKill(bot);
+-    return chain && Attack(chain);
++    if (!chain)
++        return false;
++    // A damage cast at anything else is cut short, so the next one lands on the chain; a heal or a buff never is.
++    for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
++    {
++        Spell* cast = bot->GetCurrentSpell(type);
++        if (cast && BrcRules::CutsCastForChain(cast->GetSpellInfo()->IsPositive(),
++                                               cast->m_targets.GetUnitTarget() == chain))
++            bot->InterruptSpell(type, false);
++    }
++    return Attack(chain);
++}
++
++bool BrcChainRangedAction::Execute(Event /*event*/)
++{
++    Unit* chain = BrcChainToShoot(bot);
++    if (!chain || AI_VALUE(Unit*, "current target") != chain)
++        return false;
++    for (char const* shot : BrcRules::ChainShots(bot->getClass()))
++        if (botAI->DoSpecificAction(shot, Event(), true))
++            return true;
++    return false;
+ }
+ 
+ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
+index 38beace1..ae6b1618 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.h
++++ b/src/Ai/Dungeon/BRC/BRCActions.h
+@@ -29,6 +29,14 @@ public:
+     bool Execute(Event event) override;
+ };
+ 
++// Rom'ogg: a rooted melee bot out of reach of its chain shoots it with its class's own actions, the first that runs.
++class BrcChainRangedAction : public Action
++{
++public:
++    BrcChainRangedAction(PlayerbotAI* botAI) : Action(botAI, "brc chain ranged") {}
++    bool Execute(Event event) override;
++};
++
+ class BrcSkullcrackerRunAction : public BrcMovementAction
+ {
+ public:
 diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
-index 5bb9e090..be607b27 100644
+index 5bb9e090..2aea0fe7 100644
 --- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
-@@ -21,6 +21,12 @@ float BrcChainsOfWoeMultiplier::GetValue(Action* action)
+@@ -8,6 +8,7 @@
+ 
+ #include "AttackAction.h"
+ #include "BRCActions.h"
++#include "BRCRules.h"
+ #include "BRCTriggers.h"
+ #include "ChooseTargetActions.h"
+ #include "MovementActions.h"
+@@ -16,11 +17,18 @@
+ 
+ float BrcChainsOfWoeMultiplier::GetValue(Action* action)
+ {
+-    if (!dynamic_cast<DpsAssistAction*>(action))
++    if (!dynamic_cast<DpsAssistAction*>(action) && !dynamic_cast<TankAssistAction*>(action))
+         return 1.0f;
      return BrcChainToKill(bot) ? 0.0f : 1.0f;
  }
  
 +float BrcBurstMultiplier::GetValue(Action* action)
 +{
-+    (void)action;
-+    return 1.0f;
++    if (!BrcRules::HeldForChain(action->getName()))
++        return 1.0f;
++    return BrcHoldsBurst(bot) ? 0.0f : 1.0f;
 +}
 +
  float BrcPositionMultiplier::GetValue(Action* action)
  {
      if (!dynamic_cast<MovementAction*>(action) && !dynamic_cast<CastReachTargetSpellAction*>(action))
 diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.h b/src/Ai/Dungeon/BRC/BRCMultipliers.h
-index a4f3681d..284faba4 100644
+index a4f3681d..b1edaa09 100644
 --- a/src/Ai/Dungeon/BRC/BRCMultipliers.h
 +++ b/src/Ai/Dungeon/BRC/BRCMultipliers.h
-@@ -17,6 +17,14 @@ public:
+@@ -9,7 +9,8 @@
+ 
+ #include "Multiplier.h"
+ 
+-// Rom'ogg: no damage dealer is called back to him while it should be breaking Chains of Woe.
++// Rom'ogg: neither a damage dealer's nor the tank's own target pick calls it back to him while it should be breaking
++// Chains of Woe.
+ class BrcChainsOfWoeMultiplier : public Multiplier
+ {
+ public:
+@@ -17,6 +18,14 @@ public:
      float GetValue(Action* action) override;
  };
  
-+// Rom'ogg: the boosts and trinkets wait for a chain (red stub).
++// Rom'ogg: the boosts and trinkets wait for a chain, so each lands in a chain's window.
 +class BrcBurstMultiplier : public Multiplier
 +{
 +public:
@@ -49,7 +174,7 @@ index a4f3681d..284faba4 100644
  class BrcPositionMultiplier : public Multiplier
  {
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index c960232f..875e07a3 100644
+index c960232f..36f77a12 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -11,6 +11,9 @@
@@ -62,12 +187,13 @@ index c960232f..875e07a3 100644
  #include <vector>
  
  // Blackrock Caverns' decisions that need no game objects, so a plain C++ test can check them.
-@@ -189,6 +192,64 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
+@@ -189,6 +192,165 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
  
  // His tank keeps every stock move held while it has somewhere to take him; with nowhere free, stock tanking resumes.
  inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && plan != MovePlan::Stuck; }
 +
-+// Rom'ogg's Chains of Woe (red stub).
++// Rom'ogg's Chains of Woe: a chain roots everyone near it, and The Skullcracker lands on whoever is still in reach.
++// The game's class ids (SharedDefines' Classes); BRCTriggers.cpp asserts them against the real enum.
 +enum class ClassId : std::uint8_t
 +{
 +    Warrior = 1,
@@ -89,34 +215,134 @@ index c960232f..875e07a3 100644
 +    Healer
 +};
 +
-+inline bool AttacksChain(ChainRole role, bool rooted, bool skullcracker, bool clearOfBlast, bool /*healing*/)
++// The healer breaks off the chain when anyone living is below 50% or the tank below 60%, and goes back only once
++// everyone living is at 70% or more.
++constexpr int HEAL_BREAK_ANY = 50;
++constexpr int HEAL_BREAK_TANK = 60;
++constexpr int HEAL_BACK_ALL = 70;
++
++// Who attacks a chain. A damage dealer as before: while The Skullcracker comes, a free one runs instead, unless it is
++// ranged and already clear of the blast. A tank only while rooted and Rom'ogg casts The Skullcracker, when he swings
++// at nobody. A healer only while rooted and its guard has it off healing.
++inline bool AttacksChain(ChainRole role, bool rooted, bool skullcracker, bool clearOfBlast, bool healing)
 +{
-+    return role == ChainRole::Damage && (!skullcracker || rooted || clearOfBlast);
++    switch (role)
++    {
++        case ChainRole::Tank:
++            return rooted && skullcracker;
++        case ChainRole::Healer:
++            return rooted && !healing;
++        case ChainRole::Damage:
++            break;
++    }
++    return !skullcracker || rooted || clearOfBlast;
 +}
 +
-+inline bool HealerHeals(bool /*healing*/, int /*lowestPct*/, int /*tankPct*/) { return true; }
++// The healer's guard, from whether it is healing now, the lowest health of anyone living (itself included) and the
++// tank's. The 20-point gap between breaking off and going back keeps it from flipping at a boundary; mana never counts.
++inline bool HealerHeals(bool healing, int lowestPct, int tankPct)
++{
++    if (lowestPct < HEAL_BREAK_ANY || tankPct < HEAL_BREAK_TANK)
++        return true;
++    return healing && lowestPct < HEAL_BACK_ALL;
++}
 +
-+inline bool CutsCastForChain(bool /*positive*/, bool /*atChain*/) { return false; }
++// Turning to the chain cuts short a damage cast at anything else; a heal or a buff never, nor a cast at the chain.
++inline bool CutsCastForChain(bool positive, bool atChain) { return !positive && !atChain; }
 +
-+inline bool ShootsChain(bool /*rooted*/, bool /*ranged*/, bool /*inMeleeReach*/) { return false; }
++// A rooted melee bot out of melee reach of its chain shoots it with what its class has.
++inline bool ShootsChain(bool rooted, bool ranged, bool inMeleeReach) { return rooted && !ranged && !inMeleeReach; }
 +
-+inline std::vector<char const*> ChainShots(std::uint8_t /*playerClass*/) { return {}; }
++// What a class shoots its chain with, in order: playerbots' own actions, the first that runs wins. Ranged classes need
++// nothing, and a cat druid has nothing clean (Faerie Fire (Feral) deals no damage in cat form).
++inline std::vector<char const*> ChainShots(std::uint8_t playerClass)
++{
++    switch (static_cast<ClassId>(playerClass))
++    {
++        case ClassId::DeathKnight:
++            return { "death coil", "icy touch", "howling blast" };
++        case ClassId::Shaman:
++            return { "earth shock", "flame shock", "lightning bolt" };
++        case ClassId::Paladin:
++            return { "judgement", "exorcism", "hammer of wrath" };
++        case ClassId::Warrior:
++            return { "heroic throw", "shoot" };
++        case ClassId::Rogue:
++            return { "shoot" };
++        default:
++            return {};
++    }
++}
 +
++// The boosts and trinkets that wait for a chain. Left out: Killing Spree (it jumps the rogue between targets, maybe into
++// the blow), Bladestorm (no target control), Army of the Dead (a channel instead of damage), Evocation and the
++// warlocks' lasting pets.
 +inline std::vector<char const*> const& ChainBurstNames()
 +{
-+    static std::vector<char const*> const names;
++    static std::vector<char const*> const names = { "use trinket",
++                                                    "bloodlust",
++                                                    "heroism",
++                                                    "elemental mastery",
++                                                    "feral spirit",
++                                                    "fire elemental totem",
++                                                    "icy veins",
++                                                    "arcane power",
++                                                    "combustion",
++                                                    "presence of mind",
++                                                    "mirror image",
++                                                    "rapid fire",
++                                                    "bestial wrath",
++                                                    "readiness",
++                                                    "berserk",
++                                                    "force of nature",
++                                                    "starfall",
++                                                    "death wish",
++                                                    "recklessness",
++                                                    "adrenaline rush",
++                                                    "avenging wrath",
++                                                    "summon gargoyle",
++                                                    "empower rune weapon",
++                                                    "hysteria",
++                                                    "metamorphosis",
++                                                    "power infusion" };
 +    return names;
 +}
 +
-+inline bool HeldForChain(std::string const& /*action*/) { return false; }
++inline bool HeldForChain(std::string const& action)
++{
++    std::vector<char const*> const& names = ChainBurstNames();
++    return std::any_of(names.begin(), names.end(), [&](char const* name) { return action == name; });
++}
 +
-+inline bool HoldsBurst(bool /*romoggEngaged*/, bool /*chainUp*/) { return false; }
++// The burst waits while Rom'ogg is engaged and no chain is up, so each boost lands in a chain's window.
++inline bool HoldsBurst(bool romoggEngaged, bool chainUp) { return romoggEngaged && !chainUp; }
 +
++// The healer's guard remembers, healer by healer, whether it broke off to heal. Bots on different maps update on
++// different threads, so it locks.
 +class HealerGuard
 +{
 +public:
-+    bool Heals(std::uint64_t /*healer*/, int /*lowestPct*/, int /*tankPct*/) { return false; }
-+    void Forget(std::uint64_t /*healer*/) {}
++    bool Heals(std::uint64_t healer, int lowestPct, int tankPct)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        bool const heals = HealerHeals(healing.count(healer) > 0, lowestPct, tankPct);
++        if (heals)
++            healing.insert(healer);
++        else
++            healing.erase(healer);
++        return heals;
++    }
++
++    // With no chain up, the next chain starts with the healer on it.
++    void Forget(std::uint64_t healer)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        healing.erase(healer);
++    }
++
++private:
++    std::mutex mutex;
++    std::unordered_set<std::uint64_t> healing;
 +};
 +
 +inline HealerGuard& HealerGuards()
@@ -126,4 +352,178 @@ index c960232f..875e07a3 100644
 +}
  }  // namespace BrcRules
  
+ #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+index 187cebf3..66441016 100644
+--- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+@@ -19,6 +19,7 @@ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+     triggers.push_back(new TriggerNode("brc obsidius shadow", { NextAction("brc obsidius shadow", ACTION_RAID + 3) }));
+     triggers.push_back(
+         new TriggerNode("brc chains of woe", { NextAction("brc attack chains of woe", ACTION_RAID + 2) }));
++    triggers.push_back(new TriggerNode("brc chain ranged", { NextAction("brc chain ranged", ACTION_RAID + 2) }));
+     triggers.push_back(new TriggerNode("brc corla beam", { NextAction("brc corla beam", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc karsh tank", { NextAction("brc karsh tank", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc karsh lava", { NextAction("brc karsh lava", ACTION_RAID + 1) }));
+@@ -28,6 +29,7 @@ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+ void CataDungeonBrcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
+ {
+     multipliers.push_back(new BrcChainsOfWoeMultiplier(botAI));
++    multipliers.push_back(new BrcBurstMultiplier(botAI));
+     multipliers.push_back(new BrcPositionMultiplier(botAI));
+ }
+ 
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+index 4e8201a0..c7d85cac 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggerContext.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+@@ -22,6 +22,7 @@ public:
+         creators["brc karsh lava"] = &CataDungeonBrcTriggerContext::karsh_lava;
+         creators["brc beauty spread"] = &CataDungeonBrcTriggerContext::beauty_spread;
+         creators["brc obsidius shadow"] = &CataDungeonBrcTriggerContext::obsidius_shadow;
++        creators["brc chain ranged"] = &CataDungeonBrcTriggerContext::chain_ranged;
+     }
+ 
+ private:
+@@ -32,6 +33,7 @@ private:
+     static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
+     static Trigger* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadTrigger(botAI); }
+     static Trigger* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowTrigger(botAI); }
++    static Trigger* chain_ranged(PlayerbotAI* botAI) { return new BrcChainRangedTrigger(botAI); }
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index b72dc862..dd612098 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -41,6 +41,36 @@ std::vector<BrcRules::Point> const ZEALOT_SPOTS = { { 585.0278f, 982.8993f },
+ 
+ bool Rooted(Player* bot) { return bot->HasUnitState(UNIT_STATE_ROOT) || bot->HasAuraType(SPELL_AURA_MOD_ROOT); }
+ 
++static_assert(uint8(BrcRules::ClassId::Warrior) == CLASS_WARRIOR && uint8(BrcRules::ClassId::Paladin) == CLASS_PALADIN &&
++                  uint8(BrcRules::ClassId::Hunter) == CLASS_HUNTER && uint8(BrcRules::ClassId::Rogue) == CLASS_ROGUE &&
++                  uint8(BrcRules::ClassId::Priest) == CLASS_PRIEST &&
++                  uint8(BrcRules::ClassId::DeathKnight) == CLASS_DEATH_KNIGHT &&
++                  uint8(BrcRules::ClassId::Shaman) == CLASS_SHAMAN && uint8(BrcRules::ClassId::Mage) == CLASS_MAGE &&
++                  uint8(BrcRules::ClassId::Warlock) == CLASS_WARLOCK && uint8(BrcRules::ClassId::Druid) == CLASS_DRUID,
++              "BrcRules' class ids are the game's");
++
++// The healer's guard on Rom'ogg's chain, from the lowest health of anyone living in the group (the healer included) and
++// the tank's.
++bool HealerHealing(Player* bot)
++{
++    int lowest = static_cast<int>(bot->GetHealthPct());
++    int tank = 100;
++    if (Group* group = bot->GetGroup())
++    {
++        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++        {
++            Player* member = ref->GetSource();
++            if (!member || !member->IsAlive() || member->GetMapId() != bot->GetMapId())
++                continue;
++            int const pct = static_cast<int>(member->GetHealthPct());
++            lowest = std::min(lowest, pct);
++            if (PlayerbotAI::IsTank(member))
++                tank = std::min(tank, pct);
++        }
++    }
++    return BrcRules::HealerGuards().Heals(bot->GetGUID().GetRawValue(), lowest, tank);
++}
++
+ BrcRules::Point PointOf(Position const& at) { return { at.GetPositionX(), at.GetPositionY() }; }
+ 
+ // Whether the bot can walk to a spot: the map's collision check must end the way there near it. `to` is the spot made
+@@ -198,19 +228,42 @@ Creature* BrcEngagedBoss(Player* bot, uint32 entry)
+ 
+ Unit* BrcChainToKill(Player* bot)
+ {
+-    if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
+-        return nullptr;
+     Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
+-    if (!romogg)
+-        return nullptr;
+-    Creature* chain = bot->FindNearestCreature(NPC_CHAINS_OF_WOE, CHAIN_RANGE);
++    Creature* chain = romogg ? bot->FindNearestCreature(NPC_CHAINS_OF_WOE, CHAIN_RANGE) : nullptr;
++    bool const healer = PlayerbotAI::IsHeal(bot);
+     if (!chain)
++    {
++        if (healer)
++            BrcRules::HealerGuards().Forget(bot->GetGUID().GetRawValue());
+         return nullptr;
+-    // While The Skullcracker comes, a free bot runs instead; only a ranged one already out of the blast keeps shooting.
+-    if (romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) && !Rooted(bot) &&
+-        !(PlayerbotAI::IsRanged(bot) && bot->GetExactDist2d(romogg) >= SKULLCRACKER_SAFE))
++    }
++    BrcRules::ChainRole role = BrcRules::ChainRole::Damage;
++    if (PlayerbotAI::IsTank(bot))
++        role = BrcRules::ChainRole::Tank;
++    else if (healer)
++        role = BrcRules::ChainRole::Healer;
++    // While The Skullcracker comes, a free damage dealer runs instead; only a ranged one already out of the blast keeps
++    // shooting.
++    bool const skullcracker = romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) != nullptr;
++    bool const clearOfBlast = PlayerbotAI::IsRanged(bot) && bot->GetExactDist2d(romogg) >= SKULLCRACKER_SAFE;
++    bool const healing = role == BrcRules::ChainRole::Healer && HealerHealing(bot);
++    return BrcRules::AttacksChain(role, Rooted(bot), skullcracker, clearOfBlast, healing) ? chain : nullptr;
++}
++
++Unit* BrcChainToShoot(Player* bot)
++{
++    Unit* chain = BrcChainToKill(bot);
++    if (!chain || BrcRules::ChainShots(bot->getClass()).empty())
+         return nullptr;
+-    return chain;
++    return BrcRules::ShootsChain(Rooted(bot), PlayerbotAI::IsRanged(bot), bot->IsWithinMeleeRange(chain)) ? chain
++                                                                                                          : nullptr;
++}
++
++bool BrcHoldsBurst(Player* bot)
++{
++    bool const engaged = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER) != nullptr;
++    return BrcRules::HoldsBurst(engaged,
++                                engaged && bot->FindNearestCreature(NPC_CHAINS_OF_WOE, CHAIN_RANGE) != nullptr);
+ }
+ 
+ bool BrcSkullcrackerComing(Player* bot)
+@@ -350,3 +403,9 @@ bool BrcKarshLavaTrigger::IsActive() { return BrcTooCloseToLava(bot); }
+ bool BrcBeautySpreadTrigger::IsActive() { return BrcBeautyCrowded(bot); }
+ 
+ bool BrcObsidiusShadowTrigger::IsActive() { return BrcShadowOnBot(bot); }
++
++bool BrcChainRangedTrigger::IsActive()
++{
++    Unit* chain = BrcChainToShoot(bot);
++    return chain && AI_VALUE(Unit*, "current target") == chain;
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 29e2f7a7..5e9cdd91 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -46,8 +46,13 @@ Position const KARSH_LAVA = Position(237.2951f, 784.7761f, 95.99241f);
+ 
+ // A boss of this dungeon, alive and fighting within reach of the bot.
+ Creature* BrcEngagedBoss(Player* bot, uint32 entry);
+-// Rom'ogg: the Chains of Woe a damage dealer should attack now. They never enter combat, so no attacker list has them.
++// Rom'ogg: the Chains of Woe the bot should attack now: a damage dealer's, a rooted tank's while he casts The
++// Skullcracker, or a rooted healer's its guard has off healing. They never enter combat, so no attacker list has them.
+ Unit* BrcChainToKill(Player* bot);
++// Rom'ogg: that chain, when the bot is rooted melee out of reach of it and its class has something to shoot it with.
++Unit* BrcChainToShoot(Player* bot);
++// Rom'ogg: the boosts and trinkets wait while he is engaged and no chain is up.
++bool BrcHoldsBurst(Player* bot);
+ // Rom'ogg is casting The Skullcracker and the bot is free to move.
+ bool BrcSkullcrackerComing(Player* bot);
+ // ... and the bot is inside its blast.
+@@ -118,4 +123,11 @@ public:
+     bool IsActive() override;
+ };
+ 
++class BrcChainRangedTrigger : public Trigger
++{
++public:
++    BrcChainRangedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc chain ranged") {}
++    bool IsActive() override;
++};
++
  #endif

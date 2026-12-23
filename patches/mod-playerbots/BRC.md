@@ -1,4 +1,4 @@
-# Blackrock Caverns (patch 0092)
+# Blackrock Caverns (patches 0092 and 0098)
 
 Blackrock Caverns is the first Cataclysm 5-man ported to this server, as map 645.
 mod-leeroy scripts its five bosses (`modules/mod-leeroy/src/Dungeons/BlackrockCaverns/`);
@@ -8,21 +8,25 @@ healing stay stock.
 
 The pure rules (thresholds, beam posts, the spots each move tries, Karsh's lava steps) live in
 `src/Ai/Dungeon/BRC/BRCRules.h` and are tested by `tests/BrcRules.cpp`;
-`tests/BrcPositionMultiplier.cpp` compiles the real `BrcPositionMultiplier::GetValue` against
-fake triggers. The `patches` workflow builds both against the patched module.
+`tests/BrcPositionMultiplier.cpp` compiles the real `BrcPositionMultiplier::GetValue` (and 0098's
+chain and burst multipliers) against fake triggers. 0098 adds `tests/BrcHealerGuard.cpp` (the healer
+guard's memory) and `tests/BrcActionNames.cpp`, which checks every playerbots action name the
+Rom'ogg rules use against the patched module's action contexts. The `patches` workflow builds them all
+against the patched module.
 
 ## The fights
 
 | Boss | What the bots do |
 |---|---|
-| Rom'ogg Bonecrusher (39665) | Damage dealers attack the nearest Chains of Woe (40447) within 40 yd. The chain never enters combat (`CANNOT_ENTER_COMBAT`), so no attacker list holds it: the strategy targets it by entry, and `dps assist` is held while a chain lives so they do not flip back to Rom'ogg every tick. While he casts The Skullcracker (75543, 12 yd), a bot free to move runs to 17 yd and stock moves (reach melee, formation) are held; a rooted bot keeps hitting its chain, and a ranged bot already outside 16 yd keeps shooting it. |
+| Rom'ogg Bonecrusher (39665) | Damage dealers attack the nearest Chains of Woe (40447) within 40 yd. The chain never enters combat (`CANNOT_ENTER_COMBAT`), so no attacker list holds it: the strategy targets it by entry, and `dps assist` and `tank assist` are held while the bot has a chain to kill, so nobody flips back to Rom'ogg every tick. While he casts The Skullcracker (75543, 12 yd), a bot free to move runs to 17 yd and stock moves (reach melee, formation) are held; a rooted bot keeps hitting its chain, and a ranged bot already outside 16 yd keeps shooting it. Since 0098: the tank attacks the chain while rooted and he casts The Skullcracker (he swings at nobody then); the healer attacks it while rooted, unless its guard has it healing (it breaks off when anyone living is below 50% or the tank below 60%, and goes back once everyone living is at 70% or more; mana never counts). A rooted melee bot out of melee reach shoots the chain with its class's own actions, the first that runs: death knight Death Coil, Icy Touch, Howling Blast; shaman Earth Shock, Flame Shock, Lightning Bolt; paladin Judgement, Exorcism, Hammer of Wrath; warrior Heroic Throw, Shoot; rogue Shoot; a cat druid nothing. Turning to the chain cuts short a damage cast at anything else (never a heal or a buff). The boosts and trinkets on `BrcRules::ChainBurstNames` (Bloodlust and Heroism among them) wait while he is engaged and no chain is up. |
 | Corla, Herald of Twilight (39679) | The posts are the three spots where mod-leeroy's Corla summons her Twilight Zealots (50284; the middle one kneels on heroic only). Bot damage dealers take the spots in order, ranged first, then by GUID; a dealer holds the beam of the living zealot at its spot, so a zealot that evolves (39987, `UpdateEntry`) leaves its own post empty and moves nobody else. Tanks, healers and players are never given a post. The post is 3 yd in front of the zealot on the line to its beam's source (the nearest 39842 stalker, as mod-leeroy picks it). A bot on its post stays there (stock moves held). At 70 stacks of Evolution (75697, DurationIndex 8: 15 s in the server's SpellDuration.dbc, and its stacks never fall while it lasts) a bot steps out of whichever beam it stands in to 4 yd from its line, trying in turn straight out on its own side, straight out on the other, then 22.5 and 45 degrees each way, own side first; it walks back on only once the aura is gone. A bot within 6 yd of its post steps back on; one farther off waits for the aura to expire. While it waits (anyone at 70 stacks, or a post holder kept away from its post with stacks left), stock moves are held where it stands, so following or closing to cast never walks it back through a beam. A bot still in a beam with none of those spots free is not held: stock movement may find the way out before 100 stacks. |
 | Karsh Steelbender (39698) | His tank (the bot he is attacking) walks him into the lava at (237.3, 784.8): it stands 2 yd past the middle on the side away from him, so he stops inside the 5 yd that heats his armour; else the middle, else 2 yd out turned 45 and 90 degrees each way. Once Superheated Quicksilver Armor (75846, 17 s) has 5 stacks and at least 5 s left, the tank walks out to 15 yd from the middle on its own side, else turned 45, 90, 135 or 180 degrees, else the same bearings at 18 yd; then back in when under 5 s are left or the stacks fall below 5. Stock moves of that tank are held while it is where it should be or has a free spot to walk to; with none free, stock tanking resumes. Everyone else keeps 6 yd (steps out to 8) from the lava. |
 | Beauty (39700) | Ranged bots and healers move apart until nobody is within 8 yd. Runty (40015) is never a target; Lucky, Spot and Buster (40008, 40011, 40013) are not targets while out of combat, since on normal each is pulled alone. |
 | Ascendant Lord Obsidius (39705) | His shadows (40817) are never targets: they absorb all damage (76164) and turn on whoever hit them last (76167). A bot a shadow follows within 10 yd walks out to 12 yd from it, only to spots within 30 yd of a living healer. "Wardens first" needs no code: Obsidius (and his shadows) carry `IMMUNE_TO_PC` until mod-leeroy frees him at the last warden's death, and playerbots never picks an immune target. |
 
-Priorities: Skullcracker run `ACTION_EMERGENCY + 5`; shadow `ACTION_RAID + 3`; chains
-`ACTION_RAID + 2`; beam, Karsh and lava moves `ACTION_RAID + 1`; Beauty's spread `ACTION_RAID`.
+Priorities: Skullcracker run `ACTION_EMERGENCY + 5`; shadow `ACTION_RAID + 3`; chains and the
+chain shot `ACTION_RAID + 2` (the attack only while the chain is not the target, the shot only while
+it is); beam, Karsh and lava moves `ACTION_RAID + 1`; Beauty's spread `ACTION_RAID`.
 `BrcPositionMultiplier` holds every stock `MovementAction` and reach-spell action while one of
 the holds above applies (The Skullcracker, a beam post, waiting out Evolution, Karsh's tank);
 target picking (`AttackAction`) and `AvoidAoeAction` always pass.
