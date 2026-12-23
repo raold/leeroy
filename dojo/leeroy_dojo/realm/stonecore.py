@@ -20,6 +20,10 @@ A boss is corborus, slabhide, ozruk or azil, the instance's encounter numbers 0-
     dojo_sc_gone entry=<count> guid=<count> ms=<int>
         a member of GONE_EXPECTED removed from the world, ms from Corborus's intro moved (below 0: before it); the first
         line per guid counts. C1 reads these (PM, #733: a despawn is an event, R10)
+    dojo_sc_door entry=<count> guid=<count> pull=<count> state=open|closed ms=<count|na>
+        a state change of a wall of WALLS_EXPECTED: pull is Slabhide's pull it came in (0 before her first engage,
+        from the boss-state hook), ms since that pull's engage, na exactly at pull 0. C3 reads the kill pull's lines
+        against her done line's ms (PM, #733: a door's change is an event, R10)
     dojo_sc_hit spell=<count> victim=<count1> role=tank|healer|dps src=<count> ms=<count> pct=<rate> dist=<rate>
         a hit of HIT_SPELLS as a share of the victim's maximum health, dist from the well (C6's report)
     dojo_sc_loot boss=<boss> items=<ids> credit=<count>
@@ -41,9 +45,9 @@ Stimuli, `dojo_sc_stim name=<stimulus> ...` (STIM) and R11's `dojo_sc_step name=
 result=ok|timeout`: a timed-out step leaves its stimulus's gate no data unless another part of it fails.
 
 Fail closed: a set of the wrong size, a missing or malformed line or an empty population makes a gate "no data", never a
-pass, and a known fail beats no data (R1). A mech line whose flags disagree with its run's intro lines leaves the
-run unread, unless reading the line as written fails a bar: the disagreement only ever makes a verdict stricter (PM,
-#733). Verdicts carry ids and counts only, never a log line's text or a bot's name."""
+pass, and a known fail beats no data (R1). A mech line whose fields disagree with its run's event lines (intro, gone
+and door) leaves the run unread, unless reading the line as written fails a bar: the disagreement only ever makes a
+verdict stricter (PM, #733). Verdicts carry ids and counts only, never a log line's text or a bot's name."""
 
 from __future__ import annotations
 
@@ -113,6 +117,8 @@ GONE_EXPECTED = {5403001: 43391, 5403002: 43537, 5403003: 42696, 5403005: 42696,
                  5403076: 43430, 5403077: 42696, 5403078: 42696, 5403079: 43537, 5403080: 43537, 5403081: 42696,
                  5403082: 43537, 5403083: 42696}
 GONE_MS = 10000
+# Slabhide's two rock walls, by guid, from the staged gameobject rows (C3's door lines)
+WALLS_EXPECTED = {5403003: 204381, 5403004: 204381}
 HOOK_LINE = re.compile(r"\bStonecore \S+ hook (\d+) (fired|done):")
 
 ROLES = ("tank", "healer", "dps")
@@ -133,6 +139,8 @@ INTRO_TAG, INTRO = "dojo_sc_intro", {"intro": ("corborus", "slabhide"), "step": 
 HIT_TAG, HIT = "dojo_sc_hit", {"spell": "count", "victim": "count1", "role": ROLES, "src": "count", "ms": "count",
                                "pct": "rate", "dist": "rate"}
 GONE_TAG, GONE = "dojo_sc_gone", {"entry": "count", "guid": "count", "ms": "int"}
+DOOR_TAG, DOOR = "dojo_sc_door", {"entry": "count", "guid": "count", "pull": "count", "state": ("open", "closed"),
+                                  "ms": "count|na"}
 LOOT_TAG, LOOT_LINE = "dojo_sc_loot", {"boss": "boss", "items": "ids", "credit": "count"}
 GOLD_TAG, GOLD = "dojo_sc_gold", {"entry": "count", "copper": "count", "items": "ids"}
 XP_TAG, XP = "dojo_sc_xp", {"member": "count1", "level": "count", "gained": "count", "gained5": "count",
@@ -363,13 +371,15 @@ class _Parsed:
     reentries: list[dict] = field(default_factory=list)
     m1: list[dict] = field(default_factory=list)
     mask_suspect: bool = False
-    suspect: dict | None = None  # the mech line, set aside only for disagreeing with the intro lines (_stricter)
+    doors: dict[int, list[dict]] = field(default_factory=dict)  # each wall's door lines, in log order
+    suspect: dict | None = None  # the mech line, set aside only for disagreeing with the event lines (_stricter)
 
     @classmethod
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
         p = cls(run, number)
         for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
-                           ("intro", p._intro), ("gone", p._gone), ("mech", p._mech), ("hit", p._hit),
+                           ("intro", p._intro), ("gone", p._gone), ("door", p._door), ("mech", p._mech),
+                           ("hit", p._hit),
                            ("loot", p._loot), ("xp", p._xp), ("reentry", p._reentry), ("m1", p._m1)):
             if run.no_lines is not None and kind != "record":
                 p.bad[kind] = run.no_lines
@@ -440,6 +450,27 @@ class _Parsed:
         """C1: every member of GONE_EXPECTED gone within 10 s of Corborus's intro moved; no line is not gone."""
         return all(guid in self.gone and self.gone[guid] <= GONE_MS for guid in GONE_EXPECTED)
 
+    def _door(self):
+        for r in _rows(self.run.lines, DOOR_TAG, DOOR):
+            if WALLS_EXPECTED.get(r["guid"]) != r["entry"]:
+                raise Malformed("dojo_sc_door: a guid or entry outside Slabhide's two rock walls")
+            if (r["pull"] == 0) != (r["ms"] is None):
+                raise Malformed("dojo_sc_door: ms is na exactly before Slabhide's first engage")
+            self.doors.setdefault(r["guid"], []).append(r)
+
+    def walls(self) -> tuple[bool, bool]:
+        """C3 in a run that killed Slabhide: (every wall closed within 6 s of the kill pull's engage, every wall open
+        within 2 s of her done), each from its first such line in the kill pull; no line is not closed, not open."""
+        pull, done = self.kills["slabhide"]["pull"], self.done["slabhide"]["ms"]
+        closed = opened = True
+        for guid in WALLS_EXPECTED:
+            rows = [r for r in self.doors.get(guid, []) if r["pull"] == pull]
+            shut = next((r["ms"] for r in rows if r["state"] == "closed"), None)
+            out = next((r["ms"] for r in rows if r["state"] == "open" and r["ms"] >= done), None)
+            closed &= shut is not None and shut <= WALLS_CLOSED_MS
+            opened &= out is not None and out - done <= WALLS_OPEN_MS
+        return closed, opened
+
     def moved(self, which: str) -> int | None:
         return self.intro.get(which, {}).get("moved")
 
@@ -471,9 +502,9 @@ class _Parsed:
         if (mech["fol_engaged"] == 0) != (mech["fol_deaths"] is None) or \
                 (mech["fol_deaths"] is None) != (mech["fol_wipe"] is None):
             raise Malformed("dojo_sc_mech: fol_deaths and fol_wipe are na exactly when no follower was engaged")
+        disagree = ""
         if "intro" not in self.bad:
             order = self.order_ok() if self.moved("slabhide") is not None else None
-            disagree = ""
             if mech["intro_order_ok"] != (None if order is None else int(order)):
                 disagree = "dojo_sc_mech: intro_order_ok does not match the intro lines"
             elif (mech["millhouse_gone_10s"] is None) != (self.moved("corborus") is None):
@@ -481,9 +512,15 @@ class _Parsed:
             elif mech["millhouse_gone_10s"] is not None and "gone" not in self.bad and \
                     mech["millhouse_gone_10s"] != int(self.all_gone()):
                 disagree = "dojo_sc_mech: millhouse_gone_10s does not match the gone lines"
-            if disagree:
-                self.suspect = mech
-                raise Malformed(disagree)
+        if not disagree and "slabhide" in self.done and not any(k in self.bad for k in ("encounter", "fight", "door")):
+            closed, opened = self.walls()
+            if (mech["walls_closed_ms"] <= WALLS_CLOSED_MS) != closed:
+                disagree = "dojo_sc_mech: walls_closed_ms does not match the door lines"
+            elif (mech["walls_open_after_ms"] <= WALLS_OPEN_MS) != opened:
+                disagree = "dojo_sc_mech: walls_open_after_ms does not match the door lines"
+        if disagree:
+            self.suspect = mech
+            raise Malformed(disagree)
         self.mech = mech
 
     def healed(self) -> "_Parsed":
@@ -585,7 +622,7 @@ def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, 
 
 
 def _stricter(build, runs: list[_Parsed]) -> Gate:
-    """PM 2026-12-23 (#733): a mech line set aside only for disagreeing with its run's intro lines leaves the run
+    """PM 2026-12-23 (#733): a mech line set aside only for disagreeing with its run's event lines leaves the run
     unread, unless reading the line as written fails the bar. The disagreement only ever makes a verdict stricter: it
     never turns a fail into no data, and never makes a pass."""
     gate = build(runs)
@@ -758,9 +795,9 @@ def _intro_order(runs: list[_Parsed]) -> Gate:
 
 
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
-    return [g.every(_killed(runs, "slabhide"), lambda p: _m(p, "walls_closed_ms") <= WALLS_CLOSED_MS
-                    and _m(p, "walls_open_after_ms") <= WALLS_OPEN_MS,
-                    f"walls 204381 closed within {WALLS_CLOSED_MS // 1000} s of engage and open within "
+    """C3 from the walls' door lines (PM, #733), never the mech fields, which are only their cross-check."""
+    return [g.every(_killed(runs, "slabhide"), lambda p: all(p.walls()),
+                    f"both walls 204381 closed within {WALLS_CLOSED_MS // 1000} s of engage and open within "
                     f"{WALLS_OPEN_MS // 1000} s of done, every Slabhide kill", len(unread))]
 
 
@@ -937,7 +974,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"), _mechanics, True), a),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _stricter(_xp, c), "G11": stim["G11"],
         "C1": _stricter(_millhouse, a), "C2": _intro_order(a), "C2b": stim["C2b"],
-        "C3": _stricter(lambda r: _set_gate("C3", r, ("encounter", "mech"), _walls, True), a),
+        "C3": _set_gate("C3", a, ("encounter", "fight", "door"), _walls, True),
         "C4": _stricter(_followers, a),
         "C5": _stricter(lambda r: _set_gate("C5", r, ("encounter", "mech"), _summons, True), a),
         "C5b": stim["C5b"], "C6": _flat(a), "C7": stim["C7"], "C8": _loot(a, b, items),
