@@ -6,6 +6,8 @@
 {"kind": "intro", "fields": {"intro": "slabhide", "step": "attackable", "ms": 404000, "progress": 2}, "line": "dojo_sc_intro intro=slabhide step=attackable ms=404000 progress=2"}
 {"kind": "gone", "fields": {"entry": 43391, "guid": 5403001, "ms": 3000}, "line": "dojo_sc_gone entry=43391 guid=5403001 ms=3000"}
 {"kind": "gone", "fields": {"entry": 42696, "guid": 5403083, "ms": -500}, "line": "dojo_sc_gone entry=42696 guid=5403083 ms=-500"}
+{"kind": "door", "fields": {"entry": 204381, "guid": 5403003, "pull": 0, "state": "open", "ms": null}, "line": "dojo_sc_door entry=204381 guid=5403003 pull=0 state=open ms=na"}
+{"kind": "door", "fields": {"entry": 204381, "guid": 5403004, "pull": 2, "state": "closed", "ms": 4000}, "line": "dojo_sc_door entry=204381 guid=5403004 pull=2 state=closed ms=4000"}
 {"kind": "hit", "fields": {"spell": 79249, "victim": 11, "role": "dps", "src": 42499, "ms": 120000, "pct": 4.0, "dist": 3.5}, "line": "dojo_sc_hit spell=79249 victim=11 role=dps src=42499 ms=120000 pct=4.00 dist=3.50"}
 {"kind": "hit", "fields": {"spell": 81828, "victim": 1, "role": "tank", "src": 43438, "ms": 30000, "pct": 12.25, "dist": 0.0}, "line": "dojo_sc_hit spell=81828 victim=1 role=tank src=43438 ms=30000 pct=12.25 dist=0.00"}
 {"kind": "hit", "fields": {"spell": 78903, "victim": 4, "role": "healer", "src": 42188, "ms": 64000, "pct": 8.5, "dist": 6.75}, "line": "dojo_sc_hit spell=78903 victim=4 role=healer src=42188 ms=64000 pct=8.50 dist=6.75"}

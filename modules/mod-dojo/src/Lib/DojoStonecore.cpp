@@ -70,6 +70,11 @@ std::string FormatGone(uint32_t entry, uint32_t guid, int64_t ms)
     return "dojo_sc_gone entry=" + N(entry) + " guid=" + N(guid) + " ms=" + std::to_string(ms);
 }
 
+std::string FormatDoor(uint32_t, uint32_t, uint32_t, bool, uint64_t)
+{
+    return {};
+}
+
 std::string FormatHit(Hit const& h)
 {
     return "dojo_sc_hit spell=" + N(h.spell) + " victim=" + N(h.victim) + " role=" + RoleName(h.role) +

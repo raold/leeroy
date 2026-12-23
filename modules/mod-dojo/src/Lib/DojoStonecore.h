@@ -78,6 +78,10 @@ std::string FormatIntro(Intro intro, IntroStep step, uint32_t ms, uint32_t progr
 // A member of C1's 14 (Millhouse and formations 5403002 and 5403075) removed from the world: its entry, its creature
 // row's guid (the spawn id) and the ms from Corborus's intro moved, below 0 when it went before (PM, #733).
 std::string FormatGone(uint32_t entry, uint32_t guid, int64_t ms);
+// A state change of one of Slabhide's two rock walls (C3, PM #733): its entry and gameobject row's guid, her pull it
+// came in (0 before her first engage) and the ms since that pull's engage, both from the boss-state hook. At pull 0 the
+// ms is written na, whatever is passed.
+std::string FormatDoor(uint32_t entry, uint32_t guid, uint32_t pull, bool closed, uint64_t ms);
 
 // One hit of a spell the judge names (HIT_SPELLS), as a share of the victim's maximum health in percent, and the
 // victim's distance from the Gravity Well that hit it (C6's report; 0 for the other spells).

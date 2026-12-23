@@ -12,6 +12,7 @@ from leeroy_dojo.realm import gates, stonecore
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "sc_lines.jsonl"
 TAGS = {"open": (stonecore.OPEN_TAG, stonecore.OPEN), "fight": (stonecore.FIGHT_TAG, stonecore.FIGHT),
         "intro": (stonecore.INTRO_TAG, stonecore.INTRO), "gone": (stonecore.GONE_TAG, stonecore.GONE),
+        "door": (stonecore.DOOR_TAG, stonecore.DOOR),
         "hit": (stonecore.HIT_TAG, stonecore.HIT), "loot": (stonecore.LOOT_TAG, stonecore.LOOT_LINE),
         "gold": (stonecore.GOLD_TAG, stonecore.GOLD), "xp": (stonecore.XP_TAG, stonecore.XP),
         "reentry": (stonecore.REENTRY_TAG, stonecore.REENTRY), "m1": (stonecore.M1_TAG, stonecore.M1),

@@ -74,6 +74,9 @@ std::string ScFormat(nlohmann::json const& c)
         return FormatIntro(ScIntroOf(f.at("intro")), ScStepOf(f.at("step")), U(f, "ms"), U(f, "progress"));
     if (kind == "gone")
         return FormatGone(U(f, "entry"), U(f, "guid"), f.at("ms").get<int64_t>());
+    if (kind == "door")
+        return FormatDoor(U(f, "entry"), U(f, "guid"), U(f, "pull"), f.at("state") == "closed",
+                          f.at("ms").is_null() ? 0 : f.at("ms").get<uint64_t>());
     if (kind == "hit")
         return FormatHit({ U(f, "spell"), U(f, "victim"), ScRoleOf(f.at("role")), U(f, "src"), U(f, "ms"),
                            f.at("pct").get<double>(), f.at("dist").get<double>() });
@@ -160,7 +163,7 @@ std::string ScFormat(nlohmann::json const& c)
 DOJO_TEST(StonecoreLinesMatchTheGoldenFixture)
 {
     std::vector<nlohmann::json> const cases = LoadScCases();
-    CHECK(cases.size() >= 33u);
+    CHECK(cases.size() >= 35u);
     for (nlohmann::json const& c : cases)
         CHECK_EQ(ScFormat(c), c.at("line").get<std::string>());
 }
@@ -266,4 +269,7 @@ DOJO_TEST(StonecoreStimulusNaFieldsAreReadAtOneSideOnly)
     std::string const line = FormatRestartStim(second);
     CHECK(line.find(" path_yd=na near_millhouse=na") != std::string::npos);
     CHECK_EQ(FormatGone(43391, 5403001, -1), std::string("dojo_sc_gone entry=43391 guid=5403001 ms=-1"));
+    // A wall's change before Slabhide's first engage has no pull to time it from.
+    CHECK_EQ(FormatDoor(204381, 5403003, 0, false, 900),
+             std::string("dojo_sc_door entry=204381 guid=5403003 pull=0 state=open ms=na"));
 }
