@@ -717,9 +717,9 @@ DOJO_TEST(StonecoreRunWritesM1AndTheSplashWatch)
     run.PartyDamage(Azil, 5403500, Open + 812000);
     Engage(run, states, Boss::Azil, 900000);
     run.PartyDamage(Azil, 5403500, Open + 901000);  // after her engage
-    run.PartyKill(43430, true);
-    run.PartyKill(42696, false);  // outside the box
-    run.PartyKill(42428, true);   // not of the 14
+    run.PartyKill(43430, 5403006);
+    run.PartyKill(42696, 5403500);  // its entry, but not one of the 14
+    run.PartyKill(42428, 5403003);  // one of the 14's guids, another entry
     std::vector<std::string> const closing = run.Close(states, {}, Open + 1000000);
     CHECK(!closing.empty());
     if (closing.empty())

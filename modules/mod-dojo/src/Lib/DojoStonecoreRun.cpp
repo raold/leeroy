@@ -330,10 +330,6 @@ constexpr std::array<Summon, 8> Summoned = { {
     { SeismicShard, Boss::Azil } } };
 constexpr uint32_t GroundSlam = 78903;
 
-bool OfTheFourteen(uint32_t entry)
-{
-    return std::any_of(GoneMembers.begin(), GoneMembers.end(), [entry](Member const& m) { return m.entry == entry; });
-}
 }  // namespace
 
 Run::Run(uint32_t instance, uint64_t openMs) : instance(instance), openMs(openMs) { }
@@ -524,11 +520,7 @@ std::optional<std::string> Run::PartyDamage(uint32_t victimEntry, uint64_t victi
     return FormatM1(victimEntry, Ms32(ms - *firstSent));
 }
 
-void Run::PartyKill(uint32_t entry, bool inLastGroupBox)
-{
-    if (!closed && inLastGroupBox && OfTheFourteen(entry))
-        ++lastGroupKills;
-}
+void Run::PartyKill(uint32_t, uint64_t) { }
 
 std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
                                      uint64_t nowMs)

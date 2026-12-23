@@ -240,7 +240,7 @@ public:
     // first sent (ms since then); and azil_pre_engage_hits, on Azil after a pack member engaged and before her first
     // engage.
     std::optional<std::string> PartyDamage(uint32_t victimEntry, uint64_t victimGuid, uint64_t nowMs);
-    void PartyKill(uint32_t entry, bool inLastGroupBox);  // last_group_party_kills: an entry of C1's 14 in its box
+    void PartyKill(uint32_t entry, uint64_t guid);  // last_group_party_kills: one of C1's 14, by its guid (spawn id)
     // Each 200 ms sample: the 14's guids in the world, and each member's hazards. A re-entry is written and counted
     // only in its hazard's boss's open pull.
     std::vector<std::string> Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
