@@ -30,10 +30,11 @@ if(NOT beams EQUAL 2 OR NOT karshes EQUAL 2 OR NOT all_reads EQUAL 4)
                         "reads ${all_reads}/4)")
 endif()
 # 0007: a bot's Skullcracker plan reads playerbots 0100's escape, so one searched with no checked way out is heard as
-# NoPath and one never searched in the cast as Unsearched; Stay, within a yard of its spot, is heard as Go.
-string(REGEX MATCHALL "BrcRules::MovePlan const escape = BrcSkullcrackerEscape\\(bot, romogg, to\\);" skull_reads
+# NoPath and one never searched in the cast as Unsearched; Stay, within a yard of its spot, is heard as Go. The
+# patterns stop short of each statement's ";": a match holding one would count as two list items.
+string(REGEX MATCHALL "BrcRules::MovePlan const escape = BrcSkullcrackerEscape\\(bot, romogg, to\\)" skull_reads
        "${triggers}")
-string(REGEX MATCHALL "plan = escape == BrcRules::MovePlan::Stay \\? BrcRules::MovePlan::Go : escape;" skull_heard
+string(REGEX MATCHALL "plan = escape == BrcRules::MovePlan::Stay \\? BrcRules::MovePlan::Go : escape" skull_heard
        "${triggers}")
 list(LENGTH skull_reads skull_read)
 list(LENGTH skull_heard skull_hears)
