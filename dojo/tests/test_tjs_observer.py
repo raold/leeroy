@@ -49,6 +49,23 @@ def observer() -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+DAMAGE_TESTS = re.compile(r"!\s*damage\b|\bdamage\s*(==|<=|<)\s*\d|\b0\s*==\s*damage\b")
+
+
+def absorbed_hit_problems(body: str) -> list:
+    """r1 M1 and r2 m2: in OnDamage, nothing before Lost may test the damage, and the player branch may not return
+    before it, so a watched hit absorbed to 0 still drops its kept hit."""
+    lost = body.find("Lost(")
+    if lost < 0:
+        return ["OnDamage never calls Lost"]
+    player = body.find("ToPlayer()")
+    if not 0 <= player < lost:
+        return ["Lost is not in OnDamage's player branch"]
+    problems = [f"a damage test before Lost: {m.group(0)}" for m in DAMAGE_TESTS.finditer(body[:lost])]
+    if re.search(r"\breturn\b", body[player:lost]):
+        problems.append("the player branch returns before Lost")
+    return problems
+
 def body_of(text: str, name: str) -> str:
     """The body of the first method named name, by its braces; empty when there is none."""
     found = re.search(rf"\b{name}\([^{{;]*\)[^{{;]*\{{", text)
@@ -162,11 +179,16 @@ class ObserverSourceTest(unittest.TestCase):
     def test_an_absorbed_hit_drops_its_kept_hit(self):
         """r1 M1: a watched hit absorbed to 0 still reaches Lost, which drops its kept hit; the damage test comes after
         the player branch."""
+        self.assertEqual(absorbed_hit_problems(body_of(observer(), "OnDamage")), [])
+
+    def test_the_absorbed_hit_pin_refuses_a_damage_test_before_lost(self):
+        """r2 m2: a damage test or a return anywhere before Lost, the player branch included, fails the M1 pin."""
         body = body_of(observer(), "OnDamage")
-        player = body.find("ToPlayer()")
-        self.assertTrue(player >= 0, "OnDamage has its player branch")
-        self.assertNotIn("!damage", body[:player])
-        self.assertTrue("Lost(" in body, "the player branch calls Lost")
+        branch = body.find("{", body.find("ToPlayer()")) + 1
+        for test in ("!damage", "damage == 0", "damage <= 0", "player->IsGameMaster()"):
+            with self.subTest(test=test):
+                early = f"\n            if ({test})\n                return;"
+                self.assertNotEqual(absorbed_hit_problems(body[:branch] + early + body[branch:]), [])
 
     def test_a_member_down_or_up_on_any_map_reaches_the_run(self):
         """r1 I1: a paying kill counts for each member down at it, inside the instance or not; the two player hooks
