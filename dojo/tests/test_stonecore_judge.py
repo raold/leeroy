@@ -551,6 +551,20 @@ class FightLengthTest(unittest.TestCase):
         runs = set_a(replace={0: dict(kill_ms={"ozruk": 20000}), 1: dict(encounter=False)})
         self.assertEqual(verdict_of("G4", a=runs), "fail")
 
+    def test_a_kill_under_30_s_fails_when_only_its_fight_line_is_missing(self):
+        """Codex P2 on #733: the floor reads the done line's ms, which a run missing only its fight line still holds;
+        missing instrumentation never erases a known fail."""
+        lines = [x for x in run_lines(kill_ms={"corborus": 1000}) if not x.startswith("dojo_sc_fight boss=corborus ")]
+        gate = judged(a=set_a(replace={2: dict(log=lines)}))["G4"]
+        self.assertEqual(gate.verdict, "fail")
+        self.assertIn("run 3 corborus 1.000 s", gate.detail)
+
+    def test_a_run_missing_its_fight_line_with_no_kill_under_30_s_is_still_no_data(self):
+        lines = [x for x in run_lines() if not x.startswith("dojo_sc_fight boss=corborus ")]
+        gate = judged(a=set_a(replace={2: dict(log=lines)}))["G4"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 3", gate.detail)
+
 
 class DeathsAndToughTest(unittest.TestCase):
     def test_median_deaths_a_clear(self):
@@ -962,6 +976,21 @@ class LootTest(unittest.TestCase):
     def test_an_item_not_installed_fails_and_no_item_table_is_no_data(self):
         self.assertEqual(c8(items=INSTALLED - {55812}).verdict, "fail")
         self.assertEqual(c8(items=None).verdict, "no data")
+
+    def test_no_elite_gold_in_either_set_is_no_data_and_a_known_fail_still_fails(self):
+        """Codex P2 on #733: an empty population is no data (the judge's fail-closed rule), never 0/0 passed."""
+        gate = c8(a=set_a(golds=()), b=set_b(golds=()))
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("no elite gold", gate.detail)
+        failing = set_a(golds=(), replace={0: dict(golds=(), loot={"azil": "55812"})})
+        self.assertEqual(c8(a=failing, b=set_b(golds=())).verdict, "fail")
+
+    def test_no_kill_in_either_set_is_no_data(self):
+        """The same rule for the kills: every pull a wipe leaves every run read with no done line, no data, never 0/0
+        passed."""
+        gate = c8(a=set_a(skip=BOSSES, wipes=BOSSES), b=set_b(skip=BOSSES, wipes=BOSSES))
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("no kills", gate.detail)
 
     def test_set_b_s_kills_are_judged_too(self):
         runs = set_b()

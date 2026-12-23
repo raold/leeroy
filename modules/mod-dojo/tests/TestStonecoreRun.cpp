@@ -434,6 +434,7 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     Pull(run, states, Boss::Corborus, 100000, 250000);
     run.Progress(2, Open + 400400);
     Pull(run, states, Boss::Slabhide, 500000, 700000);
+    run.Entered(1, 84);  // the member who goes down in the pack pull
     run.FollowerEngaged(101, Open + 900000);
     run.MemberDown(1, Open + 905000);
     run.FollowerDied(101, Open + 930000);
@@ -463,6 +464,29 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     CHECK_EQ(f["walls_closed_ms"], std::string("700000"));  // no wall ever changed: engage and done to the close (R4)
     CHECK_EQ(f["walls_open_after_ms"], std::string("500000"));
     CHECK_EQ(Lines(run.Close(states, {}, Open + 1300000)), std::string(""));  // nothing once closed
+}
+
+DOJO_TEST(StonecoreRunCountsOnlyItsEntrantsInThePackPull)
+{
+    // Codex P2 on #733: the death hook forwards every player's death to every open run; five players dead elsewhere
+    // are no death of this run and no wipe.
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    run.Entered(1, 84);
+    run.FollowerEngaged(101, Open + 900000);
+    for (uint64_t stranger = 901; stranger <= 905; ++stranger)
+        run.MemberDown(stranger, Open + 905000);
+    run.MemberDown(1, Open + 906000);
+    run.MemberUp(901);  // nor does a stranger's resurrection touch the pack
+    run.FollowerDied(101, Open + 930000);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 1000000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["fol_deaths"], std::string("1"));
+    CHECK_EQ(f["fol_wipe"], std::string("0"));
 }
 
 DOJO_TEST(StonecoreRunCloseLosesOpenPullsAndLeavesUnkilledBossesNa)
