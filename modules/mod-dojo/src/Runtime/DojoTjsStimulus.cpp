@@ -1010,6 +1010,15 @@ struct Trial
                     return;
                 }
             facts["courtyard_kills"] = kills;
+            // The restart found a count other than nine and cannot reach the 17th kill: S2's reading failing (G8 S2,
+            // and Liu never came for C2), so the line goes out with Liu's whole wait (#706 review r2 N1).
+            if (start.kind == S::Kind::Restart && S::CountLost(killsSaved))
+            {
+                Note("courtyard_short");
+                Line(T::FormatRestartStim(killsSaved, twinOpen, exitsOpen, uint32(S::LiuWaitMs)));
+                Phase("cleanup");
+                return;
+            }
             Fail("courtyard_short");
             return;
         }
@@ -1795,6 +1804,14 @@ struct Trial
         }
         if (!stack10Ms)
         {
+            // A cast short of the 10th stack is the script failing, not a reading lost (#706 review r2 N3): the 10th
+            // stack read long and the cast past every bar.
+            if (casts > 0)
+            {
+                Line(T::FormatS7aStim(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter, casts));
+                Phase("cleanup");
+                return;
+            }
             if (S::StacksStalled(lastRiseMs, elapsed))
                 Fail(S::S7Failure(S::S7Part::A, true, true));
             return;
@@ -1809,8 +1826,9 @@ struct Trial
             return;
         }
         // The casts while the first one's aura holds, to its end (#706 review r1 M7); the swings go on over that time.
-        // An aura still on at the cap is a reading cut short: no data.
-        if (strife->HasAura(UltimatePower))
+        // Only a reading that can still pass waits (r2 N2): a recast or a stack left is written at once, and one cast
+        // whose aura is still on at the cap is a reading cut short, no data.
+        if (casts == 1 && intensityAfter == 0 && strife->HasAura(UltimatePower))
         {
             if (elapsed - *castMs >= UltimateCapMs)
                 Fail("ultimate_held");

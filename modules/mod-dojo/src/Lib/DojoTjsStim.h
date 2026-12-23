@@ -14,6 +14,7 @@
 #include "DojoTottStim.h"
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -107,6 +108,8 @@ inline constexpr uint64_t UltimateWaitMs = 10000;
 inline constexpr uint64_t ReleaseWatchMs = 45000;
 bool StacksStalled(uint64_t lastRiseMs, uint64_t nowMs);
 uint32_t UltimateMs(uint64_t stack10Ms, std::optional<uint64_t> castMs, uint64_t nowMs);
+// ultimate_ms for a cast short of the 10th stack: the script failing, written past every bar (#706 review r2 N3).
+inline constexpr uint32_t UltimateShortMs = std::numeric_limits<uint32_t>::max();
 // (a) trial_not_started, stacks_stalled; (b) bounds_not_seen, no_figment
 std::string_view S7Failure(S7Part part, bool started, bool missing);
 
@@ -115,6 +118,10 @@ inline constexpr uint32_t CourtyardPrepKills = 9;
 inline constexpr uint32_t CourtyardKills = 17;
 inline constexpr uint64_t LiuWaitMs = 20000;
 std::string_view PrepFailure(uint32_t courtyardKills);  // count_not_saved
+// A restart short of its 17th kill: a count found other than the prep's nine is S2's reading failing, so its line goes
+// out (the count as found, Liu's whole wait); nine found and still short is the courtyard's own loss, no data
+// (#706 review r2 N1).
+bool CountLost(uint32_t killsSaved);
 uint32_t LiuMs(uint64_t lastKillMs, std::optional<uint64_t> summonedMs, uint64_t nowMs);
 
 // S5: one bot killed 55 s after the first Bounds' start, about 5 s before the second. Touch of Nothingness holders are

@@ -179,6 +179,8 @@ std::string_view PrepFailure(uint32_t courtyardKills)
     return courtyardKills == CourtyardPrepKills ? "" : "count_not_saved";
 }
 
+bool CountLost(uint32_t killsSaved) { return killsSaved != CourtyardPrepKills; }
+
 uint32_t LiuMs(uint64_t lastKillMs, std::optional<uint64_t> summonedMs, uint64_t nowMs)
 {
     return Read(lastKillMs, summonedMs, nowMs);
