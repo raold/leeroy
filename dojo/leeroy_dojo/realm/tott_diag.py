@@ -345,7 +345,8 @@ def _shield_reading(s, ticks, actions, roster, end_ms):
     """One shield by the registered readings 1-3, as corrected before any data: its removal mode names the timer, the
     adds or the fight's end; held_ms cross-checks it; a timer's samples and trace name targeting or damage."""
     down = s["down"]
-    stop = down["ms"] if down else end_ms
+    # still up at the end; with no end line either (a native failure, a truncated log), to the log's last sample
+    stop = down["ms"] if down else end_ms if end_ms is not None else float("inf")
     names = {bot: name for bot, (name, _) in roster.items()}
     dps_bots = sorted(bot for bot, (_, role) in roster.items() if role == "d")
     pairs = on_add = 0
