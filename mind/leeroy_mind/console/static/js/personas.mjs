@@ -13,7 +13,7 @@ import { SHAPES, bustText, canUndoLooks, shapeText, styleRows } from "./looksmod
 import { canUndoVoice, voiceRows } from "./voicemodel.mjs";
 import { historyEdits } from "./godmodemodel.mjs";
 import { forgetMemberShots, pollSelfies, setSelfieNames, showMemberPhoto } from "./selfies.mjs";
-import { S } from "./state.mjs";
+import { S, movedStart, noteMoved, settleMoved } from "./state.mjs";
 import { registerTab, setRoute, showTab } from "./tabs.mjs";
 import { CLASSES, bioText, leadText, moodText, moodTitle, photoKindText, romanceText, signed, tileState, when,
          whoText, youText, youTitle } from "./words.mjs";
@@ -595,7 +595,7 @@ function tuneAsk(args, what) {
       if (r.ok === true) { lastPreview = previewKey(args.scope, args.target, args.dial, args.value); }
     } else if (r.ok !== true) { emit("note", what + " refused: " + str(r.error)); }
     else {
-      if (args.action === "set") { delete MOVED[anchorOf(args)]; }  // set or cleared: the stored value draws again
+      if (args.action === "set") { settleMoved(anchorOf(args), args.value); }  // the stored value draws again
       emit("note", what + ": " + str(r.message));
       pollTuning();
     }
@@ -609,9 +609,6 @@ function setValue(scope, target, dial, value, what) {
   return tuneAsk({ action: "set", scope: scope, target: target, dial: dial, value: value,
                    previewed: lastPreview === previewKey(scope, target, dial, value) }, what);
 }
-// A slider value moved and not yet set or cleared, by the dial's row: it stays through each redraw of the dials (a
-// poll's reply, another change), so a reply landing between the move and Set never sends the stored value instead.
-var MOVED = {};
 // One dial: its name and what it moves, a slider, and Preview / Set / Clear
 function dialRow(box, o) {
   var row = el("div", "dial" + (o.off ? " off" : ""));
@@ -623,12 +620,12 @@ function dialRow(box, o) {
   if (o.off) { ctl.appendChild(el("span", "muted", o.off)); }
   else {
     var range = el("input");
-    var start = Object.prototype.hasOwnProperty.call(MOVED, key) ? MOVED[key] : o.start;
+    var start = movedStart(key, o.start);  // a value moved and not yet set stays through the redraw (state.mjs)
     range.type = "range"; range.min = o.lo; range.max = o.hi; range.step = 1; range.value = start;
     range.setAttribute("aria-label", o.label);
     var shown = el("span", "v", String(start));
     range.addEventListener("input", function () {
-      MOVED[key] = Number(range.value);
+      noteMoved(key, Number(range.value), o.start);
       shown.textContent = (o.signed && range.value > 0 ? "+" : "") + range.value;
     });
     ctl.appendChild(range); ctl.appendChild(shown);
@@ -822,7 +819,7 @@ function pollTuning() {
     if (x.status === 200) { TUNE = x.j; renderTuning(); }
     else { setText("t-lead", str(x.j.error) || "mind.db could not be read."); }
   }, function () { /* the strip says it */ })
-    .then(function () {
+    .finally(function () {  // also after a throw while drawing, so it can never stop the reads
       tuneBusy = false;
       if (tuneAgain) { pollTuning(); }
     });

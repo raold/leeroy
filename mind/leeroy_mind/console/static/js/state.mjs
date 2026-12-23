@@ -1,4 +1,5 @@
 import { arr, num, obj, own, str } from "./core.mjs";
+import { BoundedMap } from "./resilience.mjs";
 
 // What the page knows, shared by its modules: the console's status (the strip: the mind, the
 // bridge, the game, voice and the control rules), the voice service's page state (null while it
@@ -14,6 +15,24 @@ export var S = {
   mood: null,
   tab: "comms"
 };
+
+// A slider value moved and not yet set or cleared, by its control's key (scope|target|dial, the tune op's anchor: the
+// dials and the heat sliders). It stays through each redraw (a poll's reply, another change), so a reply landing
+// between the move and Set never puts the stored value back for Set to send. Memory only: a reload drops it.
+var MOVED = new BoundedMap(256);
+export function movedStart(key, stored) {
+  if (MOVED.has(key) && MOVED.get(key) === stored) { MOVED.delete(key); }  // the stored value caught up: done
+  return MOVED.has(key) ? MOVED.get(key) : stored;
+}
+// Back at the stored value it is no longer a move, so a newer stored value (an Undo, a group, another tab) draws.
+export function noteMoved(key, value, stored) {
+  if (value === stored) { MOVED.delete(key); } else { MOVED.set(key, value); }
+}
+// A Set (the value it sent) or a Clear (null) that succeeded settles the move, unless the slider was moved again
+// while that Set was on its way.
+export function settleMoved(key, sent) {
+  if (sent === null || MOVED.get(key) === sent) { MOVED.delete(key); }
+}
 
 // What the voice service's state says about people and rooms
 export function name(guid) {
