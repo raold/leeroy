@@ -471,8 +471,9 @@ class NativeStimulusTest(unittest.TestCase):
         or seen back, never before the teleport beside him."""
         gossip = self.method("Gossip")
         first = gossip.index("if (First())")
-        self.assertLess(first, gossip.index("settleFrom = phaseMs;"))
-        self.assertLess(gossip.index("settleFrom = phaseMs;"), gossip.index("return;", first))
+        for reset in ("settleFrom = phaseMs;", "settleTicks = 0;"):  # both in First()'s block: each attempt's own
+            self.assertLess(first, gossip.index(reset))
+            self.assertLess(gossip.index(reset), gossip.index("return;", first))
         self.assertLess(gossip.index("return;", first), gossip.index("++settleTicks;"))
         settled = gossip.index("S::GossipSettled(phaseMs - settleFrom, settleTicks)")
         self.assertLess(gossip.index("++settleTicks;"), settled)
@@ -499,8 +500,9 @@ class NativeStimulusTest(unittest.TestCase):
                 self.assertLess(body.index("StartHeld(player, map)"), body.index(act))
                 self.assertLess(body.index("StartHeld(player, map)"), body.index(timeout))
         kill = self.method("Kill")
-        ozumat = kill.index("if (start.boss == Boss::Ozumat)")
-        self.assertLess(ozumat, kill.index("StartHeld(player, map)"))
+        self.assertRegex(kill, r"if \(start\.boss == Boss::Ozumat\)\n\s*\{\n\s*KeepWhole\(player, map\);\n"
+                               r"\s*if \(!StartHeld\(player, map\)\)")  # inside Ozumat's block: other kills never
+        self.assertEqual(kill.count("StartHeld(player, map)"), 1)
         self.assertLess(kill.index("StartHeld(player, map)"), kill.index("clock.KillDue(elapsed)"))
         self.assertLess(kill.index("StartHeld(player, map)"), kill.index("Unit::DealDamage(player, boss,"))
         for name in ("Wipe", "GossipBack", "Cleanup"):
@@ -508,14 +510,29 @@ class NativeStimulusTest(unittest.TestCase):
                 self.assertNotIn("StartHeld(", self.method(name))
 
     def test_a_blow_that_landed_with_no_release_after_is_a_lost_release(self):
-        """Erunak's late first Reset clears the release his blow set: the blow at his floor with no Ghur'sha in his
-        fight after is erunak_release_lost, apart from a blow that never took him there."""
+        """Erunak's late first Reset clears the release his blow set: erunak_release_lost only when that is what the
+        tick shows (Ghur'sha there and still unselectable, Erunak alive and not evading, the blow at his floor), never
+        from time alone: the wait counts world ticks as well as ReleaseWaitMs, and a dead fixture fails at once."""
         erunak = self.method("Erunak")
         self.assertLess(erunak.index("if (First())"), erunak.index("blowLanded = false;"))  # each attempt's own blow
         blow = erunak.index("Unit::DealDamage(player, erunak,")
         self.assertIn("blowLanded = erunak->IsAlive() && L::ErunakReleased(", erunak[blow:])
-        self.assertIn("Fail(S::ReleaseFailure(blowLanded));", self.method("LetGo"))
-        self.assertNotIn('Fail("ghursha_not_released")', self.native())
+        let_go = self.method("LetGo")
+        self.assertTrue(let_go.startswith('        if (!player->IsAlive()) { Fail("fixture_died"); return; }\n'))
+        self.assertRegex(let_go, r"if \(First\(\)\)\n\s*releaseTicks = 0;\n\s*\+\+releaseTicks;")
+        wait = let_go.index("if (!S::ReleaseGivenUp(phaseMs, releaseTicks))")
+        self.assertLess(let_go.index("++releaseTicks;"), wait)
+        for field in ("moment.ghurshaPresent = ghursha != nullptr;",
+                      "moment.ghurshaUnselectable = ghursha && ghursha->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);",
+                      "moment.erunakAlive = erunak && erunak->IsAlive();",
+                      "moment.erunakEvading = erunak && erunak->IsInEvadeMode();",
+                      "moment.blowLanded = blowLanded;"):
+            with self.subTest(field=field):
+                self.assertLess(wait, let_go.index(field))
+                self.assertLess(let_go.index(field), let_go.index("Fail(S::ReleaseFailure(moment));"))
+        self.assertIn("Spawned(map, Table().erunak.front().first)", let_go)  # a look, never a grid load
+        for literal in ('Fail("ghursha_not_released")', 'Fail("erunak_release_lost")', "ReleaseMs"):
+            self.assertNotIn(literal, self.native().replace("ReleaseWaitMs", ""))
 
     def test_s6_s_cleanup_logs_out_every_member_online_each_tick_from_home(self):
         """A login still in flight when S6 aborts lands later: each tick sends home, unbinds and logs out whoever of
