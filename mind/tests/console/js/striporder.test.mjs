@@ -30,3 +30,8 @@ test("with nothing held, or a strip without an order (an older console), the str
   assert.equal(newerStrip(held, { mind: {} }), true);
   assert.equal(newerStrip({ mind: {} }, { epoch: "e1", seq: 0 }), true);
 });
+
+test("within one console, a strip or a held strip without a sequence applies", () => {
+  assert.equal(newerStrip({ epoch: "e1", seq: 5 }, { epoch: "e1" }), true);
+  assert.equal(newerStrip({ epoch: "e1" }, { epoch: "e1", seq: 0 }), true);
+});

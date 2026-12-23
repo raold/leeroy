@@ -1,6 +1,9 @@
 """The status strip's order (#731 item 3): one epoch per console process and a sequence bumped for each pushed
 change, so the page can tell a reply that took its strip before a newer push (a Mind-tab health read still out
 when the push came) from a restarted console, whose sequence starts again."""
+import asyncio
+from contextlib import suppress
+
 from conftest import run
 from console.rig import events, http, make_app
 
@@ -45,6 +48,66 @@ def test_the_snapshot_and_the_health_reply_carry_the_epoch_and_sequence(tmp_path
             health = (await http(app, "GET", "/api/health")).json()
             assert health["strip"]["epoch"] == app.strip()["epoch"]
             assert 0 <= health["strip"]["seq"] <= app.strip()["seq"]
+        finally:
+            await app.close()
+    run(go())
+
+
+async def started(tmp_path):
+    """A started console whose pushes are recorded, without its status loop, whose refresh would push a change
+    itself and hide what a read does: (app, told)."""
+    app = make_app(tmp_path)
+    told, broadcast = [], app.broadcast
+    def record(kind, d):
+        told.append((kind, d))
+        broadcast(kind, d)
+    app.broadcast = record
+    await app.start()
+    loop = next(t for t in app._tasks if t.get_name() == "console-status")
+    loop.cancel()
+    with suppress(asyncio.CancelledError):
+        await loop
+    return app, told
+
+
+def test_a_health_reply_keeps_the_strip_and_sequence_it_took_before_a_push_during_its_read(tmp_path):
+    # The race itself: the voice switch flips and is pushed while the health read waits on the mind. Its reply
+    # must carry the older strip with the number before that push, never the push's number with older content.
+    async def go():
+        app, told = await started(tmp_path)
+        old = app.s.voice_enabled
+        async def mind_status():
+            app.s.voice_enabled = not old
+            app._publish_status()
+            return {"ok": False, "error": "x"}
+        app._mind_status = mind_status
+        try:
+            health = (await http(app, "GET", "/api/health")).json()
+            pushed = next(d for kind, d in told if kind == "status" and d["voice"]["enabled"] is not old)
+            assert health["strip"]["epoch"] == pushed["epoch"]
+            assert health["strip"]["seq"] == pushed["seq"] - 1
+            assert health["strip"]["voice"]["enabled"] is old
+            state = (await http(app, "GET", "/api/state")).json()
+            assert state["status"]["epoch"] == pushed["epoch"] and state["status"]["seq"] >= pushed["seq"]
+        finally:
+            await app.close()
+    run(go())
+
+
+def test_a_health_read_pushes_a_change_it_would_show_before_taking_its_strip(tmp_path):
+    # A change not yet pushed (a refresh between its reads, say) is pushed by the health read, so its strip is
+    # the pushed strip of its number and an equal number means the same content.
+    async def go():
+        app, told = await started(tmp_path)
+        try:
+            app._publish_status()
+            app.s.voice_enabled = not app.s.voice_enabled
+            health = (await http(app, "GET", "/api/health")).json()
+            pushed = next((d for kind, d in told
+                           if kind == "status" and d["voice"]["enabled"] is app.s.voice_enabled), None)
+            assert pushed is not None, "the change was never pushed"
+            assert health["strip"]["seq"] == pushed["seq"]
+            assert health["strip"]["voice"] == pushed["voice"]
         finally:
             await app.close()
     run(go())
