@@ -347,8 +347,11 @@ inline constexpr uint64_t ReheatGapMs = 2000;   // a Superheated stack this long
 inline constexpr std::size_t ShadowTransformations = 2;  // normal: at 69% and 34%
 
 // What a hit or a killer is filed under: a creature's entry, or its owner's when a creature or a player owns it (a pet,
-// a totem, a guardian). 0 is a player; FiledEnvironment is harm with no attacker but the victim (lava, a fall), env.
+// a totem, a guardian). 0 is a player; FiledEnvironment is harm whose attacker is the victim itself (lava, a fall, its
+// own spell's backlash), env; FiledNobody is harm with no attacker at all (a DoT outliving its caster), none, as a
+// death with no killer is.
 inline constexpr uint32_t FiledEnvironment = 0xFFFFFFFFu;
+inline constexpr uint32_t FiledNobody = 0xFFFFFFFEu;
 uint32_t FiledUnder(uint32_t entry, std::optional<uint32_t> owner);
 
 struct DeathLine
@@ -357,6 +360,7 @@ struct DeathLine
     uint32_t pull;                   // the open boss pull's number, 0 for none
     std::optional<Boss> boss;        // none: no pull open
     std::optional<uint64_t> atMs;    // from that pull's engage, as the tick saw it; none written -1
+    uint64_t player;                 // the member's guid
     Role role;
     std::optional<uint32_t> killer;  // filed under (0: a player); none: no killer (a fall, the environment)
     BlowKind blow;
@@ -369,6 +373,10 @@ struct DeathLine
     uint32_t alive;                  // members alive after it
 };
 std::string FormatDeath(DeathLine const& line);
+// Round 2: the spells and the member auras the later bosses' counters read; the observer checks a spell or an aura
+// against these before it takes the lock or a member's role.
+bool CountsLaterSpell(uint32_t spell);
+bool CountsMemberAura(uint32_t spell);
 
 // A player as a Skullcracker finds it when it goes off.
 struct LandedPlayer
@@ -426,8 +434,8 @@ public:
     std::vector<std::string> SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
                                       uint32_t health, uint32_t maxHealth, uint64_t nowMs);
     // Round 2: a player lost a root (an aura that roots, removed) in Rom'ogg's open pull, this far from him (3D); the last
-    // one in the pull stands. Outside his pull it is ignored.
-    void RootDropped(uint64_t player, double yards, uint64_t nowMs);
+    // one in the pull stands. Outside his pull it is ignored, and so is a root its death removed (byDeath).
+    void RootDropped(uint64_t player, double yards, uint64_t nowMs, bool byDeath = false);
     // A Chains of Woe up: at its channel's aura (exact, applied as it is summoned), else a sighting by the scan. The
     // first knowledge of a chain stands, so a dead chain is never up again. dpsAlive: damage dealers alive as it came.
     void ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive = 0, bool exact = false);
@@ -459,22 +467,26 @@ public:
     // dojo_brc_karsh). A spell's damage worked out on a member (before absorbs), with its caster:
     void LaterSpellHit(uint32_t spell, uint64_t caster, Role role, uint64_t victim, uint32_t rawDamage);
     void MemberAura(uint32_t spell, Role role, uint32_t stacks);  // an aura applied or stacked on a member
-    void ShadowStruck(Role attacker);  // damage worked out on a shadow by a member, or its pet (the owner's): Twitchy
-    void ShadowMelee();                // a shadow's melee hit on a member
+    // A hit with damage worked out on a shadow by a member or its pet (role: the owner's), Twitchy's proc at most: one
+    // per attacker, shadow and game-time ms, since a player's swing works out two damage parts. A Veil applied or
+    // stacked (MemberAura) is a shadow's landed melee hit.
+    void ShadowStruck(uint64_t attacker, uint64_t shadow, Role role, uint64_t nowMs);
     // Each second: each shadow's victim's role, none when it has none or it is not a member. The first reading with a
     // victim is the engage's; the first at least ShadowReadMs after each Transformation, that one's.
     void ShadowVictims(std::vector<std::optional<Role>> const& victims, uint64_t nowMs);
     // Round 2: the killing-blow line. A hook that says what kind of hit an attacker is landing on a member comes first,
-    // then its damage (as it lands, with the health it met), which takes the hook of the same attacker, if one came; a
-    // member's healing taken; its death, which writes its line and starts its ledger afresh.
-    void PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell);
+    // then its damage (as it lands, with the health it met), which takes the hook of the same attacker if it came in
+    // the same game-time ms (set once per world tick, so a hook and its damage share it: a missed swing or an absorbed
+    // hit leaves a tag no later hit takes); a member's healing taken; its death, which writes its line and starts its
+    // ledger afresh.
+    void PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell, uint64_t nowMs);
     void Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
                  uint64_t nowMs);
     void Healed(uint64_t player, uint32_t amount, uint64_t nowMs);
-    // A heal is worked out on a member, before it lands (a fully overhealed one included): a pending hook of the same
-    // pair was that periodic heal's own tick, since the core runs the periodic damage hook for heal ticks too, so it
-    // goes, and a later hit of the pair (lava or a fall is the member's own) never takes it.
-    void HealComing(uint64_t member, uint64_t healer);
+    // A heal landed on a member, whatever it gave (OnHeal, a full overheal's gain 0 included): the pair's pending tag
+    // was that heal's own periodic tick, since the core runs the periodic damage hook for heal ticks too, so it goes,
+    // and a hit of the pair in the same ms (lava or a fall is the member's own) never takes it.
+    void HealLanded(uint64_t member, uint64_t healer);
     std::vector<std::string> MemberDied(uint64_t player, Role role, std::optional<uint32_t> killer, uint32_t alive,
                                         uint64_t nowMs);
     // A player's death stops no beam clock (dying is not back); one while a Skullcracker is cast is noted for its
@@ -591,10 +603,14 @@ private:
     uint32_t beamHits = 0;
     bool obsidiusEngaged = false;
     bool corlaFighting = false;  // her pull is open
-    // Round 2: the boss pull open now, from its engage as the tick saw it, and each boss's pulls so far.
-    std::optional<Boss> fighting;
-    uint64_t fightingSince = 0;
+    // Round 2: each boss's pull open now, from its engage as the tick saw it (pulls can overlap, and each keeps its own
+    // counters), the order of the engages, and each boss's pulls so far.
+    std::array<std::optional<uint64_t>, BossCount> openSince{};
+    std::array<uint64_t, BossCount> engageOrder{};
+    uint64_t engages = 0;
     std::array<uint32_t, BossCount> pullsSeen{};
+    bool Open(Boss boss) const { return openSince[static_cast<std::size_t>(boss)].has_value(); }
+    std::optional<Boss> LastOpen() const;  // the open pull engaged last
     struct Landed
     {
         uint64_t ms;
@@ -611,8 +627,14 @@ private:
         uint32_t overkill = 0;
     };
     std::map<uint64_t, Ledger> ledgers;
-    std::map<std::pair<uint64_t, uint64_t>, std::pair<BlowKind, uint32_t>> preHits;  // (victim, attacker): the hook's
-    // Round 2: the later bosses' counters, for the pull open now (started afresh at each engage).
+    struct Tag
+    {
+        BlowKind kind;
+        uint32_t spell;
+        uint64_t ms;
+    };
+    std::map<std::pair<uint64_t, uint64_t>, Tag> preHits;  // (victim, attacker): the hook's
+    // Round 2: the later bosses' counters, each boss's for its pull open now (started afresh at its engage).
     struct LaterPull
     {
         uint32_t splashHits = 0;
@@ -630,7 +652,10 @@ private:
         std::vector<uint32_t> reheats;  // each reheat's last stack
         std::optional<uint64_t> lastHeatMs;
     };
-    LaterPull later;
+    std::array<LaterPull, BossCount> laterPulls{};
+    LaterPull& Later(Boss boss) { return laterPulls[static_cast<std::size_t>(boss)]; }
+    uint64_t struckMs = 0;                                 // Twitchy's hits in that ms, by attacker and shadow
+    std::set<std::pair<uint64_t, uint64_t>> struckNow;
     std::set<uint64_t> wardensDead;
     std::set<uint64_t> evolved;
     std::set<uint64_t> controlled;

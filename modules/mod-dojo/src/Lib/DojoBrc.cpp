@@ -183,6 +183,8 @@ std::string FiledText(uint32_t filedUnder)
 {
     if (filedUnder == FiledEnvironment)
         return "env";
+    if (filedUnder == FiledNobody)
+        return "none";
     return filedUnder == 0 ? std::string("player") : std::to_string(filedUnder);
 }
 }  // namespace
@@ -197,11 +199,22 @@ std::string FormatDeath(DeathLine const& line)
         taken += (taken.empty() ? "" : ",") + std::string("other=") + std::to_string(line.takenOther);
     return "dojo_brc_death instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " boss=" + (line.boss ? BossName(*line.boss) : "none") +
-           " at_ms=" + (line.atMs ? std::to_string(*line.atMs) : std::string("-1")) + " role=" + role +
+           " at_ms=" + (line.atMs ? std::to_string(*line.atMs) : std::string("-1")) +
+           " player=" + std::to_string(line.player) + " role=" + role +
            " killer=" + (line.killer ? FiledText(*line.killer) : std::string("none")) +
            " blow=" + BlowText(line.blow, line.blowSpell) + " blow_dmg=" + std::to_string(line.blowDamage) +
            " overkill=" + std::to_string(line.overkill) + " taken5=" + (taken.empty() ? std::string("none") : taken) +
            " heal5=" + std::to_string(line.heal5) + " alive=" + std::to_string(line.alive);
+}
+
+bool CountsLaterSpell(uint32_t spell)
+{
+    return spell == Id::MagmaBlast || spell == Id::BerserkerCharge || spell == Id::PupBreath || spell == Id::HeatWave;
+}
+
+bool CountsMemberAura(uint32_t spell)
+{
+    return spell == Id::TerrifyingRoar || spell == Id::CrepuscularVeil;
 }
 
 std::string FormatSkullHit(SkullHitLine const& line)
@@ -259,10 +272,10 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         if (event == BossEvent::Engage)
         {
             pulls.Engage(boss, nowMs);
-            fighting = boss;
-            fightingSince = nowMs;
+            openSince[static_cast<std::size_t>(boss)] = nowMs;
+            engageOrder[static_cast<std::size_t>(boss)] = ++engages;
             ++pullsSeen[static_cast<std::size_t>(boss)];
-            later = LaterPull{};
+            Later(boss) = LaterPull{};
             switch (boss)
             {
                 case Boss::Romogg:
@@ -304,7 +317,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                 std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);
                 lines.insert(lines.end(), romoggLines.begin(), romoggLines.end());
             }
-            if (fighting == boss)
+            if (Open(boss))
             {
                 std::vector<std::string> const laterLines = LaterLines(boss, line->pull);
                 lines.insert(lines.end(), laterLines.begin(), laterLines.end());
@@ -312,8 +325,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         }
         if (event == BossEvent::Kill)
             KeepKillPull(boss);
-        if (fighting == boss)
-            fighting.reset();
+        openSince[static_cast<std::size_t>(boss)].reset();
         if (boss == Boss::Corla)
         {
             StopClocks(nowMs);
@@ -361,8 +373,8 @@ void Run::Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
     else if (casterEntry == Id::Obsidius && spell == Id::Transformation)
     {
         ++transformations;
-        if (fighting == Boss::Obsidius)
-            later.transformedAt.push_back(nowMs);
+        if (Open(Boss::Obsidius))
+            Later(Boss::Obsidius).transformedAt.push_back(nowMs);
     }
 }
 
@@ -381,51 +393,61 @@ char RoleLetter(std::optional<Role> role)
 
 void Run::LaterSpellHit(uint32_t spell, uint64_t caster, Role role, uint64_t victim, uint32_t rawDamage)
 {
-    if (fighting == Boss::Beauty)
+    if (Open(Boss::Beauty))
     {
+        LaterPull& hers = Later(Boss::Beauty);
         if (spell == Id::MagmaBlast && victim != caster)
-            ++later.splashHits;
+            ++hers.splashHits;
         else if (spell == Id::BerserkerCharge)
-            ++later.charges[RoleSlot(role)];
+            ++hers.charges[RoleSlot(role)];
         else if (spell == Id::PupBreath && role == Role::Tank)
-            later.breathTankRaw += rawDamage;
+            hers.breathTankRaw += rawDamage;
     }
-    else if (fighting == Boss::Karsh && spell == Id::HeatWave)
+    if (Open(Boss::Karsh) && spell == Id::HeatWave)
     {
-        ++later.heatWaveHits;
+        LaterPull& his = Later(Boss::Karsh);
+        ++his.heatWaveHits;
         if (role != Role::Tank)
-            ++later.heatWaveNonTank;
+            ++his.heatWaveNonTank;
     }
 }
 
 void Run::MemberAura(uint32_t spell, Role role, uint32_t stacks)
 {
-    if (fighting == Boss::Beauty && spell == Id::TerrifyingRoar)
+    if (Open(Boss::Beauty) && spell == Id::TerrifyingRoar)
     {
-        ++later.roarFears;
+        LaterPull& hers = Later(Boss::Beauty);
+        ++hers.roarFears;
         if (role == Role::Tank)
-            ++later.roarFearsTank;
+            ++hers.roarFearsTank;
     }
-    else if (fighting == Boss::Obsidius && spell == Id::CrepuscularVeil)
-        later.veilMax[RoleSlot(role)] = std::max(later.veilMax[RoleSlot(role)], stacks);
+    if (Open(Boss::Obsidius) && spell == Id::CrepuscularVeil)
+    {
+        // 76190 procs the Veil on every landed hit of a shadow, so each application or stack is one
+        LaterPull& his = Later(Boss::Obsidius);
+        his.veilMax[RoleSlot(role)] = std::max(his.veilMax[RoleSlot(role)], stacks);
+        ++his.shadowMelee;
+    }
 }
 
-void Run::ShadowStruck(Role attacker)
+void Run::ShadowStruck(uint64_t attacker, uint64_t shadow, Role role, uint64_t nowMs)
 {
-    if (fighting == Boss::Obsidius)
-        ++later.twitchy[RoleSlot(attacker)];
-}
-
-void Run::ShadowMelee()
-{
-    if (fighting == Boss::Obsidius)
-        ++later.shadowMelee;
+    if (!Open(Boss::Obsidius))
+        return;
+    if (nowMs != struckMs)
+    {
+        struckMs = nowMs;
+        struckNow.clear();
+    }
+    if (struckNow.emplace(attacker, shadow).second)
+        ++Later(Boss::Obsidius).twitchy[RoleSlot(role)];
 }
 
 void Run::ShadowVictims(std::vector<std::optional<Role>> const& victims, uint64_t nowMs)
 {
-    if (fighting != Boss::Obsidius)
+    if (!Open(Boss::Obsidius))
         return;
+    LaterPull& later = Later(Boss::Obsidius);
     std::string read;
     bool anyone = false;
     for (std::optional<Role> const& victim : victims)
@@ -433,6 +455,8 @@ void Run::ShadowVictims(std::vector<std::optional<Role>> const& victims, uint64_
         read += (read.empty() ? "" : ",") + std::string(1, RoleLetter(victim));
         anyone = anyone || victim.has_value();
     }
+    if (read.empty())
+        read = "none";  // no live shadow in reach
     std::size_t const reads = std::min(later.transformedAt.size(), ShadowTransformations) + 1;
     if (later.shadowReads.size() < reads)
         later.shadowReads.resize(reads);
@@ -445,8 +469,9 @@ void Run::ShadowVictims(std::vector<std::optional<Role>> const& victims, uint64_
 
 std::vector<std::string> Run::LaterLines(Boss boss, uint32_t pull) const
 {
+    LaterPull const& later = laterPulls[static_cast<std::size_t>(boss)];
     std::string const head = " instance=" + std::to_string(instance) + " pull=" + std::to_string(pull);
-    auto const read = [this](std::size_t i) {
+    auto const read = [&later](std::size_t i) {
         return i < later.shadowReads.size() && later.shadowReads[i] ? *later.shadowReads[i] : std::string("none");
     };
     switch (boss)
@@ -506,9 +531,11 @@ std::vector<std::string> Run::SkullHit(uint64_t player, Role role, double yards,
                               rawDamage, health, maxHealth, freeMs, ydAtFree }) };
 }
 
-void Run::PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell)
+void Run::PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell, uint64_t nowMs)
 {
-    preHits[{ victim, attacker }] = { kind, spell };
+    for (auto it = preHits.begin(); it != preHits.end();)
+        it = it->second.ms < nowMs ? preHits.erase(it) : std::next(it);  // an earlier ms's: never taken now
+    preHits[{ victim, attacker }] = { kind, spell, nowMs };
 }
 
 void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
@@ -518,7 +545,11 @@ void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint3
     uint32_t spell = 0;
     if (auto const hook = preHits.find({ victim, attacker }); hook != preHits.end())
     {
-        std::tie(kind, spell) = hook->second;
+        if (hook->second.ms == nowMs)
+        {
+            kind = hook->second.kind;
+            spell = hook->second.spell;
+        }
         preHits.erase(hook);
     }
     Ledger& ledger = ledgers[victim];
@@ -531,7 +562,7 @@ void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint3
     ledger.overkill = damage > health ? damage - health : 0;
 }
 
-void Run::HealComing(uint64_t member, uint64_t healer)
+void Run::HealLanded(uint64_t member, uint64_t healer)
 {
     preHits.erase({ member, healer });
 }
@@ -568,21 +599,31 @@ std::vector<std::string> Run::MemberDied(uint64_t player, Role role, std::option
     for (auto const& [ms, amount] : ledger.heals)
         if (ms + DeathWindowMs >= nowMs && ms <= nowMs)
             healed += amount;
-    DeathLine line{ instance, 0, std::nullopt, std::nullopt, role, killer, ledger.blow, ledger.blowSpell,
+    DeathLine line{ instance, 0, std::nullopt, std::nullopt, player, role, killer, ledger.blow, ledger.blowSpell,
                     ledger.blowDamage, ledger.overkill, std::move(taken), other, healed, alive };
-    if (fighting)
+    if (std::optional<Boss> const open = LastOpen())
     {
-        line.pull = pullsSeen[static_cast<std::size_t>(*fighting)];
-        line.boss = fighting;
-        line.atMs = nowMs >= fightingSince ? nowMs - fightingSince : 0;
+        std::size_t const at = static_cast<std::size_t>(*open);
+        line.pull = pullsSeen[at];
+        line.boss = open;
+        line.atMs = nowMs >= *openSince[at] ? nowMs - *openSince[at] : 0;
     }
     return { FormatDeath(line) };
 }
 
-void Run::RootDropped(uint64_t player, double yards, uint64_t nowMs)
+void Run::RootDropped(uint64_t player, double yards, uint64_t nowMs, bool byDeath)
 {
-    if (romoggOpen)
+    if (romoggOpen && !byDeath)
         romogg.freed[player] = { nowMs, yards };
+}
+
+std::optional<Boss> Run::LastOpen() const
+{
+    std::optional<Boss> last;
+    for (std::size_t i = 0; i < BossCount; ++i)
+        if (openSince[i] && (!last || engageOrder[i] > engageOrder[static_cast<std::size_t>(*last)]))
+            last = static_cast<Boss>(i);
+    return last;
 }
 
 Run::Chain& Run::RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor, std::optional<uint32_t> dpsAlive)
@@ -862,13 +903,14 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
             if (stacks == 1)
                 ++karshArmour;
             karshStacks = std::max(karshStacks, stacks);
-            if (fighting == Boss::Karsh)  // round 2: each reheat's last stack
+            if (Open(Boss::Karsh))  // round 2: each reheat's last stack
             {
-                if (!later.lastHeatMs || nowMs >= *later.lastHeatMs + ReheatGapMs)
-                    later.reheats.push_back(stacks);
+                LaterPull& his = Later(Boss::Karsh);
+                if (!his.lastHeatMs || nowMs >= *his.lastHeatMs + ReheatGapMs)
+                    his.reheats.push_back(stacks);
                 else
-                    later.reheats.back() = stacks;
-                later.lastHeatMs = nowMs;
+                    his.reheats.back() = stacks;
+                his.lastHeatMs = nowMs;
             }
         }
     }
@@ -957,9 +999,9 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
                 std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);
                 lines.insert(lines.end(), romoggLines.begin(), romoggLines.end());
             }
-            if (fighting == static_cast<Boss>(i))
+            if (Open(static_cast<Boss>(i)))
             {
-                std::vector<std::string> const laterLines = LaterLines(*fighting, line->pull);
+                std::vector<std::string> const laterLines = LaterLines(static_cast<Boss>(i), line->pull);
                 lines.insert(lines.end(), laterLines.begin(), laterLines.end());
             }
         }

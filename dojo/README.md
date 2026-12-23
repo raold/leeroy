@@ -1457,41 +1457,48 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   victim is inside the bots' 16 yd zone, so `stay` means its trigger did not run during that cast), `raw_dmg` (before
   armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met and the player's
   maximum. Round 2 (registered 2026-12-23) adds `free_ms` and `yd_at_free`: for a victim free at the hit, how long
-  before it and how far from Rom'ogg (3D, as the yards) it last lost a root (an aura that roots, removed) in this pull;
-  -1 when it was rooted at the hit or never rooted in the pull.
+  before it and how far from Rom'ogg (3D, as the yards) it last lost a root (an aura that roots, removed) in this pull,
+  never one its death removed; -1 when it was rooted at the hit or never rooted in the pull.
 - `dojo_brc_skull_landed`, at each Skullcracker that goes off (`OnSpellCast` of 75543 comes after its blow, 75428,
   cast at its launch, is done): the players `alive` when the blow came (a victim counts, even one it killed), of them
   `in_reach` and `rooted_in_reach`, those out of reach `free_out` or `rooted_out`, `hits`, the victims dead after it
   (`killed`, and by role `killed_t`, `killed_h`, `killed_d`), and `died_in_cast`, players who died while it was cast,
   none of them its victims. A victim counts with the root and yards of its hit.
 - `dojo_brc_death` (round 2, PM ruling 2026-12-23), at each member death in a run, any boss or none:
-  - the boss pull open (`pull`, `boss`, `at_ms` from its engage as the tick saw it; `0`, `none`, `-1` without one), the
-    member's `role`;
+  - the boss pull open (`pull`, `boss`, `at_ms` from its engage as the tick saw it; `0`, `none`, `-1` without one; of
+    two pulls open at once, the one engaged last), the member's guid (`player`) and `role`;
   - `killer`: the killer the core passed to the death, filed under a creature's entry or its owner's (a pet, totem or
-    guardian), `player` for a player (a charmed member included), `env` for none but the victim itself (lava, a fall),
-    `none` for no killer;
-  - `blow`: the last hit that landed, its kind from the hook that came before its damage for the same attacker
-    (`melee`, `spell:<id>`, `dot:<id>`), `none` when no such hook came; `blow_dmg` and `overkill` (that hit past the
-    health it met). The core runs the periodic damage hook for heal ticks too, so a heal's own hook
-    (`ModifyHealReceived`, before it lands, a fully overhealed tick included) drops the pair's pending tag: a member's
-    own HoT never becomes the blow of the lava or fall that follows;
-  - `taken5`: the damage landed in the 5 s before the death by source (`<filed>/<blow kind>`), the top 4 first, then
-    `other`; `heal5`, the effective healing taken in those 5 s; `alive`, the other members alive.
+    guardian), `player` for a player (a charmed member included), `env` for the victim itself (lava, a fall, its own
+    spell's backlash), `none` for no killer;
+  - `blow`: the last hit that landed, its kind from the hook that came before its damage for the same attacker in the
+    same game-time ms (`melee`, `spell:<id>`, `dot:<id>`), `none` when no such hook came; `blow_dmg` and `overkill`
+    (that hit past the health it met). The game-time ms is set once per world tick, so a hook and its own damage share
+    it, and a tag left by a swing that missed (the melee hook runs before the roll) or a hit fully absorbed is never
+    taken by a later hit. The core runs the periodic damage hook for heal ticks too, so each heal drops its pair's tag
+    as it lands (`OnHeal`, on every heal path, a full overheal included): a member's own HoT never becomes the blow of
+    the lava or fall that follows;
+  - `taken5`: the damage landed in the 5 s before the death by source (`<filed>/<blow kind>`, filed as `killer` is,
+    `none` for harm with no attacker at all, such as a DoT outliving its caster), the top 4 first, then `other`;
+    `heal5`, the effective healing taken in those 5 s; `alive`, the other members alive.
   - It replaces the run record's `deaths[].opponent` for attribution: that is dungeon-clear's engagement latch, not the
     killer. Ids and counts only.
 - The later bosses' counters (round 2, PM ruling 2026-12-23), diagnostic only: no gate reads them. Each counts in its own
-  boss's open pull only and gives that pull's line as it ends (or at the close, for a pull still open), after its fight
-  line, with `instance` and `pull`:
+  boss's open pull only (two bosses' pulls open at once each keep their own) and gives that pull's line as it ends (or
+  at the close, for a pull still open), after its fight line, with `instance` and `pull`:
   - `dojo_brc_beauty`: `splash_hits`, Magma Blast (76070, what each Magma Spit missile triggers, cast by the Spit's
     target) on a member other than that target; `roar_fears` and `roar_fears_t`, Terrifying Roar (76028) on members
     and on the tank; `charge_t`, `charge_h`, `charge_d`, Berserker Charge (76030) hits by role; `breath_tank_raw`, the
     pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs.
-  - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, damage worked out on a shadow (40817, before its
-    absorb, as Twitchy reads it) by a member or its pet, by the member's role; `veil_max_t`, `veil_max_h`,
-    `veil_max_d`, the most Crepuscular Veil (76189, healing taken down) stacks on a member, by role; `shadow_melee`, the
-    shadows' melee hits on members; `shadows_engage`, `shadows_t1`, `shadows_t2`, each shadow's victim (in guid order:
-    `t`, `h`, `d`, `-` for none or not a member) at the first second one has a victim, and at the first second 6 s or
-    more after each Transformation; `none` when not read.
+  - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, hits with damage worked out on a shadow (40817) by a
+    member or its pet, by the member's role, one per attacker (a pet its own), shadow and game-time ms (a player's
+    swing works out two damage parts). They are counted before the shadows' absorb (76164 takes all damage, so none
+    lands) and, for melee, before the roll, so misses, dodges and parries count: an upper bound on Twitchy's (76167,
+    which turns the shadow on its last attacker) procs; `veil_max_t`, `veil_max_h`, `veil_max_d`, the most
+    Crepuscular Veil (76189, healing taken down) stacks on a member, by role; `shadow_melee`, the shadows' landed hits
+    on members, counted as Veil applications and stacks (76190 procs one on each); `shadows_engage`, `shadows_t1`,
+    `shadows_t2`, each shadow's victim (in guid order: `t`, `h`, `d`, `-` for none or not a member) at the first
+    second one has a victim, and at the first second 6 s or more after each Transformation; `none` when not read, or
+    read with no live shadow in reach.
   - `dojo_brc_karsh`: `heatwave_hits` and `heatwave_nontank`, Heat Wave (75851) hits on members and on those not the
     tank; `reheat_stacks`, the Superheated (75846) stack each reheat reached, a reheat ending when no stack comes for 2
     s (`none` without one).

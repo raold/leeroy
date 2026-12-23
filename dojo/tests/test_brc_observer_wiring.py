@@ -49,6 +49,14 @@ class BrcObserverWiringTest(unittest.TestCase):
         pre_hit = method_body(class_body("BrcUnits"), "PreHit")
         self.assertRegex(pre_hit, r"run->PreHit\([^;]*Now\(\)\);")
 
+    def test_twitchy_is_read_before_the_shadows_absorb(self):
+        """The shadows' 76164 absorbs all damage, so OnDamage sees none: Twitchy is read in the hooks before absorbs."""
+        units = class_body("BrcUnits")
+        for hook in ("ModifyMeleeDamage", "ModifyPeriodicDamageAurasTick", "ModifySpellDamageTaken"):
+            with self.subTest(hook=hook):
+                self.assertIn("SeeShadowHit(", method_body(units, hook))
+        self.assertNotIn("ShadowStruck(", method_body(units, "OnDamage"))
+
 
 if __name__ == "__main__":
     unittest.main()

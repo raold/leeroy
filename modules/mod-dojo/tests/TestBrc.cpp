@@ -1333,21 +1333,22 @@ DOJO_TEST(BrcFormatsADeathLine)
              std::string("dojo_brc_death instance=77 pull=2 boss=romogg at_ms=34500 player=1001 role=t killer=39665 "
                          "blow=melee blow_dmg=12000 overkill=3500 taken5=39665/melee=30000,39665/spell:75272=8000 "
                          "heal5=6000 alive=4"));
-    CHECK_EQ(FormatDeath({ 77, 0, std::nullopt, std::nullopt, 1002, Role::Dps, std::nullopt, BlowKind::None, 0, 0, 0, {},
-                           0, 0, 0 }),
-             std::string("dojo_brc_death instance=77 pull=0 boss=none at_ms=-1 player=1002 role=d killer=none blow=none "
-                         "blow_dmg=0 overkill=0 taken5=none heal5=0 alive=0"));
+    CHECK_EQ(FormatDeath({ 77, 0, std::nullopt, std::nullopt, 1002, Role::Dps, std::nullopt, BlowKind::None, 0, 0, 0,
+                           {}, 0, 0, 0 }),
+             std::string("dojo_brc_death instance=77 pull=0 boss=none at_ms=-1 player=1002 role=d killer=none "
+                         "blow=none blow_dmg=0 overkill=0 taken5=none heal5=0 alive=0"));
     CHECK_EQ(FormatDeath({ 77, 1, Boss::Corla, 9000, 1003, Role::Healer, 0u, BlowKind::Dot, 75571, 900, 0,
                            { { "player/dot:75571", 900 } }, 250, 0, 3 }),
-             std::string("dojo_brc_death instance=77 pull=1 boss=corla at_ms=9000 player=1003 role=h killer=player "
-                         "blow=dot:75571 blow_dmg=900 overkill=0 taken5=player/dot:75571=900,other=250 heal5=0 alive=3"));
-    CHECK_EQ(Fields(FormatDeath({ 77, 1, Boss::Karsh, 1, 1001, Role::Dps, 39698u, BlowKind::Spell, 75851, 1, 0, {}, 0, 0,
-                                  0 }))
+             std::string("dojo_brc_death instance=77 pull=1 boss=corla at_ms=9000 player=1003 role=h "
+                         "killer=player blow=dot:75571 blow_dmg=900 overkill=0 taken5=player/dot:75571=900,other=250 "
+                         "heal5=0 alive=3"));
+    CHECK_EQ(Fields(FormatDeath({ 77, 1, Boss::Karsh, 1, 1001, Role::Dps, 39698u, BlowKind::Spell, 75851, 1, 0, {}, 0,
+                                  0, 0 }))
                  .at("blow"),
              std::string("spell:75851"));
     // Review M2 on #722: a missing attacker is none, in taken5 as in killer; env is the member itself.
-    CHECK_EQ(Fields(FormatDeath({ 77, 1, Boss::Corla, 1, 1001, Role::Dps, FiledNobody, BlowKind::Dot, 76524, 1, 0, {}, 0,
-                                  0, 0 }))
+    CHECK_EQ(Fields(FormatDeath({ 77, 1, Boss::Corla, 1, 1001, Role::Dps, FiledNobody, BlowKind::Dot, 76524, 1, 0, {},
+                                  0, 0, 0 }))
                  .at("killer"),
              std::string("none"));
 }
@@ -1379,8 +1380,8 @@ DOJO_TEST(BrcRunWritesEachMemberDeathWithItsKillingBlowAndLastFiveSeconds)
     run.PreHit(P1, RomoggGuid, BlowKind::Melee, 0, 33000);
     run.Damaged(P1, RomoggGuid, Id::Romogg, 40000, 37000, 33000);  // the killing blow, 3000 over
     std::vector<std::string> lines = run.MemberDied(P1, Role::Tank, Id::Romogg, 4, 33000);
-    CHECK(lines == std::vector<std::string>{ "dojo_brc_death instance=77 pull=1 boss=romogg at_ms=32000 player=1001 role=t "
-                                             "killer=39665 blow=melee blow_dmg=40000 overkill=3000 "
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_death instance=77 pull=1 boss=romogg at_ms=32000 player=1001 "
+                                             "role=t killer=39665 blow=melee blow_dmg=40000 overkill=3000 "
                                              "taken5=39665/melee=50000,39665/spell:75272=8000,39665/none=2000,"
                                              "50284/dot:75571=500 heal5=5000 alive=4" });
 }
@@ -1433,9 +1434,9 @@ DOJO_TEST(BrcDeathLineFilesHarmWithoutAnAttackerAsEnv)
     run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
     run.Damaged(P1, P1, FiledEnvironment, 6000, 4000, 9000);
     std::vector<std::string> const lines = run.MemberDied(P1, Role::Dps, FiledEnvironment, 3, 9000);
-    CHECK(lines == std::vector<std::string>{ "dojo_brc_death instance=77 pull=1 boss=karsh at_ms=8000 player=1001 role=d killer=env "
-                                             "blow=none blow_dmg=6000 overkill=2000 taken5=env/none=6000 heal5=0 "
-                                             "alive=3" });
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_death instance=77 pull=1 boss=karsh at_ms=8000 player=1001 "
+                                             "role=d killer=env blow=none blow_dmg=6000 overkill=2000 "
+                                             "taken5=env/none=6000 heal5=0 alive=3" });
 }
 
 // The core runs the periodic damage hook for heal ticks too (HandlePeriodicHealAurasTick), and lava or a fall comes from
