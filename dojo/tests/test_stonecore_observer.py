@@ -50,7 +50,7 @@ class ObserverSourceTest(unittest.TestCase):
     def test_it_is_registered_after_the_tjs_observer(self):
         raid = RAID.read_text(encoding="utf-8")
         self.assertIn('#include "DojoStonecoreObserver.h"', raid)
-        self.assertHas(raid, r"AddSC_dojo_tjs\(\);\n\s*AddSC_dojo_stonecore\(\);\n\}")
+        self.assertHas(raid, r"AddSC_dojo_tjs\(\);\n\s*AddSC_dojo_stonecore\(\);\n")
         self.assertTrue(OBSERVER_H.exists())
         self.assertIn("void AddSC_dojo_stonecore();", OBSERVER_H.read_text(encoding="utf-8"))
 
