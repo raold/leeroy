@@ -13,8 +13,10 @@ from unittest.mock import patch
 
 from leeroy_dojo.realm import brc_stim, mysql, sets, stim, tjs, tjs_stim, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
+from leeroy_dojo.realm.stim import core_pin_refusal
 from test_tjs_judge import clean
 from test_tott_stim import RECEIVE_LOOP, RUNTIME, WORLD_SESSION, stage_world, write_core
+from test_tott_stim import held as stim_held
 
 PREP = 77
 LINES = {
@@ -32,6 +34,62 @@ NATIVE = RUNTIME / "DojoTjsStimulus.cpp"
 SLUGS = ("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures")
 WISE_MARI = RUNTIME.parents[2] / "mod-leeroy" / "src" / "Dungeons" / "TempleOfTheJadeSerpent" / "WiseMari.cpp"
 STIM_H = RUNTIME.parent / "Lib" / "DojoTjsStim.h"
+TJS_H = WISE_MARI.parent / "TempleOfTheJadeSerpent.h"
+SPELL_SLUG = "jade-serpent-spells"
+# The spell layer as spellconv.py writes it: spell_dbc rows with their column lists, the other DBC tables' rows
+# positional (#716 review r1 I1). Synthetic ids.
+SPELLS = """START TRANSACTION;
+INSERT INTO `spellradius_dbc` VALUES (9001, 8, 0, 8);
+INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (91001, 'Synthetic one');
+INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (91002, 'Synthetic, two');
+INSERT INTO `creaturedisplayinfo_dbc` VALUES (9002, 1, 0);
+COMMIT;
+"""
+UNIT = "src/server/game/Entities/Unit/Unit.cpp"
+# Unit::NearTeleportTo in the dojo core (020e207d), which the stimulus's NearTo copies for a player (#716 review r1 M5);
+# the pin digests it with its comments gone and its whitespace collapsed, so the lines may wrap here.
+NEAR_TELEPORT = """void Unit::NearTeleportTo(float x, float y, float z, float orientation, bool casting /*= false*/,
+    bool vehicleTeleport /*= false*/, bool withPet /*= false*/, bool removeTransport /*= false*/,
+    bool transportTeleport /*= false*/)
+{
+    DisableSpline();
+    if (IsPlayer())
+        ToPlayer()->TeleportTo(GetMapId(), x, y, z, orientation, TELE_TO_NOT_LEAVE_COMBAT |
+            (removeTransport ? 0 : TELE_TO_NOT_LEAVE_TRANSPORT) | TELE_TO_NOT_UNSUMMON_PET | (casting ? TELE_TO_SPELL : 0) |
+            (vehicleTeleport ? TELE_TO_NOT_LEAVE_VEHICLE : 0) | (withPet ? TELE_TO_WITH_PET : 0) |
+            (transportTeleport ? TELE_TO_TRANSPORT_TELEPORT : 0));
+    else
+    {
+        Position pos = {x, y, z, orientation};
+        SendTeleportPacket(pos);
+        UpdatePosition(x, y, z, orientation, true);
+        UpdateObjectVisibility();
+        GetMotionMaster()->ReinitializeMovement();
+    }
+}
+
+"""
+
+
+def write_tjs_core(root, loop=RECEIVE_LOOP, near=NEAR_TELEPORT):
+    """A core tree with the receive loop and Unit::NearTeleportTo, the two spans the TJS stimulus copies."""
+    write_core(root, loop)
+    path = Path(root) / UNIT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(near + "void Unit::SendTameFailure(uint8 result)\n{\n}\n", encoding="utf-8")
+    return path
+
+
+def stage_tjs_world(layout, triggers=10):
+    """TJS's world content: its two --sql-out files, the creatures one with `triggers` of Wise Mari's Bottom volley
+    triggers (56542) on map 960 and one on another map, which is not counted, and the spell layer."""
+    stage_world(layout, SLUGS)
+    folder = Path(layout.data) / "sql"
+    creatures = folder / f"{SLUGS[1]}.sql"
+    rows = [f"INSERT INTO `creature` (`guid`, `id`, `map`) VALUES ({9100 + n}, 56542, 960);" for n in range(triggers)]
+    rows.append("INSERT INTO `creature` (`guid`, `id`, `map`) VALUES (9200, 56542, 1);")
+    creatures.write_text(creatures.read_text(encoding="utf-8") + "\n".join(rows) + "\n", encoding="utf-8")
+    (folder / f"{SPELL_SLUG}.sql").write_text(SPELLS, encoding="utf-8")
 
 
 class FakeNative:
@@ -72,7 +130,7 @@ class RunTest(unittest.TestCase):
         root = Path(self.temp.name)
         for name in ("build", "data", "logs", "configs/modules", "source"):
             (root / name).mkdir(parents=True)
-        write_core(root / "core")
+        write_tjs_core(root / "core")
         (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
         self.leeroy = root / "configs/modules/mod_leeroy.conf"
         self.leeroy.write_text("Leeroy.Enable = 0\n", encoding="utf-8")
@@ -104,7 +162,7 @@ class RunTest(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, SLUGS)
+        stage_tjs_world(self.layout)
 
     def start(self, layout, log=print):
         self.calls.append(("start",))
@@ -198,17 +256,47 @@ class RunTest(unittest.TestCase):
     def test_refused_before_any_change_when_the_cores_receive_loop_changed(self):
         changed = RECEIVE_LOOP.replace("opHandle->Call(this, *packet);",
                                        "sScriptMgr->OnPacketReceived(this, *packet);\nopHandle->Call(this, *packet);", 1)
-        write_core(Path(self.layout.roots["core"]), changed)
+        write_tjs_core(Path(self.layout.roots["core"]), changed)
         with self.assertRaises(LayoutError) as refused:
             tjs_stim.run(self.layout, log=lambda _: None)
         self.assertIn(WORLD_SESSION, str(refused.exception))
         self.assertEqual(self.native.sent, [])
+
+    def test_refused_before_any_change_when_the_cores_near_teleport_changed(self):
+        """#716 review r1 M5: NearTo is a player's NearTeleportTo with its answer kept; a core whose NearTeleportTo
+        changed refuses the run, so the copy is read again before it can drift."""
+        self.assertIsNone(core_pin_refusal(self.layout.roots["core"], tjs_stim.NEAR_TELEPORT))
+        changed = NEAR_TELEPORT.replace("TELE_TO_NOT_UNSUMMON_PET |", "TELE_TO_NOT_UNSUMMON_PET | TELE_TO_SPELL |", 1)
+        write_tjs_core(Path(self.layout.roots["core"]), near=changed)
+        with self.assertRaises(LayoutError) as refused:
+            tjs_stim.run(self.layout, log=lambda _: None)
+        self.assertIn(UNIT, str(refused.exception))
+        self.assertIn("NearTo", str(refused.exception))
+        self.assertEqual(self.native.sent, [])
+        self.assertNotIn(("start",), self.calls)
 
     def test_each_dungeon_names_the_world_content_its_stimuli_need(self):
         """The install_cata.py --sql-out files the dojo world loads for each dungeon, the sets' own for BRC and ToT."""
         self.assertEqual(tjs_stim.DUNGEON.slugs, SLUGS)
         self.assertEqual(brc_stim.DUNGEON.slugs, sets.BRC.slugs)
         self.assertEqual(tott_stim.DUNGEON.slugs, sets.TOTT.slugs)
+        # TJS's spells are their own layer (#716 review r1 I1); BRC's and ToT's ride in their creatures files.
+        self.assertEqual(tjs_stim.DUNGEON.spell_slugs, (SPELL_SLUG,))
+        self.assertEqual((brc_stim.DUNGEON.spell_slugs, tott_stim.DUNGEON.spell_slugs), ((), ()))
+        # Mari's stand counts on every trigger her Bottom volley fires (#716 review r1 M4); nothing else is counted.
+        (count,) = tjs_stim.DUNGEON.counts
+        self.assertEqual((count.slug, count.table, dict(count.where), count.count),
+                         (SLUGS[1], "creature", {"id": 56542, "map": 960}, tjs_stim.HYDROLANCE_TRIGGERS))
+        self.assertEqual((brc_stim.DUNGEON.counts, tott_stim.DUNGEON.counts), ((), ()))
+
+    def test_the_trigger_count_is_the_runtime_s_and_its_ids_the_script_s(self):
+        """The prepare step checks the overlay's 56542 rows against the count the runtime's stand fails short of."""
+        self.assertEqual(re.findall(r"constexpr uint32 StandTriggers = (\d+);", NATIVE.read_text(encoding="utf-8")),
+                         [str(tjs_stim.HYDROLANCE_TRIGGERS)])
+        header = TJS_H.read_text(encoding="utf-8")
+        (count,) = tjs_stim.DUNGEON.counts
+        self.assertEqual(re.findall(r"NPC_HYDROLANCE_TRIGGER = (\d+),", header), [str(dict(count.where)["id"])])
+        self.assertEqual(re.findall(r"inline constexpr uint32 MapId = (\d+);", header), [str(dict(count.where)["map"])])
 
     def test_refused_at_prepare_when_the_world_content_is_not_loaded(self):
         """A dojo world without the dungeon's rows is refused before the fixture, a boot or any stimulus, never failed
@@ -224,10 +312,38 @@ class RunTest(unittest.TestCase):
         def not_sql_out():
             (folder / f"{SLUGS[0]}.sql").write_text("INSERT INTO `creature` VALUES (1);\n", encoding="utf-8")
 
-        for case, words in ((no_file, (SLUGS[1], "--sql-out")), (no_rows, ("guids 2", "sql-load")),
-                            (not_sql_out, (f"{SLUGS[0]}.sql", "line 1"))):
+        def no_spell_file():
+            (folder / f"{SPELL_SLUG}.sql").unlink()
+
+        def no_spells():  # every row but the spell layer's
+            mysql.Client.return_value.query.side_effect = (
+                lambda sql, *a, **k: [["0"]] if "`spell_dbc`" in sql else stim_held(sql))
+
+        def bad_spell_row():
+            (folder / f"{SPELL_SLUG}.sql").write_text(
+                SPELLS.replace("COMMIT;", "INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (91003);\nCOMMIT;"),
+                encoding="utf-8")
+
+        def no_spell_rows():
+            (folder / f"{SPELL_SLUG}.sql").write_text("INSERT INTO `spellradius_dbc` VALUES (9001, 8, 0, 8);\n",
+                                                      encoding="utf-8")
+
+        def short_triggers():
+            stage_tjs_world(self.layout, triggers=9)
+
+        def long_triggers():
+            stage_tjs_world(self.layout, triggers=11)
+
+        for case, words in ((no_file, (SLUGS[1], "--sql-out")), (no_rows, ("guids 13", "sql-load")),
+                            (not_sql_out, (f"{SLUGS[0]}.sql", "line 1")),
+                            (no_spell_file, (SPELL_SLUG, "spell layer")),
+                            (no_spells, ("spell layer", SPELL_SLUG, "spells 2", "sql-load")),
+                            (bad_spell_row, (f"{SPELL_SLUG}.sql", "line 6")),
+                            (no_spell_rows, (f"{SPELL_SLUG}.sql", "no spell_dbc rows")),
+                            (short_triggers, (f"{SLUGS[1]}.sql", "holds 9 creature rows", "not the 10", "StandTriggers")),
+                            (long_triggers, (f"{SLUGS[1]}.sql", "holds 11 creature rows", "not the 10"))):
             with self.subTest(case=case.__name__):
-                stage_world(self.layout, SLUGS)
+                stage_tjs_world(self.layout)
                 self.calls.clear()
                 case()
                 with self.assertRaises(LayoutError) as refused:
@@ -283,8 +399,8 @@ class NativeStimulusTest(unittest.TestCase):
         return NATIVE.read_text(encoding="utf-8")
 
     def method(self, name):
-        found = re.search(rf"^    (?:void|bool|std::string|std::optional<S::Point>) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$",
-                          self.native(), re.M | re.S)
+        found = re.search(rf"^    (?:static )?(?:void|bool|std::string|std::optional<S::Point>|S::Arrival) {name}\([^)]*\)"
+                          rf"\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
         self.assertIsNotNone(found, f"one {name} in DojoTjsStimulus.cpp")
         return found.group(1)
 
@@ -373,12 +489,58 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertIn("Stand(player, mari)", mari)
         stand = self.method("Stand")
         self.assertIn("GetCreatureListWithEntryInGrid(found, L::NPC_HYDROLANCE_TRIGGER, S::BottomReach)", stand)
-        for word in ("L::NPC_HYDROLANCE_TRIGGER", "S::BottomReach", "S::SideSpots", "P::MariReach", "S::MariStand(",
-                     "P::HydroFacing(uint32(P::HydroPhase::Bottom))", "P::HydroFacing(uint32(P::HydroPhase::Left))",
-                     "P::HydroFacing(uint32(P::HydroPhase::Right))", 'facts["stand_offset"]', 'facts["stand_distance"]',
-                     'facts["stand_clear"]', 'Fail("no_clear_stand")', "NearTeleportTo("):
+        for word in ("L::NPC_HYDROLANCE_TRIGGER", "S::BottomReach", "S::SideSpots", "v.reach = P::MariReach;",
+                     "S::MariStand(", "P::HydroFacing(uint32(P::HydroPhase::Bottom))",
+                     "P::HydroFacing(uint32(P::HydroPhase::Left))", "P::HydroFacing(uint32(P::HydroPhase::Right))",
+                     'Fail("no_clear_stand")', "Send(player, stand->at,"):
             self.assertIn(word, stand)
-        self.assertLess(stand.index('Fail("no_clear_stand")'), stand.index("NearTeleportTo("))
+        self.assertLess(stand.index('Fail("no_clear_stand")'), stand.index("Send(player, stand->at,"))
+        self.assertNotIn("NearTeleportTo(", stand)
+
+    def test_mari_s_stand_sees_every_trigger_and_is_reached_before_its_facts(self):
+        """#716 review r1 M4, M5: her triggers' grids loaded before the search, a short count failed before the stand;
+        a refused teleport and one never reached fail by name, and the stand_* facts come only once it is reached."""
+        stand = self.method("Stand")
+        self.assertIn("mari->GetMap()->LoadGridsInRange(*mari, S::BottomReach);", stand)
+        self.assertLess(stand.index("LoadGridsInRange("), stand.index("GetCreatureListWithEntryInGrid("))
+        self.assertIn("if (triggers < StandTriggers)", stand)
+        self.assertLess(stand.index('Fail("stand_triggers_short")'), stand.index("S::MariStand("))
+        self.assertLess(stand.index("Send(player, stand->at,"), stand.index('Fail("stand_teleport_refused")'))
+        facts = ("stand_offset", "stand_distance", "stand_clear", "stand_z", "stand_dz")
+        for fact in facts:
+            self.assertNotIn(f'facts["{fact}"]', stand)
+        arrived = self.method("StandArrived")
+        for fact in facts + ("stand_triggers",):
+            self.assertIn(f'facts["{fact}"]', arrived)
+        self.assertIn("standSent->at.z - mari->GetPositionZ()", arrived)
+        mari = self.method("Mari")
+        for word in ("Arrival(player)", 'Fail("stand_not_reached")', "StandArrived(mari)"):
+            self.assertIn(word, mari)
+            self.assertLess(mari.index(word), mari.index("Pulled("))
+        start = self.method("Start")
+        for word in ("sentTo.reset()", "standSent.reset()"):
+            self.assertIn(word, start)
+
+    def test_near_to_is_near_teleport_to_with_its_answer_kept(self):
+        """#716 review r1 M5: a player's NearTeleportTo is DisableSpline and TeleportTo on its own map, whose answer it
+        drops; NearTo makes the same call with the core's own options (the pinned span's, its flags at their
+        defaults) and keeps the answer, and Send keeps the target for Arrival."""
+        near = " ".join(self.method("NearTo").split())
+        self.assertIn("player->DisableSpline();", near)
+        self.assertIn("return player->TeleportTo(player->GetMapId(), x, y, z, orientation,", near)
+        ours = set(re.search(r"orientation, ([^;]*)\);", near).group(1).split(" | "))
+        core = " ".join(NEAR_TELEPORT.split())
+        call = re.search(r"ToPlayer\(\)->TeleportTo\(GetMapId\(\), x, y, z, orientation, (.*?)\);", core).group(1)
+        terms = re.findall(r"\((\w+) \? (\w+) : (\w+)\)|(TELE_TO_\w+)", call)
+        defaults = {bare or other for _, _, other, bare in terms} - {"0"}  # every flag argument false
+        self.assertEqual(ours, defaults)
+        self.assertEqual(defaults, {"TELE_TO_NOT_LEAVE_COMBAT", "TELE_TO_NOT_LEAVE_TRANSPORT", "TELE_TO_NOT_UNSUMMON_PET"})
+        send = self.method("Send")
+        for word in ("NearTo(player, at.x, at.y, at.z, orientation)", "sentTo = at;", "sentMs = elapsed;"):
+            self.assertIn(word, send)
+        arrival = self.method("Arrival")
+        self.assertIn("S::ArrivalOf(*sentTo,", arrival)
+        self.assertIn("sentTo.reset();", arrival)
         landing = self.method("Landing")
         for word in ("GetHeight(", "INVALID_HEIGHT", "IsWithinLOS("):
             self.assertIn(word, landing)
@@ -387,6 +549,12 @@ class NativeStimulusTest(unittest.TestCase):
         """stim-fix A: once Pulled read true, losing it is fixture_died or mari_wiped, at once."""
         mari = self.method("Mari")
         self.assertIn("S::MariLoss(mariPulled, player->IsAlive())", mari)
+        # #716 review r1 M3: a dead fixture once her pull was seen is fixture_died, before anything else is read.
+        dead = "if (mariPulled && !player->IsAlive())"
+        self.assertIn(dead, mari)
+        self.assertIn("Fail(S::MariLoss(true, false));", mari)
+        for later in ("player->SetFullHealth();", "Pulled("):
+            self.assertLess(mari.index(dead), mari.index(later))
         self.assertIn("mariPulled || phaseMs >= EngageWaitMs", mari)
         self.assertLess(mari.index("S::MariLoss("), mari.index("mariPulled = true;"))
         self.assertNotIn('"mari_no_pull"', self.native())
@@ -400,13 +568,28 @@ class NativeStimulusTest(unittest.TestCase):
         swing = self.method("Swing")
         self.assertNotIn("Beside(", swing)
         self.assertIn("Melee(player, strife)", swing)
-        self.assertIn("S::MeleeFailure(placements)", swing)
-        self.assertLess(swing.index("S::MeleeFailure(placements)"), swing.index("player->AttackerStateUpdate("))
+        for word in ("S::MeleeFailure(placements, true)", "S::MeleeFailure(placements, false)"):
+            self.assertIn(word, swing)
+            self.assertLess(swing.index(word), swing.index("player->AttackerStateUpdate("))
         self.assertIn("placements = 0;", swing)
-        melee = self.method("Melee")
-        for word in ("S::MeleeNear(foe->GetCombatReach())", "S::MeleeAngle(foe->GetOrientation(), placements++)",
-                     "GetNearPoint(player,", "NearTeleportTo("):
-            self.assertIn(word, melee)
+        # #716 review r1 M5: a placement is read once it is reached, and one never reached costs its placement.
+        self.assertLess(swing.index("Arrival(player)"), swing.index("IsWithinMeleeRange("))
+        self.assertLess(swing.index("Arrival(player)"), swing.index("S::MeleeFailure(placements, false)"))
+        # #716 review r1 M1, M7: no searcher size (GetNearPoint would add it to the distance), both reaches live.
+        melee = " ".join(self.method("Melee").split())
+        self.assertIn("foe->GetNearPoint(player, x, y, z, 0.0f, S::MeleeNear(player->GetCombatReach(), "
+                      "foe->GetCombatReach()), S::MeleeAngle(foe->GetOrientation(), placements++));", melee)
+        self.assertIn("if (!Send(player, S::Point{ x, y, z }, foe->GetAngle(x, y) + Pi))", melee)
+        self.assertIn('Fail("melee_teleport_refused")', melee)
+        self.assertNotIn("NearTeleportTo(", melee)
+
+    def test_only_mari_s_reach_is_a_constant_and_it_is_the_script_s(self):
+        """#716 review r1 M7: the fixture's reach is read live; Mari's is P::MariReach, which her script holds her at."""
+        self.assertNotIn("FixtureReach", STIM_H.read_text(encoding="utf-8"))
+        self.assertNotIn("FixtureReach", self.native())
+        wise = WISE_MARI.read_text(encoding="utf-8")
+        for field in ("UNIT_FIELD_BOUNDINGRADIUS", "UNIT_FIELD_COMBATREACH"):
+            self.assertIn(f"me->SetFloatValue({field}, MariReach);", wise)
 
     def test_liu_s_phase_3_leads_each_run_by_the_lib(self):
         """stim-fix C: the Sha's quick kill goes on through her beaten blow, as s7 b does, not to Liu's own kill."""

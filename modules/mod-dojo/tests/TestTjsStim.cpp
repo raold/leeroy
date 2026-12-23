@@ -25,6 +25,24 @@ constexpr float Degree = 3.14159265f / 180.0f;
 
 Point At(float angle, float yards) { return Point{ yards * std::cos(angle), yards * std::sin(angle), 0.0f }; }
 
+// A point, and a scene of Mari's room, turned about her (at the origin) by `angle`: every trigger, side spot and pulse
+// facing with it.
+Point Turn(Point p, float angle)
+{
+    return Point{ p.x * std::cos(angle) - p.y * std::sin(angle), p.x * std::sin(angle) + p.y * std::cos(angle), p.z };
+}
+
+Volleys Turned(Volleys v, float angle)
+{
+    for (Point& p : v.triggers)
+        p = Turn(p, angle);
+    for (Point& p : v.sideSpots)
+        p = Turn(p, angle);
+    for (float& facing : v.facings)
+        facing += angle;
+    return v;
+}
+
 bool Near(float a, float b) { return std::fabs(a - b) < 0.01f; }
 
 // Every candidate lands where it stands.
@@ -348,6 +366,78 @@ DOJO_TEST(TjsStimMariStandNeedsATrigger)
     CHECK(MariStand(v, 0.0f, Flat).has_value());
 }
 
+DOJO_TEST(TjsStimMariStandTurnsWithHerFacing)
+{
+    // #716 review r1 M2: her spawn faces 1.239 rad. The candidates are offsets from her facing and the zones stand
+    // where the world has them, so the room turned with her gives the same stand, turned. Read from facing 0, the
+    // turned room gives another (offset 135), which is what dropping her facing from the candidates would do.
+    constexpr float Facing = 1.239f;
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { 0.0f, 132.0f * Degree, -130.0f * Degree };
+    Point const plus15 = At(15.0f * Degree, 22.0f);
+    v.triggers = { Point{ plus15.x, plus15.y - 12.5f, 0.0f } };
+    v.sideSpots = { At(150.0f * Degree, 18.0f) };
+    std::optional<Stand> const base = MariStand(v, 0.0f, Flat);
+    std::optional<Stand> const turned = MariStand(Turned(v, Facing), Facing, Flat);
+    CHECK(base.has_value() && turned.has_value());
+    if (!base || !turned)
+        return;
+    CHECK_EQ(base->offsetDegrees, 60);
+    CHECK_EQ(turned->offsetDegrees, base->offsetDegrees);
+    CHECK(Near(turned->distance, base->distance));
+    CHECK(Near(turned->clear, base->clear));
+    Point const at = Turn(base->at, Facing);
+    CHECK(Near(turned->at.x, at.x) && Near(turned->at.y, at.y));
+    std::optional<Stand> const unfaced = MariStand(Turned(v, Facing), 0.0f, Flat);
+    CHECK(unfaced.has_value() && unfaced->offsetDegrees == 135);
+}
+
+DOJO_TEST(TjsStimMariStandReadsEachVolleysFacingAsTheWorldsAngle)
+{
+    // #716 review r1 M2: WiseMari turns her to HydroFacing(phase) before each pulse, an angle of the world, not one from
+    // her spawn facing. A pulse line 90 degrees off her facing of 1.239 keeps its place: the stand (straight behind
+    // her) clears it. Read as relative to her facing, the line would move and the stand with it (offset 60).
+    constexpr float Facing = 1.239f;
+    float const pulse = Facing + 90.0f * Degree;
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { pulse };
+    v.triggers = { At(pulse + 205.0f * Degree, 15.0f) };
+    std::optional<Stand> const stand = MariStand(v, Facing, Flat);
+    CHECK(stand.has_value());
+    if (!stand)
+        return;
+    CHECK_EQ(stand->offsetDegrees, 180);
+    for (uint32_t tick = 0; tick < PulseTicks; ++tick)
+    {
+        Point const spot = At(pulse, 16.5f + PulseStep * float(tick));
+        CHECK_MSG(std::hypot(stand->at.x - spot.x, stand->at.y - spot.y) >= PulseRadius + StandMargin,
+                  std::to_string(tick));
+    }
+    Volleys relative = v;
+    relative.facings = { pulse + Facing };
+    std::optional<Stand> const moved = MariStand(relative, Facing, Flat);
+    CHECK(moved.has_value() && moved->offsetDegrees == 60);
+}
+
+DOJO_TEST(TjsStimArrivalIsSeenOnALaterTick)
+{
+    // #716 review r1 M5: a near teleport is accepted at once and done when it is acknowledged. The fixture has arrived
+    // once a later tick finds it within ArriveYards (2D) of where it was sent; by ArriveWaitMs, it never came.
+    static_assert(ArriveYards == 1.0f && ArriveWaitMs == 5000, "a yard, five seconds");
+    Point const target{ 10.0f, 20.0f, 5.0f };
+    Point const there{ 10.0f, 21.0f, 9.0f };  // 1 yd off, flat: z is not read
+    Point const off{ 10.0f, 21.01f, 5.0f };
+    CHECK(ArrivalOf(target, target, 1000, 1000) == Arrival::Waiting);  // the tick that sent it is never the arrival
+    CHECK(ArrivalOf(target, there, 1000, 1001) == Arrival::Arrived);
+    CHECK(ArrivalOf(target, off, 1000, 1001) == Arrival::Waiting);
+    CHECK(ArrivalOf(target, off, 1000, 5999) == Arrival::Waiting);
+    CHECK(ArrivalOf(target, there, 1000, 6000) == Arrival::Arrived);
+    CHECK(ArrivalOf(target, off, 1000, 6000) == Arrival::NotReached);
+    CHECK(ArrivalOf(target, there, 1000, 6001) == Arrival::NotReached);  // seen there only after the wait
+}
+
 DOJO_TEST(TjsStimMariLossIsNamedByWhatHappened)
 {
     // Once her pull was seen, losing it is the fixture's death or her wipe; only before it is it mari_no_pull.
@@ -360,27 +450,36 @@ DOJO_TEST(TjsStimMariLossIsNamedByWhatHappened)
 DOJO_TEST(TjsStimTrialMeleeLandsInsideTheCoresRange)
 {
     // stim-fix B: Unit::GetMeleeRange, both standing: max(the two combat reaches + 4/3, NOMINAL_MELEE_RANGE 5). The
-    // fixture lands MeleeInside short of it: GetNearPoint adds the foe's reach to what it is given.
-    static_assert(FixtureReach == 1.5f && MeleeInside == 1.0f && MeleeTries == 3, "a player's reach, a yard in");
-    for (float reach : { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 2.17f, 2.5f, 3.0f, 4.0f, 5.0f, 8.0f, 16.5f, 30.0f })
-    {
-        std::string const at = std::to_string(reach);
-        float const core = std::max(FixtureReach + reach + 4.0f / 3.0f, 5.0f);
-        CHECK_MSG(Near(MeleeRange(reach), core), at);
-        CHECK_MSG(MeleeNear(reach) > 0.0f, at);
-        CHECK_MSG(Near(reach + MeleeNear(reach), core - MeleeInside), at);
-        CHECK_MSG(reach + MeleeNear(reach) < MeleeRange(reach), at);
-        // Beside's landing (the foe's reach, the fixture's 1.5 and NearYards' 4) is never inside it.
-        CHECK_MSG(reach + 1.5f + 4.0f >= MeleeRange(reach), at);
-    }
-    // A placement left out of range is made again from the next angle round the foe, up to three in all.
+    // fixture lands MeleeInside short of it: GetNearPoint adds the foe's reach to what it is given. Both reaches are
+    // read live (#716 review r1 M7): a player's is scale x 1.5, so a scaled fixture moves the edge.
+    static_assert(MeleeInside == 1.0f && MeleeTries == 3, "a yard in, three placements");
+    for (float fixture : { 1.5f, 1.65f, 3.0f })
+        for (float reach : { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 2.17f, 2.5f, 3.0f, 4.0f, 5.0f, 8.0f, 16.5f, 30.0f })
+        {
+            std::string const at = std::to_string(fixture) + " " + std::to_string(reach);
+            float const core = std::max(fixture + reach + 4.0f / 3.0f, 5.0f);
+            CHECK_MSG(Near(MeleeRange(fixture, reach), core), at);
+            CHECK_MSG(MeleeNear(fixture, reach) > 0.0f, at);
+            CHECK_MSG(Near(reach + MeleeNear(fixture, reach), core - MeleeInside), at);
+            CHECK_MSG(reach + MeleeNear(fixture, reach) < MeleeRange(fixture, reach), at);
+            // Beside's landing (the foe's reach, the fixture's own and NearYards' 4) is never inside it.
+            CHECK_MSG(reach + fixture + 4.0f >= MeleeRange(fixture, reach), at);
+        }
+    // Above the 5 yd floor the fixture's own reach moves the landing: a fixed 1.5 would stand a scaled one short.
+    // On the floor it changes nothing.
+    CHECK(Near(MeleeNear(3.0f, 4.0f) - MeleeNear(1.5f, 4.0f), 1.5f));
+    CHECK(Near(MeleeNear(3.0f, 0.0f), MeleeNear(1.5f, 0.0f)));
+    // A placement left out of range, or never reached (#716 review r1 M5), is made again from the next angle round the
+    // foe, up to three in all; the last one names which.
     CHECK(Near(MeleeAngle(1.0f, 0), 1.0f));
     CHECK(!Near(MeleeAngle(1.0f, 1), MeleeAngle(1.0f, 0)) && !Near(MeleeAngle(1.0f, 2), MeleeAngle(1.0f, 1)));
     CHECK(!Near(MeleeAngle(1.0f, 2), MeleeAngle(1.0f, 0)));
     for (uint32_t placements : { 0u, 1u, 2u })
-        CHECK(MeleeFailure(placements).empty());
-    CHECK_EQ(std::string(MeleeFailure(3)), std::string("strife_out_of_reach"));
-    CHECK_EQ(std::string(MeleeFailure(4)), std::string("strife_out_of_reach"));
+        CHECK(MeleeFailure(placements, true).empty() && MeleeFailure(placements, false).empty());
+    CHECK_EQ(std::string(MeleeFailure(3, true)), std::string("strife_out_of_reach"));
+    CHECK_EQ(std::string(MeleeFailure(4, true)), std::string("strife_out_of_reach"));
+    CHECK_EQ(std::string(MeleeFailure(3, false)), std::string("melee_not_reached"));
+    CHECK_EQ(std::string(MeleeFailure(4, false)), std::string("melee_not_reached"));
 }
 
 DOJO_TEST(TjsStimLiuPhase3LeadsEachRunItsOwnWay)
