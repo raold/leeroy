@@ -1,0 +1,56 @@
+From ee90de41df530c44cf4185388e57cf943ca07f16 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 09:06:04 -0500
+Subject: [PATCH] Tell a training observer when a bot's Skullcracker escape has
+ no checked path
+
+A free bot in The Skullcracker's reach whose escape search (playerbots
+0100) found no path the navmesh checks runs the old step-out instead,
+and so does one never searched in the cast. Its Skullcracker plan is
+now heard as NoPath or Unsearched rather than Go, so the observer's
+skull_hit line can tell the three apart; one within a yard of its spot
+(Stay) is still heard as Go. The answer the trigger returns is
+unchanged.
+---
+ src/Ai/Dungeon/BRC/BRCPlanHook.h   | 4 +++-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 9 ++++++++-
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCPlanHook.h b/src/Ai/Dungeon/BRC/BRCPlanHook.h
+index 79f2b78a..7cc74c07 100644
+--- a/src/Ai/Dungeon/BRC/BRCPlanHook.h
++++ b/src/Ai/Dungeon/BRC/BRCPlanHook.h
+@@ -23,7 +23,9 @@ enum class Kind : uint8_t
+     Beam,
+     Karsh,
+     Chain,  // Go: a damage dealer has a Chains of Woe to attack
+-    Skull   // Go: in The Skullcracker's danger and free to run; Stuck: in it and rooted
++    Skull   // Go: in The Skullcracker's danger and free to run (within a yard of its escape included); NoPath: the same,
++            // its escape searched with no checked way out; Unsearched: the same, never searched in this cast; Stuck: in
++            // it and rooted
+ };
+ 
+ // Called outside the tracker's lock, on whichever map thread updated the bot.
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 23cbdaa4..6fe13b51 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -432,7 +432,14 @@ bool BrcSkullcrackerTrigger::IsActive()
+                              bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
+         BrcRules::MovePlan plan = BrcRules::MovePlan::Stay;
+         if (inReach && danger)
+-            plan = BrcRules::MovePlan::Go;
++        {
++            // 0007: the escape playerbots 0100 has for this cast. NoPath (searched, no checked way out) and Unsearched
++            // (never searched in this cast) run the old step-out; Stay, within a yard of its spot, is a runner already
++            // there and is heard as Go.
++            Position to;
++            BrcRules::MovePlan const escape = BrcSkullcrackerEscape(bot, romogg, to);
++            plan = escape == BrcRules::MovePlan::Stay ? BrcRules::MovePlan::Go : escape;
++        }
+         else if (inReach)
+             plan = BrcRules::MovePlan::Stuck;  // in it and rooted
+         Noted(bot, BrcPlanHook::Kind::Skull, plan);
+-- 
+2.56.0.windows.2
+
