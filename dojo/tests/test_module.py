@@ -360,7 +360,7 @@ class PlayerbotsSeriesTest(unittest.TestCase):
                 "0003-feat-test-raid-and-dps-benchmark-scenarios.patch": "#2596"}
     # The external-controller seam (0001), and, deliberately, 0005's Blackrock Caverns plan seam: a training-only
     # observer hook for bots' beam and Karsh plans (0006 adds Rom'ogg's chain and Skullcracker plans, 0007 the
-    # Skullcracker's NoPath), inert without an observer, in the dojo series only. Nothing else.
+    # Skullcracker's NoPath and Unsearched), inert without an observer, in the dojo series only. Nothing else.
     SEAM = {"src/Bot/PlayerbotAI.cpp", "src/Bot/PlayerbotAI.h",
             "src/Ai/Dungeon/BRC/BRCPlanHook.h", "src/Ai/Dungeon/BRC/BRCTriggers.cpp"}
 

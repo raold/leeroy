@@ -1470,9 +1470,10 @@ bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in
 `run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`. Round 2's `in_danger`, `run_bots` and
 `stuck_bots` count bots out to 17 yd where round 1's counted to 16 (PM ruling 2026-12-23, registered before its runs).
 Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
-`Playerbots.log`. Its `ms=` is read before any live release: from round 2's lines, the 99th percentile per search must
-be 10 ms or less and each cast's total for its instance 30 ms or less. Past either, a cap on path calls per cast goes in
-first (a release check, not a gate bar).
+`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`. Its `ms=` is read before any live
+release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's total (the lines
+sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in first (a release
+check, not a gate bar).
 
 What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
 

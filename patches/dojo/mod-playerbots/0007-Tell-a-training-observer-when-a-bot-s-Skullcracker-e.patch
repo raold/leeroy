@@ -1,4 +1,4 @@
-From 6738191009d3275079afbe5167e0d537276bc92d Mon Sep 17 00:00:00 2001
+From ee90de41df530c44cf4185388e57cf943ca07f16 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 09:06:04 -0500
 Subject: [PATCH] Tell a training observer when a bot's Skullcracker escape has
@@ -32,7 +32,7 @@ index 79f2b78a..7cc74c07 100644
  
  // Called outside the tracker's lock, on whichever map thread updated the bot.
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 653e6c2e..22639f2b 100644
+index 23cbdaa4..6fe13b51 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -432,7 +432,14 @@ bool BrcSkullcrackerTrigger::IsActive()

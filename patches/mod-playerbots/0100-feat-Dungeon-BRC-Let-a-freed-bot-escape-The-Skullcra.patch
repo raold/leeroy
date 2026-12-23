@@ -1,14 +1,14 @@
-From 3c47bb5db219e6c68c0c285947f79db5d18cbf86 Mon Sep 17 00:00:00 2001
+From 7ecab019dca90a7502e224a65c06c2e5bf1a3240 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 09:05:38 -0500
+Date: Wed, 23 Dec 2026 09:55:45 -0500
 Subject: [PATCH] feat(Dungeon/BRC): Let a freed bot escape The Skullcracker
  along a checked path
 
 Rom'ogg's The Skullcracker lands on whoever is within 12 yd when it ends. A free bot within 16 yd stepped straight away from him, and that step could end against a wall or a ledge, or wait behind an earlier move. This patch changes only The Skullcracker on map 645; every other answer stays the stock one.
 
-The zone reaches 17 yd now, so a bot standing on 16.x still goes, and 0098's ranged damage dealer counts as clear of the blast only from 17 yd. A free bot within it goes at once to the nearest spot it can walk to on rings of 17, 19 and 21 yd around Rom'ogg, every 22.5 degrees. Candidates are tried nearest the bot first, each on a path of its own: the generator is cleared before each, since it would splice a new path onto the last one's corridor. A candidate counts only if the navmesh gives a whole path, the path ends within 1 yd of it, no point of the path is in lava or slime (the bots' own navmesh filter already keeps them off both), and it is on the bot's level: its floor, read from 4 yd above the bot, lies within 4 yd of the bot's height, and the path ends within 2 yd of that floor. The search stops after 8 valid paths, or once all 48 are tried, and the shortest valid path wins.
+The zone reaches 17 yd now, so a bot standing on 16.x still goes, and 0098's ranged damage dealer counts as clear of the blast only from 17 yd. A free bot within it goes at once to the nearest spot it can walk to on rings of 17, 19 and 21 yd around Rom'ogg, every 22.5 degrees. Candidates are tried nearest the bot first, each on a path of its own: the generator is cleared before each, since it would splice a new path onto the last one's corridor. A candidate counts only if the navmesh gives a whole path, the path ends within 1 yd of it, no point of the path is in lava or slime (the bots' own navmesh filter already keeps them off both), and it is on the bot's level: its floor, read through the map from 4 yd above the bot, lies within 4 yd of the bot's height, and the path ends within 2 yd of that floor. A path the generator refuses (no floor found) counts as none. The search stops after 8 valid paths, or once all 48 are tried, and the shortest valid path wins.
 
-Each bot's escape is searched once per cast, never per tick, and kept for the cast. The search runs as the cast starts, for every free bot already within reach, from a spell listener on the cast's prepare. It also runs as a bot's root drops while the cast comes, from a unit listener on the root aura's removal. A bot that will move has its current cast or channel cut, heals included, since the engine does not run while a cast is being cast: at once as the cast starts, where the listener runs on the bot's own map thread outside any aura code, and through its AI after a root drops. Neither acts for a bot leaving the world, teleporting, logging out or on another map. Each search logs its bot, cast, tries, valid paths and time (brc_escape_search, ids and milliseconds only).
+Each bot's escape is searched once per cast, never per tick, and kept for the cast. The search runs as the cast starts, for every free bot already within reach, from a spell listener on the cast's prepare. It also runs as a bot's root drops while the cast comes, from a unit listener on the root aura's removal. A bot that will move has its current cast or channel cut, heals included, since the engine does not run while a cast is being cast: at once as the cast starts, where the listener runs on the bot's own map thread outside any aura code, and through its AI after a root drops. Neither acts for a bot leaving the world, teleporting, logging out or on another map. Each search logs its instance, bot, cast, tries, valid paths and time (brc_escape_search, ids and milliseconds only).
 
 The escape's action rises above every action any strategy registers, and its move is a forced one, so no earlier move's wait holds it back. With no checked way out, or none searched in this cast, the old step-out runs, now to 18 yd; the plan tells the two apart (NoPath, Unsearched). The pure rules live in BRCRules.h: the candidates, the choice, the level, and the cache that counts each Rom'ogg's casts by instance and guid.
 ---
@@ -16,9 +16,9 @@ The escape's action rises above every action any strategy registers, and its mov
  src/Ai/Dungeon/BRC/BRCRules.h      | 167 ++++++++++++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCScripts.cpp  |  48 ++++++++-
  src/Ai/Dungeon/BRC/BRCStrategy.cpp |   4 +-
- src/Ai/Dungeon/BRC/BRCTriggers.cpp | 125 ++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 129 +++++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCTriggers.h   |  12 +++
- 6 files changed, 366 insertions(+), 7 deletions(-)
+ 6 files changed, 370 insertions(+), 7 deletions(-)
 
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
 index 4bd43de0..bd5e16c1 100644
@@ -339,7 +339,7 @@ index 66441016..77a75c76 100644
      triggers.push_back(
          new TriggerNode("brc chains of woe", { NextAction("brc attack chains of woe", ACTION_RAID + 2) }));
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 6ddcc2d2..e4a4c506 100644
+index 6ddcc2d2..fdb52e5a 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -7,6 +7,7 @@
@@ -367,7 +367,7 @@ index 6ddcc2d2..e4a4c506 100644
  float const ZEALOT_RANGE = 60.0f;
  float const STALKER_RANGE = 100.0f;     // as mod-leeroy's Corla picks a beam's source
  float const BEAM_HALF_WIDTH = 1.5f;     // as mod-leeroy's Corla: Leeroy::Brc::BeamHalfWidth
-@@ -433,3 +435,124 @@ bool BrcChainRangedTrigger::IsActive()
+@@ -433,3 +435,128 @@ bool BrcChainRangedTrigger::IsActive()
      Unit* chain = BrcChainToShoot(bot);
      return chain && AI_VALUE(Unit*, "current target") == chain;
  }
@@ -393,13 +393,17 @@ index 6ddcc2d2..e4a4c506 100644
 +}
 +
 +// The bot's way to a candidate on the floor there, as the navmesh gives it. The floor is read from a climb above the
-+// bot (UpdateAllowedPositionZ only clamps, so it misses a floor up a ramp). The generator is cleared first: it keeps
-+// its last corridor and would splice this path onto the last candidate's.
++// bot (UpdateAllowedPositionZ only clamps, so it misses a floor up a ramp), through the map itself: the bot's
++// GetMapHeight would look from its own height above that. The generator is cleared first: it keeps its last corridor
++// and would splice this path onto the last candidate's. A path it refuses (no floor found) is none: its Clear keeps the
++// last path's type and end.
 +BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)
 +{
-+    float const floor = bot->GetMapHeight(spot.x, spot.y, bot->GetPositionZ() + BrcRules::ESCAPE_CLIMB);
++    float const floor =
++        bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, bot->GetPositionZ() + BrcRules::ESCAPE_CLIMB);
 +    path.Clear();
-+    path.CalculatePath(spot.x, spot.y, floor);
++    if (!path.CalculatePath(spot.x, spot.y, floor))
++        return BrcRules::EscapePath{ false, spot, false, 0.0f, false, floor };
 +    uint32 const type = path.GetPathType();
 +    uint32 const broken =
 +        PATHFIND_INCOMPLETE | PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_SHORT | PATHFIND_NOT_USING_PATH;
@@ -433,8 +437,8 @@ index 6ddcc2d2..e4a4c506 100644
 +        escape.z = choice.floor;
 +    }
 +    double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-+    LOG_INFO("playerbots", "brc_escape_search bot={} cast={} tried={} valid={} ms={:.2f}", bot->GetGUID().GetCounter(),
-+             cast, choice.tried, choice.valid, ms);
++    LOG_INFO("playerbots", "brc_escape_search instance={} bot={} cast={} tried={} valid={} ms={:.2f}",
++             romogg->GetInstanceId(), bot->GetGUID().GetCounter(), cast, choice.tried, choice.valid, ms);
 +    return escape;
 +}
 +}  // namespace
