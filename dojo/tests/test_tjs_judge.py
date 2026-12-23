@@ -358,20 +358,21 @@ KILL_MS = {"mari": 150000, "lorewalker": 100000, "liu": 120000, "sha": 150000}
 MARI_MECH = dict(done_mask=15, waters=4, burst=1, bubble_dmg=0, phase1_ms=60000, hydro_volleys=3, hydro_rearms=0,
                  hydro_pairs=4, hydro_members_max=2, wash_seen=5, wash_ticks=12, wash_hits_max=2)
 SUNS_MECH = dict(variant="suns", suns_dead=5, zao_corrupted=1, intensity_max_59051=0, intensity_max_59726=0,
-                 ultimate_casts=0, suns_selectable=5, sun_ms_max=20000, shas_released=2, sha_ms_max=8000,
-                 shas_melee_hit=2, lore_holder=58826, first_loot_empty=0)
+                 ultimate_casts=0, suns_selectable=5, sun_ms_max=20000, shas_released=5, sha_ms_max=8000,
+                 shas_melee_hit=5, lore_holder=58826, first_loot_empty=0)
 TRIAL_MECH = dict(variant="trial", suns_dead=0, zao_corrupted=0, intensity_max_59051=4, intensity_max_59726=3,
                   ultimate_casts=0, suns_selectable=0, sun_ms_max=0, shas_released=0, sha_ms_max=0, shas_melee_hit=0,
                   lore_holder=59726, first_loot_empty=1)
 REST_MECH = dict(essence_pct="68.50", yulon_pct="28.00", jade_fire_puddles=4, jade_fire_streak_s_max=1,
                  bounds_casts=2, bounds_by_figments=2, bounds_expired=0, gathering_doubt_seen=3, release_heals=0,
                  touch_dispels=2, door_mari_wrong=0, twin_opened=1, twin_after_ms=1000, exits_opened=1,
-                 exits_after_ms=1000, door_sha_wrong=0, kill17_ms=900000, liu_summoned=1, liu_after_ms=2000,
-                 mari_loot=1, mari_credit=1, liu_loot=1, liu_credit=1, lore_credit=1, lore_loot=1,
-                 figments_expected=8, figments_made=8, water4_to_burst_ms=5000, burst_end_to_bubble_gone_ms=1000,
-                 lethal_to_breath_ms=4000, breath_to_done_ms=2000, waters_ticks=30, waters_hits=6, waters_hits_dry=0,
-                 mari_reach="5.00", waters_hits_wading=6, touch_applications=4, touch_holders_max=1,
-                 nothingness_pulses=6, nothingness_hits=6)
+                 exits_after_ms=1000, doors_early=0, door_sha_wrong=0, kill17_ms=900000, liu_summoned=1,
+                 liu_after_ms=2000, mari_loot=1, mari_credit=1, liu_loot=1, liu_credit=1, lore_credit=1, lore_loot=1,
+                 figments_expected=8, figments_made=8, figments_wrong=0, water4_to_burst_ms=5000,
+                 burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, lethal_to_breath_ms=4000,
+                 breath_to_done_ms=2000, waters_ticks=30, waters_hits=6, waters_hits_dry=0, mari_reach="5.00",
+                 waters_hits_wading=6, touch_applications=4, touch_holders_max=1, nothingness_pulses=6,
+                 nothingness_hits=6)
 HITS = ("dojo_tjs_hit spell=106267 victim=11 role=tank src=101 ms=12000 floor_band=dry pct=12.50",
         "dojo_tjs_hit spell=106334 victim=12 role=healer src=102 ms=30000 floor_band=dry pct=8.00",
         "dojo_tjs_hit spell=107110 victim=13 role=dps src=103 ms=50000 floor_band=dry pct=6.00",
@@ -525,6 +526,21 @@ class SetsClearsTest(unittest.TestCase):
         for bad in ({"manual": True}, {"crashed": True}):
             self.assertEqual(verdict_of("G2", a=set_a({0: bad, 1: lost})), "fail", bad)
 
+    def test_a_bad_field_elsewhere_never_hides_a_non_clear(self):
+        """A19 M4: the done mask is read on its own; a bad rate beside a full mask stays unread."""
+        lost = {"skip": ("sha",), "mech": {"done_mask": 7}}
+        bad = {"skip": ("sha",), "mech": {"done_mask": 7, "essence_pct": "invalid"}}
+        self.assertEqual(verdict_of("G2", a=set_a({0: lost, 1: bad})), "fail")
+        full = {"mech": {"essence_pct": "invalid"}}
+        self.assertEqual(verdict_of("G2", a=set_a({0: lost, 1: full})), "no data")
+
+    def test_a_boot_line_naming_the_map_fails_g1(self):
+        """I6: G1 reads map 960's own lines."""
+        boot = gates.Boot(lines=BOOT.lines, errors=("ERROR: grid for map 960 is missing",))
+        self.assertEqual(verdict_of("G1", boot=boot), "fail")
+        other = gates.Boot(lines=BOOT.lines, errors=("ERROR: grid for map 961 is missing",))
+        self.assertEqual(verdict_of("G1", boot=other), "pass")
+
 
 class FightLengthTest(unittest.TestCase):
     def test_no_mari_kill_under_60_s(self):
@@ -564,6 +580,32 @@ class FightLengthTest(unittest.TestCase):
                 self.assertIn("run 5", got[name].detail)
         self.assertEqual(got["G2"].verdict, "pass")
 
+    def test_each_window_s_edges(self):
+        """I6: on each edge passes, 1 ms outside fails; Lorewalker's per forced variant, the other variant inside."""
+        for boss, lo, hi in (("mari", 100000, 240000), ("liu", 70000, 180000), ("sha", 90000, 220000)):
+            for ms, want in ((lo, "pass"), (lo - 1, "fail"), (hi, "pass"), (hi + 1, "fail")):
+                with self.subTest(boss=boss, ms=ms):
+                    self.assertEqual(verdict_of("G4", a=set_a(kill_ms={boss: ms})), want)
+        for variant, runs in (("suns", range(5)), ("trial", range(5, 10))):
+            for ms, want in ((60000, "pass"), (59999, "fail"), (180000, "pass"), (180001, "fail")):
+                with self.subTest(variant=variant, ms=ms):
+                    a = set_a(every_index({"kill_ms": {"lorewalker": ms}}, runs))
+                    self.assertEqual(verdict_of("G4", a=a), want)
+
+    def test_a_kill_under_its_floor_fails_beside_an_unread_run(self):
+        """A16 (review I3): the every-kill floors read every read kill; only the medians go no data."""
+        gate = judged(a=set_a({0: {"encounter": False}, 3: {"kill_ms": {"mari": 50000}}}))["G4"]
+        self.assertEqual(gate.verdict, "fail")
+        self.assertIn("run 1", gate.detail)
+        self.assertEqual(verdict_of("G4", a=set_a({0: {"encounter": False}, 3: {"kill_ms": {"liu": 29999}}})),
+                         "fail")
+
+    def test_a_mismatched_run_s_kill_under_30_s_fails(self):
+        """A16: the 30 s floor is no per-variant bar, so an A9 run's Lorewalker kill is read for it."""
+        a = set_a({0: {"variant": "trial", "kill_ms": {"lorewalker": 20000}}})
+        self.assertEqual(verdict_of("G4", a=a), "fail")
+        self.assertEqual(verdict_of("G4", a=set_a({0: {"variant": "trial"}})), "no data")
+
 
 class DeathsAndToughTest(unittest.TestCase):
     def test_a_boss_median_of_two_kill_pull_deaths_fails(self):
@@ -575,6 +617,28 @@ class DeathsAndToughTest(unittest.TestCase):
         bad = {"wipes": ("liu",)}
         self.assertEqual(verdict_of("G5", a=set_a(every_index(bad, range(3)))), "fail")
         self.assertEqual(verdict_of("G5", a=set_a(every_index(bad, range(2)))), "pass")
+
+    def test_three_wipes_fail_beside_an_unread_run(self):
+        """A16 (review I3): the wipe count is a count, so a run without a record leaves it known."""
+        bad = {"wipes": ("liu",)}
+        gate = judged(a=set_a(every_index(bad, (1, 2, 3)) | {0: {"record": None}}))["G5"]
+        self.assertEqual(gate.verdict, "fail")
+        self.assertIn("run 1", gate.detail)
+        two = every_index(bad, (1, 2)) | {0: {"record": None}}
+        self.assertEqual(verdict_of("G5", a=set_a(two)), "no data")
+
+    def test_g6_at_exactly_2_percent_a_second(self):
+        """I6: 2.00 counts as tough; 1.99 does not."""
+        for rate, want in ((2.0, "pass"), (1.99, "fail")):
+            a = set_a(tank={"liu": rate, "sha": rate, "lorewalker": 1.0})
+            self.assertEqual(verdict_of("G6", a=a), want, rate)
+
+    def test_g6_names_and_leaves_out_a_mismatched_run(self):
+        """A19 M2: G6 applies A9 as written; its medians go no data on the left-out run, whichever variant."""
+        for at, told, forced in ((0, "trial", "suns"), (6, "suns", "trial")):
+            gate = judged(a=set_a({at: {"variant": told}}))["G6"]
+            self.assertEqual(gate.verdict, "no data", at)
+            self.assertIn(f"run {at + 1}: variant: told {told}, forced {forced}", gate.detail)
 
     def test_g6_reads_no_zao_kill(self):
         """Liu 1.0, the Sha 3.0 and the trial's foes 1.0 make one boss of three: a fail. Zao's 5.0 from the suns would
@@ -600,22 +664,42 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual(g7(stimuli=clean() | {"s7": [s7("a")]}).verdict, "no data")
         self.assertEqual(g7(stimuli=clean() | {"s7": [s7("a"), s7("b", release_heals=2)]}).verdict, "fail")
 
-    def test_every_floor_reads_a_pull_below_it_as_no_data_never_a_pass(self):
-        """R8 (C7): for each upper bound, one kill pull below its floor makes the bar no data, whatever it read."""
+    def test_a_floor_gates_only_a_pass(self):
+        """A14 (review I1): below its floor, a reading inside the bound is no data and its run named; one that breaks
+        the bound fails (three such runs for an 8/10 bar, two for the trial's 4/5, one for an every-run bar)."""
+        three, two = (0, 1, 2), (8, 9)
         floors = (
-            ("G7", 0, {"phase1_ms": 60000, "hydro_volleys": 1, "hydro_members_max": 5}),
-            ("G7", 0, {"wash_ticks": 0, "wash_hits_max": 0}),
-            ("G7", 0, {"wash_seen": 0, "wash_hits_max": 9}),
-            ("G7", 9, {"intensity_max_59726": 0, "ultimate_casts": 3}),
-            ("G7", 0, {"jade_fire_puddles": 0, "jade_fire_streak_s_max": 9}),
-            ("G7", 0, {"bounds_casts": 0, "bounds_by_figments": 0, "bounds_expired": 0}),
-            ("G7", 0, {"gathering_doubt_seen": 0, "release_heals": 4}),
-            ("G12", 0, {"suns_selectable": 4, "sun_ms_max": 90000}),
-            ("C6", 0, {"waters_ticks": 0, "waters_hits_dry": 3}),
+            ("G7", (0,), three, {"wash_ticks": 0}, {"wash_ticks": 0, "wash_hits_max": 9}),
+            ("G7", (0,), three, {"wash_seen": 0}, {"wash_seen": 0, "wash_hits_max": 9}),
+            ("G7", (9,), two, {"intensity_max_59726": 0, "ultimate_casts": 1},
+             {"intensity_max_59726": 0, "ultimate_casts": 3}),
+            ("G7", (0,), three, {"jade_fire_puddles": 0}, {"jade_fire_puddles": 0, "jade_fire_streak_s_max": 9}),
+            ("G7", (0,), three, {"bounds_casts": 0, "bounds_by_figments": 0},
+             {"bounds_casts": 0, "bounds_by_figments": 0, "bounds_expired": 1}),
+            ("G7", (0,), three, {"gathering_doubt_seen": 0, "release_heals": 1},
+             {"gathering_doubt_seen": 0, "release_heals": 4}),
+            ("G12", (0,), (0,), {"suns_selectable": 4}, {"suns_selectable": 4, "sun_ms_max": 90000}),
+            ("C4", (4,), (4,), {"bounds_casts": 0, "bounds_by_figments": 0, "figments_expected": 0, "figments_made": 0},
+             {"bounds_casts": 0, "bounds_by_figments": 0, "figments_expected": 0, "figments_made": 2}),
+            ("C6", (0,), (0,), {"waters_ticks": 0}, {"waters_ticks": 0, "waters_hits_dry": 3}),
+            ("C8", (4,), (4,), {"touch_applications": 0, "touch_holders_max": 0},
+             {"touch_applications": 0, "touch_holders_max": 2}),
         )
-        for name, at, over in floors:
-            with self.subTest(gate=name, over=over):
-                self.assertEqual(verdict_of(name, a=set_a({at: {"mech": over}})), "no data")
+        for name, at, bad_at, inside, broken in floors:
+            with self.subTest(gate=name, over=inside):
+                gate = judged(a=set_a(every_index({"mech": inside}, at)))[name]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn(f"run {at[0] + 1}", gate.detail)
+            with self.subTest(gate=name, over=broken):
+                self.assertEqual(verdict_of(name, a=set_a(every_index({"mech": broken}, bad_at))), "fail")
+
+    def test_the_hydrolance_floor_keeps_its_reading_unread(self):
+        """A14's exception: below it a volley number may merge two volleys, so even a broken bound reads nothing."""
+        over = {"mech": {"phase1_ms": 60000, "hydro_volleys": 1, "hydro_members_max": 5}}
+        gate = g7(every_index(over, (0, 1)))
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 1", gate.detail)
+        self.assertIn("run 2", gate.detail)
 
     def test_hydrolance_at_most_three_members_a_volley(self):
         """N-C1: 60 s of phase 1 needs two volleys; one is below the floor. Two volleys with four members in one
@@ -676,18 +760,62 @@ class MechanicsTest(unittest.TestCase):
                          "fail")
 
     def test_the_script_s_bounds_end_lines_must_match_the_mech_line(self):
-        """A8: a run whose bounds_end lines disagree has no G7 reading, named with both counts."""
-        gate = g7({4: {"bounds": ["figments"]}, 6: {"bounds": ["figments", "figments", "expiry"]}})
+        """A8 as scoped by A15: a run whose bounds_end lines disagree has no Bounds reading, named with both counts."""
+        gate = g7({4: {"bounds": ["figments"]}, 6: {"bounds": ["figments"]}})
         self.assertEqual(gate.verdict, "no data")
         self.assertIn("run 5: bounds_end: the script's 1 figments and 0 expiry lines, the mech line's 2 and 0",
                       gate.detail)
-        self.assertIn("run 7: bounds_end: the script's 2 figments and 1 expiry lines, the mech line's 2 and 0",
+        self.assertIn("run 7: bounds_end: the script's 1 figments and 0 expiry lines, the mech line's 2 and 0",
                       gate.detail)
+
+    def test_a_bounds_mismatch_leaves_every_other_clause_judged(self):
+        """A15 (review I2): only the Bounds clause goes unread; the run's bubble damage still fails G7."""
+        self.assertEqual(g7({4: {"bounds": ["figments"], "mech": {"bubble_dmg": 3}}}).verdict, "fail")
+
+    def test_an_expiry_from_either_source_fails_the_bounds_clause(self):
+        """A20: the script's expiry line with the mech line's 0 expired, or the other way, is a Bounds that ran out."""
+        script = {"bounds": ["figments", "figments", "expiry"]}
+        self.assertEqual(g7(every_index(script, (0, 1, 2))).verdict, "fail")
+        self.assertEqual(g7(every_index(script, (0, 1))).verdict, "pass")
+        mech = {"bounds": ["figments", "figments"], "mech": {"bounds_expired": 1}}
+        self.assertEqual(g7(every_index(mech, (0, 1, 2))).verdict, "fail")
 
     def test_release_doubt_at_most_once_and_touch_dispelled(self):
         self.assertEqual(g7(every_index({"mech": {"release_heals": 2}}, range(3))).verdict, "fail")
         self.assertEqual(g7(every_index({"mech": {"touch_dispels": 0}}, range(3))).verdict, "fail")
         self.assertEqual(g7(every_index({"mech": {"release_heals": 1}}, range(3))).verdict, "pass")
+
+    def test_each_8_of_10_clause_at_its_count(self):
+        """I6: two failing runs pass and three fail, for each clause on its own."""
+        clauses = ({"hydro_members_max": 4}, {"wash_hits_max": 5}, {"jade_fire_streak_s_max": 3},
+                   {"bounds_casts": 4, "bounds_by_figments": 2}, {"release_heals": 2}, {"touch_dispels": 0})
+        for over in clauses:
+            with self.subTest(over=over):
+                self.assertEqual(g7(every_index({"mech": over}, (0, 6))).verdict, "pass")
+                self.assertEqual(g7(every_index({"mech": over}, (0, 3, 6))).verdict, "fail")
+
+    def test_one_8_of_10_row_counts_a_run_only_when_every_clause_passes(self):
+        """A18 (review I5): Mari's row and the Sha's are one count each."""
+        mari = {0: {"mech": {"hydro_members_max": 4}}, 1: {"mech": {"hydro_members_max": 4}},
+                2: {"mech": {"wash_hits_max": 5}}, 3: {"mech": {"wash_hits_max": 5}}}
+        self.assertEqual(g7(mari).verdict, "fail")
+        sha = {0: {"mech": {"bounds_casts": 4, "bounds_by_figments": 2}},
+               1: {"mech": {"bounds_casts": 4, "bounds_by_figments": 2}},
+               2: {"mech": {"release_heals": 2}}, 3: {"mech": {"release_heals": 2}},
+               4: {"mech": {"touch_dispels": 0}}, 5: {"mech": {"touch_dispels": 0}}}
+        self.assertEqual(g7(sha).verdict, "fail")
+        self.assertEqual(g7({0: {"mech": {"hydro_members_max": 4, "wash_hits_max": 5}},
+                             1: {"mech": {"release_heals": 2, "touch_dispels": 0}}}).verdict, "pass")
+
+    def test_a_run_without_the_kill_counts_against_its_row(self):
+        """I6: three runs without a Mari kill fail Mari's row; two pass."""
+        lost = {"skip": ("mari",), "mech": {"done_mask": 14}}
+        self.assertEqual(g7(every_index(lost, (0, 6))).verdict, "pass")
+        self.assertEqual(g7(every_index(lost, (0, 3, 6))).verdict, "fail")
+
+    def test_hydrolance_pairs_are_reported(self):
+        """A19 M6."""
+        self.assertIn("pairs 40", g7().detail)
 
     def test_a_known_fail_beats_an_unread_run(self):
         gate = g7({0: {"encounter": False}, 1: {"mech": {"bubble_dmg": 2}}})
@@ -748,6 +876,25 @@ class XpTest(unittest.TestCase):
     def test_the_lines_name_the_library_elites(self):
         self.assertIn("library elites 6", judged()["G10"].detail)
 
+    def test_a_clear_needs_a_line_for_each_of_its_five_members(self):
+        """A13 (review C2): a missing line with every present member in band is no data, named; a present member out
+        of band fails whatever is missing."""
+        four = [xp_line(m, "suns") for m in range(1, 5)]
+        gate = judged(a=set_a({2: {"xp": four}}))["G10"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 3: xp lines for 4 of 5 members", gate.detail)
+        low = [xp_line(1, "suns", gained5=500000)] + [xp_line(m, "suns") for m in range(2, 5)]
+        self.assertEqual(verdict_of("G10", a=set_a({2: {"xp": low}})), "fail")
+        only_one = {"xp": [xp_line(1, "suns")]}
+        self.assertEqual(verdict_of("G10", a=set_a(every_index(only_one, range(5)))), "no data")
+        six = [xp_line(m, "suns") for m in range(1, 5)] + [xp_line(6, "suns")]
+        self.assertEqual(verdict_of("G10", a=set_a({2: {"xp": six}})), "no data")
+
+    def test_a_mismatched_run_left_out_is_named(self):
+        """A19 M5: a non-clear that told another variant is named, not dropped without a word."""
+        lost = {"variant": "trial", "skip": ("sha",), "mech": {"done_mask": 7}, "xp": ()}
+        self.assertIn("run 1", judged(a=set_a({0: lost}))["G10"].detail)
+
 
 class SunsTest(unittest.TestCase):
     def test_two_misses_in_five_suns_kills_name_l2(self):
@@ -764,6 +911,27 @@ class SunsTest(unittest.TestCase):
                            ({"sha_ms_max": 30001}, "fail"), ({"shas_melee_hit": 1}, "fail")):
             with self.subTest(over=over):
                 self.assertEqual(verdict_of("G12", a=set_a({2: {"mech": over}})), want)
+
+    def test_every_suns_kill_releases_five_haunting_shas(self):
+        """A17 (review I4): five suns, each releasing one Sha (Instance.cpp:77, 272-275, 631-634); any other count
+        fails, with or without each released Sha's melee hit."""
+        for released in (0, 4, 6):
+            with self.subTest(released=released):
+                over = {"shas_released": released, "shas_melee_hit": released}
+                self.assertEqual(verdict_of("G12", a=set_a({2: {"mech": over}})), "fail")
+
+    def test_a_broken_reading_below_the_floor_is_a_miss_toward_l2(self):
+        """A14: two suns kills below the floor, each with a sun past 60 s, build L2."""
+        miss = {"mech": {"suns_selectable": 4, "sun_ms_max": 90000}}
+        self.assertIn("L1 out, build L2", judged(a=set_a(every_index(miss, (0, 3))))["G12"].detail)
+
+    def test_a_mismatched_run_reads_nothing_for_g12(self):
+        """I6 (A9): a suns run that told the trial is named and unread, even with a failing sun reading."""
+        over = {"variant": "trial", "mech": {"suns_selectable": 5, "sun_ms_max": 90000, "shas_released": 5,
+                                             "shas_melee_hit": 5}}
+        gate = judged(a=set_a({0: over}))["G12"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 1: variant: told trial, forced suns", gate.detail)
 
     def test_the_trial_s_runs_are_not_read(self):
         self.assertEqual(verdict_of("G12", a=set_a({6: {"mech": {"sun_ms_max": 99000, "suns_selectable": 0}}})),
@@ -791,6 +959,26 @@ class DoorsTest(unittest.TestCase):
             self.assertIn("run 4", gate.detail)
             self.assertEqual(verdict_of("C1", a=set_a({at: lost, 5: {"mech": {"door_mari_wrong": 2}}})), "fail")
 
+    def test_without_lorewalker_s_done_the_twin_door_has_no_reading(self):
+        """I6 (A5): Mari done, the Sha engaged and done, Lorewalker not: only 213544's reading is missing."""
+        gate = judged(a=set_a({3: {"skip": ("lorewalker",), "mech": {"done_mask": 13}}}))["C1"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 4", gate.detail)
+
+    def test_a_door_opened_before_the_second_done_fails(self):
+        """A19 M10, A20: doors_early fails C1, even in a run where neither boss reached DONE."""
+        self.assertEqual(verdict_of("C1", a=set_a({1: {"mech": {"doors_early": 1}}})), "fail")
+        early = {"skip": ("mari", "lorewalker", "liu", "sha"), "wipes": ("mari",),
+                 "mech": {"done_mask": 0, "doors_early": 1}}
+        self.assertEqual(verdict_of("C1", a=set_a({1: early})), "fail")
+
+    def test_every_run_without_a_reading_is_named(self):
+        """A19 M5."""
+        early = {"skip": ("lorewalker", "liu", "sha"), "mech": {"done_mask": 1}}
+        gate = judged(a=set_a(every_index(early, (2, 4))))["C1"]
+        self.assertIn("run 3", gate.detail)
+        self.assertIn("run 5", gate.detail)
+
     def test_c1_is_the_and_of_its_clauses(self):
         """PM: the restart's doors (C1-S2) and the Scroll's return (C1-S4) are C1's own clauses."""
         self.assertEqual(verdict_of("C1", stimuli=clean() | {"restart": [restart(exits_open=0)]}), "fail")
@@ -810,6 +998,19 @@ class LiuSummonTest(unittest.TestCase):
                                                                  "liu_after_ms": 0}):
             with self.subTest(over=over):
                 self.assertEqual(verdict_of("C2", a=set_a({2: {"mech": over}})), "no data")
+
+    def test_no_liu_at_exactly_10_s_fails(self):
+        """A19 M1: open the full 10 s past the 17th kill without her is a fail."""
+        self.assertEqual(verdict_of("C2", a=set_a({2: {"mech": {"liu_summoned": 0, "liu_after_ms": 10000}}})), "fail")
+        self.assertEqual(verdict_of("C2", a=set_a({2: {"mech": {"liu_summoned": 0, "liu_after_ms": 9999}}})),
+                         "no data")
+
+    def test_every_run_without_a_reading_is_named(self):
+        """A19 M5."""
+        closed = {"mech": {"kill17_ms": 0, "liu_summoned": 0, "liu_after_ms": 0}}
+        gate = judged(a=set_a(every_index(closed, (2, 7))))["C2"]
+        self.assertIn("run 3", gate.detail)
+        self.assertIn("run 8", gate.detail)
 
     def test_c2_ands_the_restart_s_summon(self):
         self.assertEqual(verdict_of("C2", stimuli=clean() | {"restart": [restart(liu_ms=10001)]}), "fail")
@@ -834,6 +1035,11 @@ class FigmentsTest(unittest.TestCase):
         none = {"bounds_casts": 0, "bounds_by_figments": 0, "figments_expected": 0, "figments_made": 0}
         self.assertEqual(verdict_of("C4", a=set_a({4: {"mech": none}})), "no data")
 
+    def test_each_bounds_reads_on_its_own(self):
+        """A19 M3: one Bounds' extra figment cannot cancel another's missing one; figments_wrong counts them."""
+        self.assertEqual(verdict_of("C4", a=set_a({4: {"mech": {"figments_wrong": 2}}})), "fail")
+        self.assertEqual(verdict_of("C4", a=set_a({4: {"mech": {"figments_wrong": 0}}})), "pass")
+
     def test_c4_ands_s5(self):
         self.assertEqual(verdict_of("C4", stimuli=clean() | {"figments": [figments(figments_made=5)]}), "fail")
 
@@ -846,6 +1052,40 @@ class StuckGuardTest(unittest.TestCase):
         for over, want in (({"water4_to_burst_ms": 7000}, "pass"), ({"water4_to_burst_ms": 7001}, "fail"),
                            ({"burst": 0}, "fail")):
             self.assertEqual(verdict_of("C5", a=set_a({3: {"mech": over}})), want, over)
+
+    def stuck_mari(self, **mech):
+        """A run whose last Mari pull never reached DONE, the other three bosses done."""
+        fields = {"done_mask": 14, "waters": 4} | mech
+        log = [ln for ln in run_lines("suns", mech=fields)
+               if not ln.startswith(("tjs_encounter boss=mari event=done", "dojo_tjs_fight boss=mari"))]
+        return judged(a=set_a({3: {"log": log}}))["C5"]
+
+    def test_mari_stuck_without_her_bubble_burst_fails(self):
+        """A12 (review C1): the last Mari pull saw the fourth water die and no Bubble Burst; past 7 s, read long to
+        the pull's close, it fails; closed sooner, it is no data and named."""
+        self.assertEqual(self.stuck_mari(burst=0, water4_to_burst_ms=600000).verdict, "fail")
+        gate = self.stuck_mari(burst=0, water4_to_burst_ms=6000)
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 4", gate.detail)
+
+    def test_mari_stuck_in_her_bubble_after_the_burst_fails(self):
+        """A20: Bubble Burst came and 106062 stayed; past 2 s, read long, it fails; closed sooner, no data, named."""
+        self.assertEqual(self.stuck_mari(burst=1, burst_end_to_bubble_gone_ms=600000).verdict, "fail")
+        gate = self.stuck_mari(burst=1, burst_end_to_bubble_gone_ms=1500)
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 4", gate.detail)
+
+    def test_a_last_mari_pull_short_of_four_waters_is_not_read(self):
+        self.assertEqual(self.stuck_mari(waters=3, burst=0, water4_to_burst_ms=600000).verdict, "pass")
+
+    def test_any_stuck_mari_pull_of_the_run_fails(self):
+        """A20: bubble_stuck_pulls counts every Mari pull that met either stuck case, the wiped ones included."""
+        self.assertEqual(verdict_of("C5", a=set_a({3: {"mech": {"bubble_stuck_pulls": 1}}})), "fail")
+
+    def test_a_mari_kill_short_of_four_waters_is_unread_for_c5(self):
+        """I6: C5 reads the pull whose fourth water died; G7 fails a kill with three."""
+        over = {"mech": {"waters": 3, "burst": 1, "water4_to_burst_ms": 600000}}
+        self.assertEqual(verdict_of("C5", a=set_a({3: over})), "no data")
 
     def test_liu_done_within_10_s_of_the_breath(self):
         """I16: a DONE 11 s after the breath fails."""
@@ -895,6 +1135,19 @@ class TouchTest(unittest.TestCase):
     def test_a_sha_pull_with_no_application_is_no_data(self):
         self.assertEqual(verdict_of("C8", a=set_a({4: {"mech": {"touch_applications": 0}}})), "no data")
 
+    def test_a_run_with_no_sha_pull_leaves_c8_unchanged(self):
+        """A20 (I6; Codex P2 answered with the registered text): C8 reads every set A Sha pull, so a run that never
+        engaged the Sha is no reading of it, whatever its fields hold."""
+        lost = {"skip": ("sha",), "mech": {"done_mask": 7, "touch_applications": 0, "touch_holders_max": 2}}
+        self.assertEqual(verdict_of("C8", a=set_a({4: lost})), "pass")
+
+    def test_no_sha_pull_at_its_floor_is_no_data(self):
+        """A20: a set with fewer Sha pulls at the floor than it needs (here none) is no data, never a pass."""
+        lost = {"skip": ("sha",), "mech": {"done_mask": 7}}
+        self.assertEqual(verdict_of("C8", a=set_a(every_index(lost, range(10)))), "no data")
+        bare = {"mech": {"touch_applications": 0, "touch_holders_max": 0}}
+        self.assertEqual(verdict_of("C8", a=set_a(every_index(bare, range(10)))), "no data")
+
     def test_c8_ands_s5_and_reports_hits_per_pulse(self):
         self.assertEqual(verdict_of("C8", stimuli=clean() | {"figments": [figments(touch_holders_max=2)]}), "fail")
         self.assertIn("Nothingness 1.00 hits a pulse", judged()["C8"].detail)
@@ -904,7 +1157,7 @@ class ForcedVariantTest(unittest.TestCase):
     def test_a_run_that_told_another_variant_is_named_and_left_unread(self):
         """A9 (PM): a seed 1-5 run that told the trial reads nothing for the per-variant bars, and is named."""
         got = judged(a=set_a({0: {"variant": "trial"}}))
-        for name in ("G4", "G7", "G10", "G12", "C3"):
+        for name in ("G4", "G6", "G7", "G10", "G12", "C3"):
             with self.subTest(gate=name):
                 self.assertEqual(got[name].verdict, "no data")
                 self.assertIn("run 1: variant: told trial, forced suns", got[name].detail)
@@ -942,6 +1195,17 @@ class SetsLinesTest(unittest.TestCase):
     def test_every_mech_field_has_a_type(self):
         self.assertEqual(set(mech_of("suns")), set(tjs.MECH))
         self.assertEqual(set(mech_of("trial")), set(tjs.MECH))
+
+    def test_the_contract_s_new_fields_sit_beside_their_rows(self):
+        """A19 M3 and M10, A20: figments_wrong after C4's sums, doors_early after the exits, bubble_stuck_pulls after
+        Mari's C5 chain."""
+        names = [name for name, _ in tjs.MECH_FIELDS]
+        for before, new, kind in (("figments_made", "figments_wrong", "count"),
+                                  ("exits_after_ms", "doors_early", "flag"),
+                                  ("burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "count")):
+            with self.subTest(field=new):
+                self.assertEqual(names[names.index(before) + 1], new)
+                self.assertEqual(tjs.MECH[new], kind)
 
 
 if __name__ == "__main__":

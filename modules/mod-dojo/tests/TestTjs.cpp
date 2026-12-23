@@ -198,6 +198,31 @@ DOJO_TEST(TjsMechNamesTheJudgesFieldsInOrder)
     CHECK(line.find(" essence_pct=invalid ") != std::string::npos);
     CHECK(line.find(" variant=trial ") != std::string::npos);
     CHECK_EQ(line.rfind("dojo_tjs_mech instance=7 done_mask=0 ", 0), std::size_t(0));
+    // #710 review r1 A19 M3 and M10, A20: each new field sits beside its row.
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::DoorsEarly)]), std::string("doors_early"));
+    CHECK_EQ(std::size_t(MechId::DoorsEarly), std::size_t(MechId::ExitsAfterMs) + 1);
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::FigmentsWrong)]), std::string("figments_wrong"));
+    CHECK_EQ(std::size_t(MechId::FigmentsWrong), std::size_t(MechId::FigmentsMade) + 1);
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::BubbleStuckPulls)]), std::string("bubble_stuck_pulls"));
+    CHECK_EQ(std::size_t(MechId::BubbleStuckPulls), std::size_t(MechId::BurstEndToBubbleGoneMs) + 1);
+}
+
+DOJO_TEST(TjsMechSettersRefuseTheWrongSlot)
+{
+    // #710 review r1 M9 (A19): FormatMech reads a rate's slot for a rate field and the count slot for every other, so a
+    // value set into the wrong one would be lost without a sign.
+    Mech mech;
+    CHECK(mech.Set(MechId::Waters, 4));
+    CHECK(!mech.Set(MechId::EssencePct, 68));
+    CHECK(!mech.Set(MechId::Variant, 1));
+    CHECK(mech.SetRate(MechId::MariReach, 5.0));
+    CHECK(!mech.SetRate(MechId::Waters, 9.0));
+    CHECK(!mech.SetRate(MechId::Variant, 1.0));
+    CHECK_EQ(mech.values[std::size_t(MechId::Waters)], uint32_t(4));
+    CHECK_EQ(mech.values[std::size_t(MechId::EssencePct)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::Variant)], uint32_t(0));
+    CHECK(mech.rates[std::size_t(MechId::Waters)] == 0.0);
+    CHECK(mech.rates[std::size_t(MechId::MariReach)] == 5.0);
 }
 
 DOJO_TEST(TjsNamesEachVariantRoleAndBand)
