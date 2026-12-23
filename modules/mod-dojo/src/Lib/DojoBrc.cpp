@@ -299,7 +299,7 @@ void Run::ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive, bool exact)
     RomoggChain(chain, nowMs, exact ? ChainAnchor::Aura : ChainAnchor::Scan, dpsAlive);
 }
 
-void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs)
+void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs, ChannelCause /*cause*/)
 {
     if (auto const known = romogg.chains.find(chain); known != romogg.chains.end() && !known->second.channelEndMs)
         known->second.channelEndMs = nowMs;
@@ -324,6 +324,15 @@ void Run::ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t dama
             break;
     }
 }
+
+// Round 1 (red stubs).
+std::vector<uint64_t> Run::ChainsToSnap(uint64_t /*nowMs*/) const { return {}; }
+
+void Run::ChainSnapped(uint64_t /*chain*/, uint32_t /*onChain*/, uint32_t /*meleeFar*/, uint32_t /*noLos*/) {}
+
+void Run::ChainShot(uint64_t /*chain*/, uint64_t /*player*/) {}
+
+void Run::BurstCast(uint64_t /*player*/) {}
 
 void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t nowMs)
 {
@@ -416,7 +425,9 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
         killed += end == ChainEnd::Death ? 1 : 0;
         out.push_back(FormatChain({ instance, line.pull, chain->number, RomoggMs(chain->upMs), RomoggMs(endAt), end,
                                     chain->anchor, chain->dpsAlive, static_cast<uint32_t>(chain->dpsHitters.size()),
-                                    chain->tankHit, chain->healHit, chain->dmgDps, chain->dmgTank, chain->dmgHealer }));
+                                    chain->tankHit, chain->healHit, chain->dmgDps, chain->dmgTank, chain->dmgHealer,
+                                    ChannelCause::Other, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                                    std::nullopt, std::nullopt, 0, 0, 0 }));
     }
     uint32_t const fighting = static_cast<uint32_t>(std::count_if(
         romogg.helpers.begin(), romogg.helpers.end(),
@@ -530,7 +541,7 @@ void Run::AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, ui
     }
 }
 
-void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs)
+void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs, Role /*role*/)
 {
     if (kind == PlanChain || kind == PlanSkull)
     {

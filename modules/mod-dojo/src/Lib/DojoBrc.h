@@ -222,6 +222,18 @@ enum class ChainEnd : uint8_t
     Pull
 };
 
+// Round 1: how a chain's channel ended, from its aura's removal mode. The core's interrupt (Spell::cancel, by another)
+// removes it by cancel; its natural end lets it expire. Anything else, or unproven, is other.
+enum class ChannelCause : uint8_t
+{
+    Expired,
+    Interrupted,
+    Other
+};
+
+// Round 1: a chain's diagnostics are read this long after it came up.
+inline constexpr uint64_t ChainSnapMs = 2000;
+
 struct ChainLine
 {
     uint32_t instance;
@@ -238,6 +250,18 @@ struct ChainLine
     uint64_t dmgDps;  // the damage it took, after mitigation, by role
     uint64_t dmgTank;
     uint64_t dmgHealer;
+    // Round 1 (registered 2026-12-23, before its run), written after dmg_h. end_cause: killed at its death, else its
+    // channel's cause (channel_end, interrupted, other), else other at its pull's end.
+    ChannelCause channelCause = ChannelCause::Other;
+    std::optional<uint64_t> firstDpsMs;  // from its up time to that role's first damage on it; none written -1
+    std::optional<uint64_t> firstTankMs;
+    std::optional<uint64_t> firstHealerMs;
+    std::optional<uint32_t> onChain;   // read ChainSnapMs after it came up: living players whose target it is
+    std::optional<uint32_t> meleeFar;  // ...rooted melee farther than melee reach from it
+    std::optional<uint32_t> noLos;     // ...living players without line of sight to it; none: gone by then, -1
+    uint32_t healBreaks = 0;     // a healer's chain plan going Go to Stay while it was up
+    uint32_t rangedOnChain = 0;  // rooted melee, out of melee reach, whose spell at it went off while it was up
+    uint32_t burstOnChain = 0;   // players who cast a held boost (playerbots' ChainBurstNames) or a trinket while it was up
 };
 std::string FormatChain(ChainLine const& line);
 
@@ -352,10 +376,17 @@ public:
     // A Chains of Woe up: at its channel's aura (exact, applied as it is summoned), else a sighting by the scan. The
     // first knowledge of a chain stands, so a dead chain is never up again. dpsAlive: damage dealers alive as it came.
     void ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive = 0, bool exact = false);
-    void ChainChannelEnded(uint64_t chain, uint64_t nowMs);
+    void ChainChannelEnded(uint64_t chain, uint64_t nowMs, ChannelCause cause = ChannelCause::Other);
     // Damage a player, or its pet (the owner's), did to a chain, after mitigation. A chain first known by its damage,
     // or its death, is up from then (late).
     void ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t damage, uint64_t nowMs);
+    // Round 1. The chains up at least ChainSnapMs, still up and not yet read; the first reading of each stands.
+    std::vector<uint64_t> ChainsToSnap(uint64_t nowMs) const;
+    void ChainSnapped(uint64_t chain, uint32_t onChain, uint32_t meleeFar, uint32_t noLos);
+    // A rooted melee player's spell at a chain, out of melee reach, gone off; counted while the chain is up.
+    void ChainShot(uint64_t chain, uint64_t player);
+    // A player cast a held boost or a trinket: counted for every chain up.
+    void BurstCast(uint64_t player);
     // Round 0. Call for Help comes as he engages, before the tick sees the engage, so what it does is kept for the pull
     // that ends next, and its cast begun starts that pull's clock. A Skullcracker begun gives its dojo_brc_skull line,
     // one gone off its dojo_brc_skull_landed line.
@@ -377,7 +408,8 @@ public:
                                          uint64_t nowMs, uint32_t maxStacks = 0);
     // expired: it ran out, rather than being taken (at death, at 100 stacks, by a dispel).
     void AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs);
-    void PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs);
+    // role: the bot's; a healer's chain plan going Go to Stay is a heal break for every chain up.
+    void PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs, Role role = Role::Dps);
     // S5: a player entering, with its level, that level's XP to the next and the level cap; its first entry stands. A
     // player who entered at XpStimLevel below the cap gets an xp line at close, before the mech line, with the kill XP it
     // was given here (before any rested bonus), even none. At the cap no XP can come, so no line: no data, not a fail.
@@ -429,6 +461,18 @@ private:
         uint64_t dmgDps = 0;
         uint64_t dmgTank = 0;
         uint64_t dmgHealer = 0;
+        ChannelCause channelCause = ChannelCause::Other;
+        std::optional<uint64_t> firstDps;  // game time
+        std::optional<uint64_t> firstTank;
+        std::optional<uint64_t> firstHealer;
+        bool snapped = false;
+        uint32_t onChain = 0;
+        uint32_t meleeFar = 0;
+        uint32_t noLos = 0;
+        uint32_t healBreaks = 0;
+        std::set<uint64_t> shooters;
+        std::set<uint64_t> bursters;
+        bool Up() const { return !diedMs && !channelEndMs; }
     };
     struct Victim
     {

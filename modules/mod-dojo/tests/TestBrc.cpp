@@ -904,17 +904,40 @@ DOJO_TEST(BrcRomoggLinesFormat)
              std::string("dojo_brc_romogg instance=77 pull=1 result=kill ms=5 clock=tick helpers=0 helpers_fighting=0 "
                          "chains=0 chains_killed=0 skull_begun=0 skull_landed=0 skull_hits=0 chain_bots=0 run_bots=0 "
                          "stuck_bots=0"));
+    // Round 1's fields follow dmg_h: end_cause is killed at a death whatever the channel said, the channel's cause at
+    // its end, and other at the pull's; a reading never taken and a role that never hit it are -1.
     CHECK_EQ(FormatChain({ 77, 1, 2, 30500, 39000, ChainEnd::Death, ChainAnchor::Aura, 3, 2, true, false, 120000, 9000,
-                           0 }),
+                           0, ChannelCause::Interrupted, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                           std::nullopt, std::nullopt, 0, 0, 0 }),
              std::string("dojo_brc_chain instance=77 pull=1 chain=2 up_ms=30500 end_ms=39000 killed=1 end=death "
-                         "anchor=aura dps_alive=3 dps_hit=2 tank_hit=1 heal_hit=0 dmg_d=120000 dmg_t=9000 dmg_h=0"));
-    CHECK_EQ(FormatChain({ 77, 1, 1, 0, 52000, ChainEnd::Channel, ChainAnchor::Scan, 0, 0, false, true, 0, 0, 7 }),
+                         "anchor=aura dps_alive=3 dps_hit=2 tank_hit=1 heal_hit=0 dmg_d=120000 dmg_t=9000 dmg_h=0 "
+                         "end_cause=killed first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
+    CHECK_EQ(FormatChain({ 77, 1, 1, 0, 52000, ChainEnd::Channel, ChainAnchor::Scan, 0, 0, false, true, 0, 0, 7,
+                           ChannelCause::Other, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                           std::nullopt, 0, 0, 0 }),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=0 end_ms=52000 killed=0 end=channel "
-                         "anchor=scan dps_alive=0 dps_hit=0 tank_hit=0 heal_hit=1 dmg_d=0 dmg_t=0 dmg_h=7"));
+                         "anchor=scan dps_alive=0 dps_hit=0 tank_hit=0 heal_hit=1 dmg_d=0 dmg_t=0 dmg_h=7 "
+                         "end_cause=other first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK_EQ(FormatChain({ 77, 3, 4, 10, 20, ChainEnd::Pull, ChainAnchor::Late, std::nullopt, 0, false, false, 0, 0,
-                           0 }),
+                           0, ChannelCause::Expired, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                           std::nullopt, std::nullopt, 0, 0, 0 }),
              std::string("dojo_brc_chain instance=77 pull=3 chain=4 up_ms=10 end_ms=20 killed=0 end=pull anchor=late "
-                         "dps_alive=-1 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0"));
+                         "dps_alive=-1 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
+                         "end_cause=other first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
+    CHECK_EQ(FormatChain({ 77, 1, 1, 30000, 38000, ChainEnd::Channel, ChainAnchor::Aura, 3, 1, true, false, 1800, 400,
+                           0, ChannelCause::Interrupted, 1000, 2500, std::nullopt, 4, 1, 0, 1, 2, 2 }),
+             std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=38000 killed=0 end=channel "
+                         "anchor=aura dps_alive=3 dps_hit=1 tank_hit=1 heal_hit=0 dmg_d=1800 dmg_t=400 dmg_h=0 "
+                         "end_cause=interrupted first_d_ms=1000 first_t_ms=2500 first_h_ms=-1 on_chain=4 melee_far=1 "
+                         "no_los=0 heal_breaks=1 ranged_on_chain=2 burst_on_chain=2"));
+    CHECK_EQ(Fields(FormatChain({ 77, 1, 1, 0, 1, ChainEnd::Channel, ChainAnchor::Aura, 0, 0, false, false, 0, 0, 0,
+                                  ChannelCause::Expired, std::nullopt, std::nullopt, 0, std::nullopt, std::nullopt,
+                                  std::nullopt, 0, 0, 0 }))
+                 .at("end_cause"),
+             std::string("channel_end"));
     CHECK_EQ(FormatSkull({ 77, 1, 2, 68000, 1, 5, 4, 3, 5 }),
              std::string("dojo_brc_skull instance=77 pull=1 cast=2 at_ms=68000 chains_up=1 alive=5 in_reach=4 "
                          "rooted_in_reach=3 in_danger=5"));
@@ -976,10 +999,14 @@ DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)
     CHECK(!lines.empty() && lines[0].rfind("dojo_brc_fight boss=romogg pull=1 result=wipe ", 0) == 0);
     CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=32000 end_ms=40000 killed=1 end=death "
-                         "anchor=aura dps_alive=3 dps_hit=2 tank_hit=1 heal_hit=0 dmg_d=1700 dmg_t=300 dmg_h=0"));
+                         "anchor=aura dps_alive=3 dps_hit=2 tank_hit=1 heal_hit=0 dmg_d=1700 dmg_t=300 dmg_h=0 "
+                         "end_cause=killed first_d_ms=3400 first_t_ms=5400 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK_EQ(lines.size() > 2 ? lines[2] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=2 up_ms=67000 end_ms=75400 killed=0 end=pull "
-                         "anchor=aura dps_alive=2 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0"));
+                         "anchor=aura dps_alive=2 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
+                         "end_cause=other first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK_EQ(lines.size() > 3 ? lines[3] : std::string(),
              std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=75000 clock=cfh helpers=3 helpers_fighting=1 "
                          "chains=2 chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=2 chain_bots=1 run_bots=1 "
@@ -1007,7 +1034,9 @@ DOJO_TEST(BrcRunWritesTheRomoggLinesOfAPullLostAtCloseBeforeTheMechLine)
     CHECK(lines.size() == 4 && lines[0].rfind("dojo_brc_fight boss=romogg pull=1 result=wipe ", 0) == 0);
     CHECK_EQ(lines.size() == 4 ? lines[1] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=39000 killed=0 end=pull "
-                         "anchor=scan dps_alive=0 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0"));
+                         "anchor=scan dps_alive=0 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
+                         "end_cause=other first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK_EQ(lines.size() == 4 ? lines[2] : std::string(),
              std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=39000 clock=tick helpers=0 helpers_fighting=0 "
                          "chains=1 chains_killed=0 skull_begun=0 skull_landed=0 skull_hits=0 chain_bots=0 run_bots=0 "
@@ -1055,17 +1084,98 @@ DOJO_TEST(BrcRunAnchorsEachChainAndEndsItAtItsDeathItsChannelOrItsPull)
     CHECK_EQ(lines.size(), std::size_t(6));
     CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30400 end_ms=30400 killed=1 end=death "
-                         "anchor=late dps_alive=-1 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0"));
+                         "anchor=late dps_alive=-1 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
+                         "end_cause=killed first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK_EQ(lines.size() > 2 ? lines[2] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=2 up_ms=65400 end_ms=85400 killed=0 end=channel "
-                         "anchor=scan dps_alive=4 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0"));
+                         "anchor=scan dps_alive=4 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
+                         "end_cause=other first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK_EQ(lines.size() > 3 ? lines[3] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=3 up_ms=100000 end_ms=110000 killed=1 end=death "
-                         "anchor=aura dps_alive=1 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0"));
+                         "anchor=aura dps_alive=1 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
+                         "end_cause=killed first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
+                         "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK_EQ(lines.size() > 4 ? lines[4] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=4 up_ms=114400 end_ms=119400 killed=0 end=pull "
-                         "anchor=late dps_alive=-1 dps_hit=0 tank_hit=0 heal_hit=1 dmg_d=0 dmg_t=0 dmg_h=50"));
+                         "anchor=late dps_alive=-1 dps_hit=0 tank_hit=0 heal_hit=1 dmg_d=0 dmg_t=0 dmg_h=50 "
+                         "end_cause=other first_d_ms=-1 first_t_ms=-1 first_h_ms=0 on_chain=-1 melee_far=-1 no_los=-1 "
+                         "heal_breaks=0 ranged_on_chain=0 burst_on_chain=0"));
     CHECK(lines.size() > 5 && Fields(lines[5]).at("chains") == "4" && Fields(lines[5]).at("chains_killed") == "2");
+}
+
+DOJO_TEST(BrcRunWritesEachChainsRound1Diagnostics)
+{
+    constexpr uint64_t H = 1004, C3 = 2103, C4 = 2104, C5 = 2105;
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.CallForHelpBegins({}, 600);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.ChainUp(C1, 30600, 3, true);
+    // Read once, ChainSnapMs after it came up; the first reading stands.
+    CHECK(run.ChainsToSnap(32000).empty());
+    CHECK(run.ChainsToSnap(32600) == std::vector<uint64_t>{ C1 });
+    run.ChainSnapped(C1, 4, 1, 0);
+    run.ChainSnapped(C1, 9, 9, 9);
+    CHECK(run.ChainsToSnap(33000).empty());
+    // Each role's first damage, from its up time; later damage moves no first.
+    run.ChainDamaged(C1, P1, Role::Dps, 900, 31600);
+    run.ChainDamaged(C1, P2, Role::Tank, 400, 33100);
+    run.ChainDamaged(C1, P1, Role::Dps, 900, 34000);
+    // A healer's chain plan going Go to Stay is a heal break; back to Go, a damage dealer's Stay or a Skullcracker plan
+    // is not.
+    run.PlanChanged(H, PlanChain, Plan::Go, Plan::Stay, 34000, Role::Healer);
+    run.PlanChanged(H, PlanChain, Plan::Stay, Plan::Go, 35000, Role::Healer);
+    run.PlanChanged(Bot, PlanChain, Plan::Go, Plan::Stay, 35000, Role::Dps);
+    run.PlanChanged(H, PlanSkull, Plan::Go, Plan::Stay, 35000, Role::Healer);
+    // Shooters and bursters are players, each counted once.
+    run.ChainShot(C1, P1);
+    run.ChainShot(C1, P1);
+    run.ChainShot(C1, Bot);
+    run.BurstCast(P1);
+    run.BurstCast(P1);
+    run.BurstCast(Bot);
+    run.ChainChannelEnded(C1, 38600, ChannelCause::Interrupted);
+    run.ChainChannelEnded(C1, 39000, ChannelCause::Expired);  // its first end stands
+    // Once its channel has ended, nothing more counts for it.
+    run.BurstCast(P2);
+    run.ChainShot(C1, P2);
+    run.PlanChanged(H, PlanChain, Plan::Go, Plan::Stay, 39500, Role::Healer);
+    CHECK(run.ChainsToSnap(40000).empty());
+    // C2's channel runs out before it is read: it never is.
+    run.ChainUp(C2, 65600, 3, true);
+    run.ChainChannelEnded(C2, 66600, ChannelCause::Expired);
+    CHECK(run.ChainsToSnap(70000).empty());
+    // C3 dies: killed, whatever its channel's end said. C4's channel ends some other way.
+    run.ChainUp(C3, 100600, 3, true);
+    run.ChainChannelEnded(C3, 101000, ChannelCause::Interrupted);
+    run.Died(Creature(C3, Id::Chain), 101000);
+    run.ChainUp(C4, 130600, 3, true);
+    run.ChainChannelEnded(C4, 131000, ChannelCause::Other);
+    // C5 is still up at the wipe; its burst and heal break count for it alone.
+    run.ChainUp(C5, 160600, 2, true);
+    run.BurstCast(P2);
+    run.PlanChanged(H, PlanChain, Plan::Go, Plan::Stay, 161000, Role::Healer);
+    std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 170000);
+    CHECK_EQ(lines.size(), std::size_t(7));
+    CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
+             std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=38000 killed=0 end=channel "
+                         "anchor=aura dps_alive=3 dps_hit=1 tank_hit=1 heal_hit=0 dmg_d=1800 dmg_t=400 dmg_h=0 "
+                         "end_cause=interrupted first_d_ms=1000 first_t_ms=2500 first_h_ms=-1 on_chain=4 melee_far=1 "
+                         "no_los=0 heal_breaks=1 ranged_on_chain=2 burst_on_chain=2"));
+    std::map<std::string, std::string> const c2 = Fields(lines.size() > 2 ? lines[2] : std::string("x"));
+    CHECK(c2.count("end_cause") && c2.at("end_cause") == "channel_end" && c2.at("on_chain") == "-1" &&
+          c2.at("melee_far") == "-1" && c2.at("no_los") == "-1" && c2.at("burst_on_chain") == "0");
+    std::map<std::string, std::string> const c3 = Fields(lines.size() > 3 ? lines[3] : std::string("x"));
+    CHECK(c3.count("end_cause") && c3.at("end_cause") == "killed" && c3.at("killed") == "1");
+    std::map<std::string, std::string> const c4 = Fields(lines.size() > 4 ? lines[4] : std::string("x"));
+    CHECK(c4.count("end_cause") && c4.at("end_cause") == "other" && c4.at("end") == "channel");
+    std::map<std::string, std::string> const c5 = Fields(lines.size() > 5 ? lines[5] : std::string("x"));
+    CHECK(c5.count("end_cause") && c5.at("end_cause") == "other" && c5.at("end") == "pull" &&
+          c5.at("burst_on_chain") == "1" && c5.at("heal_breaks") == "1" && c5.at("ranged_on_chain") == "0");
+    // The romogg line still counts every chain bot's Go, and its own fields are unchanged.
+    CHECK(lines.size() > 6 && Fields(lines[6]).at("chains") == "5" && Fields(lines[6]).at("chains_killed") == "1");
 }
 
 DOJO_TEST(BrcRunSnapsEachSkullcrackerAsItLands)
