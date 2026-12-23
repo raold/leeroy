@@ -366,6 +366,15 @@ void Run::FollowerEngaged(uint64_t guid, uint64_t nowMs) { pack.Engaged(guid, Si
 void Run::FollowerDied(uint64_t guid, uint64_t nowMs) { pack.Died(guid, Since(nowMs)); }
 void Run::MemberDown(uint64_t player, uint64_t nowMs) { pack.Down(player, Since(nowMs)); }
 void Run::MemberUp(uint64_t player) { pack.Up(player); }
+void Run::CastStarted(uint32_t, uint32_t, uint64_t) { }
+void Run::CastDone(uint32_t, uint32_t, uint64_t) { }
+void Run::CastInterrupted(uint32_t, uint32_t, uint64_t) { }
+std::optional<std::string> Run::MemberHit(Hit, uint64_t, uint32_t, uint32_t, uint64_t) { return std::nullopt; }
+void Run::AzilEvaded(uint64_t) { }
+void Run::AzilLanded(uint64_t) { }
+void Run::MeleeOnAzil(uint64_t) { }
+std::optional<std::string> Run::PartyDamage(uint32_t, uint64_t, uint64_t) { return std::nullopt; }
+void Run::PartyKill(uint32_t, bool) { }
 
 std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
                                      uint64_t nowMs)

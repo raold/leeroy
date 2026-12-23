@@ -516,3 +516,210 @@ DOJO_TEST(StonecoreRunCountsReentriesInTheirBossKillPullOnly)
     if (!closing.empty())
         CHECK_EQ(Fields(closing.back())["reentries_azil"], std::string("0"));
 }
+
+namespace
+{
+constexpr uint32_t Corborus = 43438, Slabhide = 43214, Ozruk = 42188, Azil = 42333;
+
+Hit Of(uint32_t spell, uint32_t victim, Role role, uint32_t src, double dist = 0.0)
+{
+    Hit hit;
+    hit.spell = spell;
+    hit.victim = victim;
+    hit.role = role;
+    hit.src = src;
+    hit.dist = dist;
+    return hit;
+}
+
+void Engage(Run& run, States& states, Boss boss, uint64_t ms)
+{
+    states = With(states, boss, Enc::InProgress);
+    run.BossStates(states, Open + ms);
+}
+
+void Finish(Run& run, States& states, Boss boss, uint64_t ms, bool kill = true)
+{
+    states = With(states, boss, kill ? Enc::Done : Enc::NotStarted);
+    run.BossStates(states, Open + ms);
+}
+}  // namespace
+
+DOJO_TEST(StonecoreRunCountsEachCastInItsBossKillPull)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    run.CastDone(Azil, 79340, Open + 50000);  // before her engage
+    Engage(run, states, Boss::Corborus, 100000);
+    for (int i = 0; i < 3; ++i)
+        run.CastDone(Corborus, 81629, Open + 110000);
+    Finish(run, states, Boss::Corborus, 150000, false);  // the wipe's three are not the kill's
+    Engage(run, states, Boss::Corborus, 200000);
+    run.CastStarted(Corborus, 81629, Open + 210000);  // begun: not a submerge
+    run.CastDone(Corborus, 81629, Open + 211000);
+    run.CastDone(Corborus, 81629, Open + 230000);
+    run.CastDone(43743, 81828, Open + 220000);
+    run.CastDone(Corborus, 81828, Open + 221000);  // not its stalker
+    Finish(run, states, Boss::Corborus, 300000);
+    run.CastDone(Corborus, 81629, Open + 310000);  // after the kill
+    Engage(run, states, Boss::Slabhide, 400000);
+    run.CastDone(43242, 80800, Open + 410000);
+    run.CastDone(Slabhide, 80807, Open + 420000);
+    run.CastDone(Slabhide, 80656, Open + 460000);
+    Finish(run, states, Boss::Slabhide, 600000);
+    Engage(run, states, Boss::Ozruk, 700000);
+    run.CastDone(Ozruk, 78807, Open + 710000);
+    run.CastStarted(Ozruk, 78903, Open + 720000);
+    run.CastDone(Ozruk, 78903, Open + 721500);
+    run.CastDone(Ozruk, 78903, Open + 741500);
+    Finish(run, states, Boss::Ozruk, 800000);
+    Engage(run, states, Boss::Azil, 900000);
+    run.CastStarted(Azil, 79351, Open + 910000);
+    run.CastInterrupted(Azil, 79351, Open + 910500);
+    run.CastStarted(Azil, 79351, Open + 930000);
+    run.CastDone(Azil, 79351, Open + 936000);  // gone off: still one grip
+    run.CastInterrupted(Azil, 79340, Open + 940000);  // not a grip
+    run.CastDone(42355, 79014, Open + 950000);
+    run.CastDone(Azil, 79014, Open + 951000);  // not a shard
+    run.CastDone(Azil, 79340, Open + 960000);
+    run.AzilLanded(Open + 1000000);
+    Finish(run, states, Boss::Azil, 1100000);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["corb_submerges"], std::string("2"));
+    CHECK_EQ(f["corb_charges"], std::string("1"));
+    CHECK_EQ(f["slab_fissures"], std::string("1"));
+    CHECK_EQ(f["slab_sandblasts"], std::string("1"));
+    CHECK_EQ(f["slab_air"], std::string("1"));
+    CHECK_EQ(f["ozr_shatters"], std::string("1"));
+    CHECK_EQ(f["ozr_slams"], std::string("2"));
+    CHECK_EQ(f["azil_grips"], std::string("2"));
+    CHECK_EQ(f["azil_grip_interrupts"], std::string("1"));
+    CHECK_EQ(f["azil_shards"], std::string("1"));
+    CHECK_EQ(f["azil_wells"], std::string("1"));
+}
+
+DOJO_TEST(StonecoreRunHitsWriteTheirLineAndCountInTheirBossPull)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    CHECK_EQ(Txt(run.MemberHit(Of(81828, 1, Role::Tank, 43743), 0, 9000, 60000, Open + 50000)),
+             std::string("<none>"));  // no Corborus pull open
+    Engage(run, states, Boss::Corborus, 100000);
+    CHECK_EQ(Txt(run.MemberHit(Of(81828, 1, Role::Tank, 43743), 0, 9000, 60000, Open + 112000)),
+             std::string("dojo_sc_hit spell=81828 victim=1 role=tank src=43743 ms=12000 pct=15.00 dist=0.00"));
+    CHECK_EQ(Txt(run.MemberHit(Of(81829, 1, Role::Tank, 43743), 0, 9000, 60000, Open + 113000)),
+             std::string("<none>"));  // not a HIT_SPELLS spell
+    CHECK_EQ(Txt(run.MemberHit(Of(81828, 2, Role::Dps, 43743), 0, 9000, 0, Open + 114000)),
+             std::string("<none>"));  // no maximum: no line, still a hit
+    Finish(run, states, Boss::Corborus, 300000);
+    Engage(run, states, Boss::Slabhide, 400000);
+    run.MemberHit(Of(80800, 3, Role::Dps, 43242), 0, 1000, 30000, Open + 410000);
+    run.MemberHit(Of(80807, 1, Role::Tank, Slabhide), 0, 1000, 60000, Open + 420000);  // the tank's: not counted
+    run.MemberHit(Of(80807, 2, Role::Healer, Slabhide), 0, 1000, 30000, Open + 420000);
+    Finish(run, states, Boss::Slabhide, 600000);
+    Engage(run, states, Boss::Ozruk, 700000);
+    run.MemberHit(Of(78807, 4, Role::Dps, Ozruk), 0, 1000, 30000, Open + 710000);
+    run.MemberHit(Of(78903, 1, Role::Tank, Ozruk), 0, 1000, 60000, Open + 721500);
+    Finish(run, states, Boss::Ozruk, 800000);
+    Engage(run, states, Boss::Azil, 900000);
+    CHECK_EQ(Txt(run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + 903000)),
+             std::string("dojo_sc_hit spell=79249 victim=2 role=healer src=42499 ms=3000 pct=10.00 dist=4.50"));
+    run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + 904000);
+    run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + 905000);
+    run.MemberHit(Of(79014, 5, Role::Dps, 42355), 0, 5000, 30000, Open + 950000);
+    CHECK_EQ(Txt(run.MemberHit(Of(79358, 1, Role::Tank, Azil), 0, 2000, 60000, Open + 960000)).rfind("dojo_sc_hit ", 0),
+             std::size_t(0));  // Force Grip's damage: a line, no field
+    run.AzilLanded(Open + 1000000);
+    Finish(run, states, Boss::Azil, 1100000);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["corb_charge_hits"], std::string("2"));
+    CHECK_EQ(f["slab_fissure_hits"], std::string("1"));
+    CHECK_EQ(f["slab_sandblast_nontank_hits"], std::string("1"));
+    CHECK_EQ(f["ozr_shatter_hits"], std::string("1"));
+    CHECK_EQ(f["ozr_slam_nontank_hits"], std::string("0"));
+    CHECK_EQ(f["azil_shard_hits"], std::string("1"));
+    CHECK_EQ(f["azil_well_streak_s_max"], std::string("3"));
+}
+
+DOJO_TEST(StonecoreRunReadsAzilsLandingEvadesAndPhaseThreeMelee)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    Engage(run, states, Boss::Azil, 100000);
+    run.AzilLanded(Open + 150000);
+    run.MeleeOnAzil(Open + 151000);
+    Finish(run, states, Boss::Azil, 170000, false);  // the wipe's landing is not the kill's
+    Engage(run, states, Boss::Azil, 200000);
+    run.MeleeOnAzil(Open + 210000);  // before her landing
+    run.AzilEvaded(Open + 220000);
+    run.AzilLanded(Open + 260000);
+    run.AzilLanded(Open + 290000);  // the first is kept
+    run.MeleeOnAzil(Open + 261000);
+    run.MeleeOnAzil(Open + 262000);
+    Finish(run, states, Boss::Azil, 300000);
+    run.MeleeOnAzil(Open + 301000);  // after the kill
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 400000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["azil_land_ms"], std::string("60000"));
+    CHECK_EQ(f["azil_p3_melee_hits"], std::string("2"));
+    CHECK_EQ(f["azil_evades"], std::string("1"));
+
+    Run grounded(8, Open);  // a kill without her landing: azil_land_ms stays na (R9, P8)
+    States other = Calm();
+    grounded.BossStates(other, Open);
+    Engage(grounded, other, Boss::Azil, 100000);
+    grounded.MeleeOnAzil(Open + 110000);
+    Finish(grounded, other, Boss::Azil, 200000);
+    std::vector<std::string> const shut = grounded.Close(other, {}, Open + 300000);
+    CHECK(!shut.empty());
+    if (shut.empty())
+        return;
+    std::map<std::string, std::string> g = Fields(shut.back());
+    CHECK_EQ(g["azil_land_ms"], std::string("na"));
+    CHECK_EQ(g["azil_p3_melee_hits"], std::string("0"));
+}
+
+DOJO_TEST(StonecoreRunWritesM1AndTheSplashWatch)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    CHECK_EQ(Txt(run.PartyDamage(43391, 5403001, Open + 50000)), std::string("<none>"));  // nothing sent yet
+    run.IntroSent(Intro::Corborus, 0, Open + 60000);
+    run.IntroSent(Intro::Corborus, 0, Open + 65000);  // a re-send keeps the first
+    CHECK_EQ(Txt(run.PartyDamage(43430, 5403006, Open + 62000)), std::string("dojo_sc_m1 entry=43430 ms=2000"));
+    CHECK_EQ(Txt(run.PartyDamage(43430, 5403006, Open + 63000)), std::string("<none>"));  // that creature's first only
+    CHECK_EQ(Txt(run.PartyDamage(42696, 5403003, Open + 70000)), std::string("dojo_sc_m1 entry=42696 ms=10000"));
+    CHECK_EQ(Txt(run.PartyDamage(43537, 5403002, Open + 70001)), std::string("<none>"));  // past 10 s
+    CHECK_EQ(Txt(run.PartyDamage(42428, 5403400, Open + 61000)), std::string("<none>"));  // not of the 14
+    run.PartyDamage(Azil, 5403500, Open + 800000);  // no pack member engaged yet
+    run.FollowerEngaged(5403363, Open + 810000);
+    run.PartyDamage(Azil, 5403500, Open + 811000);
+    run.PartyDamage(Azil, 5403500, Open + 812000);
+    Engage(run, states, Boss::Azil, 900000);
+    run.PartyDamage(Azil, 5403500, Open + 901000);  // after her engage
+    run.PartyKill(43430, true);
+    run.PartyKill(42696, false);  // outside the box
+    run.PartyKill(42428, true);   // not of the 14
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 1000000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["azil_pre_engage_hits"], std::string("2"));
+    CHECK_EQ(f["last_group_party_kills"], std::string("1"));
+}

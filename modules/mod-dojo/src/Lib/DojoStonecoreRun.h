@@ -213,6 +213,27 @@ public:
     void FollowerDied(uint64_t guid, uint64_t nowMs);
     void MemberDown(uint64_t player, uint64_t nowMs);
     void MemberUp(uint64_t player);
+    // A cast begun, gone off or interrupted (the core's spell hooks), by its caster's entry, each counted in its boss's
+    // open pull: Submerge, Thrashing Charge by its stalker, Lava Fissure's eruption by its fissure, Sand Blast,
+    // Stalactite Summon (Slabhide at her air spot), Shatter and Ground Slam gone off; Force Grip begun and interrupted;
+    // Seismic Shard's missile by its shard; Gravity Well's summon. Anything else: nothing.
+    void CastStarted(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);
+    void CastDone(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);
+    void CastInterrupted(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);
+    // A HIT_SPELLS hit that landed on a member, its damage with what was absorbed: counted in its boss's open pull
+    // (non-tanks only for Sand Blast and Ground Slam; a Gravity Well tick also in R6's streak, by its well's guid). Its
+    // line with the ms from that pull's engage and the damage as a percent of the member's maximum health, none
+    // without a maximum. Another spell, or its boss with no open pull: nothing.
+    std::optional<std::string> MemberHit(Hit hit, uint64_t wellGuid, uint32_t damage, uint32_t maxHealth,
+                                         uint64_t nowMs);
+    void AzilEvaded(uint64_t nowMs);   // azil_evades, in her open pull
+    void AzilLanded(uint64_t nowMs);   // her Earth Fury landing's end: azil_land_ms from her pull's engage, the first
+    void MeleeOnAzil(uint64_t nowMs);  // a melee hit on her after that landing: azil_p3_melee_hits
+    // Party damage to a creature: M1's line for the first on each of C1's 14 within 10 s after Corborus's intro was
+    // first sent (ms since then); and azil_pre_engage_hits, on Azil after a pack member engaged and before her first
+    // engage.
+    std::optional<std::string> PartyDamage(uint32_t victimEntry, uint64_t victimGuid, uint64_t nowMs);
+    void PartyKill(uint32_t entry, bool inLastGroupBox);  // last_group_party_kills: an entry of C1's 14 in its box
     // Each 200 ms sample: the 14's guids in the world, and each member's hazards. A re-entry is written and counted
     // only in its hazard's boss's open pull.
     std::vector<std::string> Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
