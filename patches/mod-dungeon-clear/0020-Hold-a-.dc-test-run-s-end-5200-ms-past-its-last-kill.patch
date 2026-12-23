@@ -1,14 +1,19 @@
-From b0bd58a806bee151d980142771c170ab32dbe851 Mon Sep 17 00:00:00 2001
+From 1d28d5dc4a7c344688f983f95e4371b3c468fd9f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 17:14:14 -0500
+Date: Wed, 23 Dec 2026 17:18:06 -0500
 Subject: [PATCH] Hold a .dc test run's end 5200 ms past its last kill for the
  harness's read
 
 ---
  mod-dungeon-clear.cmake                       |   1 +
- .../Dungeon/DungeonClear/Util/DcFinalHold.h   |  80 +++++++
- t/TestFinalHold.cpp                           | 203 ++++++++++++++++++
- 3 files changed, 284 insertions(+)
+ .../DungeonClear/Action/DcAdvanceAction.cpp   |   9 +-
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   4 +
+ .../Trigger/DungeonClearTriggers.cpp          |  70 ++++--
+ .../Dungeon/DungeonClear/Util/DcFinalHold.h   | 128 +++++++++++
+ src/TestRun/DcTestRunManager.cpp              |   9 +
+ src/TestRun/DcTestRunManager.h                |   5 +
+ t/TestFinalHold.cpp                           | 204 ++++++++++++++++++
+ 8 files changed, 404 insertions(+), 26 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
  create mode 100644 t/TestFinalHold.cpp
 
@@ -24,12 +29,151 @@ index 58d7757..5a9b038 100644
              "${MOD_PATH}/t/TestTestDungeonRegistry.cpp"
              "${MOD_PATH}/t/TestTestGearTiers.cpp"
              "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
+index e387fdb..782e071 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
+@@ -48,6 +48,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
+ #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcDoorPolicy.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcFinalHold.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcSocialQuarantine.h"
+@@ -2182,9 +2183,11 @@ bool DungeonClearAdvanceAction::Execute(Event /*event*/)
+     DcPullPlanner::MaintainScoutCamp(botAI, context);
+ 
+     std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
+-    // All cleared, run end held for the last boss's loot (DungeonClearAllClearedTrigger):
+-    // nothing is stuck, so don't stall — yield the tick so stock looting runs.
+-    if (!next.has_value() && DcRun::Of(context).finalLootHoldSinceMs)
++    // All cleared, run end held for the last boss's loot or, in a `.dc test` run, for
++    // the harness (DungeonClearAllClearedTrigger, Util/DcFinalHold.h): nothing is
++    // stuck, so don't stall — yield the tick so stock looting runs.
++    if (!next.has_value() &&
++        DcFinalHold::Holding(DcRun::Of(context).finalLootHoldSinceMs, DcRun::Of(context).finalClearedSinceMs))
+     {
+         ClearStall(context);
+         SetPhase(context, "");
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index 6413cb5..4217350 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -234,6 +234,10 @@ struct DcRunState
+     // getMSTime() the all-cleared trigger first held the run end for pending boss
+     // loot (0 = not holding). Capped by DcLootPolicy::kFinalLootWaitMs.
+     uint32 finalLootHoldSinceMs = 0;
++    // getMSTime() a `.dc test` run first read all cleared (0 = not yet, and always 0
++    // outside a test run): its end is held DcFinalHold::kTestRunMinHoldMs from it
++    // for the harness's read (Util/DcFinalHold.h).
++    uint32 finalClearedSinceMs = 0;
+ 
+     // === Blackwing Lair — Razorgore's orb and egg run (leader-owned) =============
+     // The one encounter DC orchestrates from INSIDE a raid fight (see
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+index bee8942..205eb2a 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+@@ -37,6 +37,8 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcHazard.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLootPolicy.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcFinalHold.h"
++#include "TestRun/DcTestRunManager.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DcHazardRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcNoStopZone.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
+@@ -937,6 +939,7 @@ bool DungeonClearAllClearedTrigger::IsActive()
+     if (ownerCtx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get().has_value())
+     {
+         rs.finalLootHoldSinceMs = 0;
++        rs.finalClearedSinceMs = 0;
+         return false;
+     }
+ 
+@@ -944,31 +947,52 @@ bool DungeonClearAllClearedTrigger::IsActive()
+     // Ending the run now tears it down before anyone opens the corpse, and the
+     // loot is lost. Hold while a roll is open or a boss corpse is unlooted, for
+     // at most kFinalLootWaitMs (a corpse nobody can loot must not hang the run).
++    // A `.dc test` run (its tank the leader of a run a live DcTestRunJob monitors)
++    // is also held DcFinalHold::kTestRunMinHoldMs from its first all-cleared tick,
++    // so the harness's 5 s read still finds the instance. Every other run takes
++    // the loot hold alone, exactly as before (Util/DcFinalHold.h).
+     uint32 const waitMs = DcLootPolicy::kFinalLootWaitMs;
+     std::string const pending = DcLootPolicy::DescribePendingBossLoot(bot, bosses);
+-    if (pending.empty())
+-    {
+-        if (rs.finalLootHoldSinceMs)
+-            LOG_INFO("playerbots.dungeonclear",
+-                     "[DC:{}] all cleared: final loot dealt with after {}s -> ending run",
+-                     bot->GetName(), getMSTimeDiff(rs.finalLootHoldSinceMs, getMSTime()) / IN_MILLISECONDS);
+-        return true;
+-    }
+-    uint32 const now = getMSTime();
+-    if (!rs.finalLootHoldSinceMs)
+-    {
+-        rs.finalLootHoldSinceMs = now ? now : 1u;
+-        LOG_INFO("playerbots.dungeonclear",
+-                 "[DC:{}] all cleared: holding run end for loot ({}), up to {}s",
+-                 bot->GetName(), pending, waitMs / IN_MILLISECONDS);
+-        return false;
+-    }
+-    if (getMSTimeDiff(rs.finalLootHoldSinceMs, now) < waitMs)
+-        return false;
+-    LOG_INFO("playerbots.dungeonclear",
+-             "[DC:{}] all cleared: final loot still pending after {}s ({}) -> ending run anyway",
+-             bot->GetName(), waitMs / IN_MILLISECONDS, pending);
+-    return true;
++    bool const testRun = DcTestRunManager::Instance().IsMonitoredTank(owner->GetGUID());
++    DcFinalHold::State hold{rs.finalLootHoldSinceMs, rs.finalClearedSinceMs};
++    DcFinalHold::Step const step = DcFinalHold::Decide(!pending.empty(), testRun, getMSTime(), waitMs, hold);
++    rs.finalLootHoldSinceMs = hold.lootSinceMs;
++    rs.finalClearedSinceMs = hold.clearedSinceMs;
++    for (DcFinalHold::Line const line : step.lines)
++        switch (line)
++        {
++            case DcFinalHold::Line::LootHoldBegins:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: holding run end for loot ({}), up to {}s",
++                         bot->GetName(), pending, waitMs / IN_MILLISECONDS);
++                break;
++            case DcFinalHold::Line::LootDealt:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: final loot dealt with after {}s -> ending run",
++                         bot->GetName(), step.lootHeldMs / IN_MILLISECONDS);
++                break;
++            case DcFinalHold::Line::LootTimedOut:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: final loot still pending after {}s ({}) -> ending run anyway",
++                         bot->GetName(), waitMs / IN_MILLISECONDS, pending);
++                break;
++            case DcFinalHold::Line::TestHoldBegins:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: holding run end for the test harness, {}ms from the last kill",
++                         bot->GetName(), DcFinalHold::kTestRunMinHoldMs);
++                break;
++            case DcFinalHold::Line::LootDealtTestHolds:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: final loot dealt with after {}s, the test hold goes on",
++                         bot->GetName(), step.lootHeldMs / IN_MILLISECONDS);
++                break;
++            case DcFinalHold::Line::TestHoldDone:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: test hold done after {}ms -> ending run",
++                         bot->GetName(), step.testHeldMs);
++                break;
++        }
++    return step.end;
+ }
+ 
+ bool DungeonClearRecoverStrandedTrigger::IsActive()
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
 new file mode 100644
-index 0000000..9dfaaa2
+index 0000000..cc848b8
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,128 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -42,54 +186,98 @@ index 0000000..9dfaaa2
 +#include <vector>
 +
 +// Pure decision kernel for the all-cleared trigger's run-end holds
-+// (DungeonClearAllClearedTrigger::IsActive is the glue). Red: the API only, with
-+// the loot hold as it was; the test hold is not built yet.
++// (DungeonClearAllClearedTrigger::IsActive is the glue; it logs the lines).
++//
++// THE LOOT HOLD (every run, as it always was): everything is down, but the last
++// boss's drop may not have been rolled yet. Hold while a roll is open or a boss
++// corpse is unlooted (DcLootPolicy::DescribePendingBossLoot), for at most the loot
++// wait (DcLootPolicy::kFinalLootWaitMs: a corpse nobody can loot must not hang the
++// run).
++//
++// THE TEST HOLD (`.dc test` runs only): the end is also held until
++// kTestRunMinHoldMs after the first tick the run read all cleared. That tick is
++// never before the last boss's death, so a test run ends at least that long after
++// it: long enough for a harness that samples the map 5 s after a boss's done (the
++// dojo's Stonecore observer reading summons_alive_5s_azil, its 200 ms samples on
++// whole world passes) to still find the instance. The two holds run side by side,
++// and the run ends when both have let go. Outside a test run the kernel takes the
++// loot hold's old path exactly: the same result, the same lines, and the test
++// stamp never set (t/TestFinalHold.cpp, NonTestRunEndsExactlyAsBefore).
 +namespace DcFinalHold
 +{
-+    inline constexpr std::uint32_t kTestRunMinHoldMs = 0;
++    inline constexpr std::uint32_t kTestRunMinHoldMs = 5200;
 +
++    // The glue's log lines, in the order one tick logs them.
 +    enum class Line : std::uint8_t
 +    {
-+        LootHoldBegins,
-+        LootDealt,
-+        LootTimedOut,
-+        TestHoldBegins,
-+        LootDealtTestHolds,
-+        TestHoldDone,
++        LootHoldBegins,      // holding run end for loot (<pending>), up to <wait>s
++        LootDealt,           // final loot dealt with after <s>s -> ending run
++        LootTimedOut,        // final loot still pending after <wait>s (<pending>) -> ending run anyway
++        TestHoldBegins,      // holding run end for the test harness, <ms>ms from the last kill
++        LootDealtTestHolds,  // final loot dealt with after <s>s, the test hold goes on
++        TestHoldDone,        // test hold done after <ms>ms -> ending run
 +    };
 +
++    // The two stamps, getMSTime() values (0 = unset), on the run owner's DcRunState.
 +    struct State
 +    {
-+        std::uint32_t lootSinceMs = 0;
-+        std::uint32_t clearedSinceMs = 0;
++        std::uint32_t lootSinceMs = 0;     // DcRunState::finalLootHoldSinceMs
++        std::uint32_t clearedSinceMs = 0;  // DcRunState::finalClearedSinceMs (test runs only)
 +    };
 +
 +    struct Step
 +    {
 +        bool end = false;
 +        std::vector<Line> lines;
-+        std::uint32_t lootHeldMs = 0;
-+        std::uint32_t testHeldMs = 0;
++        std::uint32_t lootHeldMs = 0;  // LootDealt, LootDealtTestHolds: since the loot hold began
++        std::uint32_t testHeldMs = 0;  // TestHoldDone: since the run first read all cleared
 +    };
 +
++    // Timer.h's getMSTimeDiff, so both clocks read across the wrap as the loot hold always did.
 +    inline std::uint32_t Elapsed(std::uint32_t oldMs, std::uint32_t nowMs)
 +    {
 +        return oldMs > nowMs ? (0xFFFFFFFFu - oldMs) + nowMs : nowMs - oldMs;
 +    }
 +
++    // A stamp is never 0, which means unset.
 +    inline std::uint32_t Stamp(std::uint32_t nowMs) { return nowMs ? nowMs : 1u; }
 +
-+    inline Step Decide(bool pendingLoot, bool /*testRun*/, std::uint32_t nowMs, std::uint32_t lootWaitMs,
++    // One all-cleared tick. `pendingLoot`: DescribePendingBossLoot named something.
++    inline Step Decide(bool pendingLoot, bool testRun, std::uint32_t nowMs, std::uint32_t lootWaitMs,
 +                       State& state)
 +    {
 +        Step step;
++        bool testHolds = false;
++        if (testRun)
++        {
++            if (!state.clearedSinceMs)
++            {
++                state.clearedSinceMs = Stamp(nowMs);  // held 0 ms: a stamp of 1 at now 0 must not read as a wrap
++                step.lines.push_back(Line::TestHoldBegins);
++            }
++            else
++                step.testHeldMs = Elapsed(state.clearedSinceMs, nowMs);
++            testHolds = step.testHeldMs < kTestRunMinHoldMs;
++        }
 +        if (!pendingLoot)
 +        {
 +            if (state.lootSinceMs)
 +            {
 +                step.lootHeldMs = Elapsed(state.lootSinceMs, nowMs);
++                if (testHolds)
++                {
++                    step.lines.push_back(Line::LootDealtTestHolds);
++                    state.lootSinceMs = 0;  // said once; the test hold goes on alone
++                    return step;
++                }
 +                step.lines.push_back(Line::LootDealt);
++                step.end = true;
++                return step;
 +            }
++            if (testHolds)
++                return step;
++            if (testRun)
++                step.lines.push_back(Line::TestHoldDone);
 +            step.end = true;
 +            return step;
 +        }
@@ -99,23 +287,63 @@ index 0000000..9dfaaa2
 +            step.lines.push_back(Line::LootHoldBegins);
 +            return step;
 +        }
-+        if (Elapsed(state.lootSinceMs, nowMs) < lootWaitMs)
++        if (Elapsed(state.lootSinceMs, nowMs) < lootWaitMs || testHolds)
 +            return step;
 +        step.lines.push_back(Line::LootTimedOut);
 +        step.end = true;
 +        return step;
 +    }
 +
-+    inline bool Holding(std::uint32_t lootSinceMs, std::uint32_t /*clearedSinceMs*/) { return lootSinceMs != 0; }
++    // Advance yields its tick (no stall) while either hold is on.
++    inline bool Holding(std::uint32_t lootSinceMs, std::uint32_t clearedSinceMs)
++    {
++        return lootSinceMs != 0 || clearedSinceMs != 0;
++    }
 +}
 +
 +#endif  // _PLAYERBOT_DCFINALHOLD_H
+diff --git a/src/TestRun/DcTestRunManager.cpp b/src/TestRun/DcTestRunManager.cpp
+index 37bf720..87eb348 100644
+--- a/src/TestRun/DcTestRunManager.cpp
++++ b/src/TestRun/DcTestRunManager.cpp
+@@ -595,6 +595,15 @@ void DcTestRunManager::OnRunDisabled(Player* leader, std::string const& reason)
+         }
+ }
+ 
++bool DcTestRunManager::IsMonitoredTank(ObjectGuid tank) const
++{
++    std::lock_guard<std::mutex> lock(_runsMutex);
++    for (auto const& job : _runs)
++        if (job->TankGuid() == tank && job->IsMonitoring())
++            return true;
++    return false;
++}
++
+ void DcTestRunManager::OnLoot(Player* looter, DcTestRunRecord::LootEntry const& entry)
+ {
+     if (!looter)
+diff --git a/src/TestRun/DcTestRunManager.h b/src/TestRun/DcTestRunManager.h
+index bbdd5b7..a00b753 100644
+--- a/src/TestRun/DcTestRunManager.h
++++ b/src/TestRun/DcTestRunManager.h
+@@ -163,6 +163,11 @@ public:
+     // job whose leader tank matches (no-op otherwise).
+     void OnRunDisabled(Player* leader, std::string const& reason);
+ 
++    // Is `tank` the leader tank of a run a live job is monitoring? The all-cleared
++    // trigger asks, from the AI's thread, to hold a `.dc test` run's end for the
++    // harness (Util/DcFinalHold.h); false for every other run.
++    bool IsMonitoredTank(ObjectGuid tank) const;
++
+     // Observer: DcStatusPublisher pushes each changed STATUS payload here;
+     // routed to the job whose tank matches.
+     void OnStatusPayload(ObjectGuid tank, std::string const& payload);
 diff --git a/t/TestFinalHold.cpp b/t/TestFinalHold.cpp
 new file mode 100644
-index 0000000..bf581a4
+index 0000000..1243029
 --- /dev/null
 +++ b/t/TestFinalHold.cpp
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,204 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -249,6 +477,7 @@ index 0000000..bf581a4
 +    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
 +    EXPECT_EQ(state.clearedSinceMs, 1u);  // a stamp is never 0, which means unset
 +    EXPECT_EQ(state.lootSinceMs, 1u);
++    EXPECT_EQ(s.testHeldMs, 0u);  // the stamping tick, not a wrap from 1 to 0
 +    s = Decide(false, true, 3001, kWait, state);
 +    EXPECT_FALSE(s.end);
 +    EXPECT_EQ(s.lines, Lines({Line::LootDealtTestHolds}));
