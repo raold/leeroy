@@ -248,6 +248,7 @@ class SetsTest(unittest.TestCase):
             ra=patch.object(sets.world, "ra", side_effect=self.ra),
             pool=patch.object(sets, "pool_counts", side_effect=lambda layout: dict(self.pool)),
             loaded=patch.object(sets, "missing_rows", return_value={}),
+            accounts=patch.object(sets.provision, "ensure_accounts", side_effect=self.accounts),
             time=patch.object(sets, "time", self.clock))
         for p in patches.values():
             p.start()
@@ -281,6 +282,10 @@ class SetsTest(unittest.TestCase):
     def stop(self, layout, log=print):
         self.calls.append(("stop",))
         self.running = False
+
+    def accounts(self, layout, fixture_account, log=print):
+        self.calls.append(("accounts", fixture_account, self.running))
+        return {"DOJOADMIN": 1, fixture_account: 27}
 
     def presence(self, layout, log=print, label="A/B"):
         self.calls.append(("presence", self.running))
@@ -325,7 +330,8 @@ class SetsTest(unittest.TestCase):
             ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=11",
             ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=12",
             ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 seed=16"])
-        self.assertEqual([c[0] for c in self.calls], ["presence", "start"] + ["presence"] * 6 + ["stop", "logs"])
+        self.assertEqual([c[0] for c in self.calls],
+                         ["presence", "accounts", "start"] + ["presence"] * 6 + ["stop", "logs"])
 
     def test_the_judge_gets_each_set_s_runs_with_their_own_lines_and_the_boot_up_to_the_first_run(self):
         self.run_sets()
@@ -380,6 +386,19 @@ class SetsTest(unittest.TestCase):
         [j] = self.judged
         self.assertEqual([r.record["compSeed"] for r in j["a"]], [1, 2, 3])
         self.assertEqual(len(j["boots"]), 2)
+
+    def test_the_driver_account_is_ensured_with_the_world_stopped_before_each_boot_resumes_included(self):
+        # A stim's fixture restore puts back an auth schema without it, and the native driver's own account creation
+        # is an async write whose lookup can fail.
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual(report["paused"], "owner online")
+        self.run_sets(resume=Path(report["out"]))
+        ensured = [c for c in self.calls if c[0] == "accounts"]
+        self.assertEqual(ensured, [("accounts", "DOJODRIVER", False)] * 2)
+        for i, call in enumerate(self.calls):
+            if call == ("start",):
+                self.assertEqual(self.calls[i - 1], ("accounts", "DOJODRIVER", False), self.calls)
 
     def test_a_resume_under_another_build_is_refused(self):
         self.live = [None, None, "owner online"]
@@ -767,7 +786,8 @@ class SetsTest(unittest.TestCase):
     def test_a_killed_session_keeps_its_logs_at_resume_before_the_next_boot(self):
         out = self.run_killed(lambda: "tp-3" in self.dc.plans)
         self.run_sets(resume=out)
-        self.assertEqual(self.calls[:3], [("logs", "s1"), ("presence", False), ("start",)])
+        self.assertEqual(self.calls[:4],
+                         [("logs", "s1"), ("presence", False), ("accounts", "DOJODRIVER", False), ("start",)])
         [j] = self.judged
         self.assertEqual([len(r.lines) for r in j["a"][:2]], [3, 3])
 
@@ -831,7 +851,8 @@ class SetsTest(unittest.TestCase):
     def assert_presence_before_each_start(self):
         for i, call in enumerate(self.calls):
             if call == ("start",):
-                self.assertEqual(self.calls[i - 1], ("presence", False), self.calls)
+                self.assertEqual(self.calls[i - 2:i], [("presence", False), ("accounts", "DOJODRIVER", False)],
+                                 self.calls)
 
     def test_the_owner_online_at_the_first_boot_starts_nothing(self):
         for answer in ("owner online", "the live realm did not answer for 10 min"):

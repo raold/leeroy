@@ -21,6 +21,7 @@ RULES = "scripts/dojo/training-rules.json"
 DEFAULT_AFFINITY = 0x00FF0000
 ACCOUNT_RE = re.compile(r"^[A-Z0-9]{3,16}$")
 RA_ACCOUNT = "DOJOADMIN"
+DRIVER_ACCOUNT = "DOJODRIVER"  # dungeon-clear's test-run driver (DungeonClear.TestRun.DriverAccount)
 
 
 def sha256_file(path: Path) -> str:
@@ -242,7 +243,7 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
         extras = {
             "modules/mod_dungeon_clear.conf": {
                 "DungeonClear.TestRun.DriverCharacter": "Dojodriver",
-                "DungeonClear.TestRun.DriverAccount": "DOJODRIVER",
+                "DungeonClear.TestRun.DriverAccount": DRIVER_ACCOUNT,
                 "DungeonClear.OfflineValithria": "0",
                 "Appender.DungeonClear": "2,4,1,DungeonClear.log"},
             "modules/mod_leeroy.conf": {
