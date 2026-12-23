@@ -325,6 +325,19 @@ DC_LINES = (
     "[DC:Tank] Stonecore \u2014 hook 76 done: progress 1, boss 43438 state 0 found 1 flags 0x0, millhouse 0",
     "[DC:Tank] Stonecore \u2014 hook 77 fired: areatrigger 6070 from (4.0,5.0,6.0), progress 1 -> 2",
     "[DC:Tank] Stonecore \u2014 hook 77 done: progress 2, boss 43214 state 0 found 1 flags 0x0, millhouse 0")
+# Millhouse's spawn and every member of formations 5403002 and 5403075, by guid, from the staged creature and
+# creature_formations rows (PM 2026-12-23, #733: C1 reads their remove-from-world event lines, R10).
+GONE = {5403001: 43391, 5403002: 43537, 5403003: 42696, 5403005: 42696, 5403006: 43430, 5403075: 43430,
+        5403076: 43430, 5403077: 42696, 5403078: 42696, 5403079: 43537, 5403080: 43537, 5403081: 42696,
+        5403082: 43537, 5403083: 42696}
+
+
+def gone(guid, ms=3000, entry=None):
+    """A member's remove-from-world, ms from Corborus's intro `moved` (below 0: gone before it)."""
+    return f"dojo_sc_gone entry={GONE[guid] if entry is None else entry} guid={guid} ms={ms}"
+
+
+GONES = tuple(gone(guid) for guid in GONE)
 GOLDS = ("dojo_sc_gold entry=42808 copper=12000 items=", "dojo_sc_gold entry=42810 copper=14000 items=33470")
 LOOT = {"corborus": (55792, 55793, 55794, 55796), "slabhide": (55797, 55798, 55799, 55801),
         "ozruk": (55802, 55803, 55804, 55811), "azil": (55812, 55813, 55815, 55817, 55818, 55819, 55820)}
@@ -344,7 +357,7 @@ def xp_line(member, **over):
 
 
 def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), encounter=True, intros=INTROS,
-              loot=None, golds=GOLDS, hits=HITS, xp=(), extra=()):
+              gones=GONES, loot=None, golds=GOLDS, hits=HITS, xp=(), extra=()):
     """One run's Server.log span: the open line, the intros, each pull's sc_encounter and fight lines, each kill's loot,
     the gold, the hits, and the mech line at the close. A skipped boss is never killed: its kill fields read na."""
     kill = {**KILL_MS, **(kill_ms or {})}
@@ -354,7 +367,7 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
         for boss in skip:
             fields |= {k: "na" for k in KILL_FIELDS[boss]}
         fields |= (mech or {})
-    out = ["dojo_sc_open instance=7 seed=1", *intros]
+    out = ["dojo_sc_open instance=7 seed=1", *intros, *gones]
     for boss in wipes:
         if encounter:
             out += [enc(boss, "engage"), enc(boss, "wipe", 40000, 0, 5)]
@@ -619,8 +632,39 @@ class MillhouseTest(unittest.TestCase):
         self.assertEqual(verdict_of("C1", a=set_a(replace={6: dict(intros=intros)})), "fail")
 
     def test_millhouse_gone_and_no_party_kill_of_the_last_group(self):
-        self.assertEqual(verdict_of("C1", a=set_a(replace={0: dict(mech={"millhouse_gone_10s": 0})})), "fail")
         self.assertEqual(verdict_of("C1", a=set_a(replace={0: dict(mech={"last_group_party_kills": 1})})), "fail")
+
+    def test_every_member_gone_within_10_s_by_the_gone_lines(self):
+        """PM 2026-12-23 (#733): a despawn is an event (R10), so C1 reads dojo_sc_gone, never the 10 s sample."""
+        for guid in (5403001, 5403003, 5403083):
+            with self.subTest(guid=guid):
+                late = tuple(gone(g, 10001 if g == guid else 3000) for g in GONE)
+                runs = set_a(replace={0: dict(gones=late, mech={"millhouse_gone_10s": 0})})
+                self.assertEqual(verdict_of("C1", a=runs), "fail")
+        self.assertEqual(verdict_of("C1", a=set_a(gones=tuple(gone(g, 10000) for g in GONE))), "pass")
+
+    def test_a_missing_gone_line_counts_as_not_gone(self):
+        for guid in (5403001, 5403006, 5403079):
+            with self.subTest(guid=guid):
+                some = tuple(gone(g) for g in GONE if g != guid)
+                runs = set_a(replace={0: dict(gones=some, mech={"millhouse_gone_10s": 0})})
+                self.assertEqual(verdict_of("C1", a=runs), "fail")
+
+    def test_gone_before_the_intro_counts_and_a_second_gone_line_keeps_the_first(self):
+        early = tuple(gone(g, -500 if g == 5403001 else 3000) for g in GONE)
+        self.assertEqual(verdict_of("C1", a=set_a(gones=early)), "pass")
+        self.assertEqual(verdict_of("C1", a=set_a(gones=GONES + (gone(5403001, 20000),))), "pass")
+
+    def test_a_gone_line_names_only_millhouse_and_the_two_formations(self):
+        for extra in (gone(5403001, entry=43430), "dojo_sc_gone entry=43430 guid=5403004 ms=3000"):
+            with self.subTest(extra=extra):
+                gate = judged(a=set_a(replace={4: dict(gones=GONES + (extra,))}))["C1"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 5", gate.detail)
+
+    def test_the_gone_members_are_the_staged_rows(self):
+        self.assertEqual(stonecore.GONE_MS, 10000)
+        self.assertEqual(dict(stonecore.GONE_EXPECTED), GONE)
 
     def test_a_stalled_hook_76_is_named(self):
         """R11: dc's `hook 76 fired` with no `hook 76 done` by the run's close."""
@@ -675,8 +719,18 @@ class FlagDisagreementTest(unittest.TestCase):
         self.assertEqual(got["C1"].verdict, "fail")
         self.unread_in_mech_gates(got, 7, "millhouse_gone_10s")
 
+    def test_the_flag_against_the_gone_lines_is_a_disagreement(self):
+        """PM 2026-12-23 (#733): millhouse_gone_10s stays as the sample's cross-check of the gone lines."""
+        late = tuple(gone(g, 10001 if g == 5403001 else 3000) for g in GONE)
+        got = judged(a=set_a(replace={2: dict(gones=late, mech={"millhouse_gone_10s": 1})}))
+        self.assertEqual(got["C1"].verdict, "fail")
+        self.unread_in_mech_gates(got, 3, "millhouse_gone_10s")
+        got = judged(a=set_a(replace={2: dict(mech={"millhouse_gone_10s": 0})}))
+        self.assertEqual(got["C1"].verdict, "no data")
+        self.unread_in_mech_gates(got, 3, "millhouse_gone_10s")
+
     def test_the_disagreement_never_turns_a_fail_into_no_data(self):
-        for name, over in (("G7", {"corb_submerges": 0}), ("C1", {"millhouse_gone_10s": 0}),
+        for name, over in (("G7", {"corb_submerges": 0}), ("C1", {"last_group_party_kills": 1}),
                            ("C3", {"walls_closed_ms": 6001}), ("C5", {"summons_alive_5s_azil": 1}),
                            ("C9", {"azil_evades": 1}), ("C10", {"azil_p3_melee_hits": 0})):
             with self.subTest(gate=name):
