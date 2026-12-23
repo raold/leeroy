@@ -227,7 +227,23 @@ std::string MoveWord(std::string_view action)
     return word.empty() ? std::string("unknown") : word;
 }
 
-std::string LastExecuted(std::string_view) { return {}; }
+std::string LastExecuted(std::string_view trail)
+{
+    constexpr std::string_view Ok = " - OK";
+    std::string_view rest = trail;
+    std::string_view found;
+    while (!rest.empty())
+    {
+        std::size_t const bar = rest.find('|');
+        std::string_view const entry = rest.substr(0, bar);
+        if (entry.size() > 2 + Ok.size() && entry.substr(0, 2) == "A:" && entry.substr(entry.size() - Ok.size()) == Ok)
+            found = entry.substr(2, entry.size() - 2 - Ok.size());
+        if (bar == std::string_view::npos)
+            break;
+        rest = rest.substr(bar + 1);
+    }
+    return std::string(found);
+}
 
 Boss HazardBoss(Hazard kind)
 {
