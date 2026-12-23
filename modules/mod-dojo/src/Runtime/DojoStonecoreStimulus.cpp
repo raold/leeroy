@@ -94,6 +94,7 @@ constexpr uint64 AttackableWaitMs = 10000;    // a settled boss still not attack
 constexpr uint64 ForceAfterMs = 3000;         // a pull nobody answered by proximity is forced
 constexpr uint64 EngageWaitMs = 10000;        // the boss in its fight after the pull
 constexpr uint64 WipeAfterMs = 5000;          // S1 and S2: the fixture dies this long into the pull (recorded)
+constexpr uint64 WallsClosedMs = 6000;        // S2: C3's bar, both walls shut within 6 s of her engage (r2 N-3)
 constexpr uint64 Phase2WaitMs = 60000;        // Azil's phase 2 begins 35-36 s into her fight (SchedulePhaseOne)
 constexpr uint64 ReadWaitMs = 20000;          // S4: the boss the instance summons at the fixture's entry
 constexpr uint64 ArriveWaitMs = 5000;         // a placement's near teleport acknowledged (DojoHuman's ticks)
@@ -107,8 +108,9 @@ constexpr float RoomYards = 30.0f;            // S6: in Slabhide's room, about t
 constexpr float SlabMoveYards = 1.0f;         // S7: Slabhide off the spot the instance summoned her at
 constexpr float MillhouseX = 902.0f;          // M5: Millhouse's first spot (task9-prereg.md section 4)
 constexpr float MillhouseY = 981.0f;
+constexpr float MillhouseZ = 316.893f;        // S6's way in: his spawn 5403001's floor (the staged rows)
 constexpr float MillhouseYards = 20.0f;
-constexpr float BehindYards = 30.0f;          // S6: the three this far behind the fixture (stonecore-plan.md:334-335)
+constexpr float BehindYards = 30.0f;          // S6: the three this far along the way in (stonecore-plan.md:334-335)
 constexpr float Pi = 3.14159265f;
 // Azil's shields, which Azil.cpp keeps to itself: her intro's, and Earth Fury's (her phase 2).
 constexpr uint32 AzilEnergyShield = 82858;
@@ -393,6 +395,7 @@ struct Trial
     ObjectGuid partyGroup;
     bool mgrAdded = false, partyRefused = false, fireInBox = false;
     std::optional<T::ElevatorWatch> arrivals;
+    float behindPathYd = 0.0f, behindStraightYd = 0.0f;
 
     Player* Human() const { return Dojo::HumanFixture(start.token); }
     Player* Member(std::size_t i) const
@@ -492,6 +495,7 @@ struct Trial
         partyGroup.Clear();
         mgrAdded = partyRefused = fireInBox = false;
         arrivals.reset();
+        behindPathYd = behindStraightYd = 0.0f;
         for (ObjectGuid guid : party)
             partyRefused = !Dojo::LoginRaidFixture(guid) || partyRefused;
         active = true;
@@ -705,7 +709,7 @@ struct Trial
         if (wipeRead)
             WipeLine(false);
         else if (teleportRead)
-            Line(C::FormatTeleportStim(arrivals->Members(), arrivals->Reached(), arrivals->SlowestMs()));
+            TeleportLine();
         else
             Line(C::FormatSoftlockStim(boxInBox, softlock.SlabMovedBefore(), softlock.ProgressMax(), false,
                 softlock.OrderOk()));
@@ -1102,6 +1106,11 @@ struct Trial
         clock.Tick(elapsed);
         if (!clock.GivenUp(WipeAfterMs))
             return;
+        // S2: her walls shut from an AI event 4 s into her pull, on her map's own passes. The wipe waits for both, up
+        // to C3's bar from her engage, so harness timing never reads them open (r2 N-3); still open past it is G8's
+        // FAIL.
+        if (Current().boss == Boss::Slabhide && !WallsClosed(map) && elapsed - engagedMs < WallsClosedMs)
+            return;
         aliveBeforeMax.store(0, std::memory_order_release);
         summonsSeen.store(0, std::memory_order_release);
         watchInstance.store(instance, std::memory_order_release);
@@ -1477,42 +1486,63 @@ struct Trial
             Phase("behind");
     }
 
-    // S6's start as registered (stonecore-plan.md:334-335, r1 I-7): the spot BehindYards back along the fixture's
-    // approach, the navmesh path from the way in's arrival (6196's, as the fixture came) to him on the teleporter; none
-    // nearer than that.
-    static std::optional<G3D::Vector3> BehindSpot(Player* player)
+    // S6's start (r2 N-1, superseding r1 I-7's approach: 6196's arrival is 13.6 yd from 30002, too near for any
+    // spot BehindYards back): the spot BehindYards of navmesh path from the fixture on the teleporter toward
+    // Millhouse's first spot, the way into the dungeon, outside 30002's box, read as IsInAreaTriggerRadius reads a
+    // player (its radius, else Position::IsWithinBox). Only a real navmesh path counts (r2 N-2, as Read's M5): never
+    // PathGenerator's straight line or shortcut. With its path length and straight distance from him.
+    struct BehindAt
     {
-        AreaTriggerTeleport const* in = sObjectMgr->GetAreaTriggerTeleport(EntranceTrigger);
-        if (!in)
+        G3D::Vector3 spot;
+        float pathYd = 0.0f;
+        float straightYd = 0.0f;
+    };
+    static std::optional<BehindAt> BehindSpot(Player* player)
+    {
+        AreaTrigger const* box = sObjectMgr->GetAreaTrigger(TeleporterTrigger);
+        if (!box)
             return std::nullopt;
         PathGenerator path(player);
-        if (!path.CalculatePath(in->target_X, in->target_Y, in->target_Z, false) ||
-            (path.GetPathType() & PATHFIND_NOPATH))
+        if (!path.CalculatePath(MillhouseX, MillhouseY, MillhouseZ, false) || path.GetPathType() != PATHFIND_NORMAL)
             return std::nullopt;
         Movement::PointsArray const& points = path.GetPath();
         float walked = 0.0f;
         for (std::size_t i = 1; i < points.size(); ++i)
         {
             float const leg = (points[i] - points[i - 1]).length();
-            if (leg > 0.0f && walked + leg >= BehindYards)
-                return points[i - 1] + (points[i] - points[i - 1]) * ((BehindYards - walked) / leg);
-            walked += leg;
+            if (leg <= 0.0f || walked + leg < BehindYards)
+            {
+                walked += leg;
+                continue;
+            }
+            G3D::Vector3 const spot = points[i - 1] + (points[i] - points[i - 1]) * ((BehindYards - walked) / leg);
+            Position const at(spot.x, spot.y, spot.z);
+            bool const inBox = box->radius > 0.0f ? at.GetExactDist(box->x, box->y, box->z) <= box->radius
+                : at.IsWithinBox(Position(box->x, box->y, box->z, box->orientation), box->length / 2, box->width / 2,
+                    box->height / 2);
+            if (inBox)
+                return std::nullopt;
+            return BehindAt{ spot, BehindYards, player->GetExactDist(spot.x, spot.y, spot.z) };
         }
         return std::nullopt;
     }
 
-    // S6: the three put BehindYards behind the fixture on his approach, facing him; the leader's bind takes them into
-    // his instance, and they follow him in as his party.
+    // S6: the three put on the way in from the fixture, facing him (BehindSpot); the leader's bind takes them into his
+    // instance, and they must come along as his party. No such spot: party_behind_unreachable.
     void Behind(Player* player)
     {
-        std::optional<G3D::Vector3> const spot = BehindSpot(player);
-        if (!spot) { Fail("party_behind_unreachable"); return; }
-        facts["party_behind_yd"] = player->GetExactDist(spot->x, spot->y, spot->z);
+        std::optional<BehindAt> const at = BehindSpot(player);
+        if (!at) { Fail("party_behind_unreachable"); return; }
+        behindPathYd = at->pathYd;
+        behindStraightYd = at->straightYd;
+        facts["party_behind_path_yd"] = behindPathYd;
+        facts["party_behind_straight_yd"] = behindStraightYd;
+        G3D::Vector3 const& spot = at->spot;
         for (std::size_t i = 0; i < party.size(); ++i)
         {
             Player* bot = Member(i);
-            if (!bot || !bot->TeleportTo(player->GetMapId(), spot->x, spot->y, spot->z, player->GetAngle(spot->x,
-                spot->y) + Pi))
+            if (!bot || !bot->TeleportTo(player->GetMapId(), spot.x, spot.y, spot.z, player->GetAngle(spot.x, spot.y) +
+                Pi))
             { Fail("party_entry_refused"); return; }
         }
         Phase("party_in");
@@ -1598,8 +1628,16 @@ struct Trial
             rows.push_back(json{ { "guid", ObjectGuid(f.member).GetCounter() },
                 { "after_ms", f.afterMs ? json(*f.afterMs) : json(nullptr) } });
         facts["arrivals"] = rows;
-        Line(C::FormatTeleportStim(arrivals->Members(), arrivals->Reached(), arrivals->SlowestMs()));
+        TeleportLine();
         StepDone();
+    }
+
+    // S6's line: the arrivals, and the three's start: its navmesh path length and straight distance from him (r2 N-1,
+    // report-only).
+    void TeleportLine()
+    {
+        Line(C::FormatTeleportStim(arrivals->Members(), arrivals->Reached(), arrivals->SlowestMs(), behindPathYd,
+            behindStraightYd));
     }
 
     // The party first, masterless, ungrouped and sent home before the fixture leaves (Logout logs them out); then the

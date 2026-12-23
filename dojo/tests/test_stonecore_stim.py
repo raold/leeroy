@@ -599,7 +599,7 @@ class NativeStimulusTest(unittest.TestCase):
         lost = self.method("Lost")
         reading = lost.index('why == "teleport_not_taken"')
         self.assertLess(reading, lost.index("Fail(why);"))  # the other cause falls through to the failure
-        self.assertIn("C::FormatTeleportStim(", lost)
+        self.assertIn("TeleportLine();", lost)  # S6's line, through TeleportLine since r2 N-1
 
     def test_every_trigger_replay_needs_the_fixture_in_its_box_or_fails_on_placement(self):
         """r1 C-1 and I-1: the core drops a trigger from outside its box before any script runs
@@ -660,8 +660,13 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertIn('Fail("party_behind_unreachable")', behind)
         self.assertNotIn("player->GetPositionX()", behind)
         self.assertIn("player->GetAngle(", behind)  # facing him
-        self.assertEqual(text.count("C::FormatTeleportStim(arrivals->Members(), arrivals->Reached(), "
-                                    "arrivals->SlowestMs(), behindPathYd, behindStraightYd)"), 2)
+        self.assertIn("behindPathYd = at->pathYd;", behind)
+        self.assertIn("behindStraightYd = at->straightYd;", behind)
+        line = self.method("TeleportLine")
+        self.assertRegex(line, r"C::FormatTeleportStim\(arrivals->Members\(\), arrivals->Reached\(\), "
+                               r"arrivals->SlowestMs\(\), behindPathYd,\s+behindStraightYd\)")
+        self.assertEqual(text.count("TeleportLine();"), 2)  # Lost's and the arrivals'
+        self.assertEqual(text.count("C::FormatTeleportStim("), 1)
 
     def test_s6_s_spot_lies_on_the_way_in_never_back_toward_the_arrival(self):
         """r2 N-1: 6196's arrival is 13.6 yd from 30002, so no spot BehindYards back along that approach exists.

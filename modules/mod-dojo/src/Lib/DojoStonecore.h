@@ -302,8 +302,9 @@ struct AzilWipeStim
     bool killed = false;
 };
 std::string FormatAzilWipeStim(AzilWipeStim const& wipe);
-// S6: the party in Slabhide's room after the teleporter (Q5's pair).
-std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs);
+// S6: the party in Slabhide's room after the teleporter (Q5's pair), and the three's start: its navmesh path length
+// and straight distance from the fixture (r2 N-1, report-only).
+std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs, float pathYd, float straightYd);
 // R11: one stimulus step, done or timed out.
 std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok);
 }  // namespace Dojo::Stonecore
