@@ -291,7 +291,7 @@ DOJO_TEST(BrcBossWatchReportsBossesInOrder)
 namespace
 {
 constexpr uint64_t P1 = 1001, P2 = 1002, Bot = 1003;
-constexpr uint64_t Z1 = 2001, Z2 = 2002, K = 2003, RomoggGuid = 2004, C1 = 2101, C2 = 2102;
+constexpr uint64_t Z1 = 2001, Z2 = 2002, K = 2003, RomoggGuid = 2004, CorlaGuid = 2005, C1 = 2101, C2 = 2102;
 constexpr uint32_t Instance = 77;
 
 States Quiet() { return States{ NotStarted, NotStarted, NotStarted, NotStarted, NotStarted }; }
@@ -500,7 +500,7 @@ DOJO_TEST(BrcRunCountsSkullcrackerCastsAndHits)
     run.Cast(Id::Romogg, Id::Skullcracker);
     run.Cast(Id::Corla, Id::Skullcracker);  // nobody else's
     run.Cast(Id::Romogg, Id::DarkCommand);
-    CHECK(!run.SkullHit(P1, Role::Dps, 3.0, true, 1, 1, 1).empty());
+    CHECK(!run.SkullHit(P1, Role::Dps, 3.0, true, 1, 1, 1, 1000).empty());
     std::map<std::string, std::string> const mech = Closed(run);
     CHECK_EQ(mech.at("skull_casts"), std::string("2"));
     CHECK_EQ(mech.at("skull_hits"), std::string("1"));
@@ -509,10 +509,45 @@ DOJO_TEST(BrcRunCountsSkullcrackerCastsAndHits)
 DOJO_TEST(BrcRunCountsEachEvolvedZealotOnce)
 {
     Run run(Instance);
-    run.Evolved(Z1);
-    run.Evolved(Z1);
-    run.Evolved(Z2);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+    run.Evolved(Z1, CorlaGuid, CorlaGuid);
+    run.Evolved(Z1, CorlaGuid, CorlaGuid);
+    run.Evolved(Z2, CorlaGuid, CorlaGuid);
     CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("2"));
+}
+
+// PM ruling 2026-12-23: the bar means no zealot of Corla's evolved, so the scan counts only her own summons, during her
+// encounter. Map 645 keeps evolved zealots (39987) on patrol of its own; the old scan counted any within its reach.
+DOJO_TEST(BrcRunNeverCountsAPrespawnedEvolvedZealotNearCorla)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+    run.Evolved(Z1, 0, CorlaGuid);       // a patroller within 100 yd: nobody summoned it
+    run.Evolved(Z2, RomoggGuid, CorlaGuid);  // somebody else's
+    CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("0"));
+}
+
+DOJO_TEST(BrcRunCountsACorlaSummonThatEvolvesInHerEncounterOnly)
+{
+    {
+        Run run(Instance);
+        run.Tick(Quiet(), 0, false, 0);
+        run.Evolved(Z1, CorlaGuid, CorlaGuid);  // before her encounter
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.Evolved(Z2, CorlaGuid, CorlaGuid);  // her summon, evolved in her encounter
+        run.Tick(With(Boss::Corla, Done), 0, false, 60000);
+        run.Evolved(C1, CorlaGuid, CorlaGuid);  // after it
+        CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("1"));
+    }
+    {
+        Run run(Instance);  // no Corla to compare with: nothing counts
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        run.Evolved(Z1, 0, 0);
+        CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("0"));
+    }
 }
 
 DOJO_TEST(BrcRunCountsAZealotEvolvedAtItsStackCap)
@@ -530,8 +565,10 @@ DOJO_TEST(BrcRunCountsAZealotEvolvedAtItsStackCap)
     }
     {
         Run run(Instance);  // the scan seeing it as 39987 afterwards is the same zealot
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
         run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 100, {}, 40000, 100);
-        run.Evolved(Z1);
+        run.Evolved(Z1, CorlaGuid, CorlaGuid);
         CHECK_EQ(Closed(run).at("zealots_evolved"), std::string("1"));
     }
 }
@@ -943,11 +980,14 @@ DOJO_TEST(BrcRomoggLinesFormat)
                          "rooted_in_reach=3 in_danger=5"));
     CHECK_EQ(FormatSkullHit({ 77, 1, 2, 1001, Role::Tank, 3.456, true, Plan::Go, 60000, 30000, 45000 }),
              std::string("dojo_brc_skull_hit instance=77 pull=1 cast=2 player=1001 role=t yd=3.46 rooted=1 plan=go "
-                         "raw_dmg=60000 hp=30000 max_hp=45000"));
+                         "raw_dmg=60000 hp=30000 max_hp=45000 free_ms=-1 yd_at_free=-1"));
     CHECK_EQ(FormatSkullHit({ 77, 1, 1, 1002, Role::Healer, std::numeric_limits<double>::quiet_NaN(), false, std::nullopt,
                               1, 2, 3 }),
              std::string("dojo_brc_skull_hit instance=77 pull=1 cast=1 player=1002 role=h yd=invalid rooted=0 plan=none "
-                         "raw_dmg=1 hp=2 max_hp=3"));
+                         "raw_dmg=1 hp=2 max_hp=3 free_ms=-1 yd_at_free=-1"));
+    CHECK_EQ(FormatSkullHit({ 77, 1, 3, 1004, Role::Dps, 9.0, false, Plan::Go, 1, 2, 3, 2500, 7.254 }),
+             std::string("dojo_brc_skull_hit instance=77 pull=1 cast=3 player=1004 role=d yd=9.00 rooted=0 plan=go "
+                         "raw_dmg=1 hp=2 max_hp=3 free_ms=2500 yd_at_free=7.25"));
     CHECK_EQ(Fields(FormatSkullHit({ 77, 1, 1, 1003, Role::Dps, 1.0, true, Plan::Stuck, 1, 2, 3 })).at("role") +
                  Fields(FormatSkullHit({ 77, 1, 1, 1003, Role::Dps, 1.0, true, Plan::Stuck, 1, 2, 3 })).at("plan") +
                  Fields(FormatSkullHit({ 77, 1, 1, 1003, Role::Dps, 1.0, true, Plan::Stay, 1, 2, 3 })).at("plan"),
@@ -981,10 +1021,11 @@ DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)
     run.ChainDamaged(C1, P1, Role::Dps, 200, 38000);  // one hitter twice is one hitter
     run.ChainDamaged(C1, P2, Role::Tank, 300, 38000);
     run.Died(Creature(C1, Id::Chain), 40600);
-    lines = run.SkullHit(P1, Role::Dps, 3.0, true, 60000, 30000, 45000);
+    lines = run.SkullHit(P1, Role::Dps, 3.0, true, 60000, 30000, 45000, 45600);
     CHECK(lines == std::vector<std::string>{ "dojo_brc_skull_hit instance=77 pull=1 cast=1 player=1001 role=d yd=3.00 "
-                                             "rooted=1 plan=stuck raw_dmg=60000 hp=30000 max_hp=45000" });
-    run.SkullHit(Bot, Role::Dps, 4.0, true, 60000, 50000, 50000);
+                                             "rooted=1 plan=stuck raw_dmg=60000 hp=30000 max_hp=45000 free_ms=-1 "
+                                             "yd_at_free=-1" });
+    run.SkullHit(Bot, Role::Dps, 4.0, true, 60000, 50000, 50000, 45600);
     run.Died(Player(P1), 45600);
     lines = run.SkullcrackerLanded({ { P1, false, 3.0, false }, { P2, true, 20.0, false }, { Bot, true, 4.0, true } }, 12.0,
                                    45600);
@@ -1044,6 +1085,31 @@ DOJO_TEST(BrcRunWritesTheRomoggLinesOfAPullLostAtCloseBeforeTheMechLine)
     CHECK(lines.size() == 4 && lines[3].rfind("dojo_brc_mech instance=77 ", 0) == 0);
 }
 
+// Round 2 (registered 2026-12-23, before its run): when and where a victim free at the hit was last freed of its root
+// in this Rom'ogg pull, to tell a late start from a bot that moved but not far enough.
+DOJO_TEST(BrcSkullHitTellsWhenAndWhereAFreeVictimLastLostItsRoot)
+{
+    constexpr uint64_t P3 = 1004;
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.RootDropped(P2, 3.0, 20000);  // a drop before the cast still counts: it is this pull's
+    run.SkullcrackerBegins(1, 5, 3, 2, 3, 31000);
+    run.RootDropped(P1, 6.5, 40000);
+    run.RootDropped(P1, 7.25, 41000);  // its last drop stands
+    std::vector<std::string> lines = run.SkullHit(P1, Role::Dps, 9.0, false, 1, 2, 3, 43500);
+    CHECK(!lines.empty() && Fields(lines[0]).at("free_ms") == "2500" && Fields(lines[0]).at("yd_at_free") == "7.25");
+    lines = run.SkullHit(P2, Role::Tank, 4.0, true, 1, 2, 3, 43500);  // rooted again at the hit
+    CHECK(!lines.empty() && Fields(lines[0]).at("free_ms") == "-1" && Fields(lines[0]).at("yd_at_free") == "-1");
+    lines = run.SkullHit(P3, Role::Healer, 5.0, false, 1, 2, 3, 43500);  // never rooted in this pull
+    CHECK(!lines.empty() && Fields(lines[0]).at("free_ms") == "-1" && Fields(lines[0]).at("yd_at_free") == "-1");
+    run.Tick(With(Boss::Romogg, Fail), 0, false, 60000);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 70000);
+    run.SkullcrackerBegins(1, 5, 3, 2, 3, 100000);
+    lines = run.SkullHit(P1, Role::Dps, 9.0, false, 1, 2, 3, 112000);  // the last pull's drop is not this pull's
+    CHECK(!lines.empty() && Fields(lines[0]).at("free_ms") == "-1");
+}
+
 DOJO_TEST(BrcRunNumbersEachSkullcrackerAndTheHitsAfterIt)
 {
     Run run(Instance);
@@ -1051,11 +1117,11 @@ DOJO_TEST(BrcRunNumbersEachSkullcrackerAndTheHitsAfterIt)
     std::vector<std::string> lines = run.SkullcrackerBegins(0, 5, 0, 0, 0, 500);  // before any engage: at 0
     CHECK(!lines.empty() && Fields(lines[0]).at("at_ms") == "0" && Fields(lines[0]).at("pull") == "1");
     run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
-    lines = run.SkullHit(P1, Role::Dps, 20.0, false, 1, 2, 3);
+    lines = run.SkullHit(P1, Role::Dps, 20.0, false, 1, 2, 3, 2000);
     CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "1");
     lines = run.SkullcrackerBegins(0, 5, 2, 0, 3, 69000);
     CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "2" && Fields(lines[0]).at("at_ms") == "68000");
-    lines = run.SkullHit(P2, Role::Tank, 11.5, false, 1, 2, 3);
+    lines = run.SkullHit(P2, Role::Tank, 11.5, false, 1, 2, 3, 80000);
     CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "2" && Fields(lines[0]).at("pull") == "1");
     lines = run.SkullcrackerLanded({ { P2, true, 11.5, false } }, 12.0, 81000);
     CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "2" && Fields(lines[0]).at("at_ms") == "80000");
@@ -1187,8 +1253,8 @@ DOJO_TEST(BrcRunSnapsEachSkullcrackerAsItLands)
     run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
     run.PlanChanged(P2, PlanChain, Plan::Stay, Plan::Go, 33000);  // a chain plan is no Skullcracker plan
     run.SkullcrackerBegins(1, 5, 3, 3, 5, 33600);
-    run.SkullHit(P1, Role::Dps, 3.0, true, 60000, 30000, 45000);
-    std::vector<std::string> lines = run.SkullHit(P2, Role::Tank, 2.5, true, 60000, 50000, 60000);
+    run.SkullHit(P1, Role::Dps, 3.0, true, 60000, 30000, 45000, 45600);
+    std::vector<std::string> lines = run.SkullHit(P2, Role::Tank, 2.5, true, 60000, 50000, 60000, 45600);
     CHECK(!lines.empty() && Fields(lines[0]).at("plan") == "none" && Fields(lines[0]).at("role") == "t");
     run.Died(Player(Bot), 40000);  // dead in the cast, to something else
     run.Died(Player(P1), 45600);   // the blow's kill
@@ -1223,11 +1289,11 @@ DOJO_TEST(BrcRunTakesEachBotsFirstRomoggPlan)
     run.PlanChanged(P2, PlanSkull, Plan::Stuck, Plan::Stuck, 2000);
     run.PlanChanged(Bot, PlanChain, Plan::Go, Plan::Go, 2000);
     run.SkullcrackerBegins(0, 3, 3, 1, 3, 34000);
-    std::vector<std::string> lines = run.SkullHit(P1, Role::Dps, 3.0, false, 1, 2, 3);
+    std::vector<std::string> lines = run.SkullHit(P1, Role::Dps, 3.0, false, 1, 2, 3, 46000);
     CHECK(!lines.empty() && Fields(lines[0]).at("plan") == "stay");  // its trigger ran, not during this cast
-    lines = run.SkullHit(P2, Role::Tank, 3.0, true, 1, 2, 3);
+    lines = run.SkullHit(P2, Role::Tank, 3.0, true, 1, 2, 3, 46000);
     CHECK(!lines.empty() && Fields(lines[0]).at("plan") == "stuck");
-    lines = run.SkullHit(Bot, Role::Dps, 3.0, false, 1, 2, 3);
+    lines = run.SkullHit(Bot, Role::Dps, 3.0, false, 1, 2, 3, 46000);
     CHECK(!lines.empty() && Fields(lines[0]).at("plan") == "none");  // no Skullcracker plan heard: never ran
     lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 40000);
     std::map<std::string, std::string> const romogg = Fields(lines.empty() ? std::string() : lines.back());
