@@ -41,7 +41,8 @@ DUNGEON = Dungeon(key="tott", label="ToT",
                   session_names=SESSIONS, gates=GATES, judge=tott.stimulus_gates,
                   scope="S1-S4 and S6: G8, G9, G11 and C3's S4 half; G10 comes from S5's clear at level 81 in the "
                         "sets (tott.xp_lines)",
-                  overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP,))
+                  overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP,),
+                  slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"))
 
 
 def run(layout, log=print):

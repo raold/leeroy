@@ -1461,7 +1461,11 @@ What his Call for Help does is kept for the pull that ends next, and its cast be
 `realm --layout <layout> brc-stim` runs the gate's in-world stimuli S1-S4 (G8, G9 and C8) on the OfflineAcceptance
 build with mod-leeroy off: its Blackrock Caverns scripts are registered whatever `Leeroy.Enable` says, and the human
 fixture, Dojomaster at level 80, goes in alone. It refuses the `brc-foundation-stim` overlay or a rendered
-`mod_leeroy.conf` that leaves mod-leeroy on, and a running world. It restores or prepares the synthetic checkpoint
+`mod_leeroy.conf` that leaves mod-leeroy on, and a running world. Before the fixture or a boot it refuses a dojo world
+without the dungeon's content: each `--sql-out` file of the table's slugs (`blackrock-caverns`,
+`blackrock-caverns-creatures`) under `<data>/sql/`, readable, with every row it names in the dojo world (`sql-load`
+them first); Throne of the Tides and the Temple of the Jade Serpent refuse the same with theirs. It restores or
+prepares the synthetic checkpoint
 (the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
 world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling
 `dojo brc status` (one `dojo-brc {json}` line: `stimulus`, `token`, `state`, `failure`, `notes`, `lines`, `facts`,
@@ -1715,7 +1719,17 @@ Bounds still on (`bounds_gone` otherwise). S7 (a) counts casts until the first U
 its reading can pass (one cast, no stack left; `ultimate_held` past 120 s), and writes a cast short of the 10th stack
 past every bar. S6 refuses to start unless `DungeonAccessRequirements.PrintMode` is 1 (`print_mode_not_1`), the only
 mode that sends the level refusal as an area-trigger message. Cleanup resurrects and heals every member, so S5's dead
-bot does not stop S6. Reports go under `<data>/runs/*-tjs-stim-*/`.
+bot does not stop S6. Mari's stimuli stand the fixture where every Hydrolance volley leaves the most room in her room
+(`DojoTjsStim.h`'s `MariStand`: the Bottom volley's triggers as her script finds them, the side volleys' spots and the
+three pulse lines, each kept out by its spell's radius and 4 yd; candidates every 15 degrees from 22 to 30 yd, on
+ground in her line of sight), with `stand_offset`, `stand_distance` and `stand_clear` in the facts and
+`no_clear_stand` when no landing clears or no trigger is found; once her pull was seen, losing it reads `fixture_died`
+or `mari_wiped`. The trial's fixture is placed inside the core's melee range of Strife, again from the next angle while
+out of it, and `strife_out_of_reach` after three placements. S3's Sha goes on from Liu's phase 3 through her beaten
+blow, as S7 (b) does. A Liu fight that never ends (`no_wipe`, a return that never comes, `liu_not_done`) writes her
+state in `liu_state`: her boss state, combat, engagement, evade, react state and root, each combat reference by the
+other's entry (0 for a player), her threat list's size and Yu'lon's combat. Reports go under
+`<data>/runs/*-tjs-stim-*/`.
 
 ## Playerbots integration tests
 
