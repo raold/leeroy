@@ -16,6 +16,10 @@ class RaError(Exception):
     pass
 
 
+class RaTimeout(RaError):
+    """RA did not send what was waited for in time."""
+
+
 class RaClient:
     def __init__(self, port: int, user: str, password: str, host: str = "127.0.0.1", timeout: float = 30.0):
         if host not in ("127.0.0.1", "::1", "localhost"):
@@ -47,7 +51,7 @@ class RaClient:
                     out, self._buf = self._buf[:idx + len(m)], self._buf[idx + len(m):]
                     return out
             if time.monotonic() > deadline:
-                raise RaError(f"no {marker!r} from RA within {self._timeout:.0f} s")
+                raise RaTimeout(f"no {marker!r} from RA within {self._timeout:.0f} s")
             chunk = self._sock.recv(65536)
             if not chunk:
                 if also:

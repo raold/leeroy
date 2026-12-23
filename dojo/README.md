@@ -1798,8 +1798,11 @@ runner holds the realm between runs:
   - `world.running` asks the worldserver's PID first, and probes the RA port only when no live PID answers. A probe
     made while a session is held waits in the backlog, about 1.3 s each.
   - On 2026-12-23 a 1059 s run's queued probes timed out the next seed's connection.
-  - A timeout after probes made while a session was held is reported as `RA backlog: ...` with their count
-    (`world.RaHeld`). It is never retried.
+  - A timeout (the run's error or its stop's) after probes this process made to a listening RA port, while it held
+    a session and no live PID answered (a missing or stale PID record), is reported as `RA backlog: ...` with their
+    count (`world.RaHeld`). It is never retried. It is a narrow tripwire: the runner itself holds no session across
+    `running()`, and probes from another process (a watcher, another checkout's `world-status`) are not counted, so
+    a backlog they make still reads as a plain timeout.
 - **A setup fault is never a run.** A plan that ends with no launch (a refused comp, a stall, no driver), a world that
   goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. The fault is kept in
   `state.json`, and the seed runs again, on a new boot if the world went down. Two faults in a row stop the sets with

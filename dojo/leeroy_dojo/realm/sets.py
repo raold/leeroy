@@ -228,7 +228,8 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
             on_launch=lambda plan, run: None, on_stop=lambda plan: None) -> dict:
     """One seed's plan: its id, its record (None if none came), manual, crashed (launched, no record) and whether the
     world went down. ra() opens an RA session for each command alone, never across the polls: the core serves RA one
-    session at a time, and a session held through them queues every other connection behind it. on_start(plan) runs once dungeon-clear accepts the plan, on_launch(plan, run) once its run
+    session at a time, and a session held through them queues every other connection behind it. on_start(plan) runs
+    once dungeon-clear accepts the plan, on_launch(plan, run) once its run
     launched (the seed is the sample's from then on) and on_stop(plan) before a stop, so the caller keeps each step
     before anything can cut it off. Raises PreLaunch when the plan ends, or the world goes down, before a launch, or
     no launch comes within LAUNCH_WAIT_S."""
@@ -658,7 +659,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         try:
             end_session()
         except Exception as error:  # the report is always written
-            report["shutdown_error"] = f"{type(error).__name__}: {error}"
+            report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         try:
             _settle(layout, out, state, table)
             _save(out, state)

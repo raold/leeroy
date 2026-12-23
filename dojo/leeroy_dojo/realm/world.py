@@ -11,7 +11,7 @@ from pathlib import Path
 from . import mysql
 from .layout import Layout, LayoutError, norm
 from .provision import link_exe_configs, ra_credentials
-from .ra import RaClient, RaError
+from .ra import RaClient, RaError, RaTimeout
 
 PREFLIGHT = "scripts/dojo/preflight.ps1"
 
@@ -134,9 +134,10 @@ def pid(layout: Layout) -> int:
 
 
 class RaHeld:
-    """The RA sessions this process holds, and the RA-port probes made while one was held. The core serves RA one session
-    at a time (its acceptor arms the next accept only once a session ends), so each such probe waits in the backlog and
-    costs about a second there, ahead of the next session: enough of them time that session out."""
+    """The RA sessions this process holds, and the RA-port probes it made to a listening port while one was held and no
+    live PID answered. The core serves RA one session at a time (its acceptor arms the next accept only once a session
+    ends), so each such probe waits in the backlog and costs about a second there, ahead of the next session: enough of
+    them time that session out. Probes from other processes are not counted."""
     sessions = 0
     probes = 0
 
@@ -160,15 +161,16 @@ def running(layout: Layout) -> bool:
     """A live PID answers without RA: a port probe while an RA session is held waits in the one-session backlog."""
     if mysql.pid_alive(pid(layout)):
         return True
-    if RaHeld.sessions:
+    listening = mysql.port_listening(layout.ports["ra"])
+    if listening and RaHeld.sessions:  # a port nothing listens on queues nothing
         RaHeld.probes += 1
-    return mysql.port_listening(layout.ports["ra"])
+    return listening
 
 
 def ra_error_text(error: BaseException) -> str:
-    """An error's words, named an RA backlog when it is a timeout after probes queued behind a held RA session."""
-    timed_out = isinstance(error, TimeoutError) or (isinstance(error, RaError) and "within" in str(error))
-    if timed_out and RaHeld.probes:
+    """An error's words, named an RA backlog when it is a timeout after this process's probes queued behind its own
+    held RA session (RaHeld)."""
+    if isinstance(error, (TimeoutError, RaTimeout)) and RaHeld.probes:
         return f"RA backlog: {error} ({RaHeld.probes} RA-port probes queued behind a held RA session)"
     return str(error)
 
