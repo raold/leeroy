@@ -1344,7 +1344,8 @@ parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
 ### Blackrock Caverns gate: the observer
 
 `src/Runtime/DojoBrcObserver.cpp` (training builds with offline acceptance only, so dungeon-clear is in the core;
-it needs playerbots' production patch 0092 and the dojo's 0005 and 0006, which every dojo checkout of main carries) writes
+it needs playerbots' production patches 0092 and 0100 and the dojo's 0005, 0006 and 0007, which every dojo checkout of
+main carries) writes
 those lines to `Server.log` under `module.dojo`. It keeps one run (`Dojo::Brc::Run`, in the Lib with native tests) for
 each map 645 instance: its first player entering opens it with a pool line for each pool that has a creature spawn on
 map 645 (spawned count, `max_limit`, the entries spawned; the pools roll in the map's constructor, so an instance made
@@ -1441,14 +1442,17 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `chains` and `chains_killed` (the chain lines' count and their kills);
   - `skull_begun`, `skull_landed` (casts that went off: a wipe or an evade cuts one short) and `skull_hits`;
   - how many bots' chain plan went Go, and how many bots' Skullcracker plan went Go or Stuck (dojo patch 0006's
-    `Chain` and `Skull` kinds, which report each bot's first plan too).
+    `Chain` and `Skull` kinds, which report each bot's first plan too). Since round 2 a NoPath plan (below) counts
+    among `run_bots`.
 - `dojo_brc_skull`, at each Skullcracker cast begun: its number in the pull, `at_ms`, the chains alive, the players
   `alive`, of them `in_reach` of the blow and `rooted_in_reach` (rooted as playerbots' BRC strategy reads it), and
   `in_danger`, those inside the bots' own danger zone.
 - `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
   `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
-  `stuck`, or `none` when none was ever heard, which means its trigger never ran or no run was open to take it; a
-  victim is inside the bots' 16 yd zone, so `stay` means its trigger did not run during that cast), `raw_dmg` (before
+  `stuck`, `no_path`, or `none` when none was ever heard, which means its trigger never ran or no run was open to take
+  it; a victim is inside the bots' 17 yd zone, so `stay` means its trigger did not run during that cast). `no_path`
+  (round 2, the dojo's patch 0007 on playerbots 0100): the bot was free to run but its escape search found no checked
+  way out, or none was searched, so the old step-out ran. `raw_dmg` (before
   armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met and the player's
   maximum.
 - `dojo_brc_skull_landed`, at each Skullcracker that goes off (`OnSpellCast` of 75543 comes after its blow, 75428,
@@ -1458,8 +1462,12 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   none of them its victims. A victim counts with the root and yards of its hit.
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
-bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 16 yd 2D (`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py`
-keeps equal to patch 0092's), so `run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`.
+bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in rounds 0 and 1;
+`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so
+`run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`. Round 2's `in_danger`, `run_bots` and
+`stuck_bots` count bots out to 17 yd where round 1's counted to 16 (PM ruling 2026-12-23, registered before its runs).
+Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
+`Playerbots.log`.
 
 What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
 

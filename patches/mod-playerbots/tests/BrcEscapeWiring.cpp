@@ -479,14 +479,14 @@ int main()
     Aura slow{ { 1234, false } };
     AuraApplication slowGone{ &slow };
 
-    PlayerbotAI freeAI;
-    Player free = Bot(instance, freeAI, 11, 105.0f);  // 5 yd east of him
+    PlayerbotAI runnerAI;
+    Player runner = Bot(instance, runnerAI, 11, 105.0f);  // 5 yd east of him
     PlayerbotAI rootedAI;
     Player held = Bot(instance, rootedAI, 12, 95.0f);  // 5 yd west, rooted by a chain
     held.rooted = true;
-    PlayerbotAI farAI;
-    Player far = Bot(instance, farAI, 13, 118.0f);  // 18 yd out
-    Seat(instance, { &free, &held, &far });
+    PlayerbotAI outsideAI;
+    Player outside = Bot(instance, outsideAI, 13, 118.0f);  // 18 yd out
+    Seat(instance, { &runner, &held, &outside });
     BrcRules::Caster const him{ romogg.instanceId, romogg.guid };
     Position to;
 
@@ -498,53 +498,54 @@ int main()
     romogg.mapId = 0;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     romogg.mapId = BRC_MAP_ID;
-    check(BrcRules::Escapes().Current(him) == 0 && paths == 0 && freeAI.interrupts == 0,
+    check(BrcRules::Escapes().Current(him) == 0 && paths == 0 && runnerAI.interrupts == 0,
           "another spell, caster or map starts no cast, no search and no interrupt");
     held.rooted = false;
     rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
     check(paths == 0 && rootedAI.interrupts == 0, "a root dropping with no Skullcracker coming does nothing");
     held.rooted = true;
-    BrcSkullcrackerRunAction freeRun(&free);
-    check(!freeRun.Execute(Event()) && freeRun.moves.empty() && freeRun.steps.empty(),
+    BrcSkullcrackerRunAction runnerRun(&runner);
+    check(!runnerRun.Execute(Event()) && runnerRun.moves.empty() && runnerRun.steps.empty(),
           "with no Skullcracker coming, the run never moves");
     romogg.inCombat = false;
     romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
-    check(!freeRun.Execute(Event()) && freeRun.moves.empty() && freeRun.steps.empty(),
+    check(!runnerRun.Execute(Event()) && runnerRun.moves.empty() && runnerRun.steps.empty(),
           "nor with Rom'ogg not engaged");
     romogg.inCombat = true;
     romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
 
-    // The cast starts: each free bot in its reach (17 yd) gets its escape searched and its cast cut, nobody else.
+    // The cast starts: each runner bot in its reach (17 yd) gets its escape searched and its cast cut, nobody else.
     romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     check(BrcRules::Escapes().Current(him) == 1, "the cast is counted");
-    check(freeAI.interrupts == 1, "the free bot in its reach has its cast cut, so its engine runs");
-    check(rootedAI.interrupts == 0 && farAI.interrupts == 0, "a rooted bot and one 18 yd out are left alone");
+    check(runnerAI.interrupts == 1, "the free bot in its reach has its cast cut, so its engine runs");
+    check(rootedAI.interrupts == 0 && outsideAI.interrupts == 0, "a rooted bot and one 18 yd out are left alone");
     check(paths == 8, "one search, nearest first, stopping after 8 valid paths");
     check(LastLog().rfind("playerbots: brc_escape_search bot=11 cast=1 tried=8 valid=8 ms=", 0) == 0,
           "the search logs its bot, cast, tries, valid paths and time");
-    check(BrcSkullcrackerEscape(&free, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
+    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
               same(to.y, 200.0f) && same(to.z, GROUND),
           "its escape: 17 yd straight out on its side, on the ground");
 
     // The trigger fires and the run goes there at once, ahead of every move, and never searches again in the cast.
-    check(BrcSkullcrackerDanger(&free), "in danger: free, within 17 yd, the cast coming");
-    check(freeRun.Execute(Event()) && freeRun.moves.size() == 1 && same(freeRun.moves[0].x, 117.0f) &&
-              same(freeRun.moves[0].y, 200.0f) && same(freeRun.moves[0].z, GROUND) &&
-              freeRun.moves[0].priority == MovementPriority::MOVEMENT_FORCED,
+    check(BrcSkullcrackerDanger(&runner), "in danger: free, within 17 yd, the cast coming");
+    check(runnerRun.Execute(Event()) && runnerRun.moves.size() == 1 && same(runnerRun.moves[0].x, 117.0f) &&
+              same(runnerRun.moves[0].y, 200.0f) && same(runnerRun.moves[0].z, GROUND) &&
+              runnerRun.moves[0].priority == MovementPriority::MOVEMENT_FORCED,
           "the run takes it to its escape, as a forced move");
     for (int tick = 0; tick < 5; ++tick)
-        freeRun.Execute(Event());
-    rootListener.OnAuraRemove(&free, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+        runnerRun.Execute(Event());
+    rootListener.OnAuraRemove(&runner, &chainsGone, AURA_REMOVE_BY_DEFAULT);
     check(paths == 8, "ticks and later events in the same cast reuse the search");
-    free.x = 116.5f;
-    std::size_t const movesBefore = freeRun.moves.size();
-    check(BrcSkullcrackerEscape(&free, &romogg, to) == BrcRules::MovePlan::Stay && !freeRun.Execute(Event()) &&
-              freeRun.moves.size() == movesBefore,
+    runner.x = 116.5f;
+    std::size_t const movesBefore = runnerRun.moves.size();
+    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Stay && !runnerRun.Execute(Event()) &&
+              runnerRun.moves.size() == movesBefore,
           "within a yard of its escape it stays");
-    free.x = 105.0f;
-    BrcSkullcrackerRunAction farRun(&far);
-    check(!BrcSkullcrackerDanger(&far) && !farRun.Execute(Event()) && farRun.moves.empty() && farRun.steps.empty(),
+    runner.x = 105.0f;
+    BrcSkullcrackerRunAction outsideRun(&outside);
+    check(!BrcSkullcrackerDanger(&outside) && !outsideRun.Execute(Event()) && outsideRun.moves.empty() &&
+              outsideRun.steps.empty(),
           "a bot 17 yd or more out does not move");
 
     // The rooted bot's root drops mid-cast, while it casts: it is searched for and its cast cut, so the trigger fires
@@ -564,11 +565,11 @@ int main()
     held.current[CURRENT_GENERIC_SPELL] = nullptr;
 
     // A new cast searches again; one 16.5 yd out still goes.
-    far.x = 116.5f;
+    outside.x = 116.5f;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     check(BrcRules::Escapes().Current(him) == 2 && paths == 40, "a new cast: every bot in its reach searched again");
-    check(farAI.interrupts == 1, "one 16.5 yd out is in its reach");
-    far.x = 118.0f;
+    check(outsideAI.interrupts == 1, "one 16.5 yd out is in its reach");
+    outside.x = 118.0f;
 
     // A wall: the nearest candidate has no whole path, so the next reachable one is taken.
     navmesh = [](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
@@ -578,7 +579,7 @@ int main()
         return std::nullopt;
     };
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(BrcSkullcrackerEscape(&free, &romogg, to) == BrcRules::MovePlan::Go &&
+    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go &&
               std::hypot(to.x - romogg.x, to.y - romogg.y) >= SKULLCRACKER_SAFE - 0.01f &&
               !(same(to.x, 117.0f) && same(to.y, 200.0f)),
           "a candidate behind a wall is skipped for a reachable one 17 yd or more out");
@@ -594,7 +595,7 @@ int main()
         return std::nullopt;
     };
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(BrcSkullcrackerEscape(&free, &romogg, to) == BrcRules::MovePlan::Go &&
+    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go &&
               !(same(to.x, 117.0f) && same(to.y, 200.0f)),
           "a path through lava is skipped");
     lava.clear();
@@ -606,8 +607,8 @@ int main()
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     check(paths - before == 96, "both bots in its reach try all 48");
     check(LastLog().find(" tried=48 valid=0 ") != std::string::npos, "the search logs no valid path");
-    check(BrcSkullcrackerEscape(&free, &romogg, to) == BrcRules::MovePlan::NoPath, "no path: the plan says so");
-    BrcSkullcrackerRunAction lost(&free);
+    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::NoPath, "no path: the plan says so");
+    BrcSkullcrackerRunAction lost(&runner);
     check(lost.Execute(Event()) && lost.moves.empty() && lost.steps.size() == 1 && same(lost.steps[0], 18.0f),
           "and the old step-out runs, a yard past the zone");
     navmesh = nullptr;
@@ -617,20 +618,20 @@ int main()
     int const heldInterrupts = rootedAI.interrupts;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     check(rootedAI.interrupts == heldInterrupts && !BrcSkullcrackerDanger(&held), "a rooted bot never escapes");
-    free.alive = false;
-    int const freeInterrupts = freeAI.interrupts;
+    runner.alive = false;
+    int const runnerInterrupts = runnerAI.interrupts;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(freeAI.interrupts == freeInterrupts, "nor a dead one");
-    free.alive = true;
-    freeAI.strategies.clear();
+    check(runnerAI.interrupts == runnerInterrupts, "nor a dead one");
+    runner.alive = true;
+    runnerAI.strategies.clear();
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(freeAI.interrupts == freeInterrupts, "nor one without the dungeon's strategy");
-    freeAI.strategies = { "cata-brc" };
-    free.mapId = 0;
-    check(!BrcSkullcrackerDanger(&free), "nor one off map 645");
-    free.mapId = BRC_MAP_ID;
+    check(runnerAI.interrupts == runnerInterrupts, "nor one without the dungeon's strategy");
+    runnerAI.strategies = { "cata-brc" };
+    runner.mapId = 0;
+    check(!BrcSkullcrackerDanger(&runner), "nor one off map 645");
+    runner.mapId = BRC_MAP_ID;
     romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
-    check(!BrcSkullcrackerDanger(&free), "and with the cast over, nobody is in danger");
+    check(!BrcSkullcrackerDanger(&runner), "and with the cast over, nobody is in danger");
 
     std::cout << "brc escape wiring: ok\n";
     return 0;

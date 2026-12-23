@@ -1,0 +1,47 @@
+From 8b51fc8e314b726beb48ef37d5ffa52972bbe297 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:15:03 -0500
+Subject: [PATCH] Tell a training observer when a bot's Skullcracker escape has
+ no checked path
+
+A free bot in The Skullcracker's reach whose escape search (playerbots
+0100) found no path the navmesh checks runs the old step-out instead.
+Its Skullcracker plan is now heard as NoPath rather than Go, so the
+observer's skull_hit line can tell the two apart. The answer the
+trigger returns is unchanged.
+---
+ src/Ai/Dungeon/BRC/BRCPlanHook.h   | 3 ++-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 5 ++++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCPlanHook.h b/src/Ai/Dungeon/BRC/BRCPlanHook.h
+index 79f2b78a..18bdcfbd 100644
+--- a/src/Ai/Dungeon/BRC/BRCPlanHook.h
++++ b/src/Ai/Dungeon/BRC/BRCPlanHook.h
+@@ -23,7 +23,8 @@ enum class Kind : uint8_t
+     Beam,
+     Karsh,
+     Chain,  // Go: a damage dealer has a Chains of Woe to attack
+-    Skull   // Go: in The Skullcracker's danger and free to run; Stuck: in it and rooted
++    Skull   // Go: in The Skullcracker's danger and free to run; NoPath: the same with no checked way out; Stuck: in it
++            // and rooted
+ };
+ 
+ // Called outside the tracker's lock, on whichever map thread updated the bot.
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 3b827fdc..08807c98 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -431,8 +431,11 @@ bool BrcSkullcrackerTrigger::IsActive()
+         bool const inReach = romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) &&
+                              bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
+         BrcRules::MovePlan plan = BrcRules::MovePlan::Stay;
++        Position to;
++        // 0007: a free bot whose escape search found no checked way out (playerbots 0100) runs the old step-out.
+         if (inReach && danger)
+-            plan = BrcRules::MovePlan::Go;
++            plan = BrcSkullcrackerEscape(bot, romogg, to) == BrcRules::MovePlan::NoPath ? BrcRules::MovePlan::NoPath
++                                                                                       : BrcRules::MovePlan::Go;
+         else if (inReach)
+             plan = BrcRules::MovePlan::Stuck;  // in it and rooted
+         Noted(bot, BrcPlanHook::Kind::Skull, plan);

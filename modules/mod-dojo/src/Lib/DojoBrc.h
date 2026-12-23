@@ -148,23 +148,27 @@ std::string FormatPuppyStim(bool beautyOut, uint32_t pulls);
 std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed);
 
 // A bot's Corla beam or Karsh tank plan, as playerbots' dojo patch 0005 reports it, and its kinds (BrcPlanHook::Kind).
+// NoPath is a Skullcracker plan alone (the dojo's 0007).
 enum class Plan : uint8_t
 {
     Stay,
     Go,
-    Stuck
+    Stuck,
+    NoPath
 };
 inline constexpr uint8_t PlanBeam = 0;
 inline constexpr uint8_t PlanKarsh = 1;
 // Rom'ogg's, from the dojo's patch 0006: a damage dealer's chain plan (Go: it attacks a chain) and a bot's Skullcracker
 // plan (Go: it runs out of the blow; Stuck: it is in reach and rooted). Round 0 counts them; C5 and the mech never see
-// them.
+// them. Round 2 (the dojo's 0007, on playerbots 0100): NoPath, it runs with no checked way out, so the old step-out
+// runs; it counts among the bots that ran.
 inline constexpr uint8_t PlanChain = 2;
 inline constexpr uint8_t PlanSkull = 3;
 
-// The bots' Skullcracker danger zone, 2D from Rom'ogg: playerbots' SKULLCRACKER_SAFE (patch 0092), which
-// test_brc_ids.py keeps equal. The blow itself reaches 12 yd, 3D.
-inline constexpr float BotDangerYards = 16.0f;
+// The bots' Skullcracker danger zone, 2D from Rom'ogg: playerbots' SKULLCRACKER_SAFE, which test_brc_ids.py keeps
+// equal. 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs). The blow itself
+// reaches 12 yd, 3D.
+inline constexpr float BotDangerYards = 17.0f;
 
 // A player's role as playerbots reads it (PlayerbotAI::IsTank, IsHeal), written t, h or d.
 enum class Role : uint8_t
@@ -200,7 +204,7 @@ struct RomoggLine
     uint32_t skullHits;
     uint32_t chainBots;  // damage dealers whose chain plan went Go: alive, rooted, a chain within 40 yd (who hit one is
                          // the chain lines')
-    uint32_t runBots;    // bots whose Skullcracker plan went Go
+    uint32_t runBots;    // bots whose Skullcracker plan went Go or NoPath
     uint32_t stuckBots;  // bots whose Skullcracker plan went Stuck
 };
 std::string FormatRomogg(RomoggLine const& line);
