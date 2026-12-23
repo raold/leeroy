@@ -11,10 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc_stim, stim, tjs, tjs_stim, tott_stim
+from leeroy_dojo.realm import brc_stim, mysql, sets, stim, tjs, tjs_stim, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 from test_tjs_judge import clean
-from test_tott_stim import RECEIVE_LOOP, RUNTIME, WORLD_SESSION, write_core
+from test_tott_stim import RECEIVE_LOOP, RUNTIME, WORLD_SESSION, stage_world, write_core
 
 PREP = 77
 LINES = {
@@ -29,6 +29,9 @@ ORDER = ([["wipe"]] + [["quickkill", b] for b in tjs.BOSSES] + [["lorewalker-wip
          + [["s7", "a"], ["s7", "b"], ["restart-prep"], ["restart", str(PREP)], ["figments"], ["entrance"]])
 SESSIONS = ["before-restart", "restart"]
 NATIVE = RUNTIME / "DojoTjsStimulus.cpp"
+SLUGS = ("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures")
+WISE_MARI = RUNTIME.parents[2] / "mod-leeroy" / "src" / "Dungeons" / "TempleOfTheJadeSerpent" / "WiseMari.cpp"
+STIM_H = RUNTIME.parent / "Lib" / "DojoTjsStim.h"
 
 
 class FakeNative:
@@ -101,6 +104,7 @@ class RunTest(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
+        stage_world(self.layout, SLUGS)
 
     def start(self, layout, log=print):
         self.calls.append(("start",))
@@ -200,6 +204,47 @@ class RunTest(unittest.TestCase):
         self.assertIn(WORLD_SESSION, str(refused.exception))
         self.assertEqual(self.native.sent, [])
 
+    def test_each_dungeon_names_the_world_content_its_stimuli_need(self):
+        """The install_cata.py --sql-out files the dojo world loads for each dungeon, the sets' own for BRC and ToT."""
+        self.assertEqual(tjs_stim.DUNGEON.slugs, SLUGS)
+        self.assertEqual(brc_stim.DUNGEON.slugs, sets.BRC.slugs)
+        self.assertEqual(tott_stim.DUNGEON.slugs, sets.TOTT.slugs)
+
+    def test_refused_at_prepare_when_the_world_content_is_not_loaded(self):
+        """A dojo world without the dungeon's rows is refused before the fixture, a boot or any stimulus, never failed
+        inside a boot."""
+        folder = Path(self.layout.data) / "sql"
+
+        def no_file():
+            (folder / f"{SLUGS[1]}.sql").unlink()
+
+        def no_rows():
+            mysql.Client.return_value.query.side_effect = lambda *a, **k: [["0"]]
+
+        def not_sql_out():
+            (folder / f"{SLUGS[0]}.sql").write_text("INSERT INTO `creature` VALUES (1);\n", encoding="utf-8")
+
+        for case, words in ((no_file, (SLUGS[1], "--sql-out")), (no_rows, ("guids 2", "sql-load")),
+                            (not_sql_out, (f"{SLUGS[0]}.sql", "line 1"))):
+            with self.subTest(case=case.__name__):
+                stage_world(self.layout, SLUGS)
+                self.calls.clear()
+                case()
+                with self.assertRaises(LayoutError) as refused:
+                    tjs_stim.run(self.layout, log=lambda _: None)
+                for word in words:
+                    self.assertIn(word, str(refused.exception))
+                self.assertNotIn(("start",), self.calls)
+                self.assertEqual(self.native.sent, [])
+                self.assertFalse((Path(self.layout.data) / "runs").exists())
+
+    def test_the_world_content_check_reads_the_dojo_s_own_world(self):
+        self.report()
+        asked = [c for c in mysql.Client.return_value.query.call_args_list if "COUNT(*)" in c.args[0]]
+        self.assertTrue(asked)
+        self.assertTrue(all(c.args[0].startswith("SELECT COUNT(*) FROM ") for c in asked))
+        self.assertTrue(all("dojo_world" in tuple(c.args[1:]) + tuple(c.kwargs.values()) for c in asked))
+
     def test_a_gate_that_fails_fails_the_run(self):
         late = LINES | {"entrance": [clean()["entrance"][0].replace("bots_ms_max=12000", "bots_ms_max=31000")]}
         self.native = FakeNative(lines=late)
@@ -238,7 +283,8 @@ class NativeStimulusTest(unittest.TestCase):
         return NATIVE.read_text(encoding="utf-8")
 
     def method(self, name):
-        found = re.search(rf"^    (?:void|bool|std::string) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        found = re.search(rf"^    (?:void|bool|std::string|std::optional<S::Point>) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$",
+                          self.native(), re.M | re.S)
         self.assertIsNotNone(found, f"one {name} in DojoTjsStimulus.cpp")
         return found.group(1)
 
@@ -318,6 +364,84 @@ class NativeStimulusTest(unittest.TestCase):
                      "IsInEvadeMode()", "L::NPC_YU_LON", "L::NPC_JADE_FIRE", "DragonWave"):
             self.assertIn(word, back)
         self.assertNotIn("wipedMs =", back)
+
+    def test_mari_s_fixture_stands_where_every_volley_leaves_the_most_room(self):
+        """stim-fix A: no stand straight ahead of her (her Bottom volley killed the fixture there); the Lib's stand
+        from the live triggers she fires, the side spots and her pulse lines, landed on ground in her line of sight."""
+        mari = self.method("Mari")
+        self.assertNotIn("Beside(player, mari)", mari)
+        self.assertIn("Stand(player, mari)", mari)
+        stand = self.method("Stand")
+        for word in ("L::NPC_HYDROLANCE_TRIGGER", "S::BottomReach", "S::SideSpots", "P::MariReach", "S::MariStand(",
+                     "P::HydroFacing(uint32(P::HydroPhase::Bottom))", "P::HydroFacing(uint32(P::HydroPhase::Left))",
+                     "P::HydroFacing(uint32(P::HydroPhase::Right))", 'facts["stand_offset"]', 'facts["stand_distance"]',
+                     'facts["stand_clear"]', 'Fail("no_clear_stand")', "NearTeleportTo("):
+            self.assertIn(word, stand)
+        self.assertLess(stand.index('Fail("no_clear_stand")'), stand.index("NearTeleportTo("))
+        landing = self.method("Landing")
+        for word in ("GetHeight(", "INVALID_HEIGHT", "IsWithinLOS("):
+            self.assertIn(word, landing)
+
+    def test_mari_s_pull_lost_after_it_was_seen_is_never_mari_no_pull(self):
+        """stim-fix A: once Pulled read true, losing it is fixture_died or mari_wiped, at once."""
+        mari = self.method("Mari")
+        self.assertIn("S::MariLoss(mariPulled, player->IsAlive())", mari)
+        self.assertIn("mariPulled || phaseMs >= EngageWaitMs", mari)
+        self.assertLess(mari.index("S::MariLoss("), mari.index("mariPulled = true;"))
+        self.assertNotIn('"mari_no_pull"', self.native())
+
+    def test_the_trial_s_fixture_stands_inside_the_core_s_melee_range(self):
+        """stim-fix B: Strife cannot move, and Beside lands 2.67 yd short of melee for any reach; the fixture is placed
+        by the Lib's reach, again from the next angle while out of range, and strife_out_of_reach after three."""
+        swing = self.method("Swing")
+        self.assertNotIn("Beside(", swing)
+        self.assertIn("Melee(player, strife)", swing)
+        self.assertIn("S::MeleeFailure(placements)", swing)
+        self.assertLess(swing.index("S::MeleeFailure(placements)"), swing.index("player->AttackerStateUpdate("))
+        self.assertIn("placements = 0;", swing)
+        melee = self.method("Melee")
+        for word in ("S::MeleeNear(foe->GetCombatReach())", "S::MeleeAngle(foe->GetOrientation(), placements++)",
+                     "GetNearPoint(player,", "NearTeleportTo("):
+            self.assertIn(word, melee)
+
+    def test_liu_s_phase_3_leads_each_run_by_the_lib(self):
+        """stim-fix C: the Sha's quick kill goes on through her beaten blow, as s7 b does, not to Liu's own kill."""
+        phase3 = self.method("LiuPhase3")
+        self.assertIn("S::AfterLiuPhase3(start.kind, start.boss)", phase3)
+        for literal in ('Phase("kill")', 'Phase("wipe")', 'Phase("liu_beaten")'):
+            self.assertNotIn(literal, phase3)
+
+    def test_every_liu_fight_that_never_ends_writes_what_holds_her(self):
+        """stim-fix D: the next run names the holder. Her combat, engagement, evade, react state, root, combat
+        references by the other's entry, threat list size and Yu'lon's, on no_wipe, the return that never comes and
+        liu_not_done; ids and counts only."""
+        facts = self.method("LiuFacts")
+        for word in ("IsInCombat()", "IsEngaged()", "IsInEvadeMode()", "GetReactState()", "UNIT_STATE_ROOT",
+                     "GetPvECombatRefs()", "GetPvPCombatRefs()", "GetThreatListSize()", "L::DATA_YU_LON_GUID",
+                     "GetBossState(L::DATA_LIU)", 'facts["liu_state"]'):
+            self.assertIn(word, facts)
+        self.assertNotIn("GetName(", facts)
+        wipe = self.method("Wipe")
+        self.assertLess(wipe.index("LiuFacts(map);"), wipe.index("Fail(S::WipeFailure(true, false))"))
+        back = self.method("LiuBack")
+        self.assertLess(back.index("LiuFacts(map);"), back.index('facts["liu_home_at_end"]'))
+        beaten = self.method("LiuBeaten")
+        self.assertLess(beaten.index("LiuFacts(map);"), beaten.index('Fail("liu_not_done")'))
+
+    def test_the_stand_s_side_spots_are_wise_mari_s_own(self):
+        """The Left and Right volleys' spots in the Lib, which cannot include mod-leeroy, are WiseMari.cpp's, in order."""
+        number = r"(-?\d+(?:\.\d+)?)f"
+        script = WISE_MARI.read_text(encoding="utf-8")
+        spots = []
+        for side in ("HydrolanceLeft", "HydrolanceRight"):
+            block = re.search(rf"Position const {side}\[5\] =\n\{{\n(.*?)\n\}};", script, re.S)
+            self.assertIsNotNone(block, side)
+            spots += re.findall(rf"\{{ {number}, {number}, {number} \}}", block.group(1))
+        self.assertEqual(len(spots), 10)
+        lib = re.search(r"SideSpots = \{\{\n(.*?)\n\}\};", STIM_H.read_text(encoding="utf-8"), re.S)
+        self.assertIsNotNone(lib, "SideSpots in DojoTjsStim.h")
+        mirrored = re.findall(rf"\{{ {number}, {number}, {number} \}}", lib.group(1))
+        self.assertEqual([tuple(map(float, s)) for s in mirrored], [tuple(map(float, s)) for s in spots])
 
     def test_s3_puts_the_boss_s_auras_on_before_the_blow_and_reads_each_caster_s_entry(self):
         kill = self.method("Kill")

@@ -6,9 +6,12 @@
 #include "DojoTjsStim.h"
 #include "TestHarness.h"
 
+#include <cmath>
+#include <cstddef>
 #include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
 using namespace Dojo::TjsStim;
 using Dojo::Tjs::Boss;
@@ -17,6 +20,30 @@ using Dojo::Tjs::LorewalkerCase;
 namespace
 {
 std::string TjsRefusal(std::string const& args) { return ParseStart(args).refusal; }
+
+constexpr float Degree = 3.14159265f / 180.0f;
+
+Point At(float angle, float yards) { return Point{ yards * std::cos(angle), yards * std::sin(angle), 0.0f }; }
+
+bool Near(float a, float b) { return std::fabs(a - b) < 0.01f; }
+
+// Every candidate lands where it stands.
+std::optional<Point> Flat(Point flat) { return flat; }
+
+// The most clearance any landing of `land` has, over every candidate, by the Lib's own clearance.
+float BestClear(Volleys const& v, float facing, Land const& land)
+{
+    std::vector<Zone> const zones = HydroZones(v);
+    float best = -std::numeric_limits<float>::infinity();
+    for (StandSpot const& c : StandCandidates(v.reach))
+    {
+        float const angle = facing + float(c.offsetDegrees) * Degree;
+        Point const flat{ v.mari.x + c.distance * std::cos(angle), v.mari.y + c.distance * std::sin(angle), v.mari.z };
+        if (std::optional<Point> const landed = land(flat))
+            best = std::max(best, Clearance(*landed, zones));
+    }
+    return best;
+}
 }  // namespace
 
 DOJO_TEST(TjsStimParsesEachStimulus)
@@ -171,4 +198,198 @@ DOJO_TEST(TjsStimS6UsesTheRegisteredPoints)
     CHECK_EQ(std::string(EntranceFailure(true, 0, true)), std::string("no_party"));
     CHECK_EQ(std::string(EntranceFailure(true, 4, false)), std::string("fixture_not_teleported"));
     CHECK(EntranceFailure(true, 4, true).empty());
+}
+
+DOJO_TEST(TjsStimMariStandsOnEveryVolleysKeepOut)
+{
+    // stim-fix A: each volley's spots with their spells' radii (106267, 106105, 106104) and the fixture's 4 yd margin.
+    static_assert(StandMargin == 4.0f, "the fixture's 1.5 yd size and 2.5 yd more");
+    static_assert(BottomRadius == 8.0f && SideRadius == 5.0f && PulseRadius == 3.5f, "106267, 106105, 106104");
+    static_assert(BottomReach == 50.0f && PulseTicks == 7 && PulseStep == 2.0f, "WiseMari.cpp's");
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { 0.0f };
+    v.sideSpots = { Point{ 0.0f, -18.0f, 0.0f } };
+    v.triggers = { Point{ 20.0f, 5.0f, 0.0f }, Point{ 70.0f, 0.0f, 0.0f } };  // the second beyond the 50 yd
+    std::vector<Zone> const zones = HydroZones(v);
+    CHECK_EQ(zones.size(), std::size_t(1 + 1 + PulseTicks));
+    std::size_t bottom = 0, side = 0, pulse = 0;
+    for (Zone const& z : zones)
+    {
+        if (z.radius == BottomRadius)
+        {
+            ++bottom;
+            CHECK(Near(z.at.x, 20.0f) && Near(z.at.y, 5.0f));
+        }
+        else if (z.radius == SideRadius)
+        {
+            ++side;
+            CHECK(Near(z.at.x, 0.0f) && Near(z.at.y, -18.0f));
+        }
+        else if (z.radius == PulseRadius)
+        {
+            // From her reach out along the facing, a tick every 2 yd: 16.5 to 28.5 yd.
+            CHECK_MSG(Near(z.at.y, 0.0f) && z.at.x >= 16.49f && z.at.x <= 28.51f, std::to_string(z.at.x));
+            CHECK(Near(std::fmod(z.at.x - 16.5f, 2.0f), 0.0f));
+            ++pulse;
+        }
+    }
+    CHECK_EQ(bottom, std::size_t(1));
+    CHECK_EQ(side, std::size_t(1));
+    CHECK_EQ(pulse, std::size_t(PulseTicks));
+    // Clearance: flat yards outside the nearest keep-out (radius and margin); none at all reads infinite.
+    CHECK(Near(Clearance(Point{ 20.0f, 25.0f, 9.0f }, { Zone{ Point{ 20.0f, 5.0f, 0.0f }, BottomRadius } }), 8.0f));
+    CHECK(Near(Clearance(Point{ 20.0f, 7.0f, 0.0f }, { Zone{ Point{ 20.0f, 5.0f, 0.0f }, BottomRadius } }), -10.0f));
+    CHECK(Clearance(Point{}, {}) == std::numeric_limits<float>::infinity());
+}
+
+DOJO_TEST(TjsStimMariStandCandidatesFillHerRoomNearestFirst)
+{
+    // Beside's distance (her reach and 5.5 yd) out to 30 yd every 2 yd, each every 15 degrees from her facing.
+    static_assert(StandStepDegrees == 15 && StandRingYards == 2.0f && StandFarYards == 30.0f, "her room");
+    static_assert(StandPastReach == 5.5f, "Beside's: the fixture's 1.5 yd size and NearYards' 4");
+    std::vector<StandSpot> const all = StandCandidates(16.5f);
+    CHECK_EQ(all.size(), std::size_t(5 * 24));
+    CHECK(all.front().offsetDegrees == 0 && Near(all.front().distance, 22.0f));
+    CHECK(all[1].offsetDegrees == 15 && all[2].offsetDegrees == -15);
+    CHECK(all[23].offsetDegrees == 180 && Near(all[23].distance, 22.0f));
+    CHECK(all[24].offsetDegrees == 0 && Near(all[24].distance, 24.0f));
+    CHECK(all.back().offsetDegrees == 180 && Near(all.back().distance, 30.0f));
+    // A wider reach starts farther out and still ends at the room's 30 yd.
+    std::vector<StandSpot> const wide = StandCandidates(20.5f);
+    CHECK(Near(wide.front().distance, 26.0f) && Near(wide.back().distance, 30.0f));
+    CHECK_EQ(wide.size(), std::size_t(3 * 24));
+}
+
+DOJO_TEST(TjsStimMariStandTakesTheMostClearanceNotTheFirstClear)
+{
+    // One trigger just off her right front: the first candidate in order that clears is +15 at 22 yd by half a yard,
+    // the most clearance is on the far side of the room.
+    Volleys v;
+    v.reach = 16.5f;
+    Point const plus15 = At(15.0f * Degree, 22.0f);
+    v.triggers = { Point{ plus15.x, plus15.y - 12.5f, 0.0f } };
+    std::vector<Zone> const zones = HydroZones(v);
+    CHECK(Clearance(At(0.0f, 22.0f), zones) < 0.0f);
+    CHECK(Near(Clearance(plus15, zones), 0.5f));
+    std::optional<Stand> const stand = MariStand(v, 0.0f, Flat);
+    CHECK(stand.has_value());
+    if (!stand)
+        return;
+    CHECK_EQ(stand->offsetDegrees, 165);
+    CHECK(Near(stand->distance, 30.0f));
+    CHECK(stand->clear > 30.0f);
+    CHECK(Near(stand->clear, BestClear(v, 0.0f, Flat)));
+    CHECK(Near(stand->at.x, At(165.0f * Degree, 30.0f).x) && Near(stand->at.y, At(165.0f * Degree, 30.0f).y));
+}
+
+DOJO_TEST(TjsStimMariStandOnAFrontSemicircleStaysOffEveryVolley)
+{
+    // Like her room: the Bottom triggers on a front semicircle 15-24 yd out, the side spots on a back arc at 18 yd,
+    // and the three pulse lines along her facing and about 130 degrees either side of it.
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { 0.0f, 132.0f * Degree, -130.0f * Degree };
+    v.triggers.push_back(At(0.0f, 15.0f));
+    for (int a = -81; a <= 81; a += 18)
+        v.triggers.push_back(At(float(a) * Degree, 24.0f));
+    for (int a = 120; a <= 240; a += 13)
+        v.sideSpots.push_back(At(float(a) * Degree, 18.0f));
+    std::optional<Stand> const stand = MariStand(v, 0.0f, Flat);
+    CHECK(stand.has_value());
+    if (!stand)
+        return;
+    CHECK(stand->clear >= 0.0f);
+    CHECK(Near(stand->clear, Clearance(stand->at, HydroZones(v))));
+    CHECK(Near(stand->clear, BestClear(v, 0.0f, Flat)));
+    CHECK_MSG(stand->offsetDegrees > 90 || stand->offsetDegrees < -90, std::to_string(stand->offsetDegrees));
+    CHECK(Near(std::hypot(stand->at.x, stand->at.y), stand->distance));
+}
+
+DOJO_TEST(TjsStimMariStandJudgesTheLandingAndKeepsTheEarlierOnATie)
+{
+    Volleys v;
+    v.reach = 16.5f;
+    v.triggers = { Point{ 5.0f, 0.0f, 0.0f } };
+    v.sideSpots = { Point{ -30.0f, 0.0f, 0.0f } };  // straight behind her, at the room's edge
+    // Symmetric about her facing: each +angle has a -angle twin with the same clearance, and the + comes first.
+    std::optional<Stand> const tie = MariStand(v, 0.0f, Flat);
+    CHECK(tie.has_value() && tie->offsetDegrees > 0 && tie->offsetDegrees < 180);
+    // A landing with no ground or no line of sight (here every 30 yd one) is skipped.
+    auto const noFar = [](Point flat) -> std::optional<Point>
+    {
+        if (std::hypot(flat.x, flat.y) > 29.0f)
+            return std::nullopt;
+        return flat;
+    };
+    std::optional<Stand> const inside = MariStand(v, 0.0f, noFar);
+    CHECK(inside.has_value() && inside->distance < 29.0f);
+    CHECK(inside.has_value() && Near(inside->clear, BestClear(v, 0.0f, noFar)));
+    // The landing is what is judged: the core moving every spot onto the trigger leaves no clear stand.
+    auto const ontoTrigger = [](Point) -> std::optional<Point> { return Point{ 5.0f, 0.0f, 0.0f }; };
+    CHECK(!MariStand(v, 0.0f, ontoTrigger).has_value());
+    // A landing moved off its candidate keeps the landing's own place and clearance.
+    auto const shifted = [](Point flat) -> std::optional<Point> { return Point{ flat.x, flat.y + 1.0f, 7.0f }; };
+    std::optional<Stand> const moved = MariStand(v, 0.0f, shifted);
+    CHECK(moved.has_value() && Near(moved->at.z, 7.0f));
+    CHECK(moved.has_value() && Near(moved->clear, Clearance(moved->at, HydroZones(v))));
+}
+
+DOJO_TEST(TjsStimMariStandNeedsATrigger)
+{
+    // No trigger seen proves no spot clear of the Bottom volley: no stand, however open the room.
+    Volleys v;
+    v.reach = 16.5f;
+    CHECK(!MariStand(v, 0.0f, Flat).has_value());
+    v.triggers = { Point{ 60.0f, 0.0f, 0.0f } };  // beyond her 50 yd: not one she fires
+    CHECK(!MariStand(v, 0.0f, Flat).has_value());
+    v.triggers = { Point{ 49.0f, 0.0f, 0.0f } };
+    CHECK(MariStand(v, 0.0f, Flat).has_value());
+}
+
+DOJO_TEST(TjsStimMariLossIsNamedByWhatHappened)
+{
+    // Once her pull was seen, losing it is the fixture's death or her wipe; only before it is it mari_no_pull.
+    CHECK_EQ(std::string(MariLoss(true, false)), std::string("fixture_died"));
+    CHECK_EQ(std::string(MariLoss(true, true)), std::string("mari_wiped"));
+    CHECK_EQ(std::string(MariLoss(false, true)), std::string("mari_no_pull"));
+    CHECK_EQ(std::string(MariLoss(false, false)), std::string("mari_no_pull"));
+}
+
+DOJO_TEST(TjsStimTrialMeleeLandsInsideTheCoresRange)
+{
+    // stim-fix B: Unit::GetMeleeRange, both standing: max(the two combat reaches + 4/3, NOMINAL_MELEE_RANGE 5). The
+    // fixture lands MeleeInside short of it: GetNearPoint adds the foe's reach to what it is given.
+    static_assert(FixtureReach == 1.5f && MeleeInside == 1.0f && MeleeTries == 3, "a player's reach, a yard in");
+    for (float reach : { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 2.17f, 2.5f, 3.0f, 4.0f, 5.0f, 8.0f, 16.5f, 30.0f })
+    {
+        std::string const at = std::to_string(reach);
+        float const core = std::max(FixtureReach + reach + 4.0f / 3.0f, 5.0f);
+        CHECK_MSG(Near(MeleeRange(reach), core), at);
+        CHECK_MSG(MeleeNear(reach) > 0.0f, at);
+        CHECK_MSG(Near(reach + MeleeNear(reach), core - MeleeInside), at);
+        CHECK_MSG(reach + MeleeNear(reach) < MeleeRange(reach), at);
+        // Beside's landing (the foe's reach, the fixture's 1.5 and NearYards' 4) is never inside it.
+        CHECK_MSG(reach + 1.5f + 4.0f >= MeleeRange(reach), at);
+    }
+    // A placement left out of range is made again from the next angle round the foe, up to three in all.
+    CHECK(Near(MeleeAngle(1.0f, 0), 1.0f));
+    CHECK(!Near(MeleeAngle(1.0f, 1), MeleeAngle(1.0f, 0)) && !Near(MeleeAngle(1.0f, 2), MeleeAngle(1.0f, 1)));
+    CHECK(!Near(MeleeAngle(1.0f, 2), MeleeAngle(1.0f, 0)));
+    for (uint32_t placements : { 0u, 1u, 2u })
+        CHECK(MeleeFailure(placements).empty());
+    CHECK_EQ(std::string(MeleeFailure(3)), std::string("strife_out_of_reach"));
+    CHECK_EQ(std::string(MeleeFailure(4)), std::string("strife_out_of_reach"));
+}
+
+DOJO_TEST(TjsStimLiuPhase3LeadsEachRunItsOwnWay)
+{
+    // stim-fix C: S3's Sha goes on through her beaten blow toward the Sha, as s7 b does; only Liu's own quick kill,
+    // whose moment is Yu'lon's summon, ends at the kill.
+    CHECK_EQ(std::string(AfterLiuPhase3(Kind::QuickKill, Boss::Liu)), std::string("kill"));
+    CHECK_EQ(std::string(AfterLiuPhase3(Kind::QuickKill, Boss::Sha)), std::string("liu_beaten"));
+    for (Boss boss : { Boss::Mari, Boss::Lorewalker, Boss::Liu, Boss::Sha })
+        CHECK_EQ(std::string(AfterLiuPhase3(Kind::Wipe, boss)), std::string("wipe"));
+    for (Kind kind : { Kind::S7, Kind::Figments, Kind::RestartPrep })
+        CHECK_EQ(std::string(AfterLiuPhase3(kind, Boss::Mari)), std::string("liu_beaten"));
 }

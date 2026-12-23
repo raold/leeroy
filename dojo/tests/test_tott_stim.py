@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import stim, tott, tott_stim
+from leeroy_dojo.realm import mysql, stim, tott, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 
 DEFENSE, SENTRIES = 41, 42
@@ -106,6 +106,24 @@ def write_core(root, loop=RECEIVE_LOOP):
     return path
 
 
+def held(sql, *args, **kwargs):
+    """A dojo world that holds every row a SELECT COUNT(*) ... IN (...) asks for."""
+    listed = re.search(r" IN \(([^)]*)\)", sql)
+    return [[str(len(listed.group(1).split(",")) if listed else 0)]]
+
+
+def stage_world(layout, slugs):
+    """A dungeon's world content as its stimuli need it loaded: one --sql-out file a slug, each with one creature row,
+    in the dojo's sql folder, and a dojo world (the patched mysql.Client) that holds every row they name."""
+    folder = Path(layout.data) / "sql"
+    folder.mkdir(parents=True, exist_ok=True)
+    for n, slug in enumerate(slugs, 1):
+        (folder / f"{slug}.sql").write_text(f"INSERT INTO `creature` (`guid`, `id`) VALUES ({9000 + n}, 1);\n",
+                                            encoding="utf-8")
+    layout.schemas = dict(world="dojo_world")
+    mysql.Client.return_value.query.side_effect = held
+
+
 class FakeNative:
     """`dojo tott` as the native stimulus answers it: each logs in, then ends done with its lines and facts."""
 
@@ -175,6 +193,7 @@ class RunTest(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
+        stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"))
 
     def start(self, layout, log=print):
         self.calls.append(("start",))
