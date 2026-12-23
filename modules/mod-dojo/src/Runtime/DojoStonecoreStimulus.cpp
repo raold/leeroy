@@ -108,10 +108,12 @@ constexpr float SlabMoveYards = 1.0f;         // S7: Slabhide off the spot the i
 constexpr float MillhouseX = 902.0f;          // M5: Millhouse's first spot (task9-prereg.md section 4)
 constexpr float MillhouseY = 981.0f;
 constexpr float MillhouseYards = 20.0f;
+constexpr float BehindYards = 30.0f;          // S6: the three this far behind the fixture (stonecore-plan.md:334-335)
 constexpr float Pi = 3.14159265f;
 // Azil's shields, which Azil.cpp keeps to itself: her intro's, and Earth Fury's (her phase 2).
 constexpr uint32 AzilEnergyShield = 82858;
 constexpr uint32 AzilFuryShield = 79050;
+constexpr uint32 AzilFuryVisual = 79002;      // Earth Fury's casting visual, on her above the platform
 constexpr std::array<char const*, 3> PartyNames = { "Dojotank", "Dojoheala", "Dojodpsa" };
 Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.f);  // map 0: where the fixture's preparation leaves him
 Position const TeleporterArrival(1310.539f, 1230.38f, 247.286f, 4.311f);  // LeeroyStonecorePolicy's for 30002
@@ -372,7 +374,7 @@ struct Trial
     S::PhaseClock clock;  // the phase's settle or give-up, begun on its first tick
     uint64 sentMs = 0, engagedMs = 0;
     bool placing = false;  // a near teleport sent and not yet acknowledged
-    bool introSent = false;
+    bool introSent = false, introInBox = false;  // an intro's trigger replayed, the fixture in its box on that tick
     ObjectGuid bossGuid;
     // S3
     D::QuickKill kill;
@@ -381,10 +383,11 @@ struct Trial
     uint64 wipedMs = 0, lastSampleMs = 0;
     std::optional<uint64> backMs, wallsOpenMs, followersGoneMs, furyMs;
     float backDist = 0.0f;
-    uint32 aliveMax = 0, intoP2Ms = 0;
+    uint32 aliveMax = 0, intoP2Ms = 0, followersAtWipe = 0;
+    bool wallsClosedAtWipe = false, furyBegan = false;
     // S7
     S::SoftlockWatch softlock;
-    bool holdDone = false;
+    bool holdDone = false, boxInBox = false;
     // S6
     std::vector<ObjectGuid> party;
     ObjectGuid partyGroup;
@@ -471,7 +474,7 @@ struct Trial
         failure.clear(); lines.clear(); notes.clear();
         facts = json::object();
         elapsed = instance = 0;
-        cleanup = placing = introSent = false;
+        cleanup = placing = introSent = introInBox = false;
         sentMs = engagedMs = 0;
         bossGuid.Clear();
         clock = S::PhaseClock();
@@ -480,9 +483,10 @@ struct Trial
         wipedMs = lastSampleMs = 0;
         backMs.reset(); wallsOpenMs.reset(); followersGoneMs.reset(); furyMs.reset();
         backDist = 0.0f;
-        aliveMax = intoP2Ms = 0;
+        aliveMax = intoP2Ms = followersAtWipe = 0;
+        wallsClosedAtWipe = furyBegan = false;
         softlock = S::SoftlockWatch();
-        holdDone = false;
+        holdDone = boxInBox = false;
         Disarm();
         party = members;
         partyGroup.Clear();
@@ -664,7 +668,7 @@ struct Trial
     void Finished()
     {
         if (start.kind == S::Kind::Softlock)
-            Line(C::FormatSoftlockStim(softlock.SlabMovedBefore(), softlock.ProgressMax(), Cleared(),
+            Line(C::FormatSoftlockStim(boxInBox, softlock.SlabMovedBefore(), softlock.ProgressMax(), Cleared(),
                 softlock.OrderOk()));
         Phase("cleanup");
     }
@@ -703,7 +707,8 @@ struct Trial
         else if (teleportRead)
             Line(C::FormatTeleportStim(arrivals->Members(), arrivals->Reached(), arrivals->SlowestMs()));
         else
-            Line(C::FormatSoftlockStim(softlock.SlabMovedBefore(), softlock.ProgressMax(), false, softlock.OrderOk()));
+            Line(C::FormatSoftlockStim(boxInBox, softlock.SlabMovedBefore(), softlock.ProgressMax(), false,
+                softlock.OrderOk()));
         Phase("cleanup");
     }
 
@@ -765,11 +770,19 @@ struct Trial
         return true;
     }
 
-    // An area trigger as a client sends it, with whether the fixture stood in its box.
+    // An area trigger as a client sends it, the fixture in its box on this tick. The core drops a trigger from outside
+    // its box before any script runs (MiscHandler.cpp:754-759 in 020e207d), so out of it nothing would be tested: a
+    // placement fault, fixture_not_at_trigger, no line (r1 C-1 and I-1).
     bool SendTrigger(Player* player, uint32 id, std::string const& what)
     {
         AreaTrigger const* at = sObjectMgr->GetAreaTrigger(id);
-        facts[what + "_in_box"] = at && player->IsInAreaTriggerRadius(at);
+        bool const inBox = at && player->IsInAreaTriggerRadius(at);
+        facts[what + "_in_box"] = inBox;
+        if (!inBox)
+        {
+            Fail("fixture_not_at_trigger");
+            return false;
+        }
         WorldPacket packet(CMSG_AREATRIGGER, 4);
         packet << uint32(id);
         return Send(player, packet, what);
@@ -796,7 +809,7 @@ struct Trial
         uint32 const progress = script ? script->GetData(L::DATA_EVENT_PROGRESS) : 0;
         if (First())
         {
-            introSent = false;
+            introSent = introInBox = false;
             if (Into(player, CorborusTrigger))
                 clock.Begin(elapsed);
             return;
@@ -807,6 +820,7 @@ struct Trial
             if (!SendTrigger(player, CorborusTrigger, "corborus_intro"))
                 return;
             introSent = true;
+            introInBox = true;
             softlock.CorborusIntroSent(elapsed);
             return;
         }
@@ -820,6 +834,7 @@ struct Trial
             return;
         S::IntroMoment moment;
         moment.sent = introSent;
+        moment.inBox = introInBox;
         moment.corborusPresent = corborus && corborus->IsAlive();
         moment.corborusAi = corborus && corborus->IsAIEnabled;
         moment.progress = progress;
@@ -838,7 +853,7 @@ struct Trial
         uint32 const progress = script ? script->GetData(L::DATA_EVENT_PROGRESS) : 0;
         if (First())
         {
-            introSent = false;
+            introSent = introInBox = false;
             if (Into(player, SlabhideTrigger))
                 clock.Begin(elapsed);
             return;
@@ -849,6 +864,7 @@ struct Trial
             if (!SendTrigger(player, SlabhideTrigger, "slabhide_intro"))
                 return;
             introSent = true;
+            introInBox = true;
             return;
         }
         if (progress >= 2 && Attackable(slabhide) && !slabhide->IsFlying())
@@ -972,12 +988,15 @@ struct Trial
         moment.shield = azil && azil->HasAura(AzilEnergyShield);
         moment.furyShield = azil && azil->HasAura(AzilFuryShield);
         moment.casting = azil && azil->HasUnitState(UNIT_STATE_CASTING);
+        // Her evade despawns her in the same call (EnterEvadeMode, Reset, DespawnOnEvade, DespawnOrUnsummon): the next
+        // tick finds her off the map or dead with no corpse, never a kill's corpse (r1 M-1).
+        moment.vanished = !azil || !azil->IsInWorld() || azil->getDeathState() == DeathState::Dead;
         std::string_view const why = S::AzilStartFailure(moment);
         if (why.empty())
             return true;
         facts["azil_after_start"] = json{ { "engaged", moment.engaged }, { "in_progress", moment.inProgress },
             { "passive", moment.passive }, { "flying", moment.flying }, { "shield", moment.shield },
-            { "fury_shield", moment.furyShield }, { "casting", moment.casting } };
+            { "fury_shield", moment.furyShield }, { "casting", moment.casting }, { "vanished", moment.vanished } };
         facts["start_undone_phase"] = state;
         facts["start_undone_ms"] = elapsed - engagedMs;
         Fail(why);
@@ -1088,6 +1107,7 @@ struct Trial
         watchInstance.store(instance, std::memory_order_release);
         watchEntry.store(boss->GetEntry(), std::memory_order_release);
         facts["wipe_after_engage_ms"] = elapsed - engagedMs;
+        wallsClosedAtWipe = WallsClosed(map);  // S2's floor: her pull's walls shut, on the wipe's tick (r1 I-4)
         Unit::Kill(boss, player);
         wipedMs = elapsed;
         wiped = true;
@@ -1132,6 +1152,15 @@ struct Trial
         backDist = boss->GetExactDist(Spot(Current().boss));
         backAttackable = Attackable(boss);
         facts["back_new_guid"] = boss->GetGUID() != bossGuid;
+    }
+
+    // S2's two walls both shut (GO_STATE_READY), as her pull leaves them.
+    bool WallsClosed(Map* map)
+    {
+        for (ObjectRef const& wall : Table().walls)
+            if (GameObject* door = Door(map, wall); !door || door->GetGoState() != GO_STATE_READY)
+                return false;
+        return true;
     }
 
     bool WallsOpen(Map* map)
@@ -1185,10 +1214,16 @@ struct Trial
             return;
         player->SetFullHealth();
         if (First())
+        {
             clock.Begin(elapsed);
+            furyBegan = false;
+        }
         else
             clock.Tick(elapsed);
         Creature* azil = BossOf(map, Boss::Azil);
+        // Whether Earth Fury began, read on every tick (r1 M-2): its shield, its casting visual or her flight.
+        furyBegan = furyBegan || (azil && (azil->HasAura(AzilFuryShield) || azil->HasAura(AzilFuryVisual) ||
+            azil->IsFlying()));
         if (azil && azil->IsAlive() && azil->HasAura(AzilFuryShield))
         {
             furyMs = elapsed;
@@ -1203,7 +1238,7 @@ struct Trial
         moment.alive = azil && azil->IsAlive();
         moment.engaged = azil && azil->IsEngaged();
         moment.inProgress = script && script->GetBossState(L::DATA_HIGH_PRIESTESS_AZIL) == IN_PROGRESS;
-        moment.furyBegan = false;
+        moment.furyBegan = furyBegan;
         Step(false);
         Fail(S::Phase2Failure(moment));
     }
@@ -1220,6 +1255,7 @@ struct Trial
         if (elapsed - *furyMs < S::IntoPhase2Ms)
             return;
         intoP2Ms = uint32(elapsed - *furyMs);
+        followersAtWipe = Copies(map, L::NPC_DEVOUT_FOLLOWER, true);  // her waves on the wipe's tick (r1 I-5)
         Unit::Kill(azil, player);
         wipedMs = elapsed;
         wiped = true;
@@ -1261,6 +1297,7 @@ struct Trial
         {
             C::AzilWipeStim w;
             w.intoP2Ms = intoP2Ms;
+            w.followersAtWipe = followersAtWipe;
             w.followersGoneMs = followersGoneMs ? uint32(*followersGoneMs) : watch;
             w.backMs = backMs ? uint32(*backMs) : watch;
             w.backDist = backDist;
@@ -1277,6 +1314,7 @@ struct Trial
         w.summonAliveBeforeMax = aliveBeforeMax.load(std::memory_order_acquire);
         w.aliveMax = aliveMax;
         w.wallsOpenMs = wallsOpenMs ? uint32(*wallsOpenMs) : watch;
+        w.wallsClosedAtWipe = wallsClosedAtWipe;
         Line(C::FormatWipeStim(w));
     }
 
@@ -1290,8 +1328,10 @@ struct Trial
             Into(player, SlabhideTrigger);
             return;
         }
-        if (SendTrigger(player, SlabhideTrigger, "box"))
-            Phase("hold");
+        if (!SendTrigger(player, SlabhideTrigger, "box"))
+            return;
+        boxInBox = true;  // the softlock line's proof: the hold tests the guard (r1 C-1)
+        Phase("hold");
     }
 
     // S7's hold, HoldMs on time and ticks both, while the samples (SampleSoftlock) read the progress and Slabhide.
@@ -1391,7 +1431,7 @@ struct Trial
             if (path.CalculatePath(c->GetPositionX(), c->GetPositionY(), c->GetPositionZ(), false) &&
                 path.GetPathType() == PATHFIND_NORMAL)
             {
-                r.pathYd = path.getPathLength();
+                r.plannedPathYd = path.getPathLength();
                 for (G3D::Vector3 const& p : path.GetPath())
                     r.nearMillhouse =
                         r.nearMillhouse || std::hypot(p.x - MillhouseX, p.y - MillhouseY) <= MillhouseYards;
@@ -1437,14 +1477,42 @@ struct Trial
             Phase("behind");
     }
 
-    // S6: the three teleported to his side on the teleporter; the leader's bind takes them into his instance.
+    // S6's start as registered (stonecore-plan.md:334-335, r1 I-7): the spot BehindYards back along the fixture's
+    // approach, the navmesh path from the way in's arrival (6196's, as the fixture came) to him on the teleporter; none
+    // nearer than that.
+    static std::optional<G3D::Vector3> BehindSpot(Player* player)
+    {
+        AreaTriggerTeleport const* in = sObjectMgr->GetAreaTriggerTeleport(EntranceTrigger);
+        if (!in)
+            return std::nullopt;
+        PathGenerator path(player);
+        if (!path.CalculatePath(in->target_X, in->target_Y, in->target_Z, false) ||
+            (path.GetPathType() & PATHFIND_NOPATH))
+            return std::nullopt;
+        Movement::PointsArray const& points = path.GetPath();
+        float walked = 0.0f;
+        for (std::size_t i = 1; i < points.size(); ++i)
+        {
+            float const leg = (points[i] - points[i - 1]).length();
+            if (leg > 0.0f && walked + leg >= BehindYards)
+                return points[i - 1] + (points[i] - points[i - 1]) * ((BehindYards - walked) / leg);
+            walked += leg;
+        }
+        return std::nullopt;
+    }
+
+    // S6: the three put BehindYards behind the fixture on his approach, facing him; the leader's bind takes them into
+    // his instance, and they follow him in as his party.
     void Behind(Player* player)
     {
+        std::optional<G3D::Vector3> const spot = BehindSpot(player);
+        if (!spot) { Fail("party_behind_unreachable"); return; }
+        facts["party_behind_yd"] = player->GetExactDist(spot->x, spot->y, spot->z);
         for (std::size_t i = 0; i < party.size(); ++i)
         {
             Player* bot = Member(i);
-            if (!bot || !bot->TeleportTo(player->GetMapId(), player->GetPositionX(), player->GetPositionY(),
-                player->GetPositionZ(), player->GetOrientation()))
+            if (!bot || !bot->TeleportTo(player->GetMapId(), spot->x, spot->y, spot->z, player->GetAngle(spot->x,
+                spot->y) + Pi))
             { Fail("party_entry_refused"); return; }
         }
         Phase("party_in");

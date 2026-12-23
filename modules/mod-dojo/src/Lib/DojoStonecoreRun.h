@@ -56,13 +56,16 @@ inline constexpr uint64_t ReentryMs = 2000;
 inline constexpr uint64_t WellGapMs = 1500;
 // C5: summons_alive_5s is read at the first sample this long after its boss's done.
 inline constexpr uint64_t SummonsSampleMs = 5000;
-// N3: the dead band is read this long after each Ground Slam's end, a sample counting this much for each member in it.
+// N3: the dead band is read this long after each Ground Slam's end, a sample counting for each member in it the real
+// time since the sample before (from the slam's end at the earliest; r1 M-3). The observer samples at least SampleMs
+// apart, each on a whole world pass, its excess carried to the next.
 inline constexpr uint64_t DeadbandWindowMs = 5000;
 inline constexpr uint64_t SampleMs = 200;
 
 // The two intros' lines (C1, C2, R10). Sent: each sight of its trigger. Moved: each rise of DATA_EVENT_PROGRESS, to 1
-// for Corborus's intro and 2 for Slabhide's (from 0 when Corborus died without his); the first reading is the run's
-// baseline, not a move. Attackable: an intro's boss first without its flags, once.
+// for Corborus's intro and 2 for Slabhide's (from 0 when Corborus died without his), timed at the sample before the
+// one that saw it (R4, r1 I-3: what it starts errs long); the first reading is the run's baseline, not a move.
+// Attackable: an intro's boss first without its flags, once.
 class IntroWatch
 {
 public:
@@ -76,6 +79,7 @@ public:
 private:
     bool baseline = false;
     uint32_t last = 0;
+    std::optional<uint64_t> previous;  // the last sample's time, whatever its value
     std::array<std::optional<uint64_t>, 2> moved{};
     std::array<bool, 2> attackable{};
 };
@@ -331,6 +335,7 @@ private:
     bool azilEngaged = false;
     uint32_t preEngageHits = 0;
     uint32_t lastGroupKills = 0;
+    std::optional<uint64_t> lastSample;  // the last Sample's time, for the dead band's intervals (r1 M-3)
     struct Entrant
     {
         uint32_t number = 0;

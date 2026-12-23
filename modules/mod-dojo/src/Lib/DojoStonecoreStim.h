@@ -84,8 +84,9 @@ private:
 // Checked first in every phase: the fixture dead is fixture_died, whatever else the tick shows.
 std::string_view FixtureFailure(bool fixtureAlive);
 
-// Corborus's intro given up: corborus_intro_not_moved only when the trigger went out, Corborus is there with his AI and
-// the event's progress is still 0. Anything else is intro_not_moved.
+// Corborus's intro given up: out of the trigger's box on the tick it went out, fixture_not_at_trigger (the core drops
+// such a trigger before any script runs: a placement fault, r1 I-1); corborus_intro_not_moved only when it went out,
+// Corborus is there with his AI and the event's progress is still 0. Anything else is intro_not_moved.
 struct IntroMoment
 {
     bool sent = false;
@@ -109,8 +110,10 @@ std::string_view LandingFailure(LandingMoment const& moment);
 // Azil, from the stimulus's engage to its own wipe or kill. Every passive moment of her fight has a shield or flight:
 // her intro's Energy Shield (82858), Earth Fury's (79050) and the flight down; her Reset's tail alone leaves her
 // passive on the ground with neither. So azil_reset_after_start only when the tick shows that tail on an engaged Azil
-// in progress, not casting. Out of progress or not engaged while both live: azil_start_lost. Held, or the fixture
-// dead (fixture_died's), or Azil dead (the kill's): empty.
+// in progress, not casting. Out of progress or not engaged while both live: azil_start_lost. Her copy off the map or
+// dead with no corpse while the fixture lives: azil_evaded, her evade's despawn (r1 M-1; the narrowing of design
+// section 3 is prereg section 8's ruling). Held, or the fixture dead (fixture_died's), or Azil dead with a corpse (the
+// kill's): empty.
 struct AzilMoment
 {
     bool fixtureAlive = false;

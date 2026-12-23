@@ -107,7 +107,7 @@ class ObserverSourceTest(unittest.TestCase):
         """r1 M-3: OnMapUpdate fires on whole world passes only, so a sample comes past SampleMs; the excess carries
         over (the run times each sample itself, for the deadband)."""
         body = body_of(observer(), "OnMapUpdate")
-        self.assertIn("t.sinceSample -= S::SampleMs;", body)
+        self.assertIn("t.sinceSample -= uint32(S::SampleMs);", body)
         self.assertNotIn("t.sinceSample = 0;", body)
 
     def test_a_summon_s_death_is_marked_for_c8(self):

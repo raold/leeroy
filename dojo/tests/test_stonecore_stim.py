@@ -619,20 +619,21 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertIn("followersAtWipe = Copies(map, L::NPC_DEVOUT_FOLLOWER, true);", into)
         self.assertLess(into.index("followersAtWipe = "), into.index("Unit::Kill(azil, player);"))
         closed = self.method("WallsClosed")
-        self.assertIn("!Open(", closed)
+        self.assertIn("Table().walls", closed)
+        self.assertIn("GO_STATE_READY", closed)  # shut, never only "not open"
         line = self.method("WipeLine")
         for word in ("w.wallsClosedAtWipe = wallsClosedAtWipe;", "w.followersAtWipe = followersAtWipe;"):
             self.assertIn(word, line)
 
     def test_s6_s_party_starts_30_yd_behind_the_fixture_on_its_approach(self):
         """r1 I-7, the registered S6 (stonecore-plan.md:334-335, a party of four 30 yd behind): the three are put
-        BehindYards along the fixture's approach, the navmesh path from the instance's arrival point to him, never on
+        BehindYards along the fixture's approach, the navmesh path from the way in's arrival (6196's) to him, never on
         his spot, and follow him in."""
         text = self.native()
         self.assertRegex(text, r"constexpr float BehindYards = 30\.0f;")
         found = re.search(r"BehindSpot\(Player\* \w+\)\n    \{\n(.*?)^    \}$", text, re.M | re.S)
         self.assertIsNotNone(found, "one BehindSpot(player)")
-        for word in ("GetMapEntranceTrigger(", "PathGenerator", "PATHFIND_NOPATH", "BehindYards"):
+        for word in ("GetAreaTriggerTeleport(EntranceTrigger)", "PathGenerator", "PATHFIND_NOPATH", "BehindYards"):
             self.assertIn(word, found.group(1))
         behind = self.method("Behind")
         self.assertIn("BehindSpot(player)", behind)

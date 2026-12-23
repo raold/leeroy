@@ -99,7 +99,8 @@ std::string FormatHit(Hit const& hit);
 
 // One boss kill's corpse loot, with the members its kill credited (C8).
 std::string FormatLoot(Boss boss, std::vector<uint32_t> const& items, uint32_t credit);
-// One elite trash kill's gold and corpse loot (C8; the PM's #733 ruling 3).
+// One elite trash kill's gold and corpse loot (C8; the PM's #733 ruling 3), a summon's marked: C8's gold population
+// is elites placed in creature rows (the PM's ruling of 2026-12-23, r1 I-6).
 std::string FormatGold(uint32_t entry, bool summon, uint32_t copper, std::vector<uint32_t> const& items);
 
 // One member at S5's close (G10).
@@ -287,7 +288,7 @@ struct RestartStim
     bool nearMillhouse = false;
 };
 std::string FormatRestartStim(RestartStim const& restart);
-// S7: the teleport into trigger 6070's box before Corborus's intro.
+// S7: the teleport into trigger 6070's box before Corborus's intro, in_box proving it on the replay's tick (r1 C-1).
 std::string FormatSoftlockStim(bool inBox, bool slabMovedBefore, uint32_t progressMax, bool cleared, bool orderOk);
 // S8: the forced wipe at Azil, at least 20 s into her phase 2 (P9).
 struct AzilWipeStim

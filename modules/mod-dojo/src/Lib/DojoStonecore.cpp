@@ -87,9 +87,10 @@ std::string FormatLoot(Boss boss, std::vector<uint32_t> const& items, uint32_t c
     return std::string("dojo_sc_loot boss=") + BossName(boss) + " items=" + Ids(items) + " credit=" + N(credit);
 }
 
-std::string FormatGold(uint32_t entry, bool /*summon*/, uint32_t copper, std::vector<uint32_t> const& items)
+std::string FormatGold(uint32_t entry, bool summon, uint32_t copper, std::vector<uint32_t> const& items)
 {
-    return "dojo_sc_gold entry=" + N(entry) + " copper=" + N(copper) + " items=" + Ids(items);
+    return "dojo_sc_gold entry=" + N(entry) + " summon=" + Bit(summon) + " copper=" + N(copper) +
+           " items=" + Ids(items);
 }
 
 std::string FormatXp(XpLine const& x)
@@ -142,7 +143,8 @@ std::string FormatWipeStim(WipeStim const& w)
     return std::string("dojo_sc_stim name=wipe boss=") + BossName(w.boss) + " back_ms=" + N(w.backMs) +
            " back_dist=" + Rate(w.backDist) + " killed=" + Bit(w.killed) +
            " summon_alive_before_max=" + N(w.summonAliveBeforeMax) + " alive_max=" + N(w.aliveMax) +
-           " walls_open_ms=" + (w.boss == Boss::Slabhide ? N(w.wallsOpenMs) : std::string("na"));
+           " walls_open_ms=" + (w.boss == Boss::Slabhide ? N(w.wallsOpenMs) : std::string("na")) +
+           " walls_closed_at_wipe=" + (w.boss == Boss::Slabhide ? Bit(w.wallsClosedAtWipe) : std::string("na"));
 }
 
 std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t> const& aurasLeft,
@@ -154,23 +156,23 @@ std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t
 
 std::string FormatRestartStim(RestartStim const& r)
 {
-    bool const read = r.point == Intro::Corborus && r.plannedPathYd.has_value();
+    bool const read = r.point == Intro::Corborus && r.plannedPathYd.has_value();  // M5's planned path (r1 M-5)
     return std::string("dojo_sc_stim name=restart point=") + IntroName(r.point) + " boss_dist=" + Rate(r.bossDist) +
            " attackable=" + Bit(r.attackable) + " door_open=" + Bit(r.doorOpen) +
-           " path_yd=" + (read ? Rate(*r.plannedPathYd) : std::string("na")) +
+           " planned_path_yd=" + (read ? Rate(*r.plannedPathYd) : std::string("na")) +
            " near_millhouse=" + (read ? Bit(r.nearMillhouse) : std::string("na"));
 }
 
-std::string FormatSoftlockStim(bool /*inBox*/, bool slabMovedBefore, uint32_t progressMax, bool cleared,
-                               bool orderOk)
+std::string FormatSoftlockStim(bool inBox, bool slabMovedBefore, uint32_t progressMax, bool cleared, bool orderOk)
 {
-    return "dojo_sc_stim name=softlock slab_moved_before=" + Bit(slabMovedBefore) + " progress_max=" + N(progressMax) +
-           " cleared=" + Bit(cleared) + " order_ok=" + Bit(orderOk);
+    return "dojo_sc_stim name=softlock in_box=" + Bit(inBox) + " slab_moved_before=" + Bit(slabMovedBefore) +
+           " progress_max=" + N(progressMax) + " cleared=" + Bit(cleared) + " order_ok=" + Bit(orderOk);
 }
 
 std::string FormatAzilWipeStim(AzilWipeStim const& w)
 {
-    return "dojo_sc_stim name=azil-wipe into_p2_ms=" + N(w.intoP2Ms) + " followers_gone_ms=" + N(w.followersGoneMs) +
+    return "dojo_sc_stim name=azil-wipe into_p2_ms=" + N(w.intoP2Ms) + " followers_at_wipe=" + N(w.followersAtWipe) +
+           " followers_gone_ms=" + N(w.followersGoneMs) +
            " back_ms=" + N(w.backMs) + " back_dist=" + Rate(w.backDist) + " attackable=" + Bit(w.attackable) +
            " killed=" + Bit(w.killed);
 }

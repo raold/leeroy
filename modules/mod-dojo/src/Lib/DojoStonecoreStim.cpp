@@ -135,6 +135,8 @@ std::string_view FixtureFailure(bool fixtureAlive) { return fixtureAlive ? std::
 
 std::string_view IntroFailure(IntroMoment const& moment)
 {
+    if (!moment.inBox)
+        return "fixture_not_at_trigger";
     bool const cause = moment.sent && moment.corborusPresent && moment.corborusAi && moment.progress == 0;
     return cause ? "corborus_intro_not_moved" : "intro_not_moved";
 }
@@ -147,7 +149,11 @@ std::string_view LandingFailure(LandingMoment const& moment)
 
 std::string_view AzilStartFailure(AzilMoment const& moment)
 {
-    if (!moment.fixtureAlive || !moment.alive)
+    if (!moment.fixtureAlive)
+        return {};
+    if (moment.vanished)
+        return "azil_evaded";
+    if (!moment.alive)
         return {};
     if (!moment.engaged || !moment.inProgress)
         return "azil_start_lost";
