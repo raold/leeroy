@@ -97,7 +97,6 @@ constexpr uint32 PhaseTwoMs = 110000;    // Neptulon's phase 2 comes 96 s after 
 constexpr uint32 PhaseThreeMs = 30000;   // Ozumat attackable about 11 s after the third sapper died
 constexpr uint32 WipeMs = 5000;          // his encounter failed after the fixture's death (checked 100 ms on)
 constexpr uint32 UlthokReadyMs = 20000;  // his intro: summoned, home, a roar, ready about 8 s after the summon
-constexpr uint32 ReleaseMs = 5000;       // Ghur'sha in his fight once Erunak is let go at his next update
 constexpr uint32 CorruptionsMs = 65000;  // every corruption's first life ends within 60 s, its despawn 3 s later
 constexpr uint32 PartyMs = 30000;        // S6's four logged in, and later teleported in
 constexpr uint32 LeaderUpMs = 5000;      // the fixture upstairs after the trigger's handler
@@ -464,8 +463,9 @@ struct Trial
     std::optional<uint64> gossipBackMs;
     // S1 and S3's Ozumat: Neptulon's settle, counted from the tick he was loaded or seen back, and his start
     uint32 settleFrom = 0, settleTicks = 0, startedMs = 0;
-    // S3's Ghur'sha
+    // S3's Ghur'sha: the blow at Erunak's floor, and the ticks waited for the release since
     bool blowLanded = false;
+    uint32 releaseTicks = 0;
     // S2 and S3
     S::QuickKill clock;
     bool forced = false, summoned = false;
@@ -1088,15 +1088,28 @@ struct Trial
 
     // Ghur'sha let go and in his fight: his pull. His Mind Fog lands as in his fight: a fog he summons where the
     // fixture stands casts 76230 on itself, an enemy area aura its owner never carries, and takes the fixture in at
-    // the fog's next update, well before the kill.
+    // the fog's next update, well before the kill. Still no release once both its time and its ticks have passed: the
+    // tick names what it shows (ReleaseFailure). A dead fixture fails at once.
     void LetGo(Player* player, Map* map)
     {
+        if (!player->IsAlive()) { Fail("fixture_died"); return; }
+        if (First())
+            releaseTicks = 0;
+        ++releaseTicks;
         player->SetFullHealth();
         Creature* ghursha = ByData(map, L::DATA_MINDBENDER_GHURSHA);
         if (!InFight(ghursha, map, Boss::Ghursha))
         {
-            if (phaseMs >= ReleaseMs)
-                Fail(S::ReleaseFailure(blowLanded));
+            if (!S::ReleaseGivenUp(phaseMs, releaseTicks))
+                return;
+            Creature* erunak = Spawned(map, Table().erunak.front().first);
+            S::ReleaseMoment moment;
+            moment.ghurshaPresent = ghursha != nullptr;
+            moment.ghurshaUnselectable = ghursha && ghursha->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
+            moment.erunakAlive = erunak && erunak->IsAlive();
+            moment.erunakEvading = erunak && erunak->IsInEvadeMode();
+            moment.blowLanded = blowLanded;
+            Fail(S::ReleaseFailure(moment));
             return;
         }
         facts["release_ms"] = phaseMs;

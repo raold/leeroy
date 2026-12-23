@@ -168,9 +168,16 @@ char const* EncounterStateName(uint32_t state)
     return state < Names.size() ? Names[state] : "unknown";
 }
 
-std::string_view ReleaseFailure(bool blowLanded)
+bool ReleaseGivenUp(uint64_t sinceBlowMs, uint32_t ticksSinceBlow)
 {
-    return blowLanded ? "erunak_release_lost" : "ghursha_not_released";
+    return sinceBlowMs >= ReleaseWaitMs && ticksSinceBlow >= ReleaseWaitTicks;
+}
+
+std::string_view ReleaseFailure(ReleaseMoment const& moment)
+{
+    bool const lost = moment.ghurshaPresent && moment.ghurshaUnselectable && moment.erunakAlive &&
+        !moment.erunakEvading && moment.blowLanded;
+    return lost ? "erunak_release_lost" : "ghursha_not_released";
 }
 
 std::string_view UlthokTriggerFailure(bool inTrigger)

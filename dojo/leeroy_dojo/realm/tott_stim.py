@@ -24,8 +24,9 @@ stimulus, S1, in the stim run on the S3 build gossiped in the tick before that p
 BossAI starts the stimuli make on a freshly loaded grid (Naz'jar's pull, and his kill in S2's and S3 Ulthok's preps)
 are left alone by a late Reset because BossAI::_Reset returns at once for a dead or engaged boss; BOSS_RESET pins that
 opening, so a core move that drops it refuses the run before a gate reads a pull it set back. Erunak is no BossAI: his
-Reset sets no boss state but clears the release his blow set, and a blow at his floor with no release after fails as
-erunak_release_lost."""
+Reset sets no boss state but clears the release his blow set. With no release after 5 s and 3 world ticks, the run
+fails as erunak_release_lost only when the tick shows that cause (Ghur'sha still unselectable, Erunak alive and not
+evading, the blow at his floor), else as ghursha_not_released."""
 
 import time  # noqa: F401  (stim's clock: test_tott_stim patches it through this module)
 

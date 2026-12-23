@@ -112,9 +112,23 @@ std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive);
 // The core's EncounterState (InstanceScript.h) by name: not_started, in_progress, fail, done, special,
 // to_be_decided; unknown past them.
 char const* EncounterStateName(uint32_t state);
-// S3's Ghur'sha: no release in time after the blow. A blow that took Erunak to his floor and no release after is
-// erunak_release_lost (his late first Reset clears the release it set); otherwise ghursha_not_released.
-std::string_view ReleaseFailure(bool blowLanded);
+// S3's Ghur'sha: his release comes at Erunak's next full pass after the blow (11-22 ms in 5/5 runs). It is given up
+// only once both ReleaseWaitMs and ReleaseWaitTicks world ticks have passed since: a stalled world is no pass.
+inline constexpr uint64_t ReleaseWaitMs = 5000;
+inline constexpr uint32_t ReleaseWaitTicks = GossipSettleTicks;
+bool ReleaseGivenUp(uint64_t sinceBlowMs, uint32_t ticksSinceBlow);
+// The tick the release is given up in. erunak_release_lost (his late first Reset cleared the release his blow set)
+// only when the tick shows that: Ghur'sha there and still unselectable (his release never ran), Erunak alive and not
+// evading, and the blow at his floor. Anything else is ghursha_not_released.
+struct ReleaseMoment
+{
+    bool ghurshaPresent = false;
+    bool ghurshaUnselectable = false;
+    bool erunakAlive = false;
+    bool erunakEvading = false;
+    bool blowLanded = false;
+};
+std::string_view ReleaseFailure(ReleaseMoment const& moment);
 // S2's case: the fixture inside Ulthok's summon trigger. Outside its box the handler drops the packet unread
 // (ulthok_trigger_not_entered: a setup fault, no reading).
 std::string_view UlthokTriggerFailure(bool inTrigger);
