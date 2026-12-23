@@ -2,6 +2,7 @@
 // searched once per bot per cast, on the cast's start or the bot's root dropping. The real functions (BRCTriggers.cpp,
 // BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as 0098's chain wiring test does. The fake
 // path generator refuses a path built on the last one's corridor, as the core's splices it (review I1 on #724).
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -217,6 +218,13 @@ struct Pool
 };
 std::vector<Pool> lava;
 
+// The core's: an unknown height, and how far above a unit's own height WorldObject::GetMapHeight starts looking.
+#define INVALID_HEIGHT -100000.0f
+float const Z_OFFSET_FIND_HEIGHT = 2.0f;
+float const GROUND = 50.0f;  // the floor everywhere, 3 yd under the bots, unless a test says otherwise for a spot
+std::function<std::optional<float>(float x, float y)> floors;
+float heightFrom = 0.0f;  // the height the last floor was looked for from
+
 struct Player;
 struct MapReference
 {
@@ -228,6 +236,14 @@ struct Map
     using PlayerList = std::vector<MapReference>;
     PlayerList players;
     PlayerList const& GetPlayers() const { return players; }
+    // As the core's: the highest floor at or below the height it is given, which it looks from as it is.
+    float GetHeight(uint32 /*phaseMask*/, float x, float y, float fromZ, bool /*vmap*/ = true,
+                    float /*maxSearchDist*/ = 50.0f) const
+    {
+        heightFrom = fromZ;
+        std::optional<float> const floor = floors ? floors(x, y) : std::nullopt;
+        return floor ? *floor : GROUND;
+    }
     LiquidData const GetLiquidData(uint32 /*phaseMask*/, float x, float y, float /*z*/, float /*collisionHeight*/,
                                    std::optional<uint8> /*wanted*/)
     {
@@ -245,9 +261,6 @@ struct Map
 struct Creature;
 struct Player;
 std::vector<Creature*> world;  // every creature the grid searches see
-float const GROUND = 50.0f;     // the floor everywhere, 3 yd under the bots, unless a test says otherwise for a spot
-std::function<std::optional<float>(float x, float y)> floors;
-float heightFrom = 0.0f;  // the height the last floor was looked for from
 
 struct Unit
 {
@@ -282,12 +295,10 @@ struct Unit
     uint32 GetMapId() const { return mapId; }
     Map* GetMap() const { return map; }
     void UpdateAllowedPositionZ(float /*atX*/, float /*atY*/, float& atZ) const { atZ = GROUND; }
-    // The highest floor at or below the height it is looked for from.
+    // As the core's (Object.cpp): it looks from the unit's own height, 2 yd at least, above the height it is given.
     float GetMapHeight(float atX, float atY, float fromZ) const
     {
-        heightFrom = fromZ;
-        std::optional<float> const floor = floors ? floors(atX, atY) : std::nullopt;
-        return floor ? *floor : GROUND;
+        return map->GetHeight(GetPhaseMask(), atX, atY, fromZ + std::max(GetCollisionHeight(), Z_OFFSET_FIND_HEIGHT));
     }
     Spell* GetCurrentSpell(CurrentSpellTypes type) const { return current[type]; }
     void InterruptSpell(CurrentSpellTypes type)
@@ -371,10 +382,11 @@ class PathGenerator
 {
 public:
     explicit PathGenerator(Player const* owner) : owner(owner) {}
+    // As the core's: it drops the corridor and the points, and keeps the last path's type and end.
     void Clear()
     {
         built = false;
-        way = Way{};
+        way.points.clear();
     }
     bool CalculatePath(float destX, float destY, float destZ, bool /*forceDest*/ = false)
     {
@@ -382,6 +394,8 @@ public:
             throw std::runtime_error("a path built on the last one's corridor: the generator was not cleared");
         built = true;
         ++paths;
+        if (!(std::fabs(destZ) <= 17066.0f))  // as the core's: an invalid height (no floor found) is refused, unset
+            return false;
         G3D::Vector3 const to{ destX, destY, destZ };
         std::optional<Way> const made = navmesh ? navmesh(owner, to) : std::nullopt;
         if (made)
@@ -589,9 +603,10 @@ int main()
           "a rooted bot and one 18 yd out are left alone");
     check(stray.cut.empty() && strayAI.interrupts == 0, "and so is one on another map (review M2)");
     check(paths == 8, "one search, nearest first, stopping after 8 valid paths, on a generator cleared for each");
-    check(LastLog().rfind("playerbots: brc_escape_search bot=11 cast=1 tried=8 valid=8 ms=", 0) == 0,
-          "the search logs its bot, cast, tries, valid paths and time");
-    check(same(heightFrom, runner.z + BrcRules::ESCAPE_CLIMB), "each floor is looked for from 4 yd above the bot");
+    check(LastLog().rfind("playerbots: brc_escape_search instance=7 bot=11 cast=1 tried=8 valid=8 ms=", 0) == 0,
+          "the search logs its instance, bot, cast, tries, valid paths and time");
+    check(same(heightFrom, runner.z + BrcRules::ESCAPE_CLIMB),
+          "each floor is looked for from 4 yd above the bot, no higher (review r2 N1)");
     check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
               same(to.y, 200.0f) && same(to.z, GROUND),
           "its escape: 17 yd straight out on its side, on the floor there");
@@ -785,6 +800,17 @@ int main()
     runner.mapId = BRC_MAP_ID;
     romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
     check(!BrcSkullcrackerDanger(&runner), "and with the cast over, nobody is in danger");
+
+    // A path the core refuses (no floor found: an invalid height) is no whole path, explicitly: the core's Clear keeps
+    // the last path's type and end, so they say nothing about this one (review r2 N3).
+    {
+        PathGenerator path(&runner);
+        check(PathTo(&runner, path, { 117.0f, 200.0f }).normal, "a whole path first");
+        floors = [](float, float) -> std::optional<float> { return INVALID_HEIGHT; };
+        BrcRules::EscapePath const refused = PathTo(&runner, path, { 117.0f, 200.0f });
+        check(!refused.normal && !refused.level, "then one the core refuses is neither whole nor on the bot's level");
+        floors = nullptr;
+    }
 
     std::cout << "brc escape wiring: ok\n";
     return 0;
