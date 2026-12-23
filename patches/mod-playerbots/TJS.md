@@ -61,7 +61,7 @@ low GUID, or 0 for a fixed spot or a pool; `from` and `to` are the yards outside
 
 | Encounter | What the bots do |
 |---|---|
-| Wise Mari (56448) | **R1:** the damage dealers and the tank attack the Corrupt Living Water (56511) first, then the droplets it splits into (56658 summoned by a 56511; a 56658 the room spawned is trash, no part of the order). **R2, R3:** above. **R4:** while Mari carries Wash Away (106331, a self-aura, not a channel), a bot whose height is at or below the wading pool's top (z 174.45; the wading pool's floor is at 174.16-174.17, the lower pool's at 170.19-170.21, the walkway's at 174.70) walks along the navmesh to a dry spot, one whose floor (`Map::GetHeight` from 5 yd above the walkway, in the bot's phase) is above 174.45 and clear of every live hazard: first on a ring in reach of Mari (her combat reach and its own, less a yard), from straight behind her round to her front, 30 degrees a step, the left first; else the nearest about the bot, rings 5 to 25 yd, from straight away from Mari round the full circle. Mari turns all through Wash Away, so the climb keeps its spot while the spot stays clear; a climb broken off for 2 s picks afresh. With no dry spot anywhere, nothing holds the bot in the pool. |
+| Wise Mari (56448) | **R1:** the damage dealers and the tank attack the Corrupt Living Water (56511) first, then the droplets it splits into (56658 summoned by a 56511; a 56658 the room spawned is trash, no part of the order). **R2, R3:** above. **R4:** while Mari carries Wash Away (106331, a self-aura, not a channel), a bot whose height is at or below the wading pool's top (z 174.45; the wading pool's floor is at 174.16-174.17, the lower pool's at 170.19-170.21, the walkway's at 174.70) walks to a dry spot (along a navmesh path where the core finds one, to its end if the path is partial, else straight), one whose floor (`Map::GetHeight` from 5 yd above the walkway, in the bot's phase) is above 174.45 and clear of every live hazard: first on a ring in reach of Mari (her combat reach and its own, less a yard), from straight behind her round to her front, 30 degrees a step, the left first; else the nearest about the bot, rings 5 to 25 yd, from straight away from Mari round the full circle. Mari turns all through Wash Away, so the climb keeps its spot while the spot stays clear and the bot walks to it; a bot standing still in the pool has stopped short of it (a partial path's end, or a move refused) and picks afresh, and so does a climb broken off for 2 s. With no dry spot anywhere, nothing holds the bot in the pool. |
 | Lorewalker Stonestep (56843) | **The suns (R5):** ranged attack the suns (56915) once they can be selected, then the Haunting Shas (58856); melee and the tank attack the Haunting Shas first; then everyone attacks Zao (58826). **The trial (R6):** a damage dealer leaves Strife (59051) or Peril (59726) once it has 8 or more stacks of Intensity and the living other has fewer, and attacks the other; the tank keeps both. |
 | Liu Flameheart (56732) | **R7:** above. **R8:** once Yu'lon (56762) can be hit, the damage dealers and the tank attack her. |
 | Sha of Doubt (56439) | **R9:** while Bounds of Reality (117665) is on him, he is a target exclusion and the figments fall by their member's role: the healer's first, then the damage dealers', then the tank's. A figment's member is its summoner (each member casts 106936 on itself). **R10:** a healer with Dispel Magic or Cleanse takes Touch of Nothingness (106113) off a member within that dispel's own range (from `SpellInfo`) and in sight. In 3.3.5 only priests (Dispel Magic) and paladins (Cleanse) take Magic off a friend: a shaman's Cleanse Spirit and a druid's cures do not, so a group healed by neither keeps it on. |
@@ -75,17 +75,20 @@ pull the bot back to the usual choice every tick. Healers get no target from any
 Hazard step `ACTION_EMERGENCY + 5`; out of the pool `ACTION_EMERGENCY + 4`; Touch of Nothingness's
 dispel `ACTION_DISPEL + 1`; a rule's target `ACTION_RAID + 2`. `TjsPositionMultiplier` holds every
 stock `MovementAction` and reach-spell action while the bot stands in a keep-out, or in the pool
-under Wash Away while a dry spot is found. On dry floor under Wash Away it refuses a stock reach
-move or charge that would end in the pool: a reach move stops at its range past both combat
-reaches (`MovementAction::ReachCombatTo`), a charge (`CastReachTargetSpellAction`) at the
-target's edge. Target picking (`AttackAction`), `AvoidAoeAction` and a summon (`SummonAction`)
-always pass.
+under Wash Away while a dry spot is found. On dry floor under Wash Away it refuses every formation
+move (`CombatFormationMoveAction`: set behind, tank face), since the beam turns and her turning
+would walk melee in, and a stock reach move or charge that would end in the pool: a reach move
+stops at its range past both combat reaches (`MovementAction::ReachCombatTo`), a charge
+(`CastReachTargetSpellAction`) at the target's edge. Target picking (`AttackAction`),
+`AvoidAoeAction` and a summon (`SummonAction`) always pass.
 
 The scans follow Throne of the Tides' (patch 0094) and run only while their encounter's boss state
 is `IN_PROGRESS`: Mari's fight scans the dynamic objects within 30 yd for Sha Residue, and the
 Hydrolance triggers around Mari during a Bottom volley only; Liu's scans for puddles (30 yd) and
-waves (105 yd); a rule's target is looked for by entry within 60 yd. The dojo's `pmon` receipt is
-their measure.
+waves (105 yd); a rule's target is looked for by entry within 60 yd. Under Wash Away, each move the
+multiplier rates runs the dry-spot search (a live-hazard scan and up to 72 floor probes; the first
+ring spot usually answers). The dojo's `pmon` receipt is their measure; a per-tick cache is on the
+polish list.
 
 ## Limits and open questions (dojo)
 
@@ -96,8 +99,10 @@ None of this has run in game. The checklist for the dojo gates (plan Task 10):
   and whether the least-bad step takes it out of the hit; whether a step out of a side zone lands
   a bot in the pools' Corrupted Waters or drops it 4 yd into the lower pool (outside R1-R10).
 - Wash Away: whether the walkway spot the floor probe finds is reachable along the navmesh from
-  both pools, and whether every bot is out before it is washed; what else in the pools hurts a bot
-  that waits there for a dry spot.
+  both pools (the probe starts 5 yd above the walkway, so it can find a raised rim), whether a
+  partial path strands a bot that picks the same spot again, and whether every bot is out before
+  it is washed; whether "behind her first" sends a bot through the pool's middle past dry floor
+  close by; what else in the pools hurts a bot that waits there for a dry spot.
 - The trial: whether holding at 8 stacks keeps Strife and Peril within the encounter's limit.
 - Liu: whether a bot stepping square off a wave's path clears it in time.
 - Sha of Doubt: whether the figments' summoner is still their member when the bots look (a member

@@ -1,6 +1,6 @@
-From bc80690519a164c5d13516b0cb776ed017a34bff Mon Sep 17 00:00:00 2001
+From 30b3dc2a4d779e041ce799fce056839fa2e58997 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 19:26:37 -0500
+Date: Tue, 22 Dec 2026 19:54:15 -0500
 Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
  Serpent
 
@@ -8,15 +8,15 @@ Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leero
 
 A step out of a hazard is judged where the walk ends, after collision cuts it short. A bot that finds no such end clear of every hazard takes the one farthest from the nearest hazard's edge, if that beats where it stands, and logs it once per hazard.
 
-Hydrolance's pulse lands from Mari's combat reach out; the volley is the one the instance names, and it stays a hazard 750 ms after it was last seen coming, while its hits land. Sha Residue's keep-out counts the bot's size. The climb out of the pool goes to a dry spot in Mari's reach first, behind her, and keeps it while it stays clear; with no dry spot there is no hold, and on dry floor a stock reach move that would end in the pool is refused. Only droplets a water split into are targets, and Touch of Nothingness is dispelled within the dispel's own range, in sight.
+Hydrolance's pulse lands from Mari's combat reach out; the volley is the one the instance names, and it stays a hazard 750 ms after it was last seen coming, while its hits land. Sha Residue's keep-out counts the bot's size. The climb out of the pool goes to a dry spot in Mari's reach first, behind her, and keeps it while it stays clear and the bot walks to it; with no dry spot there is no hold, and on dry floor a formation move, or a stock reach move that would end in the pool, is refused. Only droplets a water split into are targets, and Touch of Nothingness is dispelled within the dispel's own range, in sight.
 ---
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  src/Ai/Dungeon/MopDungeonActionContext.h      |  12 +
  src/Ai/Dungeon/MopDungeonTriggerContext.h     |  12 +
  src/Ai/Dungeon/TJS/TJSActionContext.h         |  31 +
- src/Ai/Dungeon/TJS/TJSActions.cpp             | 105 ++++
- src/Ai/Dungeon/TJS/TJSActions.h               |  77 +++
- src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  79 +++
+ src/Ai/Dungeon/TJS/TJSActions.cpp             | 107 ++++
+ src/Ai/Dungeon/TJS/TJSActions.h               |  78 +++
+ src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  80 +++
  src/Ai/Dungeon/TJS/TJSMultipliers.h           |  29 +
  src/Ai/Dungeon/TJS/TJSRules.h                 | 428 ++++++++++++++
  src/Ai/Dungeon/TJS/TJSStrategy.cpp            |  50 ++
@@ -27,7 +27,7 @@ Hydrolance's pulse lands from Mari's combat reach out; the volley is the one the
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
  src/Bot/PlayerbotAI.cpp                       |   9 +-
- 17 files changed, 1523 insertions(+), 3 deletions(-)
+ 17 files changed, 1527 insertions(+), 3 deletions(-)
  create mode 100644 src/Ai/Dungeon/MopDungeonActionContext.h
  create mode 100644 src/Ai/Dungeon/MopDungeonTriggerContext.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSActionContext.h
@@ -145,10 +145,10 @@ index 00000000..a42bb575
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.cpp b/src/Ai/Dungeon/TJS/TJSActions.cpp
 new file mode 100644
-index 00000000..7aa9f5f0
+index 00000000..53d57f6a
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.cpp
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,107 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -232,9 +232,11 @@ index 00000000..7aa9f5f0
 +bool TjsLeavePoolAction::Execute(Event /*event*/)
 +{
 +    // M8: Mari turns all through Wash Away, so the spot behind her moves every tick. The climb keeps the spot it picked
-+    // while it stays clear; one broken off longer than SPOT_KEPT_MS picks afresh.
++    // while it stays clear and the bot walks to it; one broken off longer than SPOT_KEPT_MS picks afresh. The climb
++    // runs only while the bot is in the pool and its spot is dry, so a bot standing still has stopped short of it (a
++    // partial path's end, or a move refused) and picks afresh too (N1).
 +    bool const kept =
-+        _held && GetMSTimeDiffToNow(_climbed) <= SPOT_KEPT_MS &&
++        _held && bot->isMoving() && GetMSTimeDiffToNow(_climbed) <= SPOT_KEPT_MS &&
 +        TjsClearOf(TjsLiveHazards(bot), {_spot.GetPositionX(), _spot.GetPositionY(), _spot.GetPositionZ()});
 +    if (!kept)
 +        _held = TjsWalkwaySpot(bot, _spot);
@@ -256,10 +258,10 @@ index 00000000..7aa9f5f0
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.h b/src/Ai/Dungeon/TJS/TJSActions.h
 new file mode 100644
-index 00000000..b6888f2d
+index 00000000..5e5ec3a9
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,78 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -289,7 +291,8 @@ index 00000000..b6888f2d
 +    // Where a step close by toward `to` ends: cut short where something blocks the straight line; false when there is
 +    // no way at all.
 +    bool WalkEnd(Position const& to, TjsRules::Point& end);
-+    // A walk along the navmesh.
++    // A move to the spot itself: along a navmesh path where the core finds one (to its end if only partial), else
++    // straight.
 +    bool MovePathed(Position const& to);
 +};
 +
@@ -339,10 +342,10 @@ index 00000000..b6888f2d
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.cpp b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
 new file mode 100644
-index 00000000..9cdccba7
+index 00000000..115de13e
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,80 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -412,11 +415,12 @@ index 00000000..9cdccba7
 +        return 1.0f;
 +    if (TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsInJadeFire(bot))
 +        return 0.0f;
-+    // R4 holds only while a dry spot is found (I3): in the pool, every stock move; on dry floor, a reach move that
-+    // would end in the pool.
++    // R4 holds only while a dry spot is found (I3): in the pool, every stock move; on dry floor, a formation move (set
++    // behind, tank face: the beam turns, so behind her buys nothing and her turning would walk melee in) and a reach
++    // move that would end in the pool.
 +    if (!TjsWashAwayHolds(bot))
 +        return 1.0f;
-+    if (TjsLeavesPool(bot))
++    if (TjsLeavesPool(bot) || dynamic_cast<CombatFormationMoveAction*>(action))
 +        return 0.0f;
 +    TjsRules::Point end{};
 +    float ground = 0.0f;
