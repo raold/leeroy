@@ -289,10 +289,11 @@ def test_a_redraw_of_the_dials_keeps_a_value_moved_and_not_yet_set(rehearsal):
 def test_a_redraw_keeps_a_world_heat_value_moved_and_not_yet_set(rehearsal):
     """The Heat panel's sliders on the same page had the dials' second race: a read's reply redrew the panel between
     moving the world heat slider and pressing Set, so Set sent the stored value. They keep a moved value too. The member
-    heat card shares the slider; the rehearsal's cast has no women to draw one, so the node tests pin its key."""
+    heat card shares the slider; the rehearsal's cast has no women to draw one, so the node tests pin its key. The
+    rehearsal writes every shipped switch off, so this one turns heat on (the mind refuses a heat Set with it off)."""
     async def run():
         from playwright.async_api import expect
-        async with rehearsal() as r:
+        async with rehearsal(heat=True) as r:
             reads = TuningReads(r.page)
             await reads.start()
             try:
