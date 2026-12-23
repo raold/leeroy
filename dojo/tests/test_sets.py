@@ -1683,7 +1683,8 @@ class SetsTest(unittest.TestCase):
                 self.stored_items(report, lambda s: dict(kept))
                 self.stored_items(report, change)
                 self.rejudge_refused(report,
-                                     r"^state\.json's stored item read is malformed \(.+\); C8 cannot reuse it$")
+                                     r"^state\.json's stored item read is malformed \(.+\); C8 cannot reuse it: "
+                                     r"--judge --reread-items reads it afresh$")
 
     def test_a_loot_list_changed_since_the_read_needs_a_fresh_read_never_the_stored_one(self):
         """#735 r1 I1: the stored read covers the ids asked then; a table that asks others now is refused, named, and
@@ -1693,7 +1694,95 @@ class SetsTest(unittest.TestCase):
         self.table = dataclasses.replace(self.table, item_ids=(55792, 55793, 55795))
         self.rejudge_refused(report, r"^state\.json's stored item read asked other loot ids than the table's now "
                                      r"\(\[55792, 55793, 55794\] then, \[55792, 55793, 55795\] now\); C8 needs a "
-                                     r"fresh read, never the stored one$")
+                                     r"fresh read, never the stored one: --judge --reread-items takes one$")
+
+    def test_a_resume_on_another_realm_is_refused_before_anything_is_settled_or_saved(self):
+        """#735 r2 N1: a Stonecore run resumes only on the realm it was made on, refused with the other resume checks,
+        before its logs are recovered, its runs settled or its state saved."""
+        self.stonecore()
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertTrue(report["left"])
+        out = Path(report["out"])
+        before = (out / "state.json").read_bytes()
+        self.calls.clear()
+        self.layout.instance = "another-realm"
+        with self.assertRaisesRegex(LayoutError, "^the run was made on realm dojo-test; the layout names "
+                                                 "another-realm; resume it on its own realm$"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.assertEqual(self.calls, [])
+        self.assertEqual((out / "state.json").read_bytes(), before)
+        self.layout.instance = "dojo-test"
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_reread_items_reads_the_run_s_realm_afresh_and_keeps_the_read_it_replaces(self):
+        """#735 r2 N2: `--judge --reread-items` reads the run's own realm again, stores that read with its provenance,
+        keeps the one it replaces under judged_with.items_previous and says it re-read: state.json is never edited by
+        hand. Judging again after it reuses the new read."""
+        self.stonecore()
+        report = self.run_sets()
+        first = self.state(report)["judged_with"]["items"]
+        self.installed = frozenset({55792})
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]), reread_items=True)
+        self.assertEqual(self.items_read, [(55792, 55793, 55794)] * 2)
+        self.assertEqual(self.judged[1]["items"], frozenset({55792}))
+        self.assertEqual(again["items"], dict(realm="dojo-test", db="dojo_world", read_at="20261222_120000",
+                                              asked=3, read=1, reused=False, reread=True))
+        kept = self.state(report)["judged_with"]
+        self.assertEqual(kept["items_previous"], first)
+        self.assertEqual(kept["items"], dict(first, read=1, ids=[55792]))
+        later = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(len(self.items_read), 2)
+        self.assertEqual(later["items"], dict(realm="dojo-test", db="dojo_world", read_at="20261222_120000",
+                                              asked=3, read=1, reused=True))
+
+    def test_reread_items_takes_the_fresh_read_a_changed_loot_list_or_a_malformed_read_needs(self):
+        """#735 r2 N2: the two refusals' way out. A loot list changed since the read is read afresh for the ids asked
+        now; a malformed stored read is kept as it was under items_previous and read afresh."""
+        self.stonecore()
+        report = self.run_sets()
+        self.table = dataclasses.replace(self.table, item_ids=(55792, 55793, 55795))
+        sets.rejudge(self.layout, self.table, Path(report["out"]), reread_items=True)
+        self.assertEqual(self.items_read[-1], (55792, 55793, 55795))
+        kept = self.state(report)["judged_with"]
+        self.assertEqual(kept["items"]["asked_ids"], [55792, 55793, 55795])
+        self.assertEqual(kept["items_previous"]["asked_ids"], [55792, 55793, 55794])
+        self.stored_items(report, lambda s: None)
+        sets.rejudge(self.layout, self.table, Path(report["out"]), reread_items=True)
+        self.assertEqual(len(self.items_read), 3)
+        kept = self.state(report)["judged_with"]
+        self.assertIsNone(kept["items_previous"])
+        self.assertEqual(kept["items"]["asked_ids"], [55792, 55793, 55795])
+
+    def test_a_reread_is_refused_on_another_realm_and_a_failed_one_keeps_the_stored_read(self):
+        """#735 r2 N2: a re-read is realm-checked as a first read is, and nothing changes unless it succeeds: the
+        stored read stays, state.json byte for byte, and the judge is not called."""
+        self.stonecore()
+        report = self.run_sets()
+        out = Path(report["out"])
+        before = (out / "state.json").read_bytes()
+        self.layout.instance = "another-realm"
+        with self.assertRaisesRegex(LayoutError, "^the run was made on realm dojo-test; the layout names "
+                                                 "another-realm: C8 reads the installed items only from the run's own "
+                                                 "realm$"):
+            sets.rejudge(self.layout, self.table, out, reread_items=True)
+        self.layout.instance = "dojo-test"
+        sets.installed_items.side_effect = sets.mysql.MysqlError("the query failed")
+        with self.assertRaisesRegex(LayoutError,
+                                    "^C8's installed item ids could not be read from dojo_world: the query failed$"):
+            sets.rejudge(self.layout, self.table, out, reread_items=True)
+        self.assertEqual((out / "state.json").read_bytes(), before)
+        self.assertEqual(len(self.judged), 1)
+
+    def test_reread_items_is_refused_for_a_table_that_reads_no_items(self):
+        """#735 r2 N2: only C8 reads items; another table's --judge --reread-items is refused before anything."""
+        report = self.run_sets()
+        out = Path(report["out"])
+        before = (out / "state.json").read_bytes()
+        with self.assertRaisesRegex(LayoutError, "^--reread-items re-reads C8's installed items; the .+ sets read "
+                                                 "none$"):
+            sets.rejudge(self.layout, self.table, out, reread_items=True)
+        self.assertEqual((out / "state.json").read_bytes(), before)
 
     def test_a_fresh_read_on_judging_again_reads_only_the_run_s_own_realm(self):
         """#735 r1 M1: a run whose first read failed is read again only from the realm it was made on."""
@@ -1812,6 +1901,7 @@ class SetsTest(unittest.TestCase):
         read.assert_not_called()
         self.assertNotIn("items", report)
         self.assertNotIn("items", self.state(report)["judged_with"])
+        self.assertNotIn("realm", self.state(report))  # #735 r2 N3
 
     def test_a_two_set_table_calls_its_judge_as_before_and_reads_no_items(self):
         read = patch.object(sets, "installed_items").start()
@@ -2214,7 +2304,7 @@ class CliTest(unittest.TestCase):
                              0)
             run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
-            rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+            rejudge.assert_called_once_with("layout", sets.BRC, Path("D"), reread_items=False)
 
     def test_sets_takes_each_set_s_seed_count(self):
         partial = dict(ok=False, out="o", gates=[dict(name="G1", verdict="partial", detail="d")], left={},
@@ -2240,7 +2330,7 @@ class CliTest(unittest.TestCase):
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--only", "S5")), 0)
             run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
-            rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
+            rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"), reread_items=False)
 
     def test_sets_takes_tjs_s_table(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None)
@@ -2280,6 +2370,25 @@ class CliTest(unittest.TestCase):
                     self.assertIn(f"     judge_error: {error}", lines)
                 else:
                     self.assertFalse(any("judge_error" in x for x in lines))
+
+    def test_sets_rereads_the_items_only_with_judge_and_says_it_re_read(self):
+        """#735 r2 N2: `--reread-items` goes to the judgment again, the console says the read was taken afresh and the
+        previous one kept, and without --judge it is refused before anything runs."""
+        items = dict(realm="claude-sc", db="dojo_world", read_at="2026-12-23 10:00:00", asked=19, read=18,
+                     reused=False, reread=True)
+        report = dict(ok=True, out="o", gates=[], left={}, paused=None, items=items)
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "rejudge", return_value=report) as rejudge, \
+                patch.object(sets, "run") as run, \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.run(self.parse("--dungeon", "sc", "--judge", "D", "--reread-items")), 0)
+            rejudge.assert_called_once_with("layout", sets.STONECORE, Path("D"), reread_items=True)
+            self.assertIn("     items: 18/19 installed, claude-sc/dojo_world at 2026-12-23 10:00:00 (re-read; the "
+                          "previous read kept as items_previous)", out.getvalue().splitlines())
+            self.assertEqual(cli.run(self.parse("--dungeon", "sc", "--reread-items")), 1)
+            run.assert_not_called()
+            self.assertIn("realm sets: --reread-items goes with --judge", err.getvalue())
 
     def test_sets_takes_the_stonecore_s_table(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None)
