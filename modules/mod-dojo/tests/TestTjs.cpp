@@ -74,7 +74,7 @@ std::string TjsFormat(nlohmann::json const& c)
     std::string const kind = c.at("kind").get<std::string>();
     nlohmann::json const& f = c.at("fields");
     if (kind == "open")
-        return FormatOpen(f.at("instance").get<uint32_t>());
+        return FormatOpen(f.at("instance").get<uint32_t>(), TjsVariantOf(f.at("forced")));
     if (kind == "fight")
         return FormatFight({ TjsBossOf(f.at("boss")), f.at("pull").get<uint32_t>(), f.at("result") == "kill",
                              f.at("ms").get<uint64_t>(), f.at("tank_loss_pct_s").get<double>() },
@@ -205,6 +205,10 @@ DOJO_TEST(TjsMechNamesTheJudgesFieldsInOrder)
     CHECK_EQ(std::size_t(MechId::FigmentsWrong), std::size_t(MechId::FigmentsMade) + 1);
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::BubbleStuckPulls)]), std::string("bubble_stuck_pulls"));
     CHECK_EQ(std::size_t(MechId::BubbleStuckPulls), std::size_t(MechId::BurstEndToBubbleGoneMs) + 1);
+    // A21: hydro_rearms left the line (Q5) and lethal_seen follows Liu's first time (Q17).
+    CHECK_EQ(std::size_t(MechId::HydroPairs), std::size_t(MechId::HydroVolleys) + 1);
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::LethalSeen)]), std::string("lethal_seen"));
+    CHECK_EQ(std::size_t(MechId::LethalSeen), std::size_t(MechId::LethalToBreathMs) + 1);
 }
 
 DOJO_TEST(TjsMechSettersRefuseTheWrongSlot)

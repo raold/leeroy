@@ -369,7 +369,7 @@ REST_MECH = dict(essence_pct="68.50", yulon_pct="28.00", jade_fire_puddles=4, ja
                  exits_after_ms=1000, doors_early=0, door_sha_wrong=0, kill17_ms=900000, liu_summoned=1,
                  liu_after_ms=2000, mari_loot=1, mari_credit=1, liu_loot=1, liu_credit=1, lore_credit=1, lore_loot=1,
                  figments_expected=8, figments_made=8, figments_wrong=0, water4_to_burst_ms=5000,
-                 burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, lethal_to_breath_ms=4000,
+                 burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, lethal_to_breath_ms=4000, lethal_seen=1,
                  breath_to_done_ms=2000, waters_ticks=30, waters_hits=6, waters_hits_dry=0, mari_reach="5.00",
                  waters_hits_wading=6, touch_applications=4, touch_holders_max=1, nothingness_pulses=6,
                  nothingness_hits=6)
@@ -402,10 +402,11 @@ def enc(boss, event, ms=0, alive=5, deaths=0, reason=None):
 
 
 def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(),
-              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=()):
+              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=(), forced=None, rearms=0):
+    """forced: the open line's force (A21, Q2), the told variant unless given; False leaves the open line out."""
     kill = {**KILL_MS, **(kill_ms or {})}
     fields = mech_of(variant, mech) if mech is not False else None
-    out = ["dojo_tjs_open instance=7"]
+    out = [] if forced is False else [f"dojo_tjs_open instance=7 forced={forced or variant}"]
     for boss in wipes:
         tag = variant if boss == "lorewalker" else "none"
         if encounter:
@@ -425,6 +426,8 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
                     if fields else [])
                 out += [enc("sha", "bounds_end", 30000, reason=r) for r in ends]
             out.append(enc(boss, "beaten", kill[boss] - 4000))
+            if boss == "mari":
+                out += [enc("mari", "hydro_rearm", 20000 + 1000 * n) for n in range(rearms)]
             if boss == "liu":
                 out += [enc("liu", "breath_retry", kill[boss] - 1000, reason=r) for r in liu_notes]
             out.append(enc(boss, "done", kill[boss], 5 - d, d))
@@ -447,10 +450,12 @@ def set_run(variant="suns", killed=12, duration=2400, deaths=0, level=86, record
 
 
 def set_a(replace=None, **kw):
-    """Ten good runs, 1-5 the suns and 6-10 the trial; replace maps a 0-based index to that run's own arguments."""
-    runs = [set_run("suns" if i < 5 else "trial", **kw) for i in range(10)]
+    """Ten good runs, 1-5 forcing and telling the suns and 6-10 the trial; replace maps a 0-based index to that run's
+    own arguments (its force stays its place's unless given)."""
+    runs = [set_run("suns" if i < 5 else "trial", forced="suns" if i < 5 else "trial", **kw) for i in range(10)]
     for i, over in (replace or {}).items():
-        runs[i] = set_run(**({"variant": "suns" if i < 5 else "trial"} | over))
+        place = "suns" if i < 5 else "trial"
+        runs[i] = set_run(**({"variant": place, "forced": place} | over))
     return runs
 
 
@@ -827,6 +832,11 @@ class MechanicsTest(unittest.TestCase):
         """A19 M6."""
         self.assertIn("pairs 40", g7().detail)
 
+    def test_re_arms_are_counted_from_the_encounter_lines(self):
+        """A21 Q5: the re-arms reported are the hydro_rearm lines in each Mari kill pull; the mech line has none."""
+        detail = g7({0: {"rearms": 2}, 1: {"rearms": 1}, 2: {"mech": {"hydro_rearms": 9}}}).detail
+        self.assertIn("(re-arms 3, pairs 40)", detail)
+
     def test_a_known_fail_beats_an_unread_run(self):
         gate = g7({0: {"encounter": False}, 1: {"mech": {"bubble_dmg": 2}}})
         self.assertEqual(gate.verdict, "fail")
@@ -1103,6 +1113,14 @@ class StuckGuardTest(unittest.TestCase):
                            ({"lethal_to_breath_ms": 15001}, "fail"), ({"lethal_to_breath_ms": 15000}, "pass")):
             self.assertEqual(verdict_of("C5", a=set_a({3: {"mech": over}})), want, over)
 
+    def test_a_liu_kill_without_her_lethal_hit_seen_is_unread_for_c5(self):
+        """A21 Q17: the 0 written when no lethal hit was seen never reads as a pass; a known fail still stands."""
+        blind = {"mech": {"lethal_seen": 0, "lethal_to_breath_ms": 0}}
+        gate = judged(a=set_a({4: blind}))["C5"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 5: no lethal hit seen, no reading", gate.detail)
+        self.assertEqual(verdict_of("C5", a=set_a({4: blind, 6: {"mech": {"lethal_to_breath_ms": 15001}}})), "fail")
+
     def test_a_guard_s_kill_fails_but_a_waiting_kill_is_no_retry(self):
         """A10: no_kill and no_breath fail the kill; no_killer is not an I16 retry."""
         for reason, want in (("no_killer", "pass"), ("no_kill", "fail"), ("no_breath", "fail")):
@@ -1168,16 +1186,55 @@ class TouchTest(unittest.TestCase):
         self.assertIn("Nothingness 1.00 hits a pulse", judged()["C8"].detail)
 
 
+PER_VARIANT = ("G4", "G6", "G7", "G10", "G12", "C3")
+
+
 class ForcedVariantTest(unittest.TestCase):
     def test_a_run_that_told_another_variant_is_named_and_left_unread(self):
         """A9 (PM): a seed 1-5 run that told the trial reads nothing for the per-variant bars, and is named."""
         got = judged(a=set_a({0: {"variant": "trial"}}))
-        for name in ("G4", "G6", "G7", "G10", "G12", "C3"):
+        for name in PER_VARIANT:
             with self.subTest(gate=name):
                 self.assertEqual(got[name].verdict, "no data")
                 self.assertIn("run 1: variant: told trial, forced suns", got[name].detail)
         for name in ("G2", "G5", "C1", "C4", "C8"):
             self.assertEqual(got[name].verdict, "pass", name)
+
+    def test_each_run_s_force_is_read_from_its_open_line(self):
+        """A21 Q2: run 1 forced the trial and run 7 the suns, so the set holds five of each and every bar reads."""
+        got = judged(a=set_a({0: {"variant": "trial", "forced": "trial"}, 6: {"variant": "suns", "forced": "suns"}}))
+        for name in PER_VARIANT:
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "pass")
+                self.assertNotIn("forced", got[name].detail)
+
+    def test_a_run_without_its_force_is_unread_and_named(self):
+        """A21 Q2: no open line, or forced=none, leaves the run unread for the per-variant bars, named, and the set
+        short of five of each."""
+        for over in ({"forced": False}, {"forced": "none"}):
+            got = judged(a=set_a({2: over}))
+            for name in PER_VARIANT:
+                with self.subTest(over=over, gate=name):
+                    self.assertEqual(got[name].verdict, "no data")
+                    self.assertIn("set A forces: suns 4, trial 5 (needs 5 of each)", got[name].detail)
+                    self.assertIn("run 3: variant: no force", got[name].detail)
+            for name in ("G2", "G5", "C1", "C4", "C8"):
+                self.assertEqual(got[name].verdict, "pass", (over, name))
+
+    def test_set_a_needs_five_runs_of_each_force(self):
+        """A21 Q2: six suns runs and four trial runs, each told as forced, leave the per-variant bars no data."""
+        got = judged(a=set_a({5: {"variant": "suns", "forced": "suns"}}))
+        for name in PER_VARIANT:
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "no data")
+                self.assertIn("set A forces: suns 6, trial 4 (needs 5 of each)", got[name].detail)
+        for name in ("G2", "G5", "C1", "C4", "C8"):
+            self.assertEqual(got[name].verdict, "pass", name)
+
+    def test_set_b_needs_no_force(self):
+        """Set B judges G3 alone, whatever its open lines say."""
+        b = [set_run(("suns", "trial")[i % 2], level=85, forced=False) for i in range(5)]
+        self.assertEqual(verdict_of("G3", b=b), "pass")
 
     def test_the_fight_lines_and_the_mech_line_must_agree(self):
         log = [ln.replace("variant=suns", "variant=trial") if ln.startswith("dojo_tjs_fight") else ln
@@ -1207,17 +1264,27 @@ class SetsLinesTest(unittest.TestCase):
         self.assertEqual(tjs.ZAO, npc["NPC_ZAO_SUNSEEKER"])
         self.assertEqual(tjs.TRIAL_FOES, (npc["NPC_STRIFE"], npc["NPC_PERIL"]))
 
+    def test_the_open_line_carries_the_force(self):
+        """A21 Q2."""
+        self.assertEqual(tjs.OPEN, {"instance": "count", "forced": tjs.VARIANTS})
+
+    def test_hydro_rearms_left_the_mech_line(self):
+        """A21 Q5: a mech line without it reads."""
+        self.assertNotIn("hydro_rearms", tjs.MECH)
+        self.assertEqual(verdict_of("G7", a=set_a({0: {"mech": {"hydro_rearms": None}}})), "pass")
+
     def test_every_mech_field_has_a_type(self):
         self.assertEqual(set(mech_of("suns")), set(tjs.MECH))
         self.assertEqual(set(mech_of("trial")), set(tjs.MECH))
 
     def test_the_contract_s_new_fields_sit_beside_their_rows(self):
         """A19 M3 and M10, A20: figments_wrong after C4's sums, doors_early after the exits, bubble_stuck_pulls after
-        Mari's C5 chain."""
+        Mari's C5 chain; A21 Q17: lethal_seen after Liu's first time."""
         names = [name for name, _ in tjs.MECH_FIELDS]
         for before, new, kind in (("figments_made", "figments_wrong", "count"),
                                   ("exits_after_ms", "doors_early", "flag"),
-                                  ("burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "count")):
+                                  ("burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "count"),
+                                  ("lethal_to_breath_ms", "lethal_seen", "flag")):
             with self.subTest(field=new):
                 self.assertEqual(names[names.index(before) + 1], new)
                 self.assertEqual(tjs.MECH[new], kind)
