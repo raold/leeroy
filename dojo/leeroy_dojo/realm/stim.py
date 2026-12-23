@@ -64,6 +64,16 @@ def core_pin_refusal(core, pin):
 
 
 @dataclass(frozen=True)
+class RowCount:
+    """Rows one --sql-out file must hold exactly as many of as a native stimulus counts on, refused at prepare."""
+    slug: str
+    table: str
+    where: tuple  # ((column, value), ...): the rows counted
+    count: int
+    why: str  # what counts on them, for the refusal
+
+
+@dataclass(frozen=True)
 class Dungeon:
     key: str  # the native command (`dojo <key>`), its status rows (`dojo-<key> `) and its tokens (`<key>-...`)
     label: str  # in messages: "the <label> stimuli"
@@ -77,6 +87,8 @@ class Dungeon:
     core_pins: tuple = ()  # CorePin: the core spans its native stimulus copies, checked before anything else
     deadlines: tuple = ()  # ((name, arg), seconds): a stimulus with its own deadline in place of deadline_s
     slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
+    spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
+    counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
 
 
 def sql_path(layout, slug: str) -> Path:
@@ -105,19 +117,36 @@ def missing_rows(layout, sources) -> dict[str, int]:
 
 def content_refusal(layout, d):
     """Why the dojo world lacks the dungeon's content, or None: each of its slugs' --sql-out files, readable, and every
-    row they name in the dojo world (SELECT only)."""
+    row they name in the dojo world; its spell layer's files, every spell_dbc row of them in the dojo world (#716 review
+    r1 I1); and each RowCount's rows, exactly as many (SELECT only)."""
+    folder = Path(layout.data) / "sql"
     paths = [sql_path(layout, slug) for slug in d.slugs]
     missing = [slug for slug, path in zip(d.slugs, paths) if not path.is_file()]
     if missing:
-        return (f"no --sql-out file for {', '.join(missing)} under {Path(layout.data) / 'sql'}: the {d.label} stimuli "
+        return (f"no --sql-out file for {', '.join(missing)} under {folder}: the {d.label} stimuli "
                 "need the dungeon's world content (install_cata.py --sql-out, then sql-load)")
+    spell_paths = [sql_path(layout, slug) for slug in d.spell_slugs]
+    missing = [slug for slug, path in zip(d.spell_slugs, spell_paths) if not path.is_file()]
+    if missing:
+        return (f"no spell layer file for {', '.join(missing)} under {folder}: the {d.label} stimuli need the "
+                "dungeon's spell layer (its --sql-out file, then sql-load)")
     try:
         sources = ids.by_source(paths)
+        spells = ids.by_source(spell_paths, tables={"spell_dbc"}) if spell_paths else {}
+        counted = [(c, ids.count_rows(sql_path(layout, c.slug), c.table, dict(c.where))) for c in d.counts]
     except ids.SqlOutError as error:
         return str(error)
+    for c, n in counted:
+        if n != c.count:
+            where = ", ".join(f"{column}={value}" for column, value in c.where)
+            return (f"{c.slug}.sql holds {n} {c.table} rows with {where}, not the {c.count} {c.why}: install it "
+                    "again from the overlay")
     if gaps := missing_rows(layout, sources):
         return (f"the dojo world lacks rows of the {d.label} --sql-out files: "
                 + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
+    if gaps := missing_rows(layout, spells):
+        return (f"the dojo world lacks the {d.label} spell layer ({', '.join(d.spell_slugs)}): "
+                + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load it first")
     return None
 
 

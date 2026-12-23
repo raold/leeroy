@@ -256,13 +256,33 @@ std::string_view S7Failure(S7Part part, bool started, bool missing)
     return !started ? "bounds_not_seen" : missing ? "no_figment" : "";
 }
 
-float MeleeRange(float foeReach) { return std::max(FixtureReach + foeReach + 4.0f / 3.0f, NominalMeleeRange); }
+float MeleeRange(float fixtureReach, float foeReach)
+{
+    return std::max(fixtureReach + foeReach + 4.0f / 3.0f, NominalMeleeRange);
+}
 
-float MeleeNear(float foeReach) { return MeleeRange(foeReach) - MeleeInside - foeReach; }
+float MeleeNear(float fixtureReach, float foeReach) { return MeleeRange(fixtureReach, foeReach) - MeleeInside - foeReach; }
 
 float MeleeAngle(float foeFacing, uint32_t placement) { return foeFacing + float(placement) * 2.0f * Pi / 3.0f; }
 
-std::string_view MeleeFailure(uint32_t placements) { return placements >= MeleeTries ? "strife_out_of_reach" : ""; }
+std::string_view MeleeFailure(uint32_t placements, bool reached)
+{
+    if (placements < MeleeTries)
+        return "";
+    return reached ? "strife_out_of_reach" : "melee_not_reached";
+}
+
+Arrival ArrivalOf(Point target, Point at, uint64_t sentMs, uint64_t nowMs)
+{
+    if (nowMs <= sentMs)
+        return Arrival::Waiting;
+    uint64_t const waited = nowMs - sentMs;
+    if (waited > ArriveWaitMs)
+        return Arrival::NotReached;
+    if (std::hypot(at.x - target.x, at.y - target.y) <= ArriveYards)
+        return Arrival::Arrived;
+    return waited == ArriveWaitMs ? Arrival::NotReached : Arrival::Waiting;
+}
 
 std::string_view PrepFailure(uint32_t courtyardKills)
 {

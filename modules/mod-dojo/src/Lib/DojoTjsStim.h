@@ -189,17 +189,30 @@ inline constexpr uint32_t UltimateShortMs = std::numeric_limits<uint32_t>::max()
 std::string_view S7Failure(S7Part part, bool started, bool missing);
 // The trial's melee (stim-fix B). Strife and Peril cannot move, so the fixture is placed inside the core's melee range
 // of the foe, MeleeInside short of its edge: Unit::GetMeleeRange, both standing, is max(the two combat reaches + 4/3,
-// NOMINAL_MELEE_RANGE). GetNearPoint adds the foe's reach to what it is given (with no searcher size): MeleeNear. A
-// placement left out of range is made again from the next MeleeAngle round the foe, up to MeleeTries placements; then
-// strife_out_of_reach.
-inline constexpr float FixtureReach = 1.5f;  // a player's combat reach
+// NOMINAL_MELEE_RANGE). GetNearPoint adds the foe's reach to what it is given (with no searcher size): MeleeNear. Both
+// reaches are the world's (#716 review r1 M7): a player's is its scale times 1.5. A placement left out of range, or
+// never reached (Arrival), is made again from the next MeleeAngle round the foe, up to MeleeTries placements, the ruled
+// bound; then strife_out_of_reach, or melee_not_reached when the last was never reached.
 inline constexpr float NominalMeleeRange = 5.0f;
 inline constexpr float MeleeInside = 1.0f;
 inline constexpr uint32_t MeleeTries = 3;
-float MeleeRange(float foeReach);
-float MeleeNear(float foeReach);
+float MeleeRange(float fixtureReach, float foeReach);
+float MeleeNear(float fixtureReach, float foeReach);
 float MeleeAngle(float foeFacing, uint32_t placement);
-std::string_view MeleeFailure(uint32_t placements);
+std::string_view MeleeFailure(uint32_t placements, bool reached);
+
+// A placement, Mari's stand or the trial's melee (#716 review r1 M5). A near teleport is accepted at once and done when
+// it is acknowledged, so the fixture has arrived once a later tick finds it within ArriveYards (flat) of where it was
+// sent, by ArriveWaitMs; after that it never came.
+inline constexpr float ArriveYards = 1.0f;
+inline constexpr uint64_t ArriveWaitMs = 5000;
+enum class Arrival : uint8_t
+{
+    Arrived,
+    Waiting,
+    NotReached
+};
+Arrival ArrivalOf(Point target, Point at, uint64_t sentMs, uint64_t nowMs);
 
 // S2: 9 of the courtyard's 17 kills before the restart; Liu is read up to 20 s after the 17th, past the 10 s bar.
 inline constexpr uint32_t CourtyardPrepKills = 9;

@@ -1464,7 +1464,10 @@ fixture, Dojomaster at level 80, goes in alone. It refuses the `brc-foundation-s
 `mod_leeroy.conf` that leaves mod-leeroy on, and a running world. Before the fixture or a boot it refuses a dojo world
 without the dungeon's content: each `--sql-out` file of the table's slugs (`blackrock-caverns`,
 `blackrock-caverns-creatures`) under `<data>/sql/`, readable, with every row it names in the dojo world (`sql-load`
-them first); Throne of the Tides and the Temple of the Jade Serpent refuse the same with theirs. It restores or
+them first); Throne of the Tides and the Temple of the Jade Serpent refuse the same with theirs. The Temple also
+refuses without its spell layer (`jade-serpent-spells.sql`, every `spell_dbc` row of it in the dojo world; its other
+DBC tables' positional rows are passed over) and when its creatures file holds other than the 10 Bottom volley triggers
+(npc 56542 on map 960) that Mari's stand counts on. It restores or
 prepares the synthetic checkpoint
 (the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
 world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling
@@ -1720,12 +1723,21 @@ its reading can pass (one cast, no stack left; `ultimate_held` past 120 s), and 
 past every bar. S6 refuses to start unless `DungeonAccessRequirements.PrintMode` is 1 (`print_mode_not_1`), the only
 mode that sends the level refusal as an area-trigger message. Cleanup resurrects and heals every member, so S5's dead
 bot does not stop S6. Mari's stimuli stand the fixture where every Hydrolance volley leaves the most room in her room
-(`DojoTjsStim.h`'s `MariStand`: the Bottom volley's triggers as her script finds them, the side volleys' spots and the
-three pulse lines, each kept out by its spell's radius and 4 yd; candidates every 15 degrees from 22 to 30 yd, on
-ground in her line of sight), with `stand_offset`, `stand_distance` and `stand_clear` in the facts and
-`no_clear_stand` when no landing clears or no trigger is found; once her pull was seen, losing it reads `fixture_died`
-or `mari_wiped`. The trial's fixture is placed inside the core's melee range of Strife, again from the next angle while
-out of it, and `strife_out_of_reach` after three placements. S3's Sha goes on from Liu's phase 3 through her beaten
+(`DojoTjsStim.h`'s `MariStand`: the Bottom volley's triggers as her script finds them, their grids loaded first, the
+side volleys' spots and the three pulse lines, each kept out by its spell's radius and 4 yd; candidates every 15
+degrees from 22 to 30 yd, on ground in her line of sight). Fewer than the 10 triggers fails `stand_triggers_short` and
+no clear landing `no_clear_stand`, both with `stand_triggers`. Each placement is a player's near teleport with its
+answer kept (`NearTo`; the run refuses a core whose `Unit::NearTeleportTo` changed), read once a later tick finds the
+fixture within 1 yd (flat) of it, within 5 s. A refused stand fails `stand_teleport_refused` and one never reached
+`stand_not_reached`; only a reached one writes `stand_triggers`, `stand_offset`, `stand_distance`, `stand_clear`,
+`stand_z` (the landing's floor) and `stand_dz` (its height over her, diagnostic only). Once her pull was seen, a dead
+fixture reads `fixture_died` before anything else, and losing her pull reads `fixture_died` or `mari_wiped`. The
+trial's fixture is placed inside the core's melee range of Strife, both combat reaches read live, again from the next
+angle while out of it or never reached. Three placements in a phase is the ruled bound: the third ends it with
+`strife_out_of_reach`, or `melee_not_reached` when it was never reached; a refused teleport fails
+`melee_teleport_refused` at once, and a teleport still unacknowledged after 5 s ends either stimulus at once with its
+placement's `_not_reached` name (no new placement can go while it is pending). The stall clock (`stacks_stalled`) starts once the fixture is in place, so a slow
+placement never reads as a stall. S3's Sha goes on from Liu's phase 3 through her beaten
 blow, as S7 (b) does. A Liu fight that never ends (`no_wipe`, a return that never comes, `liu_not_done`) writes her
 state in `liu_state`: her boss state, combat, engagement, evade, react state and root, each combat reference by the
 other's entry (0 for a player), her threat list's size and Yu'lon's combat. Reports go under
