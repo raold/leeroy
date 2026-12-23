@@ -313,6 +313,11 @@ def run(args: argparse.Namespace) -> int:
                      else "partial run (" + ", ".join(f"{k} {v}" for k, v in report["partial"].items())
                      + "): no gate verdict" if report.get("partial") and not report.get("left") else "NOT passed")
             print(f"{table.label} sets: {state} ({report['out']})")
+            if items := report.get("items"):
+                print(f"     items: {items['read']}/{items['asked']} installed, {items['realm']}/{items['db']} at "
+                      f"{items['read_at']} " + ("(reused)" if items["reused"] else "(read now)"))
+            if report.get("judge_error"):
+                print(f"     judge_error: {report['judge_error']}")
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))
             for gate in report.get("gates", []):

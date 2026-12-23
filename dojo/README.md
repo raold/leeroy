@@ -1988,13 +1988,21 @@ its stimuli come from a `realm sc-stim` report (`dojo-sc-stim`), and its clear i
 - **S5 to the judge.** The table has `s5_runs` and no xp lines: S5's runs go to `stonecore.judge` as a set of their
   own, and its G10 reads their clear (a run that is not a clear is G10's no data, never the runner's).
 - **C8's items.** At the first judgment the runner reads which of `stonecore.LOOT`'s 19 ids the dojo world's
-  `item_template` holds (SELECT only). It keeps that read in `state.json` (`judged_with.items`) with its provenance:
-  the realm, the database, the read time, and the ids read against the ids asked. A `--judge` reuses the stored read,
-  and the report's `items` says so (`reused: true`), so a later realm never changes a kept verdict. A read that fails
-  stops the judgment, named (`judge_error`), and stores nothing.
+  `item_template` holds (SELECT only). It reads only from the realm the run was made on (`state.json`'s `realm`); a
+  `--judge` under another layout is refused, named. It keeps that read in `state.json` (`judged_with.items`) with its
+  provenance: the realm, the database, the read time, the ids read and the ids asked. It keeps it before the judge
+  runs, so a judge that raises loses neither the read nor the stimuli choice.
+- **Reuse, checked.** A `--judge` reuses the stored read, and the report's `items` says so (`reused: true`), as does
+  the console (`items: <read>/<asked> installed, <realm>/<db> at <time> (reused)`), so a later realm never changes a
+  kept verdict. A stored read is reused only if it is whole (every field, of its type), consistent with itself (ids
+  read = `read`, none repeated, every one asked) and asked the table's loot ids now. Otherwise the judgment is refused,
+  named, and nothing is read in its place: a loot list changed since the read needs a fresh read, never the stored
+  one.
+- **A failed read** of any kind (a MySQL error, a hung server, no `mysql.exe`) stops the judgment as the named C8 read
+  failure (`judge_error`, also on the console) and stores nothing.
 - **Refused until the re-stage.** G1 needs the staged rows' counts, which the 80511 re-stage defines as
-  `stonecore.LOAD_COUNTS`. Until then the table refuses both a run and a `--judge` before anything changes, and its
-  judge fails closed.
+  `stonecore.LOAD_COUNTS`. Until it gives the entries, guids and spells G1 compares, each a whole number above 0, the
+  table refuses both a run and a `--judge` before anything changes, and its judge fails closed.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
 seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
