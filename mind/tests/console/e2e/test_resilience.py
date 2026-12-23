@@ -319,6 +319,80 @@ def test_mind_bridge_and_voice_down_up_are_words_on_every_tab(rehearsal):
     asyncio.run(run())
 
 
+def test_a_health_reply_older_than_a_status_push_never_puts_its_strip_back(rehearsal):
+    """#731 item 3 (#733's red 98928231): the Mind tab's health reply carries the strip it took when its read
+    began. A status push that lands while the read is out is newer, so the reply must not put the older strip
+    back. A strip from a restarted console (another epoch, its sequence started again) always applies."""
+    async def run():
+        from playwright.async_api import expect
+        from console.test_console_voice import FakeVoice
+        from leeroy_mind.console.ws import WsClient
+
+        def mark(event):  # a log line that shows when renderHealth has drawn this reply (its strip is set with it)
+            return [{"ts": "2026-12-23T12:00:00", "level": "INFO", "event": event, "fields": {}}]
+
+        async with rehearsal() as r:
+            fake = FakeVoice()
+            await fake.start()
+            r.ports.add(fake.port)
+            r.console.s.voice_enabled = True
+            r.console.s.voice_ui_port = fake.port
+            r.console.relay._connect = WsClient.connect
+            r.console.relay._retry_s = 0.05
+            vlink, log = r.page.locator("#s-vlink"), r.page.locator("#h-log")
+            taken, release, restart, done = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+            reads, older = [], {}
+
+            async def health(route):
+                reads.append(1)
+                try:
+                    if len(reads) == 1:  # the first read takes its strip now, and its reply lands after the push
+                        response = await route.fetch()
+                        body = await response.json()
+                        older.update(body["strip"])
+                        taken.set()
+                        await asyncio.wait_for(release.wait(), 30)
+                        await route.fulfill(response=response, json={**body, "log": mark("older_reply")})
+                    elif len(reads) == 2:  # a restarted console's strip: another epoch, a lower sequence
+                        await asyncio.wait_for(restart.wait(), 60)
+                        response = await route.fetch()
+                        body = await response.json()
+                        await route.fulfill(response=response, json={
+                            **body, "strip": {**older, "epoch": "restarted-console", "seq": 0},
+                            "log": mark("restarted_console")})
+                    else:  # later polls wait, so none corrects the strip while it is checked
+                        await done.wait()
+                        await route.continue_()
+                except Exception:
+                    if not done.is_set():
+                        raise
+
+            await r.page.route("**/api/health", health)
+            try:
+                await open_console(r)
+                await expect(vlink).to_contain_text("voice linked")
+                await visit(r.page, "mind")
+                await asyncio.wait_for(taken.wait(), 10)
+                assert older["voice"]["service"] is True
+                await fake.close()
+                await expect(vlink).to_contain_text("voice service down")  # the push
+                release.set()
+                await expect(log).to_contain_text("older_reply")
+                await expect(vlink).to_contain_text("voice service down")
+                restart.set()
+                await visit(r.page, "ops")
+                await visit(r.page, "mind")
+                await expect(log).to_contain_text("restarted_console")
+                await expect(vlink).to_contain_text("voice linked")
+                assert not r.errors, r.errors
+            finally:
+                done.set()
+                release.set()
+                restart.set()
+                await fake.close()
+    asyncio.run(run())
+
+
 def test_changed_roster_keeps_the_profile_button_focused(rehearsal):
     async def run():
         from playwright.async_api import expect
