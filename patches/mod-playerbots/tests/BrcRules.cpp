@@ -1,4 +1,5 @@
 // Patch 0092: the pure rules of Blackrock Caverns' bot strategy, compiled from the applied module's BRCRules.h.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -229,6 +230,125 @@ int main()
     check(HoldsBurst(true, false), "Rom'ogg engaged and no chain up: the burst waits");
     check(!HoldsBurst(true, true), "a chain up: the burst goes");
     check(!HoldsBurst(false, false) && !HoldsBurst(false, true), "Rom'ogg not engaged: nothing waits");
+
+    // Patch 0100, The Skullcracker. A free bot within 17 yd of Rom'ogg runs, so one on 16.x still goes; the old
+    // step-out goes a yard past that.
+    check(same(SKULLCRACKER_SAFE, 17.0f), "The Skullcracker's zone reaches 17 yd");
+    check(same(SKULLCRACKER_RUN, 18.0f), "the old step-out goes a yard past it");
+
+    // Its escape's candidates: rings of 17, 19 and 21 yd around Rom'ogg, every 22.5 degrees, nearest the bot first.
+    Point const romogg{ 100.0f, 200.0f };
+    Point const east{ 105.0f, 200.0f };  // 5 yd east of him
+    std::vector<Point> const candidates = EscapeCandidates(romogg, east);
+    check(candidates.size() == 48, "48 candidates");
+    int onRing[3] = { 0, 0, 0 };
+    bool nearestFirst = true;
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+    {
+        for (int ring = 0; ring < 3; ++ring)
+            if (same(Distance(romogg, candidates[i]), 17.0f + 2.0f * ring))
+                ++onRing[ring];
+        if (i > 0 && Distance(east, candidates[i]) + 0.001f < Distance(east, candidates[i - 1]))
+            nearestFirst = false;
+    }
+    check(onRing[0] == 16 && onRing[1] == 16 && onRing[2] == 16, "16 on each ring of 17, 19 and 21 yd");
+    bool everyBearing = true;
+    for (int ring = 0; ring < 3; ++ring)
+        for (int k = 0; k < 16; ++k)
+        {
+            Point const want = Around(romogg, HALF_TURN / 8 * k, 17.0f + 2.0f * ring);
+            everyBearing = everyBearing && std::any_of(candidates.begin(), candidates.end(),
+                                                       [&](Point p) { return at(p, want.x, want.y); });
+        }
+    check(everyBearing, "a candidate every 22.5 degrees on each ring");
+    check(nearestFirst, "nearest the bot first");
+    check(at(candidates[0], 117.0f, 200.0f), "the nearest: 17 yd straight out on the bot's side");
+
+    // The choice: candidates are tried in order, the search stops after 8 valid paths or all 48, and the shortest valid
+    // path wins. A path is valid when the navmesh gives a whole path, it ends within 1 yd of the candidate and no point
+    // of it is in lava or slime.
+    Point const first = candidates[0];
+    auto isFirst = [&](Point spot) { return at(spot, first.x, first.y); };
+    int tries = 0;
+    EscapeChoice choice = ChooseEscape(candidates,
+                                       [&](Point spot)
+                                       {
+                                           ++tries;
+                                           return EscapePath{ true, spot, false, Distance(east, spot) };
+                                       });
+    check(choice.index == 0 && choice.valid == 8 && choice.tried == 8 && tries == 8,
+          "every way open: the nearest, and the search stops after 8 valid paths");
+    check(Distance(romogg, candidates[choice.index]) >= SKULLCRACKER_SAFE - 0.01f, "the escape is 17 yd or more out");
+    choice = ChooseEscape(candidates, [&](Point spot)
+                          { return EscapePath{ !isFirst(spot), spot, false, Distance(east, spot) }; });
+    check(choice.index == 1, "the nearest behind a wall (no whole path): the next reachable one instead");
+    choice = ChooseEscape(candidates,
+                          [&](Point spot)
+                          {
+                              Point const end = isFirst(spot) ? Point{ spot.x - 1.5f, spot.y } : spot;
+                              return EscapePath{ true, end, false, Distance(east, end) };
+                          });
+    check(choice.index == 1, "a path that ends 1.5 yd short does not reach");
+    choice = ChooseEscape(candidates,
+                          [&](Point spot)
+                          {
+                              Point const end = isFirst(spot) ? Point{ spot.x - 0.9f, spot.y } : spot;
+                              return EscapePath{ true, end, false, Distance(east, end) };
+                          });
+    check(choice.index == 0, "one that ends within 1 yd does");
+    choice = ChooseEscape(candidates, [&](Point spot)
+                          { return EscapePath{ true, spot, isFirst(spot), Distance(east, spot) }; });
+    check(choice.index == 1, "a path through lava or slime is skipped");
+    choice = ChooseEscape(candidates, [&](Point spot)
+                          { return EscapePath{ true, spot, false, isFirst(spot) ? 40.0f : Distance(east, spot) }; });
+    check(choice.index == 1, "the shortest path wins, not the nearest spot");
+    tries = 0;
+    choice = ChooseEscape(candidates,
+                          [&](Point spot)
+                          {
+                              ++tries;
+                              return EscapePath{ Distance(east, spot) > Distance(east, candidates[2]) + 0.001f, spot,
+                                                 false, Distance(east, spot) };
+                          });
+    check(choice.index == 3 && choice.valid == 8 && choice.tried == 11 && tries == 11,
+          "with the 3 nearest walled off, it stops after 11 tries and 8 valid paths");
+    tries = 0;
+    choice = ChooseEscape(candidates,
+                          [&](Point spot)
+                          {
+                              ++tries;
+                              return EscapePath{ false, spot, false, Distance(east, spot) };
+                          });
+    check(choice.index == -1 && choice.valid == 0 && choice.tried == 48 && tries == 48,
+          "no way out: nothing chosen, after all 48");
+
+    // Searched once per bot per cast, on the cast's start or the bot's root dropping, then kept for the cast. Each
+    // Rom'ogg is known by his instance and guid, since creature guids repeat across instances.
+    EscapeCache cache;
+    Caster const him{ 7, 1001 };
+    Caster const other{ 8, 1001 };
+    check(cache.Current(him) == 0, "no cast before his first");
+    check(cache.Begin(him) == 1 && cache.Current(him) == 1, "his first cast is 1");
+    check(cache.Current(other) == 0, "another instance's Rom'ogg counts his own casts");
+    int searched = 0;
+    auto search = [&]()
+    {
+        ++searched;
+        return Escape{ true, { 117.0f, 200.0f }, 50.0f };
+    };
+    Escape kept = cache.For(1, him, 1, search);
+    kept = cache.For(1, him, 1, search);
+    check(searched == 1 && kept.found && at(kept.to, 117.0f, 200.0f) && same(kept.z, 50.0f),
+          "a second event in the same cast reuses the search");
+    Escape known;
+    check(cache.Known(1, him, 1, known) && known.found, "a tick reads the kept escape, and searches nothing");
+    check(!cache.Known(2, him, 1, known), "a bot never searched has none");
+    cache.For(2, him, 1, search);
+    check(searched == 2, "each bot searches for itself");
+    check(cache.Begin(him) == 2 && !cache.Known(1, him, 2, known), "a new cast keeps nothing from the last");
+    cache.For(1, him, 2, search);
+    check(searched == 3, "and searches again");
+    check(!cache.Known(1, other, 2, known), "another Rom'ogg's cast is another cast");
 
     std::cout << "brc rules: ok\n";
     return 0;

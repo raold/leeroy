@@ -137,6 +137,30 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcChainsOfWoeSpellListenerScript 
     BrcChainsOfWoeListener)
 add_executable(brc_chain_wiring_test BrcChainWiring.cpp)
 target_include_directories(brc_chain_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0100: The Skullcracker's escape, searched once per bot per cast, and its priority over every other action.
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Caster CasterOf(Creature* romogg)" BrcCasterOf)
+extract_method("${brc}/BRCTriggers.cpp" "bool InLavaOrSlime(Player* bot, G3D::Vector3 const& point)" BrcInLavaOrSlime)
+extract_method("${brc}/BRCTriggers.cpp"
+    "BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)" BrcPathTo)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)"
+    BrcSearchEscape)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerComing(Player* bot)" BrcSkullcrackerComing)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerDanger(Player* bot)" BrcSkullcrackerDanger)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerCastStarts(Creature* romogg)" BrcSkullcrackerCastStarts)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)"
+    BrcSkullcrackerEscapeNow)
+extract_method("${brc}/BRCTriggers.cpp"
+    "BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to)" BrcSkullcrackerEscape)
+extract_method("${brc}/BRCActions.cpp" "bool BrcSkullcrackerRunAction::Execute(Event /*event*/)"
+    BrcSkullcrackerRunExecute)
+extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerSpellListenerScript : public AllSpellScript"
+    BrcSkullcrackerSpellListener)
+extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerRootListenerScript : public UnitScript"
+    BrcSkullcrackerRootListener)
+add_executable(brc_escape_wiring_test BrcEscapeWiring.cpp)
+target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+add_executable(brc_escape_priority_test BrcEscapePriority.cpp)
+target_compile_definitions(brc_escape_priority_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -646,6 +670,8 @@ add_test(NAME brc_healer_guard_test COMMAND brc_healer_guard_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
 add_test(NAME brc_action_names_test COMMAND brc_action_names_test)
 add_test(NAME brc_chain_wiring_test COMMAND brc_chain_wiring_test)
+add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
+add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)

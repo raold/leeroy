@@ -958,6 +958,25 @@ DOJO_TEST(BrcRomoggLinesFormat)
                          "died_in_cast=1"));
 }
 
+// Patch 0100 (the dojo's 0007): a bot in The Skullcracker's reach whose escape search found no checked way out runs
+// the old step-out. Its plan reads no_path, and it counts among the bots that ran.
+DOJO_TEST(BrcRunReadsANoPathSkullcrackerPlan)
+{
+    CHECK_EQ(Fields(FormatSkullHit({ 77, 1, 1, 1003, Role::Dps, 13.0, false, Plan::NoPath, 1, 2, 3 })).at("plan"),
+             std::string("no_path"));
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.PlanChanged(P1, PlanSkull, Plan::Stay, Plan::NoPath, 34000);
+    run.PlanChanged(P2, PlanSkull, Plan::Stay, Plan::Go, 34000);
+    std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 76000);
+    std::string romogg;
+    for (std::string const& line : lines)
+        if (line.rfind("dojo_brc_romogg ", 0) == 0)
+            romogg = line;
+    CHECK(!romogg.empty() && Fields(romogg).at("run_bots") == "2");
+}
+
 DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)
 {
     Run run(Instance);

@@ -29,3 +29,10 @@ if(NOT beams EQUAL 2 OR NOT karshes EQUAL 2 OR NOT all_reads EQUAL 4)
     message(FATAL_ERROR "BRCTriggers.cpp must note every beam and Karsh plan it reads (beam ${beams}/2, Karsh ${karshes}/2, "
                         "reads ${all_reads}/4)")
 endif()
+# 0007: a bot's Skullcracker plan reads playerbots 0100's escape, so one with no checked way out is heard as NoPath.
+string(REGEX MATCHALL "BrcSkullcrackerEscape\\(bot, romogg, to\\) == BrcRules::MovePlan::NoPath" skull_no_path
+       "${triggers}")
+list(LENGTH skull_no_path no_paths)
+if(NOT no_paths EQUAL 1)
+    message(FATAL_ERROR "BRCTriggers.cpp's Skullcracker plan must read 0100's escape for NoPath (${no_paths}/1)")
+endif()
