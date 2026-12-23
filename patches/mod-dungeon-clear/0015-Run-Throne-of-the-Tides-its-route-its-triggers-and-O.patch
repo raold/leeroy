@@ -1,4 +1,4 @@
-From 5c0fe0fafea2cad7346ff955416b72ed970e5668 Mon Sep 17 00:00:00 2001
+From a7f81b70f2bc275530008f3451a820d37d9b7c99 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:35:16 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
@@ -16,9 +16,11 @@ triggers a bot never sends. This makes the clear run it end to end.
   done without dying, through his bit.
 - Triggers: hooks 70-72 send 5806 (the first invaders), 5834 (the
   gauntlet) and 5873 (Ulthok's arrival) from inside each volume, until the
-  instance's progress shows the effect. Ulthok's hook also waits until he
-  can be attacked. The defense system's click is skipped once progress
-  shows it was used.
+  instance's progress shows the effect. 70 and 71 run first in their
+  events, from the anchor's arrival ring inside each sphere: a walk to the
+  centre first would hold a tank that a fight carried off until the walk
+  timed out. Ulthok's hook also waits until he can be attacked. Hook 73
+  uses the defense system until progress shows it was used.
 - The gauntlet ends when its six invaders are dead. The sentries' event
   ends when door 4 opens.
 - Neptulon's gossip starts Ozumat. It is a repeatable conditional event
@@ -36,8 +38,8 @@ triggers a bot never sends. This makes the clear run it end to end.
  mod-dungeon-clear.cmake                       |   2 +
  .../Data/DcNeverTargetRegistry.cpp            |  23 +
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/DungeonEventTables.h          | 226 ++++++
- .../Data/Events/ThroneOfTheTidesEvents.cpp    | 214 ++++++
+ .../Data/Events/DungeonEventTables.h          | 235 ++++++
+ .../Data/Events/ThroneOfTheTidesEvents.cpp    | 216 ++++++
  .../Data/FightInPlaceRegistry.cpp             |  19 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
@@ -49,7 +51,7 @@ triggers a bot never sends. This makes the clear run it end to end.
  src/TestRun/DcTestGearTiers.h                 |   4 +-
  t/TestThroneOfTheTides.cpp                    | 152 ++++
  t/TestThroneOfTheTidesEvents.cpp              | 693 ++++++++++++++++++
- 16 files changed, 1495 insertions(+), 7 deletions(-)
+ 16 files changed, 1506 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -115,10 +117,10 @@ index e7ed557..c91f180 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 41572ba..7d95d16 100644
+index 41572ba..7c16180 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-@@ -1925,6 +1925,227 @@ namespace DcUtgardePinnacle
+@@ -1925,6 +1925,236 @@ namespace DcUtgardePinnacle
  
  void RegisterUtgardePinnacleEvents(std::vector<DungeonEvent>& out);
  
@@ -181,9 +183,15 @@ index 41572ba..7d95d16 100644
 +    //
 +    // A bot has no client and sends no CMSG_AREATRIGGER, so each hook forges the
 +    // packet through the bot's own session (as Utgarde Pinnacle's do). The core
-+    // takes it only from inside the trigger's volume, so the step that walks the
-+    // bot there must end inside it: within a sphere's radius, or within a box's
-+    // smallest half-extent.
++    // takes it only from inside the trigger's volume. A sphere's hook is its
++    // event's first step, run once the tank has arrived at the anchor, which is
++    // the sphere's centre: the arrival ring lies inside the sphere, and nothing
++    // walks the tank further in. A walk first would keep the persistent event
++    // active at any distance (IsPersistentAnchoredEventActive, a leading MoveTo),
++    // and the event-hold path would then keep the tank wherever a fight left it
++    // while the walk ran out its step timeout: dojo seeds A1 and A2 (2026-12-22)
++    // stalled so at the gauntlet, carried 115-123yd east by its six. A box's
++    // walk (5873) ends within its smallest half-extent.
 +    //
 +    // In a `.dc test` run the harness's relay (src/TestRun/DcTestAreaTriggers.cpp)
 +    // also fires this map's scripted triggers, 5806, 5834, 5873, 6017, 6018 and
@@ -202,8 +210,7 @@ index 41572ba..7d95d16 100644
 +    constexpr float AT_GAUNTLET_Y = 802.24f;
 +    constexpr float AT_GAUNTLET_Z = 796.47f;
 +
-+    constexpr float AT_SPHERE_STEP = 5.0f;    // the walk's radius, well inside 20
-+    constexpr float AT_ANCHOR_ARRIVE = 10.0f;
++    constexpr float AT_ANCHOR_ARRIVE = 10.0f;  // the arrival ring, well inside 20
 +
 +    // A box 7.625 deep, 34.67 wide and 73.91 high, unrotated, across the hall
 +    // between Ulthok's room and the defense system: half-extents 3.81 in x.
@@ -251,8 +258,12 @@ index 41572ba..7d95d16 100644
 +    //
 +    // 5834 summons the gauntlet's Naz'jar, immune, and six invaders that land
 +    // 12-81yd from the trigger's centre; she swims off once all six are dead.
-+    // Nothing else on the map has their entries, so the search may be wide.
-+    constexpr float GAUNTLET_RADIUS = 90.0f;
++    // Landed, they stand at home, aggressive, until a player comes near: the
++    // engage steps send the leader to them. The search is around the bot, and
++    // the event begins anywhere on the arrival ring, so it reaches the farthest
++    // landing (80.7yd) from the ring's far side. Nothing else on the map has
++    // their entries, so the search may be wide.
++    constexpr float GAUNTLET_RADIUS = 100.0f;
 +
 +    // --- the Tainted Sentries and door 4 ---------------------------------------
 +    //
@@ -346,7 +357,7 @@ index 41572ba..7d95d16 100644
  // --- Gundrak (map 604) ----------------------------------------------------
  // The numbers GundrakEvents.cpp authors and t/TestGundrak.cpp pins. Shared here
  // for the same reason DcDrakTharonKeep and DcVioletHold are: several of them are
-@@ -6242,6 +6463,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
+@@ -6242,6 +6472,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
  // spawn), skips Chess and Prince, and replaces Barnes and the Nightbane perch
  // with the event anchors that summon them. See KarazhanEvents.cpp.
  void RegisterKarazhanRoster(std::vector<BossRosterPatch>& t);
@@ -360,10 +371,10 @@ index 41572ba..7d95d16 100644
  // the derived roster is empty; see TrialOfTheCrusaderEvents.cpp.
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
 new file mode 100644
-index 0000000..c020e97
+index 0000000..7a28a90
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,216 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -421,12 +432,12 @@ index 0000000..c020e97
 +void RegisterThroneOfTheTidesEvents(std::vector<DungeonEvent>& out)
 +{
 +    // Optional: the four invaders 5806 brings are experience on the way, and the
-+    // run goes on without them.
++    // run goes on without them. The hook is sent from the arrival ring, inside
++    // the sphere, with no walk to its centre (DungeonEventTables.h).
 +    out.push_back(EventBuilder(MAP_ID, EVENT_FIRST_INVADERS, "The first invaders")
 +                      .Anchored(ORDER_FIRST_INVADERS)
 +                      .Optional()
 +                      .Persistent()
-+                      .MoveTo(AT_FIRST_INVADERS_X, AT_FIRST_INVADERS_Y, AT_FIRST_INVADERS_Z, AT_SPHERE_STEP)
 +                      .Custom(HOOK_TOTT_FIRST_INVADERS)
 +                          .Timeout(AREATRIGGER_TIMEOUT_MS)
 +                      .Build());
@@ -438,11 +449,13 @@ index 0000000..c020e97
 +                      .Build());
 +
 +    // Persistent: a combat gap must not rewind the party to a trigger that has
-+    // already fired, out of the fight with the six.
++    // already fired, out of the fight with the six. The hook comes first, sent
++    // from the arrival ring: a walk to the trigger's centre first stalled the
++    // event once the six carried the tank off (DungeonEventTables.h). The fight
++    // and the gates go on from wherever the tank stands.
 +    out.push_back(EventBuilder(MAP_ID, EVENT_GAUNTLET, "Naz'jar's gauntlet")
 +                      .Anchored(ORDER_GAUNTLET)
 +                      .Persistent()
-+                      .MoveTo(AT_GAUNTLET_X, AT_GAUNTLET_Y, AT_GAUNTLET_Z, AT_SPHERE_STEP)
 +                      .Custom(HOOK_TOTT_GAUNTLET)
 +                          .Timeout(AREATRIGGER_TIMEOUT_MS)
 +                      .KillCreatureEngage(NPC_SPIRITMENDER, /*count (doc; "any alive")*/ 3, GAUNTLET_RADIUS)
