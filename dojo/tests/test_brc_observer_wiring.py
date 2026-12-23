@@ -1,0 +1,62 @@
+"""The Blackrock Caverns observer's wiring (modules/mod-dojo/src/Runtime/DojoBrcObserver.cpp). CI never compiles the
+observer (training builds only), so what its Lib's tests cannot see is read from its source here: a UnitScript hook that
+is overridden but missing from its hook list is silently never called."""
+
+import re
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+OBSERVER = (REPO / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoBrcObserver.cpp").read_text(encoding="utf-8")
+
+
+def class_body(name: str) -> str:
+    start = OBSERVER.index(f"class {name} ")
+    return OBSERVER[start:OBSERVER.index("\n};\n", start)]
+
+
+def method_body(text: str, name: str) -> str:
+    start = re.search(rf"\bvoid {name}\(", text).start()
+    end = re.search(r"\n    \}\n", text[start:]).end()
+    return text[start:start + end]
+
+
+def hook_name(method: str) -> str:
+    return "UNITHOOK_" + re.sub(r"(?<!^)(?=[A-Z])", "_", method).upper()
+
+
+class BrcObserverWiringTest(unittest.TestCase):
+    def test_every_unit_hook_the_observer_overrides_is_in_its_hook_list(self):
+        units = class_body("BrcUnits")
+        hooks = set(re.findall(r"UNITHOOK_\w+", units[:units.index("{ }")]))
+        overridden = re.findall(r"void (\w+)\([^)]*\) override", units)
+        self.assertIn("OnHeal", overridden)
+        for method in overridden:
+            with self.subTest(method=method):
+                self.assertIn(hook_name(method), hooks)
+
+    def test_a_heal_drops_its_pairs_tag_whatever_it_gave(self):
+        """Review I1 on #722: OnHeal comes on every heal path in the same order, a full overheal with gain 0, so the
+        pair's tag is dropped before anything reads the gain."""
+        on_heal = re.sub(r"//[^\n]*", "", method_body(class_body("BrcUnits"), "OnHeal"))
+        body = on_heal[on_heal.index("{"):]
+        self.assertIn("HealLanded(", body)
+        gain_read = re.search(r"\bgain\b", body)
+        self.assertLess(body.index("HealLanded("), gain_read.start() if gain_read else len(body))
+
+    def test_each_hook_tag_carries_the_game_time_ms(self):
+        """Review I1 on #722: a tag is taken only by damage in its own ms, so each one is stamped with Now()."""
+        pre_hit = method_body(class_body("BrcUnits"), "PreHit")
+        self.assertRegex(pre_hit, r"run->PreHit\([^;]*Now\(\)\);")
+
+    def test_twitchy_is_read_before_the_shadows_absorb(self):
+        """The shadows' 76164 absorbs all damage, so OnDamage sees none: Twitchy is read in the hooks before absorbs."""
+        units = class_body("BrcUnits")
+        for hook in ("ModifyMeleeDamage", "ModifyPeriodicDamageAurasTick", "ModifySpellDamageTaken"):
+            with self.subTest(hook=hook):
+                self.assertIn("SeeShadowHit(", method_body(units, hook))
+        self.assertNotIn("ShadowStruck(", method_body(units, "OnDamage"))
+
+
+if __name__ == "__main__":
+    unittest.main()
