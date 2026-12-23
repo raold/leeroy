@@ -663,7 +663,8 @@ class CliTest(unittest.TestCase):
         }
         shapes = {name: tott_diag.readings(ROSTER + lines, ends_for(lines)) for name, lines in windows.items()}
         shapes["error: cross-check"] = tott_diag.readings(ROSTER + window(MAGE, [96.0, 90.0], []), [])
-        # run's own results when the instrument failed (tott_diag.run): no log, a bad line, an unreadable file, no samples.
+        # run's own results when the instrument failed (tott_diag.run): no log, a bad line, an unreadable file,
+        # no samples.
         shapes["error: no log"] = dict(reading="error: no log", windows=[])
         shapes["error: malformed"] = dict(reading="error: malformed", error="Malformed: x", windows=[])
         shapes["error: unreadable"] = dict(reading="error: unreadable", error="OSError: x", windows=[])
