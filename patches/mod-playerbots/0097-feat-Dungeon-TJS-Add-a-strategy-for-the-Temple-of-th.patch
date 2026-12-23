@@ -1,6 +1,6 @@
-From ad19e0b67222681cf6631d529a0a45a66abd16f3 Mon Sep 17 00:00:00 2001
+From b641bf2a3a37d46bd3ef6e451636e73def1cbb13 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 19:27:46 -0500
+Date: Tue, 22 Dec 2026 19:30:41 -0500
 Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
  Serpent
 
@@ -20,12 +20,12 @@ A step out of a hazard is judged where the walk ends, after collision cuts it sh
  src/Ai/Dungeon/TJS/TJSStrategy.cpp            |  50 ++
  src/Ai/Dungeon/TJS/TJSStrategy.h              |  23 +
  src/Ai/Dungeon/TJS/TJSTriggerContext.h        |  31 ++
- src/Ai/Dungeon/TJS/TJSTriggers.cpp            | 494 ++++++++++++++++++
+ src/Ai/Dungeon/TJS/TJSTriggers.cpp            | 498 ++++++++++++++++++
  src/Ai/Dungeon/TJS/TJSTriggers.h              |  98 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
  src/Bot/PlayerbotAI.cpp                       |   9 +-
- 17 files changed, 1415 insertions(+), 3 deletions(-)
+ 17 files changed, 1419 insertions(+), 3 deletions(-)
  create mode 100644 src/Ai/Dungeon/MopDungeonActionContext.h
  create mode 100644 src/Ai/Dungeon/MopDungeonTriggerContext.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSActionContext.h
@@ -946,10 +946,10 @@ index 00000000..ac00f122
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.cpp b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
 new file mode 100644
-index 00000000..2e33086f
+index 00000000..d191b932
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,498 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1375,7 +1375,11 @@ index 00000000..2e33086f
 +}
 +
 +// Red (review r1): the interface only; R4 holds under Wash Away, dry spot or none.
-+bool TjsWashAwayHolds(Player* bot) { return bot->IsAlive() && TjsWashAwayUp(TjsBoss(bot, TJS_BOSS_MARI)); }
++bool TjsWashAwayHolds(Player* bot)
++{
++    Creature* mari = TjsBoss(bot, TJS_BOSS_MARI);
++    return bot->IsAlive() && TjsWashAwayUp(mari);
++}
 +
 +Unit* TjsForcedTarget(Player* bot)
 +{
