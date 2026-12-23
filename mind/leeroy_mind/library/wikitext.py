@@ -79,10 +79,15 @@ _LATER_NAMES = (
     # Mists of Pandaria
     "Jade Forest|Valley of the Four Winds|Krasarang|Kun-Lai|Townlong Steppes|Dread Wastes|"
     "Timeless Isle|Isle of Thunder|Isle of Giants|Wandering Isle|Shado-Pan|Klaxxi|"
-    "Golden Lotus|August Celestials|Order of the Cloud Serpent|Lorewalkers?|Lorewalking|"
+    "Golden Lotus|August Celestials|Order of the Cloud Serpent|Lorewalkers?(?! Stonestep)|Lorewalking|"
     "Taran Zhu|Thunder King|Shrine of (?:Seven Stars|Two Moons)|Grand Commendation|"
     "Commendation of [Tt]he|Dominance Offensive|Operation: Shieldwall|Kirin Tor Offensive|"
     "Sunreaver Onslaught|Scarlet Halls|"
+    # Pandaria's five-mans this server lacks (Shado-Pan Monastery is caught above). The Temple of
+    # the Jade Serpent and its Lorewalker Stonestep are in the game here (map 960); each other one
+    # leaves this list in its own mind task when it is installed, as the owner's programme brings
+    # all six.
+    "Stormstout Brewery|Gate of the Setting Sun|Siege of Niuzao Temple|Mogu'shan Palace|"
     # Warlords of Draenor
     "Frostfire Ridge|Gorgrond|Talador|Spires of Arak|Tanaan|Ashran|Warspear|Lunarfall|"
     "Frostwall|Yrel|Embaari Village|"
