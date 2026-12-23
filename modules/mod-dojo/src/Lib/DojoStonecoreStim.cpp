@@ -155,7 +155,10 @@ std::string_view AzilStartFailure(AzilMoment const& moment)
     return tail ? "azil_reset_after_start" : std::string_view();
 }
 
-std::string_view TeleportFailure(bool) { return {}; }
+std::string_view TeleportFailure(bool fixtureInBox)
+{
+    return fixtureInBox ? "teleport_not_taken" : "fixture_not_at_trigger";
+}
 
 std::string_view Phase2Failure(Phase2Moment const& moment)
 {

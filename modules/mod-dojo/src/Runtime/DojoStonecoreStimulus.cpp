@@ -99,7 +99,7 @@ constexpr uint64 ReadWaitMs = 20000;          // S4: the boss the instance summo
 constexpr uint64 ArriveWaitMs = 5000;         // a placement's near teleport acknowledged (DojoHuman's ticks)
 constexpr uint64 SampleEveryMs = 1000;        // S1 and S2: alive_max's samples
 constexpr uint32 PartyMs = 30000;             // the three logged in, and later teleported
-constexpr uint64 LeaderUpMs = 5000;           // S6: the fixture in her room after the trigger's handler (ToTT's)
+constexpr uint64 LeaderUpMs = 5000;           // S6: the fixture in her room after the trigger's handler
 constexpr uint32 HomeMs = 30000;              // the far teleport home
 constexpr uint32 ReloginMs = 30000;           // the fixture logged in again, for S6's mgr check
 constexpr float NearYards = 4.0f;
@@ -388,7 +388,7 @@ struct Trial
     // S6
     std::vector<ObjectGuid> party;
     ObjectGuid partyGroup;
-    bool mgrAdded = false, partyRefused = false;
+    bool mgrAdded = false, partyRefused = false, fireInBox = false;
     std::optional<T::ElevatorWatch> arrivals;
 
     Player* Human() const { return Dojo::HumanFixture(start.token); }
@@ -486,7 +486,7 @@ struct Trial
         Disarm();
         party = members;
         partyGroup.Clear();
-        mgrAdded = partyRefused = false;
+        mgrAdded = partyRefused = fireInBox = false;
         arrivals.reset();
         for (ObjectGuid guid : party)
             partyRefused = !Dojo::LoginRaidFixture(guid) || partyRefused;
@@ -683,14 +683,16 @@ struct Trial
 
     // Once the stimulus's reading was taken, what goes wrong after is its own result, never no data: after a wipe's
     // watch, its line with no kill; after S7's hold, its line with no clear when an intro or a landing gave up (the
-    // softlock C2b reads). Anything else, or anything before the reading, stays a named failure.
+    // softlock C2b reads); S6's teleporter that never moved the fixture from its box, the arrivals as they stand
+    // (nobody in her room: C7's FAIL). Anything else, or anything before the reading, stays a named failure.
     void Lost(std::string_view why)
     {
         bool const wipeRead = wiped && (Current().step == S::Step::Wipe || Current().step == S::Step::AzilWipe);
         bool const softlockRead = start.kind == S::Kind::Softlock && holdDone &&
             (why == "corborus_intro_not_moved" || why == "intro_not_moved" || why == "slabhide_not_landed" ||
              why == "slabhide_not_attackable");
-        if (!wipeRead && !softlockRead)
+        bool const teleportRead = why == "teleport_not_taken" && arrivals.has_value();
+        if (!wipeRead && !softlockRead && !teleportRead)
         {
             Fail(why);
             return;
@@ -698,6 +700,8 @@ struct Trial
         Note(std::string(why));
         if (wipeRead)
             WipeLine(false);
+        else if (teleportRead)
+            Line(C::FormatTeleportStim(arrivals->Members(), arrivals->Reached(), arrivals->SlowestMs()));
         else
             Line(C::FormatSoftlockStim(softlock.SlabMovedBefore(), softlock.ProgressMax(), false, softlock.OrderOk()));
         Phase("cleanup");
@@ -1484,6 +1488,7 @@ struct Trial
         }
         facts["party_at_trigger"] = at;
         arrivals.emplace(raw);
+        fireInBox = teleporter && player->IsInAreaTriggerRadius(teleporter);
         if (!SendTrigger(player, TeleporterTrigger, "teleporter"))
             return;
         facts["fixture_teleported"] = player->IsBeingTeleported();
@@ -1492,8 +1497,8 @@ struct Trial
 
     // S6's watch: each member's first sight in Slabhide's room, about the teleporter's arrival, from the fixture's own
     // (ElevatorWatch, which counts him as one of the four). Done when all four are there or ElevatorWatchMs after his
-    // arrival; a fixture the trigger never moved there in LeaderUpMs, on time and ticks both, is no case
-    // (fixture_not_teleported, ToTT's).
+    // arrival. A fixture not there LeaderUpMs after the trigger, on time and ticks both, is named on whether he stood
+    // in its box as it fired (S::TeleportFailure): the teleporter's fault is read, the harness's is no data.
     void Watch(Player* player, Map* map)
     {
         if (First())
@@ -1512,7 +1517,7 @@ struct Trial
         else if (arrivals->Reached() == 0 && clock.GivenUp(LeaderUpMs))
         {
             Step(false);
-            Fail(T::ElevatorFailure(uint32(party.size()), false));
+            Lost(S::TeleportFailure(fireInBox));
             return;
         }
         for (std::size_t i = 0; i < party.size(); ++i)
