@@ -178,6 +178,7 @@ enum class MechId : std::size_t
     Water4ToBurstMs,
     BurstEndToBubbleGoneMs,
     BubbleStuckPulls,
+    BubbleGoneSeen,
     LethalToBreathMs,
     LethalSeen,
     BreathToDoneMs,
@@ -202,9 +203,9 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early", "door_sha_wrong", "kill17_ms", "liu_summoned",
     "liu_after_ms", "mari_loot", "mari_credit", "liu_loot", "liu_credit", "lore_credit", "lore_holder", "lore_loot",
     "first_loot_empty", "figments_expected", "figments_made", "figments_wrong", "water4_to_burst_ms",
-    "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms",
-    "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading", "touch_applications",
-    "touch_holders_max", "nothingness_pulses", "nothingness_hits"
+    "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "bubble_gone_seen", "lethal_to_breath_ms", "lethal_seen",
+    "breath_to_done_ms", "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading",
+    "touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"
 };
 static_assert(
     [] {
@@ -226,22 +227,39 @@ struct Mech
     std::array<double, std::size_t(MechId::Count)> rates{};
     Variant variant = Variant::None;
 
-    void Add(MechId id, uint32_t n = 1) { values[std::size_t(id)] += n; }
-    void Raise(MechId id, uint32_t value)
+    // FormatMech reads a rate field's rate slot and every other field's count slot: a value for the wrong slot, or a
+    // count for the variant (SetVariant's), is refused (#710 review r1 M9, r2 A22). A Raise below the slot's value is
+    // accepted and keeps the higher one.
+    static bool CountSlot(MechId id) { return !IsRate(id) && id != MechId::Variant; }
+    bool Add(MechId id, uint32_t n = 1)
     {
+        if (!CountSlot(id))
+            return false;
+        values[std::size_t(id)] += n;
+        return true;
+    }
+    bool Raise(MechId id, uint32_t value)
+    {
+        if (!CountSlot(id))
+            return false;
         if (value > values[std::size_t(id)])
             values[std::size_t(id)] = value;
+        return true;
     }
-    // FormatMech reads a rate field's rate slot and every other field's count slot: a value for the wrong slot, or a
-    // count for the variant (SetVariant's), is refused (#710 review r1, M9).
     bool Set(MechId id, uint32_t value)
     {
-        if (IsRate(id) || id == MechId::Variant)
+        if (!CountSlot(id))
             return false;
         values[std::size_t(id)] = value;
         return true;
     }
-    void Flag(MechId id, bool on) { values[std::size_t(id)] = on ? 1 : 0; }
+    bool Flag(MechId id, bool on)
+    {
+        if (!CountSlot(id))
+            return false;
+        values[std::size_t(id)] = on ? 1 : 0;
+        return true;
+    }
     bool SetRate(MechId id, double value)
     {
         if (!IsRate(id))

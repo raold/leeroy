@@ -1,5 +1,5 @@
 """The Temple of the Jade Serpent gate's judge (jade-serpent-plan.md, "Pre-registered dojo gate": G1-G12 and C1-C8, as
-re-registered, and Task 10's observer contract as the PM ruled it on 2026-12-22, A1-A11, and since, A12-A21) over two
+re-registered, and Task 10's observer contract as the PM ruled it on 2026-12-22, A1-A11, and since, A12-A22) over two
 sets of dungeon-clear test runs (ten at level 86, five forcing the suns and five the trial, each run's force on its open
 line; five at 85), the stimulus runs and the boot log. Shared parts and field types: gates.py.
 
@@ -73,6 +73,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
                                  reset; A20)
             bubble_stuck_pulls   (run, every Mari pull) the pulls that saw the fourth water die and then no Bubble Burst
                                  within 7 s, or Bubble Burst and 106062 still on her 2 s after its cast ended (A20)
+            bubble_gone_seen     (run) flag: 106062 left her after the last Mari pull's Bubble Burst; without her DONE,
+                                 it reads a gone time at or under 2 s as not stuck (A22 N1)
             lethal_to_breath_ms, lethal_seen, breath_to_done_ms   C5's Liu chain; lethal_seen (run) flags that the
                                  observer saw Yu'lon's lethal hit, without which a Liu kill's chain is no reading
                                  (A21 Q17)
@@ -89,9 +91,10 @@ a list of clauses counts a run only when it passes every clause (A18). A floor g
 below it, a reading inside its bound is no data for that run and one that breaks it fails; only Hydrolance's floor,
 which makes its volley numbering valid at all, leaves every reading below it unread. A run whose lines a bar needs are
 unusable is unread. A set A run whose told variant is not its forced one, or whose open line names no force, is
-unread for the per-variant bars (A9, A21); so are those bars, named with the counts, unless set A holds five runs of
-each force (A21 Q2). A
-Bounds cross-check mismatch leaves only the Bounds clause unread, unless either source shows an expiry (A8, A15, A20).
+unread for the per-variant bars (A9, A21). Unless set A holds five runs of each force, no per-variant bar passes: a
+fail in the runs whose force was read and matches still fails it, the trial's ratio counting the runs short of five
+as unread, and anything else is no data, named with the counts (A21 Q2, A22 N3). A Bounds cross-check mismatch leaves
+only the Bounds clause unread, unless either source shows an expiry (A8, A15, A20).
 Every unread or excluded run is named by number. No data is never a pass (R1); a known fail beats no data: a count the
 unread runs could not rescue, a read run failing an every-run or every-kill bar, or one part of a bar failing while
 another has no data fails it; only a median (G4-G6) goes no data on an unread run (A16). G5's deaths a clear come from
@@ -390,7 +393,8 @@ MECH_FIELDS = (
     ("lore_credit", "flag"), ("lore_holder", "count"), ("lore_loot", "flag"), ("first_loot_empty", "flag"),
     ("figments_expected", "count"), ("figments_made", "count"), ("figments_wrong", "count"),
     ("water4_to_burst_ms", "count"), ("burst_end_to_bubble_gone_ms", "count"), ("bubble_stuck_pulls", "count"),
-    ("lethal_to_breath_ms", "count"), ("lethal_seen", "flag"), ("breath_to_done_ms", "count"),
+    ("bubble_gone_seen", "flag"), ("lethal_to_breath_ms", "count"), ("lethal_seen", "flag"),
+    ("breath_to_done_ms", "count"),
     ("waters_ticks", "count"), ("waters_hits", "count"), ("waters_hits_dry", "count"),
     ("mari_reach", "rate"), ("waters_hits_wading", "count"),
     ("touch_applications", "count"), ("touch_holders_max", "count"), ("nothingness_pulses", "count"),
@@ -640,11 +644,27 @@ def _forced(runs: list[_Parsed], variant: str) -> list[_Parsed]:
 
 
 def _forces(everyone: list[_Parsed]) -> str:
-    """A21 Q2: "" when set A holds five runs of each force; else the note that makes every per-variant bar no data."""
+    """A21 Q2: "" when set A holds five runs of each force; else the note that keeps every per-variant bar from
+    passing (A22 N3)."""
     suns, trial = len(_forced(everyone, "suns")), len(_forced(everyone, "trial"))
     if suns == SUNS_RUNS and trial == SET_86 - SUNS_RUNS:
         return ""
     return f"set A forces: suns {suns}, trial {trial} (needs {SUNS_RUNS} of each)"
+
+
+def _counted(part, off: str):
+    """A22 N3: with set A's forces off five and five (off is _forces' note), a per-variant part judged over the runs
+    whose force was read and matches keeps a known fail; anything else is no data, named with the counts."""
+    if not off:
+        return part
+    verdict, detail = part
+    return (False if verdict is False else None), f"{detail}; {off}"
+
+
+def _short(everyone: list[_Parsed], variant: str) -> int:
+    """A22 N3: the runs a variant's half lacks of its five, unread for its ratio."""
+    want = SUNS_RUNS if variant == "suns" else SET_86 - SUNS_RUNS
+    return max(0, want - len(_forced(everyone, variant)))
 
 
 def _with(part, note: str):
@@ -810,8 +830,8 @@ def _mechanics(stim: dict[str, Gate]):
         note = _variant_note(apart)
         off = _forces(runs + unread)
 
-        def per_variant(label, part):
-            return (None, f"{label}: {off}{note}") if off else _with(part(), note)
+        def per_variant(part):
+            return _with(_counted(part, off), note)
         mari = _killed(runs, "mari")
         rearms = sum(1 for p in mari for event, _ in p.kill_pull("mari").events if event == "hydro_rearm")
         pairs = sum(_m(p, "hydro_pairs") for p in mari)
@@ -826,11 +846,11 @@ def _mechanics(stim: dict[str, Gate]):
                                       lambda p: _m(p, "wash_hits_max") <= WASH_HITS, "Wash Away below its floor"))),
                  ROW_NEED, f"Hydrolance on at most {HYDRO_MEMBERS} members a volley (re-arms {rearms}, pairs {pairs})"
                  f" and nobody hit by Wash Away more than {WASH_HITS} times"),
-            per_variant("five suns dead, then Zao corrupted, in every suns kill", lambda: g.every(
+            per_variant(g.every(
                 suns_kills, lambda p: _m(p, "suns_dead") == SUNS and _m(p, "zao_corrupted") == 1,
                 "five suns dead, then Zao corrupted, in every suns kill", unread_of("suns"))),
-            per_variant("Ultimate Power at most once in the trial's kills", lambda: _floored_ratio(
-                _forced(told, "trial"), unread_of("trial"), "lorewalker",
+            per_variant(_floored_ratio(
+                _forced(told, "trial"), unread_of("trial") + _short(runs + unread, "trial"), "lorewalker",
                 lambda p: _m(p, "intensity_max_59051") >= 1 and _m(p, "intensity_max_59726") >= 1,
                 lambda p: _m(p, "ultimate_casts") <= 1, TRIAL_NEED,
                 "Ultimate Power at most once in the trial's kills")),
@@ -856,17 +876,17 @@ def _xp(runs: list[_Parsed]) -> Gate:
     """G10 per variant: every member alive at every paying kill of every clear, its five-member share inside 30-36%
     of level 86's XP. A run that is not a clear gives no reading (A7), and is named when it told another variant (M5).
     A clear needs a line for each of members 1-5 (A13): a present member out of band fails it whatever is missing; a
-    clear missing a line, without a judged member, or with lines it cannot read, is no data unless a judged member
-    already fails."""
+    clear missing a line, holding another member's line (named), without a judged member, or with lines it cannot read,
+    is no data unless a judged member already fails. With set A's forces off five and five, a fail still fails and
+    anything else is no data, naming each run without its force (A22 N3)."""
     if len(runs) != SET_86:
         return Gate("G10", "no data", f"{len(runs)} runs; the bar needs {SET_86}")
     lo, hi = XP_RANGE
     parts = []
     off = _forces(runs)
+    if off:
+        off += _variant_note([p for p in runs if p.forced is None and "variant" in p.bad])
     for variant in ("suns", "trial"):
-        if off:
-            parts.append((None, f"{variant}: {off}" + _variant_note([p for p in runs if "variant" in p.bad])))
-            continue
         judged, skipped, problems, notes, elites = [], 0, [], [], set()
         for p in _forced(runs, variant):
             clear = p.cleared()
@@ -886,10 +906,12 @@ def _xp(runs: list[_Parsed]) -> Gate:
             skipped += len(p.xp) - len(mine)
             elites |= {r["lib_elites_killed"] for r in mine}
             members = {r["member"] for r in p.xp}
-            if members != XP_MEMBERS:
+            if not XP_MEMBERS <= members:
                 problems.append(f"run {p.number}: xp lines for {len(members & XP_MEMBERS)} of {len(XP_MEMBERS)} "
                                 "members")
-            elif not mine:
+            problems += [f"run {p.number}: an xp line for member {m}, not one of members {min(XP_MEMBERS)}-"
+                         f"{max(XP_MEMBERS)}" for m in sorted(members - XP_MEMBERS)]
+            if members == XP_MEMBERS and not mine:
                 problems.append(f"run {p.number}: no judged member")
         inside = sum(1 for r in judged if lo <= r["gained5"] <= hi)
         detail = (f"{variant}: {inside}/{len(judged)} judged members inside 30-36%, {skipped} skipped"
@@ -898,22 +920,22 @@ def _xp(runs: list[_Parsed]) -> Gate:
                   + "".join(f"; {why}" for why in problems))
         tail = "".join(f"; {n}" for n in notes)
         if inside < len(judged):
-            parts.append((False, detail + tail))
+            part = (False, detail + tail)
         elif problems or not judged:
-            parts.append((None, (detail if judged or problems else f"{variant}: no judged member") + tail))
+            part = (None, (detail if judged or problems else f"{variant}: no judged member") + tail)
         else:
-            parts.append((True, detail + tail))
+            part = (True, detail + tail)
+        parts.append(_counted(part, off))
     return g.gate("G10", parts, fail_first=True)
 
 
 def _suns(runs: list[_Parsed], unread: list[_Parsed]):
     """G12 over every suns kill: each sun dead within 60 s of turning selectable, five Haunting Shas released (one a
     sun, A17), each dead within 30 s with a melee damage dealer's hit. The floor, five suns made selectable, gates only
-    a pass (A14). Two misses, a broken reading below the floor included, build L2."""
+    a pass (A14). Two misses, a broken reading below the floor included, build L2. With set A's forces off five and
+    five, a fail still fails and anything else is no data (A22 N3)."""
     told, apart = _told_apart(runs)
     off = _forces(runs + unread)
-    if off:
-        return [(None, f"suns kills: {off}" + _variant_note(apart))]
     kills = [p for p in _forced(told, "suns") if "lorewalker" in p.done]
     blank = sum(1 for p in unread + apart if p.forced == "suns")
 
@@ -928,7 +950,7 @@ def _suns(runs: list[_Parsed], unread: list[_Parsed]):
                                      "dead within 30 s with a melee hit, in suns kills")
     if misses >= L2_AT:
         detail += f"; {misses} misses: L1 out, build L2"
-    return [(verdict, detail + _variant_note(apart))]
+    return [_with(_counted((verdict, detail), off), _variant_note(apart))]
 
 
 def _every_read(runs: list[_Parsed], unread: int, checks, ok, label: str):
@@ -983,9 +1005,9 @@ def _credit(runs: list[_Parsed], unread: list[_Parsed]):
         return _m(p, "lore_credit") == 1 and _m(p, "lore_loot") == 1 and holder
     return [g.every(_killed(runs, "mari"), lambda p: _m(p, "mari_loot") == 1 and _m(p, "mari_credit") == 1,
                     "Mari's loot and credit in every kill", u),
-            (None, f"Lorewalker's credit: {off}{_variant_note(apart)}") if off else
-            _with(g.every(_killed(told, "lorewalker"), lore, "Lorewalker's credit, its holder's loot and the trial's "
-                          "empty first list in every kill", u + len(apart)), _variant_note(apart)),
+            _with(_counted(g.every(_killed(told, "lorewalker"), lore, "Lorewalker's credit, its holder's loot and the "
+                                   "trial's empty first list in every kill", u + len(apart)), off),
+                  _variant_note(apart)),
             g.every(_killed(runs, "liu"), lambda p: _m(p, "liu_loot") == 1 and _m(p, "liu_credit") == 1,
                     "Liu's loot and credit in every kill", u)]
 
@@ -1002,12 +1024,15 @@ def _figment_count(stim: dict[str, Gate]):
 
 def _liu_guard(p: _Parsed):
     """C5's Liu reading (A10) and why it has none: True or False; None for a Liu kill whose lethal hit the observer
-    never saw (A21 Q17: its 0 never reads as a pass) or a run closed too soon; "out" for a run with no lethal hit."""
+    never saw and that has no known fail (A21 Q17, A22 N2: only the lethal hit's time is unread, so a guard's kill or a
+    late DONE still fails) or a run closed too soon; "out" for a run with no lethal hit."""
     lethal, breath = _m(p, "lethal_to_breath_ms"), _m(p, "breath_to_done_ms")
     if "liu" in p.done:
-        if _m(p, "lethal_seen") == 0:
-            return None, f"run {p.number}: no lethal hit seen, no reading"
         retried = {r for e, r in p.kill_pull("liu").events if e == "breath_retry"} & set(GUARD_KILLS)
+        if _m(p, "lethal_seen") == 0:
+            if retried or breath > BREATH_DONE_MS:
+                return False, ""
+            return None, f"run {p.number}: no lethal hit seen, no reading"
         return not retried and lethal <= BREATH_MS and breath <= BREATH_DONE_MS, ""
     last = p.pulls.get("liu", [])[-1:]
     if last and any(e == "beaten" for e, _ in last[0].events):
@@ -1018,17 +1043,24 @@ def _liu_guard(p: _Parsed):
 
 
 def _mari_open(p: _Parsed):
-    """C5's Mari reading for a run without her DONE whose last pull saw the fourth water die (A12, A20): False when
-    she stayed bubbled past her window, read long to the pull's close, else None and why; "out" for any other run."""
+    """C5's Mari reading for a run without her DONE whose last pull saw the fourth water die (A12, A20, A22 N1): False
+    when Bubble Burst came late or she stayed bubbled past her window, each read long to the pull's close; "gone" and
+    why when bubble_gone_seen shows 106062 went inside it (not stuck, adding nothing to the kill-pull clauses); else
+    None and why; "out" for any other run."""
     if "mari" in p.done or not p.pulls.get("mari") or _m(p, "waters") < 4:
         return "out", ""
-    if _m(p, "burst") == 0:
-        ms, limit, since = _m(p, "water4_to_burst_ms"), BURST_MS, "the fourth water"
-    else:
-        ms, limit, since = _m(p, "burst_end_to_bubble_gone_ms"), BUBBLE_GONE_MS, "Bubble Burst's end"
-    if ms > limit:
+    late = _m(p, "water4_to_burst_ms")
+    if late > BURST_MS:
         return False, ""
-    return None, f"run {p.number}: Mari's last pull closed {ms / 1000:.3f} s after {since}, no reading"
+    if _m(p, "burst") == 0:
+        return None, f"run {p.number}: Mari's last pull closed {late / 1000:.3f} s after the fourth water, no reading"
+    gone = _m(p, "burst_end_to_bubble_gone_ms")
+    if gone > BUBBLE_GONE_MS:
+        return False, ""
+    if _m(p, "bubble_gone_seen") == 1:
+        return "gone", (f"run {p.number}: no Mari kill, her bubble gone {gone / 1000:.3f} s after Bubble Burst's end, "
+                        "not stuck")
+    return None, f"run {p.number}: Mari's last pull closed {gone / 1000:.3f} s after Bubble Burst's end, no reading"
 
 
 def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
@@ -1040,6 +1072,7 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
     opened = [(p, *_mari_open(p)) for p in runs]
     stuck = [p for p, got, _ in opened if got is False]
     blank = [why for _, got, why in opened if got is None]
+    gone = [why for _, got, why in opened if got == "gone"]
     mari_part = g.every(mari + stuck, lambda p: "mari" in p.done and _m(p, "burst") == 1
                         and _m(p, "water4_to_burst_ms") <= BURST_MS
                         and _m(p, "burst_end_to_bubble_gone_ms") <= BUBBLE_GONE_MS,
@@ -1049,7 +1082,7 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
     liu = [p for p in runs if guards[id(p)][0] is True or guards[id(p)][0] is False]
     closed = [guards[id(p)][1] for p in runs if guards[id(p)][0] is None]
     return [
-        _with(mari_part, "".join(f"; {why}" for why in short + blank)),
+        _with(mari_part, "".join(f"; {why}" for why in short + blank + gone)),
         g.every(runs, lambda p: _m(p, "bubble_stuck_pulls") == 0, "no Mari pull stuck in her bubble", u),
         _with(g.every(liu, lambda p: guards[id(p)][0] is True,
                       "Liu done within 10 s of the breath, the breath within 15 s of Yu'lon's lethal hit, no guard's "
