@@ -369,7 +369,8 @@ REST_MECH = dict(essence_pct="68.50", yulon_pct="28.00", jade_fire_puddles=4, ja
                  exits_after_ms=1000, doors_early=0, door_sha_wrong=0, kill17_ms=900000, liu_summoned=1,
                  liu_after_ms=2000, mari_loot=1, mari_credit=1, liu_loot=1, liu_credit=1, lore_credit=1, lore_loot=1,
                  figments_expected=8, figments_made=8, figments_wrong=0, water4_to_burst_ms=5000,
-                 burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, lethal_to_breath_ms=4000, lethal_seen=1,
+                 burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, bubble_gone_seen=1, lethal_to_breath_ms=4000,
+                 lethal_seen=1,
                  breath_to_done_ms=2000, waters_ticks=30, waters_hits=6, waters_hits_dry=0, mari_reach="5.00",
                  waters_hits_wading=6, touch_applications=4, touch_holders_max=1, nothingness_pulses=6,
                  nothingness_hits=6)
@@ -910,6 +911,18 @@ class XpTest(unittest.TestCase):
         six = [xp_line(m, "suns") for m in range(1, 5)] + [xp_line(6, "suns")]
         self.assertEqual(verdict_of("G10", a=set_a({2: {"xp": six}})), "no data")
 
+    def test_an_xp_line_for_another_member_is_named(self):
+        """#710 review r2 m4: a sixth member's line beside members 1-5 is no data, naming member 6, never "5 of 5"."""
+        extra = [xp_line(m, "suns") for m in range(1, 7)]
+        gate = judged(a=set_a({2: {"xp": extra}}))["G10"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 3: an xp line for member 6, not one of members 1-5", gate.detail)
+        self.assertNotIn("5 of 5", gate.detail)
+        short = [xp_line(m, "suns") for m in range(1, 5)] + [xp_line(6, "suns")]
+        detail = judged(a=set_a({2: {"xp": short}}))["G10"].detail
+        self.assertIn("run 3: xp lines for 4 of 5 members", detail)
+        self.assertIn("run 3: an xp line for member 6, not one of members 1-5", detail)
+
     def test_a_mismatched_run_left_out_is_named(self):
         """A19 M5: a non-clear that told another variant is named, not dropped without a word."""
         lost = {"variant": "trial", "skip": ("sha",), "mech": {"done_mask": 7}, "xp": ()}
@@ -1083,17 +1096,43 @@ class StuckGuardTest(unittest.TestCase):
     def test_mari_stuck_without_her_bubble_burst_fails(self):
         """A12 (review C1): the last Mari pull saw the fourth water die and no Bubble Burst; past 7 s, read long to
         the pull's close, it fails; closed sooner, it is no data and named."""
-        self.assertEqual(self.stuck_mari(burst=0, water4_to_burst_ms=600000).verdict, "fail")
-        gate = self.stuck_mari(burst=0, water4_to_burst_ms=6000)
-        self.assertEqual(gate.verdict, "no data")
-        self.assertIn("run 4", gate.detail)
+        for ms, want in ((600000, "fail"), (7001, "fail"), (7000, "no data"), (6000, "no data")):
+            with self.subTest(ms=ms):
+                gate = self.stuck_mari(burst=0, water4_to_burst_ms=ms)
+                self.assertEqual(gate.verdict, want)
+                if want == "no data":
+                    self.assertIn(f"run 4: Mari's last pull closed {ms / 1000:.3f} s after the fourth water, no reading",
+                                  gate.detail)
 
     def test_mari_stuck_in_her_bubble_after_the_burst_fails(self):
-        """A20: Bubble Burst came and 106062 stayed; past 2 s, read long, it fails; closed sooner, no data, named."""
-        self.assertEqual(self.stuck_mari(burst=1, burst_end_to_bubble_gone_ms=600000).verdict, "fail")
-        gate = self.stuck_mari(burst=1, burst_end_to_bubble_gone_ms=1500)
-        self.assertEqual(gate.verdict, "no data")
-        self.assertIn("run 4", gate.detail)
+        """A20, A22 N1: Bubble Burst came; 106062 on past 2 s, read long to the close, fails with or without
+        bubble_gone_seen. At or under 2 s, the flag reads it not stuck: the run has no Mari kill, adds nothing to C5
+        and is named; without the flag it is no data, named (A20 stands)."""
+        for flag in (0, 1):
+            for gone in (600000, 2001):
+                with self.subTest(flag=flag, gone=gone):
+                    self.assertEqual(self.stuck_mari(burst=1, burst_end_to_bubble_gone_ms=gone,
+                                                     bubble_gone_seen=flag).verdict, "fail")
+        for gone in (300, 2000):
+            with self.subTest(gone=gone):
+                gate = self.stuck_mari(burst=1, burst_end_to_bubble_gone_ms=gone, bubble_gone_seen=1)
+                self.assertEqual(gate.verdict, "pass")
+                self.assertIn(f"run 4: no Mari kill, her bubble gone {gone / 1000:.3f} s after Bubble Burst's end, "
+                              "not stuck", gate.detail)
+                gate = self.stuck_mari(burst=1, burst_end_to_bubble_gone_ms=gone, bubble_gone_seen=0)
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn(f"run 4: Mari's last pull closed {gone / 1000:.3f} s after Bubble Burst's end, no "
+                              "reading", gate.detail)
+
+    def test_a_late_bubble_burst_without_her_done_fails(self):
+        """A22 N1: a Burst more than 7 s after the fourth water is a reading that breaks C5, whatever the bubble did
+        after it."""
+        for flag in (0, 1):
+            for late, want in ((9000, "fail"), (7001, "fail"), (7000, "pass" if flag else "no data")):
+                with self.subTest(flag=flag, late=late):
+                    gate = self.stuck_mari(burst=1, water4_to_burst_ms=late, burst_end_to_bubble_gone_ms=300,
+                                           bubble_gone_seen=flag)
+                    self.assertEqual(gate.verdict, want)
 
     def test_a_last_mari_pull_short_of_four_waters_is_not_read(self):
         self.assertEqual(self.stuck_mari(waters=3, burst=0, water4_to_burst_ms=600000).verdict, "pass")
@@ -1120,6 +1159,19 @@ class StuckGuardTest(unittest.TestCase):
         self.assertEqual(gate.verdict, "no data")
         self.assertIn("run 5: no lethal hit seen, no reading", gate.detail)
         self.assertEqual(verdict_of("C5", a=set_a({4: blind, 6: {"mech": {"lethal_to_breath_ms": 15001}}})), "fail")
+
+    def test_a_blind_liu_kill_keeps_its_known_fails(self):
+        """A22 N2: with lethal_seen=0, a no_kill or no_breath guard's kill fails, and so does a DONE more than 10 s
+        after the breath; only the lethal hit's time is unread, so the rest is no data, named."""
+        blind = {"lethal_seen": 0, "lethal_to_breath_ms": 0}
+        for over, notes, want in (({}, ("no_kill",), "fail"), ({}, ("no_breath",), "fail"),
+                                  ({}, ("no_killer",), "no data"), ({"breath_to_done_ms": 10001}, (), "fail"),
+                                  ({"breath_to_done_ms": 10000}, (), "no data")):
+            with self.subTest(over=over, notes=notes):
+                gate = judged(a=set_a({4: {"mech": blind | over, "liu_notes": notes}}))["C5"]
+                self.assertEqual(gate.verdict, want)
+                if want == "no data":
+                    self.assertIn("run 5: no lethal hit seen, no reading", gate.detail)
 
     def test_a_guard_s_kill_fails_but_a_waiting_kill_is_no_retry(self):
         """A10: no_kill and no_breath fail the kill; no_killer is not an I16 retry."""
@@ -1231,6 +1283,49 @@ class ForcedVariantTest(unittest.TestCase):
         for name in ("G2", "G5", "C1", "C4", "C8"):
             self.assertEqual(got[name].verdict, "pass", name)
 
+    def test_a_known_fail_stands_on_an_off_count_set(self):
+        """A22 N3: with the forces off five and five, or a run without its force, the every-kill clauses are still
+        judged over the runs whose force was read and matches: a fail there fails the bar; a pass stays no data."""
+        low = [xp_line(1, "suns", gained5=500000)] + [xp_line(m, "suns") for m in range(2, 6)]
+        fails = {"G7": {"mech": {"zao_corrupted": 0}}, "G12": {"mech": {"shas_released": 4}},
+                 "C3": {"mech": {"lore_credit": 0}}, "G10": {"xp": low}}
+        shapes = {"six suns": {5: {"variant": "suns", "forced": "suns"}}, "run 3 unforced": {2: {"forced": False}}}
+        for shape, off in shapes.items():
+            for name, bad in fails.items():
+                with self.subTest(shape=shape, gate=name):
+                    self.assertEqual(verdict_of(name, a=set_a(off | {0: bad})), "fail")
+
+    def test_the_trial_ratio_counts_its_shortfall_as_unread(self):
+        """A22 N3 detail: four trial runs (six suns, or a trial-half run without its force) leave one short of five,
+        counted as unread: two over the bar fail it (2 + 1 < 4); one is no data, named with the counts."""
+        over = {"mech": {"ultimate_casts": 2}}
+        shapes = {"six suns": ({5: {"variant": "suns", "forced": "suns"}}, (6, 7), "suns 6, trial 4"),
+                  "run 8 unforced": ({7: {"forced": False}}, (5, 6), "suns 5, trial 4")}
+        for shape, (off, bad, counts) in shapes.items():
+            with self.subTest(shape=shape):
+                two = set_a(off | {i: over for i in bad})
+                self.assertEqual(verdict_of("G7", a=two), "fail")
+                gate = judged(a=set_a(off | {bad[0]: over}))["G7"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn(f"set A forces: {counts} (needs 5 of each)", gate.detail)
+
+    def test_two_open_lines_leave_the_run_without_its_force(self):
+        """A21 Q2, #710 review r2 m1: a run must hold exactly one open line."""
+        got = judged(a=set_a({0: {"extra": ("dojo_tjs_open instance=7 forced=suns",)}}))
+        for name in PER_VARIANT:
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "no data")
+                self.assertIn("run 1: variant: no force (dojo_tjs_open: twice)", got[name].detail)
+
+    def test_a_trial_half_run_without_its_force_is_named(self):
+        """#710 review r2 m1: the force count reads both halves, not the suns alone."""
+        got = judged(a=set_a({7: {"forced": False}}))
+        for name in PER_VARIANT:
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "no data")
+                self.assertIn("set A forces: suns 5, trial 4 (needs 5 of each)", got[name].detail)
+                self.assertIn("run 8: variant: no force", got[name].detail)
+
     def test_set_b_needs_no_force(self):
         """Set B judges G3 alone, whatever its open lines say."""
         b = [set_run(("suns", "trial")[i % 2], level=85, forced=False) for i in range(5)]
@@ -1284,6 +1379,7 @@ class SetsLinesTest(unittest.TestCase):
         for before, new, kind in (("figments_made", "figments_wrong", "count"),
                                   ("exits_after_ms", "doors_early", "flag"),
                                   ("burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "count"),
+                                  ("bubble_stuck_pulls", "bubble_gone_seen", "flag"),
                                   ("lethal_to_breath_ms", "lethal_seen", "flag")):
             with self.subTest(field=new):
                 self.assertEqual(names[names.index(before) + 1], new)

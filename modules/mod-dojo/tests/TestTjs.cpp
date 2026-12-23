@@ -205,6 +205,9 @@ DOJO_TEST(TjsMechNamesTheJudgesFieldsInOrder)
     CHECK_EQ(std::size_t(MechId::FigmentsWrong), std::size_t(MechId::FigmentsMade) + 1);
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::BubbleStuckPulls)]), std::string("bubble_stuck_pulls"));
     CHECK_EQ(std::size_t(MechId::BubbleStuckPulls), std::size_t(MechId::BurstEndToBubbleGoneMs) + 1);
+    // A22 N1: bubble_gone_seen follows the stuck pulls.
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::BubbleGoneSeen)]), std::string("bubble_gone_seen"));
+    CHECK_EQ(std::size_t(MechId::BubbleGoneSeen), std::size_t(MechId::BubbleStuckPulls) + 1);
     // A21: hydro_rearms left the line (Q5) and lethal_seen follows Liu's first time (Q17).
     CHECK_EQ(std::size_t(MechId::HydroPairs), std::size_t(MechId::HydroVolleys) + 1);
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::LethalSeen)]), std::string("lethal_seen"));
@@ -227,6 +230,31 @@ DOJO_TEST(TjsMechSettersRefuseTheWrongSlot)
     CHECK_EQ(mech.values[std::size_t(MechId::Variant)], uint32_t(0));
     CHECK(mech.rates[std::size_t(MechId::Waters)] == 0.0);
     CHECK(mech.rates[std::size_t(MechId::MariReach)] == 5.0);
+}
+
+DOJO_TEST(TjsMechWritersRefuseTheWrongSlot)
+{
+    // #710 review r2 (A22): Add, Raise and Flag refuse a rate's slot and the variant's, as Set and SetRate do. A Raise
+    // below the slot's value is accepted and keeps the higher one.
+    Mech mech;
+    CHECK(mech.Add(MechId::Waters));
+    CHECK(mech.Add(MechId::Waters, 2));
+    CHECK(!mech.Add(MechId::EssencePct));
+    CHECK(!mech.Add(MechId::Variant));
+    CHECK(mech.Raise(MechId::HydroMembersMax, 3));
+    CHECK(mech.Raise(MechId::HydroMembersMax, 2));
+    CHECK(!mech.Raise(MechId::YulonPct, 5));
+    CHECK(!mech.Raise(MechId::Variant, 2));
+    CHECK(mech.Flag(MechId::DoorsEarly, true));
+    CHECK(!mech.Flag(MechId::MariReach, true));
+    CHECK(!mech.Flag(MechId::Variant, true));
+    CHECK_EQ(mech.values[std::size_t(MechId::Waters)], uint32_t(3));
+    CHECK_EQ(mech.values[std::size_t(MechId::HydroMembersMax)], uint32_t(3));
+    CHECK_EQ(mech.values[std::size_t(MechId::DoorsEarly)], uint32_t(1));
+    CHECK_EQ(mech.values[std::size_t(MechId::EssencePct)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::YulonPct)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::MariReach)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::Variant)], uint32_t(0));
 }
 
 DOJO_TEST(TjsNamesEachVariantRoleAndBand)
