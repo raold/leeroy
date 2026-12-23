@@ -231,8 +231,8 @@ struct ChainLine
     uint64_t endMs;
     ChainEnd end;
     ChainAnchor anchor;
-    uint32_t dpsAlive;  // damage dealers alive as it came
-    uint32_t dpsHit;    // ...who damaged it, a pet's damage its owner's
+    std::optional<uint32_t> dpsAlive;  // damage dealers alive as it came; none on a late line (written -1)
+    uint32_t dpsHit;                   // ...who damaged it, a pet's damage its owner's
     bool tankHit;
     bool healHit;
     uint64_t dmgDps;  // the damage it took, after mitigation, by role
@@ -401,7 +401,8 @@ private:
     uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
     uint64_t RomoggMs(uint64_t nowMs) const;  // from the round-0 clock: 0 before it starts
     struct Chain;
-    Chain& RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor, uint32_t dpsAlive);  // known, else new
+    Chain& RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor,
+                       std::optional<uint32_t> dpsAlive);  // known, else new
     void StopClock(uint64_t player, uint64_t nowMs);
     void StopClocks(uint64_t nowMs);
 
@@ -419,7 +420,7 @@ private:
         uint32_t number;
         uint64_t upMs;  // game time, as every time kept here
         ChainAnchor anchor;
-        uint32_t dpsAlive;
+        std::optional<uint32_t> dpsAlive;
         std::optional<uint64_t> diedMs;
         std::optional<uint64_t> channelEndMs;
         std::set<uint64_t> dpsHitters;

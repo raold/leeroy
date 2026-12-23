@@ -122,12 +122,20 @@ int main()
         romogg.Note(1, Kind::Chain, MovePlan::Stay);
         romogg.Note(1, Kind::Skull, MovePlan::Stay);
         romogg.Note(1, Kind::Beam, MovePlan::Go);
-        check(heard.empty(), "a bot's first chain, Skullcracker and beam plans are no change");
+        check(heard.size() == 2 && Is(heard[0], 1, Kind::Chain, MovePlan::Stay, MovePlan::Stay) &&
+                  Is(heard[1], 1, Kind::Skull, MovePlan::Stay, MovePlan::Stay),
+              "a bot's first chain and Skullcracker plans are heard, from and to the same; its first beam plan is not");
+        romogg.Note(1, Kind::Chain, MovePlan::Stay);
         romogg.Note(1, Kind::Chain, MovePlan::Go);
         romogg.Note(1, Kind::Skull, MovePlan::Stuck);
-        check(heard.size() == 2 && Is(heard[0], 1, Kind::Chain, MovePlan::Stay, MovePlan::Go) &&
-                  Is(heard[1], 1, Kind::Skull, MovePlan::Stay, MovePlan::Stuck),
-              "chain and Skullcracker plans are heard apart from each other and from the beam");
+        check(heard.size() == 4 && Is(heard[2], 1, Kind::Chain, MovePlan::Stay, MovePlan::Go) &&
+                  Is(heard[3], 1, Kind::Skull, MovePlan::Stay, MovePlan::Stuck),
+              "chain and Skullcracker plans are heard apart from each other and from the beam, once a change");
+        romogg.Clear();
+        romogg.Note(1, Kind::Skull, MovePlan::Go);
+        romogg.Note(1, Kind::Karsh, MovePlan::Stuck);
+        check(heard.size() == 5 && Is(heard[4], 1, Kind::Skull, MovePlan::Go, MovePlan::Go),
+              "after a clear a bot's first Skullcracker plan is heard again, its first Karsh plan still not");
     }
 
     check(&BrcPlanHook::Plans() == &BrcPlanHook::Plans(), "the module has one tracker");

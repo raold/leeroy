@@ -105,7 +105,7 @@ std::string FormatChain(ChainLine const& line)
     return "dojo_brc_chain instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " chain=" + std::to_string(line.chain) + " up_ms=" + std::to_string(line.upMs) +
            " end_ms=" + std::to_string(line.endMs) + " killed=" + Bit(line.end == ChainEnd::Death) + " end=" + end +
-           " anchor=" + anchor + " dps_alive=" + std::to_string(line.dpsAlive) +
+           " anchor=" + anchor + " dps_alive=" + std::to_string(line.dpsAlive.value_or(0)) +
            " dps_hit=" + std::to_string(line.dpsHit) + " tank_hit=" + Bit(line.tankHit) +
            " heal_hit=" + Bit(line.healHit) + " dmg_d=" + std::to_string(line.dmgDps) +
            " dmg_t=" + std::to_string(line.dmgTank) + " dmg_h=" + std::to_string(line.dmgHealer);
@@ -280,7 +280,7 @@ std::vector<std::string> Run::SkullHit(uint64_t player, Role role, double yards,
                               rawDamage, health, maxHealth }) };
 }
 
-Run::Chain& Run::RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor, uint32_t dpsAlive)
+Run::Chain& Run::RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor, std::optional<uint32_t> dpsAlive)
 {
     auto const known = romogg.chains.find(chain);
     if (known != romogg.chains.end())
