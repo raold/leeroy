@@ -784,3 +784,78 @@ DOJO_TEST(StonecoreRunDeadbandSumsMembersInItAfterEachGroundSlam)
         return;
     CHECK_EQ(Fields(closing.back())["deadband_s"], std::string("1.20"));
 }
+
+namespace
+{
+CreatureDeath Death(uint32_t entry, bool recipient = true, bool elite = false, std::vector<uint32_t> items = {},
+                    uint32_t copper = 0, bool xp = true)
+{
+    CreatureDeath d;
+    d.entry = entry;
+    d.recipient = recipient;
+    d.elite = elite;
+    d.items = std::move(items);
+    d.copper = copper;
+    d.xp = xp;
+    return d;
+}
+
+std::vector<std::string> Tagged(std::vector<std::string> const& lines, std::string const& tag)
+{
+    std::vector<std::string> out;
+    for (std::string const& line : lines)
+        if (line.rfind(tag + " ", 0) == 0)
+            out.push_back(line);
+    return out;
+}
+}  // namespace
+
+DOJO_TEST(StonecoreRunNumbersMembersAndWritesTheirXpAtTheClose)
+{
+    Run run(7, Open);
+    run.Entered(101, 83);
+    run.Entered(102, 83);
+    run.Entered(101, 84);         // a return: the first level stands
+    run.Entered(103, 83, false);  // in as a ghost: down
+    CHECK_EQ(Num(run.Number(102)), std::string("2"));
+    CHECK_EQ(Num(run.Number(999)), std::string("<none>"));
+    run.KillRate(101, 0.28);
+    run.XpGained(101, 1000);
+    run.KillRate(102, 0.56);
+    run.XpGained(102, 1000);
+    run.XpGained(101, 300);  // no rate told: gained, not gained5
+    run.XpGained(999, 50);   // not a member
+    run.Died(Death(42696));  // paying: member 3 is down
+    run.MemberDown(102, Open + 5000);
+    run.Died(Death(42696));
+    run.MemberUp(102);
+    run.Died(Death(42696, false));                    // nobody's kill
+    run.Died(Death(42696, true, false, {}, 0, false));  // no XP
+    std::vector<std::string> const closing = run.Close(Calm(), {}, Open + 100000);
+    CHECK_EQ(Lines(Tagged(closing, "dojo_sc_xp")),
+             std::string("dojo_sc_xp member=1 level=83 gained=1300 gained5=1000 dead_kills=0 paying_kills=2\n"
+                         "dojo_sc_xp member=2 level=83 gained=1000 gained5=500 dead_kills=1 paying_kills=2\n"
+                         "dojo_sc_xp member=3 level=83 gained=0 gained5=0 dead_kills=2 paying_kills=2\n"));
+    CHECK(!closing.empty() && closing.back().rfind("dojo_sc_mech ", 0) == 0);
+}
+
+DOJO_TEST(StonecoreRunWritesBossLootAtTheCloseAndEliteGoldAtTheDeath)
+{
+    Run run(7, Open);
+    CHECK_EQ(Txt(run.Died(Death(43430, true, true, { 55000 }, 12345))),
+             std::string("dojo_sc_gold entry=43430 copper=12345 items=55000"));
+    CHECK_EQ(Txt(run.Died(Death(42428, true, false, {}, 50))), std::string("<none>"));   // not elite
+    CHECK_EQ(Txt(run.Died(Death(43430, false, true, {}, 0))), std::string("<none>"));    // not the party's
+    run.Credited(43438, 5);
+    CHECK_EQ(Txt(run.Died(Death(43438, true, true, { 55777, 55778 }, 9000))), std::string("<none>"));  // at the close
+    CHECK_EQ(Txt(run.Died(Death(43214, true, true, { 55790 }))), std::string("<none>"));
+    run.Credited(43214, 4);  // after its death: still its credit
+    run.Credited(12345, 5);  // not a boss
+    run.Died(Death(42188, true, true));  // no credit: 0
+    run.Died(Death(43438, true, true, { 1 }));  // a second death keeps the first loot
+    std::vector<std::string> const closing = run.Close(Calm(), {}, Open + 100000);
+    CHECK_EQ(Lines(Tagged(closing, "dojo_sc_loot")),
+             std::string("dojo_sc_loot boss=corborus items=55777,55778 credit=5\n"
+                         "dojo_sc_loot boss=slabhide items=55790 credit=4\n"
+                         "dojo_sc_loot boss=ozruk items= credit=0\n"));
+}

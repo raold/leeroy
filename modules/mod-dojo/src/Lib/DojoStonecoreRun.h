@@ -196,6 +196,17 @@ private:
     std::map<std::tuple<uint32_t, Hazard, uint64_t>, State> states;  // member, hazard kind, hazard id
 };
 
+// A creature's death as the core's death hook sees it, last in Unit::Kill: its loot filled, its kill's XP given.
+struct CreatureDeath
+{
+    uint32_t entry = 0;
+    bool recipient = false;       // it has a loot recipient: the party's kill
+    bool xp = true;               // without CREATURE_FLAG_EXTRA_NO_XP
+    bool elite = false;           // of elite rank or above
+    std::vector<uint32_t> items;  // its loot's item ids, quest items included
+    uint32_t copper = 0;
+};
+
 // The run: one map 725 instance from its first player in to its last player out. Times are the runtime's clock, and
 // its lines count from the run's open. The boss-state hook (GlobalScript::OnBeforeSetBossState) gives the instance's
 // states with the new one put in, the first call the run's baseline (Dungeon::BossWatch): each pull's fight line at
@@ -241,6 +252,19 @@ public:
     // engage.
     std::optional<std::string> PartyDamage(uint32_t victimEntry, uint64_t victimGuid, uint64_t nowMs);
     void PartyKill(uint32_t entry, uint64_t guid);  // last_group_party_kills: one of C1's 14, by its guid (spawn id)
+    // G10's members, numbered from 1 in the order they first entered, at their first entry's level; each entry also
+    // says whether the member is alive (a ghost's return is not).
+    void Entered(uint64_t player, uint32_t level, bool alive = true);
+    std::optional<uint32_t> Number(uint64_t player) const;
+    void KillRate(uint64_t player, double xpRate);  // the core's rate for the kill whose XP comes next
+    void XpGained(uint64_t player, uint32_t amount);
+    // C8: a boss's new encounter credit, with the members in the instance it reached; another entry's, nothing.
+    void Credited(uint32_t creditEntry, uint32_t members);
+    // A paying kill (a loot recipient, XP allowed) counts in paying_kills and in dead_kills of each member down at it
+    // (MemberDown to MemberUp). A boss's first death keeps its loot for its loot line, written at the close with its
+    // credit (0 without one), so the two hooks may come in either order; an elite trash kill the party made writes its
+    // gold line now.
+    std::optional<std::string> Died(CreatureDeath const& death);
     // Each 200 ms sample: the 14's guids in the world, and each member's hazards. A re-entry is written and counted
     // only in its hazard's boss's open pull.
     std::vector<std::string> Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,

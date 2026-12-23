@@ -629,6 +629,13 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
     return lines;
 }
 
+void Run::Entered(uint64_t, uint32_t, bool) { }
+std::optional<uint32_t> Run::Number(uint64_t) const { return std::nullopt; }
+void Run::KillRate(uint64_t, double) { }
+void Run::XpGained(uint64_t, uint32_t) { }
+void Run::Credited(uint32_t, uint32_t) { }
+std::optional<std::string> Run::Died(CreatureDeath const&) { return std::nullopt; }
+
 void Run::Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs)
 {
     if (closed)
