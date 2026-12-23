@@ -261,7 +261,7 @@ public:
     // that ends next. A Skullcracker begun gives its dojo_brc_skull line.
     void CallForHelpBegins(std::vector<uint64_t> const& fightingNear);  // the allies in its reach already fighting
     void CallForHelpHit(std::vector<uint64_t> const& targets);          // the allies it hit, Rom'ogg left out
-    std::vector<std::string> SkullcrackerBegins(uint32_t chainsUp, uint32_t inReach, uint32_t rootedInReach,
+    std::vector<std::string> SkullcrackerBegins(uint32_t chainsUpNow, uint32_t inReach, uint32_t rootedInReach,
                                                 uint64_t nowMs);
     void Evolved(uint64_t zealot);  // an evolved zealot seen, alive or not
     void Died(Who who, uint64_t nowMs);  // a player's death stops no beam clock: dying is not back
@@ -294,6 +294,7 @@ private:
     };
     void KeepKillPull(Boss boss);
     std::string RomoggEnded(FightLine const& line);
+    uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
     void StopClock(uint64_t player, uint64_t nowMs);
     void StopClocks(uint64_t nowMs);
 

@@ -1344,7 +1344,7 @@ parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
 ### Blackrock Caverns gate: the observer
 
 `src/Runtime/DojoBrcObserver.cpp` (training builds with offline acceptance only, so dungeon-clear is in the core;
-it needs playerbots' production patch 0092 and the dojo's 0005, which every dojo checkout of main carries) writes
+it needs playerbots' production patch 0092 and the dojo's 0005 and 0006, which every dojo checkout of main carries) writes
 those lines to `Server.log` under `module.dojo`. It keeps one run (`Dojo::Brc::Run`, in the Lib with native tests) for
 each map 645 instance: its first player entering opens it with a pool line for each pool that has a creature spawn on
 map 645 (spawned count, `max_limit`, the entries spawned; the pools roll in the map's constructor, so an instance made
@@ -1402,6 +1402,25 @@ with a loot recipient; the rested bonus is added after the hook and is not count
 and a tally past the largest count is capped there. At a cap of 81 or less no line is written, and
 `brc.xp_lines(runs, cap)`, which takes the xp lines from a set's runs for the judge's `stimuli["xp"]`, refuses below
 cap 82 with the reason, so G10 reads no data, never a fail.
+
+Round 0 (registered 2026-12-22, after set A's seeds wiped at Rom'ogg on #700's build and before round 0's own run)
+adds three Rom'ogg lines for choosing the first tuning change. No gate reads them, the mech line keeps its counters
+as they were, and Rom'ogg's plan kinds never reach C5's flicker or `tank_released`.
+
+- `dojo_brc_romogg`, at each of his pull ends (kills, wipes and a pull lost at close; before the mech line):
+  - `helpers`: the allies his Call for Help (82137) hit, read from the spell's own targets;
+  - `helpers_fighting`: how many of them were already fighting as it began;
+  - the chains seen and killed, and `chain_kill_ms`, each killed chain's time from its first sighting on the 1 s scan;
+  - the Skullcrackers begun and their hits in this pull;
+  - how many bots' chain plan went Go, and how many bots' Skullcracker plan went Go or Stuck (dojo patch 0006's
+    `Chain` and `Skull` kinds).
+- `dojo_brc_skull`, at each Skullcracker cast begun: the cast's number in the pull, ms since the tick that saw his
+  engage, the chains alive, the players alive within the blow's reach, and how many of them are rooted (as
+  playerbots' BRC strategy reads rooted).
+- `dojo_brc_skull_hit`, for each player the blow hits: the player's guid, yards from Rom'ogg, rooted, the hit's
+  damage, the health it met and the player's maximum.
+
+What his Call for Help does before the tick sees his engage counts toward the pull that ends next.
 
 ### Blackrock Caverns gate: the stimuli
 

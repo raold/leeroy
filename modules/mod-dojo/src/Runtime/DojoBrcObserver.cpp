@@ -8,15 +8,20 @@
 // its pool lines (the pools roll in the map's constructor); its last player leaving closes it with the mech line, and a
 // party back in it afterwards opens a second span, which the runner calls no data. Each player entering is also noted
 // with its level, and the kill XP each is given counted, for S5's xp line at close. It reads the world and changes
-// nothing in it.
+// nothing in it. Round 0 (2026-12-22) adds Rom'ogg's diagnostic lines: Call for Help's hits and the allies already
+// fighting as it began, each Skullcracker begun and each player its blow hits, and the bots' chain and Skullcracker
+// plans; the judge reads none of them.
 #include "DojoBrc.h"
 #include "Ai/Dungeon/BRC/BRCPlanHook.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
 #include "AllMapScript.h"
 #include "AllSpellScript.h"
+#include "CellImpl.h"
 #include "Creature.h"
 #include "GameTime.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "InstanceScript.h"
 #include "Log.h"
 #include "Map.h"
@@ -35,6 +40,7 @@
 #include "UnitScript.h"
 #include "World.h"
 
+#include <algorithm>
 #include <list>
 #include <map>
 #include <mutex>
@@ -50,7 +56,8 @@ constexpr uint32 TickMs = 1000;
 constexpr float RazNearYards = 15.0f;
 constexpr float SearchYards = 100.0f;
 
-static_assert(uint8(BrcPlanHook::Kind::Beam) == PlanBeam && uint8(BrcPlanHook::Kind::Karsh) == PlanKarsh,
+static_assert(uint8(BrcPlanHook::Kind::Beam) == PlanBeam && uint8(BrcPlanHook::Kind::Karsh) == PlanKarsh &&
+                  uint8(BrcPlanHook::Kind::Chain) == PlanChain && uint8(BrcPlanHook::Kind::Skull) == PlanSkull,
               "the Lib's plan kinds are playerbots' BrcPlanHook::Kind");
 
 // Map threads, the world thread and playerbots' plan hook all reach the runs.
@@ -103,6 +110,50 @@ std::set<uint32> const& SkullSpells()
         return out;
     }();
     return spells;
+}
+
+// The largest radius among a spell's effects.
+float Reach(SpellInfo const* info)
+{
+    float most = 0.0f;
+    if (info)
+        for (SpellEffectInfo const& effect : info->Effects)
+            most = std::max(most, effect.CalcRadius());
+    return most;
+}
+
+// The Skullcracker blow's reach.
+float SkullReach()
+{
+    static float const reach = [] {
+        float most = 0.0f;
+        for (uint32 id : SkullSpells())
+            most = std::max(most, Reach(sSpellMgr->GetSpellInfo(id)));
+        return most;
+    }();
+    return reach;
+}
+
+// Rooted as playerbots' BRC strategy reads it.
+bool Rooted(Player const* player)
+{
+    return player->HasUnitState(UNIT_STATE_ROOT) || player->HasAuraType(SPELL_AURA_MOD_ROOT);
+}
+
+// The allies in Call for Help's reach already fighting as it begins: its hits put every one of them in combat before
+// the cast hook runs.
+std::vector<uint64_t> FightingAllies(Unit* caster, SpellInfo const* spellInfo)
+{
+    float const reach = Reach(spellInfo);
+    std::list<Unit*> allies;
+    Acore::AnyFriendlyUnitInObjectRangeCheck check(caster, caster, reach);
+    Acore::UnitListSearcher<Acore::AnyFriendlyUnitInObjectRangeCheck> searcher(caster, allies, check);
+    Cell::VisitObjects(caster, searcher, reach);
+    std::vector<uint64_t> fighting;
+    for (Unit* ally : allies)
+        if (ally != caster && !ally->IsPlayer() && ally->IsInCombat())
+            fighting.push_back(ally->GetGUID().GetRawValue());
+    return fighting;
 }
 
 std::vector<std::string> PoolLines(Map* map)
@@ -170,21 +221,21 @@ bool Close(uint32 instance, Map* leftBy = nullptr)
 }
 
 // Rom'ogg's chains alive about him.
-void SeeChains(Run& run, Unit* romogg)
+void SeeChains(Run& run, Unit* romogg, uint64 now)
 {
     std::list<Creature*> chains;
     romogg->GetCreatureListWithEntryInGrid(chains, Id::Chain, SearchYards);
     for (Creature* chain : chains)
         if (chain->IsAlive())
-            run.ChainUp(chain->GetGUID().GetRawValue());
+            run.ChainUp(chain->GetGUID().GetRawValue(), now);
 }
 
 // Rom'ogg's chains while he fights, and every zealot near Corla that has evolved (a backstop: the aura hook sees each
 // evolution as it happens).
-void Look(Run& run, InstanceScript* script)
+void Look(Run& run, InstanceScript* script, uint64 now)
 {
     if (Creature* romogg = script->GetCreature(uint32(Boss::Romogg)); romogg && romogg->IsInCombat())
-        SeeChains(run, romogg);
+        SeeChains(run, romogg, now);
     if (Creature* corla = script->GetCreature(uint32(Boss::Corla)))
     {
         std::list<Creature*> zealots;
@@ -217,9 +268,10 @@ void Tick(Map* map, uint32 diff)
         if (stalled && player->GetExactDist(raz) <= RazNearYards)
             stallBesideRaz = true;
     });
+    uint64 const now = Now();
     if (script)
-        Look(*run, script);
-    Write(run->Tick(states, razArea, stallBesideRaz, Now()));
+        Look(*run, script, now);
+    Write(run->Tick(states, razArea, stallBesideRaz, now));
 }
 
 Plan PlanOf(BrcRules::MovePlan plan)
@@ -306,14 +358,19 @@ public:
         if (Run* run = RunOf(victim->FindMap()); run && PlayerbotAI::IsTank(victim->ToPlayer()))
             run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth());
     }
-    void ModifySpellDamageTaken(Unit* target, Unit* /*attacker*/, int32& damage, SpellInfo const* spellInfo) override
+    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
     {
         if (damage <= 0 || !target || !target->IsPlayer() || !spellInfo || !Brc(target->FindMap()) ||
             !SkullSpells().count(spellInfo->Id))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(target->FindMap()))
-            run->SkullHit();
+        {
+            Player const* player = target->ToPlayer();
+            double const yards = attacker ? double(target->GetExactDist2d(attacker)) : -1.0;  // none: written invalid
+            Write(run->SkullHit(player->GetGUID().GetCounter(), yards, Rooted(player), uint32(damage),
+                                target->GetHealth(), target->GetMaxHealth()));
+        }
     }
     void OnAuraApply(Unit* unit, Aura* aura) override
     {
@@ -345,7 +402,7 @@ public:
         if (Run* run = RunOf(unit->FindMap()))
         {
             if (!unit->IsPlayer() && unit->GetEntry() == Id::Romogg)
-                SeeChains(*run, unit);  // a chain raised in his last second
+                SeeChains(*run, unit, Now());  // a chain raised in his last second
             run->Died(WhoOf(unit), Now());
         }
     }
@@ -354,14 +411,60 @@ public:
 class BrcSpells : public AllSpellScript
 {
 public:
-    BrcSpells() : AllSpellScript("DojoBrcSpells", {ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CAST_CANCEL}) { }
-    void OnSpellCast(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
+    BrcSpells() : AllSpellScript("DojoBrcSpells", {ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CAST_CANCEL,
+        ALLSPELLHOOK_ON_PREPARE}) { }
+    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
     {
         if (!caster || !spellInfo || caster->IsPlayer() || !Brc(caster->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
-        if (Run* run = RunOf(caster->FindMap()))
-            run->Cast(caster->GetEntry(), spellInfo->Id);
+        Run* run = RunOf(caster->FindMap());
+        if (!run)
+            return;
+        run->Cast(caster->GetEntry(), spellInfo->Id);
+        // Call for Help has gone off: the allies it hit (its targets are chosen before this hook, its hits done).
+        if (spell && caster->GetEntry() == Id::Romogg && spellInfo->Id == Id::CallForHelp)
+        {
+            std::vector<uint64_t> hit;
+            for (TargetInfo const& target : *spell->GetUniqueTargetInfo())
+                if (target.missCondition == SPELL_MISS_NONE && target.targetGUID != caster->GetGUID() &&
+                    !target.targetGUID.IsPlayer())
+                    hit.push_back(target.targetGUID.GetRawValue());
+            run->CallForHelpHit(hit);
+        }
+    }
+    // Round 0: Call for Help and the Skullcracker as Rom'ogg begins them.
+    void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo) override
+    {
+        if (!caster || !spellInfo || caster->IsPlayer() || caster->GetEntry() != Id::Romogg ||
+            (spellInfo->Id != Id::CallForHelp && spellInfo->Id != Id::Skullcracker) || !Brc(caster->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        Run* run = RunOf(caster->FindMap());
+        if (!run)
+            return;
+        if (spellInfo->Id == Id::CallForHelp)
+        {
+            run->CallForHelpBegins(FightingAllies(caster, spellInfo));
+            return;
+        }
+        uint32 chainsUp = 0;
+        std::list<Creature*> chains;
+        caster->GetCreatureListWithEntryInGrid(chains, Id::Chain, SearchYards);
+        for (Creature* chain : chains)
+            if (chain->IsAlive())
+                ++chainsUp;
+        uint32 inReach = 0;
+        uint32 rooted = 0;
+        float const reach = SkullReach();
+        caster->GetMap()->DoForAllPlayers([&](Player* player) {
+            if (!player->IsAlive() || player->GetExactDist2d(caster) > reach)
+                return;
+            ++inReach;
+            if (Rooted(player))
+                ++rooted;
+        });
+        Write(run->SkullcrackerBegins(chainsUp, inReach, rooted, Now()));
     }
     // Dark Command (shadow) cut short by a kick: an interrupt locks the cast's school out before it cancels the cast
     // (Spell::EffectInterruptCast), so the lockout tells a kick from an evade, a death or Corla's other ends.

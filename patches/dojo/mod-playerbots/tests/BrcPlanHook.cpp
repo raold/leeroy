@@ -1,5 +1,5 @@
-// Dojo patch 0005: a training observer hears each change of a bot's Corla beam or Karsh tank plan, compiled from the
-// applied module's BRCPlanHook.h.
+// Dojo patches 0005 and 0006: a training observer hears each change of a bot's Corla beam, Karsh tank, Rom'ogg chain
+// or Skullcracker plan, compiled from the applied module's BRCPlanHook.h.
 #include <atomic>
 #include <cstdint>
 #include <iostream>
@@ -113,6 +113,22 @@ int main()
         }
     }
     check(changes.load() == 4 * expected, "concurrent notes from four bots are each heard once per change");
+
+    // 0006: Rom'ogg's chain and Skullcracker plans are kinds of their own.
+    {
+        heard.clear();
+        BrcPlanHook::Tracker romogg;
+        romogg.SetObserver(&Listen);
+        romogg.Note(1, Kind::Chain, MovePlan::Stay);
+        romogg.Note(1, Kind::Skull, MovePlan::Stay);
+        romogg.Note(1, Kind::Beam, MovePlan::Go);
+        check(heard.empty(), "a bot's first chain, Skullcracker and beam plans are no change");
+        romogg.Note(1, Kind::Chain, MovePlan::Go);
+        romogg.Note(1, Kind::Skull, MovePlan::Stuck);
+        check(heard.size() == 2 && Is(heard[0], 1, Kind::Chain, MovePlan::Stay, MovePlan::Go) &&
+                  Is(heard[1], 1, Kind::Skull, MovePlan::Stay, MovePlan::Stuck),
+              "chain and Skullcracker plans are heard apart from each other and from the beam");
+    }
 
     check(&BrcPlanHook::Plans() == &BrcPlanHook::Plans(), "the module has one tracker");
     std::cout << "brc plan hook: ok\n";

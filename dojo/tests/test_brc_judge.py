@@ -492,3 +492,31 @@ class SummaryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Round 0's Rom'ogg lines (registered 2026-12-22, before its run): diagnostics the observer writes for choosing the
+# first tuning change. No gate reads them and no span breaks on them.
+ROUND_ZERO = ["dojo_brc_romogg instance=1 pull=1 result=wipe ms=41000 helpers=3 helpers_fighting=1 chains=2 "
+              "chains_killed=1 chain_kill_ms=8000 skull_begun=1 skull_hits=3 chain_bots=2 run_bots=1 stuck_bots=2",
+              "dojo_brc_skull instance=1 pull=1 cast=1 at_ms=33000 chains_up=1 in_reach=4 rooted=3",
+              "dojo_brc_skull_hit instance=1 pull=1 cast=1 player=12 yd=3.40 rooted=1 dmg=40000 hp=30000 max_hp=45000"]
+
+
+class RoundZeroLinesTest(unittest.TestCase):
+    def test_no_verdict_changes_with_the_romogg_lines(self):
+        for label, kw in (("passing", {}), ("failing", {"killed": 0, "result": "wipe"})):
+            with self.subTest(sets=label):
+                plain = gates(set_82=[run(**kw) for _ in range(10)], set_80=[run(level=80, **kw) for _ in range(5)])
+                more = gates(set_82=[run(extra=ROUND_ZERO, **kw) for _ in range(10)],
+                             set_80=[run(level=80, extra=ROUND_ZERO, **kw) for _ in range(5)])
+                self.assertEqual(more, plain)
+
+    def test_a_span_carries_the_romogg_lines_unbroken(self):
+        from leeroy_dojo.realm import brc_runs
+        log = ["dojo_brc_pool instance=1 pool=900 spawned=1 limit=1 entries=39978", *ROUND_ZERO,
+               mech_line().replace("dojo_brc_mech ", "dojo_brc_mech instance=1 ")]
+        spans = brc_runs.spans(log)
+        self.assertEqual(len(spans), 1)
+        self.assertIsNone(spans[0].broken)
+        self.assertEqual(spans[0].lines, log)
+
