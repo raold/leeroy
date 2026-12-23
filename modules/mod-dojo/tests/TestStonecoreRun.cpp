@@ -873,7 +873,7 @@ DOJO_TEST(StonecoreMoveWordIsTheJudgesWord)
     w.Sample({ In(1, { fissure }) }, 1000);
     w.Sample({ In(1, {}) }, 1200);
     CHECK_EQ(Lines(w.Sample({ In(1, { fissure }, "move out of enemy contact") }, 1400)),
-             std::string("dojo_sc_reentry boss=slabhide victim=1 role=dps hazard=fissure out_ms=200 "
+             std::string("dojo_sc_reentry boss=slabhide victim=1 role=dps hazard=fissure out_ms=400 "
                          "move=move_out_of_enemy_contact\n"));
 }
 
