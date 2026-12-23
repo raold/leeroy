@@ -251,6 +251,22 @@ LEEROY_TEST(StonecoreBosses_SlabhideNeverDiesInTheAir)
     CHECK(Has(Block(ReadStonecore("Slabhide.cpp"), "void DamageTaken("), "AirborneDamage("));
 }
 
+// An event that starts a cast leaves the boss's other due events queued until the cast ends, as Ozruk's loop does in
+// CPP: run on, their casts would be refused and the events spent anyway (Azil's Energy Shield would move her to phase
+// two without its shield).
+LEEROY_TEST(StonecoreBosses_EventsWaitForACast)
+{
+    std::string const recheck = "if(me->HasUnitState(UNIT_STATE_CASTING))return;}";
+    std::string runOn;
+    for (char const* file : {"Corborus.cpp", "Slabhide.cpp", "Ozruk.cpp", "Azil.cpp"})
+    {
+        std::string const loop = Code(Block(ReadStonecore(file), "while (uint32 eventId = events.ExecuteEvent())"));
+        if (loop.size() <= recheck.size() || loop.compare(loop.size() - recheck.size(), recheck.size(), recheck) != 0)
+            runOn += std::string(runOn.empty() ? "" : " ") + file;
+    }
+    CHECK_EQ(runOn, std::string());
+}
+
 // Each hook a boss overrides still runs BossAI's, which drives its health-check events, as BRC's and ToT's bosses do.
 // Slabhide's caps the hit first, so a health check sees the damage the hit really does.
 LEEROY_TEST(StonecoreScripts_OverridesRunBossAI)
