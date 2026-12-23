@@ -202,6 +202,16 @@ class ReadingsTest(unittest.TestCase):
         lines = sample(0) + flicker([TANK, ROGUE], 3) + window(MAGE, [96.0, 90.0], [])
         self.assertNotEqual(self.reading(lines)["reading"], "H1")
 
+    def test_a_file_appender_s_timestamp_prefix_reads_the_same(self):
+        """The dojo's Playerbots and Server appenders write no prefix (flags 0 in the core's .dist, which its configs
+        start from); one with the timestamp flag on (the live realm's 17) must not change a reading."""
+        lines = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
+        stamp = "2026-12-23 12:00:00 "
+        plain = self.reading(lines)
+        stamped = tott_diag.readings([stamp + line for line in ROSTER + lines], [stamp + e for e in ends_for(lines)])
+        self.assertEqual(stamped, plain)
+        self.assertEqual(stamped["reading"], "H1")
+
     def test_a_break_between_samples_is_read_from_the_release_line(self):
         """C1: Ghur'sha frees the member within a map step of the hit, before a sample sees it at half; its last sample
         was 55.40, its release line says 49.80 after 12 s."""
