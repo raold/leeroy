@@ -160,6 +160,7 @@ enum class MechId : std::size_t
     TwinAfterMs,
     ExitsOpened,
     ExitsAfterMs,
+    DoorsEarly,
     DoorShaWrong,
     Kill17Ms,
     LiuSummoned,
@@ -174,8 +175,10 @@ enum class MechId : std::size_t
     FirstLootEmpty,
     FigmentsExpected,
     FigmentsMade,
+    FigmentsWrong,
     Water4ToBurstMs,
     BurstEndToBubbleGoneMs,
+    BubbleStuckPulls,
     LethalToBreathMs,
     BreathToDoneMs,
     WatersTicks,
@@ -196,12 +199,12 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "intensity_max_59051", "intensity_max_59726", "ultimate_casts", "essence_pct", "yulon_pct", "jade_fire_puddles",
     "jade_fire_streak_s_max", "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen",
     "release_heals", "touch_dispels", "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit",
-    "door_mari_wrong", "twin_opened", "twin_after_ms", "exits_opened", "exits_after_ms", "door_sha_wrong", "kill17_ms",
-    "liu_summoned", "liu_after_ms", "mari_loot", "mari_credit", "liu_loot", "liu_credit", "lore_credit", "lore_holder",
-    "lore_loot", "first_loot_empty", "figments_expected", "figments_made", "water4_to_burst_ms",
-    "burst_end_to_bubble_gone_ms", "lethal_to_breath_ms", "breath_to_done_ms", "waters_ticks", "waters_hits",
-    "waters_hits_dry", "mari_reach", "waters_hits_wading", "touch_applications", "touch_holders_max",
-    "nothingness_pulses", "nothingness_hits"
+    "door_mari_wrong", "twin_opened", "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early",
+    "door_sha_wrong", "kill17_ms", "liu_summoned", "liu_after_ms", "mari_loot", "mari_credit", "liu_loot", "liu_credit",
+    "lore_credit", "lore_holder", "lore_loot", "first_loot_empty", "figments_expected", "figments_made",
+    "figments_wrong", "water4_to_burst_ms", "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "lethal_to_breath_ms",
+    "breath_to_done_ms", "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading",
+    "touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"
 };
 static_assert(
     [] {
@@ -229,9 +232,23 @@ struct Mech
         if (value > values[std::size_t(id)])
             values[std::size_t(id)] = value;
     }
-    void Set(MechId id, uint32_t value) { values[std::size_t(id)] = value; }
+    // FormatMech reads a rate field's rate slot and every other field's count slot: a value for the wrong slot, or a
+    // count for the variant (SetVariant's), is refused (#710 review r1, M9).
+    bool Set(MechId id, uint32_t value)
+    {
+        if (IsRate(id) || id == MechId::Variant)
+            return false;
+        values[std::size_t(id)] = value;
+        return true;
+    }
     void Flag(MechId id, bool on) { values[std::size_t(id)] = on ? 1 : 0; }
-    void SetRate(MechId id, double value) { rates[std::size_t(id)] = value; }
+    bool SetRate(MechId id, double value)
+    {
+        if (!IsRate(id))
+            return false;
+        rates[std::size_t(id)] = value;
+        return true;
+    }
     void SetVariant(Variant value) { variant = value; }
 };
 

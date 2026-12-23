@@ -25,13 +25,14 @@ def read(case):
     kind = case["kind"]
     if kind in tjs.STIM:
         raw, = gates.raw([case["line"]], tjs.STIM_TAG)
-        assert raw.pop("name") == kind
+        if raw.pop("name") != kind:
+            raise AssertionError(f"a {kind} case whose line names another stimulus")
         schema = tjs.stim_schema(kind, raw)
         return raw, gates.typed(raw, schema, kind, tjs.BOSSES), schema
     tag, schema = TAGS[kind]
     raw, = gates.raw([case["line"]], tag)
-    if kind == "mech":
-        assert gates.COUNT.fullmatch(raw.pop("instance"))
+    if kind == "mech" and not gates.COUNT.fullmatch(raw.pop("instance")):
+        raise AssertionError("a mech line whose instance is not a count")
     return raw, gates.typed(raw, schema, tag, tjs.BOSSES), schema
 
 
