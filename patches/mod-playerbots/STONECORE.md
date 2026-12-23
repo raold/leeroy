@@ -43,7 +43,7 @@ trigger 55 yd above still keeps the floor under it).
 | Crystal Barrage's pools, dynamic objects | 86881 | everyone | 5 yd and the bot's size and half a yard |
 | Lava Fissure (43242), from its appearance | 80800 | everyone | 6 yd |
 | Sand Blast, ahead of Slabhide (43214), while she is not in the air phase | 80807 | non-tanks | 60 degrees, 15 yd and the bot's size and half a yard |
-| Stalactite: round each stalactite's shade (dynamic object 80654, 6 s on the floor where it lands), in the air phase, until its rock lands (while more than 3.5 s of the shade is left; the rock lands about 2.4 s in) | 80647 | everyone | 3 yd, on the floor |
+| Stalactite: round each stalactite's shade (dynamic object 80654, 6 s on the floor where it lands), in the air phase, until its rock lands (while more than 3 s of the shade is left; the rock lands about 2.4 s in, later on slow map ticks) | 80647 | everyone | 3 yd, on the floor |
 | Shatter, round Ozruk (42188) | 78807 | non-tanks while Spike Shield (78835) is up or he casts it; the tank while he casts it | 17 yd (15 and 2) |
 | Ground Slam, round a spot ahead of Ozruk: its radius or his combat reach, the larger, cut short by a wall as the core cuts it | 78903 | non-tanks always; the tank while he casts it | 5 yd |
 | Gravity Well (42499): the pull's radius, the well's scale, 2/3 (mod-leeroy's radius mod) | 79332 | everyone | 7.67 yd at full size |
@@ -55,7 +55,8 @@ stands in (out of a cone, square off its line on the bot's own side), then turne
 each way, then 135, then back. A step is cut short where something blocks the straight line, and
 the spot the walk then ends on is the one that must be clear; only a spot that is clear itself, and
 whose straight walk enters no keep-out the bot does not already stand in (checked every half yard),
-gets that wall check, eight at most. When no spot is clear, the bot takes the one farthest from the
+gets that wall check, eight at most. When every clear spot's walk crosses another keep-out, it
+takes the nearest of those spots, with the same wall check (review r3, N4). When no spot is clear, the bot takes the one farthest from the
 nearest keep-out's edge, checks its walk once, and steps if the walk's end beats where it stands,
 logging it once per hazard per bot: `sc_hazard_step reason=least_bad bot= hazard= from= to=`.
 `hazard` is the spell, or the creature's entry for a Gravity Well or a fissure; `from` and `to` are
@@ -120,9 +121,9 @@ moves do it, and Task 7 decides (review r1, M4; r2).
 
 The scans follow Throne of the Tides' and the Temple of the Jade Serpent's and run only while their
 encounter's boss state is `IN_PROGRESS`: dynamic objects, fissures and wells within 30 yd, charge
-stalkers within 60 yd, stalactite shades within 80 yd in the air phase only (a search measures in
-three dimensions, and a shade left with its trigger hangs 55 yd up). One tick's triggers, multipliers and actions share one scan: each map thread keeps each bot's
-scan for 50 ms. The listener's stop reads a fresh scan, since its keep-out has just come up.
+stalkers within 60 yd, stalactite shades within 80 yd in the air phase only (that search is flat,
+so it also finds a shade left 55 yd up with its trigger). One tick's triggers, multipliers and
+actions share one scan: each map thread keeps each bot's scan for 50 ms. The listener's stop reads a fresh scan, since its keep-out has just come up.
 
 ## Limits and open questions (dojo)
 
@@ -143,6 +144,13 @@ None of this has run in game. The checklist for the dojo gates:
   shards' marker appears early enough to step out of.
 - Every fight: which stock moves walk a bot back into a keep-out it just left (M4), and the scans'
   cost in the dojo's `pmon` receipt.
+- A melee just outside the slam circle's far edge (within 10 to 26 degrees of his facing, a band of
+  0.35 yd at a 6 yd reach to 1.1 yd at 1.5 yd) finds no bearing whose chord at its own distance and
+  reach in are both clear, so it waits out of melee, outside every keep-out, until Ozruk turns; the
+  hazard step out of the slam's far side can leave it there. Safe, but it costs damage (review r3,
+  N3). The fix sketched: when no bearing passes, try the same bearings with the chord pushed out (its
+  own distance plus 2, 4, 6 and 8 yd). The dojo line that shows it: melee idling out of reach in
+  front of Ozruk after a slam step.
 - The wait under Slabhide walks straight to its spot, with no path check: the walk can be long, and
   through a field of shades a path check would often keep a melee from going at all. The dojo shows
   whether the walk crosses shades, and Task 7 decides.

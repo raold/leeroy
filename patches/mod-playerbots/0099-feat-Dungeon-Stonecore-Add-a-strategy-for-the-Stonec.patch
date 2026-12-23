@@ -1,6 +1,6 @@
-From a1b6ece0523b4b51347c3015f463e0cd0be76909 Mon Sep 17 00:00:00 2001
+From efbb93473068183811e9cf660f2af219b109ec33 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 09:59:58 -0500
+Date: Wed, 23 Dec 2026 10:40:34 -0500
 Subject: [PATCH] feat(Dungeon/Stonecore): Add a strategy for the Stonecore
 
 The Stonecore (map 725) is ported from Cataclysm; mod-leeroy scripts its encounters. The cata-stonecore strategy, applied on map 725, teaches the bots the fights. The pure rules live in STONECORERules.h. Every check and target exclusion gates on the encounter's boss state before it looks at the world. The tank's rules are the group's main tank's.
@@ -9,29 +9,29 @@ Corborus: the bots keep out of the stalker's Thrashing Charge cone, along the st
 
 A bot's engine does not run while it fills a cast bar, so a spell listener asks a bot to stop its cast when Ozruk casts Bulwark and the cast would reach him, and when the charge, Ground Slam or Shatter starts and the bot stands in a keep-out. A channel or a bolt in flight at Ozruk under Bulwark is stopped by a trigger.
 
-A step out of a hazard is judged where the walk ends, after collision cuts it short; only spots clear themselves, whose straight walk enters no other keep-out, get that wall check, eight at most. A bot that finds no spot clear of every hazard takes the one farthest from the nearest hazard's edge, if its walk beats where it stands, and logs it once per hazard. No stock move runs while a bot stands in a keep-out or waits under Slabhide, and no stock reach move walks it into one: a reach ends at the range it was built with (ReachTargetAction::GetDistance). A melee, not the tank, whose reach would end in a keep-out goes round instead: at its own distance, along a chord that enters no keep-out, to the bearing of the nearest clear spot on its melee circle, from which stock reach closes in clear. One tick's triggers, multipliers and actions share one hazard scan.
+A step out of a hazard is judged where the walk ends, after collision cuts it short; only spots clear themselves, whose straight walk enters no other keep-out, get that wall check, eight at most; when every clear spot's walk crosses a keep-out, it takes the nearest of them. A bot that finds no spot clear of every hazard takes the one farthest from the nearest hazard's edge, if its walk beats where it stands, and logs it once per hazard. No stock move runs while a bot stands in a keep-out or waits under Slabhide, and no stock reach move walks it into one: a reach ends at the range it was built with (ReachTargetAction::GetDistance). A melee, not the tank, whose reach would end in a keep-out goes round instead: at its own distance, along a chord that enters no keep-out, to the bearing of the nearest clear spot on its melee circle, from which stock reach closes in clear. One tick's triggers, multipliers and actions share one hazard scan.
 ---
  src/Ai/Base/Actions/ReachTargetActions.h      |   2 +
  src/Ai/Dungeon/CataDungeonActionContext.h     |   1 +
  src/Ai/Dungeon/CataDungeonTriggerContext.h    |   1 +
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  .../STONECORE/STONECOREActionContext.h        |  33 ++
- src/Ai/Dungeon/STONECORE/STONECOREActions.cpp | 138 +++++
+ src/Ai/Dungeon/STONECORE/STONECOREActions.cpp | 150 +++++
  src/Ai/Dungeon/STONECORE/STONECOREActions.h   |  80 +++
  .../STONECORE/STONECOREMultipliers.cpp        |  86 +++
  .../Dungeon/STONECORE/STONECOREMultipliers.h  |  29 +
- src/Ai/Dungeon/STONECORE/STONECORERules.h     | 533 ++++++++++++++++++
+ src/Ai/Dungeon/STONECORE/STONECORERules.h     | 534 ++++++++++++++++++
  src/Ai/Dungeon/STONECORE/STONECOREScripts.cpp |  55 ++
  .../Dungeon/STONECORE/STONECOREStrategy.cpp   |  63 +++
  src/Ai/Dungeon/STONECORE/STONECOREStrategy.h  |  23 +
  .../STONECORE/STONECORETriggerContext.h       |  35 ++
- .../Dungeon/STONECORE/STONECORETriggers.cpp   | 508 +++++++++++++++++
+ .../Dungeon/STONECORE/STONECORETriggers.cpp   | 507 +++++++++++++++++
  src/Ai/Dungeon/STONECORE/STONECORETriggers.h  | 108 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   1 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
  src/Bot/PlayerbotAI.cpp                       |   5 +-
  src/Script/Playerbots.cpp                     |   2 +
- 20 files changed, 1706 insertions(+), 1 deletion(-)
+ 20 files changed, 1718 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/STONECORE/STONECOREActionContext.h
  create mode 100644 src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
  create mode 100644 src/Ai/Dungeon/STONECORE/STONECOREActions.h
@@ -151,10 +151,10 @@ index 00000000..d92393a6
 +#endif
 diff --git a/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
 new file mode 100644
-index 00000000..c162170b
+index 00000000..9e016a91
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,150 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -210,10 +210,17 @@ index 00000000..c162170b
 +    // Review r1 (M10): a wall check only for a spot that is clear itself, and a few of them at most. Review r2 (N1):
 +    // and only for one whose walk enters no keep-out the bot does not stand in.
 +    int walks = 0;
++    StonecoreRules::Point const* crossing = nullptr;
 +    for (StonecoreRules::Point const& spot : spots)
 +    {
-+        if (!StonecoreRules::ClearOf(hazards, spot) || !StonecoreRules::PathClear(hazards, at, spot))
++        if (!StonecoreRules::ClearOf(hazards, spot))
 +            continue;
++        if (!StonecoreRules::PathClear(hazards, at, spot))
++        {
++            if (!crossing)
++                crossing = &spot;
++            continue;
++        }
 +        if (walks++ >= StonecoreRules::WALK_CAP)
 +            break;
 +        StonecoreRules::Point end{};
@@ -221,6 +228,11 @@ index 00000000..c162170b
 +        if (WalkEnd(spot, end) && StonecoreRules::ClearOf(hazards, end) && MovePathed(end))
 +            return true;
 +    }
++    // Review r3 (N4): when every clear spot's walk crosses a keep-out, the nearest of them, not the least bad spot.
++    StonecoreRules::Point end{};
++    if (crossing && walks < StonecoreRules::WALK_CAP && WalkEnd(*crossing, end) &&
++        StonecoreRules::ClearOf(hazards, end) && MovePathed(end))
++        return true;
 +    return StepLeastBad(hazards, spots);
 +}
 +
@@ -508,10 +520,10 @@ index 00000000..e551ed69
 +#endif
 diff --git a/src/Ai/Dungeon/STONECORE/STONECORERules.h b/src/Ai/Dungeon/STONECORE/STONECORERules.h
 new file mode 100644
-index 00000000..4fddc73b
+index 00000000..88cf88db
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECORERules.h
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,534 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -605,11 +617,12 @@ index 00000000..4fddc73b
 +constexpr float HAZARD_SEARCH = 30.0f;
 +// A charge stalker stands 20 yd behind Corborus and its cone reaches 40 yd.
 +constexpr float CHARGE_SEARCH = 60.0f;
-+// A stalactite's shade lies on the floor; one left 55 yd up by its trigger is still found, and a search measures in 3D.
++// A stalactite's shade lies on the floor where its rock lands. The search is flat (2D), so 80 yd reaches farther than
++// it needs to; that is harmless.
 +constexpr float STALACTITE_SEARCH = 80.0f;
-+// Review r2 (M3): a stalactite's shade lasts 6 s and its rock lands about 2.4 s in (#713 fires it at 1.3 s); a shade
-+// is kept while more than 3.5 s of it is left.
-+constexpr std::int32_t SHADE_LEFT_MS = 3500;
++// Review r2 (M3), r3 (N5): a stalactite's shade lasts 6 s and its rock lands about 2.4 s in (#713 fires it at 1.3 s),
++// later on slow map ticks; a shade is kept while more than 3 s of it is left.
++constexpr std::int32_t SHADE_LEFT_MS = 3000;
 +// The target exclusions: a whole room.
 +constexpr float EXCLUSION_RANGE = 100.0f;
 +// Review r1 (M10): the scan is kept for this long, so one tick's triggers, multipliers and actions share it.
@@ -1247,10 +1260,10 @@ index 00000000..eb27fd09
 +#endif
 diff --git a/src/Ai/Dungeon/STONECORE/STONECORETriggers.cpp b/src/Ai/Dungeon/STONECORE/STONECORETriggers.cpp
 new file mode 100644
-index 00000000..e0437d2c
+index 00000000..f1eae9aa
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECORETriggers.cpp
-@@ -0,0 +1,508 @@
+@@ -0,0 +1,507 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1409,9 +1422,8 @@ index 00000000..e0437d2c
 +        return;
 +    float const keepOut =
 +        StonecoreRules::KeepOut(SpellRadius(SPELL_SLABHIDE_STALACTITE), StonecoreRules::STALACTITE_FALLBACK);
-+    for (StonecoreRules::Point const& at : LastingDynamicObjects(bot, StonecoreRules::STALACTITE_SEARCH,
-+                                                                 SPELL_SLABHIDE_STALACTITE_SHADE,
-+                                                                 StonecoreRules::SHADE_LEFT_MS))
++    for (StonecoreRules::Point const& at : LastingDynamicObjects(
++             bot, StonecoreRules::STALACTITE_SEARCH, SPELL_SLABHIDE_STALACTITE_SHADE, StonecoreRules::SHADE_LEFT_MS))
 +        hazards.zones.push_back({at, keepOut, true, SPELL_SLABHIDE_STALACTITE_SHADE});
 +}
 +
