@@ -70,9 +70,10 @@ std::string FormatGone(uint32_t entry, uint32_t guid, int64_t ms)
     return "dojo_sc_gone entry=" + N(entry) + " guid=" + N(guid) + " ms=" + std::to_string(ms);
 }
 
-std::string FormatDoor(uint32_t, uint32_t, uint32_t, bool, uint64_t)
+std::string FormatDoor(uint32_t entry, uint32_t guid, uint32_t pull, bool closed, uint64_t ms)
 {
-    return {};
+    return "dojo_sc_door entry=" + N(entry) + " guid=" + N(guid) + " pull=" + N(pull) + " state=" +
+           (closed ? "closed" : "open") + " ms=" + (pull ? std::to_string(ms) : std::string("na"));
 }
 
 std::string FormatHit(Hit const& h)
