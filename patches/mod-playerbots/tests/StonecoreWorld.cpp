@@ -745,7 +745,8 @@ int main()
     bot.tank = false;
     ozruk->auras.clear();
 
-    // Review r1 (M10): one scan a tick; the next tick scans again.
+    // Review r1 (M10): one scan a tick; the next tick scans again. Azil's wells give each scan a grid search to count.
+    running.insert(DATA_SC_AZIL);
     now += 1000;
     int const before = gridSearches;
     ScHazardsNow(&bot);
@@ -756,6 +757,7 @@ int main()
     now += StonecoreRules::HAZARD_CACHE_MS;
     ScHazardsNow(&bot);
     check(gridSearches - before == 2 * once, "M10: the next tick scans again");
+    running.erase(DATA_SC_AZIL);
 
     // Review r1 (I4): a melee non-tank 12 yd ahead of Ozruk whose stock reach would end in the slam circle walks round
     // to a flank on its melee circle instead; from there a reach ends clear.
