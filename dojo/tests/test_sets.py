@@ -3,6 +3,7 @@
 is the registered plan's run s), which lets the runner check the owner, the hard cap and the world between runs."""
 
 import argparse
+import dataclasses
 import json
 import os
 import tempfile
@@ -11,12 +12,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, ids, sets, tott
+from leeroy_dojo.realm import brc, cli, gates, ids, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
+TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
+GEO_SQL = ("INSERT INTO `map_dbc` VALUES (960, 'TempleoftheJadeSerpent', 1);\n"
+           "INSERT INTO `instance_template` (`map`, `parent`, `script`, `allowMount`) VALUES (960, 0, '', 0);\n"
+           "UPDATE `instance_template` SET `parent` = 571, `script` = 'instance_temple_of_the_jade_serpent' "
+           "WHERE `map` = 960;\n")
+SPELLS_SQL = ("INSERT INTO `spellradius_dbc` VALUES (26, 8, 0, 8);\n"
+              "INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (106105, 'Hydrolance');\n"
+              "UPDATE `spell_dbc` SET `EffectBasePoints_1` = 9 WHERE `ID` = 106105;\n")
 
 
 class Clock:
@@ -44,7 +53,10 @@ class FakeDc:
     (`drain` polls later). Seeds in `crash` kill the world after the launch, seeds in `hang` never end. The fault
     modes take a count of plans per seed: `refuse` ends the plan with no launch (BadRoster), `die` kills the world
     before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed.
-    `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop."""
+    `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop.
+    `.dojo tjs force suns|trial|clear` answers as the TJS observer does (#719): a force still pending refuses the
+    next, the instance a launch makes consumes it (kept as the plan's `forced`), and a new world has none;
+    `force_refuse` refuses every force, `clear_garbled` answers a clear with something else."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -55,9 +67,21 @@ class FakeDc:
         self.late, self.slow_stop = {}, set()
         self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
+        self.force, self.force_refuse, self.clear_garbled = None, False, False
 
     def command(self, text):
         self.sent.append(text)
+        if text.startswith(".dojo tjs force "):
+            word = text.split()[-1]
+            if word == "clear":
+                if self.clear_garbled:
+                    return "There is no such command"
+                self.force = None
+                return "dojo tjs force: cleared"
+            if self.force_refuse or self.force is not None:
+                return "dojo tjs force: refused a force is still pending"
+            self.force = word
+            return f"dojo tjs force: {word}"
         if text.startswith(".dc test plan start "):
             if self.pending:
                 self.pending -= 1
@@ -79,6 +103,7 @@ class FakeDc:
                 self.end(plan, "aborted", 0)
             elif mode is None and not late:
                 self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
+                self.launch(plan)
             return f"Test plan started: {plan} brc total=1 concurrent=1 gear=ilvl{fields['ilvl']} seedBase={seed}"
         if text.startswith(".dc test plan stop "):
             plan = text.split()[-1]
@@ -106,6 +131,7 @@ class FakeDc:
                 p["late"] -= 1
                 if not p["late"]:
                     self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
+                    self.launch(plan)
                 continue
             p["polls"] += 1
             if p["mode"] == "die" or (p["seed"] in self.crash and p["polls"] >= 1):
@@ -115,6 +141,10 @@ class FakeDc:
                 continue
             elif p["seed"] not in self.hang and p["polls"] >= self.slow.get(p["seed"], self.polls):
                 self.finish(plan)
+
+    def launch(self, plan):
+        """The run's instance is made: it takes the pending force, once."""
+        self.plans[plan]["forced"], self.force = self.force, None
 
     def finish(self, plan, stopped=False):
         p = self.plans[plan]
@@ -272,7 +302,8 @@ class SetsTest(unittest.TestCase):
     def start(self, layout, log=print):
         self.calls.append(("start",))
         self.running = True
-        for p in self.dc.plans.values():  # a new world: no plan of the last one is still running
+        self.dc.force = None  # a new world: no force pending, and no plan of the last one is still running
+        for p in self.dc.plans.values():
             p["done"] = p["ended"] = True
         for name in ("Server.log", "Errors.log", "DungeonClear.log"):
             (self.logs / name).write_text("", encoding="utf-8")
@@ -319,6 +350,147 @@ class SetsTest(unittest.TestCase):
 
     def starts(self):
         return [t for t in self.dc.sent if t.startswith(".dc test plan start ")]
+
+    def tjs(self, **kw):
+        """The runner over TJS's two sets and forces, with its four files staged: the two install_cata slugs (the
+        fixture's) and the two layers, positional DBC rows among them."""
+        for slug, sql in (("jade-serpent-960", GEO_SQL), ("jade-serpent-spells", SPELLS_SQL)):
+            (self.root / "data/sql" / f"{slug}.sql").write_text(sql, encoding="utf-8", newline="\n")
+        self.table = dataclasses.replace(self.table, key="tjs", label="TJS", specs=sets.TJS.specs, xp_lines=None,
+                                         variants=sets.TJS.variants, layers=sets.TJS.layers, **kw)
+        return self.table
+
+    def forces_and_starts(self):
+        return [t for t in self.dc.sent if t.startswith((".dojo tjs force ", ".dc test plan start "))]
+
+    def test_tjs_forces_each_seed_s_variant_before_its_plan(self):
+        """D3 (PM 2026-12-23): set A forces the suns in seeds 1-5 and the trial in 6-10, set B alternates from the
+        suns; each force is sent, and answered exactly, before its seed's plan, and its run's instance takes it."""
+        self.tjs()
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        want = []
+        for spec in sets.TJS.specs:
+            for seed in spec.seeds():
+                want += [f".dojo tjs force {sets.TJS.variants(spec, seed)}", spec.command("tjs", seed)]
+        self.assertEqual(self.forces_and_starts(), want)
+        self.assertEqual([p["forced"] for p in self.dc.plans.values()], TJS_WORDS)
+
+    def test_a_force_not_answered_exactly_stops_the_sets_before_its_plan(self):
+        """D3: a refused force, or any other answer (an observer not built in), stops the sets with no plan sent."""
+        for setting in ("force_refuse", "clear_garbled"):
+            with self.subTest(setting=setting):
+                self.setUp()
+                self.tjs()
+                if setting == "force_refuse":
+                    self.dc.force_refuse = True
+                else:
+                    self.dc.command = lambda text, inner=self.dc.command: (
+                        "There is no such command" if text.startswith(".dojo tjs force ") else inner(text))
+                report = self.run_sets()
+                self.assertFalse(report["ok"])
+                self.assertIn("TJS set A seed 1", report["error"])
+                self.assertIn("dojo tjs force: suns", report["error"])
+                self.assertEqual(self.starts(), [])
+
+    def test_a_plan_that_never_launched_clears_its_force_and_logs_it_before_the_seed_runs_again(self):
+        """D3 and Q-D3: a setup fault leaves its force pending in a living world; `.dojo tjs force clear` must answer
+        `cleared`, the clear is logged, and the seed's rerun forces again."""
+        self.tjs()
+        self.dc.refuse = {1: 1}
+        logged = []
+        report = sets.run(self.layout, self.table, log=logged.append)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.forces_and_starts()[:6], [
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1), ".dojo tjs force clear",
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1), ".dojo tjs force suns"])
+        self.assertEqual(sum("force clear" in t for t in self.dc.sent), 1)
+        self.assertTrue(any("TJS set A seed 1: cleared the pending force" in line for line in logged), logged)
+        self.assertEqual(report["faults"], 1)
+
+    def test_a_clear_not_answered_cleared_stops_the_sets(self):
+        self.tjs()
+        self.dc.refuse = {1: 1}
+        self.dc.clear_garbled = True
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertIn("force clear", report["error"])
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_a_world_that_went_down_before_the_launch_needs_no_clear(self):
+        """A new world holds no force: the seed's rerun in it forces again, with no clear sent to either world."""
+        self.tjs()
+        self.dc.die = {1: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertFalse(any("force clear" in t for t in self.dc.sent))
+        self.assertEqual(self.forces_and_starts()[:4], [
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1),
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1)])
+
+    def test_tjs_s_two_sets_build_no_xp_stimuli(self):
+        """D2: with no S5 set and no xp_lines, the judge gets A and B and no `xp` stimuli; G10 is set A's own."""
+        self.tjs()
+        report = self.run_sets()
+        [judged] = self.judged
+        self.assertEqual((len(judged["a"]), len(judged["b"])), (10, 5))
+        self.assertNotIn("xp", judged["stimuli"])
+        self.assertNotIn("xp", report)
+
+    def test_a_set_the_table_does_not_hold_is_refused(self):
+        self.tjs()
+        with self.assertRaises(LayoutError) as caught:
+            sets.run(self.layout, self.table, only=("S5",), log=lambda _: None)
+        self.assertIn("S5", str(caught.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_a_tjs_record_of_another_comp_seed_is_refused(self):
+        """M11 (forward, D): the record must be the seed's run."""
+        self.tjs()
+        self.dc.wrong = {3: 99}
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertIn("compSeed 99", report["error"])
+
+    def test_g1_reads_the_layers_through_its_id_tables_and_the_instance_script_of_their_update(self):
+        """Q-D2 and D8 (PM 2026-12-23): G1's ids come from all four files; the layers are fingerprinted with the slugs,
+        and the dojo world is checked for their rows too."""
+        self.tjs()
+        seen = []
+        with patch.object(sets, "missing_rows", side_effect=lambda layout, sources: seen.append(sources) or {}):
+            report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        [judged] = self.judged
+        self.assertIn(106105, judged["ids"].spells)
+        self.assertIn(1645001, judged["ids"].guids)
+        self.assertIn("instance_temple_of_the_jade_serpent", judged["ids"].scripts)
+        self.assertEqual(set(report["sql"]), {"test-dungeon.sql", "test-dungeon-creatures.sql", "jade-serpent-960.sql",
+                                              "jade-serpent-spells.sql"})
+        self.assertIn(106105, seen[0][("spell_dbc", "ID")])
+        self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["gates"], report["gates"])
+
+    def test_a_missing_layer_file_or_rows_are_refused_before_any_boot(self):
+        """D6: the spell layer (and the map layer) is refused when its file is gone or the dojo world lacks its rows."""
+        self.tjs()
+        with patch.object(sets, "missing_rows", return_value={"spells": 1}):
+            with self.assertRaises(LayoutError) as caught:
+                sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertIn("lacks rows", str(caught.exception))
+        (self.root / "data/sql/jade-serpent-spells.sql").unlink()
+        with self.assertRaises(LayoutError) as caught:
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertIn("jade-serpent-spells", str(caught.exception))
+        self.assertEqual([c for c in self.calls if c[0] == "start"], [])
+
+    def test_a_changed_layer_refuses_a_resume(self):
+        self.tjs()
+        self.live = [None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual(report["paused"], "owner online")
+        (self.root / "data/sql/jade-serpent-960.sql").write_text(GEO_SQL + GEO_SQL, encoding="utf-8")
+        with self.assertRaises(LayoutError) as caught:
+            sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
+        self.assertIn("changed", str(caught.exception))
 
     def test_runs_every_seed_as_its_own_one_run_plan_in_order(self):
         report = self.run_sets()
@@ -1175,6 +1347,78 @@ class TottTableTest(unittest.TestCase):
                 self.assertEqual(got["G1"], "no data")
 
 
+class TjsTableTest(unittest.TestCase):
+    """TJS's sets (jade-serpent-plan.md; task10d design D1, PM 2026-12-23): set A at 86/308 (seeds 1-10, five suns then
+    five trial), set B at 85/264 (seeds 11-15, from the suns, alternating), no S5; the observer's tags; two install_cata
+    slugs and two layers; G1 at the staged rows' counts."""
+
+    def test_tjs_s_table_is_registered_with_its_two_sets(self):
+        t = sets.TABLES["tjs"]
+        self.assertIs(t, sets.TJS)
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
+                         [("A", 86, 308, 1, 10), ("B", 85, 264, 11, 5)])
+        self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.layers, t.stim_kind),
+                         ("tjs", "dungeon-gate", ("dojo_tjs_open", "dojo_tjs_mech"),
+                          ("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures"),
+                          ("jade-serpent-960", "jade-serpent-spells"), "dojo-tjs-stim"))
+        self.assertIsNone(t.xp_lines)
+        self.assertIs(t.cleared, tjs.cleared)
+        self.assertEqual(t.specs[1].command(t.key, 15),
+                         ".dc test plan start tjs total=1 concurrent=1 level=85 ilvl=264 seed=15")
+
+    def test_tjs_forces_the_suns_then_the_trial_in_a_and_alternates_in_b(self):
+        t = sets.TJS
+        self.assertEqual([t.variants(spec, seed) for spec in t.specs for seed in spec.seeds()], TJS_WORDS)
+        self.assertEqual(sum(w == "suns" for w in TJS_WORDS[:10]), tjs.SUNS_RUNS)
+
+    def test_brc_and_tott_still_hold_three_sets_with_s5_s_xp_and_no_forces_or_layers(self):
+        """D2: S5 is optional for TJS only."""
+        for t in (sets.BRC, sets.TOTT):
+            with self.subTest(table=t.key):
+                self.assertEqual([s.name for s in t.specs], ["A", "B", "S5"])
+                self.assertIsNotNone(t.xp_lines)
+                self.assertIsNone(t.variants)
+                self.assertEqual(t.layers, ())
+
+    def test_a_table_s_sets_match_its_xp(self):
+        """Three sets (A, B, S5) with xp_lines, or two (A, B) without: nothing else is a table."""
+        a, b, s5 = sets.BRC.specs
+        for specs, xp in (((a, b), sets.BRC.xp_lines), ((a, b, s5), None), ((a,), None), ((a, s5), None),
+                          ((b, a, s5), sets.BRC.xp_lines)):
+            with self.subTest(specs=[s.name for s in specs], xp=xp is not None):
+                with self.assertRaises(ValueError):
+                    dataclasses.replace(sets.BRC, specs=specs, xp_lines=xp)
+
+    def test_tjs_s_load_counts_are_the_staged_rows(self):
+        """The four files' rows as load_ids reads them: creature_template 46 + gameobject_template 9 entries; creature
+        150 + gameobject 9 guids, 151 numbers (8 are both); spell_dbc 147, all from the spell layer."""
+        self.assertEqual(tjs.LOAD_COUNTS, {"entries": 55, "guids": 151, "spells": 147})
+
+    @staticmethod
+    def ids(entries=55, guids=151, spells=147):
+        return tjs.LoadIds(entries=frozenset(range(56000, 56000 + entries)),
+                           guids=frozenset(range(9601000, 9601000 + guids)),
+                           spells=frozenset(range(106000, 106000 + spells)),
+                           scripts=frozenset({"instance_temple_of_the_jade_serpent"}))
+
+    def test_tjs_s_judge_is_tjs_judge_at_the_pinned_counts_over_every_boot(self):
+        boot = tjs.Boot(lines=(READY,), errors=())
+        hit = tjs.Boot(lines=(READY,), errors=("ERROR: Creature (GUID: 9601003) has a broken model",))
+        got = sets.TJS.judge([], [], {}, (boot, boot), self.ids())
+        self.assertEqual([g.name for g in got],
+                         [g.name for g in tjs.judge([], [], {}, (boot, boot), self.ids(), tjs.LOAD_COUNTS)])
+        self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
+        self.assertEqual({g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot, hit), self.ids())}["G1"],
+                         "fail")
+
+    def test_ids_of_other_sizes_are_no_data_for_tjs_s_g1(self):
+        boot = tjs.Boot(lines=(READY,), errors=())
+        for wrong in (self.ids(entries=46), self.ids(guids=159), self.ids(spells=0)):
+            with self.subTest(sizes=(len(wrong.entries), len(wrong.guids), len(wrong.spells))):
+                got = {g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot,), wrong)}
+                self.assertEqual(got["G1"], "no data")
+
+
 class FakeClient:
     """The dojo's mysql.Client: answers by the first key its query contains, and keeps each query and schema."""
 
@@ -1296,6 +1540,13 @@ class CliTest(unittest.TestCase):
             run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
             rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
+
+    def test_sets_takes_tjs_s_table(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None)
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=done) as run:
+            self.assertEqual(cli.run(self.parse("--dungeon", "tjs", "--only", "B")), 0)
+            run.assert_called_once_with("layout", sets.TJS, only=("B",), resume=None, seeds=None)
 
     def test_unknown_dungeons_and_sets_are_refused_by_the_parser(self):
         for argv in (("--dungeon", "nowhere"), ("--dungeon", "brc", "--only", "C"), ()):
