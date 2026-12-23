@@ -632,6 +632,25 @@ extract_method("${tjs}/TJSMultipliers.cpp" "float TjsForcedTargetMultiplier::Get
 extract_method("${tjs}/TJSStrategy.cpp" "void MopDungeonTjsStrategy::AppendTargetExclusions(" TjsTargetExclusions)
 add_executable(tjs_world_test TjsWorld.cpp)
 target_include_directories(tjs_world_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${tjs}")
+# Patch 0099: the Stonecore's strategy (cata-stonecore). Its pure rules, compiled from STONECORERules.h ...
+set(sc "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/STONECORE")
+add_executable(stonecore_rules_test StonecoreRules.cpp)
+target_include_directories(stonecore_rules_test PRIVATE "${sc}")
+# ... the position multiplier, with where it predicts a stock reach move ends ...
+extract_method("${sc}/STONECOREMultipliers.cpp" "float ScPositionMultiplier::GetValue(Action* action)"
+    ScPositionMultiplier)
+extract_method("${sc}/STONECOREMultipliers.cpp"
+    "bool ReachEnd(PlayerbotAI* botAI, Player* bot, Action* action, StonecoreRules::Point& end)" ScReachEnd)
+add_executable(stonecore_position_multiplier_test StonecorePositionMultiplier.cpp)
+target_include_directories(stonecore_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${sc}")
+# ... and what Elementium Bulwark holds: the core's reflect rule, the multiplier and a cast already under way.
+extract_method("${sc}/STONECORETriggers.cpp" "bool ScReflectable(SpellInfo const* spellInfo)" ScReflectable)
+extract_method("${sc}/STONECORETriggers.cpp" "bool ScUnderBulwark(Unit* unit)" ScUnderBulwark)
+extract_method("${sc}/STONECORETriggers.cpp" "bool ScStopsReflectable(Player* bot, bool stop)" ScStopsReflectable)
+extract_method("${sc}/STONECOREMultipliers.cpp" "float ScBulwarkMultiplier::GetValue(Action* action)"
+    ScBulwarkMultiplier)
+add_executable(stonecore_bulwark_test StonecoreBulwark.cpp)
+target_include_directories(stonecore_bulwark_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${sc}")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -659,3 +678,6 @@ add_test(NAME tjs_position_multiplier_test COMMAND tjs_position_multiplier_test)
 add_test(NAME tjs_wash_away_test COMMAND tjs_wash_away_test)
 add_test(NAME tjs_leave_hazard_test COMMAND tjs_leave_hazard_test)
 add_test(NAME tjs_world_test COMMAND tjs_world_test)
+add_test(NAME stonecore_rules_test COMMAND stonecore_rules_test)
+add_test(NAME stonecore_position_multiplier_test COMMAND stonecore_position_multiplier_test)
+add_test(NAME stonecore_bulwark_test COMMAND stonecore_bulwark_test)
