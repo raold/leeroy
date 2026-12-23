@@ -98,12 +98,14 @@ int main()
     bool withinReach = true;
     for (std::size_t i = 0; i < waits.size(); ++i)
     {
-        withinReach = withinReach && Distance2d(waits[i], SLABHIDE_LANDING) <= MELEE_WAIT_REACH + 0.01f;
+        // Review r1 (M7): the outer ring sits half a yard inside the reach, so a bot that stops a hair short has
+        // arrived.
+        withinReach = withinReach && Distance2d(waits[i], SLABHIDE_LANDING) <= MELEE_WAIT_REACH - 0.49f;
         if (i > 0)
             nearestFirst = nearestFirst && Distance2d(waits[i - 1], SLABHIDE_LANDING) <=
                                                Distance2d(waits[i], SLABHIDE_LANDING) + 0.01f;
     }
-    check(withinReach && nearestFirst && waits.size() >= 17, "R2: wait spots nearest first, all within 5 yd");
+    check(withinReach && nearestFirst && waits.size() >= 17, "R2: wait spots nearest first, all within 4.5 yd");
     check(InWaitReach({1283.0f, 1215.0f, 247.4f}) && !InWaitReach({1286.0f, 1212.31f, 247.4f}),
           "R2: a melee 5 yd or less from the landing spot has arrived");
     Hazards const overLanding{{{SLABHIDE_LANDING, 3.0f, true}}, {}};
@@ -117,11 +119,42 @@ int main()
     check(ShatterHolds(false, true, false) && ShatterHolds(false, false, true), "R3: non-tanks from the shield on");
     check(!ShatterHolds(true, true, false) && ShatterHolds(true, false, true), "R3: the tank only for the cast");
     check(!ShatterHolds(false, false, false) && !ShatterHolds(true, false, false), "R3: nobody after Shatter lands");
-    // The PM's check: a tank at melee range (5 yd) runs 7 yd/s and clears 17 yd within the 3 s cast, a second spare.
-    check((KeepOut(15.0f, SHATTER_FALLBACK, SHATTER_MARGIN) - 5.0f) / 7.0f + 1.0f < 3.0f,
-          "R3: a tank at melee range clears 17 yd within Shatter's cast");
-    // R3 (amended): Ground Slam (78903) hits 4 yd round a point max(4, his combat reach) ahead of him.
+    // Review r1 (M11): Shatter is pending while Spike Shield is up or a Bouncer Spike (42189) lives; #713 despawns the
+    // spikes at Shatter.
+    check(ShatterPending(true, false) && ShatterPending(false, true) && !ShatterPending(false, false),
+          "R3: Shatter is pending while the shield or a spike lives");
+    // The PM's check (review r1, I2), on the real step: a tank in melee range of Ozruk (its 1.5 yd reach, his 1.5 or
+    // 6 yd, 0.75 yd melee distance) has a clear step, and walking straight to it leaves the 15 yd Shatter hits at
+    // 7 yd/s within the 3 s cast, with half a second to react.
     Point const ozruk{1250.0f, 1050.0f, 210.0f};
+    for (float hisReach : {1.5f, 6.0f})
+    {
+        Hazards shatter;
+        if (ShatterHolds(true, false, true))
+            shatter.zones.push_back({ozruk, KeepOut(15.0f, SHATTER_FALLBACK, SHATTER_MARGIN), false});
+        Point const tank = At(ozruk, 200.0f, hisReach + 1.5f + 0.75f);
+        float tankAway = 0.0f;
+        check(AwayFrom(shatter, tank, tankAway), "R3: once the cast starts the tank in melee range is in Shatter");
+        std::vector<Point> const tankSteps = StepSpots(tank, tankAway);
+        int const out = NearestClear(tankSteps, shatter);
+        check(out >= 0, "R3: the tank has a clear step out of Shatter");
+        Point const to = tankSteps[std::size_t(out)];
+        float const length = Distance(tank, to);
+        float leaves = length;
+        for (float walked = 0.0f; walked <= length; walked += 0.05f)
+        {
+            float const part = walked / length;
+            Point const on{tank.x + (to.x - tank.x) * part, tank.y + (to.y - tank.y) * part, tank.z};
+            if (Distance(on, ozruk) > 15.0f)
+            {
+                leaves = walked;
+                break;
+            }
+        }
+        check(Distance(to, ozruk) > 15.0f && leaves / 7.0f + 0.5f < 3.0f,
+              "R3: the tank leaves Shatter's 15 yd within the cast");
+    }
+    // R3 (amended): Ground Slam (78903) hits 4 yd round a point max(4, his combat reach) ahead of him.
     Point const slam = GroundSlamCentre(ozruk, 0.0f, 4.0f, 6.0f);
     check(same(slam.x, 1256.0f) && same(slam.y, 1050.0f), "R3: with a 6 yd reach the slam lands 6 yd ahead");
     Point const shortSlam = GroundSlamCentre(ozruk, HALF_TURN / 2.0f, 4.0f, 2.0f);
@@ -132,6 +165,31 @@ int main()
     check(Clear({{slam, slamKeepOut, false}}, {}, At(ozruk, 90.0f, 4.0f)), "R3: 4 yd to his side is clear");
     check(GroundSlamHolds(false, false) && !GroundSlamHolds(true, false) && GroundSlamHolds(true, true),
           "R3: non-tanks never in it; the tank steps out once the cast starts");
+    // Review r1 (I4): a melee whose stock reach would end in a keep-out goes round instead: spots on its melee circle
+    // round the target, half a yard inside it, from its own bearing outward 15 degrees at a time, both ways.
+    std::vector<Point> const around = AroundSpots(ozruk, 8.25f, 0.0f);
+    check(around.size() == 24, "I4: 24 spots round the target");
+    bool onCircle = true;
+    for (Point const& spot : around)
+        onCircle = onCircle && same(Distance(spot, ozruk), 8.25f - AROUND_INSET);
+    check(onCircle && same(AROUND_INSET, 0.5f), "I4: all half a yard inside the melee circle");
+    check(same(around[0].y, ozruk.y) && around[0].x > ozruk.x, "I4: its own bearing first");
+    check(same(around[1].y - ozruk.y, std::sin(15.0f * DEGREE) * 7.75f) &&
+              same(around[2].y - ozruk.y, -std::sin(15.0f * DEGREE) * 7.75f),
+          "I4: then 15 degrees either way");
+    check(same(around.back().x, ozruk.x - 7.75f), "I4: the far side last");
+    // Ozruk faces 0 with a 6 yd reach; a rogue 12 yd ahead is outside the slam circle, but its reach would end in it.
+    // The first clear spot round him is a flank, and a reach from there ends where it stands.
+    Hazards const slamOnly{{{slam, slamKeepOut, false}}, {}};
+    Point const rogue = At(ozruk, 0.0f, 12.0f);
+    float const meleeRange = 0.75f + 1.5f + 6.0f;
+    check(ClearOf(slamOnly, rogue) && !ClearOf(slamOnly, ReachEnd(rogue, ozruk, meleeRange)),
+          "I4: 12 yd ahead of him a stock reach ends in the slam");
+    std::vector<Point> const round = AroundSpots(ozruk, meleeRange, 0.0f);
+    int const flank = NearestClear(round, slamOnly);
+    check(flank == 5, "I4: the first clear spot is 45 degrees round");
+    check(ClearOf(slamOnly, ReachEnd(round[std::size_t(flank)], ozruk, meleeRange)),
+          "I4: from the flank a reach ends clear, where it stands");
     // R3: under Elementium Bulwark nothing the core can reflect is cast at him. The core's rule (Spell.cpp:741): magic
     // damage class, not an ability, not marked unreflectable or ignoring immunities, not passive, and harmful or a
     // dispel.
@@ -159,6 +217,19 @@ int main()
     check(Reflectable(helpful), "R3: a dispel at him is, even Purge on the Bulwark itself");
     check(!MayCastAtOzruk(true, true) && MayCastAtOzruk(true, false) && MayCastAtOzruk(false, true),
           "R3: only reflectable spells wait, and only under Bulwark");
+    // Review r1 (M1): the core rolls the reflect for every unit an area or a chain reaches, not only the aimed one.
+    check(same(SpellSpread(8.0f, 0, 10.0f), 8.0f) && same(SpellSpread(0.0f, 3, 10.0f), 20.0f) &&
+              same(SpellSpread(0.0f, 1, 10.0f), 0.0f),
+          "M1: an area spreads its radius, a chain its jumps");
+    check(SpreadReaches(8.0f, 9.0f, 1.5f) && !SpreadReaches(8.0f, 10.0f, 1.5f) && !SpreadReaches(0.0f, 0.0f, 1.5f),
+          "M1: it reaches him within its spread and his size");
+    check(same(CHAIN_JUMP, 10.0f), "M1: a magic chain jumps 10 yd (Spell.cpp)");
+    // Review r1 (M6): a cast under way in a keep-out that just came up is stopped: the charge, Ground Slam, Shatter.
+    check(StartsHazard(NPC_CORBORUS_THRASHING_CHARGE, SPELL_CORBORUS_THRASHING_CHARGE) &&
+              StartsHazard(NPC_OZRUK, SPELL_OZRUK_GROUND_SLAM) && StartsHazard(NPC_OZRUK, SPELL_OZRUK_SHATTER),
+          "M6: the charge, Ground Slam and Shatter start a keep-out");
+    check(!StartsHazard(NPC_OZRUK, SPELL_CORBORUS_THRASHING_CHARGE) && !StartsHazard(NPC_OZRUK, SPELL_OZRUK_BULWARK),
+          "M6: from their own caster only");
 
     // R4: a Gravity Well (42499) pulls and hurts within 79332's radius x its scale x 2/3 (CPP's mod), and a yard more.
     check(same(GravityWellReach(10.0f, 1.0f), 6.67f), "R4: a full-size well reaches 6.67 yd");

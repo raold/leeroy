@@ -31,17 +31,37 @@ class MovementAction : public Action {};
 class AttackAction : public MovementAction {};
 class DpsAssistAction : public AttackAction {};
 class FollowAction : public MovementAction {};
+// Review r1 (M12): a reach move's range is the one its constructor gave it, read back with GetDistance().
 class ReachTargetAction : public MovementAction
 {
 public:
+    explicit ReachTargetAction(float range) : distance(range) {}
     virtual std::string const GetTargetName() { return "current target"; }
+    float GetDistance() const { return distance; }
+
+protected:
+    float distance;
 };
-class ReachMeleeAction : public ReachTargetAction {};
-class ReachSpellAction : public ReachTargetAction {};
+class ReachMeleeAction : public ReachTargetAction
+{
+public:
+    ReachMeleeAction() : ReachTargetAction(0.75f) {}
+};
+class ReachSpellAction : public ReachTargetAction
+{
+public:
+    ReachSpellAction() : ReachTargetAction(30.0f) {}
+};
 class ReachPartyMemberToHealAction : public ReachTargetAction
 {
 public:
+    ReachPartyMemberToHealAction() : ReachTargetAction(40.0f) {}
     std::string const GetTargetName() override { return "party member to heal"; }
+};
+class ReachCustomAction : public ReachTargetAction
+{
+public:
+    ReachCustomAction() : ReachTargetAction(12.0f) {}
 };
 class AvoidAoeAction : public MovementAction {};
 class ScMovementAction : public MovementAction {};
@@ -88,19 +108,12 @@ struct PlayerbotAI
 {
     AiObjectContext context;
     AiObjectContext* GetAiObjectContext() { return &context; }
-    float GetRange(std::string const& type) const { return type == "heal" ? 40.0f : type == "spell" ? 30.0f : 0.0f; }
 };
-struct PlayerbotAIConfig
-{
-    float MeleeDistance = 0.75f;
-};
-PlayerbotAIConfig config;
-#define sPlayerbotAIConfig config
 
 // What the strategy's scans say this tick: the live keep-outs, and whether this melee waits under Slabhide.
 StonecoreRules::Hazards live;
 bool waits = false;
-StonecoreRules::Hazards ScLiveHazards(Player*) { return live; }
+StonecoreRules::Hazards ScHazardsNow(Player*) { return live; }
 bool ScWaitsUnderSlabhide(Player*) { return waits; }
 
 #include "ScReachEnd.inc"
@@ -178,6 +191,9 @@ int main()
     check(multiplier.GetValue(&follow) == 1.0f, "R3: a move that is not toward a target still runs");
     bot.x = 40.0f;
     check(multiplier.GetValue(&reachSpell) == 1.0f, "R3: a spell reach ends 34.5 yd out, clear of the ring: it runs");
+    // M12: a reach the strategy does not know by name ends at its own range: 12 yd + both reaches is 16.5 yd, inside.
+    ReachCustomAction reachCustom;
+    check(multiplier.GetValue(&reachCustom) == 0.0f, "M12: any reach ends at the range it was built with");
     Unit healTarget;
     healTarget.x = 60.0f;
     targets["party member to heal"] = &healTarget;
