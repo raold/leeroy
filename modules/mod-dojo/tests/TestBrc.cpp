@@ -1493,6 +1493,23 @@ DOJO_TEST(BrcStaleTagsNeverNameALaterBlow)
     CHECK_EQ(Fields(lines.empty() ? std::string() : lines[0]).at("blow"), std::string("spell:75851"));
 }
 
+// Review P1 on #722: a melee hit with two damage schools runs its hook once per part while its damage is worked out,
+// then deals each part in turn, all in its own ms. The second part, the killing one here, is still the melee blow.
+DOJO_TEST(BrcTwoSchoolMeleeKeepsItsBlowOnTheSecondPart)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.PreHit(P1, K, BlowKind::Melee, 0, 1000);      // the first part's hook
+    run.PreHit(P1, K, BlowKind::Melee, 0, 1000);      // the second's
+    run.Damaged(P1, K, Id::Karsh, 3000, 5000, 1000);  // the first part dealt
+    run.Damaged(P1, K, Id::Karsh, 2500, 2000, 1000);  // the second, which kills
+    std::vector<std::string> const lines = run.MemberDied(P1, Role::Tank, Id::Karsh, 4, 1000);
+    std::map<std::string, std::string> const f = Fields(lines.empty() ? std::string() : lines[0]);
+    CHECK_EQ(f.at("blow"), std::string("melee"));
+    CHECK_EQ(f.at("blow_dmg"), std::string("2500"));
+    CHECK_EQ(f.at("overkill"), std::string("500"));
+}
+
 // Review M2 on #722: harm with no attacker at all (a DoT outliving its caster) is none in taken5, as killer says.
 DOJO_TEST(BrcDeathLineFilesAMissingAttackerAsNone)
 {
