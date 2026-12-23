@@ -291,7 +291,7 @@ class C7Test(unittest.TestCase):
         self.assertEqual(self.c7(), "no data")
 
 
-# -- the sets (A: ten runs at 84; B: five at 82; S5's clear at 83) ------------------------------------------------------
+# -- the sets (A: ten runs at 84; B: five at 82; S5's clear at 83) -----------------------------------------------------
 
 KILL_MS = {"corborus": 150000, "slabhide": 200000, "ozruk": 190000, "azil": 170000}
 CORB = dict(corb_submerges=2, corb_charges=3, corb_charge_hits=0, summons_alive_5s_corborus=0, reentries_corborus=0)
@@ -645,6 +645,60 @@ class IntroOrderTest(unittest.TestCase):
     def test_a_stalled_hook_77_is_named(self):
         gate = judged(a=set_a(replace={5: dict(dc=DC_LINES[:3])}))["C2"]
         self.assertIn("run 6: stall=hook77", gate.detail)
+
+
+class FlagDisagreementTest(unittest.TestCase):
+    """PM 2026-12-23 (#733): a mech flag that disagrees with the run's dojo_sc_intro lines makes that mech line
+    unusable, its run unread and named in every gate that reads it, while C1 and C2 read the event lines themselves.
+    The disagreement only ever makes a verdict stricter: it never turns a fail into no data."""
+
+    MECH_GATES = ("G7", "C3", "C4", "C5", "C9", "C10")
+    EARLY = (intro("slabhide", "sent", 50000, 0), intro("slabhide", "moved", 50400, 2)) + INTROS[:3]
+
+    def unread_in_mech_gates(self, got, run, field):
+        for name in self.MECH_GATES:
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "no data")
+                self.assertIn(f"run {run}", got[name].detail)
+                self.assertIn(field, got[name].detail)
+
+    def test_the_wrong_order_with_the_flag_set_fails_c2(self):
+        got = judged(a=set_a(replace={1: dict(intros=self.EARLY, mech={"intro_order_ok": 1})}))
+        self.assertEqual(got["C2"].verdict, "fail")
+        self.unread_in_mech_gates(got, 2, "intro_order_ok")
+
+    def test_millhouse_gone_set_with_no_move_of_corborus_s_intro_fails_c1(self):
+        """No event line reports Millhouse at 10 s (the flag is that sample, as ruled): the lines' side of C1 is
+        Corborus's intro `moved`. Without it, the flag claiming him gone disagrees, and C1 fails (P5)."""
+        intros = tuple(i for i in INTROS if "intro=corborus step=moved" not in i)
+        got = judged(a=set_a(replace={6: dict(intros=intros, mech={"intro_order_ok": 0, "millhouse_gone_10s": 1})}))
+        self.assertEqual(got["C1"].verdict, "fail")
+        self.unread_in_mech_gates(got, 7, "millhouse_gone_10s")
+
+    def test_the_disagreement_never_turns_a_fail_into_no_data(self):
+        for name, over in (("G7", {"corb_submerges": 0}), ("C1", {"millhouse_gone_10s": 0}),
+                           ("C3", {"walls_closed_ms": 6001}), ("C5", {"summons_alive_5s_azil": 1}),
+                           ("C9", {"azil_evades": 1}), ("C10", {"azil_p3_melee_hits": 0})):
+            with self.subTest(gate=name):
+                runs = set_a(replace={1: dict(intros=self.EARLY, mech={"intro_order_ok": 1} | over)})
+                gate = judged(a=runs)[name]
+                self.assertEqual(gate.verdict, "fail")
+                self.assertIn("run 2", gate.detail)
+
+    def test_a_disagreeing_run_counts_toward_a_known_fail_of_a_ratio_or_a_clear_count(self):
+        wipe = dict(mech={"fol_wipe": 1, "fol_deaths": 5})
+        runs = set_a(replace={0: wipe, 1: dict(intros=self.EARLY, mech={"intro_order_ok": 1, "fol_wipe": 1,
+                                                                         "fol_deaths": 5})})
+        self.assertEqual(verdict_of("C4", a=runs), "fail")
+        runs = set_a(replace={0: dict(skip=("azil",)), 1: dict(intros=self.EARLY, mech={"intro_order_ok": 1},
+                                                               duration=3001)})
+        self.assertEqual(verdict_of("G2", a=runs), "fail")
+
+    def test_the_disagreement_never_makes_a_pass(self):
+        runs = set_a(replace={1: dict(intros=self.EARLY, mech={"intro_order_ok": 1})})
+        got = judged(a=runs)
+        self.assertEqual(got["G2"].verdict, "no data")
+        self.assertEqual(got["C1"].verdict, "no data")
 
 
 class WallsTest(unittest.TestCase):
