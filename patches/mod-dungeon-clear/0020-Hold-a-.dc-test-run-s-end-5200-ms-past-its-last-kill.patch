@@ -1,0 +1,321 @@
+From b0bd58a806bee151d980142771c170ab32dbe851 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:14:14 -0500
+Subject: [PATCH] Hold a .dc test run's end 5200 ms past its last kill for the
+ harness's read
+
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ .../Dungeon/DungeonClear/Util/DcFinalHold.h   |  80 +++++++
+ t/TestFinalHold.cpp                           | 203 ++++++++++++++++++
+ 3 files changed, 284 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+ create mode 100644 t/TestFinalHold.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 58d7757..5a9b038 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -157,6 +157,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestRelevanceLadder.cpp"
+             "${MOD_PATH}/t/TestSettingsRegistry.cpp"
+             "${MOD_PATH}/t/TestTestRunVerdict.cpp"
++            "${MOD_PATH}/t/TestFinalHold.cpp"
+             "${MOD_PATH}/t/TestTestDungeonRegistry.cpp"
+             "${MOD_PATH}/t/TestTestGearTiers.cpp"
+             "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+new file mode 100644
+index 0000000..9dfaaa2
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+@@ -0,0 +1,80 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCFINALHOLD_H
++#define _PLAYERBOT_DCFINALHOLD_H
++
++#include <cstdint>
++#include <vector>
++
++// Pure decision kernel for the all-cleared trigger's run-end holds
++// (DungeonClearAllClearedTrigger::IsActive is the glue). Red: the API only, with
++// the loot hold as it was; the test hold is not built yet.
++namespace DcFinalHold
++{
++    inline constexpr std::uint32_t kTestRunMinHoldMs = 0;
++
++    enum class Line : std::uint8_t
++    {
++        LootHoldBegins,
++        LootDealt,
++        LootTimedOut,
++        TestHoldBegins,
++        LootDealtTestHolds,
++        TestHoldDone,
++    };
++
++    struct State
++    {
++        std::uint32_t lootSinceMs = 0;
++        std::uint32_t clearedSinceMs = 0;
++    };
++
++    struct Step
++    {
++        bool end = false;
++        std::vector<Line> lines;
++        std::uint32_t lootHeldMs = 0;
++        std::uint32_t testHeldMs = 0;
++    };
++
++    inline std::uint32_t Elapsed(std::uint32_t oldMs, std::uint32_t nowMs)
++    {
++        return oldMs > nowMs ? (0xFFFFFFFFu - oldMs) + nowMs : nowMs - oldMs;
++    }
++
++    inline std::uint32_t Stamp(std::uint32_t nowMs) { return nowMs ? nowMs : 1u; }
++
++    inline Step Decide(bool pendingLoot, bool /*testRun*/, std::uint32_t nowMs, std::uint32_t lootWaitMs,
++                       State& state)
++    {
++        Step step;
++        if (!pendingLoot)
++        {
++            if (state.lootSinceMs)
++            {
++                step.lootHeldMs = Elapsed(state.lootSinceMs, nowMs);
++                step.lines.push_back(Line::LootDealt);
++            }
++            step.end = true;
++            return step;
++        }
++        if (!state.lootSinceMs)
++        {
++            state.lootSinceMs = Stamp(nowMs);
++            step.lines.push_back(Line::LootHoldBegins);
++            return step;
++        }
++        if (Elapsed(state.lootSinceMs, nowMs) < lootWaitMs)
++            return step;
++        step.lines.push_back(Line::LootTimedOut);
++        step.end = true;
++        return step;
++    }
++
++    inline bool Holding(std::uint32_t lootSinceMs, std::uint32_t /*clearedSinceMs*/) { return lootSinceMs != 0; }
++}
++
++#endif  // _PLAYERBOT_DCFINALHOLD_H
+diff --git a/t/TestFinalHold.cpp b/t/TestFinalHold.cpp
+new file mode 100644
+index 0000000..bf581a4
+--- /dev/null
++++ b/t/TestFinalHold.cpp
+@@ -0,0 +1,203 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++#include "DcFinalHold.h"
++
++using DcFinalHold::Decide;
++using DcFinalHold::Line;
++using DcFinalHold::State;
++using DcFinalHold::Step;
++
++namespace
++{
++    constexpr std::uint32_t kWait = 60u * 1000u;  // DcLootPolicy::kFinalLootWaitMs
++
++    // The all-cleared trigger's loot hold as it was before dc 0020, line for line
++    // (DungeonClearAllClearedTrigger::IsActive at 0018). The kernel must reproduce it
++    // outside a test run.
++    struct Old
++    {
++        bool end = false;
++        std::vector<Line> lines;
++    };
++
++    std::uint32_t OldDiff(std::uint32_t oldMs, std::uint32_t newMs)  // Timer.h's getMSTimeDiff
++    {
++        return oldMs > newMs ? (0xFFFFFFFFu - oldMs) + newMs : newMs - oldMs;
++    }
++
++    Old OldStep(bool pending, std::uint32_t now, std::uint32_t& since)
++    {
++        Old o;
++        if (!pending)
++        {
++            if (since)
++                o.lines.push_back(Line::LootDealt);
++            o.end = true;
++            return o;
++        }
++        if (!since)
++        {
++            since = now ? now : 1u;
++            o.lines.push_back(Line::LootHoldBegins);
++            return o;
++        }
++        if (OldDiff(since, now) < kWait)
++            return o;
++        o.lines.push_back(Line::LootTimedOut);
++        o.end = true;
++        return o;
++    }
++
++    struct Tick
++    {
++        std::uint32_t now;
++        bool pending;
++    };
++
++    std::vector<Line> Lines(std::vector<Line> lines) { return lines; }
++}
++
++// Outside a `.dc test` run the trigger ends exactly as before: the same result and the
++// same lines on every tick, no test line ever, and the test stamp never set.
++TEST(DcFinalHoldTest, NonTestRunEndsExactlyAsBefore)
++{
++    std::vector<std::vector<Tick>> const runs = {
++        {{1000, false}},                                   // nothing pending: ends at once, silent
++        {{0, true}, {500, true}, {2000, false}},           // a stamp at 0 reads 1; dealt with
++        {{5000, true}, {64999, true}, {65000, true}},      // timed out at exactly the wait
++        {{0xFFFFFF00u, true}, {100, true}, {59744, true}, {59745, true}},  // across the wrap, to the ms
++        {{7000, true}, {7100, false}},
++        {{3000, true}, {3001, true}, {9000, false}},
++    };
++    for (std::size_t r = 0; r < runs.size(); ++r)
++    {
++        std::uint32_t oldSince = 0;
++        State state;
++        bool ended = false;
++        for (Tick const& t : runs[r])
++        {
++            Old const want = OldStep(t.pending, t.now, oldSince);
++            Step const got = Decide(t.pending, false, t.now, kWait, state);
++            EXPECT_EQ(got.end, want.end) << "run " << r << " at " << t.now;
++            EXPECT_EQ(got.lines, want.lines) << "run " << r << " at " << t.now;
++            EXPECT_EQ(state.lootSinceMs, oldSince) << "run " << r << " at " << t.now;
++            EXPECT_EQ(state.clearedSinceMs, 0u) << "run " << r << " at " << t.now;
++            ended = got.end;
++        }
++        EXPECT_TRUE(ended) << "run " << r << " ends on its last tick";
++    }
++}
++
++// The PM's length: a sample 5 s after the last boss's done still finds the instance.
++TEST(DcFinalHoldTest, TheTestHoldIs5200Ms)
++{
++    EXPECT_EQ(DcFinalHold::kTestRunMinHoldMs, 5200u);
++}
++
++// A test run with nothing pending holds 5200 ms from its first all-cleared tick (never
++// before the last boss's death), and says so as it begins and as it ends.
++TEST(DcFinalHoldTest, ATestRunHoldsAtLeast5200MsFromItsFirstClearedTick)
++{
++    State state;
++    Step s = Decide(false, true, 10000, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins}));
++    EXPECT_EQ(state.clearedSinceMs, 10000u);
++    EXPECT_EQ(state.lootSinceMs, 0u);
++    s = Decide(false, true, 15199, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_TRUE(s.lines.empty());
++    s = Decide(false, true, 15200, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldDone}));
++    EXPECT_EQ(s.testHeldMs, 5200u);
++}
++
++// Loot dealt with inside the test hold is said once, and the run waits the hold out.
++TEST(DcFinalHoldTest, LootDealtInsideTheTestHoldWaitsItOut)
++{
++    State state;
++    Step s = Decide(true, true, 0, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    EXPECT_EQ(state.clearedSinceMs, 1u);  // a stamp is never 0, which means unset
++    EXPECT_EQ(state.lootSinceMs, 1u);
++    s = Decide(false, true, 3001, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootDealtTestHolds}));
++    EXPECT_EQ(s.lootHeldMs, 3000u);
++    EXPECT_EQ(state.lootSinceMs, 0u);
++    s = Decide(false, true, 4000, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_TRUE(s.lines.empty());
++    s = Decide(false, true, 5201, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldDone}));
++}
++
++// Loot dealt with after the test hold ran out: the loot hold's own line ends the run.
++TEST(DcFinalHoldTest, LootPastTheTestHoldEndsTheRunOnTheLootLine)
++{
++    State state;
++    Step s = Decide(true, true, 1000, kWait, state);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    s = Decide(true, true, 6200, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_TRUE(s.lines.empty());
++    s = Decide(false, true, 9000, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootDealt}));
++    EXPECT_EQ(s.lootHeldMs, 8000u);
++}
++
++// A corpse nobody loots still ends a test run at the loot wait, as it ends every run.
++TEST(DcFinalHoldTest, ATestRunsLootStillTimesOut)
++{
++    State state;
++    Step s = Decide(true, true, 1000, kWait, state);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    EXPECT_FALSE(Decide(true, true, 60999, kWait, state).end);
++    s = Decide(true, true, 61000, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootTimedOut}));
++}
++
++// The test hold is a minimum whatever the loot wait: a shorter wait can't cut it short.
++TEST(DcFinalHoldTest, AShortLootWaitNeverCutsTheTestHold)
++{
++    State state;
++    Decide(true, true, 1000, 2000, state);
++    EXPECT_FALSE(Decide(true, true, 3000, 2000, state).end);
++    EXPECT_FALSE(Decide(true, true, 6199, 2000, state).end);
++    Step const s = Decide(true, true, 6200, 2000, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootTimedOut}));
++}
++
++// The test hold's clock reads across the getMSTime wrap as the loot hold's does.
++TEST(DcFinalHoldTest, TheTestHoldReadsAcrossTheWrap)
++{
++    State state;
++    Decide(false, true, 0xFFFFF000u, kWait, state);
++    EXPECT_FALSE(Decide(false, true, 1104, kWait, state).end);  // 4095 + 1104 = 5199
++    EXPECT_TRUE(Decide(false, true, 1105, kWait, state).end);   // 4095 + 1105 = 5200
++}
++
++// Advance yields its tick while either hold is on. Outside a test run only the loot
++// stamp is ever set, so it yields exactly when it always did.
++TEST(DcFinalHoldTest, AdvanceYieldsWhileEitherHoldIsOn)
++{
++    EXPECT_FALSE(DcFinalHold::Holding(0, 0));
++    EXPECT_TRUE(DcFinalHold::Holding(5, 0));
++    EXPECT_TRUE(DcFinalHold::Holding(0, 5));
++    EXPECT_TRUE(DcFinalHold::Holding(5, 5));
++}
