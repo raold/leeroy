@@ -50,7 +50,9 @@ inline constexpr uint32_t Zealot = 50284;
 inline constexpr uint32_t EvolvedZealot = 39987;
 inline constexpr uint32_t Warden = 40017;
 inline constexpr uint32_t Chain = 40447;
+inline constexpr uint32_t ChainsChannel = 75441;  // the chain's self-channel, applied as it is summoned
 inline constexpr uint32_t Skullcracker = 75543;
+inline constexpr uint32_t CallForHelp = 82137;
 inline constexpr uint32_t Evolution = 75697;
 inline constexpr uint32_t TwilightEvolution = 75732;
 inline constexpr uint32_t DarkCommand = 75823;
@@ -154,6 +156,152 @@ enum class Plan : uint8_t
 };
 inline constexpr uint8_t PlanBeam = 0;
 inline constexpr uint8_t PlanKarsh = 1;
+// Rom'ogg's, from the dojo's patch 0006: a damage dealer's chain plan (Go: it attacks a chain) and a bot's Skullcracker
+// plan (Go: it runs out of the blow; Stuck: it is in reach and rooted). Round 0 counts them; C5 and the mech never see
+// them.
+inline constexpr uint8_t PlanChain = 2;
+inline constexpr uint8_t PlanSkull = 3;
+
+// The bots' Skullcracker danger zone, 2D from Rom'ogg: playerbots' SKULLCRACKER_SAFE (patch 0092), which
+// test_brc_ids.py keeps equal. The blow itself reaches 12 yd, 3D.
+inline constexpr float BotDangerYards = 16.0f;
+
+// A player's role as playerbots reads it (PlayerbotAI::IsTank, IsHeal), written t, h or d.
+enum class Role : uint8_t
+{
+    Tank,
+    Healer,
+    Dps
+};
+
+// Round 0 (registered 2026-12-22, before its run; review r1's additions before its rebuild): what each Rom'ogg pull
+// did, to choose the first tuning change after the failed gate. The judge reads none of these lines; the mech line keeps
+// its own Rom'ogg counters unchanged.
+//   dojo_brc_chain        one per chain at his pull end, in the order they came, before the romogg line
+//   dojo_brc_romogg       at each of his pull ends: kills, wipes and a pull lost at close, before the mech line
+//   dojo_brc_skull        at each Skullcracker cast begun
+//   dojo_brc_skull_hit    for each player its blow hits, as the blow is worked out
+//   dojo_brc_skull_landed at each Skullcracker that goes off, its blow done
+// Every time is from his engage: Call for Help's cast begun, which his engage starts (clock=cfh), or else the tick that
+// saw the engage (clock=tick, up to a second late).
+struct RomoggLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    bool kill;
+    uint64_t ms;
+    bool clockExact;           // the pull's clock started at Call for Help (cfh), not at the tick (tick)
+    uint32_t helpers;          // the allies Call for Help hit, Rom'ogg left out
+    uint32_t helpersFighting;  // ...of which already fighting as it began
+    uint32_t chains;           // the chains up in the pull (each has its chain line)
+    uint32_t chainsKilled;
+    uint32_t skullBegun;       // Skullcracker casts begun
+    uint32_t skullLanded;      // ...that went off: a cast cut short by a wipe or an evade never lands
+    uint32_t skullHits;
+    uint32_t chainBots;  // damage dealers whose chain plan went Go: alive, rooted, a chain within 40 yd (who hit one is
+                         // the chain lines')
+    uint32_t runBots;    // bots whose Skullcracker plan went Go
+    uint32_t stuckBots;  // bots whose Skullcracker plan went Stuck
+};
+std::string FormatRomogg(RomoggLine const& line);
+
+// How a chain's up time is known: its channel's aura as it is summoned (aura), a sighting by the 1 s scan (scan), or
+// only its first damage or its death (late).
+enum class ChainAnchor : uint8_t
+{
+    Aura,
+    Scan,
+    Late
+};
+
+// A chain ends at its death (killed), else at its channel's end, else at its pull's end.
+enum class ChainEnd : uint8_t
+{
+    Death,
+    Channel,
+    Pull
+};
+
+struct ChainLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint32_t chain;    // its number in the pull, from 1, in the order they came
+    uint64_t upMs;     // from his engage
+    uint64_t endMs;
+    ChainEnd end;
+    ChainAnchor anchor;
+    std::optional<uint32_t> dpsAlive;  // damage dealers alive as it came; none on a late line (written -1)
+    uint32_t dpsHit;                   // ...who damaged it, a pet's damage its owner's
+    bool tankHit;
+    bool healHit;
+    uint64_t dmgDps;  // the damage it took, after mitigation, by role
+    uint64_t dmgTank;
+    uint64_t dmgHealer;
+};
+std::string FormatChain(ChainLine const& line);
+
+struct SkullLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint32_t cast;           // its number in the pull, from 1
+    uint64_t atMs;           // from his engage
+    uint32_t chainsUp;       // chains alive about him
+    uint32_t alive;          // players alive
+    uint32_t inReach;        // ...within the blow's reach (3D, centre to centre, as the core's area check)
+    uint32_t rootedInReach;  // ...of which rooted
+    uint32_t inDanger;       // ...within the bots' 16 yd danger zone (2D, playerbots' SKULLCRACKER_SAFE)
+};
+std::string FormatSkull(SkullLine const& line);
+
+struct SkullHitLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint32_t cast;  // the cast begun last
+    uint64_t player;
+    Role role;
+    double yards;             // from Rom'ogg, 3D
+    bool rooted;
+    std::optional<Plan> plan;  // its last Skullcracker plan, none if it never changed
+    uint32_t rawDamage;       // before armour, block, resilience and absorbs: lethality is the landed line's
+    uint32_t health;          // the health it met, and that player's maximum
+    uint32_t maxHealth;
+};
+std::string FormatSkullHit(SkullHitLine const& line);
+
+// At each Skullcracker that goes off: 75543's cast hook comes after its blow (75428, cast at 75543's launch) is done,
+// so the hits and their deaths are in and positions and roots are as the blow found them. A victim counts with the root
+// and yards of its hit, and as alive when the blow came, even if it killed it.
+struct SkullLandedLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint32_t cast;
+    uint64_t atMs;
+    uint32_t alive;          // alive when the blow came
+    uint32_t inReach;
+    uint32_t rootedInReach;
+    uint32_t freeOut;        // out of reach and not rooted
+    uint32_t rootedOut;      // out of reach, rooted
+    uint32_t hits;
+    uint32_t killed;         // victims dead after it, by role
+    uint32_t killedTank;
+    uint32_t killedHealer;
+    uint32_t killedDps;
+    uint32_t diedInCast;     // players who died while it was cast, none of them its victims
+};
+std::string FormatSkullLanded(SkullLandedLine const& line);
+
+// A player as a Skullcracker finds it when it goes off.
+struct LandedPlayer
+{
+    uint64_t guid;
+    bool alive;
+    double yards;  // from Rom'ogg, 3D
+    bool rooted;
+};
 
 // C5: the most changes between Go and Stuck that one bot's plan of one kind made in any 10 s. A change exactly 10 s
 // before another is outside its window.
@@ -197,10 +345,30 @@ public:
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell);        // a cast that went off
     void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
-    void SkullHit();               // a player hit by The Skullcracker's blow
-    void ChainUp(uint64_t chain);  // a Chains of Woe seen alive
+    // A player hit by The Skullcracker's blow, as the blow is worked out: counted for the mech, and its
+    // dojo_brc_skull_hit line with its role and its last Skullcracker plan.
+    std::vector<std::string> SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
+                                      uint32_t health, uint32_t maxHealth);
+    // A Chains of Woe up: at its channel's aura (exact, applied as it is summoned), else a sighting by the scan. The
+    // first knowledge of a chain stands, so a dead chain is never up again. dpsAlive: damage dealers alive as it came.
+    void ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive = 0, bool exact = false);
+    void ChainChannelEnded(uint64_t chain, uint64_t nowMs);
+    // Damage a player, or its pet (the owner's), did to a chain, after mitigation. A chain first known by its damage,
+    // or its death, is up from then (late).
+    void ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t damage, uint64_t nowMs);
+    // Round 0. Call for Help comes as he engages, before the tick sees the engage, so what it does is kept for the pull
+    // that ends next, and its cast begun starts that pull's clock. A Skullcracker begun gives its dojo_brc_skull line,
+    // one gone off its dojo_brc_skull_landed line.
+    void CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t nowMs);  // allies in reach fighting
+    void CallForHelpHit(std::vector<uint64_t> const& targets);  // the allies it hit, Rom'ogg left out
+    std::vector<std::string> SkullcrackerBegins(uint32_t chainsUpNow, uint32_t alive, uint32_t inReach,
+                                                uint32_t rootedInReach, uint32_t inDanger, uint64_t nowMs);
+    // Every player on the map; reach: the blow's.
+    std::vector<std::string> SkullcrackerLanded(std::vector<LandedPlayer> const& players, double reach, uint64_t nowMs);
     void Evolved(uint64_t zealot);  // an evolved zealot seen, alive or not
-    void Died(Who who, uint64_t nowMs);  // a player's death stops no beam clock: dying is not back
+    // A player's death stops no beam clock (dying is not back); one while a Skullcracker is cast is noted for its
+    // landed line.
+    void Died(Who who, uint64_t nowMs);
     // An aura applied or stacked (stacks: after it), with each aura effect's amount and the spell's stack cap (0 when
     // unknown). A FLAT spell's first stack on a player gives a flat line for each amount not seen before; nothing else
     // gives a line. A zealot's Evolution reaching its cap evolves it (Corla's evolution script turns it into 39987 on
@@ -229,6 +397,12 @@ private:
         uint64_t last;
     };
     void KeepKillPull(Boss boss);
+    std::vector<std::string> RomoggEnded(FightLine const& line, uint64_t nowMs);  // his chain lines, then his line
+    uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
+    uint64_t RomoggMs(uint64_t nowMs) const;  // from the round-0 clock: 0 before it starts
+    struct Chain;
+    Chain& RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor,
+                       std::optional<uint32_t> dpsAlive);  // known, else new
     void StopClock(uint64_t player, uint64_t nowMs);
     void StopClocks(uint64_t nowMs);
 
@@ -240,6 +414,49 @@ private:
     Flicker flicker;
     std::set<uint64_t> chainsUp;    // this Rom'ogg pull's
     std::set<uint64_t> chainsDead;
+    // Round 0: what the Rom'ogg pull that ends next did, kept from his Call for Help to his pull's end.
+    struct Chain
+    {
+        uint32_t number;
+        uint64_t upMs;  // game time, as every time kept here
+        ChainAnchor anchor;
+        std::optional<uint32_t> dpsAlive;
+        std::optional<uint64_t> diedMs;
+        std::optional<uint64_t> channelEndMs;
+        std::set<uint64_t> dpsHitters;
+        bool tankHit = false;
+        bool healHit = false;
+        uint64_t dmgDps = 0;
+        uint64_t dmgTank = 0;
+        uint64_t dmgHealer = 0;
+    };
+    struct Victim
+    {
+        Role role;
+        bool rooted;
+        double yards;
+    };
+    struct RomoggPull
+    {
+        std::optional<uint64_t> clock;  // its engage, game time
+        bool clockExact = false;
+        std::set<uint64_t> fightingNear;
+        std::set<uint64_t> helpers;
+        std::map<uint64_t, Chain> chains;
+        uint32_t skullBegun = 0;
+        uint32_t skullLanded = 0;
+        uint32_t skullHits = 0;
+        bool casting = false;  // a Skullcracker begun, not yet gone off
+        std::map<uint64_t, Victim> victims;  // this cast's
+        std::set<uint64_t> castDeaths;       // players dead while it was cast
+        std::set<uint64_t> chainBots;
+        std::set<uint64_t> runBots;
+        std::set<uint64_t> stuckBots;
+    };
+    RomoggPull romogg;
+    uint32_t romoggPulls = 0;
+    bool romoggOpen = false;
+    std::map<uint64_t, Plan> skullPlans;  // each bot's last Skullcracker plan, as the hook reported its changes
     uint32_t transformations = 0;   // this Obsidius pull's
     uint32_t karshArmour = 0;       // this Karsh pull's
     uint32_t karshStacks = 0;

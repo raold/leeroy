@@ -38,6 +38,23 @@ None of this has run in game. The checklist for the dojo gates (plan Task 10):
 - Rom'ogg: do bots hit the chain and not Rom'ogg while rooted; does anyone stand in The
   Skullcracker; does the held `dps assist` leave a bot idle after the chain dies (it should
   resume at once, since the multiplier only holds while a chain lives).
+- Rom'ogg in the dojo (2026-12-22): every seed of the gate's sets ended at his pull, most of them
+  to The Skullcracker's blow. What the mechanic does, read from the core and mod-leeroy's script:
+  Chains of Woe (2 s cast) teleports every player on the map to him (75437) and raises the chain
+  6 yd in front of him; the chain channels 75441 on itself for 20 s, rooting every player within
+  12 yd each second (82192, 2 s). So while a chain lives, everyone is rooted inside the blow's
+  12 yd, and The Skullcracker (begun about 3 s after the chain, landing about 12 s later) hits
+  whoever is still rooted. The dojo's round-0 lines (`dojo/README.md`) say who hit the chain,
+  when it died and who the blow killed.
+- What counts as a Call for Help join in those lines, and when one lands in another pull: the
+  round-0 block of `dojo/README.md`.
+- The near teleport pauses a bot: its ack (`HandleTeleportAck`) calls
+  `SetNextCheckDelay(urand(1000, 2000))`, so every bot stands idle for 1-2 s after Chains of Woe
+  pulls it in, out of the 12-15 s before the blow lands.
+- Bots stay out of minimal mode here (`AllowActive` is true off the overworld maps and in
+  combat). One race remains, not fixed: with `RandomBotTalk = 1` the chat-packet handler
+  (`SMSG_MESSAGECHAT` in `PlayerbotAI`) calls `AllowActivity()` outside `UpdateAI`, and an
+  evaluation mid-teleport can cache false for up to 5 s. It is not systematic.
 - Corla: how fast Evolution stacks; whether 70 leaves enough margin before 100 (the mind
   control), and whether the zealots evolve during the 15 s a bot waits out the aura. With
   fewer bot damage dealers than zealots (a human in the group), one zealot has no post.

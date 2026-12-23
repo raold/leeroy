@@ -1344,7 +1344,7 @@ parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
 ### Blackrock Caverns gate: the observer
 
 `src/Runtime/DojoBrcObserver.cpp` (training builds with offline acceptance only, so dungeon-clear is in the core;
-it needs playerbots' production patch 0092 and the dojo's 0005, which every dojo checkout of main carries) writes
+it needs playerbots' production patch 0092 and the dojo's 0005 and 0006, which every dojo checkout of main carries) writes
 those lines to `Server.log` under `module.dojo`. It keeps one run (`Dojo::Brc::Run`, in the Lib with native tests) for
 each map 645 instance: its first player entering opens it with a pool line for each pool that has a creature spawn on
 map 645 (spawned count, `max_limit`, the entries spawned; the pools roll in the map's constructor, so an instance made
@@ -1402,6 +1402,59 @@ with a loot recipient; the rested bonus is added after the hook and is not count
 and a tally past the largest count is capped there. At a cap of 81 or less no line is written, and
 `brc.xp_lines(runs, cap)`, which takes the xp lines from a set's runs for the judge's `stimuli["xp"]`, refuses below
 cap 82 with the reason, so G10 reads no data, never a fail.
+
+Round 0 (registered 2026-12-22, after set A's seeds wiped at Rom'ogg on #700's build and before round 0's own run;
+review r1's additions, 2026-12-22, before its rebuild) adds Rom'ogg lines for choosing the first tuning change. No gate
+reads them, the mech line keeps its counters as they were, and Rom'ogg's plan kinds never reach C5's flicker or
+`tank_released`.
+
+Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepare` of 82137, which his engage starts;
+`clock=cfh`), else the tick that saw the engage (`clock=tick`, up to a second late). Before either, a time is 0.
+
+- `dojo_brc_chain`, one per chain at his pull end, in the order they came, before his romogg line:
+  - `up_ms`, with `anchor=aura` when it comes from the chain's own channel (75441, applied to itself as it is
+    summoned), `scan` from the observer's 1 s scan, or `late` when only its first damage or its death showed it;
+  - `end_ms` and `end=death|channel|pull`: its death (then `killed=1`), else its channel's end, else his pull's end;
+  - `dps_alive`, the damage dealers alive as it came (one who dies later still counts), `-1` on a `late` line, which
+    has no such count; and `dps_hit`, how many of them did it any damage (AoE, DoT and pets included); `tank_hit` and
+    `heal_hit`;
+  - `dmg_d`, `dmg_t` and `dmg_h`, the damage it took as it landed (`OnDamage`), by role; a pet's or a charmed unit's
+    damage counts for its owner. Roles are playerbots' (`PlayerbotAI::IsTank`, `IsHeal`; everyone else deals damage).
+- `dojo_brc_romogg`, at each of his pull ends (kills, wipes and a pull lost at close; before the mech line):
+  - `clock`; `helpers`, the allies his Call for Help hit, read from the spell's own targets, and `helpers_fighting`,
+    how many of them were already fighting as it began;
+  - `chains` and `chains_killed` (the chain lines' count and their kills);
+  - `skull_begun`, `skull_landed` (casts that went off: a wipe or an evade cuts one short) and `skull_hits`;
+  - how many bots' chain plan went Go, and how many bots' Skullcracker plan went Go or Stuck (dojo patch 0006's
+    `Chain` and `Skull` kinds, which report each bot's first plan too).
+- `dojo_brc_skull`, at each Skullcracker cast begun: its number in the pull, `at_ms`, the chains alive, the players
+  `alive`, of them `in_reach` of the blow and `rooted_in_reach` (rooted as playerbots' BRC strategy reads it), and
+  `in_danger`, those inside the bots' own danger zone.
+- `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
+  `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
+  `stuck`, or `none` when none was ever heard, which means its trigger never ran or no run was open to take it; a
+  victim is inside the bots' 16 yd zone, so `stay` means its trigger did not run during that cast), `raw_dmg` (before
+  armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met and the player's
+  maximum.
+- `dojo_brc_skull_landed`, at each Skullcracker that goes off (`OnSpellCast` of 75543 comes after its blow, 75428,
+  cast at its launch, is done): the players `alive` when the blow came (a victim counts, even one it killed), of them
+  `in_reach` and `rooted_in_reach`, those out of reach `free_out` or `rooted_out`, `hits`, the victims dead after it
+  (`killed`, and by role `killed_t`, `killed_h`, `killed_d`), and `died_in_cast`, players who died while it was cast,
+  none of them its victims. A victim counts with the root and yards of its hit.
+
+Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
+bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 16 yd 2D (`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py`
+keeps equal to patch 0092's), so `run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`.
+
+What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
+
+- `helpers_fighting` is a snapshot as the cast begins: an ally the core's own assistance pulls in during the 1.5 s cast
+  counts as a Call for Help join. The snapshot searches 18 yd plus both combat reaches; the spell reaches 18 yd, 3D,
+  centre to centre. Only allies it hit count, so the wider search changes nothing.
+- If he evades and engages again before the tick sees the wipe, the second Call for Help lands in the old pull's line
+  and leaves its clock alone.
+- A Call for Help from a pull the boss watch ignored (`DojoDungeon.h`: a pull it never saw engage) lands in the next
+  pull, which also takes the last such cast's clock.
 
 ### Blackrock Caverns gate: the stimuli
 

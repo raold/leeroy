@@ -490,5 +490,73 @@ class SummaryTest(unittest.TestCase):
             self.assertNotIn(word, text)
 
 
+# Round 0's Rom'ogg lines (registered 2026-12-22, before its run): diagnostics the observer writes for choosing the
+# first tuning change. No gate reads them and no span breaks on them.
+def round_zero_cast(pull, cast=1):
+    return [f"dojo_brc_skull instance=1 pull={pull} cast={cast} at_ms=33000 chains_up=1 alive=5 in_reach=4 "
+            "rooted_in_reach=3 in_danger=5",
+            f"dojo_brc_skull_hit instance=1 pull={pull} cast={cast} player=12 role=t yd=3.40 rooted=1 plan=stuck "
+            "raw_dmg=60000 hp=30000 max_hp=45000",
+            f"dojo_brc_skull_landed instance=1 pull={pull} cast={cast} at_ms=45000 alive=5 in_reach=4 rooted_in_reach=3 "
+            "free_out=1 rooted_out=0 hits=4 killed=2 killed_t=1 killed_h=1 killed_d=0 died_in_cast=0"]
+
+
+def round_zero_end(pull, result):
+    return [f"dojo_brc_chain instance=1 pull={pull} chain=1 up_ms=32000 end_ms=40000 killed=1 end=death anchor=aura "
+            "dps_alive=3 dps_hit=2 tank_hit=1 heal_hit=0 dmg_d=1700 dmg_t=300 dmg_h=0",
+            f"dojo_brc_romogg instance=1 pull={pull} result={result} ms=41000 clock=cfh helpers=3 helpers_fighting=1 "
+            "chains=1 chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=4 chain_bots=2 run_bots=1 stuck_bots=2"]
+
+
+ROUND_ZERO = [*round_zero_cast(1), *round_zero_end(1, "wipe")]
+
+
+def with_round_zero(log):
+    """The log as the observer writes it: each Rom'ogg pull's casts inside it, before its fight line, and its chain and
+    romogg lines right after that fight line."""
+    out = []
+    for line in log:
+        if line.startswith("dojo_brc_fight boss=romogg "):
+            fields = dict(word.split("=", 1) for word in line.split()[1:])
+            out += [*round_zero_cast(fields["pull"]), line, *round_zero_end(fields["pull"], fields["result"])]
+        else:
+            out.append(line)
+    return out
+
+
+class RoundZeroLinesTest(unittest.TestCase):
+    def test_no_verdict_changes_with_the_romogg_lines(self):
+        for label, kw in (("passing", {}), ("failing", {"killed": 0, "result": "wipe"})):
+            with self.subTest(sets=label):
+                plain = gates(set_82=[run(**kw) for _ in range(10)], set_80=[run(level=80, **kw) for _ in range(5)])
+                more = gates(set_82=[run(extra=ROUND_ZERO, **kw) for _ in range(10)],
+                             set_80=[run(level=80, extra=ROUND_ZERO, **kw) for _ in range(5)])
+                self.assertEqual(more, plain)
+
+    def test_no_verdict_changes_with_the_romogg_lines_inside_a_failing_set(self):
+        shapes = (("a wipe, then the kill", {"wipes": ("romogg",)}, {"result": "success"}),
+                  ("wiped out at Rom'ogg", {"wipes": ("romogg",), "skip": brc.BOSSES, "mech": False},
+                   {"result": "wipe", "killed": 0}))
+        for label, log_kw, rec_kw in shapes:
+            with self.subTest(shape=label):
+                log = lines(**log_kw)
+                self.assertNotEqual(with_round_zero(log), log)
+                plain = gates(set_82=[run(log=log, **rec_kw) for _ in range(10)],
+                              set_80=[run(level=80, log=log, **rec_kw) for _ in range(5)])
+                more = gates(set_82=[run(log=with_round_zero(log), **rec_kw) for _ in range(10)],
+                             set_80=[run(level=80, log=with_round_zero(log), **rec_kw) for _ in range(5)])
+                self.assertEqual(more, plain)
+                self.assertTrue(any(g.verdict == "fail" for g in plain.values()), label)
+
+    def test_a_span_carries_the_romogg_lines_unbroken(self):
+        from leeroy_dojo.realm import brc_runs
+        log = ["dojo_brc_pool instance=1 pool=900 spawned=1 limit=1 entries=39978", *ROUND_ZERO,
+               mech_line().replace("dojo_brc_mech ", "dojo_brc_mech instance=1 ")]
+        spans = brc_runs.spans(log)
+        self.assertEqual(len(spans), 1)
+        self.assertIsNone(spans[0].broken)
+        self.assertEqual(spans[0].lines, log)
+
+
 if __name__ == "__main__":
     unittest.main()
