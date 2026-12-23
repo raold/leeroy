@@ -292,6 +292,10 @@ struct SkullHitLine
     uint32_t rawDamage;       // before armour, block, resilience and absorbs: lethality is the landed line's
     uint32_t health;          // the health it met, and that player's maximum
     uint32_t maxHealth;
+    // Round 2 (registered 2026-12-23, before its run): for a victim free at the hit, how long before it and how far from
+    // Rom'ogg (3D, as yards) it last lost a root in this pull; none (written -1) if rooted at the hit or never rooted.
+    std::optional<uint64_t> freeMs = std::nullopt;
+    std::optional<double> ydAtFree = std::nullopt;
 };
 std::string FormatSkullHit(SkullHitLine const& line);
 
@@ -370,9 +374,12 @@ public:
     void Cast(uint32_t casterEntry, uint32_t spell);        // a cast that went off
     void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
     // A player hit by The Skullcracker's blow, as the blow is worked out: counted for the mech, and its
-    // dojo_brc_skull_hit line with its role and its last Skullcracker plan.
+    // dojo_brc_skull_hit line with its role, its last Skullcracker plan and, free at the hit, its last root's end.
     std::vector<std::string> SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
-                                      uint32_t health, uint32_t maxHealth);
+                                      uint32_t health, uint32_t maxHealth, uint64_t nowMs);
+    // Round 2: a player lost a root (an aura that roots, removed) in Rom'ogg's open pull, this far from him (3D); the last
+    // one in the pull stands. Outside his pull it is ignored.
+    void RootDropped(uint64_t player, double yards, uint64_t nowMs);
     // A Chains of Woe up: at its channel's aura (exact, applied as it is summoned), else a sighting by the scan. The
     // first knowledge of a chain stands, so a dead chain is never up again. dpsAlive: damage dealers alive as it came.
     void ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive = 0, bool exact = false);
@@ -396,7 +403,9 @@ public:
                                                 uint32_t rootedInReach, uint32_t inDanger, uint64_t nowMs);
     // Every player on the map; reach: the blow's.
     std::vector<std::string> SkullcrackerLanded(std::vector<LandedPlayer> const& players, double reach, uint64_t nowMs);
-    void Evolved(uint64_t zealot);  // an evolved zealot seen, alive or not
+    // An evolved zealot the scan saw, alive or not, and who summoned it: it counts only as Corla's own summon (summoner
+    // her guid, never 0), seen in her encounter. Map 645 keeps evolved zealots on patrol of its own.
+    void Evolved(uint64_t zealot, uint64_t summoner, uint64_t corla);
     // A player's death stops no beam clock (dying is not back); one while a Skullcracker is cast is noted for its
     // landed line.
     void Died(Who who, uint64_t nowMs);
@@ -429,6 +438,7 @@ private:
         uint64_t last;
     };
     void KeepKillPull(Boss boss);
+    void CountEvolved(uint64_t zealot);
     std::vector<std::string> RomoggEnded(FightLine const& line, uint64_t nowMs);  // his chain lines, then his line
     uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
     uint64_t RomoggMs(uint64_t nowMs) const;  // from the round-0 clock: 0 before it starts
@@ -496,6 +506,7 @@ private:
         std::set<uint64_t> chainBots;
         std::set<uint64_t> runBots;
         std::set<uint64_t> stuckBots;
+        std::map<uint64_t, std::pair<uint64_t, double>> freed;  // each player's last root lost: when, yards from him
     };
     RomoggPull romogg;
     uint32_t romoggPulls = 0;
@@ -507,6 +518,7 @@ private:
     uint32_t kicks = 0;             // this Corla pull's
     uint32_t beamHits = 0;
     bool obsidiusEngaged = false;
+    bool corlaFighting = false;  // her pull is open
     std::set<uint64_t> wardensDead;
     std::set<uint64_t> evolved;
     std::set<uint64_t> controlled;

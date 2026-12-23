@@ -166,7 +166,9 @@ std::string FormatSkullHit(SkullHitLine const& line)
            " cast=" + std::to_string(line.cast) + " player=" + std::to_string(line.player) + " role=" + role +
            " yd=" + Rate(line.yards) + " rooted=" + Bit(line.rooted) + " plan=" + plan +
            " raw_dmg=" + std::to_string(line.rawDamage) + " hp=" + std::to_string(line.health) +
-           " max_hp=" + std::to_string(line.maxHealth);
+           " max_hp=" + std::to_string(line.maxHealth) +
+           " free_ms=" + (line.freeMs ? std::to_string(*line.freeMs) : std::string("-1")) +
+           " yd_at_free=" + (line.ydAtFree ? Rate(*line.ydAtFree) : std::string("-1"));
 }
 
 std::string FormatSkullLanded(SkullLandedLine const& line)
@@ -221,6 +223,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                 case Boss::Corla:
                     kicks = 0;
                     beamHits = 0;
+                    corlaFighting = true;
                     break;
                 case Boss::Karsh:
                     karshArmour = 0;
@@ -252,7 +255,10 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         if (event == BossEvent::Kill)
             KeepKillPull(boss);
         if (boss == Boss::Corla)
+        {
             StopClocks(nowMs);
+            corlaFighting = false;
+        }
     }
     if (stallBesideRaz)
         mech.Add(MechId::RazStallNear);
@@ -303,7 +309,7 @@ void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
 }
 
 std::vector<std::string> Run::SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
-                                       uint32_t health, uint32_t maxHealth)
+                                       uint32_t health, uint32_t maxHealth, uint64_t nowMs)
 {
     mech.Add(MechId::SkullHits);
     ++romogg.skullHits;
@@ -311,8 +317,21 @@ std::vector<std::string> Run::SkullHit(uint64_t player, Role role, double yards,
     std::optional<Plan> plan;
     if (auto const known = skullPlans.find(player); known != skullPlans.end())
         plan = known->second;
+    std::optional<uint64_t> freeMs;
+    std::optional<double> ydAtFree;
+    if (auto const free = romogg.freed.find(player); !rooted && free != romogg.freed.end() && nowMs >= free->second.first)
+    {
+        freeMs = nowMs - free->second.first;
+        ydAtFree = free->second.second;
+    }
     return { FormatSkullHit({ instance, CurrentRomoggPull(), romogg.skullBegun, player, role, yards, rooted, plan,
-                              rawDamage, health, maxHealth }) };
+                              rawDamage, health, maxHealth, freeMs, ydAtFree }) };
+}
+
+void Run::RootDropped(uint64_t player, double yards, uint64_t nowMs)
+{
+    if (romoggOpen)
+        romogg.freed[player] = { nowMs, yards };
 }
 
 Run::Chain& Run::RomoggChain(uint64_t chain, uint64_t nowMs, ChainAnchor anchor, std::optional<uint32_t> dpsAlive)
@@ -513,7 +532,13 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
     return out;
 }
 
-void Run::Evolved(uint64_t zealot)
+void Run::Evolved(uint64_t zealot, uint64_t summoner, uint64_t corla)
+{
+    if (corlaFighting && corla != 0 && summoner == corla)
+        CountEvolved(zealot);
+}
+
+void Run::CountEvolved(uint64_t zealot)
 {
     if (evolved.insert(zealot).second)
         mech.Raise(MechId::ZealotsEvolved, static_cast<uint32_t>(evolved.size()));
@@ -565,7 +590,7 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
         else if (who.entry == Id::Zealot)
         {
             if (maxStacks > 0 && stacks >= maxStacks)
-                Evolved(who.guid);
+                CountEvolved(who.guid);  // only Corla's beams feed Evolution: her own summon
             auto [it, fresh] = stretches.try_emplace(who.guid, Stretch{ nowMs, nowMs });
             Stretch& stretch = it->second;
             if (!fresh && (nowMs < stretch.last || nowMs - stretch.last >= StretchGapMs))

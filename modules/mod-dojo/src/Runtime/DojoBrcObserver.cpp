@@ -43,6 +43,7 @@
 #include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TemporarySummon.h"
 #include "UnitScript.h"
 #include "World.h"
 
@@ -339,8 +340,8 @@ void PlayerCast(Spell* spell, Player* player, SpellInfo const* spellInfo)
         run->BurstCast(player->GetGUID().GetRawValue());
 }
 
-// Rom'ogg's chains while he fights, and every zealot near Corla that has evolved (a backstop: the aura hook sees each
-// evolution as it happens).
+// Rom'ogg's chains while he fights, and every evolved zealot near Corla with who summoned it: only her own count (a
+// backstop: the aura hook sees each evolution as it happens).
 void Look(Run& run, InstanceScript* script, uint64 now)
 {
     if (Creature* romogg = script->GetCreature(uint32(Boss::Romogg)); romogg && romogg->IsInCombat())
@@ -350,7 +351,11 @@ void Look(Run& run, InstanceScript* script, uint64 now)
         std::list<Creature*> zealots;
         corla->GetCreatureListWithEntryInGrid(zealots, Id::EvolvedZealot, SearchYards);
         for (Creature* zealot : zealots)
-            run.Evolved(zealot->GetGUID().GetRawValue());
+        {
+            TempSummon const* summon = zealot->ToTempSummon();
+            run.Evolved(zealot->GetGUID().GetRawValue(), summon ? summon->GetSummonerGUID().GetRawValue() : 0,
+                        corla->GetGUID().GetRawValue());
+        }
     }
 }
 
@@ -500,7 +505,7 @@ public:
             Player* player = target->ToPlayer();
             double const yards = attacker ? double(target->GetExactDist(attacker)) : -1.0;  // none: written invalid
             Write(run->SkullHit(player->GetGUID().GetRawValue(), RoleOf(player), yards, Rooted(player), uint32(damage),
-                                target->GetHealth(), target->GetMaxHealth()));
+                                target->GetHealth(), target->GetMaxHealth(), Now()));
         }
     }
     void OnAuraApply(Unit* unit, Aura* aura) override
@@ -532,6 +537,14 @@ public:
             if (!unit->IsPlayer() && unit->GetEntry() == Id::Chain && aura->GetId() == Id::ChainsChannel)
                 // a death's end comes first
                 run->ChainChannelEnded(unit->GetGUID().GetRawValue(), Now(), CauseOf(mode));
+            // Round 2: a player's root ending, and how far from Rom'ogg it stands then (3D, as the blow's yards).
+            if (unit->IsPlayer() && aura->GetSpellInfo()->HasAura(SPELL_AURA_MOD_ROOT))
+            {
+                InstanceScript* script = unit->GetInstanceScript();
+                Creature* romogg = script ? script->GetCreature(uint32(Boss::Romogg)) : nullptr;
+                run->RootDropped(unit->GetGUID().GetRawValue(), romogg ? double(unit->GetExactDist(romogg)) : -1.0,
+                                 Now());
+            }
             run->AuraRemoved(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), mode == AURA_REMOVE_BY_EXPIRE, Now());
         }
     }

@@ -1370,7 +1370,10 @@ casts), and `dark_command_interrupts` and `beam_on_player` (Corla). Every other 
 `skull_casts` counts Rom'ogg's Skullcracker casts that went off, `skull_hits` the hits on players with damage by it or
 the spell it triggers. `zealots_evolved` counts zealots that evolved: each one whose Evolution reaches the spell's
 stack cap (Corla's evolution script turns it into 39987 on that hit), with the second's scan for 39987 near Corla as a
-backstop, so an evolution counts even if Corla's evade despawns the zealot first. Its bar reads "no zealot evolved in
+backstop, so an evolution counts even if Corla's evade despawns the zealot first. The scan counts only Corla's own
+summons (summoner her guid), seen during her encounter: map 645 keeps evolved zealots on patrol of its own, which the
+scan used to count, so every `zealots_evolved` reading before 2026-12-23 is invalid (PM ruling; no Corla kill was ever
+judged on one). Its bar reads "no zealot evolved in
 >= 8/10", not per kill, so it covers the whole run and a wiped pull's evolution counts against the run.
 `mind_controlled` counts each Twilight Evolution on a player (a refresh is the same control).
 `dark_command_interrupts` counts Dark Command (school mask 32, shadow) cancelled while Corla's shadow school is locked
@@ -1450,7 +1453,9 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   `stuck`, or `none` when none was ever heard, which means its trigger never ran or no run was open to take it; a
   victim is inside the bots' 16 yd zone, so `stay` means its trigger did not run during that cast), `raw_dmg` (before
   armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met and the player's
-  maximum.
+  maximum. Round 2 (registered 2026-12-23) adds `free_ms` and `yd_at_free`: for a victim free at the hit, how long
+  before it and how far from Rom'ogg (3D, as the yards) it last lost a root (an aura that roots, removed) in this pull;
+  -1 when it was rooted at the hit or never rooted in the pull.
 - `dojo_brc_skull_landed`, at each Skullcracker that goes off (`OnSpellCast` of 75543 comes after its blow, 75428,
   cast at its launch, is done): the players `alive` when the blow came (a victim counts, even one it killed), of them
   `in_reach` and `rooted_in_reach`, those out of reach `free_out` or `rooted_out`, `hits`, the victims dead after it
