@@ -694,11 +694,12 @@ int main()
     check(ZoneOf(hazards, SPELL_SLABHIDE_STALACTITE_SHADE).ground && !StonecoreRules::ClearOf(hazards, {0.0f, 10.0f, 0.0f}),
           "R2: a shade left up by its trigger still keeps out the floor under it, measured on the ground");
     check(same(ZoneOf(hazards, SPELL_SLABHIDE_STALACTITE_SHADE).keepOut, 3.0f), "R2: 80647's 2 yd and a yard");
-    // Review r2 (M3): its rock lands about 2.4 s into the shade's 6 s; a shade is kept while more than 3.5 s is left.
-    dynamics.front().left = 3500;
-    check(!HasZone(Fresh(&bot), SPELL_SLABHIDE_STALACTITE_SHADE), "M3: a shade with 3.5 s left is let go");
-    dynamics.front().left = 3600;
-    check(HasZone(Fresh(&bot), SPELL_SLABHIDE_STALACTITE_SHADE), "M3: one with more left is kept");
+    // Review r2 (M3), r3 (N5): its rock lands about 2.4 s into the shade's 6 s, later on slow ticks; a shade is kept
+    // while more than 3 s is left.
+    dynamics.front().left = 3000;
+    check(!HasZone(Fresh(&bot), SPELL_SLABHIDE_STALACTITE_SHADE), "N5: a shade with 3 s left is let go");
+    dynamics.front().left = 3100;
+    check(HasZone(Fresh(&bot), SPELL_SLABHIDE_STALACTITE_SHADE), "N5: one with more left is kept");
     // R2: in the air phase a melee waits under her landing spot; a ranged does not.
     check(ScWaitsUnderSlabhide(&bot), "R2: a melee waits in the air phase");
     bot.ranged = true;
@@ -817,6 +818,16 @@ int main()
     check(around.Execute(Event()) && moves == 1 && movedTo.y < -1.0f && WalkClear(Fresh(&bot), from, movedTo),
           "N1: a keep-out on one flank's chord sends the walk round the other flank");
     chordWell->alive = false;
+    // Review r3 (N6): a small well (1.2 yd) on the near flank's reach in, clear of its chord and of both its ends: the
+    // walk goes round the other flank.
+    Creature* radialWell = Spawn(NPC_AZIL_GRAVITY_WELL, 7.14f, 7.14f, 0.0f);
+    radialWell->scale = 0.03f;
+    now += 1000;
+    moves = 0;
+    check(around.Execute(Event()) && moves == 1 && movedTo.y < -1.0f &&
+              WalkClear(Fresh(&bot), movedTo, StonecoreRules::ReachEnd(movedTo, ozrukAt, range)),
+          "N6: a keep-out on one flank's reach in sends the walk round the other flank");
+    radialWell->alive = false;
     running.erase(DATA_SC_AZIL);
     // Within Shatter's 17 yd nothing round him is clear: the melee stays out.
     ozruk->auras.insert(SPELL_OZRUK_SPIKE_SHIELD);
@@ -824,7 +835,7 @@ int main()
     now += 1000;
     moves = 0;
     check(ScReachBlocked(&bot, ozruk) && !around.Execute(Event()) && moves == 0,
-          "I4: with Shatter pending no spot round him is clear, so nobody walks in");
+          "I4: with Spike Shield up no spot round him is clear, so nobody walks in");
     ozruk->auras.clear();
 
     // Review r1 (M10): out of a keep-out with few wall checks; hemmed in, the least bad spot with one.
@@ -857,6 +868,26 @@ int main()
     for (float part = 0.0f; part <= 1.0f; part += 0.05f)
         wide = wide && std::hypot(movedTo.x * part - across->x, movedTo.y * part - across->y) >= 6.0f;
     check(wide && walkChecks == 1, "N1: its walk never enters it, and the path check costs no wall check");
+    // Review r3 (N4): every clear spot's walk crosses a small well (1.2 yd, 2 yd out on each of the step's eight
+    // bearings): the step goes to the nearest clear spot, 7 yd out, not to the least bad one far away.
+    Clear();
+    Creature* crowded = Spawn(NPC_SLABHIDE, 500.0f, 500.0f, 0.0f);
+    instance.data[DATA_SC_SLABHIDE] = crowded->GetGUID();
+    running.insert(DATA_SC_SLABHIDE);
+    running.insert(DATA_SC_AZIL);
+    bot.x = 0.0f;
+    bot.y = 0.0f;
+    Spawn(NPC_SLABHIDE_LAVA_FISSURE, -0.5f, 0.0f, 0.0f);
+    for (int turn = 0; turn < 8; ++turn)
+        Spawn(NPC_AZIL_GRAVITY_WELL, std::cos(turn * 0.7854f) * 2.0f, std::sin(turn * 0.7854f) * 2.0f, 0.0f)->scale =
+            0.03f;
+    now += 1000;
+    moves = 0;
+    walkChecks = 0;
+    logged = 0;
+    check(leave.Execute(Event()) && moves == 1 && same(std::hypot(movedTo.x, movedTo.y), 7.0f) && logged == 0,
+          "N4: with every walk crossing a keep-out, the nearest clear spot, not the least bad");
+    check(walkChecks == 1, "N4: one wall check for it");
     bot.tank = false;
     // Hemmed in: a fissure on every step spot (on Slabhide's map, here the test's).
     Clear();
