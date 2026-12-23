@@ -36,15 +36,16 @@ Stimuli, `dojo_sc_stim name=<stimulus> ...` (STIM) and R11's `dojo_sc_step name=
 result=ok|timeout`: a timed-out step leaves its stimulus's gate no data unless another part of it fails.
 
 Fail closed: a set of the wrong size, a missing or malformed line or an empty population makes a gate "no data", never a
-pass, and a known fail beats no data (R1). Verdicts carry ids and counts only, never a log line's text or a bot's
-name."""
+pass, and a known fail beats no data (R1). A mech line whose flags disagree with its run's intro lines leaves the
+run unread, unless reading the line as written fails a bar: the disagreement only ever makes a verdict stricter (PM,
+#733). Verdicts carry ids and counts only, never a log line's text or a bot's name."""
 
 from __future__ import annotations
 
 import re
 import statistics
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import gates as g
 from .gates import Boot, Gate, LoadIds, Malformed, Run
@@ -347,6 +348,7 @@ class _Parsed:
     reentries: list[dict] = field(default_factory=list)
     m1: list[dict] = field(default_factory=list)
     mask_suspect: bool = False
+    suspect: dict | None = None  # the mech line, set aside only for disagreeing with the intro lines (_stricter)
 
     @classmethod
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
@@ -446,11 +448,19 @@ class _Parsed:
             raise Malformed("dojo_sc_mech: fol_deaths and fol_wipe are na exactly when no follower was engaged")
         if "intro" not in self.bad:
             order = self.order_ok() if self.moved("slabhide") is not None else None
+            disagree = ""
             if mech["intro_order_ok"] != (None if order is None else int(order)):
-                raise Malformed("dojo_sc_mech: intro_order_ok does not match the intro lines")
-            if (mech["millhouse_gone_10s"] is None) != (self.moved("corborus") is None):
-                raise Malformed("dojo_sc_mech: millhouse_gone_10s is na exactly when Corborus's intro never moved")
+                disagree = "dojo_sc_mech: intro_order_ok does not match the intro lines"
+            elif (mech["millhouse_gone_10s"] is None) != (self.moved("corborus") is None):
+                disagree = "dojo_sc_mech: millhouse_gone_10s is na exactly when Corborus's intro never moved"
+            if disagree:
+                self.suspect = mech
+                raise Malformed(disagree)
         self.mech = mech
+
+    def healed(self) -> "_Parsed":
+        """This run with its suspect mech line read as written."""
+        return replace(self, bad={k: v for k, v in self.bad.items() if k != "mech"}, mech=self.suspect, suspect=None)
 
     def _hit(self):
         self.hits = _rows(self.run.lines, HIT_TAG, HIT)
@@ -544,6 +554,20 @@ def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, 
     if not unread_aware:
         return Gate(name, "no data", _named(unread, kinds))
     return g.gate(name, parts_of(read, unread) + [(None, _named(unread, kinds))], fail_first=True)
+
+
+def _stricter(build, runs: list[_Parsed]) -> Gate:
+    """PM 2026-12-23 (#733): a mech line set aside only for disagreeing with its run's intro lines leaves the run
+    unread, unless reading the line as written fails the bar. The disagreement only ever makes a verdict stricter: it
+    never turns a fail into no data, and never makes a pass."""
+    gate = build(runs)
+    suspects = [p for p in runs if p.suspect is not None]
+    if not suspects or gate.verdict == "fail":
+        return gate
+    other = build([p.healed() if p.suspect is not None else p for p in runs])
+    if other.verdict != "fail":
+        return gate
+    return Gate(gate.name, "fail", other.detail + "".join(f"; run {p.number}: {p.bad['mech']}" for p in suspects))
 
 
 def _m(p: _Parsed, key: str):
@@ -873,22 +897,22 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),
-        "G2": g.clears("G2", a, SET_84, CLEARS_84, True), "G3": g.clears("G3", b, SET_82, CLEARS_82, True),
+        "G2": _stricter(lambda r: g.clears("G2", r, SET_84, CLEARS_84, True), a),
+        "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True),
+        "G5": _stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a),
         "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics, True),
-        "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
-        "C1": _millhouse(a), "C2": _intro_order(a), "C2b": stim["C2b"],
-        "C3": _set_gate("C3", a, ("encounter", "mech"), _walls, True),
-        "C4": _followers(a),
-        "C5": _set_gate("C5", a, ("encounter", "mech"), _summons, True),
+        "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"), _mechanics, True), a),
+        "G8": stim["G8"], "G9": stim["G9"], "G10": _stricter(_xp, c), "G11": stim["G11"],
+        "C1": _stricter(_millhouse, a), "C2": _intro_order(a), "C2b": stim["C2b"],
+        "C3": _stricter(lambda r: _set_gate("C3", r, ("encounter", "mech"), _walls, True), a),
+        "C4": _stricter(_followers, a),
+        "C5": _stricter(lambda r: _set_gate("C5", r, ("encounter", "mech"), _summons, True), a),
         "C5b": stim["C5b"], "C6": _flat(a), "C7": stim["C7"], "C8": _loot(a, b, items),
-        "C9": _set_gate("C9", a, ("encounter", "mech"), _azil(lambda p: _m(p, "azil_evades") == 0,
-                                                              "no Azil evade in every kill pull"), True),
-        "C10": _set_gate("C10", a, ("encounter", "mech"), _azil(lambda p: _m(p, "azil_p3_melee_hits") >= 1,
-                                                                "a melee hit on Azil after her landing, every kill"),
-                         True),
+        "C9": _stricter(lambda r: _set_gate("C9", r, ("encounter", "mech"), _azil(
+            lambda p: _m(p, "azil_evades") == 0, "no Azil evade in every kill pull"), True), a),
+        "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _azil(
+            lambda p: _m(p, "azil_p3_melee_hits") >= 1, "a melee hit on Azil after her landing, every kill"), True), a),
         "W": _watch(a, stimuli),
     }
     return [gates[n] for n in ORDER]
