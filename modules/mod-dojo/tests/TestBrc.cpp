@@ -355,7 +355,8 @@ DOJO_TEST(BrcRunWritesAFightLinePerPullAndTheMechLineAtClose)
     run.TankDamage(50, 1000, 1000);   // 5% of the tank's health
     run.TankDamage(100, 2000, 2000);  // 5% more
     std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Done), 0, false, 11000);
-    CHECK_EQ(lines.size(), std::size_t(1));
+    CHECK_EQ(lines.size(), std::size_t(2));
+    CHECK(lines.size() == 2 && lines[1].rfind("dojo_brc_romogg instance=77 pull=1 result=kill ms=10000 ", 0) == 0);
     std::map<std::string, std::string> const fight = Fields(lines.empty() ? std::string() : lines[0]);
     CHECK(!lines.empty() && lines[0].rfind("dojo_brc_fight ", 0) == 0);
     CHECK_EQ(fight.at("boss"), std::string("romogg"));
@@ -444,11 +445,11 @@ DOJO_TEST(BrcRunTakesTheChainFlagsFromRomoggsKillPull)
         Run run(Instance);
         run.Tick(Quiet(), 0, false, 0);
         run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
-        run.ChainUp(C1);  // a chain in a lost pull
+        run.ChainUp(C1, 2000);  // a chain in a lost pull
         run.Tick(With(Boss::Romogg, Fail), 0, false, 40000);
         run.Tick(With(Boss::Romogg, InProgress), 0, false, 50000);
-        run.ChainUp(C2);
-        run.ChainUp(C2);
+        run.ChainUp(C2, 51000);
+        run.ChainUp(C2, 52000);
         run.Died(Creature(C2, Id::Chain), 80000);
         run.Died(Creature(RomoggGuid, Id::Romogg), 90000);
         std::map<std::string, std::string> const mech = Closed(run);
@@ -459,8 +460,8 @@ DOJO_TEST(BrcRunTakesTheChainFlagsFromRomoggsKillPull)
         Run run(Instance);  // a chain still up when he dies
         run.Tick(Quiet(), 0, false, 0);
         run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
-        run.ChainUp(C1);
-        run.ChainUp(C2);
+        run.ChainUp(C1, 2000);
+        run.ChainUp(C2, 2000);
         run.Died(Creature(C1, Id::Chain), 40000);
         run.Died(Creature(RomoggGuid, Id::Romogg), 50000);
         std::map<std::string, std::string> const mech = Closed(run);
@@ -471,7 +472,7 @@ DOJO_TEST(BrcRunTakesTheChainFlagsFromRomoggsKillPull)
         Run run(Instance);  // the only chain came in the lost pull
         run.Tick(Quiet(), 0, false, 0);
         run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
-        run.ChainUp(C1);
+        run.ChainUp(C1, 2000);
         run.Tick(With(Boss::Romogg, Fail), 0, false, 40000);
         run.Tick(With(Boss::Romogg, InProgress), 0, false, 50000);
         run.Died(Creature(RomoggGuid, Id::Romogg), 90000);
@@ -484,7 +485,7 @@ DOJO_TEST(BrcRunTakesTheChainFlagsFromRomoggsKillPull)
         run.Tick(Quiet(), 0, false, 0);
         run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
         run.Died(Creature(C1, Id::Chain), 31000);
-        run.ChainUp(C1);
+        run.ChainUp(C1, 32000);
         run.Died(Creature(RomoggGuid, Id::Romogg), 60000);
         std::map<std::string, std::string> const mech = Closed(run);
         CHECK_EQ(mech.at("chain_up"), std::string("1"));
@@ -499,7 +500,7 @@ DOJO_TEST(BrcRunCountsSkullcrackerCastsAndHits)
     run.Cast(Id::Romogg, Id::Skullcracker);
     run.Cast(Id::Corla, Id::Skullcracker);  // nobody else's
     run.Cast(Id::Romogg, Id::DarkCommand);
-    run.SkullHit();
+    CHECK(!run.SkullHit(P1, 3.0, true, 1, 1, 1).empty());
     std::map<std::string, std::string> const mech = Closed(run);
     CHECK_EQ(mech.at("skull_casts"), std::string("2"));
     CHECK_EQ(mech.at("skull_hits"), std::string("1"));
@@ -891,4 +892,124 @@ DOJO_TEST(BrcRunCapsAnXpTallyAtTheLargestCount)
     run.XpGained(1, 4000000000u);
     std::vector<std::string> const lines = run.Close(0);
     CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=4294967295 needed=1000"));
+}
+
+DOJO_TEST(BrcRomoggLinesFormat)
+{
+    CHECK_EQ(FormatRomogg({ 77, 2, false, 41057, 3, 1, 2, 1, { 8000 }, 2, 5, 3, 1, 2 }),
+             std::string("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 helpers=3 helpers_fighting=1 chains=2 "
+                         "chains_killed=1 chain_kill_ms=8000 skull_begun=2 skull_hits=5 chain_bots=3 run_bots=1 stuck_bots=2"));
+    CHECK_EQ(FormatRomogg({ 77, 1, true, 90000, 0, 0, 2, 2, { 8000, 12500 }, 0, 0, 0, 0, 0 }),
+             std::string("dojo_brc_romogg instance=77 pull=1 result=kill ms=90000 helpers=0 helpers_fighting=0 chains=2 "
+                         "chains_killed=2 chain_kill_ms=8000,12500 skull_begun=0 skull_hits=0 chain_bots=0 run_bots=0 stuck_bots=0"));
+    CHECK_EQ(FormatRomogg({ 77, 1, false, 5, 0, 0, 0, 0, {}, 0, 0, 0, 0, 0 }),
+             std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=5 helpers=0 helpers_fighting=0 chains=0 "
+                         "chains_killed=0 chain_kill_ms= skull_begun=0 skull_hits=0 chain_bots=0 run_bots=0 stuck_bots=0"));
+    CHECK_EQ(FormatSkull({ 77, 1, 2, 68000, 1, 4, 3 }),
+             std::string("dojo_brc_skull instance=77 pull=1 cast=2 at_ms=68000 chains_up=1 in_reach=4 rooted=3"));
+    CHECK_EQ(FormatSkullHit({ 77, 1, 2, 1001, 3.456, true, 40000, 30000, 45000 }),
+             std::string("dojo_brc_skull_hit instance=77 pull=1 cast=2 player=1001 yd=3.46 rooted=1 dmg=40000 hp=30000 max_hp=45000"));
+    CHECK_EQ(FormatSkullHit({ 77, 1, 1, 1002, std::numeric_limits<double>::quiet_NaN(), false, 1, 2, 3 }),
+             std::string("dojo_brc_skull_hit instance=77 pull=1 cast=1 player=1002 yd=invalid rooted=0 dmg=1 hp=2 max_hp=3"));
+}
+
+DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    // His Call for Help goes off as he engages, before the tick sees the engage; Z1 was fighting already.
+    run.CallForHelpBegins({ Z1, P2 });
+    run.CallForHelpHit({ Z1, Z2, K });
+    run.PlanChanged(Bot, PlanChain, Plan::Stay, Plan::Go, 500);
+    CHECK(run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000).empty());
+    run.ChainUp(C1, 31000);
+    run.ChainUp(C1, 32000);  // the first sighting stands
+    run.ChainUp(C2, 66000);
+    std::vector<std::string> lines = run.SkullcrackerBegins(1, 4, 3, 34000);
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_skull instance=77 pull=1 cast=1 at_ms=33000 chains_up=1 in_reach=4 rooted=3" });
+    lines = run.SkullHit(P1, 3.0, true, 40000, 30000, 45000);
+    CHECK(lines == std::vector<std::string>{
+        "dojo_brc_skull_hit instance=77 pull=1 cast=1 player=1001 yd=3.00 rooted=1 dmg=40000 hp=30000 max_hp=45000" });
+    run.Died(Creature(C1, Id::Chain), 39000);
+    run.PlanChanged(Bot, PlanChain, Plan::Go, Plan::Stay, 39500);
+    run.PlanChanged(P1, PlanSkull, Plan::Stay, Plan::Stuck, 34000);
+    run.PlanChanged(P2, PlanSkull, Plan::Stay, Plan::Go, 34000);
+    run.PlanChanged(P2, PlanSkull, Plan::Go, Plan::Stay, 36000);
+    run.PlanChanged(P2, PlanSkull, Plan::Stay, Plan::Go, 69000);  // the same bot twice is one bot
+    lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 42000);
+    CHECK_EQ(lines.size(), std::size_t(2));
+    CHECK(!lines.empty() && lines[0].rfind("dojo_brc_fight boss=romogg pull=1 result=wipe ", 0) == 0);
+    CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
+             std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=41000 helpers=3 helpers_fighting=1 chains=2 "
+                         "chains_killed=1 chain_kill_ms=8000 skull_begun=1 skull_hits=1 chain_bots=1 run_bots=1 stuck_bots=1"));
+
+    // The next pull starts afresh.
+    lines = Pull(run, Boss::Romogg, 50000, 90000, Done);
+    CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
+             std::string("dojo_brc_romogg instance=77 pull=2 result=kill ms=40000 helpers=0 helpers_fighting=0 chains=0 "
+                         "chains_killed=0 chain_kill_ms= skull_begun=0 skull_hits=0 chain_bots=0 run_bots=0 stuck_bots=0"));
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("skull_hits"), std::string("1"));  // the mech's own counters are unchanged
+    CHECK_EQ(mech.at("chain_up"), std::string("0"));
+}
+
+DOJO_TEST(BrcRunWritesTheRomoggLineOfAPullLostAtCloseBeforeTheMechLine)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.ChainUp(C1, 31000);
+    std::vector<std::string> const lines = run.Close(40000);
+    CHECK_EQ(lines.size(), std::size_t(3));
+    CHECK(lines.size() == 3 && lines[0].rfind("dojo_brc_fight boss=romogg pull=1 result=wipe ", 0) == 0);
+    CHECK_EQ(lines.size() == 3 ? lines[1] : std::string(),
+             std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=39000 helpers=0 helpers_fighting=0 chains=1 "
+                         "chains_killed=0 chain_kill_ms= skull_begun=0 skull_hits=0 chain_bots=0 run_bots=0 stuck_bots=0"));
+    CHECK(lines.size() == 3 && lines[2].rfind("dojo_brc_mech instance=77 ", 0) == 0);
+}
+
+DOJO_TEST(BrcRunNumbersEachSkullcrackerAndTheHitsAfterIt)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    std::vector<std::string> lines = run.SkullHit(P1, 20.0, false, 1, 2, 3);  // a hit before any cast: cast 0
+    CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "0");
+    run.SkullcrackerBegins(1, 5, 5, 34000);
+    lines = run.SkullcrackerBegins(0, 2, 0, 69000);
+    CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "2" && Fields(lines[0]).at("at_ms") == "68000");
+    lines = run.SkullHit(P2, 11.5, false, 1, 2, 3);
+    CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "2" && Fields(lines[0]).at("pull") == "1");
+    lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 80000);
+    CHECK(lines.size() > 1 && Fields(lines[1]).at("skull_begun") == "2" && Fields(lines[1]).at("skull_hits") == "2");
+}
+
+DOJO_TEST(BrcRunTimesOnlyTheChainsItSawBeforeTheyDied)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.ChainUp(C2, 66000);
+    run.Died(Creature(C1, Id::Chain), 31000);  // killed before any sighting: killed, untimed
+    run.ChainUp(C1, 32000);                    // a sighting after its death times nothing
+    run.Died(Creature(C2, Id::Chain), 78500);
+    run.Died(Creature(C2, Id::Chain), 79000);  // one death a chain
+    std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 80000);
+    CHECK(lines.size() > 1 && Fields(lines[1]).at("chains") == "2");
+    CHECK(lines.size() > 1 && Fields(lines[1]).at("chains_killed") == "2");
+    CHECK(lines.size() > 1 && Fields(lines[1]).at("chain_kill_ms") == "12500");
+}
+
+DOJO_TEST(BrcRunKeepsRomoggsPlansOutOfTheFlickerAndTheReleasedTanks)
+{
+    Run run(Instance);
+    for (uint64_t at : { 1000, 2000, 3000, 4000 })
+    {
+        run.PlanChanged(Bot, PlanSkull, Plan::Go, Plan::Stuck, at);
+        run.PlanChanged(Bot, PlanSkull, Plan::Stuck, Plan::Go, at + 500);
+        run.PlanChanged(P1, PlanChain, Plan::Go, Plan::Stuck, at);
+    }
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("flicker_max_10s"), std::string("0"));
+    CHECK_EQ(mech.at("tank_released"), std::string("0"));
 }

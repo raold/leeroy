@@ -51,6 +51,7 @@ inline constexpr uint32_t EvolvedZealot = 39987;
 inline constexpr uint32_t Warden = 40017;
 inline constexpr uint32_t Chain = 40447;
 inline constexpr uint32_t Skullcracker = 75543;
+inline constexpr uint32_t CallForHelp = 82137;
 inline constexpr uint32_t Evolution = 75697;
 inline constexpr uint32_t TwilightEvolution = 75732;
 inline constexpr uint32_t DarkCommand = 75823;
@@ -154,6 +155,61 @@ enum class Plan : uint8_t
 };
 inline constexpr uint8_t PlanBeam = 0;
 inline constexpr uint8_t PlanKarsh = 1;
+// Rom'ogg's, from the dojo's patch 0006: a damage dealer's chain plan (Go: it attacks a chain) and a bot's Skullcracker
+// plan (Go: it runs out of the blow; Stuck: it is in reach and rooted). Round 0 counts them; C5 and the mech never see
+// them.
+inline constexpr uint8_t PlanChain = 2;
+inline constexpr uint8_t PlanSkull = 3;
+
+// Round 0 (registered 2026-12-22, before its run): what each Rom'ogg pull did, to choose the first tuning change after
+// the failed gate. The judge reads none of these lines; the mech line keeps its own Rom'ogg counters unchanged.
+//   dojo_brc_romogg    at each of his pull ends: kills, wipes and a pull lost at close, before the mech line
+//   dojo_brc_skull     at each Skullcracker cast begun
+//   dojo_brc_skull_hit for each player its blow hits
+struct RomoggLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    bool kill;
+    uint64_t ms;
+    uint32_t helpers;                   // the allies Call for Help hit, Rom'ogg left out
+    uint32_t helpersFighting;           // ...of which already fighting as it began
+    uint32_t chains;                    // the chains seen alive or dying in the pull
+    uint32_t chainsKilled;
+    std::vector<uint64_t> chainKillMs;  // each chain killed after a sighting: from its first sighting, in death order
+    uint32_t skullBegun;                // Skullcracker casts begun (the mech's skull_casts counts those that went off)
+    uint32_t skullHits;
+    uint32_t chainBots;                 // bots whose chain plan went Go
+    uint32_t runBots;                   // bots whose Skullcracker plan went Go
+    uint32_t stuckBots;                 // bots whose Skullcracker plan went Stuck
+};
+std::string FormatRomogg(RomoggLine const& line);
+
+struct SkullLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint32_t cast;           // its number in the pull, from 1
+    uint64_t atMs;           // from the tick that saw his engage
+    uint32_t chainsUp;       // chains alive about him
+    uint32_t inReach;        // players alive within the blow's reach
+    uint32_t rootedInReach;  // ...of which rooted
+};
+std::string FormatSkull(SkullLine const& line);
+
+struct SkullHitLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint32_t cast;  // the cast begun last
+    uint64_t player;
+    double yards;   // from Rom'ogg
+    bool rooted;
+    uint32_t damage;  // before the hit lands: its damage, the health it met and that player's maximum
+    uint32_t health;
+    uint32_t maxHealth;
+};
+std::string FormatSkullHit(SkullHitLine const& line);
 
 // C5: the most changes between Go and Stuck that one bot's plan of one kind made in any 10 s. A change exactly 10 s
 // before another is outside its window.
@@ -197,8 +253,16 @@ public:
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell);        // a cast that went off
     void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
-    void SkullHit();               // a player hit by The Skullcracker's blow
-    void ChainUp(uint64_t chain);  // a Chains of Woe seen alive
+    // A player hit by The Skullcracker's blow: counted for the mech, and its dojo_brc_skull_hit line.
+    std::vector<std::string> SkullHit(uint64_t player, double yards, bool rooted, uint32_t damage, uint32_t health,
+                                      uint32_t maxHealth);
+    void ChainUp(uint64_t chain, uint64_t nowMs);  // a Chains of Woe seen alive
+    // Round 0. Call for Help comes as he engages, before the tick sees the engage, so what it does is kept for the pull
+    // that ends next. A Skullcracker begun gives its dojo_brc_skull line.
+    void CallForHelpBegins(std::vector<uint64_t> const& fightingNear);  // the allies in its reach already fighting
+    void CallForHelpHit(std::vector<uint64_t> const& targets);          // the allies it hit, Rom'ogg left out
+    std::vector<std::string> SkullcrackerBegins(uint32_t chainsUp, uint32_t inReach, uint32_t rootedInReach,
+                                                uint64_t nowMs);
     void Evolved(uint64_t zealot);  // an evolved zealot seen, alive or not
     void Died(Who who, uint64_t nowMs);  // a player's death stops no beam clock: dying is not back
     // An aura applied or stacked (stacks: after it), with each aura effect's amount and the spell's stack cap (0 when
@@ -229,6 +293,7 @@ private:
         uint64_t last;
     };
     void KeepKillPull(Boss boss);
+    std::string RomoggEnded(FightLine const& line);
     void StopClock(uint64_t player, uint64_t nowMs);
     void StopClocks(uint64_t nowMs);
 
@@ -240,6 +305,24 @@ private:
     Flicker flicker;
     std::set<uint64_t> chainsUp;    // this Rom'ogg pull's
     std::set<uint64_t> chainsDead;
+    // Round 0: what the Rom'ogg pull that ends next did, kept from his Call for Help to his pull's end.
+    struct RomoggPull
+    {
+        std::set<uint64_t> fightingNear;
+        std::set<uint64_t> helpers;
+        std::map<uint64_t, uint64_t> chainSeen;  // its first sighting
+        std::set<uint64_t> chainsDead;
+        std::vector<uint64_t> chainKillMs;
+        uint32_t skullBegun = 0;
+        uint32_t skullHits = 0;
+        std::set<uint64_t> chainBots;
+        std::set<uint64_t> runBots;
+        std::set<uint64_t> stuckBots;
+    };
+    RomoggPull romogg;
+    uint32_t romoggPulls = 0;
+    bool romoggOpen = false;
+    uint64_t romoggStart = 0;
     uint32_t transformations = 0;   // this Obsidius pull's
     uint32_t karshArmour = 0;       // this Karsh pull's
     uint32_t karshStacks = 0;

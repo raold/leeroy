@@ -85,6 +85,12 @@ std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed)
            " needed=" + std::to_string(needed);
 }
 
+std::string FormatRomogg(RomoggLine const& /*line*/) { return {}; }
+
+std::string FormatSkull(SkullLine const& /*line*/) { return {}; }
+
+std::string FormatSkullHit(SkullHitLine const& /*line*/) { return {}; }
+
 void Flicker::Note(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs)
 {
     if (!GoStuck(from, to))
@@ -195,9 +201,26 @@ void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
         ++kicks;
 }
 
-void Run::SkullHit() { mech.Add(MechId::SkullHits); }
+std::vector<std::string> Run::SkullHit(uint64_t /*player*/, double /*yards*/, bool /*rooted*/, uint32_t /*damage*/,
+                                       uint32_t /*health*/, uint32_t /*maxHealth*/)
+{
+    mech.Add(MechId::SkullHits);
+    return {};
+}
 
-void Run::ChainUp(uint64_t chain) { chainsUp.insert(chain); }
+void Run::ChainUp(uint64_t chain, uint64_t /*nowMs*/) { chainsUp.insert(chain); }
+
+void Run::CallForHelpBegins(std::vector<uint64_t> const& /*fightingNear*/) { }
+
+void Run::CallForHelpHit(std::vector<uint64_t> const& /*targets*/) { }
+
+std::vector<std::string> Run::SkullcrackerBegins(uint32_t /*chainsUp*/, uint32_t /*inReach*/, uint32_t /*rootedInReach*/,
+                                                 uint64_t /*nowMs*/)
+{
+    return {};
+}
+
+std::string Run::RomoggEnded(FightLine const& /*line*/) { return {}; }
 
 void Run::Evolved(uint64_t zealot)
 {

@@ -29,6 +29,7 @@ SOURCES = {
     "Warden": ("BlackrockCaverns.h", "NPC_TWILIGHT_ELEMENT_WARDEN"),
     "Chain": ("0092", "NPC_CHAINS_OF_WOE"),
     "Skullcracker": ("Romogg.cpp", "SPELL_THE_SKULLCRACKER"),
+    "CallForHelp": ("Romogg.cpp", "SPELL_CALL_FOR_HELP"),
     "Evolution": ("Corla.cpp", "SPELL_EVOLUTION_STACKS"),
     "TwilightEvolution": ("Corla.cpp", "SPELL_TWILIGHT_EVOLUTION"),
     "DarkCommand": ("Corla.cpp", "SPELL_DARK_COMMAND"),
