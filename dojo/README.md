@@ -1319,7 +1319,10 @@ size, a run missing or duplicating a line it must carry, a malformed field (a fr
 where a count belongs, `nan`, a key twice on a line) or a bar over an empty population
 reads `no data`, never a pass. Ratio bars count over the registered ten runs, so a run
 that never reached the boss counts against them, and every stimulus line is judged and must
-name its own stimulus (the xp stimulus runs at level 81). G1 reads the boot log, which must
+name its own stimulus (the xp stimulus runs at level 81). A known reporting asymmetry (PM ruling 2026-12-23, no change): C2
+("5 stacks of 75846" in >= 8/10) counts a run that never reached Karsh as a failure, the stricter reading of a ratio
+bar, while C1 reads cleared runs only and C3 reads a run without an Obsidius engage as no data. Round 1's C2 `fail 0/10` was all unreached
+runs; C2 has to pass anyway. G1 reads the boot log, which must
 reach `WORLD: World Initialized`, and its error and warning lines. A run whose beams never
 sent anyone away at 70 stacks leaves C4 without data. A
 crashed run without a record counts as a failed run. The flat-amount check (C6) is
@@ -1344,7 +1347,8 @@ parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
 ### Blackrock Caverns gate: the observer
 
 `src/Runtime/DojoBrcObserver.cpp` (training builds with offline acceptance only, so dungeon-clear is in the core;
-it needs playerbots' production patch 0092 and the dojo's 0005 and 0006, which every dojo checkout of main carries) writes
+it needs playerbots' production patches 0092 and 0100 and the dojo's 0005, 0006 and 0007, which every dojo checkout of
+main carries) writes
 those lines to `Server.log` under `module.dojo`. It keeps one run (`Dojo::Brc::Run`, in the Lib with native tests) for
 each map 645 instance: its first player entering opens it with a pool line for each pool that has a creature spawn on
 map 645 (spawned count, `max_limit`, the entries spawned; the pools roll in the map's constructor, so an instance made
@@ -1370,7 +1374,10 @@ casts), and `dark_command_interrupts` and `beam_on_player` (Corla). Every other 
 `skull_casts` counts Rom'ogg's Skullcracker casts that went off, `skull_hits` the hits on players with damage by it or
 the spell it triggers. `zealots_evolved` counts zealots that evolved: each one whose Evolution reaches the spell's
 stack cap (Corla's evolution script turns it into 39987 on that hit), with the second's scan for 39987 near Corla as a
-backstop, so an evolution counts even if Corla's evade despawns the zealot first. Its bar reads "no zealot evolved in
+backstop, so an evolution counts even if Corla's evade despawns the zealot first. The scan counts only Corla's own
+summons (summoner her guid), seen during her encounter: map 645 keeps evolved zealots on patrol of its own, which the
+scan used to count, so every `zealots_evolved` reading before 2026-12-23 is invalid (PM ruling; no Corla kill was ever
+judged on one). Its bar reads "no zealot evolved in
 >= 8/10", not per kill, so it covers the whole run and a wiped pull's evolution counts against the run.
 `mind_controlled` counts each Twilight Evolution on a player (a refresh is the same control).
 `dark_command_interrupts` counts Dark Command (school mask 32, shadow) cancelled while Corla's shadow school is locked
@@ -1441,25 +1448,81 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `chains` and `chains_killed` (the chain lines' count and their kills);
   - `skull_begun`, `skull_landed` (casts that went off: a wipe or an evade cuts one short) and `skull_hits`;
   - how many bots' chain plan went Go, and how many bots' Skullcracker plan went Go or Stuck (dojo patch 0006's
-    `Chain` and `Skull` kinds, which report each bot's first plan too).
+    `Chain` and `Skull` kinds, which report each bot's first plan too). Since round 2 a NoPath or Unsearched plan
+    (below) counts among `run_bots`.
 - `dojo_brc_skull`, at each Skullcracker cast begun: its number in the pull, `at_ms`, the chains alive, the players
   `alive`, of them `in_reach` of the blow and `rooted_in_reach` (rooted as playerbots' BRC strategy reads it), and
   `in_danger`, those inside the bots' own danger zone.
 - `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
   `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
-  `stuck`, or `none` when none was ever heard, which means its trigger never ran or no run was open to take it; a
-  victim is inside the bots' 16 yd zone, so `stay` means its trigger did not run during that cast), `raw_dmg` (before
-  armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met and the player's
-  maximum.
+  `stuck`, `no_path`, `unsearched`, or `none` when none was ever heard, which means its trigger never ran or no run was
+  open to take it; a victim is inside the bots' 17 yd zone, so `stay` means its trigger did not run during that cast).
+  Round 2 (the dojo's patch 0007 on playerbots 0100): `no_path`, the bot was free to run but its escape search found no
+  checked way out; `unsearched`, it was free to run but never searched in the cast (it came into reach later, with no
+  root dropping); in both the old step-out ran. A bot within a yard of its escape spot reads `go`. Round 2's go-hits
+  are hits with `plan` `go`, `no_path` or `unsearched`, every free bot that ran, as `go` alone was before 0100;
+  `no_path` and `unsearched` are reported on their own as well (registered reading, dated 2026-12-23, before its runs).
+  `raw_dmg` (before armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met
+  and the player's maximum. Round 2 (registered 2026-12-23) adds `free_ms` and `yd_at_free`: for a victim free at the
+  hit, how long before it and how far from Rom'ogg (3D, as the yards) it last lost a root (an aura that roots, removed)
+  in this pull, never one its death removed; -1 when it was rooted at the hit or never rooted in the pull.
 - `dojo_brc_skull_landed`, at each Skullcracker that goes off (`OnSpellCast` of 75543 comes after its blow, 75428,
   cast at its launch, is done): the players `alive` when the blow came (a victim counts, even one it killed), of them
   `in_reach` and `rooted_in_reach`, those out of reach `free_out` or `rooted_out`, `hits`, the victims dead after it
   (`killed`, and by role `killed_t`, `killed_h`, `killed_d`), and `died_in_cast`, players who died while it was cast,
   none of them its victims. A victim counts with the root and yards of its hit.
+- `dojo_brc_death` (round 2, PM ruling 2026-12-23), at each member death in a run, any boss or none:
+  - the boss pull open (`pull`, `boss`, `at_ms` from its engage as the tick saw it; `0`, `none`, `-1` without one; of
+    two pulls open at once, the one engaged last), the member's guid (`player`) and `role`;
+  - `killer`: the killer the core passed to the death, filed under a creature's entry or its owner's (a pet, totem or
+    guardian), `player` for a player (a charmed member included), `env` for the victim itself (lava, a fall, its own
+    spell's backlash), `none` for no killer;
+  - `blow`: the last hit that landed, its kind from the hook that came before its damage for the same attacker in the
+    same game-time ms (`melee`, `spell:<id>`, `dot:<id>`), `none` when no such hook came; `blow_dmg` and `overkill`
+    (that hit past the health it met). The game-time ms is set once per world tick, so a hook and its own damage share
+    it, and a tag left by a swing that missed (the melee hook runs before the roll) or a hit fully absorbed is never
+    taken by a later tick's hit. A tag lasts its whole ms, so both parts of a two-school melee hit are `melee`. The
+    core runs the periodic damage hook for heal ticks too, so each heal drops its pair's tag
+    as it lands (`OnHeal`, on every heal path, a full overheal included): a member's own HoT never becomes the blow of
+    the lava or fall that follows;
+  - `taken5`: the damage landed in the 5 s before the death by source (`<filed>/<blow kind>`, filed as `killer` is,
+    `none` for harm with no attacker at all, such as a DoT outliving its caster), the top 4 first, then `other`;
+    `heal5`, the effective healing taken in those 5 s; `alive`, the other members alive.
+  - It replaces the run record's `deaths[].opponent` for attribution: that is dungeon-clear's engagement latch, not the
+    killer. Ids and counts only.
+- The later bosses' counters (round 2, PM ruling 2026-12-23), diagnostic only: no gate reads them. Each counts in its own
+  boss's open pull only (two bosses' pulls open at once each keep their own) and gives that pull's line as it ends (or
+  at the close, for a pull still open), after its fight line, with `instance` and `pull`:
+  - `dojo_brc_beauty`: `splash_hits`, Magma Blast (76070, what each Magma Spit missile triggers, cast by the Spit's
+    target) on a member other than that target; `roar_fears` and `roar_fears_t`, Terrifying Roar (76028) on members
+    and on the tank; `charge_t`, `charge_h`, `charge_d`, Berserker Charge (76030) hits by role; `breath_tank_raw`, the
+    pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs.
+  - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, hits with damage worked out on a shadow (40817) by a
+    member or its pet, by the member's role, one per attacker (a pet its own), shadow and game-time ms (a player's
+    swing works out two damage parts). They are counted before the shadows' absorb (76164 takes all damage, so none
+    lands) and, for melee, before the roll, so misses, dodges and parries count. That bounds the procs that can turn a
+    shadow (Twitchy, 76167, turns it on its last attacker), but it is not a strict upper bound on them: several hits by
+    one attacker on one shadow in one tick (two DoTs ticking together, a swing and an instant strike, an extra-attack
+    burst) count once. A repeat proc in the same tick names the same attacker, so no turn is missed; `veil_max_t`,
+    `veil_max_h`, `veil_max_d`, the most Crepuscular Veil (76189, healing taken down) stacks on a member, by role;
+    `shadow_melee`, the shadows' landed hits on members, counted as Veil applications and stacks (76190 procs one on
+    each); `shadows_engage`, `shadows_t1`, `shadows_t2`, each shadow's victim (in guid order: `t`, `h`, `d`, `-` for
+    none or not a member) at the first second one has a victim, and at the first second 6 s or more after each
+    Transformation; `none` when not read, or read with no live shadow in reach.
+  - `dojo_brc_karsh`: `heatwave_hits` and `heatwave_nontank`, Heat Wave (75851) hits on members and on those not the
+    tank; `reheat_stacks`, the Superheated (75846) stack each reheat reached, a reheat ending when no stack comes for 2
+    s (`none` without one).
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
-bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 16 yd 2D (`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py`
-keeps equal to patch 0092's), so `run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`.
+bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in rounds 0 and 1;
+`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so
+`run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`. Round 2's `in_danger`, `run_bots` and
+`stuck_bots` count bots out to 17 yd where round 1's counted to 16 (PM ruling 2026-12-23, registered before its runs).
+Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
+`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`. Its `ms=` is read before any live
+release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's total (the lines
+sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in first (a release
+check, not a gate bar).
 
 What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
 
@@ -1876,6 +1939,17 @@ runner holds the realm between runs:
   reaches `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl), or the sets stop.
   A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan stop`). No plan starts
   before the last one's END line (up to 300 s after its record).
+- **RA, one session at a time.**
+  - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
+    runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
+  - `world.running` asks the worldserver's PID first, and probes the RA port only when no live PID answers. A probe
+    made while a session is held waits in the backlog, about 1.3 s each.
+  - On 2026-12-23 a 1059 s run's queued probes timed out the next seed's connection.
+  - A timeout (the run's error or its stop's) after probes this process made to a listening RA port, while it held
+    a session and no live PID answered (a missing or stale PID record), is reported as `RA backlog: ...` with their
+    count (`world.RaHeld`). It is never retried. It is a narrow tripwire: the runner itself holds no session across
+    `running()`, and probes from another process (a watcher, another checkout's `world-status`) are not counted, so
+    a backlog they make still reads as a plain timeout.
 - **A setup fault is never a run.** A plan that ends with no launch (a refused comp, a stall, no driver), a world that
   goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. The fault is kept in
   `state.json`, and the seed runs again, on a new boot if the world went down. Two faults in a row stop the sets with

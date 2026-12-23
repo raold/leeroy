@@ -38,7 +38,7 @@ enum BlackrockCavernsIds : uint32
 float const BOSS_RANGE = 100.0f;
 float const CHAIN_RANGE = 40.0f;
 float const CHAIN_NEAR_ROMOGG = 60.0f;
-float const SKULLCRACKER_SAFE = 16.0f;
+float const SKULLCRACKER_SAFE = BrcRules::SKULLCRACKER_SAFE;  // 0100: 17 yd, one zone with the escape
 
 enum CurrentSpellTypes
 {
@@ -383,6 +383,8 @@ int main()
     dps.rooted = false;
     dps.ranged = true;
     check(!BrcChainToKill(&dps), "a free ranged one inside 16 yd runs too");
+    dps.x = 16.5f;
+    check(!BrcChainToKill(&dps), "0100: so does one at 16.5 yd, inside The Skullcracker's 17 yd zone");
     dps.x = 20.0f;
     check(BrcChainToKill(&dps) == &chain, "a free ranged one already clear of the blast keeps shooting");
     dps.ranged = false;
