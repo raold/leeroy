@@ -226,6 +226,8 @@ class OneSessionRa:
         self.thread = None
 
     def listen(self):
+        if self.thread is not None:  # review M5 on #721: close() ends the socket for good
+            raise RuntimeError("OneSessionRa serves one boot: make another for the next")
         self.sock.listen(128)
         self.sock.settimeout(0.05)
         self.thread = threading.Thread(target=self._serve, daemon=True)
@@ -297,6 +299,9 @@ class SetsTest(unittest.TestCase):
         self.pool = {c: 3 for c in sets.CLASSES}
         self.clock = Clock()
         self.ra_open, self.ra_held_at_sleep = 0, []  # RA sessions open now; how many were open at each poll
+        # RaHeld is process-wide (review M6 on #721): each test starts with no session held and no probe counted.
+        sets.world.RaHeld.sessions = sets.world.RaHeld.probes = 0
+        self.addCleanup(setattr, sets.world.RaHeld, "probes", 0)
         self.clock.on_sleep = lambda: (self.ra_held_at_sleep.append(self.ra_open), self.dc.tick())
         patches = dict(
             running=patch.object(sets.world, "running", side_effect=lambda _: self.running),
@@ -951,6 +956,17 @@ class SetsTest(unittest.TestCase):
             report = self.run_sets()
         self.assertIn("did not exit", report["shutdown_error"])
         self.assertIn(("logs", "s1"), self.calls)
+
+    def test_a_shutdown_timeout_after_probes_behind_a_held_session_is_named_ra_backlog(self):
+        """Review M2 on #721: the stop's own RA timing out is named as the run's error is."""
+        def stop(layout, log=print):
+            self.calls.append(("stop",))
+            sets.world.RaHeld.probes = 4
+            raise TimeoutError("timed out")
+        with patch.object(sets.world, "stop", side_effect=stop):
+            report = self.run_sets()
+        self.assertEqual(report["shutdown_error"],
+                         "TimeoutError: RA backlog: timed out (4 RA-port probes queued behind a held RA session)")
 
     def test_a_run_whose_world_did_not_stop_is_never_a_pass(self):
         """Codex P2 on #692: the gates are still judged, but the run is not ok while its world may still be running."""
