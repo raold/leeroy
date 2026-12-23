@@ -1671,7 +1671,9 @@ mech line on the last player leaving (out of the world counts as gone) or the ma
 back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
 run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's: `runs.spans` cuts either dungeon's spans by its
 (open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below, under ToT's table
-`sets.TOTT`).
+`sets.TOTT`). An instance whose spans are each whole (the party left the map and came back: a full-party release, a
+recall) is named `split: the party left the map and came back (N spans)` (`runs.SPLIT`, every dungeon) and, as any
+record without its one span, gets no lines.
 
 Each second, on the instance's own map update, it reads the four encounter states and a sample: the event progress
 (instance data 4), doors 1 and 4, Erunak's health and whether he has turned friendly, Neptulon's health, whether Ozumat
@@ -1896,15 +1898,37 @@ from the production one: check which step failed before rebasing anything.
 
 ### The dungeon gates' sets
 
-`realm --layout <layout> sets --dungeon brc|tott` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245, seeds
-1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
+`realm --layout <layout> sets --dungeon brc|tott|tjs` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
+seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
-`sets.TOTT`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its stimuli report's
-kind, its xp lines, its judge and its clear rule. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+`sets.TOTT`, `sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers,
+its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp
+lines, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
 are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
+
+Temple of the Jade Serpent's table (`sets.TJS`, PM 2026-12-23) holds two sets and no S5: A (10 runs at level 86, ilvl
+308, seeds 1-10) and B (5 at level 85, ilvl 264, seeds 11-15). G10 reads set A's own `dojo_tjs_xp` lines, and the
+report's `xp` says so; `--only S5` and `--seeds S5=N` are refused. Its spans run from `dojo_tjs_open` to
+`dojo_tjs_mech`, its slugs are `temple-of-the-jade-serpent` and `temple-of-the-jade-serpent-creatures`, its stimuli
+come from a `realm tjs-stim` report (`dojo-tjs-stim`), its judge is `tjs.judge` at `tjs.LOAD_COUNTS` (G1 is no data
+when the ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
+
+- **Forces.** Before each plan the runner names the Lorewalker's story, `.dojo tjs force suns|trial` (set A: the suns
+  in seeds 1-5, the trial in 6-10; set B: suns, trial, suns, trial, suns), and requires the observer's exact answer.
+  A refusal (`force_pending`, `bad_force`), the other variant or any other answer stops the sets before the plan, with
+  the answer's code in the report (never the console's text); fix the cause and `--resume`. After a setup fault in a
+  world still up, `.dojo tjs force clear` must answer `cleared` or the sets stop; the clear is logged and kept on the
+  fault in `state.json` (`force: cleared`, or `world down` when the world went down, since a new world holds no
+  force). `state.json` keeps each seed's planned variant too.
+- **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
+  own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
+  UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
+  ids, and the map layer's rows by themselves (`world_rows`: `map_dbc` 960, and `instance_template` 960 with its
+  script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
+  `--resume` and `--judge`.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
 seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
@@ -1915,7 +1939,13 @@ runner holds the realm between runs:
   unreadable `--sql-out` file (`<data>/sql/<slug>.sql`, the files `sql-load` took). It reads G1's ids from those files
   (`realm/ids.py`: creature and gameobject entries, creature and gameobject spawn guids, `spell_dbc` spells and script
   names), and asks the dojo world (SELECT only) for every one, each in its own table (a creature and a gameobject may
-  share a guid), refusing the run while any is missing.
+  share a guid), refusing the run while any is missing. A script name an UPDATE sets counts too
+  (`ids.updated_scripts`): comment lines (`--`, `#`) aside, any line holding UPDATE, in any case and outside its
+  literals, that names a script table or column, does not end at its `;`, holds a second statement or names a
+  qualified table must read as one canonical `` UPDATE `t` SET `c` = <value>, ... WHERE ...; ``, even when it sets no
+  script, or the file is refused with its line number; so is any line left with a quote open (a quote inside a
+  backticked identifier opens none). An UPDATE never gives an id. The reader is stricter than the installers need on
+  purpose: an annotated UPDATE (a trailing `-- comment`) or a hand-edited one refuses the file loudly, never quietly.
 - **Each boot** waits for an empty live realm. It then counts the add-class pool on the driver's side by SELECT, up to
   ten times 30 s apart (a fresh realm's first boot may still be writing it), and stops if any class still has fewer
   than two. It keeps `Server.log` and `Errors.log` as they stand before its first plan, as that session's boot log. G1
@@ -1952,7 +1982,7 @@ runner holds the realm between runs:
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
   `MaxPlayerLevel`. `--only A`
-  (or B, S5; repeatable) runs some sets now and leaves the rest for a resume.
+  (or B, S5; repeatable; a set the table lacks is refused) runs some sets now and leaves the rest for a resume.
 - **A partial run** (PM, 2026-12-22, for diagnostics such as BRC's round 0): `--seeds A=5 --seeds B=2` runs only the
   named sets, each its first N seeds, as one run. `state.json` and `report.json` both carry `partial` (the counts) for
   good. Once its seeds are done the judge still runs, but every gate reads `partial` ("partial run: no gate verdict"),
@@ -1962,8 +1992,8 @@ runner holds the realm between runs:
 
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
-not unique (a party back in a closed instance) leaves its run without lines: every gate reading lines is no data for it,
-and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
+not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
+lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
 finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none). A
 report whose own gates failed still counts: its observations are the build's, and an older report never stands in. S5's
 xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
