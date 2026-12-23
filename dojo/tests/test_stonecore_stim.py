@@ -14,6 +14,8 @@ import test_brc_stim  # its harness by module: a TestCase imported by name would
 
 CREATURE = "src/server/game/Entities/Creature/Creature.cpp"
 STIM_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreStim.h"
+RUNTIME = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Runtime"
+NATIVE = RUNTIME / "DojoStonecoreStimulus.cpp"
 CLEANUP_S = 120  # the runner's margin past a native deadline for its cleanup and the far teleport home, as TJS's
 SCRIPTED_CREATURE = "src/server/game/AI/ScriptedAI/ScriptedCreature.cpp"
 
@@ -309,6 +311,142 @@ class GuardedRunTest(unittest.TestCase):
         report = dict(stimuli=cases, gates=[], stopped=True)
         self.assertFalse(stim.passed(report, d))
         self.assertTrue(stim.passed(dict(report, stimuli=[dict(cases[0], void=None), cases[1]]), d))
+
+
+class NativeStimulusTest(unittest.TestCase):
+    """`dojo sc` itself (DojoStonecoreStimulus.cpp), which CI compiles only in mod-dojo's disabled build: the replay
+    makes the receive loop's two in-world calls in its order, the loader runs it, it answers the runner in the
+    runner's words, every start settles from its load or return, Azil's start is held from her engage to the
+    stimulus's own wipe or kill, and every fault and give-up is the Lib's (ToT r1-r3)."""
+
+    def native(self):
+        self.assertTrue(NATIVE.exists(), "DojoStonecoreStimulus.cpp")
+        return NATIVE.read_text(encoding="utf-8")
+
+    def method(self, name):
+        found = re.search(rf"^    (?:static )?(?:void|bool|std::string|Creature\*) {name}\([^)]*\)( const)?"
+                          rf"\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        self.assertIsNotNone(found, f"one {name} in DojoStonecoreStimulus.cpp")
+        return found.group(2)
+
+    def test_the_replay_makes_the_loop_s_in_world_calls_in_its_order(self):
+        text = self.native()
+        found = re.search(r"^std::string Replay\(Player\* \w+, WorldPacket& \w+\)\n\{\n(.*?)^\}$", text, re.M | re.S)
+        self.assertIsNotNone(found, "one Replay(player, packet) in DojoStonecoreStimulus.cpp")
+        body = found.group(1)
+        self.assertIn("STATUS_LOGGEDIN", body)
+        self.assertIn("IsInWorld()", body)
+        self.assertLess(body.index("sScriptMgr->CanPacketReceive("), body.index("->Call("))
+        comment = text[:found.start()].rsplit("\n\n", 1)[-1]
+        for word in ("WorldSession.cpp:515-609", "020e207d", "AntiDOS", "RECEIVE_LOOP"):
+            self.assertIn(word, comment)
+
+    def test_the_near_teleport_is_the_core_s_with_its_answer_kept(self):
+        body = self.method("NearTo")
+        self.assertIn("DisableSpline()", body)
+        self.assertIn("TELE_TO_NOT_LEAVE_COMBAT | TELE_TO_NOT_LEAVE_TRANSPORT | TELE_TO_NOT_UNSUMMON_PET", body)
+        self.assertNotIn("NearTeleportTo(", self.native())  # every placement keeps its answer
+
+    def test_the_loader_runs_it_and_it_answers_the_runner_s_words(self):
+        loader = (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8")
+        self.assertIn('#include "DojoStonecoreStimulus.h"', loader)
+        self.assertIn("AddSC_dojo_sc_stimulus();", loader)
+        self.assertTrue((RUNTIME / "DojoStonecoreStimulus.h").exists(), "DojoStonecoreStimulus.h")
+        text = self.native()
+        self.assertEqual(text.count("void AddSC_dojo_sc_stimulus()"), 3)  # the stimulus, and the disabled builds'
+        key = stonecore_stim.DUNGEON.key
+        for word in (f'{{ "{key}", commands }}', f'"dojo {key}: "', f'"dojo-{key} "', f'{{ "kind", "dojo-{key}" }}',
+                     '"started"', '"cleanup requested"'):
+            self.assertIn(word, text)
+
+    def test_the_way_in_is_the_portal_s_own_trigger_with_gm_mode_off(self):
+        """IsWipe counts every player but game masters, so a GM fixture would wipe the moment it pulled."""
+        login = self.method("Login")
+        self.assertNotIn("GetMapEntranceTrigger", self.native())
+        self.assertIn("GetAreaTriggerTeleport(EntranceTrigger)", login)
+        self.assertIn("SetGameMaster(false)", login)
+        self.assertRegex(self.native(), r"constexpr uint32 EntranceTrigger = 6196;")
+
+    def test_each_start_settles_from_its_load_or_return_before_its_pull(self):
+        """A boss's first Update after its load or return runs its Reset: the pull comes only once 2 s and 3 world ticks
+        have passed since the tick the fixture was put beside it, each attempt with its own clock."""
+        settle = self.method("Settle")
+        first = settle.index("if (First())")
+        for word in ("Beside(player, boss);", "clock.Begin(elapsed);"):
+            self.assertLess(first, settle.index(word))
+            self.assertLess(settle.index(word), settle.index("return;", first))
+        self.assertLess(settle.index("return;", first), settle.index("clock.Tick(elapsed);"))
+        self.assertLess(settle.index("clock.Tick(elapsed);"), settle.index("clock.Settled()"))
+        self.assertLess(settle.index("clock.Settled()"), settle.index('Phase("engage")'))
+        engage = self.method("Engage")
+        self.assertIn("Pulled(player, boss)", engage)
+        self.assertLess(engage.index("Pulled(player, boss)"), engage.index("engagedMs = elapsed;"))
+
+    def test_azil_s_start_is_held_first_from_her_engage_to_the_stimulus_s_wipe_or_kill(self):
+        held = self.method("AzilHeld")
+        for word in ("S::AzilStartFailure(", "REACT_PASSIVE", "AzilEnergyShield", "AzilFuryShield",
+                     "UNIT_STATE_CASTING", 'facts["start_undone_phase"] = state;',
+                     'facts["start_undone_ms"] = elapsed - engagedMs;'):
+            self.assertIn(word, held)
+        self.assertLess(held.index('facts["start_undone_phase"] = state;'), held.index("Fail(why);"))
+        for name, act in (("Kill", "Unit::Kill(player, boss);"), ("Blow", "Unit::Kill(player, boss);"),
+                          ("Phase2", "furyMs = elapsed;"), ("IntoPhase2", "Unit::Kill(azil, player);")):
+            with self.subTest(name=name):
+                body = self.method(name)
+                self.assertEqual(body.count("AzilHeld(player, map)"), 1)
+                self.assertLess(body.index("S::FixtureFailure(player->IsAlive())"), body.index("AzilHeld(player, map)"))
+                self.assertLess(body.index("AzilHeld(player, map)"), body.index(act))
+        for name in ("WipeBack", "AzilBack", "Cleanup", "Settle"):
+            with self.subTest(name=name):
+                self.assertNotIn("AzilHeld(", self.method(name))
+
+    def test_every_fault_is_the_lib_s_named_on_its_cause_and_every_give_up_counts_ticks(self):
+        for name, fault in (("CorborusIntro", "S::IntroFailure("), ("SlabhideIntro", "S::LandingFailure("),
+                            ("Phase2", "S::Phase2Failure(")):
+            with self.subTest(name=name):
+                body = self.method(name)
+                self.assertIn(fault, body)
+                self.assertLess(body.index("clock.GivenUp("), body.index(fault))
+        for name in ("CorborusIntro", "SlabhideIntro", "Engage", "Phase2", "Read"):
+            with self.subTest(name=name):
+                body = self.method(name)
+                self.assertIn("clock.GivenUp(", body)
+                self.assertNotRegex(body, r"phaseMs\s*[<>]=?")  # time alone never gives up
+                self.assertIn("Step(false);", body)  # R11: the step that timed out names itself
+
+    def test_the_quick_kill_puts_the_boss_s_auras_on_the_fixture_before_its_blow(self):
+        kill = self.method("Kill")
+        for word in ("kill.KillDue(elapsed)", "L::PlayerAuras(", "D::KillFailure(moment)"):
+            self.assertLess(kill.index(word), kill.index("Unit::Kill(player, boss);"))
+        self.assertLess(kill.index("Unit::Kill(player, boss);"), kill.index("kill.Killed(elapsed);"))
+        sample = self.method("Sample")
+        self.assertLess(sample.index("kill.SampleDue(elapsed)"), sample.index("C::FormatQuickKillStim("))
+        self.assertIn("IsPassive()", sample)
+
+    def test_r10_counts_the_copies_alive_at_each_boss_summon_s_add_to_world(self):
+        text = self.native()
+        found = re.search(r"void OnCreatureAddWorld\(Creature\* \w+\) override\n    \{\n(.*?)^    \}$", text,
+                          re.M | re.S)
+        self.assertIsNotNone(found, "the summon hook")
+        body = found.group(1)
+        for word in ("watchEntry.load(", "watchInstance.load(", "IsAlive()", "aliveBeforeMax"):
+            self.assertIn(word, body)
+
+    def test_the_restart_reads_its_point_from_the_box_its_prep_left_the_fixture_in(self):
+        read = self.method("Read")
+        for word in ("CorborusTrigger", "SlabhideTrigger", "IsInAreaTriggerRadius(", "C::FormatRestartStim("):
+            self.assertIn(word, read)
+        self.assertLess(read.index("clock.Settled()"), read.index("C::FormatRestartStim("))
+
+    def test_cleanup_resurrects_and_heals_every_member_and_restores_the_level(self):
+        cleanup = self.method("Cleanup")
+        member = cleanup[cleanup.index("if (Player* bot = Member(i))"):cleanup.index("bot->TeleportTo(")]
+        for word in ("bot->ResurrectPlayer(1.0f);", "bot->SpawnCorpseBones();", "bot->CombatStop(true);",
+                     "bot->SetFullHealth();"):
+            self.assertIn(word, member)
+        self.assertIn("GiveLevel(uint8(FixtureLevel))", cleanup)
+        logout = self.method("Logout")
+        self.assertLess(logout.index("PlayerUnbindInstance("), logout.index("Dojo::LogoutRaidFixture("))
 
 
 if __name__ == "__main__":
