@@ -926,12 +926,18 @@ struct Trial
             nzLines.push_back(S::ShockLine(S::Shock::Kicked, kick->ms, kick->by));
     }
 
-    // Her Shock Blast cut with its school locked: a kick (an interrupt locks the school before it cancels the cast,
-    // Spell::EffectInterruptCast), never her own shield's interruption, an evade or a death.
+    // Her Shock Blast cut with its own school locked: a kick (an interrupt locks the school before it cancels the
+    // cast, Spell::EffectInterruptCast), never her own shield's interruption, an evade or a death. A lock outlasts its
+    // kick, so the locked schools are read one at a time and only the cancelled cast's own count (S::CutByKick).
     void OnShockCancel(Unit* caster, SpellInfo const* info)
     {
-        if (!info || info->Id != T::Id::ShockBlast || !caster->IsCreature() || caster->GetEntry() != T::Id::Nazjar ||
-            !caster->GetSpellHistory()->IsSchoolLocked(info->GetSchoolMask()))
+        if (!info || info->Id != T::Id::ShockBlast || !caster->IsCreature() || caster->GetEntry() != T::Id::Nazjar)
+            return;
+        uint32 locked = 0;
+        for (uint32 school = SPELL_SCHOOL_NORMAL; school < MAX_SPELL_SCHOOL; ++school)
+            if (caster->GetSpellHistory()->IsSchoolLocked(SpellSchoolMask(1u << school)))
+                locked |= 1u << school;
+        if (!S::CutByKick(locked, info->GetSchoolMask()))
             return;
         std::lock_guard<std::mutex> lock(nzMutex);
         if (std::optional<S::KickPairing::Kick> const kick = kicks.Cancelled(NowMs()))

@@ -144,6 +144,9 @@ private:
 
 // The hooks listen only to an active capture, in Naz'jar's case, while it watches her fight (the map and instance
 // checks follow in the runtime).
+// A kick: one of her cancelled cast's own schools locked at the cancel (masks as SpellSchoolMask). A lock lasts
+// seconds and outlasts its kick, so a lock on any other school never counts.
+bool CutByKick(uint32_t lockedSchools, uint32_t castSchools);
 bool Listens(bool active, bool nazjar, bool watching);
 // The hold runs only in the ruled re-run, and only until her second shield ends.
 bool NazjarHolds(bool held, uint32_t shieldsDone);

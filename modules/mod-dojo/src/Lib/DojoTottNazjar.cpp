@@ -199,6 +199,11 @@ std::optional<KickPairing::Kick> KickPairing::Flush(uint64_t nowMs)
     return std::nullopt;
 }
 
+bool CutByKick(uint32_t lockedSchools, uint32_t castSchools)
+{
+    return (lockedSchools & castSchools) != 0;
+}
+
 bool Listens(bool active, bool nazjar, bool watching)
 {
     return active && nazjar && watching;
