@@ -15,6 +15,9 @@ A boss is corborus, slabhide, ozruk or azil, the instance's encounter numbers 0-
     dojo_sc_intro intro=corborus|slabhide step=sent|moved|attackable ms=<count> progress=<count>
         sent when the instance sees the trigger (it may repeat while dc re-sends it), moved when DATA_EVENT_PROGRESS
         changes (once), attackable when the boss first loses its flags (once); C1, C2 (R10)
+    dojo_sc_gone entry=<count> guid=<count> ms=<int>
+        a member of GONE_EXPECTED removed from the world, ms from Corborus's intro moved (below 0: before it); the first
+        line per guid counts. C1 reads these (PM, #733: a despawn is an event, R10)
     dojo_sc_hit spell=<count> victim=<count1> role=tank|healer|dps src=<count> ms=<count> pct=<rate> dist=<rate>
         a hit of HIT_SPELLS as a share of the victim's maximum health, dist from the well (C6's report)
     dojo_sc_loot boss=<boss> items=<ids> credit=<count>
@@ -102,6 +105,12 @@ PLAYER_AURAS = {"corborus": (82415, 80028), "slabhide": (), "ozruk": (78859,), "
 STONECORE_ENTRIES = frozenset((43438, 43214, 42188, 42333, 22515, 43391, 43743, 43242, 43357, 43159, 42189, 42428,
                                42355, 42499))
 HOOKS = {76: "corborus", 77: "slabhide"}  # dc 0017's intro hooks (R11)
+# C1: Millhouse's spawn and every member of formations 5403002 and 5403075, guid -> entry, from the staged creature and
+# creature_formations rows; each gone within 10 s of Corborus's intro moved (PM, #733).
+GONE_EXPECTED = {5403001: 43391, 5403002: 43537, 5403003: 42696, 5403005: 42696, 5403006: 43430, 5403075: 43430,
+                 5403076: 43430, 5403077: 42696, 5403078: 42696, 5403079: 43537, 5403080: 43537, 5403081: 42696,
+                 5403082: 43537, 5403083: 42696}
+GONE_MS = 10000
 HOOK_LINE = re.compile(r"\bStonecore \S+ hook (\d+) (fired|done):")
 
 ROLES = ("tank", "healer", "dps")
@@ -119,6 +128,7 @@ INTRO_TAG, INTRO = "dojo_sc_intro", {"intro": ("corborus", "slabhide"), "step": 
                                      "ms": "count", "progress": "count"}
 HIT_TAG, HIT = "dojo_sc_hit", {"spell": "count", "victim": "count1", "role": ROLES, "src": "count", "ms": "count",
                                "pct": "rate", "dist": "rate"}
+GONE_TAG, GONE = "dojo_sc_gone", {"entry": "count", "guid": "count", "ms": "int"}
 LOOT_TAG, LOOT_LINE = "dojo_sc_loot", {"boss": "boss", "items": "ids", "credit": "count"}
 GOLD_TAG, GOLD = "dojo_sc_gold", {"entry": "count", "copper": "count", "items": "ids"}
 XP_TAG, XP = "dojo_sc_xp", {"member": "count1", "level": "count", "gained": "count", "gained5": "count",
@@ -339,6 +349,7 @@ class _Parsed:
     wiped: set[str] = field(default_factory=set)
     kills: dict[str, dict] = field(default_factory=dict)
     intro: dict[str, dict[str, int]] = field(default_factory=dict)  # intro -> step -> its first ms
+    gone: dict[int, int] = field(default_factory=dict)  # guid -> its first gone line's ms
     mech: dict = field(default_factory=dict)
     hits: list[dict] = field(default_factory=list)
     loot: dict[str, dict] = field(default_factory=dict)
@@ -354,8 +365,8 @@ class _Parsed:
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
         p = cls(run, number)
         for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
-                           ("intro", p._intro), ("mech", p._mech), ("hit", p._hit), ("loot", p._loot),
-                           ("xp", p._xp), ("reentry", p._reentry), ("m1", p._m1)):
+                           ("intro", p._intro), ("gone", p._gone), ("mech", p._mech), ("hit", p._hit),
+                           ("loot", p._loot), ("xp", p._xp), ("reentry", p._reentry), ("m1", p._m1)):
             if run.no_lines is not None and kind != "record":
                 p.bad[kind] = run.no_lines
                 continue
@@ -415,6 +426,16 @@ class _Parsed:
                 continue
             steps[r["step"]] = r["ms"]
 
+    def _gone(self):
+        for r in _rows(self.run.lines, GONE_TAG, GONE):
+            if GONE_EXPECTED.get(r["guid"]) != r["entry"]:
+                raise Malformed("dojo_sc_gone: a guid or entry outside Millhouse and the two formations")
+            self.gone.setdefault(r["guid"], r["ms"])
+
+    def all_gone(self) -> bool:
+        """C1: every member of GONE_EXPECTED gone within 10 s of Corborus's intro moved; no line is not gone."""
+        return all(guid in self.gone and self.gone[guid] <= GONE_MS for guid in GONE_EXPECTED)
+
     def moved(self, which: str) -> int | None:
         return self.intro.get(which, {}).get("moved")
 
@@ -453,6 +474,9 @@ class _Parsed:
                 disagree = "dojo_sc_mech: intro_order_ok does not match the intro lines"
             elif (mech["millhouse_gone_10s"] is None) != (self.moved("corborus") is None):
                 disagree = "dojo_sc_mech: millhouse_gone_10s is na exactly when Corborus's intro never moved"
+            elif mech["millhouse_gone_10s"] is not None and "gone" not in self.bad and \
+                    mech["millhouse_gone_10s"] != int(self.all_gone()):
+                disagree = "dojo_sc_mech: millhouse_gone_10s does not match the gone lines"
             if disagree:
                 self.suspect = mech
                 raise Malformed(disagree)
@@ -702,18 +726,22 @@ def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = 
 
 
 def _millhouse(runs: list[_Parsed]) -> Gate:
-    """C1: Corborus's intro moves the event in every run (no moved fails, P5); 10 s later Millhouse and both
-    formations gone; no party kill of the last group."""
+    """C1: Corborus's intro moves the event in every run (no moved fails, P5); Millhouse and every member of both
+    formations gone within 10 s by their gone lines, a missing line not gone (PM, #733); no party kill of the last
+    group. A known fail of either clause beats the other's missing reading."""
     def reading(p):
         if "intro" in p.bad:
             return None, p.bad["intro"]
         if p.moved("corborus") is None:
             return False, ""
-        if "mech" in p.bad:
-            return None, p.bad["mech"]
-        return _m(p, "millhouse_gone_10s") == 1 and _m(p, "last_group_party_kills") == 0, ""
+        parts = [(None, p.bad["gone"]) if "gone" in p.bad else (p.all_gone(), ""),
+                 (None, p.bad["mech"]) if "mech" in p.bad else (_m(p, "last_group_party_kills") == 0, "")]
+        if any(ok is False for ok, _ in parts):
+            return False, ""
+        missing = [why for ok, why in parts if ok is None]
+        return (None, missing[0]) if missing else (True, "")
     return _every_run("C1", runs, reading, "Corborus's intro moved, Millhouse and formations 5403002 and 5403075 gone "
-                      "10 s later, no party kill of the last group in", _stall_note(runs, 76))
+                      f"within {GONE_MS // 1000} s, no party kill of the last group in", _stall_note(runs, 76))
 
 
 def _intro_order(runs: list[_Parsed]) -> Gate:
