@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import call, patch
 
-from leeroy_dojo.realm import brc_stim, stim, stonecore_stim, tjs_stim, tott_stim
+from leeroy_dojo.realm import brc_stim, found_run, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
 
 CREATURE = "src/server/game/Entities/Creature/Creature.cpp"
@@ -125,6 +125,78 @@ class CorePinTest(unittest.TestCase):
                 self.assertIn(pin.path, stim.core_pin_refusal(core, pin))
                 write_core(core, skip="", boss_reset="")
                 self.assertIn(pin.path, stim.core_pin_refusal(core, pin))
+
+
+class DungeonRecordTest(unittest.TestCase):
+    """The Stonecore stimuli's table for the shared runner (task9-stim-design.md section 2, the PM's rulings of
+    2026-12-23): three boots, S4's two restarts the second and third, each after a prep at its point; every stimulus
+    with a line run; the Stonecore judge on its stimulus gates; every guard taken."""
+
+    def setUp(self):
+        self.d = stonecore_stim.DUNGEON
+
+    def test_three_boots_in_the_designed_order(self):
+        self.assertEqual(self.d.sessions, (
+            (("quickkill", "corborus"), ("quickkill", "slabhide"), ("quickkill", "ozruk"), ("quickkill", "azil"),
+             ("wipe", "corborus"), ("wipe", "slabhide"), ("azil-wipe", None), ("softlock", None),
+             ("restart-prep", "corborus")),
+            (("restart", stim.PREPARED), ("restart-prep", "slabhide")),
+            (("restart", stim.PREPARED), ("teleport", None))))
+        self.assertEqual(len(self.d.session_names), 3)
+        self.assertEqual(len(set(self.d.session_names)), 3)
+
+    def test_every_stimulus_with_a_line_runs_and_nothing_else_but_the_prep(self):
+        names = {name for session in self.d.sessions for name, _ in session}
+        self.assertEqual(names - {"restart-prep"}, set(stonecore.STIM))
+
+    def test_each_restart_follows_a_prep_at_its_point(self):
+        for before, after in zip(self.d.sessions, self.d.sessions[1:]):
+            self.assertEqual(before[-1][0], "restart-prep")
+            self.assertEqual(after[0], ("restart", stim.PREPARED))
+        self.assertEqual([s[-1][1] for s in self.d.sessions[:2]], list(stonecore.STIM["restart"]["point"]))
+
+    def test_its_arguments_are_the_judge_s_own(self):
+        for session in self.d.sessions:
+            for name, arg in session:
+                with self.subTest(name=name, arg=arg):
+                    if name == "quickkill":
+                        self.assertIn(arg, stonecore.BOSSES)
+                    elif name == "wipe":
+                        self.assertIn(arg, stonecore.STIM["wipe"]["boss"])
+        kills = [arg for session in self.d.sessions for name, arg in session if name == "quickkill"]
+        self.assertEqual(tuple(kills), stonecore.BOSSES)
+
+    def test_it_is_judged_by_the_stonecore_judge_on_its_stimulus_gates(self):
+        self.assertIs(self.d.judge, stonecore.stimulus_gates)
+        self.assertEqual(self.d.gates, stonecore.STIM_GATES)
+        self.assertEqual(self.d.key, "sc")  # `dojo sc`, its dojo-sc status rows and sc- tokens
+
+    def test_it_takes_every_guard(self):
+        self.assertEqual(self.d.core_pins, stonecore_stim.CORE_PINS)
+        self.assertEqual(self.d.presence_gap_s, 300)
+        self.assertTrue(self.d.live_guards)
+        self.assertEqual(self.d.overlay, found_run.OVERLAY)
+        self.assertEqual(self.d.slugs, ("stonecore", "stonecore-creatures"))
+
+    def test_its_tokens_fit_the_native_rule(self):
+        for session in self.d.sessions:
+            for name, arg in session:
+                arg = 4294967295 if arg == stim.PREPARED else arg  # the widest instance id
+                label = name + (f"-{arg}" if arg is not None else "")
+                self.assertRegex(f"{self.d.key}-{label}-{'f' * 12}", r"^sc-[a-z0-9-]{1,60}$")
+
+    def test_its_deadlines_outlast_the_base_for_the_long_stimuli(self):
+        self.assertEqual(self.d.deadline_s, stonecore_stim.STIMULUS_DEADLINE_S)
+        longer = dict(self.d.deadlines)
+        self.assertEqual(set(longer), {("softlock", None), ("azil-wipe", None)})
+        self.assertTrue(all(s > self.d.deadline_s for s in longer.values()))
+        runs = {(name, arg) for session in self.d.sessions for name, arg in session}
+        self.assertLessEqual(set(longer), runs)
+
+    def test_run_is_the_shared_runner_on_this_table(self):
+        with patch.object(stonecore_stim, "run_dungeon", return_value="report") as shared:
+            self.assertEqual(stonecore_stim.run("layout", log=print), "report")
+        shared.assert_called_once_with("layout", stonecore_stim.DUNGEON, print)
 
 
 class GuardedRunTest(unittest.TestCase):
