@@ -465,6 +465,58 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertIsNotNone(found, f"one {name} in DojoTottStimulus.cpp")
         return found.group(1)
 
+    def test_neptulon_s_gossip_waits_for_his_settle_from_his_load(self):
+        """His first Update after his load or return runs his Reset: the gossip comes only once 2 s and 3 world ticks
+        (a full pass of the dungeon map, MapMgr's step 2, every third tick) have passed since the tick he was loaded
+        or seen back, never before the teleport beside him."""
+        gossip = self.method("Gossip")
+        first = gossip.index("if (First())")
+        self.assertLess(first, gossip.index("settleFrom = phaseMs;"))
+        self.assertLess(gossip.index("settleFrom = phaseMs;"), gossip.index("return;", first))
+        self.assertLess(gossip.index("return;", first), gossip.index("++settleTicks;"))
+        settled = gossip.index("S::GossipSettled(phaseMs - settleFrom, settleTicks)")
+        self.assertLess(gossip.index("++settleTicks;"), settled)
+        self.assertLess(gossip.index("S::GossipSettled("), gossip.index("CMSG_GOSSIP_HELLO"))
+        self.assertLess(gossip.index("if (!started)"), gossip.index("startedMs = elapsed;"))
+
+    def test_an_undone_start_is_named_with_its_state_its_phase_and_one_clock(self):
+        held = self.method("StartHeld")
+        for word in ("S::StartHeldFailure(", "== IN_PROGRESS", "player->IsAlive()", 'facts["ozumat_state_after_start"]',
+                     "S::EncounterStateName(encounter)", 'facts["start_undone_phase"] = state;',
+                     'facts["start_undone_ms"] = elapsed - startedMs;', "uint32 const encounter"):
+            self.assertIn(word, held)
+        self.assertLess(held.index('facts["start_undone_phase"] = state;'), held.index("Fail(why);"))
+
+    def test_every_phase_from_his_start_to_the_kill_holds_it_first(self):
+        """From Neptulon's start to the stimulus's own wipe or kill, each tick checks his encounter before it acts or
+        times out; the wipe, his return and the cleanup never do."""
+        for name, act, timeout in (("PhaseTwo", "Unit::Kill(ozumat, player);", "phaseMs < PhaseTwoMs"),
+                                   ("Sappers", "Unit::Kill(player, sapper);", "phaseMs >= PhaseTwoMs"),
+                                   ("PhaseThree", "clock.Engaged(elapsed);", "phaseMs >= PhaseThreeMs")):
+            with self.subTest(name=name):
+                body = self.method(name)
+                self.assertEqual(body.count("StartHeld(player, map)"), 1)
+                self.assertLess(body.index("StartHeld(player, map)"), body.index(act))
+                self.assertLess(body.index("StartHeld(player, map)"), body.index(timeout))
+        kill = self.method("Kill")
+        ozumat = kill.index("if (start.boss == Boss::Ozumat)")
+        self.assertLess(ozumat, kill.index("StartHeld(player, map)"))
+        self.assertLess(kill.index("StartHeld(player, map)"), kill.index("clock.KillDue(elapsed)"))
+        self.assertLess(kill.index("StartHeld(player, map)"), kill.index("Unit::DealDamage(player, boss,"))
+        for name in ("Wipe", "GossipBack", "Cleanup"):
+            with self.subTest(name=name):
+                self.assertNotIn("StartHeld(", self.method(name))
+
+    def test_a_blow_that_landed_with_no_release_after_is_a_lost_release(self):
+        """Erunak's late first Reset clears the release his blow set: the blow at his floor with no Ghur'sha in his
+        fight after is erunak_release_lost, apart from a blow that never took him there."""
+        erunak = self.method("Erunak")
+        blow = erunak.index("Unit::DealDamage(player, erunak,")
+        self.assertLess(blow, erunak.index("blowLanded = "))
+        self.assertIn("L::ErunakReleased(", erunak[blow:])
+        self.assertIn("Fail(S::ReleaseFailure(blowLanded));", self.method("LetGo"))
+        self.assertNotIn('Fail("ghursha_not_released")', self.native())
+
     def test_s6_s_cleanup_logs_out_every_member_online_each_tick_from_home(self):
         """A login still in flight when S6 aborts lands later: each tick sends home, unbinds and logs out whoever of
         the party is online, until the party's login window has passed with nobody online."""

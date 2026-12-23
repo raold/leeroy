@@ -109,16 +109,28 @@ DOJO_TEST(TottStimNeedsAWipeInPhaseTwoBeforeItReadsTheGossip)
     CHECK(WipeFailure(true, true).empty());
 }
 
-// A creature a stimulus loads (Map::LoadGrid) runs JustRespawned, hence Reset, at its first Update, the first map pass
-// after it; Neptulon's Reset sets his encounter back to NOT_STARTED. S3's 2026-12-23 stim gossiped in the tick before
-// that pass: started, then reset 11 ms later, with no phase 2. His gossip waits SettleMs from his load or return.
+// A creature a stimulus loads (Map::LoadGrid) runs JustRespawned, hence Reset, at its first Update, in the first full
+// pass of its dungeon map after the load (MapMgr::Update's step 2, every third world tick); Neptulon's Reset sets his
+// encounter back to NOT_STARTED. The wipe stimulus (S1) in the 2026-12-23 stim run on the S3 build gossiped in the tick
+// before that pass: started, then reset 11 ms later, with no phase 2. His gossip waits GossipSettleMs and
+// GossipSettleTicks world ticks from the tick he was loaded or seen back.
 DOJO_TEST(TottStimGossipsOnlyOnceNeptulonHasSettled)
 {
-    static_assert(SettleMs >= 2000, "past any map pass, which comes every MapUpdateInterval (10 ms by default)");
-    CHECK(!GossipSettled(0));
-    CHECK(!GossipSettled(SettleMs - 1));
-    CHECK(GossipSettled(SettleMs));
-    CHECK(GossipSettled(SettleMs + 60000));
+    static_assert(GossipSettleMs >= 2000, "far past a full map pass at the dojo's 10 ms ticks");
+    static_assert(GossipSettleTicks >= 3, "a full pass of a dungeon map comes in every third world tick");
+    CHECK(!GossipSettled(0, 0));
+    CHECK(!GossipSettled(GossipSettleMs - 1, 1000));
+    CHECK(!GossipSettled(GossipSettleMs + 60000, GossipSettleTicks - 1));  // a stalled world: time alone is no pass
+    CHECK(GossipSettled(GossipSettleMs, GossipSettleTicks));
+    CHECK(GossipSettled(GossipSettleMs + 60000, 1000));
+}
+
+// Erunak's late first Reset clears the release his blow set (his _releasePending): a blow that took him to his floor
+// with no release after is its own setup fault, apart from no release at all.
+DOJO_TEST(TottStimNamesALostReleaseApartFromNoRelease)
+{
+    CHECK_EQ(std::string(ReleaseFailure(true)), std::string("erunak_release_lost"));
+    CHECK_EQ(std::string(ReleaseFailure(false)), std::string("ghursha_not_released"));
 }
 
 DOJO_TEST(TottStimNamesAStartUndoneWhileTheFixtureLives)
