@@ -1,4 +1,4 @@
-From a7f81b70f2bc275530008f3451a820d37d9b7c99 Mon Sep 17 00:00:00 2001
+From c1d2becf77c92de7f3b1176009713ca291fb180f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:35:16 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
@@ -50,8 +50,8 @@ triggers a bot never sends. This makes the clear run it end to end.
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
  t/TestThroneOfTheTides.cpp                    | 152 ++++
- t/TestThroneOfTheTidesEvents.cpp              | 693 ++++++++++++++++++
- 16 files changed, 1506 insertions(+), 7 deletions(-)
+ t/TestThroneOfTheTidesEvents.cpp              | 728 ++++++++++++++++++
+ 16 files changed, 1541 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -1046,10 +1046,10 @@ index 0000000..1566e02
 +}
 diff --git a/t/TestThroneOfTheTidesEvents.cpp b/t/TestThroneOfTheTidesEvents.cpp
 new file mode 100644
-index 0000000..d30dd7a
+index 0000000..4e90887
 --- /dev/null
 +++ b/t/TestThroneOfTheTidesEvents.cpp
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,728 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1688,6 +1688,41 @@ index 0000000..d30dd7a
 +        EXPECT_EQ(DriveAfterTheFight(*ev, prog, left, 131000, 10u * 60u * 1000u), EventDriveOutcome::Completed)
 +            << ev->name;
 +    }
++}
++
++// The same seeds' fight carried the tank 115 to 123 yd east. The gauntlet's gates search around the bot with no path
++// probe, for entries that only its summons have on the map, so an add left alive at its landing must stay in their
++// reach wherever a fight leaves the tank: one read as dead ends the gauntlet with it alive, and Naz'jar's murlocs keep
++// coming. The tank stands at the elevator's top, where A1's fight left it (112 yd from the farthest landing), and 30 yd
++// past that; each landing holds the lone survivor in turn. The gate holds, and the event ends where the tank stands
++// once the survivor dies, with no walk back to the anchor.
++TEST(ThroneOfTheTidesEvents, AFightThatLeavesAGauntletAddAliveDoesNotEndTheGauntlet)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u);
++    DungeonEvent const* ev = EventOf(route[2]);
++    ASSERT_NE(ev, nullptr);
++    ASSERT_TRUE(ev->persistent) << "DriveAfterTheFight keeps the step across the fight";
++
++    float const spots[][3] = { { TOP_X, TOP_Y, TOP_Z }, { -25.1f, 808.5f, 805.4f }, { 4.9f, 808.5f, 805.4f } };
++    for (auto const& at : spots)
++        for (TottAdd const& survivor : GauntletSix())
++        {
++            DungeonEventProgress prog;
++            prog.BeginEvent(ev->id, 1000);
++            TottWorld const arrived{ -158.5f, 802.0f, 796.8f, DcThroneOfTheTides::PROGRESS_GAUNTLET, GauntletSix() };
++            ASSERT_EQ(DungeonEventExecutor::Advance(*ev, prog, Verdict(ev->steps[prog.stepIndex], arrived), 1000,
++                                                    30000),
++                      EventDriveOutcome::Running);
++
++            TottWorld const left{ at[0], at[1], at[2], DcThroneOfTheTides::PROGRESS_GAUNTLET, { survivor } };
++            EXPECT_EQ(DriveAfterTheFight(*ev, prog, left, 131000, 120000), EventDriveOutcome::Running)
++                << survivor.entry << " at " << survivor.x << ", " << survivor.y << " is read as dead from " << at[0]
++                << ", " << at[1];
++            TottWorld const cleared{ at[0], at[1], at[2], DcThroneOfTheTides::PROGRESS_GAUNTLET, {} };
++            EXPECT_EQ(DriveAfterTheFight(*ev, prog, cleared, 252000, 10000), EventDriveOutcome::Completed)
++                << "from " << at[0] << ", " << at[1];
++        }
 +}
 +
 +// The fight test reads each step as the code does, and these are the reads it mirrors. RunStep: a MoveTo walks until
