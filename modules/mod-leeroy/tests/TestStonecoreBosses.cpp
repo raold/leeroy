@@ -147,8 +147,19 @@ LEEROY_TEST(StonecoreBosses_QuickKillFreesEveryone)
     // The instance takes them off everyone as a fight ends, whichever way it ends: on any change out of IN_PROGRESS,
     // under no other condition.
     std::string const state = Code(Block(ReadStonecore("Instance.cpp"), "bool SetBossState("));
-    CHECK(TopLevelStatement(state, "if(from==Brc::State::InProgress)for(uint32aura:PlayerAuras(type))"
-                                   "DoRemoveAurasDueToSpellOnPlayers(aura);"));
+    std::string const clear = "if(from==Brc::State::InProgress)for(uint32aura:PlayerAuras(type))"
+                              "DoRemoveAurasDueToSpellOnPlayers(aura);";
+    CHECK(TopLevelStatement(state, clear));
+    CHECK(Before(state, clear, "switch(type)"));
+    // Nothing returns before it but the core's own refusal of the change.
+    std::string const above = state.substr(0, state.find(clear));
+    std::string const refusal = "if(!InstanceScript::SetBossState(type,state))returnfalse;";
+    std::size_t const at = above.find(refusal);
+    CHECK(at != std::string::npos);
+    if (at != std::string::npos)
+    {
+        CHECK(!Has(above.substr(0, at) + above.substr(at + refusal.size()), "return"));
+    }
 }
 
 // Force Grip holds its victim only while Azil channels it, and every way the grip ends lets the victim go and makes
@@ -386,10 +397,15 @@ LEEROY_TEST(StonecoreScripts_InstanceKeepsTheEventBySpawnId)
     CHECK(!Has(instance, "_millhouseLastGroupGUIDs"));
 
     // Recreated after a restart, a member that stays down neither fights nor can be picked before it goes.
-    CHECK(Has(Code(Block(instance, "if (EventMemberStaysDown(Index()))")),
-        "{creature->SetReactState(REACT_PASSIVE);creature->SetImmuneToAll(true);"
-        "creature->SetUnitFlag(UNIT_FLAG_NOT_SELECTABLE);"
-        "creature->DespawnOrUnsummon(EventDespawnDelay,EventDespawnRespawn);return;}"));
+    std::string const down = Code(Block(instance, "if (EventMemberStaysDown(Index()))"));
+    std::string const despawn = "creature->DespawnOrUnsummon(EventDespawnDelay,EventDespawnRespawn);";
+    CHECK(TopLevelStatement(down, despawn));
+    for (std::string const call : {"creature->SetReactState(REACT_PASSIVE);", "creature->SetImmuneToAll(true);",
+                                   "creature->SetUnitFlag(UNIT_FLAG_NOT_SELECTABLE);"})
+    {
+        CHECK(TopLevelStatement(down, call));
+        CHECK(Before(down, call, despawn));
+    }
 
     // One boss after a restart during the respawn: each summon asks the policy whether, and where, and no other code
     // summons a boss.
