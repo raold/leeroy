@@ -1,4 +1,4 @@
-From 21540368f6870e85e0d55a5e93715f341c503124 Mon Sep 17 00:00:00 2001
+From 9b557f7850d08c38f8a6e29752f6e83eeab9cbd7 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:35:16 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
@@ -23,8 +23,10 @@ triggers a bot never sends. This makes the clear run it end to end.
   uses the defense system until progress shows it was used.
 - Hook ids are one flat space, and 70 and 71 are Icecrown's. The objective
   hook table is built at the module's script registration, so a duplicate
-  id logs at every boot; its integrity test lists every id in use and fails
-  on any id the live build dropped.
+  id logs at every boot, first. Its integrity tests list every id in use
+  with the map that owns it, and fail on any id the live build dropped, on
+  a step or objective that names another map's hook, and on a write to a
+  hook table that does not go through AddHook.
 - The gauntlet ends when its six invaders are dead. Its gates search
   150yd around the leader, so an add left alive at its landing holds them
   wherever a fight carries the tank; only the gauntlet summons those
@@ -49,17 +51,17 @@ triggers a bot never sends. This makes the clear run it end to end.
  .../Data/FightInPlaceRegistry.cpp             |  19 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Overrides/ObjectiveHookRegistry.cpp       |  26 +
- .../Overrides/ObjectiveHookRegistry.h         |  18 +
+ .../Overrides/ObjectiveHookRegistry.h         |  21 +
  .../Overrides/ThroneOfTheTidesDriver.cpp      | 147 ++++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   2 +
  src/DungeonClearModule.cpp                    |   5 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
- t/TestEventRegistry.cpp                       | 119 +++
+ t/TestEventRegistry.cpp                       | 461 ++++++++++-
  t/TestThroneOfTheTides.cpp                    | 152 ++++
  t/TestThroneOfTheTidesEvents.cpp              | 731 ++++++++++++++++++
- 18 files changed, 1721 insertions(+), 7 deletions(-)
+ 18 files changed, 2047 insertions(+), 26 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -718,7 +720,7 @@ index ac872bb..9a627d9 100644
 +    return LiveDuplicates();
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
-index 0978b09..6bdbe92 100644
+index 0978b09..92b55a5 100644
 --- a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
 @@ -8,6 +8,7 @@
@@ -741,13 +743,23 @@ index 0978b09..6bdbe92 100644
 +
 +    // The ids a second registration claimed while the live table was built, each
 +    // dropped, keeping the first. Has() cannot see one: the id stays registered, to
-+    // its first owner. Empty unless two dungeons share an id; the registry-integrity
++    // its first owner. Empty unless an id is registered twice; the registry-integrity
 +    // gtest fails on any.
 +    static std::vector<uint32> const& DuplicateIds();
  };
  
  // Generic hook 40: the RAID MUSTER, at an objective. DcRaidMuster (stage the
-@@ -220,4 +232,10 @@ void RegisterOculusHooks(ObjectiveHookRegistry::HookTable& out);
+@@ -205,6 +217,9 @@ void RegisterTrialOfTheCrusaderHooks(ObjectiveHookRegistry::HookTable& out);
+ // UlduarDriver.cpp; the ruling is in DungeonEventTables.h (namespace DcUlduar)
+ // and its decisions are the pure kernel Util/DcUlduarPassDecision.h.
+ void RegisterUlduarHooks(ObjectiveHookRegistry::HookTable& out);
++
++// Icecrown Citadel (map 631) — the gunship pass (70, DcIcecrownPass::Hook) and
++// Valithria's start (71, DcValithria::Hook). See IcecrownCitadelEvents.cpp.
+ void RegisterIcecrownHooks(ObjectiveHookRegistry::HookTable& out);
+ 
+ // The Oculus (map 578) — the flight driver (38: muster, fly, land, Eregos) and the
+@@ -220,4 +235,10 @@ void RegisterOculusHooks(ObjectiveHookRegistry::HookTable& out);
  // Util/DcChessConductor.h.
  void RegisterKarazhanChessHooks(ObjectiveHookRegistry::HookTable& out);
  
@@ -1010,12 +1022,14 @@ index 9b49092..94395ec 100644
      };
  
 diff --git a/t/TestEventRegistry.cpp b/t/TestEventRegistry.cpp
-index 3dea468..5f24f05 100644
+index 3dea468..36a2c15 100644
 --- a/t/TestEventRegistry.cpp
 +++ b/t/TestEventRegistry.cpp
-@@ -7,7 +7,10 @@
+@@ -6,8 +6,12 @@
+ #include "gtest/gtest.h"
  
  #include <algorithm>
++#include <cctype>
  #include <cmath>
 +#include <filesystem>
 +#include <fstream>
@@ -1024,89 +1038,355 @@ index 3dea468..5f24f05 100644
  #include <string>
  #include <utility>
  #include <vector>
-@@ -1643,8 +1646,67 @@ TEST(DungeonEventIntegrityTest, EveryAuthoredObjectiveHookIdIsRegistered)
-         { 10, "The Underbog — SendGhazanToPlatform" },
-         { 12, "Black Morass — BmDriveWave (BlackMorassDriver.cpp)" },
-         { 13, "Azjol-Nerub — HadronoxHasWebbedTheDoors" },
-+        { 14, "Drak'Tharon Keep — HoldNovosCamp" },
-+        { 15, "The Violet Hold — DriveVioletHoldStart" },
-+        { 16, "The Violet Hold — DriveVioletHoldFirstPrisoner" },
-+        { 17, "The Violet Hold — DriveVioletHoldSecondPrisoner" },
-+        { 18, "The Violet Hold — DriveVioletHoldCyanigosa" },
-+        { 19, "The Violet Hold — VhDriveWave" },
-+        { 20, "Blackwing Lair — DriveRazorgoreOrb" },
-+        { 21, "Blackwing Lair — DriveSuppressionTransit" },
-+        { 22, "Halls of Stone — DriveHallsOfStoneTribunal" },
-+        { 23, "Halls of Stone — HosDriveWave" },
-+        { 24, "Halls of Lightning — DriveSlagFurnaceTransit" },
-+        { 25, "Utgarde Pinnacle — StartSvalaEncounter" },
-+        { 26, "Utgarde Pinnacle — EnterSkadiGauntlet" },
-+        { 27, "Utgarde Pinnacle — DriveGraufHarpoon" },
-+        { 28, "Utgarde Pinnacle — HoldSvalaRitual" },
-+        { 29, "Pit of Saron — PosDriveGauntlet" },
-+        { 30, "Pit of Saron — PosEnterTyrannusLedge" },
-+        { 31, "Halls of Reflection — HorIntroGossip" },
-+        { 32, "Halls of Reflection — HorDriveWaves" },
-+        { 33, "Halls of Reflection — HorThroneRoom" },
-+        { 34, "Halls of Reflection — HorEscapeGo" },
-+        { 35, "Halls of Reflection — HorDriveEscape" },
-+        { 36, "The Culling of Stratholme — CosDriveWaves" },
-+        { 37, "Trial of the Champion — TocDriveArena" },
-         { 38, "The Oculus — OcDriveAscent (OculusDriver.cpp)" },
-         { 39, "The Oculus — OcEregosHold (OculusDriver.cpp)" },
-+        { 40, "generic — RaidMusterAtObjective (DC_HOOK_RAID_MUSTER)" },
-+        { 42, "Karazhan — KarazhanChessPlay" },
-+        { 43, "Karazhan — KarazhanChessSetup" },
-+        { 44, "Stratholme — ziggurat 1 cleared" },
-+        { 45, "Stratholme — ziggurat 2 cleared" },
-+        { 46, "Stratholme — ziggurat 3 cleared" },
-+        { 47, "Blackrock Depths — StartRocknotAleRun" },
-+        { 48, "Blackrock Depths — GatherShadowforgeTorch" },
-+        { 49, "Blackrock Depths — light the south brazier" },
-+        { 50, "Blackrock Depths — light the north brazier" },
-+        { 51, "Blackrock Depths — TombMuster" },
-+        { 52, "Blackrock Depths — WakeHurley" },
-+        { 53, "Blackrock Depths — TombResetWatch" },
-+        { 54, "Blackrock Depths — BuyRocknotAle" },
-+        { 55, "Blackrock Depths — PhalanxAtDoor" },
-+        { 56, "Blackrock Spire — OpenDragonspineDoor" },
-+        { 57, "Blackrock Spire — HallRunesSweep" },
-+        { 58, "Blackrock Spire — MusterInHallOfBinding" },
-+        { 59, "Blackrock Spire — EmberseerFreed" },
-+        { 60, "Blackrock Spire — MusterInStadium" },
-+        { 61, "Blackrock Spire — EnsureStadiumStarted" },
-+        { 62, "Blackrock Spire — UseBlackrockAltar" },
-+        { 63, "Blackfathom Deeps — DriveForgottenPoolExit" },
-+        { 64, "Stratholme — RescueFromTrapAlleyPit" },
-+        { 65, "Karazhan — RescueFromLibraryPit" },
-+        { 66, "Karazhan — EnsureNightbaneIntro" },
-+        { 67, "Trial of the Crusader — TocRaidDrive" },
-+        { 68, "Trial of the Crusader — TocRaidDescend" },
-+        { 69, "Ulduar — UlduarPassLeviathan" },
-+        { 70, "Icecrown Citadel — the gunship pass (DcIcecrownPass::Hook)" },
-+        { 71, "Icecrown Citadel — StartValithria (DcValithria::Hook)" },
-+        { 72, "Throne of the Tides — BringUlthok" },
-+        { 73, "Throne of the Tides — UseDefenseSystem" },
-+        { 74, "Throne of the Tides — SendFirstInvaders" },
-+        { 75, "Throne of the Tides — SendGauntlet" },
-     };
+@@ -1623,31 +1627,317 @@ TEST(DungeonEventIntegrityTest, AddHookRejectsReservedIdZeroAndEmptyCallables)
+         << "an empty callable would satisfy Has() but crash on Run()";
+ }
  
-     for (Expected const& e : kHooks)
-@@ -1665,6 +1727,63 @@ TEST(DungeonEventIntegrityTest, EveryAuthoredObjectiveHookIdIsRegistered)
++namespace
++{
++    // Every objective hook id in use: the map whose event steps and roster objectives
++    // may name it (kAnyMap: any map) and what it runs. The ids are one flat space, so a
++    // new dungeon numbers after the highest row here rather than after a grep: Throne of
++    // the Tides took 70 and 71 after "69 is the highest", missing Icecrown's, written as
++    // `Hook = 70` and `Hook = 71`.
++    constexpr uint32 kAnyMap = 0;
++    struct HookRow { uint32 id; uint32 owner; char const* what; };
++    constexpr HookRow kHookRows[] = {
++        { 1, 230, "BRD Ring of Law — EnsureRingStarted" },
++        { 2, 36, "Deadmines — FireDefiasCannon" },
++        { 3, 560, "Old Hillsbrad — GrantIncendiaryBombs" },
++        { 4, 554, "The Mechanar — GrantCacheKeyAndLoot" },
++        { 5, 209, "ZulFarrak — WakeZumrah" },
++        { 6, 552, "Arcatraz — DriveMellicharWaves" },
++        { 7, 556, "Sethekk Halls — DriveAnzuSummon" },
++        { 8, 269, "Black Morass — DriveBlackMorassEvent (BlackMorassDriver.cpp)" },
++        { 9, 540, "Shattered Halls — StartNethekurseIntro" },
++        { 10, 546, "The Underbog — SendGhazanToPlatform" },
++        { 12, 269, "Black Morass — BmDriveWave (BlackMorassDriver.cpp)" },
++        { 13, 601, "Azjol-Nerub — HadronoxHasWebbedTheDoors" },
++        { 14, 600, "Drak'Tharon Keep — HoldNovosCamp" },
++        { 15, 608, "The Violet Hold — DriveVioletHoldStart" },
++        { 16, 608, "The Violet Hold — DriveVioletHoldFirstPrisoner" },
++        { 17, 608, "The Violet Hold — DriveVioletHoldSecondPrisoner" },
++        { 18, 608, "The Violet Hold — DriveVioletHoldCyanigosa" },
++        { 19, 608, "The Violet Hold — VhDriveWave" },
++        { 20, 469, "Blackwing Lair — DriveRazorgoreOrb" },
++        { 21, 469, "Blackwing Lair — DriveSuppressionTransit" },
++        { 22, 599, "Halls of Stone — DriveHallsOfStoneTribunal" },
++        { 23, 599, "Halls of Stone — HosDriveWave" },
++        { 24, 602, "Halls of Lightning — DriveSlagFurnaceTransit" },
++        { 25, 575, "Utgarde Pinnacle — StartSvalaEncounter" },
++        { 26, 575, "Utgarde Pinnacle — EnterSkadiGauntlet" },
++        { 27, 575, "Utgarde Pinnacle — DriveGraufHarpoon" },
++        { 28, 575, "Utgarde Pinnacle — HoldSvalaRitual" },
++        { 29, 658, "Pit of Saron — PosDriveGauntlet" },
++        { 30, 658, "Pit of Saron — PosEnterTyrannusLedge" },
++        { 31, 668, "Halls of Reflection — HorIntroGossip" },
++        { 32, 668, "Halls of Reflection — HorDriveWaves" },
++        { 33, 668, "Halls of Reflection — HorThroneRoom" },
++        { 34, 668, "Halls of Reflection — HorEscapeGo" },
++        { 35, 668, "Halls of Reflection — HorDriveEscape" },
++        { 36, 595, "The Culling of Stratholme — CosDriveWaves" },
++        { 37, 650, "Trial of the Champion — TocDriveArena" },
++        { 38, 578, "The Oculus — OcDriveAscent (OculusDriver.cpp)" },
++        { 39, 578, "The Oculus — OcEregosHold (OculusDriver.cpp)" },
++        { 40, kAnyMap, "generic — RaidMusterAtObjective (DC_HOOK_RAID_MUSTER)" },
++        { 42, 532, "Karazhan — KarazhanChessPlay" },
++        { 43, 532, "Karazhan — KarazhanChessSetup" },
++        { 44, 329, "Stratholme — ziggurat 1 cleared" },
++        { 45, 329, "Stratholme — ziggurat 2 cleared" },
++        { 46, 329, "Stratholme — ziggurat 3 cleared" },
++        { 47, 230, "Blackrock Depths — StartRocknotAleRun" },
++        { 48, 230, "Blackrock Depths — GatherShadowforgeTorch" },
++        { 49, 230, "Blackrock Depths — light the south brazier" },
++        { 50, 230, "Blackrock Depths — light the north brazier" },
++        { 51, 230, "Blackrock Depths — TombMuster" },
++        { 52, 230, "Blackrock Depths — WakeHurley" },
++        { 53, 230, "Blackrock Depths — TombResetWatch" },
++        { 54, 230, "Blackrock Depths — BuyRocknotAle" },
++        { 55, 230, "Blackrock Depths — PhalanxAtDoor" },
++        { 56, 229, "Blackrock Spire — OpenDragonspineDoor" },
++        { 57, 229, "Blackrock Spire — HallRunesSweep" },
++        { 58, 229, "Blackrock Spire — MusterInHallOfBinding" },
++        { 59, 229, "Blackrock Spire — EmberseerFreed" },
++        { 60, 229, "Blackrock Spire — MusterInStadium" },
++        { 61, 229, "Blackrock Spire — EnsureStadiumStarted" },
++        { 62, 229, "Blackrock Spire — UseBlackrockAltar" },
++        { 63, 48, "Blackfathom Deeps — DriveForgottenPoolExit" },
++        { 64, 329, "Stratholme — RescueFromTrapAlleyPit" },
++        { 65, 532, "Karazhan — RescueFromLibraryPit" },
++        { 66, 532, "Karazhan — EnsureNightbaneIntro" },
++        { 67, 649, "Trial of the Crusader — TocRaidDrive" },
++        { 68, 649, "Trial of the Crusader — TocRaidDescend" },
++        { 69, 603, "Ulduar — UlduarPassLeviathan" },
++        { 70, 631, "Icecrown Citadel — the gunship pass (DcIcecrownPass::Hook)" },
++        { 71, 631, "Icecrown Citadel — StartValithria (DcValithria::Hook)" },
++        { 72, 643, "Throne of the Tides — BringUlthok" },
++        { 73, 643, "Throne of the Tides — UseDefenseSystem" },
++        { 74, 643, "Throne of the Tides — SendFirstInvaders" },
++        { 75, 643, "Throne of the Tides — SendGauntlet" },
++    };
++
++    HookRow const* FindHookRow(uint32 id)
++    {
++        for (HookRow const& row : kHookRows)
++            if (row.id == id)
++                return &row;
++        return nullptr;
++    }
++
++    std::string Joined(std::vector<std::string> const& lines)
++    {
++        std::string text;
++        for (std::string const& line : lines)
++            text += "\n  " + line;
++        return text;
++    }
++
++    // Each event step and roster objective that names a hook another map owns, or a hook
++    // no row lists. A hook runs what its owner registered, whichever map's step names it.
++    std::vector<std::string> ForeignHookReferences(std::vector<DungeonEvent> const& events,
++                                                   std::vector<BossRosterPatch> const& patches)
++    {
++        std::vector<std::string> found;
++        auto const check = [&found](uint32 mapId, uint32 hookId, std::string const& where)
++        {
++            HookRow const* row = FindHookRow(hookId);
++            if (!row)
++                found.push_back(where + " names hook " + std::to_string(hookId) + ", which no row lists");
++            else if (row->owner != kAnyMap && row->owner != mapId)
++                found.push_back(where + " names hook " + std::to_string(hookId) + ", owned by map " +
++                                std::to_string(row->owner) + " (" + row->what + ")");
++        };
++        for (DungeonEvent const& ev : events)
++            for (std::size_t i = 0; i < ev.steps.size(); ++i)
++                if (ev.steps[i].hookId != 0)
++                    check(ev.mapId, ev.steps[i].hookId, "map " + std::to_string(ev.mapId) + " event " +
++                          std::to_string(ev.id) + " (" + ev.name + ") step " + std::to_string(i));
++        for (BossRosterPatch const& patch : patches)
++            for (DungeonBossInfo const& e : patch.add)
++                if (e.kind == DungeonAnchorKind::Objective && e.onArriveHook != 0)
++                    check(patch.mapId, e.onArriveHook, "map " + std::to_string(patch.mapId) +
++                          " roster objective " + std::to_string(e.entry) + " (" + e.name + ")");
++        return found;
++    }
++
++    std::filesystem::path ModuleRoot()
++    {
++        return std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path();
++    }
++
++    std::string ModuleSource(std::filesystem::path const& relative)
++    {
++        std::ifstream in(ModuleRoot() / relative, std::ios::binary);
++        std::ostringstream text;
++        text << in.rdbuf();
++        return text.str();
++    }
++
++    bool IdentChar(char c)
++    {
++        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
++    }
++
++    bool IsIfZero(std::string const& directive)
++    {
++        if (directive.compare(0, 2, "if") != 0 || directive.size() < 3 || (directive[2] != ' ' && directive[2] != '\t'))
++            return false;
++        std::size_t const value = directive.find_first_not_of(" \t", 2);
++        return value != std::string::npos && directive[value] == '0' &&
++               (value + 1 == directive.size() || !IdentChar(directive[value + 1]));
++    }
++
++    // A C++ source as the compiler reads it, near enough for a pin: each comment becomes
++    // a space, string and character literals keep their quotes and lose their contents,
++    // and each #if 0 block is dropped through its #endif.
++    std::string CodeOnly(std::string const& text)
++    {
++        std::string code;
++        for (std::size_t i = 0; i < text.size();)
++        {
++            if (text.compare(i, 2, "//") == 0)
++                i = std::min(text.find('\n', i), text.size());
++            else if (text.compare(i, 2, "/*") == 0)
++            {
++                code += ' ';
++                std::size_t const end = text.find("*/", i + 2);
++                i = end == std::string::npos ? text.size() : end + 2;
++            }
++            else if (text[i] == '"' || text[i] == '\'')
++            {
++                char const quote = text[i];
++                std::size_t j = i + 1;
++                while (j < text.size() && text[j] != quote && text[j] != '\n')
++                    j += text[j] == '\\' ? 2 : 1;
++                code += quote;
++                code += quote;
++                i = j < text.size() && text[j] == quote ? j + 1 : j;
++            }
++            else
++                code += text[i++];
++        }
++
++        std::istringstream lines(code);
++        std::string kept;
++        std::string line;
++        int skipping = 0;
++        while (std::getline(lines, line))
++        {
++            std::string directive;
++            std::size_t const hash = line.find_first_not_of(" \t");
++            if (hash != std::string::npos && line[hash] == '#')
++            {
++                std::size_t const word = line.find_first_not_of(" \t", hash + 1);
++                if (word != std::string::npos)
++                    directive = line.substr(word);
++            }
++            if (skipping == 0 && IsIfZero(directive))
++                skipping = 1;
++            else if (skipping > 0 && directive.compare(0, 2, "if") == 0)
++                ++skipping;
++            else if (skipping > 0 && directive.compare(0, 5, "endif") == 0)
++                --skipping;
++            else if (skipping == 0)
++                kept += line;
++            kept += '\n';
++        }
++        return kept;
++    }
++
++    std::size_t FindWord(std::string const& code, std::string const& word, std::size_t from, std::size_t to)
++    {
++        for (std::size_t at = code.find(word, from); at != std::string::npos && at + word.size() <= to;
++             at = code.find(word, at + 1))
++            if ((at == 0 || !IdentChar(code[at - 1])) &&
++                (at + word.size() == code.size() || !IdentChar(code[at + word.size()])))
++                return at;
++        return std::string::npos;
++    }
++
++    std::string LineAt(std::string const& code, std::size_t at)
++    {
++        std::size_t const newline = code.rfind('\n', at);
++        std::size_t const begin = newline == std::string::npos ? 0 : newline + 1;
++        std::size_t const end = std::min(code.find('\n', at), code.size());
++        std::string line = code.substr(begin, end - begin);
++        line.erase(0, line.find_first_not_of(" \t"));
++        return line;
++    }
++
++    // Each place a function that takes a HookTable& uses that table other than as
++    // AddHook's first argument, in code CodeOnly returned; each such function's name goes
++    // into `functions`. AddHook refuses id 0 and an empty callable and records a
++    // duplicate. A write around it (out[72] = ..., out.emplace(...)) replaces or drops a
++    // row and records nothing, so Build()'s count, Has() and DuplicateIds() all read clean.
++    std::vector<std::string> TableUsesOutsideAddHook(std::string const& code, std::vector<std::string>& functions)
++    {
++        std::string const type = "HookTable";
++        std::vector<std::string> found;
++        for (std::size_t at = FindWord(code, type, 0, code.size()); at != std::string::npos;
++             at = FindWord(code, type, at + 1, code.size()))
++        {
++            std::size_t const open = code.rfind('(', at);
++            std::size_t const close = code.find(')', at);
++            if (open == std::string::npos || open == 0 || close == std::string::npos || code.find(')', open) < at)
++                continue;  // not in a parameter list
++            std::size_t const brace = code.find_first_not_of(" \t\r\n", close + 1);
++            if (brace == std::string::npos || code[brace] != '{')
++                continue;  // a declaration, not a definition
++            std::size_t const ref = code.find_first_not_of(" \t\r\n", at + type.size());
++            if (ref == std::string::npos || code[ref] != '&' || code.compare(ref, 2, "&&") == 0)
++                continue;  // a const reference or a copy cannot write the live table
++            std::size_t const paramBegin = code.find_first_not_of(" \t\r\n", ref + 1);
++            std::size_t paramEnd = paramBegin;
++            while (paramEnd < close && IdentChar(code[paramEnd]))
++                ++paramEnd;
++            if (paramBegin >= close || paramEnd == paramBegin)
++                continue;  // unnamed, so unused
++            std::size_t const nameEnd = code.find_last_not_of(" \t\r\n", open - 1) + 1;
++            std::size_t nameBegin = nameEnd;
++            while (nameBegin > 0 && (IdentChar(code[nameBegin - 1]) || code[nameBegin - 1] == ':'))
++                --nameBegin;
++            std::string const name = nameBegin == nameEnd ? "a lambda" : code.substr(nameBegin, nameEnd - nameBegin);
++            if (name == "ObjectiveHookRegistry::AddHook")
++                continue;
++            std::size_t end = brace + 1;
++            for (int depth = 1; end < code.size() && depth > 0; ++end)
++                depth += code[end] == '{' ? 1 : code[end] == '}' ? -1 : 0;
++            functions.push_back(name);
++            std::string const param = code.substr(paramBegin, paramEnd - paramBegin);
++            for (std::size_t use = FindWord(code, param, brace, end); use != std::string::npos;
++                 use = FindWord(code, param, use + 1, end))
++            {
++                std::size_t const before = code.find_last_not_of(" \t\r\n", use - 1);
++                if (before == std::string::npos || before < 7 || code.compare(before - 7, 8, "AddHook(") != 0)
++                    found.push_back(name + ": " + LineAt(code, use));
++            }
++        }
++        return found;
++    }
++
++    // Whether AddSC_dungeon_clear_module's first statement builds the hook table, read
++    // from the code CodeOnly leaves: a call parked in a comment or an #if 0 does not
++    // count, and a comment quoting the call above the real one does not hide it.
++    bool BuildsTheTableFirst(std::string const& source)
++    {
++        std::string const code = CodeOnly(source);
++        std::string const signature = "void AddSC_dungeon_clear_module()";
++        std::string const call = "ObjectiveHookRegistry::Build();";
++        for (std::size_t at = code.find(signature); at != std::string::npos; at = code.find(signature, at + 1))
++        {
++            std::size_t const brace = code.find_first_not_of(" \t\r\n", at + signature.size());
++            if (brace == std::string::npos || code[brace] != '{')
++                continue;  // a declaration
++            std::size_t const first = code.find_first_not_of(" \t\r\n", brace + 1);
++            return first != std::string::npos && code.compare(first, call.size(), call) == 0;
++        }
++        return false;
++    }
++}
++
+ // The live table, cross-checked against what the per-dungeon appenders are
+ // supposed to have contributed. This is what actually catches a controller TU
+ // being dropped by the linker (the static-lib hazard the explicit
+ // Register<Dungeon>Hooks calls exist to prevent) — its ids just stop resolving.
+ TEST(DungeonEventIntegrityTest, EveryAuthoredObjectiveHookIdIsRegistered)
+ {
+-    struct Expected { uint32 id; char const* what; };
+-    constexpr Expected kHooks[] = {
+-        { 1, "BRD Ring of Law — EnsureRingStarted" },
+-        { 2, "Deadmines — FireDefiasCannon" },
+-        { 3, "Old Hillsbrad — GrantIncendiaryBombs" },
+-        { 4, "The Mechanar — GrantCacheKeyAndLoot" },
+-        { 5, "ZulFarrak — WakeZumrah" },
+-        { 6, "Arcatraz — DriveMellicharWaves" },
+-        { 7, "Sethekk Halls — DriveAnzuSummon" },
+-        { 8, "Black Morass — DriveBlackMorassEvent (BlackMorassDriver.cpp)" },
+-        { 9, "Shattered Halls — StartNethekurseIntro" },
+-        { 10, "The Underbog — SendGhazanToPlatform" },
+-        { 12, "Black Morass — BmDriveWave (BlackMorassDriver.cpp)" },
+-        { 13, "Azjol-Nerub — HadronoxHasWebbedTheDoors" },
+-        { 38, "The Oculus — OcDriveAscent (OculusDriver.cpp)" },
+-        { 39, "The Oculus — OcEregosHold (OculusDriver.cpp)" },
+-    };
+-
+-    for (Expected const& e : kHooks)
++    for (HookRow const& e : kHookRows)
+         EXPECT_TRUE(ObjectiveHookRegistry::Has(e.id))
+             << "objective hook " << e.id << " (" << e.what << ") is not registered."
+                " If this is one of the Black Morass ids, the most likely cause is"
+@@ -1665,6 +1955,139 @@ TEST(DungeonEventIntegrityTest, EveryAuthoredObjectiveHookIdIsRegistered)
      // any log a reader still consults.
      EXPECT_FALSE(ObjectiveHookRegistry::Has(11))
          << "hook id 11 is RETIRED (old BmPullDrainers) and must stay unused";
 +
-+    // The table is the whole flat id space, so a new dungeon numbers against it
-+    // rather than against a grep: Throne of the Tides took 70 and 71 after "69 is
-+    // the highest", missing Icecrown's, written as `Hook = 70` and `Hook = 71`.
 +    std::vector<uint32> listed;
-+    for (Expected const& e : kHooks)
++    for (HookRow const& e : kHookRows)
 +        listed.push_back(e.id);
 +    std::sort(listed.begin(), listed.end());
 +    EXPECT_EQ(std::adjacent_find(listed.begin(), listed.end()), listed.end())
 +        << "this table lists an id twice: two dungeons claim it";
-+    EXPECT_EQ(ObjectiveHookRegistry::Build(), std::size(kHooks))
++    EXPECT_EQ(ObjectiveHookRegistry::Build(), std::size(kHookRows))
 +        << "the live table holds a hook this table does not list: add its row, numbered after the highest here";
 +
 +    // Has() cannot see a collision: the dropped row leaves the id registered, to
@@ -1122,37 +1402,116 @@ index 3dea468..5f24f05 100644
 +           " and the gauntlet's required event stalled when its step timed out";
 +}
 +
-+namespace
++// A step names its hook by id, and the id runs what its owner registered, whichever
++// map's step names it: had Throne of the Tides registered its own hooks at 76 and 77
++// and its gauntlet step still named 71, nothing would be a duplicate and the step
++// would still run Valithria's start, which waits off map 631. So every event step and
++// roster objective names a hook its own map owns, or one any map may name.
++TEST(DungeonEventIntegrityTest, EveryHookNamedBelongsToTheMapThatNamesIt)
 +{
-+    std::string ModuleSource(char const* relative)
++    EXPECT_EQ(Joined(ForeignHookReferences(DungeonEventRegistry::AllEvents(), BossRosterRegistry::AllPatches())),
++              std::string())
++        << "a step or objective names a hook another map owns: it runs that map's handler, which waits on that map's"
++           " state until the step times out. Register a hook of its own, numbered after the highest row.";
++
++    // The mutant: Throne of the Tides' gauntlet step naming 71, Icecrown's, as 0015 first did.
++    std::vector<DungeonEvent> mutant;
++    for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
++        if (ev.mapId == DcThroneOfTheTides::MAP_ID)
++            for (EventStep const& s : ev.steps)
++                if (s.hookId == DcThroneOfTheTides::HOOK_TOTT_GAUNTLET)
++                    mutant.push_back(ev);
++    ASSERT_EQ(mutant.size(), 1u) << "the gauntlet's event was not found";
++    for (EventStep& s : mutant.front().steps)
++        if (s.hookId == DcThroneOfTheTides::HOOK_TOTT_GAUNTLET)
++            s.hookId = 71;
++    std::vector<std::string> const caught = ForeignHookReferences(mutant, {});
++    ASSERT_EQ(caught.size(), 1u) << Joined(caught);
++    EXPECT_NE(caught.front().find(" names hook 71, owned by map 631 "), std::string::npos) << caught.front();
++}
++
++// AddHook is the hook table's one writer, so the duplicate check sees every row: an
++// appender that wrote the table itself could replace Throne of the Tides' 72 with
++// every test above still green.
++TEST(DungeonEventIntegrityTest, OnlyAddHookWritesTheHookTable)
++{
++    std::filesystem::path const root = ModuleRoot();
++    std::vector<std::string> functions;
++    std::vector<std::string> found;
++    for (std::filesystem::directory_entry const& entry : std::filesystem::recursive_directory_iterator(root / "src"))
 +    {
-+        std::filesystem::path const root = std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path();
-+        std::ifstream in(root / relative, std::ios::binary);
-+        std::ostringstream text;
-+        text << in.rdbuf();
-+        return text.str();
++        std::string const extension = entry.path().extension().string();
++        if (!entry.is_regular_file() || (extension != ".cpp" && extension != ".h"))
++            continue;
++        std::string const file = std::filesystem::relative(entry.path(), root).generic_string();
++        for (std::string const& use : TableUsesOutsideAddHook(CodeOnly(ModuleSource(file)), functions))
++            found.push_back(file + ", " + use);
 +    }
++    EXPECT_EQ(Joined(found), std::string())
++        << "these use a hook table other than as AddHook's first argument: register each row with AddHook";
++
++    // The scan found every appender the live builder calls.
++    std::string const registry =
++        CodeOnly(ModuleSource("src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp"));
++    std::size_t called = 0;
++    for (std::size_t at = registry.find("Register"); at != std::string::npos; at = registry.find("Register", at + 1))
++    {
++        if (at > 0 && IdentChar(registry[at - 1]))
++            continue;
++        std::size_t end = at;
++        while (end < registry.size() && IdentChar(registry[end]))
++            ++end;
++        std::string const name = registry.substr(at, end - at);
++        std::size_t const paren = registry.find_first_not_of(" \t", end);
++        if (name.size() <= 13 || name.compare(name.size() - 5, 5, "Hooks") != 0 || paren == std::string::npos ||
++            registry[paren] != '(')
++            continue;
++        ++called;
++        EXPECT_NE(std::find(functions.begin(), functions.end(), name), functions.end())
++            << "the live builder calls " << name << ", and the scan found no definition of it";
++    }
++    EXPECT_GE(called, 21u) << "the scan read fewer Register<Dungeon>Hooks calls than the live builder makes";
++
++    // The mutants: each write around AddHook is found, a row through AddHook is not.
++    auto const uses = [](std::string const& body)
++    {
++        std::vector<std::string> names;
++        return TableUsesOutsideAddHook(
++                   CodeOnly("void RegisterMutantHooks(ObjectiveHookRegistry::HookTable& out)\n{\n" + body + "\n}\n"),
++                   names)
++            .size();
++    };
++    EXPECT_EQ(uses("    out[72] = &Foo;"), 1u);
++    EXPECT_EQ(uses("    out.emplace(72, &Foo);"), 1u);
++    EXPECT_EQ(uses("    out.insert({72, &Foo});"), 1u);
++    EXPECT_EQ(uses("    ObjectiveHookRegistry::AddHook(out, 76, &Foo);"), 0u);
++    EXPECT_EQ(uses("    // out[72] = &Foo;\n    ObjectiveHookRegistry::AddHook(out, 76, &Foo);"), 0u);
 +}
 +
 +// The live table is a function-local static, built on first use, so a duplicate
 +// id logged only once a run reached a hook: a boot that ran no clear read clean
 +// with Throne of the Tides' 70 and 71 dropped. The module's script registration
-+// builds it, once, so every boot logs a duplicate.
++// builds it first, once, so every boot logs a duplicate.
 +TEST(DungeonEventIntegrityTest, TheHookTableIsBuiltAtTheModulesScriptRegistration)
 +{
 +    std::string const source = ModuleSource("src/DungeonClearModule.cpp");
 +    ASSERT_FALSE(source.empty()) << "src/DungeonClearModule.cpp was not read";
-+    std::size_t const begin = source.find("void AddSC_dungeon_clear_module()");
-+    ASSERT_NE(begin, std::string::npos);
-+    std::size_t const end = source.find("\n}", begin);
-+    ASSERT_NE(end, std::string::npos);
-+    std::string const body = source.substr(begin, end - begin);
++    EXPECT_TRUE(BuildsTheTableFirst(source))
++        << "AddSC_dungeon_clear_module's first statement must be ObjectiveHookRegistry::Build();";
 +
-+    std::size_t const call = body.find("ObjectiveHookRegistry::Build();");
-+    ASSERT_NE(call, std::string::npos) << "AddSC_dungeon_clear_module does not build the hook table";
-+    std::size_t const lineStart = body.rfind('\n', call);
-+    EXPECT_EQ(body.substr(lineStart + 1, call - lineStart - 1).find("//"), std::string::npos)
-+        << "the call is commented out";
++    // The mutants: the pin reads code, not text.
++    auto const pinned = [](std::string const& body)
++    {
++        return BuildsTheTableFirst("void AddSC_dungeon_clear_module()\n{\n" + body + "\n}\n");
++    };
++    EXPECT_TRUE(pinned("    ObjectiveHookRegistry::Build();\n    AddSC_Foo();"));
++    EXPECT_TRUE(pinned("    // builds it: ObjectiveHookRegistry::Build();\n    ObjectiveHookRegistry::Build();"));
++    EXPECT_TRUE(pinned("#if 0\n    AddSC_Foo();\n#endif\n    ObjectiveHookRegistry::Build();"));
++    EXPECT_FALSE(pinned("    // ObjectiveHookRegistry::Build();\n    AddSC_Foo();"));
++    EXPECT_FALSE(pinned("    /* ObjectiveHookRegistry::Build(); */\n    AddSC_Foo();"));
++    EXPECT_FALSE(pinned("#if 0\n    ObjectiveHookRegistry::Build();\n#endif\n    AddSC_Foo();"));
++    EXPECT_FALSE(pinned("    if (false) ObjectiveHookRegistry::Build();"));
++    EXPECT_FALSE(pinned("    AddSC_Foo();\n    ObjectiveHookRegistry::Build();"));
  }
  
  // --- Utgarde Keep (574): the forge masters must be swept ONE AT A TIME -----
