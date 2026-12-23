@@ -1,8 +1,8 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
-// The R8 capture's pure parts (DojoTottR8.h): its start command, its three lines (the shared fixture
+// The R8 capture's pure parts (DojoTottR8.h): its start command, its five lines (the shared fixture
 // tests/fixtures/tott_diag_lines.jsonl, which dojo/tests/test_tott_diag.py parses back), the hold's rule, the
-// Enslave windows and the capture's end.
+// Enslave windows, each hold's clock and damage tally, the damage hook's gate and the capture's end.
 
 #include "DojoTottR8.h"
 #include "TestHarness.h"
@@ -44,6 +44,13 @@ std::string DiagFormat(nlohmann::json const& c)
     if (kind == "party")
         return PartyLine({ f.at("ms").get<uint64_t>(), f.at("enslaved").get<uint64_t>(),
             f.at("charmed").get<int>() != 0, f.at("enslaved_hp").get<double>(), f.at("ghursha_hp").get<double>() });
+    if (kind == "release")
+        return ReleaseLine({ f.at("ms").get<uint64_t>(), f.at("enslaved").get<uint64_t>(),
+            f.at("held_ms").get<uint64_t>(), f.at("hp").get<double>(), f.at("alive").get<int>() != 0,
+            f.at("by").get<uint64_t>(), CharOf(f.at("by_role")), f.at("cut").get<int>() != 0 });
+    if (kind == "damage")
+        return DamageLine({ f.at("ms").get<uint64_t>(), f.at("enslaved").get<uint64_t>(), f.at("by").get<uint64_t>(),
+            CharOf(f.at("role")), f.at("amount").get<uint64_t>(), f.at("hits").get<uint32_t>() });
     BotSample s;
     s.ms = f.at("ms").get<uint64_t>();
     s.bot = f.at("bot").get<uint64_t>();
@@ -55,6 +62,9 @@ std::string DiagFormat(nlohmann::json const& c)
     s.forced = f.at("forced").get<uint64_t>();
     s.engaged = f.at("engaged").get<int>() != 0;
     s.hostile = f.at("hostile").get<int>() != 0;
+    s.range = f.at("range").get<int>() != 0;
+    s.los = f.at("los").get<int>() != 0;
+    s.sel = f.at("sel").get<int>() != 0;
     return BotLine(s);
 }
 }  // namespace
@@ -62,7 +72,7 @@ std::string DiagFormat(nlohmann::json const& c)
 DOJO_TEST(TottDiagLinesMatchTheGoldenFixture)
 {
     std::vector<nlohmann::json> const cases = LoadDiagCases();
-    CHECK(cases.size() >= 7u);
+    CHECK(cases.size() >= 11u);
     for (nlohmann::json const& c : cases)
         CHECK_EQ(DiagFormat(c), c.at("line").get<std::string>());
 }
@@ -145,4 +155,71 @@ DOJO_TEST(TottDiagEndsAtTheKillTheResetThreeWindowsOrItsWatch)
     CHECK_EQ(std::string(EndingName(Ending::Windows)), std::string("windows"));
     CHECK_EQ(std::string(EndingName(Ending::Deadline)), std::string("deadline"));
     static_assert(WindowsWanted == 3 && WatchMs == 120000 && SampleMs == 200, "the design's three windows in 120 s");
+}
+
+DOJO_TEST(TottDiagTallyNamesWhoTookTheHeldMemberToHalf)
+{
+    Tally t;
+    t.Hit(4104, 'd', 300, 1000, 1000);  // 1000 -> 700: above half still
+    CHECK_EQ(t.CrossedBy(), uint64_t(0));
+    CHECK_EQ(t.CrossedRole(), '-');
+    t.Hit(4102, 'h', 250, 700, 1000);   // 700 -> 450: the healer took it to half
+    CHECK_EQ(t.CrossedBy(), uint64_t(4102));
+    CHECK_EQ(t.CrossedRole(), 'h');
+    t.Hit(4104, 'd', 100, 450, 1000);   // at half already: no new crossing
+    CHECK_EQ(t.CrossedBy(), uint64_t(4102));
+    t.Hit(4104, 'd', 100, 600, 1000);   // healed back to 600, then 600 -> 500: exactly half crosses
+    CHECK_EQ(t.CrossedBy(), uint64_t(4104));
+    CHECK_EQ(t.CrossedRole(), 'd');
+    t.Hit(77, 'x', 5000, 900, 1000);    // an overkill crosses too
+    CHECK_EQ(t.CrossedBy(), uint64_t(77));
+    t.Hit(4101, 't', 10, 900, 0);       // no maximum health: counted, never a crossing
+    CHECK_EQ(t.CrossedBy(), uint64_t(77));
+    std::vector<Tally::Source> const& all = t.Sources();  // in first-hit order
+    CHECK_EQ(all.size(), std::size_t(4));
+    if (all.size() == 4)
+    {
+        CHECK_EQ(all[0].by, uint64_t(4104));
+        CHECK_EQ(all[0].role, 'd');
+        CHECK_EQ(all[0].amount, uint64_t(500));
+        CHECK_EQ(all[0].hits, 3u);
+        CHECK_EQ(all[1].by, uint64_t(4102));
+        CHECK_EQ(all[1].amount, uint64_t(250));
+        CHECK_EQ(all[2].by, uint64_t(77));
+        CHECK_EQ(all[3].hits, 1u);
+    }
+    t.Reset();
+    CHECK(t.Sources().empty());
+    CHECK_EQ(t.CrossedBy(), uint64_t(0));
+    CHECK_EQ(t.CrossedRole(), '-');
+}
+
+DOJO_TEST(TottDiagEnslaveClockTimesEachHoldPerTick)
+{
+    EnslaveClock c;
+    CHECK(!c.Tick(0, 0).has_value());
+    CHECK(!c.Tick(4103, 10010).has_value());
+    CHECK(c.Open());
+    CHECK(!c.Tick(4103, 20000).has_value());
+    std::optional<EnslaveClock::Ended> const first = c.Tick(0, 22040);
+    CHECK(first.has_value());
+    CHECK(first && first->enslaved == 4103 && first->fromMs == 10010 && first->toMs == 22040);
+    CHECK(!c.Open());
+    CHECK(!c.Tick(4104, 40000).has_value());
+    std::optional<EnslaveClock::Ended> const second = c.Tick(4101, 40100);  // another member without a free tick
+    CHECK(second && second->enslaved == 4104 && second->fromMs == 40000 && second->toMs == 40100);
+    CHECK(c.Open());
+    std::optional<EnslaveClock::Ended> const cut = c.Cut(45000);
+    CHECK(cut && cut->enslaved == 4101 && cut->fromMs == 40100 && cut->toMs == 45000);
+    CHECK(!c.Open());
+    CHECK(!c.Cut(46000).has_value());
+}
+
+DOJO_TEST(TottDiagDamageHookCountsOnlyTheCapturesHeldMember)
+{
+    // Inert anywhere else: not watching, another map or instance, not one of its party, or not under 76207.
+    for (int mask = 0; mask < 16; ++mask)
+        CHECK_EQ(Counts(mask & 1, mask & 2, mask & 4, mask & 8), mask == 15);
+    static_assert(EnslaveBuff == 76213, "Ghur'sha's SPELL_ENSLAVE_BUFF, cast beside 76207");
+    static_assert(TargetRangeYards == 60.0f, "R8's TARGET_RANGE (patch 0094)");
 }

@@ -1,7 +1,8 @@
-"""The playerbots engine trace (realm/trace.py): Logger.playerbots at debug or Playerbots.LogInGroupOnly = 0 logs every
+"""The playerbots engine trace (realm/trace.py): Logger.playerbots at debug or Playerbots.LogInGroupOnly off logs every
 action every bot tries each tick. Only the R8 capture (realm tott-diag) runs with them, under its own reviewed rules
-overlay, tott-r8-trace; every gate runner (the stimuli's shared runner, the sets and the foundation's stimuli) refuses
-that overlay or either key before it touches the world."""
+overlay, tott-r8-trace. world.start refuses that overlay or either key for every runner, after preflight, unless its
+caller opts in, and only the capture's runner does; the stimuli's shared runner, the sets and the foundation's
+stimuli also refuse it early, before they touch the world."""
 
 import json
 import os
@@ -9,9 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from leeroy_dojo.realm import conf, found_run, sets, stim, trace
+from leeroy_dojo.realm import conf, found_run, offline, raids, sets, sota, stim, trace, world
 from leeroy_dojo.realm.layout import LayoutError
 
 RULES = Path(__file__).resolve().parents[2] / "scripts" / "dojo" / "training-rules.json"
@@ -63,6 +64,29 @@ class RefusalTest(unittest.TestCase):
     def test_every_bot_logging_is_refused(self):
         why = trace.refusal(self.layout({"modules/playerbots.conf": {"Playerbots.LogInGroupOnly": "0"}}))
         self.assertIn("Playerbots.LogInGroupOnly", why)
+
+    def test_a_missing_config_is_refused(self):
+        """M1: the check fails closed: a file it cannot read is no proof the trace is off."""
+        for name in (trace.WORLD, trace.BOTS):
+            with self.subTest(name=name):
+                layout = self.layout()
+                (Path(layout.configs) / name).unlink()
+                self.assertIn(name, trace.refusal(layout))
+
+    def test_log_in_group_only_is_off_only_when_absent_or_one_of_the_core_s_true_spellings(self):
+        """M1: AzerothCore reads 1, y, on, yes and true (any case) as true (StringConvert.h); 0, n, off, no, false and
+        anything it cannot parse are refused."""
+        for value in ("0", "false", "FALSE", "off", "no", "n", "2", "", "maybe"):
+            with self.subTest(value=value):
+                why = trace.refusal(self.layout({"modules/playerbots.conf": {"Playerbots.LogInGroupOnly": value}}))
+                self.assertIn("Playerbots.LogInGroupOnly", why)
+        for value in ("1", "true", "TRUE", "yes", "on", "y"):
+            with self.subTest(value=value):
+                layout = self.layout({"modules/playerbots.conf": {"Playerbots.LogInGroupOnly": value}})
+                self.assertIsNone(trace.refusal(layout))
+        layout = self.layout()
+        (Path(layout.configs) / trace.BOTS).write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
+        self.assertIsNone(trace.refusal(layout))  # absent: the compiled default, true
 
     def test_the_trace_overlay_itself_is_refused(self):
         why = trace.refusal(self.layout(overlay=trace.OVERLAY))
@@ -149,6 +173,94 @@ class GateRunnersRefuseTest(unittest.TestCase):
         with self.assertRaises(LayoutError) as caught:
             found_run.run(self.layout(self.traced(), found_run.OVERLAY), log=lambda _: None)
         self.assertIn("Logger.playerbots", str(caught.exception))
+
+
+TRACED = ({"worldserver.conf": {"Logger.playerbots": "5,Playerbots"}}, "dungeon-gate")
+
+
+class Booted(Exception):
+    pass
+
+
+class WorldStartRefusesTest(unittest.TestCase):
+    """I2: world.start itself refuses the trace, after preflight, for every runner; only the capture's runner passes
+    the opt-in (stim.run, with its dungeon's trace)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.spawn = MagicMock(side_effect=Booted)
+        stubs = dict(preflight=MagicMock(return_value={}), _require_mysql=MagicMock(), _ports_free=MagicMock(),
+                     link_exe_configs=MagicMock(), worldserver_args=MagicMock(return_value=[]),
+                     child_env=MagicMock(return_value={}), running=MagicMock(return_value=False), stop=MagicMock())
+        for name, stub in stubs.items():
+            p = patch.object(world, name, stub)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch.object(world.mysql, "spawn_detached", self.spawn)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def layout(self, values=None, overlay="dungeon-gate"):
+        for name in ("logs", "data"):
+            (self.root / name).mkdir(exist_ok=True)
+        root = self.root / "configs"
+        configs(root, values)
+        (root / "modules" / "mod_leeroy.conf").write_text(
+            'Leeroy.Enable = "0"\nLeeroy.HumanGuid = "0"\nLeeroy.GuildId = "0"\n', encoding="utf-8")
+        (root / "modules" / "mod_dojo.conf").write_text("", encoding="utf-8")
+        return SimpleNamespace(configs=root, rules_overlay=overlay, logs=self.root / "logs", data=self.root / "data",
+                               runtime=self.root, ports=dict(ra=1), roots=dict(core=str(self.root / "core")),
+                               server=SimpleNamespace(root_cnf="x"))
+
+    def refused(self, call):
+        """The runner never boots the traced realm, whether it raises the refusal or reports it."""
+        try:
+            result = call()
+        except (LayoutError, world.WorldError) as error:
+            text = str(error)
+        else:
+            text = json.dumps(result, default=str)
+        self.assertIn("Logger.playerbots", text)
+        self.spawn.assert_not_called()
+
+    def test_a_traced_realm_never_boots_without_the_opt_in(self):
+        for values, overlay in (TRACED, ({}, trace.OVERLAY),
+                                ({"modules/playerbots.conf": {"Playerbots.LogInGroupOnly": "0"}}, "dungeon-gate")):
+            with self.subTest(values=values, overlay=overlay), self.assertRaises(LayoutError) as caught:
+                world.start(self.layout(values, overlay), log=lambda _: None)
+            self.assertRegex(str(caught.exception), "Logger.playerbots|LogInGroupOnly|tott-r8-trace")
+        self.spawn.assert_not_called()
+
+    def test_the_opt_in_and_an_untraced_realm_boot(self):
+        with self.assertRaises(Booted):
+            world.start(self.layout(*TRACED), log=lambda _: None, trace_ok=True)
+        with self.assertRaises(Booted):
+            world.start(self.layout(), log=lambda _: None)
+
+    def test_only_the_capture_s_runner_opts_in(self):
+        realm = Path(world.__file__).parent
+        users = sorted(p.name for p in realm.glob("*.py") if "trace_ok" in p.read_text(encoding="utf-8"))
+        self.assertEqual(users, ["stim.py", "world.py"])
+        self.assertIn("world.start(layout, log=log, trace_ok=d.trace)", (realm / "stim.py").read_text(encoding="utf-8"))
+
+    def test_the_raid_acceptance_never_boots_a_traced_realm(self):
+        with patch.object(raids.mysql, "verify_identity"), patch.object(raids.mysql, "Client"), \
+                patch.object(raids, "provenance", return_value=dict(revisions={})):
+            self.refused(lambda: raids.run(self.layout(*TRACED), scenarios=raids.SCENARIOS[:1], log=lambda _: None))
+
+    def test_the_offline_fixture_never_boots_a_traced_realm(self):
+        checkpoint = MagicMock()
+        checkpoint.return_value.restore.return_value = None
+        with patch.object(offline, "FixtureCheckpoint", checkpoint):
+            self.refused(lambda: offline.prepare_fixture(self.layout(*TRACED), log=lambda _: None))
+
+    def test_the_sota_fixture_never_boots_a_traced_realm(self):
+        checkpoint = MagicMock()
+        checkpoint.return_value.restore.return_value = None
+        with patch.object(sota, "FixtureCheckpoint", checkpoint):
+            self.refused(lambda: sota.prepare_fixture(self.layout(*TRACED), log=lambda _: None))
 
 
 if __name__ == "__main__":

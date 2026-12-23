@@ -50,19 +50,45 @@ NAMES = {TANK: "Dojotank", HEALER: "Dojohealb", MAGE: "Dojodpsa", ROGUE: "Dojodp
 ROLES = {TANK: "t", HEALER: "h", MAGE: "d", ROGUE: "d"}
 
 
-def sample(ms, enslaved=0, hp=0.0, ctarget=0, victim=0, engaged=1, hostile=1, dead=()):
+def sample(ms, enslaved=0, hp=0.0, ctarget=0, victim=0, engaged=1, hostile=1, dead=(), forced=True, reasons=None,
+           healer_target=0):
     """One sampler tick: the party line, then each bot's line. A bot holds `ctarget` and `victim` (by default none),
-    the enslaved member holds nothing, and every bot but `dead` is alive."""
+    the healer holds `healer_target`, the enslaved member holds nothing, and every bot but `dead` is alive. R8 forces
+    the enslaved member on each non-healer unless `forced` is false; `reasons` overrides the sampled range, los and sel
+    (1 for each while a member is held)."""
     out = [f"dojo_tott_r8_party ms={ms} enslaved={enslaved} charmed={int(bool(enslaved))} enslaved_hp={hp:.2f} "
            "ghursha_hp=95.00"]
+    seen = dict(range=1, los=1, sel=1) | (reasons or {})
     for bot in (TANK, HEALER, MAGE, ROGUE):
         alive = int(bot not in dead)
-        held = ctarget if bot not in (enslaved, HEALER) and alive else 0
-        hit = victim if bot not in (enslaved, HEALER) and alive else 0
-        forced = enslaved if bot not in (HEALER, enslaved) else 0
+        free = bot not in (enslaved, HEALER) and alive
+        held = ctarget if free else healer_target if bot == HEALER and alive else 0
+        hit = victim if free else healer_target if bot == HEALER and alive else 0
+        target = enslaved if forced and bot not in (HEALER, enslaved) else 0
+        r = seen if enslaved and bot != enslaved else dict(range=0, los=0, sel=0)
         out.append(f"dojo_tott_r8 ms={ms} bot={bot} role={ROLES[bot]} alive={alive} engine={'c' if alive else 'd'} "
-                   f"ctarget={held} victim={hit} forced={forced} engaged={engaged} "
-                   f"hostile={hostile if bot != enslaved else 0}")
+                   f"ctarget={held} victim={hit} forced={target} engaged={engaged} "
+                   f"hostile={hostile if bot != enslaved else 0} range={r['range']} los={r['los']} sel={r['sel']}")
+    return out
+
+
+def release(enslaved, held, hp, by=0, by_role="-", cut=0, alive=1):
+    """The capture's release line: read on the tick it saw the member free, before the hold healed anyone."""
+    return (f"dojo_tott_r8_release ms={10000 + held} enslaved={enslaved} held_ms={held} hp={hp:.2f} alive={alive} "
+            f"by={by} by_role={by_role} cut={cut}")
+
+
+def damage(enslaved, by, role, amount, hits=1):
+    return f"dojo_tott_r8_damage ms=30000 enslaved={enslaved} by={by} role={role} amount={amount} hits={hits}"
+
+
+def ends_for(lines):
+    """mod-leeroy's own Server.log line for each release the capture wrote whole (cut=0): its ms is the hold's."""
+    out = []
+    for line in lines:
+        if line.startswith("dojo_tott_r8_release ") and line.endswith(" cut=0"):
+            fields = dict(word.split("=", 1) for word in line.split()[1:])
+            out.append(f"tott_enslave_end player={fields['enslaved']} ms={fields['held_ms']}")
     return out
 
 
@@ -80,13 +106,18 @@ def flicker(bots, times):
     return out
 
 
-def window(enslaved, hps, between, **kw):
-    """A window: one sample per hp, `between` lines after the first, then the release sample."""
+def window(enslaved, hps, between, held=20050, at=None, by=0, by_role="-", cut=0, damages=(), released=True, **kw):
+    """A window: one sample per hp, `between` lines after the first, then the capture's release line (held `held` ms,
+    the member at `at`, by default its last sampled hp) with its damage lines, then the free sample. By default the
+    hold ran its full 20 s."""
     lines = []
     for i, hp in enumerate(hps):
         lines += sample(10000 + 200 * i, enslaved, hp, **kw)
         if i == 0:
             lines += between
+    if released:
+        lines.append(release(enslaved, held, hps[-1] if at is None else at, by, by_role, cut))
+        lines += list(damages)
     return lines + sample(10000 + 200 * len(hps))
 
 
@@ -113,8 +144,8 @@ class SpecTest(unittest.TestCase):
 
 
 class ReadingsTest(unittest.TestCase):
-    def reading(self, lines):
-        return tott_diag.readings(ROSTER + lines)
+    def reading(self, lines, ends=None):
+        return tott_diag.readings(ROSTER + lines, ends_for(lines) if ends is None else ends)
 
     def test_h1_when_every_free_non_healer_flickers_three_times_and_the_member_holds_above_half(self):
         result = self.reading(window(MAGE, [96.0, 90.0, 84.0, 80.0], flicker([TANK, ROGUE], 3)))
@@ -170,6 +201,82 @@ class ReadingsTest(unittest.TestCase):
         lines = sample(0) + flicker([TANK, ROGUE], 3) + window(MAGE, [96.0, 90.0], [])
         self.assertNotEqual(self.reading(lines)["reading"], "H1")
 
+    def test_a_break_between_samples_is_read_from_the_release_line(self):
+        """C1: Ghur'sha frees the member within a map step of the hit, before a sample sees it at half; its last sample
+        was 55.40, its release line says 49.80 after 12 s."""
+        attack = [act(TANK, tott_diag.ATTACK), act(ROGUE, tott_diag.ATTACK)]
+        result = self.reading(window(MAGE, [90.0, 75.0, 60.0, 55.4], attack, ctarget=MAGE, victim=MAGE, held=12000,
+                                     at=49.8, by=ROGUE, by_role="d"))
+        self.assertEqual(result["reading"], "R8 works")
+        w, = result["windows"]
+        self.assertEqual((w["held_ms"], w["release_hp"], w["full"], w["broke"], w["by"]),
+                         (12000, 49.8, False, True, "Dojodpsd"))
+
+    def test_a_flicker_that_still_breaks_the_charm_is_not_h1(self):
+        result = self.reading(window(MAGE, [96.0, 80.0, 60.0], flicker([TANK, ROGUE], 3), held=9000, at=48.0, by=TANK,
+                                     by_role="t"))
+        self.assertEqual(result["reading"], "R8 works")
+
+    def test_a_break_counts_for_r8_only_when_a_non_healer_took_the_member_to_half(self):
+        """I3: under the hold the priest may smite the enslaved member; its break is not R8's."""
+        attack = [act(TANK, tott_diag.ATTACK)]
+        other = "inconclusive: other damage"
+        for by, role, reading in ((HEALER, "h", "inconclusive: healer"), (987654321, "x", other), (0, "-", other)):
+            with self.subTest(role=role):
+                result = self.reading(window(MAGE, [90.0, 60.0], attack, held=9000, at=50.0, by=by, by_role=role))
+                self.assertEqual(result["windows"][0]["reading"], reading)
+
+    def test_a_window_the_fight_or_the_capture_cut_short_is_left_out(self):
+        h1 = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
+        cut = window(ROGUE, [99.0, 98.0], [act(TANK, "dps assist")], held=400, cut=1)
+        result = self.reading(h1 + cut)
+        self.assertEqual([w["reading"] for w in result["windows"]], ["H1", "inconclusive: cut"])
+        self.assertEqual(result["reading"], "H1")
+        early = window(ROGUE, [99.0, 98.0], flicker([TANK, MAGE], 1), held=6000, at=97.0)  # freed early, not at half
+        self.assertEqual(self.reading(early)["windows"][0]["reading"], "inconclusive: cut")
+        self.assertEqual(self.reading(cut)["reading"], "inconclusive")
+
+    def test_each_release_is_checked_against_mod_leeroy_s_end_line(self):
+        lines = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
+        for ends in ([], [f"tott_enslave_end player={ROGUE} ms=20050"], [f"tott_enslave_end player={MAGE} ms=22000"]):
+            with self.subTest(ends=ends):
+                result = self.reading(lines, ends)
+                self.assertEqual(result["windows"][0]["reading"], "error: cross-check")
+                self.assertEqual(result["reading"], "error: cross-check")
+        ok = self.reading(lines, ["other server lines", f"tott_enslave_end player={MAGE} ms=20700"])
+        self.assertEqual(ok["reading"], "H1")
+
+    def test_a_window_without_its_release_line_is_an_error(self):
+        lines = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3), released=False)
+        self.assertEqual(self.reading(lines)["reading"], "error: no release")
+
+    def test_r8_refusing_the_target_is_its_own_reading_with_the_sampled_reasons(self):
+        """I1: forced stays 0 while engaged and hostile: R8 refuses the member (range, line of sight, selectable), which
+        is not the strategy's wiring (H2)."""
+        tick = [f"{NAMES[TANK]} --- AI Tick ---", act(TANK, "dps assist")]
+        w, = self.reading(window(MAGE, [99.0, 98.0], tick, forced=False, reasons=dict(los=0)))["windows"]
+        self.assertEqual(w["reading"], "R8 refuses the target")
+        self.assertEqual(w["refusal"], {"range": 0, "los": 4, "selectable": 0, "none": 0})
+        far, = self.reading(window(MAGE, [99.0, 98.0], tick, forced=False, reasons=dict(range=0, sel=0)))["windows"]
+        self.assertEqual(far["refusal"], {"range": 4, "los": 0, "selectable": 4, "none": 0})
+        unknown, = self.reading(window(MAGE, [99.0, 98.0], tick, forced=False))["windows"]
+        self.assertEqual((unknown["reading"], unknown["refusal"]),
+                         ("R8 refuses the target", {"range": 0, "los": 0, "selectable": 0, "none": 4}))
+
+    def test_r8_s_results_and_the_multipliers_that_made_it_useless_are_kept(self):
+        lines = [act(TANK, tott_diag.ATTACK, "FAILED"), act(ROGUE, tott_diag.ATTACK, "IMPOSSIBLE"),
+                 act(ROGUE, tott_diag.ATTACK, "FAILED"),
+                 f"{NAMES[TANK]} Multiplier tott forced target made action {tott_diag.ATTACK} useless"]
+        w, = self.reading(window(MAGE, [99.0, 98.0], lines))["windows"]
+        self.assertEqual(w["r8_results"], {"FAILED": 2, "IMPOSSIBLE": 1})
+        self.assertEqual(w["useless"], {"tott forced target": 1})
+
+    def test_the_healer_s_hold_on_the_enslaved_and_the_damage_by_source_are_reported(self):
+        hits = [damage(MAGE, ROGUE, "d", 3000, 4), damage(MAGE, HEALER, "h", 800, 2), damage(MAGE, 77, "x", 0)]
+        w, = self.reading(window(MAGE, [96.0, 90.0], [], healer_target=MAGE, damages=hits))["windows"]
+        self.assertEqual(w["healer_on_enslaved"], 2)
+        self.assertEqual(w["damage"], {"Dojodpsd": 3000, "Dojohealb": 800, "77": 0})
+
 
 class LinesGoldenTest(unittest.TestCase):
     """modules/mod-dojo/tests/fixtures/tott_diag_lines.jsonl: the C++ tests format each line byte for byte
@@ -177,7 +284,8 @@ class LinesGoldenTest(unittest.TestCase):
 
     def test_every_line_reads_back_as_its_fields(self):
         cases = [json.loads(line) for line in FIXTURE.read_bytes().decode("utf-8").split("\n") if line.strip()]
-        self.assertGreaterEqual(len(cases), 7)
+        self.assertGreaterEqual(len(cases), 11)
+        self.assertEqual({case["kind"] for case in cases}, {"roster", "party", "bot", "release", "damage"})
         for case in cases:
             with self.subTest(line=case["line"]):
                 self.assertEqual(tott_diag.parse(case["kind"], case["line"]), case["fields"])
@@ -263,7 +371,9 @@ class RunTest(unittest.TestCase):
         self.running = False
 
     def keep_logs(self, layout, out, started_at):
-        Path(out, "Playerbots.log").write_text("\n".join(self.trace_lines) + "\n", encoding="utf-8")
+        if self.trace_lines is not None:
+            Path(out, "Playerbots.log").write_text("\n".join(self.trace_lines) + "\n", encoding="utf-8")
+        Path(out, "Server.log").write_text("\n".join(ends_for(self.trace_lines or [])) + "\n", encoding="utf-8")
         return {"Playerbots.log": "x"}
 
     def ra(self, layout):
@@ -287,10 +397,15 @@ class RunTest(unittest.TestCase):
         on_disk = json.loads((Path(report["out"]) / "readings.json").read_text(encoding="utf-8"))
         self.assertEqual(on_disk, report["readings"])
 
-    def test_a_missing_trace_is_inconclusive_not_an_error(self):
-        self.trace_lines = []
-        report = tott_diag.run(self.layout, log=lambda _: None)
-        self.assertEqual(report["readings"]["reading"], "inconclusive")
+    def test_a_missing_trace_no_samples_or_a_bad_line_is_an_error_not_a_reading(self):
+        """M2: the instrument failed; a re-run for "inconclusive" would hide it."""
+        for lines, why in ((None, "error: no log"), (ROSTER, "error: no samples"),
+                           (ROSTER + ["dojo_tott_r8_party ms=x"], "error: malformed")):
+            with self.subTest(why=why):
+                self.trace_lines = lines
+                report = tott_diag.run(self.layout, log=lambda _: None)
+                self.assertEqual(report["readings"]["reading"], why)
+                self.assertFalse(report["ok"])
 
     def test_it_refuses_a_realm_without_its_overlay_or_its_keys(self):
         for overlay, traced in (("dungeon-gate", True), (trace.OVERLAY, False), (None, False)):
@@ -335,11 +450,59 @@ class NativeDiagTest(unittest.TestCase):
         self.assertIn("Hold(map);", self.method("Watch"))
 
     def test_the_fixture_is_a_gm_only_for_the_fight(self):
+        """M4: GM comes off on map 0, after the fight; Cleanup runs while Ghur'sha still fights."""
         self.assertIn("SetGameMaster(true)", self.method("Party"))
         cleanup = self.method("Cleanup")
-        self.assertIn("SetGameMaster(false)", cleanup)
-        self.assertLess(cleanup.index("SetGameMaster(false)"), cleanup.index("player->TeleportTo(0,"))
+        self.assertNotIn("SetGameMaster(false)", cleanup)
+        self.assertIn("RemoveAurasDueToSpell(S::EnslaveBuff)", cleanup)
+        home = self.method("Home")
+        self.assertIn("SetGameMaster(false)", home)
+        self.assertLess(home.index("SetGameMaster(false)"), home.index("Release();"))
         self.assertIn("IsGameMaster()", self.method("Login"))  # a GM fixture at the start is unclean
+
+    def test_a_gm_fixture_after_relogin_fails_the_run(self):
+        self.assertIn('"fixture_gm_left"', self.method("Relogin"))
+
+    def test_a_release_is_read_before_the_hold_heals_anyone(self):
+        """C1: Ghur'sha frees the member in the map update before the world script runs, and the hold would heal it
+        whole before the sampler saw it: the release line reads its health first."""
+        watch = self.method("Watch")
+        self.assertLess(watch.index("Released(map, since);"), watch.index("Hold(map);"))
+        self.assertIn("Cut(since);", watch)
+        released, write = self.method("Released"), self.method("WriteRelease")
+        self.assertIn("clock.Tick(", released)
+        for word in ("GetHealthPct()", "S::ReleaseLine(", "S::DamageLine(", "tally.CrossedBy()", "tally.Reset()"):
+            self.assertIn(word, write)
+        for body in (released, write):
+            for word in ("SetHealth", "CastSpell", "ModifyHealth"):
+                self.assertNotIn(word, body)
+
+    def test_the_damage_hook_counts_only_the_capture_s_held_member(self):
+        """I3: the hook is inert unless the capture watches, in its own instance, a party member under 76207: the pure
+        S::Counts gate (its truth table in TestTottDiag.cpp) comes before anything it records."""
+        body = self.method("OnDamage")
+        self.assertLess(body.index("if (!active)"), body.index("S::Counts("))
+        self.assertLess(body.index("S::Counts("), body.index("tally.Hit("))
+        for word in ("GetMapId() == L::MapId", "GetInstanceId() == instance", 'state == "watch"',
+                     "HasAura(T::Id::Enslave)"):
+            self.assertIn(word, body)
+        text = self.native()
+        self.assertIn("UNITHOOK_ON_DAMAGE", text)
+        self.assertIn("new EnslavedDamage();", text)
+
+    def test_the_sampler_changes_nothing(self):
+        """M8: every value it logs is a read."""
+        body = self.method("Sample")
+        for word in ("->Set(", "SetTarget", "SetSelection", "Attack(", "AttackStart", "AttackStop", "ChangeEngine",
+                     "ResetStrategies", "SetHealth", "CastSpell", "RemoveAura", "AddAura"):
+            self.assertNotIn(word, body)
+
+    def test_the_sampler_reads_r8_s_reasons_to_refuse_the_member(self):
+        """I1: R8's EnslavedMember and Attackable checks, read the way they read them (patch 0094)."""
+        body = self.method("Sample")
+        for word in ("IsWithinDistInMap(enslaved, S::TargetRangeYards)", "IsWithinLOSInMap(enslaved)",
+                     "HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)"):
+            self.assertIn(word, body)
 
     def test_the_sampler_reads_r8_s_own_values_into_the_bots_log(self):
         body = self.method("Sample")
