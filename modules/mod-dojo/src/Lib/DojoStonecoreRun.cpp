@@ -2,7 +2,10 @@
 
 #include "DojoStonecoreRun.h"
 
+#include "DojoTjs.h"
+
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -330,6 +333,23 @@ constexpr std::array<Summon, 8> Summoned = { {
     { SeismicShard, Boss::Azil } } };
 constexpr uint32_t GroundSlam = 78903;
 
+std::optional<Boss> BossOfEntry(uint32_t entry)
+{
+    switch (entry)
+    {
+        case CorborusEntry:
+            return Boss::Corborus;
+        case SlabhideEntry:
+            return Boss::Slabhide;
+        case OzrukEntry:
+            return Boss::Ozruk;
+        case AzilEntry:
+            return Boss::Azil;
+        default:
+            return std::nullopt;
+    }
+}
+
 bool OfTheFourteen(uint32_t entry, uint64_t guid)
 {
     return std::any_of(GoneMembers.begin(), GoneMembers.end(),
@@ -443,8 +463,19 @@ void Run::FollowerEngaged(uint64_t guid, uint64_t nowMs)
     pack.Engaged(guid, Since(nowMs));
 }
 void Run::FollowerDied(uint64_t guid, uint64_t nowMs) { pack.Died(guid, Since(nowMs)); }
-void Run::MemberDown(uint64_t player, uint64_t nowMs) { pack.Down(player, Since(nowMs)); }
-void Run::MemberUp(uint64_t player) { pack.Up(player); }
+void Run::MemberDown(uint64_t player, uint64_t nowMs)
+{
+    pack.Down(player, Since(nowMs));
+    if (auto const entrant = entrants.find(player); entrant != entrants.end())
+        entrant->second.down = true;
+}
+
+void Run::MemberUp(uint64_t player)
+{
+    pack.Up(player);
+    if (auto const entrant = entrants.find(player); entrant != entrants.end())
+        entrant->second.down = false;
+}
 void Run::Count(MechId field)
 {
     std::optional<Boss> const boss = KillOf(field);
@@ -625,16 +656,98 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
             mech.Set(MechId::WallsOpenAfterMs, Ms32(*opened));
     }
     closed = true;
+    for (std::size_t i = 0; i < BossCount; ++i)
+        if (bossLoot[i])
+            lines.push_back(FormatLoot(static_cast<Boss>(i), *bossLoot[i], credit[i]));
+    std::vector<Entrant const*> order;
+    for (auto const& [player, entrant] : entrants)
+        order.push_back(&entrant);
+    std::sort(order.begin(), order.end(), [](Entrant const* a, Entrant const* b) { return a->number < b->number; });
+    for (Entrant const* entrant : order)
+    {
+        XpLine line;
+        line.member = entrant->number;
+        line.level = entrant->level;
+        line.gained = Ms32(entrant->gained);
+        line.gained5 = Ms32(static_cast<uint64_t>(std::llround(std::max(0.0, entrant->gained5))));
+        line.deadKills = entrant->deadKills;
+        line.payingKills = payingKills;
+        lines.push_back(FormatXp(line));
+    }
     lines.push_back(FormatMech(instance, mech));
     return lines;
 }
 
-void Run::Entered(uint64_t, uint32_t, bool) { }
-std::optional<uint32_t> Run::Number(uint64_t) const { return std::nullopt; }
-void Run::KillRate(uint64_t, double) { }
-void Run::XpGained(uint64_t, uint32_t) { }
-void Run::Credited(uint32_t, uint32_t) { }
-std::optional<std::string> Run::Died(CreatureDeath const&) { return std::nullopt; }
+void Run::Entered(uint64_t player, uint32_t level, bool alive)
+{
+    if (closed)
+        return;
+    if (auto const known = entrants.find(player); known != entrants.end())
+    {
+        known->second.down = !alive;
+        return;
+    }
+    Entrant entrant;
+    entrant.number = static_cast<uint32_t>(entrants.size() + 1);
+    entrant.level = level;
+    entrant.down = !alive;
+    entrants.emplace(player, entrant);
+}
+
+std::optional<uint32_t> Run::Number(uint64_t player) const
+{
+    auto const entrant = entrants.find(player);
+    if (entrant == entrants.end())
+        return std::nullopt;
+    return entrant->second.number;
+}
+
+void Run::KillRate(uint64_t player, double xpRate)
+{
+    if (auto const entrant = entrants.find(player); entrant != entrants.end())
+        entrant->second.rate = xpRate;
+}
+
+void Run::XpGained(uint64_t player, uint32_t amount)
+{
+    auto const found = entrants.find(player);
+    if (closed || found == entrants.end())
+        return;
+    Entrant& entrant = found->second;
+    entrant.gained += amount;
+    if (entrant.rate)
+        if (std::optional<double> const five = Tjs::Gained5(amount, *entrant.rate))
+            entrant.gained5 += *five;
+    entrant.rate.reset();  // one kill's rate pays its one amount
+}
+
+void Run::Credited(uint32_t creditEntry, uint32_t members)
+{
+    if (std::optional<Boss> const boss = BossOfEntry(creditEntry); boss && !closed)
+        credit[std::size_t(*boss)] = members;
+}
+
+std::optional<std::string> Run::Died(CreatureDeath const& death)
+{
+    if (closed)
+        return std::nullopt;
+    if (death.recipient && death.xp)
+    {
+        ++payingKills;
+        for (auto& [player, entrant] : entrants)
+            if (entrant.down)
+                ++entrant.deadKills;
+    }
+    if (std::optional<Boss> const boss = BossOfEntry(death.entry))
+    {
+        if (!bossLoot[std::size_t(*boss)])
+            bossLoot[std::size_t(*boss)] = death.items;
+        return std::nullopt;
+    }
+    if (death.elite && death.recipient)
+        return FormatGold(death.entry, death.copper, death.items);
+    return std::nullopt;
+}
 
 void Run::Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs)
 {

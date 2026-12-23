@@ -316,6 +316,20 @@ private:
     bool azilEngaged = false;
     uint32_t preEngageHits = 0;
     uint32_t lastGroupKills = 0;
+    struct Entrant
+    {
+        uint32_t number = 0;
+        uint32_t level = 0;
+        uint64_t gained = 0;
+        double gained5 = 0.0;
+        uint32_t deadKills = 0;
+        bool down = false;
+        std::optional<double> rate;
+    };
+    std::map<uint64_t, Entrant> entrants;
+    uint32_t payingKills = 0;
+    std::array<std::optional<std::vector<uint32_t>>, BossCount> bossLoot{};
+    std::array<uint32_t, BossCount> credit{};
 };
 }  // namespace Dojo::Stonecore
 
