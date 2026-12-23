@@ -13,7 +13,9 @@ LAUNCH_WAIT_S is a setup fault, never a run: the seed runs again, and FAULTS_IN_
 No plan starts before the last one's END line.
 
 Before each boot the live realm must read 0 players (presence.owner_offline), and again after each run: the owner
-coming online stops the world and pauses the sets, and `--resume DIR` goes on with what is left. Each boot is a session
+coming online stops the world and pauses the sets, and `--resume DIR` goes on with what is left. Then, the world still
+stopped, the driver account (provision.DRIVER_ACCOUNT) is ensured: a stim's fixture restore puts back an auth schema
+without it, and the native driver's own account creation is an async write whose lookup can fail. Each boot is a session
 with its own directory: its boot log (Server.log and Errors.log as they stood before its first plan, G1 on every boot;
 logs not written since the session began are none, and a session whose world wrote none is not a boot) and its
 native logs, kept before the next boot overwrites them, even when the stop fails, and at resume when the runner died
@@ -561,6 +563,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         nonlocal session
         if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
             return stopped
+        provision.ensure_accounts(layout, provision.DRIVER_ACCOUNT, log=log)
         session = dict(name=f"s{len(state['sessions']) + 1}", started_at=time.time())
         (out / session["name"]).mkdir(exist_ok=True)
         state["sessions"].append(session)
