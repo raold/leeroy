@@ -123,10 +123,11 @@ enum Points
 Position const GroundPos = { 1331.82f, 980.314f, 207.542f };
 Position const AbovePlatformPos = { 1336.21f, 960.813f, 215.0f };
 
-// CPP lands her at GetStaticHeight under AbovePlatformPos, which is the dais top: melee cannot reach her there and her
-// chase has no path off it, so the core's unreachable-target evade could reset the fight. This is the floor point
-// nearest AbovePlatformPos (2.48 yd from it) on the converted navmesh's main component; the dry run's navcheck reached
-// it from Ozruk (335.6 yd) and her home from it (15.1 yd).
+// CPP lands her at GetStaticHeight under AbovePlatformPos, which is the dais top, where melee cannot reach her. Her
+// template ignores pathfinding (flags_extra 0x20000000), so her own chase runs in straight lines whatever the navmesh
+// says; the landing is chosen for the players, who walk the navmesh. This is the floor point nearest AbovePlatformPos
+// (2.48 yd from it) on the converted navmesh's main component; the dry run's navcheck reached it from Ozruk (335.6 yd)
+// and her home from it (15.1 yd).
 Position const EarthFuryLandPos = { 1333.87f, 960.0f, 211.76f };
 
 constexpr float PlatformFacing = 5.218534f;
@@ -181,18 +182,21 @@ struct boss_high_priestess_azil : public StonecoreBossAI
 
     void OnSpellCast(SpellInfo const* spell) override
     {
+        StonecoreBossAI::OnSpellCast(spell);
         if (spell->Id == SPELL_FORCE_GRIP)
             _grip.ScheduleEvent(EVENT_FORCE_GRIP_SQUEEZE, ForceGripSqueezeEvery);
     }
 
     void OnSpellFailed(SpellInfo const* spell) override
     {
+        StonecoreBossAI::OnSpellFailed(spell);
         if (spell->Id == SPELL_FORCE_GRIP)
             ReleaseGrip();
     }
 
     void OnChannelFinished(SpellInfo const* spell) override
     {
+        StonecoreBossAI::OnChannelFinished(spell);
         if (spell->Id == SPELL_FORCE_GRIP)
             ReleaseGrip();
     }
@@ -238,6 +242,10 @@ struct boss_high_priestess_azil : public StonecoreBossAI
     {
         if (!UpdateVictim())
             return;
+
+        // A cast bar that fails at its end and a lost target end the grip with no AI hook: let the victim go.
+        if (ForceGripLost(!_gripVictim.IsEmpty(), GripLive()))
+            ReleaseGrip();
 
         _grip.Update(diff);
         if (_grip.ExecuteEvent() == EVENT_FORCE_GRIP_SQUEEZE)
@@ -358,12 +366,18 @@ private:
         worldtrigger->CastCustomSpell(worldtrigger, wave, &count, nullptr, nullptr, false);
     }
 
+    // Her grip spell, from its cast bar through its channel, until it has finished.
+    bool GripLive() const
+    {
+        Spell* grip = me->FindCurrentSpellBySpellId(SPELL_FORCE_GRIP);
+        return grip && grip->getState() != SPELL_STATE_FINISHED;
+    }
+
     // One squeeze while she channels the grip at a living victim; otherwise the victim goes free.
     void Squeeze()
     {
         Unit* victim = ObjectAccessor::GetUnit(*me, _gripVictim);
-        bool const channeling = me->FindCurrentSpellBySpellId(SPELL_FORCE_GRIP) != nullptr;
-        if (ForceGripTick(channeling, victim && victim->IsAlive()) == GripStep::Release)
+        if (ForceGripTick(GripLive(), victim && victim->IsAlive()) == GripStep::Release)
         {
             ReleaseGrip();
             return;

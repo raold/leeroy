@@ -110,6 +110,11 @@ GripStep ForceGripTick(bool channeling, bool victimAlive)
     return channeling && victimAlive ? GripStep::Squeeze : GripStep::Release;
 }
 
+bool ForceGripLost(bool holding, bool gripLive)
+{
+    return holding && !gripLive;
+}
+
 std::optional<std::size_t> NextShard(std::size_t launched, std::size_t risen)
 {
     if (launched < risen)

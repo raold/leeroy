@@ -108,9 +108,10 @@ struct boss_ozruk : public StonecoreBossAI
         summons.Summon(summon);
     }
 
-    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*damagetype*/,
-        SpellSchoolMask /*damageSchoolMask*/) override
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType damagetype,
+        SpellSchoolMask damageSchoolMask) override
     {
+        StonecoreBossAI::DamageTaken(attacker, damage, damagetype, damageSchoolMask);
         if (me->HealthBelowPctDamaged(25, damage) && !_enraged)
         {
             events.ScheduleEvent(EVENT_ENRAGE, 1ms);

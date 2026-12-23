@@ -2302,8 +2302,9 @@ event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the 
   path, rather than on top of it.
 - Slabhide can be brought to 1 health in the air but dies only on the ground (CPP's rule, kept in the policy).
 - A boss that wins or dies takes its lasting auras off the players (`Leeroy::Stonecore::PlayerAuras`).
-- Left out: the heroic Crystal Shards, Crystal Storm, Paralyze and Rupture, Twilight Documents, the Winter Veil hat,
-  Millhouse's knockdown emote, and the scripts for the Crystal Barrage aura and the vehicle shard launch.
+- Left out: the heroic Crystal Shards, Crystal Storm, Paralyze and Rupture, Twilight Documents, Anchor Here (Millhouse
+  sets his home himself), the Winter Veil hat, Millhouse's knockdown emote, and the scripts for the Crystal Barrage
+  aura and the vehicle shard launch.
 
 **The encounter record.** As Blackrock Caverns': `sc_encounter boss=corborus|slabhide|ozruk|azil
 event=engage|wipe|done ms= alive= deaths=`, with ids and counts only.

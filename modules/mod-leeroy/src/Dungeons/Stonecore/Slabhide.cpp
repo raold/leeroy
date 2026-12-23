@@ -120,10 +120,11 @@ struct boss_slabhide : public StonecoreBossAI
     }
 
     // Let her health fall to 1 but not die during the air phase.
-    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*damagetype*/,
-        SpellSchoolMask /*damageSchoolMask*/) override
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType damagetype,
+        SpellSchoolMask damageSchoolMask) override
     {
         damage = AirborneDamage(_isFlying, me->GetHealth(), damage);
+        StonecoreBossAI::DamageTaken(attacker, damage, damagetype, damageSchoolMask);
     }
 
     void JustEngagedWith(Unit* who) override

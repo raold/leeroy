@@ -150,8 +150,13 @@ struct instance_stonecore : public InstanceScript
         if (!IsEventMember(creature->GetEntry(), formation))
             return;
 
+        // Removing a creature inside OnCreatureCreate is unsafe, so it goes after a moment; until then it neither
+        // fights nor can be picked.
         if (EventMemberStaysDown(Index()))
         {
+            creature->SetReactState(REACT_PASSIVE);
+            creature->SetImmuneToAll(true);
+            creature->SetUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
             creature->DespawnOrUnsummon(EventDespawnDelay, EventDespawnRespawn);
             return;
         }
