@@ -503,7 +503,9 @@ def round_zero_cast(pull, cast=1):
 
 def round_zero_end(pull, result):
     return [f"dojo_brc_chain instance=1 pull={pull} chain=1 up_ms=32000 end_ms=40000 killed=1 end=death anchor=aura "
-            "dps_alive=3 dps_hit=2 tank_hit=1 heal_hit=0 dmg_d=1700 dmg_t=300 dmg_h=0",
+            "dps_alive=3 dps_hit=2 tank_hit=1 heal_hit=0 dmg_d=1700 dmg_t=300 dmg_h=0 end_cause=killed first_d_ms=3400 "
+            "first_t_ms=5400 first_h_ms=-1 on_chain=4 melee_far=1 no_los=0 heal_breaks=1 ranged_on_chain=1 "
+            "burst_on_chain=2",
             f"dojo_brc_romogg instance=1 pull={pull} result={result} ms=41000 clock=cfh helpers=3 helpers_fighting=1 "
             "chains=1 chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=4 chain_bots=2 run_bots=1 stuck_bots=2"]
 

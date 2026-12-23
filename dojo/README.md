@@ -1420,6 +1420,21 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     `heal_hit`;
   - `dmg_d`, `dmg_t` and `dmg_h`, the damage it took as it landed (`OnDamage`), by role; a pet's or a charmed unit's
     damage counts for its owner. Roles are playerbots' (`PlayerbotAI::IsTank`, `IsHeal`; everyone else deals damage).
+  - Round 1 (registered 2026-12-23, before its run; playerbots' patch 0098), after `dmg_h`:
+    - `end_cause`: `killed` at its death; else how its channel ended, read from its aura's removal: `channel_end` when
+      it expired, `interrupted` when it was cancelled (the core's interrupt, `Spell::cancel`, removes a channel's aura
+      that way), `other` for any other removal; and `other` at his pull's end;
+    - `first_d_ms`, `first_t_ms` and `first_h_ms`, from `up_ms` to that role's first damage to it, `-1` for none;
+    - `on_chain`, `melee_far` and `no_los`, read at the observer's first 1 s scan at least 2 s after it came up, while
+      it was still up: the living players whose target or melee victim it was, the rooted melee players (playerbots'
+      `IsRanged` false) beyond melee reach of it, and the living players without line of sight to it; `-1` when it was
+      gone by then;
+    - `heal_breaks`, how often a healer's chain plan went Go to Stay while it was up (0098's healer guard);
+    - `ranged_on_chain`, the rooted melee players whose spell at it went off from beyond melee reach while it was up
+      (0098's chain shots; an auto-repeat shot counts);
+    - `burst_on_chain`, the players who cast a held boost while it was up: a spell named as one of 0098's
+      `ChainBurstNames` (`BrcRules::HeldForChain` of its English name: the boost actions are named after their spells)
+      or a trinket's, cast rather than triggered.
 - `dojo_brc_romogg`, at each of his pull ends (kills, wipes and a pull lost at close; before the mech line):
   - `clock`; `helpers`, the allies his Call for Help hit, read from the spell's own targets, and `helpers_fighting`,
     how many of them were already fighting as it began;

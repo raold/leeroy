@@ -21,6 +21,36 @@ bool GoStuck(Plan from, Plan to)
 {
     return (from == Plan::Go && to == Plan::Stuck) || (from == Plan::Stuck && to == Plan::Go);
 }
+
+template <typename T>
+std::string OrNone(std::optional<T> const& value)
+{
+    return value ? std::to_string(*value) : std::string("-1");
+}
+
+char const* EndCause(ChainLine const& line)
+{
+    if (line.end == ChainEnd::Death)
+        return "killed";
+    if (line.end == ChainEnd::Pull)
+        return "other";
+    return line.channelCause == ChannelCause::Expired       ? "channel_end"
+           : line.channelCause == ChannelCause::Interrupted ? "interrupted"
+                                                            : "other";
+}
+
+// From a chain's up time to a moment in game time; none stays none.
+std::optional<uint64_t> Since(std::optional<uint64_t> const& at, uint64_t upMs)
+{
+    if (!at)
+        return std::nullopt;
+    return *at > upMs ? *at - upMs : 0;
+}
+
+std::optional<uint32_t> Read(bool snapped, uint32_t value)
+{
+    return snapped ? std::optional<uint32_t>(value) : std::nullopt;
+}
 }  // namespace
 
 char const* BossName(Boss boss) { return BossNames[static_cast<std::size_t>(boss)]; }
@@ -108,7 +138,12 @@ std::string FormatChain(ChainLine const& line)
            " anchor=" + anchor + " dps_alive=" + (line.dpsAlive ? std::to_string(*line.dpsAlive) : std::string("-1")) +
            " dps_hit=" + std::to_string(line.dpsHit) + " tank_hit=" + Bit(line.tankHit) +
            " heal_hit=" + Bit(line.healHit) + " dmg_d=" + std::to_string(line.dmgDps) +
-           " dmg_t=" + std::to_string(line.dmgTank) + " dmg_h=" + std::to_string(line.dmgHealer);
+           " dmg_t=" + std::to_string(line.dmgTank) + " dmg_h=" + std::to_string(line.dmgHealer) +
+           " end_cause=" + EndCause(line) + " first_d_ms=" + OrNone(line.firstDpsMs) +
+           " first_t_ms=" + OrNone(line.firstTankMs) + " first_h_ms=" + OrNone(line.firstHealerMs) +
+           " on_chain=" + OrNone(line.onChain) + " melee_far=" + OrNone(line.meleeFar) + " no_los=" + OrNone(line.noLos) +
+           " heal_breaks=" + std::to_string(line.healBreaks) + " ranged_on_chain=" + std::to_string(line.rangedOnChain) +
+           " burst_on_chain=" + std::to_string(line.burstOnChain);
 }
 
 std::string FormatSkull(SkullLine const& line)
@@ -299,15 +334,22 @@ void Run::ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive, bool exact)
     RomoggChain(chain, nowMs, exact ? ChainAnchor::Aura : ChainAnchor::Scan, dpsAlive);
 }
 
-void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs)
+void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs, ChannelCause cause)
 {
     if (auto const known = romogg.chains.find(chain); known != romogg.chains.end() && !known->second.channelEndMs)
+    {
         known->second.channelEndMs = nowMs;
+        known->second.channelCause = cause;
+    }
 }
 
 void Run::ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t damage, uint64_t nowMs)
 {
     Chain& up = RomoggChain(chain, nowMs, ChainAnchor::Late, std::nullopt);
+    std::optional<uint64_t>& first =
+        role == Role::Tank ? up.firstTank : role == Role::Healer ? up.firstHealer : up.firstDps;
+    if (!first)
+        first = nowMs;
     switch (role)
     {
         case Role::Tank:
@@ -323,6 +365,39 @@ void Run::ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t dama
             up.dmgDps += damage;
             break;
     }
+}
+
+std::vector<uint64_t> Run::ChainsToSnap(uint64_t nowMs) const
+{
+    std::vector<uint64_t> due;
+    for (auto const& entry : romogg.chains)
+        if (entry.second.Up() && !entry.second.snapped && nowMs >= entry.second.upMs + ChainSnapMs)
+            due.push_back(entry.first);
+    return due;
+}
+
+void Run::ChainSnapped(uint64_t chain, uint32_t onChain, uint32_t meleeFar, uint32_t noLos)
+{
+    auto const known = romogg.chains.find(chain);
+    if (known == romogg.chains.end() || known->second.snapped)
+        return;
+    known->second.snapped = true;
+    known->second.onChain = onChain;
+    known->second.meleeFar = meleeFar;
+    known->second.noLos = noLos;
+}
+
+void Run::ChainShot(uint64_t chain, uint64_t player)
+{
+    if (auto const known = romogg.chains.find(chain); known != romogg.chains.end() && known->second.Up())
+        known->second.shooters.insert(player);
+}
+
+void Run::BurstCast(uint64_t player)
+{
+    for (auto& entry : romogg.chains)
+        if (entry.second.Up())
+            entry.second.bursters.insert(player);
 }
 
 void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t nowMs)
@@ -416,7 +491,13 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
         killed += end == ChainEnd::Death ? 1 : 0;
         out.push_back(FormatChain({ instance, line.pull, chain->number, RomoggMs(chain->upMs), RomoggMs(endAt), end,
                                     chain->anchor, chain->dpsAlive, static_cast<uint32_t>(chain->dpsHitters.size()),
-                                    chain->tankHit, chain->healHit, chain->dmgDps, chain->dmgTank, chain->dmgHealer }));
+                                    chain->tankHit, chain->healHit, chain->dmgDps, chain->dmgTank, chain->dmgHealer,
+                                    chain->channelCause, Since(chain->firstDps, chain->upMs),
+                                    Since(chain->firstTank, chain->upMs), Since(chain->firstHealer, chain->upMs),
+                                    Read(chain->snapped, chain->onChain), Read(chain->snapped, chain->meleeFar),
+                                    Read(chain->snapped, chain->noLos), chain->healBreaks,
+                                    static_cast<uint32_t>(chain->shooters.size()),
+                                    static_cast<uint32_t>(chain->bursters.size()) }));
     }
     uint32_t const fighting = static_cast<uint32_t>(std::count_if(
         romogg.helpers.begin(), romogg.helpers.end(),
@@ -530,10 +611,14 @@ void Run::AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, ui
     }
 }
 
-void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs)
+void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs, Role role)
 {
     if (kind == PlanChain || kind == PlanSkull)
     {
+        if (kind == PlanChain && role == Role::Healer && from == Plan::Go && to == Plan::Stay)
+            for (auto& entry : romogg.chains)
+                if (entry.second.Up())
+                    ++entry.second.healBreaks;
         if (kind == PlanChain && to == Plan::Go)
             romogg.chainBots.insert(bot);
         else if (kind == PlanSkull && to == Plan::Go)
