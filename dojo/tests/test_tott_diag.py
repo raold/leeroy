@@ -626,8 +626,9 @@ class CliTest(unittest.TestCase):
             self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tott-diag", "ghursha"]), 1)
 
     def test_every_shape_the_readings_take_prints_and_exits_on_the_run(self):
-        """Each window reading classify can give, and each run-level result run writes, through main(): the printout
-        reads only keys every shape carries. Review r2's N2 gave a hold too short to sample no from_ms or to_ms."""
+        """Each window reading classify can give, each overall reading and each result run writes, through main(): the
+        printout reads only keys every shape carries. Review r2's N2 gave a hold too short to sample no from_ms or
+        to_ms."""
         import contextlib
         import io
         from leeroy_dojo import __main__ as entry
@@ -636,12 +637,19 @@ class CliTest(unittest.TestCase):
         self.addCleanup(synthetic.close)
         layout_path = str(synthetic.write())
         attack = [act(ROGUE, "tott attack forced target")]
+        tick = [f"{NAMES[TANK]} --- AI Tick ---", act(TANK, "dps assist")]
+        h1 = window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
         windows = {
-            "H1": window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3)),
+            "H1": h1,
+            "H2": window(MAGE, [99.0, 98.0], tick),
+            "H3": window(MAGE, [99.0, 98.0], tick, hostile=0),
             "R8 works": window(MAGE, [80.0, 60.0], attack, held=12000, at=49.0,
                                damages=[damage(MAGE, ROGUE, "d", 10000)]),
             "inconclusive: healer": window(MAGE, [80.0, 60.0], attack, held=12000, at=49.0,
                                            damages=[damage(MAGE, HEALER, "h", 10000)]),
+            "inconclusive: other damage": window(MAGE, [90.0, 60.0], attack, held=9000, at=50.0,
+                                                 damages=[damage(MAGE, TANK, "t", 3000)]),
+            "inconclusive: level": window(MAGE, [99.0, 97.0, 95.0, 93.0], attack, ctarget=MAGE, victim=MAGE),
             "unexplained": window(MAGE, [96.0, 90.0], attack),
             "H4": window(MAGE, [96.0, 90.0], [], engaged=0),
             "R8 refuses the target": window(MAGE, [96.0, 90.0], [], forced=False),
@@ -650,12 +658,15 @@ class CliTest(unittest.TestCase):
             "inconclusive: died": window(MAGE, [96.0, 90.0], [], held=12000, at=0.0, alive=0),
             "inconclusive: unsampled": sample(9800) + [release(MAGE, 150, 49.0)] + sample(10000),
             "error: no release": window(MAGE, [96.0, 90.0], [], released=False),
+            "inconclusive": sample(0) + sample(200),  # the run's own: no window
+            "mixed": h1 + window(ROGUE, [99.0, 98.0], [act(TANK, "dps assist")], engaged=0),
         }
         shapes = {name: tott_diag.readings(ROSTER + lines, ends_for(lines)) for name, lines in windows.items()}
         shapes["error: cross-check"] = tott_diag.readings(ROSTER + window(MAGE, [96.0, 90.0], []), [])
-        # run's own results when the instrument failed (tott_diag.run): no log, a bad line, no samples.
+        # run's own results when the instrument failed (tott_diag.run): no log, a bad line, an unreadable file, no samples.
         shapes["error: no log"] = dict(reading="error: no log", windows=[])
         shapes["error: malformed"] = dict(reading="error: malformed", error="Malformed: x", windows=[])
+        shapes["error: unreadable"] = dict(reading="error: unreadable", error="OSError: x", windows=[])
         shapes["error: no samples"] = dict(tott_diag.readings(ROSTER, []), reading="error: no samples")
         for name, found in shapes.items():
             with self.subTest(shape=name):
