@@ -465,5 +465,22 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertLess(logout.index("PlayerUnbindInstance("), logout.index("Dojo::LogoutRaidFixture("))
 
 
+
+class CliTest(unittest.TestCase):
+    def test_realm_sc_stim_runs_the_stimuli_and_exits_on_their_verdict(self):
+        from leeroy_dojo import __main__ as entry
+        from leeroy_dojo.realm.layout import LayoutError
+        from test_realm import Synthetic
+        synthetic = Synthetic()
+        self.addCleanup(synthetic.close)
+        layout_path = synthetic.write()
+        for ok, code in ((True, 0), (False, 1)):
+            with self.subTest(ok=ok), patch.object(stonecore_stim, "run", return_value={"ok": ok, "out": "x"}) as run:
+                self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "sc-stim"]), code)
+                self.assertEqual(run.call_count, 1)
+        with patch.object(stonecore_stim, "run", side_effect=LayoutError("live realm online")):
+            self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "sc-stim"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
