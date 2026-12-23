@@ -251,4 +251,28 @@ std::vector<Reentry> ReentryWatch::Sample(std::vector<MemberSample> const& membe
     }
     return out;
 }
+
+Run::Run(uint32_t, uint64_t) { }
+uint32_t Run::Instance() const { return 0; }
+std::string Run::Opened() const { return {}; }
+std::vector<std::string> Run::BossStates(std::array<uint8_t, BossCount> const&, uint64_t) { return {}; }
+void Run::TankLoss(uint32_t, uint32_t) { }
+std::string Run::IntroSent(Intro, uint32_t, uint64_t) { return {}; }
+std::vector<std::string> Run::Progress(uint32_t, uint64_t) { return {}; }
+std::optional<std::string> Run::Attackable(Intro, uint32_t, uint64_t) { return std::nullopt; }
+std::optional<std::string> Run::Removed(uint32_t, uint32_t, uint64_t) { return std::nullopt; }
+std::optional<std::string> Run::WallChanged(uint32_t, uint32_t, bool, uint64_t) { return std::nullopt; }
+void Run::FollowerEngaged(uint64_t, uint64_t) { }
+void Run::FollowerDied(uint64_t, uint64_t) { }
+void Run::MemberDown(uint64_t, uint64_t) { }
+void Run::MemberUp(uint64_t) { }
+std::vector<std::string> Run::Sample(std::set<uint32_t> const&, std::vector<MemberSample> const&, uint64_t)
+{
+    return {};
+}
+std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const&, std::set<uint32_t> const&, uint64_t)
+{
+    return {};
+}
+bool Run::Closed() const { return false; }
 }  // namespace Dojo::Stonecore

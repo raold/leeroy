@@ -188,6 +188,39 @@ private:
     };
     std::map<std::tuple<uint32_t, Hazard, uint64_t>, State> states;  // member, hazard kind, hazard id
 };
+
+// The run: one map 725 instance from its first player in to its last player out. Times are the runtime's clock, and
+// its lines count from the run's open. The boss-state hook (GlobalScript::OnBeforeSetBossState) gives the instance's
+// states with the new one put in, the first call the run's baseline (Dungeon::BossWatch): each pull's fight line at
+// its end, Slabhide's pulls timing the walls. A pull's kill fields start afresh at its engage (R3); each boss the run
+// saw killed has every one of them written at the close and any other boss none (R9). The close reads the states
+// once more, loses each open pull, takes the gone sample if it is still owed (R4) and writes the mech line.
+class Run
+{
+public:
+    Run(uint32_t instance, uint64_t openMs);
+    uint32_t Instance() const;
+    std::string Opened() const;
+    std::vector<std::string> BossStates(std::array<uint8_t, BossCount> const& states, uint64_t nowMs);
+    void TankLoss(uint32_t damage, uint32_t maxHealth);  // in every open pull
+    std::string IntroSent(Intro which, uint32_t progress, uint64_t nowMs);
+    // A moved line, then the gone lines that waited for Corborus's.
+    std::vector<std::string> Progress(uint32_t value, uint64_t nowMs);
+    std::optional<std::string> Attackable(Intro which, uint32_t progress, uint64_t nowMs);
+    std::optional<std::string> Removed(uint32_t entry, uint32_t guid, uint64_t nowMs);
+    std::optional<std::string> WallChanged(uint32_t entry, uint32_t guid, bool closed, uint64_t nowMs);
+    void FollowerEngaged(uint64_t guid, uint64_t nowMs);
+    void FollowerDied(uint64_t guid, uint64_t nowMs);
+    void MemberDown(uint64_t player, uint64_t nowMs);
+    void MemberUp(uint64_t player);
+    // Each 200 ms sample: the 14's guids in the world, and each member's hazards. A re-entry is written and counted
+    // only in its hazard's boss's open pull.
+    std::vector<std::string> Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
+                                    uint64_t nowMs);
+    std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
+                                   uint64_t nowMs);
+    bool Closed() const;
+};
 }  // namespace Dojo::Stonecore
 
 #endif

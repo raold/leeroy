@@ -6,7 +6,9 @@
 #include "DojoStonecoreRun.h"
 #include "TestHarness.h"
 
+#include <array>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -35,6 +37,48 @@ std::string Lines(std::vector<Reentry> const& reentries)
     for (Reentry const& r : reentries)
         out += FormatReentry(r) + "\n";
     return out;
+}
+
+namespace Enc = Dojo::Dungeon::Encounter;
+using States = std::array<uint8_t, BossCount>;
+constexpr uint64_t Open = 1000000;  // the runtime's clock at the run's open
+
+States Calm() { return States{ Enc::NotStarted, Enc::NotStarted, Enc::NotStarted, Enc::NotStarted }; }
+
+States With(States states, Boss boss, uint8_t state)
+{
+    states[static_cast<std::size_t>(boss)] = state;
+    return states;
+}
+
+// The mech line's fields by name.
+std::map<std::string, std::string> Fields(std::string const& line)
+{
+    std::map<std::string, std::string> out;
+    std::size_t at = line.find(' ');
+    while (at != std::string::npos)
+    {
+        std::size_t const next = line.find(' ', at + 1);
+        std::string const word = line.substr(at + 1, next == std::string::npos ? std::string::npos : next - at - 1);
+        std::size_t const eq = word.find('=');
+        if (eq != std::string::npos)
+            out[word.substr(0, eq)] = word.substr(eq + 1);
+        at = next;
+    }
+    return out;
+}
+
+// One clean pass of a boss: engaged at its ms, done at its ms (since the open), from and back to the given states.
+std::vector<std::string> Pull(Run& run, States& states, Boss boss, uint64_t engageMs, uint64_t doneMs, bool kill = true)
+{
+    std::vector<std::string> lines;
+    states = With(states, boss, Enc::InProgress);
+    for (std::string const& line : run.BossStates(states, Open + engageMs))
+        lines.push_back(line);
+    states = With(states, boss, kill ? Enc::Done : Enc::NotStarted);
+    for (std::string const& line : run.BossStates(states, Open + doneMs))
+        lines.push_back(line);
+    return lines;
 }
 
 MemberSample In(uint32_t number, std::vector<InHazard> inside, std::string move = "follow", Role role = Role::Dps)
@@ -327,4 +371,148 @@ DOJO_TEST(StonecoreEachHazardIsFoughtInItsBossPull)
     CHECK(HazardBoss(Hazard::Slam) == Boss::Ozruk);
     CHECK(HazardBoss(Hazard::Well) == Boss::Azil);
     CHECK(HazardBoss(Hazard::Shard) == Boss::Azil);
+}
+
+DOJO_TEST(StonecoreRunOpensAndWritesEachPullsFightLine)
+{
+    Run run(7, Open);
+    CHECK_EQ(run.Instance(), 7u);
+    CHECK_EQ(run.Opened(), std::string("dojo_sc_open instance=7"));
+    States states = Calm();
+    CHECK_EQ(Lines(run.BossStates(states, Open + 100)), std::string(""));  // the baseline
+    states = With(states, Boss::Corborus, Enc::InProgress);
+    CHECK_EQ(Lines(run.BossStates(states, Open + 61000)), std::string(""));
+    run.TankLoss(15000, 50000);  // 30 % over 150 s
+    states = With(states, Boss::Corborus, Enc::Done);
+    CHECK_EQ(Lines(run.BossStates(states, Open + 211000)),
+             std::string("dojo_sc_fight boss=corborus pull=1 result=kill ms=150000 tank_loss_pct_s=0.20\n"));
+    CHECK_EQ(Lines(Pull(run, states, Boss::Slabhide, 400000, 440000, false)),
+             std::string("dojo_sc_fight boss=slabhide pull=1 result=wipe ms=40000 tank_loss_pct_s=0.00\n"));
+    CHECK_EQ(Lines(Pull(run, states, Boss::Slabhide, 500000, 700000)),
+             std::string("dojo_sc_fight boss=slabhide pull=2 result=kill ms=200000 tank_loss_pct_s=0.00\n"));
+}
+
+DOJO_TEST(StonecoreRunTimesTheWallsFromSlabhidesPulls)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    CHECK_EQ(Txt(run.WallChanged(WallEntry, 5403003, false, Open + 100)),
+             std::string("dojo_sc_door entry=204381 guid=5403003 pull=0 state=open ms=na"));
+    states = With(states, Boss::Slabhide, Enc::InProgress);
+    run.BossStates(states, Open + 400000);
+    CHECK_EQ(Txt(run.WallChanged(WallEntry, 5403004, true, Open + 404000)),
+             std::string("dojo_sc_door entry=204381 guid=5403004 pull=1 state=closed ms=4000"));
+}
+
+DOJO_TEST(StonecoreRunWritesTheIntroAndGoneLinesFromItsOpen)
+{
+    Run run(7, Open);
+    CHECK_EQ(Lines(run.Progress(0, Open)), std::string(""));
+    CHECK_EQ(run.IntroSent(Intro::Corborus, 0, Open + 60000),
+             std::string("dojo_sc_intro intro=corborus step=sent ms=60000 progress=0"));
+    CHECK_EQ(Txt(run.Removed(43391, 5403001, Open + 55000)), std::string("<none>"));
+    CHECK_EQ(Lines(run.Progress(1, Open + 60500)),
+             std::string("dojo_sc_intro intro=corborus step=moved ms=60500 progress=1\n"
+                         "dojo_sc_gone entry=43391 guid=5403001 ms=-5500\n"));
+    CHECK_EQ(Txt(run.Attackable(Intro::Corborus, 1, Open + 68000)),
+             std::string("dojo_sc_intro intro=corborus step=attackable ms=68000 progress=1"));
+    CHECK_EQ(Txt(run.Removed(43537, 5403002, Open + 67500)),
+             std::string("dojo_sc_gone entry=43537 guid=5403002 ms=7000"));
+}
+
+DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    run.Progress(0, Open);
+    run.Progress(1, Open + 60500);
+    for (Member const& m : GoneMembers)
+        run.Removed(m.entry, m.guid, Open + 67500);
+    run.Sample({}, {}, Open + 70600);
+    Pull(run, states, Boss::Corborus, 100000, 250000);
+    run.Progress(2, Open + 400400);
+    Pull(run, states, Boss::Slabhide, 500000, 700000);
+    run.FollowerEngaged(101, Open + 900000);
+    run.MemberDown(1, Open + 905000);
+    run.FollowerDied(101, Open + 930000);
+    Pull(run, states, Boss::Ozruk, 800000, 990000);
+    Pull(run, states, Boss::Azil, 1000000, 1170000);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    CHECK(run.Closed());
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    CHECK_EQ(closing.back().rfind("dojo_sc_mech instance=7 ", 0), std::size_t(0));
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f.size(), MechNames.size() + 1);
+    CHECK_EQ(f["done_mask"], std::string("15"));
+    CHECK_EQ(f["intro_order_ok"], std::string("1"));
+    CHECK_EQ(f["millhouse_gone_10s"], std::string("1"));
+    CHECK_EQ(f["fol_engaged"], std::string("1"));
+    CHECK_EQ(f["fol_deaths"], std::string("1"));
+    CHECK_EQ(f["fol_wipe"], std::string("0"));
+    for (std::size_t i = 0; i < MechNames.size(); ++i)
+        CHECK(f[MechNames[i]] != "na");  // every boss killed: every kill field written
+    CHECK_EQ(f["walls_closed_ms"], std::string("700000"));  // no wall ever changed: engage and done to the close (R4)
+    CHECK_EQ(f["walls_open_after_ms"], std::string("500000"));
+    CHECK_EQ(Lines(run.Close(states, {}, Open + 1300000)), std::string(""));  // nothing once closed
+}
+
+DOJO_TEST(StonecoreRunCloseLosesOpenPullsAndLeavesUnkilledBossesNa)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    Pull(run, states, Boss::Corborus, 100000, 250000);
+    states = With(states, Boss::Azil, Enc::InProgress);
+    run.BossStates(states, Open + 1000000);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 1050000);
+    CHECK_EQ(closing.size(), std::size_t(2));
+    if (closing.size() != 2)
+        return;
+    CHECK_EQ(closing[0], std::string("dojo_sc_fight boss=azil pull=1 result=wipe ms=50000 tank_loss_pct_s=0.00"));
+    std::map<std::string, std::string> f = Fields(closing[1]);
+    CHECK_EQ(f["done_mask"], std::string("1"));
+    CHECK_EQ(f["intro_order_ok"], std::string("na"));
+    CHECK_EQ(f["millhouse_gone_10s"], std::string("na"));
+    CHECK_EQ(f["fol_engaged"], std::string("0"));
+    CHECK_EQ(f["fol_deaths"], std::string("na"));
+    CHECK_EQ(f["corb_submerges"], std::string("0"));
+    for (std::size_t i = 0; i < MechNames.size(); ++i)
+    {
+        std::optional<Boss> const boss = KillOf(static_cast<MechId>(i));
+        if (boss && *boss != Boss::Corborus)
+            CHECK_EQ(f[MechNames[i]], std::string("na"));
+    }
+}
+
+DOJO_TEST(StonecoreRunCountsReentriesInTheirBossKillPullOnly)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    InHazard const well{ Hazard::Well, 77 };
+    auto const reenter = [&](uint64_t at) {
+        std::vector<std::string> lines;
+        for (uint64_t step : { 0, 200, 400 })
+            for (std::string const& line : run.Sample({}, { In(1, step == 200 ? std::vector<InHazard>{}
+                                                                              : std::vector<InHazard>{ well }) },
+                                                      Open + at + step))
+                lines.push_back(line);
+        return lines;
+    };
+    CHECK_EQ(Lines(reenter(50000)), std::string(""));  // no Azil pull open
+    states = With(states, Boss::Azil, Enc::InProgress);
+    run.BossStates(states, Open + 100000);
+    CHECK_EQ(Lines(reenter(110000)),
+             std::string("dojo_sc_reentry boss=azil victim=1 role=dps hazard=well out_ms=400 move=follow\n"));
+    states = With(states, Boss::Azil, Enc::NotStarted);  // the wipe: its count is not the kill's
+    run.BossStates(states, Open + 140000);
+    Pull(run, states, Boss::Azil, 200000, 370000);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 400000);
+    CHECK(!closing.empty());
+    if (!closing.empty())
+        CHECK_EQ(Fields(closing.back())["reentries_azil"], std::string("0"));
 }
