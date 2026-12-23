@@ -373,6 +373,16 @@ LEEROY_TEST(TjsPolicy_ScrollComesBackOnlyBeforeTheStory)
     CHECK(!ScrollComesBack(false, NotStarted));
 }
 
+// C1 (re-review r2 N2): the Scroll's return names its path, in the numbers GetData(DATA_SCROLL_BACK_PATH) reads.
+LEEROY_TEST(TjsPolicy_ScrollBackLineNamesItsPath)
+{
+    CHECK_EQ(ScrollBackLine(ScrollBack::Object), "tjs_scroll_back path=object");
+    CHECK_EQ(ScrollBackLine(ScrollBack::SpawnId), "tjs_scroll_back path=spawn_id");
+    CHECK_EQ(static_cast<std::uint32_t>(ScrollBack::None), 0u);
+    CHECK_EQ(static_cast<std::uint32_t>(ScrollBack::Object), 1u);
+    CHECK_EQ(static_cast<std::uint32_t>(ScrollBack::SpawnId), 2u);
+}
+
 LEEROY_TEST(TjsPolicy_ZaoCorruptsAtTheFifthSha)
 {
     CHECK(!ZaoCorruptsAt(0));

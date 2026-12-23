@@ -706,6 +706,45 @@ LEEROY_TEST(TjsScripts_ScrollComesBackWithoutItsObject)
     CHECK(Before(restart, "ScrollComesBack(!scroll || scroll->isDead(),", "BringBackScroll(scroll)"));
 }
 
+// C1 (re-review r2 N2): each way back logs its path once through the policy's line and counts it for the dojo
+// (DATA_SCROLL_BACKS, DATA_SCROLL_BACK_PATH). A spawn-id return stays pending until the Scroll's creation, so a second
+// reset before the map brings it back respawns it again but logs nothing more. The object path cannot repeat: a
+// living Scroll is left alone.
+LEEROY_TEST(TjsScripts_EachScrollReturnIsLoggedOnce)
+{
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    std::string const back = Block(instance, "void BringBackScroll(Creature* scroll)");
+    CHECK(Before(back, "instance->ForceCreatureRespawn(scrollSpawnId)",
+        "LogScrollBack(TjsPolicy::ScrollBack::SpawnId)"));
+    CHECK(Before(back, "LogScrollBack(TjsPolicy::ScrollBack::SpawnId)", "scroll->isDead()"));
+    CHECK(Before(back, "scroll->Respawn()", "LogScrollBack(TjsPolicy::ScrollBack::Object)"));
+    CHECK_EQ(Count(instance, "LogScrollBack("), std::size_t(3));  // its two calls and its definition
+
+    std::string const log = Block(instance, "void LogScrollBack(TjsPolicy::ScrollBack path)");
+    CHECK(std::regex_search(log, std::regex(R"re(\{\s*if \(scrollBackPending\)\s*return;)re")));
+    CHECK(Before(log, "return;", "scrollBackPending = path == TjsPolicy::ScrollBack::SpawnId;"));
+    CHECK(Before(log, "return;", "++scrollBacks;"));
+    CHECK(Before(log, "return;", "scrollBackPath = path;"));
+    CHECK(Before(log, "return;", "LOG_INFO(\"module.leeroy\", \"{}\", TjsPolicy::ScrollBackLine(path));"));
+    CHECK_EQ(Count(instance, "TjsPolicy::ScrollBackLine("), std::size_t(1));
+    CHECK_EQ(Count(instance, "++scrollBacks;"), std::size_t(1));
+
+    std::string const create = Block(instance, "void OnCreatureCreate(Creature* creature) override");
+    CHECK(Has(Branch(create, "case NPC_SCROLL:"), "scrollBackPending = false;"));
+    CHECK(Has(instance, "bool scrollBackPending = false;"));
+    CHECK(Has(instance, "uint32 scrollBacks = 0;"));
+    CHECK(Has(instance, "TjsPolicy::ScrollBack scrollBackPath = TjsPolicy::ScrollBack::None;"));
+
+    std::string const data = Block(instance, "uint32 GetData(uint32 type) const override");
+    CHECK(std::regex_search(data, std::regex(R"re(case DATA_SCROLL_BACKS:\s*return scrollBacks;)re")));
+    CHECK(std::regex_search(data,
+        std::regex(R"re(case DATA_SCROLL_BACK_PATH:\s*return static_cast<uint32>\(scrollBackPath\);)re")));
+    // At the enum's end, so no number another module copies moves (playerbots' TJS_DATA_HYDRO_PHASE = 13).
+    std::string const ids = Block(Code(ReadTjs("TempleOfTheJadeSerpent.h")), "enum DataId : uint32");
+    CHECK(std::regex_search(ids,
+        std::regex(R"re(DATA_YU_LON_GUID,\s*DATA_SCROLL_BACKS,\s*DATA_SCROLL_BACK_PATH\s*\})re")));
+}
+
 // C1, from three's audit: a DB spawn respawned under dynamic respawn is a new object with a new guid, so every guid
 // the instance keeps is set at each creation, straight after its case label, never behind an empty check or a
 // once-flag. The instance keeps no GameObject guid: its doors are DoorData.

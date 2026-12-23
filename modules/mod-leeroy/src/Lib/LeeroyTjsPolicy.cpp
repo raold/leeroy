@@ -170,6 +170,12 @@ bool ScrollComesBack(bool scrollDead, std::uint32_t loreState)
     return scrollDead && (loreState == LoreNotStarted || loreState == LoreFailed);
 }
 
+std::string ScrollBackLine(ScrollBack path)
+{
+    (void)path;
+    return std::string();
+}
+
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated)
 {
     return sunsDefeated == ZaoAfterShas;
