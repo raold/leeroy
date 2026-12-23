@@ -1685,6 +1685,40 @@ abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G
 ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`).
 Reports go under `<data>/runs/*-tott-stim-*/`.
 
+### Throne of the Tides: the R8 capture (diagnostic, no gate)
+
+`realm --layout <layout> tott-diag ghursha` records why no bot attacked the member Ghur'sha holds under Enslave (R8,
+patch 0094) in the sets. It is diagnostic only: no gate and no verdict on the dungeon, and the registered stimuli
+and judge stay byte-identical (`test_tott_diag.py` pins their files). It runs through the stimuli's shared runner
+(`tott_diag.DUNGEON`: one boot, one case) with their refusals, under its own rules overlay `tott-r8-trace`:
+dungeon-gate's keys plus the playerbots engine trace, `Logger.playerbots = "5,Playerbots"` (every action each bot
+tries each tick, at debug, to Playerbots.log only) and `Playerbots.LogInGroupOnly = 0`. `realm/trace.py` holds the
+one refusal the stimuli's shared runner, the sets (`tott.sh`, the BRC and TJS chains) and the foundation's stimuli
+share: none starts with that overlay named or either key set, so a capture's configuration never reaches a gate's
+measurements. After a capture, name `dungeon-gate` again and `provision --configs-only` before the next gate run.
+
+The native `dojo tottdiag start ghursha <token>` puts four level-80 playerbots from RNDBOTDOJO (a prot paladin, a holy
+priest, a fire mage, a combat rogue) under the human fixture, S6's way, in a fresh normal instance. The fixture is a
+GM for the fight (SetGameMaster's flag on its player session: never an Enslave pick, never attacked; no faction,
+visibility or security change) and stands beside the party. The bots pull Erunak (forced on the tank after 3 s),
+S3's blow with the tank as attacker lets Ghur'sha go, and from then on:
+
+- the hold keeps every living member not under Enslave whole each tick by setting its health (no spell, heal, threat
+  or combat event); the member under Enslave is never touched, so the bots' damage on it is the reading;
+- every 200 ms the sampler writes one `dojo_tott_r8_party` line and one `dojo_tott_r8` line per bot (its current
+  target, its victim, R8's `TottForcedTarget`, `TottEngaged` on Ghur'sha, whether the enslaved member is a valid
+  enemy for it) through the playerbots logger, in order with the engine's trace; a `dojo_tott_r8_roster` line maps
+  each bot's guid to its role. Ids, roles and codes only.
+
+It ends at Ghur'sha's death or reset, three closed Enslave windows (about 10, 40 and 70 s after his release) or 120 s,
+then cleans up as S6 does. `tott_diag.readings` reads the retained Playerbots.log by the readings registered before
+the run, per window: `H1` (every free non-healer alternates `tott attack forced target` and `drop target` at least
+three times and the enslaved member stays above 50%), `R8 works`, `inconclusive: level` (R8 holds its target but the
+damage does not reach 50%), `H2`/`H3`/`H4` (R8 never fires: no trigger, never a valid enemy, never engaged),
+`inconclusive: party` (fewer than two free non-healers) or `unexplained`; overall, the reading every decisive window
+agrees on, `mixed`, or `inconclusive` (one re-run). Reports and `readings.json` go under
+`<data>/runs/*-tottdiag-stim-*/`.
+
 ### Temple of the Jade Serpent gate: the judge
 
 `realm/tjs.py` judges the Temple of the Jade Serpent gate from its pre-registered bars, G1-G12 and the checklist C1-C8,
