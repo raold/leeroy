@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from leeroy_dojo.realm import brc, brc_stim, stim
 from leeroy_dojo.realm.layout import LayoutError
+from test_tott_stim import stage_world
 
 INSTANCE = 41
 LINES = {
@@ -118,6 +119,7 @@ class RunTest(unittest.TestCase):
             sleep=patch.object(brc_stim.time, "sleep"))
         self.mocks = {k: v.start() for k, v in patches.items()}
         self.addCleanup(patch.stopall)
+        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
 
     def prepare(self, layout, log=print):
         self.calls.append(("prepare", self.running))

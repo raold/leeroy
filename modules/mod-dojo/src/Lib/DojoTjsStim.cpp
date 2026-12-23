@@ -3,6 +3,7 @@
 #include "DojoTjsStim.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <limits>
 #include <utility>
@@ -40,6 +41,9 @@ uint32_t Read(uint64_t fromMs, std::optional<uint64_t> atMs, uint64_t nowMs)
 }
 
 bool Over(uint64_t fromMs, uint64_t nowMs, uint64_t waitMs) { return nowMs >= fromMs && nowMs - fromMs >= waitMs; }
+
+constexpr float Pi = 3.14159265f;
+constexpr float Degree = Pi / 180.0f;
 }  // namespace
 
 char const* KindName(Kind kind)
@@ -130,6 +134,84 @@ std::string_view WipeFailure(bool phase3Reached, bool wiped)
     return wiped ? "" : "no_wipe";
 }
 
+std::string_view AfterLiuPhase3(Kind kind, Tjs::Boss boss)
+{
+    if (kind == Kind::Wipe)
+        return "wipe";
+    if (kind == Kind::QuickKill && boss == Tjs::Boss::Liu)
+        return "kill";
+    return "liu_beaten";
+}
+
+std::vector<Zone> HydroZones(Volleys const& v)
+{
+    std::vector<Zone> zones;
+    for (Point const& trigger : v.triggers)
+        zones.push_back({ trigger, BottomRadius });
+    for (Point const& spot : v.sideSpots)
+        zones.push_back({ spot, SideRadius });
+    for (float facing : v.facings)
+        for (uint32_t tick = 0; tick < PulseTicks; ++tick)
+        {
+            float const along = v.reach + PulseStep * float(tick);
+            zones.push_back({ { v.mari.x + along * std::cos(facing), v.mari.y + along * std::sin(facing), v.mari.z },
+                              PulseRadius });
+        }
+    return zones;
+}
+
+float Clearance(Point at, std::vector<Zone> const& zones)
+{
+    float clear = std::numeric_limits<float>::infinity();
+    for (Zone const& zone : zones)
+        clear = std::min(clear, std::hypot(at.x - zone.at.x, at.y - zone.at.y) - zone.radius - StandMargin);
+    return clear;
+}
+
+std::vector<StandSpot> StandCandidates(float mariReach)
+{
+    std::vector<int> offsets{ 0 };
+    for (int degrees = StandStepDegrees; degrees < 180; degrees += StandStepDegrees)
+    {
+        offsets.push_back(degrees);
+        offsets.push_back(-degrees);
+    }
+    offsets.push_back(180);
+    std::vector<StandSpot> out;
+    float const nearest = mariReach + StandPastReach;
+    for (int ring = 0; nearest + StandRingYards * float(ring) <= StandFarYards + 0.001f; ++ring)
+        for (int offset : offsets)
+            out.push_back({ offset, nearest + StandRingYards * float(ring) });
+    return out;
+}
+
+std::optional<Stand> MariStand(Volleys const& v, float facing, Land const& land)
+{
+    if (v.triggers.empty())
+        return std::nullopt;
+    std::vector<Zone> const zones = HydroZones(v);
+    std::optional<Stand> best;
+    for (StandSpot const& c : StandCandidates(v.reach))
+    {
+        float const angle = facing + float(c.offsetDegrees) * Degree;
+        Point const flat{ v.mari.x + c.distance * std::cos(angle), v.mari.y + c.distance * std::sin(angle), v.mari.z };
+        std::optional<Point> const landed = land(flat);
+        if (!landed)
+            continue;
+        float const clear = Clearance(*landed, zones);
+        if (clear >= 0.0f && (!best || clear > best->clear))
+            best = Stand{ c.offsetDegrees, c.distance, *landed, clear };
+    }
+    return best;
+}
+
+std::string_view MariLoss(bool pulled, bool fixtureAlive)
+{
+    if (!pulled)
+        return "mari_no_pull";
+    return fixtureAlive ? "mari_wiped" : "fixture_died";
+}
+
 std::string_view MomentFailure(Tjs::Boss boss)
 {
     switch (boss)
@@ -172,6 +254,34 @@ std::string_view S7Failure(S7Part part, bool started, bool missing)
     if (part == S7Part::A)
         return !started ? "trial_not_started" : missing ? "stacks_stalled" : "";
     return !started ? "bounds_not_seen" : missing ? "no_figment" : "";
+}
+
+float MeleeRange(float fixtureReach, float foeReach)
+{
+    return std::max(fixtureReach + foeReach + 4.0f / 3.0f, NominalMeleeRange);
+}
+
+float MeleeNear(float fixtureReach, float foeReach) { return MeleeRange(fixtureReach, foeReach) - MeleeInside - foeReach; }
+
+float MeleeAngle(float foeFacing, uint32_t placement) { return foeFacing + float(placement) * 2.0f * Pi / 3.0f; }
+
+std::string_view MeleeFailure(uint32_t placements, bool reached)
+{
+    if (placements < MeleeTries)
+        return "";
+    return reached ? "strife_out_of_reach" : "melee_not_reached";
+}
+
+Arrival ArrivalOf(Point target, Point at, uint64_t sentMs, uint64_t nowMs)
+{
+    if (nowMs <= sentMs)
+        return Arrival::Waiting;
+    uint64_t const waited = nowMs - sentMs;
+    if (waited > ArriveWaitMs)
+        return Arrival::NotReached;
+    if (std::hypot(at.x - target.x, at.y - target.y) <= ArriveYards)
+        return Arrival::Arrived;
+    return waited == ArriveWaitMs ? Arrival::NotReached : Arrival::Waiting;
 }
 
 std::string_view PrepFailure(uint32_t courtyardKills)

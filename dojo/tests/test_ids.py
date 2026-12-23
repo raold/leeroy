@@ -32,6 +32,19 @@ GAMEOBJECTS_SQL = """INSERT INTO `gameobject_template` (`entry`, `type`, `name`,
 INSERT INTO `gameobject` (`guid`, `id`, `map`, `position_x`) VALUES (5401003, 204338, 643, 1.5);
 """
 
+# A spell layer as install_jade_serpent_spells.py --sql-out writes it: spell_dbc with column lists, the other DBC
+# tables positional, then the revise's UPDATEs.
+SPELLS_SQL = """START TRANSACTION;
+DELETE FROM `spell_dbc` WHERE `ID` IN (106105, 106267);
+INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (106105, 'Hydrolance, side');
+DELETE FROM `spellradius_dbc` WHERE `ID` IN (26);
+INSERT INTO `spellradius_dbc` VALUES (26, 8, 0, 8);
+INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (106267, 'Hydrolance ''bottom''');
+INSERT INTO `creature_model_info` (`DisplayID`, `BoundingRadius`) VALUES (39000, 1.5);
+UPDATE `spell_dbc` SET `EffectBasePoints_1` = 9 WHERE `ID` = 106105;
+COMMIT;
+"""
+
 
 class LoadIdsTest(unittest.TestCase):
     def setUp(self):
@@ -98,6 +111,38 @@ class LoadIdsTest(unittest.TestCase):
             ids.load_ids((self.creatures_sql,))
         with self.assertRaises(ids.SqlOutError):
             ids.load_ids((self.dir / "missing.sql",))
+
+    def test_a_spell_layer_gives_its_spell_rows_and_passes_over_the_other_tables(self):
+        """#716 review r1 I1: a spell layer's other DBC tables are written positionally, without a column list; read for
+        its spells, only spell_dbc's lines are read, each as strictly as any row."""
+        layer = self.dir / "jade-serpent-spells.sql"
+        layer.write_text(SPELLS_SQL, encoding="utf-8")
+        with self.assertRaises(ids.SqlOutError):
+            ids.by_source((layer,))
+        got = ids.by_source((layer,), tables={"spell_dbc"})
+        self.assertEqual({k: v for k, v in got.items() if v}, {("spell_dbc", "ID"): {106105, 106267}})
+        self.assertEqual([table for table, _ in ids.rows(layer, tables={"spell_dbc"})], ["spell_dbc", "spell_dbc"])
+        layer.write_text(SPELLS_SQL.replace("COMMIT;", "INSERT INTO `spell_dbc` (`ID`, `Attributes`) VALUES (7);\nCOMMIT;"),
+                         encoding="utf-8")
+        with self.assertRaises(ids.SqlOutError) as caught:
+            ids.by_source((layer,), tables={"spell_dbc"})
+        self.assertIn(f"{layer.name} line 9", str(caught.exception))
+        layer.write_text("INSERT INTO `spellradius_dbc` VALUES (26, 8, 0, 8);\n", encoding="utf-8")
+        with self.assertRaises(ids.SqlOutError) as caught:
+            ids.by_source((layer,), tables={"spell_dbc"})
+        self.assertIn(f"{layer.name}: no spell_dbc rows", str(caught.exception))
+
+    def test_rows_are_counted_by_their_columns(self):
+        """#716 review r1 M4: a table's rows whose columns hold every value asked for; a row without one is not counted."""
+        self.creatures_sql.write_text(CREATURES_SQL.replace(
+            "COMMIT;", "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645003, 39665);\nCOMMIT;"), encoding="utf-8")
+        self.assertEqual(ids.count_rows(self.creatures_sql, "creature", {"id1": 39665, "map": 645}), 1)
+        self.assertEqual(ids.count_rows(self.creatures_sql, "creature", {"id1": 39665}), 2)
+        self.assertEqual(ids.count_rows(self.creatures_sql, "creature", {"map": 645}), 2)
+        self.assertEqual(ids.count_rows(self.creatures_sql, "creature", {"map": 960}), 0)
+        self.assertEqual(ids.count_rows(self.creatures_sql, "spell_dbc", {"ID": 76478}), 1)
+        with self.assertRaises(ids.SqlOutError):
+            ids.count_rows(self.creatures_sql, "gameobject", {"id": 1})
 
     def test_each_file_s_sha256_is_its_bytes(self):
         import hashlib

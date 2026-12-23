@@ -48,7 +48,7 @@ from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs,
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
-from .stim import LEEROY, stimuli_of
+from .stim import LEEROY, missing_rows, sql_path, stimuli_of
 
 HARD_CAP_S = 3600  # brc-dojo-gate 2c: a run past it is stopped and marked manual
 POLL_S = 30
@@ -116,10 +116,6 @@ TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
 TABLES = {"brc": BRC, "tott": TOTT}
 
 
-def sql_path(layout, slug: str) -> Path:
-    return Path(layout.data) / "sql" / f"{slug}.sql"
-
-
 def refusal(layout, table: Sets) -> str | None:
     if redirected := [name for name in LEDGERS if os.environ.get(name)]:
         return f"{', '.join(redirected)} would send dungeon-clear's records elsewhere; unset it for the sets"
@@ -134,26 +130,6 @@ def refusal(layout, table: Sets) -> str | None:
     if missing:
         return f"no --sql-out file for {', '.join(missing)} under {Path(layout.data) / 'sql'}"
     return None
-
-
-def missing_rows(layout, sources) -> dict[str, int]:
-    """How many of G1's entries, guids and spells (ids.by_source: each table's own) the dojo world lacks, by kind
-    (SELECT only, on the dojo's own schema). Each source is counted in its own table: a creature's row never stands
-    in for a gameobject's of the same guid."""
-    client = mysql.Client(layout, layout.server.root_cnf)
-    out: dict[str, int] = {}
-    for (table, column), ids_ in sorted(sources.items()):
-        wanted = sorted(ids_)
-        found = 0
-        for i in range(0, len(wanted), 500):
-            chunk = ",".join(str(int(n)) for n in wanted[i:i + 500])
-            rows = client.query(f"SELECT COUNT(*) FROM `{table}` WHERE `{column}` IN ({chunk})",
-                                layout.schemas["world"])
-            found += int(rows[0][0])
-        if found != len(wanted):
-            kind = ids.NUMBERS[(table, column)]
-            out[kind] = out.get(kind, 0) + len(wanted) - found
-    return out
 
 
 def pool_counts(layout) -> dict[int, int]:
