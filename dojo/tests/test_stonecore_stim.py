@@ -3,6 +3,8 @@ digest of its span at core 020e207d that fails closed. Comments and spacing chan
 a missing file or a missing span refuses the run before anything starts."""
 
 import json
+import math
+import os
 import re
 import tempfile
 import unittest
@@ -22,6 +24,16 @@ CREATURE = "src/server/game/Entities/Creature/Creature.cpp"
 STIM_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreStim.h"
 RUNTIME = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Runtime"
 NATIVE = RUNTIME / "DojoStonecoreStimulus.cpp"
+RUN_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreRun.h"
+# S6's geometry (r2 N-1), from tools/cata/scripts/dungeons.json (local only, never committed) and the staged rows:
+# trigger 30002 on teleporter 51396 (its floor, then its box: centre, length, width, height, orientation), 6196's
+# arrival (stonecore.portal.arrival), and Millhouse's spawn 5403001.
+TELEPORTER = (853.858, 999.752, 317.399)
+TELEPORTER_BOX = (853.858, 999.752, 318.899, 4.0, 4.0, 6.0, 0.0)
+ARRIVAL_6196 = (851.052, 986.474, 317.266)
+MILLHOUSE_SPAWN = (902.09, 981.547, 316.893)
+DUNGEONS = Path(os.environ.get("DOJO_DUNGEONS_JSON")
+                or Path(__file__).resolve().parents[2] / "tools" / "cata" / "scripts" / "dungeons.json")
 CLEANUP_S = 120  # the runner's margin past a native deadline for its cleanup and the far teleport home, as TJS's
 SCRIPTED_CREATURE = "src/server/game/AI/ScriptedAI/ScriptedCreature.cpp"
 
@@ -625,20 +637,73 @@ class NativeStimulusTest(unittest.TestCase):
         for word in ("w.wallsClosedAtWipe = wallsClosedAtWipe;", "w.followersAtWipe = followersAtWipe;"):
             self.assertIn(word, line)
 
-    def test_s6_s_party_starts_30_yd_behind_the_fixture_on_its_approach(self):
-        """r1 I-7, the registered S6 (stonecore-plan.md:334-335, a party of four 30 yd behind): the three are put
-        BehindYards along the fixture's approach, the navmesh path from the way in's arrival (6196's) to him, never on
-        his spot, and follow him in."""
+    def test_s6_s_party_stands_30_yd_of_real_path_toward_millhouse_off_the_trigger(self):
+        """r2 N-1 and N-2, superseding r1 I-7's approach: the three stand BehindYards of navmesh path from the fixture
+        on the teleporter toward Millhouse's first spot, the way into the dungeon, facing him, outside 30002's box,
+        and must come along. Only a real navmesh path counts (PATHFIND_NORMAL, as Read's M5), never PathGenerator's
+        straight-line or shortcut fallback; no such spot fails party_behind_unreachable. The line records the spot's
+        path length and straight distance."""
         text = self.native()
         self.assertRegex(text, r"constexpr float BehindYards = 30\.0f;")
+        self.assertRegex(text, r"constexpr float MillhouseZ = 316\.893f;")
         found = re.search(r"BehindSpot\(Player\* \w+\)\n    \{\n(.*?)^    \}$", text, re.M | re.S)
         self.assertIsNotNone(found, "one BehindSpot(player)")
-        for word in ("GetAreaTriggerTeleport(EntranceTrigger)", "PathGenerator", "PATHFIND_NOPATH", "BehindYards"):
-            self.assertIn(word, found.group(1))
+        spot = found.group(1)
+        for word in ("CalculatePath(MillhouseX, MillhouseY, MillhouseZ, false)",
+                     "path.GetPathType() != PATHFIND_NORMAL", "GetAreaTrigger(TeleporterTrigger)", "IsWithinBox(",
+                     "BehindYards"):
+            self.assertIn(word, spot)
+        for word in ("GetAreaTriggerTeleport(EntranceTrigger)", "PATHFIND_NOPATH"):
+            self.assertNotIn(word, spot)
         behind = self.method("Behind")
         self.assertIn("BehindSpot(player)", behind)
         self.assertIn('Fail("party_behind_unreachable")', behind)
         self.assertNotIn("player->GetPositionX()", behind)
+        self.assertIn("player->GetAngle(", behind)  # facing him
+        self.assertEqual(text.count("C::FormatTeleportStim(arrivals->Members(), arrivals->Reached(), "
+                                    "arrivals->SlowestMs(), behindPathYd, behindStraightYd)"), 2)
+
+    def test_s6_s_spot_lies_on_the_way_in_never_back_toward_the_arrival(self):
+        """r2 N-1: 6196's arrival is 13.6 yd from 30002, so no spot BehindYards back along that approach exists.
+        Millhouse's first spot is far enough that any navmesh path there holds one, a path never being shorter than
+        the straight line, and the source's target is his spawn."""
+        text = self.native()
+        yards = float(re.search(r"constexpr float BehindYards = ([\d.]+)f;", text).group(1))
+        target = tuple(float(re.search(rf"constexpr float Millhouse{axis} = ([\d.]+)f;", text).group(1))
+                       for axis in "XYZ")
+        self.assertLess(math.dist(TELEPORTER, ARRIVAL_6196), yards)
+        self.assertAlmostEqual(math.dist(TELEPORTER[:2], ARRIVAL_6196[:2]), 13.6, places=1)
+        self.assertGreater(math.dist(TELEPORTER, target), yards)
+        self.assertLess(math.dist(target, MILLHOUSE_SPAWN), 1.0)
+        half = max(TELEPORTER_BOX[3], TELEPORTER_BOX[4]) / 2
+        self.assertGreater(yards, math.hypot(half, half))  # 30 yd of path can leave the box; the native still checks
+
+    @unittest.skipUnless(DUNGEONS.is_file(), "dungeons.json is local only (tools/cata); DOJO_DUNGEONS_JSON names it")
+    def test_s6_s_geometry_is_dungeons_json_s(self):
+        stonecore_json = json.loads(DUNGEONS.read_text(encoding="utf-8"))["stonecore"]
+        trigger, = (t for t in stonecore_json["triggers"] if t["id"] == 30002)
+        self.assertEqual(tuple(trigger["pos"]) + tuple(trigger["box"]), TELEPORTER_BOX)
+        self.assertAlmostEqual(trigger["pos"][2] - TELEPORTER[2], 1.5, places=3)  # its floor 1.5 yd below the centre
+        self.assertEqual(tuple(stonecore_json["portal"]["arrival"][:3]), ARRIVAL_6196)
+        self.assertEqual(stonecore_json["portal"]["trigger"], 6196)
+
+    def test_s2_s_wipe_waits_for_both_walls_up_to_c3_s_bar(self):
+        """r2 N-3: her walls shut from an AI event 4 s into her pull, on her map's passes. The wipe holds until both
+        read shut, bounded at engage + C3's 6 s, so harness timing never reads them open; past the bound, open is a
+        real G8 FAIL."""
+        self.assertRegex(self.native(), rf"constexpr uint64 WallsClosedMs = {stonecore.WALLS_CLOSED_MS};")
+        hold = self.method("WipeHold")
+        wait = hold.index("Current().boss == Boss::Slabhide && !WallsClosed(map) && elapsed - engagedMs < "
+                          "WallsClosedMs")
+        self.assertLess(hold.index("clock.GivenUp(WipeAfterMs)"), wait)
+        self.assertLess(wait, hold.index("wallsClosedAtWipe = WallsClosed(map);"))
+        self.assertLess(wait, hold.index("Unit::Kill(boss, player);"))
+
+    def test_the_deadband_s_sampling_is_described_as_it_runs(self):
+        """r2 N-5: after a stall the carried excess drains as back-to-back samples; never "at least SampleMs apart"."""
+        text = RUN_H.read_text(encoding="utf-8")
+        self.assertNotIn("at least SampleMs", text)
+        self.assertIn("on average every SampleMs", text)
 
     def test_azil_s_evade_is_named_on_its_cause(self):
         """r1 M-1: her evade despawns her in the same call, so the next tick finds her copy gone or dead with no
