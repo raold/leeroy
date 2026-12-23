@@ -1,4 +1,4 @@
-From e39dfbaaac7de70b695b3b1517dd7443020aed41 Mon Sep 17 00:00:00 2001
+From c1d852dc373b8183031ff3a4ed9a82d4b4e594bf Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 18:01:38 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
@@ -48,13 +48,13 @@ outside the danger brings the leader back outside it too:
  .../DungeonClear/Action/DcRezGuardActions.h   |  46 ++
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 279 ++++++++++++
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 283 +++++++++++++
  .../DungeonClear/Util/DcAggroDiscs.cpp        | 195 +++++++++
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  56 +++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   4 +
  .../DungeonClear/Util/DungeonClearTuning.h    |  17 +
  t/TestAggroDisc.cpp                           | 399 ++++++++++++++++++
- 13 files changed, 1249 insertions(+), 1 deletion(-)
+ 13 files changed, 1253 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -460,10 +460,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..a309d0a
+index 0000000..06e76ed
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,283 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -688,10 +688,13 @@ index 0000000..a309d0a
 +        std::vector<Point> route;
 +    };
 +
-+    // Red stub: still judges the chord to the body, not the route.
++    // Today's walk goes to the body itself (the move's destination is the corpse and the stop comes a tick or a glide
++    // later; A8 stopped at 0.9yd), so "touches" is judged on the whole walk, the body included. And on the walk as
++    // the navmesh takes it, not the chord: terrain can bend a path round a pillar and through a pack the straight
++    // line misses (Codex, #736).
 +    inline Approach DecideApproach(ApproachInputs const& in, std::vector<Disc> const& discs)
 +    {
-+        if (discs.empty() || PathClear({in.rezzer, in.body}, discs))
++        if (discs.empty() || PathClear(in.route, discs))
 +            return Approach::Straight;
 +        if (Inside(in.rezzer, discs))
 +            return Approach::StepOut;
@@ -700,12 +703,13 @@ index 0000000..a309d0a
 +        return Approach::WalkToSpot;
 +    }
 +
-+    // Red stub: judges the spot alone, not the route to it.
++    // A cast spot, chosen or kept, is usable while the navmesh walk to it ends within the spell's range of the body,
++    // outside every disc, and crosses none. A kept spot is re-checked against the discs as they stand now, so a patrol
++    // that walks onto the way there drops it (Codex, #736). Sight of the body is the glue's.
 +    inline bool SpotUsable(Point landed, Point body, float spotRange, std::vector<Point> const& route,
 +                           std::vector<Disc> const& discs)
 +    {
-+        (void)route;
-+        return Dist(landed, body) <= spotRange && !Inside(landed, discs);
++        return Dist(landed, body) <= spotRange && !Inside(landed, discs) && PathClear(route, discs);
 +    }
 +
 +    // The self-res hold (PM ruling 2026-12-23). The case to stop is a self-res into a reset or idle hostile, not a
