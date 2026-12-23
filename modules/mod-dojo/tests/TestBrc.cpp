@@ -1412,3 +1412,16 @@ DOJO_TEST(BrcDeathLineStartsAfreshAfterARez)
     CHECK_EQ(f.at("killer"), std::string("none"));
     CHECK_EQ(f.at("blow_dmg"), std::string("0"));
 }
+
+// Lava, a fall and other harm with no attacker but the victim itself are filed as env, never as a player's.
+DOJO_TEST(BrcDeathLineFilesHarmWithoutAnAttackerAsEnv)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    run.Damaged(P1, P1, FiledEnvironment, 6000, 4000, 9000);
+    std::vector<std::string> const lines = run.MemberDied(P1, Role::Dps, FiledEnvironment, 3, 9000);
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_death instance=77 pull=1 boss=karsh at_ms=8000 role=d killer=env "
+                                             "blow=none blow_dmg=6000 overkill=2000 taken5=env/none=6000 heal5=0 "
+                                             "alive=3" });
+}
