@@ -596,5 +596,7 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
     return lines;
 }
 
+void Run::Summons(std::vector<uint32_t> const&, uint64_t) { }
+
 bool Run::Closed() const { return closed; }
 }  // namespace Dojo::Stonecore

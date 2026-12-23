@@ -443,6 +443,7 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     run.AzilLanded(Open + 1100000);  // azil_land_ms is written only after her landing (R9, P8)
     states = With(states, Boss::Azil, Enc::Done);
     run.BossStates(states, Open + 1170000);
+    run.Summons({}, Open + 1190000);  // and summons_alive_5s only from a sample 5 s after the done
     std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
     CHECK(run.Closed());
     CHECK(!closing.empty());
@@ -726,4 +727,60 @@ DOJO_TEST(StonecoreRunWritesM1AndTheSplashWatch)
     std::map<std::string, std::string> f = Fields(closing.back());
     CHECK_EQ(f["azil_pre_engage_hits"], std::string("2"));
     CHECK_EQ(f["last_group_party_kills"], std::string("1"));
+}
+
+DOJO_TEST(StonecoreRunSummonsAreOneSampleFiveSecondsAfterEachDone)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    Engage(run, states, Boss::Corborus, 100000);
+    run.Summons({ 43917 }, Open + 200000);  // no done yet
+    Finish(run, states, Boss::Corborus, 300000);
+    run.Summons({ 43917, 43743, 43917 }, Open + 304800);  // too early
+    run.Summons({ 43917, 42499 }, Open + 305000);         // the sample: a borer (the well is Azil's)
+    run.Summons({ 43917, 43743, 43917 }, Open + 306000);  // one sample only
+    Engage(run, states, Boss::Slabhide, 400000);
+    Finish(run, states, Boss::Slabhide, 600000);
+    run.Summons({ 43242, 43159, 43357, 43242, 42355 }, Open + 605200);
+    Engage(run, states, Boss::Azil, 900000);
+    run.AzilLanded(Open + 1000000);
+    Finish(run, states, Boss::Azil, 1100000);
+    run.Summons({ 42428, 42499 }, Open + 1104800);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 1104900);  // before Azil's sample
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["summons_alive_5s_corborus"], std::string("1"));
+    CHECK_EQ(f["summons_alive_5s_slabhide"], std::string("4"));
+    CHECK_EQ(f["summons_alive_5s_azil"], std::string("na"));
+}
+
+DOJO_TEST(StonecoreRunDeadbandSumsMembersInItAfterEachGroundSlam)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    auto const band = [](uint32_t number, bool in) {
+        MemberSample m = In(number, {});
+        m.deadband = in;
+        return m;
+    };
+    Engage(run, states, Boss::Ozruk, 700000);
+    run.Sample({}, { band(1, true) }, Open + 710000);  // no slam yet
+    run.CastStarted(Ozruk, 78903, Open + 718500);
+    run.CastDone(Ozruk, 78903, Open + 720000);
+    run.Sample({}, { band(1, true), band(2, true), band(3, false) }, Open + 720200);
+    run.Sample({}, { band(1, true), band(2, true), band(3, false) }, Open + 720400);
+    run.Sample({}, { band(1, true) }, Open + 725000);  // 5 s after its end: still in
+    run.Sample({}, { band(1, true) }, Open + 725200);  // past
+    run.CastDone(Ozruk, 78903, Open + 740000);
+    run.Sample({}, { band(4, true) }, Open + 741000);
+    Finish(run, states, Boss::Ozruk, 800000);
+    std::vector<std::string> const closing = run.Close(states, {}, Open + 900000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    CHECK_EQ(Fields(closing.back())["deadband_s"], std::string("1.20"));
 }

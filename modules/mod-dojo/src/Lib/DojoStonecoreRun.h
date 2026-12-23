@@ -46,6 +46,11 @@ inline constexpr uint32_t PartySize = 5;
 inline constexpr uint64_t ReentryMs = 2000;
 // R6: hits within this of the one before keep a Gravity Well streak going (ToT's Dark Fissure rule).
 inline constexpr uint64_t WellGapMs = 1500;
+// C5: summons_alive_5s is read at the first sample this long after its boss's done.
+inline constexpr uint64_t SummonsSampleMs = 5000;
+// N3: the dead band is read this long after each Ground Slam's end, a sample counting this much for each member in it.
+inline constexpr uint64_t DeadbandWindowMs = 5000;
+inline constexpr uint64_t SampleMs = 200;
 
 // The two intros' lines (C1, C2, R10). Sent: each sight of its trigger. Moved: each rise of DATA_EVENT_PROGRESS, to 1
 // for Corborus's intro and 2 for Slabhide's (from 0 when Corborus died without his); the first reading is the run's
@@ -173,6 +178,8 @@ struct MemberSample
     Role role = Role::Dps;
     std::vector<InHazard> inside;
     std::string move;  // its last movement's playerbots action, empty when none is recorded
+    // N3: a living melee member outside every hazard, beyond Ozruk's melee reach and inside 30 degrees of his facing.
+    bool deadband = false;
 };
 Boss HazardBoss(Hazard kind);  // the boss whose pull a hazard is fought in
 class ReentryWatch
@@ -238,6 +245,12 @@ public:
     // only in its hazard's boss's open pull.
     std::vector<std::string> Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
                                     uint64_t nowMs);
+    // C5, each 200 ms sample: the entries of the summoned creatures alive in the map (its TempSummons, so Azil's
+    // followers and never the pack's). A killed boss's first sample SummonsSampleMs after its done counts its own
+    // (Corborus: Rock Borers 43917 and charge stalkers 43743; Slabhide: Lava Fissures 43242 and stalactite triggers
+    // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355); a kill the run closes before that sample
+    // leaves summons_alive_5s na.
+    void Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs);
     std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
                                    uint64_t nowMs);
     bool Closed() const;
