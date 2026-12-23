@@ -1,4 +1,4 @@
-From c1d2becf77c92de7f3b1176009713ca291fb180f Mon Sep 17 00:00:00 2001
+From 31fad0f068d04ff428522049527678f277dcd37c Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:35:16 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
@@ -21,8 +21,10 @@ triggers a bot never sends. This makes the clear run it end to end.
   centre first would hold a tank that a fight carried off until the walk
   timed out. Ulthok's hook also waits until he can be attacked. Hook 73
   uses the defense system until progress shows it was used.
-- The gauntlet ends when its six invaders are dead. The sentries' event
-  ends when door 4 opens.
+- The gauntlet ends when its six invaders are dead. Its gates search
+  150yd around the leader, so an add left alive at its landing holds them
+  wherever a fight carries the tank; only the gauntlet summons those
+  entries. The sentries' event ends when door 4 opens.
 - Neptulon's gossip starts Ozumat. It is a repeatable conditional event
   gated before Ozumat's anchor, so the clear holds there instead of
   stalling on a boss that is not yet spawned.
@@ -38,7 +40,7 @@ triggers a bot never sends. This makes the clear run it end to end.
  mod-dungeon-clear.cmake                       |   2 +
  .../Data/DcNeverTargetRegistry.cpp            |  23 +
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/DungeonEventTables.h          | 235 ++++++
+ .../Data/Events/DungeonEventTables.h          | 243 ++++++
  .../Data/Events/ThroneOfTheTidesEvents.cpp    | 216 ++++++
  .../Data/FightInPlaceRegistry.cpp             |  19 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
@@ -51,7 +53,7 @@ triggers a bot never sends. This makes the clear run it end to end.
  src/TestRun/DcTestGearTiers.h                 |   4 +-
  t/TestThroneOfTheTides.cpp                    | 152 ++++
  t/TestThroneOfTheTidesEvents.cpp              | 728 ++++++++++++++++++
- 16 files changed, 1541 insertions(+), 7 deletions(-)
+ 16 files changed, 1549 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -117,10 +119,10 @@ index e7ed557..c91f180 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 41572ba..7c16180 100644
+index 41572ba..a0a0d42 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-@@ -1925,6 +1925,236 @@ namespace DcUtgardePinnacle
+@@ -1925,6 +1925,244 @@ namespace DcUtgardePinnacle
  
  void RegisterUtgardePinnacleEvents(std::vector<DungeonEvent>& out);
  
@@ -259,11 +261,19 @@ index 41572ba..7c16180 100644
 +    // 5834 summons the gauntlet's Naz'jar, immune, and six invaders that land
 +    // 12-81yd from the trigger's centre; she swims off once all six are dead.
 +    // Landed, they stand at home, aggressive, until a player comes near: the
-+    // engage steps send the leader to them. The search is around the bot, and
-+    // the event begins anywhere on the arrival ring, so it reaches the farthest
-+    // landing (80.7yd) from the ring's far side. Nothing else on the map has
-+    // their entries, so the search may be wide.
-+    constexpr float GAUNTLET_RADIUS = 100.0f;
++    // engage steps send the leader to them. The search is around the bot, with
++    // no path probe, and the fight with them and her murlocs has carried the
++    // tank 115-123yd east (dojo seeds A1, A2): from there the farthest landing
++    // is 112yd off, 142yd from 30yd further east. An add read as dead out there
++    // ends the gauntlet with it alive, and her murlocs keep coming.
++    //
++    // The wide search is safe because 41139 and 40584 are summon-only on map
++    // 643: the Cataclysm data has no spawn row for either (the install's staged
++    // creature rows, checked 2026-12-22 and before each gate run), so it finds
++    // only the gauntlet's own six. A ClearRadius judged at the anchor would need
++    // the tank walked back, and this persistent event's hold cancels that walk
++    // every tick.
++    constexpr float GAUNTLET_RADIUS = 150.0f;
 +
 +    // --- the Tainted Sentries and door 4 ---------------------------------------
 +    //
@@ -357,7 +367,7 @@ index 41572ba..7c16180 100644
  // --- Gundrak (map 604) ----------------------------------------------------
  // The numbers GundrakEvents.cpp authors and t/TestGundrak.cpp pins. Shared here
  // for the same reason DcDrakTharonKeep and DcVioletHold are: several of them are
-@@ -6242,6 +6472,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
+@@ -6242,6 +6480,11 @@ void RegisterOculusRoster(std::vector<BossRosterPatch>& t);
  // spawn), skips Chess and Prince, and replaces Barnes and the Nightbane perch
  // with the event anchors that summon them. See KarazhanEvents.cpp.
  void RegisterKarazhanRoster(std::vector<BossRosterPatch>& t);
