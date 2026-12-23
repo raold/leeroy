@@ -1,0 +1,137 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+// The Stonecore observer's run parts (Task 9): the watches its run is built from, each pure (no core headers) and fed
+// by src/Runtime/DojoStonecoreObserver.cpp from the core's hooks and its 200 ms samples. Each writes DojoStonecore.h's
+// lines, or the mech fields the judge cross-checks them with (task9-prereg.md; the PM's rulings of 2026-12-23 and
+// #733).
+// Times are ms since the run's open unless a line says otherwise.
+
+#ifndef MOD_DOJO_STONECORE_RUN_H
+#define MOD_DOJO_STONECORE_RUN_H
+
+#include "DojoStonecore.h"
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace Dojo::Stonecore
+{
+// C1's 14 (PM, #733): Millhouse's spawn and every member of formations 5403002 and 5403075, each a creature row's guid
+// (its spawn id) with its entry, from the staged creature and creature_formations rows; stonecore.GONE_EXPECTED.
+struct Member
+{
+    uint32_t guid;
+    uint32_t entry;
+};
+inline constexpr std::array<Member, 14> GoneMembers = { {
+    { 5403001, 43391 }, { 5403002, 43537 }, { 5403003, 42696 }, { 5403005, 42696 }, { 5403006, 43430 },
+    { 5403075, 43430 }, { 5403076, 43430 }, { 5403077, 42696 }, { 5403078, 42696 }, { 5403079, 43537 },
+    { 5403080, 43537 }, { 5403081, 42696 }, { 5403082, 43537 }, { 5403083, 42696 } } };
+inline constexpr uint64_t GoneSampleMs = 10000;  // millhouse_gone_10s: the first sample this long after the moved
+// C3's two rock walls (PM, #733): gameobject 204381's rows, by guid; stonecore.WALLS_EXPECTED.
+inline constexpr uint32_t WallEntry = 204381;
+inline constexpr std::array<uint32_t, 2> WallGuids = { 5403003, 5403004 };
+// C4's follower pack: the 60 Devout Followers (42428) of formation 5403426, which assist one another (dc 0017). The
+// runtime tells a member by its formation's leader; the 40 lone followers are not the pack.
+inline constexpr uint32_t FollowerFormation = 5403426;
+inline constexpr uint32_t PartySize = 5;
+// M4's re-entry: back inside the hazard it left within this.
+inline constexpr uint64_t ReentryMs = 2000;
+// R6: hits within this of the one before keep a Gravity Well streak going (ToT's Dark Fissure rule).
+inline constexpr uint64_t WellGapMs = 1500;
+
+// The two intros' lines (C1, C2, R10). Sent: each sight of its trigger. Moved: each rise of DATA_EVENT_PROGRESS, to 1
+// for Corborus's intro and 2 for Slabhide's (from 0 when Corborus died without his); the first reading is the run's
+// baseline, not a move. Attackable: an intro's boss first without its flags, once.
+class IntroWatch
+{
+public:
+    std::string Sent(Intro which, uint32_t progress, uint64_t ms);
+    std::optional<std::string> Progress(uint32_t value, uint64_t ms);
+    std::optional<std::string> Attackable(Intro which, uint32_t progress, uint64_t ms);
+    std::optional<uint64_t> Moved(Intro which) const;
+    // intro_order_ok: unset until Slabhide's intro moved, then whether Corborus's moved before it.
+    std::optional<bool> OrderOk() const;
+};
+
+// C1's gone lines (PM, #733): each of the 14's first remove from the world, ms from Corborus's intro moved. One before
+// the moved waits for it and is written then, its ms below 0; none is written if it never comes. And the cross-check,
+// millhouse_gone_10s: at the first sample GoneSampleMs or more after the moved, or the run's close if sooner, whether
+// none of the 14 is in the world.
+class GoneWatch
+{
+public:
+    std::vector<std::string> Moved(uint64_t ms);  // Corborus's intro moved, once: the lines that waited for it
+    std::optional<std::string> Removed(uint32_t entry, uint32_t guid, uint64_t ms);
+    void Sample(std::set<uint32_t> const& present, uint64_t ms, bool closing = false);  // the 14's guids in the world
+    std::optional<bool> Gone10s() const;
+};
+
+// C3's door lines (PM, #733): each change of a wall, with Slabhide's pull as the boss-state hook sees it (0 before her
+// first engage) and the ms since that pull's engage. And the kill pull's two cross-check fields: from her engage until
+// both walls closed, from her done until both open, each from the walls' first such change and to the run's close while
+// it never came (R4); unset without a kill.
+class WallWatch
+{
+public:
+    void Engage(uint64_t ms);
+    void Ended(bool kill, uint64_t ms);
+    std::optional<std::string> Changed(uint32_t entry, uint32_t guid, bool closed, uint64_t ms);
+    std::optional<uint64_t> ClosedMs(uint64_t closeMs) const;     // walls_closed_ms
+    std::optional<uint64_t> OpenAfterMs(uint64_t closeMs) const;  // walls_open_after_ms
+};
+
+// R6's longest Gravity Well streak on one player in a pull: the larger of one well's ticks in a row (a tick that hits
+// twice counts once) and the whole seconds all of the player's 79249 hits span plus one, each a run broken by a gap
+// over WellGapMs.
+class WellStreak
+{
+public:
+    void Hit(uint64_t player, uint64_t well, uint64_t ms);
+    uint32_t Max() const;
+};
+
+// C4's pack pull (P3): from the first pack member engaged to the last one dead, or the run's close while any engaged
+// member still lives (R4). fol_engaged counts the members engaged (a member that dies unseen counts too); fol_deaths
+// the party's deaths in the window; fol_wipe whether all five were down at once in it. Both na with none engaged.
+class FollowerPack
+{
+public:
+    void Engaged(uint64_t guid, uint64_t ms);
+    void Died(uint64_t guid, uint64_t ms);
+    void Down(uint64_t player, uint64_t ms);
+    void Up(uint64_t player);
+    uint32_t EngagedCount() const;
+    std::optional<std::pair<uint32_t, bool>> DeathsAndWipe(uint64_t closeMs) const;  // fol_deaths, fol_wipe
+};
+
+// M4's re-entry watch (P2): from 200 ms samples, a member back inside a hazard (the observer's own, from the world)
+// within ReentryMs of the last sample that saw it inside, out_ms that time: it errs long, so it under-reports.
+struct InHazard
+{
+    Hazard kind = Hazard::Charge;
+    uint64_t id = 0;  // the hazard's own: the well's or fissure's guid, the cast's
+};
+struct MemberSample
+{
+    uint32_t number = 0;  // 1 to 5, the victim field
+    Role role = Role::Dps;
+    std::vector<InHazard> inside;
+    std::string move;  // its last movement's playerbots action, empty when none is recorded
+};
+Boss HazardBoss(Hazard kind);  // the boss whose pull a hazard is fought in
+class ReentryWatch
+{
+public:
+    std::vector<Reentry> Sample(std::vector<MemberSample> const& members, uint64_t ms);
+};
+}  // namespace Dojo::Stonecore
+
+#endif
