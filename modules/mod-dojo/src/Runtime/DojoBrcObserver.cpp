@@ -11,9 +11,12 @@
 // nothing in it. Round 0 (2026-12-22) adds Rom'ogg's diagnostic lines: Call for Help's hits and the allies already
 // fighting as it began, each chain from its channel to its end with its damage by role, each Skullcracker begun, each
 // player its blow hits and each blow as it lands, and the bots' chain and Skullcracker plans; the judge reads none of
-// them.
+// them. Round 1 (2026-12-23) adds to each chain line how its channel ended, each role's first damage to it, a reading
+// 2 s after it came up, the healers' heal breaks, the rooted melee players' spells at it from beyond melee reach and
+// the held boosts cast while it was up (playerbots' patch 0098: its ChainBurstNames).
 #include "DojoBrc.h"
 #include "Ai/Dungeon/BRC/BRCPlanHook.h"
+#include "Ai/Dungeon/BRC/BRCRules.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
 #include "AllMapScript.h"
@@ -24,8 +27,10 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "InstanceScript.h"
+#include "Item.h"
 #include "Log.h"
 #include "Map.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerScript.h"
@@ -42,6 +47,7 @@
 #include "World.h"
 
 #include <algorithm>
+#include <cctype>
 #include <list>
 #include <map>
 #include <mutex>
@@ -146,6 +152,38 @@ bool Rooted(Player const* player)
 Role RoleOf(Player* player)
 {
     return PlayerbotAI::IsTank(player) ? Role::Tank : PlayerbotAI::IsHeal(player) ? Role::Healer : Role::Dps;
+}
+
+// Round 1: a melee player (playerbots' IsRanged false), rooted, beyond melee reach of a chain.
+bool RootedMeleeFar(Player* player, Unit const* chain)
+{
+    return Rooted(player) && !PlayerbotAI::IsRanged(player) && !player->IsWithinMeleeRange(chain);
+}
+
+// Round 1: a held boost, cast rather than triggered: a spell named as one of playerbots' ChainBurstNames (their boost
+// actions are named after the spells they cast), or a trinket's ("use trinket").
+bool HeldBurst(Spell const* spell, SpellInfo const* spellInfo)
+{
+    if (!spell || spell->IsTriggered())
+        return false;
+    ItemTemplate const* proto = spell->m_CastItem ? spell->m_CastItem->GetTemplate() : nullptr;
+    if (proto && proto->InventoryType == INVTYPE_TRINKET)
+        return true;
+    char const* const name = spellInfo->SpellName[LOCALE_enUS];
+    if (!name)
+        return false;
+    std::string lower(name);
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return BrcRules::HeldForChain(lower);
+}
+
+// Round 1: how a chain's channel ended. The core's interrupt (Spell::cancel) removes a channel's aura by cancel; the
+// channel running out lets it expire.
+ChannelCause CauseOf(AuraRemoveMode mode)
+{
+    return mode == AURA_REMOVE_BY_EXPIRE   ? ChannelCause::Expired
+           : mode == AURA_REMOVE_BY_CANCEL ? ChannelCause::Interrupted
+                                           : ChannelCause::Other;
 }
 
 // The damage dealers alive on the map.
@@ -254,6 +292,53 @@ void SeeChains(Run& run, Unit* romogg, uint64 now)
         }
 }
 
+// Round 1: each chain up ChainSnapMs, at the first scan after, as the living players stand about it then.
+void SnapChains(Run& run, Map* map, uint64 now)
+{
+    for (uint64_t id : run.ChainsToSnap(now))
+    {
+        Creature* chain = map->GetCreature(ObjectGuid(id));
+        if (!chain || !chain->IsAlive())
+            continue;
+        uint32 onChain = 0;
+        uint32 meleeFar = 0;
+        uint32 noLos = 0;
+        map->DoForAllPlayers([&](Player* player) {
+            if (!player->IsAlive())
+                return;
+            if (player->GetTarget() == chain->GetGUID() || player->GetVictim() == chain)
+                ++onChain;
+            if (RootedMeleeFar(player, chain))
+                ++meleeFar;
+            if (!player->IsWithinLOSInMap(chain))
+                ++noLos;
+        });
+        run.ChainSnapped(id, onChain, meleeFar, noLos);
+    }
+}
+
+// Round 1: a player's cast gone off: a rooted melee player's spell at a chain from beyond melee reach (an auto-repeat
+// shot is triggered, and counts), and a held boost.
+void PlayerCast(Spell* spell, Player* player, SpellInfo const* spellInfo)
+{
+    if (!spell)
+        return;
+    Unit* target = spell->m_targets.GetUnitTarget();
+    bool const shot =
+        target && !target->IsPlayer() && target->GetEntry() == Id::Chain && RootedMeleeFar(player, target);
+    bool const burst = HeldBurst(spell, spellInfo);
+    if (!shot && !burst)
+        return;
+    std::lock_guard<std::recursive_mutex> guard(observer);
+    Run* run = RunOf(player->FindMap());
+    if (!run)
+        return;
+    if (shot)
+        run->ChainShot(target->GetGUID().GetRawValue(), player->GetGUID().GetRawValue());
+    if (burst)
+        run->BurstCast(player->GetGUID().GetRawValue());
+}
+
 // Rom'ogg's chains while he fights, and every zealot near Corla that has evolved (a backstop: the aura hook sees each
 // evolution as it happens).
 void Look(Run& run, InstanceScript* script, uint64 now)
@@ -295,6 +380,7 @@ void Tick(Map* map, uint32 diff)
     uint64 const now = Now();
     if (script)
         Look(*run, script, now);
+    SnapChains(*run, map, now);
     Write(run->Tick(states, razArea, stallBesideRaz, now));
 }
 
@@ -312,11 +398,16 @@ Plan PlanOf(BrcRules::MovePlan plan)
 }
 
 // dungeon-clear's test runs come one at a time; with no run open, or two, a plan is nobody's.
+// Round 1: a chain plan comes with its bot's role, for the healers' heal breaks.
 void OnPlan(uint64_t bot, BrcPlanHook::Kind kind, BrcRules::MovePlan from, BrcRules::MovePlan to)
 {
+    Role role = Role::Dps;
+    if (kind == BrcPlanHook::Kind::Chain)
+        if (Player* player = ObjectAccessor::FindPlayer(ObjectGuid(bot)))
+            role = RoleOf(player);
     std::lock_guard<std::recursive_mutex> guard(observer);
     if (runs.size() == 1)
-        runs.begin()->second.PlanChanged(bot, uint8(kind), PlanOf(from), PlanOf(to), Now());
+        runs.begin()->second.PlanChanged(bot, uint8(kind), PlanOf(from), PlanOf(to), Now(), role);
 }
 
 class BrcMaps : public AllMapScript
@@ -439,7 +530,8 @@ public:
         if (Run* run = RunOf(unit->FindMap()))
         {
             if (!unit->IsPlayer() && unit->GetEntry() == Id::Chain && aura->GetId() == Id::ChainsChannel)
-                run->ChainChannelEnded(unit->GetGUID().GetRawValue(), Now());  // a death's end comes first
+                // a death's end comes first
+                run->ChainChannelEnded(unit->GetGUID().GetRawValue(), Now(), CauseOf(mode));
             run->AuraRemoved(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), mode == AURA_REMOVE_BY_EXPIRE, Now());
         }
     }
@@ -464,8 +556,13 @@ public:
         ALLSPELLHOOK_ON_PREPARE}) { }
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
     {
-        if (!caster || !spellInfo || caster->IsPlayer() || !Brc(caster->FindMap()))
+        if (!caster || !spellInfo || !Brc(caster->FindMap()))
             return;
+        if (Player* player = caster->ToPlayer())
+        {
+            PlayerCast(spell, player, spellInfo);
+            return;
+        }
         std::lock_guard<std::recursive_mutex> guard(observer);
         Run* run = RunOf(caster->FindMap());
         if (!run)
