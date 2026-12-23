@@ -1,0 +1,194 @@
+From be5e6e7de325c4f3f5c89f4e0de09ddeefd603cb Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:43:23 -0500
+Subject: [PATCH] Say a boss that reset is back shortly, never 'dc skip'
+
+---
+ .../Dungeon/DungeonClear/Util/DcSeenBosses.h  |  29 ++++
+ t/TestBossOrdering.cpp                        | 128 ++++++++++++++++++
+ 2 files changed, 157 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h b/src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h
+new file mode 100644
+index 0000000..9d603bd
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h
+@@ -0,0 +1,29 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCSEENBOSSES_H
++#define _PLAYERBOT_DCSEENBOSSES_H
++
++#include <cstdint>
++#include <string>
++#include <unordered_map>
++
++namespace DcSeenBosses
++{
++    inline constexpr std::uint32_t kResetBackMs = 180 * 1000;
++
++    using Map = std::unordered_map<std::uint32_t, std::uint32_t>;
++
++    inline void SawAlive(Map& seen, std::uint32_t entry, std::uint32_t nowMs) { seen[entry] = nowMs; }
++
++    inline bool ResetBack(Map const&, std::uint32_t, std::uint32_t) { return false; }  // red: never a reset
++
++    inline std::string NotSpawnedStall(std::string const& name, bool)  // red: always the skip advice
++    {
++        return "Can't reach " + name + ": not spawned on this map. Use 'dc skip' to move to the next boss.";
++    }
++}
++
++#endif
+diff --git a/t/TestBossOrdering.cpp b/t/TestBossOrdering.cpp
+index f44bc6f..5c3fa79 100644
+--- a/t/TestBossOrdering.cpp
++++ b/t/TestBossOrdering.cpp
+@@ -5,11 +5,17 @@
+ 
+ #include "gtest/gtest.h"
+ 
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
+ #include <optional>
++#include <sstream>
++#include <string>
+ #include <vector>
+ 
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h"
+ 
+ // Golden table for the boss-ordering kernel behind two shipped regressions
+ // (mid-list kill backtracking to boss #1; same-index siblings stranded).
+@@ -143,3 +149,125 @@ TEST(DcBossOrderingTest, AdvanceUsesOrderKeyNotRawEncounterIndex)
+     ASSERT_TRUE(pick.has_value());
+     EXPECT_EQ(pick->entry, 100u) << "advance must key on BossOrderKey, not encounterIndex";
+ }
++
++// What dc says about a boss that is not on the map. A boss seen alive in this instance and gone since, its encounter
++// not done, reset: it despawned at evade and stands at its post again after its respawn delay (Zul'jin's 2 min the
++// longest). For kResetBackMs after it was last seen alive, the stall says so and never offers `dc skip`, which would
++// pass over a live boss; past that, or for a boss never seen alive, the skip advice stands.
++namespace
++{
++    constexpr std::uint32_t kAzil = 42333;
++    constexpr std::uint32_t kOzruk = 42188;
++
++    std::string SeenSource(char const* relative)
++    {
++        std::filesystem::path const root = std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path();
++        std::ifstream in(root / relative, std::ios::binary);
++        std::ostringstream text;
++        text << in.rdbuf();
++        return text.str();
++    }
++
++    // The code without its comments.
++    std::string SeenCode(std::string const& source)
++    {
++        std::string out;
++        for (std::size_t i = 0; i < source.size(); ++i)
++        {
++            if (source.compare(i, 2, "//") == 0)
++                i = source.find('\n', i) == std::string::npos ? source.size() : source.find('\n', i) - 1;
++            else if (source.compare(i, 2, "/*") == 0)
++                i = source.find("*/", i) == std::string::npos ? source.size() : source.find("*/", i) + 1;
++            else
++                out += source[i];
++        }
++        return out;
++    }
++
++    // A function's body: from its signature to its closing brace in column 0.
++    std::string SeenBlock(std::string const& code, char const* signature)
++    {
++        std::size_t const begin = code.find(signature);
++        if (begin == std::string::npos)
++            return {};
++        std::size_t const end = code.find("\n}", begin);
++        return code.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
++    }
++
++    bool Has(std::string const& text, char const* part) { return text.find(part) != std::string::npos; }
++}
++
++TEST(DcSeenBossesTest, ABossSeenAliveWithinTheBoundReadsAsAReset)
++{
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 1000);
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 1000));
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 1000 + 30 * 1000));
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 1000 + DcSeenBosses::kResetBackMs));
++    std::string const said = DcSeenBosses::NotSpawnedStall("Azil", DcSeenBosses::ResetBack(seen, kAzil, 31000));
++    EXPECT_EQ(said, "Azil reset; back shortly.");
++    EXPECT_FALSE(Has(said, "dc skip"));
++}
++
++TEST(DcSeenBossesTest, PastTheBoundTheSkipAdviceComesBack)
++{
++    EXPECT_EQ(DcSeenBosses::kResetBackMs, 180u * 1000u);
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 1000);
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, 1000 + DcSeenBosses::kResetBackMs + 1));
++    std::string const said =
++        DcSeenBosses::NotSpawnedStall("Azil", DcSeenBosses::ResetBack(seen, kAzil, 1000 + 600 * 1000));
++    EXPECT_EQ(said, "Can't reach Azil: not spawned on this map. Use 'dc skip' to move to the next boss.");
++}
++
++TEST(DcSeenBossesTest, ABossNeverSeenAliveKeepsTheSkipAdvice)
++{
++    DcSeenBosses::Map seen;
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, 5000));
++    DcSeenBosses::SawAlive(seen, kOzruk, 5000);
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, 5000));
++    EXPECT_TRUE(Has(DcSeenBosses::NotSpawnedStall("Azil", DcSeenBosses::ResetBack(seen, kAzil, 5000)),
++                    "Use 'dc skip'"));
++}
++
++TEST(DcSeenBossesTest, TheBoundHoldsAcrossTheClockWrap)
++{
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 0xFFFFFFFFu - 1000u);
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 2000));
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, DcSeenBosses::kResetBackMs));
++}
++
++TEST(DcSeenBossesTest, TheSeenTimesAreKeptAcrossDcOnAndClearedOnANewInstance)
++{
++    std::string const on = SeenBlock(
++        SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp")),
++        "bool DcOnAction::Execute(");
++    ASSERT_FALSE(on.empty());
++    EXPECT_FALSE(Has(on, "DcKey::SeenBosses")) << "`dc on` must keep the bosses seen alive in this instance";
++
++    std::string const fresh = SeenBlock(
++        SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp")),
++        "bool DcTargeting::ResetCompletionLatchesForNewInstance(");
++    ASSERT_FALSE(fresh.empty());
++    EXPECT_TRUE(Has(fresh, "GetValue<DcSeenBosses::Map&>(DcKey::SeenBosses)->Get().clear();"));
++}
++
++TEST(DcSeenBossesTest, TheNextBossPassRecordsAndBothStallsAsk)
++{
++    std::string const next = SeenBlock(
++        SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp")),
++        "std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate(");
++    EXPECT_TRUE(Has(next, "DcSeenBosses::SawAlive("));
++
++    std::string const shared = SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp"));
++    EXPECT_TRUE(Has(SeenBlock(shared, "bool StallBossNotSpawned("), "DcSeenBosses::NotSpawnedStall("));
++
++    for (char const* file : {"src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp",
++                             "src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp"})
++    {
++        std::string const code = SeenCode(SeenSource(file));
++        EXPECT_TRUE(Has(code, "StallBossNotSpawned(botAI, next->entry, next->name)")) << file;
++        EXPECT_FALSE(Has(code, "not spawned on this map")) << file;
++    }
++}
