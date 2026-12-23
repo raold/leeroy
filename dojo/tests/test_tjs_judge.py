@@ -27,11 +27,13 @@ def quickkill(boss, **over):
 
 
 def lorewalker(case, **over):
-    base = {"case": case, "variant": "suns" if case == "suns2" else "trial", "scroll_back_ms": 3000,
-            "scroll_path": "object", "scroll_backs": 1, "foes_left": 0, "suns_next": 5 if case == "suns2" else 0,
+    base = {"case": case, "variant": "trial" if case in ("strife6", "peril-dead") else "suns", "scroll_back_ms": 3000,
+            "scroll_path": "object", "scroll_backs": 1, "foes_left": 0, "foes_gone_ms": 2500,
+            "suns_next": 5 if case == "suns2" else 0,
             "done_at_death": 2 if case == "peril-dead" else 1, "next_done": 1}
     if case == "scroll-decay":
-        base |= {"scroll_path": "spawn_id", "scroll_dead_s": 316, "scroll_looted": 0, "story_again": 1}
+        base |= {"scroll_path": "spawn_id", "next_done": 0, "scroll_dead_s": 316, "scroll_looted": 0,
+                 "story_again": 1}
     return line("lorewalker-wipe", **(base | over))
 
 
@@ -118,9 +120,10 @@ class S7Test(unittest.TestCase):
 
 class G8Test(unittest.TestCase):
     """S1: Yu'lon and every summon gone, Liu back and attackable within 60 s, a new attempt that reaches phase 2.
-    S2: the twin dragons door still open after the restart, Liu within 10 s of the 17th kill. S4: each registered case
-    resets within 10 s (Scroll back, foes gone, 5 sun triggers on the next suns pull), the next pull reaches its DONE,
-    and after one trial foe dead only at the second death."""
+    S2: the courtyard count still 9 at the first sample, the twin dragons door still open after the restart, Liu
+    within 10 s of the 17th kill. S4: each registered case resets within 10 s (Scroll back, foes gone, each read on
+    its own clock; 5 sun triggers on the next suns pull), the next pull reaches its DONE, and after one trial foe dead
+    only at the second death."""
 
     def g8(self, **parts):
         return verdicts(clean() | {k.replace("_", "-"): v for k, v in parts.items()})["G8"]
@@ -137,13 +140,29 @@ class G8Test(unittest.TestCase):
         self.assertEqual(self.g8(restart=[restart(liu_ms=10001)]), "fail")
         self.assertEqual(self.g8(restart=[restart(twin_open=0)]), "fail")
 
+    def test_s2_the_courtyard_count_still_9_after_the_restart(self):
+        """#706 review r1 I2 (Codex P2): a restore of 16 needs one kill to reach 17, and every other reading passes."""
+        self.assertEqual(self.g8(restart=[restart(kills_saved=9)]), "pass")
+        self.assertEqual(self.g8(restart=[restart(kills_saved=8)]), "fail")
+        self.assertEqual(self.g8(restart=[restart(kills_saved=10)]), "fail")
+        self.assertEqual(self.g8(restart=[restart(kills_saved=16)]), "fail")
+
     def test_s4_each_registered_case_resets_within_10_s_and_reaches_its_done(self):
         for case in tjs.REGISTERED_CASES:
             others = [lorewalker(c) for c in tjs.CASES if c != case]
             self.assertEqual(self.g8(lorewalker_wipe=others + [lorewalker(case, scroll_back_ms=10000)]), "pass")
             self.assertEqual(self.g8(lorewalker_wipe=others + [lorewalker(case, scroll_back_ms=10001)]), "fail")
             self.assertEqual(self.g8(lorewalker_wipe=others + [lorewalker(case, foes_left=1)]), "fail")
+            self.assertEqual(self.g8(lorewalker_wipe=others + [lorewalker(case, foes_gone_ms=10000)]), "pass")
+            self.assertEqual(self.g8(lorewalker_wipe=others + [lorewalker(case, foes_gone_ms=10001)]), "fail")
             self.assertEqual(self.g8(lorewalker_wipe=others + [lorewalker(case, next_done=0)]), "fail")
+
+    def test_s4_the_scroll_back_in_time_with_the_foes_still_there_fails(self):
+        """#706 review r1 I1: the Scroll back at 4 s and Strife, Peril or a sun trigger left until 25 s."""
+        for case in tjs.REGISTERED_CASES:
+            others = [lorewalker(c) for c in tjs.CASES if c != case]
+            late = lorewalker(case, scroll_back_ms=4000, foes_gone_ms=25000, foes_left=0)
+            self.assertEqual(self.g8(lorewalker_wipe=others + [late]), "fail")
 
     def test_s4_five_sun_triggers_on_the_next_suns_pull(self):
         rest = [lorewalker(c) for c in tjs.CASES if c != "suns2"]
@@ -197,6 +216,12 @@ class G9Test(unittest.TestCase):
         self.assertEqual(self.g9(*kills), "no data")
         kills = [quickkill(b, kill_ms=5000) if b == "liu" else quickkill(b) for b in tjs.BOSSES]
         self.assertEqual(self.g9(*kills), "pass")
+
+    def test_a_slow_kill_with_an_aura_left_still_reads_nothing(self):
+        """#706 review r1 M2: the aura rule reads quick kills only."""
+        kills = [quickkill(b, kill_ms=5001, auras_left=106823, casters=0) if b == "liu" else quickkill(b)
+                 for b in tjs.BOSSES]
+        self.assertEqual(self.g9(*kills), "no data")
 
     def test_an_aura_left_fails_with_a_kill_missing(self):
         self.assertEqual(self.g9(quickkill("mari", auras_left=106653, casters=0)), "fail")
@@ -252,6 +277,7 @@ class RestartAndS5Test(unittest.TestCase):
 
     def test_c4_s5_one_figment_per_living_member(self):
         self.assertEqual(verdicts(clean() | {"figments": [figments(figments_made=5)]})["C4-S5"], "fail")
+        self.assertEqual(verdicts(clean() | {"figments": [figments(living=4, figments_made=3)]})["C4-S5"], "fail")
         self.assertEqual(verdicts(clean() | {"figments": [figments(living=3, figments_made=3)]})["C4-S5"], "pass")
 
     def test_c8_s5_one_holder_at_once_and_no_application_is_no_data(self):
@@ -283,6 +309,10 @@ class ScrollBackTest(unittest.TestCase):
     def test_a_wait_not_past_5_min_10_s_or_a_looted_scroll_reads_nothing(self):
         self.assertEqual(self.verdict({"scroll_dead_s": 310}), "no data")
         self.assertEqual(self.verdict({"scroll_looted": 1}), "no data")
+
+    def test_the_object_path_logged_once(self):
+        """#706 review r1 M3."""
+        self.assertEqual(self.verdict(others={"scroll_backs": 2}), "fail")
 
     def test_no_object_path_among_the_registered_cases_is_no_data(self):
         self.assertEqual(self.verdict(others={"scroll_path": "spawn_id"}), "no data")

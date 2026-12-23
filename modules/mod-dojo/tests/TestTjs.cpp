@@ -68,6 +68,7 @@ std::string TjsFormat(nlohmann::json const& c)
         w.scrollPath = TjsPathOf(f.at("scroll_path"));
         w.scrollBacks = f.at("scroll_backs").get<uint32_t>();
         w.foesLeft = f.at("foes_left").get<uint32_t>();
+        w.foesGoneMs = f.at("foes_gone_ms").get<uint32_t>();
         w.sunsNext = f.at("suns_next").get<uint32_t>();
         w.doneAtDeath = f.at("done_at_death").get<uint32_t>();
         w.nextDone = f.at("next_done") == 1;

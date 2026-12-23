@@ -6,6 +6,7 @@
 #include "DojoTjsStim.h"
 #include "TestHarness.h"
 
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -93,6 +94,10 @@ DOJO_TEST(TjsStimS4WaitsPastTheScrollSDecay)
     CHECK_EQ(DeadSeconds(310001), 311u);
     CHECK_EQ(ResetReadMs(5000, std::optional<uint64_t>(8000), 9000), 3000u);
     CHECK_EQ(ResetReadMs(5000, std::nullopt, 5000 + ResetWaitMs), static_cast<uint32_t>(ResetWaitMs));
+    // A clock that went back reads long, past every bar, never 0 (#706 review r1 M8).
+    CHECK_EQ(ResetReadMs(5000, std::optional<uint64_t>(4000), 9000), std::numeric_limits<uint32_t>::max());
+    CHECK_EQ(ResetReadMs(5000, std::nullopt, 4000), std::numeric_limits<uint32_t>::max());
+    CHECK_EQ(LiuBackMs(10000, std::optional<uint64_t>(9000), 40000), std::numeric_limits<uint32_t>::max());
     static_assert(ResetWaitMs > 10000, "a reset later than G8's 10 s reads past the bar, never under it");
     static_assert(StrifeStacks == 6 && SunsKilled == 2 && SunTriggers == 5, "S4's registered cases");
     static_assert(StoryAgainMs == 2000, "the story again within 2 s of the Scroll's next death");

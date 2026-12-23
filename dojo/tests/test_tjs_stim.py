@@ -282,6 +282,30 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertNotIn("Dojo::LogoutRaidFixture(", cleanup)
         self.assertIn("GiveLevel(uint8(FixtureLevel))", cleanup)
 
+    def test_cleanup_resurrects_and_heals_every_member_before_the_trip_home(self):
+        """#706 review r1 I3 (Codex P2): S5's killed bot, logged out dead, would make S6's Login refuse the party."""
+        cleanup = self.method("Cleanup")
+        member = cleanup[cleanup.index("if (Player* bot = Member(i))"):cleanup.index("bot->TeleportTo(")]
+        for word in ("bot->ResurrectPlayer(1.0f);", "bot->SpawnCorpseBones();", "bot->CombatStop(true);",
+                     "bot->SetFullHealth();"):
+            self.assertIn(word, member)
+
+    def test_s1_s_new_attempt_lost_after_the_reading_writes_its_wipe_line_as_a_fail(self):
+        """#706 review r1 I4: once Liu was read back, a Liu that cannot be pulled again, or is gone, is the new attempt
+        failing (phase2_again=0), never no data; before the reading it stays a named failure."""
+        lost = self.method("LiuLost")
+        self.assertIn("if (!wiped)", lost)
+        self.assertIn("T::FormatWipeStim(true, summonsLeft, S::LiuBackMs(wipedMs, backMs, elapsed), false)", lost)
+        self.assertIn("Note(", lost)
+        self.assertLess(lost.index("Fail(why)"), lost.index("Line("))
+        pull = self.method("LiuPull")
+        for word in ('LiuLost("liu_missing")', 'LiuLost("liu_no_pull")'):
+            self.assertIn(word, pull)
+        self.assertNotIn('Fail("liu_', pull)
+        phase2 = self.method("LiuPhase2")
+        self.assertIn('LiuLost("liu_missing")', phase2)
+        self.assertNotIn('Fail("liu_', phase2)
+
     def test_s1_reaches_phase_3_by_liu_s_own_thresholds_and_its_clock_starts_at_the_death(self):
         phase3 = self.method("LiuPhase3")
         self.assertIn("CountPctFromMaxHealth(30)", phase3)
@@ -313,6 +337,15 @@ class NativeStimulusTest(unittest.TestCase):
         reset = self.method("Reset")
         for word in ("GetData(L::DATA_SCROLL_BACKS)", "GetData(L::DATA_SCROLL_BACK_PATH)", "S::ResetReadMs("):
             self.assertIn(word, reset)
+
+    def test_s4_reads_the_foes_gone_on_their_own_clock_and_the_returns_after_a_hold(self):
+        """#706 review r1 I1 and M5: "foes gone within 10 s" is its own reading, not the settled tick's; the Scroll's
+        returns are read once more a hold after the reset settled, so a second tjs_scroll_back is seen."""
+        reset = self.method("Reset")
+        self.assertIn("foesGoneMs = elapsed;", reset)
+        self.assertIn("wipe.foesGoneMs = S::ResetReadMs(wipedMs, foesGoneMs, elapsed);", reset)
+        self.assertIn("ScrollBacksHoldMs", reset)
+        self.assertLess(reset.index("ScrollBacksHoldMs"), reset.index("wipe.scrollBacks = "))
 
     def test_s4_s_slow_case_needs_the_object_gone_before_the_wipe_and_never_loots(self):
         decay = self.method("Decay")
@@ -355,6 +388,26 @@ class NativeStimulusTest(unittest.TestCase):
             self.assertIn(word, text)
         self.assertIn("S::StayedPut(", self.method("Refused79"))
         self.assertIn('"trigger_missing"', self.method("Start"))
+
+    def test_s6_refuses_at_start_unless_the_level_message_s_print_mode_is_1(self):
+        """#706 review r1 M1: LANG_LEVEL_MINREQUIRED goes out as an area-trigger message in print mode 1 only."""
+        start = self.method("Start")
+        self.assertIn("CONFIG_DUNGEON_ACCESS_REQUIREMENTS_PRINT_MODE", start)
+        self.assertIn('"print_mode_not_1"', start)
+        self.assertIn('#include "World.h"', self.native())
+
+    def test_s3_s_sha_dies_with_his_bounds_still_on(self):
+        """#706 review r1 M6: the design's moment is the Sha killed while 117665 is on him."""
+        kill = self.method("Kill")
+        self.assertIn("HasAura(BoundsOfReality)", kill)
+        self.assertLess(kill.index('"bounds_gone"'), kill.index("Unit::Kill(player, target)"))
+
+    def test_s7a_counts_casts_until_the_first_aura_is_gone(self):
+        """#706 review r1 M7: "one cast while its aura holds" is read to the aura's end, capped, never 30 s short."""
+        self.assertNotIn("UltimateHoldMs", self.native())
+        swing = self.method("Swing")
+        self.assertIn("UltimateCapMs", swing)
+        self.assertIn('"ultimate_held"', swing)
 
     def test_s6_s_receipt_names_what_the_replay_changed(self):
         text = self.native()
