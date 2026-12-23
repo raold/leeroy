@@ -1663,6 +1663,24 @@ abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G
 ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`).
 Reports go under `<data>/runs/*-tott-stim-*/`.
 
+### Temple of the Jade Serpent gate: the judge
+
+`realm/tjs.py` judges the Temple of the Jade Serpent gate from its pre-registered bars, G1-G12 and the checklist
+C1-C8, through `realm/gates.py` as Throne of the Tides does; `gates.judge("tjs", ...)` picks it. `judge(set_86,
+set_85, stimuli, boot, ids, counts)` reads mod-leeroy's `tjs_encounter` lines and the observer's `dojo_tjs_fight`,
+`dojo_tjs_hit`, `dojo_tjs_xp` and `dojo_tjs_mech` lines, whose fields (Task 10's contract as the PM ruled it on
+2026-12-22) the module's docstring fixes; `dojo_tjs_open` bounds a run's span for the sets runner. Set A's runs 1-5
+force the suns and 6-10 the trial, and Lorewalker's bars are read per forced variant (R7): a run that told the other
+variant is unread for them and named. Each upper bound reads a kill pull only at or above its floor (R8), and below it
+that run has no reading. G7 also needs S7, C1 is the AND of its set clauses and the stimuli's `C1-S2` and `C1-S4`, and
+C2, C4 and C8 take their stimulus clauses the same way; G8, G9 and G11 are `stimulus_gates`' own verdicts. The Sha's
+kill pull needs as many of his script's `bounds_end` lines, by reason, as the mech line's counts, or that run has no G7
+reading and is named with both counts. G10 reads each member's five-member share (`gained5`) in every clear, skipping
+a member dead at a paying kill; a run that is not a clear gives it no reading, and a variant with no judged member is
+`no data`. Times from an event to one that never came read long, to the run's close, beside a flag for the event
+(Liu's summon, the doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's
+reach, wading Corrupted Waters hits) is reported, not judged.
+
 ### Temple of the Jade Serpent gate: the stimuli
 
 `realm --layout <layout> tjs-stim` runs the gate's in-world stimuli S1-S7 (G7's S7 clause, G8, G9, G11, C1's restart

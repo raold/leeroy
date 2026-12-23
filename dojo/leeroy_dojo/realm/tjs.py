@@ -1,15 +1,91 @@
-"""The Temple of the Jade Serpent gate's judge (jade-serpent-plan.md, "Pre-registered dojo gate"), its stimulus part
-for now: S1-S7's lines (modules/mod-dojo, DojoTjs.h's Format*Stim) judged against G7's S7 clause, G8, G9, G11, C1's
-restart clause and its Scroll clause (#696 review r1 C1, its re-review r2 N2), C2's restart clause, and C4 and C8 at S5.
-The sets' gates (G1-G12 and C1-C8 over set A and B) extend this module; they never rewrite stimulus_gates.
+"""The Temple of the Jade Serpent gate's judge (jade-serpent-plan.md, "Pre-registered dojo gate": G1-G12 and C1-C8, as
+re-registered, and Task 10's observer contract as the PM ruled it on 2026-12-22, A1-A11) over two sets of
+dungeon-clear test runs (ten at level 86, runs 1-5 forcing the suns and 6-10 the trial; five at 85), the stimulus runs
+and the boot log. Shared parts and field types: gates.py.
 
-No data is never a pass (R1): a missing, malformed or unpaired line makes its gate "no data". A part that fails makes
-its gate fail whatever another part could not read. Verdicts carry ids and counts only."""
+The stimulus part, S1-S7's lines (modules/mod-dojo, DojoTjs.h's Format*Stim), is stimulus_gates: G7's S7 clause, G8,
+G9, G11, C1's restart and Scroll clauses (#696 review r1 C1, its re-review r2 N2), C2's restart clause, and C4 and C8
+at S5. judge() reads those gates as they stand, and ANDs each clause into its gate.
+
+Inputs per set run: its dc_testruns.jsonl record and the Server.log lines written while it ran: mod-leeroy's
+`tjs_encounter` and the dojo observer's lines (DojoTjs.h's Format*). A boss is mari, lorewalker, liu or sha.
+
+    tjs_encounter boss=<boss> event=<event> ms=<count> alive=<count> deaths=<count>[ reason=<reason>]
+        engage opens a pull, wipe or done closes it (at most one done per boss); beaten (the beaten blow), hydro_rearm,
+        bounds_end (reason figments|expiry) and breath_retry (reason no_kill|no_breath|no_killer) belong to the pull
+        they fall in, and none outside one. Lorewalker's pull runs from the Scroll's death.
+    dojo_tjs_open instance=<count>
+        one per run, at its first player in: it and the mech line bound the run's span, which the sets runner pairs
+        with the dc record; the judge reads neither
+    dojo_tjs_fight boss=<boss> pull=<count1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate> variant=<variant>
+        one per boss pull, a kill line for each boss with a done line and none for any other; variant is suns or trial
+        for Lorewalker (GetData(DATA_LOREWALKER_VARIANT)) and none for the others
+    dojo_tjs_hit spell=<count> victim=<count1> role=tank|healer|dps src=<count> ms=<count> floor_band=wading|lower|dry
+                 pct=<rate>
+        a hit of HIT_SPELLS (spell 0 is the Sha's melee) as a share of the victim's maximum health, for C7's report
+    dojo_tjs_xp member=<count1> level=86 gained=<count> needed=1791300 lib_elites_killed=<count> variant=suns|trial
+                gained5=<count> dead_kills=<count> paying_kills=<count>
+        one per member at the run's close (G10): gained5 is each kill's amount scaled to a five-member share
+        (amount x 0.28 / the core's xpRate), dead_kills the paying kills the member was dead for
+    dojo_tjs_mech instance=<count> <every MECH field>
+        exactly once per run, at its close. A field is the kill pull's (afresh at each engage, kept at the kill) unless
+        it says "run". A time from an event to another that never came reads to the run's close (read long).
+            done_mask            the instance's boss states at close, bit i set when boss i is DONE (G2, G3)
+            waters, burst, bubble_dmg   Mari: Corrupt Living Waters dead, Bubble Burst 106612 seen, hits on her while
+                                 106062 held
+            phase1_ms, hydro_volleys, hydro_rearms   from engage to Bubble Burst's start; DATA_HYDRO_VOLLEYS; the
+                                 re-arms the observer saw
+            hydro_pairs, hydro_members_max   (volley, member) pairs Hydrolance landed (106267, 106105, 106104), and the
+                                 most members one volley reached
+            wash_seen, wash_ticks, wash_hits_max   samples with Wash Away 106331 on Mari; DATA_WASH_TICKS; the most
+                                 106334 hits on one member
+            variant              the told variant: none (no story), suns or trial
+            suns_dead, zao_corrupted   suns dead, then Zao corrupted (120000)
+            intensity_max_59051, intensity_max_59726, ultimate_casts   Strife's and Peril's most Intensity 113315
+                                 stacks; Ultimate Power 113309 casts
+            essence_pct, yulon_pct   Liu's health % at the first sample that sees Jade Essence 106797 on her, and at
+                                 the first that sees Yu'lon 56762
+            jade_fire_puddles, jade_fire_streak_s_max   Jade Fire 56893 summoned; the most seconds in a row (R6) one
+                                 player took Jade Fire 107110
+            bounds_casts, bounds_by_figments, bounds_expired   Bounds of Reality 117665 applied, ended by its figments,
+                                 run out
+            gathering_doubt_seen, release_heals, touch_dispels   Gathering Doubt 117570 seen on a figment; Release
+                                 Doubt 106112 heals on the Sha; Touch of Nothingness 106113 dispels
+            suns_selectable, sun_ms_max, shas_released, sha_ms_max, shas_melee_hit   G12: suns made selectable and the
+                                 longest from selectable to dead; Haunting Shas 58856 released, the longest from
+                                 release to dead, and those a melee damage dealer hit
+            door_mari_wrong      (run) samples where door 213545 disagreed with Mari's state
+            twin_opened, twin_after_ms, exits_opened, exits_after_ms   (run) door 213544 and both exits (213549,
+                                 213550) opened, and how long after the second of Mari's and Lorewalker's DONE
+            door_sha_wrong       (run) samples of the Sha IN_PROGRESS with door 213548 open
+            kill17_ms, liu_summoned, liu_after_ms   (run) from the open to the 17th courtyard kill (0 for none), Liu
+                                 summoned, and how long after it
+            mari_loot ... first_loot_empty   C3: each kill's loot list and encounter credit; Lorewalker's holder entry
+                                 (Zao, or the trial's second foe dead) and the trial's empty first list
+            figments_expected, figments_made   living members at each Bounds, summed, and the figments made
+            water4_to_burst_ms, burst_end_to_bubble_gone_ms, lethal_to_breath_ms, breath_to_done_ms   C5's chains
+            waters_ticks, waters_hits, waters_hits_dry, waters_hits_wading   (run, every Mari pull) DATA_WATERS_TICKS
+                                 and Corrupted Waters 115167 hits, by the collision floor under the victim
+            mari_reach           her combat reach in phase 2 (C7)
+            touch_applications, touch_holders_max, nothingness_pulses, nothingness_hits   (run, every Sha pull) 106113
+                                 applications, the most members holding it at once, Nothingness 106228 pulses and hits
+
+The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count). A clear is
+the instance's own four boss states DONE (R2), never dc's `bossesKilled`. An "every kill" bar reads the runs that killed
+its boss; an "n of 10" bar counts all ten runs, a run without the kill counting against it. An upper bound reads a kill
+pull only at or above its floor (R8): below it, that run has no reading for the bar. A run whose lines a bar needs are
+unusable is unread and named. A set A run whose told variant is not its forced one is unread for the per-variant bars
+and named (A9). No data is never a pass (R1); a known fail beats no data: a count the unread runs could not rescue, a
+read run failing an every-run bar, or one part of a bar failing while another has no data fails it; a median bar (G4-G6)
+cannot know that and stays no data. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
+import statistics
+from dataclasses import dataclass, field
+
 from . import gates as g
-from .gates import Gate, Malformed
+from .gates import Boot, Gate, LoadIds, Malformed, Run  # noqa: F401
 
 MAP = 960
 LABEL = "Temple of the Jade Serpent"
@@ -215,3 +291,615 @@ def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
         _figments(stimuli, "C8-S5", lambda r: r["touch_holders_max"] == 1, "one Touch holder at a time",
                   needs=lambda r: r["touch_applications"] >= 1),
         _scroll_back(stimuli)]
+
+
+# The sets' judge: G1-G12 and C1-C8 over set A (ten runs at 86) and set B (five at 85).
+
+CLEAR_LIMIT_S = 3000
+ALL_DONE = 0b1111
+MARI_AND_LOREWALKER = 0b0011
+SET_86, SET_85 = 10, 5
+CLEARS_86, CLEARS_85 = 9, 3
+SUNS_RUNS = 5  # set A's runs 1-5 force the suns, 6-10 the trial (R7)
+WINDOWS_MS = {"mari": (100000, 240000), "lorewalker suns": (60000, 180000), "lorewalker trial": (60000, 180000),
+              "liu": (70000, 180000), "sha": (90000, 220000)}
+MIN_KILL_MS = 30000
+MARI_FLOOR_MS = 60000  # four waters, each called 12-16 s after the last died
+TOUGH_NEED = 2
+XP_LEVEL = 86
+XP_NEEDED = 1791300  # level 86's XP
+XP_RANGE = (537390, 644868)  # 30-36% of it
+ZAO = 58826
+TRIAL_FOES = (59051, 59726)  # Strife, Peril
+SUNS = 5
+ESSENCE_PCT = (65.0, 70.0)  # A3 (PM): Liu's health % at the first sample that sees Jade Essence 106797
+YULON_PCT = (25.0, 30.0)  # and at the first sample that sees Yu'lon 56762
+HYDRO_MEMBERS = 3
+WASH_HITS = 4
+STREAK_S = 3  # R6: "3 s in a row"
+SUN_MS = 60000
+HAUNTING_MS = 30000
+L2_AT = 2
+DOOR_MS = 2000
+BURST_MS = 7000
+BUBBLE_GONE_MS = 2000
+BREATH_MS = 15000
+BREATH_DONE_MS = 10000
+LIU_STUCK_MS = 30000
+GUARD_KILLS = ("no_kill", "no_breath")  # A10: no_killer is no I16 retry
+# C7's hit groups (the Sha's melee is spell 0); Corrupted Waters' hits carry C6's floor bands.
+HIT_GROUPS = (("hydrolance", (106267, 106105, 106104)), ("wash_away", (106334,)), ("jade_fire", (107110,)),
+              ("wither_will", (106736,)), ("sha_melee", (0,)))
+CORRUPTED_WATERS = 115167
+HIT_SPELLS = frozenset(s for _, ids in HIT_GROUPS for s in ids) | {CORRUPTED_WATERS}
+ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))
+
+EVENTS = ("engage", "wipe", "done", "beaten", "bounds_end", "breath_retry", "hydro_rearm")
+REASONS = {"bounds_end": ("figments", "expiry"), "breath_retry": ("no_kill", "no_breath", "no_killer")}
+ENCOUNTER = {"boss": "boss", "event": EVENTS, "ms": "count", "alive": "count", "deaths": "count"}
+VARIANTS = ("none", "suns", "trial")
+FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "count", "tank_loss_pct_s": "rate",
+         "variant": VARIANTS}
+OPEN_TAG = "dojo_tjs_open"
+OPEN = {"instance": "count"}
+HIT = {"spell": "count", "victim": "count1", "role": ("tank", "healer", "dps"), "src": "count", "ms": "count",
+       "floor_band": ("wading", "lower", "dry"), "pct": "rate"}
+XP = {"member": "count1", "level": "count", "gained": "count", "needed": "count1", "lib_elites_killed": "count",
+      "variant": ("suns", "trial"), "gained5": "count", "dead_kills": "count", "paying_kills": "count"}
+MECH_FIELDS = (
+    ("done_mask", "count"),
+    ("waters", "count"), ("burst", "flag"), ("bubble_dmg", "count"), ("phase1_ms", "count"), ("hydro_volleys", "count"),
+    ("hydro_rearms", "count"), ("hydro_pairs", "count"), ("hydro_members_max", "count"), ("wash_seen", "count"),
+    ("wash_ticks", "count"), ("wash_hits_max", "count"),
+    ("variant", VARIANTS), ("suns_dead", "count"), ("zao_corrupted", "flag"), ("intensity_max_59051", "count"),
+    ("intensity_max_59726", "count"), ("ultimate_casts", "count"),
+    ("essence_pct", "rate"), ("yulon_pct", "rate"), ("jade_fire_puddles", "count"),
+    ("jade_fire_streak_s_max", "count"),
+    ("bounds_casts", "count"), ("bounds_by_figments", "count"), ("bounds_expired", "count"),
+    ("gathering_doubt_seen", "count"), ("release_heals", "count"), ("touch_dispels", "count"),
+    ("suns_selectable", "count"), ("sun_ms_max", "count"), ("shas_released", "count"), ("sha_ms_max", "count"),
+    ("shas_melee_hit", "count"),
+    ("door_mari_wrong", "count"), ("twin_opened", "flag"), ("twin_after_ms", "count"), ("exits_opened", "flag"),
+    ("exits_after_ms", "count"), ("door_sha_wrong", "count"),
+    ("kill17_ms", "count"), ("liu_summoned", "flag"), ("liu_after_ms", "count"),
+    ("mari_loot", "flag"), ("mari_credit", "flag"), ("liu_loot", "flag"), ("liu_credit", "flag"),
+    ("lore_credit", "flag"), ("lore_holder", "count"), ("lore_loot", "flag"), ("first_loot_empty", "flag"),
+    ("figments_expected", "count"), ("figments_made", "count"),
+    ("water4_to_burst_ms", "count"), ("burst_end_to_bubble_gone_ms", "count"), ("lethal_to_breath_ms", "count"),
+    ("breath_to_done_ms", "count"),
+    ("waters_ticks", "count"), ("waters_hits", "count"), ("waters_hits_dry", "count"),
+    ("mari_reach", "rate"), ("waters_hits_wading", "count"),
+    ("touch_applications", "count"), ("touch_holders_max", "count"), ("nothingness_pulses", "count"),
+    ("nothingness_hits", "count"))
+MECH = dict(MECH_FIELDS)
+
+
+def _rows(lines, tag: str, schema: dict) -> list[dict]:
+    return g.rows(lines, tag, schema, BOSSES)
+
+
+@dataclass
+class _Pull:
+    events: list[tuple[str, str | None]] = field(default_factory=list)  # (event, reason) inside the pull
+    result: str | None = None  # wipe or done; None while open
+
+
+@dataclass
+class _Parsed:
+    run: Run
+    number: int = 0  # the run's place in its set, from 1, for details
+    forced: str | None = None  # set A's forced variant (R7)
+    bad: dict[str, str] = field(default_factory=dict)
+    killed: int | None = None
+    duration: int | None = None
+    deaths: int | None = None
+    done: dict[str, dict] = field(default_factory=dict)
+    engaged: set[str] = field(default_factory=set)
+    wiped: set[str] = field(default_factory=set)
+    pulls: dict[str, list[_Pull]] = field(default_factory=dict)
+    kills: dict[str, dict] = field(default_factory=dict)
+    lorewalker_variants: set[str] = field(default_factory=set)
+    mech: dict = field(default_factory=dict)
+    hits: list[dict] = field(default_factory=list)
+    xp: list[dict] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, run: Run, number: int = 0, forced: str | None = None) -> "_Parsed":
+        p = cls(run, number, forced)
+        for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
+                           ("mech", p._mech), ("variant", p._variant), ("bounds", p._bounds), ("hit", p._hit),
+                           ("xp", p._xp)):
+            if run.no_lines is not None and kind != "record":
+                p.bad[kind] = run.no_lines
+                continue
+            try:
+                step()
+            except Malformed as e:
+                p.bad[kind] = str(e)
+        if "mech" not in p.bad and "encounter" not in p.bad:
+            mask = p.mech["done_mask"]
+            if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):
+                p.bad["mech"] = "dojo_tjs_mech: done_mask does not match the done lines"
+        return p
+
+    def _record(self):
+        got = g.read_record(self.run)
+        if got is not None:
+            self.killed, self.duration, self.deaths = got
+
+    def _encounter(self):
+        raws = g.raw(self.run.lines, "tjs_encounter")
+        if not raws:
+            raise Malformed("tjs_encounter: missing")
+        for fields in raws:
+            reason = fields.pop("reason", None)
+            r = g.typed(fields, ENCOUNTER, "tjs_encounter", BOSSES)
+            boss, event = r["boss"], r["event"]
+            if (reason is None) != (event not in REASONS) or (reason is not None and reason not in REASONS[event]):
+                raise Malformed("tjs_encounter: bad reason")
+            pulls = self.pulls.setdefault(boss, [])
+            open_pull = pulls[-1] if pulls and pulls[-1].result is None else None
+            if event == "engage":
+                if open_pull:
+                    raise Malformed("tjs_encounter: engage twice")
+                pulls.append(_Pull())
+                self.engaged.add(boss)
+            elif event in ("wipe", "done"):
+                if not open_pull:
+                    raise Malformed("tjs_encounter: a wipe or done outside a pull")
+                if event == "done" and boss in self.done:
+                    raise Malformed("tjs_encounter: done twice")
+                open_pull.result = event
+                if event == "done":
+                    self.done[boss] = r
+                else:
+                    self.wiped.add(boss)
+            elif open_pull:  # a note outside a pull (Liu's guard after a wipe) belongs to none
+                open_pull.events.append((event, reason))
+
+    def kill_pull(self, boss: str) -> _Pull:
+        return next(pull for pull in self.pulls[boss] if pull.result == "done")
+
+    def _fight(self):
+        if "encounter" in self.bad:
+            raise Malformed("dojo_tjs_fight: tjs_encounter unusable")
+        seen = set()
+        for r in _rows(self.run.lines, "dojo_tjs_fight", FIGHT):
+            key = (r["boss"], r["pull"])
+            if key in seen or (r["result"] == "kill" and r["boss"] in self.kills):
+                raise Malformed("dojo_tjs_fight: twice")
+            seen.add(key)
+            if (r["variant"] == "none") != (r["boss"] != "lorewalker"):
+                raise Malformed("dojo_tjs_fight: bad variant")
+            if r["boss"] == "lorewalker":
+                self.lorewalker_variants.add(r["variant"])
+            if r["result"] == "kill":
+                self.kills[r["boss"]] = r
+        if set(self.kills) != set(self.done):
+            raise Malformed("dojo_tjs_fight: kill lines do not match the done lines")
+
+    def _mech(self):
+        rows = _rows(self.run.lines, "dojo_tjs_mech", MECH)
+        if len(rows) != 1:
+            raise Malformed("dojo_tjs_mech: missing" if not rows else "dojo_tjs_mech: twice")
+        self.mech = rows[0]
+
+    def _variant(self):
+        """R7 and A9: the told variant, in the Lorewalker fight lines and the mech line, is the forced one."""
+        if "fight" in self.bad or "mech" in self.bad:
+            raise Malformed("variant: dojo_tjs_fight or dojo_tjs_mech unusable")
+        told = self.mech["variant"]
+        if self.lorewalker_variants and self.lorewalker_variants != {told}:
+            raise Malformed("variant: the fight lines and the mech line disagree")
+        if self.forced and told != "none" and told != self.forced:
+            raise Malformed(f"variant: told {told}, forced {self.forced}")
+
+    def _bounds(self):
+        """A8: the script's bounds_end lines in the Sha's kill pull are the mech line's two counts."""
+        if "encounter" in self.bad or "mech" in self.bad:
+            raise Malformed("bounds_end: tjs_encounter or dojo_tjs_mech unusable")
+        if "sha" not in self.done:
+            return
+        ends = [reason for event, reason in self.kill_pull("sha").events if event == "bounds_end"]
+        fig, exp = ends.count("figments"), ends.count("expiry")
+        mf, me = self.mech["bounds_by_figments"], self.mech["bounds_expired"]
+        if (fig, exp) != (mf, me):
+            raise Malformed(f"bounds_end: the script's {fig} figments and {exp} expiry lines, the mech line's {mf} "
+                            f"and {me}")
+
+    def _hit(self):
+        self.hits = _rows(self.run.lines, "dojo_tjs_hit", HIT)
+        if any(h["spell"] not in HIT_SPELLS for h in self.hits):
+            raise Malformed("dojo_tjs_hit: a spell the contract does not name")
+
+    def _xp(self):
+        if "mech" in self.bad:
+            raise Malformed("dojo_tjs_xp: dojo_tjs_mech unusable")
+        self.xp = _rows(self.run.lines, "dojo_tjs_xp", XP)
+        if len({r["member"] for r in self.xp}) != len(self.xp):
+            raise Malformed("dojo_tjs_xp: a member twice")
+        for r in self.xp:
+            if r["level"] != XP_LEVEL or r["needed"] != XP_NEEDED:
+                raise Malformed(f"dojo_tjs_xp: level {r['level']} needing {r['needed']}, not {XP_LEVEL} needing "
+                                f"{XP_NEEDED}")
+            if r["variant"] != self.mech["variant"]:
+                raise Malformed("dojo_tjs_xp: not the run's variant")
+
+    def cleared(self) -> bool | None:
+        """True or False for a judged run, None when its record or its mech line is unusable."""
+        if self.run.crashed or self.run.manual:
+            return False
+        if "record" in self.bad or "mech" in self.bad:
+            return None
+        return self.mech["done_mask"] == ALL_DONE and self.duration <= CLEAR_LIMIT_S
+
+    def clear_problem(self) -> str:
+        return self.bad.get("record") or self.bad["mech"]
+
+
+def cleared(run: Run) -> bool | None:
+    """A clear as G2 and G3 count it: all four bosses done within the clear limit, never a crashed or manual run; None
+    when the record or the mech line is unusable."""
+    return _Parsed.of(run).cleared()
+
+
+def _named(runs: list[_Parsed], kinds: tuple[str, ...]) -> str:
+    return "; ".join(f"run {p.number}: {next(p.bad[k] for k in kinds if k in p.bad)}" for p in runs)
+
+
+def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, unread_aware: bool = False) -> Gate:
+    """A bar over set A, its parts from parts_of(read runs, unread runs). A run missing one of its kinds is unread, and
+    named: the bar is no data, never a pass. An unread-aware bar still fails when the read runs fail it whatever the
+    unread ones hold; a median bar cannot know that and stays no data. Across parts, a fail beats no data."""
+    if len(runs) != SET_86:
+        return Gate(name, "no data", f"{len(runs)} runs; the bar needs {SET_86}")
+    unread = [p for p in runs if any(k in p.bad for k in kinds)]
+    read = [p for p in runs if not any(k in p.bad for k in kinds)]
+    if not unread:
+        return g.gate(name, parts_of(read, []), fail_first=True)
+    if not unread_aware:
+        return Gate(name, "no data", _named(unread, kinds))
+    return g.gate(name, parts_of(read, unread) + [(None, _named(unread, kinds))], fail_first=True)
+
+
+def _m(p: _Parsed, key: str):
+    return p.mech[key]
+
+
+def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
+    return [p for p in runs if boss in p.done]
+
+
+def _told_apart(runs: list[_Parsed]) -> tuple[list[_Parsed], list[_Parsed]]:
+    """The runs whose told variant is their forced one, and the others (A9: unread for the per-variant bars)."""
+    return [p for p in runs if "variant" not in p.bad], [p for p in runs if "variant" in p.bad]
+
+
+def _variant_note(apart: list[_Parsed]) -> str:
+    return "".join(f"; run {p.number}: {p.bad['variant']}" for p in apart)
+
+
+def _forced(runs: list[_Parsed], variant: str) -> list[_Parsed]:
+    return [p for p in runs if p.forced == variant]
+
+
+def _with(part, note: str):
+    verdict, detail = part
+    return verdict, detail + note
+
+
+def _floored_ratio(runs: list[_Parsed], unread: int, boss: str, floor, ok, need: int, label: str):
+    """An "at most" bar over every run (R8): a kill pull below its floor is no data for the bar, never a pass; a run
+    without the kill counts against it."""
+    below = {id(p) for p in runs if boss in p.done and not floor(p)}
+    verdict, detail = g.ratio([p for p in runs if id(p) not in below], lambda p: boss in p.done and ok(p), need,
+                              label, unread + len(below))
+    return verdict, detail + (f" ({len(below)} below the floor)" if below else "")
+
+
+def _floored_every(population: list[_Parsed], unread: int, floor, ok, label: str):
+    below = {id(p) for p in population if not floor(p)}
+    verdict, detail = g.every([p for p in population if id(p) not in below], ok, label, unread + len(below))
+    return verdict, detail + (f" ({len(below)} below the floor)" if below else "")
+
+
+def _part(gate: Gate):
+    """A stimulus gate as a clause of a set gate."""
+    return {"pass": True, "fail": False}.get(gate.verdict), f"{gate.name}: {gate.detail}"
+
+
+def _fight_length(runs: list[_Parsed], unread: list[_Parsed]):
+    parts = g.fight_length(runs, ("mari",), WINDOWS_MS, MIN_KILL_MS, {"mari": MARI_FLOOR_MS})
+    told, apart = _told_apart(runs)
+    for variant in ("suns", "trial"):
+        key = f"lorewalker {variant}"
+        mine = [p for p in apart if p.forced == variant]
+        if mine:
+            parts.append((None, key + _variant_note(mine)))
+            continue
+        got = g.fight_length(_forced(told, variant), ("lorewalker",), {"lorewalker": WINDOWS_MS[key]}, MIN_KILL_MS)
+        parts += [(ok, detail.replace("lorewalker", key, 1)) for ok, detail in got]
+    return parts + g.fight_length(runs, ("liu", "sha"), WINDOWS_MS, MIN_KILL_MS)
+
+
+def _not_trivial(runs: list[_Parsed], unread: list[_Parsed]):
+    """G6: Liu's ten kills, the Sha's ten and the trial's five (Strife and Peril); Zao never melees."""
+    told, apart = _told_apart(runs)
+    if _forced(apart, "trial"):
+        return [(None, "the trial's kills" + _variant_note(_forced(apart, "trial")))]
+    rates = {"liu": [p.kills["liu"]["tank_loss_pct_s"] for p in runs if "liu" in p.kills],
+             "sha": [p.kills["sha"]["tank_loss_pct_s"] for p in runs if "sha" in p.kills],
+             "trial": [p.kills["lorewalker"]["tank_loss_pct_s"] for p in _forced(told, "trial")
+                       if "lorewalker" in p.kills]}
+    for key, got in rates.items():
+        if not got:
+            return [(None, f"{key}: no kill lines")]
+    medians = {key: statistics.median(got) for key, got in rates.items()}
+    hard = [key for key, m in medians.items() if m >= 2.0]
+    return [(len(hard) >= TOUGH_NEED, f"{len(hard)} of Liu, the Sha and the trial at 2%/s or more (needs "
+                                      f"{TOUGH_NEED}): " + " ".join(f"{k}={m:.2f}" for k, m in medians.items()))]
+
+
+def _hydro_floor(p: _Parsed) -> bool:
+    return _m(p, "hydro_volleys") >= max(1, (_m(p, "phase1_ms") - 16000) // 20000)
+
+
+def _mechanics(stim: dict[str, Gate]):
+    def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        u = len(unread)
+        told, apart = _told_apart(runs)
+        lo_e, hi_e = ESSENCE_PCT
+        lo_y, hi_y = YULON_PCT
+
+        def unread_of(variant):
+            return sum(1 for p in unread + apart if p.forced == variant)
+        suns_kills = [p for p in _forced(told, "suns") if "lorewalker" in p.done]
+        note = _variant_note(apart)
+        rearms = sum(_m(p, "hydro_rearms") for p in _killed(runs, "mari"))
+        return [
+            g.every(_killed(runs, "mari"), lambda p: _m(p, "waters") >= 4 and _m(p, "burst") == 1,
+                    "four waters, then Bubble Burst, in every Mari kill", u),
+            g.every(_killed(runs, "mari"), lambda p: _m(p, "bubble_dmg") == 0, "no damage on Mari while bubbled", u),
+            _floored_ratio(runs, u, "mari", _hydro_floor, lambda p: _m(p, "hydro_members_max") <= HYDRO_MEMBERS, 8,
+                           f"Hydrolance on at most {HYDRO_MEMBERS} members a volley (re-arms {rearms})"),
+            _floored_ratio(runs, u, "mari", lambda p: _m(p, "wash_seen") >= 1 and _m(p, "wash_ticks") >= 1,
+                           lambda p: _m(p, "wash_hits_max") <= WASH_HITS, 8,
+                           f"nobody hit by Wash Away more than {WASH_HITS} times"),
+            _with(g.every(suns_kills, lambda p: _m(p, "suns_dead") == SUNS and _m(p, "zao_corrupted") == 1,
+                          "five suns dead, then Zao corrupted, in every suns kill", unread_of("suns")), note),
+            _with(_floored_ratio(_forced(told, "trial"), unread_of("trial"), "lorewalker",
+                                 lambda p: _m(p, "intensity_max_59051") >= 1 and _m(p, "intensity_max_59726") >= 1,
+                                 lambda p: _m(p, "ultimate_casts") <= 1, 4,
+                                 "Ultimate Power at most once in the trial's kills"), note),
+            g.every(_killed(runs, "liu"),
+                    lambda p: lo_e <= _m(p, "essence_pct") <= hi_e and lo_y <= _m(p, "yulon_pct") <= hi_y,
+                    f"Jade Essence at {lo_e:g}-{hi_e:g}% and Yu'lon at {lo_y:g}-{hi_y:g}% in every Liu kill", u),
+            _floored_ratio(runs, u, "liu", lambda p: _m(p, "jade_fire_puddles") >= 1,
+                           lambda p: _m(p, "jade_fire_streak_s_max") < STREAK_S, 8,
+                           f"nobody in Jade Fire {STREAK_S} s in a row"),
+            _floored_ratio(runs, u, "sha", lambda p: _m(p, "bounds_casts") >= 1,
+                           lambda p: _m(p, "bounds_expired") == 0
+                           and 0 <= _m(p, "bounds_casts") - _m(p, "bounds_by_figments") <= 1, 8,
+                           "every Bounds ended by its figments, none run out"),
+            _floored_ratio(runs, u, "sha", lambda p: _m(p, "gathering_doubt_seen") >= 1,
+                           lambda p: _m(p, "release_heals") <= 1, 8, "Release Doubt at most once"),
+            g.ratio(runs, lambda p: "sha" in p.done and _m(p, "touch_dispels") >= 1, 8,
+                    "Touch of Nothingness dispelled", u),
+            _part(stim["G7-S7"]),
+        ]
+    return parts
+
+
+def _xp(runs: list[_Parsed]) -> Gate:
+    """G10 per variant: every member alive at every paying kill of every clear, its five-member share inside 30-36%
+    of level 86's XP. A run that is not a clear gives no reading (A7); a clear without a judged member, or with lines
+    it cannot read, is no data unless a judged member already fails."""
+    if len(runs) != SET_86:
+        return Gate("G10", "no data", f"{len(runs)} runs; the bar needs {SET_86}")
+    lo, hi = XP_RANGE
+    parts = []
+    for variant in ("suns", "trial"):
+        judged, skipped, problems, elites = [], 0, [], set()
+        for p in _forced(runs, variant):
+            clear = p.cleared()
+            if clear is None:
+                problems.append(f"run {p.number}: {p.clear_problem()}")
+                continue
+            if not clear:
+                continue
+            why = next((p.bad[k] for k in ("variant", "xp") if k in p.bad), None)
+            mine = [r for r in p.xp if r["dead_kills"] == 0]
+            if why or not mine:
+                problems.append(f"run {p.number}: {why or 'no judged member'}")
+                continue
+            judged += mine
+            skipped += len(p.xp) - len(mine)
+            elites |= {r["lib_elites_killed"] for r in mine}
+        inside = sum(1 for r in judged if lo <= r["gained5"] <= hi)
+        detail = (f"{variant}: {inside}/{len(judged)} judged members inside 30-36%, {skipped} skipped"
+                  + (f", library elites {min(elites)}" + (f"-{max(elites)}" if len(elites) > 1 else "")
+                     if elites else "")
+                  + "".join(f"; {why}" for why in problems))
+        if inside < len(judged):
+            parts.append((False, detail))
+        elif problems or not judged:
+            parts.append((None, detail if judged or problems else f"{variant}: no judged member"))
+        else:
+            parts.append((True, detail))
+    return g.gate("G10", parts, fail_first=True)
+
+
+def _suns(runs: list[_Parsed], unread: list[_Parsed]):
+    """G12 over every suns kill (R8 floor: five suns made selectable). Two misses build L2."""
+    told, apart = _told_apart(runs)
+    kills = [p for p in _forced(told, "suns") if "lorewalker" in p.done]
+    blank = sum(1 for p in unread + apart if p.forced == "suns")
+
+    def ok(p):
+        return (_m(p, "sun_ms_max") <= SUN_MS and _m(p, "sha_ms_max") <= HAUNTING_MS
+                and _m(p, "shas_melee_hit") == _m(p, "shas_released"))
+    read = [p for p in kills if _m(p, "suns_selectable") >= SUNS]
+    misses = sum(1 for p in read if not ok(p))
+    verdict, detail = _floored_every(kills, blank, lambda p: _m(p, "suns_selectable") >= SUNS, ok,
+                                     "every sun dead within 60 s and every Haunting Sha within 30 s with a melee hit, "
+                                     "in suns kills")
+    if misses >= L2_AT:
+        detail += f"; {misses} misses: L1 out, build L2"
+    return [(verdict, detail + _variant_note(apart))]
+
+
+def _every_read(runs: list[_Parsed], unread: int, checks, ok, label: str):
+    """A bar registered for every run needs every run's reading. A run without one (each check is (missing(run), why))
+    makes it no data, never a pass, unless a read run already fails it."""
+    missing = [(p, why) for p in runs for absent, why in checks if absent(p)]
+    blank = {id(p) for p, _ in missing}
+    verdict, detail = g.every([p for p in runs if id(p) not in blank], ok, label, unread + len(blank))
+    if missing:
+        p, why = missing[0]
+        detail += f"; run {p.number}: {why}, no reading"
+    return verdict, detail
+
+
+def _doors(stim: dict[str, Gate]):
+    def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        u = len(unread)
+
+        def twin(p):
+            return (_m(p, "twin_opened") == 1 and _m(p, "twin_after_ms") <= DOOR_MS and _m(p, "exits_opened") == 1
+                    and _m(p, "exits_after_ms") <= DOOR_MS)
+        return [
+            _every_read(runs, u, (), lambda p: _m(p, "door_mari_wrong") == 0,
+                        "door 213545 shut exactly while Mari fights"),
+            _every_read(runs, u, ((lambda p: _m(p, "done_mask") & MARI_AND_LOREWALKER != MARI_AND_LOREWALKER,
+                                   "Mari and Lorewalker not both done"),), twin,
+                        "door 213544 and both exits open within 2 s of the second DONE"),
+            _every_read(runs, u, ((lambda p: "sha" not in p.engaged, "no Sha pull"),),
+                        lambda p: _m(p, "door_sha_wrong") == 0, "door 213548 shut while the Sha fights"),
+            _part(stim["C1-S2"]), _part(stim["C1-S4"])]
+    return parts
+
+
+def _liu_summon(stim: dict[str, Gate]):
+    def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        checks = ((lambda p: _m(p, "kill17_ms") == 0, "closed before its 17th courtyard kill"),
+                  (lambda p: _m(p, "kill17_ms") > 0 and _m(p, "liu_summoned") == 0
+                   and _m(p, "liu_after_ms") <= LIU_SUMMON_MS, "closed within 10 s of its 17th kill"))
+        return [_every_read(runs, len(unread), checks,
+                            lambda p: _m(p, "liu_summoned") == 1 and _m(p, "liu_after_ms") <= LIU_SUMMON_MS,
+                            "Liu summoned within 10 s of the 17th courtyard kill"),
+                _part(stim["C2-S2"])]
+    return parts
+
+
+def _credit(runs: list[_Parsed], unread: list[_Parsed]):
+    u = len(unread)
+    told, apart = _told_apart(runs)
+
+    def lore(p):
+        holder = (_m(p, "lore_holder") == ZAO if p.forced == "suns"
+                  else _m(p, "lore_holder") in TRIAL_FOES and _m(p, "first_loot_empty") == 1)
+        return _m(p, "lore_credit") == 1 and _m(p, "lore_loot") == 1 and holder
+    return [g.every(_killed(runs, "mari"), lambda p: _m(p, "mari_loot") == 1 and _m(p, "mari_credit") == 1,
+                    "Mari's loot and credit in every kill", u),
+            _with(g.every(_killed(told, "lorewalker"), lore, "Lorewalker's credit, its holder's loot and the trial's "
+                          "empty first list in every kill", u + len(apart)), _variant_note(apart)),
+            g.every(_killed(runs, "liu"), lambda p: _m(p, "liu_loot") == 1 and _m(p, "liu_credit") == 1,
+                    "Liu's loot and credit in every kill", u)]
+
+
+def _figment_count(stim: dict[str, Gate]):
+    def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        return [_floored_every(_killed(runs, "sha"), len(unread), lambda p: _m(p, "bounds_casts") >= 1,
+                               lambda p: _m(p, "figments_made") == _m(p, "figments_expected"),
+                               "one figment per living member at each Bounds, in every Sha kill"),
+                _part(stim["C4-S5"])]
+    return parts
+
+
+def _liu_guard(p: _Parsed):
+    """C5's Liu reading: True or False, None for a run closed too soon, and "out" for a run with no lethal hit."""
+    lethal, breath = _m(p, "lethal_to_breath_ms"), _m(p, "breath_to_done_ms")
+    if "liu" in p.done:
+        retried = {r for e, r in p.kill_pull("liu").events if e == "breath_retry"} & set(GUARD_KILLS)
+        return not retried and lethal <= BREATH_MS and breath <= BREATH_DONE_MS
+    last = p.pulls.get("liu", [])[-1:]
+    if last and any(e == "beaten" for e, _ in last[0].events):
+        return False if lethal + breath >= LIU_STUCK_MS else None
+    return "out"
+
+
+def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
+    u = len(unread)
+    mari = [p for p in _killed(runs, "mari") if _m(p, "waters") >= 4]
+    liu = [(p, _liu_guard(p)) for p in runs]
+    liu = [(p, got) for p, got in liu if got != "out"]
+    return [
+        g.every(mari, lambda p: _m(p, "burst") == 1 and _m(p, "water4_to_burst_ms") <= BURST_MS
+                and _m(p, "burst_end_to_bubble_gone_ms") <= BUBBLE_GONE_MS,
+                "Bubble Burst within 7 s of the fourth water, the bubble gone 2 s after it, in every Mari kill",
+                u + len(_killed(runs, "mari")) - len(mari)),
+        g.every([p for p, got in liu if got is not None], lambda p: _liu_guard(p) is True,
+                "Liu done within 10 s of the breath, the breath within 15 s of Yu'lon's lethal hit, no guard's kill",
+                u + sum(1 for _, got in liu if got is None)),
+    ]
+
+
+def _waters(runs: list[_Parsed], unread: list[_Parsed]):
+    return [_floored_every(runs, len(unread), lambda p: _m(p, "waters_ticks") >= 1,
+                           lambda p: _m(p, "waters_hits_dry") == 0, "no Corrupted Waters hit on dry floor")]
+
+
+def _amounts(runs: list[_Parsed]) -> Gate:
+    why = g.problem(runs, SET_86, ("hit", "encounter", "mech"))
+    if why:
+        return Gate("C7", "no data", why)
+    out = []
+    for name, ids in HIT_GROUPS:
+        got = [h["pct"] for p in runs for h in p.hits if h["spell"] in ids]
+        out.append(f"{name} median {statistics.median(got):.2f}% (n {len(got)})" if got else f"{name} none")
+    reach = sorted({_m(p, "mari_reach") for p in _killed(runs, "mari")})
+    out.append("Mari's reach " + (", ".join(f"{r:.2f}" for r in reach) or "no kill"))
+    out.append(f"wading Corrupted Waters hits {sum(_m(p, 'waters_hits_wading') for p in runs)}")
+    return Gate("C7", "report", "; ".join(out))
+
+
+def _touch(stim: dict[str, Gate]):
+    def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        pulls = [p for p in runs if "sha" in p.engaged]
+        pulses = sum(_m(p, "nothingness_pulses") for p in pulls)
+        hits = sum(_m(p, "nothingness_hits") for p in pulls)
+        verdict, detail = _floored_every(pulls, len(unread), lambda p: _m(p, "touch_applications") >= 1,
+                                         lambda p: _m(p, "touch_holders_max") == 1,
+                                         "one Touch of Nothingness holder at a time, in every run's Sha pulls")
+        detail += f"; Nothingness {hits / pulses:.2f} hits a pulse" if pulses else "; no Nothingness pulse"
+        return [(verdict, detail), _part(stim["C8-S5"])]
+    return parts
+
+
+def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
+          ids: LoadIds, counts: dict[str, int] | None = None) -> list[Gate]:
+    """Every gate, in ORDER. Set A (level 86, runs 1-5 forcing the suns and 6-10 the trial) judges everything but G3;
+    set B (level 85) judges G3 only. The stimulus gates are G8, G9 and G11, and clauses of G7, C1, C2, C4 and C8.
+    `counts` are the installed rows' sizes the dry runs printed (G1)."""
+    a = [_Parsed.of(r, i, "suns" if i <= SUNS_RUNS else "trial") for i, r in enumerate(set_86, 1)]
+    b = [_Parsed.of(r, i) for i, r in enumerate(set_85, 1)]
+    stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
+    gates = {
+        "G1": g.load(boot, ids, counts, MAP, LABEL),
+        "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
+        "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length),
+        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), lambda rs, _: g.deaths(rs, BOSSES)),
+        "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
+        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "bounds"), _mechanics(stim), True),
+        "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],
+        "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _suns, True),
+        "C1": _set_gate("C1", a, ("encounter", "mech"), _doors(stim), True),
+        "C2": _set_gate("C2", a, ("mech",), _liu_summon(stim), True),
+        "C3": _set_gate("C3", a, ("encounter", "fight", "mech"), _credit, True),
+        "C4": _set_gate("C4", a, ("encounter", "mech"), _figment_count(stim), True),
+        "C5": _set_gate("C5", a, ("encounter", "mech"), _stuck, True),
+        "C6": _set_gate("C6", a, ("mech",), _waters, True),
+        "C7": _amounts(a),
+        "C8": _set_gate("C8", a, ("encounter", "mech"), _touch(stim), True),
+    }
+    return [gates[n] for n in ORDER]
