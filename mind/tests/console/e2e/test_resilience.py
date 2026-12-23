@@ -435,5 +435,8 @@ def test_changed_roster_keeps_the_profile_button_focused(rehearsal):
             await expect(profile).to_be_focused()
             await r.page.keyboard.press("Enter")
             await expect(r.page.locator("#p-detail")).to_be_visible()
+            # Opening the member asks the roster again through `changed`: let that read finish before the
+            # browser closes, or its response is disposed mid-read and Browser.close raises it (#731 item 4).
+            await r.page.unroute_all(behavior="wait")
             assert not r.errors, r.errors
     asyncio.run(run())
