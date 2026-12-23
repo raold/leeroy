@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Dojo::StonecoreStim
 {
@@ -133,6 +134,60 @@ struct Phase2Moment
     bool furyBegan = false;
 };
 std::string_view Phase2Failure(Phase2Moment const& moment);
+
+// The steps a stimulus walks, in order (task9-stim-design.md section 2). Corborus and Slabhide are fought only after
+// their intros, and Slabhide's intro only once Corborus is dead (it waits for his); Ozruk and Azil are rows, fought
+// where they stand. Each step's word is its R11 step line's.
+enum class Step : uint8_t
+{
+    CorborusIntro,  // 6076 as a client sends it, then Corborus attackable
+    SlabhideIntro,  // 6070, then her landing
+    Clear,          // the boss engaged and killed by the stimulus's blow, read nothing
+    QuickKill,      // S3's reading
+    Wipe,           // S1's and S2's reading
+    AzilWipe,       // S8's reading
+    Box,            // S7: into 6070's box, its trigger sent, then the hold
+    Prep,           // S4: the fixture logged out inside
+    Read,           // S4: the restart's reading
+    Party,          // S6: three playerbots grouped under the fixture at the entrance's teleporter
+    Fire            // S6: 30002 as a client takes it, then the watch
+};
+struct PlanStep
+{
+    Step step = Step::Read;
+    Stonecore::Boss boss = Stonecore::Boss::Corborus;  // Clear's, QuickKill's and Wipe's
+};
+std::vector<PlanStep> PlanOf(Start const& start);
+// corborus-intro, slabhide-intro, clear-<boss>, quickkill-<boss>, wipe-<boss>, azil-wipe, box, prep, read, party, fire
+std::string StepWord(PlanStep const& step);
+
+// S8: the fixture dies this long into Azil's phase 2 (P9), read from the tick Earth Fury's shield is first seen, which
+// is never before it began.
+inline constexpr uint64_t IntoPhase2Ms = 20000;
+// S1, S2 and S8: the watch after the wipe runs past the judge's 40 s, so a late return reads long, never no data.
+inline constexpr uint64_t BackWatchMs = 60000;
+// S7: the hold in 6070's box before Corborus's intro; Slabhide's intro, if let through, moves her at once.
+inline constexpr uint64_t HoldMs = 10000;
+
+// S7's hold and clear, sampled each tick: the event's progress and whether Slabhide moved. Before Corborus's intro is
+// sent is the hold. Corborus's intro is first seen at progress 1; Slabhide's at her first move or progress 2, whichever
+// comes first. The order is ok only when his was seen in an earlier sample than hers.
+class SoftlockWatch
+{
+public:
+    void Sample(uint32_t progress, bool slabhideMoved, uint64_t nowMs);
+    void CorborusIntroSent(uint64_t nowMs);
+    bool SlabMovedBefore() const;
+    uint32_t ProgressMax() const;  // the hold's
+    bool OrderOk() const;
+
+private:
+    bool _sent = false;
+    bool _slabMovedBefore = false;
+    uint32_t _progressMax = 0;
+    std::optional<uint64_t> _corborusMs;
+    std::optional<uint64_t> _slabhideMs;
+};
 }
 
 #endif

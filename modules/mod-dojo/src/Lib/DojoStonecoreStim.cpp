@@ -161,3 +161,14 @@ std::string_view Phase2Failure(Phase2Moment const& moment)
     return cause ? "phase2_not_reached" : "azil_no_phase2";
 }
 }
+
+namespace Dojo::StonecoreStim
+{
+std::vector<PlanStep> PlanOf(Start const&) { return {}; }
+std::string StepWord(PlanStep const&) { return {}; }
+void SoftlockWatch::Sample(uint32_t, bool, uint64_t) { }
+void SoftlockWatch::CorborusIntroSent(uint64_t) { }
+bool SoftlockWatch::SlabMovedBefore() const { return false; }
+uint32_t SoftlockWatch::ProgressMax() const { return 0; }
+bool SoftlockWatch::OrderOk() const { return false; }
+}

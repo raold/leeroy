@@ -229,3 +229,115 @@ DOJO_TEST(StonecoreStimDeadlinesByKind)
         CHECK_EQ(DeadlineMs(kind), TrialMs);
     CHECK(TrialMs < AzilWipeMs && AzilWipeMs < SoftlockMs);
 }
+
+namespace
+{
+// A start's plan as its step words, space-separated; empty when the start is refused.
+std::string PlanWords(char const* args)
+{
+    Parsed const parsed = ParseStart(args);
+    std::string words;
+    if (parsed.start)
+        for (PlanStep const& step : PlanOf(*parsed.start))
+            words += (words.empty() ? "" : " ") + StepWord(step);
+    return words;
+}
+}
+
+DOJO_TEST(StonecoreStimPlansEachStimulusInTheDesignsOrder)
+{
+    // Corborus and Slabhide are fought only after their intros, Slabhide's only once Corborus is dead (her intro waits
+    // for his); Ozruk and Azil are rows, fought where they stand.
+    CHECK_EQ(PlanWords("quickkill sc-quickkill-corborus-0 corborus"), S("corborus-intro quickkill-corborus"));
+    CHECK_EQ(PlanWords("quickkill sc-quickkill-slabhide-0 slabhide"),
+             S("corborus-intro clear-corborus slabhide-intro quickkill-slabhide"));
+    CHECK_EQ(PlanWords("quickkill sc-quickkill-ozruk-0 ozruk"), S("quickkill-ozruk"));
+    CHECK_EQ(PlanWords("quickkill sc-quickkill-azil-0 azil"), S("quickkill-azil"));
+    CHECK_EQ(PlanWords("wipe sc-wipe-corborus-0 corborus"), S("corborus-intro wipe-corborus"));
+    CHECK_EQ(PlanWords("wipe sc-wipe-slabhide-0 slabhide"),
+             S("corborus-intro clear-corborus slabhide-intro wipe-slabhide"));
+    CHECK_EQ(PlanWords("azil-wipe sc-azil-wipe-0"), S("azil-wipe"));
+    // S7: into 6070's box first (its trigger and the hold), then Corborus's intro and the clear in the instance's order.
+    CHECK_EQ(PlanWords("softlock sc-softlock-0"),
+             S("box corborus-intro clear-corborus slabhide-intro clear-slabhide clear-ozruk clear-azil"));
+    // S4's points: between Corborus's intro and his death; between Slabhide's intro and hers.
+    CHECK_EQ(PlanWords("restart-prep sc-restart-prep-corborus-0 corborus"), S("corborus-intro prep"));
+    CHECK_EQ(PlanWords("restart-prep sc-restart-prep-slabhide-0 slabhide"),
+             S("corborus-intro clear-corborus slabhide-intro prep"));
+    CHECK_EQ(PlanWords("restart sc-restart-4242-0 4242"), S("read"));
+    // S6: the teleporter works only once Slabhide is dead.
+    CHECK_EQ(PlanWords("teleport sc-teleport-0"),
+             S("corborus-intro clear-corborus slabhide-intro clear-slabhide party fire"));
+    CHECK_EQ(PlanWords("teleport"), S(""));
+}
+
+DOJO_TEST(StonecoreStimStepWordsAreTheJudgesStepWords)
+{
+    // stonecore.py's STEP: [a-z0-9][a-z0-9_-]*
+    for (char const* args : { "quickkill sc-q-0 slabhide", "wipe sc-w-0 slabhide", "azil-wipe sc-a-0", "softlock sc-s-0",
+                              "restart-prep sc-p-0 slabhide", "restart sc-r-0 1", "teleport sc-t-0" })
+    {
+        Parsed const parsed = ParseStart(args);
+        CHECK_MSG(parsed.start.has_value(), args);
+        if (!parsed.start)
+            continue;
+        CHECK_MSG(!PlanOf(*parsed.start).empty(), args);
+        for (PlanStep const& step : PlanOf(*parsed.start))
+        {
+            std::string const word = StepWord(step);
+            bool ok = !word.empty() && word[0] != '-' && word[0] != '_';
+            for (char c : word)
+                ok = ok && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_');
+            CHECK_MSG(ok, word.c_str());
+        }
+    }
+}
+
+DOJO_TEST(StonecoreStimSoftlockReadsTheHoldThenTheIntrosOrder)
+{
+    SoftlockWatch held;
+    held.Sample(0, false, 1000);
+    held.Sample(0, false, 2000);
+    held.CorborusIntroSent(3000);
+    held.Sample(1, false, 3500);
+    held.Sample(1, true, 9000);
+    held.Sample(2, true, 9100);
+    CHECK(!held.SlabMovedBefore());
+    CHECK_EQ(held.ProgressMax(), uint32_t(0));
+    CHECK(held.OrderOk());
+
+    SoftlockWatch early;  // Slabhide moved during the hold: C2b's first failure, and the order broken
+    early.Sample(0, true, 1000);
+    early.CorborusIntroSent(3000);
+    early.Sample(1, true, 3500);
+    early.Sample(2, true, 4000);
+    CHECK(early.SlabMovedBefore());
+    CHECK_EQ(early.ProgressMax(), uint32_t(0));
+    CHECK(!early.OrderOk());
+
+    SoftlockWatch jumped;  // the index at 2 during the hold, Slabhide never seen moving
+    jumped.Sample(2, false, 1000);
+    jumped.CorborusIntroSent(3000);
+    jumped.Sample(2, false, 3500);
+    CHECK(!jumped.SlabMovedBefore());
+    CHECK_EQ(jumped.ProgressMax(), uint32_t(2));
+    CHECK(!jumped.OrderOk());
+
+    SoftlockWatch after;  // what the clear does after the intro is never the hold's
+    after.Sample(0, false, 1000);
+    after.CorborusIntroSent(2000);
+    after.Sample(2, true, 2500);
+    CHECK(!after.SlabMovedBefore());
+    CHECK_EQ(after.ProgressMax(), uint32_t(0));
+    CHECK(!after.OrderOk());  // both first seen in one sample: the order is unread, never ok
+
+    SoftlockWatch stalled;  // Corborus's intro moved, Slabhide's never did
+    stalled.CorborusIntroSent(1000);
+    stalled.Sample(1, false, 2000);
+    CHECK(!stalled.OrderOk());
+
+    SoftlockWatch none;  // nothing sampled at all
+    CHECK(!none.SlabMovedBefore());
+    CHECK_EQ(none.ProgressMax(), uint32_t(0));
+    CHECK(!none.OrderOk());
+}
