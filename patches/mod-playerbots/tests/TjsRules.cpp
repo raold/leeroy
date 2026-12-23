@@ -25,6 +25,8 @@ using namespace TjsRules;
 
 // Mari's spawn, and the ten Hydrolance triggers around the lower pool (pandaria's world data).
 constexpr Point MARI{1047.01f, -2560.26f, 174.24f};
+// Her combat reach, which mod-leeroy pins (TjsPolicy::MariReach): the pulse starts there (C1, review r1).
+constexpr float REACH = 16.5f;
 std::vector<Point> const TRIGGERS = {
     {1050.25f, -2536.33f, 170.292f}, {1040.67f, -2536.93f, 170.292f}, {1045.61f, -2535.87f, 170.292f},
     {1070.37f, -2553.73f, 170.292f}, {1068.62f, -2549.29f, 170.292f}, {1054.23f, -2537.28f, 170.292f},
@@ -34,7 +36,7 @@ std::vector<Point> const TRIGGERS = {
 // The keep-outs our spell data gives: 106105 5 yd, 106267 8 yd, 106104 3.5 yd, each and the yard.
 std::vector<Zone> Zones(Volley volley, std::vector<Point> const& triggers)
 {
-    return VolleyZones(volley, MARI, triggers, KeepOut(5.0f, SIDE_FALLBACK), KeepOut(8.0f, BOTTOM_FALLBACK),
+    return VolleyZones(volley, MARI, REACH, triggers, KeepOut(5.0f, SIDE_FALLBACK), KeepOut(8.0f, BOTTOM_FALLBACK),
                        KeepOut(3.5f, PULSE_FALLBACK));
 }
 
@@ -76,18 +78,31 @@ int main()
     check(same(KeepOut(5.0f, SIDE_FALLBACK), 6.0f), "a 5 yd spell gives a 6 yd keep-out");
     check(same(KeepOut(0.0f, BOTTOM_FALLBACK), 9.0f), "no spell: its 8 yd fallback, and the yard");
     check(same(KeepOut(7.0f, SIDE_FALLBACK), 8.0f), "the spell's own radius wins over the fallback");
+    // I2: a hazard that counts the target's size keeps that size and half a yard; the others keep the yard.
+    check(same(Margin(false, 1.5f), 1.0f), "I2: a spot spell's margin is the yard");
+    check(same(Margin(true, 1.5f), 2.0f), "I2: a dynamic object's margin is the bot's size and half a yard");
     check(same(Distance({0.0f, 0.0f, 0.0f}, {3.0f, 0.0f, 4.0f}), 5.0f), "distances count height");
 
     // R1: Mari's phase 1: the Corrupt Living Water first, then the droplets it splits into.
-    check(MariRank(NPC_CORRUPT_LIVING_WATER) == 0, "R1: the water first");
-    check(MariRank(NPC_CORRUPT_DROPLET_SPLIT) == 1, "R1: then its droplets");
-    check(MariRank(NPC_WISE_MARI) == -1, "R1: Mari, in her bubble, is no target");
-    check(MariRank(62358) == -1, "R1: the dungeon's own droplets are no part of the order");
+    check(MariRank(NPC_CORRUPT_LIVING_WATER, 0) == 0, "R1: the water first");
+    check(MariRank(NPC_CORRUPT_DROPLET_SPLIT, NPC_CORRUPT_LIVING_WATER) == 1, "R1: then its droplets");
+    check(MariRank(NPC_CORRUPT_DROPLET_SPLIT, 0) == -1, "M1: a droplet the room spawned is no part of the order");
+    check(MariRank(NPC_WISE_MARI, 0) == -1, "R1: Mari, in her bubble, is no target");
+    check(MariRank(62358, 0) == -1, "R1: the dungeon's own droplets are no part of the order");
 
     // R2: a volley is coming while Mari casts its visual or carries its pulse, and only then.
     check(VolleyComing(true, false), "R2: the 4 s visual warns");
     check(VolleyComing(false, true), "R2: and so does the pulse");
     check(!VolleyComing(false, false), "R2: no hold when she does neither");
+    // I1: when 106098 drops, its hits land 250 ms later on Mari's next update: the volley holds 750 ms.
+    check(VolleyLingers(0) && VolleyLingers(VOLLEY_LINGER_MS) && VOLLEY_LINGER_MS == 750, "I1: held 750 ms");
+    check(!VolleyLingers(VOLLEY_LINGER_MS + 1), "I1: then released");
+    // M2: mod-leeroy's DATA_HYDRO_PHASE names the volley; any other value names none.
+    Volley named = Volley::Left;
+    check(VolleyOfPhase(1, named) && named == Volley::Bottom, "M2: phase 1 is Bottom");
+    check(VolleyOfPhase(2, named) && named == Volley::Left, "M2: phase 2 is Left");
+    check(VolleyOfPhase(3, named) && named == Volley::Right, "M2: phase 3 is Right");
+    check(!VolleyOfPhase(0, named) && !VolleyOfPhase(4, named), "M2: 0 (another script) and 4 name no volley");
 
     // The volley is the facing nearest Mari's orientation.
     check(VolleyOf(FACING_LEFT) == Volley::Left && VolleyOf(4.9f) == Volley::Left, "R2: facing 5.25 is Left");
@@ -127,26 +142,36 @@ int main()
         check(!InZones(Beyond(trigger, 9.5f), bottom), "R2: 9.5 yd past it is clear");
     }
     check(InZones({TRIGGERS[0].x, TRIGGERS[0].y, 174.7f}, bottom), "R2: the walkway above a trigger is 4.4 yd from it");
-    Point const far{MARI.x + 60.0f, MARI.y, 170.292f};
-    std::vector<Point> withFar = TRIGGERS;
-    withFar.push_back(far);
-    check(!InZones(far, Zones(Volley::Bottom, withFar)), "R2: a trigger more than 50 yd from Mari casts nothing");
+    Point const beyondReach{MARI.x + 60.0f, MARI.y, 170.292f};
+    std::vector<Point> withBeyond = TRIGGERS;
+    withBeyond.push_back(beyondReach);
+    check(!InZones(beyondReach, Zones(Volley::Bottom, withBeyond)),
+          "R2: a trigger more than 50 yd from Mari casts nothing");
 
-    // The pulse: 106104 at Mari and every 2 yd along her facing to 12 yd, 3.5 yd and the yard.
-    std::vector<Point> const pulse = PulseSpots(MARI, FACING_BOTTOM);
+    // C1 (review r1): the pulse's tick i lands at Mari's combat reach plus 2i yd along the facing (the core's
+    // GetNearPoint2D adds her reach), so from 16.5 to 28.5 yd out, 3.5 yd and the yard.
+    std::vector<Point> const pulse = PulseSpots(MARI, FACING_BOTTOM, REACH);
     check(pulse.size() == 7, "R2: seven pulse spots");
-    check(same(Distance(pulse.front(), MARI), 0.0f) && same(Distance(pulse.back(), MARI), 12.0f),
-          "R2: from Mari to 12 yd out");
+    check(same(Distance(pulse.front(), MARI), REACH) && same(Distance(pulse.back(), MARI), REACH + 12.0f),
+          "C1: from her reach to 12 yd past it");
     std::vector<Zone> const pulseOnly = Zones(Volley::Bottom, {});
-    check(InZones(Along(FACING_BOTTOM, 13.0f, 0.0f), pulseOnly), "R2: 1 yd past the last pulse spot holds");
-    check(!InZones(Along(FACING_BOTTOM, 17.0f, 0.0f), pulseOnly), "R2: 5 yd past it is clear");
-    check(InZones(Along(FACING_BOTTOM, 6.0f, 4.0f), pulseOnly), "R2: 4 yd off the pulse holds");
-    check(!InZones(Along(FACING_BOTTOM, 6.0f, 5.0f), pulseOnly), "R2: 5 yd off it is clear");
-    check(InZones(Along(FACING_LEFT, 8.0f, 0.0f), Zones(Volley::Left, TRIGGERS)), "R2: every volley has the pulse");
+    check(InZones(Along(FACING_BOTTOM, REACH + 13.0f, 0.0f), pulseOnly), "R2: 1 yd past the last pulse spot holds");
+    check(!InZones(Along(FACING_BOTTOM, REACH + 17.0f, 0.0f), pulseOnly), "R2: 5 yd past it is clear");
+    check(InZones(Along(FACING_BOTTOM, REACH + 6.0f, 4.0f), pulseOnly), "R2: 4 yd off the pulse holds");
+    check(!InZones(Along(FACING_BOTTOM, REACH + 6.0f, 5.0f), pulseOnly), "R2: 5 yd off it is clear");
+    check(!InZones(Along(FACING_BOTTOM, REACH - 5.0f, 0.0f), pulseOnly), "C1: inside her reach, no pulse");
+    std::vector<Zone> const left = Zones(Volley::Left, TRIGGERS);
+    check(InZones(Along(FACING_LEFT, 25.0f, 0.0f), left),
+          "C1: 25 yd along the Left facing, out past the water's foot, is in the pulse");
+    check(!InZones(Along(FACING_LEFT, 8.0f, 0.0f), left), "C1: 8 yd along it, the pool's empty middle, is clear");
 
     // R3: Sha Residue's pool, 5 yd and the yard.
     float const residue = KeepOut(5.0f, RESIDUE_FALLBACK);
     check(same(residue, 6.0f) && same(KeepOut(0.0f, RESIDUE_FALLBACK), 6.0f), "R3: a 6 yd keep-out");
+    // I2: its dynamic object reaches a player's 1.5 yd farther, so the bot keeps 7 yd.
+    float const residueForPlayer = KeepOut(5.0f, RESIDUE_FALLBACK, Margin(true, 1.5f));
+    check(same(residueForPlayer, 7.0f) && Inside({6.2f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, residueForPlayer),
+          "I2: 6.2 yd from a pool is inside for a player");
     Point const pool{1040.0f, -2565.0f, 174.16f};
     check(Inside({1045.5f, -2565.0f, 174.16f}, pool, residue), "R3: 5.5 yd from a pool moves");
     check(!Inside({1046.5f, -2565.0f, 174.16f}, pool, residue), "R3: 6.5 yd from it stays");
@@ -157,6 +182,13 @@ int main()
     check(LeavesPool(true, WADING_HIGH), "R4: at the pool's very top too");
     check(!LeavesPool(true, 174.70f), "R4: on the walkway: stay");
     check(!LeavesPool(false, 174.17f), "R4: without Wash Away on Mari: stay");
+    // I3: the dry spots in reach of Mari lie a yard inside her melee reach, her combat reach and the bot's.
+    check(same(MeleeRingReach(REACH, 1.5f), 17.0f), "I3: a ring 17 yd from her for a player");
+    // I3: a stock move to a target's range ends at that range on the line toward the bot, or where it stands.
+    Point const end = ReachEnd({30.0f, 0.0f, 175.0f}, {0.0f, 0.0f, 170.0f}, 5.0f);
+    check(same(end.x, 5.0f) && same(end.y, 0.0f) && same(end.z, 175.0f), "I3: 5 yd short of the target, toward it");
+    Point const stays = ReachEnd({3.0f, 4.0f, 175.0f}, {0.0f, 0.0f, 170.0f}, 5.0f);
+    check(same(stays.x, 3.0f) && same(stays.y, 4.0f), "I3: already in range: where it stands");
 
     // R5: ranged on the suns they can select, melee on the Haunting Shas, then Zao.
     check(SunsRank(NPC_ZAO_SUN, true, true) == 0, "R5: ranged first on a selectable sun");

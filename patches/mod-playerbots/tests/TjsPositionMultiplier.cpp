@@ -1,8 +1,13 @@
-// Patch 0097: TjsPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots' real class
-// tree) and Temple of the Jade Serpent's holds are game boundaries.
+// Patch 0097: TjsPositionMultiplier::GetValue and the reach move's end it predicts come from the applied module. The
+// actions (with playerbots' real class tree), Temple of the Jade Serpent's holds, the targets and the floor are game
+// boundaries.
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <stdexcept>
+#include <string>
+
+#include "TJSRules.h"
 
 using uint32 = std::uint32_t;
 
@@ -26,41 +31,103 @@ class MovementAction : public Action {};
 class AttackAction : public MovementAction {};
 class DpsAssistAction : public AttackAction {};
 class FollowAction : public MovementAction {};
-class ReachTargetAction : public MovementAction {};
+class ReachTargetAction : public MovementAction
+{
+public:
+    virtual std::string const GetTargetName() { return "current target"; }
+};
+class ReachMeleeAction : public ReachTargetAction {};
+class ReachSpellAction : public ReachTargetAction {};
+class ReachPartyMemberToHealAction : public ReachTargetAction
+{
+public:
+    std::string const GetTargetName() override { return "party member to heal"; }
+};
 class AvoidAoeAction : public MovementAction {};
 class TjsMovementAction : public MovementAction {};
 class SummonAction : public MovementAction {};
 class CastSpellAction : public Action {};
 class CastReachTargetSpellAction : public CastSpellAction {};
 
-constexpr uint32 TJS_MAP_ID = 960;
-struct Player
+struct Unit
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float reach = 1.5f;
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
+    float GetPositionZ() const { return z; }
+    float GetCombatReach() const { return reach; }
+};
+struct Player : Unit
 {
     uint32 map = TJS_MAP_ID;
     uint32 GetMapId() const { return map; }
 };
 
-// What each of the strategy's triggers says this tick.
+// The bot's targets by name, as its context's values give them.
+std::map<std::string, Unit*> targets;
+struct UnitValue
+{
+    Unit* unit = nullptr;
+    Unit* Get() const { return unit; }
+};
+struct AiObjectContext
+{
+    UnitValue answer;
+    template <class T>
+    UnitValue* GetValue(std::string const& name)
+    {
+        auto const found = targets.find(name);
+        answer.unit = found == targets.end() ? nullptr : found->second;
+        return &answer;
+    }
+};
+struct PlayerbotAI
+{
+    AiObjectContext context;
+    AiObjectContext* GetAiObjectContext() { return &context; }
+    float GetRange(std::string const& type) const { return type == "heal" ? 40.0f : type == "spell" ? 30.0f : 0.0f; }
+};
+struct PlayerbotAIConfig
+{
+    float MeleeDistance = 0.75f;
+};
+PlayerbotAIConfig config;
+#define sPlayerbotAIConfig config
+
+// What each of the strategy's triggers says this tick, and the wading pool: every spot west of x = 0.
 struct Holds
 {
     bool hydrolance = false;
     bool residue = false;
     bool pool = false;
+    bool drySpot = false;
     bool fire = false;
 };
 Holds holds;
 bool TjsInHydrolance(Player*) { return holds.hydrolance; }
 bool TjsInShaResidue(Player*) { return holds.residue; }
 bool TjsLeavesPool(Player*) { return holds.pool; }
+bool TjsWashAwayHolds(Player*) { return holds.drySpot; }
 bool TjsInJadeFire(Player*) { return holds.fire; }
+bool TjsPoolUnder(Player*, float x, float /*y*/, float& ground)
+{
+    ground = x < 0.0f ? 174.17f : 174.70f;
+    return x < 0.0f;
+}
+
+#include "TjsReachEnd.inc"
 
 class TjsPositionMultiplier
 {
 public:
-    explicit TjsPositionMultiplier(Player* player) : bot(player) {}
+    TjsPositionMultiplier(PlayerbotAI* ai, Player* player) : botAI(ai), bot(player) {}
     float GetValue(Action* action);
 
 private:
+    PlayerbotAI* botAI;
     Player* bot;
 };
 
@@ -69,7 +136,8 @@ private:
 int main()
 {
     Player bot;
-    TjsPositionMultiplier multiplier(&bot);
+    PlayerbotAI botAI;
+    TjsPositionMultiplier multiplier(&botAI, &bot);
     FollowAction follow;
     ReachTargetAction reach;
     CastReachTargetSpellAction closeToCast;
@@ -105,10 +173,48 @@ int main()
     holds = {};
     // R4 keys on Wash Away 106331 on Mari, never on a channel: the trigger behind this hold reads her aura.
     holds.pool = true;
+    holds.drySpot = true;
     check(multiplier.GetValue(&follow) == 0.0f && multiplier.GetValue(&closeToCast) == 0.0f,
           "R4: a bot climbing out of the pool under Wash Away holds stock movement");
     check(multiplier.GetValue(&own) == 1.0f, "R4: its climb to the walkway still runs");
+    // I3: with no dry spot to climb to, nothing holds the bot in the pool.
+    holds.drySpot = false;
+    check(multiplier.GetValue(&follow) == 1.0f && multiplier.GetValue(&reach) == 1.0f,
+          "I3: no dry spot: no hold, never frozen in the pool");
     holds = {};
+
+    // I3: on dry floor under Wash Away, a stock move toward a target is refused where it would end in the pool. A
+    // reach move stops at its range past both combat reaches; a charge at the target's edge.
+    bot.x = 20.0f;
+    Unit mari;
+    mari.x = -20.0f;
+    mari.reach = 16.5f;
+    targets["current target"] = &mari;
+    holds.drySpot = true;
+    ReachMeleeAction melee;
+    ReachSpellAction spellRange;
+    ReachPartyMemberToHealAction toHeal;
+    check(multiplier.GetValue(&melee) == 0.0f, "I3: melee reach 18.75 yd short of Mari ends in the pool: refused");
+    check(multiplier.GetValue(&closeToCast) == 0.0f, "I3: a charge to Mari's edge ends in the pool: refused");
+    check(multiplier.GetValue(&spellRange) == 1.0f, "I3: already within spell range: no move, it runs");
+    check(multiplier.GetValue(&follow) == 1.0f, "I3: a move toward no target runs");
+    mari.x = -10.0f;
+    check(multiplier.GetValue(&melee) == 1.0f, "I3: a melee reach that ends on the walkway runs");
+    Unit member;
+    member.x = -30.0f;
+    targets["party member to heal"] = &member;
+    check(multiplier.GetValue(&toHeal) == 1.0f, "I3: healing range 43 yd short of the member ends dry: it runs");
+    member.x = -60.0f;
+    check(multiplier.GetValue(&toHeal) == 0.0f, "I3: reaching a member deep in the pool to heal: refused");
+    targets.clear();
+    check(multiplier.GetValue(&melee) == 1.0f, "I3: no target, no predicted end: it runs");
+    holds.drySpot = false;
+    targets["current target"] = &mari;
+    mari.x = -20.0f;
+    check(multiplier.GetValue(&melee) == 1.0f, "I3: no Wash Away hold: the move runs");
+    holds = {};
+    targets.clear();
+    bot.x = 0.0f;
     holds.fire = true;
     check(multiplier.GetValue(&follow) == 0.0f && multiplier.GetValue(&reach) == 0.0f,
           "R7: a bot leaving Jade Fire or a wave's path holds stock movement");
@@ -117,6 +223,7 @@ int main()
     // A summon (the leader's, or a meeting stone's) puts the bot where it should be at once: no hold waits it out.
     holds.hydrolance = true;
     holds.pool = true;
+    holds.drySpot = true;
     check(multiplier.GetValue(&summon) == 1.0f, "a summon from the leader still runs under every hold");
     holds = {};
     check(multiplier.GetValue(&follow) == 1.0f, "every hold released: stock movement runs again");
