@@ -1946,13 +1946,14 @@ from the production one: check which step failed before rebasing anything.
 
 ### The dungeon gates' sets
 
-`realm --layout <layout> sets --dungeon brc|tott|tjs` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
+`realm --layout <layout> sets --dungeon brc|tott|tjs|sc` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
-`sets.TOTT`, `sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers,
-its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp
-lines, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+`sets.TOTT`, `sets.TJS`, `sets.STONECORE`): its dungeon-clear token, its sets, its span tags, its `install_cata.py`
+slugs, its layers, its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A,
+B and S5 with xp lines or `s5_runs`, or A and B without.
+ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
 are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
@@ -1977,6 +1978,23 @@ when the ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.
   ids, and the map layer's rows by themselves (`world_rows`: `map_dbc` 960, and `instance_template` 960 with its
   script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
   `--resume` and `--judge`.
+
+The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; stonecore-plan.md Q8, PM on #733) holds A (10 runs at level
+84, ilvl 245, seeds 1-10), B (5 at level 82, ilvl 232, seeds 11-15) and S5 (one at level 83, ilvl 245, seed 16). Its
+plans start under dungeon-clear's row, `.dc test plan start stonecore ...` (the table's `token`), while the dojo's key
+stays `sc`. Its spans run from `dojo_sc_open` to `dojo_sc_mech`, its slugs are `stonecore` and `stonecore-creatures`,
+its stimuli come from a `realm sc-stim` report (`dojo-sc-stim`), and its clear is `stonecore.cleared`.
+
+- **S5 to the judge.** The table has `s5_runs` and no xp lines: S5's runs go to `stonecore.judge` as a set of their
+  own, and its G10 reads their clear (a run that is not a clear is G10's no data, never the runner's).
+- **C8's items.** At the first judgment the runner reads which of `stonecore.LOOT`'s 19 ids the dojo world's
+  `item_template` holds (SELECT only). It keeps that read in `state.json` (`judged_with.items`) with its provenance:
+  the realm, the database, the read time, and the ids read against the ids asked. A `--judge` reuses the stored read,
+  and the report's `items` says so (`reused: true`), so a later realm never changes a kept verdict. A read that fails
+  stops the judgment, named (`judge_error`), and stores nothing.
+- **Refused until the re-stage.** G1 needs the staged rows' counts, which the 80511 re-stage defines as
+  `stonecore.LOAD_COUNTS`. Until then the table refuses both a run and a `--judge` before anything changes, and its
+  judge fails closed.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
 seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the

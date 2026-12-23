@@ -30,8 +30,12 @@ boot, the add-class pool must hold POOL_NEED characters of every class on the dr
 The judge runs once every set is done, from the run's directory alone (`rejudge`): each session's Server.log cut into
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
 of the same build that did not abort (none, with the reason, when there is none) and S5's xp lines, from a clear only,
-at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the run's
-records (written whole or not at all); report.json keeps ids and counts only.
+at the cap the run began under (a table without S5 reads its xp in set A's own lines). A table with `s5_runs` (the
+Stonecore's) hands S5's runs to its judge whole, G10 reading their clear, with C8's installed item ids: read from the
+dojo world (SELECT only) at the first judgment and kept with their provenance, so judging again reuses that read and
+says so. A table's `refuse` (the Stonecore's, until the 80511 re-stage defines its G1 counts) stops both a run and a
+judgment before anything changes. state.json keeps the run's records (written whole or not at all); report.json keeps
+ids and counts only.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -48,7 +52,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs, tjs, tott, world
+from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs, stonecore, tjs, tott, world
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -89,25 +93,34 @@ class SetSpec:
 
 @dataclass(frozen=True)
 class Sets:
-    key: str  # dungeon-clear's token and the report's names
+    key: str  # the dojo's key (`.dojo <key>`, its stim reports) and the report's names; dungeon-clear's unless `token`
     label: str
     overlay: str  # the rules overlay the layout must name
     specs: tuple  # SetSpec A (set_82), B (set_80) and S5 (xp), in order; A and B only for a table without xp_lines
     tags: tuple  # the span's (open, close) boundary tags (runs.spans)
     slugs: tuple  # install_cata.py slugs whose --sql-out files the dojo world loaded
     stim_kind: str  # the stimuli report's kind
-    xp_lines: Callable | None  # (S5's cleared runs, cap) -> (lines, why); None: no S5, G10 reads set A's own lines
-    judge: Callable  # (set A, set B, stimuli, boots, ids) -> [Gate]
+    xp_lines: Callable | None  # (S5's cleared runs, cap) -> (lines, why); None: no S5 (G10 reads set A's own lines)
+    # or S5's runs to the judge (s5_runs)
+    judge: Callable  # (set A, set B, stimuli, boots, ids) -> [Gate]; s5_runs: (A, B, S5, stimuli, boots, ids, items)
     cleared: Callable  # (run) -> True for a clear, False or None otherwise: G10 reads S5's xp from a clear only
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
     world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number names, one each
+    token: str | None = None  # dungeon-clear's row when it is not the key (`.dc test plan start <token>`)
+    s5_runs: bool = False  # S5's runs go to the judge as a set of their own (G10 reads their clear); no xp_lines
+    item_ids: tuple = ()  # with s5_runs: the loot ids whose installed item_template rows C8 reads
+    refuse: Callable | None = None  # () -> why the table can neither run nor be judged yet; None when it can
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
-        if names != (("A", "B", "S5") if self.xp_lines is not None else ("A", "B")):
-            raise ValueError(f"{self.key}: sets {', '.join(names) or 'none'}; a table holds A, B and S5 with xp_lines, "
-                             "or A and B without")
+        if self.s5_runs and self.xp_lines is not None:
+            raise ValueError(f"{self.key}: S5's runs go to the judge or through xp_lines, never both")
+        if names != (("A", "B", "S5") if self.xp_lines is not None or self.s5_runs else ("A", "B")):
+            raise ValueError(f"{self.key}: sets {', '.join(names) or 'none'}; a table holds A, B and S5 with xp_lines "
+                             "or s5_runs, or A and B without")
+        if self.s5_runs and not self.item_ids:
+            raise ValueError(f"{self.key}: a table with s5_runs names the item ids C8 reads")
 
 
 BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
@@ -155,10 +168,38 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
                        ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))))
-TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS}
+
+
+def _stonecore_refusal() -> str | None:
+    """G1 judges the installed rows at the counts the staged rows' dry run printed, which the 80511 re-stage gives:
+    until stonecore.LOAD_COUNTS exists the table neither runs nor judges (PM, #733 follow-up)."""
+    if getattr(stonecore, "LOAD_COUNTS", None) is None:
+        return ("stonecore.LOAD_COUNTS is not defined until the 80511 re-stage; the Stonecore sets cannot judge G1 "
+                "without it")
+    return None
+
+
+def _stonecore_judge(set_84, set_82, s5, stimuli, boots, load_ids, items) -> list:
+    """stonecore.judge at the staged rows' counts (G1), with S5's runs whole (G10 reads their clear) and C8's installed
+    item ids; it fails closed without the counts."""
+    if why := _stonecore_refusal():
+        raise LayoutError(why)
+    return stonecore.judge(set_84, set_82, s5, stimuli, boots, load_ids, stonecore.LOAD_COUNTS, items)
+
+
+STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
+                 specs=(SetSpec("A", 84, 245, 1, 10), SetSpec("B", 82, 232, 11, 5), SetSpec("S5", 83, 245, 16, 1)),
+                 tags=(stonecore.OPEN_TAG, stonecore.MECH_TAG), slugs=("stonecore", "stonecore-creatures"),
+                 stim_kind="dojo-sc-stim", xp_lines=None, judge=_stonecore_judge, cleared=stonecore.cleared,
+                 token="stonecore", s5_runs=True,
+                 item_ids=tuple(sorted(i for loot in stonecore.LOOT.values() for i in loot)),
+                 refuse=_stonecore_refusal)
+TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS, "sc": STONECORE}
 
 
 def refusal(layout, table: Sets) -> str | None:
+    if table.refuse is not None and (why := table.refuse()):
+        return why
     if redirected := [name for name in LEDGERS if os.environ.get(name)]:
         return f"{', '.join(redirected)} would send dungeon-clear's records elsewhere; unset it for the sets"
     overlay = getattr(layout, "rules_overlay", None)
@@ -208,6 +249,17 @@ def missing_world_rows(layout, checks) -> list[str]:
         if int(rows[0][0]) != 1:
             out.append(f"{table} " + " ".join(f"{c}={v}" for c, v in where))
     return out
+
+
+def installed_items(layout, asked) -> frozenset[int]:
+    """The asked item ids the dojo world's item_template holds (SELECT only, its own schema): C8's "each id
+    installed". An id that is not a whole number above 0 is refused before any query."""
+    if any(isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in asked):
+        raise ValueError("item ids are whole numbers above 0")
+    client = mysql.Client(layout, layout.server.root_cnf)
+    rows = client.query("SELECT `entry` FROM `item_template` WHERE `entry` IN ("
+                        + ", ".join(str(i) for i in sorted(set(asked))) + ")", layout.schemas["world"])
+    return frozenset(int(r[0]) for r in rows if r and r[0].isdigit())
 
 
 def find_record(layout, plan: str) -> dict | None:
@@ -305,7 +357,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
             force(client, table, table.variants(spec, seed), label)
     plan = None
     for _ in range(START_TRIES):
-        found = STARTED.match((command(spec.command(table.key, seed)) or "").strip())
+        found = STARTED.match((command(spec.command(table.token or table.key, seed)) or "").strip())
         if found:
             plan = found.group(1)
             break
@@ -482,6 +534,25 @@ def assemble(out: Path, state: dict, table: Sets) -> tuple[dict, tuple]:
     return sets_runs, boots
 
 
+def _items(layout, table: Sets, judged_with: dict, report: dict) -> frozenset[int]:
+    """C8's installed item ids: read from the dojo world at the first judgment and kept with their provenance (PM, #733
+    follow-up), so judging again reuses that read, and says so, rather than reading a realm that may have changed. A
+    read that fails stops the judgment by name and keeps nothing."""
+    reused = "items" in judged_with
+    if not reused:
+        asked = tuple(sorted(set(table.item_ids)))
+        db = layout.schemas["world"]
+        try:
+            found = installed_items(layout, asked)
+        except mysql.MysqlError as error:
+            raise LayoutError(f"C8's installed item ids could not be read from {db}: {error}") from None
+        judged_with["items"] = dict(realm=layout.instance, db=db, read_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                                    asked=len(asked), read=len(found), ids=sorted(found))
+    stored = judged_with["items"]
+    report["items"] = dict({k: v for k, v in stored.items() if k != "ids"}, reused=reused)
+    return frozenset(stored["ids"])
+
+
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
@@ -490,16 +561,21 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
         state["judged_with"] = dict(stimuli_report=chosen, stimuli=stimuli)
     stimuli = dict(state["judged_with"]["stimuli"])
     report["stimuli_report"] = state["judged_with"]["stimuli_report"]
-    if table.xp_lines is not None:
+    if table.s5_runs:
         s5 = sets_runs[table.specs[2].name]
-        clears = [r for r in s5 if table.cleared(r) is True]
-        if clears:
-            stimuli["xp"], report["xp"] = table.xp_lines(clears, state["cap"])
-        else:
-            stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
+        report["xp"] = "S5's runs go to the judge: G10 reads their clear"
+        judged = table.judge(a, b, s5, stimuli, boots, load_ids, _items(layout, table, state["judged_with"], report))
     else:
-        report["xp"] = f"no S5: G10 reads set A's own dojo_{table.key}_xp lines"
-    judged = table.judge(a, b, stimuli, boots, load_ids)
+        if table.xp_lines is not None:
+            s5 = sets_runs[table.specs[2].name]
+            clears = [r for r in s5 if table.cleared(r) is True]
+            if clears:
+                stimuli["xp"], report["xp"] = table.xp_lines(clears, state["cap"])
+            else:
+                stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
+        else:
+            report["xp"] = f"no S5: G10 reads set A's own dojo_{table.key}_xp lines"
+        judged = table.judge(a, b, stimuli, boots, load_ids)
     if state.get("partial") is not None:  # the gates name themselves; none of them judges a partial run
         judged = [gates.Gate(g.name, "partial", PARTIAL) for g in judged]
     report["gates"] = [asdict(g) for g in judged]
@@ -547,6 +623,8 @@ def _left(table: Sets, state: dict) -> dict[str, int]:
 
 def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     """Judge a finished run again from its directory alone; the report is written beside it."""
+    if table.refuse is not None and (why := table.refuse()):
+        raise LayoutError(why)
     out = Path(out)
     state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     paths, layers = _paths(layout, table)
