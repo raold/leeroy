@@ -35,7 +35,9 @@ at the cap the run began under (a table without S5 reads its xp in set A's own l
 Stonecore's) hands S5's runs to its judge whole, G10 reading their clear, with C8's installed item ids: read from the
 dojo world (SELECT only) at the first judgment, only from the realm the run was made on, and kept with their provenance
 and the ids asked before the judge runs, so judging again reuses that read and says so. A stored read is reused only
-whole, consistent with itself and with the table's loot ids now; anything else refuses the judgment by name. A table's
+whole, consistent with itself and with the table's loot ids now; anything else refuses the judgment by name, and
+`--judge --reread-items` reads the run's realm afresh, keeping the read it replaces. Such a run also resumes only on
+its own realm. A table's
 `refuse` (the Stonecore's, until the 80511 re-stage defines its G1 counts) stops both a run and a
 judgment before anything changes. state.json keeps the run's records (written whole or not at all); report.json keeps
 ids and counts only.
@@ -577,22 +579,27 @@ def _item_read_faults(stored) -> list[str]:
     return faults
 
 
-def _items(layout, table: Sets, state: dict, report: dict) -> frozenset[int]:
+def _items(layout, table: Sets, state: dict, report: dict, reread: bool = False) -> frozenset[int]:
     """C8's installed item ids: read from the dojo world at the first judgment, only from the realm the run was made on
     (#735 r1 M1), and kept with their provenance and the ids asked (PM, #733 follow-up), so judging again reuses that
     read, and says so, rather than reading a realm that may have changed. A stored read is reused only whole and
     consistent with itself and with the table's loot ids now (#735 r1 I1); otherwise the judgment is refused by name,
-    never read again in its place. Any read failure stops the judgment by name and keeps nothing (#735 r1 M3)."""
+    never read again in its place. Any read failure stops the judgment by name and keeps nothing (#735 r1 M3).
+    `reread` (`--judge --reread-items`, #735 r2 N2) reads afresh, under the same realm rule, and only once that read
+    succeeds keeps the one it replaces, as it was, under judged_with.items_previous."""
     judged_with = state["judged_with"]
     asked = sorted(set(table.item_ids))
-    reused = "items" in judged_with
+    had = "items" in judged_with
+    reused = had and not reread
     if reused:
         stored = judged_with["items"]
         if faults := _item_read_faults(stored):
-            raise LayoutError(f"state.json's stored item read is malformed ({', '.join(faults)}); C8 cannot reuse it")
+            raise LayoutError(f"state.json's stored item read is malformed ({', '.join(faults)}); C8 cannot reuse it: "
+                              "--judge --reread-items reads it afresh")
         if stored["asked_ids"] != asked:
             raise LayoutError(f"state.json's stored item read asked other loot ids than the table's now "
-                              f"({stored['asked_ids']} then, {asked} now); C8 needs a fresh read, never the stored one")
+                              f"({stored['asked_ids']} then, {asked} now); C8 needs a fresh read, never the stored one: "
+                              "--judge --reread-items takes one")
     else:
         if state.get("realm") != layout.instance:
             raise LayoutError(f"the run was made on realm {state.get('realm')}; the layout names {layout.instance}: "
@@ -603,14 +610,18 @@ def _items(layout, table: Sets, state: dict, report: dict) -> frozenset[int]:
         except Exception as error:  # a hung server (TimeoutExpired), no mysql.exe or anything else: named, not raised
             why = str(error) if isinstance(error, mysql.MysqlError) else f"{type(error).__name__}: {error}"
             raise LayoutError(f"C8's installed item ids could not be read from {db}: {why}") from None
+        if had:
+            judged_with["items_previous"] = judged_with["items"]
         stored = judged_with["items"] = dict(realm=layout.instance, db=db,
                                              read_at=time.strftime("%Y-%m-%d %H:%M:%S"), asked=len(asked),
                                              read=len(found), ids=sorted(found), asked_ids=asked)
     report["items"] = dict({k: v for k, v in stored.items() if k not in ("ids", "asked_ids")}, reused=reused)
+    if had and reread:
+        report["items"]["reread"] = True
     return frozenset(stored["ids"])
 
 
-def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
+def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict, reread_items: bool = False) -> dict:
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
     if "judged_with" not in state:  # the first judgment's stimuli are the run's; judging again reuses them
@@ -621,8 +632,8 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     if table.s5_runs:
         s5 = sets_runs[table.specs[2].name]
         report["xp"] = "S5's runs go to the judge: G10 reads their clear"
-        fresh = "items" not in state["judged_with"]
-        items = _items(layout, table, state, report)
+        fresh = reread_items or "items" not in state["judged_with"]
+        items = _items(layout, table, state, report, reread_items)
         if fresh:  # the read and the stimuli choice kept before the judge runs, which may raise (#735 r1 M4)
             _save(out, state)
         judged = table.judge(a, b, s5, stimuli, boots, load_ids, items)
@@ -682,10 +693,13 @@ def _left(table: Sets, state: dict) -> dict[str, int]:
     return {k: v for k, v in left.items() if v}
 
 
-def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
-    """Judge a finished run again from its directory alone; the report is written beside it."""
+def rejudge(layout, table: Sets, out: Path, log=print, reread_items: bool = False) -> dict:
+    """Judge a finished run again from its directory alone; the report is written beside it. `reread_items`
+    (`--reread-items`) reads C8's installed items afresh instead of reusing the stored read."""
     if table.refuse is not None and (why := table.refuse()):
         raise LayoutError(why)
+    if reread_items and not table.s5_runs:
+        raise LayoutError(f"--reread-items re-reads C8's installed items; the {table.label} sets read none")
     out = Path(out)
     state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     paths, layers = _paths(layout, table)
@@ -698,7 +712,7 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     if report["left"]:
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
                           + " left); --resume it")
-    judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report)
+    judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report, reread_items)
     _save(out, state)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
@@ -743,6 +757,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         if state.get("cap") != cap:
             raise LayoutError(f"the realm's MaxPlayerLevel is {cap}, the run began at {state.get('cap')}; "
                               "start a new one")
+        if table.s5_runs and state.get("realm") != layout.instance:  # C8 reads the run's realm (#735 r2 N1)
+            raise LayoutError(f"the run was made on realm {state.get('realm')}; the layout names {layout.instance}; "
+                              "resume it on its own realm")
         state.setdefault("faults", [])
         state.setdefault("inflight", None)
         _recover_logs(layout, out, state)

@@ -2002,6 +2002,11 @@ its stimuli come from a `realm sc-stim` report (`dojo-sc-stim`), and its clear i
   read = `read`, none repeated, every one asked) and asked the table's loot ids now. Otherwise the judgment is refused,
   named, and nothing is read in its place: a loot list changed since the read needs a fresh read, never the stored
   one.
+- **A fresh read, asked for.** `--judge <run dir> --reread-items` reads the run's realm afresh, under the same realm
+  rule, and stores that read with its provenance. Once it succeeds, the read it replaces is kept, as it was, under
+  `judged_with.items_previous`. The console says so (`(re-read; the previous read kept as items_previous)`). It is the
+  way out of both refusals above; state.json is never edited by hand. A failed or refused re-read changes nothing.
+  Another table's `--reread-items` is refused, and so is the flag without `--judge`.
 - **A failed read** of any kind (a MySQL error, a hung server, no `mysql.exe`) stops the judgment as the named C8 read
   failure (`judge_error`, also on the console) and stores nothing.
 - **Refused until the re-stage.** G1 needs the staged rows' counts, which the 80511 re-stage defines as
@@ -2059,7 +2064,8 @@ runner holds the realm between runs:
   (otherwise they are another world's, and the session records them as lost).
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
-  `MaxPlayerLevel`. `--only A`
+  `MaxPlayerLevel`, and a Stonecore run also on another realm than its own (C8 reads that realm), before anything is
+  settled or saved. `--only A`
   (or B, S5; repeatable; a set the table lacks is refused) runs some sets now and leaves the rest for a resume.
 - **A partial run** (PM, 2026-12-22, for diagnostics such as BRC's round 0): `--seeds A=5 --seeds B=2` runs only the
   named sets, each its first N seeds, as one run. `state.json` and `report.json` both carry `partial` (the counts) for
