@@ -117,6 +117,10 @@ enum class GripStep : std::uint8_t
 
 GripStep ForceGripTick(bool channeling, bool victimAlive);
 
+// Azil: while she holds a victim, a grip spell no longer live (its cast bar failed at its end, its target was lost)
+// has ended with no AI hook to say so: the victim goes free.
+bool ForceGripLost(bool holding, bool gripLive);
+
 // Azil: her Seismic Shards rise this high and hover; each launch takes the next one that rose.
 inline constexpr std::size_t SeismicShardCount = 3;
 inline constexpr float SeismicShardRise = 25.0f;

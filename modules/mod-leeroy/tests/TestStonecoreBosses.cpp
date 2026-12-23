@@ -4,6 +4,7 @@
 #include "TestHarness.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -59,6 +60,41 @@ bool Has(std::string const& text, std::string const& what)
 {
     return text.find(what) != std::string::npos;
 }
+
+// `text` without its line comments, spaces and line breaks, so a check can pin a statement's shape and its place.
+std::string Code(std::string const& text)
+{
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        if (text.compare(i, 2, "//") == 0)
+        {
+            i = text.find('\n', i);
+            if (i == std::string::npos)
+                break;
+            continue;
+        }
+        if (!std::isspace(static_cast<unsigned char>(text[i])))
+            out += text[i];
+    }
+
+    return out;
+}
+
+// Whether `what` stands in `text` (a Code()'d block) as a statement of its own at the block's top level: at brace
+// depth one, right after another statement's end or the block's opening brace, so under no condition of its own.
+bool TopLevelStatement(std::string const& text, std::string const& what)
+{
+    std::size_t const at = text.find(what);
+    if (at == std::string::npos || at == 0)
+        return false;
+
+    int depth = 0;
+    for (std::size_t i = 0; i < at; ++i)
+        depth += text[i] == '{' ? 1 : text[i] == '}' ? -1 : 0;
+    char const before = text[at - 1];
+    return depth == 1 && (before == ';' || before == '{' || before == '}');
+}
 }
 
 // What a boss leaves on players, checked against the boss's own script rather than a copy of the table: each aura is
@@ -108,15 +144,18 @@ LEEROY_TEST(StonecoreBosses_QuickKillFreesEveryone)
     CHECK(PlayerAuras(4).empty());
     CHECK(PlayerAuras(99).empty());
 
-    // The instance takes them off everyone as a fight ends, whichever way it ends.
-    std::string const instance = ReadStonecore("Instance.cpp");
-    CHECK(Has(instance, "PlayerAuras(type)"));
-    CHECK(Has(instance, "DoRemoveAurasDueToSpellOnPlayers(aura)"));
+    // The instance takes them off everyone as a fight ends, whichever way it ends: on any change out of IN_PROGRESS,
+    // under no other condition.
+    std::string const state = Code(Block(ReadStonecore("Instance.cpp"), "bool SetBossState("));
+    CHECK(TopLevelStatement(state, "if(from==Brc::State::InProgress)for(uint32aura:PlayerAuras(type))"
+                                   "DoRemoveAurasDueToSpellOnPlayers(aura);"));
 }
 
-// Force Grip holds its victim only while Azil channels it: each squeeze checks the channel and the victim, and every
-// way the channel ends (an interrupt, its full time) lets the victim go and makes her uninterruptible again. The stun
-// is hers on the victim; the victim never casts at her, which is how CPP seats it on her.
+// Force Grip holds its victim only while Azil channels it, and every way the grip ends lets the victim go and makes
+// her uninterruptible again: an interrupt (OnSpellFailed), the channel's full time (OnChannelFinished), a cast refused
+// at once, and the ends no AI hook hears, a cast bar that fails at its end or a lost target (each tick, the grip spell
+// no longer live), and a victim dead mid-channel (the squeeze). The stun is hers on the victim; the victim never casts
+// at her, which is how CPP seats it on her.
 LEEROY_TEST(StonecoreBosses_ForceGripEndsWithItsChannel)
 {
     CHECK(ForceGripTick(true, true) == GripStep::Squeeze);
@@ -124,10 +163,24 @@ LEEROY_TEST(StonecoreBosses_ForceGripEndsWithItsChannel)
     CHECK(ForceGripTick(true, false) == GripStep::Release);
     CHECK(ForceGripTick(false, false) == GripStep::Release);
     CHECK(ForceGripSqueezeEvery == std::chrono::milliseconds(1200));
+    CHECK(ForceGripLost(true, false));
+    CHECK(!ForceGripLost(true, true));
+    CHECK(!ForceGripLost(false, false));
+    CHECK(!ForceGripLost(false, true));
 
     std::string const azil = ReadStonecore("Azil.cpp");
     CHECK(Has(Block(azil, "void OnSpellFailed("), "ReleaseGrip("));
     CHECK(Has(Block(azil, "void OnChannelFinished("), "ReleaseGrip("));
+    CHECK(TopLevelStatement(Code(Block(azil, "case EVENT_FORCE_GRIP:")),
+        "if(DoCast(victim,SPELL_FORCE_GRIP)!=SPELL_CAST_OK)ReleaseGrip();"));
+    std::string const update = Code(Block(azil, "void UpdateAI("));
+    CHECK(TopLevelStatement(update, "if(ForceGripLost(!_gripVictim.IsEmpty(),GripLive()))ReleaseGrip();"));
+    CHECK(Before(update, "ForceGripLost(", "HasUnitState(UNIT_STATE_CASTING)"));
+    std::string const live = Code(Block(azil, "bool GripLive("));
+    CHECK(Has(live, "FindCurrentSpellBySpellId(SPELL_FORCE_GRIP)"));
+    CHECK(Has(live, "returngrip&&grip->getState()!=SPELL_STATE_FINISHED;"));
+    CHECK(TopLevelStatement(Code(Block(azil, "void Squeeze(")),
+        "if(ForceGripTick(GripLive(),victim&&victim->IsAlive())==GripStep::Release){ReleaseGrip();return;}"));
     std::string const release = Block(azil, "void ReleaseGrip(");
     CHECK(Has(release, "RemoveAurasDueToSpell(SPELL_FORCE_GRIP_STUN"));
     CHECK(Has(release, "Cpp::MakeInterruptible(me, false)"));
@@ -185,6 +238,20 @@ LEEROY_TEST(StonecoreBosses_SlabhideNeverDiesInTheAir)
     CHECK_EQ(AirborneDamage(false, 100, 150), 150u);
 
     CHECK(Has(Block(ReadStonecore("Slabhide.cpp"), "void DamageTaken("), "AirborneDamage("));
+}
+
+// Each hook a boss overrides still runs BossAI's, which drives its health-check events, as BRC's and ToT's bosses do.
+// Slabhide's caps the hit first, so a health check sees the damage the hit really does.
+LEEROY_TEST(StonecoreScripts_OverridesRunBossAI)
+{
+    std::string const azil = ReadStonecore("Azil.cpp");
+    for (std::string const hook : {"OnSpellCast", "OnSpellFailed", "OnChannelFinished"})
+        CHECK(Has(Code(Block(azil, "void " + hook + "(")), "{StonecoreBossAI::" + hook + "(spell);"));
+    CHECK(Has(Code(Block(ReadStonecore("Ozruk.cpp"), "void DamageTaken(")),
+        "{StonecoreBossAI::DamageTaken(attacker,damage,damagetype,damageSchoolMask);"));
+    CHECK(Has(Code(Block(ReadStonecore("Slabhide.cpp"), "void DamageTaken(")),
+        "{damage=AirborneDamage(_isFlying,me->GetHealth(),damage);"
+        "StonecoreBossAI::DamageTaken(attacker,damage,damagetype,damageSchoolMask);}"));
 }
 
 // Corborus and Slabhide are the instance's summons: when they win they go for good, and only the instance brings them
@@ -317,6 +384,27 @@ LEEROY_TEST(StonecoreScripts_InstanceKeepsTheEventBySpawnId)
     CHECK(Has(instance, "DespawnOrUnsummon(EventDespawnDelay, EventDespawnRespawn)"));
     CHECK(!Has(instance, "_millhouseTrashGUIDs"));
     CHECK(!Has(instance, "_millhouseLastGroupGUIDs"));
+
+    // Recreated after a restart, a member that stays down neither fights nor can be picked before it goes.
+    CHECK(Has(Code(Block(instance, "if (EventMemberStaysDown(Index()))")),
+        "{creature->SetReactState(REACT_PASSIVE);creature->SetImmuneToAll(true);"
+        "creature->SetUnitFlag(UNIT_FLAG_NOT_SELECTABLE);"
+        "creature->DespawnOrUnsummon(EventDespawnDelay,EventDespawnRespawn);return;}"));
+
+    // One boss after a restart during the respawn: each summon asks the policy whether, and where, and no other code
+    // summons a boss.
+    std::string const summon = Code(Block(instance, "void SummonIfAbsent("));
+    CHECK(TopLevelStatement(summon, "if(!SummonBoss(GetBossState(boss)==DONE,GetCreature(boss)!=nullptr))return;"));
+    CHECK(Before(summon, "SummonBoss(", "SummonCreature("));
+    CHECK(Has(summon, "BossSpot(Index(),EventIndex::CorborusIntro)==Spot::Respawn"
+                      "?CorborusRespawnPos:CorborusSpawnPos"));
+    CHECK(Has(summon, "BossSpot(Index(),EventIndex::SlabhideIntro)==Spot::Respawn"
+                      "?SlabhideRespawnPos:SlabhideSpawnPos"));
+    std::size_t summons = 0;
+    for (std::size_t at = instance.find("SummonCreature(BOSS_"); at != std::string::npos;
+         at = instance.find("SummonCreature(BOSS_", at + 1))
+        ++summons;
+    CHECK_EQ(summons, std::size_t(2));
 
     // The two formation ids the policy knows are the ones the header pins for the rows.
     std::string const header = ReadStonecore("Stonecore.h");
