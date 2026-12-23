@@ -70,7 +70,7 @@ class StimulusGatesTest(unittest.TestCase):
         self.assertEqual([(g.name, g.verdict) for g in tjs.stimulus_gates(clean())],
                          [(name, "pass") for name in tjs.STIM_GATES])
         self.assertEqual(tjs.STIM_GATES, ("G7-S7", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5",
-                                          "scroll-back"))
+                                          "C1-S4"))
 
     def test_no_lines_at_all_is_no_data_never_a_pass(self):
         self.assertEqual(set(verdicts({}).values()), {"no data"})
@@ -261,13 +261,14 @@ class RestartAndS5Test(unittest.TestCase):
 
 
 class ScrollBackTest(unittest.TestCase):
-    """A wipe more than 5 min 10 s after the Scroll's death, its gold unlooted, brings it back within 10 s by its spawn
-    id, logged once, and the story starts again at its next death; the registered cases prove the object path."""
+    """C1's Scroll clause, as amended (#696 re-review r2 N2), judged in S4: a wipe more than 5 min 10 s after the
+    Scroll's death, its gold unlooted, brings it back within 10 s by its spawn id, logged once, and the story starts
+    again at its next death; the registered cases prove the object path. C1's verdict is the AND of its clauses."""
 
     def verdict(self, decay=None, others=None):
         rows = [lorewalker(c, **(others or {})) for c in tjs.REGISTERED_CASES]
         rows += [lorewalker("scroll-decay", **(decay or {}))]
-        return verdicts(clean() | {"lorewalker-wipe": rows})["scroll-back"]
+        return verdicts(clean() | {"lorewalker-wipe": rows})["C1-S4"]
 
     def test_both_paths_proven(self):
         self.assertEqual(self.verdict(), "pass")
@@ -288,7 +289,7 @@ class ScrollBackTest(unittest.TestCase):
 
     def test_no_decay_case_is_no_data(self):
         rows = [lorewalker(c) for c in tjs.REGISTERED_CASES]
-        self.assertEqual(verdicts(clean() | {"lorewalker-wipe": rows})["scroll-back"], "no data")
+        self.assertEqual(verdicts(clean() | {"lorewalker-wipe": rows})["C1-S4"], "no data")
 
 
 class LinesTest(unittest.TestCase):
