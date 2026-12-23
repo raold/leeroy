@@ -95,11 +95,15 @@ import sqlite3, sys, time
 from pathlib import Path
 db = sqlite3.connect(sys.argv[1], timeout=5)
 db.execute('PRAGMA journal_mode=WAL')
-Path(sys.argv[2]).touch()
 time.sleep(float(sys.argv[4]))
+rows = 0
 while not Path(sys.argv[3]).exists():
     with db:
         db.execute("INSERT INTO sample(value) VALUES ('synthetic live write')")
+    rows += 1
+    if rows == int(sys.argv[5]):
+        # Ready only once these rows are committed, so a backup taken after it holds them.
+        Path(sys.argv[2]).touch()
     time.sleep(.002)
 db.close()
 """
