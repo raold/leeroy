@@ -1,6 +1,6 @@
-From 1d28d5dc4a7c344688f983f95e4371b3c468fd9f Mon Sep 17 00:00:00 2001
+From 668a8df15b3744b6e17c42a048049369b43fe160 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 17:18:06 -0500
+Date: Wed, 23 Dec 2026 17:50:06 -0500
 Subject: [PATCH] Hold a .dc test run's end 5200 ms past its last kill for the
  harness's read
 
@@ -8,12 +8,14 @@ Subject: [PATCH] Hold a .dc test run's end 5200 ms past its last kill for the
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcAdvanceAction.cpp   |   9 +-
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   4 +
- .../Trigger/DungeonClearTriggers.cpp          |  70 ++++--
- .../Dungeon/DungeonClear/Util/DcFinalHold.h   | 128 +++++++++++
+ .../Trigger/DungeonClearTriggers.cpp          |  70 +++--
+ .../Dungeon/DungeonClear/Util/DcFinalHold.h   | 152 ++++++++++
  src/TestRun/DcTestRunManager.cpp              |   9 +
  src/TestRun/DcTestRunManager.h                |   5 +
- t/TestFinalHold.cpp                           | 204 ++++++++++++++++++
- 8 files changed, 404 insertions(+), 26 deletions(-)
+ src/TestRun/DcTestRunVerdict.h                |   2 +
+ t/TestFinalHold.cpp                           | 277 ++++++++++++++++++
+ t/TestTestRunVerdict.cpp                      |  59 ++++
+ 10 files changed, 562 insertions(+), 26 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
  create mode 100644 t/TestFinalHold.cpp
 
@@ -170,10 +172,10 @@ index bee8942..205eb2a 100755
  bool DungeonClearRecoverStrandedTrigger::IsActive()
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
 new file mode 100644
-index 0000000..cc848b8
+index 0000000..d3a656e
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,152 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -182,6 +184,7 @@ index 0000000..cc848b8
 +#ifndef _PLAYERBOT_DCFINALHOLD_H
 +#define _PLAYERBOT_DCFINALHOLD_H
 +
++#include <cstddef>
 +#include <cstdint>
 +#include <vector>
 +
@@ -207,6 +210,10 @@ index 0000000..cc848b8
 +{
 +    inline constexpr std::uint32_t kTestRunMinHoldMs = 5200;
 +
++    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };
++
++    inline bool HoldsOnMap(std::uint32_t) { return true; }  // red: every map
++
 +    // The glue's log lines, in the order one tick logs them.
 +    enum class Line : std::uint8_t
 +    {
@@ -216,6 +223,7 @@ index 0000000..cc848b8
 +        TestHoldBegins,      // holding run end for the test harness, <ms>ms from the last kill
 +        LootDealtTestHolds,  // final loot dealt with after <s>s, the test hold goes on
 +        TestHoldDone,        // test hold done after <ms>ms -> ending run
++        TestHoldStopped,     // red: never said
 +    };
 +
 +    // The two stamps, getMSTime() values (0 = unset), on the run owner's DcRunState.
@@ -223,6 +231,7 @@ index 0000000..cc848b8
 +    {
 +        std::uint32_t lootSinceMs = 0;     // DcRunState::finalLootHoldSinceMs
 +        std::uint32_t clearedSinceMs = 0;  // DcRunState::finalClearedSinceMs (test runs only)
++        bool lootDealt = false;            // red: never set
 +    };
 +
 +    struct Step
@@ -294,6 +303,23 @@ index 0000000..cc848b8
 +        return step;
 +    }
 +
++    struct HoldWatch
++    {
++        bool latched = false;
++        std::size_t deathsBefore = 0;
++
++        void Step(bool began, std::size_t deathsSoFar)
++        {
++            if (!latched && began)
++            {
++                latched = true;
++                deathsBefore = deathsSoFar;
++            }
++        }
++
++        std::uint32_t Deaths(std::size_t deathsSoFar) const { return static_cast<std::uint32_t>(deathsSoFar); }  // red
++    };
++
 +    // Advance yields its tick (no stall) while either hold is on.
 +    inline bool Holding(std::uint32_t lootSinceMs, std::uint32_t clearedSinceMs)
 +    {
@@ -338,12 +364,25 @@ index bbdd5b7..a00b753 100644
      // Observer: DcStatusPublisher pushes each changed STATUS payload here;
      // routed to the job whose tank matches.
      void OnStatusPayload(ObjectGuid tank, std::string const& payload);
+diff --git a/src/TestRun/DcTestRunVerdict.h b/src/TestRun/DcTestRunVerdict.h
+index 87d2c7a..7d148f1 100644
+--- a/src/TestRun/DcTestRunVerdict.h
++++ b/src/TestRun/DcTestRunVerdict.h
+@@ -95,6 +95,8 @@ namespace DcTestRun
+         // graceExpired = its successGraceS has since run out.
+         bool scenarioSuccess = false;
+         bool graceExpired = false;
++
++        bool heldClear = false;  // red: read by nothing
+     };
+ 
+     Verdict Classify(Observation const& o, Limits const& l);
 diff --git a/t/TestFinalHold.cpp b/t/TestFinalHold.cpp
 new file mode 100644
-index 0000000..1243029
+index 0000000..02001db
 --- /dev/null
 +++ b/t/TestFinalHold.cpp
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,277 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -353,6 +392,7 @@ index 0000000..1243029
 +
 +#include <cstddef>
 +#include <cstdint>
++#include <iterator>
 +#include <vector>
 +
 +#include "DcFinalHold.h"
@@ -373,6 +413,7 @@ index 0000000..1243029
 +    {
 +        bool end = false;
 +        std::vector<Line> lines;
++        std::uint32_t heldMs = 0;  // the dealt line's seconds, from the loot hold's stamp
 +    };
 +
 +    std::uint32_t OldDiff(std::uint32_t oldMs, std::uint32_t newMs)  // Timer.h's getMSTimeDiff
@@ -386,7 +427,10 @@ index 0000000..1243029
 +        if (!pending)
 +        {
 +            if (since)
++            {
 +                o.lines.push_back(Line::LootDealt);
++                o.heldMs = OldDiff(since, now);
++            }
 +            o.end = true;
 +            return o;
 +        }
@@ -437,6 +481,8 @@ index 0000000..1243029
 +            EXPECT_EQ(got.lines, want.lines) << "run " << r << " at " << t.now;
 +            EXPECT_EQ(state.lootSinceMs, oldSince) << "run " << r << " at " << t.now;
 +            EXPECT_EQ(state.clearedSinceMs, 0u) << "run " << r << " at " << t.now;
++            if (want.lines == Lines({Line::LootDealt}))  // r1 M4: the old line's seconds, too
++                EXPECT_EQ(got.lootHeldMs, want.heldMs) << "run " << r << " at " << t.now;
 +            ended = got.end;
 +        }
 +        EXPECT_TRUE(ended) << "run " << r << " ends on its last tick";
@@ -547,4 +593,137 @@ index 0000000..1243029
 +    EXPECT_TRUE(DcFinalHold::Holding(5, 0));
 +    EXPECT_TRUE(DcFinalHold::Holding(0, 5));
 +    EXPECT_TRUE(DcFinalHold::Holding(5, 5));
++}
++
++// r1 M3, the PM's scope ruling: the test hold acts on The Stonecore (map 725) only, from a one-entry list. BRC,
++// ToT and TJS test runs end exactly as before, so no registered duration or plan statistic moves.
++TEST(DcFinalHoldTest, TheTestHoldActsOnTheStonecoreOnly)
++{
++    EXPECT_EQ(std::size(DcFinalHold::kTestHoldMaps), 1u);
++    EXPECT_TRUE(DcFinalHold::HoldsOnMap(725));
++    for (std::uint32_t const map : {645u, 643u, 960u, 0u, 1u, 571u})  // BRC, ToT, TJS, and the open world
++        EXPECT_FALSE(DcFinalHold::HoldsOnMap(map)) << map;
++}
++
++// r1 M1: loot dealt with inside the test hold latches. Loot that turns up again (DescribePendingBossLoot reads every
++// unlooted boss corpse within 100 yd, so a walk can find one) never starts a second loot hold, and the run ends at the
++// test hold's end, as the old trigger's outcome (an end on the first dealt tick) would have it.
++TEST(DcFinalHoldTest, ASecondLootHoldNeverStartsInsideTheTestHold)
++{
++    State s;
++    EXPECT_EQ(Decide(true, true, 10000, kWait, s).lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    EXPECT_EQ(Decide(false, true, 11000, kWait, s).lines, Lines({Line::LootDealtTestHolds}));
++    EXPECT_TRUE(s.lootDealt);
++    Step const again = Decide(true, true, 12000, kWait, s);
++    EXPECT_FALSE(again.end);
++    EXPECT_TRUE(again.lines.empty());
++    EXPECT_EQ(s.lootSinceMs, 0u);
++    EXPECT_FALSE(Decide(true, true, 15199, kWait, s).end);
++    Step const done = Decide(true, true, 15200, kWait, s);
++    EXPECT_TRUE(done.end);
++    EXPECT_EQ(done.lines, Lines({Line::TestHoldDone}));
++}
++
++// r1 M5: a test run whose job stops monitoring mid-hold (a scenario's grace, `.dc test stop`, a GM logout) closes
++// its hold once, reason=stopped, then takes the old path as any other run; its loot hold, if any, goes on as it
++// always did.
++TEST(DcFinalHoldTest, AHoldWhoseMonitorStopsClosesOnceAsStopped)
++{
++    State s;
++    Decide(false, true, 10000, kWait, s);  // the hold begins
++    Step const stopped = Decide(false, false, 13000, kWait, s);
++    EXPECT_EQ(stopped.lines, Lines({Line::TestHoldStopped}));
++    EXPECT_EQ(stopped.testHeldMs, 3000u);
++    EXPECT_TRUE(stopped.end);  // nothing pending: the old path ends the run
++    EXPECT_EQ(s.clearedSinceMs, 0u);
++
++    State loot;
++    Decide(true, true, 20000, kWait, loot);  // both holds begin
++    Step const withLoot = Decide(true, false, 21000, kWait, loot);
++    EXPECT_EQ(withLoot.lines, Lines({Line::TestHoldStopped}));
++    EXPECT_FALSE(withLoot.end);
++    EXPECT_EQ(Decide(false, false, 22000, kWait, loot).lines, Lines({Line::LootDealt}));
++}
++
++// r1 M2: the job's latch on the hold's start, and the members' deaths since (hold_deaths, data for C5): a death before
++// the hold began is the clear's, never the hold's; every death after it counts, and the start never moves.
++TEST(DcFinalHoldTest, HoldDeathsCountFromTheHoldsStartOnly)
++{
++    DcFinalHold::HoldWatch w;
++    w.Step(false, 2);
++    EXPECT_FALSE(w.latched);
++    EXPECT_EQ(w.Deaths(2), 0u);
++    w.Step(true, 3);
++    EXPECT_TRUE(w.latched);
++    EXPECT_EQ(w.Deaths(3), 0u);
++    EXPECT_EQ(w.Deaths(5), 2u);
++    w.Step(true, 9);
++    EXPECT_EQ(w.Deaths(9), 6u);
++}
+diff --git a/t/TestTestRunVerdict.cpp b/t/TestTestRunVerdict.cpp
+index 65d1116..77cd4da 100644
+--- a/t/TestTestRunVerdict.cpp
++++ b/t/TestTestRunVerdict.cpp
+@@ -454,3 +454,62 @@ TEST(DcTestRunVerdictTest, LongEventWithSequenceBumpsNeverTripsNoProgress)
+         ASSERT_EQ(Classify(o, l), Verdict::Continue) << "t=" << t;
+     }
+ }
++
++// ---- dc 0020's held clear (The Stonecore's test runs, the PM's ruling on #737 r1 M2) ----
++
++// Once its final hold began, a test run is cleared: the death bailout's disable, whatever its reason, and every
++// watchdog the hold trips resolve to Success. A death there is data for C5, not a lost clear.
++TEST(DcTestRunVerdictTest, AHeldClearIsClearedWhateverItsHoldBrings)
++{
++    Observation disabled = Healthy();
++    disabled.heldClear = true;
++    disabled.disableFired = true;
++    disabled.disableAllCleared = false;
++    EXPECT_EQ(Classify(disabled, DefaultLimits()), Verdict::Success);
++    EXPECT_STREQ(DcTestRun::SuccessBy(disabled, Verdict::Success), "allCleared");
++
++    Observation wiped = Healthy();
++    wiped.heldClear = true;
++    wiped.partyWiped = true;
++    wiped.wipedForMs = DefaultLimits().wipeGraceMs;
++    EXPECT_EQ(Classify(wiped, DefaultLimits()), Verdict::Success);
++
++    Observation timers = Healthy();
++    timers.heldClear = true;
++    timers.paused = true;
++    timers.pausedForMs = DefaultLimits().pauseGraceMs;
++    timers.stalled = true;
++    timers.stalledForMs = DefaultLimits().stallGraceMs;
++    timers.sinceProgressMs = DefaultLimits().noProgressMs;
++    timers.elapsedMs = DefaultLimits().overallTimeoutMs;
++    EXPECT_EQ(Classify(timers, DefaultLimits()), Verdict::Success);
++}
++
++// The hold still runs its course, and an operator's stop is still an abort.
++TEST(DcTestRunVerdictTest, AHeldClearStillWaitsAndStillAborts)
++{
++    Observation held = Healthy();
++    held.heldClear = true;
++    EXPECT_EQ(Classify(held, DefaultLimits()), Verdict::Continue);
++    held.partyWiped = true;
++    held.wipedForMs = DefaultLimits().wipeGraceMs - 1;
++    EXPECT_EQ(Classify(held, DefaultLimits()), Verdict::Continue);
++
++    Observation aborted = Healthy();
++    aborted.heldClear = true;
++    aborted.abortRequested = true;
++    EXPECT_EQ(Classify(aborted, DefaultLimits()), Verdict::FailAborted);
++}
++
++// Without the hold nothing is bent: every other run's verdict is as before.
++TEST(DcTestRunVerdictTest, WithoutAHeldClearNothingIsBent)
++{
++    Observation disabled = Healthy();
++    disabled.disableFired = true;
++    EXPECT_EQ(Classify(disabled, DefaultLimits()), Verdict::FailDisabled);
++
++    Observation wiped = Healthy();
++    wiped.partyWiped = true;
++    wiped.wipedForMs = DefaultLimits().wipeGraceMs;
++    EXPECT_EQ(Classify(wiped, DefaultLimits()), Verdict::FailPartyWiped);
 +}
