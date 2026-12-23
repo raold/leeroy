@@ -195,7 +195,8 @@ def test_tuning_set_preview_refused_and_undo(rehearsal):
 class TuningReads:
     """The page's /api/tuning reads through a route. hold() arms the next read to reach the console at once, so its
     reply holds mind.db as it was then, and to be answered only on release, as a slow read on a busy runner is. It asks
-    for one through showTab, as opening a member does (every showTab runs the tab's show, which reads /api/tuning)."""
+    for one through showTab(view), as opening a member does (every showTab runs the tab's show, which reads
+    /api/tuning): "personas/101" opens Arkon's page; "personas" keeps the list, where the Tuning panels are."""
 
     def __init__(self, page):
         self.page, self.armed = page, False
@@ -214,11 +215,10 @@ class TuningReads:
         finally:
             await route.fulfill(response=response)  # a held read is always answered
 
-    async def hold(self, guid):
+    async def hold(self, view):
         self.armed = True
         for _ in range(5):  # asked again only when a read already out had not reached the route within 3 s
-            await self.page.evaluate(
-                "async (g) => (await import('/static/js/tabs.mjs')).showTab('personas/' + g)", guid)
+            await self.page.evaluate("async (v) => (await import('/static/js/tabs.mjs')).showTab(v)", view)
             try:
                 await asyncio.wait_for(self.fetched.wait(), 3)
                 return
@@ -249,7 +249,7 @@ def test_a_dial_set_while_an_older_tuning_read_is_out_draws_the_set_value(rehear
             await reads.start()
             try:
                 dial = await open_arkon_talkative(r)
-                await reads.hold(101)
+                await reads.hold("personas/101")
                 await dial.get_by_role("slider").fill("8")
                 await submit(r, dial.get_by_role("button", name="Set", exact=True), "/api/tune")
                 reads.release.set()
@@ -273,7 +273,7 @@ def test_a_redraw_of_the_dials_keeps_a_value_moved_and_not_yet_set(rehearsal):
                 dial = await open_arkon_talkative(r)
                 await dial.get_by_role("slider").fill("8")
                 row = await dial.element_handle()
-                await reads.hold(101)
+                await reads.hold("personas/101")
                 reads.release.set()
                 await r.page.wait_for_function("(row) => !row.isConnected", arg=row)  # the reply redrew the dials
                 await expect(dial.get_by_role("slider")).to_have_value("8")
@@ -306,7 +306,7 @@ def test_a_redraw_keeps_a_world_heat_value_moved_and_not_yet_set(rehearsal):
                 moved = str(stored - 1 if stored > lo else stored + 1)
                 await heat.fill(moved)
                 row = await heat.element_handle()
-                await reads.hold(101)
+                await reads.hold("personas")  # the Heat panel is on the list; a member's page hides it
                 reads.release.set()
                 await r.page.wait_for_function("(e) => !e.isConnected", arg=row)  # the reply redrew the panel
                 await expect(heat).to_have_value(moved)
