@@ -1634,7 +1634,13 @@ hook), Release Doubt's heal on the Sha, Nothingness's hits for Touch's holders, 
 second Bounds is read with the party the stimulus chose. `scroll-decay` waits in the suns' story, whose rooted suns
 burn only a foe on their threat list, beside the corpse so its cell keeps updating and the corpse decays.
 `tjs.stimulus_gates` judges the lines. C1's verdict is the AND of its registered clauses, and these stimuli report
-two of them. Reports go under `<data>/runs/*-tjs-stim-*/`.
+two of them. S4 times the Scroll's return and the foes' going from the wipe, each on its own clock (`scroll_back_ms`,
+`foes_gone_ms`), and reads the Scroll's returns again 6 s after the reset held; S2 needs the courtyard count kept at 9.
+Once S1 has read Liu back, a new attempt that cannot pull her or loses her writes its line with `phase2_again=0`, a
+fail. S3's Sha must die with his Bounds still on (`bounds_gone` otherwise), S7 (a) counts casts until the first
+Ultimate Power ends (`ultimate_held` past 120 s), and S6 refuses to start unless `DungeonAccessRequirements.PrintMode`
+is 1 (`print_mode_not_1`), the only mode that sends the level refusal as an area-trigger message. Cleanup resurrects
+and heals every member, so S5's dead bot does not stop S6. Reports go under `<data>/runs/*-tjs-stim-*/`.
 
 ## Playerbots integration tests
 

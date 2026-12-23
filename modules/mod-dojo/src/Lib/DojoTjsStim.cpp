@@ -32,11 +32,11 @@ uint32_t Ms(uint64_t ms)
     return static_cast<uint32_t>(std::min<uint64_t>(ms, std::numeric_limits<uint32_t>::max()));
 }
 
-// From `from` to the reading, or to now when it never came; none if the clock went back.
+// From `from` to the reading, or to now when it never came; past every bar if the clock went back (R4 reads long).
 uint32_t Read(uint64_t fromMs, std::optional<uint64_t> atMs, uint64_t nowMs)
 {
     uint64_t const end = atMs.value_or(nowMs);
-    return end < fromMs ? 0 : Ms(end - fromMs);
+    return end < fromMs ? std::numeric_limits<uint32_t>::max() : Ms(end - fromMs);
 }
 
 bool Over(uint64_t fromMs, uint64_t nowMs, uint64_t waitMs) { return nowMs >= fromMs && nowMs - fromMs >= waitMs; }

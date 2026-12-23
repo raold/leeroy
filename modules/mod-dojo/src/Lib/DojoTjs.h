@@ -57,7 +57,8 @@ struct LorewalkerWipe
     uint32_t scrollBackMs = 0;
     ScrollPath scrollPath = ScrollPath::None;
     uint32_t scrollBacks = 0;  // tjs_scroll_back lines seen after the wipe
-    uint32_t foesLeft = 0;
+    uint32_t foesLeft = 0;    // at the reading
+    uint32_t foesGoneMs = 0;  // from the wipe to the first sample with none left, read long
     uint32_t sunsNext = 0;
     uint32_t doneAtDeath = 0;
     bool nextDone = false;

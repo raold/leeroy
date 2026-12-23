@@ -344,8 +344,8 @@ class NativeStimulusTest(unittest.TestCase):
         reset = self.method("Reset")
         self.assertIn("foesGoneMs = elapsed;", reset)
         self.assertIn("wipe.foesGoneMs = S::ResetReadMs(wipedMs, foesGoneMs, elapsed);", reset)
-        self.assertIn("ScrollBacksHoldMs", reset)
-        self.assertLess(reset.index("ScrollBacksHoldMs"), reset.index("wipe.scrollBacks = "))
+        self.assertIn("ReturnsHoldMs", reset)
+        self.assertLess(reset.index("ReturnsHoldMs"), reset.index("wipe.scrollBacks = "))
 
     def test_s4_s_slow_case_needs_the_object_gone_before_the_wipe_and_never_loots(self):
         decay = self.method("Decay")

@@ -70,6 +70,7 @@
 #include "TemporarySummon.h"
 #include "TypeContainerVisitor.h"
 #include "UnitScript.h"
+#include "World.h"
 #include "WorldPacket.h"
 #include "WorldScript.h"
 #include "WorldSession.h"
@@ -119,7 +120,8 @@ constexpr uint32 ArmedMs = 1500;         // Lorewalker's wipe check runs each se
 constexpr uint32 BoundsWaitMs = 20000;   // the Sha's first Bounds of Reality 8-12 s after his pull
 constexpr uint32 SecondBoundsMs = 75000; // the second 60 s after the first, cast delays aside
 constexpr uint32 FigmentsReadMs = 1000;  // the second Bounds' figments, summoned with it
-constexpr uint32 UltimateHoldMs = 30000; // S7 (a): the casts counted while the first Ultimate Power holds, at most
+constexpr uint32 UltimateCapMs = 120000; // S7 (a): the first Ultimate Power read to its end, at most
+constexpr uint32 ReturnsHoldMs = 6000;    // S4: the returns read again once the reset held, past one 5 s respawn pass
 constexpr uint32 SwingMs = 1000;         // S7 (a) and strife6: one swing a second
 constexpr uint32 PartyMs = 30000;        // the four logged in, and later teleported
 constexpr uint32 HomeMs = 30000;         // the far teleport home
@@ -597,7 +599,7 @@ struct Trial
     T::LorewalkerWipe wipe;
     bool storyAgain = false, scrollKilled = false, lootAtDeath = false, scrollLooted = false;
     uint64 scrollDiedMs = 0, storyKilledMs = 0, lastSwingMs = 0, lastRiseMs = 0, pullMs = 0;
-    std::optional<uint64> armedMs, stack10Ms, castMs;
+    std::optional<uint64> armedMs, stack10Ms, castMs, foesGoneMs, settledMs;
     uint32 sunsKilled = 0, foeDeaths = 0, scrollBacksBefore = 0, maxStack = 0, casts = 0, intensityAfter = 0;
     ObjectGuid strifeGuid;
     // S5 and S7 (b)
@@ -672,6 +674,10 @@ struct Trial
             AreaTriggerTeleport const* out = sObjectMgr->GetAreaTriggerTeleport(S::ExitTrigger);
             if (!way || way->map != L::MapId || !out || out->target_mapId != niche->map)
                 return "trigger_missing";
+            // S6's level message goes out as an area-trigger message in print mode 1 only (PlayerStorage.cpp's
+            // dungeon access check); another mode would read the refusal as none.
+            if (sWorld->getIntConfig(CONFIG_DUNGEON_ACCESS_REQUIREMENTS_PRINT_MODE) != 1)
+                return "print_mode_not_1";
         }
         ObjectGuid const owner = sCharacterCache->GetCharacterGuidByName(FixtureName);
         if (!owner)
@@ -724,7 +730,7 @@ struct Trial
         wipe.lorewalkerCase = start.lorewalkerCase;
         storyAgain = scrollKilled = lootAtDeath = scrollLooted = false;
         scrollDiedMs = storyKilledMs = lastSwingMs = lastRiseMs = pullMs = 0;
-        armedMs.reset(); stack10Ms.reset(); castMs.reset();
+        armedMs.reset(); stack10Ms.reset(); castMs.reset(); foesGoneMs.reset(); settledMs.reset();
         sunsKilled = foeDeaths = scrollBacksBefore = maxStack = casts = intensityAfter = 0;
         strifeGuid.Clear();
         firstBoundsMs.reset(); secondBoundsMs.reset(); killedMs.reset(); healMs.reset(); figmentDeadMs.reset();
@@ -1041,16 +1047,30 @@ struct Trial
         Phase("liu_pull");
     }
 
+    // S1's Liu lost. Before the reading that is no data, a named failure; after it, it is the new attempt failing, so
+    // the wipe line goes out with phase2_again=0 and the code as a note (#706 review r1 I4).
+    void LiuLost(std::string_view why)
+    {
+        if (!wiped)
+        {
+            Fail(why);
+            return;
+        }
+        Note(std::string(why));
+        Line(T::FormatWipeStim(true, summonsLeft, S::LiuBackMs(wipedMs, backMs, elapsed), false));
+        Phase("cleanup");
+    }
+
     void LiuPull(Player* player, Map* map)
     {
         Creature* liu = ByGuid(map, L::DATA_LIU);
-        if (!liu || !liu->IsAlive()) { Fail("liu_missing"); return; }
+        if (!liu || !liu->IsAlive()) { LiuLost("liu_missing"); return; }
         if (First()) { Beside(player, liu); return; }
         player->SetFullHealth();
         if (!Pulled(player, liu, L::DATA_LIU))
         {
             if (phaseMs >= EngageWaitMs)
-                Fail("liu_no_pull");
+                LiuLost("liu_no_pull");
             return;
         }
         facts[wiped ? "pull_again_ms" : "pull_ms"] = phaseMs;
@@ -1160,7 +1180,7 @@ struct Trial
     void LiuPhase2(Player* player, Map* map)
     {
         Creature* liu = ByGuid(map, L::DATA_LIU);
-        if (!liu || !liu->IsAlive()) { Fail("liu_missing"); return; }
+        if (!liu || !liu->IsAlive()) { LiuLost("liu_missing"); return; }
         player->SetFullHealth();
         if (First())
         {
@@ -1788,9 +1808,14 @@ struct Trial
             Phase("cleanup");
             return;
         }
-        // The casts while the first one's aura holds; the swings go on over that time.
-        if (strife->HasAura(UltimatePower) && elapsed - *castMs < UltimateHoldMs)
+        // The casts while the first one's aura holds, to its end (#706 review r1 M7); the swings go on over that time.
+        // An aura still on at the cap is a reading cut short: no data.
+        if (strife->HasAura(UltimatePower))
+        {
+            if (elapsed - *castMs >= UltimateCapMs)
+                Fail("ultimate_held");
             return;
+        }
         Line(T::FormatS7aStim(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, castMs, elapsed), intensityAfter,
             casts));
         Phase("cleanup");
@@ -1824,9 +1849,10 @@ struct Trial
         Phase("reset");
     }
 
-    // S4's reading, up to 30 s after the wipe: the Scroll alive again, every foe, sun, trigger, Zao and Haunting Sha
-    // gone, and the Scroll's returns the instance logged since the wipe, with the last one's path. Then the fixture
-    // stands up for the same story again.
+    // S4's reading, up to 30 s after the wipe: the Scroll alive again and every foe, sun, trigger, Zao and Haunting Sha
+    // gone, each timed from the wipe on its own clock (#706 review r1 I1), and the Scroll's returns the instance logged
+    // since the wipe, with the last one's path, read once more ReturnsHoldMs after the reset held (M5), so a second
+    // return is seen. Then the fixture stands up for the same story again.
     void Reset(Player* player, Map* map)
     {
         InstanceScript* script = ScriptOf(map);
@@ -1839,11 +1865,16 @@ struct Trial
         for (uint32 entry : { uint32(L::NPC_ZAO_SUN), uint32(L::NPC_ZAO_SUN_TRIGGER), uint32(L::NPC_ZAO_SUNSEEKER),
                               uint32(L::NPC_STRIFE), uint32(L::NPC_PERIL), uint32(L::NPC_HAUNTING_SHA) })
             foes += Living(lorewalker, entry);
+        if (foes == 0 && !foesGoneMs)
+            foesGoneMs = elapsed;
         uint32 const backs = script->GetData(L::DATA_SCROLL_BACKS) - scrollBacksBefore;
-        bool const settled = backMs && foes == 0 && backs >= 1;
-        if (!settled && elapsed - wipedMs < S::ResetWaitMs)
+        if (backMs && foes == 0 && backs >= 1 && !settledMs)
+            settledMs = elapsed;
+        bool const held = settledMs && elapsed - *settledMs >= ReturnsHoldMs;
+        if (!held && elapsed - wipedMs < S::ResetWaitMs)
             return;
         wipe.scrollBackMs = S::ResetReadMs(wipedMs, backMs, elapsed);
+        wipe.foesGoneMs = S::ResetReadMs(wipedMs, foesGoneMs, elapsed);
         wipe.scrollBacks = backs;
         wipe.foesLeft = foes;
         switch (script->GetData(L::DATA_SCROLL_BACK_PATH))
@@ -1860,7 +1891,7 @@ struct Trial
         }
         player->SetFullHealth();
         storyAgain = true;
-        backMs.reset();
+        backMs.reset(); foesGoneMs.reset(); settledMs.reset();
         Phase("story");
     }
 
@@ -1932,6 +1963,8 @@ struct Trial
         if (!moment.bossInFight) { Fail(Dojo::Dungeon::KillFailure(moment)); return; }
         if (!clock.KillDue(elapsed))
             return;
+        // S3's Sha dies while his Bounds of Reality holds, the design's moment (#706 review r1 M6).
+        if (start.boss == Boss::Sha && !target->HasAura(BoundsOfReality)) { Fail("bounds_gone"); return; }
         Creature* caster = AuraCaster(map);
         std::vector<uint32> const& spells = P::PlayerAuras(BossIndex(start.boss));
         for (uint32 spell : spells)
@@ -2344,6 +2377,15 @@ struct Trial
                 GET_PLAYERBOT_AI(bot)->SetMaster(nullptr);
                 if (bot->GetGroup() && bot->GetGroup()->GetGUID() == partyGroup)
                     bot->GetGroup()->Disband();
+                // S5 kills one member and the fight may kill another; the next stimulus logs the same four in, and a
+                // dead one would be refused (#706 review r1 I3).
+                if (!bot->IsAlive())
+                {
+                    bot->ResurrectPlayer(1.0f);
+                    bot->SpawnCorpseBones();
+                }
+                bot->CombatStop(true);
+                bot->SetFullHealth();
                 if (bot->GetMapId() != 0 && !bot->IsBeingTeleported())
                     bot->TeleportTo(0, HomePoint.GetPositionX(), HomePoint.GetPositionY(), HomePoint.GetPositionZ(),
                         0.f);

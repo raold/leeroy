@@ -84,8 +84,9 @@ std::string FormatLorewalkerWipeStim(LorewalkerWipe const& w)
     std::string line = std::string("dojo_tjs_stim name=lorewalker-wipe case=") + LorewalkerCaseName(w.lorewalkerCase) +
                        " variant=" + (w.trial ? "trial" : "suns") + " scroll_back_ms=" + N(w.scrollBackMs) +
                        " scroll_path=" + ScrollPathName(w.scrollPath) + " scroll_backs=" + N(w.scrollBacks) +
-                       " foes_left=" + N(w.foesLeft) + " suns_next=" + N(w.sunsNext) +
-                       " done_at_death=" + N(w.doneAtDeath) + " next_done=" + Bit(w.nextDone);
+                       " foes_left=" + N(w.foesLeft) + " foes_gone_ms=" + N(w.foesGoneMs) +
+                       " suns_next=" + N(w.sunsNext) + " done_at_death=" + N(w.doneAtDeath) +
+                       " next_done=" + Bit(w.nextDone);
     if (w.lorewalkerCase == LorewalkerCase::ScrollDecay)
         line += " scroll_dead_s=" + N(w.scrollDeadS) + " scroll_looted=" + Bit(w.scrollLooted) +
                 " story_again=" + Bit(w.storyAgain);

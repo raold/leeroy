@@ -30,7 +30,8 @@ TJS_ENTRIES = frozenset((
 
 QUICK_KILL_MS = 5000  # G9: every kill within 5 s of the pull
 LIU_BACK_MS = 60000  # G8 S1
-RESET_MS = 10000  # G8 S4 and the Scroll's return
+RESET_MS = 10000  # G8 S4 (the Scroll back, and every foe gone, each on its own clock) and the Scroll's return
+KILLS_SAVED = 9  # G8 S2: the courtyard count restart-prep leaves, read at the restart's first sample
 SUN_TRIGGERS = 5  # G8 S4: the next suns pull's
 LIU_SUMMON_MS = 10000  # G8 S2 and C2
 ULTIMATE_MS = 3000  # G7 S7 (a)
@@ -43,7 +44,7 @@ SCROLL_DECAY_S = 310  # the Scroll's corpse lasts 5 min 10 s
 STIM_TAG = "dojo_tjs_stim"
 LOREWALKER = {"case": CASES, "variant": ("suns", "trial"), "scroll_back_ms": "count",
               "scroll_path": ("object", "spawn_id", "none"), "scroll_backs": "count", "foes_left": "count",
-              "suns_next": "count", "done_at_death": "count", "next_done": "flag"}
+              "foes_gone_ms": "count", "suns_next": "count", "done_at_death": "count", "next_done": "flag"}
 DECAY = {"scroll_dead_s": "count", "scroll_looted": "flag", "story_again": "flag"}
 S7_PARTS = {"a": {"stack10_ms": "count", "ultimate_ms": "count", "intensity_after": "count", "ultimate_casts": "count"},
             "b": {"release_heals": "count", "figment_dead_ms": "count"}}
@@ -110,13 +111,15 @@ def _s7(stimuli: dict) -> Gate:
 
 
 def _registered(rows: list[dict] | None, why: str):
-    """G8's S4: each registered case resets within 10 s (the Scroll back, every foe gone), the next pull reaches its
-    DONE, the next suns pull sees five sun triggers, and after one trial foe's death DONE comes only at the second."""
+    """G8's S4: each registered case resets within 10 s (the Scroll back, and every foe gone, each read from the wipe
+    on its own clock; none left at the reading), the next pull reaches its DONE, the next suns pull sees five sun
+    triggers, and after one trial foe's death DONE comes only at the second."""
     if rows is None:
         return None, why
 
     def ok(r):
-        return (r["scroll_back_ms"] <= RESET_MS and r["foes_left"] == 0 and r["next_done"] == 1
+        return (r["scroll_back_ms"] <= RESET_MS and r["foes_gone_ms"] <= RESET_MS and r["foes_left"] == 0
+                and r["next_done"] == 1
                 and (r["case"] != "suns2" or r["suns_next"] == SUN_TRIGGERS)
                 and (r["case"] != "peril-dead" or r["done_at_death"] == 2))
     mine = [r for r in rows if r["case"] in REGISTERED_CASES]
@@ -133,8 +136,8 @@ def _g8(stimuli: dict) -> Gate:
     wipes = _each(*_stim(stimuli, "wipe"),
                   lambda r: r["phase3"] == 1 and r["summons_left"] == 0 and r["liu_back_ms"] <= LIU_BACK_MS
                   and r["phase2_again"] == 1, "S1: every summon gone, Liu back in 60 s, phase 2 again")
-    restarts = _each(*_stim(stimuli, "restart"), lambda r: r["twin_open"] == 1 and r["liu_ms"] <= LIU_SUMMON_MS,
-                     "S2: the door open, Liu in 10 s")
+    restarts = _each(*_stim(stimuli, "restart"), lambda r: r["kills_saved"] == KILLS_SAVED and r["twin_open"] == 1
+                     and r["liu_ms"] <= LIU_SUMMON_MS, f"S2: {KILLS_SAVED} kills kept, the door open, Liu in 10 s")
     return g.gate("G8", [wipes, restarts, _registered(*_stim(stimuli, "lorewalker-wipe"))], fail_first=True)
 
 
