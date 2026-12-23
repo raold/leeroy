@@ -625,6 +625,51 @@ class CliTest(unittest.TestCase):
         with patch.object(tott_diag, "run", side_effect=LayoutError("no overlay")):
             self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tott-diag", "ghursha"]), 1)
 
+    def test_every_shape_the_readings_take_prints_and_exits_on_the_run(self):
+        """Each window reading classify can give, and each run-level result run writes, through main(): the printout
+        reads only keys every shape carries. Review r2's N2 gave a hold too short to sample no from_ms or to_ms."""
+        import contextlib
+        import io
+        from leeroy_dojo import __main__ as entry
+        from test_realm import Synthetic
+        synthetic = Synthetic()
+        self.addCleanup(synthetic.close)
+        layout_path = str(synthetic.write())
+        attack = [act(ROGUE, "tott attack forced target")]
+        windows = {
+            "H1": window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3)),
+            "R8 works": window(MAGE, [80.0, 60.0], attack, held=12000, at=49.0,
+                               damages=[damage(MAGE, ROGUE, "d", 10000)]),
+            "inconclusive: healer": window(MAGE, [80.0, 60.0], attack, held=12000, at=49.0,
+                                           damages=[damage(MAGE, HEALER, "h", 10000)]),
+            "unexplained": window(MAGE, [96.0, 90.0], attack),
+            "H4": window(MAGE, [96.0, 90.0], [], engaged=0),
+            "R8 refuses the target": window(MAGE, [96.0, 90.0], [], forced=False),
+            "inconclusive: party": window(MAGE, [96.0, 90.0], [], dead=(TANK,)),
+            "inconclusive: cut": window(MAGE, [96.0, 90.0], [], cut=1),
+            "inconclusive: died": window(MAGE, [96.0, 90.0], [], held=12000, at=0.0, alive=0),
+            "inconclusive: unsampled": sample(9800) + [release(MAGE, 150, 49.0)] + sample(10000),
+            "error: no release": window(MAGE, [96.0, 90.0], [], released=False),
+        }
+        shapes = {name: tott_diag.readings(ROSTER + lines, ends_for(lines)) for name, lines in windows.items()}
+        shapes["error: cross-check"] = tott_diag.readings(ROSTER + window(MAGE, [96.0, 90.0], []), [])
+        # run's own results when the instrument failed (tott_diag.run): no log, a bad line, no samples.
+        shapes["error: no log"] = dict(reading="error: no log", windows=[])
+        shapes["error: malformed"] = dict(reading="error: malformed", error="Malformed: x", windows=[])
+        shapes["error: no samples"] = dict(tott_diag.readings(ROSTER, []), reading="error: no samples")
+        for name, found in shapes.items():
+            with self.subTest(shape=name):
+                self.assertIn(name, [found["reading"]] + [w["reading"] for w in found["windows"]])
+                ok = not found["reading"].startswith("error")
+                report = {"ok": ok, "out": "x", "readings": found}
+                printed = io.StringIO()
+                with patch.object(tott_diag, "run", return_value=report), contextlib.redirect_stdout(printed):
+                    code = entry.main(["realm", "--layout", layout_path, "tott-diag", "ghursha"])
+                self.assertEqual(code, 0 if ok else 1)
+                self.assertIn(f"reading: {found['reading']}", printed.getvalue())
+                for w in found["windows"]:
+                    self.assertIn(f"enslaved {w['enslaved']}: {w['reading']}", printed.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
