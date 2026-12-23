@@ -1,31 +1,33 @@
-From b641bf2a3a37d46bd3ef6e451636e73def1cbb13 Mon Sep 17 00:00:00 2001
+From bc80690519a164c5d13516b0cb776ed017a34bff Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 19:30:41 -0500
+Date: Tue, 22 Dec 2026 19:26:37 -0500
 Subject: [PATCH] feat(Dungeon/TJS): Add a strategy for the Temple of the Jade
  Serpent
 
 Temple of the Jade Serpent (map 960) is ported from Mists of Pandaria; mod-leeroy scripts its encounters. The mop-tjs strategy, applied on map 960, teaches the bots the fights: they step out of Hydrolance volleys, Sha Residue pools, Jade Fire and Serpent Waves; climb to the walkway while Wise Mari carries Wash Away; take the targets each fight sets (Mari's waters, the suns, the trial foes, Yu'lon, the figments); and their healers dispel Touch of Nothingness. The pure rules live in TJSRules.h. Every check gates on the encounter's boss state before it looks at the world.
 
 A step out of a hazard is judged where the walk ends, after collision cuts it short. A bot that finds no such end clear of every hazard takes the one farthest from the nearest hazard's edge, if that beats where it stands, and logs it once per hazard.
+
+Hydrolance's pulse lands from Mari's combat reach out; the volley is the one the instance names, and it stays a hazard 750 ms after it was last seen coming, while its hits land. Sha Residue's keep-out counts the bot's size. The climb out of the pool goes to a dry spot in Mari's reach first, behind her, and keeps it while it stays clear; with no dry spot there is no hold, and on dry floor a stock reach move that would end in the pool is refused. Only droplets a water split into are targets, and Touch of Nothingness is dispelled within the dispel's own range, in sight.
 ---
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  src/Ai/Dungeon/MopDungeonActionContext.h      |  12 +
  src/Ai/Dungeon/MopDungeonTriggerContext.h     |  12 +
- src/Ai/Dungeon/TJS/TJSActionContext.h         |  31 ++
- src/Ai/Dungeon/TJS/TJSActions.cpp             |  95 ++++
- src/Ai/Dungeon/TJS/TJSActions.h               |  71 +++
- src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  69 +++
+ src/Ai/Dungeon/TJS/TJSActionContext.h         |  31 +
+ src/Ai/Dungeon/TJS/TJSActions.cpp             | 105 ++++
+ src/Ai/Dungeon/TJS/TJSActions.h               |  77 +++
+ src/Ai/Dungeon/TJS/TJSMultipliers.cpp         |  79 +++
  src/Ai/Dungeon/TJS/TJSMultipliers.h           |  29 +
- src/Ai/Dungeon/TJS/TJSRules.h                 | 387 ++++++++++++++
+ src/Ai/Dungeon/TJS/TJSRules.h                 | 428 ++++++++++++++
  src/Ai/Dungeon/TJS/TJSStrategy.cpp            |  50 ++
  src/Ai/Dungeon/TJS/TJSStrategy.h              |  23 +
- src/Ai/Dungeon/TJS/TJSTriggerContext.h        |  31 ++
- src/Ai/Dungeon/TJS/TJSTriggers.cpp            | 498 ++++++++++++++++++
- src/Ai/Dungeon/TJS/TJSTriggers.h              |  98 ++++
+ src/Ai/Dungeon/TJS/TJSTriggerContext.h        |  31 +
+ src/Ai/Dungeon/TJS/TJSTriggers.cpp            | 531 ++++++++++++++++++
+ src/Ai/Dungeon/TJS/TJSTriggers.h              | 102 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   2 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   2 +
  src/Bot/PlayerbotAI.cpp                       |   9 +-
- 17 files changed, 1419 insertions(+), 3 deletions(-)
+ 17 files changed, 1523 insertions(+), 3 deletions(-)
  create mode 100644 src/Ai/Dungeon/MopDungeonActionContext.h
  create mode 100644 src/Ai/Dungeon/MopDungeonTriggerContext.h
  create mode 100644 src/Ai/Dungeon/TJS/TJSActionContext.h
@@ -143,10 +145,10 @@ index 00000000..a42bb575
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.cpp b/src/Ai/Dungeon/TJS/TJSActions.cpp
 new file mode 100644
-index 00000000..3624a467
+index 00000000..7aa9f5f0
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.cpp
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,105 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -160,11 +162,14 @@ index 00000000..3624a467
 +#include "Log.h"
 +#include "Playerbots.h"
 +#include "TJSTriggers.h"
++#include "Timer.h"
 +
 +namespace
 +{
 +// A long life over many runs must not grow a bot's logged hazards without end.
 +std::size_t const LOGGED_HAZARDS_CAP = 256;
++// A climb out of the pool picks its spot afresh after a break this long.
++uint32 const SPOT_KEPT_MS = 2000;
 +}  // namespace
 +
 +bool TjsMovementAction::WalkEnd(Position const& to, TjsRules::Point& end)
@@ -226,8 +231,15 @@ index 00000000..3624a467
 +
 +bool TjsLeavePoolAction::Execute(Event /*event*/)
 +{
-+    Position to;
-+    return TjsWalkwaySpot(bot, to) && MovePathed(to);
++    // M8: Mari turns all through Wash Away, so the spot behind her moves every tick. The climb keeps the spot it picked
++    // while it stays clear; one broken off longer than SPOT_KEPT_MS picks afresh.
++    bool const kept =
++        _held && GetMSTimeDiffToNow(_climbed) <= SPOT_KEPT_MS &&
++        TjsClearOf(TjsLiveHazards(bot), {_spot.GetPositionX(), _spot.GetPositionY(), _spot.GetPositionZ()});
++    if (!kept)
++        _held = TjsWalkwaySpot(bot, _spot);
++    _climbed = getMSTime();
++    return _held && MovePathed(_spot);
 +}
 +
 +bool TjsAttackForcedTargetAction::Execute(Event /*event*/)
@@ -244,10 +256,10 @@ index 00000000..3624a467
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.h b/src/Ai/Dungeon/TJS/TJSActions.h
 new file mode 100644
-index 00000000..f8c49377
+index 00000000..b6888f2d
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSActions.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,77 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -300,6 +312,12 @@ index 00000000..f8c49377
 +public:
 +    TjsLeavePoolAction(PlayerbotAI* botAI) : TjsMovementAction(botAI, "tjs leave pool") {}
 +    bool Execute(Event event) override;
++
++private:
++    // The dry spot it walks to while it holds one, and when it last climbed toward it.
++    Position _spot;
++    bool _held = false;
++    uint32 _climbed = 0;
 +};
 +
 +// R1, R5, R6, R8 and R9
@@ -321,10 +339,10 @@ index 00000000..f8c49377
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.cpp b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
 new file mode 100644
-index 00000000..aaf8ae58
+index 00000000..9cdccba7
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,79 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -347,8 +365,10 @@ index 00000000..aaf8ae58
 +
 +namespace
 +{
-+// Red (review r1): the reach-end interface, unused.
-+[[maybe_unused]] bool ReachEnd(PlayerbotAI* botAI, Player* bot, Action* action, TjsRules::Point& end)
++// I3: where a stock move toward a target would end: a reach move stops at its range past both combat reaches
++// (MovementAction::ReachCombatTo), a charge (CastReachTargetSpellAction) at the target's edge. False for any other
++// move.
++bool ReachEnd(PlayerbotAI* botAI, Player* bot, Action* action, TjsRules::Point& end)
 +{
 +    std::string target = "current target";
 +    float range = 0.0f;
@@ -390,9 +410,17 @@ index 00000000..aaf8ae58
 +    if (dynamic_cast<TjsMovementAction*>(action) || dynamic_cast<AttackAction*>(action) ||
 +        dynamic_cast<AvoidAoeAction*>(action) || dynamic_cast<SummonAction*>(action) || bot->GetMapId() != TJS_MAP_ID)
 +        return 1.0f;
-+    if (TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsLeavesPool(bot) || TjsInJadeFire(bot))
++    if (TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsInJadeFire(bot))
 +        return 0.0f;
-+    return 1.0f;
++    // R4 holds only while a dry spot is found (I3): in the pool, every stock move; on dry floor, a reach move that
++    // would end in the pool.
++    if (!TjsWashAwayHolds(bot))
++        return 1.0f;
++    if (TjsLeavesPool(bot))
++        return 0.0f;
++    TjsRules::Point end{};
++    float ground = 0.0f;
++    return ReachEnd(botAI, bot, action, end) && TjsPoolUnder(bot, end.x, end.y, ground) ? 0.0f : 1.0f;
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.h b/src/Ai/Dungeon/TJS/TJSMultipliers.h
 new file mode 100644
@@ -431,10 +459,10 @@ index 00000000..c0a8d950
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSRules.h b/src/Ai/Dungeon/TJS/TJSRules.h
 new file mode 100644
-index 00000000..88c119f3
+index 00000000..a84d3ae4
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSRules.h
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,428 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -462,6 +490,7 @@ index 00000000..88c119f3
 +    TJS_BOSS_LOREWALKER = 1,
 +    TJS_BOSS_LIU = 2,
 +    TJS_BOSS_SHA = 3,
++    // mod-leeroy's DATA_HYDRO_PHASE: the volley under way, 1 Bottom, 2 Left, 3 Right; any other script answers 0.
 +    TJS_DATA_HYDRO_PHASE = 13,
 +
 +    NPC_WISE_MARI = 56448,
@@ -501,8 +530,10 @@ index 00000000..88c119f3
 +// Temple of the Jade Serpent's decisions that need no game objects, so a plain C++ test can check them.
 +namespace TjsRules
 +{
-+// A spell cast at a spot hits a target whose middle is within its radius, so a bot keeps this much more.
++// A spell a creature casts at a spot hits a target whose middle is within its radius, so a bot keeps this much more.
 +constexpr float KEEP_OUT_MARGIN = 1.0f;
++// A dynamic object's aura (Sha Residue) reaches a target whose edge is within its radius: the bot keeps its own size
++// and this much more (I2, as ToT's Margin).
 +constexpr float SIZE_MARGIN = 0.5f;
 +constexpr float HALF_TURN = 3.14159265f;
 +
@@ -510,9 +541,12 @@ index 00000000..88c119f3
 +constexpr float FACING_LEFT = 5.25f;
 +constexpr float FACING_RIGHT = 3.55f;
 +constexpr float FACING_BOTTOM = 1.23f;
-+// 106098 lasts 1.75 s and ticks every 250 ms; each tick casts 106104 2 yd farther along her facing, the first at her.
++// 106098 lasts 1.75 s and ticks every 250 ms; tick i casts 106104 at Mari's combat reach plus 2i yd along the volley's
++// facing, since the core's GetNearPoint2D adds the caster's reach (C1, review r1).
 +constexpr int PULSE_TICKS = 7;
 +constexpr float PULSE_STEP = 2.0f;
++// When 106098 drops, the side or bottom hits land 250 ms later, on Mari's next update: the volley's zones hold this
++// long after it was last seen coming (I1).
 +constexpr std::uint32_t VOLLEY_LINGER_MS = 750;
 +// The Bottom volley's triggers: those within this distance of Mari cast it.
 +constexpr float BOTTOM_TRIGGER_REACH = 50.0f;
@@ -524,6 +558,7 @@ index 00000000..88c119f3
 +constexpr float RESIDUE_FALLBACK = 5.0f;
 +// R4: the top of the wading pool (Finding 11). Wash Away spares a bot above it, on the walkway.
 +constexpr float WADING_HIGH = 174.45f;
++// R4: a dry spot in reach of Mari lies on a ring this far inside her melee reach, her combat reach and the bot's (I3).
 +constexpr float MELEE_RING_INSIDE = 1.0f;
 +// R6: a trial foe this many Intensity stacks up waits for the other.
 +constexpr std::uint32_t INTENSITY_HOLD = 8;
@@ -565,10 +600,13 @@ index 00000000..88c119f3
 +    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
 +}
 +
-+// A spell's radius from the core's spell data (0 when it has none) and the margin; without it, the radius in our data.
-+// Red (review r1): the interface only; every hazard keeps the yard.
-+inline float Margin(bool /*countsTargetSize*/, float /*targetSize*/) { return KEEP_OUT_MARGIN; }
++// The margin a bot keeps past a hazard's radius: for one that counts the target's size, that size and SIZE_MARGIN.
++inline float Margin(bool countsTargetSize, float targetSize)
++{
++    return countsTargetSize ? targetSize + SIZE_MARGIN : KEEP_OUT_MARGIN;
++}
 +
++// A spell's radius from the core's spell data (0 when it has none) and the margin; without it, the radius in our data.
 +inline float KeepOut(float spellRadius, float fallback, float margin = KEEP_OUT_MARGIN)
 +{
 +    return (spellRadius > 0.0f ? spellRadius : fallback) + margin;
@@ -599,15 +637,16 @@ index 00000000..88c119f3
 +    return d > HALF_TURN ? turn - d : d;
 +}
 +
-+// R1: Mari's phase 1 kill order, lowest first; -1 for a target the rule leaves alone.
-+inline int MariRank(std::uint32_t entry, std::uint32_t /*summonerEntry*/)
++// R1: Mari's phase 1 kill order, lowest first; -1 for a target the rule leaves alone. A droplet counts only as one of
++// her waters' splits: the room's own 56658 are trash (M1).
++inline int MariRank(std::uint32_t entry, std::uint32_t summonerEntry)
 +{
 +    switch (entry)
 +    {
 +        case NPC_CORRUPT_LIVING_WATER:
 +            return 0;
 +        case NPC_CORRUPT_DROPLET_SPLIT:
-+            return 1;
++            return summonerEntry == NPC_CORRUPT_LIVING_WATER ? 1 : -1;
 +        default:
 +            return -1;
 +    }
@@ -624,9 +663,27 @@ index 00000000..88c119f3
 +// A volley is coming while Mari casts its visual or carries its pulse.
 +inline bool VolleyComing(bool castingVisual, bool carriesPulse) { return castingVisual || carriesPulse; }
 +
-+// Red (review r1): the interfaces only; no volley lingers, and no phase names one.
-+inline bool VolleyLingers(std::uint32_t /*msSinceSeen*/) { return false; }
-+inline bool VolleyOfPhase(std::uint32_t /*phase*/, Volley& /*volley*/) { return false; }
++// I1: a volley last seen coming this long ago may still be landing.
++inline bool VolleyLingers(std::uint32_t msSinceSeen) { return msSinceSeen <= VOLLEY_LINGER_MS; }
++
++// M2: the volley mod-leeroy's DATA_HYDRO_PHASE names; false for any other value.
++inline bool VolleyOfPhase(std::uint32_t phase, Volley& volley)
++{
++    switch (phase)
++    {
++        case 1:
++            volley = Volley::Bottom;
++            return true;
++        case 2:
++            volley = Volley::Left;
++            return true;
++        case 3:
++            volley = Volley::Right;
++            return true;
++        default:
++            return false;
++    }
++}
 +
 +inline float FacingOf(Volley volley)
 +{
@@ -652,20 +709,21 @@ index 00000000..88c119f3
 +    return nearest;
 +}
 +
-+// The pulse's spots: every PULSE_STEP from Mari along `facing`, PULSE_TICKS of them, at her height.
-+inline std::vector<Point> PulseSpots(Point mari, float facing, float /*reach*/)
++// The pulse's spots: from Mari's combat reach out along `facing`, every PULSE_STEP, PULSE_TICKS of them, at her height.
++inline std::vector<Point> PulseSpots(Point mari, float facing, float reach)
 +{
 +    std::vector<Point> spots;
 +    for (int i = 0; i < PULSE_TICKS; ++i)
 +    {
-+        float const along = PULSE_STEP * static_cast<float>(i);
++        float const along = reach + PULSE_STEP * static_cast<float>(i);
 +        spots.push_back({mari.x + std::cos(facing) * along, mari.y + std::sin(facing) * along, mari.z});
 +    }
 +    return spots;
 +}
 +
 +// Where a volley lands: Left or Right, that side's five spots; Bottom, the triggers within BOTTOM_TRIGGER_REACH of
-+// Mari; and for every volley the pulse's spots along its facing. Each keep-out is its spell's radius plus the margin.
++// Mari; and for every volley the pulse's spots along its facing, from her combat reach `reach` out. Each keep-out is
++// its spell's radius plus the margin.
 +inline std::vector<Zone> VolleyZones(Volley volley, Point mari, float reach, std::vector<Point> const& bottomTriggers,
 +                                     float sideKeepOut, float bottomKeepOut, float pulseKeepOut)
 +{
@@ -689,9 +747,20 @@ index 00000000..88c119f3
 +// R4: while Mari carries Wash Away, a bot at or below the wading pool's top climbs to the walkway.
 +inline bool LeavesPool(bool washAway, float z) { return washAway && z <= WADING_HIGH; }
 +
-+// Red (review r1): the interfaces only.
-+inline float MeleeRingReach(float /*mariReach*/, float /*botReach*/) { return 0.0f; }
-+inline Point ReachEnd(Point bot, Point /*target*/, float /*range*/) { return bot; }
++// R4: the radius of the ring of dry spots in reach of Mari (I3).
++inline float MeleeRingReach(float mariReach, float botReach) { return mariReach + botReach - MELEE_RING_INSIDE; }
++
++// I3: where a stock move to `range` of a target ends: on the flat line from the target toward the bot, at that range;
++// where the bot stands when it is already in range.
++inline Point ReachEnd(Point bot, Point target, float range)
++{
++    float const dx = bot.x - target.x;
++    float const dy = bot.y - target.y;
++    float const flat = std::sqrt(dx * dx + dy * dy);
++    if (flat <= range)
++        return bot;
++    return {target.x + dx / flat * range, target.y + dy / flat * range, bot.z};
++}
 +
 +// R5: the suns' kill order, lowest first; -1 for a target the rule leaves alone. Ranged take the suns once they can
 +// be selected, melee the Haunting Shas, which ranged take too once no sun is up; then everyone takes Zao.
@@ -946,10 +1015,10 @@ index 00000000..ac00f122
 +#endif
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.cpp b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
 new file mode 100644
-index 00000000..d191b932
+index 00000000..8e22354e
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,531 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -984,7 +1053,6 @@ index 00000000..d191b932
 +{
 +float const HAZARD_SEARCH = 30.0f;  // the largest keep-out is 9 yd, and a step lands within 15 yd of the bot
 +float const TARGET_RANGE = 60.0f;
-+float const DISPEL_RANGE = 40.0f;
 +// A step out of a hazard: rings around the bot, nearest first, and bearings from the way away from the hazard.
 +constexpr std::array<float, 5> STEP_RINGS = {4.0f, 7.0f, 10.0f, 13.0f, 16.0f};
 +constexpr std::array<float, 8> STEP_TURNS = {0.0f,
@@ -995,15 +1063,21 @@ index 00000000..d191b932
 +                                             3 * TjsRules::HALF_TURN / 4,
 +                                             -3 * TjsRules::HALF_TURN / 4,
 +                                             TjsRules::HALF_TURN};
-+// The climb out of the pool: rings away from Mari, the floor read from above the walkway.
++// The climb out of the pool (I3): first a ring in reach of Mari, from behind her round to her front; then rings about
++// the bot, from the way away from her round to the way toward her. The floor is read from above the walkway.
++constexpr std::array<float, 12> RING_TURNS = {0.0f,
++                                              TjsRules::HALF_TURN / 6,
++                                              -TjsRules::HALF_TURN / 6,
++                                              TjsRules::HALF_TURN / 3,
++                                              -TjsRules::HALF_TURN / 3,
++                                              TjsRules::HALF_TURN / 2,
++                                              -TjsRules::HALF_TURN / 2,
++                                              2 * TjsRules::HALF_TURN / 3,
++                                              -2 * TjsRules::HALF_TURN / 3,
++                                              5 * TjsRules::HALF_TURN / 6,
++                                              -5 * TjsRules::HALF_TURN / 6,
++                                              TjsRules::HALF_TURN};
 +constexpr std::array<float, 5> WALKWAY_RINGS = {5.0f, 10.0f, 15.0f, 20.0f, 25.0f};
-+constexpr std::array<float, 7> WALKWAY_TURNS = {0.0f,
-+                                                TjsRules::HALF_TURN / 6,
-+                                                -TjsRules::HALF_TURN / 6,
-+                                                TjsRules::HALF_TURN / 3,
-+                                                -TjsRules::HALF_TURN / 3,
-+                                                TjsRules::HALF_TURN / 2,
-+                                                -TjsRules::HALF_TURN / 2};
 +float const FLOOR_PROBE = 5.0f;
 +
 +TjsRules::Point PointOf(WorldObject const* object)
@@ -1028,6 +1102,7 @@ index 00000000..d191b932
 +    return radius;
 +}
 +
++// The entry of the creature that summoned this one, 0 for a spawn or another summoner.
 +uint32 SummonerEntry(Creature* creature)
 +{
 +    TempSummon const* summon = creature->ToTempSummon();
@@ -1069,7 +1144,8 @@ index 00000000..d191b932
 +    return best;
 +}
 +
-+// Red (review r1): the volley memory's interface, unused.
++// I1: the volley each instance last saw coming, and when. The lock guards the map only: an instance's entry is read
++// and written from that map's own thread.
 +struct SeenVolley
 +{
 +    TjsRules::Volley volley = TjsRules::Volley::Left;
@@ -1079,6 +1155,8 @@ index 00000000..d191b932
 +std::mutex volleyMutex;
 +std::unordered_map<uint32, SeenVolley> seenVolleys;
 +
++// R2: the volley under way. mod-leeroy's DATA_HYDRO_PHASE names it (M2); without it, the facing nearest Mari's, since
++// she turns to it as she starts the volley.
 +TjsRules::Volley CurrentVolley(Player* bot, Creature* mari)
 +{
 +    TjsRules::Volley volley = TjsRules::Volley::Left;
@@ -1088,15 +1166,26 @@ index 00000000..d191b932
 +    return TjsRules::VolleyOf(mari->GetOrientation());
 +}
 +
-+// R2: the keep-outs of the volley Mari is warning of or landing, with their tags; none while she does neither.
++// R2: the keep-outs of the volley Mari is warning of or landing, with their tags, held VOLLEY_LINGER_MS after it was
++// last seen coming (I1); none otherwise.
 +void VolleyHazards(Player* bot, TjsHazards& hazards)
 +{
 +    Creature* mari = TjsBoss(bot, TJS_BOSS_MARI);
-+    if (!mari || !TjsRules::VolleyComing(mari->FindCurrentSpellBySpellId(SPELL_HYDROLANCE_VISUAL) != nullptr,
-+                                         mari->HasAura(SPELL_HYDROLANCE_PULSE)))
++    if (!mari)
 +        return;
-+    // She turns to the volley's facing as she starts it.
-+    TjsRules::Volley const volley = CurrentVolley(bot, mari);
++    bool const coming = TjsRules::VolleyComing(mari->FindCurrentSpellBySpellId(SPELL_HYDROLANCE_VISUAL) != nullptr,
++                                               mari->HasAura(SPELL_HYDROLANCE_PULSE));
++    SeenVolley* seen = nullptr;
++    {
++        std::lock_guard lock(volleyMutex);
++        seen = &seenVolleys[bot->GetInstanceId()];
++    }
++    // The instance moves on to the next volley as this one's hits land: the volley seen coming is the one landing.
++    if (coming)
++        *seen = {CurrentVolley(bot, mari), getMSTime(), true};
++    else if (!seen->ever || !TjsRules::VolleyLingers(GetMSTimeDiffToNow(seen->seen)))
++        return;
++    TjsRules::Volley const volley = seen->volley;
 +    TjsRules::Point const at = PointOf(mari);
 +    std::vector<TjsRules::Point> triggers;
 +    std::vector<uint32> triggerGuids;
@@ -1130,7 +1219,8 @@ index 00000000..d191b932
 +        hazards.zoneTags.push_back({SPELL_HYDROLANCE_PULSE_DAMAGE, 0});
 +}
 +
-+// R3: each Corrupt Living Water leaves a Sha Residue pool where it dies, a dynamic object of 106653.
++// R3: each Corrupt Living Water leaves a Sha Residue pool where it dies, a dynamic object of 106653. Its aura reaches
++// a target within its radius plus the target's size (I2).
 +void ResidueHazards(Player* bot, TjsHazards& hazards)
 +{
 +    if (!EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_MARI))
@@ -1199,7 +1289,7 @@ index 00000000..d191b932
 +    return TjsRules::Role::Dps;
 +}
 +
-+// R10: the bot's magic dispel, its name set; else 0.
++// R10: the bot's magic dispel (a priest's or a paladin's), its name set; else 0.
 +uint32 MagicDispel(PlayerbotAI* botAI, std::string& name)
 +{
 +    for (char const* dispel : {"dispel magic", "cleanse"})
@@ -1347,6 +1437,7 @@ index 00000000..d191b932
 +
 +bool TjsPoolUnder(Player* bot, float x, float y, float& ground)
 +{
++    // INVALID_HEIGHT, where no floor is found, is far below the walkway.
 +    ground = bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, TjsRules::WADING_HIGH + FLOOR_PROBE);
 +    return TjsRules::LeavesPool(true, ground);
 +}
@@ -1357,28 +1448,35 @@ index 00000000..d191b932
 +    if (!mari)
 +        return false;
 +    TjsHazards const hazards = TjsLiveHazards(bot);
++    auto const dryAndClear = [&](float x, float y)
++    {
++        float ground = 0.0f;
++        if (TjsPoolUnder(bot, x, y, ground) || !TjsClearOf(hazards, {x, y, ground}))
++            return false;
++        to.Relocate(x, y, ground);
++        return true;
++    };
++    // I3: in reach of her first, so a melee bot does not walk out of reach and back into the pool.
++    float const reach = TjsRules::MeleeRingReach(mari->GetCombatReach(), bot->GetCombatReach());
++    float const behind = mari->GetOrientation() + TjsRules::HALF_TURN;
++    for (float turn : RING_TURNS)
++        if (dryAndClear(mari->GetPositionX() + std::cos(behind + turn) * reach,
++                        mari->GetPositionY() + std::sin(behind + turn) * reach))
++            return true;
 +    float const away =
 +        std::atan2(bot->GetPositionY() - mari->GetPositionY(), bot->GetPositionX() - mari->GetPositionX());
 +    for (float ring : WALKWAY_RINGS)
-+        for (float turn : WALKWAY_TURNS)
-+        {
-+            float const x = bot->GetPositionX() + std::cos(away + turn) * ring;
-+            float const y = bot->GetPositionY() + std::sin(away + turn) * ring;
-+            // INVALID_HEIGHT, where no floor is found, is far below the walkway.
-+            float ground = 0.0f;
-+            if (TjsPoolUnder(bot, x, y, ground) || !TjsClearOf(hazards, {x, y, ground}))
-+                continue;
-+            to.Relocate(x, y, ground);
-+            return true;
-+        }
++        for (float turn : RING_TURNS)
++            if (dryAndClear(bot->GetPositionX() + std::cos(away + turn) * ring,
++                            bot->GetPositionY() + std::sin(away + turn) * ring))
++                return true;
 +    return false;
 +}
 +
-+// Red (review r1): the interface only; R4 holds under Wash Away, dry spot or none.
 +bool TjsWashAwayHolds(Player* bot)
 +{
-+    Creature* mari = TjsBoss(bot, TJS_BOSS_MARI);
-+    return bot->IsAlive() && TjsWashAwayUp(mari);
++    Position spot;
++    return bot->IsAlive() && TjsWashAwayUp(TjsBoss(bot, TJS_BOSS_MARI)) && TjsWalkwaySpot(bot, spot);
 +}
 +
 +Unit* TjsForcedTarget(Player* bot)
@@ -1420,11 +1518,15 @@ index 00000000..d191b932
 +    uint32 const dispel = healer ? MagicDispel(botAI, spell) : 0;
 +    if (!TjsRules::DispelsTouch(healer, dispel != 0))
 +        return nullptr;
++    // M6: within the dispel's own range, in sight.
++    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(dispel);
++    float const range = spellInfo ? spellInfo->GetMaxRange(true, bot) : 0.0f;
 +    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
 +    {
 +        Player* member = ref->GetSource();
 +        if (member && member->IsAlive() && member->HasAura(SPELL_TOUCH_OF_NOTHINGNESS) &&
-+            bot->IsWithinDistInMap(member, DISPEL_RANGE) && botAI->CanCastSpell(spell, member))
++            bot->IsWithinDistInMap(member, range) && bot->IsWithinLOSInMap(member) &&
++            botAI->CanCastSpell(spell, member))
 +            return member;
 +    }
 +    return nullptr;
@@ -1450,10 +1552,10 @@ index 00000000..d191b932
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.h b/src/Ai/Dungeon/TJS/TJSTriggers.h
 new file mode 100644
-index 00000000..095d9794
+index 00000000..774e4a14
 --- /dev/null
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,102 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1513,14 +1615,18 @@ index 00000000..095d9794
 +TjsHazardTag TjsTagOf(TjsHazards const& hazards, int hazard);
 +// One hazard's key, for logging it once: its tag, and for a fixed spot or a pool, where it lies.
 +uint64 TjsHazardKey(TjsHazards const& hazards, int hazard);
-+// R4: the nearest spot on the walkway, away from Mari, clear of every live hazard; false when there is none.
++// R4: whether the floor under (x, y) is the wading pool's; ground is set to that floor's height.
 +bool TjsPoolUnder(Player* bot, float x, float y, float& ground);
++// R4: a dry spot clear of every live hazard: first in reach of Mari, from behind her round to her front, else the
++// nearest about the bot; false when there is none.
 +bool TjsWalkwaySpot(Player* bot, Position& to);
++// R4 holds while Wash Away is on Mari and a dry spot is found; with none, nothing holds the bot in the pool (I3).
 +bool TjsWashAwayHolds(Player* bot);
 +// R1, R5, R6, R8 and R9: the target a rule gives the bot now, else null. Never for a healer, and only one the bot can
 +// see and attack.
 +Unit* TjsForcedTarget(Player* bot);
-+// R10: the member a healer takes Touch of Nothingness off, else null; spell is set to the dispel.
++// R10: the member a healer takes Touch of Nothingness off, within the dispel's range and in sight, else null; spell
++// is set to the dispel.
 +Player* TjsTouchToDispel(Player* bot, std::string& spell);
 +
 +class TjsHazardTrigger : public Trigger
