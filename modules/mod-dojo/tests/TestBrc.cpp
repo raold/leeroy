@@ -401,12 +401,14 @@ DOJO_TEST(BrcRunLosesAPullStillOpenWhenThePartyLeaves)
     run.Tick(Quiet(), 0, false, 0);
     run.Tick(With(Boss::Karsh, InProgress), 0, false, 5000);
     std::vector<std::string> const lines = run.Close(8000);
-    CHECK_EQ(lines.size(), std::size_t(2));
+    // Round 2: the open pull's own later-boss line comes with its fight line.
+    CHECK_EQ(lines.size(), std::size_t(3));
     std::map<std::string, std::string> const fight = Fields(lines.empty() ? std::string() : lines[0]);
     CHECK_EQ(fight.at("boss"), std::string("karsh"));
     CHECK_EQ(fight.at("result"), std::string("wipe"));
     CHECK_EQ(fight.at("ms"), std::string("3000"));
-    CHECK(lines.size() == 2 && lines[1].rfind("dojo_brc_mech ", 0) == 0);
+    CHECK(lines.size() == 3 && lines[1].rfind("dojo_brc_karsh ", 0) == 0);
+    CHECK(lines.size() == 3 && lines[2].rfind("dojo_brc_mech ", 0) == 0);
 }
 
 DOJO_TEST(BrcRunClosesOnce)
