@@ -10,6 +10,8 @@ A boss is corborus, slabhide, ozruk or azil, the instance's encounter numbers 0-
 
     sc_encounter boss=<boss> event=engage|wipe|done ms=<count> alive=<count> deaths=<count>
         engage opens a pull, wipe or done closes it, at most one done per boss (G4's lengths: an event, exact)
+    dojo_sc_open instance=<count>
+        one per run, at its first player in: it and the mech line bound the run's span
     dojo_sc_fight boss=<boss> pull=<count1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate>
         one per boss pull; a kill line for each boss with a done line and none for any other (G6)
     dojo_sc_intro intro=corborus|slabhide step=sent|moved|attackable ms=<count> progress=<count>
@@ -121,6 +123,8 @@ WELL_DAMAGE = 79249
 # G7's damage spells, Gravity Well's and Force Grip's damage (79358)
 HIT_SPELLS = frozenset((81828, 80800, 80807, 78807, 78903, 79014, WELL_DAMAGE, 79358))
 
+# The span's boundaries: sets.py pairs each span with its dc record by instance, which the judge never reads
+OPEN_TAG, OPEN = "dojo_sc_open", {"instance": "count"}
 ENCOUNTER = {"boss": "boss", "event": ("engage", "wipe", "done"), "ms": "count", "alive": "count", "deaths": "count"}
 FIGHT_TAG, FIGHT = "dojo_sc_fight", {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "count",
                                      "tank_loss_pct_s": "rate"}
