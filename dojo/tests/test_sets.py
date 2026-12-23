@@ -483,7 +483,7 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
         self.assertFalse(any("variant" in r for r in state["runs"]))
-        self.assertTrue(report["xp"].startswith("xp runs="))
+        self.assertEqual((self.judged[0]["stimuli"]["xp"], report["xp"]), (["xp runs=1 cap=90"], ""))
 
     def test_a_set_the_table_does_not_hold_is_refused(self):
         self.tjs()
