@@ -157,7 +157,8 @@ std::string ScFormat(nlohmann::json const& c)
         return FormatAzilWipeStim(w);
     }
     if (kind == "teleport")
-        return FormatTeleportStim(U(f, "members"), U(f, "in_room"), U(f, "last_ms"));
+        return FormatTeleportStim(U(f, "members"), U(f, "in_room"), U(f, "last_ms"), f.at("path_yd").get<float>(),
+                                  f.at("straight_yd").get<float>());
     if (kind == "step")
         return FormatStep(f.at("name").get<std::string>(), f.at("step").get<std::string>(), f.at("result") == "ok");
     return "";

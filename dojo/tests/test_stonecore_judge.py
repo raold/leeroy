@@ -59,7 +59,8 @@ def azil_wipe(**over):
 
 
 def teleport(**over):
-    return stim("teleport", **({"members": 4, "in_room": 4, "last_ms": 9000} | over))
+    return stim("teleport", **({"members": 4, "in_room": 4, "last_ms": 9000, "path_yd": "30.00",
+                                "straight_yd": "27.50"} | over))
 
 
 def clean():
@@ -272,6 +273,12 @@ class C2bTest(unittest.TestCase):
         self.assertEqual(self.c2b(softlock().replace(" in_box=1", "")), "no data")
         self.assertEqual(self.c2b(softlock(in_box=0), softlock(slab_moved_before=1)), "fail")
 
+    def test_the_in_box_floor_stays_whole(self):
+        """r2 (PM): out of 6070's box the intro never fired, so nothing was tested: every clause is unread, a failing
+        one included."""
+        self.assertEqual(self.c2b(softlock(in_box=0, slab_moved_before=1, progress_max=2, cleared=0, order_ok=0)),
+                         "no data")
+
 
 class C5bTest(unittest.TestCase):
     """S8: a forced wipe at Azil at least 20 s into her phase 2 (P9). Within 10 s no follower she summoned is alive,
@@ -296,12 +303,26 @@ class C5bTest(unittest.TestCase):
         self.assertEqual(self.c5b(azil_wipe(into_p2_ms=20000)), "pass")
         self.assertEqual(self.c5b(), "no data")
 
-    def test_a_wipe_with_none_of_her_followers_alive_tests_nothing(self):
-        """r1 I-5: the bar is her waves cleared; with no summoned follower alive on the wipe's tick it is no data."""
+    def test_a_wipe_with_none_of_her_followers_alive_tests_only_their_clause_nothing(self):
+        """r1 I-5: the followers clause's bar is her waves cleared; with no summoned follower alive on the wipe's tick
+        that clause is unread, and with no other wipe to read it C5b is no data."""
         self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=1)), "pass")
         self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0)), "no data")
         self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=0)), "no data")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=60000)), "no data")
         self.assertEqual(self.c5b(azil_wipe().replace(" followers_at_wipe=3", "")), "no data")
+
+    def test_azil_s_clauses_are_read_on_every_wipe_a_known_fail_beats_no_data(self):
+        """r2 (PM): the followers floor gates only the followers clause. Azil's return, her spot, attackable and the
+        kill are read on every S8 wipe 20 s or more into her phase 2, and a fail there is C5b's FAIL with no follower
+        alive; a wipe before 20 s is still not the registered stimulus for any clause."""
+        for bad in (dict(back_ms=40001), dict(back_dist="5.01"), dict(attackable=0), dict(killed=0)):
+            with self.subTest(**bad):
+                self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, **bad)), "fail")
+                self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, **bad), azil_wipe()), "fail")
+                self.assertEqual(self.c5b(azil_wipe(into_p2_ms=19999, followers_at_wipe=0, **bad)), "no data")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=60000), azil_wipe()), "pass")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0), azil_wipe(followers_gone_ms=11000)), "fail")
 
 
 class C7Test(unittest.TestCase):
@@ -381,8 +402,8 @@ WALLS = {5403003: 204381, 5403004: 204381}
 def door(guid, state, ms, pull=1, entry=None):
     """A wall's state change: pull is Slabhide's pull it came in (0 before her first engage), ms since its engage."""
     return f"dojo_sc_door entry={WALLS[guid] if entry is None else entry} guid={guid} pull={pull} state={state} ms={ms}"
-GOLDS = ("dojo_sc_gold entry=42808 summon=0 copper=12000 items=",
-         "dojo_sc_gold entry=42810 summon=0 copper=14000 items=33470")
+GOLDS = ("dojo_sc_gold entry=42808 summon=0 copper=5000 items=",
+         "dojo_sc_gold entry=42810 summon=0 copper=11000 items=33470")
 LOOT = {"corborus": (55792, 55793, 55794, 55796), "slabhide": (55797, 55798, 55799, 55801),
         "ozruk": (55802, 55803, 55804, 55811), "azil": (55812, 55813, 55815, 55817, 55818, 55819, 55820)}
 GOOD_LOOT = {"corborus": "55792", "slabhide": "55797", "ozruk": "55802", "azil": "55812,55819"}
@@ -971,7 +992,7 @@ def c8(**kw):
 
 class LootTest(unittest.TestCase):
     """C8, every kill in sets A and B: Corborus, Slabhide and Ozruk each exactly 1 item from their pre-registered list,
-    Azil exactly 2 from hers, each id installed; no dropped id ever; elite trash gold within 10,000-15,000 copper."""
+    Azil exactly 2 from hers, each id installed; no dropped id ever; elite trash gold within 1,673-11,712 copper."""
 
     def test_good_loot_passes(self):
         self.assertEqual(c8().verdict, "pass")
@@ -993,12 +1014,14 @@ class LootTest(unittest.TestCase):
             with self.subTest(dropped=dropped):
                 self.assertEqual(c8(a=set_a(replace={0: dict(loot={"slabhide": f"55797,{dropped}"})})).verdict,
                                  "fail")
-                golds = (f"dojo_sc_gold entry=42808 summon=0 copper=12000 items=33470,{dropped}",)
+                golds = (f"dojo_sc_gold entry=42808 summon=0 copper=5000 items=33470,{dropped}",)
                 self.assertEqual(c8(a=set_a(replace={0: dict(golds=golds)})).verdict, "fail")
 
     def test_elite_gold_within_its_band(self):
-        """Task 9 step 1: 9,999 fails."""
-        for copper, verdict in ((9999, "fail"), (10000, "pass"), (15000, "pass"), (15001, "fail")):
+        """The PM's correction of 2026-12-23, before data: the band is ToT's, which is BRC's 1,673-11,712 ("as in Forge
+        of Souls"), never the misquoted 10,000-15,000. Both edges pass, one copper outside either fails."""
+        for copper, verdict in ((1672, "fail"), (1673, "pass"), (11712, "pass"), (11713, "fail"), (9999, "pass"),
+                                (15000, "fail")):
             with self.subTest(copper=copper):
                 golds = (f"dojo_sc_gold entry=42808 summon=0 copper={copper} items=",)
                 self.assertEqual(c8(a=set_a(replace={0: dict(golds=golds)})).verdict, verdict)
@@ -1025,7 +1048,9 @@ class LootTest(unittest.TestCase):
     def test_summon_kills_are_out_of_the_gold_population_and_reported(self):
         """r1 I-6, the PM's ruling of 2026-12-23: C8's gold population is elites placed in creature rows, found before
         data. An elite summon (43014, 43159, 43743: rank 1, no gold by design, none placed in map 725) is marked
-        summon=1: never in or out of the band, its loot still read for dropped ids, its count reported."""
+        summon=1: never in or out of the band, its loot still read for dropped ids, its count reported. The staged rows'
+        other two rank-1, 0-gold entries never reach the population: 43357 (placed, but unselectable and a trigger) and
+        Millhouse 43391 (placed, damage clamped, despawns), neither killed with a loot recipient (r2 N-4)."""
         imp = "dojo_sc_gold entry=43014 summon=1 copper=0 items="
         gate = c8(a=set_a(replace={0: dict(golds=GOLDS + (imp,))}))
         self.assertEqual(gate.verdict, "pass")
@@ -1053,7 +1078,7 @@ class LootTest(unittest.TestCase):
         self.assertEqual(stonecore.LOOT, LOOT)
         self.assertEqual(stonecore.DROPS, drops)
         self.assertEqual(stonecore.DROPPED, (52325, 52506, 55822, 58256, 58268, 68197, 68198, 63043))
-        self.assertEqual(stonecore.GOLD_RANGE, (10000, 15000))
+        self.assertEqual(stonecore.GOLD_RANGE, (1673, 11712))
 
 
 class AzilTest(unittest.TestCase):

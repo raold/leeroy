@@ -57,8 +57,9 @@ inline constexpr uint64_t WellGapMs = 1500;
 // C5: summons_alive_5s is read at the first sample this long after its boss's done.
 inline constexpr uint64_t SummonsSampleMs = 5000;
 // N3: the dead band is read this long after each Ground Slam's end, a sample counting for each member in it the real
-// time since the sample before (from the slam's end at the earliest; r1 M-3). The observer samples at least SampleMs
-// apart, each on a whole world pass, its excess carried to the next.
+// time since the sample before (from the slam's end at the earliest; r1 M-3). The observer samples
+// on average every SampleMs, each on a whole world pass; after a stall, on consecutive passes until caught up (its
+// excess carried, r2 N-5).
 inline constexpr uint64_t DeadbandWindowMs = 5000;
 inline constexpr uint64_t SampleMs = 200;
 

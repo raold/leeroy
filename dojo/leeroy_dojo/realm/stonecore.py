@@ -104,7 +104,7 @@ LOOT = {"corborus": (55792, 55793, 55794, 55796), "slabhide": (55797, 55798, 557
         "ozruk": (55802, 55803, 55804, 55811), "azil": (55812, 55813, 55815, 55817, 55818, 55819, 55820)}
 DROPS = {"corborus": 1, "slabhide": 1, "ozruk": 1, "azil": 2}
 DROPPED = (52325, 52506, 55822, 58256, 58268, 68197, 68198, 63043)
-GOLD_RANGE = (10000, 15000)
+GOLD_RANGE = (1673, 11712)  # C8: ToT's trash gold, which is BRC's (the PM's correction of 2026-12-23, before data)
 
 # G9: StonecorePolicy::PlayerAuras(boss), and every creature the Stonecore's scripts name, Millhouse and the Gravity
 # Well among them (a caster of one of these is a Stonecore creature).
@@ -180,7 +180,7 @@ STIM = {
                  "order_ok": "flag"},
     "azil-wipe": {"into_p2_ms": "count", "followers_at_wipe": "count", "followers_gone_ms": "count", "back_ms": "count",
                   "back_dist": "rate", "attackable": "flag", "killed": "flag"},
-    "teleport": {"members": "count", "in_room": "count", "last_ms": "count"},
+    "teleport": {"members": "count", "in_room": "count", "last_ms": "count", "path_yd": "rate", "straight_yd": "rate"},
 }
 
 
@@ -313,16 +313,21 @@ def _c2b(stimuli: dict) -> Gate:
 
 def _c5b(stimuli: dict) -> Gate:
     """S8: within 10 s no follower she summoned alive; Azil back at her spot within 40 s, attackable, then a kill. A
-    wipe before 20 s into her phase 2, or one with none of her summoned followers alive on its tick (r1 I-5: the bar is
-    her waves cleared), is not the registered stimulus: it reads nothing."""
+    wipe before 20 s into her phase 2 is not the registered stimulus: it reads nothing. The followers clause reads only
+    wipes with one of her summoned followers alive on their tick (r1 I-5: its bar is her waves cleared); Azil's clauses
+    read every wipe, and a known fail beats no data (r2, the PM)."""
     rows, why = _stim(stimuli, "azil-wipe")
+    followers, followers_why = rows, why
     if rows is not None:
-        rows = [r for r in rows if r["into_p2_ms"] >= INTO_P2_MS and r["followers_at_wipe"] >= 1] or None
-        why = f"no S8 wipe {INTO_P2_MS // 1000} s or more into her phase 2 with a follower of hers alive"
-    ok, detail = _each(rows, why, lambda r: r["followers_gone_ms"] <= FOLLOWERS_GONE_MS and _back(r)
-                       and r["attackable"] == 1,
-                       "S8: her followers gone in 10 s, Azil back in 40 s at her spot, attackable, a kill")
-    return g.gate("C5b", [(ok, detail)])
+        rows = [r for r in rows if r["into_p2_ms"] >= INTO_P2_MS] or None
+        why = f"no S8 wipe {INTO_P2_MS // 1000} s or more into her phase 2"
+        followers = [r for r in rows or () if r["followers_at_wipe"] >= 1] or None
+        followers_why = f"{why} with a follower of hers alive"
+    azil = _each(rows, why, lambda r: _back(r) and r["attackable"] == 1,
+                 "S8: Azil back in 40 s at her spot, attackable, a kill")
+    gone = _each(followers, followers_why, lambda r: r["followers_gone_ms"] <= FOLLOWERS_GONE_MS,
+                 "her followers gone in 10 s")
+    return g.gate("C5b", [azil, gone], fail_first=True)
 
 
 def _c7(stimuli: dict) -> Gate:

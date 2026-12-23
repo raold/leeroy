@@ -177,9 +177,10 @@ std::string FormatAzilWipeStim(AzilWipeStim const& w)
            " killed=" + Bit(w.killed);
 }
 
-std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs)
+std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs, float pathYd, float straightYd)
 {
-    return "dojo_sc_stim name=teleport members=" + N(members) + " in_room=" + N(inRoom) + " last_ms=" + N(lastMs);
+    return "dojo_sc_stim name=teleport members=" + N(members) + " in_room=" + N(inRoom) + " last_ms=" + N(lastMs) +
+           " path_yd=" + Rate(pathYd) + " straight_yd=" + Rate(straightYd);
 }
 
 std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok)

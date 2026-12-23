@@ -1900,8 +1900,9 @@ triggers (6076, 6070) replayed as a client sends them, each boss reached by a ne
 pulled only once 2 s and 3 world ticks have passed (its first Update after its load or return runs its Reset). Every
 step writes a `dojo_sc_step` line, `timeout` when it gave up, and every give-up waits on time and ticks both.
 
-- S1 and S2: the fixture dies to the boss 5 s into the pull. For 60 s the stimulus reads the boss's return against its
-  respawn spot, the copies alive at each of its summons (an add-to-world hook, R10) and at each 1 s sample, and S2's
+- S1 and S2: the fixture dies to the boss 5 s into the pull (S2 once both her walls read shut, at most 6 s after her
+  engage, C3's bar: still open then is G8's FAIL). For 60 s the stimulus reads the boss's return against its respawn
+  spot, the copies alive at each of its summons (an add-to-world hook, R10) and at each 1 s sample, and S2's
   two walls; then it kills the boss. A boss that never came back writes its line with the whole watch.
 - S3: 2 s into the pull, the boss's player auras go on the fixture, then the blow; the auras he holds 1 s later.
 - S4: the restart reads the boss's distance from its respawn spot, whether it is attackable, rock door 207343 and, at
@@ -1910,8 +1911,11 @@ step writes a `dojo_sc_step` line, `timeout` when it gave up, and every give-up 
   up after the hold writes the line with `cleared=0`.
 - S8: Azil is held from her engage on; 20 s into her phase 2 (Earth Fury's shield) the fixture dies, and the stimulus
   reads her followers' going and her return before her kill.
-- S6: the fixture gets a socketed login's PlayerbotMgr, the three are grouped under him, and he takes teleporter 30002
-  as a client does. Each member counts once seen within 30 yd of its arrival. A fixture in the trigger's box that is
+- S6: the fixture gets a socketed login's PlayerbotMgr, the three are grouped under him, and they stand 30 yd of
+  navmesh path from him toward Millhouse's first spot (the way in; a real path only, never a straight-line fallback),
+  outside 30002's box, facing him (no such spot: `party_behind_unreachable`). He takes teleporter 30002 as a client does
+  and they must come along. The line records their start's `path_yd` and `straight_yd`. Each member counts once seen
+  within 30 yd of its arrival. A fixture in the trigger's box that is
   not moved within 5 s is the teleporter's fault, `teleport_not_taken` (its line, C7's FAIL); one that never reached
   the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
 
