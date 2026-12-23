@@ -13,7 +13,7 @@ import { SHAPES, bustText, canUndoLooks, shapeText, styleRows } from "./looksmod
 import { canUndoVoice, voiceRows } from "./voicemodel.mjs";
 import { historyEdits } from "./godmodemodel.mjs";
 import { forgetMemberShots, pollSelfies, setSelfieNames, showMemberPhoto } from "./selfies.mjs";
-import { S, movedStart, noteMoved, settleMoved } from "./state.mjs";
+import { S, anchorOf, moveKey, movedStart, noteMoved, settleMoved } from "./state.mjs";
 import { registerTab, setRoute, showTab } from "./tabs.mjs";
 import { CLASSES, bioText, leadText, moodText, moodTitle, photoKindText, romanceText, signed, tileState, when,
          whoText, youText, youTitle } from "./words.mjs";
@@ -530,11 +530,7 @@ function previewKey(scope, target, dial, value) { return [scope, target, dial, v
 // A preview shows under the control it was asked from (a dial's row, a nudge panel), and is drawn
 // there again after each redraw of the dials until it is closed or another one is asked for. Its
 // text lives in this page's memory only.
-var PREVIEW = null;  // { anchor: the control's data-preview-key, what, r: the mind's answer or null while asking }
-function anchorOf(args) {
-  return args.action === "nudge" ? "nudge|" + args.target_kind + ":" + args.target
-                                 : [args.scope, args.target, args.dial].join("|");
-}
+var PREVIEW = null;  // { anchor: the control's data-preview-key (anchorOf, state.mjs), what, r: the mind's answer or null }
 function previewBody(box, r) {
   if (r.ok !== true) { box.appendChild(el("p", "why bad", str(r.error) || "refused")); return; }
   arr(r.world).forEach(function (x) { box.appendChild(el("p", "pv", numberText(x))); });
@@ -612,7 +608,7 @@ function setValue(scope, target, dial, value, what) {
 // One dial: its name and what it moves, a slider, and Preview / Set / Clear
 function dialRow(box, o) {
   var row = el("div", "dial" + (o.off ? " off" : ""));
-  var key = row.dataset.previewKey = [o.scope, o.target, o.dial].join("|");
+  var key = row.dataset.previewKey = moveKey(o.scope, o.target, o.dial);
   var nm = el("div", "nm", o.label);
   if (o.sub) { nm.appendChild(el("small", "", o.sub)); }
   row.appendChild(nm);

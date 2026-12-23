@@ -16,8 +16,14 @@ export var S = {
   tab: "comms"
 };
 
-// A slider value moved and not yet set or cleared, by its control's key (scope|target|dial, the tune op's anchor: the
-// dials and the heat sliders). It stays through each redraw (a poll's reply, another change), so a reply landing
+// The one key of a control the tune op moves (a dial, a heat slider): its moved value, its Set and Clear, and the
+// anchor its preview is drawn under. Built only here, so the three can never drift apart.
+export function moveKey(scope, target, dial) { return [scope, target, dial].join("|"); }
+export function anchorOf(args) {
+  return args.action === "nudge" ? "nudge|" + args.target_kind + ":" + args.target
+                                 : moveKey(args.scope, args.target, args.dial);
+}
+// A slider value moved and not yet set or cleared, by its control's key (moveKey: the dials and the heat sliders). It stays through each redraw (a poll's reply, another change), so a reply landing
 // between the move and Set never puts the stored value back for Set to send. Memory only: a reload drops it.
 var MOVED = new BoundedMap(256);
 export function movedStart(key, stored) {
