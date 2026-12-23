@@ -1287,6 +1287,19 @@ class KillFieldsNaTest(unittest.TestCase):
         self.assertIn("run 1: dojo_tjs_mech: done_mask does not match the done lines", got["G10"].detail)
         self.assertTrue(self.parsed(**missed).mask_suspect)
 
+    def test_na_in_a_done_boss_s_field_is_malformed_with_the_fight_lines_unusable_too(self):
+        """#726 r1b-M1: the done check comes before the fight lines' skip, so C4 and C7, which do not need the fight
+        lines, never read a done boss's na: the Sha's done line and mask, no kill line for him, his fields na."""
+        log = [ln for ln in run_lines("suns", mech=na_of("sha")) if not ln.startswith("dojo_tjs_fight boss=sha ")]
+        p = self.parsed(log=log)
+        self.assertIn("fight", p.bad)
+        self.assertIn("sha's", p.bad["mech"])
+        self.assertIn("is na in a run that killed it", p.bad["mech"])
+        got = judged(a=set_a({3: {"log": log}}))
+        for name in ("C4", "C7"):
+            self.assertEqual(got[name].verdict, "no data", name)
+            self.assertIn("run 4", got[name].detail, name)
+
     def test_c5_names_a_pull_the_observer_never_saw_with_usable_fight_lines(self):
         """#726 r1 M3: the script saw the boss's last pull and the observer wrote no fight line for it: its kill fields
         are all na, the mech line is usable, and C5 names the run unread."""
