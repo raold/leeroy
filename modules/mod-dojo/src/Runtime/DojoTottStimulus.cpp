@@ -610,6 +610,7 @@ struct Trial
         else if (state == "kill") Kill(player, map);
         else if (state == "sample") Sample(player, map);
         else if (state == "defense") Defense(player, map);
+        else if (state == "defense_wait") DefenseTaken(map);
         else if (state == "sentries_kill") SentriesKill(player, map);
         else if (state == "corruptions") Corruptions(player, map);
         else if (state == "door") Door(player, map);
@@ -1174,7 +1175,9 @@ struct Trial
         Phase("cleanup");
     }
 
-    // S2's prep: Naz'jar dead (which frees the defense system), then the system used as a client uses it.
+    // S2's prep: Naz'jar dead (which frees the defense system), then the system opened as a client opens it: lock 81 makes
+    // the core drop a bare CMSG_GAMEOBJ_USE (CanBeUsedDirectlyBy), so the client casts the lock's open spell at it, and
+    // HandleCastSpellOpcode lets that exact spell through (GetSpellForLock). DojoTottStim.h's OpenLockCast.
     void Defense(Player* player, Map* map)
     {
         InstanceScript* script = ScriptOf(map);
@@ -1196,13 +1199,31 @@ struct Trial
         GameObject* panel = script->GetGameObject(L::DATA_THRONE_OF_THE_TIDES_DEFENSE_SYSTEM);
         if (!panel) { Fail("defense_missing"); return; }
         facts["progress_before_use"] = script->GetData(L::DATA_CURRENT_EVENT_PROGRESS);
-        WorldPacket use(CMSG_GAMEOBJ_USE, 8);
-        use << panel->GetGUID();
-        if (!Send(player, use, "gameobj_use_defense"))
+        SpellInfo const* open = panel->GetSpellForLock(player);
+        facts["open_spell"] = open ? open->Id : 0;
+        if (!open) { Fail("defense_open_spell_unknown"); return; }
+        std::vector<uint8_t> const body = S::OpenLockCast(1, open->Id, panel->GetGUID().GetRawValue());
+        WorldPacket cast(CMSG_CAST_SPELL, body.size());
+        cast.append(body.data(), body.size());
+        if (!Send(player, cast, "cast_open_defense"))
             return;
-        uint32 const after = script->GetData(L::DATA_CURRENT_EVENT_PROGRESS);
-        facts["progress_after_use"] = after;
-        if (after != uint32(L::Progress::DefenseSystem)) { Fail("defense_not_used"); return; }
+        Phase("defense_wait");
+    }
+
+    // The open spell may be queued behind another or land a tick later: the progress gets DefenseWaitMs to read it.
+    void DefenseTaken(Map* map)
+    {
+        static_assert(uint32(L::Progress::DefenseSystem) == Dojo::Tott::Id::DefenseSystemUsed,
+            "the observer's and the stimulus's defense progress are mod-leeroy's");
+        InstanceScript* script = ScriptOf(map);
+        if (!script) { Fail("tott_script_missing"); return; }
+        uint32 const progress = script->GetData(L::DATA_CURRENT_EVENT_PROGRESS);
+        S::DefenseWait const step = S::DefenseWaitState(progress, phaseMs);
+        if (step == S::DefenseWait::Wait)
+            return;
+        facts["progress_after_use"] = progress;
+        facts["defense_wait_ms"] = phaseMs;
+        if (step == S::DefenseWait::NotUsed) { Fail("defense_not_used"); return; }
         Phase("prep_done");
     }
 

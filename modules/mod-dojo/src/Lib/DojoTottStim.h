@@ -101,6 +101,22 @@ std::string_view WipeFailure(bool phase2Reached, bool wiped);
 // S2's case: the fixture inside Ulthok's summon trigger. Outside its box the handler drops the packet unread
 // (ulthok_trigger_not_entered: a setup fault, no reading).
 std::string_view UlthokTriggerFailure(bool inTrigger);
+// S2's prep opens the defense system as a 3.3.5 client does. Its template carries lock 81 (Quick Open), and the core's
+// use handler drops a bare CMSG_GAMEOBJ_USE on a locked object (CanBeUsedDirectlyBy), so a client casts the lock's open
+// spell at it. The runtime asks the object which (GameObject::GetSpellForLock: 6247 Opening) and replays this
+// CMSG_CAST_SPELL body: the cast count, the spell, no cast flags, the target mask and the object's packed guid.
+inline constexpr uint32_t TargetGameObject = 0x800;  // TARGET_FLAG_GAMEOBJECT
+std::vector<uint8_t> OpenLockCast(uint8_t castCount, uint32_t spell, uint64_t gameObjectGuid);
+// Then the event progress must read the system used (and Ulthok not yet summoned) within DefenseWaitMs of the cast,
+// which may be queued behind another or land a tick later; past it, the use did not take (defense_not_used).
+inline constexpr uint64_t DefenseWaitMs = 5000;
+enum class DefenseWait : uint8_t
+{
+    Wait,
+    Used,
+    NotUsed
+};
+DefenseWait DefenseWaitState(uint32_t progress, uint64_t sinceCastMs);
 
 // S6: where a member's teleport landed. The trigger's own target (within TargetYards), else within LeaderYards of the
 // leader (far-follow), else elsewhere. The target wins, so a leader still standing on it cannot make it a far-follow.

@@ -156,6 +156,32 @@ std::string_view UlthokTriggerFailure(bool inTrigger)
     return inTrigger ? std::string_view() : "ulthok_trigger_not_entered";
 }
 
+std::vector<uint8_t> OpenLockCast(uint8_t castCount, uint32_t spell, uint64_t gameObjectGuid)
+{
+    std::vector<uint8_t> body{ castCount };
+    for (int shift = 0; shift < 32; shift += 8)
+        body.push_back(uint8_t(spell >> shift));
+    body.push_back(0);  // cast flags
+    for (int shift = 0; shift < 32; shift += 8)
+        body.push_back(uint8_t(TargetGameObject >> shift));
+    std::size_t const mask = body.size();
+    body.push_back(0);
+    for (int i = 0; i < 8; ++i)
+        if (uint8_t const part = uint8_t(gameObjectGuid >> (8 * i)))
+        {
+            body[mask] = uint8_t(body[mask] | (1u << i));
+            body.push_back(part);
+        }
+    return body;
+}
+
+DefenseWait DefenseWaitState(uint32_t progress, uint64_t sinceCastMs)
+{
+    if (progress == Tott::Id::DefenseSystemUsed)
+        return DefenseWait::Used;
+    return sinceCastMs < DefenseWaitMs ? DefenseWait::Wait : DefenseWait::NotUsed;
+}
+
 char const* DestinationName(Destination to)
 {
     switch (to)
