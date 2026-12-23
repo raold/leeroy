@@ -1,10 +1,11 @@
-From a32282c670dceae716b007faa18ccb000d65b568 Mon Sep 17 00:00:00 2001
+From 0c7510e86d2dacb8a291f74b992efc75c88cdfeb Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 16:53:07 -0500
+Date: Wed, 23 Dec 2026 16:53:08 -0500
 Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
 
 ---
  mod-dungeon-clear.cmake                       |   2 +
+ .../DungeonClear/Action/DcEngageActions.cpp   |  18 +-
  .../Data/DcNeverTargetRegistry.cpp            |  31 ++
  .../DungeonClear/Data/DungeonBossInfo.h       |  12 +
  .../Data/DungeonEventRegistry.cpp             |   1 +
@@ -12,8 +13,8 @@ Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
  .../Events/TempleOfTheJadeSerpentEvents.cpp   | 165 ++++++
  .../Data/FightInPlaceRegistry.cpp             |  16 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
- .../Util/DungeonEventExecutor.cpp             |  93 +++-
- .../DungeonClear/Util/DungeonEventExecutor.h  |  92 ++++
+ .../Util/DungeonEventExecutor.cpp             | 140 ++++-
+ .../DungeonClear/Util/DungeonEventExecutor.h  |  99 ++++
  .../Value/NextDungeonBossValue.cpp            |  15 +
  .../DungeonClear/Value/NextDungeonBossValue.h |   6 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +
@@ -25,7 +26,7 @@ Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
  t/TestTempleOfTheJadeSerpentEvents.cpp        | 488 ++++++++++++++++++
  t/TestTestDungeonRegistry.cpp                 |  11 +-
  t/TestTestGearTiers.cpp                       |   3 +-
- 21 files changed, 1755 insertions(+), 14 deletions(-)
+ 22 files changed, 1802 insertions(+), 39 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpent.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpentEvents.cpp
@@ -43,6 +44,35 @@ index bca9ab3..58d7757 100644
              "${MOD_PATH}/t/TestTestRunRecord.cpp"
              "${MOD_PATH}/t/TestTestRunSelect.cpp"
              "${MOD_PATH}/t/TestWatchHop.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+index 3dcc018..55dd841 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+@@ -2730,14 +2730,16 @@ bool DcRunEventAction::Execute(Event /*event*/)
+         // need. Ordinary repeatable events keep the old own-the-tick behaviour.
+         bool const yieldTick = ev->stepsOwnMovement;
+ 
+-        prog.stepIndex = 0;
+-        prog.attempts = 0;
+-        prog.stepStartMs = getMSTime();
+-        // Re-base the forward-progress watchdog too: this is a genuine fresh
+-        // activation, so the previous pass's high-water mark must not make the
+-        // new one look wedged (Advance escalates to Failed off progressMs).
+-        prog.maxStepIndex = 0;
+-        prog.progressMs = prog.stepStartMs;
++        // Back to step 0 with the forward-progress watchdog re-based too: this is
++        // a genuine fresh activation, so the previous pass's high-water mark must
++        // not make the new one look wedged (Advance escalates to Failed off
++        // progressMs). The step-line state (announcedStep, endedAs) is kept ON
++        // PURPOSE: a driver's step is Done whenever it has nothing to steer, so a
++        // rewind that reset it would write a start and a done line every tick or
++        // two for a whole wave phase. The loop says done once; after a lapse a
++        // pass can say done with no start line before it
++        // (DungeonEventStepLines.ARepeatableDriverSaysDoneOnce).
++        prog.RewindToStart(getMSTime());
+ 
+         ClearStall(context);
+         SetPhase(context, "");
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
 index 1ff97ca..fd14927 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
@@ -533,10 +563,88 @@ index 250efab..0559ea0 100644
          }();
          return kPatches;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
-index 93df1ad..ffc15db 100644
+index 93df1ad..c4685cb 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
-@@ -1481,6 +1481,10 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+@@ -175,19 +175,6 @@ namespace
+     // Issue a one-shot move toward (x,y,z) if not already moving there. Short,
+     // intra-room hops — the surrounding objective travel got the party into the
+     // room; this just closes the last few yards to an interactable.
+-    // Rewind an event to step 0 because the encounter reset under it — the
+-    // boss-state gate's RestartOnBossState, and a hook returning
+-    // ObjectiveArriveResult::Restart. The forward-progress watchdog is re-based
+-    // with it, or the old high-water mark makes the new pass look wedged.
+-    void RewindToStart(DungeonEventProgress& prog, uint32 nowMs)
+-    {
+-        prog.stepIndex = 0;
+-        prog.attempts = 0;
+-        prog.stepStartMs = nowMs;
+-        prog.maxStepIndex = 0;
+-        prog.progressMs = nowMs;
+-    }
+-
+     void HopTo(Player* bot, float x, float y, float z)
+     {
+         if (bot->isMoving())
+@@ -585,6 +572,8 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+                                          EventStep const& step, DungeonEventProgress& prog,
+                                          uint32 nowMs)
+ {
++    // The cause of this tick's rewind or block, for the step's end line.
++    prog.lastCause = EventStepCause::None;
+     if (!bot)
+         return StepResult::Blocked;
+ 
+@@ -613,7 +602,8 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+                                  bot->GetName(), step.bossStateId, state, prog.stepIndex);
+                         // The same rewind DcRunEventAction does for a repeatable
+                         // event, forward-progress watchdog included.
+-                        RewindToStart(prog, nowMs);
++                        prog.lastCause = EventStepCause::BossGate;
++                        prog.RewindToStart(nowMs);
+                         return StepResult::Running;
+                     case BossStateGateVerdict::Hold:
+                         break;
+@@ -649,7 +639,8 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+                              "[DC:{}] event garrison hook {} reports the encounter reset — "
+                              "rewinding the event to step 0 (was step {})",
+                              bot->GetName(), step.hookId, prog.stepIndex);
+-                    RewindToStart(prog, nowMs);
++                    prog.lastCause = EventStepCause::GarrisonRestart;
++                    prog.RewindToStart(nowMs);
+                     return StepResult::Running;
+                 }
+             }
+@@ -957,13 +948,18 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+             {
+                 case ObjectiveArriveResult::Done:    return StepResult::Done;
+                 case ObjectiveArriveResult::Running: return StepResult::Running;
+-                case ObjectiveArriveResult::Blocked: return StepResult::Blocked;
++                case ObjectiveArriveResult::Blocked:
++                    // Run logs an unregistered id itself; the end line names which.
++                    prog.lastCause = ObjectiveHookRegistry::Has(step.hookId) ? EventStepCause::Hook
++                                                                             : EventStepCause::UnregisteredHook;
++                    return StepResult::Blocked;
+                 case ObjectiveArriveResult::Restart:
+                     LOG_INFO("playerbots.dungeonclear",
+                              "[DC:{}] event hook {} asks for a restart — rewinding the "
+                              "event to step 0 (was step {})",
+                              bot->GetName(), step.hookId, prog.stepIndex);
+-                    RewindToStart(prog, nowMs);
++                    prog.lastCause = EventStepCause::HookRestart;
++                    prog.RewindToStart(nowMs);
+                     return StepResult::Running;
+             }
+             return StepResult::Done;
+@@ -1461,6 +1457,7 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+             LOG_WARN("playerbots.dungeonclear",
+                      "[dungeon-clear] {} event-step kind {} not yet implemented",
+                      bot->GetName(), static_cast<uint32>(step.kind));
++            prog.lastCause = EventStepCause::UnimplementedKind;
+             return StepResult::Blocked;
+     }
+ }
+@@ -1481,6 +1478,10 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
      // step is never escalated to Failed here regardless of elapsed time.
      bool const watchdogOwned = step.kind == EventStepKind::EscortCreature;
  
@@ -547,7 +655,7 @@ index 93df1ad..ffc15db 100644
      // Forward-progress backstop, checked BEFORE the result dispatch because the
      // wedge it catches never reports Running: a stale-gap rewind loop re-runs an
      // already-satisfied leading MoveTo, which reports Done every tick, so both the
-@@ -1490,14 +1494,20 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+@@ -1490,14 +1491,20 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
      // going nowhere no matter what the individual steps keep claiming.
      if (!watchdogOwned && timeout > 0 &&
          static_cast<uint32>(nowMs - prog.progressMs) >= timeout * DC_EVENT_NO_PROGRESS_FACTOR)
@@ -568,7 +676,7 @@ index 93df1ad..ffc15db 100644
          else
              return EventDriveOutcome::Running;
      }
-@@ -1523,9 +1533,59 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+@@ -1523,9 +1530,75 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
  
      // Failed (or timed out): required events stall for the human; optional ones
      // skip the rest of the event and let the clear advance.
@@ -603,14 +711,30 @@ index 93df1ad..ffc15db 100644
 +    }
 +}
 +
-+char const* DungeonEventExecutor::CauseName(EventStepCause)
++char const* DungeonEventExecutor::CauseName(EventStepCause cause)
 +{
-+    return "";
++    switch (cause)
++    {
++        case EventStepCause::BossGate:          return "boss_gate";
++        case EventStepCause::HookRestart:       return "hook_restart";
++        case EventStepCause::GarrisonRestart:   return "garrison_restart";
++        case EventStepCause::Hook:              return "hook";
++        case EventStepCause::UnregisteredHook:  return "unregistered_hook";
++        case EventStepCause::UnimplementedKind: return "unimplemented_kind";
++        case EventStepCause::None:
++        default:                                return "-";
++    }
 +}
 +
-+char const* DungeonEventExecutor::WhyName(EventStepEnd, EventStepFail, EventStepCause)
++char const* DungeonEventExecutor::WhyName(EventStepEnd end, EventStepFail fail, EventStepCause cause)
 +{
-+    return "";
++    switch (end)
++    {
++        case EventStepEnd::Failed:  return FailName(fail);
++        case EventStepEnd::Rewound:
++        case EventStepEnd::Blocked: return CauseName(cause);
++        default:                    return "-";
++    }
 +}
 +
 +char const* DungeonEventExecutor::FailName(EventStepFail why)
@@ -628,7 +752,7 @@ index 93df1ad..ffc15db 100644
  EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* context,
                                                DungeonEvent const& ev, DungeonEventProgress& prog)
  {
-@@ -1580,6 +1640,9 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+@@ -1580,6 +1653,9 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
          // and charging those minutes would fail it the instant combat ended.
          prog.stepStartMs = now;
          prog.progressMs = now;
@@ -638,7 +762,7 @@ index 93df1ad..ffc15db 100644
  
          // Only a non-persistent event rewinds. A persistent one keeps its step
          // index across the gap: rewinding a long multi-combat anchored event
-@@ -1613,11 +1676,25 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+@@ -1613,11 +1689,25 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
      }
  
      EventStep const& active = ev.steps[prog.stepIndex];
@@ -666,7 +790,7 @@ index 93df1ad..ffc15db 100644
      if (bot)
      {
          // Throttle: log only on a transition (step or result change), or every
-@@ -1695,7 +1772,17 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+@@ -1695,7 +1785,17 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
          }
      }
  
@@ -679,14 +803,14 @@ index 93df1ad..ffc15db 100644
 +                 "ms={} timeout_ms={}",
 +                 bot->GetName(), bot->GetMapId(), instanceId, ev.id, ranStep,
 +                 static_cast<uint32>(ev.steps.size()), static_cast<uint32>(active.kind), EndName(end),
-+                 FailName(end == EventStepEnd::Failed ? prog.lastFail : EventStepFail::None),
++                 WhyName(end, prog.lastFail, prog.lastCause),
 +                 static_cast<uint32>(now - ranSinceMs), stepTimeoutMs);
 +    return outcome;
  }
  
  DungeonEvent const* DungeonEventExecutor::FindDueConditionalEvent(Player* bot,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
-index adeda67..381d441 100644
+index adeda67..20e418b 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
 @@ -34,6 +34,40 @@ enum class EventDriveOutcome : uint8
@@ -730,7 +854,7 @@ index adeda67..381d441 100644
  // Per-run progress through one event, owned by a DungeonClear value (leader-
  // keyed). Self-healing: when a different event starts (eventId mismatch) Drive
  // resets it, so a stale value from a prior run is harmless.
-@@ -95,6 +129,44 @@ struct DungeonEventProgress
+@@ -95,6 +129,49 @@ struct DungeonEventProgress
      int32  lastLoggedResult{-1};
      uint32 lastLogMs{0};
  
@@ -768,14 +892,19 @@ index adeda67..381d441 100644
 +    // watchdog re-based (the old high-water mark would make the new pass look
 +    // wedged): an encounter reset under the event, and a repeatable event's next
 +    // pass (DcRunEventAction). The step-line state is kept.
-+    void RewindToStart(uint32)
++    void RewindToStart(uint32 now)
 +    {
++        stepIndex = 0;
++        attempts = 0;
++        stepStartMs = now;
++        maxStepIndex = 0;
++        progressMs = now;
 +    }
 +
      // Re-base every per-activation clock for a NEW event id, leaving only the
      // fields that outlive an event (instanceId, lastDriveMs, the log throttle).
      //
-@@ -118,6 +190,11 @@ struct DungeonEventProgress
+@@ -118,6 +195,12 @@ struct DungeonEventProgress
          progressMs = now;
          escortProgressMs = 0;
          escortCombatWedgeMs = 0;
@@ -784,20 +913,22 @@ index adeda67..381d441 100644
 +        announcedStep = -1;
 +        endedAs = EventStepEnd::None;
 +        lastFail = EventStepFail::None;
++        lastCause = EventStepCause::None;
      }
  
      void Reset()
-@@ -136,6 +213,9 @@ struct DungeonEventProgress
+@@ -136,6 +219,10 @@ struct DungeonEventProgress
          lastLoggedStep = -1;
          lastLoggedResult = -1;
          lastLogMs = 0;
 +        announcedStep = -1;
 +        endedAs = EventStepEnd::None;
 +        lastFail = EventStepFail::None;
++        lastCause = EventStepCause::None;
      }
  };
  
-@@ -155,6 +235,18 @@ public:
+@@ -155,6 +242,18 @@ public:
      static EventDriveOutcome Drive(Player* bot, AiObjectContext* context,
                                     DungeonEvent const& ev, DungeonEventProgress& prog);
  
