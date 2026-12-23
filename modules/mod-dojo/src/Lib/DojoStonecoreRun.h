@@ -220,6 +220,32 @@ public:
     std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
                                    uint64_t nowMs);
     bool Closed() const;
+
+private:
+    // A pull's kill-field counts, by MechId, afresh at each engage.
+    struct PullCounts
+    {
+        std::array<uint32_t, std::size_t(MechId::Count)> n{};
+        double deadbandS = 0.0;
+        WellStreak wells;
+    };
+    uint64_t Since(uint64_t nowMs) const;
+    std::vector<std::string> Apply(std::array<uint8_t, BossCount> const& states, uint64_t ms);
+    std::optional<std::string> End(Boss boss, bool kill, uint64_t ms);
+
+    uint32_t instance;
+    uint64_t openMs;
+    bool closed = false;
+    Dungeon::BossWatch<Boss, BossCount> watch;
+    Dungeon::Pulls<Boss, BossCount> pulls;
+    std::array<bool, BossCount> open{};
+    std::array<PullCounts, BossCount> counts{};
+    std::array<std::optional<PullCounts>, BossCount> kills{};  // each kill pull's, as it ended
+    IntroWatch intro;
+    GoneWatch gone;
+    WallWatch walls;
+    FollowerPack pack;
+    ReentryWatch reentry;
 };
 }  // namespace Dojo::Stonecore
 

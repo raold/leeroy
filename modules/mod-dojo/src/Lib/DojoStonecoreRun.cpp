@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace Dojo::Stonecore
 {
@@ -252,27 +253,192 @@ std::vector<Reentry> ReentryWatch::Sample(std::vector<MemberSample> const& membe
     return out;
 }
 
-Run::Run(uint32_t, uint64_t) { }
-uint32_t Run::Instance() const { return 0; }
-std::string Run::Opened() const { return {}; }
-std::vector<std::string> Run::BossStates(std::array<uint8_t, BossCount> const&, uint64_t) { return {}; }
-void Run::TankLoss(uint32_t, uint32_t) { }
-std::string Run::IntroSent(Intro, uint32_t, uint64_t) { return {}; }
-std::vector<std::string> Run::Progress(uint32_t, uint64_t) { return {}; }
-std::optional<std::string> Run::Attackable(Intro, uint32_t, uint64_t) { return std::nullopt; }
-std::optional<std::string> Run::Removed(uint32_t, uint32_t, uint64_t) { return std::nullopt; }
-std::optional<std::string> Run::WallChanged(uint32_t, uint32_t, bool, uint64_t) { return std::nullopt; }
-void Run::FollowerEngaged(uint64_t, uint64_t) { }
-void Run::FollowerDied(uint64_t, uint64_t) { }
-void Run::MemberDown(uint64_t, uint64_t) { }
-void Run::MemberUp(uint64_t) { }
-std::vector<std::string> Run::Sample(std::set<uint32_t> const&, std::vector<MemberSample> const&, uint64_t)
+namespace
 {
-    return {};
-}
-std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const&, std::set<uint32_t> const&, uint64_t)
+MechId ReentriesOf(Boss boss)
 {
-    return {};
+    switch (boss)
+    {
+        case Boss::Corborus:
+            return MechId::ReentriesCorborus;
+        case Boss::Slabhide:
+            return MechId::ReentriesSlabhide;
+        case Boss::Ozruk:
+            return MechId::ReentriesOzruk;
+        case Boss::Azil:
+            return MechId::ReentriesAzil;
+    }
+    return MechId::ReentriesAzil;
 }
-bool Run::Closed() const { return false; }
+}  // namespace
+
+Run::Run(uint32_t instance, uint64_t openMs) : instance(instance), openMs(openMs) { }
+
+uint32_t Run::Instance() const { return instance; }
+
+std::string Run::Opened() const { return FormatOpen(instance); }
+
+uint64_t Run::Since(uint64_t nowMs) const { return nowMs > openMs ? nowMs - openMs : 0; }
+
+std::optional<std::string> Run::End(Boss boss, bool kill, uint64_t ms)
+{
+    std::size_t const i = static_cast<std::size_t>(boss);
+    std::optional<FightLine> const line = pulls.End(boss, kill, ms);
+    open[i] = false;
+    if (boss == Boss::Slabhide)
+        walls.Ended(kill, ms);
+    if (!line)
+        return std::nullopt;
+    if (kill)
+        kills[i] = counts[i];
+    return FormatFight(*line);
+}
+
+std::vector<std::string> Run::Apply(std::array<uint8_t, BossCount> const& states, uint64_t ms)
+{
+    std::vector<std::string> lines;
+    for (auto const& [boss, event] : watch.Observe(states))
+    {
+        std::size_t const i = static_cast<std::size_t>(boss);
+        if (event == Dungeon::BossEvent::Engage)
+        {
+            if (!pulls.Engage(boss, ms))
+                continue;
+            open[i] = true;
+            counts[i] = PullCounts{};
+            if (boss == Boss::Slabhide)
+                walls.Engage(ms);
+        }
+        else if (std::optional<std::string> line = End(boss, event == Dungeon::BossEvent::Kill, ms))
+            lines.push_back(std::move(*line));
+    }
+    return lines;
+}
+
+std::vector<std::string> Run::BossStates(std::array<uint8_t, BossCount> const& states, uint64_t nowMs)
+{
+    if (closed)
+        return {};
+    return Apply(states, Since(nowMs));
+}
+
+void Run::TankLoss(uint32_t damage, uint32_t maxHealth)
+{
+    for (std::size_t i = 0; i < BossCount; ++i)
+        pulls.TankLoss(static_cast<Boss>(i), damage, maxHealth);
+}
+
+std::string Run::IntroSent(Intro which, uint32_t progress, uint64_t nowMs)
+{
+    return intro.Sent(which, progress, Since(nowMs));
+}
+
+std::vector<std::string> Run::Progress(uint32_t value, uint64_t nowMs)
+{
+    std::vector<std::string> lines;
+    uint64_t const ms = Since(nowMs);
+    std::optional<std::string> moved = intro.Progress(value, ms);
+    if (!moved)
+        return lines;
+    lines.push_back(std::move(*moved));
+    if (value == 1)  // Corborus's: the gone lines that waited for it
+        for (std::string& line : gone.Moved(ms))
+            lines.push_back(std::move(line));
+    return lines;
+}
+
+std::optional<std::string> Run::Attackable(Intro which, uint32_t progress, uint64_t nowMs)
+{
+    return intro.Attackable(which, progress, Since(nowMs));
+}
+
+std::optional<std::string> Run::Removed(uint32_t entry, uint32_t guid, uint64_t nowMs)
+{
+    return gone.Removed(entry, guid, Since(nowMs));
+}
+
+std::optional<std::string> Run::WallChanged(uint32_t entry, uint32_t guid, bool closedNow, uint64_t nowMs)
+{
+    return walls.Changed(entry, guid, closedNow, Since(nowMs));
+}
+
+void Run::FollowerEngaged(uint64_t guid, uint64_t nowMs) { pack.Engaged(guid, Since(nowMs)); }
+void Run::FollowerDied(uint64_t guid, uint64_t nowMs) { pack.Died(guid, Since(nowMs)); }
+void Run::MemberDown(uint64_t player, uint64_t nowMs) { pack.Down(player, Since(nowMs)); }
+void Run::MemberUp(uint64_t player) { pack.Up(player); }
+
+std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
+                                     uint64_t nowMs)
+{
+    std::vector<std::string> lines;
+    if (closed)
+        return lines;
+    uint64_t const ms = Since(nowMs);
+    gone.Sample(present, ms);
+    for (Reentry const& r : reentry.Sample(members, ms))
+    {
+        std::size_t const i = static_cast<std::size_t>(r.boss);
+        if (!open[i])
+            continue;
+        lines.push_back(FormatReentry(r));
+        ++counts[i].n[std::size_t(ReentriesOf(r.boss))];
+    }
+    return lines;
+}
+
+std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
+                                    uint64_t nowMs)
+{
+    if (closed)
+        return {};
+    uint64_t const ms = Since(nowMs);
+    std::vector<std::string> lines = Apply(states, ms);
+    for (std::size_t i = 0; i < BossCount; ++i)
+        if (open[i])
+            if (std::optional<std::string> line = End(static_cast<Boss>(i), false, ms))
+                lines.push_back(std::move(*line));
+    gone.Sample(present, ms, true);
+
+    Mech mech;
+    uint32_t mask = 0;
+    for (std::size_t i = 0; i < BossCount; ++i)
+        if (states[i] == Dungeon::Encounter::Done)
+            mask |= 1u << i;
+    mech.Set(MechId::DoneMask, mask);
+    if (std::optional<bool> const order = intro.OrderOk())
+        mech.Flag(MechId::IntroOrderOk, *order);
+    if (std::optional<bool> const goneBy = gone.Gone10s())
+        mech.Flag(MechId::MillhouseGone10s, *goneBy);
+    mech.Set(MechId::FolEngaged, pack.EngagedCount());
+    if (std::optional<std::pair<uint32_t, bool>> const window = pack.DeathsAndWipe(ms))
+    {
+        mech.Set(MechId::FolDeaths, window->first);
+        mech.Flag(MechId::FolWipe, window->second);
+    }
+    for (std::size_t id = 0; id < std::size_t(MechId::Count); ++id)
+    {
+        std::optional<Boss> const boss = KillOf(static_cast<MechId>(id));
+        if (!boss || !kills[std::size_t(*boss)])
+            continue;
+        PullCounts const& c = *kills[std::size_t(*boss)];
+        if (IsRate(static_cast<MechId>(id)))
+            mech.SetRate(static_cast<MechId>(id), c.deadbandS);
+        else
+            mech.Set(static_cast<MechId>(id), c.n[id]);
+    }
+    if (kills[std::size_t(Boss::Slabhide)])
+    {
+        if (std::optional<uint64_t> const shut = walls.ClosedMs(ms))
+            mech.Set(MechId::WallsClosedMs, Ms32(*shut));
+        if (std::optional<uint64_t> const opened = walls.OpenAfterMs(ms))
+            mech.Set(MechId::WallsOpenAfterMs, Ms32(*opened));
+    }
+    if (std::optional<PullCounts> const& azil = kills[std::size_t(Boss::Azil)])
+        mech.Set(MechId::AzilWellStreakSMax, azil->wells.Max());
+    closed = true;
+    lines.push_back(FormatMech(instance, mech));
+    return lines;
+}
+
+bool Run::Closed() const { return closed; }
 }  // namespace Dojo::Stonecore
