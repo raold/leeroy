@@ -330,6 +330,12 @@ constexpr std::array<Summon, 8> Summoned = { {
     { SeismicShard, Boss::Azil } } };
 constexpr uint32_t GroundSlam = 78903;
 
+bool OfTheFourteen(uint32_t entry, uint64_t guid)
+{
+    return std::any_of(GoneMembers.begin(), GoneMembers.end(),
+                       [&](Member const& m) { return m.entry == entry && m.guid == guid; });
+}
+
 }  // namespace
 
 Run::Run(uint32_t instance, uint64_t openMs) : instance(instance), openMs(openMs) { }
@@ -512,15 +518,16 @@ std::optional<std::string> Run::PartyDamage(uint32_t victimEntry, uint64_t victi
         ++preEngageHits;
     if (!firstSent || ms < *firstSent || ms - *firstSent > M1Ms)
         return std::nullopt;
-    bool const member = std::any_of(GoneMembers.begin(), GoneMembers.end(), [&](Member const& m) {
-        return m.entry == victimEntry && m.guid == victimGuid;
-    });
-    if (!member || !m1Seen.insert(victimGuid).second)
+    if (!OfTheFourteen(victimEntry, victimGuid) || !m1Seen.insert(victimGuid).second)
         return std::nullopt;
     return FormatM1(victimEntry, Ms32(ms - *firstSent));
 }
 
-void Run::PartyKill(uint32_t, uint64_t) { }
+void Run::PartyKill(uint32_t entry, uint64_t guid)
+{
+    if (!closed && OfTheFourteen(entry, guid))
+        ++lastGroupKills;
+}
 
 std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vector<MemberSample> const& members,
                                      uint64_t nowMs)
