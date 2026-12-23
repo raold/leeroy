@@ -1,0 +1,114 @@
+From a00bae718221e065fe2a06fb86a1ba9f8e537718 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:12:41 -0500
+Subject: [PATCH] feat(Dungeon/BRC): Put the tank, the healer and rooted melee
+ on Rom'ogg's chain
+
+Red stub: the declarations the new Blackrock Caverns tests need, each
+returning 0092's answer, so only the new assertions fail.
+---
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp |  6 ++++
+ src/Ai/Dungeon/BRC/BRCMultipliers.h   |  8 +++++
+ src/Ai/Dungeon/BRC/BRCRules.h         | 46 +++++++++++++++++++++++++++
+ 3 files changed, 60 insertions(+)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+index 5bb9e090..be607b27 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+@@ -21,6 +21,12 @@ float BrcChainsOfWoeMultiplier::GetValue(Action* action)
+     return BrcChainToKill(bot) ? 0.0f : 1.0f;
+ }
+ 
++float BrcBurstMultiplier::GetValue(Action* action)
++{
++    (void)action;
++    return 1.0f;
++}
++
+ float BrcPositionMultiplier::GetValue(Action* action)
+ {
+     if (!dynamic_cast<MovementAction*>(action) && !dynamic_cast<CastReachTargetSpellAction*>(action))
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.h b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+index a4f3681d..284faba4 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.h
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+@@ -17,6 +17,14 @@ public:
+     float GetValue(Action* action) override;
+ };
+ 
++// Rom'ogg: the boosts and trinkets wait for a chain (red stub).
++class BrcBurstMultiplier : public Multiplier
++{
++public:
++    BrcBurstMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "brc burst") {}
++    float GetValue(Action* action) override;
++};
++
+ // No stock move takes a bot off a place it must keep: a beam post, Karsh's lava route, or out of The Skullcracker.
+ class BrcPositionMultiplier : public Multiplier
+ {
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+index c960232f..49b6af43 100644
+--- a/src/Ai/Dungeon/BRC/BRCRules.h
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -11,6 +11,7 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
++#include <string>
+ #include <vector>
+ 
+ // Blackrock Caverns' decisions that need no game objects, so a plain C++ test can check them.
+@@ -189,6 +190,51 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
+ 
+ // His tank keeps every stock move held while it has somewhere to take him; with nowhere free, stock tanking resumes.
+ inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && plan != MovePlan::Stuck; }
++
++// Rom'ogg's Chains of Woe (red stub).
++enum class ClassId : std::uint8_t
++{
++    Warrior = 1,
++    Paladin = 2,
++    Hunter = 3,
++    Rogue = 4,
++    Priest = 5,
++    DeathKnight = 6,
++    Shaman = 7,
++    Mage = 8,
++    Warlock = 9,
++    Druid = 11
++};
++
++enum class ChainRole
++{
++    Damage,
++    Tank,
++    Healer
++};
++
++inline bool AttacksChain(ChainRole role, bool rooted, bool skullcracker, bool clearOfBlast, bool /*healing*/)
++{
++    return role == ChainRole::Damage && (!skullcracker || rooted || clearOfBlast);
++}
++
++inline bool HealerHeals(bool /*healing*/, int /*lowestPct*/, int /*tankPct*/) { return true; }
++
++inline bool CutsCastForChain(bool /*positive*/, bool /*atChain*/) { return false; }
++
++inline bool ShootsChain(bool /*rooted*/, bool /*ranged*/, bool /*inMeleeReach*/) { return false; }
++
++inline std::vector<char const*> ChainShots(std::uint8_t /*playerClass*/) { return {}; }
++
++inline std::vector<char const*> const& ChainBurstNames()
++{
++    static std::vector<char const*> const names;
++    return names;
++}
++
++inline bool HeldForChain(std::string const& /*action*/) { return false; }
++
++inline bool HoldsBurst(bool /*romoggEngaged*/, bool /*chainUp*/) { return false; }
+ }  // namespace BrcRules
+ 
+ #endif

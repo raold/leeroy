@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -127,6 +128,96 @@ int main()
     check(HoldsKarsh(true, MovePlan::Stay) && HoldsKarsh(true, MovePlan::Go), "his tank in place or walking: held");
     check(!HoldsKarsh(true, MovePlan::Stuck), "his tank with nowhere free to go: stock tanking resumes");
     check(!HoldsKarsh(false, MovePlan::Go), "a bot he is not attacking is never held for him");
+
+    // Patch 0098, Rom'ogg's chain. A damage dealer attacks it as 0092 had it: while The Skullcracker comes, a free one
+    // runs instead, unless it is ranged and already clear of the blast.
+    check(AttacksChain(ChainRole::Damage, false, false, false, false), "a damage dealer attacks the chain");
+    check(AttacksChain(ChainRole::Damage, true, true, false, false), "a rooted one keeps attacking through the cast");
+    check(AttacksChain(ChainRole::Damage, false, true, true, false), "a free one clear of the blast keeps shooting");
+    check(!AttacksChain(ChainRole::Damage, false, true, false, false), "a free one in the blast runs instead");
+    // The tank: only while rooted and Rom'ogg casts The Skullcracker, when he swings at nobody.
+    check(AttacksChain(ChainRole::Tank, true, true, false, false), "a rooted tank attacks the chain during the cast");
+    check(!AttacksChain(ChainRole::Tank, true, false, false, false), "outside the cast the tank stays on Rom'ogg");
+    check(!AttacksChain(ChainRole::Tank, false, true, true, false), "a free tank stays on stock tanking");
+    // The healer: only while rooted, and not while its guard has it healing.
+    check(AttacksChain(ChainRole::Healer, true, false, false, false), "a rooted healer attacks the chain");
+    check(AttacksChain(ChainRole::Healer, true, true, false, false), "through the cast too");
+    check(!AttacksChain(ChainRole::Healer, true, false, false, true), "a healer its guard has healing does not");
+    check(!AttacksChain(ChainRole::Healer, false, false, true, false), "a free healer stays on stock healing");
+
+    // The healer's guard: off the chain when anyone living is below 50% or the tank below 60%, back only once everyone
+    // living is at 70% or more. The 20-point gap keeps it from flipping at a boundary; mana never counts.
+    check(!HealerHeals(false, 50, 60), "everyone at 50% and the tank at 60%: the healer stays on the chain");
+    check(HealerHeals(false, 49, 100), "anyone below 50%: it breaks off to heal");
+    check(HealerHeals(false, 100, 59), "the tank below 60%: it breaks off");
+    check(HealerHeals(true, 69, 100), "healing, with someone at 69%: it keeps healing");
+    check(HealerHeals(true, 100, 65), "healing, with the tank at 65%: it keeps healing");
+    check(!HealerHeals(true, 70, 70), "healing, with everyone at 70% or more: it goes back to the chain");
+    check(!HealerHeals(false, 55, 65), "on the chain between the thresholds: it stays on the chain");
+
+    // Turning to the chain: a damage cast at anything else is cut short, a heal or a buff never is, and neither is a
+    // cast already at the chain.
+    check(CutsCastForChain(false, false), "a damage cast at Rom'ogg is cut short");
+    check(!CutsCastForChain(true, false), "a heal is never cut short");
+    check(!CutsCastForChain(false, true), "a damage cast at the chain goes on");
+
+    // A rooted melee bot out of melee reach of its chain shoots it with what its class has; anyone else does not.
+    check(ShootsChain(true, false, false), "rooted, melee, out of reach: it shoots the chain");
+    check(!ShootsChain(true, false, true), "in reach it hits the chain in melee");
+    check(!ShootsChain(true, true, false), "a ranged bot already casts at the chain");
+    check(!ShootsChain(false, false, false), "a free melee bot walks to its target");
+
+    // What each class shoots it with, in order: only actions playerbots already has (BrcActionNames checks they exist).
+    // The class ids are the game's (SharedDefines), which BRCTriggers.cpp asserts against the real enum.
+    check(std::uint8_t(ClassId::Warrior) == 1 && std::uint8_t(ClassId::Paladin) == 2 && std::uint8_t(ClassId::Hunter) == 3 &&
+              std::uint8_t(ClassId::Rogue) == 4 && std::uint8_t(ClassId::Priest) == 5 && std::uint8_t(ClassId::DeathKnight) == 6 &&
+              std::uint8_t(ClassId::Shaman) == 7 && std::uint8_t(ClassId::Mage) == 8 && std::uint8_t(ClassId::Warlock) == 9 &&
+              std::uint8_t(ClassId::Druid) == 11,
+          "the class ids are the game's");
+    auto shots = [](ClassId playerClass, std::vector<std::string> const& want)
+    {
+        std::vector<char const*> const got = ChainShots(std::uint8_t(playerClass));
+        if (got.size() != want.size())
+            return false;
+        for (std::size_t i = 0; i < got.size(); ++i)
+            if (want[i] != got[i])
+                return false;
+        return true;
+    };
+    check(shots(ClassId::DeathKnight, { "death coil", "icy touch", "howling blast" }),
+          "a death knight: Death Coil, Icy Touch, Howling Blast");
+    check(shots(ClassId::Shaman, { "earth shock", "flame shock", "lightning bolt" }),
+          "an enhancement shaman: Earth Shock, Flame Shock, Lightning Bolt");
+    check(shots(ClassId::Paladin, { "judgement", "exorcism", "hammer of wrath" }),
+          "a retribution paladin: Judgement, Exorcism, Hammer of Wrath");
+    check(shots(ClassId::Warrior, { "heroic throw", "shoot" }), "a warrior: Heroic Throw, then its ranged weapon");
+    check(shots(ClassId::Rogue, { "shoot" }), "a rogue: its ranged weapon only, the weak one");
+    check(shots(ClassId::Druid, {}), "a cat druid: nothing clean, so nothing");
+    check(shots(ClassId::Hunter, {}) && shots(ClassId::Mage, {}) && shots(ClassId::Warlock, {}) &&
+              shots(ClassId::Priest, {}),
+          "the ranged classes need nothing");
+    check(ChainShots(0).empty() && ChainShots(10).empty() && ChainShots(12).empty(), "no class, no list");
+
+    // Burst: the classes' boosts and trinkets wait, while Rom'ogg is engaged, for a chain to be up.
+    std::vector<std::string> const held = { "use trinket", "bloodlust", "heroism", "elemental mastery",
+                                            "feral spirit", "fire elemental totem", "icy veins", "arcane power",
+                                            "combustion", "presence of mind", "mirror image", "rapid fire",
+                                            "bestial wrath", "readiness", "berserk", "force of nature", "starfall",
+                                            "death wish", "recklessness", "adrenaline rush", "avenging wrath",
+                                            "summon gargoyle", "empower rune weapon", "hysteria", "metamorphosis",
+                                            "power infusion" };
+    check(ChainBurstNames().size() == held.size(), "26 names wait for the chain");
+    for (std::string const& name : held)
+        check(HeldForChain(name), "every boost on the list waits for the chain");
+    check(HeldForChain("bloodlust") && HeldForChain("heroism"), "Bloodlust and Heroism, the biggest, wait too");
+    for (char const* left : { "killing spree", "bladestorm", "army of the dead", "evocation", "summon imp",
+                              "summon felguard" })
+        check(!HeldForChain(left), "the ones left out never wait");
+    check(!HeldForChain("shoot") && !HeldForChain("frostbolt") && !HeldForChain("") && !HeldForChain("Bloodlust"),
+          "nothing else waits, and names match exactly");
+    check(HoldsBurst(true, false), "Rom'ogg engaged and no chain up: the burst waits");
+    check(!HoldsBurst(true, true), "a chain up: the burst goes");
+    check(!HoldsBurst(false, false) && !HoldsBurst(false, true), "Rom'ogg not engaged: nothing waits");
 
     std::cout << "brc rules: ok\n";
     return 0;

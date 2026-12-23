@@ -1,8 +1,12 @@
 // Patch 0092: BrcPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots' real class
-// tree) and Blackrock Caverns' holds are game boundaries.
+// tree) and Blackrock Caverns' holds are game boundaries. Patch 0098 adds the chain and burst multipliers.
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "BRCRules.h"
 
 using uint32 = std::uint32_t;
 
@@ -20,16 +24,26 @@ void check(bool pass, char const* what)
 class Action
 {
 public:
+    explicit Action(std::string actionName = "") : name(std::move(actionName)) {}
     virtual ~Action() = default;
+    std::string const getName() { return name; }
+
+private:
+    std::string name;
 };
 class MovementAction : public Action {};
 class AttackAction : public MovementAction {};
 class DpsAssistAction : public AttackAction {};
+class TankAssistAction : public AttackAction {};
 class FollowAction : public MovementAction {};
 class ReachTargetAction : public MovementAction {};
 class AvoidAoeAction : public MovementAction {};
 class BrcMovementAction : public MovementAction {};
-class CastSpellAction : public Action {};
+class CastSpellAction : public Action
+{
+public:
+    using Action::Action;
+};
 class CastReachTargetSpellAction : public CastSpellAction {};
 
 constexpr uint32 BRC_MAP_ID = 645;
@@ -53,6 +67,14 @@ bool BrcHoldsBeamPost(Player*) { return holds.beamPost; }
 bool BrcWaitsOutEvolution(Player*) { return holds.waitsOut; }
 bool BrcHoldsKarsh(Player*) { return holds.karsh; }
 
+// Patch 0098: whether the bot has a chain to kill, and whether the burst waits for one.
+struct Unit {};
+Unit chainOfWoe;
+bool chainToKill = false;
+bool burstWaits = false;
+Unit* BrcChainToKill(Player*) { return chainToKill ? &chainOfWoe : nullptr; }
+bool BrcHoldsBurst(Player*) { return burstWaits; }
+
 class BrcPositionMultiplier
 {
 public:
@@ -64,6 +86,30 @@ private:
 };
 
 #include "BrcPositionMultiplier.inc"
+
+class BrcChainsOfWoeMultiplier
+{
+public:
+    explicit BrcChainsOfWoeMultiplier(Player* player) : bot(player) {}
+    float GetValue(Action* action);
+
+private:
+    Player* bot;
+};
+
+#include "BrcChainsOfWoeMultiplier.inc"
+
+class BrcBurstMultiplier
+{
+public:
+    explicit BrcBurstMultiplier(Player* player) : bot(player) {}
+    float GetValue(Action* action);
+
+private:
+    Player* bot;
+};
+
+#include "BrcBurstMultiplier.inc"
 
 int main()
 {
@@ -106,6 +152,34 @@ int main()
     check(multiplier.GetValue(&follow) == 0.0f, "Karsh's tank holds stock movement");
     holds = {};
     check(multiplier.GetValue(&follow) == 1.0f, "every hold released: stock movement runs again");
+
+    // Patch 0098: while a bot has a chain to kill, neither the damage dealers' nor the tank's own target pick takes it
+    // back to Rom'ogg. Anything else still runs, and with no chain to kill nothing is held.
+    BrcChainsOfWoeMultiplier chains(&bot);
+    TankAssistAction tankAssist;
+    chainToKill = true;
+    check(chains.GetValue(&assist) == 0.0f, "a chain to kill holds the damage dealers' target pick");
+    check(chains.GetValue(&tankAssist) == 0.0f, "and the tank's");
+    check(chains.GetValue(&attack) == 1.0f && chains.GetValue(&follow) == 1.0f && chains.GetValue(&cast) == 1.0f,
+          "anything else still runs");
+    chainToKill = false;
+    check(chains.GetValue(&assist) == 1.0f && chains.GetValue(&tankAssist) == 1.0f, "no chain to kill: nothing held");
+
+    // The burst: a boost or trinket on the list waits while the bot's burst waits for a chain; nothing else ever does.
+    BrcBurstMultiplier burst(&bot);
+    CastSpellAction lust("bloodlust");
+    CastSpellAction veins("icy veins");
+    Action trinket("use trinket");
+    CastSpellAction bolt("frostbolt");
+    CastSpellAction spree("killing spree");
+    burstWaits = true;
+    check(burst.GetValue(&lust) == 0.0f && burst.GetValue(&veins) == 0.0f && burst.GetValue(&trinket) == 0.0f,
+          "waiting for a chain: Bloodlust, a class boost and the trinkets wait");
+    check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f && burst.GetValue(&follow) == 1.0f,
+          "anything not on the list runs");
+    burstWaits = false;
+    check(burst.GetValue(&lust) == 1.0f && burst.GetValue(&veins) == 1.0f && burst.GetValue(&trinket) == 1.0f,
+          "a chain up, or no Rom'ogg: the boosts go");
 
     std::cout << "brc position multiplier: ok\n";
     return 0;
