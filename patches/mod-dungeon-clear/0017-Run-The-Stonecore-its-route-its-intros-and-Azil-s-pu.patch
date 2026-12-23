@@ -1,6 +1,6 @@
-From 281ef228320a0762ab6f511ebc68417a1c7a9978 Mon Sep 17 00:00:00 2001
+From d90c31419452b57796e68726844d32738784c654 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 11:40:50 -0500
+Date: Wed, 23 Dec 2026 12:25:52 -0500
 Subject: [PATCH] Run The Stonecore: its route, its intros and Azil's pull
 
 The Stonecore (map 725) is a Cataclysm dungeon ported onto this core.
@@ -15,14 +15,16 @@ This makes the clear run it end to end.
   objective is finished with the boss after it, read from the
   instance's slot, so an intro not yet run keeps the run on its anchor.
 - Intros: hooks 76 and 77 send 6076 and 6070 from the anchor's arrival
-  ring inside each box, until the instance's progress shows the effect,
-  then hold until the boss can be fought: Corborus selectable and not
-  immune, with Millhouse gone; Slabhide landed and selectable. Each
-  logs one line when it fires and one when it is done, ids and states
-  only, so a stalled step names itself.
+  ring inside each box (Slabhide's anchor on the navmesh floor), until
+  the instance's progress shows the effect, then hold until the boss
+  can be fought: Corborus selectable and not immune, with Millhouse
+  gone; Slabhide landed and selectable. Each logs one line when it
+  fires and one when it is done, ids and states only, so a stalled
+  step names itself.
 - Hook ids 76 and 77 follow Throne of the Tides' 72-75, and the hook
   inventory lists them for map 725; Temple of the Jade Serpent's dc
-  0016 numbers from 78.
+  0016 numbers from 78. The two patches touch the same lines, so the
+  second to land is rebased onto the first.
 - Millhouse's groups are cleared where they stand, entry-filtered. His
   damage is clamped at 1 health, so a clear never waits on him; hurt
   to half he flees to the next group.
@@ -56,10 +58,10 @@ This makes the clear run it end to end.
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   5 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
- t/TestEventRegistry.cpp                       |   4 +
+ t/TestEventRegistry.cpp                       |   7 +-
  t/TestStonecore.cpp                           | 195 ++++++++
- t/TestStonecoreEvents.cpp                     | 463 ++++++++++++++++++
- 18 files changed, 1248 insertions(+), 5 deletions(-)
+ t/TestStonecoreEvents.cpp                     | 471 ++++++++++++++++++
+ 18 files changed, 1258 insertions(+), 6 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/StonecoreEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/StonecoreDriver.cpp
  create mode 100644 t/TestStonecore.cpp
@@ -150,7 +152,7 @@ index c91f180..7262ac6 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 48ff308..3e5e5b7 100644
+index 48ff308..822c327 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 @@ -10,6 +10,8 @@
@@ -277,7 +279,7 @@ index 48ff308..3e5e5b7 100644
 +    constexpr uint32 AREATRIGGER_SLABHIDE_INTRO = 6070;  // a box 40.14 x 12.19 x 40.1, turned 5.655
 +    constexpr float AT_SLABHIDE_X = 1221.91f;
 +    constexpr float AT_SLABHIDE_Y = 1175.65f;
-+    constexpr float AT_SLABHIDE_Z = 252.334f;
++    constexpr float AT_SLABHIDE_Z = 252.56f;             // the navmesh floor under the box's centre (z 252.334)
 +    constexpr float AT_SLABHIDE_ARRIVE = 4.0f;           // inside its 6.1 half-extent
 +
 +    // The hooks' searches, from the triggers. Corborus is 79yd off behind his
@@ -833,20 +835,30 @@ index 94395ec..521c669 100644
      };
  
 diff --git a/t/TestEventRegistry.cpp b/t/TestEventRegistry.cpp
-index 36a2c15..8e2a15d 100644
+index 36a2c15..a64bd8a 100644
 --- a/t/TestEventRegistry.cpp
 +++ b/t/TestEventRegistry.cpp
-@@ -1710,6 +1710,10 @@ namespace
+@@ -1710,6 +1710,11 @@ namespace
          { 73, 643, "Throne of the Tides — UseDefenseSystem" },
          { 74, 643, "Throne of the Tides — SendFirstInvaders" },
          { 75, 643, "Throne of the Tides — SendGauntlet" },
 +        // The Stonecore (dc 0017) takes 76 and 77. Temple of the Jade Serpent (dc 0016) numbers from 78, so the
-+        // two can land in either order without sharing an id.
++        // two ids never collide. The patches touch the same lines, though: the second to land is rebased onto the
++        // first, not only renumbered.
 +        { 76, 725, "The Stonecore — SendCorborusIntro" },
 +        { 77, 725, "The Stonecore — SendSlabhideIntro" },
      };
  
      HookRow const* FindHookRow(uint32 id)
+@@ -1979,7 +1984,7 @@ TEST(DungeonEventIntegrityTest, EveryAuthoredObjectiveHookIdIsRegistered)
+ }
+ 
+ // A step names its hook by id, and the id runs what its owner registered, whichever
+-// map's step names it: had Throne of the Tides registered its own hooks at 76 and 77
++// map's step names it: had Throne of the Tides registered its own hooks at 98 and 99
+ // and its gauntlet step still named 71, nothing would be a duplicate and the step
+ // would still run Valithria's start, which waits off map 631. So every event step and
+ // roster objective names a hook its own map owns, or one any map may name.
 diff --git a/t/TestStonecore.cpp b/t/TestStonecore.cpp
 new file mode 100644
 index 0000000..2fc2fce
@@ -1050,10 +1062,10 @@ index 0000000..2fc2fce
 +}
 diff --git a/t/TestStonecoreEvents.cpp b/t/TestStonecoreEvents.cpp
 new file mode 100644
-index 0000000..d7ea371
+index 0000000..3fcd423
 --- /dev/null
 +++ b/t/TestStonecoreEvents.cpp
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,471 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1152,12 +1164,17 @@ index 0000000..d7ea371
 +    constexpr Box CORBORUS_TRIGGER = { 1107.95f, 880.764f, 287.377f, 35.77f, 94.76f, 93.57f, 0.137f };   // 6076
 +    constexpr Box SLABHIDE_TRIGGER = { 1221.91f, 1175.65f, 252.334f, 40.14f, 12.19f, 40.1f, 5.655f };   // 6070
 +
++    // The navmesh's floor under each box's centre (navcheck on the staged map 725, the same x and y).
++    constexpr float CORBORUS_TRIGGER_FLOOR_Z = 287.88f;
++    constexpr float SLABHIDE_TRIGGER_FLOOR_Z = 252.56f;
++
 +    // The hook that sends the trigger is its event's first step, run once the tank has arrived at the objective's
 +    // anchor, anywhere within its arriveRadius; that whole ring lies inside the box's smallest half-extent, so inside
 +    // the box whichever way it is turned. Nothing walks the tank further in (ThroneOfTheTidesEvents'
 +    // AFightThatCarriesTheTankOffATriggerDoesNotStallItsEvent: a leading walk keeps a persistent event holding the
-+    // tank wherever a fight leaves it).
-+    void ExpectSentFromTheArrival(DungeonBossInfo const& anchor, DungeonEvent const& ev, Box const& box)
++    // tank wherever a fight leaves it). The arrival is measured in 3D, so a tank standing on the floor under the
++    // anchor must be inside the ring with a yard to spare.
++    void ExpectSentFromTheArrival(DungeonBossInfo const& anchor, DungeonEvent const& ev, Box const& box, float floorZ)
 +    {
 +        ASSERT_FALSE(ev.steps.empty()) << ev.name;
 +        EXPECT_EQ(ev.steps.front().kind, EventStepKind::Custom) << ev.name << ": the trigger is not sent first";
@@ -1168,6 +1185,7 @@ index 0000000..d7ea371
 +        EXPECT_GT(anchor.arriveRadius, 0.0f) << ev.name;
 +        EXPECT_LT(Dist3d(anchor.x, anchor.y, anchor.z, box.x, box.y, box.z) + anchor.arriveRadius, box.SmallestHalf())
 +            << ev.name;
++        EXPECT_LT(std::fabs(anchor.z - floorZ) + 1.0f, anchor.arriveRadius) << ev.name << ": the floor is out of reach";
 +    }
 +
 +    bool Holds(std::vector<std::uint32_t> const& set, std::uint32_t entry)
@@ -1338,11 +1356,13 @@ index 0000000..d7ea371
 +
 +    DungeonEvent const* corborusIntro = EventOf(route[3]);
 +    ASSERT_NE(corborusIntro, nullptr);
-+    ExpectSentFromTheArrival(route[3], *corborusIntro, CORBORUS_TRIGGER);
++    ExpectSentFromTheArrival(route[3], *corborusIntro, CORBORUS_TRIGGER, CORBORUS_TRIGGER_FLOOR_Z);
 +
 +    DungeonEvent const* slabhideIntro = EventOf(route[5]);
 +    ASSERT_NE(slabhideIntro, nullptr);
-+    ExpectSentFromTheArrival(route[5], *slabhideIntro, SLABHIDE_TRIGGER);
++    ExpectSentFromTheArrival(route[5], *slabhideIntro, SLABHIDE_TRIGGER, SLABHIDE_TRIGGER_FLOOR_Z);
++    // Her ring is 4 yd against a 6.1 yd half-width, so her anchor stands on the floor itself.
++    EXPECT_NEAR(route[5].z, SLABHIDE_TRIGGER_FLOOR_Z, 0.05f);
 +
 +    // 76 and 77, after Throne of the Tides' 72-75: ids are one flat space, so neither may be another map's.
 +    EXPECT_EQ(DcStonecore::HOOK_SC_CORBORUS_INTRO, 76u);
