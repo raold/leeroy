@@ -322,7 +322,9 @@ def test_mind_bridge_and_voice_down_up_are_words_on_every_tab(rehearsal):
 def test_a_health_reply_older_than_a_status_push_never_puts_its_strip_back(rehearsal):
     """#731 item 3 (#733's red 98928231): the Mind tab's health reply carries the strip it took when its read
     began. A status push that lands while the read is out is newer, so the reply must not put the older strip
-    back. A strip from a restarted console (another epoch, its sequence started again) always applies."""
+    back. A strip from a restarted console (another epoch, its sequence started again) always applies.
+    Every text the pill takes is recorded: while the console is new its strip still settles and pushes, and a
+    later push would hide an older strip that was put back for a moment."""
     async def run():
         from playwright.async_api import expect
         from console.test_console_voice import FakeVoice
@@ -330,6 +332,19 @@ def test_a_health_reply_older_than_a_status_push_never_puts_its_strip_back(rehea
 
         def mark(event):  # a log line that shows when renderHealth has drawn this reply (its strip is set with it)
             return [{"ts": "2026-12-23T12:00:00", "level": "INFO", "event": event, "fields": {}}]
+
+        async def record(page):  # from now on, each text the voice pill takes
+            await page.evaluate("""() => {
+              const pill = document.getElementById("s-vlink");
+              window.vlinkSeen = [];
+              if (!window.vlinkObserver) {
+                window.vlinkObserver = new MutationObserver(() => window.vlinkSeen.push(pill.textContent));
+                window.vlinkObserver.observe(pill, { subtree: true, childList: true, characterData: true });
+              }
+            }""")
+
+        async def recorded(page):
+            return await page.evaluate("() => window.vlinkSeen.slice()")
 
         async with rehearsal() as r:
             fake = FakeVoice()
@@ -373,19 +388,25 @@ def test_a_health_reply_older_than_a_status_push_never_puts_its_strip_back(rehea
                 await expect(vlink).to_contain_text("voice linked")
                 await visit(r.page, "mind")
                 await asyncio.wait_for(taken.wait(), 10)
-                assert older["voice"]["service"] is True
+                assert older["voice"] == {"enabled": True, "service": True, "link": True}
                 await fake.close()
                 await expect(vlink).to_contain_text("voice service down")  # the push
+                await record(r.page)
                 release.set()
-                await expect(log).to_contain_text("older_reply")
+                await expect(log).to_contain_text("older_reply")  # drawn: its strip was weighed in the same task
+                seen = await recorded(r.page)
+                assert not [t for t in seen if "voice linked" in t], seen
                 await expect(vlink).to_contain_text("voice service down")
+                await record(r.page)
                 restart.set()
                 await visit(r.page, "ops")
                 await visit(r.page, "mind")
                 await expect(log).to_contain_text("restarted_console")
-                await expect(vlink).to_contain_text("voice linked")
+                seen = await recorded(r.page)
+                assert [t for t in seen if "voice linked" in t], seen  # the restarted console's strip applied
                 assert not r.errors, r.errors
             finally:
+                await r.page.unroute_all(behavior="ignoreErrors")
                 done.set()
                 release.set()
                 restart.set()
