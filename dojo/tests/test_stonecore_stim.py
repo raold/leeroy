@@ -2,6 +2,7 @@
 digest of its span at core 020e207d that fails closed. Comments and spacing change nothing; a dropped or changed guard,
 a missing file or a missing span refuses the run before anything starts."""
 
+import json
 import re
 import tempfile
 import unittest
@@ -11,6 +12,11 @@ from unittest.mock import call, patch
 
 from leeroy_dojo.realm import brc_stim, found_run, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
+import test_tjs_stim  # the same
+from test_stonecore_judge import clean as judge_clean
+from test_stonecore_judge import step as judge_step
+from test_stonecore_judge import teleport as judge_teleport
+from test_tott_stim import stage_world
 
 CREATURE = "src/server/game/Entities/Creature/Creature.cpp"
 STIM_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreStim.h"
@@ -311,6 +317,115 @@ class GuardedRunTest(unittest.TestCase):
         report = dict(stimuli=cases, gates=[], stopped=True)
         self.assertFalse(stim.passed(report, d))
         self.assertTrue(stim.passed(dict(report, stimuli=[dict(cases[0], void=None), cases[1]]), d))
+
+
+PREPS = {"restart-prep corborus": 77, "restart-prep slabhide": 78}  # the instance each prep leaves the fixture in
+
+
+def sc_lines():
+    clean = judge_clean()
+    return {**{f"quickkill {b}": [x] for b, x in zip(stonecore.BOSSES, clean["quickkill"])},
+            "wipe corborus": [clean["wipe"][0]], "wipe slabhide": [clean["wipe"][1]],
+            "azil-wipe": clean["azil-wipe"], "softlock": clean["softlock"],
+            "restart-prep corborus": [], "restart 77": [clean["restart"][0]],
+            "restart-prep slabhide": [], "restart 78": [clean["restart"][1]], "teleport": clean["teleport"]}
+
+
+class ScNative:
+    """`dojo sc` as the native stimulus answers it: each logs in, then ends done with its lines and facts."""
+
+    def __init__(self, lines=None, fail=()):
+        self.lines = sc_lines() if lines is None else lines
+        self.fail = dict(fail)
+        self.sent = []
+        self.trial = None
+
+    def command(self, text):
+        self.sent.append(text)
+        words = text.split()
+        if text.startswith("dojo sc start "):
+            self.trial = dict(key=" ".join(words[3:4] + words[5:]), name=words[3], token=words[4], polls=0)
+            return "dojo sc: started"
+        if text == "dojo sc status":
+            t = self.trial
+            t["polls"] += 1
+            out = dict(kind="dojo-sc", format=1, stimulus=t["name"], token=t["token"], state="login", failure="",
+                       notes=[], lines=[], facts={}, elapsed_ms=t["polls"] * 500, cleanup=False)
+            if t["polls"] == 1:
+                return "dojo-sc " + json.dumps(out)
+            key = t["key"]
+            facts = {"instance": PREPS[key]} if key in PREPS else {"instance": 70}
+            return "dojo-sc " + json.dumps(out | dict(
+                state="done", failure=self.fail.get(key, ""), cleanup=True, facts=facts,
+                lines=[] if key in self.fail else self.lines[key]))
+        return ""
+
+
+class StonecoreRunTest(unittest.TestCase):
+    """The whole runner on Stonecore's own table, through Temple of the Jade Serpent's runner fakes with every guard
+    the table takes: three boots, each restart into the instance its boot's prep left the fixture in, the judge on the
+    six stimulus gates, and S6's two causes as the PM ruled them on 2026-12-23."""
+
+    _tjs = test_tjs_stim.RunTest
+    start, stop, presence, keep_logs, ra = (_tjs.start, _tjs.stop, _tjs.presence, _tjs.keep_logs, _tjs.ra)
+    ORDER = ([["quickkill", b] for b in stonecore.BOSSES]
+             + [["wipe", "corborus"], ["wipe", "slabhide"], ["azil-wipe"], ["softlock"], ["restart-prep", "corborus"],
+                ["restart", "77"], ["restart-prep", "slabhide"], ["restart", "78"], ["teleport"]])
+
+    def setUp(self):
+        test_tjs_stim.RunTest.setUp(self)  # the receive loop and the near teleport in its core, mod-leeroy off
+        write_core(Path(self.layout.roots["core"]))  # SUMMON_SKIP and BOSS_RESET beside them
+        stage_world(self.layout, stonecore_stim.SLUGS)
+        self.native = ScNative()
+        for p in (patch.object(stim.fggame, "now", return_value=None),
+                  patch.object(stim.fggame, "script_path", return_value=Path("fg_game.py"))):
+            p.start()  # stopped by the TJS setUp's patch.stopall
+
+    def report(self):
+        report = stonecore_stim.run(self.layout, log=lambda _: None)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["ok"], report["ok"])
+        return report
+
+    def starts(self):
+        return [t.split()[3:4] + t.split()[5:] for t in self.native.sent if t.startswith("dojo sc start ")]
+
+    def verdicts(self, report):
+        return {g["name"]: g["verdict"] for g in report["gates"]}
+
+    def test_runs_every_stimulus_in_three_boots_and_passes_each_stimulus_gate(self):
+        report = self.report()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.starts(), self.ORDER)
+        self.assertEqual([(g["name"], g["verdict"]) for g in report["gates"]],
+                         [(name, "pass") for name in stonecore.STIM_GATES])
+        self.assertEqual(report["kind"], "dojo-sc-stim")
+        self.assertEqual([c[0] for c in self.calls].count("start"), 3)
+        self.assertEqual([c[1] for c in self.calls if c[0] == "logs"], list(stonecore_stim.SESSIONS))
+        self.assertTrue(report["stopped"])
+
+    def test_a_prep_that_failed_stops_before_the_next_boot(self):
+        self.native = ScNative(fail={"restart-prep corborus": "prep_not_in_box"})
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("no instance to restart into", report["error"])
+        self.assertEqual(self.starts(), self.ORDER[:9])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+
+    def test_a_teleporter_that_never_moved_the_fixture_fails_c7(self):
+        lines = sc_lines() | {"teleport": [judge_step("teleport", "fire", "timeout"),
+                                           judge_teleport(in_room=0, last_ms=0)]}
+        self.native = ScNative(lines=lines)
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.verdicts(report), {g: "fail" if g == "C7" else "pass" for g in stonecore.STIM_GATES})
+
+    def test_a_box_the_fixture_never_reached_is_c7_no_data(self):
+        self.native = ScNative(fail={"teleport": "fixture_not_at_trigger"})
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.verdicts(report),
+                         {g: "no data" if g == "C7" else "pass" for g in stonecore.STIM_GATES})
 
 
 class NativeStimulusTest(unittest.TestCase):
