@@ -3,9 +3,11 @@ records Lady Naz'jar's fight at level 80 (her shields and adds, Shock Blast, the
 each bot's targeting beside the engine's trace) and reads it by the readings registered before the run
 (.superpowers nazjar-capture-design.md, corrected before any data on 2026-12-23)."""
 
+import json
 import re
 import unittest
 from collections import Counter
+from pathlib import Path
 from unittest.mock import patch
 
 from leeroy_dojo.realm import stim, tott_diag
@@ -217,6 +219,17 @@ class RunReadingsTest(unittest.TestCase):
         self.assertEqual(read([line for line in lines if "event=pull" not in line])["reading"], "error: no pull")
         self.assertEqual(read([line for line in lines if "event=end" not in line])["reading"], "error: no end")
 
+    def test_an_open_shield_with_no_end_line_reads_no_end_and_never_raises(self):
+        """Codex P2 on e19da279: a capture stopped while a shield is up (a native failure, a truncated log) has neither
+        a down line nor an end line; its samples run to the log's last, and the case reads error: no end."""
+        lines = [line for line in fight(tick(20000), [ev(30000, "shield_up", shield=1)],
+                                         tick(31000, shield=1, adds=ADDS), tick(32000, shield=1, adds=ADDS))
+                 if "event=end" not in line]
+        found = read(lines)
+        self.assertEqual(found["reading"], "error: no end")
+        self.assertEqual(found["shields"][0]["reading"], "inconclusive: cut")
+        self.assertEqual(found["shields"][0]["pairs"], 6)  # both samples, each with its 3 living non-healers
+
     def test_shock_blast_casts_kicks_by_whom_and_completions(self):
         shocks = [ev(14000, "shock_cast", victim=TANK), ev(15100, "shock_kicked", by=ROGUE),
                   ev(30000, "shock_cast", victim=TANK), ev(31000, "shock_kicked", by=0),
@@ -377,6 +390,20 @@ class NazjarRunTest(RunHarness):
         self.assertEqual(report["readings"]["ghursha"], tott_diag.readings(ghursha, ends_for(ghursha)))
         self.assertFalse(report["ok"])
         self.assertIn("nazjar", report["error"])
+
+    def test_an_open_shield_with_no_end_line_fails_its_case_only_and_the_readings_are_written(self):
+        """Codex P2 on e19da279: run() catches only ValueError around a case's reading, so the open shield's reading
+        must never raise; the other case still reads and readings.json is still written."""
+        ghursha = ROSTER + window(MAGE, [96.0, 90.0, 84.0], [])
+        nazjar = [line for line in fight(tick(20000), [ev(30000, "shield_up", shield=1)],
+                                          tick(31000, shield=1, adds=ADDS)) if "event=end" not in line]
+        self.trace_lines = [CASE] + ghursha + [NZ_CASE] + nazjar
+        report = tott_diag.run(self.layout, cases=("ghursha", "nazjar"), log=lambda _: None)
+        self.assertEqual(report["readings"]["nazjar"]["reading"], "error: no end")
+        self.assertEqual(report["readings"]["ghursha"], tott_diag.readings(ghursha, ends_for(ghursha)))
+        self.assertFalse(report["ok"])
+        on_disk = json.loads((Path(report["out"]) / "readings.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["nazjar"]["reading"], "error: no end")
 
     def test_a_bad_naz_jar_line_is_malformed_for_its_case_only(self):
         ghursha = ROSTER + window(MAGE, [96.0, 90.0, 84.0], [])
