@@ -492,9 +492,9 @@ class NativeStimulusTest(unittest.TestCase):
         for word in ("L::NPC_HYDROLANCE_TRIGGER", "S::BottomReach", "S::SideSpots", "v.reach = P::MariReach;",
                      "S::MariStand(", "P::HydroFacing(uint32(P::HydroPhase::Bottom))",
                      "P::HydroFacing(uint32(P::HydroPhase::Left))", "P::HydroFacing(uint32(P::HydroPhase::Right))",
-                     'Fail("no_clear_stand")', "Send(player, stand->at,"):
+                     'Fail("no_clear_stand")', "Place(player, stand->at,"):
             self.assertIn(word, stand)
-        self.assertLess(stand.index('Fail("no_clear_stand")'), stand.index("Send(player, stand->at,"))
+        self.assertLess(stand.index('Fail("no_clear_stand")'), stand.index("Place(player, stand->at,"))
         self.assertNotIn("NearTeleportTo(", stand)
 
     def test_mari_s_stand_sees_every_trigger_and_is_reached_before_its_facts(self):
@@ -505,7 +505,7 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertLess(stand.index("LoadGridsInRange("), stand.index("GetCreatureListWithEntryInGrid("))
         self.assertIn("if (triggers < StandTriggers)", stand)
         self.assertLess(stand.index('Fail("stand_triggers_short")'), stand.index("S::MariStand("))
-        self.assertLess(stand.index("Send(player, stand->at,"), stand.index('Fail("stand_teleport_refused")'))
+        self.assertLess(stand.index("Place(player, stand->at,"), stand.index('Fail("stand_teleport_refused")'))
         facts = ("stand_offset", "stand_distance", "stand_clear", "stand_z", "stand_dz")
         for fact in facts:
             self.assertNotIn(f'facts["{fact}"]', stand)
@@ -524,7 +524,7 @@ class NativeStimulusTest(unittest.TestCase):
     def test_near_to_is_near_teleport_to_with_its_answer_kept(self):
         """#716 review r1 M5: a player's NearTeleportTo is DisableSpline and TeleportTo on its own map, whose answer it
         drops; NearTo makes the same call with the core's own options (the pinned span's, its flags at their
-        defaults) and keeps the answer, and Send keeps the target for Arrival."""
+        defaults) and keeps the answer, and Place keeps the target for Arrival."""
         near = " ".join(self.method("NearTo").split())
         self.assertIn("player->DisableSpline();", near)
         self.assertIn("return player->TeleportTo(player->GetMapId(), x, y, z, orientation,", near)
@@ -535,9 +535,9 @@ class NativeStimulusTest(unittest.TestCase):
         defaults = {bare or other for _, _, other, bare in terms} - {"0"}  # every flag argument false
         self.assertEqual(ours, defaults)
         self.assertEqual(defaults, {"TELE_TO_NOT_LEAVE_COMBAT", "TELE_TO_NOT_LEAVE_TRANSPORT", "TELE_TO_NOT_UNSUMMON_PET"})
-        send = self.method("Send")
+        place = self.method("Place")
         for word in ("NearTo(player, at.x, at.y, at.z, orientation)", "sentTo = at;", "sentMs = elapsed;"):
-            self.assertIn(word, send)
+            self.assertIn(word, place)
         arrival = self.method("Arrival")
         self.assertIn("S::ArrivalOf(*sentTo,", arrival)
         self.assertIn("sentTo.reset();", arrival)
@@ -579,9 +579,21 @@ class NativeStimulusTest(unittest.TestCase):
         melee = " ".join(self.method("Melee").split())
         self.assertIn("foe->GetNearPoint(player, x, y, z, 0.0f, S::MeleeNear(player->GetCombatReach(), "
                       "foe->GetCombatReach()), S::MeleeAngle(foe->GetOrientation(), placements++));", melee)
-        self.assertIn("if (!Send(player, S::Point{ x, y, z }, foe->GetAngle(x, y) + Pi))", melee)
+        self.assertIn("if (!Place(player, S::Point{ x, y, z }, foe->GetAngle(x, y) + Pi))", melee)
         self.assertIn('Fail("melee_teleport_refused")', melee)
         self.assertNotIn("NearTeleportTo(", melee)
+
+    def test_a_placement_whose_teleport_never_finishes_ends_by_its_own_name(self):
+        """#716 review r1 M5: every tick is skipped while the fixture is being teleported, so Arrival never sees a
+        teleport that is never acknowledged; past ArriveWaitMs the guard fails it by its placement's name, since no new
+        placement can go while it is pending. Never the deadline."""
+        update = self.method("Update")
+        guard = update[update.index("if (player->IsBeingTeleported())"):]
+        guard = guard[:guard.index('if (state == "enter")')]
+        self.assertIn("S::ArrivalOf(*sentTo,", guard)
+        self.assertIn("== S::Arrival::NotReached", guard)
+        self.assertIn('Fail(standSent ? "stand_not_reached" : "melee_not_reached");', guard)
+        self.assertLess(update.index('Fail("tjs_deadline")'), update.index("if (player->IsBeingTeleported())"))
 
     def test_the_stall_clock_never_runs_through_a_placement_s_wait(self):
         """A placement may take ArriveWaitMs, up to three times, before a blow can land: StacksStalled's 10 s count
