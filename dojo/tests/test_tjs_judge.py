@@ -453,8 +453,10 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
         if encounter:
             out.append(enc(boss, "engage"))
             if boss == "sha":
+                def count(k):  # an na count writes no line
+                    return fields[k] if isinstance(fields[k], int) else 0
                 ends = bounds if bounds is not None else (
-                    ["figments"] * fields["bounds_by_figments"] + ["expiry"] * fields["bounds_expired"]
+                    ["figments"] * count("bounds_by_figments") + ["expiry"] * count("bounds_expired")
                     if fields else [])
                 out += [enc("sha", "bounds_end", 30000, reason=r) for r in ends]
             out.append(enc(boss, "beaten", kill[boss] - 4000))
@@ -1495,7 +1497,7 @@ class SetsLinesTest(unittest.TestCase):
                                   ("waters_hits_wading", "waters_hits_unknown", "count")):
             with self.subTest(field=new):
                 self.assertEqual(names[names.index(before) + 1], new)
-                self.assertEqual(tjs.MECH[new], kind)
+                self.assertEqual(dict(tjs.MECH_FIELDS)[new], kind)  # its kind; KillFieldsNaTest pins the |na
 
 
 if __name__ == "__main__":
