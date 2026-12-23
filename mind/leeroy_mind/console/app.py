@@ -470,8 +470,8 @@ class ConsoleApp:
         self.bridge: bool | None = None
         self.game = status.GameView(status.UNKNOWN, "not checked yet")
         self._strip: dict = {}
-        # The strip's order: a reply's strip (health, the snapshot) is taken when its read begins and can land
-        # after a newer push. One epoch per console process, since a restart starts the sequence again.
+        # The strip's order: a reply's strip (the Mind tab's health; /api/state) is taken when its read begins and
+        # can land after a newer push. One epoch per console process, since a restart starts the sequence again.
         self._strip_epoch = secrets.token_hex(8)
         self._strip_seq = 0
         self._typing: list[dict] = []  # who is typing, from the mind's status (_read_typing)
@@ -1125,6 +1125,7 @@ class ConsoleApp:
         errors = self.follower.view().errors
         health = await asyncio.to_thread(self._health, tail, errors)
         health["endpoint"] = await asyncio.to_thread(self._endpoint_found)
+        self._publish_status()  # a change not yet pushed gets its number, so an equal seq means the same strip
         health["strip"] = self.strip()
         mind = await self._mind_status()
         game = mind.get("world") if mind["ok"] else None

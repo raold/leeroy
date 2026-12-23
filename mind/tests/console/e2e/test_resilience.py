@@ -255,6 +255,9 @@ def test_large_gallery_keeps_every_displayed_thumbnail_loaded(rehearsal):
             await expect(dialog.get_by_role("button", name="Photo 96", exact=True)).to_have_attribute("aria-current", "true")
             await expect(dialog.locator(".gallery-strip img")).to_have_count(32)
             await dialog.get_by_role("button", name="Close", exact=True).click()
+            # Thumbnails and status-pushed gallery reads may still be in their handlers: let them finish before
+            # the browser closes, as the roster test does (#731 item 4).
+            await r.page.unroute_all(behavior="wait")
             assert not r.errors, r.errors
     asyncio.run(run())
 
