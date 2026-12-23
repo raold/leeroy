@@ -1,6 +1,6 @@
-From c030d74d0ece453999490b83a6edb1bba656eb4a Mon Sep 17 00:00:00 2001
+From 0c8e3abce6ac661db315aaf68f106cab0b2778f6 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 15:00:50 -0500
+Date: Wed, 23 Dec 2026 15:29:32 -0500
 Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
 
 ---
@@ -14,7 +14,7 @@ Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Util/DungeonEventExecutor.cpp             |  83 ++-
  .../DungeonClear/Util/DungeonEventExecutor.h  |  66 +++
- .../Value/NextDungeonBossValue.cpp            |  16 +-
+ .../Value/NextDungeonBossValue.cpp            |  15 +
  .../DungeonClear/Value/NextDungeonBossValue.h |   6 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +
  src/TestRun/DcTestGearTiers.cpp               |  13 +
@@ -25,7 +25,7 @@ Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
  t/TestTempleOfTheJadeSerpentEvents.cpp        | 488 ++++++++++++++++++
  t/TestTestDungeonRegistry.cpp                 |  11 +-
  t/TestTestGearTiers.cpp                       |   3 +-
- 21 files changed, 1573 insertions(+), 15 deletions(-)
+ 21 files changed, 1573 insertions(+), 14 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpent.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpentEvents.cpp
@@ -781,28 +781,28 @@ index adeda67..9830919 100644
      // separated from Advance so the latter stays pure/testable.
      static StepResult RunStep(Player* bot, AiObjectContext* context,
 diff --git a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
-index 9366cc4..3a00d77 100755
+index 9366cc4..7455996 100755
 --- a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
-@@ -241,8 +241,22 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
+@@ -241,8 +241,23 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
          // rung reads doneInstanceData, for an encounter the script tracks only in
          // a GetData value (Karazhan's chess) — live, so an unsaved one that reads
          // NOT_STARTED again after a reload is a candidate again.
--        if (DcAnchorDoneByInstanceScript(info, inst))
 +        //
 +        // A boss with a real encounter bit reaches this rung only with the bit
 +        // clear, so if its slot counts it here the credit was lost (Temple of the
 +        // Jade Serpent's Lorewalker, whose instance logs tjs_credit_lost): say which
 +        // signal counted it, once per instance and boss. A boss counted by its slot
-+        // alone (MakeBoss) has its encounterIndex parked past bit 31.
-+        if (DcAnchorDoneVia const via = DcAnchorDoneByInstance(info, inst); via != DcAnchorDoneVia::None)
++        // alone (MakeBoss) has its encounterIndex parked past bit 31. The signal
++        // is read again only for that one line.
+         if (DcAnchorDoneByInstanceScript(info, inst))
 +        {
 +            if (info.kind == DungeonAnchorKind::Boss && info.encounterIndex < 32 &&
 +                doneWithoutBitSaid.insert((static_cast<uint64>(bot->GetInstanceId()) << 32) | info.entry).second)
 +                LOG_INFO("playerbots.dungeonclear",
 +                         "[DC:{}] anchor_done map={} instance={} entry={} via={} bit={} bit_set=0",
 +                         bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), info.entry,
-+                         AnchorDoneViaName(via), info.encounterIndex);
++                         AnchorDoneViaName(DcAnchorDoneByInstance(info, inst)), info.encounterIndex);
              continue;
 +        }
  
