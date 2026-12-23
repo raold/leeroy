@@ -2076,13 +2076,13 @@ class CliTest(unittest.TestCase):
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 self.parse(*argv)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_sets_takes_the_stonecore_s_table(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None)
         with patch.object(cli, "load", return_value="layout"), \
                 patch.object(sets, "run", return_value=done) as run:
             self.assertEqual(cli.run(self.parse("--dungeon", "sc", "--only", "S5")), 0)
             run.assert_called_once_with("layout", sets.STONECORE, only=("S5",), resume=None, seeds=None)
+
+
+if __name__ == "__main__":
+    unittest.main()
