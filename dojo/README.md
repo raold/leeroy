@@ -1461,6 +1461,19 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   `in_reach` and `rooted_in_reach`, those out of reach `free_out` or `rooted_out`, `hits`, the victims dead after it
   (`killed`, and by role `killed_t`, `killed_h`, `killed_d`), and `died_in_cast`, players who died while it was cast,
   none of them its victims. A victim counts with the root and yards of its hit.
+- `dojo_brc_death` (round 2, PM ruling 2026-12-23), at each member death in a run, any boss or none:
+  - the boss pull open (`pull`, `boss`, `at_ms` from its engage as the tick saw it; `0`, `none`, `-1` without one), the
+    member's `role`;
+  - `killer`: the killer the core passed to the death, filed under a creature's entry or its owner's (a pet, totem or
+    guardian), `player` for a player (a charmed member included), `env` for none but the victim itself (lava, a fall),
+    `none` for no killer;
+  - `blow`: the last hit that landed, its kind from the hook that came before its damage for the same attacker
+    (`melee`, `spell:<id>`, `dot:<id>`), `none` when no such hook came; `blow_dmg` and `overkill` (that hit past the
+    health it met);
+  - `taken5`: the damage landed in the 5 s before the death by source (`<filed>/<blow kind>`), the top 4 first, then
+    `other`; `heal5`, the effective healing taken in those 5 s; `alive`, the other members alive.
+  - It replaces the run record's `deaths[].opponent` for attribution: that is dungeon-clear's engagement latch, not the
+    killer. Ids and counts only.
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
 bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 16 yd 2D (`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py`

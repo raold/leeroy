@@ -322,6 +322,43 @@ struct SkullLandedLine
 };
 std::string FormatSkullLanded(SkullLandedLine const& line);
 
+// Round 2 (PM ruling 2026-12-23): the killing-blow line, one per member death in a run. The blow is the last hit that
+// landed on the member, its kind from the hook that came before its damage for the same attacker (melee, spell or dot),
+// none when no such hook came; the killer is the one the core passed to the death. Ids and counts only.
+enum class BlowKind : uint8_t
+{
+    None,
+    Melee,
+    Spell,
+    Dot
+};
+inline constexpr uint64_t DeathWindowMs = 5000;  // the damage and healing before a death that its line sums
+inline constexpr std::size_t DeathTopSources = 4;
+
+// What a hit or a killer is filed under: a creature's entry, or its owner's when a creature or a player owns it (a pet,
+// a totem, a guardian). 0 is a player; FiledEnvironment is harm with no attacker but the victim (lava, a fall), env.
+inline constexpr uint32_t FiledEnvironment = 0xFFFFFFFFu;
+uint32_t FiledUnder(uint32_t entry, std::optional<uint32_t> owner);
+
+struct DeathLine
+{
+    uint32_t instance;
+    uint32_t pull;                   // the open boss pull's number, 0 for none
+    std::optional<Boss> boss;        // none: no pull open
+    std::optional<uint64_t> atMs;    // from that pull's engage, as the tick saw it; none written -1
+    Role role;
+    std::optional<uint32_t> killer;  // filed under (0: a player); none: no killer (a fall, the environment)
+    BlowKind blow;
+    uint32_t blowSpell;
+    uint32_t blowDamage;
+    uint32_t overkill;               // that hit past the health it met
+    std::vector<std::pair<std::string, uint64_t>> taken;  // the top sources of its last DeathWindowMs, most first
+    uint64_t takenOther;                                  // ...and the rest
+    uint64_t heal5;                  // healing it took in that window
+    uint32_t alive;                  // members alive after it
+};
+std::string FormatDeath(DeathLine const& line);
+
 // A player as a Skullcracker finds it when it goes off.
 struct LandedPlayer
 {
@@ -406,6 +443,15 @@ public:
     // An evolved zealot the scan saw, alive or not, and who summoned it: it counts only as Corla's own summon (summoner
     // her guid, never 0), seen in her encounter. Map 645 keeps evolved zealots on patrol of its own.
     void Evolved(uint64_t zealot, uint64_t summoner, uint64_t corla);
+    // Round 2: the killing-blow line. A hook that says what kind of hit an attacker is landing on a member comes first,
+    // then its damage (as it lands, with the health it met), which takes the hook of the same attacker, if one came; a
+    // member's healing taken; its death, which writes its line and starts its ledger afresh.
+    void PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell);
+    void Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
+                 uint64_t nowMs);
+    void Healed(uint64_t player, uint32_t amount, uint64_t nowMs);
+    std::vector<std::string> MemberDied(uint64_t player, Role role, std::optional<uint32_t> killer, uint32_t alive,
+                                        uint64_t nowMs);
     // A player's death stops no beam clock (dying is not back); one while a Skullcracker is cast is noted for its
     // landed line.
     void Died(Who who, uint64_t nowMs);
@@ -519,6 +565,27 @@ private:
     uint32_t beamHits = 0;
     bool obsidiusEngaged = false;
     bool corlaFighting = false;  // her pull is open
+    // Round 2: the boss pull open now, from its engage as the tick saw it, and each boss's pulls so far.
+    std::optional<Boss> fighting;
+    uint64_t fightingSince = 0;
+    std::array<uint32_t, BossCount> pullsSeen{};
+    struct Landed
+    {
+        uint64_t ms;
+        std::string source;  // filed under, then the kind: 39665/melee, 39665/spell:75272, player/dot:75571
+        uint32_t damage;
+    };
+    struct Ledger
+    {
+        std::deque<Landed> hits;
+        std::deque<std::pair<uint64_t, uint32_t>> heals;
+        BlowKind blow = BlowKind::None;  // the last hit that landed
+        uint32_t blowSpell = 0;
+        uint32_t blowDamage = 0;
+        uint32_t overkill = 0;
+    };
+    std::map<uint64_t, Ledger> ledgers;
+    std::map<std::pair<uint64_t, uint64_t>, std::pair<BlowKind, uint32_t>> preHits;  // (victim, attacker): the hook's
     std::set<uint64_t> wardensDead;
     std::set<uint64_t> evolved;
     std::set<uint64_t> controlled;

@@ -3,6 +3,8 @@
 #include "DojoBrc.h"
 
 #include <algorithm>
+#include <iterator>
+#include <tuple>
 
 namespace Dojo::Brc
 {
@@ -155,6 +157,53 @@ std::string FormatSkull(SkullLine const& line)
            " in_danger=" + std::to_string(line.inDanger);
 }
 
+uint32_t FiledUnder(uint32_t entry, std::optional<uint32_t> owner)
+{
+    return owner ? *owner : entry;
+}
+
+namespace
+{
+std::string BlowText(BlowKind kind, uint32_t spell)
+{
+    switch (kind)
+    {
+        case BlowKind::Melee:
+            return "melee";
+        case BlowKind::Spell:
+            return "spell:" + std::to_string(spell);
+        case BlowKind::Dot:
+            return "dot:" + std::to_string(spell);
+        default:
+            return "none";
+    }
+}
+
+std::string FiledText(uint32_t filedUnder)
+{
+    if (filedUnder == FiledEnvironment)
+        return "env";
+    return filedUnder == 0 ? std::string("player") : std::to_string(filedUnder);
+}
+}  // namespace
+
+std::string FormatDeath(DeathLine const& line)
+{
+    char const* const role = line.role == Role::Tank ? "t" : line.role == Role::Healer ? "h" : "d";
+    std::string taken;
+    for (auto const& [source, damage] : line.taken)
+        taken += (taken.empty() ? "" : ",") + source + "=" + std::to_string(damage);
+    if (line.takenOther > 0)
+        taken += (taken.empty() ? "" : ",") + std::string("other=") + std::to_string(line.takenOther);
+    return "dojo_brc_death instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " boss=" + (line.boss ? BossName(*line.boss) : "none") +
+           " at_ms=" + (line.atMs ? std::to_string(*line.atMs) : std::string("-1")) + " role=" + role +
+           " killer=" + (line.killer ? FiledText(*line.killer) : std::string("none")) +
+           " blow=" + BlowText(line.blow, line.blowSpell) + " blow_dmg=" + std::to_string(line.blowDamage) +
+           " overkill=" + std::to_string(line.overkill) + " taken5=" + (taken.empty() ? std::string("none") : taken) +
+           " heal5=" + std::to_string(line.heal5) + " alive=" + std::to_string(line.alive);
+}
+
 std::string FormatSkullHit(SkullHitLine const& line)
 {
     char const* const role = line.role == Role::Tank ? "t" : line.role == Role::Healer ? "h" : "d";
@@ -210,6 +259,9 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         if (event == BossEvent::Engage)
         {
             pulls.Engage(boss, nowMs);
+            fighting = boss;
+            fightingSince = nowMs;
+            ++pullsSeen[static_cast<std::size_t>(boss)];
             switch (boss)
             {
                 case Boss::Romogg:
@@ -254,6 +306,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         }
         if (event == BossEvent::Kill)
             KeepKillPull(boss);
+        if (fighting == boss)
+            fighting.reset();
         if (boss == Boss::Corla)
         {
             StopClocks(nowMs);
@@ -326,6 +380,74 @@ std::vector<std::string> Run::SkullHit(uint64_t player, Role role, double yards,
     }
     return { FormatSkullHit({ instance, CurrentRomoggPull(), romogg.skullBegun, player, role, yards, rooted, plan,
                               rawDamage, health, maxHealth, freeMs, ydAtFree }) };
+}
+
+void Run::PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell)
+{
+    preHits[{ victim, attacker }] = { kind, spell };
+}
+
+void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
+                  uint64_t nowMs)
+{
+    BlowKind kind = BlowKind::None;
+    uint32_t spell = 0;
+    if (auto const hook = preHits.find({ victim, attacker }); hook != preHits.end())
+    {
+        std::tie(kind, spell) = hook->second;
+        preHits.erase(hook);
+    }
+    Ledger& ledger = ledgers[victim];
+    ledger.hits.push_back({ nowMs, FiledText(filedUnder) + "/" + BlowText(kind, spell), damage });
+    while (!ledger.hits.empty() && ledger.hits.front().ms + DeathWindowMs < nowMs)
+        ledger.hits.pop_front();
+    ledger.blow = kind;
+    ledger.blowSpell = spell;
+    ledger.blowDamage = damage;
+    ledger.overkill = damage > health ? damage - health : 0;
+}
+
+void Run::Healed(uint64_t player, uint32_t amount, uint64_t nowMs)
+{
+    if (amount == 0)
+        return;
+    Ledger& ledger = ledgers[player];
+    ledger.heals.emplace_back(nowMs, amount);
+    while (!ledger.heals.empty() && ledger.heals.front().first + DeathWindowMs < nowMs)
+        ledger.heals.pop_front();
+}
+
+std::vector<std::string> Run::MemberDied(uint64_t player, Role role, std::optional<uint32_t> killer, uint32_t alive,
+                                         uint64_t nowMs)
+{
+    Ledger const ledger = ledgers[player];
+    ledgers.erase(player);
+    for (auto it = preHits.begin(); it != preHits.end();)
+        it = it->first.first == player ? preHits.erase(it) : std::next(it);
+    std::map<std::string, uint64_t> bySource;
+    for (Landed const& hit : ledger.hits)
+        if (hit.ms + DeathWindowMs >= nowMs && hit.ms <= nowMs)
+            bySource[hit.source] += hit.damage;
+    std::vector<std::pair<std::string, uint64_t>> taken(bySource.begin(), bySource.end());
+    std::stable_sort(taken.begin(), taken.end(), [](auto const& a, auto const& b) { return a.second > b.second; });
+    uint64_t other = 0;
+    for (std::size_t i = DeathTopSources; i < taken.size(); ++i)
+        other += taken[i].second;
+    if (taken.size() > DeathTopSources)
+        taken.resize(DeathTopSources);
+    uint64_t healed = 0;
+    for (auto const& [ms, amount] : ledger.heals)
+        if (ms + DeathWindowMs >= nowMs && ms <= nowMs)
+            healed += amount;
+    DeathLine line{ instance, 0, std::nullopt, std::nullopt, role, killer, ledger.blow, ledger.blowSpell,
+                    ledger.blowDamage, ledger.overkill, std::move(taken), other, healed, alive };
+    if (fighting)
+    {
+        line.pull = pullsSeen[static_cast<std::size_t>(*fighting)];
+        line.boss = fighting;
+        line.atMs = nowMs >= fightingSince ? nowMs - fightingSince : 0;
+    }
+    return { FormatDeath(line) };
 }
 
 void Run::RootDropped(uint64_t player, double yards, uint64_t nowMs)
