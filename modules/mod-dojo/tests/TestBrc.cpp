@@ -1316,3 +1316,99 @@ DOJO_TEST(BrcRunKeepsRomoggsPlansOutOfTheFlickerAndTheReleasedTanks)
     CHECK_EQ(mech.at("flicker_max_10s"), std::string("0"));
     CHECK_EQ(mech.at("tank_released"), std::string("0"));
 }
+
+// Round 2 (PM ruling 2026-12-23): the killing-blow line. A member's death names what killed it and how: the killer the
+// core passed to the death, the blow (the last hit that landed: melee, spell or dot from the hook that came before its
+// damage, for the same attacker), and the 5 s of damage and healing before it.
+DOJO_TEST(BrcFormatsADeathLine)
+{
+    CHECK_EQ(FormatDeath({ 77, 2, Boss::Romogg, 34500, Role::Tank, 39665u, BlowKind::Melee, 0, 12000, 3500,
+                           { { "39665/melee", 30000 }, { "39665/spell:75272", 8000 } }, 0, 6000, 4 }),
+             std::string("dojo_brc_death instance=77 pull=2 boss=romogg at_ms=34500 role=t killer=39665 blow=melee "
+                         "blow_dmg=12000 overkill=3500 taken5=39665/melee=30000,39665/spell:75272=8000 heal5=6000 "
+                         "alive=4"));
+    CHECK_EQ(FormatDeath({ 77, 0, std::nullopt, std::nullopt, Role::Dps, std::nullopt, BlowKind::None, 0, 0, 0, {}, 0, 0,
+                           0 }),
+             std::string("dojo_brc_death instance=77 pull=0 boss=none at_ms=-1 role=d killer=none blow=none blow_dmg=0 "
+                         "overkill=0 taken5=none heal5=0 alive=0"));
+    CHECK_EQ(FormatDeath({ 77, 1, Boss::Corla, 9000, Role::Healer, 0u, BlowKind::Dot, 75571, 900, 0,
+                           { { "player/dot:75571", 900 } }, 250, 0, 3 }),
+             std::string("dojo_brc_death instance=77 pull=1 boss=corla at_ms=9000 role=h killer=player blow=dot:75571 "
+                         "blow_dmg=900 overkill=0 taken5=player/dot:75571=900,other=250 heal5=0 alive=3"));
+    CHECK_EQ(Fields(FormatDeath({ 77, 1, Boss::Karsh, 1, Role::Dps, 39698u, BlowKind::Spell, 75851, 1, 0, {}, 0, 0, 0 }))
+                 .at("blow"),
+             std::string("spell:75851"));
+}
+
+DOJO_TEST(BrcFilesAHitUnderItsCreatureOwner)
+{
+    CHECK_EQ(FiledUnder(39665, std::nullopt), 39665u);
+    CHECK_EQ(FiledUnder(50284, 39679u), 39679u);  // a pet, totem or guardian of a creature: its owner's
+    CHECK_EQ(FiledUnder(0, std::nullopt), 0u);    // a player
+    CHECK_EQ(FiledUnder(510, 0u), 0u);            // a player's pet: the player's
+}
+
+DOJO_TEST(BrcRunWritesEachMemberDeathWithItsKillingBlowAndLastFiveSeconds)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.Damaged(P1, RomoggGuid, Id::Romogg, 900, 50000, 2000);  // over 5 s before the death: left out
+    run.Healed(P1, 700, 20000);                                  // likewise
+    run.PreHit(P1, RomoggGuid, BlowKind::Melee, 0);
+    run.Damaged(P1, RomoggGuid, Id::Romogg, 10000, 50000, 28000);  // exactly 5 s before: in
+    run.PreHit(P1, K, BlowKind::Spell, 75272);                      // another attacker's: never Rom'ogg's
+    run.Damaged(P1, RomoggGuid, Id::Romogg, 2000, 40000, 30000);   // no hook of his own came first: none
+    run.PreHit(P1, RomoggGuid, BlowKind::Spell, 75272);
+    run.Damaged(P1, RomoggGuid, Id::Romogg, 8000, 38000, 31000);
+    run.PreHit(P1, Z1, BlowKind::Dot, 75571);
+    run.Damaged(P1, Z1, Id::Zealot, 500, 30000, 31500);
+    run.Healed(P1, 5000, 31500);
+    run.PreHit(P1, RomoggGuid, BlowKind::Melee, 0);
+    run.Damaged(P1, RomoggGuid, Id::Romogg, 40000, 37000, 33000);  // the killing blow, 3000 over
+    std::vector<std::string> lines = run.MemberDied(P1, Role::Tank, Id::Romogg, 4, 33000);
+    CHECK(lines == std::vector<std::string>{ "dojo_brc_death instance=77 pull=1 boss=romogg at_ms=32000 role=t "
+                                             "killer=39665 blow=melee blow_dmg=40000 overkill=3000 "
+                                             "taken5=39665/melee=50000,39665/spell:75272=8000,39665/none=2000,"
+                                             "50284/dot:75571=500 heal5=5000 alive=4" });
+}
+
+DOJO_TEST(BrcDeathLineKeepsTheTopFourSourcesThenTheRest)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    uint32_t spell = 1;
+    for (uint32_t damage : { 100, 600, 300, 500, 200, 400 })
+    {
+        run.PreHit(P1, K, BlowKind::Spell, spell);
+        run.Damaged(P1, K, Id::Karsh, damage, 100000, 1000 + spell);
+        ++spell;
+    }
+    std::vector<std::string> const lines = run.MemberDied(P1, Role::Dps, 0, 2, 2000);
+    CHECK(!lines.empty());
+    std::map<std::string, std::string> const f = Fields(lines.empty() ? std::string() : lines[0]);
+    CHECK_EQ(f.at("taken5"), std::string("39698/spell:2=600,39698/spell:4=500,39698/spell:6=400,39698/spell:3=300,"
+                                         "other=300"));
+    CHECK_EQ(f.at("pull"), std::string("0"));  // no pull open: no boss and no pull time
+    CHECK_EQ(f.at("boss"), std::string("none"));
+    CHECK_EQ(f.at("at_ms"), std::string("-1"));
+    CHECK_EQ(f.at("killer"), std::string("player"));
+    CHECK_EQ(f.at("blow"), std::string("spell:6"));
+    CHECK_EQ(f.at("overkill"), std::string("0"));
+}
+
+DOJO_TEST(BrcDeathLineStartsAfreshAfterARez)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.PreHit(P1, K, BlowKind::Melee, 0);
+    run.Damaged(P1, K, Id::Karsh, 9000, 5000, 1000);
+    run.MemberDied(P1, Role::Dps, Id::Karsh, 4, 1000);
+    std::vector<std::string> const lines = run.MemberDied(P1, Role::Dps, std::nullopt, 3, 3000);  // a fall, rezzed
+    CHECK(!lines.empty());
+    std::map<std::string, std::string> const f = Fields(lines.empty() ? std::string() : lines[0]);
+    CHECK_EQ(f.at("taken5"), std::string("none"));
+    CHECK_EQ(f.at("blow"), std::string("none"));
+    CHECK_EQ(f.at("killer"), std::string("none"));
+    CHECK_EQ(f.at("blow_dmg"), std::string("0"));
+}
