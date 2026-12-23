@@ -652,11 +652,13 @@ def _median(kills: list[int], key: str, window: tuple[int, int]):
 
 
 def _fight_length(runs: list[_Parsed], unread: list[_Parsed]):
-    """G4: no kill under 30 s over every read kill; each median inside its window. Only the medians go no data on an
+    """G4: no kill under 30 s over every kill a done line gives, a run missing only its fight line included (the
+    floor needs no fight line: Codex P2, #733); each median inside its window. Only the medians go no data on an
     unread run."""
-    slow = [f"run {p.number} {b} {p.done[b]['ms'] / 1000:.3f} s" for p in runs for b in BOSSES
+    timed = runs + [p for p in unread if "encounter" not in p.bad]
+    slow = [f"run {p.number} {b} {p.done[b]['ms'] / 1000:.3f} s" for p in timed for b in BOSSES
             if b in p.done and p.done[b]["ms"] < MIN_KILL_MS]
-    kills = sum(len(p.done) for p in runs)
+    kills = sum(len(p.done) for p in timed)
     floors = (False if slow else None if unread else True,
               f"no kill under {MIN_KILL_MS // 1000} s: {len(slow)} of {kills} under" + "".join(f"; {s}" for s in slow))
     if unread:
@@ -866,10 +868,14 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
               f"{lo}-{hi} copper, dropped ids seen {len(dropped)}, not installed {len(missing)}")
     if items is None:
         detail += "; no installed item table"
+    if not unread and not kills:
+        detail += "; no kills"  # an empty population is no data, never a pass (Codex P2, #733)
+    if not unread and not golds:
+        detail += "; no elite gold"
     detail += "".join(f"; {u}" for u in unread)
     if dropped or missing or good < kills or gold_ok < golds:
         return Gate("C8", "fail", detail)
-    if unread or items is None:
+    if unread or items is None or not kills or not golds:
         return Gate("C8", "no data", detail)
     return Gate("C8", "pass", detail)
 

@@ -493,16 +493,20 @@ void Run::FollowerEngaged(uint64_t guid, uint64_t nowMs)
 void Run::FollowerDied(uint64_t guid, uint64_t nowMs) { pack.Died(guid, Since(nowMs)); }
 void Run::MemberDown(uint64_t player, uint64_t nowMs)
 {
+    auto const entrant = entrants.find(player);
+    if (entrant == entrants.end())
+        return;  // the hook tells every open run of every death: one outside it is no member's (Codex P2, #733)
     pack.Down(player, Since(nowMs));
-    if (auto const entrant = entrants.find(player); entrant != entrants.end())
-        entrant->second.down = true;
+    entrant->second.down = true;
 }
 
 void Run::MemberUp(uint64_t player)
 {
+    auto const entrant = entrants.find(player);
+    if (entrant == entrants.end())
+        return;
     pack.Up(player);
-    if (auto const entrant = entrants.find(player); entrant != entrants.end())
-        entrant->second.down = false;
+    entrant->second.down = false;
 }
 void Run::Count(MechId field)
 {
