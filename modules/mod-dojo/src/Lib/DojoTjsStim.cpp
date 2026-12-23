@@ -1,0 +1,216 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+#include "DojoTjsStim.h"
+
+#include <algorithm>
+#include <iterator>
+#include <limits>
+#include <utility>
+#include <vector>
+
+namespace Dojo::TjsStim
+{
+namespace
+{
+using Dungeon::InstanceId;
+using Dungeon::ValidToken;
+using Dungeon::WholeSeconds;
+using Dungeon::Words;
+
+constexpr Kind Kinds[] = { Kind::Wipe,        Kind::QuickKill, Kind::LorewalkerWipe, Kind::S7,
+                           Kind::RestartPrep, Kind::Restart,   Kind::Figments,       Kind::Entrance };
+
+Parsed Refuse(char const* why)
+{
+    Parsed parsed;
+    parsed.refusal = why;
+    return parsed;
+}
+
+uint32_t Ms(uint64_t ms)
+{
+    return static_cast<uint32_t>(std::min<uint64_t>(ms, std::numeric_limits<uint32_t>::max()));
+}
+
+// From `from` to the reading, or to now when it never came; past every bar if the clock went back (R4 reads long).
+uint32_t Read(uint64_t fromMs, std::optional<uint64_t> atMs, uint64_t nowMs)
+{
+    uint64_t const end = atMs.value_or(nowMs);
+    return end < fromMs ? std::numeric_limits<uint32_t>::max() : Ms(end - fromMs);
+}
+
+bool Over(uint64_t fromMs, uint64_t nowMs, uint64_t waitMs) { return nowMs >= fromMs && nowMs - fromMs >= waitMs; }
+}  // namespace
+
+char const* KindName(Kind kind)
+{
+    switch (kind)
+    {
+        case Kind::Wipe: return "wipe";
+        case Kind::QuickKill: return "quickkill";
+        case Kind::LorewalkerWipe: return "lorewalker-wipe";
+        case Kind::S7: return "s7";
+        case Kind::RestartPrep: return "restart-prep";
+        case Kind::Restart: return "restart";
+        case Kind::Figments: return "figments";
+        case Kind::Entrance: return "entrance";
+    }
+    return "";
+}
+
+Parsed ParseStart(std::string_view args)
+{
+    std::vector<std::string_view> const words = Words(args);
+    if (words.empty())
+        return Refuse("unknown_stimulus");
+    auto const kind = std::find_if(std::begin(Kinds), std::end(Kinds),
+                                   [&](Kind k) { return words[0] == KindName(k); });
+    if (kind == std::end(Kinds))
+        return Refuse("unknown_stimulus");
+    if (words.size() < 2 || !ValidToken(words[1]))
+        return Refuse("invalid_token");
+    bool const takesOne = *kind == Kind::QuickKill || *kind == Kind::LorewalkerWipe || *kind == Kind::S7 ||
+                          *kind == Kind::Restart;
+    if (words.size() != (takesOne ? 3u : 2u))
+        return Refuse("invalid_arguments");
+
+    Start start;
+    start.kind = *kind;
+    start.token = std::string(words[1]);
+    switch (*kind)
+    {
+        case Kind::QuickKill:
+        {
+            std::optional<Tjs::Boss> const boss = Tjs::BossFromName(words[2]);
+            if (!boss)
+                return Refuse("unknown_boss");
+            start.boss = *boss;
+            break;
+        }
+        case Kind::LorewalkerWipe:
+        {
+            std::optional<Tjs::LorewalkerCase> const lorewalkerCase = Tjs::LorewalkerCaseFromName(words[2]);
+            if (!lorewalkerCase)
+                return Refuse("unknown_case");
+            start.lorewalkerCase = *lorewalkerCase;
+            break;
+        }
+        case Kind::S7:
+            if (words[2] != "a" && words[2] != "b")
+                return Refuse("unknown_part");
+            start.part = words[2] == "a" ? S7Part::A : S7Part::B;
+            break;
+        case Kind::Restart:
+        {
+            std::optional<uint32_t> const instance = InstanceId(words[2]);
+            if (!instance)
+                return Refuse("invalid_instance");
+            start.instance = *instance;
+            break;
+        }
+        default:
+            break;
+    }
+    Parsed parsed;
+    parsed.start = std::move(start);
+    return parsed;
+}
+
+uint32_t LiuBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs)
+{
+    return Read(wipedMs, backMs, nowMs);
+}
+
+bool LiuBackWaitOver(uint64_t wipedMs, uint64_t nowMs) { return Over(wipedMs, nowMs, LiuBackWaitMs); }
+
+std::string_view WipeFailure(bool phase3Reached, bool wiped)
+{
+    if (!phase3Reached)
+        return "phase3_not_reached";
+    return wiped ? "" : "no_wipe";
+}
+
+std::string_view MomentFailure(Tjs::Boss boss)
+{
+    switch (boss)
+    {
+        case Tjs::Boss::Mari: return "burst_not_seen";
+        case Tjs::Boss::Lorewalker: return "zao_not_corrupted";
+        case Tjs::Boss::Liu: return "yulon_not_summoned";
+        case Tjs::Boss::Sha: return "bounds_not_seen";
+    }
+    return "";
+}
+
+uint32_t ResetReadMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs)
+{
+    return Read(wipedMs, backMs, nowMs);
+}
+
+bool DecayWaitOver(uint64_t diedMs, uint64_t nowMs) { return nowMs >= diedMs && nowMs - diedMs > ScrollDecayMs; }
+
+uint32_t DeadSeconds(uint64_t ms) { return WholeSeconds(ms); }
+
+std::string_view LorewalkerFailure(bool storyStarted, bool stateReached, bool scrollObjectLeft)
+{
+    if (!storyStarted)
+        return "story_not_started";
+    if (!stateReached)
+        return "state_not_reached";
+    return scrollObjectLeft ? "scroll_object_left" : "";
+}
+
+bool StacksStalled(uint64_t lastRiseMs, uint64_t nowMs) { return Over(lastRiseMs, nowMs, StacksStalledMs); }
+
+uint32_t UltimateMs(uint64_t stack10Ms, std::optional<uint64_t> castMs, uint64_t nowMs)
+{
+    return Read(stack10Ms, castMs, nowMs);
+}
+
+std::string_view S7Failure(S7Part part, bool started, bool missing)
+{
+    if (part == S7Part::A)
+        return !started ? "trial_not_started" : missing ? "stacks_stalled" : "";
+    return !started ? "bounds_not_seen" : missing ? "no_figment" : "";
+}
+
+std::string_view PrepFailure(uint32_t courtyardKills)
+{
+    return courtyardKills == CourtyardPrepKills ? "" : "count_not_saved";
+}
+
+bool CountLost(uint32_t killsSaved) { return killsSaved != CourtyardPrepKills; }
+
+uint32_t LiuMs(uint64_t lastKillMs, std::optional<uint64_t> summonedMs, uint64_t nowMs)
+{
+    return Read(lastKillMs, summonedMs, nowMs);
+}
+
+std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool partyLost)
+{
+    if (!secondBoundsSeen)
+        return "second_bounds_not_seen";
+    if (!killInTime)
+        return "kill_late";
+    return partyLost ? "party_lost" : "";
+}
+
+void TouchCount::Application(uint32_t holders)
+{
+    ++applications;
+    Sample(holders);
+}
+
+void TouchCount::Sample(uint32_t holders) { holdersMax = std::max(holdersMax, holders); }
+
+bool StayedPut(Point from, Point now) { return Yards(from, now) <= StayYards; }
+
+std::string_view EntranceFailure(bool triggersFound, uint32_t members, bool fixtureTeleported)
+{
+    if (!triggersFound)
+        return "trigger_missing";
+    if (members == 0)
+        return "no_party";
+    return fixtureTeleported ? "" : "fixture_not_teleported";
+}
+}  // namespace Dojo::TjsStim

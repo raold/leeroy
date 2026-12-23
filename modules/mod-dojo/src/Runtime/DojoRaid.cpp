@@ -12,6 +12,7 @@
 #include "DojoBrcStimulus.h"
 #include "DojoTottObserver.h"
 #include "DojoTottStimulus.h"
+#include "DojoTjsStimulus.h"
 
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
@@ -2059,6 +2060,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_brc_stimulus();
     AddSC_dojo_tott();
     AddSC_dojo_tott_stimulus();
+    AddSC_dojo_tjs_stimulus();
 }
 #else
 void AddSC_dojo_raid() { }

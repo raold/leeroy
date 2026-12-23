@@ -1,5 +1,5 @@
 """The dungeon gates' in-world stimuli on a stopped dojo realm: one runner for each dungeon's table (brc_stim's
-Blackrock Caverns, tott_stim's Throne of the Tides).
+Blackrock Caverns, tott_stim's Throne of the Tides, tjs_stim's Temple of the Jade Serpent).
 
 A dungeon's native stimulus (`dojo <key>`, in modules/mod-dojo/src/Runtime/) runs each stimulus with the human fixture
 alone in a fresh normal instance of the dungeon's map, mod-leeroy off (the dungeons' scripts are registered whatever its
@@ -74,6 +74,12 @@ class Dungeon:
     overlay: str  # the rules overlay that turns mod-leeroy on, which the stimuli refuse
     deadline_s: int  # one stimulus, start to cleanup proved: the native's own deadline, then the far teleport home
     core_pins: tuple = ()  # CorePin: the core spans its native stimulus copies, checked before anything else
+    deadlines: tuple = ()  # ((name, arg), seconds): a stimulus with its own deadline in place of deadline_s
+
+
+def deadline_s(d, name, arg):
+    """One stimulus's deadline, by its name and its argument in the table: its own, else the table's."""
+    return dict(d.deadlines).get((name, arg), d.deadline_s)
 
 
 def parse_status(reply, d):
@@ -108,9 +114,10 @@ def abort_past_deadline(client, label, token, case, d):
     raise world.WorldError(f"{label}: the stimulus ran past its deadline")
 
 
-def run_stimulus(client, name, arg, out, cases, log, d):
-    """One `dojo <key>` stimulus to its end. A refused start, a lost token, a deadline or an unproved cleanup raise: the
-    fixture is then not known to be clean for the next one. A failure inside the stimulus (no line) does not."""
+def run_stimulus(client, name, arg, out, cases, log, d, seconds=None):
+    """One `dojo <key>` stimulus to its end, within `seconds` (the table's deadline when None). A refused start, a lost
+    token, a deadline or an unproved cleanup raise: the fixture is then not known to be clean for the next one. A
+    failure inside the stimulus (no line) does not."""
     label = name + (f"-{arg}" if arg is not None else "")
     token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
     case = dict(name=name, arg=arg, token=token, observation=None)
@@ -119,10 +126,11 @@ def run_stimulus(client, name, arg, out, cases, log, d):
     if f"dojo {d.key}: started" not in reply:
         case["refused"] = reply.strip()
         raise world.WorldError(f"{label}: the stimulus was refused: {reply.strip()}")
-    deadline = time.monotonic() + d.deadline_s
+    limit = d.deadline_s if seconds is None else seconds
+    deadline = time.monotonic() + limit
     observed = {}
     with (out / f"{label}.jsonl").open("w", encoding="utf-8") as trace:
-        for _ in range(polls(d.deadline_s)):
+        for _ in range(polls(limit)):
             observed = parse_status(client.command(f"dojo {d.key} status"), d)
             trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
             trace.flush()
@@ -239,7 +247,7 @@ def run(layout, d, log=print):
             with world.ra(layout) as client:
                 for name, arg in stimuli:
                     case = run_stimulus(client, name, instance if arg == PREPARED else arg, out, report["stimuli"],
-                                        log, d)
+                                        log, d, deadline_s(d, name, arg))
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:

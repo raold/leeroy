@@ -193,6 +193,7 @@ struct instance_temple_of_the_jade_serpent : public JadeInstance
             case NPC_SCROLL:
                 scrollGUID = creature->GetGUID();
                 scrollSpawnId = creature->GetSpawnId();
+                scrollBackPending = false;
                 // F-K: only its death starts the story, and a restart brings it back dead with its 2 h respawn.
                 if (ScrollComesBack(creature->isDead(), GetBossState(DATA_LOREWALKER)))
                     scheduler.Schedule(1s, [this](TaskContext)
@@ -419,6 +420,10 @@ struct instance_temple_of_the_jade_serpent : public JadeInstance
                 return hydroPhase;
             case DATA_COURTYARD_KILLS:
                 return SavedCourtyardKills(*this);
+            case DATA_SCROLL_BACKS:
+                return scrollBacks;
+            case DATA_SCROLL_BACK_PATH:
+                return static_cast<uint32>(scrollBackPath);
             default:
                 return 0;
         }
@@ -530,10 +535,28 @@ private:
         if (!scroll)
         {
             if (scrollSpawnId)
+            {
                 instance->ForceCreatureRespawn(scrollSpawnId);
+                LogScrollBack(TjsPolicy::ScrollBack::SpawnId);
+            }
         }
         else if (scroll->isDead())
+        {
             scroll->Respawn();
+            LogScrollBack(TjsPolicy::ScrollBack::Object);
+        }
+    }
+
+    // N2: each return is logged once. One by the spawn id stays pending until the Scroll's creation, so a second reset
+    // before the map brings it back respawns it again but logs nothing more.
+    void LogScrollBack(TjsPolicy::ScrollBack path)
+    {
+        if (scrollBackPending)
+            return;
+        scrollBackPending = path == TjsPolicy::ScrollBack::SpawnId;
+        ++scrollBacks;
+        scrollBackPath = path;
+        LOG_INFO("module.leeroy", "{}", TjsPolicy::ScrollBackLine(path));
     }
 
     // The Scroll's death: Lorewalker tells one of his two stories, and the library's corrupted creatures give up their
@@ -751,6 +774,10 @@ private:
     ObjectGuid osongGUID;
     ObjectGuid scrollGUID;
     ObjectGuid::LowType scrollSpawnId = 0;
+    // N2: the Scroll's returns logged, the last one's path, and a spawn-id return the map has not brought back yet.
+    uint32 scrollBacks = 0;
+    TjsPolicy::ScrollBack scrollBackPath = TjsPolicy::ScrollBack::None;
+    bool scrollBackPending = false;
     ObjectGuid perilGUID;
     ObjectGuid strifeGUID;
     ObjectGuid liuGUID;

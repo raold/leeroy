@@ -151,6 +151,17 @@ inline constexpr float MariReach = 16.5f;
 // reload would offer a second start, nor done (3).
 bool ScrollComesBack(bool scrollDead, std::uint32_t loreState);
 
+// C1 (re-review r2 N2): each return of the Scroll is logged once, "tjs_scroll_back path=<object|spawn_id>": its dead
+// object respawned, or (its corpse decayed and took the object) the map respawning its spawn id.
+// GetData(DATA_SCROLL_BACK_PATH) reads the last one's path in these numbers.
+enum class ScrollBack : std::uint32_t
+{
+    None = 0,
+    Object = 1,
+    SpawnId = 2
+};
+std::string ScrollBackLine(ScrollBack path);
+
 // The fifth Haunting Sha's death corrupts Zao.
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated);
 

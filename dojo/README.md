@@ -1663,6 +1663,40 @@ abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G
 ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`).
 Reports go under `<data>/runs/*-tott-stim-*/`.
 
+### Temple of the Jade Serpent gate: the stimuli
+
+`realm --layout <layout> tjs-stim` runs the gate's in-world stimuli S1-S7 (G7's S7 clause, G8, G9, G11, C1's restart
+and Scroll clauses `C1-S2` and `C1-S4`, C2's restart clause, and C4 and C8 at S5) through the same runner
+(`tjs_stim.DUNGEON`), with the rules above: the OfflineAcceptance build, mod-leeroy off (its temple scripts are
+registered whatever `Leeroy.Enable` says), the human fixture with its GM mode off (Lorewalker's wipe check counts every
+player but game masters), and four playerbots from RNDBOTDOJO for S5 and S6 only. Two boots:
+
+- `before-restart/`: `wipe` (S1), `quickkill` for each of `mari`, `lorewalker`, `liu` and `sha` (S3), `lorewalker-wipe`
+  for each of `suns2`, `strife6`, `peril-dead` and `scroll-decay` (S4), `s7` parts `a` and `b`, then `restart-prep`,
+  which leaves the fixture saved with Mari and Lorewalker done and nine courtyard kills;
+- `restart/`: `restart <instance>` into that instance (S2), `figments` (S5), then `entrance` (S6), last for the same
+  reason as Throne of the Tides' elevator.
+
+Each goes through the native `dojo tjs start <stimulus> <token> [boss | case | part | instance]` and `dojo tjs status`
+(one `dojo-tjs {json}` line). The way in is the entrance's own area trigger 7854. A stimulus has 480 s, except
+`scroll-decay`, which waits out the Scroll's corpse (more than 310 s) and has 600 s. The moments a tick could miss come
+from hooks that fire in the map's thread and are read in the next world tick: Bubble Burst's start and Ultimate
+Power's cast (`AllSpellScript`), Intensity's stacks, Bounds of Reality and Touch of Nothingness (`UnitScript`'s aura
+hook), Release Doubt's heal on the Sha, Nothingness's hits for Touch's holders, and S6's level message at 79
+(`OnPacketSent`, which sees the socketless fixture's packets). S5 keeps every living member and the Sha whole, so the
+second Bounds is read with the party the stimulus chose. `scroll-decay` waits in the suns' story, whose rooted suns
+burn only a foe on their threat list, beside the corpse so its cell keeps updating and the corpse decays.
+`tjs.stimulus_gates` judges the lines. C1's verdict is the AND of its registered clauses, and these stimuli report two
+of them. S4 times the Scroll's return and the foes' going from the wipe, each on its own clock (`scroll_back_ms`,
+`foes_gone_ms`), and reads the Scroll's returns again 6 s after the reset held; S2 needs the courtyard count kept at 9,
+and a restart that found another count writes its line with Liu's whole wait, a fail. Once S1 has read Liu back, a new
+attempt that cannot pull her or loses her writes its line with `phase2_again=0`, a fail. S3's Sha must die with his
+Bounds still on (`bounds_gone` otherwise). S7 (a) counts casts until the first Ultimate Power ends, waiting only while
+its reading can pass (one cast, no stack left; `ultimate_held` past 120 s), and writes a cast short of the 10th stack
+past every bar. S6 refuses to start unless `DungeonAccessRequirements.PrintMode` is 1 (`print_mode_not_1`), the only
+mode that sends the level refusal as an area-trigger message. Cleanup resurrects and heals every member, so S5's dead
+bot does not stop S6. Reports go under `<data>/runs/*-tjs-stim-*/`.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both

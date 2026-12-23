@@ -1,0 +1,451 @@
+"""`realm tjs-stim`: the Temple of the Jade Serpent gate's in-world stimuli (S1-S7) on a stopped dojo realm with
+mod-leeroy off, in two boots: the wipe, a quick kill of each boss, the four Lorewalker wipes, S7's two parts and S2's
+restart-prep; then S2's restart, S5's figments and S6's entrance. The gates are judged from their lines
+(tjs.stimulus_gates), and the Scroll's slow case alone has 600 s (design D4)."""
+
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from leeroy_dojo.realm import brc_stim, stim, tjs, tjs_stim, tott_stim
+from leeroy_dojo.realm.layout import LayoutError
+from test_tjs_judge import clean
+from test_tott_stim import RECEIVE_LOOP, RUNTIME, WORLD_SESSION, write_core
+
+PREP = 77
+LINES = {
+    "wipe": clean()["wipe"], "restart-prep": [], "restart": clean()["restart"], "figments": clean()["figments"],
+    "entrance": clean()["entrance"],
+    **{f"quickkill {b}": [x] for b, x in zip(tjs.BOSSES, clean()["quickkill"])},
+    **{f"lorewalker-wipe {c}": [x] for c, x in zip(tjs.CASES, clean()["lorewalker-wipe"])},
+    **{f"s7 {p}": [x] for p, x in zip(("a", "b"), clean()["s7"])},
+}
+FACTS = {"restart-prep": {"instance": PREP}}
+ORDER = ([["wipe"]] + [["quickkill", b] for b in tjs.BOSSES] + [["lorewalker-wipe", c] for c in tjs.CASES]
+         + [["s7", "a"], ["s7", "b"], ["restart-prep"], ["restart", str(PREP)], ["figments"], ["entrance"]])
+SESSIONS = ["before-restart", "restart"]
+NATIVE = RUNTIME / "DojoTjsStimulus.cpp"
+
+
+class FakeNative:
+    """`dojo tjs` as the native stimulus answers it: each logs in, then ends done with its lines and facts."""
+
+    def __init__(self, lines=None, fail=(), facts=None):
+        self.lines = LINES if lines is None else lines
+        self.fail = dict(fail)
+        self.facts = FACTS if facts is None else facts
+        self.sent = []
+        self.trial = None
+
+    def command(self, text):
+        self.sent.append(text)
+        words = text.split()
+        if text.startswith("dojo tjs start "):
+            key = words[3] if words[3] == "restart" else " ".join([words[3]] + words[5:])
+            self.trial = dict(key=key, name=words[3], token=words[4], polls=0)
+            return "dojo tjs: started"
+        if text == "dojo tjs status":
+            t = self.trial
+            t["polls"] += 1
+            out = dict(kind="dojo-tjs", format=1, stimulus=t["name"], token=t["token"], state="login", failure="",
+                       notes=[], lines=[], facts={}, elapsed_ms=t["polls"] * 500, cleanup=False)
+            if t["polls"] == 1:
+                return "dojo-tjs " + json.dumps(out)
+            key = t["key"]
+            return "dojo-tjs " + json.dumps(out | dict(
+                state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
+                lines=[] if key in self.fail else self.lines[key]))
+        return ""
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        for name in ("build", "data", "logs", "configs/modules", "source"):
+            (root / name).mkdir(parents=True)
+        write_core(root / "core")
+        (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
+        self.leeroy = root / "configs/modules/mod_leeroy.conf"
+        self.leeroy.write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        self.layout = SimpleNamespace(rules_overlay=None, roots=dict(build=str(root / "build"),
+                                      source=str(root / "source"), core=str(root / "core")),
+                                      configs=root / "configs", data=root / "data",
+                                      logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
+        self.running = False
+        self.native = FakeNative()
+        self.calls = []
+        self.live = []
+        self.windows = []  # each stimulus's poll budget, in seconds, as the runner asked for it
+        real_polls = stim.polls
+        patches = dict(
+            running=patch.object(tjs_stim.world, "running", side_effect=lambda _: self.running),
+            preflight=patch.object(tjs_stim.world, "preflight", return_value={"ok": True}),
+            identity=patch.object(tjs_stim.mysql, "verify_identity"),
+            client=patch.object(tjs_stim.mysql, "Client"),
+            prov=patch.object(tjs_stim.raids, "provenance", return_value=dict(revisions={})),
+            accounts=patch.object(tjs_stim.offline, "_fixture_accounts"),
+            fixture=patch.object(tjs_stim.offline, "prepare_fixture", return_value=(dict(guild=3), "d" * 64)),
+            logs=patch.object(tjs_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
+            presence=patch.object(tjs_stim.presence, "owner_offline", side_effect=self.presence),
+            start=patch.object(tjs_stim.world, "start", side_effect=self.start),
+            stop=patch.object(tjs_stim.world, "stop", side_effect=self.stop),
+            ra=patch.object(tjs_stim.world, "ra", side_effect=self.ra),
+            sleep=patch.object(tjs_stim.time, "sleep"),
+            polls=patch.object(stim, "polls", side_effect=lambda s: (self.windows.append(s), real_polls(s))[1]))
+        for p in patches.values():
+            p.start()
+        self.addCleanup(patch.stopall)
+
+    def start(self, layout, log=print):
+        self.calls.append(("start",))
+        self.running = True
+
+    def stop(self, layout, log=print):
+        self.calls.append(("stop", len(self.native.sent)))
+        self.running = False
+
+    def presence(self, layout, log=print, label="A/B"):
+        self.calls.append(("presence", self.running, label))
+        return self.live.pop(0) if self.live else None
+
+    def keep_logs(self, layout, out, started_at):
+        self.calls.append(("logs", Path(out).name, self.running))
+        return {"Server.log": Path(out).name}
+
+    def ra(self, layout):
+        native, calls = self.native, self.calls
+
+        class Ctx:
+            def __enter__(self_inner):
+                calls.append(("ra",))
+                return native
+
+            def __exit__(self_inner, *exc):
+                return False
+        return Ctx()
+
+    def report(self):
+        report = tjs_stim.run(self.layout, log=lambda _: None)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["ok"], report["ok"])
+        return report
+
+    def starts(self):
+        return [t.split()[3:4] + t.split()[5:] for t in self.native.sent if t.startswith("dojo tjs start ")]
+
+    def verdicts(self, report):
+        return {g["name"]: g["verdict"] for g in report["gates"]}
+
+    def test_runs_every_stimulus_in_two_boots_and_judges_each_stimulus_gate(self):
+        report = self.report()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.starts(), ORDER)
+        self.assertEqual([(g["name"], g["verdict"]) for g in report["gates"]],
+                         [(name, "pass") for name in tjs.STIM_GATES])
+        self.assertEqual(report["kind"], "dojo-tjs-stim")
+        self.assertTrue(report["stopped"])
+
+    def test_the_world_restarts_into_the_prepared_instance(self):
+        self.report()
+        self.assertEqual([c[0] for c in self.calls], ["presence", "start", "ra", "stop", "logs",
+                                                      "presence", "start", "ra", "stop", "logs"])
+        stop = next(c[1] for c in self.calls if c[0] == "stop")
+        sent = [t.split()[3] for t in self.native.sent[:stop] if t.startswith("dojo tjs start ")]
+        self.assertEqual(sent[-1], "restart-prep")
+        self.assertEqual([c[1] for c in self.calls if c[0] == "logs"], SESSIONS)
+
+    def test_each_token_is_its_own_and_fits_the_native_rule(self):
+        self.report()
+        tokens = [t.split()[4] for t in self.native.sent if t.startswith("dojo tjs start ")]
+        self.assertEqual(len(set(tokens)), len(tokens))
+        for token in tokens:
+            self.assertRegex(token, r"^tjs-[a-z0-9-]{1,60}$")
+
+    def test_the_scroll_s_slow_case_alone_has_600_s(self):
+        self.report()
+        self.assertEqual(len(self.windows), len(ORDER))
+        slow = ORDER.index(["lorewalker-wipe", "scroll-decay"])
+        self.assertEqual(self.windows[slow], 600)
+        self.assertEqual({w for i, w in enumerate(self.windows) if i != slow}, {480})
+        self.assertEqual(stim.deadline_s(tjs_stim.DUNGEON, "lorewalker-wipe", "scroll-decay"), 600)
+        self.assertEqual(stim.deadline_s(tjs_stim.DUNGEON, "lorewalker-wipe", "suns2"), 480)
+
+    def test_brc_s_and_tott_s_tables_keep_one_deadline(self):
+        for d in (brc_stim.DUNGEON, tott_stim.DUNGEON):
+            self.assertEqual(d.deadlines, ())
+            for session in d.sessions:
+                for name, arg in session:
+                    self.assertEqual(stim.deadline_s(d, name, arg), d.deadline_s)
+
+    def test_refused_with_mod_leeroy_on_before_any_change(self):
+        for text in ("Leeroy.Enable = 1\n", ""):
+            with self.subTest(text=text):
+                self.leeroy.write_text(text, encoding="utf-8")
+                with self.assertRaises(LayoutError):
+                    tjs_stim.run(self.layout, log=lambda _: None)
+                self.assertEqual(self.calls, [])
+
+    def test_refused_before_any_change_when_the_cores_receive_loop_changed(self):
+        changed = RECEIVE_LOOP.replace("opHandle->Call(this, *packet);",
+                                       "sScriptMgr->OnPacketReceived(this, *packet);\nopHandle->Call(this, *packet);", 1)
+        write_core(Path(self.layout.roots["core"]), changed)
+        with self.assertRaises(LayoutError) as refused:
+            tjs_stim.run(self.layout, log=lambda _: None)
+        self.assertIn(WORLD_SESSION, str(refused.exception))
+        self.assertEqual(self.native.sent, [])
+
+    def test_a_gate_that_fails_fails_the_run(self):
+        late = LINES | {"entrance": [clean()["entrance"][0].replace("bots_ms_max=12000", "bots_ms_max=31000")]}
+        self.native = FakeNative(lines=late)
+        report = self.report()
+        self.assertEqual(self.verdicts(report)["G11"], "fail")
+        self.assertFalse(report["ok"])
+        self.assertNotIn("error", report)
+
+    def test_a_restart_prep_that_failed_is_never_restarted_into(self):
+        self.native = FakeNative(fail={"restart-prep": "count_not_saved"})
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("count_not_saved", report["error"])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+        self.assertEqual(self.starts()[-1], ["restart-prep"])
+        verdicts = self.verdicts(report)
+        self.assertEqual((verdicts["G9"], verdicts["G11"], verdicts["C4-S5"]), ("pass", "no data", "no data"))
+
+    def test_a_player_on_the_live_realm_before_the_second_boot_stops_it_with_the_first_judged(self):
+        self.live = [None, "owner online"]
+        report = self.report()
+        self.assertIn("owner online", report["error"])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+        self.assertEqual(self.verdicts(report)["G7-S7"], "pass")
+        self.assertTrue(report["stopped"])
+        self.assertEqual(list(report["native_logs"]), SESSIONS[:1])
+
+
+class NativeStimulusTest(unittest.TestCase):
+    """`dojo tjs` itself (DojoTjsStimulus.cpp), which CI never compiles (only mod-dojo's disabled build): the replay
+    makes the receive loop's two in-world calls in its order, the loader runs it, it answers the runner in the
+    runner's words, and each stimulus reads what the design says, from the hook that sees it."""
+
+    def native(self):
+        self.assertTrue(NATIVE.exists(), "DojoTjsStimulus.cpp")
+        return NATIVE.read_text(encoding="utf-8")
+
+    def method(self, name):
+        found = re.search(rf"^    (?:void|bool|std::string) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        self.assertIsNotNone(found, f"one {name} in DojoTjsStimulus.cpp")
+        return found.group(1)
+
+    def test_the_replay_makes_the_loop_s_in_world_calls_in_its_order(self):
+        text = self.native()
+        found = re.search(r"^std::string Replay\(Player\* \w+, WorldPacket& \w+\)\n\{\n(.*?)^\}$", text, re.M | re.S)
+        self.assertIsNotNone(found, "one Replay(player, packet) in DojoTjsStimulus.cpp")
+        body = found.group(1)
+        self.assertIn("STATUS_LOGGEDIN", body)
+        self.assertIn("IsInWorld()", body)
+        self.assertLess(body.index("sScriptMgr->CanPacketReceive("), body.index("->Call("))
+        comment = text[:found.start()].rsplit("\n\n", 1)[-1]
+        for word in ("WorldSession.cpp:515-609", "020e207d", "AntiDOS"):
+            self.assertIn(word, comment)
+
+    def test_the_loader_runs_it_and_it_answers_the_runner_s_words(self):
+        loader = (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8")
+        self.assertIn('#include "DojoTjsStimulus.h"', loader)
+        self.assertIn("AddSC_dojo_tjs_stimulus();", loader)
+        self.assertTrue((RUNTIME / "DojoTjsStimulus.h").exists(), "DojoTjsStimulus.h")
+        text = self.native()
+        self.assertEqual(text.count("void AddSC_dojo_tjs_stimulus()"), 3)  # the stimulus, and the disabled builds'
+        for word in ('{ "tjs", commands }', '"dojo tjs: "', '"dojo-tjs "', '{ "kind", "dojo-tjs" }'):
+            self.assertIn(word, text)
+
+    def test_the_way_in_is_the_entrance_s_own_trigger_with_gm_mode_off(self):
+        """IsWipe counts every player but game masters, so a GM fixture would wipe the moment it pulled."""
+        login = self.method("Login")
+        self.assertNotIn("GetMapEntranceTrigger", self.native())
+        self.assertIn("GetAreaTriggerTeleport(S::EntranceTrigger)", login)
+        self.assertIn("SetGameMaster(false)", login)
+
+    def test_cleanup_logs_out_every_member_online_each_tick_from_home_and_restores_the_level(self):
+        body = self.method("Logout")
+        self.assertIn("S::PartyLogoutState(", body)
+        self.assertIn("S::PartyStepOf(", body)
+        self.assertIn("Dojo::LogoutRaidFixture(", body)
+        self.assertLess(body.index("TeleportTo(0,"), body.index("Dojo::LogoutRaidFixture("))
+        self.assertLess(body.index("PlayerUnbindInstance("), body.index("Dojo::LogoutRaidFixture("))
+        cleanup = self.method("Cleanup")
+        self.assertNotIn("Dojo::LogoutRaidFixture(", cleanup)
+        self.assertIn("GiveLevel(uint8(FixtureLevel))", cleanup)
+
+    def test_cleanup_resurrects_and_heals_every_member_before_the_trip_home(self):
+        """#706 review r1 I3 (Codex P2): S5's killed bot, logged out dead, would make S6's Login refuse the party."""
+        cleanup = self.method("Cleanup")
+        member = cleanup[cleanup.index("if (Player* bot = Member(i))"):cleanup.index("bot->TeleportTo(")]
+        for word in ("bot->ResurrectPlayer(1.0f);", "bot->SpawnCorpseBones();", "bot->CombatStop(true);",
+                     "bot->SetFullHealth();"):
+            self.assertIn(word, member)
+
+    def test_s1_s_new_attempt_lost_after_the_reading_writes_its_wipe_line_as_a_fail(self):
+        """#706 review r1 I4: once Liu was read back, a Liu that cannot be pulled again, or is gone, is the new attempt
+        failing (phase2_again=0), never no data; before the reading it stays a named failure."""
+        lost = self.method("LiuLost")
+        self.assertIn("if (!wiped)", lost)
+        self.assertIn("T::FormatWipeStim(true, summonsLeft, S::LiuBackMs(wipedMs, backMs, elapsed), false)", lost)
+        self.assertIn("Note(", lost)
+        self.assertLess(lost.index("Fail(why)"), lost.index("Line("))
+        pull = self.method("LiuPull")
+        for word in ('LiuLost("liu_missing")', 'LiuLost("liu_no_pull")'):
+            self.assertIn(word, pull)
+        self.assertNotIn('Fail("liu_', pull)
+        phase2 = self.method("LiuPhase2")
+        self.assertIn('LiuLost("liu_missing")', phase2)
+        self.assertNotIn('Fail("liu_', phase2)
+
+    def test_s1_reaches_phase_3_by_liu_s_own_thresholds_and_its_clock_starts_at_the_death(self):
+        phase3 = self.method("LiuPhase3")
+        self.assertIn("CountPctFromMaxHealth(30)", phase3)
+        self.assertIn("Unit::DealDamage(player, liu,", phase3)
+        self.assertNotIn("SetData(", phase3)
+        wipe = self.method("Wipe")
+        self.assertLess(wipe.index("Unit::Kill("), wipe.index("wipedMs = elapsed;"))
+        back = self.method("LiuBack")
+        for word in ("S::LiuBackWaitOver(", "S::LiuBackMs(", "NOT_STARTED", "UNIT_FLAG_NOT_SELECTABLE",
+                     "IsInEvadeMode()", "L::NPC_YU_LON", "L::NPC_JADE_FIRE", "DragonWave"):
+            self.assertIn(word, back)
+        self.assertNotIn("wipedMs =", back)
+
+    def test_s3_puts_the_boss_s_auras_on_before_the_blow_and_reads_each_caster_s_entry(self):
+        kill = self.method("Kill")
+        self.assertLess(kill.index("P::PlayerAuras("), kill.index("clock.Killed("))
+        self.assertLess(kill.index("clock.Killed("), kill.index("LeaveHazards("))
+        sample = self.method("Sample")
+        for word in ("GetCasterGUID()", "T::FormatQuickKillStim(", "clock.SampleDue("):
+            self.assertIn(word, sample)
+        for moment in ("BubbleBurst", "L::SPELL_SHA_CORRUPTION_2", "BoundsOfReality"):
+            self.assertIn(moment, self.native())
+
+    def test_s4_forces_the_variant_before_the_scroll_dies_and_reads_it_back(self):
+        story = self.method("Story")
+        forced = story.index("SetData(L::DATA_LOREWALKER_FORCED_VARIANT,")
+        self.assertLess(forced, story.index("Unit::Kill(player, scroll)"))
+        self.assertIn("GetData(L::DATA_LOREWALKER_VARIANT)", self.native())
+        reset = self.method("Reset")
+        for word in ("GetData(L::DATA_SCROLL_BACKS)", "GetData(L::DATA_SCROLL_BACK_PATH)", "S::ResetReadMs("):
+            self.assertIn(word, reset)
+
+    def test_s4_reads_the_foes_gone_on_their_own_clock_and_the_returns_after_a_hold(self):
+        """#706 review r1 I1 and M5: "foes gone within 10 s" is its own reading, not the settled tick's; the Scroll's
+        returns are read once more a hold after the reset settled, so a second tjs_scroll_back is seen."""
+        reset = self.method("Reset")
+        self.assertIn("foesGoneMs = elapsed;", reset)
+        self.assertIn("wipe.foesGoneMs = S::ResetReadMs(wipedMs, foesGoneMs, elapsed);", reset)
+        self.assertIn("ReturnsHoldMs", reset)
+        self.assertLess(reset.index("ReturnsHoldMs"), reset.index("wipe.scrollBacks = "))
+
+    def test_s4_s_slow_case_needs_the_object_gone_before_the_wipe_and_never_loots(self):
+        decay = self.method("Decay")
+        self.assertLess(decay.index("S::DecayWaitOver("), decay.index("S::LorewalkerFailure(true, true, true)"))
+        self.assertLess(decay.index("S::LorewalkerFailure(true, true, true)"), decay.index("Unit::Kill("))
+        text = self.native()
+        for word in ("CMSG_LOOT", "SendLoot(", "AutoStoreLoot("):
+            self.assertNotIn(word, text)
+        self.assertIn("S::DeadSeconds(", text)
+
+    def test_s7a_swings_are_the_fixture_s_own_melee_and_the_hooks_see_each_stack_and_cast(self):
+        swing = self.method("Swing")
+        self.assertIn("player->AttackerStateUpdate(strife", swing)
+        self.assertNotIn("DealDamage(", swing)
+        text = self.native()
+        for word in ("UNITHOOK_ON_AURA_APPLY", "UNITHOOK_MODIFY_HEAL_RECEIVED", "UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN",
+                     "IntensityStack = 113315", "UltimatePower = 113309", "ReleaseDoubt = 106112",
+                     "TouchOfNothingness = 106113", "Nothingness = 106228", "BoundsOfReality = 117665",
+                     "BubbleBurst = 106612", "S::StacksStalled(", "S::UltimateMs("):
+            self.assertIn(word, text)
+
+    def test_s2_reads_the_saved_count_and_the_instance_it_kept(self):
+        self.assertIn("S::PrepFailure(", self.method("Courtyard"))
+        self.assertIn("GetData(L::DATA_COURTYARD_KILLS)", self.method("Courtyard"))
+        text = self.native()
+        for word in ('"instance_lost"', "S::LiuMs(", "S::CourtyardPrepKills", "S::CourtyardKills"):
+            self.assertIn(word, text)
+
+    def test_s2_s_lost_count_writes_the_restart_line_never_no_data(self):
+        """#706 review r2 N1: a restart short of its 17th kill with a count other than nine is the reading failing."""
+        courtyard = self.method("Courtyard")
+        self.assertIn("start.kind == S::Kind::Restart && S::CountLost(killsSaved)", courtyard)
+        self.assertLess(courtyard.index("S::CountLost(killsSaved)"), courtyard.index('Fail("courtyard_short")'))
+        self.assertIn("T::FormatRestartStim(killsSaved, twinOpen, exitsOpen, uint32(S::LiuWaitMs))", courtyard)
+
+    def test_s7a_waits_only_while_its_reading_can_pass_and_writes_a_short_cast(self):
+        """#706 review r2 N2 and N3: a recast or a stack left is written at once; a cast before the 10th stack is
+        written past every bar, not stacks_stalled."""
+        swing = self.method("Swing")
+        self.assertIn("casts == 1 && intensityAfter == 0 && strife->HasAura(UltimatePower)", swing)
+        self.assertIn("S::UltimateShortMs", swing)
+        self.assertLess(swing.index("S::UltimateShortMs"), swing.index("S::S7Failure(S::S7Part::A, true, true)"))
+
+    def test_s5_kills_a_member_55_s_after_the_first_bounds_and_counts_touch_holders_from_the_hooks(self):
+        text = self.native()
+        for word in ("S::KillAfterFirstBoundsMs", "S::FigmentsFailure(", ".Application(", ".Sample(",
+                     "T::FormatFigmentsStim("):
+            self.assertIn(word, text)
+
+    def test_s6_reads_the_level_message_from_the_packet_hook_and_refuses_without_its_triggers(self):
+        text = self.native()
+        for word in ("SERVERHOOK_ON_PACKET_SENT", "SMSG_AREA_TRIGGER_MESSAGE", "LANG_LEVEL_MINREQUIRED",
+                     '"trigger_missing"', "GetAreaTriggerTeleport(S::ExitTrigger)", "mop_tjs_on",
+                     "ApplyInstanceStrategies(L::MapId"):
+            self.assertIn(word, text)
+        self.assertIn("S::StayedPut(", self.method("Refused79"))
+        self.assertIn('"trigger_missing"', self.method("Start"))
+
+    def test_s6_refuses_at_start_unless_the_level_message_s_print_mode_is_1(self):
+        """#706 review r1 M1: LANG_LEVEL_MINREQUIRED goes out as an area-trigger message in print mode 1 only."""
+        start = self.method("Start")
+        self.assertIn("CONFIG_DUNGEON_ACCESS_REQUIREMENTS_PRINT_MODE", start)
+        self.assertIn('"print_mode_not_1"', start)
+        self.assertIn('#include "World.h"', self.native())
+
+    def test_s3_s_sha_dies_with_his_bounds_still_on(self):
+        """#706 review r1 M6: the design's moment is the Sha killed while 117665 is on him."""
+        kill = self.method("Kill")
+        self.assertIn("HasAura(BoundsOfReality)", kill)
+        self.assertLess(kill.index('"bounds_gone"'), kill.index("Unit::Kill(player, target)"))
+
+    def test_s7a_counts_casts_until_the_first_aura_is_gone(self):
+        """#706 review r1 M7: "one cast while its aura holds" is read to the aura's end, capped, never 30 s short."""
+        self.assertNotIn("UltimateHoldMs", self.native())
+        swing = self.method("Swing")
+        self.assertIn("UltimateCapMs", swing)
+        self.assertIn('"ultimate_held"', swing)
+
+    def test_s6_s_receipt_names_what_the_replay_changed(self):
+        text = self.native()
+        self.assertRegex(text, r"PlayerbotsMgr::instance\(\)\.AddPlayerbotData\(\w+, false\)")
+        for word in ("fixture_playerbot_mgr_added", "antidos_skipped", "fixture_playerbot_mgr_unsafe",
+                     "fixture_playerbot_mgr_gone", "Playerbots.cpp:159"):
+            self.assertIn(word, text)
+
+
+class CliTest(unittest.TestCase):
+    def test_realm_tjs_stim_runs_the_stimuli_and_exits_on_their_verdict(self):
+        from leeroy_dojo import __main__ as entry
+        from test_realm import Synthetic
+        synthetic = Synthetic()
+        self.addCleanup(synthetic.close)
+        layout_path = synthetic.write()
+        for ok, code in ((True, 0), (False, 1)):
+            with self.subTest(ok=ok), patch.object(tjs_stim, "run", return_value={"ok": ok, "out": "x"}) as run:
+                self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tjs-stim"]), code)
+                self.assertEqual(run.call_count, 1)
+        with patch.object(tjs_stim, "run", side_effect=LayoutError("mod-leeroy on")):
+            self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tjs-stim"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
