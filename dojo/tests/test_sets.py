@@ -5,7 +5,10 @@ is the registered plan's run s), which lets the runner check the owner, the hard
 import argparse
 import json
 import os
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,6 +207,52 @@ class PlanEventsTest(unittest.TestCase):
                 self.assertEqual(self.events(launched + tail, plan), ("tr-20261222-100007-1", ended))
 
 
+class OneSessionRa:
+    """The core's RA acceptor on loopback: it arms its next accept only once a session ends, so connections queue in the
+    backlog and are served one at a time, in order. Each session first waits out its telnet negotiation window
+    (RASession::Start), whether or not the client is still there, before its Username prompt. A port probe that
+    connected and left still costs that wait, ahead of whoever queued behind it. The port listens only from the world's
+    start (`listen`) to its stop (`close`). Commands go to dungeon-clear."""
+
+    def __init__(self, dc, negotiation_s=0.2):
+        self.dc, self.negotiation_s = dc, negotiation_s
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+
+    def listen(self):
+        self.sock.listen(128)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self):
+        self.sock.close()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                time.sleep(self.negotiation_s)
+                try:
+                    self._session(conn)
+                except OSError:
+                    pass
+
+    def _session(self, conn):
+        f = conn.makefile("rb")
+        conn.sendall(b"Username: ")
+        if not f.readline():
+            return
+        conn.sendall(b"Password: ")
+        if not f.readline():
+            return
+        conn.sendall(b"motd\r\nAC>")
+        for line in f:
+            conn.sendall(f"{self.dc.command(line.strip().decode())}\r\nAC>".encode())
+
+
 class Killed(BaseException):
     """A hard kill of the runner: nothing after it is the runner's own doing."""
 
@@ -234,7 +283,8 @@ class SetsTest(unittest.TestCase):
         self.live = []  # the live realm's answers, in order; None (empty) once they run out
         self.pool = {c: 3 for c in sets.CLASSES}
         self.clock = Clock()
-        self.clock.on_sleep = lambda: self.dc.tick()
+        self.ra_open, self.ra_held_at_sleep = 0, []  # RA sessions open now; how many were open at each poll
+        self.clock.on_sleep = lambda: (self.ra_held_at_sleep.append(self.ra_open), self.dc.tick())
         patches = dict(
             running=patch.object(sets.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(sets.world, "preflight", return_value={"ok": True}),
@@ -252,6 +302,7 @@ class SetsTest(unittest.TestCase):
             time=patch.object(sets, "time", self.clock))
         for p in patches.values():
             p.start()
+        self.patches = patches
         self.addCleanup(patch.stopall)
 
     def log(self, name, *lines):
@@ -301,13 +352,15 @@ class SetsTest(unittest.TestCase):
         return kept
 
     def ra(self, layout):
-        dc = self.dc
+        dc, test = self.dc, self
 
         class Ctx:
             def __enter__(self_inner):
+                test.ra_open += 1
                 return dc
 
             def __exit__(self_inner, *exc):
+                test.ra_open -= 1
                 return False
         return Ctx()
 
@@ -332,6 +385,80 @@ class SetsTest(unittest.TestCase):
             ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 seed=16"])
         self.assertEqual([c[0] for c in self.calls],
                          ["presence", "accounts", "start"] + ["presence"] * 6 + ["stop", "logs"])
+
+    def test_no_ra_session_is_held_across_a_poll(self):
+        # The core serves RA one session at a time: a session held through the polls queues every other connection.
+        self.dc.slow = {1: 4}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(self.ra_held_at_sleep)
+        self.assertEqual(max(self.ra_held_at_sleep), 0)
+
+    def test_a_twenty_minute_run_leaves_the_next_seed_s_ra_greeting_under_5_s(self):
+        # Sets 20261223_040753: a 1059 s run's port probes queued behind its held RA session, and the next seed's
+        # connection timed out behind them. Here: the real world.running and world.ra against the one-session acceptor.
+        server = OneSessionRa(self.dc)
+        self.addCleanup(server.close)
+        self.patches["running"].stop()
+        self.patches["ra"].stop()
+        self.layout.ports = {"ra": server.port}
+        real_ra, greetings = sets.world.ra, []
+
+        def timed_ra(layout):
+            began = time.perf_counter()
+            client = real_ra(layout)
+            greetings.append(time.perf_counter() - began)
+            return client
+
+        def start(layout, log=print):
+            self.start(layout, log)
+            server.listen()
+
+        def stop(layout, log=print):
+            self.stop(layout, log)
+            server.close()
+
+        patch.object(sets.world, "ra", side_effect=timed_ra).start()
+        patch.object(sets.world, "start", side_effect=start).start()
+        patch.object(sets.world, "stop", side_effect=stop).start()
+        patch.object(sets.world, "ra_credentials", return_value=("DOJOADMIN", "PW")).start()
+        patch.object(sets.world, "pid", return_value=4242).start()
+        patch.object(sets.world.mysql, "pid_alive", side_effect=lambda pid: self.running and pid == 4242).start()
+        self.dc.slow = {1: int(20 * 60 / sets.POLL_S)}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(len(self.starts()), 6)
+        self.assertLess(max(greetings), 5.0)
+
+    def test_an_ra_timeout_after_probes_behind_a_held_session_is_named_ra_backlog(self):
+        self.addCleanup(setattr, sets.world.RaHeld, "probes", 0)
+        seen = []
+
+        def ra(layout):
+            seen.append(layout)
+            if len(seen) == 3:
+                sets.world.RaHeld.probes = 7
+                raise TimeoutError("timed out")
+            return self.ra(layout)
+        self.patches["ra"].stop()
+        patch.object(sets.world, "ra", side_effect=ra).start()
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["error"].startswith("RA backlog: timed out"), report["error"])
+        self.assertIn("7", report["error"])
+
+    def test_an_ra_timeout_with_no_probes_behind_a_held_session_keeps_its_own_words(self):
+        seen = []
+
+        def ra(layout):
+            seen.append(layout)
+            if len(seen) == 3:
+                raise TimeoutError("timed out")
+            return self.ra(layout)
+        self.patches["ra"].stop()
+        patch.object(sets.world, "ra", side_effect=ra).start()
+        report = self.run_sets()
+        self.assertEqual(report["error"], "timed out")
 
     def test_the_judge_gets_each_set_s_runs_with_their_own_lines_and_the_boot_up_to_the_first_run(self):
         self.run_sets()

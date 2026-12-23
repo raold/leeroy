@@ -589,6 +589,39 @@ class WorldTest(unittest.TestCase):
                 mock.patch.object(mysql, "pid_alive", side_effect=lambda pid: pid == 4242):
             self.assertFalse(world.running(candidate))
 
+    def test_a_live_pid_answers_running_without_touching_ra(self):
+        # The core serves RA one session at a time: a port probe while a session is held waits in its backlog.
+        candidate, _ = self.stopped_layout()
+        with mock.patch.object(mysql, "port_listening", return_value=True) as probe, \
+                mock.patch.object(mysql, "pid_alive", side_effect=lambda pid: pid == 4242):
+            self.assertTrue(world.running(candidate))
+        probe.assert_not_called()
+
+    def test_port_probes_while_an_ra_session_is_held_name_the_next_timeout_ra_backlog(self):
+        candidate, record = self.stopped_layout()
+        record.unlink()  # no PID record: running() has only the port to ask
+        server = FakeRa()
+        candidate.ports["ra"] = server.port
+        self.addCleanup(setattr, world.RaHeld, "probes", 0)
+        with mock.patch.object(world, "ra_credentials", return_value=("DOJOADMIN", "PW")):
+            with world.ra(candidate):
+                with mock.patch.object(mysql, "port_listening", return_value=True):
+                    for _ in range(3):
+                        self.assertTrue(world.running(candidate))
+        self.assertEqual(world.RaHeld.sessions, 0)
+        self.assertEqual(world.ra_error_text(TimeoutError("timed out")),
+                         "RA backlog: timed out (3 RA-port probes queued behind a held RA session)")
+        self.assertEqual(world.ra_error_text(world.WorldError("plan never started")), "plan never started")
+
+    def test_port_probes_with_no_ra_session_held_are_not_counted(self):
+        candidate, record = self.stopped_layout()
+        record.unlink()
+        self.addCleanup(setattr, world.RaHeld, "probes", 0)
+        with mock.patch.object(mysql, "port_listening", return_value=True):
+            self.assertTrue(world.running(candidate))
+        self.assertEqual(world.RaHeld.probes, 0)
+        self.assertEqual(world.ra_error_text(TimeoutError("timed out")), "timed out")
+
     def test_ra_shutdown_retires_its_pid_only_after_exit(self):
         candidate, record = self.stopped_layout()
         with mock.patch.object(mysql, "port_listening", side_effect=[True, False]), \
