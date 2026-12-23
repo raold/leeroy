@@ -275,14 +275,14 @@ std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t
                                 std::vector<uint32_t> const& casters);
 // S4: the first restart (point Corborus, between his intro and his death) and the second (Slabhide). The path to the
 // boss and whether it passes near Millhouse's first spot are M5's watch, read at the first restart only and printed
-// na at the second.
+// na at the second, and at the first when no path was found.
 struct RestartStim
 {
     Intro point = Intro::Corborus;
     float bossDist = 0.0f;
     bool attackable = false;
     bool doorOpen = false;
-    float pathYd = 0.0f;
+    std::optional<float> pathYd;
     bool nearMillhouse = false;
 };
 std::string FormatRestartStim(RestartStim const& restart);

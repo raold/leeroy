@@ -154,11 +154,11 @@ std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t
 
 std::string FormatRestartStim(RestartStim const& r)
 {
-    bool const first = r.point == Intro::Corborus;
+    bool const read = r.point == Intro::Corborus && r.pathYd.has_value();
     return std::string("dojo_sc_stim name=restart point=") + IntroName(r.point) + " boss_dist=" + Rate(r.bossDist) +
            " attackable=" + Bit(r.attackable) + " door_open=" + Bit(r.doorOpen) +
-           " path_yd=" + (first ? Rate(r.pathYd) : std::string("na")) +
-           " near_millhouse=" + (first ? Bit(r.nearMillhouse) : std::string("na"));
+           " path_yd=" + (read ? Rate(*r.pathYd) : std::string("na")) +
+           " near_millhouse=" + (read ? Bit(r.nearMillhouse) : std::string("na"));
 }
 
 std::string FormatSoftlockStim(bool slabMovedBefore, uint32_t progressMax, bool cleared, bool orderOk)
