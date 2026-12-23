@@ -341,6 +341,6 @@ def summary(gates: list[Gate]) -> str:
 
 
 def judge(dungeon: str, *args) -> list[Gate]:
-    """The dungeon's own judge (brc, tott) over its arguments; an unknown dungeon is a KeyError."""
-    from . import brc, tott
-    return {"brc": brc.judge, "tott": tott.judge}[dungeon](*args)
+    """The dungeon's own judge (brc, tott, tjs) over its arguments; an unknown dungeon is a KeyError."""
+    from . import brc, tjs, tott
+    return {"brc": brc.judge, "tott": tott.judge, "tjs": tjs.judge}[dungeon](*args)

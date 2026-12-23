@@ -1,15 +1,17 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
-// The Temple of the Jade Serpent's dojo lines, the stimuli's for now: the shared fixture
+// The Temple of the Jade Serpent's dojo lines, the observer's and the stimuli's: the shared fixture
 // tests/fixtures/tjs_lines.jsonl, which dojo/tests/test_tjs_lines_golden.py reads back through the judge
-// (realm/tjs.py).
+// (realm/tjs.py), and the five-member XP share G10 reads.
 
 #include "DojoTjs.h"
 #include "TestHarness.h"
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -48,10 +50,60 @@ ScrollPath TjsPathOf(nlohmann::json const& value)
     return name == "object" ? ScrollPath::Object : name == "spawn_id" ? ScrollPath::SpawnId : ScrollPath::None;
 }
 
+Variant TjsVariantOf(nlohmann::json const& value)
+{
+    std::optional<Variant> variant = VariantFromName(value.get<std::string>());
+    CHECK(variant.has_value());
+    return variant.value_or(Variant::None);
+}
+
+Role TjsRoleOf(nlohmann::json const& value)
+{
+    std::string const name = value.get<std::string>();
+    return name == "tank" ? Role::Tank : name == "healer" ? Role::Healer : Role::Dps;
+}
+
+FloorBand TjsBandOf(nlohmann::json const& value)
+{
+    std::string const name = value.get<std::string>();
+    return name == "wading" ? FloorBand::Wading : name == "lower" ? FloorBand::Lower : FloorBand::Dry;
+}
+
 std::string TjsFormat(nlohmann::json const& c)
 {
     std::string const kind = c.at("kind").get<std::string>();
     nlohmann::json const& f = c.at("fields");
+    if (kind == "open")
+        return FormatOpen(f.at("instance").get<uint32_t>(), TjsVariantOf(f.at("forced")));
+    if (kind == "fight")
+        return FormatFight({ TjsBossOf(f.at("boss")), f.at("pull").get<uint32_t>(), f.at("result") == "kill",
+                             f.at("ms").get<uint64_t>(), f.at("tank_loss_pct_s").get<double>() },
+                           TjsVariantOf(f.at("variant")));
+    if (kind == "hit")
+        return FormatHit({ f.at("spell").get<uint32_t>(), f.at("victim").get<uint32_t>(), TjsRoleOf(f.at("role")),
+                           f.at("src").get<uint32_t>(), f.at("ms").get<uint32_t>(), TjsBandOf(f.at("floor_band")),
+                           f.at("pct").get<double>() });
+    if (kind == "xp")
+        return FormatXp({ f.at("member").get<uint32_t>(), f.at("level").get<uint32_t>(), f.at("gained").get<uint32_t>(),
+                          f.at("needed").get<uint32_t>(), f.at("lib_elites_killed").get<uint32_t>(),
+                          TjsVariantOf(f.at("variant")), f.at("gained5").get<uint32_t>(),
+                          f.at("dead_kills").get<uint32_t>(), f.at("paying_kills").get<uint32_t>() });
+    if (kind == "mech")
+    {
+        Mech mech;
+        for (std::size_t i = 0; i < MechNames.size(); ++i)
+        {
+            MechId const id = static_cast<MechId>(i);
+            nlohmann::json const& value = f.at(MechNames[i]);
+            if (IsRate(id))
+                mech.SetRate(id, value.get<double>());
+            else if (id == MechId::Variant)
+                mech.SetVariant(TjsVariantOf(value));
+            else
+                mech.Set(id, value.get<uint32_t>());
+        }
+        return FormatMech(f.at("instance").get<uint32_t>(), mech);
+    }
     if (kind == "wipe")
         return FormatWipeStim(f.at("phase3") == 1, f.at("summons_left").get<uint32_t>(),
                               f.at("liu_back_ms").get<uint32_t>(), f.at("phase2_again") == 1);
@@ -100,10 +152,10 @@ std::string TjsFormat(nlohmann::json const& c)
 }
 }  // namespace
 
-DOJO_TEST(TjsStimLinesMatchTheGoldenFixture)
+DOJO_TEST(TjsLinesMatchTheGoldenFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTjsCases();
-    CHECK(cases.size() >= 8u);
+    CHECK(cases.size() >= 22u);
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TjsFormat(c), c.at("line").get<std::string>());
 }
@@ -127,4 +179,107 @@ DOJO_TEST(TjsStimEntranceDistancesKeepTwoDecimals)
     CHECK_EQ(FormatEntranceStim(true, 0.4f, 4, 0, 12.3456f, false),
              std::string("dojo_tjs_stim name=entrance arrived=1 arrival_dist=0.40 bots=4 bots_ms_max=0 exit_dist=12.35 "
                          "refused79=0"));
+}
+
+DOJO_TEST(TjsMechNamesTheJudgesFieldsInOrder)
+{
+    static_assert(MechNames.size() == std::size_t(MechId::Count), "a name for every mech field");
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::DoneMask)]), std::string("done_mask"));
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::NothingnessHits)]), std::string("nothingness_hits"));
+    std::size_t rates = 0;
+    for (std::size_t i = 0; i < MechNames.size(); ++i)
+        rates += IsRate(static_cast<MechId>(i)) ? 1 : 0;
+    CHECK_EQ(rates, std::size_t(3));  // essence_pct, yulon_pct, mari_reach
+    CHECK(IsRate(MechId::EssencePct) && IsRate(MechId::YulonPct) && IsRate(MechId::MariReach));
+    Mech mech;
+    mech.SetRate(MechId::EssencePct, -1.0);
+    mech.SetVariant(Variant::Trial);
+    std::string const line = FormatMech(7, mech);
+    CHECK(line.find(" essence_pct=invalid ") != std::string::npos);
+    CHECK(line.find(" variant=trial ") != std::string::npos);
+    CHECK_EQ(line.rfind("dojo_tjs_mech instance=7 done_mask=0 ", 0), std::size_t(0));
+    // #710 review r1 A19 M3 and M10, A20: each new field sits beside its row.
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::DoorsEarly)]), std::string("doors_early"));
+    CHECK_EQ(std::size_t(MechId::DoorsEarly), std::size_t(MechId::ExitsAfterMs) + 1);
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::FigmentsWrong)]), std::string("figments_wrong"));
+    CHECK_EQ(std::size_t(MechId::FigmentsWrong), std::size_t(MechId::FigmentsMade) + 1);
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::BubbleStuckPulls)]), std::string("bubble_stuck_pulls"));
+    CHECK_EQ(std::size_t(MechId::BubbleStuckPulls), std::size_t(MechId::BurstEndToBubbleGoneMs) + 1);
+    // A22 N1: bubble_gone_seen follows the stuck pulls.
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::BubbleGoneSeen)]), std::string("bubble_gone_seen"));
+    CHECK_EQ(std::size_t(MechId::BubbleGoneSeen), std::size_t(MechId::BubbleStuckPulls) + 1);
+    // A21: hydro_rearms left the line (Q5) and lethal_seen follows Liu's first time (Q17).
+    CHECK_EQ(std::size_t(MechId::HydroPairs), std::size_t(MechId::HydroVolleys) + 1);
+    CHECK_EQ(std::string(MechNames[std::size_t(MechId::LethalSeen)]), std::string("lethal_seen"));
+    CHECK_EQ(std::size_t(MechId::LethalSeen), std::size_t(MechId::LethalToBreathMs) + 1);
+}
+
+DOJO_TEST(TjsMechSettersRefuseTheWrongSlot)
+{
+    // #710 review r1 M9 (A19): FormatMech reads a rate's slot for a rate field and the count slot for every other, so a
+    // value set into the wrong one would be lost without a sign.
+    Mech mech;
+    CHECK(mech.Set(MechId::Waters, 4));
+    CHECK(!mech.Set(MechId::EssencePct, 68));
+    CHECK(!mech.Set(MechId::Variant, 1));
+    CHECK(mech.SetRate(MechId::MariReach, 5.0));
+    CHECK(!mech.SetRate(MechId::Waters, 9.0));
+    CHECK(!mech.SetRate(MechId::Variant, 1.0));
+    CHECK_EQ(mech.values[std::size_t(MechId::Waters)], uint32_t(4));
+    CHECK_EQ(mech.values[std::size_t(MechId::EssencePct)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::Variant)], uint32_t(0));
+    CHECK(mech.rates[std::size_t(MechId::Waters)] == 0.0);
+    CHECK(mech.rates[std::size_t(MechId::MariReach)] == 5.0);
+}
+
+DOJO_TEST(TjsMechWritersRefuseTheWrongSlot)
+{
+    // #710 review r2 (A22): Add, Raise and Flag refuse a rate's slot and the variant's, as Set and SetRate do. A Raise
+    // below the slot's value is accepted and keeps the higher one.
+    Mech mech;
+    CHECK(mech.Add(MechId::Waters));
+    CHECK(mech.Add(MechId::Waters, 2));
+    CHECK(!mech.Add(MechId::EssencePct));
+    CHECK(!mech.Add(MechId::Variant));
+    CHECK(mech.Raise(MechId::HydroMembersMax, 3));
+    CHECK(mech.Raise(MechId::HydroMembersMax, 2));
+    CHECK(!mech.Raise(MechId::YulonPct, 5));
+    CHECK(!mech.Raise(MechId::Variant, 2));
+    CHECK(mech.Flag(MechId::DoorsEarly, true));
+    CHECK(!mech.Flag(MechId::MariReach, true));
+    CHECK(!mech.Flag(MechId::Variant, true));
+    CHECK_EQ(mech.values[std::size_t(MechId::Waters)], uint32_t(3));
+    CHECK_EQ(mech.values[std::size_t(MechId::HydroMembersMax)], uint32_t(3));
+    CHECK_EQ(mech.values[std::size_t(MechId::DoorsEarly)], uint32_t(1));
+    CHECK_EQ(mech.values[std::size_t(MechId::EssencePct)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::YulonPct)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::MariReach)], uint32_t(0));
+    CHECK_EQ(mech.values[std::size_t(MechId::Variant)], uint32_t(0));
+}
+
+DOJO_TEST(TjsNamesEachVariantRoleAndBand)
+{
+    CHECK_EQ(std::string(VariantName(Variant::None)), std::string("none"));
+    CHECK_EQ(std::string(VariantName(Variant::Suns)), std::string("suns"));
+    CHECK_EQ(std::string(VariantName(Variant::Trial)), std::string("trial"));
+    CHECK(!VariantFromName("story").has_value());
+    // GetData(DATA_LOREWALKER_VARIANT): 0 none, 1 suns, 2 trial (plan review r1, M6).
+    static_assert(static_cast<int>(Variant::Suns) == 1 && static_cast<int>(Variant::Trial) == 2, "the instance's data");
+    CHECK_EQ(std::string(RoleName(Role::Healer)), std::string("healer"));
+    CHECK_EQ(std::string(FloorBandName(FloorBand::Wading)), std::string("wading"));
+}
+
+DOJO_TEST(TjsGained5ScalesAKillToTheFiveMemberShare)
+{
+    // The core pays xp_in_group_rate(n) x level / living level sum (KillRewarder.cpp:226, 261); five living members of
+    // one level get 1.4 / 5 = 0.28, so gained5 = amount x 0.28 / xpRate (plan r3, N3-M3).
+    static_assert(FiveMemberRate == 0.28, "1.4 x L / 5L");
+    std::optional<double> const four = Gained5(1000, 0.325);  // 4 living: 1.3 / 4
+    CHECK(four.has_value() && std::fabs(*four - 861.538) < 0.01);
+    std::optional<double> const five = Gained5(1000, 0.28);
+    CHECK(five.has_value() && std::fabs(*five - 1000.0) < 1e-9);
+    CHECK(!Gained5(1000, 0.0).has_value());
+    CHECK(!Gained5(1000, -0.28).has_value());
+    CHECK(!Gained5(1000, std::numeric_limits<double>::quiet_NaN()).has_value());
+    CHECK(!Gained5(1000, std::numeric_limits<double>::infinity()).has_value());
 }
