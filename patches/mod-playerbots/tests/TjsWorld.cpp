@@ -152,6 +152,7 @@ struct Unit : WorldObject
     bool alive = true;
     bool friendly = false;
     bool inSight = true;  // whether the bot sees it
+    bool moving = false;  // a spline under way
     float size = 1.5f;    // a player's
     float reach = 1.5f;
     uint32 flags = 0;
@@ -159,6 +160,7 @@ struct Unit : WorldObject
     Spell cast;
     std::map<uint32, Aura> auras;
     bool IsAlive() const { return alive; }
+    bool isMoving() const { return moving; }
     bool IsFriendlyTo(Unit const* other) const { return other->friendly; }
     bool IsWithinLOSInMap(Unit const* other) const { return other->inSight; }
     // As the core measures it: both sizes count.
@@ -656,8 +658,8 @@ int main()
     mari->auras.erase(SPELL_WASH_AWAY);
     check(!TjsWashAwayHolds(&bot), "I3: no Wash Away: no hold");
 
-    // M8: Mari turns all through Wash Away; the climb keeps its spot while it stays clear, and picks afresh when a
-    // pool covers it or after a break.
+    // M8: Mari turns all through Wash Away; the climb keeps its spot while it stays clear and the bot walks to it, and
+    // picks afresh when a pool covers it, when the bot stands short of it (N1) or after a break.
     Reset();
     mari = SpawnMari(facing);
     dry = [](float px, float py) { return FromMari(px, py) >= 16.0f; };
@@ -665,16 +667,25 @@ int main()
     TjsLeavePoolAction climb(&bot);
     check(climb.Execute(Event()) && climb.walked.size() == 1 && SameSpot(climb.walked[0], RingSpot(facing, 0.0f)),
           "M8: the climb walks behind her");
+    bot.moving = true;
     mari->o = facing + TjsRules::HALF_TURN / 40;
     now += 250;
     check(climb.Execute(Event()) && SameSpot(climb.walked[1], climb.walked[0]), "M8: she turns: it keeps its spot");
-    residues.push_back(climb.walked[0]);
+    // N1: the climb runs only while the bot is in the pool, and its spot is dry: a bot standing still has stopped short
+    // of it, at a partial path's end.
+    bot.moving = false;
     now += 250;
-    check(climb.Execute(Event()) && SameSpot(climb.walked[2], RingSpot(mari->o, TjsRules::HALF_TURN / 6)),
+    check(climb.Execute(Event()) && SameSpot(climb.walked[2], RingSpot(mari->o, 0.0f)) &&
+              !SameSpot(climb.walked[2], climb.walked[0]),
+          "N1: it stands in the pool short of its spot: it picks afresh");
+    bot.moving = true;
+    residues.push_back(climb.walked[2]);
+    now += 250;
+    check(climb.Execute(Event()) && SameSpot(climb.walked[3], RingSpot(mari->o, TjsRules::HALF_TURN / 6)),
           "M8: a pool on its spot: it picks afresh");
     residues.clear();
     now += 2500;
-    check(climb.Execute(Event()) && SameSpot(climb.walked[3], RingSpot(mari->o, 0.0f)),
+    check(climb.Execute(Event()) && SameSpot(climb.walked[4], RingSpot(mari->o, 0.0f)),
           "M8: a climb broken off 2.5 s picks afresh");
 
     // R1 and M1: the water first, then the droplets it split into; a droplet the room spawned is trash.

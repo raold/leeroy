@@ -44,6 +44,9 @@ public:
     std::string const GetTargetName() override { return "party member to heal"; }
 };
 class AvoidAoeAction : public MovementAction {};
+class CombatFormationMoveAction : public MovementAction {};
+class SetBehindTargetAction : public CombatFormationMoveAction {};
+class TankFaceAction : public CombatFormationMoveAction {};
 class TjsMovementAction : public MovementAction {};
 class SummonAction : public MovementAction {};
 class CastSpellAction : public Action {};
@@ -204,14 +207,26 @@ int main()
     member.x = -30.0f;
     targets["party member to heal"] = &member;
     check(multiplier.GetValue(&toHeal) == 1.0f, "I3: healing range 43 yd short of the member ends dry: it runs");
+    member.x = -38.0f;
+    check(multiplier.GetValue(&toHeal) == 1.0f, "I3: healing range, not spell range: it ends dry 5 yd out, it runs");
     member.x = -60.0f;
     check(multiplier.GetValue(&toHeal) == 0.0f, "I3: reaching a member deep in the pool to heal: refused");
     targets.clear();
     check(multiplier.GetValue(&melee) == 1.0f, "I3: no target, no predicted end: it runs");
+    // I3 (review r2): the beam turns, so a formation move buys nothing under Wash Away; set behind would walk melee
+    // into the pool as she turns.
+    CombatFormationMoveAction formation;
+    SetBehindTargetAction behind;
+    TankFaceAction face;
+    check(multiplier.GetValue(&behind) == 0.0f, "I3: set behind on dry floor under Wash Away: refused");
+    check(multiplier.GetValue(&face) == 0.0f, "I3: tank face on dry floor under Wash Away: refused");
+    check(multiplier.GetValue(&formation) == 0.0f, "I3: a combat formation move under Wash Away: refused");
     holds.drySpot = false;
     targets["current target"] = &mari;
     mari.x = -20.0f;
     check(multiplier.GetValue(&melee) == 1.0f, "I3: no Wash Away hold: the move runs");
+    check(multiplier.GetValue(&behind) == 1.0f && multiplier.GetValue(&face) == 1.0f,
+          "I3: no Wash Away hold: set behind and tank face run");
     holds = {};
     targets.clear();
     bot.x = 0.0f;
