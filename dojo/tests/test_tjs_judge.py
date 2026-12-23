@@ -372,7 +372,8 @@ REST_MECH = dict(essence_pct="68.50", yulon_pct="28.00", jade_fire_puddles=4, ja
                  burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, bubble_gone_seen=1, lethal_to_breath_ms=4000,
                  lethal_seen=1,
                  breath_to_done_ms=2000, waters_ticks=30, waters_hits=6, waters_hits_dry=0, mari_reach="5.00",
-                 waters_hits_wading=6, touch_applications=4, touch_holders_max=1, nothingness_pulses=6,
+                 waters_hits_wading=6, waters_hits_unknown=0,
+                 touch_applications=4, touch_holders_max=1, nothingness_pulses=6,
                  nothingness_hits=6)
 HITS = ("dojo_tjs_hit spell=106267 victim=11 role=tank src=101 ms=12000 floor_band=dry pct=12.50",
         "dojo_tjs_hit spell=106334 victim=12 role=healer src=102 ms=30000 floor_band=dry pct=8.00",
@@ -1193,6 +1194,17 @@ class WatersTest(unittest.TestCase):
         """C6: the observer classes each hit by the collision floor under the victim; the judge reads its count."""
         self.assertEqual(verdict_of("C6", a=set_a({8: {"mech": {"waters_hits_dry": 1}}})), "fail")
 
+    def test_a_hit_with_no_floor_reading_leaves_its_run_unread(self):
+        """r1 M3: a Corrupted Waters hit on a floor GetHeight could not find is no data for its run, named, never a
+        pass."""
+        gate = judged(a=set_a({8: {"mech": {"waters_hits_unknown": 2}}}))["C6"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 9: 2 Corrupted Waters hits with no floor reading", gate.detail)
+
+    def test_a_dry_hit_fails_whatever_the_unknown_ones(self):
+        mech = {"waters_hits_unknown": 2, "waters_hits_dry": 1}
+        self.assertEqual(verdict_of("C6", a=set_a({8: {"mech": mech}})), "fail")
+
     def test_c7_reports_the_hit_sizes_mari_s_reach_and_the_wading_hits(self):
         gate = judged()["C7"]
         self.assertEqual(gate.verdict, "report")
@@ -1380,7 +1392,8 @@ class SetsLinesTest(unittest.TestCase):
                                   ("exits_after_ms", "doors_early", "flag"),
                                   ("burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "count"),
                                   ("bubble_stuck_pulls", "bubble_gone_seen", "flag"),
-                                  ("lethal_to_breath_ms", "lethal_seen", "flag")):
+                                  ("lethal_to_breath_ms", "lethal_seen", "flag"),
+                                  ("waters_hits_wading", "waters_hits_unknown", "count")):
             with self.subTest(field=new):
                 self.assertEqual(names[names.index(before) + 1], new)
                 self.assertEqual(tjs.MECH[new], kind)

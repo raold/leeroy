@@ -76,9 +76,10 @@ enum class FloorBand : uint8_t
 {
     Wading,
     Lower,
-    Dry
+    Dry,
+    Unknown  // no floor under the victim (GetHeight found none): never dry (C6 reads it as no data)
 };
-char const* FloorBandName(FloorBand band);  // wading, lower, dry
+char const* FloorBandName(FloorBand band);  // wading, lower, dry, unknown
 
 using FightLine = Dungeon::FightLine<Boss>;
 // One boss pull; the variant is Lorewalker's story, none for the other bosses.
@@ -187,6 +188,7 @@ enum class MechId : std::size_t
     WatersHitsDry,
     MariReach,
     WatersHitsWading,
+    WatersHitsUnknown,
     TouchApplications,
     TouchHoldersMax,
     NothingnessPulses,
@@ -205,7 +207,7 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "first_loot_empty", "figments_expected", "figments_made", "figments_wrong", "water4_to_burst_ms",
     "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "bubble_gone_seen", "lethal_to_breath_ms", "lethal_seen",
     "breath_to_done_ms", "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading",
-    "touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"
+    "waters_hits_unknown", "touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"
 };
 static_assert(
     [] {
