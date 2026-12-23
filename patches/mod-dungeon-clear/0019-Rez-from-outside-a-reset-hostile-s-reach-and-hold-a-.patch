@@ -1,4 +1,4 @@
-From 94fe326556ac7e8f9c348677cd5b4a72ccd1fcd8 Mon Sep 17 00:00:00 2001
+From 74555ffc3126e9280b87881298cc8f573fec3cc1 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:06:54 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
@@ -48,13 +48,13 @@ outside the danger brings the leader back outside it too:
  .../DungeonClear/Action/DcRezGuardActions.h   |  46 +++
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 251 +++++++++++++
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 269 ++++++++++++++
  .../DungeonClear/Util/DcAggroDiscs.cpp        | 167 +++++++++
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  56 +++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   4 +
  .../DungeonClear/Util/DungeonClearTuning.h    |  17 +
  t/TestAggroDisc.cpp                           | 351 ++++++++++++++++++
- 13 files changed, 1145 insertions(+), 1 deletion(-)
+ 13 files changed, 1163 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -460,10 +460,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..33cf18b
+index 0000000..53c560a
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,269 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -531,21 +531,39 @@ index 0000000..33cf18b
 +        bool onTransport = false;     // GetTransport() != nullptr
 +    };
 +
-+    // Red stub: the glue's rule as it stood, transports not yet left out.
++    // Its disc, or false when it makes none: it is in the fight (in combat and not evading home), or it rides a
++    // transport. A passenger's position is transport-relative and moving, and the transports that matter carry their
++    // own fight: the Icecrown gunship's NPCs set m_CombatDistance 70, its gunners and rocketeers 150, a disc over the
++    // whole deck that would leave every rez on map 631 without a spot; dc's gunship pass owns that fight.
 +    inline bool DiscOf(Hostile const& h, float margin, Disc& out)
 +    {
-+        if (h.inCombat && !h.evading)
++        if (h.onTransport || (h.inCombat && !h.evading))
 +            return false;
 +        out.at = h.evading ? h.home : h.at;
 +        out.r = DiscRadius(h.aggroRange, h.combatDistance, margin);
 +        return true;
 +    }
 +
-+    // Red stub: the base on every map.
++    // How far round a body to look for discs: the base (every normal disc that can cover a cast spot), plus, on a map
++    // whose scripts widen a boss's notice test, the widest m_CombatDistance there. The core scripts that set it, at
++    // core 020e207d (re-check after each ac-update: grep -rn m_CombatDistance src/server/scripts):
++    //   map 509, Ruins of Ahn'Qiraj: boss_kurinnaxx.cpp:47 and boss_moam.cpp:61, 50yd;
++    //   map 531, Temple of Ahn'Qiraj: boss_huhuran.cpp:55 90yd, boss_fankriss.cpp:55 80yd, boss_sartura.cpp:63 and
++    //     boss_viscidus.cpp:104 60yd;
++    //   map 631, Icecrown Citadel: boss_icecrown_gunship_battle.cpp:784, 1119, 1574, 1797 (70yd), 1864, 1940 (150yd),
++    //     all on the gunships, which make no disc (DiscOf), so 631 keeps the base.
++    // boss_hadronox.cpp only reads it.
 +    inline float ScanRadius(std::uint32_t mapId, float base)
 +    {
-+        (void)mapId;
-+        return base;
++        switch (mapId)
++        {
++            case 509:
++                return base + 50.0f;
++            case 531:
++                return base + 90.0f;
++            default:
++                return base;
++        }
 +    }
 +
 +    inline float Dist(Point a, Point b)
@@ -966,17 +984,17 @@ index 4c0d248..a57ced3 100644
      UpHarpoonMissingLog, // "in the pocket, and launcher 192175 is not there"
      PosGauntletLog,      // the Pit of Saron gauntlet driver's per-tick line
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-index c2af40e..8f96855 100644
+index c2af40e..fb0a9b0 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 @@ -282,6 +282,23 @@ constexpr uint32 DC_REZ_BLOCKED_HOLD_MAX_MS = 20000;
  // at party level is ~20yd, and the rezzer's walk ends at the body's side.
  constexpr float DC_REZ_CORPSE_HOSTILE_RADIUS = 20.0f;
  
-+// Aggro discs (Util/DcAggroDisc.h): hostiles not in the fight within this reach of a body are measured. A disc
-+// further out than its own aggro range plus the spell's cast range cannot touch a spot round the body, and
-+// GetAggroRange caps at 45yd.
-+constexpr float DC_AGGRO_DISC_SCAN_YD = 60.0f;
++// Aggro discs (Util/DcAggroDisc.h): hostiles not in the fight within this reach of a body are measured. A cast spot
++// lies up to 28yd from the body and GetAggroRange caps at MAX_AGGRO_RADIUS 45 (Unit.h), so the widest normal disc is
++// 48yd and a hostile up to 76yd away can cover a spot. DcAggroDisc::ScanRadius widens it on the Ahn'Qiraj maps.
++constexpr float DC_AGGRO_DISC_SCAN_YD = 80.0f;
 +// Added to Creature::GetAggroRange (the core's centre-to-centre notice test) for each disc.
 +constexpr float DC_AGGRO_DISC_MARGIN_YD = 3.0f;
 +// How far past a disc's edge a bot standing in it steps out.
