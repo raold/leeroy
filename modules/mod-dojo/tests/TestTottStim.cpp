@@ -109,6 +109,37 @@ DOJO_TEST(TottStimNeedsAWipeInPhaseTwoBeforeItReadsTheGossip)
     CHECK(WipeFailure(true, true).empty());
 }
 
+// A creature a stimulus loads (Map::LoadGrid) runs JustRespawned, hence Reset, at its first Update, the first map pass
+// after it; Neptulon's Reset sets his encounter back to NOT_STARTED. S3's 2026-12-23 stim gossiped in the tick before
+// that pass: started, then reset 11 ms later, with no phase 2. His gossip waits SettleMs from his load or return.
+DOJO_TEST(TottStimGossipsOnlyOnceNeptulonHasSettled)
+{
+    static_assert(SettleMs >= 2000, "past any map pass, which comes every MapUpdateInterval (10 ms by default)");
+    CHECK(!GossipSettled(0));
+    CHECK(!GossipSettled(SettleMs - 1));
+    CHECK(GossipSettled(SettleMs));
+    CHECK(GossipSettled(SettleMs + 60000));
+}
+
+DOJO_TEST(TottStimNamesAStartUndoneWhileTheFixtureLives)
+{
+    CHECK_EQ(std::string(StartHeldFailure(false, true)), std::string("neptulon_reset_after_start"));
+    CHECK(StartHeldFailure(true, true).empty());
+    CHECK(StartHeldFailure(true, false).empty());
+    CHECK(StartHeldFailure(false, false).empty());  // the fixture's death fails him its own way: not this fault
+}
+
+DOJO_TEST(TottStimNamesTheStateHisEncounterFellTo)
+{
+    CHECK_EQ(std::string(EncounterStateName(0)), std::string("not_started"));
+    CHECK_EQ(std::string(EncounterStateName(1)), std::string("in_progress"));
+    CHECK_EQ(std::string(EncounterStateName(2)), std::string("fail"));
+    CHECK_EQ(std::string(EncounterStateName(3)), std::string("done"));
+    CHECK_EQ(std::string(EncounterStateName(4)), std::string("special"));
+    CHECK_EQ(std::string(EncounterStateName(5)), std::string("to_be_decided"));
+    CHECK_EQ(std::string(EncounterStateName(6)), std::string("unknown"));
+}
+
 DOJO_TEST(TottStimTellsWhereATeleportLanded)
 {
     Point const target{ 100.0f, 100.0f, 50.0f };

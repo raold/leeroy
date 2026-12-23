@@ -97,12 +97,31 @@ RUNTIME = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" /
 NATIVE = RUNTIME / "DojoTottStimulus.cpp"
 
 
-def write_core(root, loop=RECEIVE_LOOP):
-    """A core tree whose WorldSession.cpp holds `loop` inside WorldSession::Update."""
+SCRIPTED_CREATURE = "src/server/game/AI/ScriptedAI/ScriptedCreature.cpp"
+# BossAI::_Reset's opening in the dojo core (020e207d, ScriptedCreature.cpp:648-656): a dead or engaged boss is left
+# alone, so a pull that lands before a freshly loaded boss's first Update (its JustRespawned, hence Reset) is never set
+# back. Every BossAI start the ToT and BRC stimuli make on a loaded grid relies on it.
+BOSS_RESET = """void BossAI::_Reset()
+{
+    if (!me->IsAlive())
+        return;
+
+    if (me->IsEngaged())
+        return;
+
+    """
+
+
+def write_core(root, loop=RECEIVE_LOOP, boss_reset=BOSS_RESET):
+    """A core tree whose WorldSession.cpp holds `loop` inside WorldSession::Update, and whose ScriptedCreature.cpp
+    holds `boss_reset` as BossAI::_Reset's opening."""
     path = Path(root) / WORLD_SESSION
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("void WorldSession::Update(uint32 diff, PacketFilter& updater)\n{\n" + loop +
                     "                    break;\n    }\n}\n", encoding="utf-8")
+    scripted = Path(root) / SCRIPTED_CREATURE
+    scripted.parent.mkdir(parents=True, exist_ok=True)
+    scripted.write_text(boss_reset + "me->SetCombatPulseDelay(0);\n    me->ResetLootMode();\n}\n", encoding="utf-8")
     return path
 
 
@@ -366,6 +385,48 @@ class ReceiveLoopPinTest(unittest.TestCase):
         self.assertIn(WORLD_SESSION, stim.core_pin_refusal(self.core, tott_stim.RECEIVE_LOOP))
         self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("while (m_Socket", "while (m_socket", 1)))
         self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:", "", 1)))
+
+
+class BossResetPinTest(unittest.TestCase):
+    """Only Neptulon's start waits for his first Update (GossipSettled): every other start the stimuli make on a
+    freshly loaded grid is a BossAI pull, which a late Reset leaves alone because BossAI::_Reset returns at once for a
+    dead or engaged boss. The run reads the dojo realm's core and refuses an opening that changed since 020e207d, so a
+    core move that drops that guard stops the stim before a gate reads a pull it set back."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.core = Path(self.temp.name) / "core"
+
+    def refusal(self, opening):
+        write_core(self.core, boss_reset=opening)
+        return stim.core_pin_refusal(self.core, tott_stim.BOSS_RESET)
+
+    def test_the_pin_matches_the_core_it_was_taken_from(self):
+        self.assertIsNone(self.refusal(BOSS_RESET))
+        self.assertIn(tott_stim.BOSS_RESET, tott_stim.DUNGEON.core_pins)
+        self.assertEqual(tott_stim.BOSS_RESET.path, SCRIPTED_CREATURE)
+
+    def test_comments_and_spacing_change_nothing(self):
+        respaced = "/* reset */\n" + BOSS_RESET.replace("if (me->IsEngaged())", "if (me->IsEngaged())  // pulled", 1)
+        self.assertIsNone(self.refusal(respaced.replace("    ", "\t")))
+
+    def test_either_guard_dropped_or_changed_refuses(self):
+        cases = {
+            "dead guard dropped": BOSS_RESET.replace("    if (!me->IsAlive())\n        return;\n\n", "", 1),
+            "engaged guard dropped": BOSS_RESET.replace("    if (me->IsEngaged())\n        return;\n\n", "", 1),
+            "engaged guard narrowed": BOSS_RESET.replace("me->IsEngaged()", "me->IsInCombat()", 1),
+        }
+        for name, opening in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(opening, BOSS_RESET)
+                why = self.refusal(opening)
+                self.assertIsNotNone(why)
+                self.assertIn(SCRIPTED_CREATURE, why)
+
+    def test_a_missing_file_or_function_refuses(self):
+        self.assertIn(SCRIPTED_CREATURE, stim.core_pin_refusal(self.core, tott_stim.BOSS_RESET))
+        self.assertIsNotNone(self.refusal(BOSS_RESET.replace("BossAI::_Reset", "BossAI::Reset", 1)))
 
 
 
