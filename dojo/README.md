@@ -1415,7 +1415,8 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `up_ms`, with `anchor=aura` when it comes from the chain's own channel (75441, applied to itself as it is
     summoned), `scan` from the observer's 1 s scan, or `late` when only its first damage or its death showed it;
   - `end_ms` and `end=death|channel|pull`: its death (then `killed=1`), else its channel's end, else his pull's end;
-  - `dps_alive`, the damage dealers alive as it came, and `dps_hit`, how many of them damaged it; `tank_hit` and
+  - `dps_alive`, the damage dealers alive as it came (one who dies later still counts), `-1` on a `late` line, which
+    has no such count; and `dps_hit`, how many of them did it any damage (AoE, DoT and pets included); `tank_hit` and
     `heal_hit`;
   - `dmg_d`, `dmg_t` and `dmg_h`, the damage it took as it landed (`OnDamage`), by role; a pet's or a charmed unit's
     damage counts for its owner. Roles are playerbots' (`PlayerbotAI::IsTank`, `IsHeal`; everyone else deals damage).
@@ -1425,14 +1426,16 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `chains` and `chains_killed` (the chain lines' count and their kills);
   - `skull_begun`, `skull_landed` (casts that went off: a wipe or an evade cuts one short) and `skull_hits`;
   - how many bots' chain plan went Go, and how many bots' Skullcracker plan went Go or Stuck (dojo patch 0006's
-    `Chain` and `Skull` kinds).
+    `Chain` and `Skull` kinds, which report each bot's first plan too).
 - `dojo_brc_skull`, at each Skullcracker cast begun: its number in the pull, `at_ms`, the chains alive, the players
   `alive`, of them `in_reach` of the blow and `rooted_in_reach` (rooted as playerbots' BRC strategy reads it), and
   `in_danger`, those inside the bots' own danger zone.
 - `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
-  `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan: `stay`, `go`, `stuck`, or `none` if it
-  never changed), `raw_dmg` (before armour, block, resilience and absorbs: whether it killed is the landed line's), the
-  health it met and the player's maximum.
+  `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
+  `stuck`, or `none` when none was ever heard, which means its trigger never ran or no run was open to take it; a
+  victim is inside the bots' 16 yd zone, so `stay` means its trigger did not run during that cast), `raw_dmg` (before
+  armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met and the player's
+  maximum.
 - `dojo_brc_skull_landed`, at each Skullcracker that goes off (`OnSpellCast` of 75543 comes after its blow, 75428,
   cast at its launch, is done): the players `alive` when the blow came (a victim counts, even one it killed), of them
   `in_reach` and `rooted_in_reach`, those out of reach `free_out` or `rooted_out`, `hits`, the victims dead after it

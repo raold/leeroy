@@ -1,6 +1,6 @@
-From 87debc7d0998b0a1623632371fc732b9588b74b9 Mon Sep 17 00:00:00 2001
+From 61d318de19b3273e625bd119ea2fa03fc052c49e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 21:27:22 -0500
+Date: Tue, 22 Dec 2026 21:47:47 -0500
 Subject: [PATCH] Tell a training observer each bot's Rom'ogg chain and
  Skullcracker plans
 
@@ -8,14 +8,16 @@ Two more BrcPlanHook kinds, noted while Rom'ogg is engaged: Chain (Go when
 a damage dealer has a Chains of Woe to attack, else Stay) and Skull (Stay
 out of The Skullcracker's danger, Go when in it and free to run, Stuck when
 in it and rooted). Like the beam and Karsh plans, a training observer hears
-only changes, and nothing changes what a bot does.
+the changes, and also each bot's first chain and Skullcracker plan, so a
+plan that never changed is not taken for a trigger that never ran. Nothing
+changes what a bot does.
 ---
- src/Ai/Dungeon/BRC/BRCPlanHook.h   |  8 +++++---
+ src/Ai/Dungeon/BRC/BRCPlanHook.h   | 17 +++++++++++------
  src/Ai/Dungeon/BRC/BRCTriggers.cpp | 21 ++++++++++++++++++++-
- 2 files changed, 25 insertions(+), 4 deletions(-)
+ 2 files changed, 31 insertions(+), 7 deletions(-)
 
 diff --git a/src/Ai/Dungeon/BRC/BRCPlanHook.h b/src/Ai/Dungeon/BRC/BRCPlanHook.h
-index c471eca8..aec759e2 100644
+index c471eca8..79f2b78a 100644
 --- a/src/Ai/Dungeon/BRC/BRCPlanHook.h
 +++ b/src/Ai/Dungeon/BRC/BRCPlanHook.h
 @@ -14,14 +14,16 @@
@@ -25,7 +27,7 @@ index c471eca8..aec759e2 100644
 -// A training observer (mod-dojo) hears each time a bot's Corla beam or Karsh tank plan changes. Inert until an
 -// observer is set.
 +// A training observer (mod-dojo) hears each time a bot's Corla beam, Karsh tank, Rom'ogg chain or Skullcracker plan
-+// changes. Inert until an observer is set.
++// changes, and a bot's first chain and Skullcracker plan. Inert until an observer is set.
  namespace BrcPlanHook
  {
  enum class Kind : uint8_t
@@ -38,6 +40,29 @@ index c471eca8..aec759e2 100644
  };
  
  // Called outside the tracker's lock, on whichever map thread updated the bot.
+@@ -45,7 +47,9 @@ public:
+         last.clear();
+     }
+ 
+-    // A bot's first plan is remembered; a different one after it is a change the observer hears.
++    // A bot's first plan is remembered; a different one after it is a change the observer hears. Its first chain or
++    // Skullcracker plan is heard too, from and to the same, so a bot whose plan never changed is not taken for one
++    // whose trigger never ran; first beam and Karsh plans stay unheard.
+     void Note(uint64_t bot, Kind kind, BrcRules::MovePlan plan)
+     {
+         Observer observer = nullptr;
+@@ -54,8 +58,9 @@ public:
+             std::lock_guard<std::mutex> guard(mutex);
+             if (!current)
+                 return;
+-            auto it = last.try_emplace({ bot, kind }, plan).first;
+-            if (it->second == plan)
++            auto const [it, first] = last.try_emplace({ bot, kind }, plan);
++            bool const heardFirst = first && (kind == Kind::Chain || kind == Kind::Skull);
++            if (it->second == plan && !heardFirst)
+                 return;
+             from = it->second;
+             it->second = plan;
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 index 5f6796fe..f2e1b3e1 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp

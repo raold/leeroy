@@ -105,7 +105,7 @@ std::string FormatChain(ChainLine const& line)
     return "dojo_brc_chain instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " chain=" + std::to_string(line.chain) + " up_ms=" + std::to_string(line.upMs) +
            " end_ms=" + std::to_string(line.endMs) + " killed=" + Bit(line.end == ChainEnd::Death) + " end=" + end +
-           " anchor=" + anchor + " dps_alive=" + std::to_string(line.dpsAlive.value_or(0)) +
+           " anchor=" + anchor + " dps_alive=" + (line.dpsAlive ? std::to_string(*line.dpsAlive) : std::string("-1")) +
            " dps_hit=" + std::to_string(line.dpsHit) + " tank_hit=" + Bit(line.tankHit) +
            " heal_hit=" + Bit(line.healHit) + " dmg_d=" + std::to_string(line.dmgDps) +
            " dmg_t=" + std::to_string(line.dmgTank) + " dmg_h=" + std::to_string(line.dmgHealer);
@@ -307,7 +307,7 @@ void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs)
 
 void Run::ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t damage, uint64_t nowMs)
 {
-    Chain& up = RomoggChain(chain, nowMs, ChainAnchor::Late, 0);
+    Chain& up = RomoggChain(chain, nowMs, ChainAnchor::Late, std::nullopt);
     switch (role)
     {
         case Role::Tank:
@@ -451,7 +451,7 @@ void Run::Died(Who who, uint64_t nowMs)
         case Id::Chain:
             chainsUp.insert(who.guid);
             chainsDead.insert(who.guid);
-            if (Chain& chain = RomoggChain(who.guid, nowMs, ChainAnchor::Late, 0); !chain.diedMs)
+            if (Chain& chain = RomoggChain(who.guid, nowMs, ChainAnchor::Late, std::nullopt); !chain.diedMs)
                 chain.diedMs = nowMs;
             break;
         case Id::Warden:
