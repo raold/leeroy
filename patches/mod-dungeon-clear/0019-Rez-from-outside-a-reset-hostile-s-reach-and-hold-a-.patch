@@ -1,6 +1,6 @@
-From 48b019ccbebddf7c35ce12d991862e0b5f900235 Mon Sep 17 00:00:00 2001
+From 3d8e8ed6570f608900b15a7dcd09d94b901c1e03 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 16:59:11 -0500
+Date: Wed, 23 Dec 2026 17:01:49 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
  it would pull
 
@@ -40,17 +40,17 @@ outside the danger brings the leader back outside it too:
  conf/mod_dungeon_clear.conf.dist              |  35 +++
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |  79 +++++-
- .../DungeonClear/Action/DcRezGuardActions.cpp | 119 +++++++++
- .../DungeonClear/Action/DcRezGuardActions.h   |  46 ++++
+ .../DungeonClear/Action/DcRezGuardActions.cpp | 119 ++++++++
+ .../DungeonClear/Action/DcRezGuardActions.h   |  46 +++
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 214 +++++++++++++++
- .../DungeonClear/Util/DcAggroDiscs.cpp        | 165 ++++++++++++
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 221 +++++++++++++++
+ .../DungeonClear/Util/DcAggroDiscs.cpp        | 165 +++++++++++
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  55 ++++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   4 +
  .../DungeonClear/Util/DungeonClearTuning.h    |  17 ++
- t/TestAggroDisc.cpp                           | 251 ++++++++++++++++++
- 13 files changed, 1005 insertions(+), 1 deletion(-)
+ t/TestAggroDisc.cpp                           | 266 ++++++++++++++++++
+ 13 files changed, 1027 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -456,10 +456,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..fe45f14
+index 0000000..56379d9
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,221 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -489,9 +489,9 @@ index 0000000..fe45f14
 +//
 +// A disc is the space round one such hostile where a living bot pulls it. Centre: its home while it evades (it
 +// cannot aggro before it gets there; A8's pull came "0.0yd from its spawn" 33s after the reset), else where it
-+// stands. Radius: Creature::GetAggroRange against that bot plus a margin, the core's own centre-to-centre test
-+// (CanStartAttack -> IsWithinDistInMap with both bounding radii excluded; see DcPullActions' tag-stop note), not the
-+// padded pull reach. 3D, as the core measures. Built by DcAggroDiscs (the glue); everything here is engine-free.
++// stands. Radius: the core's own notice test plus a margin (DiscRadius): CanStartAttack compares the 3D centre-to-
++// centre distance with GetAggroRange(who) + m_CombatDistance, both bounding radii excluded (see DcPullActions'
++// tag-stop note), not dc's padded pull reach. Built by DcAggroDiscs (the glue); everything here is engine-free.
 +namespace DcAggroDisc
 +{
 +    struct Point
@@ -506,6 +506,13 @@ index 0000000..fe45f14
 +        Point at;
 +        float r = 0.0f;
 +    };
++
++    // Red stub: leaves m_CombatDistance out.
++    inline float DiscRadius(float aggroRange, float combatDistance, float margin)
++    {
++        (void)combatDistance;
++        return aggroRange + margin;
++    }
 +
 +    inline float Dist(Point a, Point b)
 +    {
@@ -676,7 +683,7 @@ index 0000000..fe45f14
 +#endif  // _PLAYERBOT_DCAGGRODISC_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 new file mode 100644
-index 0000000..f477c32
+index 0000000..8132b3c
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 @@ -0,0 +1,165 @@
@@ -755,7 +762,7 @@ index 0000000..f477c32
 +            }
 +            else
 +                d.at = PointOf(c);
-+            d.r = c->GetAggroRange(bot) + DC_AGGRO_DISC_MARGIN_YD;
++            d.r = DcAggroDisc::DiscRadius(c->GetAggroRange(bot), c->m_CombatDistance, DC_AGGRO_DISC_MARGIN_YD);
 +            discs.push_back(d);
 +        });
 +        return discs;
@@ -951,10 +958,10 @@ index c2af40e..8f96855 100644
  // with parallel rezzers, a 15-corpse pile is raised in waves — each wave's
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
 new file mode 100644
-index 0000000..235d7cf
+index 0000000..7ee5707
 --- /dev/null
 +++ b/t/TestAggroDisc.cpp
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,266 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -999,6 +1006,21 @@ index 0000000..235d7cf
 +        in.dungeonMap = true;
 +        return in;
 +    }
++}
++
++// ---- radius ---------------------------------------------------------------------
++
++TEST(DcAggroDiscTest, DiscRadiusIsTheCoresOwnSumPlusTheMargin)
++{
++    // Creature::CanStartAttack: GetAggroRange(who) + m_CombatDistance, 3D, centre to centre, no bounding radii.
++    EXPECT_FLOAT_EQ(DcAggroDisc::DiscRadius(20.0f, 0.0f, 3.0f), 23.0f);
++}
++
++TEST(DcAggroDiscTest, DiscRadiusCarriesAScriptedCombatDistance)
++{
++    // Eight scripts set m_CombatDistance (the Ahn'Qiraj bosses, up to 50yd); it widens the notice test by as much.
++    EXPECT_FLOAT_EQ(DcAggroDisc::DiscRadius(20.0f, 50.0f, 3.0f), 73.0f);
++    EXPECT_FLOAT_EQ(DcAggroDisc::DiscRadius(18.5f, 10.0f, 3.0f), 31.5f);
 +}
 +
 +// ---- membership -----------------------------------------------------------------
