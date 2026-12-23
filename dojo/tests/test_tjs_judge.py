@@ -384,6 +384,34 @@ HITS = ("dojo_tjs_hit spell=106267 victim=11 role=tank src=101 ms=12000 floor_ba
 NEEDED_86 = 1791300
 
 
+# The fields a boss's kill writes, na in a run without it; the close fills the last-pull ones from the last pull without
+# a kill, so they are na only for a boss never pulled (PM 2026-12-23, three's finding; A10, A12, A20, Q17).
+KILL_FIELDS = {
+    "mari": ("waters", "burst", "bubble_dmg", "phase1_ms", "hydro_volleys", "hydro_pairs", "hydro_members_max",
+             "wash_seen", "wash_ticks", "wash_hits_max", "mari_reach", "mari_loot", "mari_credit", "water4_to_burst_ms",
+             "burst_end_to_bubble_gone_ms"),
+    "lorewalker": ("suns_dead", "zao_corrupted", "intensity_max_59051", "intensity_max_59726", "ultimate_casts",
+                   "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "lore_credit",
+                   "lore_holder", "lore_loot", "first_loot_empty"),
+    "liu": ("essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max", "liu_loot", "liu_credit",
+            "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms"),
+    "sha": ("bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals",
+            "touch_dispels", "figments_expected", "figments_made", "figments_wrong")}
+LAST_PULL = {"mari": ("waters", "burst", "water4_to_burst_ms", "burst_end_to_bubble_gone_ms"),
+             "liu": ("lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms")}
+
+
+def na_of(boss, fought=False):
+    """A boss's kill fields as a run without its kill writes them: na, the last-pull ones aside when it was pulled."""
+    return {f: "na" for f in KILL_FIELDS[boss] if not (fought and f in LAST_PULL.get(boss, ()))}
+
+
+def unkilled(log, boss):
+    """The run's lines with the boss's kill a pull that never reached DONE: no done line, its fight line a wipe."""
+    return [ln.replace("result=kill", "result=wipe") if ln.startswith(f"dojo_tjs_fight boss={boss} ") else ln
+            for ln in log if not ln.startswith(f"tjs_encounter boss={boss} event=done")]
+
+
 def mech_of(variant, mech=None):
     return {**MARI_MECH, **(SUNS_MECH if variant == "suns" else TRIAL_MECH), **REST_MECH, **(mech or {})}
 
@@ -408,6 +436,8 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
     """forced: the open line's force (A21, Q2), the told variant unless given; False leaves the open line out."""
     kill = {**KILL_MS, **(kill_ms or {})}
     fields = mech_of(variant, mech) if mech is not False else None
+    if fields is not None:  # a skipped boss's kill fields are na, unless the test sets them
+        fields |= {k: v for boss in skip for k, v in na_of(boss, boss in wipes).items() if k not in (mech or {})}
     out = [] if forced is False else [f"dojo_tjs_open instance=7 forced={forced or variant}"]
     for boss in wipes:
         tag = variant if boss == "lorewalker" else "none"
@@ -1089,10 +1119,8 @@ class StuckGuardTest(unittest.TestCase):
 
     def stuck_mari(self, **mech):
         """A run whose last Mari pull never reached DONE, the other three bosses done."""
-        fields = {"done_mask": 14, "waters": 4} | mech
-        log = [ln for ln in run_lines("suns", mech=fields)
-               if not ln.startswith(("tjs_encounter boss=mari event=done", "dojo_tjs_fight boss=mari"))]
-        return judged(a=set_a({3: {"log": log}}))["C5"]
+        fields = {"done_mask": 14, "waters": 4} | na_of("mari", fought=True) | mech
+        return judged(a=set_a({3: {"log": unkilled(run_lines("suns", mech=fields), "mari")}}))["C5"]
 
     def test_mari_stuck_without_her_bubble_burst_fails(self):
         """A12 (review C1): the last Mari pull saw the fourth water die and no Bubble Burst; past 7 s, read long to
@@ -1183,10 +1211,81 @@ class StuckGuardTest(unittest.TestCase):
         """A10: both times read long to the close; 30 s past her lethal hit without DONE fails, less is no data."""
         for lethal, breath, want in ((20000, 10000, "fail"), (25000, 4000, "no data")):
             with self.subTest(lethal=lethal, breath=breath):
-                mech = {"done_mask": 3, "lethal_to_breath_ms": lethal, "breath_to_done_ms": breath}
-                log = [ln for ln in run_lines("suns", skip=("sha",), mech=mech)
-                       if not ln.startswith(("tjs_encounter boss=liu event=done", "dojo_tjs_fight boss=liu"))]
+                mech = {"done_mask": 3, "lethal_to_breath_ms": lethal, "breath_to_done_ms": breath} | na_of("liu", True)
+                log = unkilled(run_lines("suns", skip=("sha",), mech=mech), "liu")
                 self.assertEqual(verdict_of("C5", a=set_a({3: {"log": log}})), want)
+
+
+class KillFieldsNaTest(unittest.TestCase):
+    """PM 2026-12-23 (three's finding): a boss's kill fields are na in a run without its kill, never a measured 0."""
+
+    def parsed(self, **kw):
+        return tjs._Parsed.of(set_run("suns", forced="suns", **kw), 4, True)
+
+    def test_the_kill_fields_are_the_observer_s_47_and_the_last_pull_ones_its_7(self):
+        self.assertEqual({b: set(f) for b, f in tjs.KILL_FIELDS.items()}, {b: set(f) for b, f in KILL_FIELDS.items()})
+        self.assertEqual({b: set(f) for b, f in tjs.LAST_PULL.items()}, {b: set(f) for b, f in LAST_PULL.items()})
+        every = {f for fields in KILL_FIELDS.values() for f in fields}
+        self.assertEqual(len(every), 47)
+        for name, kind in tjs.MECH.items():
+            self.assertEqual(isinstance(kind, str) and kind.endswith("|na"), name in every, name)
+
+    def test_na_reads_as_none_only_where_its_kind_allows_it(self):
+        schema = {"a": "count|na", "b": "count|na", "c": "flag|na", "d": "rate|na", "e": "rate|na"}
+        self.assertEqual(gates.typed({"a": "na", "b": "3", "c": "na", "d": "1.50", "e": "na"}, schema, "t"),
+                         {"a": None, "b": 3, "c": None, "d": 1.5, "e": None})
+        for kind, bad in (("count", "na"), ("flag", "na"), ("rate", "na"), ("count|na", "x"), ("flag|na", "2"),
+                          ("rate|na", "invalid"), ("count|na", "")):
+            with self.subTest(kind=kind, bad=bad), self.assertRaises(gates.Malformed):
+                gates.typed({"a": bad}, {"a": kind}, "t")
+
+    def test_a_run_without_a_boss_s_kill_reads_its_kill_fields_as_none(self):
+        for boss, mask in (("mari", 14), ("lorewalker", 13), ("liu", 11), ("sha", 7)):
+            with self.subTest(boss=boss):
+                p = self.parsed(skip=(boss,), mech={"done_mask": mask})
+                self.assertNotIn("mech", p.bad, p.bad)
+                self.assertEqual({f: p.mech[f] for f in KILL_FIELDS[boss]}, dict.fromkeys(KILL_FIELDS[boss]))
+                fought = self.parsed(skip=(boss,), wipes=(boss,), mech={"done_mask": mask})
+                self.assertNotIn("mech", fought.bad, fought.bad)
+                for f in KILL_FIELDS[boss]:
+                    self.assertEqual(fought.mech[f] is None, f not in LAST_PULL.get(boss, ()), f)
+
+    def test_na_in_a_killed_boss_s_field_is_malformed(self):
+        for boss, fields in KILL_FIELDS.items():
+            for f in fields:
+                with self.subTest(field=f):
+                    p = self.parsed(mech={f: "na"})
+                    self.assertIn("mech", p.bad)
+                    self.assertIn(f"{boss}'s {f}", p.bad["mech"])
+
+    def test_a_kill_field_with_a_value_and_no_kill_is_malformed(self):
+        for boss, mask in (("mari", 14), ("lorewalker", 13), ("liu", 11), ("sha", 7)):
+            for f in KILL_FIELDS[boss]:
+                with self.subTest(field=f):
+                    value = mech_of("suns")[f]
+                    p = self.parsed(skip=(boss,), mech={"done_mask": mask, f: value})
+                    self.assertIn("mech", p.bad)
+                    self.assertIn(f"{boss}'s {f}", p.bad["mech"])
+
+    def test_a_last_pull_field_is_na_exactly_when_the_observer_saw_no_pull(self):
+        for boss, mask in (("mari", 14), ("liu", 11)):
+            for f in LAST_PULL[boss]:
+                with self.subTest(field=f):
+                    p = self.parsed(skip=(boss,), wipes=(boss,), mech={"done_mask": mask, f: "na"})
+                    self.assertIn(f"{boss}'s {f}", p.bad.get("mech", ""))
+
+    def test_c5_names_a_pull_the_observer_never_saw_when_the_fight_lines_are_unusable(self):
+        """With the fight lines unusable the mech line's last-pull fields cannot be checked against them: a last pull
+        the script saw and the observer did not is unread for C5, named, and never a crash."""
+        twice = ("dojo_tjs_fight boss=sha pull=2 result=kill ms=1 tank_loss_pct_s=1.00 variant=none",)
+        for boss, mask, why in (("mari", 14, "run 4: the observer saw no Mari pull, no reading"),
+                                ("liu", 11, "run 4: the observer saw no Liu pull, no reading")):
+            with self.subTest(boss=boss):
+                mech = {"done_mask": mask} | na_of(boss)  # not seen by the observer: every kill field na
+                log = unkilled(run_lines("suns", mech=mech, extra=twice), boss)
+                gate = judged(a=set_a({3: {"log": log}}))["C5"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn(why, gate.detail)
 
 
 class WatersTest(unittest.TestCase):

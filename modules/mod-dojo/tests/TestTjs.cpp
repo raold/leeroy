@@ -12,6 +12,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -96,6 +97,8 @@ std::string TjsFormat(nlohmann::json const& c)
         {
             MechId const id = static_cast<MechId>(i);
             nlohmann::json const& value = f.at(MechNames[i]);
+            if (value.is_null())  // a kill field nothing wrote: na
+                continue;
             if (IsRate(id))
                 mech.SetRate(id, value.get<double>());
             else if (id == MechId::Variant)
@@ -213,6 +216,50 @@ DOJO_TEST(TjsMechNamesTheJudgesFieldsInOrder)
     CHECK_EQ(std::size_t(MechId::HydroPairs), std::size_t(MechId::HydroVolleys) + 1);
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::LethalSeen)]), std::string("lethal_seen"));
     CHECK_EQ(std::size_t(MechId::LethalSeen), std::size_t(MechId::LethalToBreathMs) + 1);
+}
+
+DOJO_TEST(TjsMechWritesNaForAKillFieldNothingWrote)
+{
+    // PM 2026-12-23 (three's finding): the 47 fields a boss's kill writes print na until something writes them, so a
+    // run without that kill never reads as a measured 0. Every other field keeps its 0. A refused write marks nothing.
+    std::set<std::string> const killOnly = {
+        "waters", "burst", "bubble_dmg", "phase1_ms", "hydro_volleys", "hydro_pairs", "hydro_members_max", "wash_seen",
+        "wash_ticks", "wash_hits_max", "mari_reach", "mari_loot", "mari_credit", "water4_to_burst_ms",
+        "burst_end_to_bubble_gone_ms",
+        "suns_dead", "zao_corrupted", "intensity_max_59051", "intensity_max_59726", "ultimate_casts", "suns_selectable",
+        "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "lore_credit", "lore_holder", "lore_loot",
+        "first_loot_empty",
+        "essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max", "liu_loot", "liu_credit",
+        "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms",
+        "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals", "touch_dispels",
+        "figments_expected", "figments_made", "figments_wrong" };
+    CHECK_EQ(killOnly.size(), std::size_t(47));
+    std::set<std::string> flagged;
+    for (std::size_t i = 0; i < MechNames.size(); ++i)
+        if (KillOnly(static_cast<MechId>(i)))
+            flagged.insert(MechNames[i]);
+    CHECK(flagged == killOnly);
+    Mech fresh;
+    std::string const line = FormatMech(7, fresh) + " ";
+    for (std::size_t i = 0; i < MechNames.size(); ++i)
+    {
+        std::string const name = MechNames[i];
+        if (name == "variant")
+            continue;
+        std::string const want = " " + name + "=" + (killOnly.count(name) ? "na" : "0") + " ";
+        CHECK(line.find(want) != std::string::npos);
+    }
+    Mech written;
+    CHECK(written.Set(MechId::Waters, 0));
+    CHECK(written.Flag(MechId::MariCredit, false));
+    CHECK(written.SetRate(MechId::EssencePct, 0.0));
+    CHECK(written.Add(MechId::BoundsCasts, 0));
+    CHECK(written.Raise(MechId::HydroMembersMax, 0));
+    CHECK(!written.Set(MechId::YulonPct, 5));  // a rate's count slot: refused, still na
+    std::string const after = FormatMech(7, written) + " ";
+    for (char const* want : { " waters=0 ", " mari_credit=0 ", " essence_pct=0.00 ", " bounds_casts=0 ",
+                              " hydro_members_max=0 ", " yulon_pct=na ", " burst=na " })
+        CHECK(after.find(want) != std::string::npos);
 }
 
 DOJO_TEST(TjsMechSettersRefuseTheWrongSlot)
