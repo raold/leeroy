@@ -1,6 +1,6 @@
-From 74555ffc3126e9280b87881298cc8f573fec3cc1 Mon Sep 17 00:00:00 2001
+From e39dfbaaac7de70b695b3b1517dd7443020aed41 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 17:06:54 -0500
+Date: Wed, 23 Dec 2026 18:01:38 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
  it would pull
 
@@ -45,16 +45,16 @@ outside the danger brings the leader back outside it too:
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |  79 +++-
  .../DungeonClear/Action/DcRezGuardActions.cpp | 119 ++++++
- .../DungeonClear/Action/DcRezGuardActions.h   |  46 +++
+ .../DungeonClear/Action/DcRezGuardActions.h   |  46 ++
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 269 ++++++++++++++
- .../DungeonClear/Util/DcAggroDiscs.cpp        | 167 +++++++++
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 279 ++++++++++++
+ .../DungeonClear/Util/DcAggroDiscs.cpp        | 195 +++++++++
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  56 +++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   4 +
  .../DungeonClear/Util/DungeonClearTuning.h    |  17 +
- t/TestAggroDisc.cpp                           | 351 ++++++++++++++++++
- 13 files changed, 1163 insertions(+), 1 deletion(-)
+ t/TestAggroDisc.cpp                           | 399 ++++++++++++++++++
+ 13 files changed, 1249 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -460,10 +460,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..53c560a
+index 0000000..a309d0a
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,279 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -683,10 +683,12 @@ index 0000000..53c560a
 +        Point body;
 +        float spotRange = 28.0f;   // the rez spell's own range less the margin
 +        bool  losFromHere = false; // the rezzer sees the body from where it stands
++        // The walk the rezzer would take to the body: the navmesh path from where it stands, the body included (the
++        // glue fills it only when there is a disc). An empty route is never clear.
++        std::vector<Point> route;
 +    };
 +
-+    // Today's walk goes to the body itself (the move's destination is the corpse and the stop comes a tick or a glide
-+    // later; A8 stopped at 0.9yd), so "touches" is judged on the whole segment to the body, the body included.
++    // Red stub: still judges the chord to the body, not the route.
 +    inline Approach DecideApproach(ApproachInputs const& in, std::vector<Disc> const& discs)
 +    {
 +        if (discs.empty() || PathClear({in.rezzer, in.body}, discs))
@@ -696,6 +698,14 @@ index 0000000..53c560a
 +        if (in.losFromHere && Dist(in.rezzer, in.body) <= in.spotRange)
 +            return Approach::CastHere;
 +        return Approach::WalkToSpot;
++    }
++
++    // Red stub: judges the spot alone, not the route to it.
++    inline bool SpotUsable(Point landed, Point body, float spotRange, std::vector<Point> const& route,
++                           std::vector<Disc> const& discs)
++    {
++        (void)route;
++        return Dist(landed, body) <= spotRange && !Inside(landed, discs);
 +    }
 +
 +    // The self-res hold (PM ruling 2026-12-23). The case to stop is a self-res into a reset or idle hostile, not a
@@ -735,10 +745,10 @@ index 0000000..53c560a
 +#endif  // _PLAYERBOT_DCAGGRODISC_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 new file mode 100644
-index 0000000..9ed1ff1
+index 0000000..fa28f7e
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,195 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -853,6 +863,27 @@ index 0000000..9ed1ff1
 +        return false;
 +    }
 +
++    namespace
++    {
++        // The navmesh walk from `from` to `to` as the move would take it, from where `from` stands. False when the
++        // navmesh has no path, or only a shortcut through geometry. `landed` is where the path really ends.
++        bool RouteTo(Player* from, DcAggroDisc::Point to, std::vector<DcAggroDisc::Point>& route,
++                     DcAggroDisc::Point& landed)
++        {
++            PathGenerator path(from);
++            path.CalculatePath(to.x, to.y, to.z, false);
++            if (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT))
++                return false;
++            route.clear();
++            route.reserve(path.GetPath().size());
++            for (G3D::Vector3 const& v : path.GetPath())
++                route.push_back({v.x, v.y, v.z});
++            G3D::Vector3 const& end = path.GetActualEndPosition();
++            landed = {end.x, end.y, end.z};
++            return !route.empty();
++        }
++    }
++
 +    RezApproach PlanRezApproach(Player* rezzer, Player* body, float spellRange, DcAggroDisc::Point const* kept)
 +    {
 +        RezApproach plan;
@@ -866,6 +897,16 @@ index 0000000..9ed1ff1
 +        in.body = PointOf(body);
 +        in.spotRange = spellRange - DC_REZ_SPOT_MARGIN_YD;
 +        in.losFromHere = rezzer->IsWithinLOSInMap(body);
++        if (!discs.empty())
++        {
++            // The walk as it will be taken, re-read every tick so a patrol that moves onto it is seen. Without a
++            // navmesh path the move falls back to the straight line; a partial path's unknown rest is judged as one.
++            DcAggroDisc::Point landed;
++            if (!RouteTo(rezzer, in.body, in.route, landed))
++                in.route = {in.rezzer, in.body};
++            else if (DcAggroDisc::Dist(in.route.back(), in.body) > 1.0f)
++                in.route.push_back(in.body);
++        }
 +        plan.kind = DcAggroDisc::DecideApproach(in, discs);
 +
 +        if (plan.kind == DcAggroDisc::Approach::StepOut)
@@ -877,27 +918,24 @@ index 0000000..9ed1ff1
 +        if (plan.kind != DcAggroDisc::Approach::WalkToSpot)
 +            return plan;
 +
-+        if (kept && !DcAggroDisc::Inside(*kept, discs) && DcAggroDisc::Dist(*kept, in.body) <= in.spotRange &&
-+            body->IsWithinLOS(kept->x, kept->y, kept->z))
++        // A spot is used only while it, and the navmesh walk to it from where the rezzer stands now, stay clear of
++        // every disc, and the body is in sight from it; a kept spot is re-checked the same way every tick.
++        auto usable = [&](DcAggroDisc::Point const& spot, DcAggroDisc::Point& end)
 +        {
-+            plan.to = *kept;
++            std::vector<DcAggroDisc::Point> route;
++            return RouteTo(rezzer, spot, route, end) &&
++                   DcAggroDisc::SpotUsable(end, in.body, in.spotRange, route, discs) &&
++                   body->IsWithinLOS(end.x, end.y, end.z);
++        };
++        DcAggroDisc::Point landed;
++        if (kept && usable(*kept, landed))
++        {
++            plan.to = landed;
 +            return plan;
 +        }
-+
 +        for (DcAggroDisc::Point const& spot : DcAggroDisc::CastSpots(in.rezzer, in.body, in.spotRange, discs))
 +        {
-+            PathGenerator path(rezzer);
-+            path.CalculatePath(spot.x, spot.y, spot.z, false);
-+            if (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT))
-+                continue;
-+            std::vector<DcAggroDisc::Point> points;
-+            points.reserve(path.GetPath().size());
-+            for (G3D::Vector3 const& v : path.GetPath())
-+                points.push_back({v.x, v.y, v.z});
-+            G3D::Vector3 const& end = path.GetActualEndPosition();
-+            DcAggroDisc::Point const landed{end.x, end.y, end.z};
-+            if (DcAggroDisc::Dist(landed, in.body) > in.spotRange || DcAggroDisc::Inside(landed, discs) ||
-+                !DcAggroDisc::PathClear(points, discs) || !body->IsWithinLOS(end.x, end.y, end.z))
++            if (!usable(spot, landed))
 +                continue;
 +            plan.to = landed;
 +            return plan;
@@ -1013,10 +1051,10 @@ index c2af40e..fb0a9b0 100644
  // with parallel rezzers, a 15-corpse pile is raised in waves — each wave's
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
 new file mode 100644
-index 0000000..7b6f480
+index 0000000..b13ca54
 --- /dev/null
 +++ b/t/TestAggroDisc.cpp
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,399 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1056,6 +1094,7 @@ index 0000000..7b6f480
 +        in.body = body;
 +        in.spotRange = 28.0f;
 +        in.losFromHere = los;
++        in.route = {rezzer, body};
 +        return in;
 +    }
 +
@@ -1310,6 +1349,53 @@ index 0000000..7b6f480
 +{
 +    std::vector<Disc> const discs{DiscAt(19.7f, 0, 23)};
 +    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({0.9f, 0, 0}, {0, 0, 0}), discs), Approach::StepOut);
++}
++
++TEST(DcAggroDiscTest, AClearChordIsNotEnoughWhenTheWalkBendsIntoADisc)
++{
++    // Terrain bends the navmesh path round a pillar and through a pack the straight line misses (Codex, #736).
++    std::vector<Disc> const discs{DiscAt(30, 25, 10)};
++    ApproachInputs in = Walk({0, 0, 0}, {60, 0, 0});
++    in.route = {{0, 0, 0}, {30, 20, 0}, {60, 0, 0}};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(in, discs), Approach::WalkToSpot);
++}
++
++TEST(DcAggroDiscTest, AWalkThatBendsAwayFromEveryDiscKeepsTodaysWalk)
++{
++    std::vector<Disc> const discs{DiscAt(30, 25, 10)};
++    ApproachInputs in = Walk({0, 0, 0}, {60, 0, 0});
++    in.route = {{0, 0, 0}, {30, -20, 0}, {60, 0, 0}};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(in, discs), Approach::Straight);
++}
++
++TEST(DcAggroDiscTest, ARouteNoOneKnowsIsNotAStraightWalk)
++{
++    std::vector<Disc> const discs{DiscAt(30, 25, 10)};
++    ApproachInputs in = Walk({0, 0, 0}, {60, 0, 0});
++    in.route.clear();
++    EXPECT_EQ(DcAggroDisc::DecideApproach(in, discs), Approach::WalkToSpot);
++}
++
++// ---- a spot, chosen or kept ----------------------------------------------------------
++
++TEST(DcAggroDiscTest, AKeptSpotIsDroppedWhenSomethingNowStandsOnItsRoute)
++{
++    // The spot itself is still safe, but a patrol has walked onto the way there (Codex, #736).
++    std::vector<Disc> const discs{DiscAt(40, 15, 8)};
++    EXPECT_FALSE(DcAggroDisc::SpotUsable({20, 15, 0}, {0, 0, 0}, 28.0f, {{60, 15, 0}, {20, 15, 0}}, discs));
++}
++
++TEST(DcAggroDiscTest, AKeptSpotIsKeptWhileItsRouteStaysClear)
++{
++    std::vector<Disc> const discs{DiscAt(40, 15, 8)};
++    EXPECT_TRUE(DcAggroDisc::SpotUsable({20, 15, 0}, {0, 0, 0}, 28.0f, {{20, -30, 0}, {20, 15, 0}}, discs));
++}
++
++TEST(DcAggroDiscTest, ASpotOutOfRangeOrInADiscIsNotUsable)
++{
++    std::vector<Disc> const discs{DiscAt(40, 15, 8)};
++    EXPECT_FALSE(DcAggroDisc::SpotUsable({30, 0, 0}, {0, 0, 0}, 28.0f, {{30, -30, 0}, {30, 0, 0}}, discs));
++    EXPECT_FALSE(DcAggroDisc::SpotUsable({36, 15, 0}, {0, 0, 0}, 40.0f, {{36, -30, 0}, {36, 15, 0}}, discs));
 +}
 +
 +// ---- the self-res hold (PM ruling 2026-12-23) -----------------------------------
