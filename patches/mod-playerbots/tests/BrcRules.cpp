@@ -131,19 +131,26 @@ int main()
 
     // Patch 0098, Rom'ogg's chain. A damage dealer attacks it as 0092 had it: while The Skullcracker comes, a free one
     // runs instead, unless it is ranged and already clear of the blast.
-    check(AttacksChain(ChainRole::Damage, false, false, false, false), "a damage dealer attacks the chain");
-    check(AttacksChain(ChainRole::Damage, true, true, false, false), "a rooted one keeps attacking through the cast");
-    check(AttacksChain(ChainRole::Damage, false, true, true, false), "a free one clear of the blast keeps shooting");
-    check(!AttacksChain(ChainRole::Damage, false, true, false, false), "a free one in the blast runs instead");
-    // The tank: only while rooted and Rom'ogg casts The Skullcracker, when he swings at nobody.
-    check(AttacksChain(ChainRole::Tank, true, true, false, false), "a rooted tank attacks the chain during the cast");
-    check(!AttacksChain(ChainRole::Tank, true, false, false, false), "outside the cast the tank stays on Rom'ogg");
-    check(!AttacksChain(ChainRole::Tank, false, true, true, false), "a free tank stays on stock tanking");
+    // Arguments: role, rooted, The Skullcracker cast, Rom'ogg has a victim, clear of the blast, healing.
+    check(AttacksChain(ChainRole::Damage, false, false, true, false, false), "a damage dealer attacks the chain");
+    check(AttacksChain(ChainRole::Damage, true, true, false, false, false),
+          "a rooted one keeps attacking through the cast");
+    check(AttacksChain(ChainRole::Damage, false, true, false, true, false),
+          "a free one clear of the blast keeps shooting");
+    check(!AttacksChain(ChainRole::Damage, false, true, false, false, false), "a free one in the blast runs instead");
+    // The tank: only while rooted and Rom'ogg attacks nobody: no victim (his Chains of Woe stops his swings) or The
+    // Skullcracker's cast.
+    check(AttacksChain(ChainRole::Tank, true, false, false, false, false),
+          "a rooted tank attacks the chain while Rom'ogg swings at nobody");
+    check(AttacksChain(ChainRole::Tank, true, true, true, false, false), "and while he casts The Skullcracker");
+    check(!AttacksChain(ChainRole::Tank, true, false, true, false, false), "a rooted tank he is hitting stays on him");
+    check(!AttacksChain(ChainRole::Tank, false, true, false, true, false), "a free tank stays on stock tanking");
+    check(!AttacksChain(ChainRole::Tank, false, false, false, false, false), "even with Rom'ogg swinging at nobody");
     // The healer: only while rooted, and not while its guard has it healing.
-    check(AttacksChain(ChainRole::Healer, true, false, false, false), "a rooted healer attacks the chain");
-    check(AttacksChain(ChainRole::Healer, true, true, false, false), "through the cast too");
-    check(!AttacksChain(ChainRole::Healer, true, false, false, true), "a healer its guard has healing does not");
-    check(!AttacksChain(ChainRole::Healer, false, false, true, false), "a free healer stays on stock healing");
+    check(AttacksChain(ChainRole::Healer, true, false, true, false, false), "a rooted healer attacks the chain");
+    check(AttacksChain(ChainRole::Healer, true, true, false, false, false), "through the cast too");
+    check(!AttacksChain(ChainRole::Healer, true, false, false, false, true), "a healer its guard has healing does not");
+    check(!AttacksChain(ChainRole::Healer, false, false, false, true, false), "a free healer stays on stock healing");
 
     // The healer's guard: off the chain when anyone living is below 50% or the tank below 60%, back only once everyone
     // living is at 70% or more. The 20-point gap keeps it from flipping at a boundary; mana never counts.
@@ -155,17 +162,21 @@ int main()
     check(!HealerHeals(true, 70, 70), "healing, with everyone at 70% or more: it goes back to the chain");
     check(!HealerHeals(false, 55, 65), "on the chain between the thresholds: it stays on the chain");
 
-    // Turning to the chain: a damage cast at anything else is cut short, a heal or a buff never is, and neither is a
-    // cast already at the chain.
-    check(CutsCastForChain(false, false), "a damage cast at Rom'ogg is cut short");
-    check(!CutsCastForChain(true, false), "a heal is never cut short");
-    check(!CutsCastForChain(false, true), "a damage cast at the chain goes on");
+    // Turning to the chain: a damage cast at Rom'ogg is cut short; a heal or a buff never is, nor a cast at anything
+    // else (the chain, or an area cast with no target).
+    check(CutsCastForChain(false, true), "a damage cast at Rom'ogg is cut short");
+    check(!CutsCastForChain(true, true), "a heal is never cut short");
+    check(!CutsCastForChain(false, false), "a damage cast at anything else goes on");
 
     // A rooted melee bot out of melee reach of its chain shoots it with what its class has; anyone else does not.
     check(ShootsChain(true, false, false), "rooted, melee, out of reach: it shoots the chain");
     check(!ShootsChain(true, false, true), "in reach it hits the chain in melee");
     check(!ShootsChain(true, true, false), "a ranged bot already casts at the chain");
     check(!ShootsChain(false, false, false), "a free melee bot walks to its target");
+    // A bot already auto-shooting its chain does not cast Shoot again (a recast restarts the auto-shot's timer).
+    check(SkipsShot("shoot", true), "auto-shooting the chain: Shoot is not cast again");
+    check(!SkipsShot("shoot", false), "not auto-shooting it: Shoot is cast");
+    check(!SkipsShot("heroic throw", true) && !SkipsShot("death coil", true), "any other shot still goes");
 
     // What each class shoots it with, in order: only actions playerbots already has (BrcActionNames checks they exist).
     // The class ids are the game's (SharedDefines), which BRCTriggers.cpp asserts against the real enum.
@@ -188,8 +199,8 @@ int main()
           "a death knight: Death Coil, Icy Touch, Howling Blast");
     check(shots(ClassId::Shaman, { "earth shock", "flame shock", "lightning bolt" }),
           "an enhancement shaman: Earth Shock, Flame Shock, Lightning Bolt");
-    check(shots(ClassId::Paladin, { "judgement", "exorcism", "hammer of wrath" }),
-          "a retribution paladin: Judgement, Exorcism, Hammer of Wrath");
+    check(shots(ClassId::Paladin, { "judgement of wisdom", "exorcism", "hammer of wrath" }),
+          "a retribution paladin: the judgement its own strategy casts, Exorcism, Hammer of Wrath");
     check(shots(ClassId::Warrior, { "heroic throw", "shoot" }), "a warrior: Heroic Throw, then its ranged weapon");
     check(shots(ClassId::Rogue, { "shoot" }), "a rogue: its ranged weapon only, the weak one");
     check(shots(ClassId::Druid, {}), "a cat druid: nothing clean, so nothing");

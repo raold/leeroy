@@ -1,4 +1,4 @@
-From 00d0d83482dd8084340840b27e81734b8167c2a1 Mon Sep 17 00:00:00 2001
+From 64bb39cc55dc868d6e2df4042cf1efee44336eae Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 01:12:41 -0500
 Subject: [PATCH] feat(Dungeon/BRC): Put the tank, the healer and rooted melee
@@ -19,12 +19,15 @@ The boosts and trinkets wait while Rom'ogg is engaged and no chain is up, so eac
  src/Ai/Dungeon/BRC/BRCActions.h        |   8 ++
  src/Ai/Dungeon/BRC/BRCMultipliers.cpp  |  10 +-
  src/Ai/Dungeon/BRC/BRCMultipliers.h    |  11 +-
- src/Ai/Dungeon/BRC/BRCRules.h          | 162 +++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCRules.h          | 165 +++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp      |  24 ++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp     |   2 +
  src/Ai/Dungeon/BRC/BRCTriggerContext.h |   2 +
- src/Ai/Dungeon/BRC/BRCTriggers.cpp     |  77 ++++++++++--
- src/Ai/Dungeon/BRC/BRCTriggers.h       |  14 ++-
- 10 files changed, 301 insertions(+), 13 deletions(-)
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     |  83 +++++++++++--
+ src/Ai/Dungeon/BRC/BRCTriggers.h       |  16 ++-
+ src/Script/Playerbots.cpp              |   2 +
+ 12 files changed, 338 insertions(+), 13 deletions(-)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCScripts.cpp
 
 diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
 index e67013dd..622189f5 100644
@@ -174,7 +177,7 @@ index a4f3681d..b1edaa09 100644
  class BrcPositionMultiplier : public Multiplier
  {
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index c960232f..9ae32e1b 100644
+index c960232f..9c513f86 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -11,6 +11,9 @@
@@ -187,7 +190,7 @@ index c960232f..9ae32e1b 100644
  #include <vector>
  
  // Blackrock Caverns' decisions that need no game objects, so a plain C++ test can check them.
-@@ -189,6 +192,165 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
+@@ -189,6 +192,168 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
  
  // His tank keeps every stock move held while it has somewhere to take him; with nowhere free, stock tanking resumes.
  inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && plan != MovePlan::Stuck; }
@@ -224,7 +227,8 @@ index c960232f..9ae32e1b 100644
 +// Who attacks a chain. A damage dealer as before: while The Skullcracker comes, a free one runs instead, unless it is
 +// ranged and already clear of the blast. A tank only while rooted and Rom'ogg casts The Skullcracker, when he swings
 +// at nobody. A healer only while rooted and its guard has it off healing.
-+inline bool AttacksChain(ChainRole role, bool rooted, bool skullcracker, bool clearOfBlast, bool healing)
++inline bool AttacksChain(ChainRole role, bool rooted, bool skullcracker, bool /*romoggHasVictim*/, bool clearOfBlast,
++                         bool healing)
 +{
 +    switch (role)
 +    {
@@ -252,6 +256,8 @@ index c960232f..9ae32e1b 100644
 +
 +// A rooted melee bot out of melee reach of its chain shoots it with what its class has.
 +inline bool ShootsChain(bool rooted, bool ranged, bool inMeleeReach) { return rooted && !ranged && !inMeleeReach; }
++
++inline bool SkipsShot(std::string const& /*shot*/, bool /*autoShootingChain*/) { return false; }
 +
 +// What a class shoots its chain with, in order: playerbots' own actions, the first that runs wins. Ranged classes need
 +// nothing, and a cat druid has nothing clean (Faerie Fire (Feral) deals no damage in cat form).
@@ -353,6 +359,36 @@ index c960232f..9ae32e1b 100644
  }  // namespace BrcRules
  
  #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+new file mode 100644
+index 00000000..5b9720ba
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+@@ -0,0 +1,24 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "AllSpellScript.h"
++#include "BRCTriggers.h"
++#include "Map.h"
++#include "Playerbots.h"
++#include "Spell.h"
++#include "SpellInfo.h"
++
++class BrcChainsOfWoeSpellListenerScript : public AllSpellScript
++{
++public:
++    BrcChainsOfWoeSpellListenerScript() : AllSpellScript("BrcChainsOfWoeSpellListenerScript") {}
++
++    void OnSpellCast(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
++    {
++    }
++};
++
++void AddSC_BlackrockCavernsBotScripts() { new BrcChainsOfWoeSpellListenerScript(); }
 diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
 index 187cebf3..66441016 100644
 --- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
@@ -394,7 +430,7 @@ index 4e8201a0..c7d85cac 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index b72dc862..dd612098 100644
+index b72dc862..84b06341 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -41,6 +41,36 @@ std::vector<BrcRules::Point> const ZEALOT_SPOTS = { { 585.0278f, 982.8993f },
@@ -434,7 +470,7 @@ index b72dc862..dd612098 100644
  BrcRules::Point PointOf(Position const& at) { return { at.GetPositionX(), at.GetPositionY() }; }
  
  // Whether the bot can walk to a spot: the map's collision check must end the way there near it. `to` is the spot made
-@@ -198,19 +228,42 @@ Creature* BrcEngagedBoss(Player* bot, uint32 entry)
+@@ -198,19 +228,48 @@ Creature* BrcEngagedBoss(Player* bot, uint32 entry)
  
  Unit* BrcChainToKill(Player* bot)
  {
@@ -465,7 +501,7 @@ index b72dc862..dd612098 100644
 +    bool const skullcracker = romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) != nullptr;
 +    bool const clearOfBlast = PlayerbotAI::IsRanged(bot) && bot->GetExactDist2d(romogg) >= SKULLCRACKER_SAFE;
 +    bool const healing = role == BrcRules::ChainRole::Healer && HealerHealing(bot);
-+    return BrcRules::AttacksChain(role, Rooted(bot), skullcracker, clearOfBlast, healing) ? chain : nullptr;
++    return BrcRules::AttacksChain(role, Rooted(bot), skullcracker, true, clearOfBlast, healing) ? chain : nullptr;
 +}
 +
 +Unit* BrcChainToShoot(Player* bot)
@@ -483,10 +519,16 @@ index b72dc862..dd612098 100644
 +    bool const engaged = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER) != nullptr;
 +    return BrcRules::HoldsBurst(engaged,
 +                                engaged && bot->FindNearestCreature(NPC_CHAINS_OF_WOE, CHAIN_RANGE) != nullptr);
++}
++
++bool BrcStopsCastForChain(Player* bot)
++{
++    (void)bot;
++    return false;
  }
  
  bool BrcSkullcrackerComing(Player* bot)
-@@ -350,3 +403,9 @@ bool BrcKarshLavaTrigger::IsActive() { return BrcTooCloseToLava(bot); }
+@@ -350,3 +409,9 @@ bool BrcKarshLavaTrigger::IsActive() { return BrcTooCloseToLava(bot); }
  bool BrcBeautySpreadTrigger::IsActive() { return BrcBeautyCrowded(bot); }
  
  bool BrcObsidiusShadowTrigger::IsActive() { return BrcShadowOnBot(bot); }
@@ -497,10 +539,18 @@ index b72dc862..dd612098 100644
 +    return chain && AI_VALUE(Unit*, "current target") == chain;
 +}
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index 29e2f7a7..5e9cdd91 100644
+index 29e2f7a7..750085f2 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
-@@ -46,8 +46,13 @@ Position const KARSH_LAVA = Position(237.2951f, 784.7761f, 95.99241f);
+@@ -21,6 +21,7 @@ enum BlackrockCavernsIds : uint32
+ 
+     NPC_ROMOGG_BONECRUSHER              = 39665,
+     NPC_CHAINS_OF_WOE                   = 40447,
++    SPELL_CHAINS_OF_WOE_CHANNEL         = 75441,  // the chain's own, cast as it comes up
+     SPELL_THE_SKULLCRACKER              = 75543,
+ 
+     NPC_CORLA_HERALD_OF_TWILIGHT        = 39679,
+@@ -46,8 +47,14 @@ Position const KARSH_LAVA = Position(237.2951f, 784.7761f, 95.99241f);
  
  // A boss of this dungeon, alive and fighting within reach of the bot.
  Creature* BrcEngagedBoss(Player* bot, uint32 entry);
@@ -512,10 +562,11 @@ index 29e2f7a7..5e9cdd91 100644
 +Unit* BrcChainToShoot(Player* bot);
 +// Rom'ogg: the boosts and trinkets wait while he is engaged and no chain is up.
 +bool BrcHoldsBurst(Player* bot);
++bool BrcStopsCastForChain(Player* bot);
  // Rom'ogg is casting The Skullcracker and the bot is free to move.
  bool BrcSkullcrackerComing(Player* bot);
  // ... and the bot is inside its blast.
-@@ -118,4 +123,11 @@ public:
+@@ -118,4 +125,11 @@ public:
      bool IsActive() override;
  };
  
@@ -527,3 +578,23 @@ index 29e2f7a7..5e9cdd91 100644
 +};
 +
  #endif
+diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
+index 2937aa01..c9b73ce3 100644
+--- a/src/Script/Playerbots.cpp
++++ b/src/Script/Playerbots.cpp
+@@ -645,6 +645,7 @@ void AddPlayerbotsSecureLoginScripts();
+ void AddPlayerbotsSelfBotAfkScripts();
+ void AddSC_Aq40BotScripts();
+ void AddSC_BlackTempleBotScripts();
++void AddSC_BlackrockCavernsBotScripts();
+ void AddSC_HyjalBotScripts();
+ void AddSC_IcecrownBotScripts();
+ void AddSC_MagtheridonBotScripts();
+@@ -673,6 +674,7 @@ void AddPlayerbotsScripts()
+     PlayerBotsGuildValidationScript();
+     AddSC_Aq40BotScripts();
+     AddSC_BlackTempleBotScripts();
++    AddSC_BlackrockCavernsBotScripts();
+     AddSC_HyjalBotScripts();
+     AddSC_IcecrownBotScripts();
+     AddSC_MagtheridonBotScripts();

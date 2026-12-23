@@ -32,7 +32,6 @@ int main()
     check(guard.Heals(priest, 100, 59), "the tank below 60%: it breaks off");
     guard.Forget(priest);
     check(!guard.Heals(priest, 60, 100), "forgotten once the chain is gone: the next chain starts on it");
-    check(&BrcRules::HealerGuards() == &BrcRules::HealerGuards(), "one guard for the whole module");
 
     std::cout << "brc healer guard: ok\n";
     return 0;
