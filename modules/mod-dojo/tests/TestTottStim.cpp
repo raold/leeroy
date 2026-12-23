@@ -342,3 +342,38 @@ DOJO_TEST(TottStimTellsTheTopFloorByR13sFloorGap)
     CHECK(!Upstairs(Top - 60.5f, Top));
     CHECK(!Upstairs(Top - 200.0f, Top));
 }
+
+DOJO_TEST(TottStimOpensTheDefenseSystemWithTheCastAClientSends)
+{
+    // HandleCastSpellOpcode reads the cast count, the spell, the cast flags, then SpellCastTargets: its mask and, for a
+    // gameobject, the packed guid (a byte of which bytes follow, then each non-zero byte, lowest first).
+    std::vector<uint8_t> const body = OpenLockCast(1, 6247, 0xF110031A9B0004D2ull);
+    std::vector<uint8_t> const expected = {
+        0x01,                                            // cast count
+        0x67, 0x18, 0x00, 0x00,                          // 6247 Opening
+        0x00,                                            // no cast flags: no trajectory or extra data follows
+        0x00, 0x08, 0x00, 0x00,                          // TARGET_FLAG_GAMEOBJECT
+        0xFB, 0xD2, 0x04, 0x9B, 0x1A, 0x03, 0x10, 0xF1,  // byte 2 is zero, so bit 2 of the mask is clear
+    };
+    CHECK(body == expected);
+    static_assert(TargetGameObject == 0x800, "TARGET_FLAG_GAMEOBJECT");
+    // Another cast count goes through as it is; an empty guid packs to its mask alone.
+    std::vector<uint8_t> const empty = OpenLockCast(7, 6247, 0);
+    CHECK_EQ(empty.size(), std::size_t(11));
+    CHECK_EQ(empty.front(), uint8_t(7));
+    CHECK_EQ(empty.back(), uint8_t(0));
+}
+
+DOJO_TEST(TottStimWaitsFiveSecondsForTheDefenseSystemToTakeTheCast)
+{
+    static_assert(DefenseWaitMs == 5000, "the PM's 5 s for the open spell to land (2026-12-22)");
+    using Dojo::Tott::Id::DefenseSystemUsed;
+    CHECK(DefenseWaitState(DefenseSystemUsed, 0) == DefenseWait::Used);
+    CHECK(DefenseWaitState(DefenseSystemUsed, DefenseWaitMs + 1000) == DefenseWait::Used);
+    CHECK(DefenseWaitState(0, 0) == DefenseWait::Wait);  // a queued or casting spell lands later
+    CHECK(DefenseWaitState(0, DefenseWaitMs - 1) == DefenseWait::Wait);
+    CHECK(DefenseWaitState(0, DefenseWaitMs) == DefenseWait::NotUsed);
+    // The prep wants the system used and Ulthok not yet summoned: any other progress is no use of it.
+    CHECK(DefenseWaitState(Dojo::Tott::Id::UlthokArrived, 0) == DefenseWait::Wait);
+    CHECK(DefenseWaitState(Dojo::Tott::Id::UlthokArrived, DefenseWaitMs) == DefenseWait::NotUsed);
+}
