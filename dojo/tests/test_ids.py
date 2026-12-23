@@ -46,6 +46,18 @@ COMMIT;
 """
 
 
+GEO_SQL = """-- jade-serpent-960 for a dojo world database, from install_jade_serpent.py --sql-out --revise-exit.
+START TRANSACTION;
+DELETE FROM `map_dbc` WHERE `ID` = 960;
+INSERT INTO `map_dbc` VALUES (960, 'TempleoftheJadeSerpent', 1);
+INSERT INTO `wmoareatable_dbc` VALUES (40001, 3009, 0, 96000);
+DELETE FROM `instance_template` WHERE `map` = 960;
+INSERT INTO `instance_template` (`map`, `parent`, `script`, `allowMount`) VALUES (960, 0, '', 0);
+UPDATE `instance_template` SET `parent` = 571, `script` = 'instance_temple_of_the_jade_serpent' WHERE `map` = 960;
+UPDATE `map_dbc` SET `ParentMap` = 870 WHERE `ID` = 960;
+COMMIT;
+"""
+
 class LoadIdsTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -61,6 +73,133 @@ class LoadIdsTest(unittest.TestCase):
         self.assertEqual(got.spells, frozenset({76478}))
         self.assertEqual(got.scripts, frozenset({"instance_blackrock_caverns", "boss_romogg", "spell_romogg_quake",
                                                  "at_brc_raz"}))
+
+    def test_a_layer_gives_its_id_tables_rows_and_the_script_its_update_names(self):
+        """#719 D, the layers (PM 2026-12-23): a file of positional DBC rows is read only through G1's id tables, and
+        the instance script its UPDATE sets is one of G1's names; the install_cata files stay strict."""
+        geo, spells = self.dir / "jade-serpent-960.sql", self.dir / "jade-serpent-spells.sql"
+        geo.write_text(GEO_SQL, encoding="utf-8", newline="\n")
+        spells.write_text(SPELLS_SQL, encoding="utf-8", newline="\n")
+        with self.assertRaises(ids.SqlOutError):
+            ids.load_ids((self.map_sql, geo))
+        got = ids.load_ids((self.map_sql, self.creatures_sql), layers=(geo, spells))
+        self.assertEqual(got.spells, frozenset({76478, 106105, 106267}))
+        self.assertEqual(got.entries, frozenset({39665, 39679}))
+        self.assertIn("instance_temple_of_the_jade_serpent", got.scripts)
+        self.assertEqual(ids.by_source((self.creatures_sql,), layers=(spells,))[("spell_dbc", "ID")],
+                         frozenset({76478, 106105, 106267}))
+        self.assertTrue({"spell_dbc", "instance_template", "creature", "creature_template"} <= ids.ID_TABLES)
+
+    def test_an_update_gives_a_script_name_and_never_an_id(self):
+        """D8: an UPDATE of a known script column names its script; no number of it is an id."""
+        sql = self.dir / "late.sql"
+        sql.write_text(CREATURES_SQL.replace("COMMIT;", "UPDATE `creature_template` SET `ScriptName` = 'npc_late' "
+                                             "WHERE `entry` = 39700;\nUPDATE `creature` SET `guid` = 1645900 WHERE "
+                                             "`guid` = 1645002;\nCOMMIT;"), encoding="utf-8", newline="\n")
+        got = ids.load_ids((sql,))
+        self.assertIn("npc_late", got.scripts)
+        self.assertNotIn(39700, got.entries)
+        self.assertNotIn(1645900, got.guids)
+
+    def test_an_update_of_a_script_column_in_a_shape_it_does_not_know_is_refused_with_its_line(self):
+        """D8, strict: an UPDATE that touches a script column and does not read as one quoted name per known column,
+        with a WHERE, raises with its line number; never skipped."""
+        for bad in ("UPDATE `instance_template` SET `script` = CONCAT('a', 'b') WHERE `map` = 960;",
+                    "UPDATE `instance_template` SET `script` = NULL WHERE `map` = 960;",
+                    "UPDATE `instance_template` SET `script` = 'instance_x';",
+                    "UPDATE `creature_template` SET `ScriptName` = 7 WHERE `entry` = 1;",
+                    "UPDATE `creature_template` SET `ScriptName`='npc_x' WHERE `entry` = 1;"):
+            with self.subTest(bad=bad):
+                sql = self.dir / "bad.sql"
+                sql.write_text(MAP_SQL.replace("COMMIT;", bad + "\nCOMMIT;"), encoding="utf-8", newline="\n")
+                with self.assertRaises(ids.SqlOutError) as caught:
+                    ids.load_ids((sql,))
+                self.assertIn(f"{sql.name} line 6", str(caught.exception))
+
+    def test_any_update_that_touches_a_script_reads_strictly_or_is_refused_with_its_line(self):
+        """#723 r1 I1 (PM): detect broadly, read narrowly. A line holding UPDATE in any case that names a script table
+        or column, runs on past its line, holds a second statement or names a qualified table reads as the canonical
+        shape or refuses the file with its line number; never skipped."""
+        shapes = {
+            "wrapped": "UPDATE `instance_template`\nSET `script` = 'evil' WHERE `map` = 960;",
+            "wrapped, its script on the next line": "UPDATE `map_dbc`\nSET `script` = 'evil' WHERE `ID` = 960;",
+            "lowercase": "update `instance_template` set `script` = 'evil' where `map` = 960;",
+            "no backticks": "UPDATE instance_template SET script = 'evil' WHERE map = 960;",
+            "some backticks": "UPDATE `instance_template` SET script = 'evil' WHERE `map` = 960;",
+            "leading spaces": "  UPDATE `instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "a second statement": "UPDATE `map_dbc` SET `ParentMap` = 870 WHERE `ID` = 960; "
+                                  "UPDATE `instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "two script statements": "UPDATE `instance_template` SET `script` = 'a' WHERE `map` = 960; "
+                                     "UPDATE `creature_template` SET `ScriptName` = 'b' WHERE `entry` = 1;",
+            "a second non-script statement": "UPDATE `map_dbc` SET `ParentMap` = 870 WHERE `ID` = 960; "
+                                             "UPDATE `map_dbc` SET `ParentMap` = 1 WHERE `ID` = 1;",
+            "schema-qualified": "UPDATE `world`.`instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "qualified, no script named": "UPDATE world.map_dbc SET ParentMap = 870 WHERE ID = 960;",
+            "a comment first": "/* x */ UPDATE `instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "aliased": "UPDATE `instance_template` t SET t.script = 'evil' WHERE t.map = 960;",
+        }
+        for name, bad in shapes.items():
+            with self.subTest(shape=name):
+                sql = self.dir / "shape.sql"
+                sql.write_text(MAP_SQL.replace("COMMIT;", bad + "\nCOMMIT;"), encoding="utf-8", newline="\n")
+                with self.assertRaises(ids.SqlOutError) as caught:
+                    ids.load_ids((sql,))
+                self.assertIn(f"{sql.name} line 6", str(caught.exception))
+                with self.assertRaises(ids.SqlOutError):
+                    ids.load_ids((self.creatures_sql,), layers=(sql,))
+
+    def test_a_quote_never_hides_an_update(self):
+        """#723 r2 M2: a quote inside a backticked identifier opens no string, and a line left with a quote open (a
+        literal over two lines) refuses the file with its line number, in a slug file or a layer."""
+        for name, bad in (
+                ("a quote in an identifier", "DELETE FROM `it's` WHERE `x` = 1; UPDATE `instance_template` SET "
+                                             "`script` = 'evil' WHERE `map` = 960;"),
+                ("a literal over two lines", "INSERT INTO `creature_text` VALUES (1, 'two\nlines'); UPDATE "
+                                             "`instance_template` SET `script` = 'evil' WHERE `map` = 960;"),
+                ("a double-quoted literal over two lines", "INSERT INTO `creature_text` VALUES (1, \"two\nlines\");"),
+                ("a quote left open", "DELETE FROM `creature_text` WHERE `Text` = 'x;")):
+            with self.subTest(shape=name):
+                sql = self.dir / "quoted.sql"
+                sql.write_text(MAP_SQL.replace("COMMIT;", bad + "\nCOMMIT;"), encoding="utf-8", newline="\n")
+                with self.assertRaises(ids.SqlOutError) as caught:
+                    ids.load_ids((self.creatures_sql,), layers=(sql,))
+                self.assertIn(f"{sql.name} line 6", str(caught.exception))
+
+    def test_the_reader_is_stricter_than_the_installer_needs(self):
+        """#723 r2 notes: an UPDATE that does not end at its `;` (a trailing `--` comment) refuses the file, and so does
+        a non-canonical UPDATE of a script table that sets no script; comment lines, apostrophes in them included,
+        are passed over."""
+        for bad in ("UPDATE `spell_dbc` SET `Effect_1` = 3 WHERE `ID` = 1; -- tuned",
+                    "UPDATE `creature_template` SET `faction`=14 WHERE `entry` = 1;"):
+            with self.subTest(bad=bad):
+                sql = self.dir / "strict.sql"
+                sql.write_text(MAP_SQL.replace("COMMIT;", bad + "\nCOMMIT;"), encoding="utf-8", newline="\n")
+                with self.assertRaises(ids.SqlOutError) as caught:
+                    ids.load_ids((sql,))
+                self.assertIn(f"{sql.name} line 6", str(caught.exception))
+        sql = self.dir / "comments.sql"
+        sql.write_text(MAP_SQL.replace("COMMIT;", "-- don't update the script here\n# nor 'there\nCOMMIT;"),
+                       encoding="utf-8", newline="\n")
+        self.assertEqual(ids.load_ids((sql,)), ids.load_ids((self.map_sql,)))
+
+    def test_an_update_of_other_columns_or_tables_is_passed_over(self):
+        """D8 is narrow: a single unqualified UPDATE that names no script table or column (a spell's points, a map's
+        parent, in any shape) gives nothing and refuses nothing; nor does the word in a quoted value or a comment
+        line."""
+        sql = self.dir / "other.sql"
+        sql.write_text(MAP_SQL.replace("COMMIT;", "UPDATE `spell_dbc` SET `EffectBasePoints_1` = 9 WHERE `ID` = 1;\n"
+                                       "UPDATE `map_dbc` SET `ParentMap` = CONCAT(8, 70) WHERE `ID` = 960;\n"
+                                       "update spell_dbc set Effect_1 = 3 where ID = 2;\n"
+                                       "DELETE FROM `it's` WHERE `x` = 1;\n"
+                                       "-- update the instance_template script by hand\n"
+                                       "INSERT INTO `areatrigger_teleport` (`ID`, `Name`, `target_map`) VALUES (6015, "
+                                       "'update instance_template set script; done', 645);\n"
+                                       "UPDATE `instance_template` SET `parent` = 571 WHERE `map` = 645;\nCOMMIT;"),
+                       encoding="utf-8", newline="\n")
+        base = self.dir / "base.sql"
+        base.write_text(MAP_SQL.replace("COMMIT;", "INSERT INTO `areatrigger_teleport` (`ID`, `Name`, `target_map`) "
+                                        "VALUES (6015, 'x', 645);\nCOMMIT;"), encoding="utf-8", newline="\n")
+        self.assertEqual(ids.load_ids((sql,)), ids.load_ids((base,)))
 
     def test_gameobject_entries_and_guids_join_their_kinds(self):
         """Throne of the Tides' rows carry its doors, lift and exit portal: a boot line naming a gameobject's entry or

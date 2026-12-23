@@ -115,6 +115,7 @@ from .gates import Boot, Gate, LoadIds, Malformed, Run  # noqa: F401
 
 MAP = 960
 LABEL = "Temple of the Jade Serpent"
+INSTANCE_SCRIPT = "instance_temple_of_the_jade_serpent"  # set only by jade-serpent-960's UPDATE (--revise-exit)
 BOSSES = ("mari", "lorewalker", "liu", "sha")  # the instance's encounter numbers 0-3
 # S4's Lorewalker wipes: the three registered cases (G8), then the Scroll's slow return (C1-S4).
 CASES = ("suns2", "strife6", "peril-dead", "scroll-decay")
@@ -335,6 +336,10 @@ TOUGH_NEED = 2
 TOUGH_PCT_S = 2.0
 WIPES_MAX = 2  # G5: a boss wiped in at most 2 of 10 runs
 XP_LEVEL = 86
+# G1: the four files' staged rows as ids.load_ids reads them (the two install_cata slugs whole, the two layers through
+# G1's tables; task10d-sets-design.md, PM 2026-12-23): creature_template 46 + gameobject_template 9 entries, creature
+# 150 + gameobject 9 guids (159 numbers, 8 in both), spell_dbc 147 from jade-serpent-spells.
+LOAD_COUNTS = {"entries": 55, "guids": 151, "spells": 147}
 XP_NEEDED = 1791300  # level 86's XP
 XP_RANGE = (537390, 644868)  # 30-36% of it
 XP_MEMBERS = frozenset(range(1, 6))  # A13: the dc party's five members

@@ -13,7 +13,9 @@ line, or that opens while another is open, is broken, never merged. So is a span
 without its open line, and every span open when a boundary line names no usable instance. A record whose span is
 missing, broken or not unique (a party back in a closed instance opens a second span under its id) gets no lines and
 the reason (`Run.no_lines`): every gate that reads lines is then no data for it, while its record, which dungeon-clear
-writes on its own, still counts. Reasons carry ids and counts only; `reason_counts` counts them without their ids.
+writes on its own, still counts. Spans that are each whole under one instance are a party that left the map and came
+back (a full-party release, a recall): named a split, and never paired by their first span alone. Reasons carry ids
+and counts only; `reason_counts` counts them without their ids.
 
 A crashed run has no record; the caller adds it (`Run(record=None, lines=[], crashed=True)`)."""
 
@@ -25,6 +27,8 @@ from dataclasses import dataclass, field
 
 from .gates import COUNT, Malformed, Run
 from .gates import raw as _raw
+
+SPLIT = "split: the party left the map and came back"
 
 
 @dataclass
@@ -109,7 +113,9 @@ def pair(found: list[Span], records: list) -> list[Run]:
         elif not candidates:
             reason = f"instance {instance}: no span"
         elif len(candidates) > 1:
-            reason = f"instance {instance}: {len(candidates)} spans"
+            split = all(span.broken is None for span in candidates)
+            reason = f"instance {instance}: " + (f"{SPLIT} ({len(candidates)} spans)" if split
+                                                 else f"{len(candidates)} spans")
         else:
             reason = candidates[0].broken
         if reason is None:
