@@ -1796,7 +1796,8 @@ fixture still a GM when it logs in again fails the run (`fixture_gm_left`). `tot
 Playerbots.log and Server.log by the readings re-registered after review r1 and ruled after review r2, before any
 run. Each whole release line is checked against the next `tott_enslave_end` of mod-leeroy's for the same member,
 within 1 s, or the window reads `error: cross-check`; end lines nothing pairs (a resisted Enslave logs one at once)
-are listed as `unseen_holds`. A window is full when his clock reached 20 s, and it broke when it ended early with the
+are listed as `unseen_holds`. A hold the capture cuts short (`cut=1`) lists its later end line there too: that is no
+resisted Enslave. A window is full when his clock reached 20 s, and it broke when it ended early with the
 member alive at 50% or less. Per window: `error: no release`, `inconclusive: unsampled` (a hold shorter than one
 sample: its release line and no samples), `inconclusive: cut` (cut by the capture's end, or ended early without a
 break), `inconclusive: died` (the member died before the hold ended), `inconclusive: party` (fewer than two free
