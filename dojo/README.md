@@ -1698,6 +1698,41 @@ from an event to one that never came read long, to the run's close, beside a fla
 doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's reach, wading Corrupted
 Waters hits) is reported, not judged.
 
+### Temple of the Jade Serpent gate: the observer
+
+mod-dojo's `src/Lib/DojoTjsRun.{h,cpp}` holds the run (`Dojo::Tjs::Run`, with native tests in `TestTjsRun.cpp`) that
+writes the judge's TJS lines through `DojoTjs.h`'s formatters, on the pull tracker and boss watch Blackrock Caverns and
+Throne of the Tides share. `src/Runtime/DojoTjsObserver.cpp` (training builds with offline acceptance, registered beside
+ToT's observer) feeds it from the core's hooks and writes its lines to `Server.log` under `module.dojo`. As ToT's does,
+it opens a run for each map 960 instance on the first player entering, with `dojo_tjs_open instance=<id>
+forced=<story>`, and closes it with the mech line on the last player leaving or the map unloading. Each second it reads
+the four encounter states and a sample: Lorewalker's told story, the script's Hydrolance volley, Wash Away and Corrupted
+Waters counts, Mari's Water Bubble, Wash Away and reach, Liu's health and Jade Essence, Yu'lon present and beaten
+(NON_ATTACKABLE), the selectable suns, any figment with Gathering Doubt, and the five doors (kept by guid as they load,
+with no grid load; a door not loaded is no reading). The hooks add the casts (Bubble Burst's start and end, Ultimate
+Power, Cleansing Breath, every Touch of Nothingness pulse), the summons, the auras (with the remove mode; a creature's
+evade comes first, so a reset is never a scripted remove), the deaths (with the loot, whether the kill paid and the
+members dead at it), Release Doubt's heals, the doors' openings with the bosses' states as the hook sees them, each
+boss's credit (`OnAfterUpdateEncounterState`'s `updated`), and each kill's XP and rate (`OnPlayerRewardKillRewarder`,
+whose only user in the dojo build it is, pinned by a test).
+
+The watched spells' hits on players come from the spell-hit hooks, before armor and absorb: a hit that landed counts
+even when absorbed to 0 (C6's dry-floor hits need that). The run keeps each such hit on a member and writes its
+`dojo_tjs_hit` line at the damage that follows from the same attacker in the same millisecond, with `pct` from what the
+member lost; damage of 0, another attacker or a later millisecond writes none. The floor band is the collision height at
+the victim's x, y searched down from its z + 2 (never the victim's own z), classed by mod-leeroy's Corrupted Waters
+bands about Mari's room centre, which `test_tjs_ids.py` pins equal to `LeeroyTjsPolicy.cpp` and `WiseMari.cpp`. A pull's
+chains read long to its close: the earlier of the party's wipe (a death with no member left living) and the tick that
+ends it; a kill closes at its tick. Without a kill, Mari's waters, burst and chains and Liu's chains come from the last
+pull, Liu's `lethal_seen` with them.
+
+The run setup is the observer's only change to the world. `.dojo tjs force suns|trial|clear` (console) leaves a force
+for the next map 960 instance made, which takes it once, at its creation, as `DATA_LOREWALKER_FORCED_VARIANT`; the open
+line names it. A force still pending refuses the next (`refused force_pending`), so a plan that never made its instance
+stops the runner. Each member's XP is zeroed at the member's first entry into an instance, so a corpse run's return
+keeps what was gained; `ApplyLoadout` is unchanged, and `test_tjs_observer.py` pins BRC's and ToT's golden lines and the
+runtime's only `PLAYER_XP` writers.
+
 ### Temple of the Jade Serpent gate: the stimuli
 
 `realm --layout <layout> tjs-stim` runs the gate's in-world stimuli S1-S7 (G7's S7 clause, G8, G9, G11, C1's restart

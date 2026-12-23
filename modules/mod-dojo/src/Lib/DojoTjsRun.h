@@ -172,7 +172,7 @@ struct Death
 class Run
 {
 public:
-    Run(uint32_t instance, uint64_t openMs);
+    Run(uint32_t instance, uint64_t openMs) : instance(instance), openMs(openMs) { }
     uint32_t Instance() const { return instance; }
 
     // Each second: the bosses' events first (fight lines), then the sample. A boss's done second is not one of its
@@ -211,7 +211,139 @@ public:
     std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
 
 private:
+    // A pull's counts, afresh at each engage.
+    struct PullCounts
+    {
+        uint64_t engaged = 0;
+        std::optional<uint64_t> wiped;  // the party's last member dead
+        // Mari
+        uint32_t waters = 0;
+        std::optional<uint64_t> water4;
+        std::optional<uint64_t> burstStart;
+        std::optional<uint64_t> burstEnd;
+        std::optional<uint64_t> bubbleGone;
+        bool bubble = false;
+        uint32_t bubbleDmg = 0;
+        uint32_t hydroVolleys = 0;
+        uint32_t washTicks = 0;
+        uint32_t watersTicks = 0;
+        uint32_t washSeen = 0;
+        double reach = 0.0;
+        std::set<std::pair<uint32_t, uint64_t>> hydroPairs;
+        std::map<uint64_t, uint32_t> washHits;
+        bool loot = false;
+        bool credit = false;
+        // Lorewalker
+        Variant told = Variant::None;
+        uint32_t sunsDead = 0;
+        bool zaoCorrupted = false;
+        uint32_t intensity59051 = 0;
+        uint32_t intensity59726 = 0;
+        uint32_t ultimates = 0;
+        std::map<uint64_t, uint64_t> sunFrom;  // selectable since
+        std::set<uint64_t> sunsDone;
+        uint64_t sunMax = 0;
+        std::map<uint64_t, uint64_t> shaFrom;  // released at
+        std::set<uint64_t> shasDone;
+        uint64_t shaMax = 0;
+        std::set<uint64_t> shasHit;
+        uint32_t holder = 0;
+        bool holderLoot = false;
+        std::optional<bool> firstLootEmpty;
+        // Liu
+        std::optional<double> essencePct;
+        std::optional<double> yulonPct;
+        std::set<uint64_t> puddles;
+        struct Streak
+        {
+            uint64_t last = 0;
+            uint32_t ticks = 0;
+        };
+        std::map<std::pair<uint64_t, uint64_t>, Streak> fire;          // a player in one puddle
+        std::map<uint64_t, std::pair<uint64_t, uint64_t>> fireChain;  // a player's hits, any puddle: first, last
+        uint32_t fireMax = 0;
+        std::optional<uint64_t> lethal;
+        std::optional<uint64_t> breath;
+        std::optional<uint64_t> liuDied;
+        // the Sha
+        uint32_t bounds = 0;
+        uint32_t boundsByFigments = 0;
+        uint32_t boundsExpired = 0;
+        uint32_t doubtSeen = 0;
+        uint32_t releaseHeals = 0;
+        uint32_t touchDispels = 0;
+        uint32_t figmentsExpected = 0;
+        uint32_t figmentsMade = 0;
+        uint32_t figmentsWrong = 0;
+        std::optional<std::pair<uint32_t, uint32_t>> wave;  // the open Bounds: living at it, figments made since
+    };
+    // A chain's two readings and its seen flag, as a pull leaves them.
+    struct MariChain
+    {
+        uint32_t waters = 0;
+        bool burst = false;
+        uint32_t water4ToBurst = 0;
+        uint32_t burstEndToGone = 0;
+    };
+    struct LiuChain
+    {
+        uint32_t lethalToBreath = 0;
+        bool lethalSeen = false;
+        uint32_t breathToDone = 0;
+    };
+    struct Entrant
+    {
+        uint32_t number = 0;
+        uint32_t level = 0;
+        uint32_t needed = 0;
+        uint64_t gained = 0;
+        double gained5 = 0.0;
+        uint32_t deadKills = 0;
+        std::optional<double> rate;
+    };
+    // A HIT_SPELLS hit on a member, kept for the damage it is paid with (Q4).
+    struct Kept
+    {
+        uint64_t attacker = 0;
+        uint64_t atMs = 0;
+        uint32_t maxHealth = 0;
+        Hit line;
+    };
+
+    bool Open(Boss boss) const { return open[static_cast<std::size_t>(boss)]; }
+    PullCounts& Of(Boss boss) { return counts[static_cast<std::size_t>(boss)]; }
+    void Engage(Boss boss, uint64_t nowMs);
+    std::vector<std::string> End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs);
+    void Read(Sample const& sample, uint64_t nowMs);
+    void CloseWave(PullCounts& c);
+    void FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs);
+
     uint32_t instance;
+    uint64_t openMs;
+    bool closed = false;
+    std::optional<uint64_t> lastRead;
+    BossWatch watch;
+    Pulls pulls;
+    Mech mech;
+    std::array<uint8_t, BossCount> lastStates{};
+    std::array<bool, BossCount> open{};
+    std::array<PullCounts, BossCount> counts{};
+    std::array<bool, BossCount> killed{};
+    std::optional<MariChain> lastMari;
+    std::optional<LiuChain> lastLiu;
+    Variant told = Variant::None;
+    std::optional<uint64_t> secondDone;
+    std::optional<uint64_t> twinAt;
+    std::optional<uint64_t> scrollkeepersAt;
+    std::optional<uint64_t> fountainAt;
+    uint32_t courtyard = 0;
+    std::optional<uint64_t> kill17;
+    std::optional<uint64_t> liuAdded;
+    uint32_t libElites = 0;
+    uint32_t payingKills = 0;
+    std::set<uint64_t> touchHolders;
+    std::map<uint64_t, Entrant> entrants;
+    std::map<uint64_t, Kept> kept;
 };
 
 // The training build's run setup. The sets runner asks for the next run's Lorewalker story before each one-run
@@ -232,6 +364,8 @@ public:
 
 private:
     std::optional<Variant> pending;
+    std::map<uint32_t, Variant> forced;
+    std::set<std::pair<uint32_t, uint64_t>> zeroed;
 };
 }  // namespace Dojo::Tjs
 
