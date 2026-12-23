@@ -458,7 +458,7 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     return report
 
 
-def run(layout, table: Sets, only=None, resume=None, log=print) -> dict:
+def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> dict:
     if why := refusal(layout, table):
         raise LayoutError(why)
     if world.running(layout):
