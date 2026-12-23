@@ -5,6 +5,7 @@ import re
 import unittest
 
 from leeroy_dojo.realm import brc, brc_runs
+from leeroy_dojo.realm.runs import SPLIT
 
 ENGAGE = "brc_encounter boss=romogg event=engage ms=0 alive=5 deaths=0"
 
@@ -115,7 +116,7 @@ class PairTest(unittest.TestCase):
     def test_an_instance_with_two_spans_or_two_records_is_never_paired(self):
         twice = brc_runs.spans(span_lines(12) + span_lines(12))
         run, = brc_runs.pair(twice, [record(12)])
-        self.assertEqual((run.lines, run.no_lines), ([], "instance 12: 2 spans"))
+        self.assertEqual((run.lines, run.no_lines), ([], f"instance 12: {SPLIT} (2 spans)"))
         runs = brc_runs.pair(brc_runs.spans(span_lines(12)), [record(12, "r1"), record(12, "r2")])
         self.assertEqual([(r.lines, r.no_lines) for r in runs], [([], "instance 12: 2 records")] * 2)
 
