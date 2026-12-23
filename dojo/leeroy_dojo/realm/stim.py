@@ -26,7 +26,6 @@ from .ra import RaError
 
 LEEROY = "modules/mod_leeroy.conf"
 ABORT_WAIT_S = 60
-FG_NOW_S = 30  # through a guarded stimulus, fg_game's now() at most this often: each read lists processes
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
 
 
@@ -194,8 +193,8 @@ def abort_past_deadline(client, label, token, case, d):
 def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None):
     """One `dojo <key>` stimulus to its end, within `seconds` (the table's deadline when None). A refused start, a lost
     token, a deadline or an unproved cleanup raise: the fixture is then not known to be clean for the next one. A
-    failure inside the stimulus (no line) does not. `guard`, read at most every FG_NOW_S while it runs, answers why the
-    run must stop: the stimulus is aborted, void."""
+    failure inside the stimulus (no line) does not. `guard`, read at each of its RA polls (design §2, r1 M-4), answers
+    why the run must stop: the stimulus is aborted, void."""
     label = name + (f"-{arg}" if arg is not None else "")
     token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
     case = dict(name=name, arg=arg, token=token, observation=None)
@@ -207,7 +206,6 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
     limit = d.deadline_s if seconds is None else seconds
     deadline = time.monotonic() + limit
     observed = {}
-    next_guard = time.monotonic()
     with (out / f"{label}.jsonl").open("w", encoding="utf-8") as trace:
         for _ in range(polls(limit)):
             observed = parse_status(client.command(f"dojo {d.key} status"), d)
@@ -218,8 +216,7 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
             case["observation"] = observed
             if observed.get("state") in ("done", "cleanup_failed"):
                 break
-            if guard is not None and time.monotonic() >= next_guard:
-                next_guard = time.monotonic() + FG_NOW_S
+            if guard is not None:
                 if why := guard():
                     case["void"] = why
                     client.command(f"dojo {d.key} abort")
@@ -290,6 +287,13 @@ def owner_offline(layout, log, d):
             raise world.WorldError(f"the live realm stops the {d.label} stimuli before a boot: {stopped}")
 
 
+def presence_again(layout, log, d):
+    """Right before a guarded boot, after world.start's fg_game hold (up to its FG_GAME_CAP_S): the live realm read once
+    more, so no boot follows a reading hours old (r1 M-4)."""
+    if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
+        raise world.WorldError(f"the live realm stops the {d.label} stimuli before a boot: {stopped}")
+
+
 def fg_game_busy():
     """Why fg_game stops a guarded run now, or None."""
     return fggame.now(fggame.script_path())
@@ -332,7 +336,10 @@ def run(layout, d, log=print):
 
     def boot(session):
         booted.append((session, time.time()))
-        world.start(layout, log=log)
+        if d.live_guards:
+            world.start(layout, log=log, ready=lambda: presence_again(layout, log, d))
+        else:
+            world.start(layout, log=log)
 
     def keep_logs():
         # A worldserver rewrites Server.log when it boots: each session's logs go to their own directory first.

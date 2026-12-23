@@ -418,7 +418,7 @@ public:
         t.sinceSample += diff;
         if (t.sinceSample < S::SampleMs)
             return;
-        t.sinceSample = 0;
+        t.sinceSample -= uint32(S::SampleMs);  // a sample waits for a whole world pass: the excess carries (r1 M-3)
         SampleNow(map, *run, t);
     }
 };
@@ -560,6 +560,7 @@ public:
         for (LootItem const& item : creature->loot.quest_items)
             death.items.push_back(item.itemid);
         death.copper = creature->loot.gold;
+        death.summon = creature->IsSummon();  // out of C8's gold population (r1 I-6)
         std::lock_guard<std::recursive_mutex> guard(observer);
         Run* run = RunOf(creature->FindMap());
         if (!run)

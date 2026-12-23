@@ -74,7 +74,7 @@ DOJO_TEST(StonecoreStimFixtureDiedIsFirst)
 
 DOJO_TEST(StonecoreStimIntroFailureNamesItsCauseOnly)
 {
-    IntroMoment const cause{ true, true, true, 0 };
+    IntroMoment const cause{ true, true, true, 0, true };
     CHECK_EQ(S(IntroFailure(cause)), std::string("corborus_intro_not_moved"));
     IntroMoment notSent = cause;
     notSent.sent = false;
@@ -86,6 +86,13 @@ DOJO_TEST(StonecoreStimIntroFailureNamesItsCauseOnly)
     moved.progress = 1;
     for (IntroMoment const& other : { notSent, absent, noAi, moved })
         CHECK_EQ(S(IntroFailure(other)), std::string("intro_not_moved"));
+    // r1 I-1: out of the trigger's box the core dropped the replay before any script ran (MiscHandler.cpp:754-759):
+    // a placement fault, whatever else the tick shows, never the instance's.
+    for (IntroMoment outOfBox : { cause, notSent, absent, noAi, moved })
+    {
+        outOfBox.inBox = false;
+        CHECK_EQ(S(IntroFailure(outOfBox)), std::string("fixture_not_at_trigger"));
+    }
 }
 
 DOJO_TEST(StonecoreStimLandingFailureNamesItsCauseOnly)
@@ -137,6 +144,22 @@ DOJO_TEST(StonecoreStimAzilResetAfterStartOnlyOnItsTail)
     resetOutOfProgress.inProgress = false;
     for (AzilMoment const& lost : { outOfProgress, disengaged, resetOutOfProgress })
         CHECK_EQ(S(AzilStartFailure(lost)), std::string("azil_start_lost"));
+
+    // r1 M-1: her evade despawns her in the same call (EnterEvadeMode, Reset, DespawnOnEvade, DespawnOrUnsummon), so
+    // the next tick finds her copy gone or dead with no corpse, whatever she was doing: azil_evaded, on that cause.
+    AzilMoment evaded = tail;
+    evaded.alive = false;
+    evaded.vanished = true;
+    AzilMoment heldThenGone = held;
+    heldThenGone.alive = false;
+    heldThenGone.engaged = false;
+    heldThenGone.inProgress = false;
+    heldThenGone.vanished = true;
+    for (AzilMoment const& gone : { evaded, heldThenGone })
+        CHECK_EQ(S(AzilStartFailure(gone)), std::string("azil_evaded"));
+    AzilMoment evadedFixtureDead = evaded;
+    evadedFixtureDead.fixtureAlive = false;
+    CHECK_EQ(S(AzilStartFailure(evadedFixtureDead)), std::string(""));  // fixture_died's
 }
 
 DOJO_TEST(StonecoreStimPhase2FailureNamesItsCauseOnly)

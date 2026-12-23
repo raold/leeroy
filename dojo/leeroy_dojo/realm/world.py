@@ -194,15 +194,18 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
     clean_tmp(layout)
 
 
-def start(layout: Layout, timeout: float = 900, log=print, *, fg_watch=None) -> int:
+def start(layout: Layout, timeout: float = 900, log=print, *, fg_watch=None, ready=None) -> int:
     """Boot the realm's worldserver and wait for RA. After preflight, the boot holds on the foreground-game check
     (fg_watch, a reader the tests stub; by default fggame.watch on its configured script); a busy or unknown hold
-    refuses it before anything runs."""
+    refuses it before anything runs. `ready`, the caller's last check, runs after the hold and right before the boot;
+    its error refuses the boot (the guarded stimuli read the live realm there again, r1 M-4)."""
     preflight(layout)
     log(f"fg_game: holding the world start until the check reads free (up to {FG_GAME_CAP_S} s)")
     hold = fg_watch or (lambda cap_s: fggame.watch(cap_s, fggame.script_path()))
     if why := hold(FG_GAME_CAP_S):
         raise FgGameBusy(why)
+    if ready is not None:
+        ready()
     _require_mysql(layout)
     _ports_free(layout)
     link_exe_configs(layout, log=log)

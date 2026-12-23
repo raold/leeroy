@@ -99,8 +99,9 @@ std::string FormatHit(Hit const& hit);
 
 // One boss kill's corpse loot, with the members its kill credited (C8).
 std::string FormatLoot(Boss boss, std::vector<uint32_t> const& items, uint32_t credit);
-// One elite trash kill's gold and corpse loot (C8; the PM's #733 ruling 3).
-std::string FormatGold(uint32_t entry, uint32_t copper, std::vector<uint32_t> const& items);
+// One elite trash kill's gold and corpse loot (C8; the PM's #733 ruling 3), a summon's marked: C8's gold population
+// is elites placed in creature rows (the PM's ruling of 2026-12-23, r1 I-6).
+std::string FormatGold(uint32_t entry, bool summon, uint32_t copper, std::vector<uint32_t> const& items);
 
 // One member at S5's close (G10).
 struct XpLine
@@ -268,6 +269,7 @@ struct WipeStim
     uint32_t summonAliveBeforeMax = 0;  // the most copies alive at any summon's add-to-world hook (R10)
     uint32_t aliveMax = 0;              // the most copies alive at any 1 s sample
     uint32_t wallsOpenMs = 0;
+    bool wallsClosedAtWipe = false;  // S2: both walls closed on the wipe's tick (R7's floor for walls_open_ms)
 };
 std::string FormatWipeStim(WipeStim const& wipe);
 // S3: the auras the fixture still holds one second after the quick kill, each with its caster's entry (0 for a player).
@@ -282,16 +284,17 @@ struct RestartStim
     float bossDist = 0.0f;
     bool attackable = false;
     bool doorOpen = false;
-    std::optional<float> pathYd;
+    std::optional<float> plannedPathYd;  // M5: PathGenerator's path to Corborus, not a walked one (report-only)
     bool nearMillhouse = false;
 };
 std::string FormatRestartStim(RestartStim const& restart);
-// S7: the teleport into trigger 6070's box before Corborus's intro.
-std::string FormatSoftlockStim(bool slabMovedBefore, uint32_t progressMax, bool cleared, bool orderOk);
+// S7: the teleport into trigger 6070's box before Corborus's intro, in_box proving it on the replay's tick (r1 C-1).
+std::string FormatSoftlockStim(bool inBox, bool slabMovedBefore, uint32_t progressMax, bool cleared, bool orderOk);
 // S8: the forced wipe at Azil, at least 20 s into her phase 2 (P9).
 struct AzilWipeStim
 {
     uint32_t intoP2Ms = 0;
+    uint32_t followersAtWipe = 0;  // her summoned followers alive on the wipe's tick
     uint32_t followersGoneMs = 0;
     uint32_t backMs = 0;
     float backDist = 0.0f;

@@ -28,8 +28,9 @@ A boss is corborus, slabhide, ozruk or azil, the instance's encounter numbers 0-
         a hit of HIT_SPELLS as a share of the victim's maximum health, dist from the well (C6's report)
     dojo_sc_loot boss=<boss> items=<ids> credit=<count>
         one per boss kill, its corpse's loot (C8)
-    dojo_sc_gold entry=<count> copper=<count> items=<ids>
-        one per elite trash kill, its gold and its corpse's loot ids (C8, #733 ruling 3)
+    dojo_sc_gold entry=<count> summon=0|1 copper=<count> items=<ids>
+        one per elite trash kill, its gold and its corpse's loot ids (C8, #733 ruling 3); a summon's is marked, out of
+        C8's gold population (elites placed in creature rows, the PM's ruling of 2026-12-23) but read for dropped ids
     dojo_sc_xp member=<count1> level=83 gained=<count> gained5=<count> dead_kills=<count> paying_kills=<count>
         S5's clear only (G10)
     dojo_sc_reentry boss=<boss> victim=<count1> role=<role> hazard=<hazard> out_ms=<count> move=<action>
@@ -142,7 +143,7 @@ GONE_TAG, GONE = "dojo_sc_gone", {"entry": "count", "guid": "count", "ms": "int"
 DOOR_TAG, DOOR = "dojo_sc_door", {"entry": "count", "guid": "count", "pull": "count", "state": ("open", "closed"),
                                   "ms": "count|na"}
 LOOT_TAG, LOOT_LINE = "dojo_sc_loot", {"boss": "boss", "items": "ids", "credit": "count"}
-GOLD_TAG, GOLD = "dojo_sc_gold", {"entry": "count", "copper": "count", "items": "ids"}
+GOLD_TAG, GOLD = "dojo_sc_gold", {"entry": "count", "summon": "flag", "copper": "count", "items": "ids"}
 XP_TAG, XP = "dojo_sc_xp", {"member": "count1", "level": "count", "gained": "count", "gained5": "count",
                             "dead_kills": "count", "paying_kills": "count"}
 REENTRY_TAG, REENTRY = "dojo_sc_reentry", {"boss": "boss", "victim": "count1", "role": ROLES, "hazard": HAZARDS,
@@ -170,13 +171,15 @@ MECH = {name: kind for name, kind in RUN_FIELDS} | {
 STIM_TAG, STEP_TAG = "dojo_sc_stim", "dojo_sc_step"
 STIM = {
     "wipe": {"boss": ("corborus", "slabhide"), "back_ms": "count", "back_dist": "rate", "killed": "flag",
-             "summon_alive_before_max": "count", "alive_max": "count", "walls_open_ms": "count|na"},
+             "summon_alive_before_max": "count", "alive_max": "count", "walls_open_ms": "count|na",
+             "walls_closed_at_wipe": "flag|na"},
     "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "ids", "casters": "ids"},
     "restart": {"point": ("corborus", "slabhide"), "boss_dist": "rate", "attackable": "flag", "door_open": "flag",
-                "path_yd": "rate|na", "near_millhouse": "flag|na"},
-    "softlock": {"slab_moved_before": "flag", "progress_max": "count", "cleared": "flag", "order_ok": "flag"},
-    "azil-wipe": {"into_p2_ms": "count", "followers_gone_ms": "count", "back_ms": "count", "back_dist": "rate",
-                  "attackable": "flag", "killed": "flag"},
+                "planned_path_yd": "rate|na", "near_millhouse": "flag|na"},
+    "softlock": {"in_box": "flag", "slab_moved_before": "flag", "progress_max": "count", "cleared": "flag",
+                 "order_ok": "flag"},
+    "azil-wipe": {"into_p2_ms": "count", "followers_at_wipe": "count", "followers_gone_ms": "count", "back_ms": "count",
+                  "back_dist": "rate", "attackable": "flag", "killed": "flag"},
     "teleport": {"members": "count", "in_room": "count", "last_ms": "count"},
 }
 
@@ -200,7 +203,7 @@ def _timeouts(stimuli: dict, name: str) -> list[str]:
 
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
     """Every line given for one stimulus, typed; a line of another stimulus, a quick kill whose auras and casters do
-    not pair up, or a wipe whose walls are read at the wrong boss, is malformed."""
+    not pair up, or a wipe whose walls (either reading) are read at the wrong boss, is malformed."""
     try:
         out = []
         for fields in g.raw(stimuli.get(name, []), STIM_TAG):
@@ -209,7 +212,8 @@ def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
             row = g.typed(fields, STIM[name], f"stimulus {name}", BOSSES)
             if name == "quickkill" and len(row["auras_left"]) != len(row["casters"]):
                 raise Malformed("stimulus quickkill: auras and casters unpaired")
-            if name == "wipe" and (row["walls_open_ms"] is None) != (row["boss"] == "corborus"):
+            if name == "wipe" and any((row[k] is None) != (row["boss"] == "corborus")
+                                      for k in ("walls_open_ms", "walls_closed_at_wipe")):
                 raise Malformed("stimulus wipe: the walls are read at Slabhide's wipe only")
             out.append(row)
     except Malformed as e:
@@ -244,16 +248,17 @@ def _back(r: dict) -> bool:
 
 def _g8(stimuli: dict) -> Gate:
     """S1 and S2: back within 40 s at the spot, then a kill; never two copies (each summon's alive_before, R10, and
-    every sample's count); S2's walls open within 2 s."""
+    every sample's count); S2's walls closed at the wipe (r1 I-4, R7's floor) and open within 2 s."""
     rows, why = _stim(stimuli, "wipe")
     parts = []
     for boss, label in (("corborus", "S1"), ("slabhide", "S2")):
         mine = None if rows is None else [r for r in rows if r["boss"] == boss] or None
         parts.append(_each(mine, why if rows is None else f"no {label} wipe",
                            lambda r: _back(r) and r["summon_alive_before_max"] == 0 and r["alive_max"] <= 1
-                           and (r["boss"] == "corborus" or r["walls_open_ms"] <= S2_WALLS_MS),
+                           and (r["boss"] == "corborus"
+                                or (r["walls_closed_at_wipe"] == 1 and r["walls_open_ms"] <= S2_WALLS_MS)),
                            f"{label}: back in 40 s within {SPOT_YD:g} yd, a kill, never two copies"
-                           + (", the walls open in 2 s" if boss == "slabhide" else "")))
+                           + (", the walls closed at the wipe and open in 2 s" if boss == "slabhide" else "")))
     return g.gate("G8", parts, fail_first=True)
 
 
@@ -293,7 +298,13 @@ def _g11(stimuli: dict) -> Gate:
 
 
 def _c2b(stimuli: dict) -> Gate:
-    ok, detail = _each(*_stim(stimuli, "softlock"),
+    """S7, read only with the fixture proved in 6070's box on the replay's tick (r1 C-1): a trigger from outside it is
+    dropped before any script runs, and a hold the instance never saw reads as a guard that held."""
+    rows, why = _stim(stimuli, "softlock")
+    if rows is not None:
+        rows = [r for r in rows if r["in_box"] == 1] or None
+        why = "no S7 with the fixture in 6070's box"
+    ok, detail = _each(rows, why,
                        lambda r: r["slab_moved_before"] == 0 and r["progress_max"] < 2 and r["cleared"] == 1
                        and r["order_ok"] == 1,
                        "S7: no Slabhide intro first, the event index below 2, then a clear with C2 holding")
@@ -302,11 +313,12 @@ def _c2b(stimuli: dict) -> Gate:
 
 def _c5b(stimuli: dict) -> Gate:
     """S8: within 10 s no follower she summoned alive; Azil back at her spot within 40 s, attackable, then a kill. A
-    wipe before 20 s into her phase 2 is not the registered stimulus: it reads nothing."""
+    wipe before 20 s into her phase 2, or one with none of her summoned followers alive on its tick (r1 I-5: the bar is
+    her waves cleared), is not the registered stimulus: it reads nothing."""
     rows, why = _stim(stimuli, "azil-wipe")
     if rows is not None:
-        rows = [r for r in rows if r["into_p2_ms"] >= INTO_P2_MS] or None
-        why = f"no S8 wipe {INTO_P2_MS // 1000} s or more into her phase 2"
+        rows = [r for r in rows if r["into_p2_ms"] >= INTO_P2_MS and r["followers_at_wipe"] >= 1] or None
+        why = f"no S8 wipe {INTO_P2_MS // 1000} s or more into her phase 2 with a follower of hers alive"
     ok, detail = _each(rows, why, lambda r: r["followers_gone_ms"] <= FOLLOWERS_GONE_MS and _back(r)
                        and r["attackable"] == 1,
                        "S8: her followers gone in 10 s, Azil back in 40 s at her spot, attackable, a kill")
@@ -652,11 +664,13 @@ def _median(kills: list[int], key: str, window: tuple[int, int]):
 
 
 def _fight_length(runs: list[_Parsed], unread: list[_Parsed]):
-    """G4: no kill under 30 s over every read kill; each median inside its window. Only the medians go no data on an
+    """G4: no kill under 30 s over every kill a done line gives, a run missing only its fight line included (the
+    floor needs no fight line: Codex P2, #733); each median inside its window. Only the medians go no data on an
     unread run."""
-    slow = [f"run {p.number} {b} {p.done[b]['ms'] / 1000:.3f} s" for p in runs for b in BOSSES
+    timed = runs + [p for p in unread if "encounter" not in p.bad]
+    slow = [f"run {p.number} {b} {p.done[b]['ms'] / 1000:.3f} s" for p in timed for b in BOSSES
             if b in p.done and p.done[b]["ms"] < MIN_KILL_MS]
-    kills = sum(len(p.done) for p in runs)
+    kills = sum(len(p.done) for p in timed)
     floors = (False if slow else None if unread else True,
               f"no kill under {MIN_KILL_MS // 1000} s: {len(slow)} of {kills} under" + "".join(f"; {s}" for s in slow))
     if unread:
@@ -839,13 +853,13 @@ def _flat(runs: list[_Parsed]) -> Gate:
 
 def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> Gate:
     """C8 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
-    ever (boss or elite trash corpse), elite gold in its band. A known fail beats an unread run and a missing item
-    table."""
+    ever (boss or elite trash corpse, summons' included), elite gold in its band over the elites placed in creature
+    rows, the summons set aside and counted (r1 I-6). A known fail beats an unread run and a missing item table."""
     if len(a) != SET_84 or len(b) != SET_82:
         return Gate("C8", "no data", f"{len(a)} and {len(b)} runs; the bar needs {SET_84} and {SET_82}")
     runs = [(f"A{p.number}", p) for p in a] + [(f"B{p.number}", p) for p in b]
     lo, hi = GOLD_RANGE
-    kills = good = golds = gold_ok = 0
+    kills = good = golds = gold_ok = summons = 0
     dropped: set[int] = set()
     missing: set[int] = set()
     unread = []
@@ -860,16 +874,23 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
             good += len(got) == DROPS[boss] and all(i in LOOT[boss] for i in got)
             if items is not None:
                 missing |= {i for i in got if i not in items}
-        golds += len(p.gold)
-        gold_ok += sum(1 for r in p.gold if lo <= r["copper"] <= hi)
+        placed = [r for r in p.gold if not r["summon"]]
+        summons += len(p.gold) - len(placed)
+        golds += len(placed)
+        gold_ok += sum(1 for r in placed if lo <= r["copper"] <= hi)
     detail = (f"{good}/{kills} kills with their drops from their lists, {gold_ok}/{golds} elite golds within "
-              f"{lo}-{hi} copper, dropped ids seen {len(dropped)}, not installed {len(missing)}")
+              f"{lo}-{hi} copper, summon kills set aside {summons}, dropped ids seen {len(dropped)}, not installed "
+              f"{len(missing)}")
     if items is None:
         detail += "; no installed item table"
+    if not unread and not kills:
+        detail += "; no kills"  # an empty population is no data, never a pass (Codex P2, #733)
+    if not unread and not golds:
+        detail += "; no elite gold"
     detail += "".join(f"; {u}" for u in unread)
     if dropped or missing or good < kills or gold_ok < golds:
         return Gate("C8", "fail", detail)
-    if unread or items is None:
+    if unread or items is None or not kills or not golds:
         return Gate("C8", "no data", detail)
     return Gate("C8", "pass", detail)
 
@@ -944,8 +965,8 @@ def _watch(runs: list[_Parsed], stimuli: dict) -> Gate:
     hook = "hooks 76 and 77: " + ("every fired hook done" if not hooks else "; ".join(hooks))
     restarts, _ = _stim(stimuli, "restart")
     first = next((r for r in restarts or () if r["point"] == "corborus"), None)
-    m5 = ("M5 first restart: " + (f"path {first['path_yd']:.1f} yd, near Millhouse's first spot "
-                                   f"{first['near_millhouse']}" if first and first["path_yd"] is not None
+    m5 = ("M5 first restart: " + (f"planned path {first['planned_path_yd']:.1f} yd, near Millhouse's first spot "
+                                   f"{first['near_millhouse']}" if first and first["planned_path_yd"] is not None
                                    else "not read"))
     splash = f"azil before engage {sum(p.mech['azil_pre_engage_hits'] for p in runs if 'mech' not in p.bad)}"
     unread = [p for p in runs if "mech" in p.bad or "reentry" in p.bad]

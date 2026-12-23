@@ -80,6 +80,16 @@ class ObserverSourceTest(unittest.TestCase):
             with self.subTest(hook=hook):
                 self.assertTrue(body_of(text, hook), f"no {hook}")
 
+    def test_every_hook_is_an_override(self):
+        """r1 M-6: a misspelt hook without override compiles as a new method nobody calls, and CI never compiles the
+        runtime: each hook's own signature says override."""
+        text = observer()
+        for hook in HOOKS:
+            with self.subTest(hook=hook):
+                found = re.search(rf"\b{hook}\([^{{;]*\)[^{{;]*\{{", text)
+                self.assertIsNotNone(found, f"no {hook}")
+                self.assertIn(" override", found.group(0))
+
     def test_it_never_handles_an_area_trigger(self):
         """The core skips a trigger's own script when an ALE script returns true: the intro's sent step only looks."""
         body = body_of(observer(), "CanAreaTrigger")
@@ -93,13 +103,28 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertIn("t.sinceSample < S::SampleMs", body)
         self.assertIn("SampleNow(map, *run, t);", body)
 
+    def test_a_sample_s_excess_carries_to_the_next(self):
+        """r1 M-3: OnMapUpdate fires on whole world passes only, so a sample comes past SampleMs; the excess carries
+        over (the run times each sample itself, for the deadband)."""
+        body = body_of(observer(), "OnMapUpdate")
+        self.assertIn("t.sinceSample -= uint32(S::SampleMs);", body)
+        self.assertNotIn("t.sinceSample = 0;", body)
+
+    def test_a_summon_s_death_is_marked_for_c8(self):
+        """r1 I-6: C8's gold population is elites placed in creature rows (the PM's ruling of 2026-12-23)."""
+        body = body_of(observer(), "OnUnitDeath")
+        self.assertIn("death.summon = creature->IsSummon();", body)
+        self.assertLess(body.index("death.summon = "), body.index("run->Died(death)"))
+
     def test_it_reads_the_world_and_writes_none_of_it(self):
         """Task 9's observer changes nothing: no instance data, flags, XP or state of its own making. A call is the
         name where an identifier starts, so the hooks it overrides (OnBeforeSetBossState, OnPlayerGiveXP) are no
         call; nor is a by-reference argument (damage, amount) ever assigned."""
         text = observer()
         for write in ("SetData(", "SetBossState(", "SetUInt32Value(", "SetUnitFlag(", "RemoveUnitFlag(",
-                      "SetGoState(", "GiveXP(", "->Kill(", "CastSpell(", "AddAura("):
+                      "SetGoState(", "GiveXP(", "->Kill(", "CastSpell(", "AddAura(", "SetReactState(", "AttackStop(",
+                      "RemoveAura", "SetHealth(", "ModifyHealth(", "DespawnOrUnsummon(", "TeleportTo(", "Respawn(",
+                      "AddThreat("):  # r1 M-6
             with self.subTest(write=write):
                 self.assertEqual(re.findall(r"(?<!\w)" + re.escape(write), text), [])
         self.assertEqual(re.findall(r"\b(?:damage|amount)\s*[-+*/|&]?=(?!=)", text), [])

@@ -27,6 +27,8 @@ std::string IntroWatch::Sent(Intro which, uint32_t progress, uint64_t ms)
 
 std::optional<std::string> IntroWatch::Progress(uint32_t value, uint64_t ms)
 {
+    std::optional<uint64_t> const before = previous;
+    previous = ms;
     if (value > 2)  // none of the intros' indexes
         return std::nullopt;
     if (!baseline)
@@ -43,8 +45,8 @@ std::optional<std::string> IntroWatch::Progress(uint32_t value, uint64_t ms)
     std::optional<uint64_t>& at = moved[Index(which)];
     if (at)
         return std::nullopt;
-    at = ms;
-    return FormatIntro(which, IntroStep::Moved, Ms32(ms), value);
+    at = before.value_or(ms);  // R4: the sample before (a rise always has one: the baseline's)
+    return FormatIntro(which, IntroStep::Moved, Ms32(*at), value);
 }
 
 std::optional<std::string> IntroWatch::Attackable(Intro which, uint32_t progress, uint64_t ms)
@@ -464,8 +466,8 @@ std::vector<std::string> Run::Progress(uint32_t value, uint64_t nowMs)
     if (!moved)
         return lines;
     lines.push_back(std::move(*moved));
-    if (value == 1)  // Corborus's: the gone lines that waited for it
-        for (std::string& line : gone.Moved(ms))
+    if (value == 1)  // Corborus's: the gone lines that waited for it, from its moved
+        for (std::string& line : gone.Moved(intro.Moved(Intro::Corborus).value_or(ms)))
             lines.push_back(std::move(line));
     return lines;
 }
@@ -493,16 +495,20 @@ void Run::FollowerEngaged(uint64_t guid, uint64_t nowMs)
 void Run::FollowerDied(uint64_t guid, uint64_t nowMs) { pack.Died(guid, Since(nowMs)); }
 void Run::MemberDown(uint64_t player, uint64_t nowMs)
 {
+    auto const entrant = entrants.find(player);
+    if (entrant == entrants.end())
+        return;  // the hook tells every open run of every death: one outside it is no member's (Codex P2, #733)
     pack.Down(player, Since(nowMs));
-    if (auto const entrant = entrants.find(player); entrant != entrants.end())
-        entrant->second.down = true;
+    entrant->second.down = true;
 }
 
 void Run::MemberUp(uint64_t player)
 {
+    auto const entrant = entrants.find(player);
+    if (entrant == entrants.end())
+        return;
     pack.Up(player);
-    if (auto const entrant = entrants.find(player); entrant != entrants.end())
-        entrant->second.down = false;
+    entrant->second.down = false;
 }
 void Run::Count(MechId field)
 {
@@ -595,6 +601,8 @@ std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vec
     if (closed)
         return lines;
     uint64_t const ms = Since(nowMs);
+    std::optional<uint64_t> const before = lastSample;
+    lastSample = ms;
     gone.Sample(present, ms);
     for (Reentry const& r : reentry.Sample(members, ms))
     {
@@ -607,9 +615,12 @@ std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vec
     PullCounts& ozruk = counts[std::size_t(Boss::Ozruk)];
     if (open[std::size_t(Boss::Ozruk)] && ozruk.slamEnd && ms >= *ozruk.slamEnd &&
         ms - *ozruk.slamEnd <= DeadbandWindowMs)
+    {
+        uint64_t const from = before ? std::max(*before, *ozruk.slamEnd) : *ozruk.slamEnd;
         for (MemberSample const& m : members)
             if (m.deadband)
-                ozruk.deadbandMs += SampleMs;
+                ozruk.deadbandMs += ms > from ? ms - from : 0;
+    }
     return lines;
 }
 
@@ -773,7 +784,7 @@ std::optional<std::string> Run::Died(CreatureDeath const& death)
         return std::nullopt;
     }
     if (death.elite && death.recipient)
-        return FormatGold(death.entry, death.copper, death.items);
+        return FormatGold(death.entry, death.summon, death.copper, death.items);
     return std::nullopt;
 }
 

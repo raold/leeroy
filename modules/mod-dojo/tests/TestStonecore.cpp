@@ -83,7 +83,8 @@ std::string ScFormat(nlohmann::json const& c)
     if (kind == "loot")
         return FormatLoot(ScBossOf(f.at("boss")), f.at("items").get<std::vector<uint32_t>>(), U(f, "credit"));
     if (kind == "gold")
-        return FormatGold(U(f, "entry"), U(f, "copper"), f.at("items").get<std::vector<uint32_t>>());
+        return FormatGold(U(f, "entry"), f.at("summon") == 1, U(f, "copper"),
+                          f.at("items").get<std::vector<uint32_t>>());
     if (kind == "xp")
         return FormatXp({ U(f, "member"), U(f, "level"), U(f, "gained"), U(f, "gained5"), U(f, "dead_kills"),
                           U(f, "paying_kills") });
@@ -119,6 +120,8 @@ std::string ScFormat(nlohmann::json const& c)
         w.aliveMax = U(f, "alive_max");
         if (!f.at("walls_open_ms").is_null())
             w.wallsOpenMs = U(f, "walls_open_ms");
+        if (!f.at("walls_closed_at_wipe").is_null())
+            w.wallsClosedAtWipe = f.at("walls_closed_at_wipe") == 1;
         return FormatWipeStim(w);
     }
     if (kind == "quickkill")
@@ -132,19 +135,20 @@ std::string ScFormat(nlohmann::json const& c)
         r.bossDist = f.at("boss_dist").get<float>();
         r.attackable = f.at("attackable") == 1;
         r.doorOpen = f.at("door_open") == 1;
-        if (!f.at("path_yd").is_null())
-            r.pathYd = f.at("path_yd").get<float>();
+        if (!f.at("planned_path_yd").is_null())
+            r.plannedPathYd = f.at("planned_path_yd").get<float>();
         if (!f.at("near_millhouse").is_null())
             r.nearMillhouse = f.at("near_millhouse") == 1;
         return FormatRestartStim(r);
     }
     if (kind == "softlock")
-        return FormatSoftlockStim(f.at("slab_moved_before") == 1, U(f, "progress_max"), f.at("cleared") == 1,
-                                  f.at("order_ok") == 1);
+        return FormatSoftlockStim(f.at("in_box") == 1, f.at("slab_moved_before") == 1, U(f, "progress_max"),
+                                  f.at("cleared") == 1, f.at("order_ok") == 1);
     if (kind == "azil-wipe")
     {
         AzilWipeStim w;
         w.intoP2Ms = U(f, "into_p2_ms");
+        w.followersAtWipe = U(f, "followers_at_wipe");
         w.followersGoneMs = U(f, "followers_gone_ms");
         w.backMs = U(f, "back_ms");
         w.backDist = f.at("back_dist").get<float>();
@@ -257,17 +261,18 @@ DOJO_TEST(StonecoreMechWritesNaForAFieldNothingWrote)
 
 DOJO_TEST(StonecoreStimulusNaFieldsAreReadAtOneSideOnly)
 {
-    // S1's walls are Slabhide's (S2) only; M5's path is the first restart's only.
+    // S1's walls (both readings) are Slabhide's (S2) only; M5's planned path is the first restart's only.
     WipeStim corborus;
     corborus.boss = Boss::Corborus;
     corborus.wallsOpenMs = 900;
-    CHECK(FormatWipeStim(corborus).find(" walls_open_ms=na") != std::string::npos);
+    corborus.wallsClosedAtWipe = true;
+    CHECK(FormatWipeStim(corborus).find(" walls_open_ms=na walls_closed_at_wipe=na") != std::string::npos);
     RestartStim second;
     second.point = Intro::Slabhide;
-    second.pathYd = 12.0f;
+    second.plannedPathYd = 12.0f;
     second.nearMillhouse = true;
     std::string const line = FormatRestartStim(second);
-    CHECK(line.find(" path_yd=na near_millhouse=na") != std::string::npos);
+    CHECK(line.find(" planned_path_yd=na near_millhouse=na") != std::string::npos);
     CHECK_EQ(FormatGone(43391, 5403001, -1), std::string("dojo_sc_gone entry=43391 guid=5403001 ms=-1"));
     // A wall's change before Slabhide's first engage has no pull to time it from.
     CHECK_EQ(FormatDoor(204381, 5403003, 0, false, 900),
