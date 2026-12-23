@@ -164,11 +164,109 @@ std::string_view Phase2Failure(Phase2Moment const& moment)
 
 namespace Dojo::StonecoreStim
 {
-std::vector<PlanStep> PlanOf(Start const&) { return {}; }
-std::string StepWord(PlanStep const&) { return {}; }
-void SoftlockWatch::Sample(uint32_t, bool, uint64_t) { }
-void SoftlockWatch::CorborusIntroSent(uint64_t) { }
-bool SoftlockWatch::SlabMovedBefore() const { return false; }
-uint32_t SoftlockWatch::ProgressMax() const { return 0; }
-bool SoftlockWatch::OrderOk() const { return false; }
+std::vector<PlanStep> PlanOf(Start const& start)
+{
+    using Stonecore::Boss;
+    std::vector<PlanStep> const toSlabhide = { { Step::CorborusIntro, Boss::Corborus },
+                                               { Step::Clear, Boss::Corborus },
+                                               { Step::SlabhideIntro, Boss::Slabhide } };
+    std::vector<PlanStep> plan;
+    auto const append = [&plan](std::vector<PlanStep> const& steps) {
+        plan.insert(plan.end(), steps.begin(), steps.end());
+    };
+    // The way to a boss's fight: Corborus's intro for his, and his death and her intro after it for Slabhide's.
+    auto const toFight = [&](Boss boss) {
+        if (boss == Boss::Corborus)
+            plan.push_back({ Step::CorborusIntro, Boss::Corborus });
+        else if (boss == Boss::Slabhide)
+            append(toSlabhide);
+    };
+    switch (start.kind)
+    {
+        case Kind::QuickKill:
+            toFight(start.boss);
+            plan.push_back({ Step::QuickKill, start.boss });
+            break;
+        case Kind::Wipe:
+            toFight(start.boss);
+            plan.push_back({ Step::Wipe, start.boss });
+            break;
+        case Kind::AzilWipe:
+            plan.push_back({ Step::AzilWipe, Boss::Azil });
+            break;
+        case Kind::Softlock:
+            plan.push_back({ Step::Box, Boss::Slabhide });
+            append(toSlabhide);
+            for (Boss boss : { Boss::Slabhide, Boss::Ozruk, Boss::Azil })
+                plan.push_back({ Step::Clear, boss });
+            break;
+        case Kind::RestartPrep:
+            toFight(start.point == Stonecore::Intro::Corborus ? Boss::Corborus : Boss::Slabhide);
+            plan.push_back({ Step::Prep, Boss::Corborus });
+            break;
+        case Kind::Restart:
+            plan.push_back({ Step::Read, Boss::Corborus });
+            break;
+        case Kind::Teleport:
+            append(toSlabhide);
+            plan.push_back({ Step::Clear, Boss::Slabhide });
+            plan.push_back({ Step::Party, Boss::Slabhide });
+            plan.push_back({ Step::Fire, Boss::Slabhide });
+            break;
+    }
+    return plan;
+}
+
+std::string StepWord(PlanStep const& step)
+{
+    std::string const boss = Stonecore::BossName(step.boss);
+    switch (step.step)
+    {
+        case Step::CorborusIntro: return "corborus-intro";
+        case Step::SlabhideIntro: return "slabhide-intro";
+        case Step::Clear: return "clear-" + boss;
+        case Step::QuickKill: return "quickkill-" + boss;
+        case Step::Wipe: return "wipe-" + boss;
+        case Step::AzilWipe: return "azil-wipe";
+        case Step::Box: return "box";
+        case Step::Prep: return "prep";
+        case Step::Read: return "read";
+        case Step::Party: return "party";
+        case Step::Fire: return "fire";
+    }
+    return "unknown";
+}
+
+void SoftlockWatch::Sample(uint32_t progress, bool slabhideMoved, uint64_t nowMs)
+{
+    if (!_sent)
+    {
+        _progressMax = std::max(_progressMax, progress);
+        _slabMovedBefore = _slabMovedBefore || slabhideMoved;
+    }
+    if (!_corborusMs && progress >= 1)
+        _corborusMs = nowMs;
+    if (!_slabhideMs && (slabhideMoved || progress >= 2))
+        _slabhideMs = nowMs;
+}
+
+void SoftlockWatch::CorborusIntroSent(uint64_t)
+{
+    _sent = true;
+}
+
+bool SoftlockWatch::SlabMovedBefore() const
+{
+    return _slabMovedBefore;
+}
+
+uint32_t SoftlockWatch::ProgressMax() const
+{
+    return _progressMax;
+}
+
+bool SoftlockWatch::OrderOk() const
+{
+    return _corborusMs && _slabhideMs && *_corborusMs < *_slabhideMs;
+}
 }
