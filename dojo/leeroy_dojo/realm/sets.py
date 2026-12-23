@@ -224,16 +224,21 @@ def mismatch(record: dict, spec: SetSpec, seed: int) -> str | None:
     return (", ".join(bad) + f", asked seed {seed} level {spec.level} ilvl {spec.ilvl}") if bad else None
 
 
-def run_one(client, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lambda plan: None,
+def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lambda plan: None,
             on_launch=lambda plan, run: None, on_stop=lambda plan: None) -> dict:
     """One seed's plan: its id, its record (None if none came), manual, crashed (launched, no record) and whether the
-    world went down. on_start(plan) runs once dungeon-clear accepts the plan, on_launch(plan, run) once its run
+    world went down. ra() opens an RA session for each command alone, never across the polls: the core serves RA one
+    session at a time, and a session held through them queues every other connection behind it. on_start(plan) runs once dungeon-clear accepts the plan, on_launch(plan, run) once its run
     launched (the seed is the sample's from then on) and on_stop(plan) before a stop, so the caller keeps each step
     before anything can cut it off. Raises PreLaunch when the plan ends, or the world goes down, before a launch, or
     no launch comes within LAUNCH_WAIT_S."""
+    def command(text):
+        with ra() as client:
+            return client.command(text)
+
     plan = None
     for _ in range(START_TRIES):
-        found = STARTED.match((client.command(spec.command(table.key, seed)) or "").strip())
+        found = STARTED.match((command(spec.command(table.key, seed)) or "").strip())
         if found:
             plan = found.group(1)
             break
@@ -276,7 +281,7 @@ def run_one(client, layout, table: Sets, spec: SetSpec, seed: int, log, on_start
     log(f"{label}: " + (f"past {HARD_CAP_S} s" if run else f"no launch in {LAUNCH_WAIT_S} s")
         + f", stopping plan {plan}")
     on_stop(plan)
-    client.command(f".dc test plan stop {plan}")
+    command(f".dc test plan stop {plan}")
     record = None
     for _ in range(int(STOP_WAIT_S / POLL_S) + 2):
         record = find_record(layout, plan)
@@ -615,9 +620,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
                     _save(out, state)
 
             try:
-                with world.ra(layout) as client:
-                    result = run_one(client, layout, table, spec, seed, log, on_start=started, on_launch=launched,
-                                     on_stop=stopping)
+                result = run_one(lambda: world.ra(layout), layout, table, spec, seed, log, on_start=started,
+                                 on_launch=launched, on_stop=stopping)
             except PreLaunch as fault:
                 cut = state["inflight"] or dict(set=spec.name, seed=seed, session=session["name"], plan=None)
                 state["faults"].append(dict(cut, why=str(fault)))
@@ -649,7 +653,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
                 report["paused"] = stopped
                 break
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
-        report["error"] = str(error)
+        report["error"] = world.ra_error_text(error)
     finally:
         try:
             end_session()

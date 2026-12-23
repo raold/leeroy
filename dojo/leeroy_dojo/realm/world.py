@@ -133,8 +133,44 @@ def pid(layout: Layout) -> int:
         return 0
 
 
+class RaHeld:
+    """The RA sessions this process holds, and the RA-port probes made while one was held. The core serves RA one session
+    at a time (its acceptor arms the next accept only once a session ends), so each such probe waits in the backlog and
+    costs about a second there, ahead of the next session: enough of them time that session out."""
+    sessions = 0
+    probes = 0
+
+
+class _HeldRa(RaClient):
+    def __init__(self, *args, **kwargs):
+        self._held = False
+        super().__init__(*args, **kwargs)
+        RaHeld.probes = 0  # greeted: the backlog ahead of this session is drained
+        RaHeld.sessions += 1
+        self._held = True
+
+    def close(self) -> None:
+        if self._held:
+            self._held = False
+            RaHeld.sessions -= 1
+        super().close()
+
+
 def running(layout: Layout) -> bool:
-    return mysql.port_listening(layout.ports["ra"]) or mysql.pid_alive(pid(layout))
+    """A live PID answers without RA: a port probe while an RA session is held waits in the one-session backlog."""
+    if mysql.pid_alive(pid(layout)):
+        return True
+    if RaHeld.sessions:
+        RaHeld.probes += 1
+    return mysql.port_listening(layout.ports["ra"])
+
+
+def ra_error_text(error: BaseException) -> str:
+    """An error's words, named an RA backlog when it is a timeout after probes queued behind a held RA session."""
+    timed_out = isinstance(error, TimeoutError) or (isinstance(error, RaError) and "within" in str(error))
+    if timed_out and RaHeld.probes:
+        return f"RA backlog: {error} ({RaHeld.probes} RA-port probes queued behind a held RA session)"
+    return str(error)
 
 
 def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
@@ -174,7 +210,7 @@ def start(layout: Layout, timeout: float = 900, log=print) -> int:
 
 def ra(layout: Layout) -> RaClient:
     user, password = ra_credentials(layout)
-    return RaClient(layout.ports["ra"], user, password)
+    return _HeldRa(layout.ports["ra"], user, password)
 
 
 def stop(layout: Layout, timeout: float = 180, log=print) -> None:
