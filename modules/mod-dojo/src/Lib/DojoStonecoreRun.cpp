@@ -288,9 +288,6 @@ MechId ReentriesOf(Boss boss)
     return MechId::ReentriesAzil;
 }
 
-constexpr uint32_t CorborusEntry = 43438, SlabhideEntry = 43214, OzrukEntry = 42188, AzilEntry = 42333;
-constexpr uint32_t ChargeStalker = 43743, LavaFissure = 43242, SeismicShard = 42355;
-constexpr uint32_t WellDamage = 79249;
 constexpr uint64_t M1Ms = 10000;
 
 struct Cast
@@ -307,7 +304,7 @@ constexpr std::array<Cast, 9> CastsDone = { {
     { SlabhideEntry, 80656, MechId::SlabAir },
     { OzrukEntry, 78807, MechId::OzrShatters },
     { OzrukEntry, 78903, MechId::OzrSlams },
-    { SeismicShard, 79014, MechId::AzilShards },
+    { SeismicShard, ShardMissile, MechId::AzilShards },
     { AzilEntry, 79340, MechId::AzilWells } } };
 constexpr Cast GripBegun{ AzilEntry, 79351, MechId::AzilGrips };
 constexpr Cast GripInterrupted{ AzilEntry, 79351, MechId::AzilGripInterrupts };
@@ -326,7 +323,7 @@ constexpr std::array<HitRule, 8> HitRules = { {
     { 80807, Boss::Slabhide, MechId::SlabSandblastNontankHits, true },
     { 78807, Boss::Ozruk, MechId::OzrShatterHits, false },
     { 78903, Boss::Ozruk, MechId::OzrSlamNontankHits, true },
-    { 79014, Boss::Azil, MechId::AzilShardHits, false },
+    { ShardMissile, Boss::Azil, MechId::AzilShardHits, false },
     { WellDamage, Boss::Azil, MechId::Count, false },
     { 79358, Boss::Azil, MechId::Count, false } } };
 
@@ -340,12 +337,11 @@ constexpr std::array<Summon, 8> Summoned = { {
     { 43917, Boss::Corborus },
     { ChargeStalker, Boss::Corborus },
     { LavaFissure, Boss::Slabhide },
-    { 43159, Boss::Slabhide },
+    { StalactiteTrigger, Boss::Slabhide },
     { 43357, Boss::Slabhide },
-    { 42428, Boss::Azil },
-    { 42499, Boss::Azil },
+    { DevoutFollower, Boss::Azil },
+    { GravityWell, Boss::Azil },
     { SeismicShard, Boss::Azil } } };
-constexpr uint32_t GroundSlam = 78903;
 
 std::optional<Boss> BossOfEntry(uint32_t entry)
 {

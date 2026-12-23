@@ -24,6 +24,13 @@
 
 namespace Dojo::Stonecore
 {
+// The ids the run reads, mod-leeroy's Stonecore's (the observer pins them against its Stonecore.h).
+inline constexpr uint32_t CorborusEntry = 43438, SlabhideEntry = 43214, OzrukEntry = 42188, AzilEntry = 42333;
+inline constexpr uint32_t ChargeStalker = 43743, LavaFissure = 43242, StalactiteTrigger = 43159;
+inline constexpr uint32_t DevoutFollower = 42428, SeismicShard = 42355, GravityWell = 42499;
+inline constexpr uint32_t GroundSlam = 78903, WellDamage = 79249, ShardMissile = 79014;
+inline constexpr uint32_t CorborusIntroTrigger = 6076, SlabhideIntroTrigger = 6070;
+
 // C1's 14 (PM, #733): Millhouse's spawn and every member of formations 5403002 and 5403075, each a creature row's guid
 // (its spawn id) with its entry, from the staged creature and creature_formations rows; stonecore.GONE_EXPECTED.
 struct Member
