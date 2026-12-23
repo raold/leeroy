@@ -1319,7 +1319,10 @@ size, a run missing or duplicating a line it must carry, a malformed field (a fr
 where a count belongs, `nan`, a key twice on a line) or a bar over an empty population
 reads `no data`, never a pass. Ratio bars count over the registered ten runs, so a run
 that never reached the boss counts against them, and every stimulus line is judged and must
-name its own stimulus (the xp stimulus runs at level 81). G1 reads the boot log, which must
+name its own stimulus (the xp stimulus runs at level 81). A known reporting asymmetry (PM ruling 2026-12-23, no change): C2
+("5 stacks of 75846" in >= 8/10) counts a run that never reached Karsh as a failure, the stricter reading of a ratio
+bar, while C1 reads cleared runs only and C3 reads a run without an Obsidius engage as no data. Round 1's C2 `fail 0/10` was all unreached
+runs; C2 has to pass anyway. G1 reads the boot log, which must
 reach `WORLD: World Initialized`, and its error and warning lines. A run whose beams never
 sent anyone away at 70 stacks leaves C4 without data. A
 crashed run without a record counts as a failed run. The flat-amount check (C6) is
