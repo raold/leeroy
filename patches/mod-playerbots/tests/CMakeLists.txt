@@ -120,7 +120,7 @@ add_executable(brc_action_names_test BrcActionNames.cpp)
 target_include_directories(brc_action_names_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
 target_compile_definitions(brc_action_names_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
 # ... and the wiring around those rules, with fake game boundaries: who turns to a chain, who shoots it, when the burst
-# waits, which cast the chain's spell listener stops, and both actions.
+# waits, which cast the chain's spell listener stops, both triggers and both actions.
 set(brc "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
 extract_method("${brc}/BRCTriggers.cpp" "Creature* BrcEngagedBoss(Player* bot, uint32 entry)" BrcEngagedBoss)
 extract_method("${brc}/BRCTriggers.cpp" "bool HealerHealing(Player* bot)" BrcHealerHealing)
@@ -128,6 +128,8 @@ extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToKill(Player* bot)" BrcC
 extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToShoot(Player* bot)" BrcChainToShoot)
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsBurst(Player* bot)" BrcHoldsBurst)
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcStopsCastForChain(Player* bot)" BrcStopsCastForChain)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainsOfWoeTrigger::IsActive()" BrcChainsOfWoeTrigger)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainRangedTrigger::IsActive()" BrcChainRangedTrigger)
 extract_method("${brc}/BRCActions.cpp" "bool BrcAttackChainsOfWoeAction::Execute(Event /*event*/)"
     BrcAttackChainsOfWoeExecute)
 extract_method("${brc}/BRCActions.cpp" "bool BrcChainRangedAction::Execute(Event /*event*/)" BrcChainRangedExecute)

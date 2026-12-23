@@ -1,7 +1,7 @@
 // Patch 0098: the wiring around Rom'ogg's chain rules, compiled from the applied module with fake game boundaries:
 // 0092's BrcEngagedBoss (map and fight), the healer's scan, BrcChainToKill (role, the rules' argument order, the guard
-// forgotten with no chain), BrcChainToShoot, BrcHoldsBurst, BrcStopsCastForChain, both actions' Execute and the chain's
-// spell listener.
+// forgotten with no chain), BrcChainToShoot, BrcHoldsBurst, BrcStopsCastForChain, both triggers, both actions' Execute
+// and the chain's spell listener.
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -246,6 +246,28 @@ struct Map
 #include "BrcStopsCastForChain.inc"
 
 #define AI_VALUE(type, name) (bot->currentTarget)
+class BrcChainsOfWoeTrigger
+{
+public:
+    explicit BrcChainsOfWoeTrigger(Player* player) : bot(player) {}
+    bool IsActive();
+
+private:
+    Player* bot;
+};
+#include "BrcChainsOfWoeTrigger.inc"
+
+class BrcChainRangedTrigger
+{
+public:
+    explicit BrcChainRangedTrigger(Player* player) : bot(player) {}
+    bool IsActive();
+
+private:
+    Player* bot;
+};
+#include "BrcChainRangedTrigger.inc"
+
 class BrcAttackChainsOfWoeAction
 {
 public:
@@ -401,6 +423,10 @@ int main()
     healer.mapId = 0;
     check(!BrcChainToKill(&healer) && Forgotten(healer), "off map 645: no chain, and the guard is forgotten");
     healer.mapId = BRC_MAP_ID;
+    check(!BrcChainToKill(&healer), "healing again");
+    romogg.inCombat = false;
+    check(!BrcChainToKill(&healer) && Forgotten(healer), "Rom'ogg out of combat: no chain, and the guard is forgotten");
+    romogg.inCombat = true;
     dps.healthPct = 100.0f;
     healer.rooted = false;
     check(!BrcChainToKill(&healer), "a free healer stays on stock healing");
@@ -532,6 +558,24 @@ int main()
     check(dpsAI.interrupts == 1, "the chain's channel asks the bot casting at Rom'ogg to stop");
     check(idleAI.interrupts == 0 && tankAI.interrupts == 0, "and nobody else");
     dps.current[CURRENT_GENERIC_SPELL] = nullptr;
+
+    // The triggers: the attack while the chain is not the bot's target yet, the shot once it is.
+    BrcChainsOfWoeTrigger turn(&dps);
+    dps.currentTarget = &romogg;
+    check(turn.IsActive(), "a damage dealer on Rom'ogg turns to the chain");
+    dps.currentTarget = &chain;
+    check(!turn.IsActive(), "one already on it does not");
+    BrcChainRangedTrigger shoot(&dk);
+    dk.currentTarget = &chain;
+    check(shoot.IsActive(), "a rooted death knight out of reach of its target chain shoots it");
+    dk.currentTarget = &romogg;
+    check(!shoot.IsActive(), "not while its target is anything else");
+    dk.currentTarget = &chain;
+    dk.x = 13.0f;
+    check(!shoot.IsActive(), "nor within reach of the chain");
+    dk.x = 16.0f;
+    dk.currentTarget = nullptr;
+    dps.currentTarget = nullptr;
 
     // BrcAttackChainsOfWoeAction: it attacks the chain, cutting a damage channel at Rom'ogg; a hard cast is the
     // listener's to stop.
