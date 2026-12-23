@@ -101,6 +101,9 @@ target_include_directories(bot_petition_sign_test PRIVATE "${CMAKE_CURRENT_BINAR
 # Patch 0092: Blackrock Caverns' bot rules live in their own header.
 add_executable(brc_rules_test BrcRules.cpp)
 target_include_directories(brc_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+# Patch 0098: the healer guard's memory, healer by healer.
+add_executable(brc_healer_guard_test BrcHealerGuard.cpp)
+target_include_directories(brc_healer_guard_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
 # ... and the position multiplier holds stock moves on what its triggers say.
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
     "float BrcPositionMultiplier::GetValue(Action* action)" BrcPositionMultiplier)
@@ -621,6 +624,7 @@ add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)
 add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
 add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
 add_test(NAME brc_rules_test COMMAND brc_rules_test)
+add_test(NAME brc_healer_guard_test COMMAND brc_healer_guard_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
 add_test(NAME brc_action_names_test COMMAND brc_action_names_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)

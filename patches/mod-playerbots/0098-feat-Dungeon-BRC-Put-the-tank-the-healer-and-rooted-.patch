@@ -1,4 +1,4 @@
-From a00bae718221e065fe2a06fb86a1ba9f8e537718 Mon Sep 17 00:00:00 2001
+From a40f419efc0469f9e4aaaa3a4c1ab0c377e477ea Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 01:12:41 -0500
 Subject: [PATCH] feat(Dungeon/BRC): Put the tank, the healer and rooted melee
@@ -7,10 +7,10 @@ Subject: [PATCH] feat(Dungeon/BRC): Put the tank, the healer and rooted melee
 Red stub: the declarations the new Blackrock Caverns tests need, each
 returning 0092's answer, so only the new assertions fail.
 ---
- src/Ai/Dungeon/BRC/BRCMultipliers.cpp |  6 ++++
- src/Ai/Dungeon/BRC/BRCMultipliers.h   |  8 +++++
- src/Ai/Dungeon/BRC/BRCRules.h         | 46 +++++++++++++++++++++++++++
- 3 files changed, 60 insertions(+)
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp |  6 +++
+ src/Ai/Dungeon/BRC/BRCMultipliers.h   |  8 ++++
+ src/Ai/Dungeon/BRC/BRCRules.h         | 61 +++++++++++++++++++++++++++
+ 3 files changed, 75 insertions(+)
 
 diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
 index 5bb9e090..be607b27 100644
@@ -49,18 +49,20 @@ index a4f3681d..284faba4 100644
  class BrcPositionMultiplier : public Multiplier
  {
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index c960232f..49b6af43 100644
+index c960232f..875e07a3 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,9 @@
  #include <cmath>
  #include <cstddef>
  #include <cstdint>
++#include <mutex>
 +#include <string>
++#include <unordered_set>
  #include <vector>
  
  // Blackrock Caverns' decisions that need no game objects, so a plain C++ test can check them.
-@@ -189,6 +190,51 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
+@@ -189,6 +192,64 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
  
  // His tank keeps every stock move held while it has somewhere to take him; with nowhere free, stock tanking resumes.
  inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && plan != MovePlan::Stuck; }
@@ -109,6 +111,19 @@ index c960232f..49b6af43 100644
 +inline bool HeldForChain(std::string const& /*action*/) { return false; }
 +
 +inline bool HoldsBurst(bool /*romoggEngaged*/, bool /*chainUp*/) { return false; }
++
++class HealerGuard
++{
++public:
++    bool Heals(std::uint64_t /*healer*/, int /*lowestPct*/, int /*tankPct*/) { return false; }
++    void Forget(std::uint64_t /*healer*/) {}
++};
++
++inline HealerGuard& HealerGuards()
++{
++    static HealerGuard guards;
++    return guards;
++}
  }  // namespace BrcRules
  
  #endif
