@@ -206,15 +206,17 @@ class TuningReads:
 
     async def _route(self, route):
         response = await route.fetch()
-        if self.armed and route.request.method == "GET":
-            self.armed = False
-            self.fetched.set()
-            await asyncio.wait_for(self.release.wait(), 20)
-        await route.fulfill(response=response)
+        try:
+            if self.armed and route.request.method == "GET":
+                self.armed = False
+                self.fetched.set()
+                await self.release.wait()  # every test releases in its finally
+        finally:
+            await route.fulfill(response=response)  # a held read is always answered
 
     async def hold(self, guid):
         self.armed = True
-        for _ in range(5):  # a read still out drops the ask's own read, so it is asked again until one is held
+        for _ in range(5):  # asked again only when a read already out had not reached the route within 3 s
             await self.page.evaluate(
                 "async (g) => (await import('/static/js/tabs.mjs')).showTab('personas/' + g)", guid)
             try:
@@ -281,6 +283,59 @@ def test_a_redraw_of_the_dials_keeps_a_value_moved_and_not_yet_set(rehearsal):
             finally:
                 reads.release.set()
                 await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
+def test_a_redraw_keeps_a_world_heat_value_moved_and_not_yet_set(rehearsal):
+    """The Heat panel's sliders on the same page had the dials' second race: a read's reply redrew the panel between
+    moving the world heat slider and pressing Set, so Set sent the stored value. They keep a moved value too. The member
+    heat card shares the slider; the rehearsal's cast has no women to draw one, so the node tests pin its key."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal() as r:
+            reads = TuningReads(r.page)
+            await reads.start()
+            try:
+                await open_console(r)
+                await visit(r.page, "personas")
+                panel = r.page.locator("#t-heat")
+                heat = panel.get_by_role("slider", name="World heat", exact=True)
+                await expect(heat).to_be_visible()
+                stored, lo = int(await heat.input_value()), int(await heat.get_attribute("min"))
+                moved = str(stored - 1 if stored > lo else stored + 1)
+                await heat.fill(moved)
+                row = await heat.element_handle()
+                await reads.hold(101)
+                reads.release.set()
+                await r.page.wait_for_function("(e) => !e.isConnected", arg=row)  # the reply redrew the panel
+                await expect(heat).to_have_value(moved)
+                await submit(r, panel.get_by_role("button", name="Set", exact=True), "/api/tune")
+                await expect(panel).to_contain_text(f"Heat {moved}, set here.")
+                assert not r.errors, r.errors
+            finally:
+                reads.release.set()
+                await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
+def test_a_slider_moved_back_to_its_stored_value_gives_way_to_a_newer_one(rehearsal):
+    """A value moved back to the stored one is no longer a move, so a later change to the stored value (an Undo here;
+    a group, another tab, the night) draws, instead of the old number staying on the slider until a reload."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal() as r:
+            dial = await open_arkon_talkative(r)
+            slider = dial.get_by_role("slider")
+            await slider.fill("8")
+            await submit(r, dial.get_by_role("button", name="Set", exact=True), "/api/tune")
+            await expect(dial).to_contain_text("your value 8")
+            await slider.fill("7")
+            await slider.fill("8")
+            change = r.page.locator("#t-history .chg").filter(has_text="6 → 8")
+            await submit(r, change.get_by_role("button", name="Undo", exact=True), "/api/tune")
+            await expect(dial).to_contain_text("your value 6")
+            await expect(slider).to_have_value("6")
+            assert not r.errors, r.errors
     asyncio.run(run())
 
 
