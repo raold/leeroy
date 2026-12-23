@@ -193,6 +193,9 @@ Boss HazardBoss(Hazard kind);  // the boss whose pull a hazard is fought in
 // A playerbots action's name as the reentry line's move, the word the judge reads ([a-z][a-z0-9_]*): lowercased, each
 // other character an underscore, cut to its first letter; "unknown" when nothing is left.
 std::string MoveWord(std::string_view action);
+// The action a playerbots engine last executed, from its action trail (Engine::GetLastAction: "|--- AI Tick ---|A:follow
+// - OK|..."): the name in its last "A:<name> - OK" entry, empty when it has none.
+std::string LastExecuted(std::string_view trail);
 class ReentryWatch
 {
 public:

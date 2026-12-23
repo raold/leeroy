@@ -876,3 +876,14 @@ DOJO_TEST(StonecoreMoveWordIsTheJudgesWord)
              std::string("dojo_sc_reentry boss=slabhide victim=1 role=dps hazard=fissure out_ms=200 "
                          "move=move_out_of_enemy_contact\n"));
 }
+
+DOJO_TEST(StonecoreLastExecutedIsTheTrailsLastOkAction)
+{
+    CHECK_EQ(LastExecuted("|--- AI Tick ---|A:follow - OK|A:attack - FAILED|--- AI Tick ---|A:move out of enemy contact"
+                          " - OK|A:melee - IMPOSSIBLE"),
+             std::string("move out of enemy contact"));
+    CHECK_EQ(LastExecuted("|A:flee - PREREQ|A:follow - USELESS"), std::string(""));
+    CHECK_EQ(LastExecuted(""), std::string(""));
+    CHECK_EQ(LastExecuted("|A:avoid aoe - OK"), std::string("avoid aoe"));
+    CHECK_EQ(MoveWord(LastExecuted("|A:avoid aoe - OK|no actions executed")), std::string("avoid_aoe"));
+}

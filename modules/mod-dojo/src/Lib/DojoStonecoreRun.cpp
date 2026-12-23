@@ -227,6 +227,8 @@ std::string MoveWord(std::string_view action)
     return word.empty() ? std::string("unknown") : word;
 }
 
+std::string LastExecuted(std::string_view) { return {}; }
+
 Boss HazardBoss(Hazard kind)
 {
     switch (kind)
