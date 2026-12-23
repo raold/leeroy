@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { movedStart, noteMoved, settleMoved } from "../../../leeroy_mind/console/static/js/state.mjs";
+import { anchorOf, moveKey, movedStart, noteMoved, settleMoved } from "../../../leeroy_mind/console/static/js/state.mjs";
+import { heatAsk, heatControl } from "../../../leeroy_mind/console/static/js/heat.mjs";
 
 test("a moved slider value stays through each redraw until its Set or Clear succeeds", () => {
   for (const key of ["member|101|talkative", "world||talkative", "group|g1|talkative", "member|102|heat", "world||heat"]) {
@@ -26,6 +27,25 @@ test("a value back at the stored one is no longer a move, so a newer stored valu
   noteMoved("member|105|talkative", 7, 6);
   assert.equal(movedStart("member|105|talkative", 7), 7);  // the stored value caught up: the move is done
   assert.equal(movedStart("member|105|talkative", 9), 9);
+});
+test("one key per control: its moved value, its Set and Clear, its preview's anchor", () => {
+  assert.equal(moveKey("member", "102", "heat"), "member|102|heat");
+  assert.equal(moveKey("world", "", "heat"), "world||heat");
+  assert.equal(moveKey("member", 101, "talkative"), "member|101|talkative");
+  assert.equal(anchorOf({ action: "nudge", target_kind: "member", target: 101 }), "nudge|member:101");
+  for (const [scope, target] of [["member", 102], ["world", ""]]) {
+    const c = heatControl(scope, target);
+    for (const value of [3, null]) { assert.equal(anchorOf(heatAsk(c, "set", value)), c.key); }  // what settles the move
+    assert.equal(anchorOf(heatAsk(c, "preview", 3)), c.key);
+  }
+});
+test("a heat slider's Preview, Set and Clear send exactly the tune op's arguments", () => {
+  const member = heatControl("member", 102), world = heatControl("world", "");
+  assert.deepEqual(heatAsk(member, "set", -2),
+                   { action: "set", scope: "member", target: "102", dial: "heat", value: -2, previewed: false });
+  assert.deepEqual(heatAsk(member, "set", null),
+                   { action: "set", scope: "member", target: "102", dial: "heat", value: null, previewed: false });
+  assert.deepEqual(heatAsk(world, "preview", 6), { action: "preview", scope: "world", target: "", dial: "heat", value: 6 });
 });
 test("moves are kept per control, and only so many", () => {
   noteMoved("member|106|talkative", 3, 5);
