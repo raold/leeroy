@@ -2,15 +2,110 @@
 
 #include "DojoStonecoreStim.h"
 
+#include "DojoDungeon.h"
+
 #include <algorithm>
+#include <iterator>
+#include <vector>
 
 namespace Dojo::StonecoreStim
 {
-char const* KindName(Kind /*kind*/) { return ""; }
+namespace
+{
+using Dungeon::InstanceId;
+using Dungeon::ValidToken;
+using Dungeon::Words;
 
-Parsed ParseStart(std::string_view /*args*/) { return {}; }
+constexpr Kind Kinds[] = { Kind::QuickKill, Kind::Wipe,    Kind::AzilWipe, Kind::Softlock,
+                           Kind::RestartPrep, Kind::Restart, Kind::Teleport };
 
-uint32_t DeadlineMs(Kind /*kind*/) { return 0; }
+Parsed Refuse(char const* why)
+{
+    Parsed parsed;
+    parsed.refusal = why;
+    return parsed;
+}
+}  // namespace
+
+char const* KindName(Kind kind)
+{
+    switch (kind)
+    {
+        case Kind::QuickKill: return "quickkill";
+        case Kind::Wipe: return "wipe";
+        case Kind::AzilWipe: return "azil-wipe";
+        case Kind::Softlock: return "softlock";
+        case Kind::RestartPrep: return "restart-prep";
+        case Kind::Restart: return "restart";
+        case Kind::Teleport: return "teleport";
+    }
+    return "";
+}
+
+Parsed ParseStart(std::string_view args)
+{
+    std::vector<std::string_view> const words = Words(args);
+    if (words.empty())
+        return Refuse("unknown_stimulus");
+    auto const kind = std::find_if(std::begin(Kinds), std::end(Kinds),
+                                   [&](Kind k) { return words[0] == KindName(k); });
+    if (kind == std::end(Kinds))
+        return Refuse("unknown_stimulus");
+    if (words.size() < 2 || !ValidToken(words[1]))
+        return Refuse("invalid_token");
+    bool const takesOne = *kind == Kind::QuickKill || *kind == Kind::Wipe || *kind == Kind::RestartPrep ||
+                          *kind == Kind::Restart;
+    if (words.size() != (takesOne ? 3u : 2u))
+        return Refuse("invalid_arguments");
+
+    Start start;
+    start.kind = *kind;
+    start.token = std::string(words[1]);
+    switch (*kind)
+    {
+        case Kind::QuickKill:
+        case Kind::Wipe:
+        {
+            std::optional<Stonecore::Boss> const boss = Stonecore::BossFromName(words[2]);
+            bool const wipeable = boss == Stonecore::Boss::Corborus || boss == Stonecore::Boss::Slabhide;
+            if (!boss || (*kind == Kind::Wipe && !wipeable))
+                return Refuse("unknown_boss");
+            start.boss = *boss;
+            break;
+        }
+        case Kind::RestartPrep:
+            if (words[2] == Stonecore::IntroName(Stonecore::Intro::Corborus))
+                start.point = Stonecore::Intro::Corborus;
+            else if (words[2] == Stonecore::IntroName(Stonecore::Intro::Slabhide))
+                start.point = Stonecore::Intro::Slabhide;
+            else
+                return Refuse("unknown_point");
+            break;
+        case Kind::Restart:
+        {
+            std::optional<uint32_t> const instance = InstanceId(words[2]);
+            if (!instance)
+                return Refuse("invalid_instance");
+            start.instance = *instance;
+            break;
+        }
+        default:
+            break;
+    }
+    Parsed parsed;
+    parsed.start = start;
+    return parsed;
+}
+
+uint32_t DeadlineMs(Kind kind)
+{
+    switch (kind)
+    {
+        case Kind::Softlock: return SoftlockMs;
+        case Kind::AzilWipe: return AzilWipeMs;
+        default: return TrialMs;
+    }
+}
 
 void PhaseClock::Begin(uint64_t nowMs)
 {
