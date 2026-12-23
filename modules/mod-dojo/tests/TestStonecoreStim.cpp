@@ -257,7 +257,8 @@ DOJO_TEST(StonecoreStimPlansEachStimulusInTheDesignsOrder)
     CHECK_EQ(PlanWords("wipe sc-wipe-slabhide-0 slabhide"),
              S("corborus-intro clear-corborus slabhide-intro wipe-slabhide"));
     CHECK_EQ(PlanWords("azil-wipe sc-azil-wipe-0"), S("azil-wipe"));
-    // S7: into 6070's box first (its trigger and the hold), then Corborus's intro and the clear in the instance's order.
+    // S7: into 6070's box first (its trigger and the hold), then Corborus's intro and the clear in the instance's
+    // order.
     CHECK_EQ(PlanWords("softlock sc-softlock-0"),
              S("box corborus-intro clear-corborus slabhide-intro clear-slabhide clear-ozruk clear-azil"));
     // S4's points: between Corborus's intro and his death; between Slabhide's intro and hers.
@@ -274,8 +275,9 @@ DOJO_TEST(StonecoreStimPlansEachStimulusInTheDesignsOrder)
 DOJO_TEST(StonecoreStimStepWordsAreTheJudgesStepWords)
 {
     // stonecore.py's STEP: [a-z0-9][a-z0-9_-]*
-    for (char const* args : { "quickkill sc-q-0 slabhide", "wipe sc-w-0 slabhide", "azil-wipe sc-a-0", "softlock sc-s-0",
-                              "restart-prep sc-p-0 slabhide", "restart sc-r-0 1", "teleport sc-t-0" })
+    for (char const* args : { "quickkill sc-q-0 slabhide", "wipe sc-w-0 slabhide", "azil-wipe sc-a-0",
+                              "softlock sc-s-0", "restart-prep sc-p-0 slabhide", "restart sc-r-0 1",
+                              "teleport sc-t-0" })
     {
         Parsed const parsed = ParseStart(args);
         CHECK_MSG(parsed.start.has_value(), args);
