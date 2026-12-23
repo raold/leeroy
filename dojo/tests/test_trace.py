@@ -1,0 +1,155 @@
+"""The playerbots engine trace (realm/trace.py): Logger.playerbots at debug or Playerbots.LogInGroupOnly = 0 logs every
+action every bot tries each tick. Only the R8 capture (realm tott-diag) runs with them, under its own reviewed rules
+overlay, tott-r8-trace; every gate runner (the stimuli's shared runner, the sets and the foundation's stimuli) refuses
+that overlay or either key before it touches the world."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from leeroy_dojo.realm import conf, found_run, sets, stim, trace
+from leeroy_dojo.realm.layout import LayoutError
+
+RULES = Path(__file__).resolve().parents[2] / "scripts" / "dojo" / "training-rules.json"
+REGISTERED = {"worldserver.conf": ("Logger.playerbots", "4,Console Playerbots"),
+              "modules/playerbots.conf": ("Playerbots.LogInGroupOnly", "1")}
+
+
+def configs(root, values=None):
+    """A realm's configs as provisioned: the registered values, then `values` ({file: {key: value}}) over them."""
+    files = {name: {key: value} for name, (key, value) in REGISTERED.items()}
+    files["modules/mod_leeroy.conf"] = {"Leeroy.Enable": "0"}
+    for name, extra in (values or {}).items():
+        files.setdefault(name, {}).update(extra)
+    for name, keys in files.items():
+        path = Path(root) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f'{key} = "{value}"\n' for key, value in keys.items()), encoding="utf-8")
+    return Path(root)
+
+
+class RefusalTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def layout(self, values=None, overlay="dungeon-gate"):
+        return SimpleNamespace(configs=configs(self.temp.name, values), rules_overlay=overlay)
+
+    def test_the_registered_logging_is_no_refusal(self):
+        self.assertIsNone(trace.refusal(self.layout()))
+        self.assertIsNone(trace.refusal(self.layout({"worldserver.conf": {"Logger.playerbots": "3,Console"}})))
+
+    def test_logger_playerbots_at_debug_or_finer_is_refused(self):
+        for value in ("5,Playerbots", "5,Console Playerbots", "6,Playerbots"):
+            with self.subTest(value=value):
+                why = trace.refusal(self.layout({"worldserver.conf": {"Logger.playerbots": value}}))
+                self.assertIn("Logger.playerbots", why)
+
+    def test_a_level_the_check_cannot_read_is_refused(self):
+        for value in ("x,Playerbots", "", ",Playerbots"):
+            with self.subTest(value=value):
+                why = trace.refusal(self.layout({"worldserver.conf": {"Logger.playerbots": value}}))
+                self.assertIn("Logger.playerbots", why)
+
+    def test_a_child_logger_at_debug_is_not_the_engine_trace(self):
+        values = {"worldserver.conf": {"Logger.playerbots.toc_worm": "5,WormRoute"}}
+        self.assertIsNone(trace.refusal(self.layout(values)))
+
+    def test_every_bot_logging_is_refused(self):
+        why = trace.refusal(self.layout({"modules/playerbots.conf": {"Playerbots.LogInGroupOnly": "0"}}))
+        self.assertIn("Playerbots.LogInGroupOnly", why)
+
+    def test_the_trace_overlay_itself_is_refused(self):
+        why = trace.refusal(self.layout(overlay=trace.OVERLAY))
+        self.assertIn(trace.OVERLAY, why)
+
+    def test_on_reads_both_keys_as_the_overlay_sets_them(self):
+        self.assertFalse(trace.on(self.layout()))
+        self.assertFalse(trace.on(self.layout({"worldserver.conf": {"Logger.playerbots": "5,Playerbots"}})))
+        both = {"worldserver.conf": {"Logger.playerbots": "5,Playerbots"},
+                "modules/playerbots.conf": {"Playerbots.LogInGroupOnly": "0"}}
+        self.assertTrue(trace.on(self.layout(both, overlay=trace.OVERLAY)))
+
+
+class OverlayTest(unittest.TestCase):
+    """tott-r8-trace is dungeon-gate's realm and the two trace keys, nothing else, so the capture runs where the
+    sets ran."""
+
+    def overlays(self):
+        return json.loads(RULES.read_text(encoding="utf-8"))["overlays"]
+
+    def test_the_trace_overlay_is_dungeon_gate_and_the_two_keys(self):
+        overlays = self.overlays()
+        traced, gate = overlays[trace.OVERLAY]["files"], overlays["dungeon-gate"]["files"]
+        self.assertEqual(sorted(traced), sorted(gate))
+        added = {name: sorted(set(traced[name]) - set(gate[name])) for name in traced}
+        self.assertEqual(added, {"worldserver.conf": ["Logger.playerbots"],
+                                 "modules/playerbots.conf": ["Playerbots.LogInGroupOnly"]})
+        for name, keys in gate.items():
+            for key, entry in keys.items():
+                self.assertEqual(traced[name][key], entry, f"{name} {key}")
+        self.assertEqual(traced["worldserver.conf"]["Logger.playerbots"]["value"], trace.LOGGER_VALUE)
+        self.assertEqual(traced["modules/playerbots.conf"]["Playerbots.LogInGroupOnly"]["value"], "0")
+        for name, key in (("worldserver.conf", "Logger.playerbots"),
+                          ("modules/playerbots.conf", "Playerbots.LogInGroupOnly")):
+            self.assertTrue(traced[name][key]["why"].strip())
+        self.assertIn("tott-diag", overlays[trace.OVERLAY]["about"])
+
+    def test_the_rules_load_with_it_chosen(self):
+        rules = conf.load_rules(RULES, trace.OVERLAY)
+        self.assertEqual(rules["worldserver.conf"].training["Logger.playerbots"], trace.LOGGER_VALUE)
+
+    def test_the_overlay_s_logger_value_is_debug_to_the_file_only(self):
+        self.assertEqual(trace.LOGGER_VALUE, "5,Playerbots")
+        self.assertEqual(trace.level(trace.LOGGER_VALUE), trace.DEBUG)
+
+
+class GateRunnersRefuseTest(unittest.TestCase):
+    """Each gate runner refuses the trace before it looks at the world: world.running is never asked."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        p = patch("leeroy_dojo.realm.world.running", side_effect=AssertionError("the world was asked"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def layout(self, values, overlay):
+        (self.root / "data" / "sql").mkdir(parents=True, exist_ok=True)
+        return SimpleNamespace(configs=configs(self.root / "configs", values), rules_overlay=overlay,
+                               data=self.root / "data", roots=dict(core=str(self.root / "core")))
+
+    def traced(self):
+        return {"worldserver.conf": {"Logger.playerbots": "5,Playerbots"}}
+
+    def test_the_stimuli_s_shared_runner_refuses_it(self):
+        d = stim.Dungeon(key="x", label="X", sessions=(), session_names=(), gates=(), judge=lambda _: [], scope="",
+                         overlay="brc-foundation-stim", deadline_s=1)
+        for values, overlay in ((self.traced(), "dungeon-gate"), ({}, trace.OVERLAY),
+                                ({"modules/playerbots.conf": {"Playerbots.LogInGroupOnly": "0"}}, "dungeon-gate")):
+            with self.subTest(values=values, overlay=overlay), self.assertRaises(LayoutError) as caught:
+                stim.run(self.layout(values, overlay), d, log=lambda _: None)
+            self.assertRegex(str(caught.exception), "Logger.playerbots|LogInGroupOnly|tott-r8-trace")
+
+    def test_the_sets_refuse_it(self):
+        for name in sets.TOTT.slugs:
+            (self.root / "data" / "sql").mkdir(parents=True, exist_ok=True)
+            (self.root / "data" / "sql" / f"{name}.sql").write_text("", encoding="utf-8")
+        with patch.dict(os.environ, {name: "" for name in sets.LEDGERS}):
+            self.assertIsNone(sets.refusal(self.layout({}, "dungeon-gate"), sets.TOTT))
+            self.assertIn("Logger.playerbots", sets.refusal(self.layout(self.traced(), "dungeon-gate"), sets.TOTT))
+
+    def test_the_foundation_s_stimuli_refuse_it(self):
+        with self.assertRaises(LayoutError) as caught:
+            found_run.run(self.layout(self.traced(), found_run.OVERLAY), log=lambda _: None)
+        self.assertIn("Logger.playerbots", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
