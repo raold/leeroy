@@ -107,6 +107,8 @@ constexpr uint32 EnterMs = 30000;        // a far teleport, into map 960 or back
 constexpr uint32 SettleMs = 3000;        // at a spot, before a reading
 constexpr uint32 ForceAfterMs = 3000;    // a pull nobody answered by proximity is forced
 constexpr uint32 EngageWaitMs = 10000;   // the boss in its fight after the pull
+// Mari's Bottom volley's triggers: the overlay's 56542 rows on map 960, which tjs_stim.py's prepare step counts.
+constexpr uint32 StandTriggers = 10;
 constexpr uint32 SummonWaitMs = 10000;   // Liu after the 17th kill, Yu'lon 0.5 s after her 30%
 constexpr uint32 WipeMs = 10000;         // Liu out of her fight after the fixture's death
 constexpr uint32 LiuDoneMs = 40000;      // Yu'lon beaten: her flight, the breath, and the guard's 25 s at worst
@@ -582,6 +584,8 @@ struct Trial
     json facts = json::object();
     uint32 elapsed = 0, phaseMs = 0, instance = 0;
     bool active = false, cleanup = false, entered = false, forced = false;
+    std::optional<S::Point> sentTo;  // a placement sent and not yet read (Arrival)
+    uint64 sentMs = 0;
     std::vector<Heard> fresh;  // this tick's events
     // S1
     bool wiped = false;
@@ -595,6 +599,9 @@ struct Trial
     std::optional<uint64> summonedMs;
     // S3
     S::QuickKill clock;
+    bool mariPulled = false;
+    std::optional<S::Stand> standSent;  // Mari's stand, sent; its facts wait for its arrival
+    uint32 standTriggers = 0;
     // S4 and S7 (a)
     T::LorewalkerWipe wipe;
     bool storyAgain = false, scrollKilled = false, lootAtDeath = false, scrollLooted = false;
@@ -602,6 +609,7 @@ struct Trial
     std::optional<uint64> armedMs, stack10Ms, castMs, foesGoneMs, settledMs;
     uint32 sunsKilled = 0, foeDeaths = 0, scrollBacksBefore = 0, maxStack = 0, casts = 0, intensityAfter = 0;
     ObjectGuid strifeGuid;
+    uint32 placements = 0;
     // S5 and S7 (b)
     std::optional<uint64> firstBoundsMs, secondBoundsMs, killedMs, healMs, figmentDeadMs;
     uint32 bounds = 0, living = 0, heals = 0;
@@ -726,6 +734,12 @@ struct Trial
         summonsLeft = killsSaved = 0;
         twinOpen = exitsOpen = false;
         clock = S::QuickKill();
+        mariPulled = false;
+        standSent.reset();
+        standTriggers = 0;
+        sentTo.reset();
+        sentMs = 0;
+        placements = 0;
         wipe = T::LorewalkerWipe();
         wipe.lorewalkerCase = start.lorewalkerCase;
         storyAgain = scrollKilled = lootAtDeath = scrollLooted = false;
@@ -773,7 +787,14 @@ struct Trial
         Player* player = Human();
         if (!player) { Fail("tjs_body_changed"); return; }
         if (player->IsBeingTeleported())
+        {
+            // A placement whose teleport is still not done past its wait never came (#716 review r1 M5); no new one can
+            // go while it is pending, so it ends the stimulus by its name.
+            if (sentTo && S::ArrivalOf(*sentTo, S::Point{ player->GetPositionX(), player->GetPositionY(),
+                    player->GetPositionZ() }, sentMs, elapsed) == S::Arrival::NotReached)
+                Fail(standSent ? "stand_not_reached" : "melee_not_reached");
             return;
+        }
         if (state == "enter") { Enter(player); return; }
         Map* map = player->GetMap();
         // S6 starts in Dalaran and ends there; the rest never leave their instance.
@@ -975,6 +996,113 @@ struct Trial
         player->NearTeleportTo(x, y, z, target->GetAngle(x, y) + Pi);
     }
 
+    // stim-fix A: Mari's fixture on the Lib's stand (DojoTjsStim.h), the most room from every Hydrolance volley in her
+    // room, her Bottom volley's triggers found as her script finds them, their grids loaded first and every one of them
+    // there (#716 review r1 M4). Too few triggers or none clear fails before any move, a refused teleport at once; the
+    // stand's facts wait for its arrival (StandArrived, #716 review r1 M5).
+    void Stand(Player* player, Creature* mari)
+    {
+        mari->GetMap()->LoadGridsInRange(*mari, S::BottomReach);
+        std::list<Creature*> found;
+        mari->GetCreatureListWithEntryInGrid(found, L::NPC_HYDROLANCE_TRIGGER, S::BottomReach);
+        S::Volleys v;
+        v.mari = S::Point{ mari->GetPositionX(), mari->GetPositionY(), mari->GetPositionZ() };
+        v.reach = P::MariReach;
+        v.facings = { P::HydroFacing(uint32(P::HydroPhase::Bottom)), P::HydroFacing(uint32(P::HydroPhase::Left)),
+                      P::HydroFacing(uint32(P::HydroPhase::Right)) };
+        v.sideSpots.assign(S::SideSpots.begin(), S::SideSpots.end());
+        for (Creature* trigger : found)
+            v.triggers.push_back(S::Point{ trigger->GetPositionX(), trigger->GetPositionY(), trigger->GetPositionZ() });
+        uint32 const triggers = uint32(v.triggers.size());
+        if (triggers < StandTriggers)
+        {
+            facts["stand_triggers"] = triggers;
+            Fail("stand_triggers_short");
+            return;
+        }
+        std::optional<S::Stand> const stand =
+            S::MariStand(v, mari->GetOrientation(), [this, mari](S::Point flat) { return Landing(mari, flat); });
+        if (!stand)
+        {
+            facts["stand_triggers"] = triggers;
+            Fail("no_clear_stand");
+            return;
+        }
+        if (!Place(player, stand->at, mari->GetAngle(stand->at.x, stand->at.y) + Pi))
+        {
+            Fail("stand_teleport_refused");
+            return;
+        }
+        standSent = stand;
+        standTriggers = triggers;
+    }
+
+    // Mari's stand reached: its facts, only now. stand_z is the landing's floor and stand_dz its height over her,
+    // diagnostic only (a fountain under the winner would show there).
+    void StandArrived(Creature* mari)
+    {
+        facts["stand_triggers"] = standTriggers;
+        facts["stand_offset"] = standSent->offsetDegrees;
+        facts["stand_distance"] = standSent->distance;
+        facts["stand_clear"] = standSent->clear;
+        facts["stand_z"] = standSent->at.z;
+        facts["stand_dz"] = standSent->at.z - mari->GetPositionZ();
+        standSent.reset();
+    }
+
+    // A player's Unit::NearTeleportTo (Unit.cpp:15841-15845 in 020e207d, every flag at its default; tjs_stim.py pins
+    // the span) with its answer kept: TeleportTo's, whether the teleport was accepted (#716 review r1 M5).
+    static bool NearTo(Player* player, float x, float y, float z, float orientation)
+    {
+        player->DisableSpline();
+        return player->TeleportTo(player->GetMapId(), x, y, z, orientation,
+            TELE_TO_NOT_LEAVE_COMBAT | TELE_TO_NOT_LEAVE_TRANSPORT | TELE_TO_NOT_UNSUMMON_PET);
+    }
+
+    // A placement sent, to be read by Arrival; false when its teleport was refused.
+    bool Place(Player* player, S::Point at, float orientation)
+    {
+        if (!NearTo(player, at.x, at.y, at.z, orientation))
+            return false;
+        sentTo = at;
+        sentMs = elapsed;
+        return true;
+    }
+
+    // The placement sent last, read from a later tick: a near teleport is done when it is acknowledged (DojoHuman's
+    // ticks). Arrived (or none pending), still Waiting, or NotReached by ArriveWaitMs.
+    S::Arrival Arrival(Player* player)
+    {
+        if (!sentTo)
+            return S::Arrival::Arrived;
+        S::Arrival const arrival = S::ArrivalOf(*sentTo,
+            S::Point{ player->GetPositionX(), player->GetPositionY(), player->GetPositionZ() }, sentMs, elapsed);
+        if (arrival != S::Arrival::Waiting)
+            sentTo.reset();
+        return arrival;
+    }
+
+    // A stand candidate's landing: the floor under it, searched from 5 yd above her, in her line of sight; else none.
+    std::optional<S::Point> Landing(Creature* mari, S::Point flat)
+    {
+        float const z = mari->GetMap()->GetHeight(mari->GetPhaseMask(), flat.x, flat.y, flat.z + 5.0f, true, 15.0f);
+        if (z <= INVALID_HEIGHT + 1.0f || !mari->IsWithinLOS(flat.x, flat.y, z + 2.0f))
+            return std::nullopt;
+        return S::Point{ flat.x, flat.y, z };
+    }
+
+    // stim-fix B: the fixture inside the core's melee range of a foe that cannot move, from the next angle round it at
+    // each placement (DojoTjsStim.h's MeleeNear and MeleeAngle), both combat reaches read live (#716 review r1 M7). A
+    // refused teleport fails at once; one sent is read by Swing once it arrives.
+    void Melee(Player* player, Unit* foe)
+    {
+        float x, y, z;
+        foe->GetNearPoint(player, x, y, z, 0.0f, S::MeleeNear(player->GetCombatReach(), foe->GetCombatReach()),
+            S::MeleeAngle(foe->GetOrientation(), placements++));
+        if (!Place(player, S::Point{ x, y, z }, foe->GetAngle(x, y) + Pi))
+            Fail("melee_teleport_refused");
+    }
+
     // Standing beside the boss pulls it; one nobody answered is forced after ForceAfterMs (at once with `now`).
     bool Pulled(Player* player, Creature* boss, uint32 bossId, bool now = false)
     {
@@ -1113,15 +1241,10 @@ struct Trial
             return;
         }
         facts["phase3_ms"] = phaseMs;
-        if (start.kind == S::Kind::Wipe)
-            Phase("wipe");
-        else if (start.kind == S::Kind::QuickKill)
-        {
+        std::string const next(S::AfterLiuPhase3(start.kind, start.boss));
+        if (next == "kill")
             clock.Engaged(elapsed);
-            Phase("kill");
-        }
-        else
-            Phase("liu_beaten");
+        Phase(next);
     }
 
     // S1: the fixture killed in her phase 3, the same death IsWipe reads; her fight ends with nobody alive.
@@ -1138,7 +1261,12 @@ struct Trial
         bool const out = script && script->GetBossState(L::DATA_LIU) != IN_PROGRESS;
         if (!out && phaseMs < WipeMs)
             return;
-        if (!out) { Fail(S::WipeFailure(true, false)); return; }
+        if (!out)
+        {
+            LiuFacts(map);
+            Fail(S::WipeFailure(true, false));
+            return;
+        }
         wiped = true;
         facts["wipe_out_ms"] = phaseMs;
         Phase("liu_back");
@@ -1180,6 +1308,7 @@ struct Trial
         }
         if (!S::LiuBackWaitOver(wipedMs, elapsed))
             return;
+        LiuFacts(map);
         facts["liu_home_at_end"] = home;
         Line(T::FormatWipeStim(true, summons, S::LiuBackMs(wipedMs, std::nullopt, elapsed), false));
         Phase("cleanup");
@@ -1224,7 +1353,46 @@ struct Trial
             return;
         }
         if (phaseMs >= LiuDoneMs)
+        {
+            LiuFacts(map);
             Fail("liu_not_done");
+        }
+    }
+
+    // stim-fix D: what holds Liu in a fight that never ends, for the next run to name: her boss state, combat,
+    // engagement, evade, react state and root, each combat reference by the other unit's entry (0 for a player), her
+    // threat list's size, and Yu'lon's combat. Ids and counts only.
+    void LiuFacts(Map* map)
+    {
+        json state = json::object();
+        InstanceScript* script = ScriptOf(map);
+        state["boss_state"] = script ? int(script->GetBossState(L::DATA_LIU)) : -1;
+        auto const refs = [](Unit* unit)
+        {
+            json out = json::array();
+            for (auto const& pve : unit->GetCombatManager().GetPvECombatRefs())
+                if (Unit* other = pve.second->GetOther(unit))
+                    out.push_back(other->IsPlayer() ? 0u : other->GetEntry());
+            for (auto const& pvp : unit->GetCombatManager().GetPvPCombatRefs())
+                if (Unit* other = pvp.second->GetOther(unit))
+                    out.push_back(other->IsPlayer() ? 0u : other->GetEntry());
+            return out;
+        };
+        if (Creature* liu = ByGuid(map, L::DATA_LIU))
+        {
+            state["alive"] = liu->IsAlive();
+            state["in_combat"] = liu->IsInCombat();
+            state["engaged"] = liu->IsEngaged();
+            state["evading"] = liu->IsInEvadeMode();
+            state["react"] = int(liu->GetReactState());
+            state["rooted"] = liu->HasUnitState(UNIT_STATE_ROOT);
+            state["combat_refs"] = refs(liu);
+            state["threat"] = uint32(liu->GetThreatMgr().GetThreatListSize());
+        }
+        if (Creature* yulon = ByGuid(map, L::DATA_YU_LON_GUID))
+            state["yulon"] = { { "alive", yulon->IsAlive() }, { "in_combat", yulon->IsInCombat() },
+                               { "combat_refs", refs(yulon) } };
+        facts["liu_state"] = state;
     }
 
     // Liu's death frees the Sha and sends her Minions of Doubt toward his door: they die before any pull.
@@ -1439,14 +1607,34 @@ struct Trial
     {
         Creature* mari = Loaded(map, Table().mari.front());
         if (!mari || !mari->IsAlive()) { Fail("mari_missing"); return; }
-        if (First()) { Beside(player, mari); return; }
+        if (First()) { Stand(player, mari); return; }
+        if (standSent)
+        {
+            S::Arrival const arrival = Arrival(player);
+            if (arrival == S::Arrival::Waiting)
+                return;
+            if (arrival == S::Arrival::NotReached)
+            {
+                Fail("stand_not_reached");
+                return;
+            }
+            StandArrived(mari);
+        }
+        // A dead fixture once her pull was seen is fixture_died, before anything else (#716 review r1 M3).
+        if (mariPulled && !player->IsAlive())
+        {
+            Fail(S::MariLoss(true, false));
+            return;
+        }
         player->SetFullHealth();
         if (!Pulled(player, mari, L::DATA_WISE_MARI, true))  // she waits passive in her pool
         {
-            if (phaseMs >= EngageWaitMs)
-                Fail("mari_no_pull");
+            // Once her pull was seen, losing it is the fixture's death or her wipe, named at once (stim-fix A).
+            if (mariPulled || phaseMs >= EngageWaitMs)
+                Fail(S::MariLoss(mariPulled, player->IsAlive()));
             return;
         }
+        mariPulled = true;
         uint32 killed = facts.value("waters_killed", 0u);
         for (Creature* water : LivingList(mari, L::NPC_CORRUPT_LIVING_WATER))
         {
@@ -1748,12 +1936,37 @@ struct Trial
         if (First())
         {
             pullMs = lastRiseMs = elapsed;
-            Beside(player, strife);
+            placements = 0;
+            Melee(player, strife);
             return;
+        }
+        if (sentTo)
+        {
+            S::Arrival const arrival = Arrival(player);
+            if (arrival == S::Arrival::Waiting)
+                return;
+            if (arrival == S::Arrival::NotReached)  // it costs its placement (#716 review r1 M5)
+            {
+                if (std::string_view const why = S::MeleeFailure(placements, false); !why.empty())
+                {
+                    Fail(why);
+                    return;
+                }
+                Melee(player, strife);
+                return;
+            }
+            // In place: StacksStalled counts from here while no stack has risen, never through the wait.
+            if (maxStack == 0)
+                lastRiseMs = elapsed;
         }
         if (!player->IsWithinMeleeRange(strife))
         {
-            Beside(player, strife);
+            if (std::string_view const why = S::MeleeFailure(placements, true); !why.empty())
+            {
+                Fail(why);
+                return;
+            }
+            Melee(player, strife);
             return;
         }
         if (elapsed - lastSwingMs >= SwingMs)

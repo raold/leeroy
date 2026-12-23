@@ -7,7 +7,8 @@ switch says). The table's sessions run in order, the worldserver restarted betwe
 PREPARED goes back into the instance the session before's last stimulus left the fixture saved in. Before each boot the
 live realm must read 0 players (presence.owner_offline), and each session's native logs are kept in their own directory
 before the next boot overwrites them. The gates are judged from the stimuli's lines, and the report is always
-written."""
+written. A dojo world without the dungeon's content (its install_cata.py --sql-out files' rows) is refused before the
+fixture or a boot, where it would otherwise fail at the first stimulus."""
 
 import hashlib
 import json
@@ -18,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import conf, mysql, offline, presence, raids, world
+from . import conf, ids, mysql, offline, presence, raids, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -63,6 +64,16 @@ def core_pin_refusal(core, pin):
 
 
 @dataclass(frozen=True)
+class RowCount:
+    """Rows one --sql-out file must hold exactly as many of as a native stimulus counts on, refused at prepare."""
+    slug: str
+    table: str
+    where: tuple  # ((column, value), ...): the rows counted
+    count: int
+    why: str  # what counts on them, for the refusal
+
+
+@dataclass(frozen=True)
 class Dungeon:
     key: str  # the native command (`dojo <key>`), its status rows (`dojo-<key> `) and its tokens (`<key>-...`)
     label: str  # in messages: "the <label> stimuli"
@@ -75,6 +86,68 @@ class Dungeon:
     deadline_s: int  # one stimulus, start to cleanup proved: the native's own deadline, then the far teleport home
     core_pins: tuple = ()  # CorePin: the core spans its native stimulus copies, checked before anything else
     deadlines: tuple = ()  # ((name, arg), seconds): a stimulus with its own deadline in place of deadline_s
+    slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
+    spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
+    counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
+
+
+def sql_path(layout, slug: str) -> Path:
+    return Path(layout.data) / "sql" / f"{slug}.sql"
+
+
+def missing_rows(layout, sources) -> dict[str, int]:
+    """How many of G1's entries, guids and spells (ids.by_source: each table's own) the dojo world lacks, by kind
+    (SELECT only, on the dojo's own schema). Each source is counted in its own table: a creature's row never stands
+    in for a gameobject's of the same guid."""
+    client = mysql.Client(layout, layout.server.root_cnf)
+    out: dict[str, int] = {}
+    for (table, column), ids_ in sorted(sources.items()):
+        wanted = sorted(ids_)
+        found = 0
+        for i in range(0, len(wanted), 500):
+            chunk = ",".join(str(int(n)) for n in wanted[i:i + 500])
+            rows = client.query(f"SELECT COUNT(*) FROM `{table}` WHERE `{column}` IN ({chunk})",
+                                layout.schemas["world"])
+            found += int(rows[0][0])
+        if found != len(wanted):
+            kind = ids.NUMBERS[(table, column)]
+            out[kind] = out.get(kind, 0) + len(wanted) - found
+    return out
+
+
+def content_refusal(layout, d):
+    """Why the dojo world lacks the dungeon's content, or None: each of its slugs' --sql-out files, readable, and every
+    row they name in the dojo world; its spell layer's files, every spell_dbc row of them in the dojo world (#716 review
+    r1 I1); and each RowCount's rows, exactly as many (SELECT only)."""
+    folder = Path(layout.data) / "sql"
+    paths = [sql_path(layout, slug) for slug in d.slugs]
+    missing = [slug for slug, path in zip(d.slugs, paths) if not path.is_file()]
+    if missing:
+        return (f"no --sql-out file for {', '.join(missing)} under {folder}: the {d.label} stimuli "
+                "need the dungeon's world content (install_cata.py --sql-out, then sql-load)")
+    spell_paths = [sql_path(layout, slug) for slug in d.spell_slugs]
+    missing = [slug for slug, path in zip(d.spell_slugs, spell_paths) if not path.is_file()]
+    if missing:
+        return (f"no spell layer file for {', '.join(missing)} under {folder}: the {d.label} stimuli need the "
+                "dungeon's spell layer (its --sql-out file, then sql-load)")
+    try:
+        sources = ids.by_source(paths)
+        spells = ids.by_source(spell_paths, tables={"spell_dbc"}) if spell_paths else {}
+        counted = [(c, ids.count_rows(sql_path(layout, c.slug), c.table, dict(c.where))) for c in d.counts]
+    except ids.SqlOutError as error:
+        return str(error)
+    for c, n in counted:
+        if n != c.count:
+            where = ", ".join(f"{column}={value}" for column, value in c.where)
+            return (f"{c.slug}.sql holds {n} {c.table} rows with {where}, not the {c.count} {c.why}: install it "
+                    "again from the overlay")
+    if gaps := missing_rows(layout, sources):
+        return (f"the dojo world lacks rows of the {d.label} --sql-out files: "
+                + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
+    if gaps := missing_rows(layout, spells):
+        return (f"the dojo world lacks the {d.label} spell layer ({', '.join(d.spell_slugs)}): "
+                + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load it first")
+    return None
 
 
 def deadline_s(d, name, arg):
@@ -212,6 +285,8 @@ def run(layout, d, log=print):
     owner_offline(layout, log, d)
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
+    if why := content_refusal(layout, d):
+        raise LayoutError(why)
     source = raids.provenance(layout)
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])

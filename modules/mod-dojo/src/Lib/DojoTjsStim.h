@@ -13,11 +13,14 @@
 #include "DojoTjs.h"
 #include "DojoTottStim.h"
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Dojo::TjsStim
 {
@@ -65,6 +68,9 @@ inline constexpr uint64_t LiuBackWaitMs = 90000;
 uint32_t LiuBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs);
 bool LiuBackWaitOver(uint64_t wipedMs, uint64_t nowMs);
 std::string_view WipeFailure(bool phase3Reached, bool wiped);  // phase3_not_reached, no_wipe
+// Where her phase 3 leads once Yu'lon is up: S1's wipe; S3's quick kill of Liu, whose moment is Yu'lon's summon, to
+// the kill; every other run, S3's Sha among them, on through her beaten blow toward the Sha (stim-fix C).
+std::string_view AfterLiuPhase3(Kind kind, Tjs::Boss boss);  // wipe, kill, liu_beaten
 
 // S3, shared with Blackrock Caverns and Throne of the Tides. Each boss's moment: Mari's Bubble Burst, Zao's
 // corruption, Yu'lon's summon, the Sha's Bounds of Reality. One never seen is no reading.
@@ -78,12 +84,81 @@ using Dungeon::QuickKillLimitMs;
 using Dungeon::QuickSampleMs;
 using Dungeon::Ring;
 using Dungeon::Spot;
-// The exit's pools and rings are ToT's (a pool as wide as the search has no spot outside it).
+// The exit's pools and rings are ToT's (a pool as wide as the search has no spot outside it), and so is Point.
 using TottStim::ExitPools;
+using TottStim::Point;
 using TottStim::ExitRings;
 using TottStim::ScanYards;
 // burst_not_seen, zao_not_corrupted, yulon_not_summoned, bounds_not_seen
 std::string_view MomentFailure(Tjs::Boss boss);
+
+// S3's and the prep's Mari (stim-fix A). The fixture waits out her pull and her waters on the landing, in her room,
+// that stands farthest outside every Hydrolance volley's spots, each kept out by its spell's radius and StandMargin
+// (the fixture's 1.5 yd size and 2.5 yd more): the Bottom volley's triggers (the 56542s her script fires, found as it
+// finds them: within BottomReach of her), the Left and Right volleys' fixed spots (SideSpots) and every volley's
+// pulse, PulseTicks spots along its facing from her combat reach, PulseStep apart. The candidates stand every
+// StandStepDegrees from her facing (0, +15, -15, ..., 180) from Beside's distance (her reach and StandPastReach) out
+// to StandFarYards (her room: her four fountains stand 25-29 yd from her; nothing in her script ranges on a player),
+// StandRingYards apart, nearest first. A landing needs ground and her line of sight (`land`) and must clear every
+// keep-out; the most clearance wins, the earlier on a tie. No clear landing, or no trigger (nothing then proves a
+// spot clear), is none: no_clear_stand. Her waters need no keep-out: a melee crit and a Corrupted Waters tick, the
+// most one update can bring, are under half the fixture's health, which SetFullHealth refills every tick.
+inline constexpr float StandMargin = 4.0f;
+inline constexpr float BottomRadius = 8.0f;  // 106267's
+inline constexpr float SideRadius = 5.0f;    // 106105's
+inline constexpr float PulseRadius = 3.5f;   // 106104's
+inline constexpr float BottomReach = 50.0f;
+inline constexpr uint32_t PulseTicks = 7;
+inline constexpr float PulseStep = 2.0f;
+inline constexpr int StandStepDegrees = 15;
+inline constexpr float StandPastReach = 5.5f;
+inline constexpr float StandRingYards = 2.0f;
+inline constexpr float StandFarYards = 30.0f;
+// WiseMari.cpp's HydrolanceLeft, then HydrolanceRight; a dojo test pins them to the script.
+inline constexpr std::array<Point, 10> SideSpots = {{
+    { 1061.411f, -2570.721f, 174.2403f },
+    { 1058.921f, -2573.487f, 174.2403f },
+    { 1055.910f, -2575.674f, 174.2403f },
+    { 1052.511f, -2577.188f, 174.2403f },
+    { 1048.871f, -2577.961f, 174.2403f },
+    { 1035.333f, -2573.693f, 174.2403f },
+    { 1032.795f, -2570.971f, 174.2403f },
+    { 1030.878f, -2567.781f, 174.2403f },
+    { 1029.667f, -2564.263f, 174.2403f },
+    { 1029.213f, -2560.569f, 174.2403f }
+}};
+struct Zone
+{
+    Point at;
+    float radius = 0.0f;
+};
+struct Volleys
+{
+    Point mari;
+    float reach = 0.0f;          // her combat reach, where each pulse starts
+    std::vector<float> facings;  // each volley's
+    std::vector<Point> sideSpots;
+    std::vector<Point> triggers;  // the Bottom volley's, as the world has them
+};
+std::vector<Zone> HydroZones(Volleys const& v);
+float Clearance(Point at, std::vector<Zone> const& zones);  // flat yards outside the nearest keep-out; infinite for none
+struct StandSpot
+{
+    int offsetDegrees = 0;
+    float distance = 0.0f;
+};
+std::vector<StandSpot> StandCandidates(float mariReach);
+struct Stand
+{
+    int offsetDegrees = 0;
+    float distance = 0.0f;
+    Point at;
+    float clear = 0.0f;
+};
+using Land = std::function<std::optional<Point>(Point flat)>;  // a candidate's landing; none without ground or her sight
+std::optional<Stand> MariStand(Volleys const& v, float facing, Land const& land);
+// Her pull lost: once it was seen, the fixture dead (fixture_died) or standing (mari_wiped); before it, mari_no_pull.
+std::string_view MariLoss(bool pulled, bool fixtureAlive);
 
 // S4: each case plays to its state (two suns killed, six Intensity stacks on Strife, Peril dead), then the wipe; the
 // reset is read up to 30 s, past the 10 s bar. The Scroll's slow case waits until more than its corpse's 310 s after
@@ -112,6 +187,33 @@ uint32_t UltimateMs(uint64_t stack10Ms, std::optional<uint64_t> castMs, uint64_t
 inline constexpr uint32_t UltimateShortMs = std::numeric_limits<uint32_t>::max();
 // (a) trial_not_started, stacks_stalled; (b) bounds_not_seen, no_figment
 std::string_view S7Failure(S7Part part, bool started, bool missing);
+// The trial's melee (stim-fix B). Strife and Peril cannot move, so the fixture is placed inside the core's melee range
+// of the foe, MeleeInside short of its edge: Unit::GetMeleeRange, both standing, is max(the two combat reaches + 4/3,
+// NOMINAL_MELEE_RANGE). GetNearPoint adds the foe's reach to what it is given (with no searcher size): MeleeNear. Both
+// reaches are the world's (#716 review r1 M7): a player's is its scale times 1.5. A placement left out of range, or
+// never reached (Arrival), is made again from the next MeleeAngle round the foe, up to MeleeTries placements, the ruled
+// bound; then strife_out_of_reach, or melee_not_reached when the last was never reached.
+inline constexpr float NominalMeleeRange = 5.0f;
+inline constexpr float MeleeInside = 1.0f;
+inline constexpr uint32_t MeleeTries = 3;
+float MeleeRange(float fixtureReach, float foeReach);
+float MeleeNear(float fixtureReach, float foeReach);
+float MeleeAngle(float foeFacing, uint32_t placement);
+std::string_view MeleeFailure(uint32_t placements, bool reached);
+
+// A placement, Mari's stand or the trial's melee (#716 review r1 M5). A near teleport is accepted at once and done when
+// it is acknowledged, so the fixture has arrived once a later tick finds it within ArriveYards (flat) of where it was
+// sent, by ArriveWaitMs; after that it never came. The core moves the fixture as it sends the teleport, so the bound
+// is really on the acknowledgement; the ArriveYards check is defence (#716 review r2 N1).
+inline constexpr float ArriveYards = 1.0f;
+inline constexpr uint64_t ArriveWaitMs = 5000;
+enum class Arrival : uint8_t
+{
+    Arrived,
+    Waiting,
+    NotReached
+};
+Arrival ArrivalOf(Point target, Point at, uint64_t sentMs, uint64_t nowMs);
 
 // S2: 9 of the courtyard's 17 kills before the restart; Liu is read up to 20 s after the 17th, past the 10 s bar.
 inline constexpr uint32_t CourtyardPrepKills = 9;
@@ -148,7 +250,6 @@ using TottStim::DestinationName;
 using TottStim::ElevatorWatch;
 using TottStim::ElevatorWatchMs;
 using TottStim::MoverName;
-using TottStim::Point;
 using TottStim::Yards;
 // Its party logs in and out as ToT's S6 party does.
 using TottStim::PartyLogout;

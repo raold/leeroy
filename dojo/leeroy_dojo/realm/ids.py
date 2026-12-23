@@ -4,7 +4,8 @@ sqlval does ('' for a quote, \\\\ for a backslash, \\n and \\r). Entries are cre
 gameobject_template's, guids creature's and gameobject's, spells spell_dbc's, and scripts every non-empty script name
 the rows give the core. `by_source` keeps each table's ids apart (a creature and a gameobject may share a guid);
 `load_ids` is their union by kind. A row that does not parse refuses the whole file: G1 must never judge other rows
-than the loaded ones. Errors name files and line numbers only."""
+than the loaded ones. A spell layer writes its other DBC tables positionally, without a column list: read for some
+tables only (`tables`), the others' lines are passed over. Errors name files and line numbers only."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ SCRIPTS = {("creature_template", "ScriptName"), ("instance_template", "script"),
            ("spell_script_names", "ScriptName"), ("areatrigger_scripts", "ScriptName"),
            ("gameobject_template", "ScriptName"), ("item_template", "ScriptName")}
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
+TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 
 
@@ -49,8 +51,8 @@ def _values(text: str) -> list[str | int | float | None] | None:
         at += 2
 
 
-def rows(path: Path):
-    """(table, {column: value}) for every row of one --sql-out file."""
+def rows(path: Path, tables=None):
+    """(table, {column: value}) for every row of one --sql-out file, or of its `tables` only."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as error:
@@ -59,6 +61,8 @@ def rows(path: Path):
     for number, line in enumerate(text.splitlines(), 1):
         if not line.startswith("INSERT"):
             continue
+        if tables is not None and (named := TABLE.match(line)) and named.group(1) not in tables:
+            continue
         m = INSERT.fullmatch(line)
         columns = re.findall(r"`(\w+)`", m.group(2)) if m else []
         values = _values(m.group(3)) if m else None
@@ -66,15 +70,24 @@ def rows(path: Path):
             raise SqlOutError(f"{Path(path).name} line {number}: not one row as install_cata.py --sql-out writes it")
         found += 1
         yield m.group(1), dict(zip(columns, values))
+    if not found and tables is not None:
+        raise SqlOutError(f"{Path(path).name}: no {', '.join(sorted(tables))} rows")
     if not found:
         raise SqlOutError(f"{Path(path).name}: no rows; not an install_cata.py --sql-out file")
 
 
-def _read(paths) -> tuple[dict[tuple[str, str], frozenset[int]], frozenset[str]]:
+def count_rows(path: Path, table: str, where) -> int:
+    """How many of the file's `table` rows hold every column value of `where`; a row without one of them is not one."""
+    missing = object()
+    return sum(all(row.get(column, missing) == value for column, value in where.items())
+               for _, row in rows(path, tables={table}))
+
+
+def _read(paths, tables=None) -> tuple[dict[tuple[str, str], frozenset[int]], frozenset[str]]:
     numbers: dict[tuple[str, str], set[int]] = {source: set() for source in NUMBERS}
     scripts: set[str] = set()
     for path in paths:
-        for index, (table, row) in enumerate(rows(path), 1):
+        for index, (table, row) in enumerate(rows(path, tables), 1):
             for column, value in row.items():
                 if (table, column) in NUMBERS:
                     if not isinstance(value, int) or value <= 0:
@@ -85,9 +98,9 @@ def _read(paths) -> tuple[dict[tuple[str, str], frozenset[int]], frozenset[str]]
     return {source: frozenset(ids) for source, ids in numbers.items()}, frozenset(scripts)
 
 
-def by_source(paths) -> dict[tuple[str, str], frozenset[int]]:
-    """Each (table, column) of NUMBERS with its ids, empty where the files have none."""
-    return _read(paths)[0]
+def by_source(paths, tables=None) -> dict[tuple[str, str], frozenset[int]]:
+    """Each (table, column) of NUMBERS with its ids, empty where the files have none (or `tables` leaves out)."""
+    return _read(paths, tables)[0]
 
 
 def load_ids(paths) -> LoadIds:
