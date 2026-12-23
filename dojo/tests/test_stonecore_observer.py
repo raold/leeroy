@@ -1,0 +1,113 @@
+"""The Stonecore gate's observer (modules/mod-dojo/src/Runtime/DojoStonecoreObserver.cpp), its source pins: the runtime
+is never compiled by CI (only mod-dojo's disabled variant), so what task 9 registers about it is pinned in its source
+here, as test_tjs_observer.py does for the Temple of the Jade Serpent's."""
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
+OBSERVER = RUNTIME / "DojoStonecoreObserver.cpp"
+OBSERVER_H = RUNTIME / "DojoStonecoreObserver.h"
+RAID = RUNTIME / "DojoRaid.cpp"
+# Every hook the observer feeds the run from, by the core's own method name.
+HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnDestroyMap", "OnMapUpdate", "OnBeforeSetBossState",
+         "OnAfterUpdateEncounterState", "CanAreaTrigger", "OnDamage", "DealDamage", "ModifySpellDamageTaken",
+         "ModifyPeriodicDamageAurasTick", "OnUnitEnterEvadeMode", "OnUnitEnterCombat", "OnUnitDeath", "OnSpellPrepare",
+         "OnSpellCast", "OnSpellCastCancel", "OnCreatureAddWorld", "OnCreatureRemoveWorld", "OnGameObjectStateChanged",
+         "OnPlayerRewardKillRewarder", "OnPlayerGiveXP", "OnPlayerJustDied", "OnPlayerResurrect")
+# The run's ids, each pinned against mod-leeroy's Stonecore.h at compile time.
+PINNED = ("L::BOSS_CORBORUS) == S::CorborusEntry", "L::BOSS_SLABHIDE) == S::SlabhideEntry",
+          "L::BOSS_OZRUK) == S::OzrukEntry", "L::BOSS_HIGH_PRIESTESS_AZIL) == S::AzilEntry",
+          "L::NPC_TRASHING_CHARGE) == S::ChargeStalker", "L::NPC_LAVA_FISSURE) == S::LavaFissure",
+          "L::NPC_STALACTITE_TRIGGER) == S::StalactiteTrigger", "L::NPC_DEVOUT_FOLLOWER) == S::DevoutFollower",
+          "L::NPC_SEISMIC_SHARD) == S::SeismicShard", "L::ENCOUNTER_COUNT) == S::BossCount")
+
+
+def observer() -> str:
+    return OBSERVER.read_text(encoding="utf-8") if OBSERVER.exists() else ""
+
+
+def body_of(text: str, name: str) -> str:
+    """The body of the first method named name, by its braces; empty when there is none."""
+    found = re.search(rf"\b{name}\([^{{;]*\)[^{{;]*\{{", text)
+    if not found:
+        return ""
+    depth, start = 0, found.end() - 1
+    for i in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[start:i + 1]
+    return ""
+
+
+class ObserverSourceTest(unittest.TestCase):
+    def assertHas(self, text: str, pattern: str):
+        """A pattern in a source, failing with the pattern rather than the whole file."""
+        self.assertTrue(re.search(pattern, text), f"no match for {pattern}")
+
+    def test_it_is_registered_after_the_tjs_observer(self):
+        raid = RAID.read_text(encoding="utf-8")
+        self.assertIn('#include "DojoStonecoreObserver.h"', raid)
+        self.assertHas(raid, r"AddSC_dojo_tjs\(\);\n\s*AddSC_dojo_stonecore\(\);\n\}")
+        self.assertTrue(OBSERVER_H.exists())
+        self.assertIn("void AddSC_dojo_stonecore();", OBSERVER_H.read_text(encoding="utf-8"))
+
+    def test_it_runs_only_in_the_training_builds_offline_acceptance(self):
+        """As TJS's: the sets run dungeon-clear parties, which only the offline acceptance build carries; any other
+        build gets an empty AddSC."""
+        text = observer()
+        self.assertTrue(text.startswith("// This file is part of leeroy (mod-dojo)"))
+        guard = "#if DOJO_TRAINING_BUILD\n#if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE\n"
+        self.assertIn(guard, text)
+        self.assertEqual(len(re.findall(r"#else\nvoid AddSC_dojo_stonecore\(\) \{ \}\n#endif", text)), 2)
+
+    def test_it_keeps_to_map_725_instances(self):
+        text = observer()
+        self.assertIn("map->GetId() == L::MapId && map->GetInstanceId() != 0", text)
+        self.assertIn("static_assert(L::MapId == 725);", text)
+
+    def test_its_ids_are_mod_leeroys(self):
+        text = observer()
+        for pinned in PINNED:
+            with self.subTest(pinned=pinned):
+                self.assertIn(pinned, text)
+
+    def test_it_feeds_the_run_from_every_designed_hook(self):
+        text = observer()
+        for hook in HOOKS:
+            with self.subTest(hook=hook):
+                self.assertTrue(body_of(text, hook), f"no {hook}")
+
+    def test_it_never_handles_an_area_trigger(self):
+        """The core skips a trigger's own script when an ALE script returns true: the intro's sent step only looks."""
+        body = body_of(observer(), "CanAreaTrigger")
+        self.assertTrue(body)
+        self.assertNotIn("return true", body)
+        self.assertEqual(len(re.findall(r"\breturn\b", body)), 2)
+        self.assertEqual(body.count("return false;"), 2)
+
+    def test_it_samples_every_200_ms(self):
+        body = body_of(observer(), "OnMapUpdate")
+        self.assertIn("t.sinceSample < S::SampleMs", body)
+        self.assertIn("SampleNow(map, *run, t);", body)
+
+    def test_it_reads_the_world_and_writes_none_of_it(self):
+        """Task 9's observer changes nothing: no instance data, flags, XP or state of its own making."""
+        text = observer()
+        for write in ("SetData(", "SetBossState(", "SetUInt32Value(", "SetUnitFlag(", "RemoveUnitFlag(",
+                      "SetGoState(", "GiveXP(", "->Kill(", "CastSpell(", "AddAura("):
+            with self.subTest(write=write):
+                self.assertNotIn(write, text)
+        self.assertEqual(re.findall(r"\bdamage\s*=(?!=)", text), [])
+
+    def test_a_cast_is_cut_off_only_by_a_kick(self):
+        """Force Grip interrupted means the school lock an interrupt sets before it cancels the cast (item 9)."""
+        body = body_of(observer(), "OnSpellCastCancel")
+        self.assertIn("IsSchoolLocked(spellInfo->GetSchoolMask())", body)
+        self.assertIn("spellInfo->Id != GripSpell", body)
+
+
+if __name__ == "__main__":
+    unittest.main()
