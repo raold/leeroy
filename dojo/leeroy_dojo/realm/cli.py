@@ -38,7 +38,7 @@ def add_parser(sub) -> None:
     cmds.add_parser("tott-stim",
                     help="the Throne of the Tides gate's stimuli (S1-S4, S6: G8, G9, G11, C3-S4), mod-leeroy off")
     cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G8, G9, G11, "
-                    "C1-S2, C2-S2, C4-S5, C8-S5, the Scroll's return), mod-leeroy off")
+                    "C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
     from .sets import TABLES
     dungeon_sets = cmds.add_parser("sets", help="a dungeon gate's sets (A, B, S5) as one-run .dc test plans by seed, "
                                    "under the dungeon-gate overlay, judged once every set is done")

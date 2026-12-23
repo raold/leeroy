@@ -33,8 +33,8 @@ RECEIVE_LOOP = replace(TOTT_RECEIVE_LOOP, why="the replay of its in-world calls 
 
 DUNGEON = Dungeon(key="tjs", label="TJS", sessions=(FIRST_BOOT, SECOND_BOOT), session_names=SESSIONS,
                   gates=tjs.STIM_GATES, judge=tjs.stimulus_gates,
-                  scope="S1-S7: G7's S7 clause, G8, G9, G11, C1's and C2's restart clauses, C4 and C8 at S5, and the "
-                        "Scroll's return",
+                  scope="S1-S7: G7's S7 clause, G8, G9, G11, C1's restart and Scroll clauses, C2's restart clause, "
+                        "C4 and C8 at S5",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP,), deadlines=DEADLINES)
 
 

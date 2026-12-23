@@ -1,7 +1,7 @@
 """The Temple of the Jade Serpent gate's judge (jade-serpent-plan.md, "Pre-registered dojo gate"), its stimulus part
 for now: S1-S7's lines (modules/mod-dojo, DojoTjs.h's Format*Stim) judged against G7's S7 clause, G8, G9, G11, C1's
-and C2's restart clauses, C4 and C8 at S5, and the Scroll's return (#696 review r1 C1, its re-review r2 N2). The sets'
-gates (G1-G12 and C1-C8 over set A and B) extend this module; they never rewrite stimulus_gates.
+restart clause and its Scroll clause (#696 review r1 C1, its re-review r2 N2), C2's restart clause, and C4 and C8 at S5.
+The sets' gates (G1-G12 and C1-C8 over set A and B) extend this module; they never rewrite stimulus_gates.
 
 No data is never a pass (R1): a missing, malformed or unpaired line makes its gate "no data". A part that fails makes
 its gate fail whatever another part could not read. Verdicts carry ids and counts only."""
@@ -14,7 +14,7 @@ from .gates import Gate, Malformed
 MAP = 960
 LABEL = "Temple of the Jade Serpent"
 BOSSES = ("mari", "lorewalker", "liu", "sha")  # the instance's encounter numbers 0-3
-# S4's Lorewalker wipes: the three registered cases (G8), then the Scroll's slow return (scroll-back).
+# S4's Lorewalker wipes: the three registered cases (G8), then the Scroll's slow return (C1-S4).
 CASES = ("suns2", "strife6", "peril-dead", "scroll-decay")
 REGISTERED_CASES = CASES[:3]
 # mod-leeroy's TjsPolicy::PlayerAuras and DoneBuffs (LeeroyTjsPolicy.cpp), which test_tjs_judge pins.
@@ -56,7 +56,8 @@ STIM = {"wipe": {"phase3": "flag", "summons_left": "count", "liu_back_ms": "coun
                      "touch_applications": "count", "touch_holders_max": "count"},
         "entrance": {"arrived": "flag", "arrival_dist": "rate", "bots": "count", "bots_ms_max": "count",
                      "exit_dist": "rate", "refused79": "flag"}}
-STIM_GATES = ("G7-S7", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5", "scroll-back")
+# C1-S2 and C1-S4 are clauses of C1, whose verdict is the AND of its clauses (PM, 2026-12-22).
+STIM_GATES = ("G7-S7", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5", "C1-S4")
 
 
 def stim_schema(name: str, fields: dict) -> dict:
@@ -167,11 +168,12 @@ def _g11(stimuli: dict) -> Gate:
 
 
 def _scroll_back(stimuli: dict) -> Gate:
-    """A wipe more than 310 s after the Scroll's death, its gold unlooted, brings it back within 10 s by its spawn id,
-    logged once, and the story starts again; and a registered case shows the object path, logged once."""
+    """C1's Scroll clause (#696 re-review r2 N2): a wipe more than 310 s after the Scroll's death, its gold unlooted,
+    brings it back within 10 s by its spawn id, logged once, and the story starts again; and a registered case shows
+    the object path, logged once."""
     rows, why = _stim(stimuli, "lorewalker-wipe")
     if rows is None:
-        return Gate("scroll-back", "no data", why)
+        return Gate("C1-S4", "no data", why)
     decay = [r for r in rows if r["case"] == "scroll-decay"]
     read = [r for r in decay if r["scroll_dead_s"] > SCROLL_DECAY_S and r["scroll_looted"] == 0]
     if not decay:
@@ -185,7 +187,7 @@ def _scroll_back(stimuli: dict) -> Gate:
     objects = [r for r in rows if r["case"] in REGISTERED_CASES and r["scroll_path"] == "object"]
     obj = _each(objects or None, "no registered case brought the Scroll's object back",
                 lambda r: r["scroll_backs"] == 1, "the object path, once")
-    return g.gate("scroll-back", [spawn, obj], fail_first=True)
+    return g.gate("C1-S4", [spawn, obj], fail_first=True)
 
 
 def _restart(stimuli: dict, name: str, ok, label: str) -> Gate:
