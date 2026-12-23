@@ -1425,3 +1425,103 @@ DOJO_TEST(BrcDeathLineFilesHarmWithoutAnAttackerAsEnv)
                                              "blow=none blow_dmg=6000 overkill=2000 taken5=env/none=6000 heal5=0 "
                                              "alive=3" });
 }
+
+// Round 2 (PM ruling 2026-12-23): the later bosses' counters, diagnostic only. Each counts in its own boss's open pull
+// only and gives that pull's line as it ends, after its fight line.
+DOJO_TEST(BrcRunCountsBeautysHitsInHerPullOnly)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    auto const hers = [&run] {
+        run.LaterSpellHit(Id::MagmaBlast, P1, Role::Dps, P2, 3000);     // the Spit's target's magma on another member
+        run.LaterSpellHit(Id::MagmaBlast, P1, Role::Healer, Bot, 3000);
+        run.LaterSpellHit(Id::MagmaBlast, P1, Role::Tank, P1, 3000);    // on its own target: no splash
+        run.MemberAura(Id::TerrifyingRoar, Role::Tank, 1);
+        run.MemberAura(Id::TerrifyingRoar, Role::Dps, 1);
+        run.LaterSpellHit(Id::BerserkerCharge, K, Role::Dps, P2, 5000);
+        run.LaterSpellHit(Id::BerserkerCharge, K, Role::Healer, Bot, 5000);
+        run.LaterSpellHit(Id::BerserkerCharge, K, Role::Dps, P2, 5000);
+        run.LaterSpellHit(Id::PupBreath, Z1, Role::Tank, P1, 2550);
+        run.LaterSpellHit(Id::PupBreath, Z1, Role::Tank, P1, 2550);
+        run.LaterSpellHit(Id::PupBreath, Z1, Role::Dps, P2, 2550);      // not on the tank
+    };
+    hers();  // no pull open
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    hers();  // Karsh's pull
+    std::vector<std::string> lines = run.Tick(With(Boss::Karsh, Fail), 0, false, 2000);
+    for (std::string const& line : lines)
+        CHECK(line.rfind("dojo_brc_beauty", 0) != 0);
+    run.Tick(With(Boss::Beauty, InProgress), 0, false, 3000);
+    hers();
+    lines = run.Tick(With(Boss::Beauty, Fail), 0, false, 9000);
+    CHECK(lines.size() == 2 && lines[0].rfind("dojo_brc_fight", 0) == 0);
+    CHECK(!lines.empty() && lines.back() == "dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 "
+                                            "roar_fears_t=1 charge_t=0 charge_h=1 charge_d=2 breath_tank_raw=5100");
+    run.Tick(With(Boss::Beauty, InProgress), 0, false, 10000);  // a new pull starts afresh
+    lines = run.Tick(With(Boss::Beauty, Done), 0, false, 11000);
+    CHECK(!lines.empty() && lines.back() == "dojo_brc_beauty instance=77 pull=2 splash_hits=0 roar_fears=0 "
+                                            "roar_fears_t=0 charge_t=0 charge_h=0 charge_d=0 breath_tank_raw=0");
+}
+
+DOJO_TEST(BrcRunCountsObsidiusShadowsInHisPullOnly)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    auto const his = [&run](uint64_t at) {
+        run.ShadowStruck(Role::Dps);
+        run.ShadowStruck(Role::Dps);
+        run.ShadowStruck(Role::Tank);
+        run.MemberAura(Id::CrepuscularVeil, Role::Tank, 3);
+        run.MemberAura(Id::CrepuscularVeil, Role::Tank, 4);
+        run.MemberAura(Id::CrepuscularVeil, Role::Tank, 1);  // a fresh stack after it ran out: the most stands
+        run.MemberAura(Id::CrepuscularVeil, Role::Dps, 2);
+        run.ShadowMelee();
+        run.ShadowMelee();
+        run.ShadowVictims({ Role::Healer, std::nullopt }, at);
+    };
+    his(500);  // no pull open
+    run.Tick(With(Boss::Obsidius, InProgress), 0, false, 1000);
+    run.ShadowVictims({ std::nullopt, std::nullopt }, 1000);  // no victim yet: not the engage's reading
+    his(2000);                                                 // the engage's: the first with a victim
+    run.ShadowVictims({ Role::Dps, Role::Dps }, 3000);
+    run.Cast(Id::Obsidius, Id::Transformation, 10000);
+    run.ShadowVictims({ Role::Tank, Role::Tank }, 15000);      // under 6 s after it
+    run.ShadowVictims({ Role::Dps, std::nullopt }, 16000);     // the first 6 s after it
+    run.ShadowVictims({ Role::Healer, Role::Healer }, 17000);
+    std::vector<std::string> lines = run.Tick(With(Boss::Obsidius, Fail), 0, false, 20000);
+    CHECK(!lines.empty() && lines.back() == "dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=2 "
+                                            "veil_max_t=4 veil_max_h=0 veil_max_d=2 shadow_melee=2 "
+                                            "shadows_engage=h,- shadows_t1=d,- shadows_t2=none");
+    his(21000);  // after it
+    lines = run.Close(30000);
+    for (std::string const& line : lines)
+        CHECK(line.rfind("dojo_brc_obsidius", 0) != 0);
+}
+
+DOJO_TEST(BrcRunCountsKarshsHeatInHisPullOnly)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, 1, {}, 500);  // no pull open
+    run.LaterSpellHit(Id::HeatWave, K, Role::Dps, P2, 900);
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    for (uint32_t stacks = 1; stacks <= 3; ++stacks)  // a reheat, one stack a second
+        run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, stacks, {}, 1000 + stacks * 1000);
+    run.LaterSpellHit(Id::HeatWave, K, Role::Dps, P2, 900);
+    run.LaterSpellHit(Id::HeatWave, K, Role::Healer, Bot, 900);
+    run.LaterSpellHit(Id::HeatWave, K, Role::Tank, P1, 900);  // the tank: counted in hits only
+    for (uint32_t stacks = 4; stacks <= 5; ++stacks)  // the next, after a gap
+        run.AuraApplied(Creature(K, Id::Karsh), Id::SuperheatedArmour, stacks, {}, 10000 + stacks * 1000);
+    run.AuraApplied(Creature(Z1, Id::Zealot), Id::SuperheatedArmour, 9, {}, 15500);  // never his
+    std::vector<std::string> const lines = run.Close(20000);  // his pull still open: lost, with its line
+    bool seen = false;
+    for (std::size_t i = 0; i < lines.size(); ++i)
+        if (lines[i].rfind("dojo_brc_karsh", 0) == 0)
+        {
+            seen = true;
+            CHECK(i > 0 && lines[i - 1].rfind("dojo_brc_fight", 0) == 0);
+            CHECK_EQ(lines[i], std::string("dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 "
+                                           "reheat_stacks=3,5"));
+        }
+    CHECK(seen);
+}
