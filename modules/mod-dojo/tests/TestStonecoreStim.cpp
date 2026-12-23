@@ -7,10 +7,13 @@
 #include "DojoStonecoreStim.h"
 #include "TestHarness.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
 using namespace Dojo::StonecoreStim;
+using Dojo::Stonecore::Boss;
+using Dojo::Stonecore::Intro;
 
 namespace
 {
@@ -150,4 +153,79 @@ DOJO_TEST(StonecoreStimPhase2FailureNamesItsCauseOnly)
     began.furyBegan = true;
     for (Phase2Moment const& other : { dead, disengaged, outOfProgress, began })
         CHECK_EQ(S(Phase2Failure(other)), std::string("azil_no_phase2"));
+}
+
+DOJO_TEST(StonecoreStimKindNamesAreTheRunnersWords)
+{
+    CHECK_EQ(std::string(KindName(Kind::QuickKill)), std::string("quickkill"));
+    CHECK_EQ(std::string(KindName(Kind::Wipe)), std::string("wipe"));
+    CHECK_EQ(std::string(KindName(Kind::AzilWipe)), std::string("azil-wipe"));
+    CHECK_EQ(std::string(KindName(Kind::Softlock)), std::string("softlock"));
+    CHECK_EQ(std::string(KindName(Kind::RestartPrep)), std::string("restart-prep"));
+    CHECK_EQ(std::string(KindName(Kind::Restart)), std::string("restart"));
+    CHECK_EQ(std::string(KindName(Kind::Teleport)), std::string("teleport"));
+}
+
+DOJO_TEST(StonecoreStimParsesEachStartAndItsArgument)
+{
+    Parsed const kill = ParseStart("quickkill sc-quickkill-azil-0123456789ab azil");
+    CHECK(kill.start.has_value() && kill.refusal.empty());
+    CHECK(kill.start && kill.start->kind == Kind::QuickKill && kill.start->boss == Boss::Azil);
+    CHECK_EQ(kill.start ? kill.start->token : std::string(), std::string("sc-quickkill-azil-0123456789ab"));
+
+    Parsed const wipe = ParseStart("  wipe\tsc-wipe-slabhide-0123456789ab   slabhide ");
+    CHECK(wipe.start && wipe.start->kind == Kind::Wipe && wipe.start->boss == Boss::Slabhide);
+    Parsed const prep = ParseStart("restart-prep sc-restart-prep-slabhide-0123456789ab slabhide");
+    CHECK(prep.start && prep.start->kind == Kind::RestartPrep && prep.start->point == Intro::Slabhide);
+    Parsed const restart = ParseStart("restart sc-restart-4242-0123456789ab 4242");
+    CHECK(restart.start && restart.start->kind == Kind::Restart && restart.start->instance == 4242u);
+    std::optional<Start> const azil = ParseStart("azil-wipe sc-azil-wipe-0").start;
+    std::optional<Start> const softlock = ParseStart("softlock sc-softlock-0").start;
+    std::optional<Start> const teleport = ParseStart("teleport sc-teleport-0").start;
+    std::optional<Start> const corborus = ParseStart("wipe sc-wipe-corborus-0 corborus").start;
+    std::optional<Start> const first = ParseStart("restart-prep sc-restart-prep-corborus-0 corborus").start;
+    CHECK(azil && azil->kind == Kind::AzilWipe);
+    CHECK(softlock && softlock->kind == Kind::Softlock);
+    CHECK(teleport && teleport->kind == Kind::Teleport);
+    CHECK(corborus && corborus->boss == Boss::Corborus);
+    CHECK(first && first->point == Intro::Corborus);
+}
+
+DOJO_TEST(StonecoreStimRefusesEachBadStartByName)
+{
+    struct Case
+    {
+        char const* args;
+        char const* refusal;
+    };
+    Case const cases[] = {
+        { "", "unknown_stimulus" },
+        { "dance sc-dance-0", "unknown_stimulus" },
+        { "wipe", "invalid_token" },
+        { "wipe SC-WIPE corborus", "invalid_token" },
+        { "softlock sc-softlock-0 extra", "invalid_arguments" },
+        { "quickkill sc-quickkill-0", "invalid_arguments" },
+        { "restart sc-restart-0", "invalid_arguments" },
+        { "quickkill sc-quickkill-0 millhouse", "unknown_boss" },
+        { "wipe sc-wipe-0 ozruk", "unknown_boss" },
+        { "wipe sc-wipe-0 azil", "unknown_boss" },
+        { "restart-prep sc-restart-prep-0 azil", "unknown_point" },
+        { "restart sc-restart-0 0", "invalid_instance" },
+        { "restart sc-restart-0 abc", "invalid_instance" },
+    };
+    for (Case const& c : cases)
+    {
+        Parsed const parsed = ParseStart(c.args);
+        CHECK_MSG(!parsed.start.has_value(), c.args);
+        CHECK_EQ(parsed.refusal, std::string(c.refusal));
+    }
+}
+
+DOJO_TEST(StonecoreStimDeadlinesByKind)
+{
+    CHECK_EQ(DeadlineMs(Kind::Softlock), SoftlockMs);
+    CHECK_EQ(DeadlineMs(Kind::AzilWipe), AzilWipeMs);
+    for (Kind kind : { Kind::QuickKill, Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::Teleport })
+        CHECK_EQ(DeadlineMs(kind), TrialMs);
+    CHECK(TrialMs < AzilWipeMs && AzilWipeMs < SoftlockMs);
 }

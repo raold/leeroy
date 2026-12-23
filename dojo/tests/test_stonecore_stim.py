@@ -2,6 +2,7 @@
 digest of its span at core 020e207d that fails closed. Comments and spacing change nothing; a dropped or changed guard,
 a missing file or a missing span refuses the run before anything starts."""
 
+import re
 import tempfile
 import unittest
 from dataclasses import replace
@@ -12,6 +13,8 @@ from leeroy_dojo.realm import brc_stim, found_run, stim, stonecore, stonecore_st
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
 
 CREATURE = "src/server/game/Entities/Creature/Creature.cpp"
+STIM_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreStim.h"
+CLEANUP_S = 120  # the runner's margin past a native deadline for its cleanup and the far teleport home, as TJS's
 SCRIPTED_CREATURE = "src/server/game/AI/ScriptedAI/ScriptedCreature.cpp"
 
 # Creature::Update's opening at core 020e207d, verbatim.
@@ -192,6 +195,19 @@ class DungeonRecordTest(unittest.TestCase):
         self.assertTrue(all(s > self.d.deadline_s for s in longer.values()))
         runs = {(name, arg) for session in self.d.sessions for name, arg in session}
         self.assertLessEqual(set(longer), runs)
+
+    def test_each_runner_deadline_outlasts_the_native_s_own_by_its_cleanup(self):
+        text = STIM_H.read_text(encoding="utf-8")
+
+        def native_s(name):
+            found = re.findall(rf"inline constexpr uint32_t {name} = (\d+);", text)
+            self.assertEqual(len(found), 1, name)
+            return int(found[0]) / 1000
+        longer = dict(self.d.deadlines)
+        for runner_s, name in ((self.d.deadline_s, "TrialMs"), (longer[("softlock", None)], "SoftlockMs"),
+                               (longer[("azil-wipe", None)], "AzilWipeMs")):
+            with self.subTest(native=name):
+                self.assertGreaterEqual(runner_s - native_s(name), CLEANUP_S)
 
     def test_run_is_the_shared_runner_on_this_table(self):
         with patch.object(stonecore_stim, "run_dungeon", return_value="report") as shared:

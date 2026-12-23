@@ -8,11 +8,52 @@
 #ifndef MOD_DOJO_STONECORE_STIM_H
 #define MOD_DOJO_STONECORE_STIM_H
 
+#include "DojoStonecore.h"
+
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace Dojo::StonecoreStim
 {
+enum class Kind : uint8_t
+{
+    QuickKill,    // S3: one boss killed within 5 s of its moment
+    Wipe,         // S1 (Corborus) and S2 (Slabhide): the forced wipe, the boss back, then a kill
+    AzilWipe,     // S8: the forced wipe 20 s into Azil's phase 2, her back, then a kill
+    Softlock,     // S7: the fixture in 6070's box before Corborus's intro, then a clear
+    RestartPrep,  // S4's first half: the event played to its point, the fixture logged out inside
+    Restart,      // S4's second half, after the worldserver restarted: back in that instance, read at once
+    Teleport      // S6: the teleporter after Slabhide, the fixture and three playerbots
+};
+char const* KindName(Kind kind);  // quickkill, wipe, azil-wipe, softlock, restart-prep, restart, teleport
+
+struct Start
+{
+    Kind kind = Kind::QuickKill;
+    std::string token;
+    Stonecore::Boss boss = Stonecore::Boss::Corborus;     // quickkill's; wipe's, Corborus or Slabhide
+    Stonecore::Intro point = Stonecore::Intro::Corborus;  // restart-prep's
+    uint32_t instance = 0;  // restart's: the map 725 instance its prep left the fixture in
+};
+
+// `dojo sc start <name> <token> [<boss>|<point>|<instance>]`. A refusal is one of unknown_stimulus, invalid_token,
+// invalid_arguments, unknown_boss, unknown_point, invalid_instance.
+struct Parsed
+{
+    std::optional<Start> start;
+    std::string refusal;
+};
+Parsed ParseStart(std::string_view args);
+
+// Each stimulus's own deadline, start to cleanup, inside the runner's (stonecore_stim.py) by its cleanup and the far
+// teleport home: TrialMs for most, S7's whole clear and S8's phase 2, wipe and respawn longer.
+inline constexpr uint32_t TrialMs = 360000;
+inline constexpr uint32_t SoftlockMs = 600000;
+inline constexpr uint32_t AzilWipeMs = 480000;
+uint32_t DeadlineMs(Kind kind);
+
 // A creature a stimulus loads, or sees respawn, runs its JustRespawned, hence its Reset, at its first Update: in its
 // dungeon map's first full pass after, which MapMgr::Update's step 2 gives every third world tick (a temporary summon
 // skips it, the SUMMON_SKIP pin). Every start on such a creature waits both SettleMs and SettleTicks world ticks from

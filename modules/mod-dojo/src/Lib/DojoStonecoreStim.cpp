@@ -6,6 +6,12 @@
 
 namespace Dojo::StonecoreStim
 {
+char const* KindName(Kind /*kind*/) { return ""; }
+
+Parsed ParseStart(std::string_view /*args*/) { return {}; }
+
+uint32_t DeadlineMs(Kind /*kind*/) { return 0; }
+
 void PhaseClock::Begin(uint64_t nowMs)
 {
     _beganMs = nowMs;
