@@ -1,4 +1,4 @@
-From 31fad0f068d04ff428522049527678f277dcd37c Mon Sep 17 00:00:00 2001
+From 1cab41bf503ba95f7a4ce38694237778f1ab5a5c Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:35:16 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
@@ -44,16 +44,17 @@ triggers a bot never sends. This makes the clear run it end to end.
  .../Data/Events/ThroneOfTheTidesEvents.cpp    | 216 ++++++
  .../Data/FightInPlaceRegistry.cpp             |  19 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
- .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
- .../Overrides/ObjectiveHookRegistry.h         |   5 +
+ .../Overrides/ObjectiveHookRegistry.cpp       |  26 +
+ .../Overrides/ObjectiveHookRegistry.h         |  17 +
  .../Overrides/ThroneOfTheTidesDriver.cpp      | 146 ++++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   2 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
+ t/TestEventRegistry.cpp                       | 119 +++
  t/TestThroneOfTheTides.cpp                    | 152 ++++
  t/TestThroneOfTheTidesEvents.cpp              | 728 ++++++++++++++++++
- 16 files changed, 1549 insertions(+), 7 deletions(-)
+ 17 files changed, 1705 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -644,22 +645,98 @@ index b1cf645..1809cdc 100644
          }();
          return kPatches;
 diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
-index ac872bb..94e8692 100644
+index ac872bb..9a627d9 100644
 --- a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
-@@ -856,6 +856,7 @@ namespace
+@@ -802,6 +802,16 @@ namespace
+         return ObjectiveArriveResult::Running;  // the loot-state latch above confirms it
+     }
+ 
++    // Points at LiveDuplicates() only while Hooks() builds the live table, so an
++    // AddHook on a test's own table records nothing.
++    std::vector<uint32>* g_buildDuplicates = nullptr;
++
++    std::vector<uint32>& LiveDuplicates()
++    {
++        static std::vector<uint32> ids;
++        return ids;
++    }
++
+     // hookId -> behaviour. To give an objective on-arrival behaviour, add a row
+     // here and reference its id from a BossRosterRegistry objective (onArriveHook)
+     // or a Custom event step (DungeonEventRegistry).
+@@ -819,6 +829,7 @@ namespace
+         {
+             using Reg = ObjectiveHookRegistry;
+             Reg::HookTable t;
++            g_buildDuplicates = &LiveDuplicates();
+             Reg::AddHook(t, 1, &EnsureRingStarted);      // BRD Ring of Law — start the arena event
+             Reg::AddHook(t, 2, &FireDefiasCannon);       // Deadmines — fire the cannon, open the door
+             Reg::AddHook(t, 3, &GrantIncendiaryBombs);   // Old Hillsbrad — pack of bombs (unlocks Brazen)
+@@ -856,6 +867,8 @@ namespace
              RegisterBlackrockDepthsHooks(t);
              RegisterBlackrockSpireHooks(t);
              RegisterBlackfathomDeepsHooks(t);
 +            RegisterThroneOfTheTidesHooks(t);
++            g_buildDuplicates = nullptr;
              return t;
          }();
          return kHooks;
+@@ -887,6 +900,8 @@ void ObjectiveHookRegistry::AddHook(HookTable& table, uint32 id, Hook hook)
+         LOG_ERROR("playerbots", "DungeonClear: DUPLICATE objective hook id {} — a second "
+                                 "registration was dropped, keeping the first. Hook ids are "
+                                 "one flat space across all dungeons; pick an unused id.", id);
++        if (g_buildDuplicates)
++            g_buildDuplicates->push_back(id);
+     }
+ }
+ 
+@@ -928,3 +943,14 @@ bool ObjectiveHookRegistry::Has(uint32 hookId)
+     auto it = hooks.find(hookId);
+     return it != hooks.end() && it->second;
+ }
++
++std::size_t ObjectiveHookRegistry::Build()
++{
++    return Hooks().size();
++}
++
++std::vector<uint32> const& ObjectiveHookRegistry::DuplicateIds()
++{
++    Hooks();
++    return LiveDuplicates();
++}
 diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
-index 0978b09..636fe83 100644
+index 0978b09..d843536 100644
 --- a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
-@@ -220,4 +220,9 @@ void RegisterOculusHooks(ObjectiveHookRegistry::HookTable& out);
+@@ -8,6 +8,7 @@
+ 
+ #include <functional>
+ #include <unordered_map>
++#include <vector>
+ 
+ #include "Common.h"
+ 
+@@ -72,6 +73,17 @@ public:
+     // hookId 0 is "no hook" and returns false). Used by the registry-integrity
+     // gtest and callers that want to distinguish "no hook" from "broken hook".
+     static bool Has(uint32 hookId);
++
++    // Builds the live table now and returns how many hooks it holds. The table is a
++    // function-local static, built on first use; dc's script registration calls this
++    // so a duplicate id logs at every boot, not only once a run reaches a hook.
++    static std::size_t Build();
++
++    // The ids a second registration claimed while the live table was built, each
++    // dropped, keeping the first. Has() cannot see one: the id stays registered, to
++    // its first owner. Empty unless two dungeons share an id; the registry-integrity
++    // gtest fails on any.
++    static std::vector<uint32> const& DuplicateIds();
+ };
+ 
+ // Generic hook 40: the RAID MUSTER, at an objective. DcRaidMuster (stage the
+@@ -220,4 +232,9 @@ void RegisterOculusHooks(ObjectiveHookRegistry::HookTable& out);
  // Util/DcChessConductor.h.
  void RegisterKarazhanChessHooks(ObjectiveHookRegistry::HookTable& out);
  
@@ -896,6 +973,153 @@ index 9b49092..94395ec 100644
          Cata,
      };
  
+diff --git a/t/TestEventRegistry.cpp b/t/TestEventRegistry.cpp
+index 3dea468..5f24f05 100644
+--- a/t/TestEventRegistry.cpp
++++ b/t/TestEventRegistry.cpp
+@@ -7,7 +7,10 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <filesystem>
++#include <fstream>
+ #include <iterator>
++#include <sstream>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -1643,8 +1646,67 @@ TEST(DungeonEventIntegrityTest, EveryAuthoredObjectiveHookIdIsRegistered)
+         { 10, "The Underbog — SendGhazanToPlatform" },
+         { 12, "Black Morass — BmDriveWave (BlackMorassDriver.cpp)" },
+         { 13, "Azjol-Nerub — HadronoxHasWebbedTheDoors" },
++        { 14, "Drak'Tharon Keep — HoldNovosCamp" },
++        { 15, "The Violet Hold — DriveVioletHoldStart" },
++        { 16, "The Violet Hold — DriveVioletHoldFirstPrisoner" },
++        { 17, "The Violet Hold — DriveVioletHoldSecondPrisoner" },
++        { 18, "The Violet Hold — DriveVioletHoldCyanigosa" },
++        { 19, "The Violet Hold — VhDriveWave" },
++        { 20, "Blackwing Lair — DriveRazorgoreOrb" },
++        { 21, "Blackwing Lair — DriveSuppressionTransit" },
++        { 22, "Halls of Stone — DriveHallsOfStoneTribunal" },
++        { 23, "Halls of Stone — HosDriveWave" },
++        { 24, "Halls of Lightning — DriveSlagFurnaceTransit" },
++        { 25, "Utgarde Pinnacle — StartSvalaEncounter" },
++        { 26, "Utgarde Pinnacle — EnterSkadiGauntlet" },
++        { 27, "Utgarde Pinnacle — DriveGraufHarpoon" },
++        { 28, "Utgarde Pinnacle — HoldSvalaRitual" },
++        { 29, "Pit of Saron — PosDriveGauntlet" },
++        { 30, "Pit of Saron — PosEnterTyrannusLedge" },
++        { 31, "Halls of Reflection — HorIntroGossip" },
++        { 32, "Halls of Reflection — HorDriveWaves" },
++        { 33, "Halls of Reflection — HorThroneRoom" },
++        { 34, "Halls of Reflection — HorEscapeGo" },
++        { 35, "Halls of Reflection — HorDriveEscape" },
++        { 36, "The Culling of Stratholme — CosDriveWaves" },
++        { 37, "Trial of the Champion — TocDriveArena" },
+         { 38, "The Oculus — OcDriveAscent (OculusDriver.cpp)" },
+         { 39, "The Oculus — OcEregosHold (OculusDriver.cpp)" },
++        { 40, "generic — RaidMusterAtObjective (DC_HOOK_RAID_MUSTER)" },
++        { 42, "Karazhan — KarazhanChessPlay" },
++        { 43, "Karazhan — KarazhanChessSetup" },
++        { 44, "Stratholme — ziggurat 1 cleared" },
++        { 45, "Stratholme — ziggurat 2 cleared" },
++        { 46, "Stratholme — ziggurat 3 cleared" },
++        { 47, "Blackrock Depths — StartRocknotAleRun" },
++        { 48, "Blackrock Depths — GatherShadowforgeTorch" },
++        { 49, "Blackrock Depths — light the south brazier" },
++        { 50, "Blackrock Depths — light the north brazier" },
++        { 51, "Blackrock Depths — TombMuster" },
++        { 52, "Blackrock Depths — WakeHurley" },
++        { 53, "Blackrock Depths — TombResetWatch" },
++        { 54, "Blackrock Depths — BuyRocknotAle" },
++        { 55, "Blackrock Depths — PhalanxAtDoor" },
++        { 56, "Blackrock Spire — OpenDragonspineDoor" },
++        { 57, "Blackrock Spire — HallRunesSweep" },
++        { 58, "Blackrock Spire — MusterInHallOfBinding" },
++        { 59, "Blackrock Spire — EmberseerFreed" },
++        { 60, "Blackrock Spire — MusterInStadium" },
++        { 61, "Blackrock Spire — EnsureStadiumStarted" },
++        { 62, "Blackrock Spire — UseBlackrockAltar" },
++        { 63, "Blackfathom Deeps — DriveForgottenPoolExit" },
++        { 64, "Stratholme — RescueFromTrapAlleyPit" },
++        { 65, "Karazhan — RescueFromLibraryPit" },
++        { 66, "Karazhan — EnsureNightbaneIntro" },
++        { 67, "Trial of the Crusader — TocRaidDrive" },
++        { 68, "Trial of the Crusader — TocRaidDescend" },
++        { 69, "Ulduar — UlduarPassLeviathan" },
++        { 70, "Icecrown Citadel — the gunship pass (DcIcecrownPass::Hook)" },
++        { 71, "Icecrown Citadel — StartValithria (DcValithria::Hook)" },
++        { 72, "Throne of the Tides — BringUlthok" },
++        { 73, "Throne of the Tides — UseDefenseSystem" },
++        { 74, "Throne of the Tides — SendFirstInvaders" },
++        { 75, "Throne of the Tides — SendGauntlet" },
+     };
+ 
+     for (Expected const& e : kHooks)
+@@ -1665,6 +1727,63 @@ TEST(DungeonEventIntegrityTest, EveryAuthoredObjectiveHookIdIsRegistered)
+     // any log a reader still consults.
+     EXPECT_FALSE(ObjectiveHookRegistry::Has(11))
+         << "hook id 11 is RETIRED (old BmPullDrainers) and must stay unused";
++
++    // The table is the whole flat id space, so a new dungeon numbers against it
++    // rather than against a grep: Throne of the Tides took 70 and 71 after "69 is
++    // the highest", missing Icecrown's, written as `Hook = 70` and `Hook = 71`.
++    std::vector<uint32> listed;
++    for (Expected const& e : kHooks)
++        listed.push_back(e.id);
++    std::sort(listed.begin(), listed.end());
++    EXPECT_EQ(std::adjacent_find(listed.begin(), listed.end()), listed.end())
++        << "this table lists an id twice: two dungeons claim it";
++    EXPECT_EQ(ObjectiveHookRegistry::Build(), std::size(kHooks))
++        << "the live table holds a hook this table does not list: add its row, numbered after the highest here";
++
++    // Has() cannot see a collision: the dropped row leaves the id registered, to
++    // its first owner. Build() ran the live builder, the core rows and every
++    // Register<Dungeon>Hooks call into one table, as a boot does, and
++    // DuplicateIds() is each id a second registration claimed in it.
++    std::string dropped;
++    for (uint32 id : ObjectiveHookRegistry::DuplicateIds())
++        dropped += " " + std::to_string(id);
++    EXPECT_EQ(dropped, std::string())
++        << "the live build dropped a second registration of these ids, so the first owner's hook runs in that"
++           " dungeon's step: Throne of the Tides' 70 and 71 ran Icecrown's gunship pass and Valithria's start,"
++           " and the gauntlet's required event stalled when its step timed out";
++}
++
++namespace
++{
++    std::string ModuleSource(char const* relative)
++    {
++        std::filesystem::path const root = std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path();
++        std::ifstream in(root / relative, std::ios::binary);
++        std::ostringstream text;
++        text << in.rdbuf();
++        return text.str();
++    }
++}
++
++// The live table is a function-local static, built on first use, so a duplicate
++// id logged only once a run reached a hook: a boot that ran no clear read clean
++// with Throne of the Tides' 70 and 71 dropped. The module's script registration
++// builds it, once, so every boot logs a duplicate.
++TEST(DungeonEventIntegrityTest, TheHookTableIsBuiltAtTheModulesScriptRegistration)
++{
++    std::string const source = ModuleSource("src/DungeonClearModule.cpp");
++    ASSERT_FALSE(source.empty()) << "src/DungeonClearModule.cpp was not read";
++    std::size_t const begin = source.find("void AddSC_dungeon_clear_module()");
++    ASSERT_NE(begin, std::string::npos);
++    std::size_t const end = source.find("\n}", begin);
++    ASSERT_NE(end, std::string::npos);
++    std::string const body = source.substr(begin, end - begin);
++
++    std::size_t const call = body.find("ObjectiveHookRegistry::Build();");
++    ASSERT_NE(call, std::string::npos) << "AddSC_dungeon_clear_module does not build the hook table";
++    std::size_t const lineStart = body.rfind('\n', call);
++    EXPECT_EQ(body.substr(lineStart + 1, call - lineStart - 1).find("//"), std::string::npos)
++        << "the call is commented out";
+ }
+ 
+ // --- Utgarde Keep (574): the forge masters must be swept ONE AT A TIME -----
 diff --git a/t/TestThroneOfTheTides.cpp b/t/TestThroneOfTheTides.cpp
 new file mode 100644
 index 0000000..1566e02
