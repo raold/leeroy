@@ -245,6 +245,13 @@ struct Map
 #include "BrcHoldsBurst.inc"
 #include "BrcStopsCastForChain.inc"
 
+// The dojo's patch series, which CI applies before these tests, adds a training seam to the chain trigger
+// (BRCPlanHook.h and Noted, which hands back the plan it is given). It is inert here.
+#if __has_include("BRCPlanHook.h")
+#include "BRCPlanHook.h"
+BrcRules::MovePlan Noted(Player* /*bot*/, BrcPlanHook::Kind /*kind*/, BrcRules::MovePlan plan) { return plan; }
+#endif
+
 #define AI_VALUE(type, name) (bot->currentTarget)
 class BrcChainsOfWoeTrigger
 {
