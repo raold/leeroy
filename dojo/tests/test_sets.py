@@ -272,6 +272,7 @@ class SetsTest(unittest.TestCase):
         self.dc = FakeDc(self)
         self.calls = []
         self.live = []  # the live realm's answers, in order; None (empty) once they run out
+        self.ra_calls, self.ra_refused = 0, set()  # RA connects counted; those in ra_refused find the world dead
         self.pool = {c: 3 for c in sets.CLASSES}
         self.clock = Clock()
         self.clock.on_sleep = lambda: self.dc.tick()
@@ -342,6 +343,10 @@ class SetsTest(unittest.TestCase):
         return kept
 
     def ra(self, layout):
+        self.ra_calls += 1
+        if self.ra_calls in self.ra_refused:  # the world died: its RA port refuses the connect
+            self.running = False
+            raise ConnectionRefusedError(10061, "No connection could be made")
         dc = self.dc
 
         class Ctx:
@@ -436,17 +441,24 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(len(self.starts()), 1)
 
     def test_a_world_that_dies_at_the_clear_boots_again_as_brc_and_tott_do(self):
-        """#723 r1 M6: the world down between the running check and the clear holds no force: the session ends, the
-        next boot runs the seed again, and the fault says why no clear came."""
-        self.tjs()
-        self.dc.refuse = {1: 1}
-        self.dc.clear_kills = True
-        report = self.run_sets()
-        self.assertTrue(report["ok"], report)
-        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
-        self.assertEqual(len(self.starts()), 16)
-        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual([(f["seed"], f["force"]) for f in state["faults"]], [(1, "world down")])
+        """#723 r1 M6 and r2 M1: the world down between the running check and the clear holds no force, whether RA
+        drops mid-clear or the connect is refused: the session ends, the next boot runs the seed again, and the fault
+        says why no clear came."""
+        for how in ("RA drops mid-clear", "the connect is refused"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.tjs()
+                self.dc.refuse = {1: 1}
+                if how == "RA drops mid-clear":
+                    self.dc.clear_kills = True
+                else:
+                    self.ra_refused = {2}  # seed 1's plan is the first connect, its clear the second
+                report = self.run_sets()
+                self.assertTrue(report["ok"], report)
+                self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+                self.assertEqual(len(self.starts()), 16)
+                state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual([(f["seed"], f["force"]) for f in state["faults"]], [(1, "world down")])
 
     def test_a_world_that_went_down_before_the_launch_needs_no_clear(self):
         """A new world holds no force: the seed's rerun in it forces again, with no clear sent to either world."""

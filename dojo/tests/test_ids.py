@@ -148,6 +148,40 @@ class LoadIdsTest(unittest.TestCase):
                 with self.assertRaises(ids.SqlOutError):
                     ids.load_ids((self.creatures_sql,), layers=(sql,))
 
+    def test_a_quote_never_hides_an_update(self):
+        """#723 r2 M2: a quote inside a backticked identifier opens no string, and a line left with a quote open (a
+        literal over two lines) refuses the file with its line number, in a slug file or a layer."""
+        for name, bad in (
+                ("a quote in an identifier", "DELETE FROM `it's` WHERE `x` = 1; UPDATE `instance_template` SET "
+                                             "`script` = 'evil' WHERE `map` = 960;"),
+                ("a literal over two lines", "INSERT INTO `creature_text` VALUES (1, 'two\nlines'); UPDATE "
+                                             "`instance_template` SET `script` = 'evil' WHERE `map` = 960;"),
+                ("a double-quoted literal over two lines", "INSERT INTO `creature_text` VALUES (1, \"two\nlines\");"),
+                ("a quote left open", "DELETE FROM `creature_text` WHERE `Text` = 'x;")):
+            with self.subTest(shape=name):
+                sql = self.dir / "quoted.sql"
+                sql.write_text(MAP_SQL.replace("COMMIT;", bad + "\nCOMMIT;"), encoding="utf-8", newline="\n")
+                with self.assertRaises(ids.SqlOutError) as caught:
+                    ids.load_ids((self.creatures_sql,), layers=(sql,))
+                self.assertIn(f"{sql.name} line 6", str(caught.exception))
+
+    def test_the_reader_is_stricter_than_the_installer_needs(self):
+        """#723 r2 notes: an UPDATE that does not end at its `;` (a trailing `--` comment) refuses the file, and so does
+        a non-canonical UPDATE of a script table that sets no script; comment lines, apostrophes in them included,
+        are passed over."""
+        for bad in ("UPDATE `spell_dbc` SET `Effect_1` = 3 WHERE `ID` = 1; -- tuned",
+                    "UPDATE `creature_template` SET `faction`=14 WHERE `entry` = 1;"):
+            with self.subTest(bad=bad):
+                sql = self.dir / "strict.sql"
+                sql.write_text(MAP_SQL.replace("COMMIT;", bad + "\nCOMMIT;"), encoding="utf-8", newline="\n")
+                with self.assertRaises(ids.SqlOutError) as caught:
+                    ids.load_ids((sql,))
+                self.assertIn(f"{sql.name} line 6", str(caught.exception))
+        sql = self.dir / "comments.sql"
+        sql.write_text(MAP_SQL.replace("COMMIT;", "-- don't update the script here\n# nor 'there\nCOMMIT;"),
+                       encoding="utf-8", newline="\n")
+        self.assertEqual(ids.load_ids((sql,)), ids.load_ids((self.map_sql,)))
+
     def test_an_update_of_other_columns_or_tables_is_passed_over(self):
         """D8 is narrow: a single unqualified UPDATE that names no script table or column (a spell's points, a map's
         parent, in any shape) gives nothing and refuses nothing; nor does the word in a quoted value or a comment
@@ -156,6 +190,7 @@ class LoadIdsTest(unittest.TestCase):
         sql.write_text(MAP_SQL.replace("COMMIT;", "UPDATE `spell_dbc` SET `EffectBasePoints_1` = 9 WHERE `ID` = 1;\n"
                                        "UPDATE `map_dbc` SET `ParentMap` = CONCAT(8, 70) WHERE `ID` = 960;\n"
                                        "update spell_dbc set Effect_1 = 3 where ID = 2;\n"
+                                       "DELETE FROM `it's` WHERE `x` = 1;\n"
                                        "-- update the instance_template script by hand\n"
                                        "INSERT INTO `areatrigger_teleport` (`ID`, `Name`, `target_map`) VALUES (6015, "
                                        "'update instance_template set script; done', 645);\n"
