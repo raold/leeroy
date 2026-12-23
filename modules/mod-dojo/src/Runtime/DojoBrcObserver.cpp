@@ -458,6 +458,10 @@ Plan PlanOf(BrcRules::MovePlan plan)
             return Plan::Stay;
         case BrcRules::MovePlan::Go:
             return Plan::Go;
+        case BrcRules::MovePlan::NoPath:
+            return Plan::NoPath;
+        case BrcRules::MovePlan::Unsearched:
+            return Plan::Unsearched;
         default:
             return Plan::Stuck;
     }
