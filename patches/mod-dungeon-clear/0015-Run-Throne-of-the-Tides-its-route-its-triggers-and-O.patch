@@ -1,4 +1,4 @@
-From 4558a206ae9d15a9123691ae567ccb6f86d1c11e Mon Sep 17 00:00:00 2001
+From 5c0fe0fafea2cad7346ff955416b72ed970e5668 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:35:16 -0500
 Subject: [PATCH 15/15] Run Throne of the Tides: its route, its triggers and
@@ -36,20 +36,20 @@ triggers a bot never sends. This makes the clear run it end to end.
  mod-dungeon-clear.cmake                       |   2 +
  .../Data/DcNeverTargetRegistry.cpp            |  23 +
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/DungeonEventTables.h          | 226 ++++++++
- .../Data/Events/ThroneOfTheTidesEvents.cpp    | 214 ++++++++
+ .../Data/Events/DungeonEventTables.h          | 226 ++++++
+ .../Data/Events/ThroneOfTheTidesEvents.cpp    | 214 ++++++
  .../Data/FightInPlaceRegistry.cpp             |  19 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
  .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
  .../Overrides/ObjectiveHookRegistry.h         |   5 +
- .../Overrides/ThroneOfTheTidesDriver.cpp      | 146 +++++
+ .../Overrides/ThroneOfTheTidesDriver.cpp      | 146 ++++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   2 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +-
  src/TestRun/DcTestGearTiers.cpp               |   9 +-
  src/TestRun/DcTestGearTiers.h                 |   4 +-
- t/TestThroneOfTheTides.cpp                    | 152 ++++++
- t/TestThroneOfTheTidesEvents.cpp              | 513 ++++++++++++++++++
- 16 files changed, 1315 insertions(+), 7 deletions(-)
+ t/TestThroneOfTheTides.cpp                    | 152 ++++
+ t/TestThroneOfTheTidesEvents.cpp              | 693 ++++++++++++++++++
+ 16 files changed, 1495 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp
  create mode 100644 t/TestThroneOfTheTides.cpp
@@ -1033,10 +1033,10 @@ index 0000000..1566e02
 +}
 diff --git a/t/TestThroneOfTheTidesEvents.cpp b/t/TestThroneOfTheTidesEvents.cpp
 new file mode 100644
-index 0000000..b7ec699
+index 0000000..d30dd7a
 --- /dev/null
 +++ b/t/TestThroneOfTheTidesEvents.cpp
-@@ -0,0 +1,513 @@
+@@ -0,0 +1,693 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1062,6 +1062,7 @@ index 0000000..b7ec699
 +#include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
 +#include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
 +#include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
 +
 +// Throne of the Tides (643). The derivation finds two of its four bosses, Naz'jar (bit 0) and Ghur'sha (bit 2): Ulthok
 +// and Ozumat have no spawn row, as the script summons both. Four of its steps are area triggers, which a bot never
@@ -1120,19 +1121,96 @@ index 0000000..b7ec699
 +        return std::sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by) + (az - bz) * (az - bz));
 +    }
 +
-+    // A forged area trigger counts only from inside its volume, and the step that walks the bot there is done
-+    // anywhere within its radius.
-+    void ExpectWalksIntoSphere(DungeonEvent const& ev, float x, float y, float z, float radius)
++    // A forged area trigger counts only from inside its volume. The hook that sends it is its event's first step, so
++    // it runs once the tank has arrived at the objective's anchor, anywhere within its arriveRadius, which lies inside
++    // the volume. Nothing walks the tank further in: a walk first keeps a persistent event active at any distance
++    // (DungeonEventExecutor::IsPersistentAnchoredEventActive, a leading MoveTo), and the event-hold path then keeps
++    // the tank wherever a fight leaves it while the walk runs out its step timeout
++    // (AFightThatCarriesTheTankOffATriggerDoesNotStallItsEvent).
++    void ExpectSentFromTheArrival(DungeonBossInfo const& anchor, DungeonEvent const& ev, float x, float y, float z,
++                                  float radius)
 +    {
-+        auto const walk = StepOf(ev, EventStepKind::MoveTo);
-+        ASSERT_NE(walk, ev.steps.end()) << ev.name << ": nothing walks the bot to the trigger";
-+        EXPECT_GT(walk->radius, 0.0f) << ev.name;
-+        EXPECT_LT(Dist3d(walk->x, walk->y, walk->z, x, y, z) + walk->radius, radius) << ev.name;
++        ASSERT_FALSE(ev.steps.empty()) << ev.name;
++        EXPECT_EQ(ev.steps.front().kind, EventStepKind::Custom) << ev.name << ": the trigger is not sent first";
++        EXPECT_TRUE(ObjectiveHookRegistry::Has(ev.steps.front().hookId)) << ev.name;
++        EXPECT_EQ(StepOf(ev, EventStepKind::MoveTo), ev.steps.end()) << ev.name << ": a walk to the trigger";
++        EXPECT_GT(anchor.arriveRadius, 0.0f) << ev.name;
++        EXPECT_LT(Dist3d(anchor.x, anchor.y, anchor.z, x, y, z) + anchor.arriveRadius, radius) << ev.name;
++    }
 +
-+        auto const forge = StepOf(ev, EventStepKind::Custom);
-+        ASSERT_NE(forge, ev.steps.end()) << ev.name << ": nothing sends the trigger";
-+        EXPECT_GT(forge, walk) << ev.name << ": the trigger is sent before the bot is inside it";
-+        EXPECT_TRUE(ObjectiveHookRegistry::Has(forge->hookId)) << ev.name;
++    // One ToT event's world as a fight leaves it: where the tank stands, the instance's progress, the adds alive.
++    struct TottAdd
++    {
++        std::uint32_t entry;
++        float x, y, z;
++    };
++
++    struct TottWorld
++    {
++        float x, y, z;
++        std::uint32_t progress;
++        std::vector<TottAdd> alive;
++    };
++
++    // Where the gauntlet's six land from the windows, the spiritmenders first (mod-leeroy's
++    // LadyNazjarInvaderJumpPositions): 12 to 81 yd from 5834's centre.
++    std::vector<TottAdd> GauntletSix()
++    {
++        return { { 41139, -101.747f, 798.698f, 796.926f }, { 41139, -68.9392f, 798.405f, 796.894f },
++                 { 41139, -68.0035f, 805.835f, 796.846f }, { 40584, -136.613f, 799.226f, 796.844f },
++                 { 40584, -135.474f, 806.198f, 796.912f }, { 40584, -101.955f, 806.373f, 796.964f } };
++    }
++
++    // A step's verdict on `w`, read as the code reads it (TheStepsReadTheWorldAsTheFightTestMirrors pins those
++    // reads): a MoveTo is done within its radius of its point, a trigger hook once the progress reaches its own, a
++    // KillCreature gate once no add of its entry is alive within its radius of the bot.
++    StepResult Verdict(EventStep const& step, TottWorld const& w)
++    {
++        switch (step.kind)
++        {
++            case EventStepKind::MoveTo:
++                EXPECT_LT(step.bossStateId, 0) << "a garrison MoveTo is not modelled";
++                return Dist3d(w.x, w.y, w.z, step.x, step.y, step.z) > step.radius ? StepResult::Running
++                                                                                  : StepResult::Done;
++            case EventStepKind::Custom:
++            {
++                std::uint32_t want = 0;
++                if (step.hookId == DcThroneOfTheTides::HOOK_TOTT_FIRST_INVADERS)
++                    want = DcThroneOfTheTides::PROGRESS_FIRST_INVADERS;
++                else if (step.hookId == DcThroneOfTheTides::HOOK_TOTT_GAUNTLET)
++                    want = DcThroneOfTheTides::PROGRESS_GAUNTLET;
++                EXPECT_NE(want, 0u) << "hook " << step.hookId << " is not a trigger hook";
++                return w.progress >= want ? StepResult::Done : StepResult::Running;
++            }
++            case EventStepKind::KillCreature:
++                for (TottAdd const& add : w.alive)
++                    if (add.entry == step.creatureEntry && Dist3d(w.x, w.y, w.z, add.x, add.y, add.z) <= step.radius)
++                        return StepResult::Running;
++                return StepResult::Done;
++            default:
++                ADD_FAILURE() << "step kind " << static_cast<int>(step.kind) << " is not modelled";
++                return StepResult::Blocked;
++        }
++    }
++
++    // Drives a persistent event between fights, one tick a second from `fromMs` for `forMs`, through the real
++    // DungeonEventExecutor::Advance and the default 30 s step timeout, and returns the first outcome that is not
++    // Running. A fight outlasts Drive's stale gap, so the step's clock starts again after it, at its step.
++    EventDriveOutcome DriveAfterTheFight(DungeonEvent const& ev, DungeonEventProgress& prog, TottWorld const& w,
++                                         std::uint32_t fromMs, std::uint32_t forMs)
++    {
++        prog.stepStartMs = fromMs;
++        prog.progressMs = fromMs;
++        for (std::uint32_t now = fromMs; now <= fromMs + forMs; now += 1000)
++        {
++            if (prog.stepIndex >= ev.steps.size())
++                return EventDriveOutcome::Completed;
++            EventDriveOutcome const outcome =
++                DungeonEventExecutor::Advance(ev, prog, Verdict(ev.steps[prog.stepIndex], w), now, 30000);
++            if (outcome != EventDriveOutcome::Running)
++                return outcome;
++        }
++        return EventDriveOutcome::Running;
 +    }
 +
 +    // The elevator's two ends, where the client patch's teleports put a player: on the floor of the dungeon's
@@ -1287,12 +1365,12 @@ index 0000000..b7ec699
 +
 +    DungeonEvent const* invaders = EventOf(route[0]);
 +    ASSERT_NE(invaders, nullptr);
-+    ExpectWalksIntoSphere(*invaders, -463.24f, 804.91f, 250.28f, 20.0f);  // 5806
++    ExpectSentFromTheArrival(route[0], *invaders, -463.24f, 804.91f, 250.28f, 20.0f);  // 5806
 +    EXPECT_FALSE(invaders->required) << "the first invaders are worth the experience, not the run";
 +
 +    DungeonEvent const* gauntlet = EventOf(route[2]);
 +    ASSERT_NE(gauntlet, nullptr);
-+    ExpectWalksIntoSphere(*gauntlet, -148.64f, 802.24f, 796.47f, 20.0f);  // 5834
++    ExpectSentFromTheArrival(route[2], *gauntlet, -148.64f, 802.24f, 796.47f, 20.0f);  // 5834
 +
 +    // The defense system spawns active, which a UseGameObject step reads as already used, so it would never click:
 +    // its own hook uses it until the instance's progress reads 3.
@@ -1379,7 +1457,9 @@ index 0000000..b7ec699
 +    ExpectRides(*down, TOP_X, TOP_Y, TOP_Z, BOTTOM_X, BOTTOM_Y, BOTTOM_Z);
 +}
 +
-+// Naz'jar swims off once her six invaders are dead; they land 12 to 81 yd from the trigger's centre.
++// Naz'jar swims off once her six invaders are dead; they land 12 to 81 yd from the trigger's centre. Each gate looks
++// for its adds around the bot, and the event begins anywhere on the anchor's arrival ring, so its reach covers the
++// farthest landing from the far side of that ring.
 +TEST(ThroneOfTheTidesEvents, TheGauntletEndsWithItsSix)
 +{
 +    std::vector<DungeonBossInfo> const route = Route();
@@ -1387,8 +1467,6 @@ index 0000000..b7ec699
 +    DungeonEvent const* gauntlet = EventOf(route[2]);
 +    ASSERT_NE(gauntlet, nullptr);
 +    EXPECT_TRUE(gauntlet->persistent) << "the gauntlet spans combat gaps";
-+    auto const walk = StepOf(*gauntlet, EventStepKind::MoveTo);
-+    ASSERT_NE(walk, gauntlet->steps.end());
 +    float const farthest = Dist3d(-148.64f, 802.24f, 796.47f, -68.0035f, 805.835f, 796.846f);
 +    for (std::uint32_t entry : { 41139u, 40584u })  // Naz'jar Spiritmender, Naz'jar Invader
 +    {
@@ -1396,7 +1474,7 @@ index 0000000..b7ec699
 +        ASSERT_NE(kill, gauntlet->steps.end()) << entry;
 +        EXPECT_TRUE(kill->engage) << entry;
 +        EXPECT_GT(kill, StepOf(*gauntlet, EventStepKind::Custom)) << entry << ": killed before they are summoned";
-+        EXPECT_GE(kill->radius, farthest + walk->radius) << entry;
++        EXPECT_GE(kill->radius, farthest + route[2].arriveRadius) << entry;
 +    }
 +}
 +
@@ -1549,6 +1627,108 @@ index 0000000..b7ec699
 +                "the manual-selection loop");
 +    EXPECT_EQ(Count(selected, "skipped.count"), 0u) << "the manual-selection loop now reads the user's skips";
 +    EXPECT_EQ(Count(selected, "invalid = true;"), 4u) << "the manual-selection loop has a new rung";
++}
++
++// Dojo sets 2026-12-22, seeds A1 and A2: the relay took 5834 for a follower at the top landing as the party came off
++// the elevator, and the gauntlet's six were on the party a second after the event began. That fight, and a murloc pack
++// after it, carried the tank 115 to 123 yd east (to -25.1, 808.5, 805.4 in A1). With a walk to the trigger's centre
++// first, the event stayed active out there, the event-hold path held the tank where the fight left it, the walk ran
++// out its 30 s, and a required event stalled: "I can't progress the event at Naz'jar's gauntlet on my own". The first
++// invaders have the same shape, and there a failed walk skipped the event. With the trigger's hook first, it is done
++// on the progress the trigger left, and the gates behind it find no add near the tank.
++TEST(ThroneOfTheTidesEvents, AFightThatCarriesTheTankOffATriggerDoesNotStallItsEvent)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), 10u);
++
++    struct Case
++    {
++        std::size_t anchor;
++        std::uint32_t progress;        // what the trigger left
++        float startX, startY, startZ;  // where the tank begins the event, on the arrival ring
++        float leftX, leftY, leftZ;     // where the fight leaves it
++        std::vector<TottAdd> adds;         // alive as the event begins; the fight kills them
++    };
++    Case const cases[] = {
++        { 0, DcThroneOfTheTides::PROGRESS_FIRST_INVADERS, -453.5f, 805.0f, 250.3f, -405.0f, 805.0f, 250.3f, {} },
++        { 2, DcThroneOfTheTides::PROGRESS_GAUNTLET, -158.5f, 802.0f, 796.8f, -25.1f, 808.5f, 805.4f, GauntletSix() },
++    };
++    for (Case const& c : cases)
++    {
++        DungeonBossInfo const& anchor = route[c.anchor];
++        DungeonEvent const* ev = EventOf(anchor);
++        ASSERT_NE(ev, nullptr) << c.anchor;
++        ASSERT_FALSE(ev->steps.empty()) << ev->name;
++        ASSERT_TRUE(ev->persistent) << ev->name << ": DriveAfterTheFight keeps the step across the fight";
++        ASSERT_LE(Dist3d(c.startX, c.startY, c.startZ, anchor.x, anchor.y, anchor.z), anchor.arriveRadius) << ev->name;
++        EXPECT_GT(Dist3d(c.leftX, c.leftY, c.leftZ, anchor.x, anchor.y, anchor.z), 20.0f + anchor.arriveRadius)
++            << ev->name << ": the fight does not carry the tank off the trigger";
++
++        DungeonEventProgress prog;
++        prog.BeginEvent(ev->id, 1000);
++        TottWorld const arrived{ c.startX, c.startY, c.startZ, c.progress, c.adds };
++        EXPECT_NE(DungeonEventExecutor::Advance(*ev, prog, Verdict(ev->steps[prog.stepIndex], arrived), 1000, 30000),
++                  EventDriveOutcome::Stalled)
++            << ev->name;
++
++        TottWorld const left{ c.leftX, c.leftY, c.leftZ, c.progress, {} };
++        EXPECT_EQ(DriveAfterTheFight(*ev, prog, left, 131000, 10u * 60u * 1000u), EventDriveOutcome::Completed)
++            << ev->name;
++    }
++}
++
++// The fight test reads each step as the code does, and these are the reads it mirrors. RunStep: a MoveTo walks until
++// the bot is within the step's radius of its point; a KillCreature gate holds while an add of its entry is alive
++// within the step's radius of the bot. Drive: a fight longer than the stale gap starts the step's clock again, and
++// only an event that is not persistent goes back to its first step. The trigger hooks (SendUntil): done once the
++// instance's progress reaches theirs. And the gate's leader engages: between fights DcObjectiveArriveAction attacks
++// the nearest living, reachable creature of the active engage step's entry within the step's radius before it drives
++// the gate, so a gauntlet add standing at its landing is fought, not waited on until the gate's timeout.
++TEST(ThroneOfTheTidesEvents, TheStepsReadTheWorldAsTheFightTestMirrors)
++{
++    std::string const executor = Code(Source("src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp"));
++    ASSERT_FALSE(executor.empty()) << "DungeonEventExecutor.cpp not found from " << DC_FIXTURE_DIR;
++    std::string const moveTo = Between(executor, "case EventStepKind::MoveTo:", "case EventStepKind::Jump:");
++    ASSERT_FALSE(moveTo.empty()) << "RunStep's MoveTo is gone";
++    ExpectRungs(moveTo, { "bot->GetExactDist(step.x, step.y, step.z) > radius", "HopTo(bot, step.x, step.y, step.z);" },
++                "RunStep's MoveTo");
++    std::string const kill = Between(executor, "case EventStepKind::KillCreature:", "case EventStepKind::ClearRadius:");
++    ASSERT_FALSE(kill.empty()) << "RunStep's KillCreature is gone";
++    ExpectRungs(kill, { "step.radius > 0.0f ? step.radius : DC_EVENT_CREATURE_SCAN",
++                        "FindNearestCreature(step.creatureEntry, search,",
++                        "return c ? StepResult::Running : StepResult::Done;" },
++                "RunStep's KillCreature");
++    std::string const drive =
++        Between(executor, "EventDriveOutcome DungeonEventExecutor::Drive(", "EventStep const& active");
++    ASSERT_FALSE(drive.empty()) << "Drive is gone";
++    ExpectRungs(drive, { "> EventStaleGapMs()", "prog.stepStartMs = now;", "prog.progressMs = now;",
++                         "if (!ev.persistent)" },
++                "Drive's re-base");
++
++    std::string const driver = Code(Source("src/Ai/Dungeon/DungeonClear/Overrides/ThroneOfTheTidesDriver.cpp"));
++    ASSERT_FALSE(driver.empty()) << "ThroneOfTheTidesDriver.cpp not found";
++    std::string const sendUntil =
++        Between(driver, "ObjectiveArriveResult SendUntil(", "ObjectiveArriveResult SendFirstInvaders(");
++    ASSERT_FALSE(sendUntil.empty()) << "the trigger hooks' SendUntil is gone";
++    ExpectRungs(sendUntil, { "inst->GetData(DATA_EVENT_PROGRESS) >= progress", "return ObjectiveArriveResult::Done;" },
++                "SendUntil");
++
++    std::string const actions = Code(Source("src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp"));
++    ASSERT_FALSE(actions.empty()) << "DcEngageActions.cpp not found";
++    std::string const arrive =
++        Between(actions, "bool DcObjectiveArriveAction::Execute(", "bool DcObjectiveEngageCombatAction::Execute(");
++    ASSERT_FALSE(arrive.empty()) << "DcObjectiveArriveAction is gone";
++    std::string const engage =
++        Between(arrive, "step.kind == EventStepKind::KillCreature && step.engage && step.creatureEntry",
++                "else if (step.kind == EventStepKind::ClearRadius)");
++    ASSERT_FALSE(engage.empty()) << "the objective action no longer engages an engage step's creature";
++    ExpectRungs(engage, { "step.radius > 0.0f ? step.radius : 250.0f",
++                          "bot->FindNearestCreature(step.creatureEntry, search,", "return EngageDirect(target);" },
++                "the engage branch");
++    std::size_t const drives = arrive.find("DungeonEventExecutor::Drive(");
++    ASSERT_NE(drives, std::string::npos) << "DcObjectiveArriveAction no longer drives its event";
++    EXPECT_LT(arrive.find("step.kind == EventStepKind::KillCreature && step.engage"), drives)
++        << "the gate is driven before its creature is engaged";
 +}
 -- 
 2.56.0.windows.2
