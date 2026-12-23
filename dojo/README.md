@@ -1758,9 +1758,13 @@ and judge stay byte-identical (`test_tott_diag.py` pins their files). It runs th
 (`tott_diag.DUNGEON`: one boot, one case) with their refusals, under its own rules overlay `tott-r8-trace`:
 dungeon-gate's keys plus the playerbots engine trace, `Logger.playerbots = "5,Playerbots"` (every action each bot
 tries each tick, at debug, to Playerbots.log only) and `Playerbots.LogInGroupOnly = 0`. `realm/trace.py` holds the
-one refusal the stimuli's shared runner, the sets (`tott.sh`, the BRC and TJS chains) and the foundation's stimuli
-share: none starts with that overlay named or either key set, so a capture's configuration never reaches a gate's
-measurements. After a capture, name `dungeon-gate` again and `provision --configs-only` before the next gate run.
+one refusal, and `world.start` applies it after preflight for every runner that boots a world: none boots with that
+overlay named or either key set unless its caller opts in (`trace_ok`), and only the capture's runner does. The
+stimuli's shared runner, the sets (`tott.sh`, the BRC and TJS chains) and the foundation's stimuli also refuse it
+early, before they touch the world. The check fails closed: a missing `worldserver.conf` or `modules/playerbots.conf`,
+a logger level it cannot read, or a `LogInGroupOnly` that is not one of the core's true spellings (`1`, `y`, `on`,
+`yes`, `true`, any case) is refused. So a capture's configuration never reaches a gate's measurements. After a
+capture, name `dungeon-gate` again and `provision --configs-only` before the next gate run.
 
 The native `dojo tottdiag start ghursha <token>` puts four level-80 playerbots from RNDBOTDOJO (a prot paladin, a holy
 priest, a fire mage, a combat rogue) under the human fixture, S6's way, in a fresh normal instance. The fixture is a
@@ -1768,20 +1772,38 @@ GM for the fight (SetGameMaster's flag on its player session: never an Enslave p
 visibility or security change) and stands beside the party. The bots pull Erunak (forced on the tank after 3 s),
 S3's blow with the tank as attacker lets Ghur'sha go, and from then on:
 
+- each tick, first, the end of a hold is read: on the first tick the capture sees the member free (Ghur'sha freed it
+  in the map update that just ran), before the hold heals anyone, it writes one `dojo_tott_r8_release` line (the
+  hold's length by the capture's own per-tick clock, the member's health then, and who last took it from above half
+  to half or less, with that one's role) and one `dojo_tott_r8_damage` line per source of damage on it during the
+  hold (a pet's or totem's hit counts as its owner's). A hold still open at the end is written with `cut=1`. The
+  damage comes from a unit hook that is inert unless the capture is watching a member of its own party, in its own
+  instance, under 76207;
 - the hold keeps every living member not under Enslave whole each tick by setting its health (no spell, heal, threat
   or combat event); the member under Enslave is never touched, so the bots' damage on it is the reading;
 - every 200 ms the sampler writes one `dojo_tott_r8_party` line and one `dojo_tott_r8` line per bot (its current
   target, its victim, R8's `TottForcedTarget`, `TottEngaged` on Ghur'sha, whether the enslaved member is a valid
-  enemy for it) through the playerbots logger, in order with the engine's trace; a `dojo_tott_r8_roster` line maps
-  each bot's guid to its role. Ids, roles and codes only.
+  enemy for it, and R8's own reasons to refuse it: within 60 yd, in line of sight, selectable) through the playerbots
+  logger, in order with the engine's trace; a `dojo_tott_r8_roster` line maps each bot's guid to its role. Ids, roles
+  and codes only. The sampler only reads.
 
 It ends at Ghur'sha's death or reset, three closed Enslave windows (about 10, 40 and 70 s after his release) or 120 s,
-then cleans up as S6 does. `tott_diag.readings` reads the retained Playerbots.log by the readings registered before
-the run, per window: `H1` (every free non-healer alternates `tott attack forced target` and `drop target` at least
-three times and the enslaved member stays above 50%), `R8 works`, `inconclusive: level` (R8 holds its target but the
-damage does not reach 50%), `H2`/`H3`/`H4` (R8 never fires: no trigger, never a valid enemy, never engaged),
-`inconclusive: party` (fewer than two free non-healers) or `unexplained`; overall, the reading every decisive window
-agrees on, `mixed`, or `inconclusive` (one re-run). Reports and `readings.json` go under
+then cleans up as S6 does, removing 76213 beside 76207. The fixture stops being a GM once home on map 0, and a
+fixture still a GM when it logs in again fails the run (`fixture_gm_left`). `tott_diag.readings` reads the retained
+Playerbots.log and Server.log by the readings re-registered after review r1, before any run. Each window's release
+line is checked against mod-leeroy's own `tott_enslave_end` in order (the same member, within 1 s), or the run reads
+`error: cross-check`. A window is full when his clock reached 20 s, and it broke when it ended early with the member
+alive at 50% or less. Per window: `error: no release`, `inconclusive: cut` (cut by the capture's end, or ended early
+without a break: left out of the overall reading), `inconclusive: party` (fewer than two free non-healers), `H1` (a
+full window in which every free non-healer alternates `tott attack forced target` and `drop target` at least three
+times), `R8 works` (a break after R8's attack, by a tank's or a damage dealer's hit), `inconclusive: healer` or
+`inconclusive: other damage` (a break by the priest's hit, or by anyone else's), `inconclusive: level` (R8 holds its
+target but the window runs full), `H4`/`H3`/`H2` (R8 never attacks: never engaged, never a valid enemy, or forced but
+never triggered), `R8 refuses the target` (forced stays 0 in every engaged and hostile sample, with the sampled
+reasons counted) or `unexplained`. Each window also keeps R8's failed results, the multipliers that made its attack
+useless, the healer's samples on the enslaved member and the damage by source. Overall: the first error, else the
+reading every decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Playerbots.log, no samples
+or a malformed line is an error and fails the run, never a reading. Reports and `readings.json` go under
 `<data>/runs/*-tottdiag-stim-*/`.
 
 ### Temple of the Jade Serpent gate: the judge

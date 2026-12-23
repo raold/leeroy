@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import mysql
+from . import mysql, trace
 from .layout import Layout, LayoutError, norm
 from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
@@ -185,8 +185,12 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
     clean_tmp(layout)
 
 
-def start(layout: Layout, timeout: float = 900, log=print) -> int:
+def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = False) -> int:
+    """Boot the realm's worldserver and wait for RA. A realm whose configs carry the playerbots engine trace (or name
+    its overlay) never boots unless the caller opts in with trace_ok: only the R8 capture's runner does."""
     preflight(layout)
+    if not trace_ok and (why := trace.refusal(layout)):
+        raise LayoutError(why)
     _require_mysql(layout)
     _ports_free(layout)
     link_exe_configs(layout, log=log)

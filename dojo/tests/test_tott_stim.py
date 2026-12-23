@@ -164,6 +164,9 @@ class RunTest(unittest.TestCase):
         root = Path(self.temp.name)
         for name in ("build", "data", "logs", "configs/modules", "source"):
             (root / name).mkdir(parents=True)
+        # The trace check fails closed: the realm's configs exist, untraced.
+        (root / "configs/worldserver.conf").write_text("", encoding="utf-8")
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         self.world_session = write_core(root / "core")
         (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
         self.leeroy = root / "configs/modules/mod_leeroy.conf"
@@ -195,7 +198,8 @@ class RunTest(unittest.TestCase):
         self.addCleanup(patch.stopall)
         stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"))
 
-    def start(self, layout, log=print):
+    def start(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never opt in to world.start's trace refusal")
         self.calls.append(("start",))
         self.running = True
 

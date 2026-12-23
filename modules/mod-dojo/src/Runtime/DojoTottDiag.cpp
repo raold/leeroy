@@ -11,13 +11,14 @@
 //   bring          the four teleported to him (the leader's bind takes them into his instance);
 //   pull           the bots pull Erunak (forced on the tank after 3 s), then S3's blow with the tank as attacker;
 //   let_go         Ghur'sha in his fight: the clock starts;
-//   watch          every tick the hold keeps every living member not under Enslave whole (its health set, no spell,
-//                  heal, threat or combat event; the enslaved member never touched), and every 200 ms the sampler
-//                  writes one party line and one line per bot through the playerbots logger, in order with the
-//                  engine's own per-action trace in Playerbots.log. Ends at his death or reset, three closed Enslave
-//                  windows, or 120 s.
-// Then the fixture stops being a GM, everyone goes home to map 0 unbound from map 643, the four log out, and the
-// fixture logs in once more to prove his PlayerbotMgr went with his logout.
+//   watch          every tick, first the end of a hold is read (the freed member's health, before anything heals
+//                  it, with the damage on it by source from a hook inert anywhere else), then the hold keeps every
+//                  living member not under Enslave whole (its health set, no spell, heal, threat or combat event; the
+//                  enslaved member never touched), and every 200 ms the sampler writes one party line and one line
+//                  per bot through the playerbots logger, in order with the engine's own per-action trace in
+//                  Playerbots.log. Ends at his death or reset, three closed Enslave windows, or 120 s.
+// Then everyone goes home to map 0 unbound from map 643, the fixture stops being a GM there, the four log out, and
+// the fixture logs in once more to prove his PlayerbotMgr went with his logout and his GM flag with the fight.
 
 #include "DojoHuman.h"
 #include "DojoRaid.h"
@@ -48,10 +49,12 @@
 #include "PlayerbotMgr.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
+#include "UnitScript.h"
 #include "WorldScript.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -161,8 +164,12 @@ struct Trial
     std::optional<uint64> lastSampleMs;
     uint32 samples = 0;
     S::Windows windows;
+    S::EnslaveClock clock;
+    S::Tally tally;
+    std::mutex tallyMutex;  // the damage hook runs in map updates; kept whole if they ever run on worker threads
 
     Player* Human() const { return Dojo::HumanFixture(start.token); }
+    bool IsParty(ObjectGuid guid) const { return std::find(party.begin(), party.end(), guid) != party.end(); }
     Player* Member(std::size_t i) const
     {
         Player* p = i < party.size() ? ObjectAccessor::FindConnectedPlayer(party[i]) : nullptr;
@@ -225,6 +232,11 @@ struct Trial
         cleanup = forced = mgrAdded = false;
         lastSampleMs.reset();
         windows = S::Windows();
+        clock = S::EnslaveClock();
+        {
+            std::lock_guard<std::mutex> lock(tallyMutex);
+            tally.Reset();
+        }
         party = members;
         partyGroup.Clear();
         partyRefused = false;
@@ -436,8 +448,9 @@ struct Trial
 
     void Watch(Map* map)
     {
-        Hold(map);
         uint64 const since = elapsed - releasedAt;
+        Released(map, since);
+        Hold(map);
         if (!lastSampleMs || since >= *lastSampleMs + S::SampleMs)
         {
             Sample(map);
@@ -447,6 +460,8 @@ struct Trial
         S::Ending const ending = S::EndOf(ghursha && !ghursha->IsAlive(), InFight(ghursha), windows.Closed(), since);
         if (ending == S::Ending::None)
             return;
+        facts["hold_cut"] = clock.Open();
+        Cut(since);
         json closed = json::array();
         for (S::Windows::Window const& w : windows.All())
             closed.push_back(json{ { "enslaved", ObjectGuid(w.enslaved).GetCounter() }, { "from_ms", w.fromMs },
@@ -457,6 +472,61 @@ struct Trial
         facts["samples"] = samples;
         facts["watch_ms"] = since;
         Phase("cleanup");
+    }
+
+    // C1: a hold that ended, read on the world tick the capture first sees it, before the hold heals anyone: Ghur'sha
+    // freed the member in the map update that just ran, so its health now is the health that freed it.
+    void Released(Map* map, uint64 since)
+    {
+        Player* held = nullptr;
+        for (std::size_t i = 0; i < party.size(); ++i)
+            if (Player* bot = Member(i); bot && bot->GetMap() == map && bot->HasAura(T::Id::Enslave))
+                held = bot;
+        if (std::optional<S::EnslaveClock::Ended> const ended = clock.Tick(RawOf(held), since))
+            WriteRelease(*ended, since, false);
+    }
+
+    // At the capture's end, a member still held: its window was cut short, never a full one.
+    void Cut(uint64 since)
+    {
+        if (std::optional<S::EnslaveClock::Ended> const ended = clock.Cut(since))
+            WriteRelease(*ended, since, true);
+    }
+
+    // The release line, then one damage line per source, through the playerbots logger in order with the trace.
+    void WriteRelease(S::EnslaveClock::Ended const& ended, uint64 since, bool cut)
+    {
+        Player* member = nullptr;
+        for (std::size_t i = 0; i < party.size(); ++i)
+            if (Player* bot = Member(i); bot && RawOf(bot) == ended.enslaved)
+                member = bot;
+        std::lock_guard<std::mutex> lock(tallyMutex);
+        S::Release const release{ since, ended.enslaved, ended.toMs - ended.fromMs,
+            member ? double(member->GetHealthPct()) : 0.0, member && member->IsAlive(), tally.CrossedBy(),
+            tally.CrossedRole(), cut };
+        LOG_INFO("playerbots", "{}", S::ReleaseLine(release));
+        for (S::Tally::Source const& s : tally.Sources())
+            LOG_INFO("playerbots", "{}", S::DamageLine({ since, ended.enslaved, s.by, s.role, s.amount, s.hits }));
+        tally.Reset();
+    }
+
+    // I3: the damage on the member Ghur'sha holds, by source, for its release line. Inert unless the capture watches,
+    // in its own instance, one of its party under 76207 (S::Counts); a pet's or totem's hit counts as its owner's.
+    void OnDamage(Unit* attacker, Unit* victim, uint32 damage)
+    {
+        if (!active)
+            return;
+        Player* member = victim ? victim->ToPlayer() : nullptr;
+        bool const sameInstance = member && member->GetMapId() == L::MapId && member->GetInstanceId() == instance;
+        if (!S::Counts(state == "watch", sameInstance, sameInstance && IsParty(member->GetGUID()),
+                       sameInstance && member->HasAura(T::Id::Enslave)))
+            return;
+        Player* owner = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        bool const fromParty = owner && owner != member && IsParty(owner->GetGUID());
+        uint64 const by = fromParty ? RawOf(owner) : RawOf(attacker);
+        char const role = fromParty ? S::RoleOf(PlayerbotAI::IsTank(owner), PlayerbotAI::IsHeal(owner)) : 'x';
+        std::lock_guard<std::mutex> lock(tallyMutex);
+        tally.Hit(by, role, damage, member->GetHealth(), member->GetMaxHealth());
     }
 
     // Every living member not under Enslave whole: its health written directly, so nothing casts, heals, makes threat
@@ -506,8 +576,12 @@ struct Trial
             s.victim = RawOf(bot->GetVictim());
             s.forced = RawOf(TottForcedTarget(bot));
             s.engaged = TottEngaged(bot, T::Id::Ghursha) != nullptr;
-            s.hostile = enslaved && enslaved != bot && !bot->IsFriendlyTo(enslaved) &&
-                bot->IsValidAttackTarget(enslaved);
+            bool const other = enslaved && enslaved != bot;
+            s.hostile = other && !bot->IsFriendlyTo(enslaved) && bot->IsValidAttackTarget(enslaved);
+            // I1: R8's own reasons to refuse the member (EnslavedMember, Attackable), read the way they read them.
+            s.range = other && bot->IsWithinDistInMap(enslaved, S::TargetRangeYards);
+            s.los = other && bot->IsWithinLOSInMap(enslaved);
+            s.sel = other && !enslaved->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
             LOG_INFO("playerbots", "{}", S::BotLine(s));
         }
     }
@@ -515,8 +589,6 @@ struct Trial
     void Cleanup()
     {
         Player* player = Human();
-        if (player && player->IsGameMaster())
-            player->SetGameMaster(false);
         for (std::size_t i = 0; i < party.size(); ++i)
             if (Player* bot = Member(i))
             {
@@ -525,6 +597,7 @@ struct Trial
                     bot->GetGroup()->Disband();
                 bot->RemoveCharmAuras();
                 bot->RemoveAurasDueToSpell(T::Id::Enslave);
+                bot->RemoveAurasDueToSpell(S::EnslaveBuff);
                 if (!bot->IsAlive())
                 {
                     bot->ResurrectPlayer(1.0f);
@@ -544,6 +617,7 @@ struct Trial
         }
         player->AttackStop();
         player->RemoveCharmAuras();
+        player->RemoveAurasDueToSpell(S::EnslaveBuff);
         if (!player->IsAlive())
         {
             player->ResurrectPlayer(1.0f);
@@ -564,6 +638,10 @@ struct Trial
             return;
         if (player && !home)
             failure += failure.empty() ? "home_unfinished" : "; home_unfinished";
+        // M4: a GM until here, on map 0 after the fight (or once the far teleport had its time), before the logout
+        // saves him.
+        if (player && player->IsGameMaster())
+            player->SetGameMaster(false);
         if (player && home &&
             sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(), L::MapId, DUNGEON_DIFFICULTY_NORMAL))
             sInstanceSaveMgr->PlayerUnbindInstance(player->GetGUID(), L::MapId, DUNGEON_DIFFICULTY_NORMAL, true,
@@ -637,10 +715,11 @@ struct Trial
             return;
         }
         bool const gone = GET_PLAYERBOT_MGR(player) == nullptr;
+        bool const gm = player->IsGameMaster();  // M3: saved with him if the run lost him while he was one
         facts["fixture_playerbot_mgr_gone"] = gone;
-        facts["fixture_gm_after"] = player->IsGameMaster();
+        facts["fixture_gm_after"] = gm;
         bool const ended = Dojo::EndHumanFixture(start.token);
-        Finish(!gone ? "fixture_playerbot_mgr_left" : ended ? "" : "human_cleanup_failed");
+        Finish(!gone ? "fixture_playerbot_mgr_left" : gm ? "fixture_gm_left" : ended ? "" : "human_cleanup_failed");
     }
 
     void Finish(std::string_view why)
@@ -698,6 +777,13 @@ public:
     }
 };
 
+class EnslavedDamage : public UnitScript
+{
+public:
+    EnslavedDamage() : UnitScript("DojoTottDiagDamage", true, { UNITHOOK_ON_DAMAGE }) { }
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override { trial.OnDamage(attacker, victim, damage); }
+};
+
 class Ticks : public WorldScript
 {
 public:
@@ -709,6 +795,7 @@ public:
 void AddSC_dojo_tott_diag()
 {
     new Commands();
+    new EnslavedDamage();
     new Ticks();
 }
 #else

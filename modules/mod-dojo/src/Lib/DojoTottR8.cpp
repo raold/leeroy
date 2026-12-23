@@ -72,7 +72,23 @@ std::string BotLine(BotSample const& sample)
            " role=" + std::string(1, sample.role) + " alive=" + Flag(sample.alive) +
            " engine=" + std::string(1, sample.engine) + " ctarget=" + std::to_string(sample.ctarget) +
            " victim=" + std::to_string(sample.victim) + " forced=" + std::to_string(sample.forced) +
-           " engaged=" + Flag(sample.engaged) + " hostile=" + Flag(sample.hostile);
+           " engaged=" + Flag(sample.engaged) + " hostile=" + Flag(sample.hostile) + " range=" + Flag(sample.range) +
+           " los=" + Flag(sample.los) + " sel=" + Flag(sample.sel);
+}
+
+std::string ReleaseLine(Release const& release)
+{
+    return "dojo_tott_r8_release ms=" + std::to_string(release.ms) + " enslaved=" + std::to_string(release.enslaved) +
+           " held_ms=" + std::to_string(release.heldMs) + " hp=" + Pct(release.hp) + " alive=" + Flag(release.alive) +
+           " by=" + std::to_string(release.by) + " by_role=" + std::string(1, release.byRole) +
+           " cut=" + Flag(release.cut);
+}
+
+std::string DamageLine(DamageSource const& hit)
+{
+    return "dojo_tott_r8_damage ms=" + std::to_string(hit.ms) + " enslaved=" + std::to_string(hit.enslaved) +
+           " by=" + std::to_string(hit.by) + " role=" + std::string(1, hit.role) +
+           " amount=" + std::to_string(hit.amount) + " hits=" + std::to_string(hit.hits);
 }
 
 char RoleOf(bool tank, bool healer)
@@ -109,6 +125,59 @@ void Windows::Sample(uint64_t enslaved, uint64_t ms)
         open = Window{ enslaved, ms, ms };
     else if (open)
         open->toMs = ms;
+}
+
+std::optional<EnslaveClock::Ended> EnslaveClock::Tick(uint64_t enslaved, uint64_t ms)
+{
+    std::optional<Ended> ended;
+    if (held && held->enslaved != enslaved)
+    {
+        held->toMs = ms;
+        ended = held;
+        held.reset();
+    }
+    if (enslaved && !held)
+        held = Ended{ enslaved, ms, ms };
+    return ended;
+}
+
+std::optional<EnslaveClock::Ended> EnslaveClock::Cut(uint64_t ms)
+{
+    std::optional<Ended> ended;
+    if (held)
+    {
+        held->toMs = ms;
+        ended = held;
+        held.reset();
+    }
+    return ended;
+}
+
+void Tally::Hit(uint64_t by, char role, uint64_t damage, uint64_t healthBefore, uint64_t maxHealth)
+{
+    auto it = std::find_if(sources.begin(), sources.end(), [by](Source const& s) { return s.by == by; });
+    if (it == sources.end())
+        it = sources.insert(sources.end(), Source{ by, role, 0, 0 });
+    it->amount += damage;
+    ++it->hits;
+    uint64_t const after = damage >= healthBefore ? 0 : healthBefore - damage;
+    if (maxHealth && healthBefore * 2 > maxHealth && after * 2 <= maxHealth)
+    {
+        crossedBy = by;
+        crossedRole = role;
+    }
+}
+
+void Tally::Reset()
+{
+    sources.clear();
+    crossedBy = 0;
+    crossedRole = '-';
+}
+
+bool Counts(bool watching, bool sameInstance, bool partyMember, bool enslaved)
+{
+    return watching && sameInstance && partyMember && enslaved;
 }
 
 char const* EndingName(Ending ending)

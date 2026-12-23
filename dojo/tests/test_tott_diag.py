@@ -160,7 +160,8 @@ class ReadingsTest(unittest.TestCase):
 
     def test_r8_works_when_an_attack_lands_and_the_member_breaks_at_half(self):
         attack = [act(TANK, "tott attack forced target"), act(ROGUE, "tott attack forced target")]
-        result = self.reading(window(MAGE, [90.0, 70.0, 49.5], attack, ctarget=MAGE, victim=MAGE))
+        result = self.reading(window(MAGE, [90.0, 70.0, 49.5], attack, ctarget=MAGE, victim=MAGE, held=8000,
+                                     by=ROGUE, by_role="d"))
         self.assertEqual(result["reading"], "R8 works")
 
     def test_inconclusive_level_when_r8_holds_its_target_and_the_member_stays_above_half(self):
@@ -362,8 +363,8 @@ class RunTest(unittest.TestCase):
         self.calls.append(("checkpoint",))
         return dict(guild=3), "d" * 64
 
-    def start(self, layout, log=print):
-        self.calls.append(("start",))
+    def start(self, layout, log=print, trace_ok=False):
+        self.calls.append(("start", trace_ok))
         self.running = True
 
     def stop(self, layout, log=print):
@@ -393,6 +394,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual([t.split()[:4] for t in self.native.sent if " start " in t],
                          [["dojo", "tottdiag", "start", "ghursha"]])
         self.assertEqual(self.calls[0], ("checkpoint",))  # the fixture's saved state comes back before the boot
+        self.assertIn(("start", True), self.calls)  # the one runner that opts in to world.start's trace refusal
         self.assertEqual(report["readings"]["reading"], "H1")
         on_disk = json.loads((Path(report["out"]) / "readings.json").read_text(encoding="utf-8"))
         self.assertEqual(on_disk, report["readings"])

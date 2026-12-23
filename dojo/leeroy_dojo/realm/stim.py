@@ -301,7 +301,7 @@ def run(layout, d, log=print):
 
     def boot(session):
         booted.append((session, time.time()))
-        world.start(layout, log=log)
+        world.start(layout, log=log, trace_ok=d.trace)
 
     def keep_logs():
         # A worldserver rewrites Server.log when it boots: each session's logs go to their own directory first.
