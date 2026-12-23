@@ -335,6 +335,10 @@ TOUGH_NEED = 2
 TOUGH_PCT_S = 2.0
 WIPES_MAX = 2  # G5: a boss wiped in at most 2 of 10 runs
 XP_LEVEL = 86
+# G1: the four files' staged rows as ids.load_ids reads them (the two install_cata slugs whole, the two layers through
+# G1's tables; task10d-sets-design.md, PM 2026-12-23): creature_template 46 + gameobject_template 9 entries, creature
+# 150 + gameobject 9 guids (159 numbers, 8 in both), spell_dbc 147 from jade-serpent-spells.
+LOAD_COUNTS = {"entries": 55, "guids": 151, "spells": 147}
 XP_NEEDED = 1791300  # level 86's XP
 XP_RANGE = (537390, 644868)  # 30-36% of it
 XP_MEMBERS = frozenset(range(1, 6))  # A13: the dc party's five members
