@@ -43,8 +43,8 @@ trigger 55 yd above still keeps the floor under it).
 | Crystal Barrage's pools, dynamic objects | 86881 | everyone | 5 yd and the bot's size and half a yard |
 | Lava Fissure (43242), from its appearance | 80800 | everyone | 6 yd |
 | Sand Blast, ahead of Slabhide (43214), while she is not in the air phase | 80807 | non-tanks | 60 degrees, 15 yd and the bot's size and half a yard |
-| Stalactite: round each stalactite's shade (dynamic object 80654, 6 s on the floor where it lands), in the air phase | 80647 | everyone | 3 yd, on the floor |
-| Shatter, round Ozruk (42188) | 78807 | non-tanks while it is pending (Spike Shield 78835 up, or a Bouncer Spike 42189 alive) or he casts it; the tank while he casts it | 17 yd (15 and 2) |
+| Stalactite: round each stalactite's shade (dynamic object 80654, 6 s on the floor where it lands), in the air phase, until its rock lands (while more than 3.5 s of the shade is left; the rock lands about 2.4 s in) | 80647 | everyone | 3 yd, on the floor |
+| Shatter, round Ozruk (42188) | 78807 | non-tanks while Spike Shield (78835) is up or he casts it; the tank while he casts it | 17 yd (15 and 2) |
 | Ground Slam, round a spot ahead of Ozruk: its radius or his combat reach, the larger, cut short by a wall as the core cuts it | 78903 | non-tanks always; the tank while he casts it | 5 yd |
 | Gravity Well (42499): the pull's radius, the well's scale, 2/3 (mod-leeroy's radius mod) | 79332 | everyone | 7.67 yd at full size |
 | Seismic Shard's landing spot: the marker dynamic object | 80511, radius of 79021 | everyone | 4.5 yd |
@@ -53,19 +53,25 @@ A bot in any keep-out steps to the nearest spot clear of every live keep-out, no
 stands in: rings 4, 7, 10, 13 and 16 yd around it, each tried straight away from the keep-out it
 stands in (out of a cone, square off its line on the bot's own side), then turned 45 and 90 degrees
 each way, then 135, then back. A step is cut short where something blocks the straight line, and
-the spot the walk then ends on is the one that must be clear; only a spot that is clear itself gets
-that wall check, eight at most. When no spot is clear, the bot takes the one farthest from the
+the spot the walk then ends on is the one that must be clear; only a spot that is clear itself, and
+whose straight walk enters no keep-out the bot does not already stand in (checked every half yard),
+gets that wall check, eight at most. When no spot is clear, the bot takes the one farthest from the
 nearest keep-out's edge, checks its walk once, and steps if the walk's end beats where it stands,
 logging it once per hazard per bot: `sc_hazard_step reason=least_bad bot= hazard= from= to=`.
 `hazard` is the spell, or the creature's entry for a Gravity Well or a fissure; `from` and `to` are
 the yards outside the nearest edge (below 0 inside it) where the bot stands and where it steps.
 
-A melee bot clear of every keep-out whose stock reach toward its target would end in one (in front
-of Ozruk, within Ground Slam's circle; ahead of Slabhide, in Sand Blast) walks round instead: to the
-first spot clear of every keep-out on its melee circle round the target, half a yard inside it, from
-its own bearing outward 15 degrees at a time both ways, with the same wall checks. From there stock
-reach and `set behind` take over. Within Shatter's 17 yd no such spot is clear, so the melee stay
-out.
+A melee bot other than the tank, clear of every keep-out, whose stock reach toward its target would
+end in one (in front of Ozruk, within Ground Slam's circle; ahead of Slabhide, in Sand Blast) goes
+round instead. It takes the bearings of the spots on its melee circle round the target, half a yard
+inside it, from its own bearing outward 15 degrees at a time both ways, and picks the first whose
+spot is clear and from which both legs enter no keep-out, checked every half yard. The first leg is
+a straight chord to that bearing at the bot's own distance from the target; the second is the reach
+in along the radius. It walks the chord, with the same wall checks, and stock reach then closes in
+along the radius; `set behind` takes over from there. When no bearing passes, it does nothing that
+tick. Within Shatter's 17 yd no spot is clear, so the melee stay out. The tank is left out: its
+keep-outs last only a cast, and R3 brings it back by stock reach once the cast is over, which the
+position multiplier holds until then (review r2, N1).
 
 ## The fights
 
@@ -85,7 +91,9 @@ The hazard creatures are never targets while their boss's encounter runs: Corbor
 Azil's wells and shards (42499, 42355).
 
 When the charge, Ground Slam or Shatter starts, a spell listener asks each bot filling a cast bar
-inside the keep-out it brings to stop the cast, so its engine runs and steps it out.
+while it stands in any keep-out to stop the cast, so its engine runs and steps it out. That is any
+keep-out, not only the one the cast brings: a healer mid-cast in a barrage pool gets its engine back
+too, and only a bot boxed in on every side loses its cast for nothing (review r2, N2).
 
 ## Priorities and holds
 
@@ -104,15 +112,16 @@ picking (`AttackAction`), `AvoidAoeAction` and a summon (`SummonAction`) always 
 
 Other stock moves (follow, `tank face`, `set behind`, dungeon-clear's own moves) have no end the
 multiplier can predict, so one of them can walk a bot back into a keep-out it just left; the hazard
-step then takes it out again. A refusal at `MoveTo`, as the mechanic guard does, needs a second
-guard slot in shared code (the one slot is mod-leeroy's); the dojo shows which of these moves do it,
-and Task 7 decides (review r1, M4).
+step then takes it out again. A refusal at `MoveTo`, as the mechanic guard does, needs one of:
+a second guard slot, or a chain, in shared code (the one slot is mod-leeroy's); stock moves that
+expose their destinations; or mod-leeroy's own guard taking on map 725, since mod-leeroy already
+scripts the Stonecore, at the cost of a second copy of the keep-outs. The dojo shows which of these
+moves do it, and Task 7 decides (review r1, M4; r2).
 
 The scans follow Throne of the Tides' and the Temple of the Jade Serpent's and run only while their
 encounter's boss state is `IN_PROGRESS`: dynamic objects, fissures and wells within 30 yd, charge
 stalkers within 60 yd, stalactite shades within 80 yd in the air phase only (a search measures in
-three dimensions, and a shade left with its trigger hangs 55 yd up), Bouncer Spikes within 10 yd of
-Ozruk. One tick's triggers, multipliers and actions share one scan: each map thread keeps each bot's
+three dimensions, and a shade left with its trigger hangs 55 yd up). One tick's triggers, multipliers and actions share one scan: each map thread keeps each bot's
 scan for 50 ms. The listener's stop reads a fresh scan, since its keep-out has just come up.
 
 ## Limits and open questions (dojo)
@@ -134,4 +143,10 @@ None of this has run in game. The checklist for the dojo gates:
   shards' marker appears early enough to step out of.
 - Every fight: which stock moves walk a bot back into a keep-out it just left (M4), and the scans'
   cost in the dojo's `pmon` receipt.
+- The wait under Slabhide walks straight to its spot, with no path check: the walk can be long, and
+  through a field of shades a path check would often keep a melee from going at all. The dojo shows
+  whether the walk crosses shades, and Task 7 decides.
+- A channel that triggers a spell each tick (Mind Sear, 48045, whose ticks hit 10 yd round its
+  target) spreads only by its own effects in the Bulwark rule. Ozruk has no adds, and Mind Sear on
+  him is held as aimed at him.
 - Millhouse: whether the bots stop chasing him before they reach the next group.

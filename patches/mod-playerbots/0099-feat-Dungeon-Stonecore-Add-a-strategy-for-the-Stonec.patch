@@ -1,37 +1,37 @@
-From 5051f67ed0db149b1be34b43578f20842fc5c362 Mon Sep 17 00:00:00 2001
+From a1b6ece0523b4b51347c3015f463e0cd0be76909 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 08:15:04 -0500
+Date: Wed, 23 Dec 2026 09:59:58 -0500
 Subject: [PATCH] feat(Dungeon/Stonecore): Add a strategy for the Stonecore
 
 The Stonecore (map 725) is ported from Cataclysm; mod-leeroy scripts its encounters. The cata-stonecore strategy, applied on map 725, teaches the bots the fights. The pure rules live in STONECORERules.h. Every check and target exclusion gates on the encounter's boss state before it looks at the world. The tank's rules are the group's main tank's.
 
-Corborus: the bots keep out of the stalker's Thrashing Charge cone, along the stalker's facing, while it casts the charge, and out of Crystal Barrage's pools; nobody attacks him while he is submerged. Slabhide: everyone keeps out of Lava Fissures, and non-tanks out of Sand Blast while she stands. In the air phase the stalactites are kept out of round each one's shade on the floor, and melee wait on the nearest clear spot within 4.5 yd of her landing spot. Ozruk: non-tanks stay 2 yd past Shatter's radius while it is pending (Spike Shield up, or a Bouncer Spike alive) and while he casts it; the tank leaves when the cast starts. Non-tanks never stand in Ground Slam's circle ahead of him, cut short by a wall as the core cuts it; he does not turn during the cast, so the tank steps out when it starts. Under Elementium Bulwark no spell the core can reflect reaches him, aimed at him or spreading to him by an area or a chain; melee, physical abilities, ranged attacks and wands go on. Azil: the bots keep out of Gravity Wells, by each well's scale, and the spots Seismic Shards land on; the nearest member with an interrupt ready, not mid-cast, interrupts Force Grip. Millhouse is not attacked under Blur or Tigule and Foror's Special Blend.
+Corborus: the bots keep out of the stalker's Thrashing Charge cone, along the stalker's facing, while it casts the charge, and out of Crystal Barrage's pools; nobody attacks him while he is submerged. Slabhide: everyone keeps out of Lava Fissures, and non-tanks out of Sand Blast while she stands. In the air phase the stalactites are kept out of round each one's shade on the floor until its rock lands, and melee wait on the nearest clear spot within 4.5 yd of her landing spot. Ozruk: non-tanks stay 2 yd past Shatter's radius while Spike Shield is up and while he casts it; the tank leaves when the cast starts. Non-tanks never stand in Ground Slam's circle ahead of him, cut short by a wall as the core cuts it; he does not turn during the cast, so the tank steps out when it starts. Under Elementium Bulwark no spell the core can reflect reaches him, aimed at him or spreading to him by an area or a chain; melee, physical abilities, ranged attacks and wands go on. Azil: the bots keep out of Gravity Wells, by each well's scale, and the spots Seismic Shards land on; the nearest member with an interrupt ready, not mid-cast, interrupts Force Grip. Millhouse is not attacked under Blur or Tigule and Foror's Special Blend.
 
-A bot's engine does not run while it fills a cast bar, so a spell listener asks a bot to stop its cast when Ozruk casts Bulwark and the cast would reach him, and when the charge, Ground Slam or Shatter starts and the bot stands in its keep-out. A channel or a bolt in flight at Ozruk under Bulwark is stopped by a trigger.
+A bot's engine does not run while it fills a cast bar, so a spell listener asks a bot to stop its cast when Ozruk casts Bulwark and the cast would reach him, and when the charge, Ground Slam or Shatter starts and the bot stands in a keep-out. A channel or a bolt in flight at Ozruk under Bulwark is stopped by a trigger.
 
-A step out of a hazard is judged where the walk ends, after collision cuts it short; only spots clear themselves get that wall check, eight at most. A bot that finds no spot clear of every hazard takes the one farthest from the nearest hazard's edge, if its walk beats where it stands, and logs it once per hazard. No stock move runs while a bot stands in a keep-out or waits under Slabhide, and no stock reach move walks it into one: a reach ends at the range it was built with (ReachTargetAction::GetDistance). A melee whose reach would end in a keep-out walks round to the nearest clear spot on its melee circle instead. One tick's triggers, multipliers and actions share one hazard scan.
+A step out of a hazard is judged where the walk ends, after collision cuts it short; only spots clear themselves, whose straight walk enters no other keep-out, get that wall check, eight at most. A bot that finds no spot clear of every hazard takes the one farthest from the nearest hazard's edge, if its walk beats where it stands, and logs it once per hazard. No stock move runs while a bot stands in a keep-out or waits under Slabhide, and no stock reach move walks it into one: a reach ends at the range it was built with (ReachTargetAction::GetDistance). A melee, not the tank, whose reach would end in a keep-out goes round instead: at its own distance, along a chord that enters no keep-out, to the bearing of the nearest clear spot on its melee circle, from which stock reach closes in clear. One tick's triggers, multipliers and actions share one hazard scan.
 ---
  src/Ai/Base/Actions/ReachTargetActions.h      |   2 +
  src/Ai/Dungeon/CataDungeonActionContext.h     |   1 +
  src/Ai/Dungeon/CataDungeonTriggerContext.h    |   1 +
  src/Ai/Dungeon/DungeonStrategyContext.h       |   3 +
  .../STONECORE/STONECOREActionContext.h        |  33 ++
- src/Ai/Dungeon/STONECORE/STONECOREActions.cpp | 129 +++++
+ src/Ai/Dungeon/STONECORE/STONECOREActions.cpp | 138 +++++
  src/Ai/Dungeon/STONECORE/STONECOREActions.h   |  80 +++
  .../STONECORE/STONECOREMultipliers.cpp        |  86 +++
  .../Dungeon/STONECORE/STONECOREMultipliers.h  |  29 +
- src/Ai/Dungeon/STONECORE/STONECORERules.h     | 499 ++++++++++++++++++
+ src/Ai/Dungeon/STONECORE/STONECORERules.h     | 533 ++++++++++++++++++
  src/Ai/Dungeon/STONECORE/STONECOREScripts.cpp |  55 ++
  .../Dungeon/STONECORE/STONECOREStrategy.cpp   |  63 +++
  src/Ai/Dungeon/STONECORE/STONECOREStrategy.h  |  23 +
  .../STONECORE/STONECORETriggerContext.h       |  35 ++
- .../Dungeon/STONECORE/STONECORETriggers.cpp   | 479 +++++++++++++++++
+ .../Dungeon/STONECORE/STONECORETriggers.cpp   | 508 +++++++++++++++++
  src/Ai/Dungeon/STONECORE/STONECORETriggers.h  | 108 ++++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   1 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
  src/Bot/PlayerbotAI.cpp                       |   5 +-
  src/Script/Playerbots.cpp                     |   2 +
- 20 files changed, 1634 insertions(+), 1 deletion(-)
+ 20 files changed, 1706 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/STONECORE/STONECOREActionContext.h
  create mode 100644 src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
  create mode 100644 src/Ai/Dungeon/STONECORE/STONECOREActions.h
@@ -151,10 +151,10 @@ index 00000000..d92393a6
 +#endif
 diff --git a/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
 new file mode 100644
-index 00000000..cc68fbbb
+index 00000000..c162170b
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,138 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -207,11 +207,12 @@ index 00000000..cc68fbbb
 +        spots = StonecoreRules::WaitSpots();
 +    for (StonecoreRules::Point const& spot : StonecoreRules::StepSpots(at, away))
 +        spots.push_back(spot);
-+    // Review r1 (M10): a wall check only for a spot that is clear itself, and a few of them at most.
++    // Review r1 (M10): a wall check only for a spot that is clear itself, and a few of them at most. Review r2 (N1):
++    // and only for one whose walk enters no keep-out the bot does not stand in.
 +    int walks = 0;
 +    for (StonecoreRules::Point const& spot : spots)
 +    {
-+        if (!StonecoreRules::ClearOf(hazards, spot))
++        if (!StonecoreRules::ClearOf(hazards, spot) || !StonecoreRules::PathClear(hazards, at, spot))
 +            continue;
 +        if (walks++ >= StonecoreRules::WALK_CAP)
 +            break;
@@ -254,23 +255,31 @@ index 00000000..cc68fbbb
 +    return pick >= 0 && MovePathed(spots[static_cast<std::size_t>(pick)]);
 +}
 +
++// Review r2 (N1): round at the bot's own distance, along a chord that enters no keep-out, to the bearing of a clear
++// spot on its melee circle from which the reach in along the radius is clear too; stock reach then closes in. The
++// bearings are the melee spots', nearest first; a wall check only for one that passes, a few at most.
 +bool ScReachAroundAction::Execute(Event /*event*/)
 +{
 +    Unit* target = AI_VALUE(Unit*, "current target");
 +    if (!ScReachBlocked(bot, target))
 +        return false;
 +    StonecoreRules::Hazards const hazards = ScHazardsNow(bot);
++    StonecoreRules::Point const at = PointOf(bot);
 +    StonecoreRules::Point const to = PointOf(target);
-+    float const bearing = std::atan2(bot->GetPositionY() - to.y, bot->GetPositionX() - to.x);
++    float const range = ScMeleeRange(bot, target);
++    float const bearing = std::atan2(at.y - to.y, at.x - to.x);
 +    int walks = 0;
-+    for (StonecoreRules::Point const& spot : StonecoreRules::AroundSpots(to, ScMeleeRange(bot, target), bearing))
++    for (StonecoreRules::Point const& spot : StonecoreRules::AroundSpots(to, range, bearing))
 +    {
-+        if (!StonecoreRules::ClearOf(hazards, spot))
++        StonecoreRules::Point const wide = StonecoreRules::AtOwnRange(to, at, spot);
++        if (!StonecoreRules::ClearOf(hazards, spot) || !StonecoreRules::PathClear(hazards, at, wide) ||
++            !StonecoreRules::PathClear(hazards, wide, StonecoreRules::ReachEnd(wide, to, range)))
 +            continue;
 +        if (walks++ >= StonecoreRules::WALK_CAP)
 +            break;
 +        StonecoreRules::Point end{};
-+        if (WalkEnd(spot, end) && StonecoreRules::ClearOf(hazards, end) && MovePathed(end))
++        // A wall only cuts the chord short.
++        if (WalkEnd(wide, end) && MovePathed(end))
 +            return true;
 +    }
 +    return false;
@@ -286,7 +295,7 @@ index 00000000..cc68fbbb
 +}
 diff --git a/src/Ai/Dungeon/STONECORE/STONECOREActions.h b/src/Ai/Dungeon/STONECORE/STONECOREActions.h
 new file mode 100644
-index 00000000..c2c69754
+index 00000000..7fa06ea3
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECOREActions.h
 @@ -0,0 +1,80 @@
@@ -343,8 +352,8 @@ index 00000000..c2c69754
 +    bool Execute(Event event) override;
 +};
 +
-+// Review r1 (I4): a melee whose stock reach would end in a keep-out walks round it to the nearest clear spot on its
-+// melee circle round the target; stock reach and "set behind" take over from there.
++// Review r1 (I4): a melee whose stock reach would end in a keep-out goes round it: review r2 (N1), at its own distance
++// along a clear chord to the bearing of the nearest clear spot on its melee circle; stock reach closes in from there.
 +class ScReachAroundAction : public ScMovementAction
 +{
 +public:
@@ -499,10 +508,10 @@ index 00000000..e551ed69
 +#endif
 diff --git a/src/Ai/Dungeon/STONECORE/STONECORERules.h b/src/Ai/Dungeon/STONECORE/STONECORERules.h
 new file mode 100644
-index 00000000..3e0b2fdd
+index 00000000..4fddc73b
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECORERules.h
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,533 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -598,8 +607,9 @@ index 00000000..3e0b2fdd
 +constexpr float CHARGE_SEARCH = 60.0f;
 +// A stalactite's shade lies on the floor; one left 55 yd up by its trigger is still found, and a search measures in 3D.
 +constexpr float STALACTITE_SEARCH = 80.0f;
-+// The Bouncer Spikes stand 3 yd round Ozruk.
-+constexpr float SPIKE_SEARCH = 10.0f;
++// Review r2 (M3): a stalactite's shade lasts 6 s and its rock lands about 2.4 s in (#713 fires it at 1.3 s); a shade
++// is kept while more than 3.5 s of it is left.
++constexpr std::int32_t SHADE_LEFT_MS = 3500;
 +// The target exclusions: a whole room.
 +constexpr float EXCLUSION_RANGE = 100.0f;
 +// Review r1 (M10): the scan is kept for this long, so one tick's triggers, multipliers and actions share it.
@@ -760,15 +770,12 @@ index 00000000..3e0b2fdd
 +    return -1;
 +}
 +
-+// Review r1 (M11): Shatter is pending while Spike Shield is up or a Bouncer Spike lives; #713 despawns the spikes
-+// when he casts it.
-+inline bool ShatterPending(bool spikeShieldUp, bool spikesAlive) { return spikeShieldUp || spikesAlive; }
-+
-+// R3 (PM, 2026-12-23): Shatter. Non-tanks keep out while it is pending and while he casts it. The tank leaves when
-+// the cast starts: a tank in melee range runs 7 yd/s and is clear of the 17 yd within the 3 s cast.
-+inline bool ShatterHolds(bool isTank, bool pending, bool castingShatter)
++// R3 (PM, 2026-12-23): Shatter, which he casts 10 s after Spike Shield. Non-tanks keep out while the shield is up and
++// while he casts it. The tank leaves when the cast starts: a tank in melee range runs 7 yd/s and is clear of the 17 yd
++// within the 3 s cast.
++inline bool ShatterHolds(bool isTank, bool spikeShieldUp, bool castingShatter)
 +{
-+    return isTank ? castingShatter : pending || castingShatter;
++    return isTank ? castingShatter : spikeShieldUp || castingShatter;
 +}
 +
 +// R3 (PM, 2026-12-23): Ground Slam hits round a spot ahead of him: its radius or his combat reach, the larger.
@@ -937,6 +944,42 @@ index 00000000..3e0b2fdd
 +    return spots;
 +}
 +
++// Review r2 (N1): whether a straight walk enters no keep-out it does not start in, checked every half yard.
++constexpr float PATH_STEP = 0.5f;
++
++inline bool PathClear(Hazards const& hazards, Point from, Point to)
++{
++    std::vector<bool> inZone(hazards.zones.size());
++    for (std::size_t i = 0; i < hazards.zones.size(); ++i)
++        inZone[i] = InZone(from, hazards.zones[i]);
++    std::vector<bool> inCone(hazards.cones.size());
++    for (std::size_t i = 0; i < hazards.cones.size(); ++i)
++        inCone[i] = InCone(hazards.cones[i], from);
++    int const steps = std::max(1, static_cast<int>(std::ceil(Distance(from, to) / PATH_STEP)));
++    for (int step = 1; step <= steps; ++step)
++    {
++        float const part = static_cast<float>(step) / static_cast<float>(steps);
++        Point const spot{from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part,
++                         from.z + (to.z - from.z) * part};
++        for (std::size_t i = 0; i < hazards.zones.size(); ++i)
++            if (!inZone[i] && InZone(spot, hazards.zones[i]))
++                return false;
++        for (std::size_t i = 0; i < hazards.cones.size(); ++i)
++            if (!inCone[i] && InCone(hazards.cones[i], spot))
++                return false;
++    }
++    return true;
++}
++
++// Review r2 (N1): a spot's bearing from the target at the bot's own flat distance. The walk round goes there along a
++// chord, and stock reach then closes in along the radius.
++inline Point AtOwnRange(Point target, Point bot, Point spot)
++{
++    float const range = Distance2d(bot, target);
++    float const bearing = std::atan2(spot.y - target.y, spot.x - target.x);
++    return {target.x + std::cos(bearing) * range, target.y + std::sin(bearing) * range, bot.z};
++}
++
 +// How far a spot stands outside a cone, below 0 inside it: the nearer of its ring and its wedge.
 +inline float ConeClearance(Cone const& cone, Point spot)
 +{
@@ -1004,7 +1047,7 @@ index 00000000..3e0b2fdd
 +#endif
 diff --git a/src/Ai/Dungeon/STONECORE/STONECOREScripts.cpp b/src/Ai/Dungeon/STONECORE/STONECOREScripts.cpp
 new file mode 100644
-index 00000000..c803a3b5
+index 00000000..303c36dd
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECOREScripts.cpp
 @@ -0,0 +1,55 @@
@@ -1023,7 +1066,7 @@ index 00000000..c803a3b5
 +
 +// A bot's engine does not run while it fills a cast bar (PlayerbotAI::UpdateAI), so its triggers cannot stop a cast
 +// already under way. Review r1: when Ozruk casts Elementium Bulwark (I1), a reflectable cast that reaches him is asked
-+// to stop; when the charge, Ground Slam or Shatter starts (M6), so is a cast inside the keep-out it brings.
++// to stop; when the charge, Ground Slam or Shatter starts (M6), so is a cast by a bot standing in any keep-out.
 +class ScSpellListenerScript : public AllSpellScript
 +{
 +public:
@@ -1204,10 +1247,10 @@ index 00000000..eb27fd09
 +#endif
 diff --git a/src/Ai/Dungeon/STONECORE/STONECORETriggers.cpp b/src/Ai/Dungeon/STONECORE/STONECORETriggers.cpp
 new file mode 100644
-index 00000000..8bcdb008
+index 00000000..e0437d2c
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECORETriggers.cpp
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,508 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1224,8 +1267,12 @@ index 00000000..8bcdb008
 +#include <utility>
 +#include <vector>
 +
++#include "CellImpl.h"
 +#include "Creature.h"
++#include "DynamicObject.h"
 +#include "EncounterHelpers.h"
++#include "GridNotifiers.h"
++#include "GridNotifiersImpl.h"
 +#include "Group.h"
 +#include "InstanceScript.h"
 +#include "ObjectAccessor.h"
@@ -1297,6 +1344,26 @@ index 00000000..8bcdb008
 +        hazards.zones.push_back({PointOf(at), keepOut, ground, spellId});
 +}
 +
++// Review r2 (M3): EncounterHelpers::GetDynamicObjectPositions, keeping only the objects with more than minLeftMs left.
++std::vector<StonecoreRules::Point> LastingDynamicObjects(Player* bot, float range, uint32 spellId, int32 minLeftMs)
++{
++    std::list<WorldObject*> objects;
++    Acore::AllWorldObjectsInRange check(bot, range);
++    Acore::WorldObjectListSearcher<Acore::AllWorldObjectsInRange> searcher(bot, objects, check,
++                                                                           GRID_MAP_TYPE_MASK_DYNAMICOBJECT);
++    Cell::VisitObjects(bot, searcher, range);
++    std::vector<StonecoreRules::Point> found;
++    for (WorldObject* object : objects)
++    {
++        if (object->GetTypeId() != TYPEID_DYNAMICOBJECT)
++            continue;
++        DynamicObject* dynamic = static_cast<DynamicObject*>(object);
++        if (dynamic->GetSpellId() == spellId && dynamic->GetDuration() > minLeftMs)
++            found.push_back(PointOf(dynamic));
++    }
++    return found;
++}
++
 +// R1: the stalker's Thrashing Charge cone while it casts the charge (review r1, M2: the stalker lives 6 s, the cast
 +// 2.9 s), and Crystal Barrage's pools.
 +void CorborusHazards(Player* bot, StonecoreRules::Hazards& hazards)
@@ -1321,7 +1388,8 @@ index 00000000..8bcdb008
 +
 +// R2: Lava Fissures for everyone; Sand Blast for non-tanks while she stands; stalactites in the air phase. Review r1
 +// (M3): each stalactite by its shade, which lasts 6 s on the floor where it lands, not by its trigger, which stays for
-+// the whole phase; measured on the ground, in case a shade is left up with its trigger.
++// the whole phase; measured on the ground, in case a shade is left up with its trigger. Review r2 (M3): only until its
++// rock has landed.
 +void SlabhideHazards(Player* bot, StonecoreRules::Hazards& hazards)
 +{
 +    Creature* slabhide = ScBoss(bot, DATA_SC_SLABHIDE);
@@ -1337,24 +1405,27 @@ index 00000000..8bcdb008
 +             StonecoreRules::KeepOut(SpellRadius(SPELL_SLABHIDE_SAND_BLAST), StonecoreRules::SAND_BLAST_FALLBACK,
 +                                     StonecoreRules::Margin(true, bot->GetObjectSize())),
 +             SPELL_SLABHIDE_SAND_BLAST});
-+    if (airPhase)
-+        AddDynamicZones(
-+            bot, hazards, SPELL_SLABHIDE_STALACTITE_SHADE, StonecoreRules::STALACTITE_SEARCH,
-+            StonecoreRules::KeepOut(SpellRadius(SPELL_SLABHIDE_STALACTITE), StonecoreRules::STALACTITE_FALLBACK), true);
++    if (!airPhase)
++        return;
++    float const keepOut =
++        StonecoreRules::KeepOut(SpellRadius(SPELL_SLABHIDE_STALACTITE), StonecoreRules::STALACTITE_FALLBACK);
++    for (StonecoreRules::Point const& at : LastingDynamicObjects(bot, StonecoreRules::STALACTITE_SEARCH,
++                                                                 SPELL_SLABHIDE_STALACTITE_SHADE,
++                                                                 StonecoreRules::SHADE_LEFT_MS))
++        hazards.zones.push_back({at, keepOut, true, SPELL_SLABHIDE_STALACTITE_SHADE});
 +}
 +
-+// R3 (PM, 2026-12-23): Shatter by role while it is pending (review r1, M11: the shield, or a live Bouncer Spike), and
-+// Ground Slam's circle ahead of him by role, cut short by a wall as the core cuts it (M9).
++// R3 (PM, 2026-12-23): Shatter by role while Spike Shield is up (review r2, M11: the Bouncer Spikes live the shield's
++// same 10 s, so they add nothing), and Ground Slam's circle ahead of him by role, cut short by a wall as the core cuts
++// it (M9).
 +void OzrukHazards(Player* bot, StonecoreRules::Hazards& hazards)
 +{
 +    Creature* ozruk = ScBoss(bot, DATA_SC_OZRUK);
 +    if (!ozruk)
 +        return;
 +    bool const tank = ScTank(bot);
-+    bool const pending = StonecoreRules::ShatterPending(
-+        ozruk->HasAura(SPELL_OZRUK_SPIKE_SHIELD),
-+        ozruk->FindNearestCreature(NPC_BOUNCER_SPIKE, StonecoreRules::SPIKE_SEARCH) != nullptr);
-+    if (StonecoreRules::ShatterHolds(tank, pending, Casting(ozruk, SPELL_OZRUK_SHATTER)))
++    bool const shield = ozruk->HasAura(SPELL_OZRUK_SPIKE_SHIELD);
++    if (StonecoreRules::ShatterHolds(tank, shield, Casting(ozruk, SPELL_OZRUK_SHATTER)))
 +        hazards.zones.push_back(
 +            {PointOf(ozruk),
 +             StonecoreRules::KeepOut(SpellRadius(SPELL_OZRUK_SHATTER), StonecoreRules::SHATTER_FALLBACK,
@@ -1516,8 +1587,9 @@ index 00000000..8bcdb008
 +
 +bool ScReachBlocked(Player* bot, Unit* target)
 +{
-+    if (bot->GetMapId() != STONECORE_MAP_ID || !bot->IsAlive() || PlayerbotAI::IsRanged(bot) || !target ||
-+        !target->IsAlive() || ScUntouchable(target) || ScWaitsUnderSlabhide(bot))
++    // Review r2 (N1): never the tank, whose keep-outs last only a cast; stock reach brings it back after (R3).
++    if (bot->GetMapId() != STONECORE_MAP_ID || !bot->IsAlive() || PlayerbotAI::IsRanged(bot) || ScTank(bot) ||
++        !target || !target->IsAlive() || ScUntouchable(target) || ScWaitsUnderSlabhide(bot))
 +        return false;
 +    StonecoreRules::Hazards const hazards = ScHazardsNow(bot);
 +    StonecoreRules::Point const at = PointOf(bot);
@@ -1689,7 +1761,7 @@ index 00000000..8bcdb008
 +}
 diff --git a/src/Ai/Dungeon/STONECORE/STONECORETriggers.h b/src/Ai/Dungeon/STONECORE/STONECORETriggers.h
 new file mode 100644
-index 00000000..5d321821
+index 00000000..e81ac295
 --- /dev/null
 +++ b/src/Ai/Dungeon/STONECORE/STONECORETriggers.h
 @@ -0,0 +1,108 @@
@@ -1728,8 +1800,8 @@ index 00000000..5d321821
 +bool ScInHazard(Player* bot);
 +// Where a stock melee reach stops: the melee distance past both combat reaches.
 +float ScMeleeRange(Player* bot, Unit* target);
-+// Review r1 (I4): whether the bot is a melee, clear of every keep-out, whose stock reach toward the target would end
-+// in one.
++// Review r1 (I4): whether the bot is a melee, not the tank (review r2, N1), clear of every keep-out, whose stock reach
++// toward the target would end in one.
 +bool ScReachBlocked(Player* bot, Unit* target);
 +// Review r1 (M6): whether the bot fills a cast bar inside a keep-out (a fresh scan, not the tick's).
 +bool ScStopsForHazard(Player* bot);

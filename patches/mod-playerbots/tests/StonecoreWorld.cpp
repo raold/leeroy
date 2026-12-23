@@ -805,6 +805,16 @@ int main()
     check(!ScReachBlocked(&bot, ozruk), "N1: from there stock reach closes in");
     bot.x = 12.0f;
     bot.y = 0.0f;
+    // Review r2 (N1): a Gravity Well (2 yd) on the near flank's chord sends the walk round the other way.
+    running.insert(DATA_SC_AZIL);
+    Creature* chordWell = Spawn(NPC_AZIL_GRAVITY_WELL, 10.24f, 4.24f, 0.0f);
+    chordWell->scale = 0.15f;
+    now += 1000;
+    moves = 0;
+    check(around.Execute(Event()) && moves == 1 && movedTo.y < -1.0f && WalkClear(Fresh(&bot), from, movedTo),
+          "N1: a keep-out on one flank's chord sends the walk round the other flank");
+    chordWell->alive = false;
+    running.erase(DATA_SC_AZIL);
     // Within Shatter's 17 yd nothing round him is clear: the melee stays out.
     ozruk->auras.insert(SPELL_OZRUK_SPIKE_SHIELD);
     bot.x = 20.0f;
