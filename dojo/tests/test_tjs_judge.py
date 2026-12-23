@@ -813,6 +813,16 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual(g7(every_index(lost, (0, 6))).verdict, "pass")
         self.assertEqual(g7(every_index(lost, (0, 3, 6))).verdict, "fail")
 
+    def test_each_row_and_floored_ratio_counts_all_ten_runs(self):
+        """A18, A14: a run without the kill stays in the row's ten, so the count reads 9/10, never 9/9."""
+        detail = g7({0: {"skip": ("mari",), "mech": {"done_mask": 14}},
+                     6: {"skip": ("liu",), "mech": {"done_mask": 11}},
+                     7: {"skip": ("sha",), "mech": {"done_mask": 7}}}).detail
+        self.assertNotIn("unread", detail)
+        for row in ("Hydrolance on at most 3 members", "nobody in Jade Fire", "every Bounds ended"):
+            with self.subTest(row=row):
+                self.assertRegex(detail, re.escape(row) + r"[^;]* 9/10 \(needs 8\)")
+
     def test_hydrolance_pairs_are_reported(self):
         """A19 M6."""
         self.assertIn("pairs 40", g7().detail)
@@ -1147,6 +1157,11 @@ class TouchTest(unittest.TestCase):
         self.assertEqual(verdict_of("C8", a=set_a(every_index(lost, range(10)))), "no data")
         bare = {"mech": {"touch_applications": 0, "touch_holders_max": 0}}
         self.assertEqual(verdict_of("C8", a=set_a(every_index(bare, range(10)))), "no data")
+
+    def test_a_sha_pull_at_its_floor_needs_exactly_one_holder(self):
+        """A14: at the floor (a Touch applied) the bound is exactly one holder; no holder there is a fail."""
+        self.assertEqual(verdict_of("C8", a=set_a({4: {"mech": {"touch_applications": 1, "touch_holders_max": 0}}})),
+                         "fail")
 
     def test_c8_ands_s5_and_reports_hits_per_pulse(self):
         self.assertEqual(verdict_of("C8", stimuli=clean() | {"figments": [figments(touch_holders_max=2)]}), "fail")
