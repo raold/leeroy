@@ -1,29 +1,31 @@
-From 9824f4844d9ab9a6a2bac191faefc2edf3227d0d Mon Sep 17 00:00:00 2001
+From c030d74d0ece453999490b83a6edb1bba656eb4a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 14:59:11 -0500
+Date: Wed, 23 Dec 2026 15:00:50 -0500
 Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
 
 ---
  mod-dungeon-clear.cmake                       |   2 +
  .../Data/DcNeverTargetRegistry.cpp            |  31 ++
- .../DungeonClear/Data/DungeonBossInfo.h       |   6 +
+ .../DungeonClear/Data/DungeonBossInfo.h       |  12 +
  .../Data/DungeonEventRegistry.cpp             |   1 +
- .../Data/Events/DungeonEventTables.h          | 164 +++++-
- .../Events/TempleOfTheJadeSerpentEvents.cpp   | 157 ++++++
+ .../Data/Events/DungeonEventTables.h          | 177 ++++++-
+ .../Events/TempleOfTheJadeSerpentEvents.cpp   | 165 ++++++
  .../Data/FightInPlaceRegistry.cpp             |  16 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
- .../Util/DungeonEventExecutor.cpp             |  15 +
- .../DungeonClear/Util/DungeonEventExecutor.h  |  43 ++
+ .../Util/DungeonEventExecutor.cpp             |  83 ++-
+ .../DungeonClear/Util/DungeonEventExecutor.h  |  66 +++
+ .../Value/NextDungeonBossValue.cpp            |  16 +-
+ .../DungeonClear/Value/NextDungeonBossValue.h |   6 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +
  src/TestRun/DcTestGearTiers.cpp               |  13 +
  src/TestRun/DcTestGearTiers.h                 |   6 +-
  t/TestDungeonEvent.cpp                        | 268 ++++++++++
  t/TestEventRegistry.cpp                       |   5 +-
  t/TestTempleOfTheJadeSerpent.cpp              | 214 ++++++++
- t/TestTempleOfTheJadeSerpentEvents.cpp        | 486 ++++++++++++++++++
+ t/TestTempleOfTheJadeSerpentEvents.cpp        | 488 ++++++++++++++++++
  t/TestTestDungeonRegistry.cpp                 |  11 +-
  t/TestTestGearTiers.cpp                       |   3 +-
- 19 files changed, 1435 insertions(+), 11 deletions(-)
+ 21 files changed, 1573 insertions(+), 15 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpent.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpentEvents.cpp
@@ -84,17 +86,23 @@ index 1ff97ca..fd14927 100644
  }
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h b/src/Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h
-index f76d210..e2f10e0 100755
+index f76d210..410064e 100755
 --- a/src/Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h
-@@ -164,6 +164,12 @@ enum class DcAnchorDoneVia : uint8
+@@ -164,6 +164,18 @@ enum class DcAnchorDoneVia : uint8
      InstanceData,  // GetData(doneInstanceDataId) == doneInstanceDataValue
  };
  
 +// The signal's code in a log line.
-+inline char const* AnchorDoneViaName(DcAnchorDoneVia)
++inline char const* AnchorDoneViaName(DcAnchorDoneVia via)
 +{
-+    return "";
++    switch (via)
++    {
++        case DcAnchorDoneVia::BossState:    return "boss_state";
++        case DcAnchorDoneVia::InstanceData: return "instance_data";
++        case DcAnchorDoneVia::None:
++        default:                            return "-";
++    }
 +}
 +
  // Does the instance script say this anchor is finished — by its boss-state slot
@@ -113,7 +121,7 @@ index 7262ac6..4f8f143 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
-index 822c327..24c4a87 100644
+index 822c327..ca43c29 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
 @@ -2338,8 +2338,8 @@ namespace DcStonecore
@@ -127,7 +135,7 @@ index 822c327..24c4a87 100644
      constexpr uint32 EVENT_MILLHOUSE_FIRST  = 1;
      constexpr uint32 EVENT_MILLHOUSE_SECOND = 2;
      constexpr uint32 EVENT_MILLHOUSE_THIRD  = 3;
-@@ -2387,6 +2387,161 @@ namespace DcStonecore
+@@ -2387,6 +2387,174 @@ namespace DcStonecore
  
  void RegisterStonecoreEvents(std::vector<DungeonEvent>& out);
  
@@ -206,9 +214,10 @@ index 822c327..24c4a87 100644
 +    // head is (885.6, -2450.4); a way to the floor can instead run through the
 +    // courtyard's door and the Sanctum's exit, both shut until Mari and the
 +    // Lorewalker are DONE. So the anchor is on the balcony, 30yd on from the
-+    // ramp head by Jiang and Xiang (8.8 and 9.6yd off), the first kill; from
-+    // there the ring meets every creature on it, the farthest 78yd off. All of
-+    // them die before the Scroll: they despawn 2s after its death.
++    // ramp head by Jiang and Xiang (8.8 and 9.2yd off), the first kill. The
++    // farthest creature on it is 78yd off, so the search reaches each from the
++    // ring's far side with 12yd to spare. All of them die before the Scroll:
++    // they despawn 2s after its death.
 +    constexpr float LIBRARY_X = 858.0f;
 +    constexpr float LIBRARY_Y = -2440.0f;
 +    constexpr float LIBRARY_Z = 192.74f;
@@ -232,18 +241,26 @@ index 822c327..24c4a87 100644
 +    constexpr float SCROLL_SEARCH = 30.0f;
 +    constexpr float STORY_RADIUS = 30.0f;     // the farthest sun is 26.7yd off
 +
++    // The Lorewalker's spawn, where his derived anchor stood: the roster
++    // adds him again there, with his slot (RegisterTempleOfTheJadeSerpentRoster).
++    constexpr float LOREWALKER_X = 845.41f;
++    constexpr float LOREWALKER_Y = -2457.49f;
++    constexpr float LOREWALKER_Z = 174.962f;
++
 +    // --- the courtyard -----------------------------------------------------------
 +    //
 +    // Liu comes at the seventeenth death among its three Minions and fourteen
 +    // lesser sha (the instance's OnUnitDeath), at (929.787, -2561.016). The
 +    // party waits in its middle, which is also where she comes; the ring takes
 +    // in every Minion (18.6-25.6yd off), the first kill, and the farthest of the
-+    // seventeen is 26.3yd off.
++    // seventeen is 27.8yd off. A kill step searches round the tank, which can
++    // stand anywhere in the ring: 27.8 + 30 = 57.8yd, so the search is 62. No
++    // other creature of either entry is on the map.
 +    constexpr float COURTYARD_X = 935.0f;
 +    constexpr float COURTYARD_Y = -2557.0f;
 +    constexpr float COURTYARD_Z = 180.16f;
 +    constexpr float COURTYARD_ARRIVE = 30.0f;
-+    constexpr float COURTYARD_SEARCH = 45.0f;
++    constexpr float COURTYARD_SEARCH = 62.0f;
 +
 +    constexpr float LIU_X = 929.787f;
 +    constexpr float LIU_Y = -2561.016f;
@@ -254,13 +271,17 @@ index 822c327..24c4a87 100644
 +    // Liu's DONE summons three Minions at the Sha's door (ShaSummonPosition),
 +    // walks each 18yd out toward the courtyard (MinionWalk), and opens the door.
 +    // The party waits where the walks stop, all three within 12yd; then the
-+    // door, 18.4yd off, is waited open.
++    // door, 18.4yd off, is waited open. Neither step has a position, so each
++    // searches from wherever the tank stands in the ring: the Minions, 21.9yd
++    // off where they come from, are 36.9 from its far side (search 40); the
++    // door is 33.4 (search 45: the ring's courtyard side is 32-33yd from it,
++    // beyond a 30yd search, and there is one such door on the map).
 +    constexpr float AFTER_LIU_X = 912.0f;
 +    constexpr float AFTER_LIU_Y = -2605.0f;
 +    constexpr float AFTER_LIU_Z = 185.36f;
 +    constexpr float AFTER_LIU_ARRIVE = 15.0f;
 +    constexpr float AFTER_LIU_SEARCH = 40.0f;
-+    constexpr float SHA_DOOR_SEARCH = 30.0f;
++    constexpr float SHA_DOOR_SEARCH = 45.0f;
 +
 +    // --- step timeouts -------------------------------------------------------------
 +    //
@@ -289,7 +310,7 @@ index 822c327..24c4a87 100644
  // --- Gundrak (map 604) ----------------------------------------------------
  // The numbers GundrakEvents.cpp authors and t/TestGundrak.cpp pins. Shared here
  // for the same reason DcDrakTharonKeep and DcVioletHold are: several of them are
-@@ -6713,6 +6868,11 @@ void RegisterThroneOfTheTidesRoster(std::vector<BossRosterPatch>& t);
+@@ -6713,6 +6881,11 @@ void RegisterThroneOfTheTidesRoster(std::vector<BossRosterPatch>& t);
  // summoned), their intros as objectives before them, and Azil re-anchored on
  // her pull-back camp. See namespace DcStonecore and StonecoreEvents.cpp.
  void RegisterStonecoreRoster(std::vector<BossRosterPatch>& t);
@@ -303,10 +324,10 @@ index 822c327..24c4a87 100644
  // the derived roster is empty; see TrialOfTheCrusaderEvents.cpp.
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
 new file mode 100644
-index 0000000..d6d3fed
+index 0000000..5820e5b
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,165 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -334,13 +355,14 @@ index 0000000..d6d3fed
 +{
 +    using namespace DcTempleOfTheJadeSerpent;
 +
-+    // An objective is finished, for a run started mid-instance (`dc on` clears
-+    // the arrival latch, and a world restart gives the bots fresh contexts),
-+    // once the instance's own slot for the boss after it reads DONE.
-+    DungeonBossInfo DoneWith(DungeonBossInfo objective, uint32 slot)
++    // An anchor is finished once the instance's own slot reads DONE: an
++    // objective by the slot of the boss after it, for a run started
++    // mid-instance (`dc on` clears the arrival latch, and a world restart gives
++    // the bots fresh contexts); the Lorewalker by his own, beside his bit.
++    DungeonBossInfo DoneWith(DungeonBossInfo anchor, uint32 slot)
 +    {
-+        objective.doneBossStateIndex = static_cast<int32>(slot);
-+        return objective;
++        anchor.doneBossStateIndex = static_cast<int32>(slot);
++        return anchor;
 +    }
 +}
 +
@@ -427,9 +449,13 @@ index 0000000..d6d3fed
 +    // Each objective is finished with the boss after it, read live from the
 +    // instance's slot, never earlier: the library and the Scroll with the
 +    // Lorewalker, the courtyard with Liu, her Minions and the door with the
-+    // Sha. The Lorewalker's own anchor stays, with his bit, after the Scroll's
-+    // objective: his encounter's credit is what counts him, and the story's
-+    // hold has kept the party there until it came.
++    // Sha. The Lorewalker's own anchor comes after the Scroll's objective,
++    // whose hold has kept the party there until his slot read DONE. His
++    // encounter's credit counts him, and so does that slot: a lost credit
++    // (the instance logs tjs_credit_lost) must not leave the run at a boss
++    // nothing can fight. A patch can only add a row, so his derived one goes
++    // and comes back, at his spawn, with his bit and his slot.
++    p.remove = { NPC_LOREWALKER };
 +    p.add = {
 +        DoneWith(MakeObjective(OBJ(1), /*encounterIndex*/ 0, MAP_ID, "The library",
 +                               LIBRARY_X, LIBRARY_Y, LIBRARY_Z,
@@ -446,6 +472,10 @@ index 0000000..d6d3fed
 +                               COURTYARD_ARRIVE, /*gateEntry*/ 0, /*hook*/ 0,
 +                               /*eventId*/ EVENT_COURTYARD, /*orderOverride*/ ORDER_COURTYARD),
 +                 SLOT_LIU),
++        DoneWith(MakeBossWithBit(NPC_LOREWALKER, MAP_ID, "Lorewalker Stonestep",
++                                 LOREWALKER_X, LOREWALKER_Y, LOREWALKER_Z,
++                                 /*encounterIndex*/ BIT_LOREWALKER, /*orderOverride*/ ORDER_LOREWALKER),
++                 SLOT_LOREWALKER),
 +        MakeBossWithBit(NPC_LIU, MAP_ID, "Liu Flameheart", LIU_X, LIU_Y, LIU_Z,
 +                        /*encounterIndex*/ BIT_LIU, /*orderOverride*/ ORDER_LIU),
 +        DoneWith(MakeObjective(OBJ(4), /*encounterIndex*/ 0, MAP_ID, "Liu's Minions and the Sha's door",
@@ -455,10 +485,9 @@ index 0000000..d6d3fed
 +                 SLOT_SHA),
 +    };
 +
-+    // The derived three onto the same scale.
++    // Mari and the Sha, the derived rows that stay, onto the same scale.
 +    p.reorder = {
 +        { NPC_MARI, ORDER_MARI },
-+        { NPC_LOREWALKER, ORDER_LOREWALKER },
 +        { NPC_SHA, ORDER_SHA },
 +    };
 +
@@ -504,33 +533,150 @@ index 250efab..0559ea0 100644
          }();
          return kPatches;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
-index 93df1ad..7e10970 100644
+index 93df1ad..7fea0df 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
-@@ -1526,6 +1526,21 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+@@ -1481,6 +1481,10 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+     // step is never escalated to Failed here regardless of elapsed time.
+     bool const watchdogOwned = step.kind == EventStepKind::EscortCreature;
+ 
++    // Why this call fails the step, for its end line; None unless it does.
++    prog.lastFail = EventStepFail::None;
++    EventStepFail why = EventStepFail::Step;
++
+     // Forward-progress backstop, checked BEFORE the result dispatch because the
+     // wedge it catches never reports Running: a stale-gap rewind loop re-runs an
+     // already-satisfied leading MoveTo, which reports Done every tick, so both the
+@@ -1490,14 +1494,20 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+     // going nowhere no matter what the individual steps keep claiming.
+     if (!watchdogOwned && timeout > 0 &&
+         static_cast<uint32>(nowMs - prog.progressMs) >= timeout * DC_EVENT_NO_PROGRESS_FACTOR)
++    {
+         result = StepResult::Failed;
++        why = EventStepFail::NoProgress;
++    }
+     else if (result == StepResult::Running)
+     {
+         // Escalate a step that has run too long to Failed. uint32 subtraction is
+         // wrap-safe for an elapsed interval.
+         if (!watchdogOwned && timeout > 0 &&
+             static_cast<uint32>(nowMs - prog.stepStartMs) >= timeout)
++        {
+             result = StepResult::Failed;
++            why = EventStepFail::Timeout;
++        }
+         else
+             return EventDriveOutcome::Running;
+     }
+@@ -1523,9 +1533,49 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+ 
+     // Failed (or timed out): required events stall for the human; optional ones
+     // skip the rest of the event and let the clear advance.
++    prog.lastFail = why;
      return ev.required ? EventDriveOutcome::Stalled : EventDriveOutcome::Skipped;
  }
  
-+EventStepEnd DungeonEventExecutor::EndOfStep(uint32, uint32, uint32, EventDriveOutcome, EventStepFail)
++EventStepEnd DungeonEventExecutor::EndOfStep(uint32 ranStep, uint32 afterRun, uint32 afterAdvance,
++                                             EventDriveOutcome outcome, EventStepFail why)
 +{
++    if (afterRun < ranStep)
++        return EventStepEnd::Rewound;
++    if (afterAdvance > ranStep)
++        return EventStepEnd::Done;
++    if (why != EventStepFail::None)
++        return EventStepEnd::Failed;
++    if (outcome == EventDriveOutcome::Stalled)
++        return EventStepEnd::Blocked;
 +    return EventStepEnd::None;
 +}
 +
-+char const* DungeonEventExecutor::EndName(EventStepEnd)
++char const* DungeonEventExecutor::EndName(EventStepEnd end)
 +{
-+    return "";
++    switch (end)
++    {
++        case EventStepEnd::Done:    return "done";
++        case EventStepEnd::Failed:  return "failed";
++        case EventStepEnd::Blocked: return "blocked";
++        case EventStepEnd::Rewound: return "rewound";
++        case EventStepEnd::None:
++        default:                    return "running";
++    }
 +}
 +
-+char const* DungeonEventExecutor::FailName(EventStepFail)
++char const* DungeonEventExecutor::FailName(EventStepFail why)
 +{
-+    return "";
++    switch (why)
++    {
++        case EventStepFail::Step:       return "step";
++        case EventStepFail::Timeout:    return "timeout";
++        case EventStepFail::NoProgress: return "no_progress";
++        case EventStepFail::None:
++        default:                        return "-";
++    }
 +}
 +
  EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* context,
                                                DungeonEvent const& ev, DungeonEventProgress& prog)
  {
+@@ -1580,6 +1630,9 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+         // and charging those minutes would fail it the instant combat ended.
+         prog.stepStartMs = now;
+         prog.progressMs = now;
++        // The step runs on with a fresh clock, so an end it already logged (a
++        // stall the human then sorted) is no longer its last word.
++        prog.endedAs = EventStepEnd::None;
+ 
+         // Only a non-persistent event rewinds. A persistent one keeps its step
+         // index across the gap: rewinding a long multi-combat anchored event
+@@ -1613,11 +1666,25 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+     }
+ 
+     EventStep const& active = ev.steps[prog.stepIndex];
+-    StepResult const result = RunStep(bot, context, active, prog, now);
+-
+     uint32 const defaultTimeoutMs =
+         bot ? DcSettings::GetUInt(bot, "EventStepTimeout") * 1000u : 30000u;
+ 
++    // The step lines, at INFO: a stock step has no hook to say where it stopped, so
++    // the executor says it for every step, one line when it starts and one when it
++    // ends. Ids, codes and counts only.
++    uint32 const ranStep = prog.stepIndex;
++    uint32 const ranSinceMs = prog.stepStartMs;
++    uint32 const stepTimeoutMs = active.timeoutMs ? active.timeoutMs : defaultTimeoutMs;
++    if (prog.StartsStep() && bot)
++        LOG_INFO("playerbots.dungeonclear",
++                 "[DC:{}] event_step map={} instance={} event={} step={} steps={} kind={} state=started "
++                 "timeout_ms={}",
++                 bot->GetName(), bot->GetMapId(), instanceId, ev.id, ranStep,
++                 static_cast<uint32>(ev.steps.size()), static_cast<uint32>(active.kind), stepTimeoutMs);
++
++    StepResult const result = RunStep(bot, context, active, prog, now);
++    uint32 const afterRun = prog.stepIndex;
++
+     if (bot)
+     {
+         // Throttle: log only on a transition (step or result change), or every
+@@ -1695,7 +1762,17 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+         }
+     }
+ 
+-    return Advance(ev, prog, result, now, defaultTimeoutMs);
++    EventDriveOutcome const outcome = Advance(ev, prog, result, now, defaultTimeoutMs);
++    EventStepEnd const end = EndOfStep(ranStep, afterRun, prog.stepIndex, outcome, prog.lastFail);
++    if (prog.EndsStep(end) && bot)
++        LOG_INFO("playerbots.dungeonclear",
++                 "[DC:{}] event_step map={} instance={} event={} step={} steps={} kind={} state={} why={} "
++                 "ms={} timeout_ms={}",
++                 bot->GetName(), bot->GetMapId(), instanceId, ev.id, ranStep,
++                 static_cast<uint32>(ev.steps.size()), static_cast<uint32>(active.kind), EndName(end),
++                 FailName(end == EventStepEnd::Failed ? prog.lastFail : EventStepFail::None),
++                 static_cast<uint32>(now - ranSinceMs), stepTimeoutMs);
++    return outcome;
+ }
+ 
+ DungeonEvent const* DungeonEventExecutor::FindDueConditionalEvent(Player* bot,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
-index adeda67..6c4295a 100644
+index adeda67..9830919 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
 @@ -34,6 +34,28 @@ enum class EventDriveOutcome : uint8
@@ -562,7 +708,7 @@ index adeda67..6c4295a 100644
  // Per-run progress through one event, owned by a DungeonClear value (leader-
  // keyed). Self-healing: when a different event starts (eventId mismatch) Drive
  // resets it, so a stale value from a prior run is harmless.
-@@ -95,6 +117,19 @@ struct DungeonEventProgress
+@@ -95,6 +117,34 @@ struct DungeonEventProgress
      int32  lastLoggedResult{-1};
      uint32 lastLogMs{0};
  
@@ -573,16 +719,53 @@ index adeda67..6c4295a 100644
 +    EventStepEnd endedAs{EventStepEnd::None};
 +    EventStepFail lastFail{EventStepFail::None};
 +
-+    // True once for each step that becomes active: its start line is due.
-+    bool StartsStep() { return false; }
++    // True once for each step that becomes active: its start line is due. Keyed on the
++    // step index alone: a pause between fights re-bases the step's clock without
++    // starting a new step, and must not print a start line for every pack.
++    bool StartsStep()
++    {
++        if (announcedStep == static_cast<int32>(stepIndex))
++            return false;
++        announcedStep = static_cast<int32>(stepIndex);
++        endedAs = EventStepEnd::None;
++        return true;
++    }
 +
 +    // True when `end` is an end its step has not yet logged: its end line is due.
-+    bool EndsStep(EventStepEnd) { return false; }
++    bool EndsStep(EventStepEnd end)
++    {
++        if (end == EventStepEnd::None || end == endedAs)
++            return false;
++        endedAs = end;
++        return true;
++    }
 +
      // Re-base every per-activation clock for a NEW event id, leaving only the
      // fields that outlive an event (instanceId, lastDriveMs, the log throttle).
      //
-@@ -155,6 +190,14 @@ public:
+@@ -118,6 +168,11 @@ struct DungeonEventProgress
+         progressMs = now;
+         escortProgressMs = 0;
+         escortCombatWedgeMs = 0;
++        // The step lines belong to the event: its step 0 starts afresh even when
++        // the previous event's last start line was a step 0 too.
++        announcedStep = -1;
++        endedAs = EventStepEnd::None;
++        lastFail = EventStepFail::None;
+     }
+ 
+     void Reset()
+@@ -136,6 +191,9 @@ struct DungeonEventProgress
+         lastLoggedStep = -1;
+         lastLoggedResult = -1;
+         lastLogMs = 0;
++        announcedStep = -1;
++        endedAs = EventStepEnd::None;
++        lastFail = EventStepFail::None;
+     }
+ };
+ 
+@@ -155,6 +213,14 @@ public:
      static EventDriveOutcome Drive(Player* bot, AiObjectContext* context,
                                     DungeonEvent const& ev, DungeonEventProgress& prog);
  
@@ -597,6 +780,58 @@ index adeda67..6c4295a 100644
      // IMPURE: run a single step against the live world. Exposed for the driver;
      // separated from Advance so the latter stays pure/testable.
      static StepResult RunStep(Player* bot, AiObjectContext* context,
+diff --git a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
+index 9366cc4..3a00d77 100755
+--- a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
+@@ -241,8 +241,22 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
+         // rung reads doneInstanceData, for an encounter the script tracks only in
+         // a GetData value (Karazhan's chess) — live, so an unsaved one that reads
+         // NOT_STARTED again after a reload is a candidate again.
+-        if (DcAnchorDoneByInstanceScript(info, inst))
++        //
++        // A boss with a real encounter bit reaches this rung only with the bit
++        // clear, so if its slot counts it here the credit was lost (Temple of the
++        // Jade Serpent's Lorewalker, whose instance logs tjs_credit_lost): say which
++        // signal counted it, once per instance and boss. A boss counted by its slot
++        // alone (MakeBoss) has its encounterIndex parked past bit 31.
++        if (DcAnchorDoneVia const via = DcAnchorDoneByInstance(info, inst); via != DcAnchorDoneVia::None)
++        {
++            if (info.kind == DungeonAnchorKind::Boss && info.encounterIndex < 32 &&
++                doneWithoutBitSaid.insert((static_cast<uint64>(bot->GetInstanceId()) << 32) | info.entry).second)
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] anchor_done map={} instance={} entry={} via={} bit={} bit_set=0",
++                         bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), info.entry,
++                         AnchorDoneViaName(via), info.encounterIndex);
+             continue;
++        }
+ 
+         BossLiveState const state = LookupLive(liveness, info.entry);
+         if (state.present && !state.alive)
+diff --git a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.h b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.h
+index 34de699..580b0ef 100755
+--- a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.h
++++ b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.h
+@@ -7,6 +7,7 @@
+ #define _PLAYERBOT_NEXTDUNGEONBOSSVALUE_H
+ 
+ #include <optional>
++#include <unordered_set>
+ 
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Value.h"
+@@ -24,6 +25,11 @@ public:
+ 
+ protected:
+     std::optional<DungeonBossInfo> Calculate() override;
++
++private:
++    // (instance id << 32 | entry) of each boss whose slot, with its bit clear, has
++    // been said to count it: the line is written once per instance and boss.
++    std::unordered_set<uint64> doneWithoutBitSaid;
+ };
+ 
+ #endif
 diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
 index 46a9e37..7611a70 100644
 --- a/src/TestRun/DcTestDungeonRegistry.cpp
@@ -1221,10 +1456,10 @@ index 0000000..9c741f1
 +}
 diff --git a/t/TestTempleOfTheJadeSerpentEvents.cpp b/t/TestTempleOfTheJadeSerpentEvents.cpp
 new file mode 100644
-index 0000000..5918ac4
+index 0000000..00539a9
 --- /dev/null
 +++ b/t/TestTempleOfTheJadeSerpentEvents.cpp
-@@ -0,0 +1,486 @@
+@@ -0,0 +1,488 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1568,7 +1803,9 @@ index 0000000..5918ac4
 +    EXPECT_LT(Dist3d(anchor.x, anchor.y, anchor.z, 846.196f, -2455.66f, 175.044f), 8.0f) << "by the Scroll";
 +    EventStep const& kill = ev->steps[0];
 +    EXPECT_TRUE(kill.engage);
-+    EXPECT_GE(kill.radius, Dist3d(anchor.x, anchor.y, anchor.z, 846.196f, -2455.66f, 175.044f) + 10.0f);
++    EXPECT_GE(kill.radius,
++              Dist3d(anchor.x, anchor.y, anchor.z, 846.196f, -2455.66f, 175.044f) + anchor.arriveRadius + 3.0f)
++        << "seen from the ring's far side";
 +    ExpectFirstKillInTheRing(anchor, *ev, { { SCROLL, 846.196f, -2455.66f, 175.044f } });
 +
 +    EventStep const& hold = ev->steps[1];
