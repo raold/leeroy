@@ -55,8 +55,10 @@ class FakeDc:
     before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed.
     `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop.
     `.dojo tjs force suns|trial|clear` answers as the TJS observer does (#719): a force still pending refuses the
-    next, the instance a launch makes consumes it (kept as the plan's `forced`), and a new world has none;
-    `force_refuse` refuses every force, `clear_garbled` answers a clear with something else."""
+    next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
+    world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
+    other variant, `clear_garbled` answers a clear with something else, and `clear_kills` takes the world down at the
+    clear (RA drops)."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -67,19 +69,27 @@ class FakeDc:
         self.late, self.slow_stop = {}, set()
         self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
-        self.force, self.force_refuse, self.clear_garbled = None, False, False
+        self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
+        self.clear_kills = False
 
     def command(self, text):
         self.sent.append(text)
         if text.startswith(".dojo tjs force "):
             word = text.split()[-1]
             if word == "clear":
+                if self.clear_kills:
+                    self.test.running = False
+                    raise sets.RaError("RA connection closed")
                 if self.clear_garbled:
                     return "There is no such command"
                 self.force = None
                 return "dojo tjs force: cleared"
-            if self.force_refuse or self.force is not None:
-                return "dojo tjs force: refused a force is still pending"
+            if self.force_refuse:
+                return "dojo tjs force: refused bad_force"
+            if self.force is not None:
+                return "dojo tjs force: refused force_pending"
+            if self.force_other:
+                word = {"suns": "trial", "trial": "suns"}[word]
             self.force = word
             return f"dojo tjs force: {word}"
         if text.startswith(".dc test plan start "):
@@ -357,7 +367,9 @@ class SetsTest(unittest.TestCase):
         for slug, sql in (("jade-serpent-960", GEO_SQL), ("jade-serpent-spells", SPELLS_SQL)):
             (self.root / "data/sql" / f"{slug}.sql").write_text(sql, encoding="utf-8", newline="\n")
         self.table = dataclasses.replace(self.table, key="tjs", label="TJS", specs=sets.TJS.specs, xp_lines=None,
-                                         variants=sets.TJS.variants, layers=sets.TJS.layers, **kw)
+                                         variants=sets.TJS.variants, layers=sets.TJS.layers,
+                                         world_rows=sets.TJS.world_rows, **kw)
+        patch.object(sets, "missing_world_rows", return_value=[]).start()
         return self.table
 
     def forces_and_starts(self):
@@ -378,19 +390,22 @@ class SetsTest(unittest.TestCase):
 
     def test_a_force_not_answered_exactly_stops_the_sets_before_its_plan(self):
         """D3: a refused force, or any other answer (an observer not built in), stops the sets with no plan sent."""
-        for setting in ("force_refuse", "clear_garbled"):
+        for setting, code in (("force_refuse", "refused bad_force"),
+                              ("force_garbled", "an unexpected answer (24 chars)"), ("force_other", "answered trial")):
             with self.subTest(setting=setting):
                 self.setUp()
                 self.tjs()
-                if setting == "force_refuse":
-                    self.dc.force_refuse = True
-                else:
+                if setting == "force_garbled":
                     self.dc.command = lambda text, inner=self.dc.command: (
                         "There is no such command" if text.startswith(".dojo tjs force ") else inner(text))
+                else:
+                    setattr(self.dc, setting, True)
                 report = self.run_sets()
                 self.assertFalse(report["ok"])
                 self.assertIn("TJS set A seed 1", report["error"])
                 self.assertIn("dojo tjs force: suns", report["error"])
+                self.assertIn(code, report["error"])
+                self.assertNotIn("no such command", report["error"])
                 self.assertEqual(self.starts(), [])
 
     def test_a_plan_that_never_launched_clears_its_force_and_logs_it_before_the_seed_runs_again(self):
@@ -407,6 +422,8 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(sum("force clear" in t for t in self.dc.sent), 1)
         self.assertTrue(any("TJS set A seed 1: cleared the pending force" in line for line in logged), logged)
         self.assertEqual(report["faults"], 1)
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(f["seed"], f["variant"], f["force"]) for f in state["faults"]], [(1, "suns", "cleared")])
 
     def test_a_clear_not_answered_cleared_stops_the_sets(self):
         self.tjs()
@@ -415,7 +432,21 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         self.assertFalse(report["ok"])
         self.assertIn("force clear", report["error"])
+        self.assertIn("an unexpected answer (24 chars)", report["error"])
         self.assertEqual(len(self.starts()), 1)
+
+    def test_a_world_that_dies_at_the_clear_boots_again_as_brc_and_tott_do(self):
+        """#723 r1 M6: the world down between the running check and the clear holds no force: the session ends, the
+        next boot runs the seed again, and the fault says why no clear came."""
+        self.tjs()
+        self.dc.refuse = {1: 1}
+        self.dc.clear_kills = True
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+        self.assertEqual(len(self.starts()), 16)
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(f["seed"], f["force"]) for f in state["faults"]], [(1, "world down")])
 
     def test_a_world_that_went_down_before_the_launch_needs_no_clear(self):
         """A new world holds no force: the seed's rerun in it forces again, with no clear sent to either world."""
@@ -424,6 +455,8 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
         self.assertFalse(any("force clear" in t for t in self.dc.sent))
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(f["seed"], f["force"]) for f in state["faults"]], [(1, "world down")])
         self.assertEqual(self.forces_and_starts()[:4], [
             ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1),
             ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1)])
@@ -435,7 +468,22 @@ class SetsTest(unittest.TestCase):
         [judged] = self.judged
         self.assertEqual((len(judged["a"]), len(judged["b"])), (10, 5))
         self.assertNotIn("xp", judged["stimuli"])
-        self.assertNotIn("xp", report)
+        self.assertEqual(report["xp"], "no S5: G10 reads set A's own dojo_tjs_xp lines")
+
+    def test_each_tjs_seed_keeps_its_planned_variant_in_state(self):
+        """#723 r1 M5 (design D4): the variant the runner forced, kept with each seed; BRC's runs carry none."""
+        self.tjs()
+        report = self.run_sets()
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(r["set"], r["seed"], r["variant"]) for r in state["runs"]],
+                         [(spec.name, seed, sets.TJS.variants(spec, seed)) for spec in sets.TJS.specs
+                          for seed in spec.seeds()])
+
+    def test_brc_s_state_is_as_before(self):
+        report = self.run_sets()
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertFalse(any("variant" in r for r in state["runs"]))
+        self.assertTrue(report["xp"].startswith("xp runs="))
 
     def test_a_set_the_table_does_not_hold_is_refused(self):
         self.tjs()
@@ -479,7 +527,30 @@ class SetsTest(unittest.TestCase):
         (self.root / "data/sql/jade-serpent-spells.sql").unlink()
         with self.assertRaises(LayoutError) as caught:
             sets.run(self.layout, self.table, log=lambda _: None)
-        self.assertIn("jade-serpent-spells", str(caught.exception))
+        self.assertIn("no --sql-out file for jade-serpent-spells", str(caught.exception))
+        self.assertEqual([c for c in self.calls if c[0] == "start"], [])
+
+    def test_the_refusal_names_each_missing_layer_file(self):
+        """#723 r1 M2: D6's own path, for either layer."""
+        self.tjs()
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        for slug in ("jade-serpent-spells", "jade-serpent-960"):
+            with self.subTest(slug=slug):
+                path = self.root / "data/sql" / f"{slug}.sql"
+                saved = path.read_bytes()
+                path.unlink()
+                self.assertIn(f"no --sql-out file for {slug}", sets.refusal(self.layout, self.table))
+                path.write_bytes(saved)
+
+    def test_a_dojo_world_without_the_map_layer_s_rows_is_refused_before_any_boot(self):
+        """#723 r1 M1: jade-serpent-960 names no G1 number, so its rows are asked for by themselves: map_dbc 960 and
+        instance_template 960 with the instance script its UPDATE sets."""
+        self.tjs()
+        with patch.object(sets, "missing_world_rows", return_value=["map_dbc ID=960"]) as asked:
+            with self.assertRaises(LayoutError) as caught:
+                sets.run(self.layout, self.table, log=lambda _: None)
+        asked.assert_called_once_with(self.layout, sets.TJS.world_rows)
+        self.assertIn("map_dbc ID=960", str(caught.exception))
         self.assertEqual([c for c in self.calls if c[0] == "start"], [])
 
     def test_a_changed_layer_refuses_a_resume(self):
@@ -1378,7 +1449,14 @@ class TjsTableTest(unittest.TestCase):
                 self.assertEqual([s.name for s in t.specs], ["A", "B", "S5"])
                 self.assertIsNotNone(t.xp_lines)
                 self.assertIsNone(t.variants)
-                self.assertEqual(t.layers, ())
+                self.assertEqual((t.layers, t.world_rows), ((), ()))
+        self.assertEqual(brc.LOAD_COUNTS, {"entries": 33, "guids": 211, "spells": 103})
+        self.assertEqual(tott.LOAD_COUNTS, {"entries": 53, "guids": 177, "spells": 129})
+
+    def test_tjs_asks_the_dojo_world_for_its_map_layer_s_rows(self):
+        self.assertEqual(tjs.INSTANCE_SCRIPT, "instance_temple_of_the_jade_serpent")
+        self.assertEqual(sets.TJS.world_rows, (("map_dbc", (("ID", 960),)),
+                                               ("instance_template", (("map", 960), ("script", tjs.INSTANCE_SCRIPT)))))
 
     def test_a_table_s_sets_match_its_xp(self):
         """Three sets (A, B, S5) with xp_lines, or two (A, B) without: nothing else is a table."""
@@ -1410,6 +1488,16 @@ class TjsTableTest(unittest.TestCase):
         self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
         self.assertEqual({g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot, hit), self.ids())}["G1"],
                          "fail")
+
+    def test_ids_without_the_instance_script_are_no_data_for_tjs_s_g1(self):
+        """#723 r1 I1: the instance script comes only from jade-serpent-960's UPDATE; ids without it were read from the
+        wrong rows, and G1 is no data, never a pass."""
+        boot = tjs.Boot(lines=(READY,), errors=())
+        lacking = dataclasses.replace(self.ids(), scripts=frozenset({"boss_wise_mari"}))
+        got = {g.name: g for g in sets.TJS.judge([], [], {}, (boot,), lacking)}
+        self.assertEqual(got["G1"].verdict, "no data")
+        self.assertIn(tjs.INSTANCE_SCRIPT, got["G1"].detail)
+        self.assertEqual({g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot,), self.ids())}["G1"], "pass")
 
     def test_ids_of_other_sizes_are_no_data_for_tjs_s_g1(self):
         boot = tjs.Boot(lines=(READY,), errors=())
@@ -1495,6 +1583,27 @@ class SqlTest(unittest.TestCase):
         fake = self.client({"playerbots_account_type": []})
         self.assertEqual(sets.pool_counts(self.layout), {c: 0 for c in sets.CLASSES})
         self.assertEqual(len(fake.asked), 1)
+
+class WorldRowsTest(unittest.TestCase):
+    """#723 r1 M1: rows of the dojo world that name no G1 number, each asked for exactly once (SELECT only)."""
+
+    layout = SqlTest.layout
+
+    def test_each_check_selects_exactly_one_row_of_the_dojo_world(self):
+        fake = FakeClient({"FROM `map_dbc`": [(1,)], "FROM `instance_template`": [(0,)]})
+        with patch.object(sets.mysql, "Client", return_value=fake):
+            self.assertEqual(sets.missing_world_rows(self.layout, sets.TJS.world_rows),
+                             ["instance_template map=960 script=instance_temple_of_the_jade_serpent"])
+        self.assertEqual(fake.asked, [
+            ("SELECT COUNT(*) FROM `map_dbc` WHERE `ID` = 960", "dojo_world"),
+            ("SELECT COUNT(*) FROM `instance_template` WHERE `map` = 960 AND "
+             "`script` = 'instance_temple_of_the_jade_serpent'", "dojo_world")])
+
+    def test_a_value_that_is_not_a_plain_name_or_number_is_refused(self):
+        for value in ("x'; DROP", "a b", 1.5, True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                sets.missing_world_rows(self.layout, (("map_dbc", (("ID", value),)),))
+
 
 class CliTest(unittest.TestCase):
     @staticmethod

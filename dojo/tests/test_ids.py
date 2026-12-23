@@ -116,15 +116,55 @@ class LoadIdsTest(unittest.TestCase):
                     ids.load_ids((sql,))
                 self.assertIn(f"{sql.name} line 6", str(caught.exception))
 
+    def test_any_update_that_touches_a_script_reads_strictly_or_is_refused_with_its_line(self):
+        """#723 r1 I1 (PM): detect broadly, read narrowly. A line holding UPDATE in any case that names a script table
+        or column, runs on past its line, holds a second statement or names a qualified table reads as the canonical
+        shape or refuses the file with its line number; never skipped."""
+        shapes = {
+            "wrapped": "UPDATE `instance_template`\nSET `script` = 'evil' WHERE `map` = 960;",
+            "wrapped, its script on the next line": "UPDATE `map_dbc`\nSET `script` = 'evil' WHERE `ID` = 960;",
+            "lowercase": "update `instance_template` set `script` = 'evil' where `map` = 960;",
+            "no backticks": "UPDATE instance_template SET script = 'evil' WHERE map = 960;",
+            "some backticks": "UPDATE `instance_template` SET script = 'evil' WHERE `map` = 960;",
+            "leading spaces": "  UPDATE `instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "a second statement": "UPDATE `map_dbc` SET `ParentMap` = 870 WHERE `ID` = 960; "
+                                  "UPDATE `instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "two script statements": "UPDATE `instance_template` SET `script` = 'a' WHERE `map` = 960; "
+                                     "UPDATE `creature_template` SET `ScriptName` = 'b' WHERE `entry` = 1;",
+            "a second non-script statement": "UPDATE `map_dbc` SET `ParentMap` = 870 WHERE `ID` = 960; "
+                                             "UPDATE `map_dbc` SET `ParentMap` = 1 WHERE `ID` = 1;",
+            "schema-qualified": "UPDATE `world`.`instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "qualified, no script named": "UPDATE world.map_dbc SET ParentMap = 870 WHERE ID = 960;",
+            "a comment first": "/* x */ UPDATE `instance_template` SET `script` = 'evil' WHERE `map` = 960;",
+            "aliased": "UPDATE `instance_template` t SET t.script = 'evil' WHERE t.map = 960;",
+        }
+        for name, bad in shapes.items():
+            with self.subTest(shape=name):
+                sql = self.dir / "shape.sql"
+                sql.write_text(MAP_SQL.replace("COMMIT;", bad + "\nCOMMIT;"), encoding="utf-8", newline="\n")
+                with self.assertRaises(ids.SqlOutError) as caught:
+                    ids.load_ids((sql,))
+                self.assertIn(f"{sql.name} line 6", str(caught.exception))
+                with self.assertRaises(ids.SqlOutError):
+                    ids.load_ids((self.creatures_sql,), layers=(sql,))
+
     def test_an_update_of_other_columns_or_tables_is_passed_over(self):
-        """D8 is narrow: UPDATEs of columns that hold no script name (a spell's points, a map's parent, even in a
-        shape it would not read) give nothing and refuse nothing."""
+        """D8 is narrow: a single unqualified UPDATE that names no script table or column (a spell's points, a map's
+        parent, in any shape) gives nothing and refuses nothing; nor does the word in a quoted value or a comment
+        line."""
         sql = self.dir / "other.sql"
         sql.write_text(MAP_SQL.replace("COMMIT;", "UPDATE `spell_dbc` SET `EffectBasePoints_1` = 9 WHERE `ID` = 1;\n"
                                        "UPDATE `map_dbc` SET `ParentMap` = CONCAT(8, 70) WHERE `ID` = 960;\n"
+                                       "update spell_dbc set Effect_1 = 3 where ID = 2;\n"
+                                       "-- update the instance_template script by hand\n"
+                                       "INSERT INTO `areatrigger_teleport` (`ID`, `Name`, `target_map`) VALUES (6015, "
+                                       "'update instance_template set script; done', 645);\n"
                                        "UPDATE `instance_template` SET `parent` = 571 WHERE `map` = 645;\nCOMMIT;"),
                        encoding="utf-8", newline="\n")
-        self.assertEqual(ids.load_ids((sql,)), ids.load_ids((self.map_sql,)))
+        base = self.dir / "base.sql"
+        base.write_text(MAP_SQL.replace("COMMIT;", "INSERT INTO `areatrigger_teleport` (`ID`, `Name`, `target_map`) "
+                                        "VALUES (6015, 'x', 645);\nCOMMIT;"), encoding="utf-8", newline="\n")
+        self.assertEqual(ids.load_ids((sql,)), ids.load_ids((base,)))
 
     def test_gameobject_entries_and_guids_join_their_kinds(self):
         """Throne of the Tides' rows carry its doors, lift and exit portal: a boot line naming a gameobject's entry or
