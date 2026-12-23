@@ -1,27 +1,27 @@
-From 49a67a43578b4718fefad64f5adddafa68f577f9 Mon Sep 17 00:00:00 2001
+From 3c47bb5db219e6c68c0c285947f79db5d18cbf86 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 08:14:40 -0500
+Date: Wed, 23 Dec 2026 09:05:38 -0500
 Subject: [PATCH] feat(Dungeon/BRC): Let a freed bot escape The Skullcracker
  along a checked path
 
 Rom'ogg's The Skullcracker lands on whoever is within 12 yd when it ends. A free bot within 16 yd stepped straight away from him, and that step could end against a wall or a ledge, or wait behind an earlier move. This patch changes only The Skullcracker on map 645; every other answer stays the stock one.
 
-The zone reaches 17 yd now, so a bot standing on 16.x still goes, and 0098's ranged damage dealer counts as clear of the blast only from 17 yd. A free bot within it goes at once to the nearest spot it can walk to on rings of 17, 19 and 21 yd around Rom'ogg, every 22.5 degrees. Candidates are tried nearest the bot first. A candidate counts only if the navmesh gives a whole path, the path ends within 1 yd of it, and no point of the path is in lava or slime; the bots' own navmesh filter already keeps them off both. The search stops after 8 valid paths, or once all 48 are tried, and the shortest valid path wins.
+The zone reaches 17 yd now, so a bot standing on 16.x still goes, and 0098's ranged damage dealer counts as clear of the blast only from 17 yd. A free bot within it goes at once to the nearest spot it can walk to on rings of 17, 19 and 21 yd around Rom'ogg, every 22.5 degrees. Candidates are tried nearest the bot first, each on a path of its own: the generator is cleared before each, since it would splice a new path onto the last one's corridor. A candidate counts only if the navmesh gives a whole path, the path ends within 1 yd of it, no point of the path is in lava or slime (the bots' own navmesh filter already keeps them off both), and it is on the bot's level: its floor, read from 4 yd above the bot, lies within 4 yd of the bot's height, and the path ends within 2 yd of that floor. The search stops after 8 valid paths, or once all 48 are tried, and the shortest valid path wins.
 
-Each bot's escape is searched once per cast, never per tick, and kept for the cast. The search runs as the cast starts, for every free bot already within reach, from a spell listener on the cast's prepare. It also runs as a bot's root drops while the cast comes, from a unit listener on the root aura's removal. Either listener also asks the bot to cut its current cast or channel, heals included, since the engine does not run while a cast is being cast. Each search logs its bot, cast, tries, valid paths and time (brc_escape_search, ids and milliseconds only).
+Each bot's escape is searched once per cast, never per tick, and kept for the cast. The search runs as the cast starts, for every free bot already within reach, from a spell listener on the cast's prepare. It also runs as a bot's root drops while the cast comes, from a unit listener on the root aura's removal. A bot that will move has its current cast or channel cut, heals included, since the engine does not run while a cast is being cast: at once as the cast starts, where the listener runs on the bot's own map thread outside any aura code, and through its AI after a root drops. Neither acts for a bot leaving the world, teleporting, logging out or on another map. Each search logs its bot, cast, tries, valid paths and time (brc_escape_search, ids and milliseconds only).
 
-The escape's action rises above every action any strategy registers, and its move is a forced one, so no earlier move's wait holds it back. With no checked way out, or none searched, the old step-out runs, now to 18 yd. The pure rules live in BRCRules.h: the candidates, the choice, and the cache that counts each Rom'ogg's casts by instance and guid.
+The escape's action rises above every action any strategy registers, and its move is a forced one, so no earlier move's wait holds it back. With no checked way out, or none searched in this cast, the old step-out runs, now to 18 yd; the plan tells the two apart (NoPath, Unsearched). The pure rules live in BRCRules.h: the candidates, the choice, the level, and the cache that counts each Rom'ogg's casts by instance and guid.
 ---
- src/Ai/Dungeon/BRC/BRCActions.cpp  |  16 ++-
- src/Ai/Dungeon/BRC/BRCRules.h      | 150 ++++++++++++++++++++++++++++-
- src/Ai/Dungeon/BRC/BRCScripts.cpp  |  47 ++++++++-
+ src/Ai/Dungeon/BRC/BRCActions.cpp  |  17 ++-
+ src/Ai/Dungeon/BRC/BRCRules.h      | 167 ++++++++++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCScripts.cpp  |  48 ++++++++-
  src/Ai/Dungeon/BRC/BRCStrategy.cpp |   4 +-
- src/Ai/Dungeon/BRC/BRCTriggers.cpp | 106 +++++++++++++++++++-
- src/Ai/Dungeon/BRC/BRCTriggers.h   |   9 ++
- 6 files changed, 325 insertions(+), 7 deletions(-)
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 125 ++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.h   |  12 +++
+ 6 files changed, 366 insertions(+), 7 deletions(-)
 
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
-index 4bd43de0..5cc8a048 100644
+index 4bd43de0..bd5e16c1 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
 @@ -17,7 +17,7 @@
@@ -33,13 +33,14 @@ index 4bd43de0..5cc8a048 100644
  float const LAVA_RUN = 8.0f;
  float const BEAUTY_SPREAD = 8.0f;
  float const SHADOW_RUN = 12.0f;
-@@ -109,7 +109,19 @@ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
+@@ -109,7 +109,20 @@ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
      Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
      if (!romogg || !BrcSkullcrackerDanger(bot))
          return false;
 -    return StepOutOf(romogg->GetPosition(), SKULLCRACKER_RUN) || MoveAway(romogg, SKULLCRACKER_RUN);
 +    // Patch 0100: the path-checked way out this cast's search found, at once and ahead of every other move. A forced
-+    // move, so no earlier move's wait holds it back. With no checked way out, the old step-out runs.
++    // move, so no earlier move's wait holds it back. With no checked way out, or none searched in this cast, the old
++    // step-out runs.
 +    Position to;
 +    switch (BrcSkullcrackerEscape(bot, romogg, to))
 +    {
@@ -55,7 +56,7 @@ index 4bd43de0..5cc8a048 100644
  
  bool BrcCorlaBeamAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 67e347e1..0806411e 100644
+index 67e347e1..1241c82c 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -11,6 +11,7 @@
@@ -66,24 +67,25 @@ index 67e347e1..0806411e 100644
  #include <mutex>
  #include <string>
  #include <unordered_set>
-@@ -54,12 +55,14 @@ enum class LavaStep
+@@ -54,12 +55,15 @@ enum class LavaStep
      Hold
  };
  
 -// Where a bot must take itself: nowhere, to a free spot, or nowhere free.
-+// Where a bot must take itself: nowhere, to a free spot, or nowhere free. NoPath (The Skullcracker's escape): no
-+// checked way out, so the old step-out runs.
++// Where a bot must take itself: nowhere, to a free spot, or nowhere free. The Skullcracker's escape adds NoPath, its
++// search found no checked way out, and Unsearched, it was never searched in this cast; in both the old step-out runs.
  enum class MovePlan
  {
      Stay,
      Go,
 -    Stuck
 +    Stuck,
-+    NoPath
++    NoPath,
++    Unsearched
  };
  
  inline bool LeaveBeam(int ownStacks) { return ownStacks >= BEAM_LEAVE_STACKS; }
-@@ -194,6 +197,10 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
+@@ -194,6 +198,10 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
  inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && plan != MovePlan::Stuck; }
  
  // Rom'ogg's Chains of Woe: a chain roots everyone near it, and The Skullcracker lands on whoever is still in reach.
@@ -94,14 +96,14 @@ index 67e347e1..0806411e 100644
  // The game's class ids (SharedDefines' Classes); BRCTriggers.cpp asserts them against the real enum.
  enum class ClassId : std::uint8_t
  {
-@@ -359,6 +366,145 @@ inline HealerGuard& HealerGuards()
+@@ -359,6 +367,161 @@ inline HealerGuard& HealerGuards()
      static HealerGuard guards;
      return guards;
  }
 +
 +// The Skullcracker's escape. A free bot in its reach goes to the nearest navmesh-reachable spot on rings of 17, 19 and
-+// 21 yd around Rom'ogg, every 22.5 degrees: 48 candidates, tried nearest the bot first. The search stops after
-+// ESCAPE_ENOUGH valid paths, or once all 48 are tried, and the shortest valid path wins.
++// 21 yd around Rom'ogg, every 22.5 degrees: 48 candidates, tried nearest the bot first, each on a path of its own. The
++// search stops after ESCAPE_ENOUGH valid paths, or once all 48 are tried, and the shortest valid path wins.
 +constexpr int ESCAPE_BEARINGS = 16;
 +constexpr int ESCAPE_ENOUGH = 8;
 +
@@ -123,31 +125,47 @@ index 67e347e1..0806411e 100644
 +    Point end;    // where it ends
 +    bool hazard;  // a point of it is in lava or slime
 +    float length;
++    bool level;   // the candidate is on the bot's level, and the path ends on its floor (Level)
++    float floor;  // the floor's height at the candidate
 +};
 +
-+// The candidate chosen (an index, or -1 when no path was valid), with how many were tried and how many were valid.
++// The floor at a candidate is read from ESCAPE_CLIMB above the bot's own height, so one up a ramp is found. It is on
++// the bot's level when it lies within ESCAPE_CLIMB of the bot's height, not down a ledge or a pit, and the path ends
++// within ESCAPE_END_HEIGHT of it: in 3D, not on a floor above or below.
++constexpr float ESCAPE_CLIMB = 4.0f;
++constexpr float ESCAPE_END_HEIGHT = 2.0f;
++
++inline bool Level(float from, float floor, float endZ)
++{
++    return std::fabs(floor - from) <= ESCAPE_CLIMB && std::fabs(endZ - floor) <= ESCAPE_END_HEIGHT;
++}
++
++// The candidate chosen (an index, or -1 when no path was valid) and its floor, with how many were tried and how many
++// were valid.
 +struct EscapeChoice
 +{
 +    int index;
 +    int tried;
 +    int valid;
++    float floor;
 +};
 +
 +template <typename PathTo>
 +inline EscapeChoice ChooseEscape(std::vector<Point> const& candidates, PathTo pathTo)
 +{
-+    EscapeChoice choice{ -1, 0, 0 };
++    EscapeChoice choice{ -1, 0, 0, 0.0f };
 +    float shortest = 0.0f;
 +    for (std::size_t i = 0; i < candidates.size() && choice.valid < ESCAPE_ENOUGH; ++i)
 +    {
 +        EscapePath const path = pathTo(candidates[i]);
 +        ++choice.tried;
-+        if (!path.normal || path.hazard || !Reaches(candidates[i], path.end))
++        if (!path.normal || path.hazard || !path.level || !Reaches(candidates[i], path.end))
 +            continue;
 +        ++choice.valid;
 +        if (choice.index < 0 || path.length < shortest)
 +        {
 +            choice.index = static_cast<int>(i);
++            choice.floor = path.floor;
 +            shortest = path.length;
 +        }
 +    }
@@ -241,7 +259,7 @@ index 67e347e1..0806411e 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
-index 884f658d..b4b46a10 100644
+index 884f658d..f91f07b6 100644
 --- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
 @@ -9,7 +9,10 @@
@@ -255,13 +273,13 @@ index 884f658d..b4b46a10 100644
  
  // One of Rom'ogg's chains comes up casting its channel. A bot casting at him that turns to the chain stops the cast: its
  // engine does not run while a cast is being cast, so the chain's attack action could not cut it.
-@@ -34,4 +37,46 @@ public:
+@@ -34,4 +37,47 @@ public:
      }
  };
  
 -void AddSC_BlackrockCavernsBotScripts() { new BrcChainsOfWoeSpellListenerScript(); }
 +// Patch 0100: Rom'ogg starts The Skullcracker. Every free bot in its reach gets its escape searched once for the cast,
-+// and its cast or channel cut short, so the escape runs on its next tick, ahead of every other action.
++// and its cast or channel cut short if it will move, so the escape runs on its next tick, ahead of every other action.
 +class BrcSkullcrackerSpellListenerScript : public AllSpellScript
 +{
 +public:
@@ -278,7 +296,8 @@ index 884f658d..b4b46a10 100644
 +    }
 +};
 +
-+// A bot's root drops while The Skullcracker comes: the same, for that bot.
++// A bot's root drops while The Skullcracker comes: the same, for that bot. This runs inside the aura's removal, so its
++// cast is cut by its AI on its next update, not here.
 +class BrcSkullcrackerRootListenerScript : public UnitScript
 +{
 +public:
@@ -292,8 +311,8 @@ index 884f658d..b4b46a10 100644
 +            return;
 +        Player* bot = unit->ToPlayer();
 +        Creature* romogg = bot ? BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER) : nullptr;
-+        if (romogg)
-+            BrcSkullcrackerEscapeNow(bot, romogg);
++        if (romogg && BrcSkullcrackerEscapeNow(bot, romogg))
++            GET_PLAYERBOT_AI(bot)->RequestSpellInterrupt();
 +    }
 +};
 +
@@ -320,7 +339,7 @@ index 66441016..77a75c76 100644
      triggers.push_back(
          new TriggerNode("brc chains of woe", { NextAction("brc attack chains of woe", ACTION_RAID + 2) }));
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 6ddcc2d2..b8a9f58f 100644
+index 6ddcc2d2..e4a4c506 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -7,6 +7,7 @@
@@ -348,7 +367,7 @@ index 6ddcc2d2..b8a9f58f 100644
  float const ZEALOT_RANGE = 60.0f;
  float const STALKER_RANGE = 100.0f;     // as mod-leeroy's Corla picks a beam's source
  float const BEAM_HALF_WIDTH = 1.5f;     // as mod-leeroy's Corla: Leeroy::Brc::BeamHalfWidth
-@@ -433,3 +435,105 @@ bool BrcChainRangedTrigger::IsActive()
+@@ -433,3 +435,124 @@ bool BrcChainRangedTrigger::IsActive()
      Unit* chain = BrcChainToShoot(bot);
      return chain && AI_VALUE(Unit*, "current target") == chain;
  }
@@ -373,18 +392,21 @@ index 6ddcc2d2..b8a9f58f 100644
 +           (liquid.Status & (LIQUID_MAP_WATER_WALK | LIQUID_MAP_IN_WATER | LIQUID_MAP_UNDER_WATER));
 +}
 +
-+// The bot's way to a candidate snapped to the ground, as the navmesh gives it.
++// The bot's way to a candidate on the floor there, as the navmesh gives it. The floor is read from a climb above the
++// bot (UpdateAllowedPositionZ only clamps, so it misses a floor up a ramp). The generator is cleared first: it keeps
++// its last corridor and would splice this path onto the last candidate's.
 +BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)
 +{
-+    float z = bot->GetPositionZ();
-+    bot->UpdateAllowedPositionZ(spot.x, spot.y, z);
-+    path.CalculatePath(spot.x, spot.y, z);
++    float const floor = bot->GetMapHeight(spot.x, spot.y, bot->GetPositionZ() + BrcRules::ESCAPE_CLIMB);
++    path.Clear();
++    path.CalculatePath(spot.x, spot.y, floor);
 +    uint32 const type = path.GetPathType();
 +    uint32 const broken =
 +        PATHFIND_INCOMPLETE | PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_SHORT | PATHFIND_NOT_USING_PATH;
 +    G3D::Vector3 const& end = path.GetActualEndPosition();
-+    BrcRules::EscapePath way{ (type & PATHFIND_NORMAL) && !(type & broken), { end.x, end.y }, false,
-+                              path.getPathLength() };
++    bool const whole = (type & PATHFIND_NORMAL) && !(type & broken);
++    bool const level = BrcRules::Level(bot->GetPositionZ(), floor, end.z);
++    BrcRules::EscapePath way{ whole, { end.x, end.y }, false, path.getPathLength(), level, floor };
 +    for (G3D::Vector3 const& point : path.GetPath())
 +        if (InLavaOrSlime(bot, point))
 +        {
@@ -408,8 +430,7 @@ index 6ddcc2d2..b8a9f58f 100644
 +    {
 +        escape.found = true;
 +        escape.to = candidates[choice.index];
-+        escape.z = bot->GetPositionZ();
-+        bot->UpdateAllowedPositionZ(escape.to.x, escape.to.y, escape.z);
++        escape.z = choice.floor;
 +    }
 +    double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 +    LOG_INFO("playerbots", "brc_escape_search bot={} cast={} tried={} valid={} ms={:.2f}", bot->GetGUID().GetCounter(),
@@ -423,39 +444,56 @@ index 6ddcc2d2..b8a9f58f 100644
 +    BrcRules::Escapes().Begin(CasterOf(romogg));
 +    Map::PlayerList const& players = romogg->GetMap()->GetPlayers();
 +    for (Map::PlayerList::const_iterator it = players.begin(); it != players.end(); ++it)
-+        if (Player* player = it->GetSource())
-+            BrcSkullcrackerEscapeNow(player, romogg);
++    {
++        Player* player = it->GetSource();
++        if (!player || !BrcSkullcrackerEscapeNow(player, romogg))
++            continue;
++        // Its engine does not run while it casts, so its cast or channel is cut, heals included: a death costs more.
++        // Cut here, a tick sooner than its AI would: this runs in Rom'ogg's cast, on his map's thread, which updates
++        // the bot and its AI too (OnPlayerAfterUpdate), and outside any aura code. The cast its AI's request would cut:
++        // one still being prepared, else a channel.
++        Spell* spell = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
++        if (spell && spell->getState() == SPELL_STATE_PREPARING)
++            player->InterruptSpell(CURRENT_GENERIC_SPELL);
++        else if (player->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
++            player->InterruptSpell(CURRENT_CHANNELED_SPELL);
++    }
 +}
 +
-+void BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)
++bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)
 +{
++    // As the bot's own AI update: never while it leaves the world, teleports or logs out, nor from another map.
 +    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-+    if (!botAI || !bot->IsAlive() || !botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT) || Rooted(bot) ||
++    if (!botAI || !bot->GetSession() || !bot->IsInWorld() || bot->IsBeingTeleported() ||
++        bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld() || bot->GetMap() != romogg->GetMap())
++        return false;
++    if (!bot->IsAlive() || !botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT) || Rooted(bot) ||
 +        !romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) || bot->GetExactDist2d(romogg) >= SKULLCRACKER_SAFE)
-+        return;
++        return false;
 +    BrcRules::Caster const caster = CasterOf(romogg);
 +    uint32 const cast = BrcRules::Escapes().Current(caster);
 +    if (!cast)
-+        return;
-+    BrcRules::Escapes().For(bot->GetGUID().GetRawValue(), caster, cast,
-+                            [bot, romogg, cast]() { return SearchEscape(bot, romogg, cast); });
-+    // Its engine does not run while it casts, so its cast or channel is cut, heals included: a death costs more.
-+    botAI->RequestSpellInterrupt();
++        return false;
++    BrcRules::Escape const escape = BrcRules::Escapes().For(
++        bot->GetGUID().GetRawValue(), caster, cast, [bot, romogg, cast]() { return SearchEscape(bot, romogg, cast); });
++    // It moves unless it is within a yard of its spot already.
++    return !escape.found || !BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() });
 +}
 +
 +BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to)
 +{
 +    BrcRules::Caster const caster = CasterOf(romogg);
 +    BrcRules::Escape escape;
-+    if (!BrcRules::Escapes().Known(bot->GetGUID().GetRawValue(), caster, BrcRules::Escapes().Current(caster), escape) ||
-+        !escape.found)
++    if (!BrcRules::Escapes().Known(bot->GetGUID().GetRawValue(), caster, BrcRules::Escapes().Current(caster), escape))
++        return BrcRules::MovePlan::Unsearched;
++    if (!escape.found)
 +        return BrcRules::MovePlan::NoPath;
 +    to.Relocate(escape.to.x, escape.to.y, escape.z);
 +    return BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() }) ? BrcRules::MovePlan::Stay
 +                                                                                     : BrcRules::MovePlan::Go;
 +}
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index fd868068..c708a782 100644
+index fd868068..5ca27bb0 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
 @@ -7,6 +7,7 @@
@@ -466,18 +504,24 @@ index fd868068..c708a782 100644
  #include "Position.h"
  #include "Trigger.h"
  
-@@ -61,6 +62,14 @@ bool BrcStopsCastForChain(Player* bot);
+@@ -61,6 +62,17 @@ bool BrcStopsCastForChain(Player* bot);
  bool BrcSkullcrackerComing(Player* bot);
  // ... and the bot is inside its blast.
  bool BrcSkullcrackerDanger(Player* bot);
-+// Patch 0100. Rom'ogg starts The Skullcracker: every free bot in its reach gets its escape searched, and its cast cut.
++// Patch 0100. Rom'ogg starts The Skullcracker: every free bot in its reach gets its escape searched, and its cast cut
++// there and then if it will move.
 +void BrcSkullcrackerCastStarts(Creature* romogg);
 +// The cast began, or the bot's root dropped, while The Skullcracker comes: a free bot in its reach gets its escape
-+// searched once for the cast, and its current cast or channel cut short, so the escape runs on its next tick.
-+void BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
++// searched once for the cast. Whether it will move, so its current cast or channel is to be cut short and the escape
++// runs on its next tick.
++bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
 +// Where the bot escapes to from Rom'ogg's current cast. Go: to a path-checked spot (to); Stay: within a yard of it
-+// already; NoPath: no checked way out was found, or none was searched, so the old step-out runs.
++// already; NoPath: its search found no checked way out; Unsearched: it was never searched in this cast. In both of
++// those the old step-out runs.
 +BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to);
  // Corla: where the bot must walk for her beams, if anywhere: to its post, back onto it, or out of a beam at 70 stacks.
  bool BrcBeamMove(Player* bot, Position& to);
  // Corla: the bot holds a beam post now and must stay on it.
+-- 
+2.56.0.windows.2
+

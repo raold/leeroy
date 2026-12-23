@@ -147,7 +147,7 @@ extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Escape SearchEscape(Player* b
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerComing(Player* bot)" BrcSkullcrackerComing)
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerDanger(Player* bot)" BrcSkullcrackerDanger)
 extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerCastStarts(Creature* romogg)" BrcSkullcrackerCastStarts)
-extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)"
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)"
     BrcSkullcrackerEscapeNow)
 extract_method("${brc}/BRCTriggers.cpp"
     "BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to)" BrcSkullcrackerEscape)

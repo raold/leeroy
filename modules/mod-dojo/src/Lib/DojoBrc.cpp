@@ -158,11 +158,12 @@ std::string FormatSkull(SkullLine const& line)
 std::string FormatSkullHit(SkullHitLine const& line)
 {
     char const* const role = line.role == Role::Tank ? "t" : line.role == Role::Healer ? "h" : "d";
-    char const* const plan = !line.plan                    ? "none"
-                             : *line.plan == Plan::Stay   ? "stay"
-                             : *line.plan == Plan::Go     ? "go"
-                             : *line.plan == Plan::NoPath ? "no_path"
-                                                           : "stuck";
+    char const* const plan = !line.plan                        ? "none"
+                             : *line.plan == Plan::Stay       ? "stay"
+                             : *line.plan == Plan::Go         ? "go"
+                             : *line.plan == Plan::NoPath     ? "no_path"
+                             : *line.plan == Plan::Unsearched ? "unsearched"
+                                                               : "stuck";
     return "dojo_brc_skull_hit instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " cast=" + std::to_string(line.cast) + " player=" + std::to_string(line.player) + " role=" + role +
            " yd=" + Rate(line.yards) + " rooted=" + Bit(line.rooted) + " plan=" + plan +
@@ -622,7 +623,7 @@ void Run::PlanChanged(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t n
                     ++entry.second.healBreaks;
         if (kind == PlanChain && to == Plan::Go)
             romogg.chainBots.insert(bot);
-        else if (kind == PlanSkull && (to == Plan::Go || to == Plan::NoPath))
+        else if (kind == PlanSkull && (to == Plan::Go || to == Plan::NoPath || to == Plan::Unsearched))
             romogg.runBots.insert(bot);
         else if (kind == PlanSkull && to == Plan::Stuck)
             romogg.stuckBots.insert(bot);

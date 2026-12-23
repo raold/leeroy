@@ -1442,19 +1442,22 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `chains` and `chains_killed` (the chain lines' count and their kills);
   - `skull_begun`, `skull_landed` (casts that went off: a wipe or an evade cuts one short) and `skull_hits`;
   - how many bots' chain plan went Go, and how many bots' Skullcracker plan went Go or Stuck (dojo patch 0006's
-    `Chain` and `Skull` kinds, which report each bot's first plan too). Since round 2 a NoPath plan (below) counts
-    among `run_bots`.
+    `Chain` and `Skull` kinds, which report each bot's first plan too). Since round 2 a NoPath or Unsearched plan
+    (below) counts among `run_bots`.
 - `dojo_brc_skull`, at each Skullcracker cast begun: its number in the pull, `at_ms`, the chains alive, the players
   `alive`, of them `in_reach` of the blow and `rooted_in_reach` (rooted as playerbots' BRC strategy reads it), and
   `in_danger`, those inside the bots' own danger zone.
 - `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
   `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
-  `stuck`, `no_path`, or `none` when none was ever heard, which means its trigger never ran or no run was open to take
-  it; a victim is inside the bots' 17 yd zone, so `stay` means its trigger did not run during that cast). `no_path`
-  (round 2, the dojo's patch 0007 on playerbots 0100): the bot was free to run but its escape search found no checked
-  way out, or none was searched, so the old step-out ran. `raw_dmg` (before
-  armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met and the player's
-  maximum.
+  `stuck`, `no_path`, `unsearched`, or `none` when none was ever heard, which means its trigger never ran or no run was
+  open to take it; a victim is inside the bots' 17 yd zone, so `stay` means its trigger did not run during that cast).
+  Round 2 (the dojo's patch 0007 on playerbots 0100): `no_path`, the bot was free to run but its escape search found no
+  checked way out; `unsearched`, it was free to run but never searched in the cast (it came into reach later, with no
+  root dropping); in both the old step-out ran. A bot within a yard of its escape spot reads `go`. Round 2's go-hits
+  are hits with `plan` `go`, `no_path` or `unsearched`, every free bot that ran, as `go` alone was before 0100;
+  `no_path` and `unsearched` are reported on their own as well (registered reading, dated 2026-12-23, before its runs).
+  `raw_dmg` (before armour, block, resilience and absorbs: whether it killed is the landed line's), the health it met
+  and the player's maximum.
 - `dojo_brc_skull_landed`, at each Skullcracker that goes off (`OnSpellCast` of 75543 comes after its blow, 75428,
   cast at its launch, is done): the players `alive` when the blow came (a victim counts, even one it killed), of them
   `in_reach` and `rooted_in_reach`, those out of reach `free_out` or `rooted_out`, `hits`, the victims dead after it
@@ -1467,7 +1470,9 @@ bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in
 `run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`. Round 2's `in_danger`, `run_bots` and
 `stuck_bots` count bots out to 17 yd where round 1's counted to 16 (PM ruling 2026-12-23, registered before its runs).
 Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
-`Playerbots.log`.
+`Playerbots.log`. Its `ms=` is read before any live release: from round 2's lines, the 99th percentile per search must
+be 10 ms or less and each cast's total for its instance 30 ms or less. Past either, a cap on path calls per cast goes in
+first (a release check, not a gate bar).
 
 What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
 
