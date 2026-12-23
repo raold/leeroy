@@ -261,9 +261,11 @@ private:
     {
         std::array<uint32_t, std::size_t(MechId::Count)> n{};
         uint64_t engaged = 0;  // since the open
-        double deadbandS = 0.0;
+        uint64_t deadbandMs = 0;
+        std::optional<uint64_t> slamEnd;
         WellStreak wells;
         std::optional<uint32_t> landMs;
+        std::optional<uint32_t> summonsAlive;
     };
     void Count(MechId field);
     uint64_t Since(uint64_t nowMs) const;
@@ -278,6 +280,7 @@ private:
     std::array<bool, BossCount> open{};
     std::array<PullCounts, BossCount> counts{};
     std::array<std::optional<PullCounts>, BossCount> kills{};  // each kill pull's, as it ended
+    std::array<uint64_t, BossCount> doneMs{};
     IntroWatch intro;
     GoneWatch gone;
     WallWatch walls;

@@ -313,6 +313,23 @@ constexpr std::array<HitRule, 8> HitRules = { {
     { WellDamage, Boss::Azil, MechId::Count, false },
     { 79358, Boss::Azil, MechId::Count, false } } };
 
+// C5's summons, each with its boss.
+struct Summon
+{
+    uint32_t entry;
+    Boss boss;
+};
+constexpr std::array<Summon, 8> Summoned = { {
+    { 43917, Boss::Corborus },
+    { ChargeStalker, Boss::Corborus },
+    { LavaFissure, Boss::Slabhide },
+    { 43159, Boss::Slabhide },
+    { 43357, Boss::Slabhide },
+    { 42428, Boss::Azil },
+    { 42499, Boss::Azil },
+    { SeismicShard, Boss::Azil } } };
+constexpr uint32_t GroundSlam = 78903;
+
 bool OfTheFourteen(uint32_t entry)
 {
     return std::any_of(GoneMembers.begin(), GoneMembers.end(), [entry](Member const& m) { return m.entry == entry; });
@@ -337,7 +354,10 @@ std::optional<std::string> Run::End(Boss boss, bool kill, uint64_t ms)
     if (!line)
         return std::nullopt;
     if (kill)
+    {
         kills[i] = counts[i];
+        doneMs[i] = ms;
+    }
     return FormatFight(*line);
 }
 
@@ -436,11 +456,13 @@ void Run::CastStarted(uint32_t casterEntry, uint32_t spell, uint64_t)
         Count(GripBegun.field);
 }
 
-void Run::CastDone(uint32_t casterEntry, uint32_t spell, uint64_t)
+void Run::CastDone(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
 {
     for (Cast const& cast : CastsDone)
         if (cast.caster == casterEntry && cast.spell == spell)
             Count(cast.field);
+    if (!closed && casterEntry == OzrukEntry && spell == GroundSlam && open[std::size_t(Boss::Ozruk)])
+        counts[std::size_t(Boss::Ozruk)].slamEnd = Since(nowMs);
 }
 
 void Run::CastInterrupted(uint32_t casterEntry, uint32_t spell, uint64_t)
@@ -524,6 +546,12 @@ std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vec
         lines.push_back(FormatReentry(r));
         ++counts[i].n[std::size_t(ReentriesOf(r.boss))];
     }
+    PullCounts& ozruk = counts[std::size_t(Boss::Ozruk)];
+    if (open[std::size_t(Boss::Ozruk)] && ozruk.slamEnd && ms >= *ozruk.slamEnd &&
+        ms - *ozruk.slamEnd <= DeadbandWindowMs)
+        for (MemberSample const& m : members)
+            if (m.deadband)
+                ozruk.deadbandMs += SampleMs;
     return lines;
 }
 
@@ -577,7 +605,13 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
                 mech.Set(MechId::AzilWellStreakSMax, c.wells.Max());
                 break;
             case MechId::DeadbandS:
-                mech.SetRate(MechId::DeadbandS, c.deadbandS);
+                mech.SetRate(MechId::DeadbandS, static_cast<double>(c.deadbandMs) / 1000.0);
+                break;
+            case MechId::SummonsAlive5sCorborus:
+            case MechId::SummonsAlive5sSlabhide:
+            case MechId::SummonsAlive5sAzil:
+                if (c.summonsAlive)
+                    mech.Set(static_cast<MechId>(id), *c.summonsAlive);
                 break;
             default:
                 mech.Set(static_cast<MechId>(id), c.n[id]);
@@ -596,7 +630,24 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
     return lines;
 }
 
-void Run::Summons(std::vector<uint32_t> const&, uint64_t) { }
+void Run::Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs)
+{
+    if (closed)
+        return;
+    uint64_t const ms = Since(nowMs);
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        std::optional<PullCounts>& kill = kills[i];
+        if (!kill || kill->summonsAlive || ms < doneMs[i] + SummonsSampleMs)
+            continue;
+        uint32_t alive = 0;
+        for (uint32_t entry : aliveEntries)
+            for (Summon const& summon : Summoned)
+                if (summon.entry == entry && std::size_t(summon.boss) == i)
+                    ++alive;
+        kill->summonsAlive = alive;
+    }
+}
 
 bool Run::Closed() const { return closed; }
 }  // namespace Dojo::Stonecore
