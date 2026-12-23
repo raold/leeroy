@@ -344,6 +344,9 @@ struct boss_high_priestess_azil : public StonecoreBossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
