@@ -21,9 +21,10 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
     dojo_tjs_fight boss=<boss> pull=<count1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate> variant=<variant>
         one per boss pull, a kill line for each boss with a done line and none for any other; variant is suns or trial
         for Lorewalker (GetData(DATA_LOREWALKER_VARIANT)) and none for the others
-    dojo_tjs_hit spell=<count> victim=<count1> role=tank|healer|dps src=<count> ms=<count> floor_band=wading|lower|dry
-                 pct=<rate>
-        a hit of HIT_SPELLS (spell 0 is the Sha's melee) as a share of the victim's maximum health, for C7's report
+    dojo_tjs_hit spell=<count> victim=<count1> role=tank|healer|dps src=<count> ms=<count>
+                 floor_band=wading|lower|dry|unknown pct=<rate>
+        a hit of HIT_SPELLS (spell 0 is the Sha's melee) as a share of the victim's maximum health, for C7's report;
+        unknown: GetHeight found no floor under the victim (r1 M3)
     dojo_tjs_xp member=<count1> level=86 gained=<count> needed=1791300 lib_elites_killed=<count> variant=suns|trial
                 gained5=<count> dead_kills=<count> paying_kills=<count>
         one per member at the run's close (G10): gained5 is each kill's amount scaled to a five-member share
@@ -80,6 +81,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
                                  (A21 Q17)
             waters_ticks, waters_hits, waters_hits_dry, waters_hits_wading   (run, every Mari pull) DATA_WATERS_TICKS
                                  and Corrupted Waters 115167 hits, by the collision floor under the victim
+            waters_hits_unknown  (run, every Mari pull) those hits with no floor found: C6 reads its run as
+                                 unread, never a pass, unless a dry hit fails it (r1 M3)
             mari_reach           her combat reach in phase 2 (C7)
             touch_applications, touch_holders_max, nothingness_pulses, nothingness_hits   (run, every Sha pull) 106113
                                  applications, the most members holding it at once, Nothingness 106228 pulses and hits
@@ -370,7 +373,7 @@ FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "co
 OPEN_TAG = "dojo_tjs_open"
 OPEN = {"instance": "count", "forced": VARIANTS}
 HIT = {"spell": "count", "victim": "count1", "role": ("tank", "healer", "dps"), "src": "count", "ms": "count",
-       "floor_band": ("wading", "lower", "dry"), "pct": "rate"}
+       "floor_band": ("wading", "lower", "dry", "unknown"), "pct": "rate"}
 XP = {"member": "count1", "level": "count", "gained": "count", "needed": "count1", "lib_elites_killed": "count",
       "variant": ("suns", "trial"), "gained5": "count", "dead_kills": "count", "paying_kills": "count"}
 MECH_FIELDS = (
@@ -396,7 +399,7 @@ MECH_FIELDS = (
     ("bubble_gone_seen", "flag"), ("lethal_to_breath_ms", "count"), ("lethal_seen", "flag"),
     ("breath_to_done_ms", "count"),
     ("waters_ticks", "count"), ("waters_hits", "count"), ("waters_hits_dry", "count"),
-    ("mari_reach", "rate"), ("waters_hits_wading", "count"),
+    ("mari_reach", "rate"), ("waters_hits_wading", "count"), ("waters_hits_unknown", "count"),
     ("touch_applications", "count"), ("touch_holders_max", "count"), ("nothingness_pulses", "count"),
     ("nothingness_hits", "count"))
 MECH = dict(MECH_FIELDS)
@@ -1091,8 +1094,13 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
 
 
 def _waters(runs: list[_Parsed], unread: list[_Parsed]):
-    return [_floored_every(runs, len(unread), lambda p: _m(p, "waters_ticks") >= 1,
-                           lambda p: _m(p, "waters_hits_dry") == 0, "no Corrupted Waters hit on dry floor")]
+    """A run with a hit on a floor the observer could not find, and none on dry floor, is unread and named (r1 M3)."""
+    blind = [p for p in runs if _m(p, "waters_hits_unknown") > 0 and _m(p, "waters_hits_dry") == 0]
+    seen = [p for p in runs if id(p) not in {id(b) for b in blind}]
+    verdict, detail = _floored_every(seen, len(unread) + len(blind), lambda p: _m(p, "waters_ticks") >= 1,
+                                     lambda p: _m(p, "waters_hits_dry") == 0, "no Corrupted Waters hit on dry floor")
+    return [(verdict, detail + "".join(f"; run {p.number}: {_m(p, 'waters_hits_unknown')} Corrupted Waters hits with "
+                                       f"no floor reading" for p in blind))]
 
 
 def _amounts(runs: list[_Parsed]) -> Gate:

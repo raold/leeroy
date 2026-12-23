@@ -11,6 +11,7 @@
 // (task10b-observer-design.md section 14): the force `.dojo tjs force` left pending goes into the next instance made
 // (Q2), and each member's XP is zeroed at the member's first entry into an instance (Q1).
 #include "DojoTjsRun.h"
+#include "DojoTjsStimulus.h"
 #include "TempleOfTheJadeSerpent.h"
 #include "AllCreatureScript.h"
 #include "AllGameObjectScript.h"
@@ -230,10 +231,11 @@ void Tick(Map* map, uint32 diff)
 // A watched spell's hit on a player, as it landed (before armor and absorb, Q4): its caster, the victim's role, the
 // floor under the victim and the volley it belongs to. The floor is the collision height at the victim's x, y searched
 // down from its z + 2, never the victim's own z, classed by the script's bands about the room's centre (Q3 as amended).
+static_assert(NoHeight == INVALID_HEIGHT, "the Lib's floor not found is the core's (r1 M3)");
 void Struck(Unit* target, Unit* attacker, uint32 spell, uint32 landed)
 {
     Map* map = target->FindMap();
-    HitInfo hit;
+    TjsHit hit;
     hit.caster = attacker ? WhoOf(attacker) : Who{ 0, 0 };
     hit.landed = landed;
     hit.maxHealth = target->GetMaxHealth();
@@ -279,13 +281,14 @@ public:
     TjsMaps() : AllMapScript("DojoTjsMaps", {ALLMAPHOOK_ON_CREATE_MAP, ALLMAPHOOK_ON_DESTROY_MAP,
         ALLMAPHOOK_ON_MAP_UPDATE, ALLMAPHOOK_ON_PLAYER_ENTER_ALL, ALLMAPHOOK_ON_PLAYER_LEAVE_ALL}) { }
     // The run setup's force: the instance made takes the pending one, once, before the Scroll can die (Q2). A map
-    // made again for the same instance takes the same force again.
+    // made again for the same instance takes the same force again. An instance made while the stimulus runs takes
+    // none and leaves the force for the sets instance after it (r1 M4); both run on the world thread.
     void OnCreateMap(Map* map) override
     {
         if (!Tjs(map))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
-        Variant const forced = setup.Consume(map->GetInstanceId());
+        Variant const forced = setup.Consume(map->GetInstanceId(), DojoTjsStimulusActive());
         if (forced == Variant::None)
             return;
         if (InstanceScript* script = ScriptOf(map))
@@ -306,7 +309,7 @@ public:
             player->SetUInt32Value(PLAYER_XP, 0);
         OpenRun(map);
         if (Run* run = RunOf(map))
-            run->Entered(guid, player->GetLevel(), sObjectMgr->GetXPForLevel(player->GetLevel()));
+            run->Entered(guid, player->GetLevel(), sObjectMgr->GetXPForLevel(player->GetLevel()), player->IsAlive());
     }
     void OnPlayerLeaveAll(Map* map, Player* player) override
     {
@@ -354,7 +357,7 @@ public:
     // counts for its owner, never as a melee dealer's).
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
-        if (!damage || !victim || !Tjs(victim->FindMap()))
+        if (!victim || !Tjs(victim->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         Run* run = RunOf(victim->FindMap());
@@ -363,14 +366,15 @@ public:
         uint64 const now = Now();
         if (Player* player = victim->ToPlayer())
         {
-            if (PlayerbotAI::IsTank(player))
+            // At 0 too: an absorbed watched hit's kept hit is dropped, never paid by the next damage (r1 M1).
+            if (damage && PlayerbotAI::IsTank(player))
                 run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth());
             if (std::optional<std::string> const line =
                     run->Lost(WhoOf(victim), attacker ? attacker->GetGUID().GetRawValue() : 0, damage, now))
                 Write({ *line });
             return;
         }
-        if (!attacker || (victim->GetEntry() != Id::Mari && victim->GetEntry() != Id::HauntingSha))
+        if (!damage || !attacker || (victim->GetEntry() != Id::Mari && victim->GetEntry() != Id::HauntingSha))
             return;
         Player* dealer = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
         bool const melee = dealer && dealer == attacker && PlayerbotAI::IsDps(dealer) && PlayerbotAI::IsMelee(dealer);
@@ -446,8 +450,6 @@ public:
                 return;
             if (player->IsAlive())
                 ++death.living;
-            else
-                death.deadEntrants.push_back(player->GetGUID().GetRawValue());
         });
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
@@ -567,7 +569,26 @@ public:
 class TjsXp : public PlayerScript
 {
 public:
-    TjsXp() : PlayerScript("DojoTjsXp", {PLAYERHOOK_ON_REWARD_KILL_REWARDER, PLAYERHOOK_ON_GIVE_EXP}) { }
+    TjsXp() : PlayerScript("DojoTjsXp", {PLAYERHOOK_ON_REWARD_KILL_REWARDER, PLAYERHOOK_ON_GIVE_EXP,
+        PLAYERHOOK_ON_PLAYER_JUST_DIED, PLAYERHOOK_ON_PLAYER_RESURRECT}) { }
+    // A member's death and resurrection, on any map: a ghost on its corpse run stays down until it is raised, and
+    // each run keeps the state for its own entrants only (r1 I1).
+    void OnPlayerJustDied(Player* player) override
+    {
+        if (!player)
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        for (auto& open : runs)
+            open.second.Down(player->GetGUID().GetRawValue());
+    }
+    void OnPlayerResurrect(Player* player, float /*restorePercent*/, bool& /*applySickness*/) override
+    {
+        if (!player)
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        for (auto& open : runs)
+            open.second.Up(player->GetGUID().GetRawValue());
+    }
     void OnPlayerRewardKillRewarder(Player* player, KillRewarder* /*rewarder*/, bool /*isDungeon*/,
         float& rate) override
     {

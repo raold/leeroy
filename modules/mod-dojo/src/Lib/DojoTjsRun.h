@@ -168,8 +168,7 @@ struct Death
 {
     bool lootItems = false;  // items or quest items in its loot
     bool paying = false;     // a loot recipient and no CREATURE_FLAG_EXTRA_NO_XP
-    std::vector<uint64_t> deadEntrants;  // the members dead in the instance at it
-    uint32_t living = 0;                 // a player's: the members still living after it
+    uint32_t living = 0;     // a player's: the members still living after it
 };
 
 class Run
@@ -307,6 +306,7 @@ private:
         uint64_t gained = 0;
         double gained5 = 0.0;
         uint32_t deadKills = 0;
+        bool down = false;  // dead or a ghost, wherever the member is
         std::optional<double> rate;
     };
     // A HIT_SPELLS hit on a member, kept for the damage it is paid with (Q4).

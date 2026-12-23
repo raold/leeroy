@@ -2590,6 +2590,11 @@ public:
 };
 }  // namespace
 
+bool DojoTjsStimulusActive()
+{
+    return trial.active;
+}
+
 void AddSC_dojo_tjs_stimulus()
 {
     new Commands();

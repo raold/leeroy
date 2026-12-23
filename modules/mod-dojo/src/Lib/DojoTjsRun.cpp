@@ -92,6 +92,8 @@ std::optional<Boss> HitBoss(uint32_t spell)
 
 FloorBand BandOf(float floorZ, float distance, bool inFrontArc)
 {
+    if (floorZ <= NoHeight)
+        return FloorBand::Unknown;
     if (distance < (inFrontArc ? WadingFront : WadingBehind) && floorZ > WadingLow && floorZ < WadingHigh)
         return FloorBand::Wading;
     if (distance < LowerReach && floorZ > LowerLow && floorZ < LowerHigh)
@@ -411,6 +413,8 @@ void Run::SpellHit(Who victim, uint32_t spell, TjsHit const& hit, uint64_t nowMs
             mech.Add(MechId::WatersHitsDry);
         else if (hit.band == FloorBand::Wading)
             mech.Add(MechId::WatersHitsWading);
+        else if (hit.band == FloorBand::Unknown)
+            mech.Add(MechId::WatersHitsUnknown);
     }
     else if (spell == Id::JadeFireDamage)
         FireHit(c, victim.guid, hit.caster.guid, nowMs);
@@ -503,7 +507,10 @@ void Run::AuraRemoved(Who who, uint32_t spell, AuraEnd end, uint64_t nowMs)
     {
         PullCounts& c = Of(Boss::Mari);
         c.bubble = false;
-        if (Gone(end) && c.burstEnd && !c.bubbleGone && nowMs >= *c.burstEnd)
+        // From the burst's start: its own effect (164) takes the bubble off in handle_immediate, before the cast's
+        // hook sets burstEnd, in the same millisecond (r1 C2). The chain reads max(0, gone - burstEnd).
+        bool const burst = (c.burstStart && nowMs >= *c.burstStart) || (c.burstEnd && nowMs >= *c.burstEnd);
+        if (Gone(end) && burst && !c.bubbleGone)
             c.bubbleGone = nowMs;
     }
     else if (spell == Id::Bounds && who.entry == Id::Sha && Open(Boss::Sha))
@@ -550,6 +557,7 @@ void Run::Died(Who who, Death const& death, uint64_t nowMs)
 {
     if (who.IsPlayer())
     {
+        Down(who.guid);
         if (death.living == 0)  // the party's wipe closes each open pull's chains
             for (std::size_t i = 0; i < BossCount; ++i)
                 if (open[i] && !counts[i].wiped)
@@ -559,9 +567,9 @@ void Run::Died(Who who, Death const& death, uint64_t nowMs)
     if (death.paying)
     {
         ++payingKills;
-        for (uint64_t dead : death.deadEntrants)
-            if (auto const entrant = entrants.find(dead); entrant != entrants.end())
-                ++entrant->second.deadKills;
+        for (auto& entry : entrants)
+            if (entry.second.down)
+                ++entry.second.deadKills;
     }
     if (LibElite(who.entry))
         ++libElites;
@@ -645,22 +653,32 @@ void Run::DoorChanged(uint32_t goEntry, bool opened, std::array<uint8_t, BossCou
         at = nowMs;
 }
 
-void Run::Down(uint64_t)
+void Run::Down(uint64_t player)
 {
+    if (auto const entrant = entrants.find(player); entrant != entrants.end())
+        entrant->second.down = true;
 }
 
-void Run::Up(uint64_t)
+void Run::Up(uint64_t player)
 {
+    if (auto const entrant = entrants.find(player); entrant != entrants.end())
+        entrant->second.down = false;
 }
 
-void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, bool)
+void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, bool alive)
 {
-    if (closed || entrants.count(player))
+    if (closed)
         return;
+    if (auto const known = entrants.find(player); known != entrants.end())
+    {
+        known->second.down = !alive;
+        return;
+    }
     Entrant entrant;
     entrant.number = static_cast<uint32_t>(entrants.size() + 1);
     entrant.level = level;
     entrant.needed = needed;
+    entrant.down = !alive;
     entrants.emplace(player, entrant);
 }
 
@@ -779,10 +797,10 @@ void RunSetup::Clear()
     pending.reset();
 }
 
-Variant RunSetup::Consume(uint32_t instance, bool)
+Variant RunSetup::Consume(uint32_t instance, bool stimulus)
 {
-    auto const [it, fresh] = forced.try_emplace(instance, pending.value_or(Variant::None));
-    if (fresh)
+    auto const [it, fresh] = forced.try_emplace(instance, stimulus ? Variant::None : pending.value_or(Variant::None));
+    if (fresh && !stimulus)
         pending.reset();
     return it->second;
 }

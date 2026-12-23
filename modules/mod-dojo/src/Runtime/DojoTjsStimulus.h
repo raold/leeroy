@@ -4,4 +4,7 @@
 // The Temple of the Jade Serpent gate's in-world stimuli (task 10, S1-S7: wipe, quick kill, Lorewalker wipe, S7,
 // restart, figments, entrance).
 void AddSC_dojo_tjs_stimulus();
+// True from a stimulus's start until its last phase: the TJS observer leaves a pending force to the sets instance
+// after it (world thread only).
+bool DojoTjsStimulusActive();
 #endif
