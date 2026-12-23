@@ -1,5 +1,6 @@
 import { $, api, arr, clear, el, emit, hhmm, obj, on, post, refused, setText, str } from "./core.mjs";
 import { S } from "./state.mjs";
+import { newerStrip } from "./resilience.mjs";
 import { gameWords, mindClass, setPill } from "./strip.mjs";
 import { registerTab } from "./tabs.mjs";
 import { serverRows } from "./gameserver.mjs";
@@ -108,7 +109,7 @@ function renderHealth(h) {
   });
   renderLog("h-errors", arr(h.errors));
   renderLog("h-log", arr(h.log));
-  if (h.strip) { S.status = h.strip; emit("status", h.strip); }
+  if (h.strip && newerStrip(S.status, h.strip)) { S.status = h.strip; emit("status", h.strip); }
   renderMind();
 }
 function pollHealth() {
