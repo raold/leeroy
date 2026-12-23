@@ -1,6 +1,6 @@
-From 3d8e8ed6570f608900b15a7dcd09d94b901c1e03 Mon Sep 17 00:00:00 2001
+From 94fe326556ac7e8f9c348677cd5b4a72ccd1fcd8 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 17:01:49 -0500
+Date: Wed, 23 Dec 2026 17:06:54 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
  it would pull
 
@@ -19,10 +19,14 @@ outside the danger brings the leader back outside it too:
 - Util/DcAggroDisc.h, a pure kernel. A disc is the space round a
   hostile not in the fight where a living bot pulls it: centred on its
   home while it evades, else where it stands, with radius
-  Creature::GetAggroRange plus a margin (the core's own centre-to-centre
-  test). It holds the chord test for a path, cast spots round the body
-  at the spell's range, the step out of a disc, the rez approach's
-  choice and the self-res hold. Util/DcAggroDiscs is its glue.
+  Creature::GetAggroRange plus the creature's m_CombatDistance plus a
+  margin (the sum CanStartAttack tests, centre to centre). Creatures
+  on a transport make none (the Icecrown gunship's 150yd gunners). It
+  holds the chord test for a path, cast spots round the body at the
+  spell's range, the step out of a disc, the rez approach's choice
+  and the self-res hold. Util/DcAggroDiscs is its glue; it looks 80yd
+  round the body, 130 on map 509 and 170 on map 531, whose bosses set
+  m_CombatDistance.
 - The rez rung changes only its approach. When a disc touches the walk
   to the body, it casts from where it stands if in range and sight,
   else walks to a spot outside every disc on a navmesh path that
@@ -37,20 +41,20 @@ outside the danger brings the leader back outside it too:
   the same disc rule.
 - DungeonClear.RezAvoidAggro and DungeonClear.SelfResHold, both on.
 ---
- conf/mod_dungeon_clear.conf.dist              |  35 +++
+ conf/mod_dungeon_clear.conf.dist              |  35 ++
  mod-dungeon-clear.cmake                       |   1 +
- .../DungeonClear/Action/DcFollowerActions.cpp |  79 +++++-
- .../DungeonClear/Action/DcRezGuardActions.cpp | 119 ++++++++
+ .../DungeonClear/Action/DcFollowerActions.cpp |  79 +++-
+ .../DungeonClear/Action/DcRezGuardActions.cpp | 119 ++++++
  .../DungeonClear/Action/DcRezGuardActions.h   |  46 +++
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 221 +++++++++++++++
- .../DungeonClear/Util/DcAggroDiscs.cpp        | 165 +++++++++++
- .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  55 ++++
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 251 +++++++++++++
+ .../DungeonClear/Util/DcAggroDiscs.cpp        | 167 +++++++++
+ .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  56 +++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   4 +
- .../DungeonClear/Util/DungeonClearTuning.h    |  17 ++
- t/TestAggroDisc.cpp                           | 266 ++++++++++++++++++
- 13 files changed, 1027 insertions(+), 1 deletion(-)
+ .../DungeonClear/Util/DungeonClearTuning.h    |  17 +
+ t/TestAggroDisc.cpp                           | 351 ++++++++++++++++++
+ 13 files changed, 1145 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -456,10 +460,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..56379d9
+index 0000000..33cf18b
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,251 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -471,6 +475,7 @@ index 0000000..56379d9
 +#include <algorithm>
 +#include <cmath>
 +#include <cstddef>
++#include <cstdint>
 +#include <vector>
 +
 +// Pure kernel for raising a member next to a hostile the party is not fighting: a boss reset after a wipe, or an
@@ -507,11 +512,40 @@ index 0000000..56379d9
 +        float r = 0.0f;
 +    };
 +
-+    // Red stub: leaves m_CombatDistance out.
++    // Creature::GetAggroRange(bot) + the creature's m_CombatDistance (0 unless a script sets it: the Ahn'Qiraj bosses
++    // reach 50yd) + the margin: the sum CanStartAttack tests, padded.
 +    inline float DiscRadius(float aggroRange, float combatDistance, float margin)
 +    {
-+        (void)combatDistance;
-+        return aggroRange + margin;
++        return aggroRange + combatDistance + margin;
++    }
++
++    // What DcAggroDiscs reads off one live hostile to make its disc.
++    struct Hostile
++    {
++        Point at;                     // where it stands
++        Point home;                   // Creature::GetHomePosition
++        float aggroRange = 0.0f;      // Creature::GetAggroRange(bot)
++        float combatDistance = 0.0f;  // Creature::m_CombatDistance
++        bool inCombat = false;
++        bool evading = false;
++        bool onTransport = false;     // GetTransport() != nullptr
++    };
++
++    // Red stub: the glue's rule as it stood, transports not yet left out.
++    inline bool DiscOf(Hostile const& h, float margin, Disc& out)
++    {
++        if (h.inCombat && !h.evading)
++            return false;
++        out.at = h.evading ? h.home : h.at;
++        out.r = DiscRadius(h.aggroRange, h.combatDistance, margin);
++        return true;
++    }
++
++    // Red stub: the base on every map.
++    inline float ScanRadius(std::uint32_t mapId, float base)
++    {
++        (void)mapId;
++        return base;
 +    }
 +
 +    inline float Dist(Point a, Point b)
@@ -683,10 +717,10 @@ index 0000000..56379d9
 +#endif  // _PLAYERBOT_DCAGGRODISC_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 new file mode 100644
-index 0000000..8132b3c
+index 0000000..9ed1ff1
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,167 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -749,21 +783,23 @@ index 0000000..8132b3c
 +    std::vector<DcAggroDisc::Disc> DiscsAround(Player* bot, WorldObject* at)
 +    {
 +        std::vector<DcAggroDisc::Disc> discs;
-+        ForHostiles(bot, at, DC_AGGRO_DISC_SCAN_YD, [&](Creature* c)
++        if (!bot || !at)
++            return discs;
++        float const scan = DcAggroDisc::ScanRadius(at->GetMapId(), DC_AGGRO_DISC_SCAN_YD);
++        ForHostiles(bot, at, scan, [&](Creature* c)
 +        {
-+            bool const evading = c->IsInEvadeMode();
-+            if (c->IsInCombat() && !evading)
-+                return;
++            DcAggroDisc::Hostile h;
++            h.at = PointOf(c);
++            Position const& home = c->GetHomePosition();
++            h.home = {home.GetPositionX(), home.GetPositionY(), home.GetPositionZ()};
++            h.aggroRange = c->GetAggroRange(bot);
++            h.combatDistance = c->m_CombatDistance;
++            h.inCombat = c->IsInCombat();
++            h.evading = c->IsInEvadeMode();
++            h.onTransport = c->GetTransport() != nullptr;
 +            DcAggroDisc::Disc d;
-+            if (evading)
-+            {
-+                Position const& home = c->GetHomePosition();
-+                d.at = {home.GetPositionX(), home.GetPositionY(), home.GetPositionZ()};
-+            }
-+            else
-+                d.at = PointOf(c);
-+            d.r = DcAggroDisc::DiscRadius(c->GetAggroRange(bot), c->m_CombatDistance, DC_AGGRO_DISC_MARGIN_YD);
-+            discs.push_back(d);
++            if (DcAggroDisc::DiscOf(h, DC_AGGRO_DISC_MARGIN_YD, d))
++                discs.push_back(d);
 +        });
 +        return discs;
 +    }
@@ -854,10 +890,10 @@ index 0000000..8132b3c
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 new file mode 100644
-index 0000000..23532a0
+index 0000000..03a60a9
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,56 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -881,10 +917,11 @@ index 0000000..23532a0
 +{
 +    DcAggroDisc::Point PointOf(WorldObject const* o);
 +
-+    // The discs, measured against `bot`, of every live hostile within DC_AGGRO_DISC_SCAN_YD of `at` that is not in
-+    // the fight: idle where it stands, or evading home (centred on its home). Hostiles still in combat and not
-+    // evading are left out: those are the engagement gates' business, as in DcRezRecovery's corpse check, which
-+    // shares this filter.
++    // The discs, measured against `bot`, of every live hostile within DcAggroDisc::ScanRadius of `at` (the
++    // DC_AGGRO_DISC_SCAN_YD base, wider on the Ahn'Qiraj maps) that is not in the fight: idle where it stands, or
++    // evading home (centred on its home). DcAggroDisc::DiscOf decides: hostiles still in combat and not evading are
++    // the engagement gates' business, as in DcRezRecovery's corpse check, which shares this filter, and creatures on a
++    // transport make none.
 +    std::vector<DcAggroDisc::Disc> DiscsAround(Player* bot, WorldObject* at);
 +
 +    struct Activity
@@ -958,10 +995,10 @@ index c2af40e..8f96855 100644
  // with parallel rezzers, a 15-corpse pile is raised in waves — each wave's
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
 new file mode 100644
-index 0000000..7ee5707
+index 0000000..7b6f480
 --- /dev/null
 +++ b/t/TestAggroDisc.cpp
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,351 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -970,11 +1007,16 @@ index 0000000..7ee5707
 +#include "gtest/gtest.h"
 +
 +#include "DcAggroDisc.h"
++#include "DungeonClearTuning.h"
 +
 +using DcAggroDisc::Approach;
 +using DcAggroDisc::ApproachInputs;
 +using DcAggroDisc::Disc;
++using DcAggroDisc::DiscOf;
++using DcAggroDisc::DiscRadius;
++using DcAggroDisc::Hostile;
 +using DcAggroDisc::Point;
++using DcAggroDisc::ScanRadius;
 +using DcAggroDisc::SelfResHold;
 +using DcAggroDisc::SelfResInputs;
 +
@@ -1021,6 +1063,86 @@ index 0000000..7ee5707
 +    // Eight scripts set m_CombatDistance (the Ahn'Qiraj bosses, up to 50yd); it widens the notice test by as much.
 +    EXPECT_FLOAT_EQ(DcAggroDisc::DiscRadius(20.0f, 50.0f, 3.0f), 73.0f);
 +    EXPECT_FLOAT_EQ(DcAggroDisc::DiscRadius(18.5f, 10.0f, 3.0f), 31.5f);
++}
++
++// ---- which hostiles make a disc ---------------------------------------------------
++
++namespace
++{
++    Hostile IdleAt(float x, float y, float aggro, float combatDistance = 0.0f)
++    {
++        Hostile h;
++        h.at = {x, y, 0.0f};
++        h.home = {x, y, 0.0f};
++        h.aggroRange = aggro;
++        h.combatDistance = combatDistance;
++        return h;
++    }
++}
++
++TEST(DcAggroDiscTest, AnIdleHostileMakesADiscWhereItStands)
++{
++    Disc d;
++    ASSERT_TRUE(DiscOf(IdleAt(10.0f, 5.0f, 20.0f), 3.0f, d));
++    EXPECT_FLOAT_EQ(d.at.x, 10.0f);
++    EXPECT_FLOAT_EQ(d.at.y, 5.0f);
++    EXPECT_FLOAT_EQ(d.r, 23.0f);
++}
++
++TEST(DcAggroDiscTest, AnEvadingHostileMakesItsDiscAtHome)
++{
++    Hostile h = IdleAt(40.0f, 0.0f, 20.0f);
++    h.home = {0.0f, 0.0f, 0.0f};
++    h.inCombat = true;
++    h.evading = true;
++    Disc d;
++    ASSERT_TRUE(DiscOf(h, 3.0f, d));
++    EXPECT_FLOAT_EQ(d.at.x, 0.0f);
++}
++
++TEST(DcAggroDiscTest, AHostileInTheFightMakesNoDisc)
++{
++    Hostile h = IdleAt(10.0f, 0.0f, 20.0f);
++    h.inCombat = true;
++    Disc d;
++    EXPECT_FALSE(DiscOf(h, 3.0f, d));
++}
++
++TEST(DcAggroDiscTest, ATransportCreatureMakesNoDiscWhateverItsCombatDistance)
++{
++    // The Icecrown gunship's gunners and rocketeers set m_CombatDistance 150 (boss_icecrown_gunship_battle.cpp): a
++    // 150 + 45 + 3 disc would cover the whole deck and leave every rez on map 631 without a spot. A creature on a
++    // transport has transport-relative, moving positions, and dc's gunship pass owns that fight.
++    Hostile h = IdleAt(10.0f, 0.0f, 45.0f, 150.0f);
++    h.onTransport = true;
++    Disc d;
++    EXPECT_FALSE(DiscOf(h, 3.0f, d));
++    h.inCombat = true;
++    h.evading = true;
++    EXPECT_FALSE(DiscOf(h, 3.0f, d));
++}
++
++// ---- how far round the body to look ----------------------------------------------
++
++TEST(DcAggroDiscTest, TheBaseScanReachesEveryNormalDiscThatCanCoverACastSpot)
++{
++    // A spot lies up to 28yd from the body; GetAggroRange caps at MAX_AGGRO_RADIUS 45 (Unit.h), so the widest normal
++    // disc is 48yd and a hostile up to 76yd away can cover a spot.
++    EXPECT_FLOAT_EQ(DC_AGGRO_DISC_SCAN_YD, 80.0f);
++    EXPECT_GE(DC_AGGRO_DISC_SCAN_YD, 28.0f + DiscRadius(45.0f, 0.0f, DC_AGGRO_DISC_MARGIN_YD));
++}
++
++TEST(DcAggroDiscTest, TheAhnQirajMapsScanAsFarAsTheirBossesCombatDistance)
++{
++    EXPECT_FLOAT_EQ(ScanRadius(509, 80.0f), 130.0f);  // Ruins: Kurinnaxx, Moam 50
++    EXPECT_FLOAT_EQ(ScanRadius(531, 80.0f), 170.0f);  // Temple: Huhuran 90 (Fankriss 80, Sartura and Viscidus 60)
++}
++
++TEST(DcAggroDiscTest, EveryOtherMapScansTheBase)
++{
++    EXPECT_FLOAT_EQ(ScanRadius(645, 80.0f), 80.0f);  // Blackrock Caverns
++    EXPECT_FLOAT_EQ(ScanRadius(643, 80.0f), 80.0f);  // Throne of the Tides
++    EXPECT_FLOAT_EQ(ScanRadius(631, 80.0f), 80.0f);  // Icecrown Citadel: its 70/150 creatures ride the gunships
 +}
 +
 +// ---- membership -----------------------------------------------------------------
