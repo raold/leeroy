@@ -1,0 +1,221 @@
+// Patch 0098: every name Blackrock Caverns' Rom'ogg rules ask playerbots for is an action that playerbots has. A chain
+// shot must be in its own class's action context or the base one; a held boost in any, and every action built for it
+// carries that name, since the burst multiplier matches the action's own name. The strategy's triggers and actions are
+// in the dungeon's contexts. Read from the applied module's source, so an upstream rename fails here instead of
+// silently doing nothing.
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "BRCRules.h"
+
+namespace
+{
+void check(bool pass, std::string const& what)
+{
+    if (pass)
+        return;
+    std::cerr << "brc action names regression: " << what << "\n";
+    throw std::runtime_error(what);
+}
+
+namespace fs = std::filesystem;
+
+// Action names each folder's action contexts create: `creators["name"] = &Context::...` where Context is declared as
+// a NamedObjectContext<Action>, so a trigger or strategy of the same name does not count.
+std::set<std::string> ActionsIn(fs::path const& folder, bool recursive)
+{
+    std::regex const context(R"(class\s+(\w+)\s*:\s*public\s+NamedObjectContext<Action>)");
+    std::regex const creator(R"re(creators\["([^"]+)"\]\s*=\s*&(\w+)::)re");
+    std::set<std::string> actions;
+    auto read = [&](fs::path const& file)
+    {
+        std::string const ext = file.extension().string();
+        if (ext != ".h" && ext != ".cpp")
+            return;
+        std::ifstream in(file);
+        std::stringstream text;
+        text << in.rdbuf();
+        std::string const source = text.str();
+        std::set<std::string> contexts;
+        for (std::sregex_iterator it(source.begin(), source.end(), context), end; it != end; ++it)
+            contexts.insert((*it)[1].str());
+        for (std::sregex_iterator it(source.begin(), source.end(), creator), end; it != end; ++it)
+            if (contexts.count((*it)[2].str()))
+                actions.insert((*it)[1].str());
+    };
+    if (recursive)
+    {
+        for (fs::directory_entry const& entry : fs::recursive_directory_iterator(folder))
+            if (entry.is_regular_file())
+                read(entry.path());
+    }
+    else
+    {
+        for (fs::directory_entry const& entry : fs::directory_iterator(folder))
+            if (entry.is_regular_file())
+                read(entry.path());
+    }
+    return actions;
+}
+
+std::vector<std::string> SourcesIn(fs::path const& folder)
+{
+    std::vector<std::string> sources;
+    for (fs::directory_entry const& entry : fs::recursive_directory_iterator(folder))
+    {
+        std::string const ext = entry.path().extension().string();
+        if (!entry.is_regular_file() || (ext != ".h" && ext != ".cpp"))
+            continue;
+        std::ifstream in(entry.path());
+        std::stringstream text;
+        text << in.rdbuf();
+        sources.push_back(text.str());
+    }
+    return sources;
+}
+
+// The names of the actions each action context builds, key by key: `creators["key"] = &Context::fn`, then
+// `static Action* fn(PlayerbotAI* botAI) { return new Clazz(...`, then Clazz's name, from its constructor's
+// `(botAI, "name")` or an action macro's `(Clazz, "name"`. An unresolved step leaves a "?" entry.
+std::map<std::string, std::vector<std::string>> BuiltNames(std::vector<std::string> const& sources)
+{
+    std::regex const context(R"(class\s+(\w+)\s*:\s*public\s+NamedObjectContext<Action>)");
+    std::regex const creator(R"re(creators\["([^"]+)"\]\s*=\s*&(\w+)::(\w+)\s*;)re");
+    std::regex const builder(R"(static\s+Action\s*\*\s*(\w+)\s*\(\s*PlayerbotAI\s*\*\s*\w+\s*\)\s*\{)"
+                             R"(\s*return\s+new\s+(\w+)\s*\()");
+    std::regex const constructor(R"re(\b(\w+)\s*\(\s*PlayerbotAI\s*\*\s*\w+\s*\)\s*:\s*\w+\s*\()re"
+                                 R"re(\s*\w+\s*,\s*"([^"]*)")re");
+    std::regex const macro(R"re(\b[A-Z_]+_ACTION(?:_U)?\s*\(\s*(\w+)\s*,\s*"([^"]*)")re");
+    std::map<std::string, std::string> nameOf;
+    for (std::string const& source : sources)
+        for (std::regex const* pattern : { &constructor, &macro })
+            for (std::sregex_iterator it(source.begin(), source.end(), *pattern), end; it != end; ++it)
+                nameOf.emplace((*it)[1].str(), (*it)[2].str());
+    std::map<std::string, std::vector<std::string>> built;
+    for (std::string const& source : sources)
+    {
+        std::set<std::string> contexts;
+        for (std::sregex_iterator it(source.begin(), source.end(), context), end; it != end; ++it)
+            contexts.insert((*it)[1].str());
+        if (contexts.empty())
+            continue;
+        std::map<std::string, std::string> classOf;
+        for (std::sregex_iterator it(source.begin(), source.end(), builder), end; it != end; ++it)
+            classOf.emplace((*it)[1].str(), (*it)[2].str());
+        for (std::sregex_iterator it(source.begin(), source.end(), creator), end; it != end; ++it)
+        {
+            if (!contexts.count((*it)[2].str()))
+                continue;
+            auto const clazz = classOf.find((*it)[3].str());
+            auto const name = clazz == classOf.end() ? nameOf.end() : nameOf.find(clazz->second);
+            built[(*it)[1].str()].push_back(name == nameOf.end() ? "?" : name->second);
+        }
+    }
+    return built;
+}
+
+// The keys a file's contexts of one kind create: `creators["key"]` in a NamedObjectContext<kind>.
+std::set<std::string> KeysIn(fs::path const& file, std::string const& kind)
+{
+    std::ifstream in(file);
+    std::stringstream text;
+    text << in.rdbuf();
+    std::string const source = text.str();
+    std::regex const context("class\\s+\\w+\\s*:\\s*public\\s+NamedObjectContext<" + kind + ">");
+    std::regex const creator(R"re(creators\["([^"]+)"\])re");
+    std::set<std::string> keys;
+    if (!std::regex_search(source, context))
+        return keys;
+    for (std::sregex_iterator it(source.begin(), source.end(), creator), end; it != end; ++it)
+        keys.insert((*it)[1].str());
+    return keys;
+}
+}  // namespace
+
+int main()
+{
+    fs::path const ai = fs::path(PLAYERBOTS_SOURCE_DIR) / "src" / "Ai";
+    check(fs::is_directory(ai / "Class") && fs::is_directory(ai / "Base"), "the applied module's src/Ai is readable");
+    std::set<std::string> const base = ActionsIn(ai / "Base", false);
+    check(base.count("shoot") && base.count("use trinket"), "the base action context is read");
+
+    using BrcRules::ClassId;
+    std::map<ClassId, std::string> const folders = {
+        { ClassId::Warrior, "Warrior" }, { ClassId::Paladin, "Paladin" }, { ClassId::Hunter, "Hunter" },
+        { ClassId::Rogue, "Rogue" },     { ClassId::Priest, "Priest" },   { ClassId::DeathKnight, "Dk" },
+        { ClassId::Shaman, "Shaman" },   { ClassId::Mage, "Mage" },       { ClassId::Warlock, "Warlock" },
+        { ClassId::Druid, "Druid" }
+    };
+    std::set<std::string> everyClass = base;
+    std::size_t shots = 0;
+    for (auto const& [playerClass, folder] : folders)
+    {
+        std::set<std::string> const own = ActionsIn(ai / "Class" / folder, true);
+        check(!own.empty(), folder + "'s action context is read");
+        everyClass.insert(own.begin(), own.end());
+        for (char const* name : BrcRules::ChainShots(std::uint8_t(playerClass)))
+        {
+            check(own.count(name) || base.count(name), folder + " has no action \"" + name + "\"");
+            ++shots;
+        }
+    }
+    // Death knight, shaman, paladin, warrior and rogue each shoot with something, so an emptied list fails here too.
+    check(shots >= 5, "the chain shot lists are not empty");
+
+    std::size_t held = 0;
+    for (char const* name : BrcRules::ChainBurstNames())
+    {
+        check(everyClass.count(name), std::string("no class or base action \"") + name + "\"");
+        ++held;
+    }
+    check(held > 0, "the held burst list is not empty");
+
+    // Each held boost's actions carry its name, or the burst multiplier would never see them.
+    std::map<std::string, std::vector<std::string>> const built = BuiltNames(SourcesIn(ai));
+    check(built.count("icy veins") && built.at("icy veins") == std::vector<std::string>{ "icy veins" } &&
+              built.count("death wish") && built.at("death wish") == std::vector<std::string>{ "death wish" },
+          "the built names are read, a constructor's and a macro's");
+    // Name by name: a held boost no action context builds, or one built under another name, fails here.
+    for (char const* name : BrcRules::ChainBurstNames())
+    {
+        check(built.count(name) && !built.at(name).empty(), std::string("no action is built for \"") + name + "\"");
+        for (std::string const& actual : built.at(name))
+            check(actual == name, std::string("the action built for \"") + name + "\" is named \"" + actual + "\"");
+    }
+
+    // The strategy's triggers and actions are in the dungeon's contexts, and each action carries its key.
+    fs::path const brc = ai / "Dungeon" / "BRC";
+    std::set<std::string> const triggers = KeysIn(brc / "BRCTriggerContext.h", "Trigger");
+    std::set<std::string> const actions = KeysIn(brc / "BRCActionContext.h", "Action");
+    std::ifstream strategyFile(brc / "BRCStrategy.cpp");
+    std::stringstream strategyText;
+    strategyText << strategyFile.rdbuf();
+    std::string const strategy = strategyText.str();
+    std::regex const node(R"re(TriggerNode\(\s*"([^"]+)"\s*,\s*\{\s*NextAction\(\s*"([^"]+)")re");
+    std::size_t nodes = 0;
+    for (std::sregex_iterator it(strategy.begin(), strategy.end(), node), end; it != end; ++it, ++nodes)
+    {
+        std::string const trigger = (*it)[1].str();
+        std::string const action = (*it)[2].str();
+        check(triggers.count(trigger), "no Blackrock Caverns trigger \"" + trigger + "\"");
+        check(actions.count(action), "no Blackrock Caverns action \"" + action + "\"");
+        check(built.count(action) && built.at(action) == std::vector<std::string>{ action },
+              "the Blackrock Caverns action \"" + action + "\" is not named so");
+    }
+    check(nodes >= 8 && triggers.count("brc chain ranged") && actions.count("brc chain ranged"),
+          "the strategy's trigger nodes are read");
+
+    std::cout << "brc action names: ok (" << shots << " chain shots, " << held << " held boosts, " << nodes
+              << " trigger nodes)\n";
+    return 0;
+}

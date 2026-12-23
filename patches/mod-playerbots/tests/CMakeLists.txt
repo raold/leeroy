@@ -101,11 +101,42 @@ target_include_directories(bot_petition_sign_test PRIVATE "${CMAKE_CURRENT_BINAR
 # Patch 0092: Blackrock Caverns' bot rules live in their own header.
 add_executable(brc_rules_test BrcRules.cpp)
 target_include_directories(brc_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+# Patch 0098: the healer guard's memory, healer by healer.
+add_executable(brc_healer_guard_test BrcHealerGuard.cpp)
+target_include_directories(brc_healer_guard_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
 # ... and the position multiplier holds stock moves on what its triggers say.
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
     "float BrcPositionMultiplier::GetValue(Action* action)" BrcPositionMultiplier)
+# Patch 0098: the chain multiplier also holds the tank's target pick, and the burst waits for a chain.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
+    "float BrcChainsOfWoeMultiplier::GetValue(Action* action)" BrcChainsOfWoeMultiplier)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
+    "float BrcBurstMultiplier::GetValue(Action* action)" BrcBurstMultiplier)
 add_executable(brc_position_multiplier_test BrcPositionMultiplier.cpp)
-target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+# ... and every playerbots action its Rom'ogg rules name exists in the applied module.
+add_executable(brc_action_names_test BrcActionNames.cpp)
+target_include_directories(brc_action_names_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+target_compile_definitions(brc_action_names_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
+# ... and the wiring around those rules, with fake game boundaries: who turns to a chain, who shoots it, when the burst
+# waits, which cast the chain's spell listener stops, both triggers and both actions.
+set(brc "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+extract_method("${brc}/BRCTriggers.cpp" "Creature* BrcEngagedBoss(Player* bot, uint32 entry)" BrcEngagedBoss)
+extract_method("${brc}/BRCTriggers.cpp" "bool HealerHealing(Player* bot)" BrcHealerHealing)
+extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToKill(Player* bot)" BrcChainToKill)
+extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToShoot(Player* bot)" BrcChainToShoot)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsBurst(Player* bot)" BrcHoldsBurst)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcStopsCastForChain(Player* bot)" BrcStopsCastForChain)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainsOfWoeTrigger::IsActive()" BrcChainsOfWoeTrigger)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainRangedTrigger::IsActive()" BrcChainRangedTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcAttackChainsOfWoeAction::Execute(Event /*event*/)"
+    BrcAttackChainsOfWoeExecute)
+extract_method("${brc}/BRCActions.cpp" "bool BrcChainRangedAction::Execute(Event /*event*/)" BrcChainRangedExecute)
+extract_method("${brc}/BRCScripts.cpp" "class BrcChainsOfWoeSpellListenerScript : public AllSpellScript"
+    BrcChainsOfWoeListener)
+add_executable(brc_chain_wiring_test BrcChainWiring.cpp)
+target_include_directories(brc_chain_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -611,7 +642,10 @@ add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)
 add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
 add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
 add_test(NAME brc_rules_test COMMAND brc_rules_test)
+add_test(NAME brc_healer_guard_test COMMAND brc_healer_guard_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
+add_test(NAME brc_action_names_test COMMAND brc_action_names_test)
+add_test(NAME brc_chain_wiring_test COMMAND brc_chain_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
