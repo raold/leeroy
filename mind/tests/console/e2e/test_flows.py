@@ -192,6 +192,98 @@ def test_tuning_set_preview_refused_and_undo(rehearsal):
     asyncio.run(run())
 
 
+class TuningReads:
+    """The page's /api/tuning reads through a route. hold() arms the next read to reach the console at once, so its
+    reply holds mind.db as it was then, and to be answered only on release, as a slow read on a busy runner is. It asks
+    for one through showTab, as opening a member does (every showTab runs the tab's show, which reads /api/tuning)."""
+
+    def __init__(self, page):
+        self.page, self.armed = page, False
+        self.fetched, self.release = asyncio.Event(), asyncio.Event()
+
+    async def start(self):
+        await self.page.route(re.compile(r"/api/tuning$"), self._route)
+
+    async def _route(self, route):
+        response = await route.fetch()
+        if self.armed and route.request.method == "GET":
+            self.armed = False
+            self.fetched.set()
+            await asyncio.wait_for(self.release.wait(), 20)
+        await route.fulfill(response=response)
+
+    async def hold(self, guid):
+        self.armed = True
+        for _ in range(5):  # a read still out drops the ask's own read, so it is asked again until one is held
+            await self.page.evaluate(
+                "async (g) => (await import('/static/js/tabs.mjs')).showTab('personas/' + g)", guid)
+            try:
+                await asyncio.wait_for(self.fetched.wait(), 3)
+                return
+            except TimeoutError:
+                continue
+        raise AssertionError("no /api/tuning read was held")
+
+
+async def open_arkon_talkative(r):
+    await open_console(r)
+    await visit(r.page, "personas")
+    await r.page.get_by_role("button", name="Profile of Arkon", exact=True).click()
+    dial = r.page.locator("#p-dials .dial").filter(has=r.page.get_by_role("slider", name="talkative", exact=True))
+    from playwright.async_api import expect
+    await expect(dial).to_contain_text("your value 6")
+    return dial
+
+
+def test_a_dial_set_while_an_older_tuning_read_is_out_draws_the_set_value(rehearsal):
+    """The CI flake on #720 and #729: opening a member read /api/tuning again, and on a busy runner that read was still
+    out when the Set's change landed. pollTuning dropped every refresh asked while a read was out, the Set's own and the
+    tuning event's among them, so the read begun before the change was the last one drawn: "your value 6" until the
+    next poll, 30 s on."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal() as r:
+            reads = TuningReads(r.page)
+            await reads.start()
+            try:
+                dial = await open_arkon_talkative(r)
+                await reads.hold(101)
+                await dial.get_by_role("slider").fill("8")
+                await submit(r, dial.get_by_role("button", name="Set", exact=True), "/api/tune")
+                reads.release.set()
+                await expect(dial).to_contain_text("your value 8")
+                assert not r.errors, r.errors
+            finally:
+                reads.release.set()
+                await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
+def test_a_redraw_of_the_dials_keeps_a_value_moved_and_not_yet_set(rehearsal):
+    """The flake's other window: a read's reply redrew the dials between moving a slider and pressing Set, so the slider
+    went back to the stored 6 and Set sent 6. A value moved and not yet set or cleared now stays through a redraw."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal() as r:
+            reads = TuningReads(r.page)
+            await reads.start()
+            try:
+                dial = await open_arkon_talkative(r)
+                await dial.get_by_role("slider").fill("8")
+                row = await dial.element_handle()
+                await reads.hold(101)
+                reads.release.set()
+                await r.page.wait_for_function("(row) => !row.isConnected", arg=row)  # the reply redrew the dials
+                await expect(dial.get_by_role("slider")).to_have_value("8")
+                await submit(r, dial.get_by_role("button", name="Set", exact=True), "/api/tune")
+                await expect(dial).to_contain_text("your value 8")
+                assert not r.errors, r.errors
+            finally:
+                reads.release.set()
+                await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
 def test_raid_offline_reasons_and_mind_stop_start(rehearsal):
     async def run():
         from playwright.async_api import expect
