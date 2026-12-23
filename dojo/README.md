@@ -1685,6 +1685,12 @@ runner holds the realm between runs:
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
   `MaxPlayerLevel`. `--only A`
   (or B, S5; repeatable) runs some sets now and leaves the rest for a resume.
+- **A partial run** (PM, 2026-12-22, for diagnostics such as BRC's round 0): `--seeds A=5 --seeds B=2` runs only the
+  named sets, each its first N seeds, as one run. `state.json` and `report.json` both carry `partial` (the counts) for
+  good. Once its seeds are done the judge still runs, but every gate reads `partial` ("partial run: no gate verdict"),
+  never a verdict or a quiet no data, and the report is never `ok`, so no release gate takes it. A resume keeps the run's
+  own seeds (`--seeds` again must match them), a full run never resumes as a partial one, and `--seeds` beside `--only`
+  or `--judge`, or outside 1 to the set's own count, is refused before anything changes.
 
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or

@@ -12,6 +12,20 @@ from .layout import LayoutError, load
 from .ra import RaError
 
 
+class SeedCounts(argparse.Action):
+    """`--seeds SET=N`, once a set: the run takes each named set's first N seeds, and is partial."""
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        name, sep, count = value.partition("=")
+        if name not in ("A", "B", "S5") or not sep or not count.isdigit():
+            parser.error(f"{option_string} takes SET=N, SET one of A, B, S5: not {value!r}")
+        counts = dict(getattr(namespace, self.dest) or {})
+        if name in counts:
+            parser.error(f"{option_string} names set {name} twice")
+        counts[name] = int(count)
+        setattr(namespace, self.dest, counts)
+
+
 def add_parser(sub) -> None:
     realm = sub.add_parser("realm", help="provision and run the dojo's disposable training realm")
     realm.add_argument("--layout", required=True, help="the dojo layout file")
@@ -43,7 +57,11 @@ def add_parser(sub) -> None:
     dungeon_sets.add_argument("--dungeon", required=True, choices=sorted(TABLES))
     dungeon_sets.add_argument("--only", action="append", choices=("A", "B", "S5"), help="run only these sets")
     dungeon_sets.add_argument("--resume", type=Path, help="go on with the run in this directory")
-    dungeon_sets.add_argument("--judge", type=Path, help="judge the run in this directory again; runs nothing")
+    once = dungeon_sets.add_mutually_exclusive_group()
+    once.add_argument("--judge", type=Path, help="judge the run in this directory again; runs nothing")
+    once.add_argument("--seeds", action=SeedCounts, metavar="SET=N",
+                      help="run only these sets, each its first N seeds (repeat per set); the run is partial and no "
+                           "gate gives it a verdict")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
@@ -271,9 +289,11 @@ def run(args: argparse.Namespace) -> int:
             if args.judge:
                 report = sets.rejudge(layout, table, args.judge)
             else:
-                report = sets.run(layout, table, only=tuple(args.only) if args.only else None, resume=args.resume)
+                report = sets.run(layout, table, only=tuple(args.only) if args.only else None, resume=args.resume,
+                                  seeds=args.seeds)
             state = ("passed" if report["ok"] else f"paused: {report['paused']}" if report.get("paused")
-                     else "NOT passed")
+                     else "partial run (" + ", ".join(f"{k} {v}" for k, v in report["partial"].items())
+                     + "): no gate verdict" if report.get("partial") and not report.get("left") else "NOT passed")
             print(f"{table.label} sets: {state} ({report['out']})")
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))

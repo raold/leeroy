@@ -496,6 +496,65 @@ class SetsTest(unittest.TestCase):
         self.assertTrue(report["ok"], report)
         self.assertEqual(len(self.starts()), 6)
 
+    PARTIAL = [dict(name="G1", verdict="partial", detail="partial run: no gate verdict")]
+
+    def state_of(self, report):
+        return json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+
+    def test_seeds_runs_each_named_set_s_first_seeds_and_no_gate_gives_a_verdict(self):
+        """PM 2026-12-22 (BRC round 0): a --seeds run is partial in its state and its report, and every gate says so,
+        not a quiet no data, even where the judge would have passed it."""
+        report = self.run_sets(seeds={"A": 2, "B": 1})
+        self.assertEqual([t.split()[-1] for t in self.starts()], ["seed=1", "seed=2", "seed=11"])
+        self.assertEqual(report["left"], {})
+        self.assertEqual(report["partial"], {"A": 2, "B": 1})
+        self.assertEqual(self.state_of(report)["partial"], {"A": 2, "B": 1})
+        self.assertEqual(report["gates"], self.PARTIAL)
+        self.assertFalse(report["ok"])
+        self.assertEqual([r.record["compSeed"] for r in self.judged[0]["a"]], [1, 2])
+
+    def test_a_partial_run_resumes_with_its_own_seeds_and_says_partial_while_paused(self):
+        self.live = [None, "owner online"]
+        report = self.run_sets(seeds={"A": 2, "B": 1})
+        self.assertEqual(report["paused"], "owner online")
+        self.assertEqual(report["left"], {"A": 1, "B": 1})
+        self.assertEqual(report["partial"], {"A": 2, "B": 1})
+        out = Path(report["out"])
+        for seeds in ({"A": 3}, {"A": 2}):
+            with self.subTest(seeds=seeds), self.assertRaises(LayoutError):
+                sets.run(self.layout, self.table, resume=out, seeds=seeds, log=lambda _: None)
+        with self.assertRaises(LayoutError):
+            sets.run(self.layout, self.table, resume=out, only=("A",), log=lambda _: None)
+        report = self.run_sets(resume=out)
+        self.assertEqual([t.split()[-1] for t in self.starts()], ["seed=1", "seed=2", "seed=11"])
+        self.assertEqual(report["gates"], self.PARTIAL)
+        self.assertEqual(report["partial"], {"A": 2, "B": 1})
+        self.assertEqual(self.run_sets(resume=out, seeds={"A": 2, "B": 1})["gates"], self.PARTIAL)
+
+    def test_a_full_run_never_resumes_as_a_partial_one(self):
+        self.live = [None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        with self.assertRaises(LayoutError):
+            sets.run(self.layout, self.table, resume=out, seeds={"A": 1}, log=lambda _: None)
+        self.assertNotIn("partial", self.state_of(dict(out=str(out))))
+
+    def test_a_partial_run_judged_again_is_still_partial(self):
+        report = self.run_sets(seeds={"S5": 1})
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["gates"], self.PARTIAL)
+        self.assertEqual(again["partial"], {"S5": 1})
+        self.assertFalse(again["ok"])
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["partial"], {"S5": 1})
+
+    def test_seeds_outside_a_set_s_count_or_beside_only_are_refused_before_any_change(self):
+        for kw in (dict(seeds={"C": 1}), dict(seeds={"A": 0}), dict(seeds={"A": 4}), dict(seeds={}),
+                   dict(seeds={"A": 1}, only=("A",))):
+            with self.subTest(**kw), self.assertRaises(LayoutError):
+                sets.run(self.layout, self.table, log=lambda _: None, **kw)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(list((self.root / "data/runs").iterdir()), [])
+
     def test_a_finished_run_is_judged_again_from_its_directory_alone(self):
         report = self.run_sets()
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
@@ -1187,9 +1246,25 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "rejudge", return_value=left) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--only", "S5", "--only", "A", "--resume", "D")),
                              0)
-            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"))
+            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
             rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+
+    def test_sets_takes_each_set_s_seed_count(self):
+        partial = dict(ok=False, out="o", gates=[dict(name="G1", verdict="partial", detail="d")], left={},
+                       paused=None, partial={"A": 5, "B": 2})
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=partial) as run, \
+                patch("builtins.print") as printed:
+            self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--seeds", "A=5", "--seeds", "B=2")), 1)
+        run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds={"A": 5, "B": 2})
+        self.assertIn("partial run (A 5, B 2): no gate verdict", printed.call_args_list[0].args[0])
+
+    def test_malformed_or_repeated_seed_counts_are_refused_by_the_parser(self):
+        for argv in (("--seeds", "A"), ("--seeds", "A=x"), ("--seeds", "C=1"), ("--seeds", "A=1", "--seeds", "A=2"),
+                     ("--seeds", "A=1", "--judge", "D")):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit), patch("sys.stderr"):
+                self.parse("--dungeon", "brc", *argv)
 
     def test_sets_takes_tott_s_table(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None)
@@ -1197,7 +1272,7 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "run", return_value=done) as run, \
                 patch.object(sets, "rejudge", return_value=done) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--only", "S5")), 0)
-            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None)
+            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
             rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
 
