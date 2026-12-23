@@ -1,10 +1,10 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
-// The R8 capture's pure parts (DojoTottDiag.h): its start command, its three lines (the shared fixture
+// The R8 capture's pure parts (DojoTottR8.h): its start command, its three lines (the shared fixture
 // tests/fixtures/tott_diag_lines.jsonl, which dojo/tests/test_tott_diag.py parses back), the hold's rule, the
 // Enslave windows and the capture's end.
 
-#include "DojoTottDiag.h"
+#include "DojoTottR8.h"
 #include "TestHarness.h"
 
 #include <nlohmann/json.hpp>
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-using namespace Dojo::TottDiag;
+using namespace Dojo::TottR8;
 
 namespace
 {

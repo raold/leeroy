@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import conf, ids, mysql, offline, presence, raids, world
+from . import conf, ids, mysql, offline, presence, raids, trace, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -89,6 +89,7 @@ class Dungeon:
     slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
     spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
     counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
+    trace: bool = False  # the R8 capture's: runs under the engine trace's overlay, which every gate refuses
 
 
 def sql_path(layout, slug: str) -> Path:
@@ -273,6 +274,8 @@ def owner_offline(layout, log, d):
 def run(layout, d, log=print):
     why = leeroy_refusal(layout, d)
     if why:
+        raise LayoutError(why)
+    if not d.trace and (why := trace.refusal(layout)):
         raise LayoutError(why)
     for pin in d.core_pins:
         if why := core_pin_refusal(layout.roots["core"], pin):
