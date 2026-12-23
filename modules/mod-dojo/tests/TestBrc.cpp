@@ -1428,6 +1428,29 @@ DOJO_TEST(BrcDeathLineFilesHarmWithoutAnAttackerAsEnv)
                                              "alive=3" });
 }
 
+// The core runs the periodic damage hook for heal ticks too (HandlePeriodicHealAurasTick), and lava or a fall comes from
+// the member itself: the same pair as its own HoT. The heal's own hook (ModifyHealReceived) comes straight after the
+// tick's, before the heal lands, so the tick's tag goes there, a tick that heals nothing (fully overhealed) included.
+DOJO_TEST(BrcHealTickLeavesNoBlowForALaterEnvironmentalHit)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    run.PreHit(P1, P1, BlowKind::Dot, 774);  // its own Rejuvenation ticks, fully overhealed: no Healed follows
+    run.HealComing(P1, P1);
+    run.Damaged(P1, P1, FiledEnvironment, 6000, 4000, 9000);
+    std::vector<std::string> const lines = run.MemberDied(P1, Role::Dps, FiledEnvironment, 3, 9000);
+    std::map<std::string, std::string> const f = Fields(lines.empty() ? std::string() : lines[0]);
+    CHECK_EQ(f.at("blow"), std::string("none"));
+    CHECK_EQ(f.at("taken5"), std::string("env/none=6000"));
+    // Another member's heal takes only its own pair's tag: Karsh's blow, hooked before it, is still his.
+    run.PreHit(P2, K, BlowKind::Melee, 0);
+    run.HealComing(P2, Bot);
+    run.Damaged(P2, K, Id::Karsh, 9000, 5000, 12000);
+    std::vector<std::string> const later = run.MemberDied(P2, Role::Dps, Id::Karsh, 2, 12000);
+    CHECK_EQ(Fields(later.empty() ? std::string() : later[0]).at("blow"), std::string("melee"));
+}
+
 // Round 2 (PM ruling 2026-12-23): the later bosses' counters, diagnostic only. Each counts in its own boss's open pull
 // only and gives that pull's line as it ends, after its fight line.
 DOJO_TEST(BrcRunCountsBeautysHitsInHerPullOnly)
