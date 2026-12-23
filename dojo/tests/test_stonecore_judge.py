@@ -921,6 +921,23 @@ class WatchTest(unittest.TestCase):
         detail = judged(stimuli=stimuli)["W"].detail
         self.assertIn("512.0", detail)
 
+    def test_the_watch_lines_never_change_a_verdict(self):
+        """PM 2026-12-23 (#733): W is report-only. Every watch reading at its loudest, a stalled hook among them, moves
+        no gate's verdict, on a set that passes and on one that fails."""
+        loud = dict(mech={"reentries_corborus": 4, "reentries_ozruk": 2, "deadband_s": "40.0",
+                          "azil_pre_engage_hits": 9},
+                    extra=(reentry("corborus", "set_behind", "charge"),) * 4
+                    + (reentry("ozruk", "tank_face", "slam"),) * 2 + ("dojo_sc_m1 entry=43430 ms=2500",),
+                    dc=DC_LINES[:1])
+        stimuli = clean() | {"restart": [restart("corborus", path_yd="900.0", near_millhouse=1),
+                                         restart("slabhide")]}
+        for base in ({}, {"kill_ms": {"slabhide": 29999}}):
+            with self.subTest(base=base):
+                quiet = judged(a=set_a(**base))
+                noisy = judged(a=set_a(**base, **loud), stimuli=stimuli)
+                self.assertEqual({n: g.verdict for n, g in noisy.items()}, {n: g.verdict for n, g in quiet.items()})
+                self.assertEqual(noisy["W"].verdict, "report")
+
     def test_party_damage_to_azil_before_her_engage_is_reported(self):
         detail = judged(a=set_a(replace={0: dict(mech={"azil_pre_engage_hits": 4})}))["W"].detail
         self.assertIn("azil before engage 4", detail)
