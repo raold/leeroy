@@ -37,6 +37,13 @@ SOURCES = {
     "SuperheatedArmour": ("Karsh.cpp", "SPELL_SUPERHEATED_QUICKSILVER_ARMOR"),
     "Transformation": ("Obsidius.cpp", "SPELL_TRANSFORMATION"),
     "BeamLeaveStacks": ("0092", "BEAM_LEAVE_STACKS"),
+    "MagmaBlast": ("Beauty.cpp", "SPELL_MAGMA_BLAST"),
+    "TerrifyingRoar": ("Beauty.cpp", "SPELL_TERRIFYING_ROAR"),
+    "BerserkerCharge": ("Beauty.cpp", "SPELL_BERSERKER_CHARGE"),
+    "PupBreath": ("Beauty.cpp", "SPELL_LITTLE_BIG_FLAME_BREATH"),
+    "CrepuscularVeil": ("Obsidius.cpp", "SPELL_CREPUSCULAR_VEIL"),
+    "HeatWave": ("Karsh.cpp", "SPELL_HEAT_WAVE"),
+    "Shadow": ("BlackrockCaverns.h", "NPC_SHADOW_OF_OBSIDIUS"),
 }
 BOSS_DATA = ("DATA_ROMOGG_BONECRUSHER", "DATA_CORLA_HERALD_OF_TWILIGHT", "DATA_KARSH_STEELBENDER", "DATA_BEAUTY",
              "DATA_ASCENDANT_LORD_OBSIDIUS")
