@@ -5,6 +5,7 @@
 #include "DojoDungeon.h"
 
 #include <array>
+#include <cmath>
 
 namespace Dojo::Tjs
 {
@@ -16,6 +17,9 @@ using Dungeon::Rate;
 constexpr std::array<char const*, BossCount> BossNames = { "mari", "lorewalker", "liu", "sha" };
 constexpr std::array<char const*, LorewalkerCaseCount> CaseNames = { "suns2", "strife6", "peril-dead",
                                                                      "scroll-decay" };
+constexpr std::array<char const*, 3> VariantNames = { "none", "suns", "trial" };
+constexpr std::array<char const*, 3> RoleNames = { "tank", "healer", "dps" };
+constexpr std::array<char const*, 3> BandNames = { "wading", "lower", "dry" };
 
 std::string Ids(std::vector<uint32_t> const& ids)
 {
@@ -40,6 +44,65 @@ std::optional<Boss> BossFromName(std::string_view name)
         if (name == BossNames[i])
             return static_cast<Boss>(i);
     return std::nullopt;
+}
+
+char const* VariantName(Variant variant) { return VariantNames[static_cast<std::size_t>(variant)]; }
+
+std::optional<Variant> VariantFromName(std::string_view name)
+{
+    for (std::size_t i = 0; i < VariantNames.size(); ++i)
+        if (name == VariantNames[i])
+            return static_cast<Variant>(i);
+    return std::nullopt;
+}
+
+char const* RoleName(Role role) { return RoleNames[static_cast<std::size_t>(role)]; }
+
+char const* FloorBandName(FloorBand band) { return BandNames[static_cast<std::size_t>(band)]; }
+
+std::string FormatFight(FightLine const& line, Variant variant)
+{
+    return std::string("dojo_tjs_fight boss=") + BossName(line.boss) + " pull=" + N(line.pull) +
+           " result=" + (line.kill ? "kill" : "wipe") + " ms=" + std::to_string(line.ms) +
+           " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond) + " variant=" + VariantName(variant);
+}
+
+std::string FormatHit(Hit const& h)
+{
+    return "dojo_tjs_hit spell=" + N(h.spell) + " victim=" + N(h.victim) + " role=" + RoleName(h.role) +
+           " src=" + N(h.src) + " ms=" + N(h.ms) + " floor_band=" + FloorBandName(h.band) + " pct=" + Rate(h.pct);
+}
+
+std::string FormatXp(XpLine const& x)
+{
+    return "dojo_tjs_xp member=" + N(x.member) + " level=" + N(x.level) + " gained=" + N(x.gained) +
+           " needed=" + N(x.needed) + " lib_elites_killed=" + N(x.libElitesKilled) +
+           " variant=" + VariantName(x.variant) + " gained5=" + N(x.gained5) + " dead_kills=" + N(x.deadKills) +
+           " paying_kills=" + N(x.payingKills);
+}
+
+std::optional<double> Gained5(uint32_t amount, double xpRate)
+{
+    if (!std::isfinite(xpRate) || xpRate <= 0.0)
+        return std::nullopt;
+    return amount * FiveMemberRate / xpRate;
+}
+
+std::string FormatOpen(uint32_t instance) { return "dojo_tjs_open instance=" + N(instance); }
+
+std::string FormatMech(uint32_t instance, Mech const& mech)
+{
+    std::string line = "dojo_tjs_mech instance=" + N(instance);
+    for (std::size_t i = 0; i < MechNames.size(); ++i)
+    {
+        MechId const id = static_cast<MechId>(i);
+        line += std::string(" ") + MechNames[i] + "=";
+        if (id == MechId::Variant)
+            line += VariantName(mech.variant);
+        else
+            line += IsRate(id) ? Rate(mech.rates[i]) : N(mech.values[i]);
+    }
+    return line;
 }
 
 char const* LorewalkerCaseName(LorewalkerCase lorewalkerCase)
