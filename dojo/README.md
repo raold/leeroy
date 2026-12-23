@@ -1773,8 +1773,9 @@ every one of its kill fields. With the fight lines usable, a boss without its ki
 last-pull fields set exactly when the observer wrote a fight line for it. Otherwise the run's mech line is unusable, so
 the run is no data for the bars that need it, never a pass (the stricter reading, PM 2026-12-23); G2, G3 and G10 still
 read a done mask short of all four that agrees with the done lines as a non-clear. The done mask is checked against the
-done lines first: when the observer's last read came before a DONE the script logged, that boss's kill fields are `na`
-too and the mask is suspect, so the run is no clear reading rather than a non-clear. C5 names as unread a last Mari
+done lines first: when the observer's last read came before a DONE the script logged, that boss's strict kill fields
+are `na` too (Mari's and Liu's last-pull ones come from the cut pull) and the mask is suspect, so the run is no clear
+reading rather than a non-clear. C5 names as unread a last Mari
 pull, or a last Liu pull that reached her beaten blow, that the script saw and the observer did not.
 
 ### Temple of the Jade Serpent gate: the observer
