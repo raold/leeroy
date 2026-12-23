@@ -151,6 +151,23 @@ std::string_view WipeFailure(bool phase2Reached, bool wiped)
     return wiped ? std::string_view() : "no_wipe";
 }
 
+bool GossipSettled(uint64_t sinceLoadMs)
+{
+    return sinceLoadMs >= SettleMs;
+}
+
+std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive)
+{
+    return !inProgress && fixtureAlive ? "neptulon_reset_after_start" : std::string_view();
+}
+
+char const* EncounterStateName(uint32_t state)
+{
+    static constexpr std::array<char const*, 6> Names = {
+        "not_started", "in_progress", "fail", "done", "special", "to_be_decided" };
+    return state < Names.size() ? Names[state] : "unknown";
+}
+
 std::string_view UlthokTriggerFailure(bool inTrigger)
 {
     return inTrigger ? std::string_view() : "ulthok_trigger_not_entered";

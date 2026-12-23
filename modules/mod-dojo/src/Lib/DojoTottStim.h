@@ -98,6 +98,18 @@ bool GossipWaitOver(uint64_t wipedMs, uint64_t nowMs);
 // S1's case: the first attempt reached phase 2 and the fixture's death failed it, or there is no wipe to read after
 // (phase2_not_reached, no_wipe). The new attempt's phase 2 is the reading itself.
 std::string_view WipeFailure(bool phase2Reached, bool wiped);
+// A creature a stimulus loads (Map::LoadGrid) runs its JustRespawned, hence its Reset, at its first Update: the first
+// map pass after it, near a player or not (WorldObject::AddToWorld lists it for the next pass). Neptulon's Reset sets
+// his encounter back to NOT_STARTED, so his gossip (S1's two, S3's) waits SettleMs from his load or his return, the
+// phase's start, far past the next map pass (MapUpdateInterval, 10 ms by default).
+inline constexpr uint64_t SettleMs = 2000;
+bool GossipSettled(uint64_t sinceLoadMs);
+// From his start to the stimulus's own wipe or kill: his encounter out of IN_PROGRESS while the fixture lives
+// (neptulon_reset_after_start), a setup fault named at once with the state it fell to, never a phase 2 waited for.
+std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive);
+// The core's EncounterState (InstanceScript.h) by name: not_started, in_progress, fail, done, special,
+// to_be_decided; unknown past them.
+char const* EncounterStateName(uint32_t state);
 // S2's case: the fixture inside Ulthok's summon trigger. Outside its box the handler drops the packet unread
 // (ulthok_trigger_not_entered: a setup fault, no reading).
 std::string_view UlthokTriggerFailure(bool inTrigger);

@@ -70,6 +70,7 @@
 #include <array>
 #include <atomic>
 #include <list>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -120,6 +121,8 @@ constexpr uint32 OzumatBlight = 83585;   // Ozumat.cpp's SPELL_BLIGHT_OF_OZUMAT,
 constexpr std::array<std::pair<uint32, uint32>, 2> Blights = { { { L::NPC_BLIGHT_OF_OZUMAT, 83561 },
                                                                   { L::NPC_BLIGHT_OF_OZUMAT_2, 83608 } } };
 constexpr uint32 NeptulonStart = GOSSIP_ACTION_INFO_DEF + 1;  // Ozumat.cpp's GOSSIP_ACTION_START
+static_assert(NOT_STARTED == 0 && IN_PROGRESS == 1 && FAIL == 2 && DONE == 3 && SPECIAL == 4 && TO_BE_DECIDED == 5,
+    "S::EncounterStateName names the core's EncounterState in its order");
 constexpr char const* UlthokSummonScript = "at_tott_commander_ulthok_summon";
 constexpr std::array<char const*, 4> PartyNames = { "Dojotank", "Dojoheala", "Dojodpsa", "Dojodpsb" };
 Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.f);  // map 0: where the fixture's preparation leaves him
@@ -758,7 +761,24 @@ struct Trial
             neptulon->SetFullHealth();
     }
 
-    // S1 and S3's Ozumat: beside Neptulon, then his gossip as a client opens and picks it.
+    // From Neptulon's start to the stimulus's own wipe or kill his encounter stays IN_PROGRESS while the fixture
+    // lives. Out of it, the start was undone: named at once with the state it fell to (S::StartHeldFailure).
+    bool StartHeld(Player* player, Map* map)
+    {
+        InstanceScript* script = ScriptOf(map);
+        uint32 const state = script ? uint32(script->GetBossState(L::DATA_OZUMAT)) : std::numeric_limits<uint32>::max();
+        std::string_view const why = S::StartHeldFailure(state == IN_PROGRESS, player->IsAlive());
+        if (why.empty())
+            return true;
+        facts["ozumat_state_after_start"] = S::EncounterStateName(state);
+        facts["start_undone_ms"] = phaseMs;
+        Fail(why);
+        return false;
+    }
+
+    // S1 and S3's Ozumat: beside Neptulon, then his gossip as a client opens and picks it, once he has settled: his
+    // first Update after his load (Loaded) or his return runs his Reset, which would set a start before it back
+    // (S::GossipSettled). The phase fails at once if he is not alive, so its clock is his time alive.
     void Gossip(Player* player, Map* map)
     {
         Creature* neptulon = Neptulon(map);
@@ -770,7 +790,10 @@ struct Trial
             player->NearTeleportTo(x, y, z, neptulon->GetAngle(x, y) + Pi);
             return;
         }
+        if (!S::GossipSettled(phaseMs))
+            return;
         std::string const tag = wiped ? "gossip_again" : "gossip";
+        facts[tag + "_settled_ms"] = phaseMs;
         WorldPacket hello(CMSG_GOSSIP_HELLO, 8);
         hello << neptulon->GetGUID();
         if (!Send(player, hello, tag + "_hello"))
@@ -797,6 +820,8 @@ struct Trial
     void PhaseTwo(Player* player, Map* map)
     {
         KeepWhole(player, map);
+        if (!StartHeld(player, map))
+            return;
         Creature* ozumat = ByData(map, L::DATA_OZUMAT);
         bool const reached = ozumat && ozumat->IsInWorld() && ozumat->IsAlive();
         if (!reached && phaseMs < PhaseTwoMs)
@@ -853,6 +878,8 @@ struct Trial
     void Sappers(Player* player, Map* map)
     {
         KeepWhole(player, map);
+        if (!StartHeld(player, map))
+            return;
         Creature* neptulon = Neptulon(map);
         std::list<Creature*> found;
         if (neptulon)
@@ -886,6 +913,8 @@ struct Trial
     void PhaseThree(Player* player, Map* map)
     {
         KeepWhole(player, map);
+        if (!StartHeld(player, map))
+            return;
         Creature* ozumat = ByData(map, L::DATA_OZUMAT);
         if (!ozumat || !ozumat->IsAlive() || ozumat->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
         {

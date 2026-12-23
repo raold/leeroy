@@ -1685,6 +1685,18 @@ abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G
 ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`).
 Reports go under `<data>/runs/*-tott-stim-*/`.
 
+A creature the stimulus loads (`Map::LoadGrid`) runs its `JustRespawned`, hence its `Reset`, at its first `Update`:
+the first map pass after the load, near a player or not. Neptulon's `Reset` sets his encounter back to NOT_STARTED, so
+each of his gossips (S1's two, S3's Ozumat) waits 2 s from his load or his return (`GossipSettled`), and from his start
+to the stimulus's own wipe or kill an encounter out of IN_PROGRESS with the fixture alive fails at once as
+`neptulon_reset_after_start`, with `ozumat_state_after_start` naming the state it fell to. On 2026-12-23 the first S3
+stim gossiped in the tick before that pass: started, set back 11 ms later, and no phase 2 (`phase2_not_reached` after
+110 s). It cannot happen live: a player's approach loads his grid and runs his first update long before any gossip.
+Every other start the stimuli make on a freshly loaded grid (Naz'jar's and Erunak's pulls here, every Blackrock Caverns
+boss) is safe without the wait: the BossAI pulls because `BossAI::_Reset` returns at once for a dead or engaged boss,
+and Erunak because his `Reset` never touches a boss state. `tott_stim.BOSS_RESET` pins that opening
+(ScriptedCreature.cpp:648-656 at 020e207d), so a core move that drops it refuses the run.
+
 ### Temple of the Jade Serpent gate: the judge
 
 `realm/tjs.py` judges the Temple of the Jade Serpent gate from its pre-registered bars, G1-G12 and the checklist C1-C8,
