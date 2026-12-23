@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 namespace Dojo::TottR8
 {
@@ -24,10 +23,7 @@ std::string Pct(double value)
 {
     if (!std::isfinite(value))
         value = 0.0;
-    long long const scaled = std::llround(std::clamp(value, 0.0, 100.0) * 100.0);
-    char out[16];
-    std::snprintf(out, sizeof(out), "%lld.%02lld", scaled / 100, scaled % 100);
-    return out;
+    return Dungeon::Rate(std::clamp(value, 0.0, 100.0));
 }
 
 std::string Flag(bool value) { return value ? "1" : "0"; }
