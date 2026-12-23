@@ -67,7 +67,7 @@ DOJO_TEST(TjsStimS1ReadsLiuSReturnLongNeverShort)
     CHECK_EQ(LiuBackMs(10000, std::optional<uint64_t>(31000), 40000), 21000u);
     // Never back: the whole wait, past G8's 60 s.
     CHECK_EQ(LiuBackMs(10000, std::nullopt, 10000 + LiuBackWaitMs), static_cast<uint32_t>(LiuBackWaitMs));
-    CHECK(LiuBackWaitMs > 60000);
+    static_assert(LiuBackWaitMs > 60000, "a return later than G8's 60 s reads past the bar, never under it");
     CHECK(!LiuBackWaitOver(10000, 10000 + LiuBackWaitMs - 1));
     CHECK(LiuBackWaitOver(10000, 10000 + LiuBackWaitMs));
     CHECK_EQ(std::string(WipeFailure(false, false)), std::string("phase3_not_reached"));
@@ -81,7 +81,7 @@ DOJO_TEST(TjsStimS3NamesEachBossSMomentNeverSeen)
     CHECK_EQ(std::string(MomentFailure(Boss::Lorewalker)), std::string("zao_not_corrupted"));
     CHECK_EQ(std::string(MomentFailure(Boss::Liu)), std::string("yulon_not_summoned"));
     CHECK_EQ(std::string(MomentFailure(Boss::Sha)), std::string("bounds_not_seen"));
-    CHECK(QuickKillLimitMs == 5000);
+    static_assert(QuickKillLimitMs == 5000, "G9's registered 5 s");
 }
 
 DOJO_TEST(TjsStimS4WaitsPastTheScrollSDecay)
@@ -93,11 +93,9 @@ DOJO_TEST(TjsStimS4WaitsPastTheScrollSDecay)
     CHECK_EQ(DeadSeconds(310001), 311u);
     CHECK_EQ(ResetReadMs(5000, std::optional<uint64_t>(8000), 9000), 3000u);
     CHECK_EQ(ResetReadMs(5000, std::nullopt, 5000 + ResetWaitMs), static_cast<uint32_t>(ResetWaitMs));
-    CHECK(ResetWaitMs > 10000);
-    CHECK_EQ(StrifeStacks, 6u);
-    CHECK_EQ(SunsKilled, 2u);
-    CHECK_EQ(SunTriggers, 5u);
-    CHECK_EQ(StoryAgainMs, 2000u);
+    static_assert(ResetWaitMs > 10000, "a reset later than G8's 10 s reads past the bar, never under it");
+    static_assert(StrifeStacks == 6 && SunsKilled == 2 && SunTriggers == 5, "S4's registered cases");
+    static_assert(StoryAgainMs == 2000, "the story again within 2 s of the Scroll's next death");
     CHECK_EQ(std::string(LorewalkerFailure(false, false, false)), std::string("story_not_started"));
     CHECK_EQ(std::string(LorewalkerFailure(true, false, false)), std::string("state_not_reached"));
     CHECK_EQ(std::string(LorewalkerFailure(true, true, true)), std::string("scroll_object_left"));
@@ -108,12 +106,12 @@ DOJO_TEST(TjsStimS7ReadsTheTriggersLong)
 {
     CHECK(!StacksStalled(1000, 1000 + StacksStalledMs - 1));
     CHECK(StacksStalled(1000, 1000 + StacksStalledMs));
-    CHECK_EQ(StacksStalledMs, 10000u);
+    static_assert(StacksStalledMs == 10000, "no rise in 10 s");
     CHECK_EQ(UltimateMs(20000, std::optional<uint64_t>(21500), 22000), 1500u);
     CHECK_EQ(UltimateMs(20000, std::nullopt, 20000 + UltimateWaitMs), static_cast<uint32_t>(UltimateWaitMs));
-    CHECK(UltimateWaitMs > 3000);
-    CHECK_EQ(ReleaseWatchMs, 45000u);
-    CHECK_EQ(IntensityCap, 10u);
+    static_assert(UltimateWaitMs > 3000, "a cast later than G7's 3 s reads past the bar, never under it");
+    static_assert(ReleaseWatchMs == 45000, "design D5: read until 45 s after the Bounds");
+    static_assert(IntensityCap == 10, "Ultimate Power at the 10th stack");
     CHECK_EQ(std::string(S7Failure(S7Part::A, false, false)), std::string("trial_not_started"));
     CHECK_EQ(std::string(S7Failure(S7Part::A, true, true)), std::string("stacks_stalled"));
     CHECK_EQ(std::string(S7Failure(S7Part::B, false, false)), std::string("bounds_not_seen"));
@@ -123,18 +121,17 @@ DOJO_TEST(TjsStimS7ReadsTheTriggersLong)
 
 DOJO_TEST(TjsStimS2CountsTheCourtyard)
 {
-    CHECK_EQ(CourtyardPrepKills, 9u);
-    CHECK_EQ(CourtyardKills, 17u);
+    static_assert(CourtyardPrepKills == 9 && CourtyardKills == 17, "9 of the courtyard's 17 before the restart");
     CHECK_EQ(std::string(PrepFailure(8)), std::string("count_not_saved"));
     CHECK(PrepFailure(9).empty());
     CHECK_EQ(LiuMs(5000, std::optional<uint64_t>(9000), 9500), 4000u);
     CHECK_EQ(LiuMs(5000, std::nullopt, 5000 + LiuWaitMs), static_cast<uint32_t>(LiuWaitMs));
-    CHECK(LiuWaitMs > 10000);
+    static_assert(LiuWaitMs > 10000, "a summon later than C2's 10 s reads past the bar, never under it");
 }
 
 DOJO_TEST(TjsStimS5KillsBeforeTheSecondBoundsAndCountsTouchHolders)
 {
-    CHECK_EQ(KillAfterFirstBoundsMs, 55000u);
+    static_assert(KillAfterFirstBoundsMs == 55000, "about 5 s before the second Bounds, 60 s after the first");
     CHECK_EQ(std::string(FigmentsFailure(false, true, false)), std::string("second_bounds_not_seen"));
     CHECK_EQ(std::string(FigmentsFailure(true, false, false)), std::string("kill_late"));
     CHECK_EQ(std::string(FigmentsFailure(true, true, true)), std::string("party_lost"));
@@ -151,12 +148,10 @@ DOJO_TEST(TjsStimS5KillsBeforeTheSecondBoundsAndCountsTouchHolders)
 
 DOJO_TEST(TjsStimS6UsesTheRegisteredPoints)
 {
-    CHECK_EQ(EntranceTrigger, 7854u);
-    CHECK_EQ(ExitTrigger, 7687u);
+    static_assert(EntranceTrigger == 7854 && ExitTrigger == 7687, "retail's entrance on niche 7, its exit inside");
     CHECK(Yards(EntranceArrival, Point{ 953.37f, -2487.5f, 180.43f }) < 0.001f);
     CHECK(Yards(NicheLand, Point{ 5803.97f, 591.09f, 660.88f }) < 0.001f);
-    CHECK_EQ(BotsWatchMs, ElevatorWatchMs);
-    CHECK(BotsWatchMs > 30000);
+    static_assert(BotsWatchMs == ElevatorWatchMs && BotsWatchMs > 30000, "an arrival past G11's 30 s reads long");
     CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 1.5f, 1.5f, 1.0f }));
     CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.0f, 1.0f, 1.0f }));  // 1 yd is within 1 yd
     CHECK(!StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.5f, 1.0f, 1.0f }));

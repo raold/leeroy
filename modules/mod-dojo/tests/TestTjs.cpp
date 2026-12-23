@@ -1,7 +1,8 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
-// The Temple of the Jade Serpent's dojo lines, the stimuli's for now: the shared fixture tests/fixtures/tjs_lines.jsonl,
-// which dojo/tests/test_tjs_lines_golden.py reads back through the judge (realm/tjs.py).
+// The Temple of the Jade Serpent's dojo lines, the stimuli's for now: the shared fixture
+// tests/fixtures/tjs_lines.jsonl, which dojo/tests/test_tjs_lines_golden.py reads back through the judge
+// (realm/tjs.py).
 
 #include "DojoTjs.h"
 #include "TestHarness.h"
@@ -117,8 +118,7 @@ DOJO_TEST(TjsNamesEachBossAndCase)
     CHECK_EQ(std::string(LorewalkerCaseName(LorewalkerCase::ScrollDecay)), std::string("scroll-decay"));
     CHECK(!LorewalkerCaseFromName("peril_dead").has_value());
     // The instance's encounter numbers: Mari 0, Lorewalker 1, Liu 2, the Sha 3 (mod-leeroy's DATA_* and TjsPolicy).
-    CHECK_EQ(static_cast<int>(Boss::Mari), 0);
-    CHECK_EQ(static_cast<int>(Boss::Sha), 3);
+    static_assert(static_cast<int>(Boss::Mari) == 0 && static_cast<int>(Boss::Sha) == 3, "DATA_WISE_MARI 0 to 3");
 }
 
 DOJO_TEST(TjsStimEntranceDistancesKeepTwoDecimals)

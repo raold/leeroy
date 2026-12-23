@@ -1,0 +1,127 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+#include "DojoTjs.h"
+
+#include "DojoDungeon.h"
+
+#include <array>
+
+namespace Dojo::Tjs
+{
+namespace
+{
+using Dungeon::Bit;
+using Dungeon::Rate;
+
+constexpr std::array<char const*, BossCount> BossNames = { "mari", "lorewalker", "liu", "sha" };
+constexpr std::array<char const*, LorewalkerCaseCount> CaseNames = { "suns2", "strife6", "peril-dead",
+                                                                     "scroll-decay" };
+
+std::string Ids(std::vector<uint32_t> const& ids)
+{
+    std::string out;
+    for (uint32_t const id : ids)
+    {
+        if (!out.empty())
+            out += ',';
+        out += std::to_string(id);
+    }
+    return out;
+}
+
+std::string N(uint32_t value) { return std::to_string(value); }
+}  // namespace
+
+char const* BossName(Boss boss) { return BossNames[static_cast<std::size_t>(boss)]; }
+
+std::optional<Boss> BossFromName(std::string_view name)
+{
+    for (std::size_t i = 0; i < BossCount; ++i)
+        if (name == BossNames[i])
+            return static_cast<Boss>(i);
+    return std::nullopt;
+}
+
+char const* LorewalkerCaseName(LorewalkerCase lorewalkerCase)
+{
+    return CaseNames[static_cast<std::size_t>(lorewalkerCase)];
+}
+
+std::optional<LorewalkerCase> LorewalkerCaseFromName(std::string_view name)
+{
+    for (std::size_t i = 0; i < LorewalkerCaseCount; ++i)
+        if (name == CaseNames[i])
+            return static_cast<LorewalkerCase>(i);
+    return std::nullopt;
+}
+
+char const* ScrollPathName(ScrollPath path)
+{
+    switch (path)
+    {
+        case ScrollPath::Object: return "object";
+        case ScrollPath::SpawnId: return "spawn_id";
+        case ScrollPath::None: break;
+    }
+    return "none";
+}
+
+std::string FormatWipeStim(bool phase3, uint32_t summonsLeft, uint32_t liuBackMs, bool phase2Again)
+{
+    return "dojo_tjs_stim name=wipe phase3=" + Bit(phase3) + " summons_left=" + N(summonsLeft) +
+           " liu_back_ms=" + N(liuBackMs) + " phase2_again=" + Bit(phase2Again);
+}
+
+std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t> const& aurasLeft,
+                                std::vector<uint32_t> const& casters)
+{
+    return std::string("dojo_tjs_stim name=quickkill boss=") + BossName(boss) + " kill_ms=" + N(killMs) +
+           " auras_left=" + Ids(aurasLeft) + " casters=" + Ids(casters);
+}
+
+std::string FormatLorewalkerWipeStim(LorewalkerWipe const& w)
+{
+    std::string line = std::string("dojo_tjs_stim name=lorewalker-wipe case=") + LorewalkerCaseName(w.lorewalkerCase) +
+                       " variant=" + (w.trial ? "trial" : "suns") + " scroll_back_ms=" + N(w.scrollBackMs) +
+                       " scroll_path=" + ScrollPathName(w.scrollPath) + " scroll_backs=" + N(w.scrollBacks) +
+                       " foes_left=" + N(w.foesLeft) + " suns_next=" + N(w.sunsNext) +
+                       " done_at_death=" + N(w.doneAtDeath) + " next_done=" + Bit(w.nextDone);
+    if (w.lorewalkerCase == LorewalkerCase::ScrollDecay)
+        line += " scroll_dead_s=" + N(w.scrollDeadS) + " scroll_looted=" + Bit(w.scrollLooted) +
+                " story_again=" + Bit(w.storyAgain);
+    return line;
+}
+
+std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts)
+{
+    return "dojo_tjs_stim name=s7 s7_part=a stack10_ms=" + N(stack10Ms) + " ultimate_ms=" + N(ultimateMs) +
+           " intensity_after=" + N(intensityAfter) + " ultimate_casts=" + N(ultimateCasts);
+}
+
+std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs)
+{
+    return "dojo_tjs_stim name=s7 s7_part=b release_heals=" + N(releaseHeals) + " figment_dead_ms=" + N(figmentDeadMs);
+}
+
+std::string FormatRestartStim(uint32_t killsSaved, bool twinOpen, bool exitsOpen, uint32_t liuMs)
+{
+    return "dojo_tjs_stim name=restart kills_saved=" + N(killsSaved) + " twin_open=" + Bit(twinOpen) +
+           " exits_open=" + Bit(exitsOpen) + " liu_ms=" + N(liuMs);
+}
+
+std::string FormatFigmentsStim(uint32_t living, uint32_t figmentsMade, uint32_t killedBeforeMs,
+                               uint32_t touchApplications, uint32_t touchHoldersMax)
+{
+    return "dojo_tjs_stim name=figments living=" + N(living) + " figments_made=" + N(figmentsMade) +
+           " killed_before_ms=" + N(killedBeforeMs) + " touch_applications=" + N(touchApplications) +
+           " touch_holders_max=" + N(touchHoldersMax);
+}
+
+std::string FormatEntranceStim(bool arrived, float arrivalDist, uint32_t bots, uint32_t botsMsMax, float exitDist,
+                               bool refused79)
+{
+    return "dojo_tjs_stim name=entrance arrived=" + Bit(arrived) + " arrival_dist=" + Rate(arrivalDist) +
+           " bots=" + N(bots) + " bots_ms_max=" + N(botsMsMax) + " exit_dist=" + Rate(exitDist) +
+           " refused79=" + Bit(refused79);
+}
+}  // namespace Dojo::Tjs

@@ -117,10 +117,10 @@ class S7Test(unittest.TestCase):
 
 
 class G8Test(unittest.TestCase):
-    """S1: Yu'lon and every summon gone, Liu back and attackable within 60 s, a new attempt that reaches phase 2. S2: the
-    twin dragons door still open after the restart, Liu within 10 s of the 17th kill. S4: each registered case resets
-    within 10 s (Scroll back, foes gone, 5 sun triggers on the next suns pull), the next pull reaches its DONE, and after
-    one trial foe dead only at the second death."""
+    """S1: Yu'lon and every summon gone, Liu back and attackable within 60 s, a new attempt that reaches phase 2.
+    S2: the twin dragons door still open after the restart, Liu within 10 s of the 17th kill. S4: each registered case
+    resets within 10 s (Scroll back, foes gone, 5 sun triggers on the next suns pull), the next pull reaches its DONE,
+    and after one trial foe dead only at the second death."""
 
     def g8(self, **parts):
         return verdicts(clean() | {k.replace("_", "-"): v for k, v in parts.items()})["G8"]
