@@ -85,35 +85,15 @@ std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed)
            " needed=" + std::to_string(needed);
 }
 
-std::string FormatRomogg(RomoggLine const& line)
-{
-    std::string kills;
-    for (uint64_t ms : line.chainKillMs)
-        kills += (kills.empty() ? "" : ",") + std::to_string(ms);
-    return "dojo_brc_romogg instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
-           " result=" + (line.kill ? "kill" : "wipe") + " ms=" + std::to_string(line.ms) +
-           " helpers=" + std::to_string(line.helpers) + " helpers_fighting=" + std::to_string(line.helpersFighting) +
-           " chains=" + std::to_string(line.chains) + " chains_killed=" + std::to_string(line.chainsKilled) +
-           " chain_kill_ms=" + kills + " skull_begun=" + std::to_string(line.skullBegun) +
-           " skull_hits=" + std::to_string(line.skullHits) + " chain_bots=" + std::to_string(line.chainBots) +
-           " run_bots=" + std::to_string(line.runBots) + " stuck_bots=" + std::to_string(line.stuckBots);
-}
+std::string FormatRomogg(RomoggLine const&) { return {}; }
 
-std::string FormatSkull(SkullLine const& line)
-{
-    return "dojo_brc_skull instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
-           " cast=" + std::to_string(line.cast) + " at_ms=" + std::to_string(line.atMs) +
-           " chains_up=" + std::to_string(line.chainsUp) + " in_reach=" + std::to_string(line.inReach) +
-           " rooted=" + std::to_string(line.rootedInReach);
-}
+std::string FormatChain(ChainLine const&) { return {}; }
 
-std::string FormatSkullHit(SkullHitLine const& line)
-{
-    return "dojo_brc_skull_hit instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
-           " cast=" + std::to_string(line.cast) + " player=" + std::to_string(line.player) + " yd=" + Rate(line.yards) +
-           " rooted=" + Bit(line.rooted) + " dmg=" + std::to_string(line.damage) + " hp=" + std::to_string(line.health) +
-           " max_hp=" + std::to_string(line.maxHealth);
-}
+std::string FormatSkull(SkullLine const&) { return {}; }
+
+std::string FormatSkullHit(SkullHitLine const&) { return {}; }
+
+std::string FormatSkullLanded(SkullLandedLine const&) { return {}; }
 
 void Flicker::Note(uint64_t bot, uint8_t kind, Plan from, Plan to, uint64_t nowMs)
 {
@@ -149,7 +129,6 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                     chainsDead.clear();
                     romoggOpen = true;
                     ++romoggPulls;
-                    romoggStart = nowMs;
                     break;
                 case Boss::Corla:
                     kicks = 0;
@@ -177,7 +156,10 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         {
             lines.push_back(FormatFight(*line));
             if (boss == Boss::Romogg)
-                lines.push_back(RomoggEnded(*line));
+            {
+                std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);
+                lines.insert(lines.end(), romoggLines.begin(), romoggLines.end());
+            }
         }
         if (event == BossEvent::Kill)
             KeepKillPull(boss);
@@ -232,23 +214,19 @@ void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
         ++kicks;
 }
 
-std::vector<std::string> Run::SkullHit(uint64_t player, double yards, bool rooted, uint32_t damage, uint32_t health,
-                                       uint32_t maxHealth)
+std::vector<std::string> Run::SkullHit(uint64_t, Role, double, bool, uint32_t, uint32_t, uint32_t)
 {
     mech.Add(MechId::SkullHits);
-    ++romogg.skullHits;
-    return { FormatSkullHit({ instance, CurrentRomoggPull(), romogg.skullBegun, player, yards, rooted, damage, health,
-                              maxHealth }) };
+    return {};
 }
 
-void Run::ChainUp(uint64_t chain, uint64_t nowMs)
-{
-    chainsUp.insert(chain);
-    if (!romogg.chainsDead.count(chain))
-        romogg.chainSeen.emplace(chain, nowMs);
-}
+void Run::ChainUp(uint64_t chain, uint64_t, uint32_t, bool) { chainsUp.insert(chain); }
 
-void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear)
+void Run::ChainChannelEnded(uint64_t, uint64_t) { }
+
+void Run::ChainDamaged(uint64_t, uint64_t, Role, uint32_t, uint64_t) { }
+
+void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t)
 {
     romogg.fightingNear.insert(fightingNear.begin(), fightingNear.end());
 }
@@ -258,36 +236,23 @@ void Run::CallForHelpHit(std::vector<uint64_t> const& targets)
     romogg.helpers.insert(targets.begin(), targets.end());
 }
 
-std::vector<std::string> Run::SkullcrackerBegins(uint32_t chainsUpNow, uint32_t inReach, uint32_t rootedInReach,
-                                                 uint64_t nowMs)
+std::vector<std::string> Run::SkullcrackerBegins(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t)
 {
-    ++romogg.skullBegun;
-    uint64_t const atMs = romoggOpen && nowMs >= romoggStart ? nowMs - romoggStart : 0;
-    return { FormatSkull({ instance, CurrentRomoggPull(), romogg.skullBegun, atMs, chainsUpNow, inReach, rootedInReach }) };
+    return {};
 }
+
+std::vector<std::string> Run::SkullcrackerLanded(std::vector<LandedPlayer> const&, double, uint64_t) { return {}; }
 
 uint32_t Run::CurrentRomoggPull() const { return romoggOpen ? romoggPulls : romoggPulls + 1; }
 
-// His pull's round-0 line; what the next pull does starts afresh.
-std::string Run::RomoggEnded(FightLine const& line)
+uint64_t Run::RomoggMs(uint64_t) const { return 0; }
+
+// His pull's round-0 lines; what the next pull does starts afresh.
+std::vector<std::string> Run::RomoggEnded(FightLine const&, uint64_t)
 {
-    std::set<uint64_t> chains = romogg.chainsDead;
-    for (auto const& sighting : romogg.chainSeen)
-        chains.insert(sighting.first);
-    uint32_t const fighting = static_cast<uint32_t>(std::count_if(
-        romogg.helpers.begin(), romogg.helpers.end(),
-        [this](uint64_t helper) { return romogg.fightingNear.count(helper) > 0; }));
-    std::string const out = FormatRomogg({ instance, line.pull, line.kill, line.ms,
-                                           static_cast<uint32_t>(romogg.helpers.size()), fighting,
-                                           static_cast<uint32_t>(chains.size()),
-                                           static_cast<uint32_t>(romogg.chainsDead.size()), romogg.chainKillMs,
-                                           romogg.skullBegun, romogg.skullHits,
-                                           static_cast<uint32_t>(romogg.chainBots.size()),
-                                           static_cast<uint32_t>(romogg.runBots.size()),
-                                           static_cast<uint32_t>(romogg.stuckBots.size()) });
     romogg = RomoggPull{};
     romoggOpen = false;
-    return out;
+    return {};
 }
 
 void Run::Evolved(uint64_t zealot)
@@ -296,7 +261,7 @@ void Run::Evolved(uint64_t zealot)
         mech.Raise(MechId::ZealotsEvolved, static_cast<uint32_t>(evolved.size()));
 }
 
-void Run::Died(Who who, uint64_t nowMs)
+void Run::Died(Who who, uint64_t /*nowMs*/)
 {
     if (who.IsPlayer())
         return;
@@ -305,9 +270,6 @@ void Run::Died(Who who, uint64_t nowMs)
         case Id::Chain:
             chainsUp.insert(who.guid);
             chainsDead.insert(who.guid);
-            if (romogg.chainsDead.insert(who.guid).second)
-                if (auto const seen = romogg.chainSeen.find(who.guid); seen != romogg.chainSeen.end())
-                    romogg.chainKillMs.push_back(nowMs >= seen->second ? nowMs - seen->second : 0);
             break;
         case Id::Warden:
             wardensDead.insert(who.guid);
@@ -437,7 +399,10 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
         {
             lines.push_back(FormatFight(*line));
             if (static_cast<Boss>(i) == Boss::Romogg)
-                lines.push_back(RomoggEnded(*line));
+            {
+                std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);
+                lines.insert(lines.end(), romoggLines.begin(), romoggLines.end());
+            }
         }
     StopClocks(nowMs);
     for (auto const& [player, entrant] : entrants)
