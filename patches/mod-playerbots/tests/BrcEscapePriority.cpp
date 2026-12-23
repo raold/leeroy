@@ -2,6 +2,11 @@
 // (`NextAction("name", priority)` anywhere in the applied module's source, a superset of what a Blackrock Caverns bot
 // carries) is evaluated, and the escape's must be the highest. An expression it cannot evaluate fails the test, so an
 // upstream change is read before it can outrank the escape.
+//
+// What the walk does not see (review M6 on #724): a priority not written with a literal action name, such as
+// PassThroughStrategy's `NextAction(i->c_str(), relevance)` (its default relevance, 100, is compared on its own below)
+// and CustomStrategy's priorities parsed from text; and mod-dungeon-clear's own priorities (its DcRelevance.h), which
+// live outside this module, at most 100 today. All are below the escape's ACTION_EMERGENCY + 20 (110) today.
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -162,6 +167,8 @@ int main()
         }
     }
     check(read > 1000, "the whole module's priorities are read");
+    check(escape > global["relevance"],
+          "The Skullcracker's escape outranks a pass-through strategy's default relevance");
     check(escapes == 1, "The Skullcracker's escape is registered once");
     check(escape > highest, "The Skullcracker's escape (" + std::to_string(escape) +
                                 ") outranks every other action; \"" + highestName + "\" is at " +

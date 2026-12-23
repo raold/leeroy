@@ -959,22 +959,26 @@ DOJO_TEST(BrcRomoggLinesFormat)
 }
 
 // Patch 0100 (the dojo's 0007): a bot in The Skullcracker's reach whose escape search found no checked way out runs
-// the old step-out. Its plan reads no_path, and it counts among the bots that ran.
+// the old step-out, and so does one never searched in the cast (review M5 on #724). Their plans read no_path and
+// unsearched, and both count among the bots that ran.
 DOJO_TEST(BrcRunReadsANoPathSkullcrackerPlan)
 {
     CHECK_EQ(Fields(FormatSkullHit({ 77, 1, 1, 1003, Role::Dps, 13.0, false, Plan::NoPath, 1, 2, 3 })).at("plan"),
              std::string("no_path"));
+    CHECK_EQ(Fields(FormatSkullHit({ 77, 1, 1, 1003, Role::Dps, 13.0, false, Plan::Unsearched, 1, 2, 3 })).at("plan"),
+             std::string("unsearched"));
     Run run(Instance);
     run.Tick(Quiet(), 0, false, 0);
     run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
     run.PlanChanged(P1, PlanSkull, Plan::Stay, Plan::NoPath, 34000);
     run.PlanChanged(P2, PlanSkull, Plan::Stay, Plan::Go, 34000);
+    run.PlanChanged(Bot, PlanSkull, Plan::Stay, Plan::Unsearched, 34000);
     std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 76000);
     std::string romogg;
     for (std::string const& line : lines)
         if (line.rfind("dojo_brc_romogg ", 0) == 0)
             romogg = line;
-    CHECK(!romogg.empty() && Fields(romogg).at("run_bots") == "2");
+    CHECK(!romogg.empty() && Fields(romogg).at("run_bots") == "3");
 }
 
 DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)

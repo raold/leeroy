@@ -29,10 +29,15 @@ if(NOT beams EQUAL 2 OR NOT karshes EQUAL 2 OR NOT all_reads EQUAL 4)
     message(FATAL_ERROR "BRCTriggers.cpp must note every beam and Karsh plan it reads (beam ${beams}/2, Karsh ${karshes}/2, "
                         "reads ${all_reads}/4)")
 endif()
-# 0007: a bot's Skullcracker plan reads playerbots 0100's escape, so one with no checked way out is heard as NoPath.
-string(REGEX MATCHALL "BrcSkullcrackerEscape\\(bot, romogg, to\\) == BrcRules::MovePlan::NoPath" skull_no_path
+# 0007: a bot's Skullcracker plan reads playerbots 0100's escape, so one searched with no checked way out is heard as
+# NoPath and one never searched in the cast as Unsearched; Stay, within a yard of its spot, is heard as Go.
+string(REGEX MATCHALL "BrcRules::MovePlan const escape = BrcSkullcrackerEscape\\(bot, romogg, to\\);" skull_reads
        "${triggers}")
-list(LENGTH skull_no_path no_paths)
-if(NOT no_paths EQUAL 1)
-    message(FATAL_ERROR "BRCTriggers.cpp's Skullcracker plan must read 0100's escape for NoPath (${no_paths}/1)")
+string(REGEX MATCHALL "plan = escape == BrcRules::MovePlan::Stay \\? BrcRules::MovePlan::Go : escape;" skull_heard
+       "${triggers}")
+list(LENGTH skull_reads skull_read)
+list(LENGTH skull_heard skull_hears)
+if(NOT skull_read EQUAL 1 OR NOT skull_hears EQUAL 1)
+    message(FATAL_ERROR "BRCTriggers.cpp's Skullcracker plan must read 0100's escape as heard (${skull_read}/1, "
+                        "${skull_hears}/1)")
 endif()

@@ -1,6 +1,7 @@
 // Patch 0100: Rom'ogg's The Skullcracker. A free bot in its reach escapes at once along a path-checked way out,
 // searched once per bot per cast, on the cast's start or the bot's root dropping. The real functions (BRCTriggers.cpp,
-// BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as 0098's chain wiring test does.
+// BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as 0098's chain wiring test does. The fake
+// path generator refuses a path built on the last one's corridor, as the core's splices it (review I1 on #724).
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -68,6 +69,15 @@ enum AuraRemoveMode
 {
     AURA_REMOVE_NONE = 0,
     AURA_REMOVE_BY_DEFAULT = 1
+};
+enum SpellState
+{
+    SPELL_STATE_NULL = 0,
+    SPELL_STATE_PREPARING = 1,
+    SPELL_STATE_CASTING = 2,
+    SPELL_STATE_FINISHED = 3,
+    SPELL_STATE_IDLE = 4,
+    SPELL_STATE_DELAYED = 5
 };
 enum class MovementPriority
 {
@@ -161,6 +171,8 @@ struct SpellInfo
 struct Spell
 {
     SpellInfo info;
+    uint32 state = SPELL_STATE_PREPARING;
+    uint32 getState() const { return state; }
 };
 struct Aura
 {
@@ -196,8 +208,14 @@ struct Position
     }
 };
 
-// The map's lava: points within a yard of one of these are in it.
-std::vector<G3D::Vector3> lava;
+// The map's lava: points within a yard of one of these are in it, as the liquid's status says (in it, or above it on
+// a bridge).
+struct Pool
+{
+    G3D::Vector3 at;
+    LiquidStatus status;
+};
+std::vector<Pool> lava;
 
 struct Player;
 struct MapReference
@@ -214,11 +232,11 @@ struct Map
                                    std::optional<uint8> /*wanted*/)
     {
         LiquidData data;
-        for (G3D::Vector3 const& pool : lava)
-            if (std::hypot(x - pool.x, y - pool.y) <= 1.0f)
+        for (Pool const& pool : lava)
+            if (std::hypot(x - pool.at.x, y - pool.at.y) <= 1.0f)
             {
                 data.Flags = MAP_LIQUID_TYPE_MAGMA;
-                data.Status = LIQUID_MAP_IN_WATER;
+                data.Status = pool.status;
             }
         return data;
     }
@@ -227,7 +245,9 @@ struct Map
 struct Creature;
 struct Player;
 std::vector<Creature*> world;  // every creature the grid searches see
-float const GROUND = 50.0f;     // where every candidate snaps to
+float const GROUND = 50.0f;     // the floor everywhere, 3 yd under the bots, unless a test says otherwise for a spot
+std::function<std::optional<float>(float x, float y)> floors;
+float heightFrom = 0.0f;  // the height the last floor was looked for from
 
 struct Unit
 {
@@ -242,6 +262,10 @@ struct Unit
     Map* map = nullptr;
     uint32 mapId = BRC_MAP_ID;
     Spell* current[CURRENT_MAX_SPELL] = {};
+    std::vector<CurrentSpellTypes> cut;  // the casts cut here, at once
+    bool inWorld = true;
+    bool teleporting = false;
+    bool removing = false;
 
     virtual ~Unit() = default;
     uint32 GetEntry() const { return entry; }
@@ -258,6 +282,22 @@ struct Unit
     uint32 GetMapId() const { return mapId; }
     Map* GetMap() const { return map; }
     void UpdateAllowedPositionZ(float /*atX*/, float /*atY*/, float& atZ) const { atZ = GROUND; }
+    // The highest floor at or below the height it is looked for from.
+    float GetMapHeight(float atX, float atY, float fromZ) const
+    {
+        heightFrom = fromZ;
+        std::optional<float> const floor = floors ? floors(atX, atY) : std::nullopt;
+        return floor ? *floor : GROUND;
+    }
+    Spell* GetCurrentSpell(CurrentSpellTypes type) const { return current[type]; }
+    void InterruptSpell(CurrentSpellTypes type)
+    {
+        cut.push_back(type);
+        current[type] = nullptr;
+    }
+    bool IsInWorld() const { return inWorld; }
+    bool IsBeingTeleported() const { return teleporting; }
+    bool IsDuringRemoveFromWorld() const { return removing; }
     Spell* FindCurrentSpellBySpellId(uint32 id) const
     {
         for (Spell* spell : current)
@@ -298,17 +338,25 @@ public:
 };
 #define GET_PLAYERBOT_AI(object) ((object)->ai)
 
+struct WorldSession
+{
+    bool loggingOut = false;
+    bool IsLoggingOut() const { return loggingOut; }
+};
 struct Player : Unit
 {
     bool rooted = false;
     PlayerbotAI* ai = nullptr;
+    WorldSession session;
+    WorldSession* GetSession() { return &session; }
     Player* ToPlayer() override { return this; }
 };
 // 0092's Rooted reads the root state and the root aura; a one-liner, so it is faked rather than extracted.
 bool Rooted(Player* bot) { return bot->rooted; }
 
 // The navmesh: a whole straight path to wherever it is asked, unless a test says otherwise for a spot. It counts the
-// paths it builds, so a test sees every search.
+// paths it builds, so a test sees every search. The core's generator keeps its last corridor and splices the next path
+// onto it unless it is cleared (PathGenerator::BuildPolyPath), so a second path on an uncleared generator is refused.
 struct Way
 {
     uint32 type = PATHFIND_NORMAL;
@@ -323,8 +371,16 @@ class PathGenerator
 {
 public:
     explicit PathGenerator(Player const* owner) : owner(owner) {}
+    void Clear()
+    {
+        built = false;
+        way = Way{};
+    }
     bool CalculatePath(float destX, float destY, float destZ, bool /*forceDest*/ = false)
     {
+        if (built)
+            throw std::runtime_error("a path built on the last one's corridor: the generator was not cleared");
+        built = true;
         ++paths;
         G3D::Vector3 const to{ destX, destY, destZ };
         std::optional<Way> const made = navmesh ? navmesh(owner, to) : std::nullopt;
@@ -345,6 +401,7 @@ public:
 private:
     Player const* owner;
     Way way;
+    bool built = false;
 };
 
 class AllSpellScript
@@ -374,7 +431,7 @@ struct Event
 {
 };
 
-void BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
+bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
 void BrcSkullcrackerCastStarts(Creature* romogg);
 
 namespace
@@ -486,7 +543,10 @@ int main()
     held.rooted = true;
     PlayerbotAI outsideAI;
     Player outside = Bot(instance, outsideAI, 13, 118.0f);  // 18 yd out
-    Seat(instance, { &runner, &held, &outside });
+    Map elsewhere;
+    PlayerbotAI strayAI;
+    Player stray = Bot(elsewhere, strayAI, 14, 104.0f);  // in his map's list, but on another map: leaving it
+    Seat(instance, { &runner, &held, &outside, &stray });
     BrcRules::Caster const him{ romogg.instanceId, romogg.guid };
     Position to;
 
@@ -498,7 +558,7 @@ int main()
     romogg.mapId = 0;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     romogg.mapId = BRC_MAP_ID;
-    check(BrcRules::Escapes().Current(him) == 0 && paths == 0 && runnerAI.interrupts == 0,
+    check(BrcRules::Escapes().Current(him) == 0 && paths == 0 && runnerAI.interrupts == 0 && runner.cut.empty(),
           "another spell, caster or map starts no cast, no search and no interrupt");
     held.rooted = false;
     rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
@@ -514,18 +574,27 @@ int main()
     romogg.inCombat = true;
     romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
 
-    // The cast starts: each runner bot in its reach (17 yd) gets its escape searched and its cast cut, nobody else.
+    // The cast starts: each free bot in its reach (17 yd) gets its escape searched and its cast cut, nobody else. The
+    // listener runs in Rom'ogg's cast on his map's thread, which updates the bot and its AI as well, so it cuts the
+    // cast itself (review M9 on #724): its engine runs on its next tick, not the one after.
+    Spell heal{ { 2061, false } };
+    runner.current[CURRENT_GENERIC_SPELL] = &heal;
     romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     check(BrcRules::Escapes().Current(him) == 1, "the cast is counted");
-    check(runnerAI.interrupts == 1, "the free bot in its reach has its cast cut, so its engine runs");
-    check(rootedAI.interrupts == 0 && outsideAI.interrupts == 0, "a rooted bot and one 18 yd out are left alone");
-    check(paths == 8, "one search, nearest first, stopping after 8 valid paths");
+    check(runner.cut.size() == 1 && runner.cut[0] == CURRENT_GENERIC_SPELL && !runner.current[CURRENT_GENERIC_SPELL] &&
+              runnerAI.interrupts == 0,
+          "the free bot in its reach has its cast cut at once, by the listener itself, heals included");
+    check(held.cut.empty() && outside.cut.empty() && rootedAI.interrupts == 0 && outsideAI.interrupts == 0,
+          "a rooted bot and one 18 yd out are left alone");
+    check(stray.cut.empty() && strayAI.interrupts == 0, "and so is one on another map (review M2)");
+    check(paths == 8, "one search, nearest first, stopping after 8 valid paths, on a generator cleared for each");
     check(LastLog().rfind("playerbots: brc_escape_search bot=11 cast=1 tried=8 valid=8 ms=", 0) == 0,
           "the search logs its bot, cast, tries, valid paths and time");
+    check(same(heightFrom, runner.z + BrcRules::ESCAPE_CLIMB), "each floor is looked for from 4 yd above the bot");
     check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
               same(to.y, 200.0f) && same(to.z, GROUND),
-          "its escape: 17 yd straight out on its side, on the ground");
+          "its escape: 17 yd straight out on its side, on the floor there");
 
     // The trigger fires and the run goes there at once, ahead of every move, and never searches again in the cast.
     check(BrcSkullcrackerDanger(&runner), "in danger: free, within 17 yd, the cast coming");
@@ -537,11 +606,14 @@ int main()
         runnerRun.Execute(Event());
     rootListener.OnAuraRemove(&runner, &chainsGone, AURA_REMOVE_BY_DEFAULT);
     check(paths == 8, "ticks and later events in the same cast reuse the search");
+    check(runnerAI.interrupts == 1, "a later root dropping still has its AI cut its cast, as it will move");
     runner.x = 116.5f;
     std::size_t const movesBefore = runnerRun.moves.size();
     check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Stay && !runnerRun.Execute(Event()) &&
               runnerRun.moves.size() == movesBefore,
           "within a yard of its escape it stays");
+    rootListener.OnAuraRemove(&runner, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    check(runnerAI.interrupts == 1, "and a root dropping then cuts nothing: it will not move (review M3)");
     runner.x = 105.0f;
     BrcSkullcrackerRunAction outsideRun(&outside);
     check(!BrcSkullcrackerDanger(&outside) && !outsideRun.Execute(Event()) && outsideRun.moves.empty() &&
@@ -549,14 +621,29 @@ int main()
           "a bot 17 yd or more out does not move");
 
     // The rooted bot's root drops mid-cast, while it casts: it is searched for and its cast cut, so the trigger fires
-    // on its next tick.
-    Spell heal{ { 2061, false } };
+    // on its next tick. Not while it leaves the world, teleports or logs out (review M2), and through its AI: this
+    // runs inside the aura's removal.
     held.current[CURRENT_GENERIC_SPELL] = &heal;
     rootListener.OnAuraRemove(&held, &slowGone, AURA_REMOVE_BY_DEFAULT);
     check(paths == 8 && rootedAI.interrupts == 0, "an aura that roots nobody dropping does nothing");
     held.rooted = false;
+    held.inWorld = false;
     rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
-    check(rootedAI.interrupts == 1 && paths == 16, "its root dropping: one search, and its cast cut, heals included");
+    held.inWorld = true;
+    held.teleporting = true;
+    rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    held.teleporting = false;
+    held.session.loggingOut = true;
+    rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    held.session.loggingOut = false;
+    held.removing = true;
+    rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    held.removing = false;
+    check(paths == 8 && rootedAI.interrupts == 0 && held.cut.empty(),
+          "out of the world, teleporting, logging out or being removed: no search and no cut");
+    rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    check(rootedAI.interrupts == 1 && held.cut.empty() && paths == 16,
+          "its root dropping: one search, and its cast cut by its AI, heals included");
     check(BrcSkullcrackerDanger(&held), "and the trigger fires on its next tick");
     check(BrcSkullcrackerEscape(&held, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 83.0f),
           "its escape: 17 yd straight out on its own side");
@@ -564,40 +651,105 @@ int main()
     check(paths == 16, "a second root dropping in the same cast searches nothing");
     held.current[CURRENT_GENERIC_SPELL] = nullptr;
 
-    // A new cast searches again; one 16.5 yd out still goes.
+    // One that comes into its reach later in the cast, with no root dropping, was never searched: its plan says so
+    // (review M5), apart from a search that found nothing, and the old step-out runs.
+    outside.x = 116.0f;
+    check(BrcSkullcrackerDanger(&outside) &&
+              BrcSkullcrackerEscape(&outside, &romogg, to) == BrcRules::MovePlan::Unsearched,
+          "a bot never searched in the cast: unsearched");
+    check(outsideRun.Execute(Event()) && outsideRun.moves.empty() && outsideRun.steps.size() == 1 &&
+              same(outsideRun.steps[0], 18.0f),
+          "and it takes the old step-out");
+    check(paths == 16, "with no search");
+
+    // A new cast searches again. One 16.5 yd out still goes; within a yard of its spot it stays, and its cast is kept;
+    // a channel is cut as a cast is.
     outside.x = 116.5f;
+    outside.current[CURRENT_GENERIC_SPELL] = &heal;
+    Spell channel{ { 15407, false } };
+    runner.current[CURRENT_CHANNELED_SPELL] = &channel;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     check(BrcRules::Escapes().Current(him) == 2 && paths == 40, "a new cast: every bot in its reach searched again");
-    check(outsideAI.interrupts == 1, "one 16.5 yd out is in its reach");
+    check(BrcSkullcrackerEscape(&outside, &romogg, to) == BrcRules::MovePlan::Stay &&
+              outside.current[CURRENT_GENERIC_SPELL] == &heal && outside.cut.empty(),
+          "one 16.5 yd out is in its reach, but stays put, so its cast is kept (review M3)");
+    check(runner.cut.size() == 2 && runner.cut[1] == CURRENT_CHANNELED_SPELL &&
+              !runner.current[CURRENT_CHANNELED_SPELL],
+          "a channel is cut at once");
+    outside.current[CURRENT_GENERIC_SPELL] = nullptr;
     outside.x = 118.0f;
 
-    // A wall: the nearest candidate has no whole path, so the next reachable one is taken.
-    navmesh = [](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+    // Each cast below searches again: the runner's nearest candidate (117, 200) is refused for another one 17 yd or
+    // more out.
+    auto const refusedNearest = [&](char const* what)
     {
-        if (from->guid == 11 && same(spot.x, 117.0f) && same(spot.y, 200.0f))
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go &&
+                  std::hypot(to.x - romogg.x, to.y - romogg.y) >= SKULLCRACKER_SAFE - 0.01f &&
+                  !(same(to.x, 117.0f) && same(to.y, 200.0f)),
+              what);
+    };
+    auto const nearest = [](Player const* from, G3D::Vector3 spot)
+    { return from->guid == 11 && same(spot.x, 117.0f) && same(spot.y, 200.0f); };
+
+    // A wall: no whole path.
+    navmesh = [&](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (nearest(from, spot))
             return Way{ PATHFIND_INCOMPLETE, { 110.0f, 200.0f, GROUND }, {}, 5.0f };
         return std::nullopt;
     };
-    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go &&
-              std::hypot(to.x - romogg.x, to.y - romogg.y) >= SKULLCRACKER_SAFE - 0.01f &&
-              !(same(to.x, 117.0f) && same(to.y, 200.0f)),
-          "a candidate behind a wall is skipped for a reachable one 17 yd or more out");
-
-    // Lava: a path through it is skipped the same way.
-    navmesh = nullptr;
-    lava = { { 111.0f, 200.0f, GROUND } };
-    navmesh = [](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+    refusedNearest("a candidate behind a wall is skipped for a reachable one 17 yd or more out");
+    // The core's answer for a missing navmesh tile or a hole in it, and one cut short (review M7).
+    navmesh = [&](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
     {
-        if (from->guid == 11 && same(spot.x, 117.0f) && same(spot.y, 200.0f))
+        if (nearest(from, spot))
+            return Way{ PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH, spot, { { from->x, from->y, from->z }, spot },
+                        12.0f };
+        return std::nullopt;
+    };
+    refusedNearest("a straight line where the navmesh has no path is skipped");
+    navmesh = [&](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (nearest(from, spot))
+            return Way{ PATHFIND_NORMAL | PATHFIND_SHORT, spot, { { from->x, from->y, from->z }, spot }, 12.0f };
+        return std::nullopt;
+    };
+    refusedNearest("a path cut short is skipped");
+    // Another level (review M4): a candidate down a ledge, and a path that ends on a floor below its candidate's.
+    navmesh = nullptr;
+    floors = [](float x, float y) -> std::optional<float>
+    {
+        if (same(x, 117.0f) && same(y, 200.0f))
+            return GROUND - 6.0f;
+        return std::nullopt;
+    };
+    refusedNearest("a candidate 9 yd down a ledge is skipped");
+    floors = nullptr;
+    navmesh = [&](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (nearest(from, spot))
+            return Way{ PATHFIND_NORMAL, { spot.x, spot.y, GROUND - 5.0f }, { { from->x, from->y, from->z }, spot },
+                        12.0f };
+        return std::nullopt;
+    };
+    refusedNearest("a path ending 5 yd below its candidate is skipped");
+    // Lava: a path through it is skipped the same way.
+    lava = { { { 111.0f, 200.0f, GROUND }, LIQUID_MAP_IN_WATER } };
+    navmesh = [&](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (nearest(from, spot))
             return Way{ PATHFIND_NORMAL, spot, { { from->x, from->y, from->z }, { 111.0f, 200.0f, GROUND }, spot },
                         12.0f };
         return std::nullopt;
     };
+    refusedNearest("a path through lava is skipped");
+    // ... but not one over it, on a bridge (review M7).
+    lava = { { { 111.0f, 200.0f, GROUND }, LIQUID_MAP_ABOVE_WATER } };
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go &&
-              !(same(to.x, 117.0f) && same(to.y, 200.0f)),
-          "a path through lava is skipped");
+    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
+              same(to.y, 200.0f),
+          "a path above lava is no hazard");
     lava.clear();
 
     // No way out: the search tries all 48, and the old step-out runs.
@@ -607,7 +759,8 @@ int main()
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     check(paths - before == 96, "both bots in its reach try all 48");
     check(LastLog().find(" tried=48 valid=0 ") != std::string::npos, "the search logs no valid path");
-    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::NoPath, "no path: the plan says so");
+    check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::NoPath,
+          "searched with no path: the plan says so");
     BrcSkullcrackerRunAction lost(&runner);
     check(lost.Execute(Event()) && lost.moves.empty() && lost.steps.size() == 1 && same(lost.steps[0], 18.0f),
           "and the old step-out runs, a yard past the zone");
@@ -615,17 +768,17 @@ int main()
 
     // A rooted bot never gets the escape; nor a dead one, one without the strategy, or one off the map.
     held.rooted = true;
-    int const heldInterrupts = rootedAI.interrupts;
+    int searchedFrom = paths;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(rootedAI.interrupts == heldInterrupts && !BrcSkullcrackerDanger(&held), "a rooted bot never escapes");
+    check(paths - searchedFrom == 8 && !BrcSkullcrackerDanger(&held), "a rooted bot never escapes");
     runner.alive = false;
-    int const runnerInterrupts = runnerAI.interrupts;
+    searchedFrom = paths;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(runnerAI.interrupts == runnerInterrupts, "nor a dead one");
+    check(paths == searchedFrom, "nor a dead one");
     runner.alive = true;
     runnerAI.strategies.clear();
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(runnerAI.interrupts == runnerInterrupts, "nor one without the dungeon's strategy");
+    check(paths == searchedFrom, "nor one without the dungeon's strategy");
     runnerAI.strategies = { "cata-brc" };
     runner.mapId = 0;
     check(!BrcSkullcrackerDanger(&runner), "nor one off map 645");

@@ -25,6 +25,12 @@ bool same(float a, float b) { return std::fabs(a - b) < 0.01f; }
 using namespace BrcRules;
 
 bool at(Point p, float x, float y) { return same(p.x, x) && same(p.y, y); }
+
+// A path over level ground, on the bot's floor.
+EscapePath Flat(bool normal, Point end, bool hazard, float length)
+{
+    return EscapePath{ normal, end, hazard, length, true, 50.0f };
+}
 }  // namespace
 
 int main()
@@ -265,8 +271,8 @@ int main()
     check(at(candidates[0], 117.0f, 200.0f), "the nearest: 17 yd straight out on the bot's side");
 
     // The choice: candidates are tried in order, the search stops after 8 valid paths or all 48, and the shortest valid
-    // path wins. A path is valid when the navmesh gives a whole path, it ends within 1 yd of the candidate and no point
-    // of it is in lava or slime.
+    // path wins. A path is valid when the navmesh gives a whole path, it ends within 1 yd of the candidate, no point of
+    // it is in lava or slime, and the candidate is on the bot's level.
     Point const first = candidates[0];
     auto isFirst = [&](Point spot) { return at(spot, first.x, first.y); };
     int tries = 0;
@@ -274,41 +280,41 @@ int main()
                                        [&](Point spot)
                                        {
                                            ++tries;
-                                           return EscapePath{ true, spot, false, Distance(east, spot) };
+                                           return Flat(true, spot, false, Distance(east, spot));
                                        });
     check(choice.index == 0 && choice.valid == 8 && choice.tried == 8 && tries == 8,
           "every way open: the nearest, and the search stops after 8 valid paths");
     check(Distance(romogg, candidates[choice.index]) >= SKULLCRACKER_SAFE - 0.01f, "the escape is 17 yd or more out");
     choice = ChooseEscape(candidates, [&](Point spot)
-                          { return EscapePath{ !isFirst(spot), spot, false, Distance(east, spot) }; });
+                          { return Flat(!isFirst(spot), spot, false, Distance(east, spot)); });
     check(choice.index == 1, "the nearest behind a wall (no whole path): the next reachable one instead");
     choice = ChooseEscape(candidates,
                           [&](Point spot)
                           {
                               Point const end = isFirst(spot) ? Point{ spot.x - 1.5f, spot.y } : spot;
-                              return EscapePath{ true, end, false, Distance(east, end) };
+                              return Flat(true, end, false, Distance(east, end));
                           });
     check(choice.index == 1, "a path that ends 1.5 yd short does not reach");
     choice = ChooseEscape(candidates,
                           [&](Point spot)
                           {
                               Point const end = isFirst(spot) ? Point{ spot.x - 0.9f, spot.y } : spot;
-                              return EscapePath{ true, end, false, Distance(east, end) };
+                              return Flat(true, end, false, Distance(east, end));
                           });
     check(choice.index == 0, "one that ends within 1 yd does");
     choice = ChooseEscape(candidates, [&](Point spot)
-                          { return EscapePath{ true, spot, isFirst(spot), Distance(east, spot) }; });
+                          { return Flat(true, spot, isFirst(spot), Distance(east, spot)); });
     check(choice.index == 1, "a path through lava or slime is skipped");
     choice = ChooseEscape(candidates, [&](Point spot)
-                          { return EscapePath{ true, spot, false, isFirst(spot) ? 40.0f : Distance(east, spot) }; });
+                          { return Flat(true, spot, false, isFirst(spot) ? 40.0f : Distance(east, spot)); });
     check(choice.index == 1, "the shortest path wins, not the nearest spot");
     tries = 0;
     choice = ChooseEscape(candidates,
                           [&](Point spot)
                           {
                               ++tries;
-                              return EscapePath{ Distance(east, spot) > Distance(east, candidates[2]) + 0.001f, spot,
-                                                 false, Distance(east, spot) };
+                              return Flat(Distance(east, spot) > Distance(east, candidates[2]) + 0.001f, spot, false,
+                                          Distance(east, spot));
                           });
     check(choice.index == 3 && choice.valid == 8 && choice.tried == 11 && tries == 11,
           "with the 3 nearest walled off, it stops after 11 tries and 8 valid paths");
@@ -317,10 +323,37 @@ int main()
                           [&](Point spot)
                           {
                               ++tries;
-                              return EscapePath{ false, spot, false, Distance(east, spot) };
+                              return Flat(false, spot, false, Distance(east, spot));
                           });
     check(choice.index == -1 && choice.valid == 0 && choice.tried == 48 && tries == 48,
           "no way out: nothing chosen, after all 48");
+
+    // On the bot's level (review M4 on #724): the floor at a candidate is read from 4 yd above the bot, so one up a
+    // ramp is found; it must lie within 4 yd of the bot's height (not down a ledge or a pit), and the path must end
+    // within 2 yd of it (in 3D, not on a floor above or below).
+    check(same(ESCAPE_CLIMB, 4.0f) && same(ESCAPE_END_HEIGHT, 2.0f), "a 4 yd climb and a 2 yd end height");
+    check(Level(53.0f, 50.0f, 50.5f), "a floor 3 yd down, the path ending on it: level");
+    check(Level(53.0f, 56.5f, 56.5f), "a floor 3.5 yd up a ramp: level");
+    check(!Level(53.0f, 47.0f, 47.0f), "a floor 6 yd down a ledge is not");
+    check(!Level(53.0f, 57.5f, 57.5f), "nor one 4.5 yd up");
+    check(!Level(53.0f, 50.0f, 47.5f), "a path ending 2.5 yd below its candidate's floor is on another level");
+    check(!Level(53.0f, 50.0f, 52.5f), "and so is one ending 2.5 yd above it");
+    choice = ChooseEscape(candidates,
+                          [&](Point spot)
+                          {
+                              EscapePath way = Flat(true, spot, false, Distance(east, spot));
+                              way.level = !isFirst(spot);
+                              return way;
+                          });
+    check(choice.index == 1, "a candidate off the bot's level is skipped");
+    choice = ChooseEscape(candidates,
+                          [&](Point spot)
+                          {
+                              EscapePath way = Flat(true, spot, false, Distance(east, spot));
+                              way.floor = isFirst(spot) ? 51.5f : 50.0f;
+                              return way;
+                          });
+    check(choice.index == 0 && same(choice.floor, 51.5f), "the escape keeps its candidate's floor");
 
     // Searched once per bot per cast, on the cast's start or the bot's root dropping, then kept for the cast. Each
     // Rom'ogg is known by his instance and guid, since creature guids repeat across instances.
