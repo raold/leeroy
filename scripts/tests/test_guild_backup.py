@@ -23,6 +23,9 @@ spec.loader.exec_module(backup)
 
 
 class GuildBackupTests(unittest.TestCase):
+    # Rows the live writer commits before it reports ready.
+    WRITER_READY_ROWS = 3
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="guild-backup-self-test-")
         self.addCleanup(self.temp.cleanup)
@@ -84,7 +87,8 @@ class GuildBackupTests(unittest.TestCase):
         return path
 
     @contextmanager
-    def writer(self):
+    def writer(self, first_insert_delay=0.0):
+        # first_insert_delay holds the writer back before its first insert, as a busy runner can.
         ready, stop = self.root / "ready", self.root / "stop"
         code = """
 import sqlite3, sys, time
@@ -92,13 +96,15 @@ from pathlib import Path
 db = sqlite3.connect(sys.argv[1], timeout=5)
 db.execute('PRAGMA journal_mode=WAL')
 Path(sys.argv[2]).touch()
+time.sleep(float(sys.argv[4]))
 while not Path(sys.argv[3]).exists():
     with db:
         db.execute("INSERT INTO sample(value) VALUES ('synthetic live write')")
     time.sleep(.002)
 db.close()
 """
-        writer = subprocess.Popen([sys.executable, "-c", code, str(self.mind / "mind.db"), str(ready), str(stop)],
+        writer = subprocess.Popen([sys.executable, "-c", code, str(self.mind / "mind.db"), str(ready), str(stop),
+                                   str(first_insert_delay), str(self.WRITER_READY_ROWS)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + 10
@@ -114,6 +120,15 @@ db.close()
             except subprocess.TimeoutExpired:
                 writer.terminate()
                 writer.wait(timeout=10)
+
+    def test_writer_is_ready_only_once_its_rows_are_committed(self):
+        # The round trip below backs up after the writer is ready and expects the writer's rows in the restore.
+        # A writer held up between ready and its first commit left only the fixture's row (#722's CI:
+        # "1 not greater than 1"), so ready has to follow committed rows.
+        with self.writer(first_insert_delay=1.0):
+            with closing(sqlite3.connect(self.mind / "mind.db", timeout=5)) as db:
+                count = db.execute("SELECT count(*) FROM sample").fetchone()[0]
+        self.assertGreaterEqual(count, 1 + self.WRITER_READY_ROWS)
 
     def test_roundtrip_with_live_sqlite_writer_and_game_dumps(self):
         game = self.install / "db_backup" / "manual_20260102_030405"
