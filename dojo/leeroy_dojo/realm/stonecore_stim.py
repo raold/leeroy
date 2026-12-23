@@ -1,5 +1,16 @@
-"""The Stonecore's stimuli (Task 9, task9-stim-design.md and the PM's rulings of 2026-12-23): the core spans its native
-stimulus relies on, each pinned by its digest and refused at prepare when the dojo core no longer holds it.
+"""`realm sc-stim`: the Stonecore gate's in-world stimuli (Task 9, task9-stim-design.md and the PM's rulings of
+2026-12-23) on a stopped dojo realm with mod-leeroy off, through the shared runner (stim.py), judged from their lines
+(stonecore.stimulus_gates).
+
+The native stimulus (modules/mod-dojo/src/Runtime/DojoStonecoreStimulus.cpp, `dojo sc`) runs three boots. The first:
+S3's quick kill of each boss, S1's and S2's wipes at Corborus and Slabhide, S8's wipe in Azil's phase 2, S7's soft-lock
+guard, then the first restart-prep, which leaves the fixture saved between Corborus's intro and his death. The second:
+S4's first restart into that instance, then the second prep, between Slabhide's intro and her death. The third: S4's
+second restart, then S6's teleporters, the fixture and three playerbots, last for the cleanup its party brings. The
+restart reads its point from the instance it loads. S5 is no stimulus: it is the sets' clear at level 83.
+
+Each boot reads the live realm twice, 5 min apart (Q1); between stimuli the live realm is read again and fg_game's
+now() runs through each (Q2, Q4): either stops the run, named, the stimulus it caught void.
 
 A creature a stimulus loads runs its JustRespawned, hence its Reset, at its first Update. Corborus and Slabhide are the
 instance's summons, and Creature::Update skips that call for a temporary summon, so no late Reset undoes their intros,
@@ -9,9 +20,13 @@ Reset tail still runs past it, which the native's settle and its cause-named azi
 stimuli also replay their area triggers through the receive loop and teleport the fixture near with its answer kept,
 as Temple of the Jade Serpent's do."""
 
+import time  # noqa: F401  (stim's clock, patched through this module as the other stimuli's are)
 from dataclasses import replace
 
-from .stim import CorePin
+from . import mysql, offline, presence, raids, stonecore, world  # noqa: F401  (stim's modules, patched the same way)
+from .found_run import OVERLAY
+from .stim import PREPARED, CorePin, Dungeon
+from .stim import run as run_dungeon
 from .tjs_stim import NEAR_TELEPORT as TJS_NEAR_TELEPORT
 from .tott_stim import RECEIVE_LOOP as TOTT_RECEIVE_LOOP
 
@@ -33,3 +48,25 @@ RECEIVE_LOOP = replace(TOTT_RECEIVE_LOOP, why="the replay of its in-world calls 
 NEAR_TELEPORT = replace(TJS_NEAR_TELEPORT, why="NearTo in DojoStonecoreStimulus.cpp, a player's NearTeleportTo with "
                                               "its answer kept")
 CORE_PINS = (RECEIVE_LOOP, NEAR_TELEPORT, BOSS_RESET, SUMMON_SKIP)
+
+FIRST_BOOT = (tuple(("quickkill", boss) for boss in stonecore.BOSSES)
+              + (("wipe", "corborus"), ("wipe", "slabhide"), ("azil-wipe", None), ("softlock", None),
+                 ("restart-prep", "corborus")))
+SECOND_BOOT = (("restart", PREPARED), ("restart-prep", "slabhide"))
+THIRD_BOOT = (("restart", PREPARED), ("teleport", None))
+SESSIONS = ("first", "corborus-restart", "slabhide-restart")  # each boot's directory for its native logs
+STIMULUS_DEADLINE_S = 480  # the native's own deadline, cleanup, the far teleport home
+DEADLINES = ((("softlock", None), 720), (("azil-wipe", None), 600))  # S7's whole clear; S8's phase 2, wipe, respawn
+SLUGS = ("stonecore", "stonecore-creatures")
+PRESENCE_GAP_S = 300  # Q1: each boot reads the live realm twice, 5 min apart
+
+DUNGEON = Dungeon(key="sc", label="Stonecore", sessions=(FIRST_BOOT, SECOND_BOOT, THIRD_BOOT), session_names=SESSIONS,
+                  gates=stonecore.STIM_GATES, judge=stonecore.stimulus_gates,
+                  scope="S1-S4 and S6-S8: G8, G9, G11, C2b, C5b and C7; G10 comes from S5's clear at level 83 in the "
+                        "sets",
+                  overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=CORE_PINS, deadlines=DEADLINES,
+                  slugs=SLUGS, presence_gap_s=PRESENCE_GAP_S, live_guards=True)
+
+
+def run(layout, log=print):
+    return run_dungeon(layout, DUNGEON, log)
