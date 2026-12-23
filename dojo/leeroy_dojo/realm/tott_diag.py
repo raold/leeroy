@@ -46,6 +46,7 @@ ACTION = re.compile(r"^(\S+) A:(.+) - (OK|FAILED|IMPOSSIBLE|USELESS|PREREQ|UNKNO
 FIRED = re.compile(r"^(\S+) T:(.+)$")
 USELESS = re.compile(r"^(\S+) Multiplier (.+) made action (.+) useless$")
 END = re.compile(r"\btott_enslave_end player=(\d+) ms=(\d+)\b")
+STAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ")  # a file appender's timestamp flag (the dojo's: off)
 
 DUNGEON = Dungeon(key="tottdiag", label="ToT R8 capture", sessions=(((SESSION, None),),), session_names=(SESSION,),
                   gates=(), judge=lambda _: [], scope="diagnostic only: R8 while Ghur'sha holds a member; no gate",
@@ -182,6 +183,7 @@ def readings(lines, server_lines=()) -> dict:
     roster: dict[int, tuple[str, str]] = {}
     windows, current, samples = [], None, 0
     for line in lines:
+        line = STAMP.sub("", line, count=1)
         kind = _kind(line)
         if kind == "roster":
             r = parse(kind, line)
