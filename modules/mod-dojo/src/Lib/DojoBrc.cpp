@@ -262,6 +262,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             fighting = boss;
             fightingSince = nowMs;
             ++pullsSeen[static_cast<std::size_t>(boss)];
+            later = LaterPull{};
             switch (boss)
             {
                 case Boss::Romogg:
@@ -302,6 +303,11 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             {
                 std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);
                 lines.insert(lines.end(), romoggLines.begin(), romoggLines.end());
+            }
+            if (fighting == boss)
+            {
+                std::vector<std::string> const laterLines = LaterLines(boss, line->pull);
+                lines.insert(lines.end(), laterLines.begin(), laterLines.end());
             }
         }
         if (event == BossEvent::Kill)
@@ -348,12 +354,130 @@ void Run::KeepKillPull(Boss boss)
     }
 }
 
-void Run::Cast(uint32_t casterEntry, uint32_t spell)
+void Run::Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
 {
     if (casterEntry == Id::Romogg && spell == Id::Skullcracker)
         mech.Add(MechId::SkullCasts);
     else if (casterEntry == Id::Obsidius && spell == Id::Transformation)
+    {
         ++transformations;
+        if (fighting == Boss::Obsidius)
+            later.transformedAt.push_back(nowMs);
+    }
+}
+
+namespace
+{
+std::size_t RoleSlot(Role role)
+{
+    return role == Role::Tank ? 0 : role == Role::Healer ? 1 : 2;
+}
+
+char RoleLetter(std::optional<Role> role)
+{
+    return !role ? '-' : *role == Role::Tank ? 't' : *role == Role::Healer ? 'h' : 'd';
+}
+}  // namespace
+
+void Run::LaterSpellHit(uint32_t spell, uint64_t caster, Role role, uint64_t victim, uint32_t rawDamage)
+{
+    if (fighting == Boss::Beauty)
+    {
+        if (spell == Id::MagmaBlast && victim != caster)
+            ++later.splashHits;
+        else if (spell == Id::BerserkerCharge)
+            ++later.charges[RoleSlot(role)];
+        else if (spell == Id::PupBreath && role == Role::Tank)
+            later.breathTankRaw += rawDamage;
+    }
+    else if (fighting == Boss::Karsh && spell == Id::HeatWave)
+    {
+        ++later.heatWaveHits;
+        if (role != Role::Tank)
+            ++later.heatWaveNonTank;
+    }
+}
+
+void Run::MemberAura(uint32_t spell, Role role, uint32_t stacks)
+{
+    if (fighting == Boss::Beauty && spell == Id::TerrifyingRoar)
+    {
+        ++later.roarFears;
+        if (role == Role::Tank)
+            ++later.roarFearsTank;
+    }
+    else if (fighting == Boss::Obsidius && spell == Id::CrepuscularVeil)
+        later.veilMax[RoleSlot(role)] = std::max(later.veilMax[RoleSlot(role)], stacks);
+}
+
+void Run::ShadowStruck(Role attacker)
+{
+    if (fighting == Boss::Obsidius)
+        ++later.twitchy[RoleSlot(attacker)];
+}
+
+void Run::ShadowMelee()
+{
+    if (fighting == Boss::Obsidius)
+        ++later.shadowMelee;
+}
+
+void Run::ShadowVictims(std::vector<std::optional<Role>> const& victims, uint64_t nowMs)
+{
+    if (fighting != Boss::Obsidius)
+        return;
+    std::string read;
+    bool anyone = false;
+    for (std::optional<Role> const& victim : victims)
+    {
+        read += (read.empty() ? "" : ",") + std::string(1, RoleLetter(victim));
+        anyone = anyone || victim.has_value();
+    }
+    std::size_t const reads = std::min(later.transformedAt.size(), ShadowTransformations) + 1;
+    if (later.shadowReads.size() < reads)
+        later.shadowReads.resize(reads);
+    if (!later.shadowReads[0] && anyone)
+        later.shadowReads[0] = read;
+    for (std::size_t i = 1; i < reads; ++i)
+        if (!later.shadowReads[i] && nowMs >= later.transformedAt[i - 1] + ShadowReadMs)
+            later.shadowReads[i] = read;
+}
+
+std::vector<std::string> Run::LaterLines(Boss boss, uint32_t pull) const
+{
+    std::string const head = " instance=" + std::to_string(instance) + " pull=" + std::to_string(pull);
+    auto const read = [this](std::size_t i) {
+        return i < later.shadowReads.size() && later.shadowReads[i] ? *later.shadowReads[i] : std::string("none");
+    };
+    switch (boss)
+    {
+        case Boss::Beauty:
+            return { "dojo_brc_beauty" + head + " splash_hits=" + std::to_string(later.splashHits) +
+                     " roar_fears=" + std::to_string(later.roarFears) +
+                     " roar_fears_t=" + std::to_string(later.roarFearsTank) +
+                     " charge_t=" + std::to_string(later.charges[0]) + " charge_h=" + std::to_string(later.charges[1]) +
+                     " charge_d=" + std::to_string(later.charges[2]) +
+                     " breath_tank_raw=" + std::to_string(later.breathTankRaw) };
+        case Boss::Obsidius:
+            return { "dojo_brc_obsidius" + head + " twitchy_t=" + std::to_string(later.twitchy[0]) +
+                     " twitchy_h=" + std::to_string(later.twitchy[1]) + " twitchy_d=" + std::to_string(later.twitchy[2]) +
+                     " veil_max_t=" + std::to_string(later.veilMax[0]) +
+                     " veil_max_h=" + std::to_string(later.veilMax[1]) +
+                     " veil_max_d=" + std::to_string(later.veilMax[2]) +
+                     " shadow_melee=" + std::to_string(later.shadowMelee) + " shadows_engage=" + read(0) +
+                     " shadows_t1=" + read(1) + " shadows_t2=" + read(2) };
+        case Boss::Karsh:
+        {
+            std::string stacks;
+            for (uint32_t reached : later.reheats)
+                stacks += (stacks.empty() ? "" : ",") + std::to_string(reached);
+            return { "dojo_brc_karsh" + head + " heatwave_hits=" + std::to_string(later.heatWaveHits) +
+                     " heatwave_nontank=" + std::to_string(later.heatWaveNonTank) +
+                     " reheat_stacks=" + (stacks.empty() ? std::string("none") : stacks) };
+        }
+        default:
+            return {};
+    }
 }
 
 void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
@@ -733,6 +857,14 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
             if (stacks == 1)
                 ++karshArmour;
             karshStacks = std::max(karshStacks, stacks);
+            if (fighting == Boss::Karsh)  // round 2: each reheat's last stack
+            {
+                if (!later.lastHeatMs || nowMs >= *later.lastHeatMs + ReheatGapMs)
+                    later.reheats.push_back(stacks);
+                else
+                    later.reheats.back() = stacks;
+                later.lastHeatMs = nowMs;
+            }
         }
     }
     else if (who.IsPlayer() && stacks == 1 &&
@@ -819,6 +951,11 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
             {
                 std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);
                 lines.insert(lines.end(), romoggLines.begin(), romoggLines.end());
+            }
+            if (fighting == static_cast<Boss>(i))
+            {
+                std::vector<std::string> const laterLines = LaterLines(*fighting, line->pull);
+                lines.insert(lines.end(), laterLines.begin(), laterLines.end());
             }
         }
     StopClocks(nowMs);

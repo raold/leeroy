@@ -1474,6 +1474,22 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     `other`; `heal5`, the effective healing taken in those 5 s; `alive`, the other members alive.
   - It replaces the run record's `deaths[].opponent` for attribution: that is dungeon-clear's engagement latch, not the
     killer. Ids and counts only.
+- The later bosses' counters (round 2, PM ruling 2026-12-23), diagnostic only: no gate reads them. Each counts in its own
+  boss's open pull only and gives that pull's line as it ends (or at the close, for a pull still open), after its fight
+  line, with `instance` and `pull`:
+  - `dojo_brc_beauty`: `splash_hits`, Magma Blast (76070, what each Magma Spit missile triggers, cast by the Spit's
+    target) on a member other than that target; `roar_fears` and `roar_fears_t`, Terrifying Roar (76028) on members
+    and on the tank; `charge_t`, `charge_h`, `charge_d`, Berserker Charge (76030) hits by role; `breath_tank_raw`, the
+    pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs.
+  - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, damage worked out on a shadow (40817, before its
+    absorb, as Twitchy reads it) by a member or its pet, by the member's role; `veil_max_t`, `veil_max_h`,
+    `veil_max_d`, the most Crepuscular Veil (76189, healing taken down) stacks on a member, by role; `shadow_melee`, the
+    shadows' melee hits on members; `shadows_engage`, `shadows_t1`, `shadows_t2`, each shadow's victim (in guid order:
+    `t`, `h`, `d`, `-` for none or not a member) at the first second one has a victim, and at the first second 6 s or
+    more after each Transformation; `none` when not read.
+  - `dojo_brc_karsh`: `heatwave_hits` and `heatwave_nontank`, Heat Wave (75851) hits on members and on those not the
+    tank; `reheat_stacks`, the Superheated (75846) stack each reheat reached, a reheat ending when no stack comes for 2
+    s (`none` without one).
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
 bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 16 yd 2D (`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py`

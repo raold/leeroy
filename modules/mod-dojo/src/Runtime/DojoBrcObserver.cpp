@@ -382,6 +382,45 @@ void Look(Run& run, InstanceScript* script, uint64 now)
                         corla->GetGUID().GetRawValue());
         }
     }
+    // Round 2: each of Obsidius' shadows' victims while he fights, in guid order.
+    if (Creature* obsidius = script->GetCreature(uint32(Boss::Obsidius)); obsidius && obsidius->IsInCombat())
+    {
+        std::list<Creature*> found;
+        obsidius->GetCreatureListWithEntryInGrid(found, Id::Shadow, SearchYards);
+        std::vector<Creature*> shadows(found.begin(), found.end());
+        std::sort(shadows.begin(), shadows.end(),
+                  [](Creature* a, Creature* b) { return a->GetGUID().GetRawValue() < b->GetGUID().GetRawValue(); });
+        std::vector<std::optional<Role>> victims;
+        for (Creature* shadow : shadows)
+        {
+            if (!shadow->IsAlive())
+                continue;
+            Player* victim = shadow->GetVictim() ? shadow->GetVictim()->ToPlayer() : nullptr;
+            victims.push_back(victim ? std::optional<Role>(RoleOf(victim)) : std::nullopt);
+        }
+        run.ShadowVictims(victims, now);
+    }
+}
+
+// Round 2: damage worked out on one of Obsidius' shadows by a member or its pet sets off Twitchy; a shadow's melee on a
+// member stacks its Veil.
+void SeeShadowHit(Unit* target, Unit* attacker)
+{
+    if (!target || !attacker || !Brc(target->FindMap()))
+        return;
+    bool const struck = !target->IsPlayer() && target->GetEntry() == Id::Shadow;
+    bool const swung = !attacker->IsPlayer() && attacker->GetEntry() == Id::Shadow && target->IsPlayer();
+    Player* member = struck ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    if (!member && !swung)
+        return;
+    std::lock_guard<std::recursive_mutex> guard(observer);
+    if (Run* run = RunOf(target->FindMap()))
+    {
+        if (member)
+            run->ShadowStruck(RoleOf(member));
+        else
+            run->ShadowMelee();
+    }
 }
 
 void Tick(Map* map, uint32 diff)
@@ -505,15 +544,29 @@ public:
         if (Run* run = RunOf(target->FindMap()))
             run->PreHit(target->GetGUID().GetRawValue(), attacker ? attacker->GetGUID().GetRawValue() : 0, kind, spell);
     }
+    // Round 2: a later boss's spell worked out on a member, for its counters.
+    static void LaterHit(Unit* target, Unit* attacker, SpellInfo const* spellInfo, uint32 damage)
+    {
+        Player* member = target ? target->ToPlayer() : nullptr;
+        if (!member || !spellInfo || !Brc(member->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(member->FindMap()))
+            run->LaterSpellHit(spellInfo->Id, attacker ? attacker->GetGUID().GetRawValue() : 0, RoleOf(member),
+                               member->GetGUID().GetRawValue(), damage);
+    }
     void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage) override
     {
         if (damage)
             PreHit(target, attacker, BlowKind::Melee, 0);
+        SeeShadowHit(target, attacker);
     }
     void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* spellInfo) override
     {
         if (damage && spellInfo)
             PreHit(target, attacker, BlowKind::Dot, spellInfo->Id);
+        LaterHit(target, attacker, spellInfo, damage);
+        SeeShadowHit(target, attacker);
     }
     void OnHeal(Unit* /*healer*/, Unit* receiver, uint32& gain) override
     {
@@ -552,6 +605,8 @@ public:
     {
         if (damage > 0 && spellInfo)
             PreHit(target, attacker, BlowKind::Spell, spellInfo->Id);
+        LaterHit(target, attacker, spellInfo, damage > 0 ? uint32(damage) : 0);
+        SeeShadowHit(target, attacker);
         if (damage <= 0 || !target || !target->IsPlayer() || !spellInfo || !Brc(target->FindMap()) ||
             !SkullSpells().count(spellInfo->Id))
             return;
@@ -582,6 +637,8 @@ public:
                 run->ChainUp(unit->GetGUID().GetRawValue(), Now(), DpsAlive(unit->GetMap()), true);
             Write(run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), amounts, Now(),
                                    aura->GetSpellInfo()->StackAmount));
+            if (Player* member = unit->ToPlayer())  // round 2: the later bosses' auras on members
+                run->MemberAura(aura->GetId(), RoleOf(member), aura->GetStackAmount());
         }
     }
     void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
@@ -642,7 +699,7 @@ public:
         Run* run = RunOf(caster->FindMap());
         if (!run)
             return;
-        run->Cast(caster->GetEntry(), spellInfo->Id);
+        run->Cast(caster->GetEntry(), spellInfo->Id, Now());
         // Call for Help has gone off: the allies it hit (its targets are chosen before this hook, its hits done).
         if (spell && caster->GetEntry() == Id::Romogg && spellInfo->Id == Id::CallForHelp)
         {

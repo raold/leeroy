@@ -47,7 +47,8 @@ enum BeautySpells
     SPELL_MAGMA_SPIT_MISSILE_1 = 76058,
     SPELL_MAGMA_SPIT_MISSILE_2 = 76072,
     SPELL_MAGMA_SPIT_MISSILE_3 = 76074,
-    SPELL_MAGMA_SPIT_MISSILE_4 = 76076
+    SPELL_MAGMA_SPIT_MISSILE_4 = 76076,
+    SPELL_MAGMA_BLAST = 76070  // what each missile triggers where it lands (the spell data's); named for the dojo
 };
 
 enum BeautyEvents
