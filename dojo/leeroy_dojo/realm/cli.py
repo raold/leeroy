@@ -295,7 +295,9 @@ def run(args: argparse.Namespace) -> int:
             print(f"ToT R8 capture: {'ran clean' if report['ok'] else 'NOT clean'} ({report['out']}); "
                   f"reading: {found.get('reading', 'none')}")
             for w in found.get("windows", []):
-                print(f"     {w['from_ms']}-{w['to_ms']} ms, enslaved {w['enslaved']}: {w['reading']}")
+                # A hold too short to sample has no sampled span, only its own length (review r2's N2).
+                span = f"{w['from_ms']}-{w['to_ms']} ms" if "from_ms" in w else f"held {w['held_ms']} ms, unsampled"
+                print(f"     {span}, enslaved {w['enslaved']}: {w['reading']}")
             return 0 if report["ok"] else 1
         elif command == "tjs-stim":
             from . import tjs_stim
