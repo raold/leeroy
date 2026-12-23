@@ -1,4 +1,4 @@
-From bd3cc563293b196d0760d944bd362f0f040bdc47 Mon Sep 17 00:00:00 2001
+From f1fc877ec2f496298f45aaa92146937ff48567fc Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 18:14:36 -0500
 Subject: [PATCH] Hold a .dc test run's end 5200 ms past its last kill for the
@@ -9,16 +9,16 @@ Subject: [PATCH] Hold a .dc test run's end 5200 ms past its last kill for the
  .../DungeonClear/Action/DcAdvanceAction.cpp   |   9 +-
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
  .../Trigger/DungeonClearTriggers.cpp          |  85 +++--
- .../Dungeon/DungeonClear/Util/DcFinalHold.h   | 192 +++++++++++
- src/TestRun/DcTestRunJob.cpp                  |  15 +-
- src/TestRun/DcTestRunJob.h                    |  12 +
+ .../Dungeon/DungeonClear/Util/DcFinalHold.h   | 209 ++++++++++++
+ src/TestRun/DcTestRunJob.cpp                  |  20 +-
+ src/TestRun/DcTestRunJob.h                    |  15 +
  src/TestRun/DcTestRunManager.cpp              |  26 ++
  src/TestRun/DcTestRunManager.h                |  16 +-
  src/TestRun/DcTestRunVerdict.cpp              |  10 +-
- src/TestRun/DcTestRunVerdict.h                |  12 +
+ src/TestRun/DcTestRunVerdict.h                |  14 +
  t/TestFinalHold.cpp                           | 301 ++++++++++++++++++
  t/TestTestRunVerdict.cpp                      |  59 ++++
- 13 files changed, 714 insertions(+), 31 deletions(-)
+ 13 files changed, 741 insertions(+), 31 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
  create mode 100644 t/TestFinalHold.cpp
 
@@ -80,7 +80,7 @@ index 6413cb5..e964e8a 100644
      // === Blackwing Lair — Razorgore's orb and egg run (leader-owned) =============
      // The one encounter DC orchestrates from INSIDE a raid fight (see
 diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
-index bee8942..cd1e675 100755
+index bee8942..5bb6e86 100755
 --- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 @@ -37,6 +37,8 @@
@@ -108,9 +108,9 @@ index bee8942..cd1e675 100755
 +    // A `.dc test` run on The Stonecore (DcFinalHold::kTestHoldMaps; its tank the
 +    // leader of a run a live DcTestRunJob monitors) is also held
 +    // DcFinalHold::kTestRunMinHoldMs from its first all-cleared tick, so the
-+    // harness's 5 s read still finds the instance; that tick latches the run's
-+    // outcome cleared on its job. Every other run takes the loot hold alone,
-+    // exactly as before (Util/DcFinalHold.h).
++    // harness's 5 s read still finds the instance; that tick tells its job, which
++    // counts the run cleared once every boss is done in the completion mask. Every
++    // other run takes the loot hold alone, exactly as before (Util/DcFinalHold.h).
      uint32 const waitMs = DcLootPolicy::kFinalLootWaitMs;
      std::string const pending = DcLootPolicy::DescribePendingBossLoot(bot, bosses);
 -    if (pending.empty())
@@ -121,7 +121,7 @@ index bee8942..cd1e675 100755
 +    rs.finalLootHoldSinceMs = hold.lootSinceMs;
 +    rs.finalClearedSinceMs = hold.clearedSinceMs;
 +    rs.finalLootDealt = hold.lootDealt;
-+    // The hold's deaths up to now, counted by its job (na: no job for this tank any more).
++    // The hold's deaths up to now, counted by its job to one world tick (na: no job for this tank any more).
 +    auto const holdDeaths = [owner]()
      {
 -        if (rs.finalLootHoldSinceMs)
@@ -194,10 +194,10 @@ index bee8942..cd1e675 100755
  bool DungeonClearRecoverStrandedTrigger::IsActive()
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
 new file mode 100644
-index 0000000..38cb855
+index 0000000..a5564b3
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,209 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -227,9 +227,11 @@ index 0000000..38cb855
 +// summons_alive_5s_azil, its 200 ms samples on whole world passes) to still find
 +// the instance. The two holds run side by side, and the run ends when both have
 +// let go; loot dealt with inside the test hold latches (lootDealt), so a second
-+// loot hold never starts there. Its first tick latches the run's outcome cleared
-+// on the job (HoldWatch; DcTestRunVerdict's heldClear): a death in the hold is
-+// data, never a lost clear. Every other run, BRC's, ToT's and TJS's test runs
++// loot hold never starts there. Its first tick tells the job, which counts the
++// run cleared once every boss row's bit is also in the instance's completion
++// mask (HeldClear, HoldWatch; DcTestRunVerdict's heldClear): a death in the hold
++// is data, never a lost clear, and a false all-cleared (a boss despawned at
++// evade reads as a corpse) is never held. Every other run, BRC's, ToT's and TJS's test runs
 +// included, takes the loot hold's old path exactly: the same result, the same
 +// lines, and the test stamp never set (t/TestFinalHold.cpp,
 +// NonTestRunEndsExactlyAsBefore).
@@ -260,7 +262,8 @@ index 0000000..38cb855
 +        LootDealtTestHolds,  // final loot dealt with after <s>s, the test hold goes on
 +        TestHoldDone,        // test hold done after <ms>ms (reason=done, hold_deaths=<n>) -> ending run
 +        TestHoldStopped,     // test hold stopped after <ms>ms (reason=stopped, hold_deaths=<n>): the job stopped
-+                             // monitoring mid-hold; the old path follows
++                             // monitoring mid-hold; the old path follows. hold_deaths on both: to one world tick
++                             // (HoldWatch)
 +    };
 +
 +    // The holds' state on the run owner's DcRunState: two getMSTime() stamps (0 = unset) and the dealt latch.
@@ -353,18 +356,32 @@ index 0000000..38cb855
 +        return step;
 +    }
 +
-+    inline bool HeldClear(bool began, std::uint32_t, std::uint32_t) { return began; }  // red: the mask unread
++    // Is a test run held cleared? Its hold began (the trigger read all cleared)
++    // and every boss row's bit is in the instance's completion mask. The second
++    // half is the instance's own word: Azil despawns for 30 s at evade, and
++    // dungeon-clear reads a present dead-state creature as a corpse, so a wipe at
++    // her can read all cleared with three bosses done (#737 r2 I-1). No boss bit
++    // to read (`bossBits` 0) is never held.
++    inline bool HeldClear(bool began, std::uint32_t mask, std::uint32_t bossBits)
++    {
++        return began && bossBits != 0 && (mask & bossBits) == bossBits;
++    }
 +
-+    // The job's side (DcTestRunJob, world thread): its latch on the hold's start,
-+    // which makes the run's outcome cleared whatever the hold brings, and the
-+    // members' deaths since (hold_deaths on the closing line, data for C5).
++    // The job's side (DcTestRunJob, world thread): its latch on the held clear's
++    // first step (HeldClear), and the members' deaths since (hold_deaths on the
++    // closing lines, data for C5). Accurate to one world tick at each end:
++    // TrackDeaths reports alive->dead edges once per monitor step, so the latch
++    // step also counts a death earlier in the world tick the hold began in (a
++    // member killed in the same map pass as the last boss), and the trigger's
++    // closing line reads the count the previous step stored, missing a death in
++    // the done tick's own map pass. The job's reason=job line is exact.
 +    struct HoldWatch
 +    {
 +        bool latched = false;
 +        std::size_t deathsBefore = 0;
 +
-+        // One monitor step, before its deaths are read. `began`: the trigger said
-+        // the hold began; `deathsSoFar`: the run's deaths recorded up to now.
++        // One monitor step, before its deaths are read. `began`: the run is held
++        // cleared (HeldClear); `deathsSoFar`: the run's deaths recorded up to now.
 +        void Step(bool began, std::size_t deathsSoFar)
 +        {
 +            if (!latched && began)
@@ -391,34 +408,60 @@ index 0000000..38cb855
 +
 +#endif  // _PLAYERBOT_DCFINALHOLD_H
 diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
-index 616bc04..280a743 100644
+index 616bc04..acdcb4e 100644
 --- a/src/TestRun/DcTestRunJob.cpp
 +++ b/src/TestRun/DcTestRunJob.cpp
-@@ -1953,6 +1953,10 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+@@ -1522,6 +1522,7 @@ void DcTestRunJob::TickStarting()
+     {
+         _record.instanceId = tank->GetMap()->GetInstanceId();
+         _roster.clear();
++        _bossBits = 0;
+         for (DungeonBossInfo const& b : bosses)
+         {
+             BossRef ref;
+@@ -1534,6 +1535,8 @@ void DcTestRunJob::TickStarting()
+             // plan — only real bosses go into the reported roster.
+             if (ref.isBoss)
+                 _record.bossRoster.push_back(ref.name);
++            if (ref.isBoss && ref.encounterIndex < 32)
++                _bossBits |= 1u << ref.encounterIndex;
+         }
+         _record.bossesTotal = static_cast<uint32>(_roster.size());
+ 
+@@ -1953,6 +1956,11 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
          obs.disableFired = _disableFired;
          obs.disableAllCleared = _disableAllCleared;
      }
-+    // dc 0020: once the final hold began the run is cleared, whatever the hold
-+    // brings (a death, the death bailout, the wipe watchdog).
++    // dc 0020: once the final hold began and every boss is done in the
++    // completion mask, the run is cleared whatever the hold brings (a death, the
++    // death bailout, the wipe watchdog). Read against the mask refreshed below,
++    // just before the verdict (DcFinalHold::HeldClear).
 +    bool const holdBegan = _holdBegan.load();
-+    obs.heldClear = holdBegan;
  
      // Connected-lookup + explicit teleport tolerance: DC's own scripted
      // events teleport the party mid-run (Underbog hops, Old Hillsbrad's
-@@ -2138,8 +2142,11 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+@@ -2138,8 +2146,11 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
  
          // Sampled every monitor step while somebody is still standing, so the
          // wipe verdict below can name what took the party down. Deaths are read
 -        // first, against the previous tick's latch — see TrackDeaths.
 +        // first, against the previous tick's latch — see TrackDeaths. The final
 +        // hold's latch comes before them, so a death in its first tick counts.
-+        _hold.Step(holdBegan, _record.deaths.size());
++        _hold.Step(DcFinalHold::HeldClear(holdBegan, _lastMask, _bossBits), _record.deaths.size());
          TrackDeaths(tank);
 +        _holdDeaths.store(_hold.Deaths(_record.deaths.size()));
          TrackEngagement(tank);
          TrackPulls(tank);
  
-@@ -2274,6 +2281,12 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+@@ -2266,6 +2277,7 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+         obs.sinceProgressMs = _sinceProgressMs;
+     }
+ 
++    obs.heldClear = DcFinalHold::HeldClear(holdBegan, _lastMask, _bossBits);
+     DcTestRun::Verdict const verdict = DcTestRun::Classify(obs, _limits);
+     if (!DcTestRun::IsTerminal(verdict))
+         return;
+@@ -2274,6 +2286,12 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
      {
          _record.successBy = DcTestRun::SuccessBy(obs, verdict);
          _record.tailPending = _record.successBy != "allCleared";
@@ -426,13 +469,13 @@ index 616bc04..280a743 100644
 +        // first (a death bailout, the wipe watchdog) is closed here.
 +        if (obs.heldClear && !(obs.disableFired && obs.disableAllCleared))
 +            LOG_INFO("playerbots.dungeonclear",
-+                     "TESTRUN {} final hold ended before its {}ms (reason=job, hold_deaths={}): cleared",
-+                     _record.runId, DcFinalHold::kTestRunMinHoldMs, _holdDeaths.load());
++                     "TESTRUN {} final hold ended by the job (reason=job, hold_deaths={}): cleared",
++                     _record.runId, _holdDeaths.load());
          if (_isScenario)
              LOG_INFO("playerbots.dungeonclear", "TESTRUN {} scenario success by {}{}",
                       _record.runId, _record.successBy,
 diff --git a/src/TestRun/DcTestRunJob.h b/src/TestRun/DcTestRunJob.h
-index fc21f79..bf3322d 100644
+index fc21f79..7271d1f 100644
 --- a/src/TestRun/DcTestRunJob.h
 +++ b/src/TestRun/DcTestRunJob.h
 @@ -14,6 +14,7 @@
@@ -443,26 +486,29 @@ index fc21f79..bf3322d 100644
  #include "ObjectGuid.h"
  #include "TestRun/DcTestDungeonRegistry.h"
  #include "TestRun/DcTestGearTiers.h"
-@@ -164,6 +165,11 @@ public:
+@@ -164,6 +165,12 @@ public:
      // before Monitoring; a no-op afterwards.
      void EnableTrace() { _traceRequested = true; }
      bool IsMonitoring() const { return _stage.load() == Stage::Monitoring; }
 +    // dc 0020's final hold, from the all-cleared trigger (a map-update thread,
-+    // under the manager's _runsMutex): the hold began, so the run is cleared
-+    // (DcTestRunVerdict's heldClear); and the members' deaths since.
++    // under the manager's _runsMutex): the hold began, so the run is cleared once
++    // every boss is done in the completion mask (DcFinalHold::HeldClear); and the
++    // members' deaths since.
 +    void OnTestHoldBegan() { _holdBegan.store(true); }
 +    uint32 HoldDeaths() const { return _holdDeaths.load(); }
      bool IsLab() const { return _lab != nullptr; }
      bool InLabStage() const { return _stage.load() == Stage::Lab; }
  
-@@ -517,6 +523,12 @@ private:
+@@ -517,6 +524,14 @@ private:
      // moment the survivors drop combat, so a run that ends on a failed rez has
      // nothing left to blame; this keeps the killer alive for the post-mortem.
      DcTestRun::Engagement _lastDeathEngaged;
 +    // dc 0020's final hold: the trigger's word that it began (any thread), the
-+    // job's latch on it with the deaths before (world thread), and the deaths
-+    // since, for the trigger's closing line.
++    // roster's boss bits the completion mask must hold before the run counts as
++    // held (HeldClear), the job's latch on the held clear with the deaths before
++    // (world thread), and the deaths since, for the trigger's closing line.
 +    std::atomic<bool> _holdBegan{false};
++    uint32 _bossBits = 0;  // the roster's Boss rows' completion bits (HeldClear)
 +    DcFinalHold::HoldWatch _hold;
 +    std::atomic<uint32> _holdDeaths{0};
  
@@ -575,16 +621,17 @@ index fad333e..64b9583 100644
              bool const tripped = (o.partyWiped && o.wipedForMs >= l.wipeGraceMs) ||
                                   (o.paused && o.pausedForMs >= l.pauseGraceMs) ||
 diff --git a/src/TestRun/DcTestRunVerdict.h b/src/TestRun/DcTestRunVerdict.h
-index 87d2c7a..c3f309f 100644
+index 87d2c7a..240b680 100644
 --- a/src/TestRun/DcTestRunVerdict.h
 +++ b/src/TestRun/DcTestRunVerdict.h
-@@ -46,6 +46,14 @@
+@@ -46,6 +46,15 @@
  //      grace resolves to Success, not to the watchdog's failure.
  //   (2) Abort is NOT bent: an operator stop, a vanished leader or a logged-out
  //      GM ends the run as aborted whatever the predicate says.
 +//
-+// HELD test runs (dc 0020: a Stonecore `.dc test` run whose final hold began,
-+// Util/DcFinalHold.h) bend the same rungs, because the run is already cleared:
++// HELD test runs (dc 0020: a Stonecore `.dc test` run whose final hold began
++// with every boss done in the completion mask, DcFinalHold::HeldClear) bend the
++// same rungs, because the run is already cleared:
 +//   (1) A disable with any reason during the hold is a Success (the death
 +//       bailout, a dc off).
 +//   (3)-(7) A watchdog tripping during the hold resolves to Success: a death
@@ -593,13 +640,14 @@ index 87d2c7a..c3f309f 100644
  
  namespace DcTestRun
  {
-@@ -95,6 +103,10 @@ namespace DcTestRun
+@@ -95,6 +104,11 @@ namespace DcTestRun
          // graceExpired = its successGraceS has since run out.
          bool scenarioSuccess = false;
          bool graceExpired = false;
 +
 +        // dc 0020: the run's final hold began (DcTestRunJob::OnTestHoldBegan, The
-+        // Stonecore's test runs only). Latched: the run is cleared.
++        // Stonecore's test runs only) and every boss row's bit is in the
++        // completion mask (DcFinalHold::HeldClear): the run is cleared.
 +        bool heldClear = false;
      };
  
