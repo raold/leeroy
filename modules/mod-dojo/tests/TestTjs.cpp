@@ -231,8 +231,8 @@ DOJO_TEST(TjsMechWritesNaForAKillFieldNothingWrote)
         "first_loot_empty",
         "essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max", "liu_loot", "liu_credit",
         "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms",
-        "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals", "touch_dispels",
-        "figments_expected", "figments_made", "figments_wrong" };
+        "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals",
+        "touch_dispels", "figments_expected", "figments_made", "figments_wrong" };
     CHECK_EQ(killOnly.size(), std::size_t(47));
     std::set<std::string> flagged;
     for (std::size_t i = 0; i < MechNames.size(); ++i)

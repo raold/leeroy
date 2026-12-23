@@ -1767,7 +1767,11 @@ a paying kill; a run that is not a clear gives it no reading, and a variant with
 from an event to one that never came read long, to the run's close, beside a flag for the event (Liu's summon, the
 doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's reach, wading Corrupted
 Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the observer
-could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it.
+could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it. The judge
+reads a kill field's `na` as None (`tjs.KILL_FIELDS`, `LAST_PULL`; `gates`' `<kind>|na`). A boss with a done line needs
+every one of its kill fields. With the fight lines usable, a boss without its kill needs `na` in the others, and its
+last-pull fields set exactly when the observer wrote a fight line for it. Otherwise the run's mech line is unusable. C5
+names a last pull that the script saw and the observer did not as unread.
 
 ### Temple of the Jade Serpent gate: the observer
 
@@ -1802,7 +1806,9 @@ GetHeight cannot find (at or below the core's `INVALID_HEIGHT`, the Lib's `NoHei
 dry, and its Corrupted Waters hits count in `waters_hits_unknown`: the judge reads such a run as unread for C6, named,
 unless a dry hit fails it (r1 M3, a change to #710's contract). A pull's chains read long to its close: the earlier of
 the party's wipe (a death with no member left living) and the tick that ends it; a kill closes at its tick. Without a
-kill, Mari's waters, burst and chains and Liu's chains come from the last pull, Liu's `lethal_seen` with them.
+kill, Mari's waters, burst and chains and Liu's chains come from the last pull, Liu's `lethal_seen` with them. Each of
+the 47 fields a kill pull writes (`KillOnly`, those seven included) prints `na` when nothing wrote it, so a run without
+that boss's kill never reads as a measured 0, and those seven are `na` only for a boss never pulled (PM 2026-12-23).
 
 The run setup is the observer's only change to the world. `.dojo tjs force suns|trial|clear` (console) leaves a force
 for the next map 960 instance made, which takes it once, at its creation, as `DATA_LOREWALKER_FORCED_VARIANT`; the open
