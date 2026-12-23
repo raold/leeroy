@@ -1,6 +1,6 @@
-From 0c8e3abce6ac661db315aaf68f106cab0b2778f6 Mon Sep 17 00:00:00 2001
+From a32282c670dceae716b007faa18ccb000d65b568 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 15:29:32 -0500
+Date: Wed, 23 Dec 2026 16:53:07 -0500
 Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
 
 ---
@@ -12,20 +12,20 @@ Subject: [PATCH] Run Temple of the Jade Serpent: its route, its story and Liu
  .../Events/TempleOfTheJadeSerpentEvents.cpp   | 165 ++++++
  .../Data/FightInPlaceRegistry.cpp             |  16 +
  .../Overrides/BossRosterRegistry.cpp          |   1 +
- .../Util/DungeonEventExecutor.cpp             |  83 ++-
- .../DungeonClear/Util/DungeonEventExecutor.h  |  66 +++
+ .../Util/DungeonEventExecutor.cpp             |  93 +++-
+ .../DungeonClear/Util/DungeonEventExecutor.h  |  92 ++++
  .../Value/NextDungeonBossValue.cpp            |  15 +
  .../DungeonClear/Value/NextDungeonBossValue.h |   6 +
  src/TestRun/DcTestDungeonRegistry.cpp         |   4 +
  src/TestRun/DcTestGearTiers.cpp               |  13 +
  src/TestRun/DcTestGearTiers.h                 |   6 +-
- t/TestDungeonEvent.cpp                        | 268 ++++++++++
+ t/TestDungeonEvent.cpp                        | 414 +++++++++++++++
  t/TestEventRegistry.cpp                       |   5 +-
  t/TestTempleOfTheJadeSerpent.cpp              | 214 ++++++++
  t/TestTempleOfTheJadeSerpentEvents.cpp        | 488 ++++++++++++++++++
  t/TestTestDungeonRegistry.cpp                 |  11 +-
  t/TestTestGearTiers.cpp                       |   3 +-
- 21 files changed, 1573 insertions(+), 14 deletions(-)
+ 21 files changed, 1755 insertions(+), 14 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpent.cpp
  create mode 100644 t/TestTempleOfTheJadeSerpentEvents.cpp
@@ -533,7 +533,7 @@ index 250efab..0559ea0 100644
          }();
          return kPatches;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
-index 93df1ad..7fea0df 100644
+index 93df1ad..ffc15db 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
 @@ -1481,6 +1481,10 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
@@ -568,7 +568,7 @@ index 93df1ad..7fea0df 100644
          else
              return EventDriveOutcome::Running;
      }
-@@ -1523,9 +1533,49 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
+@@ -1523,9 +1533,59 @@ EventDriveOutcome DungeonEventExecutor::Advance(DungeonEvent const& ev, DungeonE
  
      // Failed (or timed out): required events stall for the human; optional ones
      // skip the rest of the event and let the clear advance.
@@ -603,6 +603,16 @@ index 93df1ad..7fea0df 100644
 +    }
 +}
 +
++char const* DungeonEventExecutor::CauseName(EventStepCause)
++{
++    return "";
++}
++
++char const* DungeonEventExecutor::WhyName(EventStepEnd, EventStepFail, EventStepCause)
++{
++    return "";
++}
++
 +char const* DungeonEventExecutor::FailName(EventStepFail why)
 +{
 +    switch (why)
@@ -618,7 +628,7 @@ index 93df1ad..7fea0df 100644
  EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* context,
                                                DungeonEvent const& ev, DungeonEventProgress& prog)
  {
-@@ -1580,6 +1630,9 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+@@ -1580,6 +1640,9 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
          // and charging those minutes would fail it the instant combat ended.
          prog.stepStartMs = now;
          prog.progressMs = now;
@@ -628,7 +638,7 @@ index 93df1ad..7fea0df 100644
  
          // Only a non-persistent event rewinds. A persistent one keeps its step
          // index across the gap: rewinding a long multi-combat anchored event
-@@ -1613,11 +1666,25 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+@@ -1613,11 +1676,25 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
      }
  
      EventStep const& active = ev.steps[prog.stepIndex];
@@ -656,7 +666,7 @@ index 93df1ad..7fea0df 100644
      if (bot)
      {
          // Throttle: log only on a transition (step or result change), or every
-@@ -1695,7 +1762,17 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
+@@ -1695,7 +1772,17 @@ EventDriveOutcome DungeonEventExecutor::Drive(Player* bot, AiObjectContext* cont
          }
      }
  
@@ -676,10 +686,10 @@ index 93df1ad..7fea0df 100644
  
  DungeonEvent const* DungeonEventExecutor::FindDueConditionalEvent(Player* bot,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
-index adeda67..9830919 100644
+index adeda67..381d441 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
-@@ -34,6 +34,28 @@ enum class EventDriveOutcome : uint8
+@@ -34,6 +34,40 @@ enum class EventDriveOutcome : uint8
      Skipped,    // an optional step failed — latch cleared and advance anyway
  };
  
@@ -705,10 +715,22 @@ index adeda67..9830919 100644
 +    NoProgress,  // the event's high-water step stood still for the watchdog's span
 +};
 +
++// What rewound or blocked a step, recorded where RunStep does it (PR #734 review r2, N1).
++enum class EventStepCause : uint8
++{
++    None,
++    BossGate,           // a boss-state gate's RestartOnBossState read the encounter reset
++    HookRestart,        // a Custom step's hook returned Restart
++    GarrisonRestart,    // a garrison's WhileHolding hook returned Restart
++    Hook,               // a Custom step's hook returned Blocked
++    UnregisteredHook,   // a Custom step names a hook id nothing registered
++    UnimplementedKind,  // a step kind RunStep has no case for
++};
++
  // Per-run progress through one event, owned by a DungeonClear value (leader-
  // keyed). Self-healing: when a different event starts (eventId mismatch) Drive
  // resets it, so a stale value from a prior run is harmless.
-@@ -95,6 +117,34 @@ struct DungeonEventProgress
+@@ -95,6 +129,44 @@ struct DungeonEventProgress
      int32  lastLoggedResult{-1};
      uint32 lastLogMs{0};
  
@@ -718,6 +740,8 @@ index adeda67..9830919 100644
 +    int32 announcedStep{-1};
 +    EventStepEnd endedAs{EventStepEnd::None};
 +    EventStepFail lastFail{EventStepFail::None};
++    // What rewound or blocked the step on the last RunStep (None when nothing did).
++    EventStepCause lastCause{EventStepCause::None};
 +
 +    // True once for each step that becomes active: its start line is due. Keyed on the
 +    // step index alone: a pause between fights re-bases the step's clock without
@@ -740,10 +764,18 @@ index adeda67..9830919 100644
 +        return true;
 +    }
 +
++    // Back to step 0 of the same event, its clocks and the forward-progress
++    // watchdog re-based (the old high-water mark would make the new pass look
++    // wedged): an encounter reset under the event, and a repeatable event's next
++    // pass (DcRunEventAction). The step-line state is kept.
++    void RewindToStart(uint32)
++    {
++    }
++
      // Re-base every per-activation clock for a NEW event id, leaving only the
      // fields that outlive an event (instanceId, lastDriveMs, the log throttle).
      //
-@@ -118,6 +168,11 @@ struct DungeonEventProgress
+@@ -118,6 +190,11 @@ struct DungeonEventProgress
          progressMs = now;
          escortProgressMs = 0;
          escortCombatWedgeMs = 0;
@@ -755,7 +787,7 @@ index adeda67..9830919 100644
      }
  
      void Reset()
-@@ -136,6 +191,9 @@ struct DungeonEventProgress
+@@ -136,6 +213,9 @@ struct DungeonEventProgress
          lastLoggedStep = -1;
          lastLoggedResult = -1;
          lastLogMs = 0;
@@ -765,7 +797,7 @@ index adeda67..9830919 100644
      }
  };
  
-@@ -155,6 +213,14 @@ public:
+@@ -155,6 +235,18 @@ public:
      static EventDriveOutcome Drive(Player* bot, AiObjectContext* context,
                                     DungeonEvent const& ev, DungeonEventProgress& prog);
  
@@ -776,6 +808,10 @@ index adeda67..9830919 100644
 +                                  EventDriveOutcome outcome, EventStepFail why);
 +    static char const* EndName(EventStepEnd end);
 +    static char const* FailName(EventStepFail why);
++    static char const* CauseName(EventStepCause cause);
++    // PURE: the end line's why= code: the fail for a failed step, the cause for a
++    // rewound or blocked one, `-` otherwise.
++    static char const* WhyName(EventStepEnd end, EventStepFail fail, EventStepCause cause);
 +
      // IMPURE: run a single step against the live world. Exposed for the driver;
      // separated from Advance so the latter stays pure/testable.
@@ -925,7 +961,7 @@ index 521c669..aadc7f1 100644
  
      // The ceilings worth offering for a run of `mapId` at `runLevel`.
 diff --git a/t/TestDungeonEvent.cpp b/t/TestDungeonEvent.cpp
-index 502e29a..18bb7d2 100644
+index 502e29a..7407a74 100644
 --- a/t/TestDungeonEvent.cpp
 +++ b/t/TestDungeonEvent.cpp
 @@ -7,7 +7,12 @@
@@ -993,7 +1029,7 @@ index 502e29a..18bb7d2 100644
  }
  
  // --- EventBuilder ---------------------------------------------------------
-@@ -311,6 +361,224 @@ TEST(DungeonEventAdvance, FailedRequiredStallsOptionalSkips)
+@@ -311,6 +361,370 @@ TEST(DungeonEventAdvance, FailedRequiredStallsOptionalSkips)
                EventDriveOutcome::Skipped);
  }
  
@@ -1111,18 +1147,22 @@ index 502e29a..18bb7d2 100644
 +    p.announcedStep = 3;
 +    p.endedAs = EventStepEnd::Failed;
 +    p.lastFail = EventStepFail::Timeout;
++    p.lastCause = EventStepCause::BossGate;
 +    p.BeginEvent(2, 5000);
 +    EXPECT_EQ(p.announcedStep, -1);
 +    EXPECT_EQ(p.endedAs, EventStepEnd::None);
 +    EXPECT_EQ(p.lastFail, EventStepFail::None);
++    EXPECT_EQ(p.lastCause, EventStepCause::None);
 +
 +    p.announcedStep = 0;
 +    p.endedAs = EventStepEnd::Done;
 +    p.lastFail = EventStepFail::Step;
++    p.lastCause = EventStepCause::Hook;
 +    p.Reset();
 +    EXPECT_EQ(p.announcedStep, -1);
 +    EXPECT_EQ(p.endedAs, EventStepEnd::None);
 +    EXPECT_EQ(p.lastFail, EventStepFail::None);
++    EXPECT_EQ(p.lastCause, EventStepCause::None);
 +}
 +
 +TEST(DungeonEventStepLines, TheLinesCarryCodes)
@@ -1197,6 +1237,147 @@ index 502e29a..18bb7d2 100644
 +    EXPECT_EQ(Count(code, "doneWithoutBitSaid.insert("), 1u) << "once per instance and boss";
 +}
 +
++// A rewound line says what rewound its step, and a blocked line what blocked it (PR #734 review r2, N1): the cause
++// RunStep recorded where it happened, one code each.
++TEST(DungeonEventStepLines, EachRewindSaysWhatRewoundIt)
++{
++    using X = DungeonEventExecutor;
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Rewound, EventStepFail::None, EventStepCause::BossGate), "boss_gate");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Rewound, EventStepFail::None, EventStepCause::HookRestart), "hook_restart");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Rewound, EventStepFail::None, EventStepCause::GarrisonRestart),
++                 "garrison_restart");
++}
++
++TEST(DungeonEventStepLines, EachBlockSaysWhatBlockedIt)
++{
++    using X = DungeonEventExecutor;
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Blocked, EventStepFail::None, EventStepCause::Hook), "hook");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Blocked, EventStepFail::None, EventStepCause::UnregisteredHook),
++                 "unregistered_hook");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Blocked, EventStepFail::None, EventStepCause::UnimplementedKind),
++                 "unimplemented_kind");
++}
++
++// A failed line keeps the fail Advance recorded; a done line, and a rewind or block with no recorded cause (a null
++// bot, which writes no line), say `-`.
++TEST(DungeonEventStepLines, TheOtherEndsKeepTheirWhy)
++{
++    using X = DungeonEventExecutor;
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Failed, EventStepFail::Timeout, EventStepCause::None), "timeout");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Failed, EventStepFail::NoProgress, EventStepCause::None), "no_progress");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Failed, EventStepFail::Step, EventStepCause::Hook), "step");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Done, EventStepFail::None, EventStepCause::None), "-");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Rewound, EventStepFail::None, EventStepCause::None), "-");
++    EXPECT_STREQ(X::WhyName(EventStepEnd::Blocked, EventStepFail::None, EventStepCause::None), "-");
++    EXPECT_STREQ(X::CauseName(EventStepCause::None), "-");
++}
++
++namespace
++{
++    // In `code`, the text from `from` to the next `return ` (or the end).
++    std::string UpToReturn(std::string const& code, std::size_t from)
++    {
++        std::size_t const end = code.find("return ", from);
++        return code.substr(from, end == std::string::npos ? std::string::npos : end - from);
++    }
++}
++
++// RunStep clears the cause each tick and records one where each rewind and each Blocked return happens: after the
++// site's own log line, before its rewind or return. Three rewinds, three Blocked returns (the null bot's has no
++// cause: it writes no line), so a new one fails here until it names its cause.
++TEST(DungeonEventStepLines, RunStepRecordsEachCauseWhereItHappens)
++{
++    std::string const source = Source("src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp");
++    ASSERT_FALSE(source.empty()) << "DungeonEventExecutor.cpp not found from " << DC_FIXTURE_DIR;
++    std::string const code = Code(source);
++    std::size_t const begin = code.find("StepResult DungeonEventExecutor::RunStep(");
++    std::size_t const end = code.find("EventDriveOutcome DungeonEventExecutor::Advance(");
++    ASSERT_NE(begin, std::string::npos);
++    ASSERT_NE(end, std::string::npos);
++    ASSERT_LT(begin, end);
++    std::string const run = code.substr(begin, end - begin);
++
++    std::size_t const cleared = run.find("prog.lastCause = EventStepCause::None;");
++    ASSERT_NE(cleared, std::string::npos) << "the cause is cleared each tick";
++    EXPECT_LT(cleared, run.find("if (!bot)")) << "before anything can return";
++
++    EXPECT_EQ(Count(run, "prog.RewindToStart(nowMs);"), 3u);
++    EXPECT_EQ(Count(run, "return StepResult::Blocked;"), 3u);
++    struct Site
++    {
++        char const* after;  // the site's own log text or case label
++        char const* cause;  // the cause it records
++        char const* then;   // its rewind, or its Blocked return
++    };
++    static Site const sites[] = {
++        { "event boss-state gate: slot", "EventStepCause::BossGate;", "prog.RewindToStart(nowMs);" },
++        { "event garrison hook", "EventStepCause::GarrisonRestart;", "prog.RewindToStart(nowMs);" },
++        { "asks for a restart", "EventStepCause::HookRestart;", "prog.RewindToStart(nowMs);" },
++        { "case ObjectiveArriveResult::Blocked:", "EventStepCause::UnregisteredHook;", "return StepResult::Blocked;" },
++        { "not yet implemented", "EventStepCause::UnimplementedKind;", "return StepResult::Blocked;" },
++    };
++    for (Site const& site : sites)
++    {
++        EXPECT_EQ(Count(run, site.cause), 1u) << site.cause;
++        std::size_t const at = run.find(site.after);
++        ASSERT_NE(at, std::string::npos) << site.after;
++        std::size_t const cause = run.find(site.cause, at);
++        std::size_t const next = run.find("return ", at);
++        EXPECT_TRUE(cause != std::string::npos && cause < next)
++            << site.cause << " is not recorded at " << site.after;
++        if (cause == std::string::npos || cause >= next)
++            continue;
++        std::size_t const then = run.find(site.then, cause);
++        EXPECT_TRUE(then != std::string::npos && then <= next) << site.cause << " is not followed by " << site.then;
++    }
++    std::size_t const custom = run.find("case ObjectiveArriveResult::Blocked:");
++    ASSERT_NE(custom, std::string::npos);
++    EXPECT_NE(UpToReturn(run, custom).find("ObjectiveHookRegistry::Has(step.hookId) ? EventStepCause::Hook"),
++              std::string::npos)
++        << "a registered hook's Blocked is `hook`";
++}
++
++// The repeatable rewind keeps the step lines quiet (PR #734 review r2, N2). A driver step reports Done whenever it has
++// nothing to steer, and DcRunEventAction rewinds the event to step 0 on Completed, so a wave phase would print a done
++// line every tick or two if the rewind reset the line state. It does not: a single-step repeatable loop writes one
++// start line and one done line over many passes. After a lapse a pass can write its done line with no start line
++// before it (the start line belongs to the step index, which never changed), so a reader must not pair them.
++TEST(DungeonEventStepLines, ARepeatableDriverSaysDoneOnce)
++{
++    DungeonEvent const ev = EventBuilder(0, 1, "driver").Wait(0).Build();
++    DungeonEventProgress p = Prog(1, 0, 1000);
++    std::size_t starts = 0;
++    std::size_t ends = 0;
++    for (uint32 pass = 0; pass < 50; ++pass)
++    {
++        uint32 const now = 1000 + pass * 400;
++        uint32 const ranStep = p.stepIndex;
++        if (p.StartsStep())
++            ++starts;
++        EventDriveOutcome const out = DungeonEventExecutor::Advance(ev, p, StepResult::Done, now, 30000);
++        ASSERT_EQ(out, EventDriveOutcome::Completed) << "pass " << pass;
++        if (p.EndsStep(DungeonEventExecutor::EndOfStep(ranStep, ranStep, p.stepIndex, out, p.lastFail)))
++            ++ends;
++        p.RewindToStart(now);  // DcRunEventAction's repeatable rewind
++        ASSERT_EQ(p.stepIndex, 0u) << "pass " << pass;
++        EXPECT_EQ(p.stepStartMs, now);
++        EXPECT_EQ(p.progressMs, now);
++    }
++    EXPECT_EQ(starts, 1u);
++    EXPECT_EQ(ends, 1u) << "one done line for the whole loop";
++    EXPECT_EQ(p.endedAs, EventStepEnd::Done);
++
++    std::string const source = Source("src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp");
++    ASSERT_FALSE(source.empty()) << "DcEngageActions.cpp not found from " << DC_FIXTURE_DIR;
++    std::string const code = Code(source);
++    std::size_t const repeat = code.find("if (ev->repeatable)");
++    ASSERT_NE(repeat, std::string::npos);
++    EXPECT_NE(UpToReturn(code, repeat).find("prog.RewindToStart("), std::string::npos)
++        << "the repeatable rewind is the one this test runs";
++    EXPECT_EQ(Count(code, "announcedStep"), 0u) << "nothing in the action resets the step lines";
++    EXPECT_EQ(Count(code, "endedAs"), 0u);
++}
++
 +// One start format and one end format, both at INFO on the dc logger, so a stalled
 +// step is named in DungeonClear.log without the DEBUG trace; and the end line goes
 +// through EndOfStep, the one place that decides it.
@@ -1213,6 +1394,7 @@ index 502e29a..18bb7d2 100644
 +    EXPECT_EQ(Count(code, "EndOfStep("), 2u) << "its definition and Drive's one call";
 +    EXPECT_EQ(Count(code, "StartsStep()"), 1u) << "Drive's one call";
 +    EXPECT_EQ(Count(code, "EndsStep("), 1u) << "Drive's one call";
++    EXPECT_EQ(Count(code, "WhyName(end, prog.lastFail, prog.lastCause)"), 1u) << "the end line's why";
 +}
 +
  // --- DungeonEventRegistry (shipped table) ---------------------------------
