@@ -358,6 +358,17 @@ def test_blackrock_caverns_bosses_are_named():
     assert boss_name(645, 5) == boss_name(645, 6) == "the boss"
 
 
+def test_the_stonecore_bosses_are_named():
+    """Map 725, the port's Stonecore: its instance script's four boss ids (mod-leeroy Stonecore.h
+    DATA_*) by name, Corborus 43438, Slabhide 43214, Ozruk 42188 and High Priestess Azil 42333; the
+    map as prose, "in the Stonecore". Millhouse Manastorm's id (4) is the script's data, not a boss
+    id: he cannot die."""
+    assert [boss_name(725, i) for i in range(4)] == [
+        "Corborus", "Slabhide", "Ozruk", "High Priestess Azil"]
+    assert DUNGEONS[725] == MAP_NAMES[725] == "the Stonecore"
+    assert boss_name(725, 4) == "the boss"
+
+
 def test_boss_table_covers_the_wotlk_raids():
     counts = {}
     for (m, _), name in BOSS_NAMES.items():

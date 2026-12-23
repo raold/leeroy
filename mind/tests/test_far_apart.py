@@ -56,7 +56,8 @@ def test_a_later_expansion_named_is_a_soft_tell():
     assert [t.reason for t in find_tells("Three Hammers business, not mine")] == ["era"]
     assert find_tells("grab a mop, the floor is covered") == []
     assert find_tells("we cleared Throne of the Tides last night") == []  # installed (map 643)
-    assert [t.reason for t in find_tells("the Stonecore next week")] == ["era"]
+    assert find_tells("we cleared the Stonecore last night") == []  # installed (map 725)
+    assert [t.reason for t in find_tells("the Vortex Pinnacle next week")] == ["era"]
     assert "era" not in OWED_HARD_TELLS and "era" not in DROP_ON_RETRY
 
 
