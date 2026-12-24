@@ -176,6 +176,7 @@ receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\": -->"'; r
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"running\"}} -->"'; run "a state without its commit blocks" 1 "Codex's state cannot be read"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v2 {} -->"'; run "a state of another version blocks" 1 "Codex's state cannot be read"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":null,\"status\":null}} -->"'; run "a state without a code review is none" 0 "codex: none"
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":null} -->"'; run "a null code review blocks" 1 "Codex's state cannot be read"
 receipt_only; STATE=running STATE_USER=stranger; run "a state comment by another account is ignored" 0 "codex: none"
 
 # --codex-skip lifts Codex's state only.
