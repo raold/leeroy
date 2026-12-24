@@ -4,6 +4,7 @@ torch's older exporter is used (`dynamo=False`): it takes DeBERTa's scripted hel
 as they are, where the newer one needs onnxscript and starts at opset 18. Only the MatMul weights become
 8 bits, each column with a scale of its own; the embeddings, which are only looked up, stay as they are."""
 import json
+import math
 import os
 import shutil
 import warnings
@@ -49,13 +50,16 @@ def export(model_dir: Path, out: Path, *, opset: int = 17, emit: Callable[[dict]
         _to_onnx(model_dir, exact, opset)
         ids = Encoder(model_dir / TOKENIZER, about["max_len"])(LINES)
         want, plain = encoded_scores(model_dir, LINES), _run(exact, ids)
-        if max(abs(a - b) for a, b in zip(want, plain)) > DIFF_MAX:
+        if not all(abs(a - b) <= DIFF_MAX for a, b in zip(want, plain, strict=True)):   # as NaN is not
             raise Failed("export_differs")
         new = work / "out"
         new.mkdir()
         _to_int8(exact, new / MODEL)
+        moved = [abs(a - b) for a, b in zip(want, _run(new / MODEL, ids), strict=True)]
+        if not all(map(math.isfinite, moved)):
+            raise Failed("export_differs")
         emit({"type": "eval", "model_mb": round((new / MODEL).stat().st_size / 2 ** 20),
-              "int8_diff_max": round(max(abs(a - b) for a, b in zip(want, _run(new / MODEL, ids))), 4)})
+              "int8_diff_max": round(max(moved), 4)})
         shutil.copyfile(model_dir / TOKENIZER, new / TOKENIZER)
         (new / VERSION).write_text(json.dumps({**about, "opset": opset, "sha256": sha256(new / MODEL)}, indent=1) + "\n",
                                    encoding="utf-8")
