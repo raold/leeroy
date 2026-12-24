@@ -269,6 +269,16 @@ def test_the_trained_loss_is_bt_loss():
     assert float(got) == pytest.approx(sum(map(bt_loss, human, bot, weight)) / 3)
 
 
+def test_the_export_is_checked_with_as_many_tokens_as_the_model_was_trained_with(tmp_path, monkeypatch):
+    (tmp_path / "version.json").write_text('{"max_len": 64}', encoding="utf-8")
+    made = []
+    monkeypatch.setattr(train, "Encoder", lambda path, max_len=192: made.append((path, max_len)) or (lambda lines: [[1]]))
+    monkeypatch.setattr(train, "_torch", lambda: None)
+    monkeypatch.setattr(train, "load_model", lambda folder: None)
+    monkeypatch.setattr(train, "_scores", lambda *args, size: [0.5])
+    assert train.encoded_scores(tmp_path, [([], "dm", "ok")]) == [0.5] and made == [(tmp_path / "tokenizer.json", 64)]
+
+
 # -- what both the trainer and the server read ----------------------------------------------------------
 
 @pytest.fixture
