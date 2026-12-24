@@ -1,7 +1,9 @@
 """The scorer and its file. The ONNX model itself is tried with `-m model`, where onnxruntime is there."""
 import json
 import re
+from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -178,10 +180,15 @@ def said_in(word: str, n: int) -> str:
     return " ".join(f"{word}{i}" for i in range(n))
 
 
+def fitted_for(context, replies, channel="dm"):
+    first, replies = score.fit(context, channel, replies, words)
+    assert max(len(words(first)) + len(words(r)) for r in replies) <= 192 - 3 and first.startswith(f"[{channel}] ")
+    return first.removeprefix(f"[{channel}] "), replies
+
+
 def fitted(context, reply, channel="dm"):
-    first, reply = score.fit(context, channel, reply, words)
-    assert len(words(first)) + len(words(reply)) <= 192 - 3 and first.startswith(f"[{channel}] ")
-    return first.removeprefix(f"[{channel}] "), reply
+    context, [reply] = fitted_for(context, [reply], channel)
+    return context, reply
 
 
 def test_what_fits_is_left_alone():
@@ -233,12 +240,59 @@ def test_a_word_that_is_more_tokens_once_cut_still_fits():
             [(a, a + 2), (a + 2, b)] if text[a:b] == "abcd" else [(i, i + 1) for i in range(a, b)])]
     line = " ".join(["abcd"] * 100)
     for reply in ("sure", "surely"):
-        first, left = score.fit([line], "dm", reply, spelled)
+        first, [left] = score.fit([line], "dm", [reply], spelled)
         kept = first.removeprefix("[dm] ")
         assert left == reply and line.endswith(kept) and 187 <= len(spelled(first)) + len(spelled(left)) <= 189
     for tag in ("dm", "raid", "guild"):
-        first, left = score.fit([], tag, line, spelled)
+        first, [left] = score.fit([], tag, [line], spelled)
         assert first == f"[{tag}] " and line.startswith(left) and 187 <= len(spelled(first)) + len(spelled(left)) <= 189
+
+
+def test_replies_that_are_compared_are_read_after_the_same_lines():
+    """Those the longest leaves room for: lines go whole, so a few words decide over one."""
+    lines = [said_in(x, 45) for x in "abcd"]
+    short, middle, long = (said_in("r", n) for n in (4, 8, 60))
+    alone = [fitted(lines, r)[0].count("|") + 1 for r in (short, middle, long)]
+    assert alone == [4, 3, 2]
+    for some in ([short, middle, long], [long, short], [middle, long, long]):
+        context, replies = fitted_for(lines, some)
+        assert (context, replies) == (" | ".join(lines[2:]), some)
+    new = said_in("new", 40)
+    context, replies = fitted_for(["an older one", new], [short, said_in("r", 400)])
+    assert replies[0] == short and len(replies[1].split()) == 172 and new.endswith(context) and len(context.split()) == 16
+
+
+def scorer_of(encode):
+    """A Scorer without its model: a line's score is the sum of its ids."""
+    made = score.Scorer.__new__(score.Scorer)
+    made._encoder = SimpleNamespace(encode=encode)
+    made._np = SimpleNamespace(array=lambda rows, dtype: rows, ones_like=lambda rows: None, int64=int)
+    made._session = SimpleNamespace(run=lambda names, inputs: [[sum(ids) for ids in inputs["input_ids"]]])
+    return made
+
+
+def test_a_request_is_read_as_one_and_each_draft_scored_on_its_own():
+    seen = []
+
+    def encode(asked):
+        seen.append(asked)
+        return [[[1, 2, 3], [4]]], 0
+    assert scorer_of(encode).score(["hello there"], "dm", ["one", "two"]) == [6.0, 4.0]
+    assert seen == [[(["hello there"], "dm", ["one", "two"])]]
+
+
+def test_both_replies_of_a_pair_are_scored_in_one_request_when_they_answer_the_same_lines(files):
+    """Two lines from two conversations have contexts of their own."""
+    other = held("slot:c:5", "slot", "after_cut", "one two", "one")
+    other["bot"]["context"] = ["hello there", "ready?"]
+    files.rows.write_bytes(jsonl([*ROWS, other]))
+    files.says(trained_on=sha256(files.manifest), public=sha256(files.rows))
+    files.score()
+    asked = Counter(map(tuple, files.scorers[0].asked))
+    assert asked["one two", "one two three"] == 1 and asked["one", "one two three"] == 1 and asked["one", "two"] == 1
+    rows = {r["id"]: r for r in files.lines()[1:]}
+    assert (rows["slot:c:5"]["s_human"], rows["slot:c:5"]["s_bot"]) == (2.25, 1.5)
+    assert [set(r) & {"s_human", "s_bot"} for k, r in rows.items() if k.startswith("j2")] == [{"s_human"}, {"s_bot"}]
 
 
 # -- the export ---------------------------------------------------------------------------------------
@@ -291,8 +345,8 @@ def test_tiny_train_step_and_onnx_export(tiny, pairs_set, tmp_path, events):  # 
     scorer = score.Scorer(out)
     assert scorer.version == about["version"] and scorer.sha256 == score.digest(out)
     [context, channel, reply] = LINES[0]
-    alone, first = scorer.score(context, channel, [reply]), scorer.score(context, channel, [reply, "ok " * 80])
-    assert alone[0] == first[0]         # whatever else is asked with it
+    alone, first = scorer.score(context, channel, [reply]), scorer.score(context, channel, [reply, "ok " * 20])
+    assert alone[0] == first[0]         # whatever else is asked with it, while the lines before it are the same
     exact = encoded_scores(trained, LINES)
     got = [scorer.score(c, ch, [r])[0] for c, ch, r in LINES]
     assert max(abs(a - b) for a, b in zip(exact, got)) < 0.5

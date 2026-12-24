@@ -297,19 +297,22 @@ LINES = [(["hello there", "ready lol"], "dm", "sure [NAME] nice"), ([], "guild",
          (["mana heal tank food " * 20, "mana heal " * 10], "guild", "later nice"),
          (["mana heal " * 100], "dm", "ok sure " * 20), (["hello there " * 30], "dm", "ok sure " * 900),
          (["na\u00efve \U0001f600 " * 60 + "honestly"], "dm", "ok")]
+ASKED = [(context, channel, [reply]) for context, channel, reply in LINES]
 
 
 @pytest.mark.model
 def test_the_server_reads_the_ids_the_tokenizer_of_the_trainer_gives(tokenizers):
     """Those of transformers for what `fit` leaves, which is all of it but for the last four."""
     ours, theirs, pieces = tokenizers
-    ids, cut = ours.encode(LINES)
-    for line, got in zip(LINES, ids):
-        assert list(got) == theirs(*ours.fit(*line))["input_ids"] and len(got) <= 192
+    each, cut = ours.encode(ASKED)
+    ids = [ids for [ids] in each]
+    for (context, channel, reply), got in zip(LINES, ids):
+        first, [left] = ours.fit(context, channel, [reply])
+        assert list(got) == theirs(first, left)["input_ids"] and len(got) <= 192
     for (context, channel, reply), got in zip(LINES[:4], ids):
         assert list(got) == theirs(score.first_text(context, channel), reply)["input_ids"]
-    assert cut == 4 and ours.encode(LINES[:4])[1] == 0 and ours(LINES) == ids
-    assert ours.fit(*LINES[-1])[0].endswith("\U0001f600 honestly")
+    assert cut == 4 and ours.encode(ASKED[:4])[1] == 0 and ours(LINES) == ids
+    assert ours.fit(LINES[-1][0], "dm", ["ok"])[0].endswith("\U0001f600 honestly")
     assert list(ids[0]) == [1, *pieces.encode("[dm] hello there | ready lol"), 2, *pieces.encode("sure [NAME] nice"), 2]
     assert ours(LINES[1:2]) == ids[1:2]
 
@@ -331,11 +334,44 @@ def test_the_end_of_the_newest_line_is_always_read(tokenizers):
 
 
 @pytest.mark.model
+def test_compared_replies_are_read_after_the_same_lines(tokenizers):
+    ours, _, pieces = tokenizers
+    lines = ["tank heal mana food " * 3 + word for word in ("again", "later", "nice", "honestly")]
+    drafts = ["ok", "ok sure " * 3, "mana heal " * 8]
+    before = lambda ids: list(ids)[:list(ids).index(2)]
+    alone = [before(ours([(lines, "dm", d)])[0]) for d in drafts]
+    assert len(set(map(tuple, alone))) > 1
+    [together], cut = ours.encode([(lines, "dm", drafts)])
+    assert [before(ids) for ids in together] == [alone[-1]] * 3 and cut == 3
+    assert [list(ids)[len(alone[-1]) + 1:-1] for ids in together] == [pieces.encode(d) for d in drafts]
+
+
+def test_a_pair_is_trained_on_as_it_will_be_scored():
+    """Both replies to the same lines go to the encoder as one request, others each with their own."""
+    rows = [pair(0), pair(1), pair(2)]
+    rows[1]["bot"]["context"] = ["another one"]
+    rows[2]["bot"]["channel"] = "guild"
+    seen = []
+
+    class Words:
+        def encode(self, asked):
+            seen.extend(asked)
+            return [[[len(r.split())] for r in replies] for _, _, replies in asked], 1
+    ids, cut = train._encode(Words(), rows)
+    text = lambda i, side: rows[i][side]["text"]
+    assert [replies for _, _, replies in seen] == [
+        [text(0, "human"), text(0, "bot")], [text(1, "human")], [text(1, "bot")], [text(2, "human")], [text(2, "bot")]]
+    assert seen[2][:2] == (["another one"], "dm") and seen[4][:2] == (["hello there"], "guild") and cut == 1
+    assert [list(i) for i in ids] == [[len(text(i, side).split())] for side in ("human", "bot") for i in range(3)]
+
+
+@pytest.mark.model
 def test_every_shortened_side_is_counted(tiny, pairs_set, events):  # noqa: F811
     """One that lost a whole line is far from 192 tokens."""
     rows = [pair(i) for i in range(16)]
     for r in rows[:4]:
         r["human"]["context"] = ["mana heal tank food " * 30, "hello"]
+    rows[0]["bot"]["context"] = rows[0]["human"]["context"]
     pairs_set.write(rows, [pair(1000, "after_cut")])
     run(pairs_set, tiny, events.emit, Config(epochs=1, batch=16))
-    assert events[0]["cut_share"] == round(4 / 32, 4)
+    assert events[0]["cut_share"] == round(5 / 32, 4)
