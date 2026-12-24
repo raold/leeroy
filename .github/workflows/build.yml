@@ -63,12 +63,11 @@ jobs:
       # mod-dojo builds its disabled variant here (AC_ENABLE_DOJO stays off); beside mod-leeroy, its configure also
       # checks that the two vendored json.hpp copies are identical.
       # Pinned SHAs, so the build does not move under us. Bump them on purpose.
-      # Directory names must be exactly the module names (CLAUDE.md, build trap 1).
+      # Directory names must be exactly the module names (AGENTS.md, "Module folder names").
       - name: Clone mod-ollama-chat, mod-dungeon-clear and mod-transmog
         env:
           # c60bdf9: upstream main tip (2026-12-13, LLM autopilot #190) that the patches in patches/mod-ollama-chat
-          # apply to, the same tip the `patches` workflow clones. Live runs 906eb2a with the earlier three-commit
-          # series until its next ac-update.sh rebase (#611).
+          # apply to; the `patches` workflow uses upstream's newest tip.
           OLLAMA_SHA: c60bdf99f60278664e2c2bf7f0ea86a0d44b1fd4
           # 92b250f: the upstream master tip (jrad7/mod-dungeon-clear, 2026-12-02, its SpellHistory shim) that the
           # patches in patches/mod-dungeon-clear apply to.
