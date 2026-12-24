@@ -1728,7 +1728,8 @@ done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull 
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
 A bar that passes on zero hits or heals (Geyser, Dark Fissure, Absorb Magic) needs the cast to have begun: a clean
 kill with none begun is no success and no miss. C5 likewise needs a run that reached Ghur'sha and a member charmed as he
-ended.
+ended. The 20 s bar needs an Enslave the observer timed in at least one run, and names each run whose lines tell of one
+it never timed: no data, never a pass.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the

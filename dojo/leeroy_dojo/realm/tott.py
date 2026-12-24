@@ -453,6 +453,20 @@ def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread
     return (True if good >= need and not unread else None), detail
 
 
+def _enslaves_timed(runs: list[_Parsed], unread: int):
+    """No Enslave longer than its 20 s, in every run. With none timed in any run nothing could have been, and a run
+    whose lines tell of one the observer never timed has no reading: no data, never a pass (PM 2026-12-24, rule A)."""
+    verdict, detail = g.every(runs, _enslave_over, "every Enslave over in 20 s", unread)
+    if not runs:
+        return verdict, detail
+    timed = sum(1 for p in runs if _m(p, "enslave_ms_max"))
+    lost = [f"run {p.number}" for p in runs if p.enslaves and not _m(p, "enslave_ms_max")]
+    detail += f", timed in {timed} of {len(runs)} runs"
+    if lost:
+        detail += ", not timed in " + ", ".join(lost)
+    return (None if verdict and (lost or not timed) else verdict), detail
+
+
 def _enslaves(runs: list[_Parsed], unread: int):
     """Every counted Enslave broken by damage, in every run, killed or not (registered 2026-12-24). One that nobody
     could have been asked to break is listed and not counted, and a kill without a counted one has no reading. A run
@@ -509,7 +523,7 @@ def _mechanics(runs: list[_Parsed], unread: int):
                 f"Erunak let go at {lo}-{hi}%, then friendly", unread),
         _begun(runs, "ghursha", "absorb_casts", lambda p: _m(p, "absorb_heal_pct") < 5, "Absorb Magic healed under 5%",
                unread),
-        g.every(runs, _enslave_over, "every Enslave over in 20 s", unread),
+        _enslaves_timed(runs, unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
         g.every(_killed(runs, "ozumat"),
