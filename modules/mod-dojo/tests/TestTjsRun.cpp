@@ -707,6 +707,54 @@ DOJO_TEST(TjsRunCountsEveryMariPullStuckInHerBubble)
     CHECK_EQ(MechOf(open).at("bubble_stuck_pulls"), std::string("0"));
 }
 
+// A burst whose end never comes reads from when it was due: 4 s after its last start, at most 9 s after its first (one
+// cut and the recast 1 s later). So the bubble's 2 s bar fails it, and a loop of cuts can't stay under it.
+DOJO_TEST(TjsRunReadsABurstThatNeverEndsFromWhenItWasDue)
+{
+    struct Case
+    {
+        std::vector<uint64_t> starts;
+        uint64_t closed;
+        std::string gone;
+        std::string stuck;
+    };
+    for (Case const& c : { Case{ { 15000 }, 40000, "21000", "1" },               // cut, and never cast again
+                           Case{ { 15000 }, 21001, "2001", "1" },
+                           Case{ { 15000 }, 21000, "2000", "0" },                // at the bar
+                           Case{ { 15000 }, 18000, "0", "0" },                   // the pull closed during the cast
+                           Case{ { 15000, 19500 }, 24000, "500", "0" },          // cut once, its recast due at 23500
+                           Case{ { 15000, 19900, 24800, 29700 }, 30000, "6000", "1" } })  // cut over and over
+    {
+        Run run = Opened();
+        Engage(run, Boss::Mari, 1000);
+        FourWaters(run, 110, 7000);
+        for (uint64_t start : c.starts)
+            run.Prepared(Id::Mari, Id::BubbleBurst, start);
+        Wipe(run, Boss::Mari, c.closed);
+        std::map<std::string, std::string> const mech = MechOf(run);
+        std::string const at = std::to_string(c.starts.size()) + " starts, closed at " + std::to_string(c.closed);
+        CHECK_MSG(mech.at("burst") == "1", at);
+        CHECK_MSG(mech.at("water4_to_burst_ms") == "5000", at);  // the first start's
+        CHECK_MSG(mech.at("burst_end_to_bubble_gone_ms") == c.gone, at + ": " + mech.at("burst_end_to_bubble_gone_ms"));
+        CHECK_MSG(mech.at("bubble_gone_seen") == "0", at);
+        CHECK_MSG(mech.at("bubble_stuck_pulls") == c.stuck, at);
+    }
+
+    Run again = Opened();  // cut once, and the recast ends: a good burst
+    Engage(again, Boss::Mari, 1000);
+    FourWaters(again, 110, 7000);
+    again.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    again.Prepared(Id::Mari, Id::BubbleBurst, 19500);
+    again.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 23500);
+    again.Cast(Id::Mari, Id::BubbleBurst, 23500);
+    Kill(again, Boss::Mari, 60000);
+    std::map<std::string, std::string> const a = MechOf(again);
+    CHECK_EQ(a.at("water4_to_burst_ms"), std::string("5000"));
+    CHECK_EQ(a.at("burst_end_to_bubble_gone_ms"), std::string("0"));
+    CHECK_EQ(a.at("bubble_gone_seen"), std::string("1"));
+    CHECK_EQ(a.at("bubble_stuck_pulls"), std::string("0"));
+}
+
 DOJO_TEST(TjsRunCountsLorewalkersSunsTrialAndShas)
 {
     Run run = Opened();

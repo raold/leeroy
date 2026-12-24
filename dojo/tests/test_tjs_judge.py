@@ -481,7 +481,7 @@ def enc(boss, event, ms=0, alive=5, deaths=0, reason=None):
 
 
 def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(),
-              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=(), forced=None, rearms=0):
+              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=(), forced=None, rearms=0, bursts=0):
     """forced: the open line's force (A21, Q2), the told variant unless given; False leaves the open line out."""
     kill = {**KILL_MS, **(kill_ms or {})}
     fields = mech_of(variant, mech) if mech is not False else None
@@ -511,6 +511,7 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
             out.append(enc(boss, "beaten", kill[boss] - 4000))
             if boss == "mari":
                 out += [enc("mari", "hydro_rearm", 20000 + 1000 * n) for n in range(rearms)]
+                out += [enc("mari", "burst_rearm", 60000 + 5000 * n) for n in range(bursts)]
             if boss == "liu":
                 out += [enc("liu", "breath_retry", kill[boss] - 1000, reason=r) for r in liu_notes]
             out.append(enc(boss, "done", kill[boss], 5 - d, d))
@@ -932,6 +933,14 @@ class MechanicsTest(unittest.TestCase):
         """A21 Q5: the re-arms reported are the hydro_rearm lines in each Mari kill pull; the mech line has none."""
         detail = g7({0: {"rearms": 2}, 1: {"rearms": 1}, 2: {"mech": {"hydro_rearms": 9}}}).detail
         self.assertIn("(re-arms 3, pairs 40)", detail)
+
+    def test_a_burst_cast_again_is_reported(self):
+        """#785: the script writes burst_rearm each time Bubble Burst was lost and will be cast again; it moves no
+        verdict."""
+        gate = g7({0: {"bursts": 2}, 1: {"bursts": 1}})
+        self.assertEqual(gate.verdict, "pass")
+        self.assertIn("(cast again after a loss: 3)", gate.detail)
+        self.assertIn("(cast again after a loss: 0)", g7().detail)
 
     def test_a_known_fail_beats_an_unread_run(self):
         gate = g7({0: {"encounter": False}, 1: {"mech": {"bubble_dmg": 2}}})

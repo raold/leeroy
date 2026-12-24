@@ -591,7 +591,9 @@ LEEROY_TEST(TjsScripts_ALostBubbleBurstComesAgain)
     CHECK(Before(failed, "BossAI::OnSpellFailed(spellInfo);", "if (spellInfo->Id == SPELL_BUBBLE_BURST)"));
     CHECK(Has(Block(failed, "if (spellInfo->Id == SPELL_BUBBLE_BURST)"), "RearmBurst();"));
 
-    CHECK(Before(Block(mari, "void RearmBurst()"), "if (BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))",
+    std::string const again =
+        Block(Block(mari, "void RearmBurst()"), "if (BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))");
+    CHECK(Before(again, "Note(instance, DATA_WISE_MARI, \"burst_rearm\");",
         "cosmeticEvents.RescheduleEvent(EVENT_BUBBLE_BURST, 1s);"));
 }
 
