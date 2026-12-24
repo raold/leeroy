@@ -350,6 +350,69 @@ LEEROY_TEST(TjsScripts_LiuAtTheSeventeenthKill)
     CHECK(!Has(instance, "185.070f"));
 }
 
+// S1 failed twice on this: Liu and Yu'lon may attack the Serpent Warriors, who refuse them, and the core never evades a
+// creature that someone has on its threat list, so they held each other and Liu's wipe never ended. A warrior's
+// leaving now ends its fights on both sides (CombatStop ends each combat reference, which clears both threat lists)
+// and lets no creature start another: immune first, since the end of a fight wakes the other side's AI.
+LEEROY_TEST(TjsScripts_AWarriorsLeavingEndsItsFights)
+{
+    std::string const warrior = Block(Code(ReadTjs("Trash.cpp")), "struct npc_lie_flameheart_trash_base_ai");
+    std::string const evade = Block(warrior, "void EnterEvadeMode(EvadeReason /*why*/) override");
+    CHECK(Before(From(evade, "if (!WarriorLeaves(me->IsAlive(), leaving))"), "return;", "leaving = true;"));
+    CHECK(Before(evade, "leaving = true;", "me->SetImmuneToNPC(true);"));
+    CHECK(Before(evade, "me->SetImmuneToNPC(true);", "me->CombatStop(true);"));
+    CHECK(Before(evade, "me->CombatStop(true);", "init.MovebyPath(path);"));
+}
+
+// The warriors go in the call that summons Liu, before her, so she never has a tick with one in reach.
+LEEROY_TEST(TjsScripts_TheWarriorsLeaveBeforeLiuComes)
+{
+    CHECK_EQ(NameOf(ReadTjs("TempleOfTheJadeSerpent.h"), 62171), "NPC_SERPENT_WARRIOR");
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    std::string const warrior =
+        Branch(Block(instance, "void OnCreatureCreate(Creature* creature) override"), "case NPC_SERPENT_WARRIOR:");
+    CHECK(Has(warrior, "warriors.push_back(creature->GetGUID());"));
+    CHECK(Before(Block(instance, "void SummonLiu()"), "SendWarriorsOff();",
+        "instance->SummonCreature(NPC_LIU_FLAMEHEART, LiuSpawnPosition)"));
+    std::string const send = Block(instance, "void SendWarriorsOff()");
+    CHECK(Before(send, "for (ObjectGuid const& guid : warriors)", "instance->GetCreature(guid)"));
+    CHECK(Before(send, "IsAIEnabled", "AI()->EnterEvadeMode();"));
+}
+
+// After a restart, or its 2 h respawn, a warrior is a new creature while Liu may be there: out of her reach from its
+// creation, and off at the next update.
+LEEROY_TEST(TjsScripts_AWarriorBackAfterLiuLeavesToo)
+{
+    std::string const create =
+        Block(Code(ReadTjs("Instance.cpp")), "void OnCreatureCreate(Creature* creature) override");
+    std::string const warrior = Branch(create, "case NPC_SERPENT_WARRIOR:");
+    CHECK(Before(warrior, "if (SavedLiuSummoned(*this))", "creature->SetImmuneToNPC(true);"));
+    CHECK(Before(warrior, "creature->SetImmuneToNPC(true);", "scheduler.Schedule("));
+    CHECK(Has(From(warrior, "scheduler.Schedule("), "SendWarriorsOff();"));
+}
+
+// Each boss's fight logs who it started with, from the shared base: Liu's and Yu'lon's own scripts stay as they are.
+LEEROY_TEST(TjsScripts_AFightLogsWhoStartedIt)
+{
+    std::string const base = Block(Code(ReadTjs("Boss.h")), "struct JadeBossAI : public BossAI");
+    CHECK(Before(Block(base, "void JustEngagedWith(Unit* who) override"), "BossAI::JustEngagedWith(who);",
+        "->Engaged("));
+    std::string const engaged =
+        Block(Code(ReadTjs("Instance.cpp")), "void Engaged(uint32 boss, Unit const* who) override");
+    CHECK(Has(engaged, "TjsPolicy::EngagedLine(BossNames[boss], who->IsPlayer(),"));
+    CHECK(Has(engaged, "GetCharmerOrOwnerPlayerOrPlayerItself()"));
+    CHECK(Has(engaged, "who->GetEntry()"));
+}
+
+// The trial's foes take up Intensity through the policy, whose cast no Agony refuses (UnitAI::DoCast). Peril fights
+// Osong from the start, so he is often casting as the party's first hit on Strife reaches him.
+LEEROY_TEST(TjsScripts_TheTrialsFoesTakeUpIntensityThroughThePolicy)
+{
+    std::string const foe = Block(Code(ReadTjs("Lorewalker.cpp")), "struct npc_strife_peril : public ScriptedAI");
+    CHECK(Has(Block(foe, "void TakeUpIntensity()"),
+        "TjsPolicy::TakeUpIntensity(*this, SPELL_INTENSITY, fighting, me->HasAura(SPELL_INTENSITY));"));
+}
+
 // Liu is a summon: an evade that despawned her would leave nothing to fight (S1), so neither she nor the shared base
 // despawns on evade.
 LEEROY_TEST(TjsScripts_LiuNeverDespawnsOnEvade)

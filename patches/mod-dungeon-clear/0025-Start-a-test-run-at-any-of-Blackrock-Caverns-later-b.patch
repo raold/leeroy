@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:25:35 -0500
+Subject: [PATCH] Start a test run at any of Blackrock Caverns' later bosses
+
+No party has got past the second boss in the dojo, so a full run says nothing about the last three. Four scenario rows of
+"brc" now start a party on the way to Corla, Karsh, Beauty or Obsidius and skip every other boss.
+---
+ src/TestRun/DcTestDungeonRegistry.cpp | 18 ++++++++++++++++
+ t/TestTestDungeonRegistry.cpp         | 30 +++++++++++++++++++++++++++
+ 2 files changed, 48 insertions(+)
+
+diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
+index 7611a70..fe56068 100644
+--- a/src/TestRun/DcTestDungeonRegistry.cpp
++++ b/src/TestRun/DcTestDungeonRegistry.cpp
+@@ -204,6 +204,24 @@ namespace DcTestDungeonRegistry
+               "kara", { BossRosterRegistry::ObjectiveEntry(DcKarazhan::OBJ_CHESS) },
+               InstanceDataEquals(DcKarazhan::DATA_CHESS_EVENT, DcKarazhan::CHESS_EVENT_DONE),
+               60, 1800, 300 },
++
++            // Blackrock Caverns: a start on the way to each boss after Rom'ogg.
++            // The earlier bosses are skipped, and the boss's death is the
++            // success. Each point stands on dc's own route, before the boss's
++            // first trash pack; Karsh's is above the landing DcSteepPassRegistry
++            // opens, so his party still has to walk it. No spawn point is within
++            // 35 yd of the first three; at Obsidius no place is that clear and
++            // this is the clearest, 30 yd. Patrols come closer (within 10 yd at
++            // Corla's, Karsh's and Beauty's), so a party can be met there before
++            // it moves.
++            { "brc-corla",       "Blackrock Caverns: Corla",      645,
++              463.26f, 943.31f, 191.97f, 6.067f, 82, "", 0, "brc", { 39679 }, {}, 0, 1800, 600 },
++            { "brc-karsh",       "Blackrock Caverns: Karsh",      645,
++              523.15f, 863.06f, 133.93f, 3.292f, 82, "", 0, "brc", { 39698 }, {}, 0, 1800, 600 },
++            { "brc-beauty",      "Blackrock Caverns: Beauty",     645,
++              232.34f, 763.53f, 96.55f, 4.251f, 82, "", 0, "brc", { 39700 }, {}, 0, 1800, 600 },
++            { "brc-obsidius",    "Blackrock Caverns: Obsidius",   645,
++              102.86f, 583.96f, 76.91f, 6.211f, 82, "", 0, "brc", { 39705 }, {}, 0, 1800, 600 },
+         };
+         return rows;
+     }
+diff --git a/t/TestTestDungeonRegistry.cpp b/t/TestTestDungeonRegistry.cpp
+index 8c9352a..97dea79 100644
+--- a/t/TestTestDungeonRegistry.cpp
++++ b/t/TestTestDungeonRegistry.cpp
+@@ -5,8 +5,10 @@
+ 
+ #include "gtest/gtest.h"
+ 
++#include <cmath>
+ #include <set>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "TestRun/DcTestDungeonRegistry.h"
+@@ -412,3 +414,31 @@ TEST(DcTestDungeonRegistryTest, ScenarioSidecarShape)
+     // what it was before scenarios existed.
+     EXPECT_EQ(ScenarioSidecarFields(ScenarioFixture()[0]), "");
+ }
++
++// Blackrock Caverns' later starts: one per boss after Rom'ogg, each from the way to that boss. The dojo's observer takes a
++// run for a staged one by its first member's place, so a start stands well clear of the entrance and of the other starts.
++TEST(DcTestDungeonRegistryTest, BlackrockCavernsHasAStartBeforeEachLaterBoss)
++{
++    Row const* const brc = Find("brc");
++    ASSERT_NE(brc, nullptr);
++    EXPECT_EQ(Find("645"), brc);
++    std::vector<std::pair<char const*, std::uint32_t>> const starts = {
++        { "brc-corla", 39679 }, { "brc-karsh", 39698 }, { "brc-beauty", 39700 }, { "brc-obsidius", 39705 } };
++    std::vector<Row const*> placed = { brc };
++    for (auto const& [token, boss] : starts)
++    {
++        Row const* const row = Find(token);
++        ASSERT_NE(row, nullptr) << token;
++        EXPECT_TRUE(IsScenario(*row)) << token;
++        EXPECT_STREQ(row->scenarioOf, "brc") << token;
++        EXPECT_EQ(row->mapId, 645u) << token;
++        EXPECT_EQ(row->recommendedLevel, brc->recommendedLevel) << token;
++        EXPECT_EQ(row->focusEntries, std::vector<std::uint32_t>{ boss }) << token;
++        EXPECT_FALSE(row->success.IsSet()) << token;  // the kill ends it
++        EXPECT_EQ(row->overallTimeoutS, 1800u) << token;
++        EXPECT_EQ(row->noProgressS, 600u) << token;
++        for (Row const* const other : placed)
++            EXPECT_GT(std::hypot(row->x - other->x, row->y - other->y), 50.0f) << token << " and " << other->token;
++        placed.push_back(row);
++    }
++}
