@@ -51,15 +51,18 @@ std::string EncounterLine(std::string_view boss, std::string_view event, std::ui
     return line;
 }
 
-// Red: answers wrong on purpose until the green.
-std::string EngagedLine(std::string_view, bool, bool, std::uint32_t)
+std::string EngagedLine(std::string_view boss, bool player, bool playersOwn, std::uint32_t entry)
 {
-    return "tjs_engaged";
+    std::string line = "tjs_engaged boss=";
+    line += boss;
+    line += player ? " by=player" : playersOwn ? " by=pet" : " by=creature";
+    line += " entry=" + std::to_string(entry);
+    return line;
 }
 
 bool WarriorLeaves(bool alive, bool leaving)
 {
-    return !alive || leaving;
+    return alive && !leaving;
 }
 
 bool LiuDue(std::uint32_t courtyardKills)
