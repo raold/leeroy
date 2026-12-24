@@ -1,0 +1,354 @@
+From 367f38670c5bccf4a68bf86dda10386692c429c8 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:35:37 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Hand Corla's beam posts over before they
+ turn
+
+The tests' stub. BRCBeamTurns.h, BeamLeavePlan, the multiplier "brc beam
+cast" and the spell listener exist and do nothing yet: a holder still
+keeps its post until 70 stacks, with nobody to relieve it.
+---
+ src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 115 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp |   5 ++
+ src/Ai/Dungeon/BRC/BRCMultipliers.h   |   8 ++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp     |  11 +++
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp    |   1 +
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp    |  80 ++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h      |  11 ++-
+ 7 files changed, 228 insertions(+), 3 deletions(-)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCBeamTurns.h
+
+diff --git a/src/Ai/Dungeon/BRC/BRCBeamTurns.h b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
+new file mode 100644
+index 00000000..63354ed9
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
+@@ -0,0 +1,115 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCBEAMTURNS_H
++#define PLAYERBOTS_BRCBEAMTURNS_H
++
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++#include "BRCRules.h"
++
++// Corla's beam posts, held in turns: the damage dealers hand them on, so nobody nears 100 stacks of Evolution and no
++// zealot is fed for long.
++namespace BrcRules
++{
++// A holder leaves its beam at these stacks even with no relief there. It gains a stack or three while it reacts and
++// walks out, so a damage dealer stays under 85 and the healer under 60.
++constexpr int BEAM_DEALER_LEAVES = 82;
++constexpr int BEAM_HEALER_LEAVES = 57;
++// The relief is called this many stacks sooner.
++constexpr int BEAM_RELIEF_LEAD = 22;
++// The relief's spot: this far in front of the zealot, nearer the beam's source than the post, so it takes the beam from
++// the holder as it arrives.
++constexpr float BEAM_RELIEF_DISTANCE = 5.0f;
++// In a beam: within this of its line and this near its zealot. The boss's own rule is 1.5 and 7 yd.
++constexpr float BEAM_ASIDE = 2.0f;
++constexpr float BEAM_REACH = 8.0f;
++// A relief this close to its spot has arrived.
++constexpr float BEAM_ARRIVED = 1.0f;
++
++// A living zealot's beam; `spot` is the fixed place it kneels on.
++struct BeamLine
++{
++    std::size_t spot;
++    Point source;
++    Point zealot;
++    int zealotStacks;
++};
++
++// A living bot that isn't a tank.
++struct BeamMember
++{
++    std::uint64_t guid;
++    bool ranged;
++    bool healer;
++    int stacks;
++    Point at;
++};
++
++enum class BeamDuty : std::uint8_t
++{
++    None,
++    Holder,
++    Relief
++};
++
++// What a bot does about the posts now: its duty, whether it takes turns at all, and where a holder or a relief stands.
++struct BeamOrder
++{
++    BeamDuty duty = BeamDuty::None;
++    bool rotates = false;
++    std::size_t spot = 0;
++    Point stand{ 0.0f, 0.0f };
++};
++
++inline bool InBeam(BeamLine const& /*beam*/, Point /*at*/) { return false; }
++
++// Whether a bot standing in a beam must get out of it.
++inline bool LeavesBeam(BeamOrder const& /*order*/, int /*stacks*/) { return false; }
++
++// One fight's posts: who holds each and who relieves it.
++class BeamTurns
++{
++public:
++    // The fight as it stands now. Reading one moment twice changes nothing.
++    void Update(std::vector<BeamLine> const& /*beams*/, std::vector<BeamMember> const& /*members*/) {}
++
++    BeamOrder Of(std::uint64_t /*guid*/) const { return { BeamDuty::Relief, true, 0, { 0.0f, 0.0f } }; }
++
++    // A bot can't act during a cast. Whether to cut this one's: it was just fed and must leave, or it is a damage
++    // dealer called as relief, once for each call. A healer finishes its heal when it is called.
++    bool TakeCut(std::uint64_t /*guid*/, bool /*fed*/) { return false; }
++
++    // A damage dealer called as relief starts no cast before it stands on its spot.
++    bool HoldsCasts(std::uint64_t /*guid*/) const { return false; }
++};
++
++// The dungeon's fights, one for each instance. A fight nobody has read for BEAM_FIGHT_OVER_MS is over: the next pull
++// starts from no holders.
++constexpr std::uint32_t BEAM_FIGHT_OVER_MS = 5000;
++
++class BeamFights
++{
++public:
++    BeamTurns& For(std::uint32_t /*instance*/, std::uint32_t /*nowMs*/) { return turns; }
++
++    // The fight going on there, or none.
++    BeamTurns const* Current(std::uint32_t /*instance*/, std::uint32_t /*nowMs*/) { return nullptr; }
++
++private:
++    BeamTurns turns;
++};
++
++inline BeamFights& CorlaFights()
++{
++    static BeamFights fights;
++    return fights;
++}
++}  // namespace BrcRules
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+index 2aea0fe7..a084077c 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+@@ -41,3 +41,8 @@ float BrcPositionMultiplier::GetValue(Action* action)
+         return 0.0f;
+     return 1.0f;
+ }
++
++float BrcBeamCastMultiplier::GetValue(Action* /*action*/)
++{
++    return 1.0f;
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.h b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+index b1edaa09..5dadac1c 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.h
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+@@ -34,4 +34,12 @@ public:
+     float GetValue(Action* action) override;
+ };
+ 
++// Patch 0105, Corla: a damage dealer called as relief starts no spell before it stands on its spot.
++class BrcBeamCastMultiplier : public Multiplier
++{
++public:
++    BrcBeamCastMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "brc beam cast") {}
++    float GetValue(Action* action) override;
++};
++
+ #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+index f91f07b6..b4dfac3d 100644
+--- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
++++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+@@ -75,9 +75,20 @@ public:
+     }
+ };
+ 
++// Patch 0105: one of Corla's beams feeds someone, who casts the stack on itself; the stack is on it by now. A bot decides
++// nothing during a cast, so this is where one that must move has its cast cut.
++class BrcEvolutionSpellListenerScript : public AllSpellScript
++{
++public:
++    BrcEvolutionSpellListenerScript() : AllSpellScript("BrcEvolutionSpellListenerScript", { ALLSPELLHOOK_ON_CAST }) {}
++
++    void OnSpellCast(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override {}
++};
++
+ void AddSC_BlackrockCavernsBotScripts()
+ {
+     new BrcChainsOfWoeSpellListenerScript();
+     new BrcSkullcrackerSpellListenerScript();
+     new BrcSkullcrackerRootListenerScript();
++    new BrcEvolutionSpellListenerScript();
+ }
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+index 77a75c76..f531ed9b 100644
+--- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+@@ -33,6 +33,7 @@ void CataDungeonBrcStrategy::InitMultipliers(std::vector<Multiplier*>& multiplie
+     multipliers.push_back(new BrcChainsOfWoeMultiplier(botAI));
+     multipliers.push_back(new BrcBurstMultiplier(botAI));
+     multipliers.push_back(new BrcPositionMultiplier(botAI));
++    multipliers.push_back(new BrcBeamCastMultiplier(botAI));
+ }
+ 
+ // Never a target: Obsidius' shadows (they absorb everything and turn on whoever hits them), Runty, and Beauty's other
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 3339068d..24ab4ccd 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -13,12 +13,14 @@
+ #include <vector>
+ 
+ #include "BRCRules.h"
++#include "BRCBeamTurns.h"
+ #include "Group.h"
+ #include "Map.h"
+ #include "PathGenerator.h"
+ #include "Playerbots.h"
+ #include "Spell.h"
+ #include "SpellInfo.h"
++#include "Timer.h"
+ 
+ namespace
+ {
+@@ -173,6 +175,45 @@ Position PostPosition(Beam const& beam)
+     return Position(post.x, post.y, beam.zealot->GetPositionZ());
+ }
+ 
++BrcRules::BeamLine LineOf(Beam const& beam)
++{
++    BrcRules::Point const zealot = PointOf(beam.zealot->GetPosition());
++    return { BrcRules::NearestSpot(zealot, ZEALOT_SPOTS), PointOf(beam.source), zealot,
++             StacksOf(beam.zealot, SPELL_EVOLUTION) };
++}
++
++// The bots of the group that can stand in for each other: a player is never given a post, nor is a tank or a member
++// Corla has turned.
++std::vector<BrcRules::BeamMember> PostMembers(Player* bot, Creature* corla)
++{
++    std::vector<BrcRules::BeamMember> members;
++    Group* group = bot->GetGroup();
++    if (!group)
++        return members;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (!member || !member->IsAlive() || member->GetMap() != bot->GetMap() || !GET_PLAYERBOT_AI(member))
++            continue;
++        if (PlayerbotAI::IsTank(member) || member->IsCharmed() || member->GetExactDist2d(corla) > BOSS_RANGE)
++            continue;
++        members.push_back({ member->GetGUID().GetRawValue(), PlayerbotAI::IsRanged(member), PlayerbotAI::IsHeal(member),
++                            StacksOf(member, SPELL_EVOLUTION), PointOf(member->GetPosition()) });
++    }
++    return members;
++}
++
++// Her posts, brought up to this moment.
++BrcRules::BeamTurns& PostsNow(Player* bot, Creature* corla, std::vector<Beam> const& beams)
++{
++    std::vector<BrcRules::BeamLine> lines;
++    for (Beam const& beam : beams)
++        lines.push_back(LineOf(beam));
++    BrcRules::BeamTurns& turns = BrcRules::CorlaFights().For(bot->GetInstanceId(), getMSTime());
++    turns.Update(lines, PostMembers(bot, corla));
++    return turns;
++}
++
+ // Out of the beam the bot stands in: the first free spot beside it, Stuck when none is, Stay when in no beam.
+ BrcRules::MovePlan BeamEscape(Player* bot, std::vector<Beam> const& beams, Position& to)
+ {
+@@ -188,6 +229,13 @@ BrcRules::MovePlan BeamEscape(Player* bot, std::vector<Beam> const& beams, Posit
+     return BrcRules::MovePlan::Stay;
+ }
+ 
++// The bot's plan for leaving the beams, the one a training observer hears.
++[[maybe_unused]] BrcRules::MovePlan BeamLeavePlan(Player* /*bot*/, std::vector<Beam> const& /*beams*/,
++                                                  BrcRules::BeamOrder const& /*order*/, Position& /*to*/)
++{
++    return BrcRules::MovePlan::Stuck;
++}
++
+ // Karsh, when the bot is the tank he fights.
+ Creature* KarshTankedBy(Player* bot)
+ {
+@@ -359,6 +407,38 @@ bool BrcWaitsOutEvolution(Player* bot)
+     return BrcRules::WaitOutEvolution(stacks, holdsPost, nearPost, stuck);
+ }
+ 
++void BrcCutBeamCasts(Unit* fed)
++{
++    Creature* corla = fed->GetMapId() == BRC_MAP_ID
++                          ? fed->FindNearestCreature(NPC_CORLA_HERALD_OF_TWILIGHT, BOSS_RANGE)
++                          : nullptr;
++    if (!corla || !corla->IsInCombat())
++        return;
++    BrcRules::BeamTurns* turns = nullptr;
++    Map::PlayerList const& players = fed->GetMap()->GetPlayers();
++    for (Map::PlayerList::const_iterator it = players.begin(); it != players.end(); ++it)
++    {
++        Player* bot = it->GetSource();
++        PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
++        if (!botAI || !bot->IsAlive() || !botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT))
++            continue;
++        if (!turns)
++            turns = &PostsNow(bot, corla, Beams(corla));
++        if (turns->TakeCut(bot->GetGUID().GetRawValue(), bot == fed))
++            botAI->RequestSpellInterrupt();
++    }
++}
++
++bool BrcHoldsBeamCasts(Player* bot)
++{
++    // The ledger first: it is one lookup, and says no for all but a relief on its way.
++    if (bot->GetMapId() != BRC_MAP_ID)
++        return false;
++    BrcRules::BeamTurns const* turns = BrcRules::CorlaFights().Current(bot->GetInstanceId(), getMSTime());
++    return turns && turns->HoldsCasts(bot->GetGUID().GetRawValue()) &&
++           BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT) != nullptr;
++}
++
+ bool BrcHoldsKarsh(Player* bot)
+ {
+     Creature* karsh = KarshTankedBy(bot);
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index dcf125a1..6dadb221 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -76,12 +76,17 @@ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
+ // already; NoPath: its search found no checked way out; Unsearched: it was never searched in this cast. In both of
+ // those the old step-out runs.
+ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to);
+-// Corla: where the bot must walk for her beams, if anywhere: to its post, back onto it, or out of a beam at 70 stacks.
++// Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
+ bool BrcBeamMove(Player* bot, Position& to);
+-// Corla: the bot holds a beam post now and must stay on it.
++// Corla: the bot holds or relieves a beam post, is near it, and must stay there.
+ bool BrcHoldsBeamPost(Player* bot);
+-// Corla: the bot stays out of the beams where it stands until its Evolution is gone, unless it is stuck in one.
++// Corla: the bot has done its turn and stays where it stepped until its Evolution is gone, unless it is stuck in a beam.
+ bool BrcWaitsOutEvolution(Player* bot);
++// Corla, patch 0105: a beam has just fed someone. Cuts the cast of a bot that must leave it, and once that of a damage
++// dealer called as relief: a bot can't walk before its cast ends.
++void BrcCutBeamCasts(Unit* fed);
++// Corla, patch 0105: a damage dealer called as relief walks to its spot before it casts again.
++bool BrcHoldsBeamCasts(Player* bot);
+ // Karsh: where his tank must take him, if anywhere: into the lava or out to 15 yd, the first free spot of each.
+ bool BrcKarshTankMove(Player* bot, Position& to);
+ // Karsh: the bot is the tank he fights, and has somewhere free to take him or is already where it should be.
+-- 
+2.56.0.windows.2
+
