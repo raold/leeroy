@@ -80,7 +80,8 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "flat")
         return FormatFlat(f.at("spell").get<uint32_t>(), f.at("amount").get<int32_t>());
     if (kind == "xp")
-        return FormatXpStim(f.at("level").get<uint32_t>(), f.at("gained").get<uint32_t>(),
+        return FormatXpStim(f.at("member").get<uint32_t>(), f.at("level").get<uint32_t>(),
+                            f.at("gained").get<uint32_t>(),
                             f.at("gained5").is_null() ? std::nullopt
                                                       : std::optional<uint32_t>(f.at("gained5").get<uint32_t>()),
                             f.at("needed").get<uint32_t>(), f.at("missed").get<uint32_t>(),
@@ -853,10 +854,10 @@ DOJO_TEST(TottRunWritesAnXpLineForEachPlayerWhoEnteredAtTheXpLevel)
     run.XpGained(B, 50, Mob2, all, 2000);
     std::vector<std::string> const lines = run.Close(5000);
     CHECK_EQ(lines.size(), std::size_t(3));
-    CHECK(lines.size() == 3 && lines[0] == "dojo_tott_stim name=xp level=81 gained=500 gained5=460 needed=1000 missed=0 "
-                                        "paying_kills=2");
-    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_stim name=xp level=81 gained=0 gained5=0 needed=1000 missed=0 "
-                                        "paying_kills=2");
+    CHECK(lines.size() == 3 && lines[0] == "dojo_tott_stim name=xp member=1 level=81 gained=500 gained5=460 needed=1000 "
+                                        "missed=0 paying_kills=2");
+    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_stim name=xp member=4 level=81 gained=0 gained5=0 needed=1000 "
+                                        "missed=0 paying_kills=2");
 }
 
 // The core pays the living more while a member is dead. gained5 is each payment as if five were alive, by the rate the
@@ -914,13 +915,13 @@ DOJO_TEST(TottRunCountsThePaidKillsAPlayerMissed)
     CHECK_EQ(lines.size(), std::size_t(5));
     if (lines.size() != 5)
         return;
-    CHECK_EQ(lines[0], std::string("dojo_tott_stim name=xp level=81 gained=50 gained5=na needed=1000 missed=0 "
+    CHECK_EQ(lines[0], std::string("dojo_tott_stim name=xp member=1 level=81 gained=50 gained5=na needed=1000 missed=0 "
                                    "paying_kills=5"));
-    CHECK_EQ(lines[1], std::string("dojo_tott_stim name=xp level=81 gained=10 gained5=na needed=1000 missed=2 "
+    CHECK_EQ(lines[1], std::string("dojo_tott_stim name=xp member=2 level=81 gained=10 gained5=na needed=1000 missed=2 "
                                    "paying_kills=5"));
-    CHECK_EQ(lines[2], std::string("dojo_tott_stim name=xp level=81 gained=20 gained5=na needed=1000 missed=1 "
+    CHECK_EQ(lines[2], std::string("dojo_tott_stim name=xp member=3 level=81 gained=20 gained5=na needed=1000 missed=1 "
                                    "paying_kills=5"));
-    CHECK_EQ(lines[3], std::string("dojo_tott_stim name=xp level=81 gained=0 gained5=0 needed=1000 missed=4 "
+    CHECK_EQ(lines[3], std::string("dojo_tott_stim name=xp member=4 level=81 gained=0 gained5=0 needed=1000 missed=4 "
                                    "paying_kills=5"));
 }
 

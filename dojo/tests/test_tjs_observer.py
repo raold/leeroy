@@ -24,7 +24,7 @@ KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerR
 # Blackrock Caverns' and Throne of the Tides' golden lines, as they stand before the observer: B changes neither (Q1).
 GOLDEN_SHA256 = {
     "brc_lines.jsonl": "addba4f97b8f71c46211615cad3c3b37f70152550e253edc9403bca358207a0f",
-    "tott_lines.jsonl": "c20791bea050667455264cbfedee27e95e8cd806487614ccf18448179ae111d0",
+    "tott_lines.jsonl": "753b27326ac284024feab5a7c3bc5fbc4312b40a8092dd0320690ba237cd34f7",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",

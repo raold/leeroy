@@ -40,8 +40,8 @@ REGISTERED = {
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
     "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
     "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "490d478234cc312957178647e7090eb8f9680e076cb4aabb42f52d7423c168b9",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "b79791ceca6c54ceefdea9974aaa418f0b93b64b026e53eccab74bafab78c828",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "02f108661b4fcd525176b71cf50449a17b391d1361f1d99a3b5b79018faf3e07",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "1e0cc41b5aa0ae37ee1ae4e9bd1166b7876339dad5f396b72590cad42ec263d2",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104
