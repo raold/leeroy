@@ -85,7 +85,9 @@ class FakeDc:
     before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed.
     `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop.
     A record's party is the seed's in `comps`, else seed 1's of A24. A seed in `lose` ends with two bosses dead, one in
-    `unread` with a record that names no kill count.
+    `unread` with a record that names no kill count. A seed's plans in `setup` launch a run whose setup fails: the
+    record says `setup_failed` and holds the party listed for it, as far as it got; no instance is made, so the force
+    stays pending. `setup_kills` takes the world down with that record.
     `.dojo tjs force suns|trial|clear` answers as the TJS observer does (#719): a force still pending refuses the
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
@@ -100,6 +102,7 @@ class FakeDc:
         self.drain = 0
         self.late, self.slow_stop = {}, set()
         self.comps, self.lose, self.unread = {}, set(), set()
+        self.setup, self.setup_kills = {}, False
         self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
@@ -186,7 +189,10 @@ class FakeDc:
                 self.finish(plan)
 
     def launch(self, plan):
-        """The run's instance is made: it takes the pending force, once."""
+        """The run's instance is made: it takes the pending force, once. A run whose setup fails makes none."""
+        if parties := self.setup.get(self.plans[plan]["seed"]):
+            self.plans[plan]["setup"] = parties.pop(0)
+            return
         self.plans[plan]["forced"], self.force = self.force, None
 
     def finish(self, plan, stopped=False):
@@ -195,14 +201,21 @@ class FakeDc:
             return
         p["done"] = True
         i = p["instance"]
-        self.test.log("Server.log", f"dojo_brc_pool instance={i} pool=900", f"brc_encounter seed={p['seed']}",
-                      f"dojo_brc_mech instance={i}")
         killed = None if p["seed"] in self.unread else 0 if stopped else 2 if p["seed"] in self.lose else 5
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
                       compSeed=self.wrong.get(p["seed"], p["seed"]), bossesKilled=killed, durationS=60,
-                      deaths=[], comp=self.comps.get(p["seed"], A24_PARTIES[1]))
+                      deaths=[], comp=self.comps.get(p["seed"], A24_PARTIES[1]),
+                      result="aborted" if stopped else "success" if killed == 5 else "wipe")
+        if "setup" in p:
+            record.update(instanceId=0, bossesKilled=0, comp=p["setup"], result="setup_failed")
+        else:
+            self.test.log("Server.log", f"dojo_brc_pool instance={i} pool=900", f"brc_encounter seed={p['seed']}",
+                          f"dojo_brc_mech instance={i}")
         with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
+        if "setup" in p and self.setup_kills:
+            self.test.running, p["ended"] = False, True
+            return
         if self.drain and not stopped:
             p["drain"] = self.drain
         else:
@@ -1682,6 +1695,103 @@ class SetsTest(unittest.TestCase):
         self.assertLess(self.clock.now - 1000.0, sets.HARD_CAP_S)
         self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
         self.assertEqual((report["faults"], report["manual"]), (1, 0))
+
+    # Review M2 (PM, 2026-12-24): a launched run whose setup failed is a setup fault too
+
+    def test_a_run_whose_setup_failed_is_a_setup_fault_whatever_party_its_record_holds(self):
+        """dungeon-clear logs the launch before its bots log in and fills `comp` one member at a time: a login that
+        times out leaves none of it, or a part. Never a party mismatch and never a lost run, in a suns seed as in a
+        trial seed; the pending force is cleared and the seed runs again."""
+        for seed, word in ((3, "suns"), (24, "trial")):
+            whole = A24_PARTIES[seed]
+            for party in ([], whole[:1], whole[:2], whole):
+                with self.subTest(seed=seed, members=len(party)):
+                    self.setUp()
+                    self.tjs()
+                    self.dc.setup = {seed: [party]}
+                    report = self.run_sets()
+                    self.assertNotIn("error", report)
+                    self.assertTrue(report["ok"], report)
+                    at = TJS_SEEDS.index(seed)
+                    self.assertEqual(self.seeds_started(),
+                                     [*TJS_SEEDS[:at + 1], *TJS_SEEDS[at:], 11, 12, 13, 14, 15])
+                    self.assertEqual([r.record["compSeed"] for r in self.judged[0]["a"]], list(TJS_SEEDS))
+                    self.assertEqual({r.record["result"] for r in self.judged[0]["a"]}, {"success"})
+                    self.assertEqual((report["faults"], report["crashed"], report["manual"]), (1, 0, 0))
+                    [fault] = self.state_of(report)["faults"]
+                    self.assertEqual((fault["set"], fault["seed"], fault["variant"], fault["force"]),
+                                     ("A", seed, word, "cleared"))
+                    self.assertIn("setup_failed", fault["why"])
+                    self.assertNotIn("pending", fault)
+
+    def test_brc_s_failed_setups_are_faults_too_and_two_in_a_row_stop_the_sets(self):
+        self.dc.setup = {2: [[]], 11: [[], A24_PARTIES[1][:3]]}
+        report = self.run_sets()
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 11])
+        self.assertIn("setup_failed", report.get("error", ""))
+        self.assertIn("2 plans in a row", report["error"])
+        state = self.state_of(report)
+        self.assertEqual([r["seed"] for r in state["runs"]], [1, 2, 3])
+        self.assertEqual([f["seed"] for f in state["faults"]], [2, 11, 11])
+        self.assertEqual((report["left"], self.judged), ({"B": 2, "S5": 1}, []))
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started()[6:], [11, 12, 16])
+
+    def test_a_plan_that_never_launched_and_a_failed_setup_count_in_the_same_row(self):
+        self.dc.refuse, self.dc.setup = {2: 1}, {2: [[]]}
+        report = self.run_sets()
+        self.assertEqual(self.seeds_started(), [1, 2, 2])
+        self.assertIn("2 plans in a row", report["error"])
+
+    def test_proof_never_counts_a_failed_setup_as_lost(self):
+        self.gated("tjs")
+        self.dc.setup, self.dc.lose = {2: [[]], 24: [A24_PARTIES[24][:2]], 11: [[]]}, {3}
+        report = self.run_sets(mode="proof")
+        self.assertTrue(report["ok"], report)
+        self.assertNotIn("stopped_early", report)
+        self.assertEqual((len(self.starts()), report["faults"]), (18, 3))
+
+    def test_a_failed_setup_read_only_when_the_sets_settle_is_a_fault_and_its_seed_runs_again(self):
+        self.dc.setup = {2: [A24_PARTIES[1][:2]]}
+        out = self.run_killed(lambda: self.dc.plans.get("tp-2", {}).get("polls", 0) >= 1)
+        self.dc.finish("tp-2")
+        report = self.run_sets(resume=out)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+        self.assertTrue(report["ok"], report)
+        [fault] = self.state_of(report)["faults"]
+        self.assertEqual((fault["seed"], "setup_failed" in fault["why"]), (2, True))
+
+    def test_a_world_that_goes_down_with_a_failed_setup_boots_again_at_the_same_seed(self):
+        self.tjs()
+        self.dc.setup, self.dc.setup_kills = {2: [[]]}, True
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started()[:4], [1, 2, 2, 3])
+        self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+        self.assertEqual([(f["seed"], f["force"]) for f in self.state_of(report)["faults"]], [(2, "world down")])
+
+    def test_only_a_failed_setup_is_a_setup_fault(self):
+        """The other way round a lost run would run again until it clears: a wipe and a run stopped at the cap stay the
+        sample's, whatever party their records hold, and a party that breaks the rule still stops the sets, with its
+        result. So does a failed setup of another seed."""
+        self.dc.lose, self.dc.hang, self.dc.comps = {1}, {2}, {1: [], 2: [], 3: []}
+        report = self.run_sets()
+        self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+        self.assertEqual([r.record["result"] for r in self.judged[0]["a"]], ["wipe", "aborted", "success"])
+        self.assertEqual((report["faults"], report["manual"]), (0, 1))
+        self.setUp()
+        self.tjs()
+        self.dc.lose, self.dc.comps = {2}, {2: A24_PARTIES[2][:2]}
+        report = self.run_sets()
+        self.assertEqual(self.seeds_started(), [1, 2])
+        self.assertIn("is not the seed's run", report["error"])
+        self.assertIn("result wipe", report["error"])
+        self.setUp()
+        self.dc.setup, self.dc.wrong = {2: [[]]}, {2: 9}
+        report = self.run_sets()
+        self.assertEqual(self.seeds_started(), [1, 2])
+        self.assertIn("compSeed 9", report["error"])
 
     def test_no_plan_starts_while_the_last_one_has_not_ended(self):
         self.dc.drain = 3
