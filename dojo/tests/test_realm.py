@@ -471,7 +471,6 @@ class LogProvisionTest(unittest.TestCase):
         finally:
             synthetic.close()
 
-
     def test_the_pulltrace_overlay_adds_the_pull_logger_and_routes_nothing_else_to_trace(self):
         """B's gate (PM 2026-12-24, Q-A): under dungeon-gate-pulltrace the core template lacks the .pull logger, which
         provision adds as a reviewed slot; DungeonClear's appender takes TRACE in both files that set it; and only
@@ -523,6 +522,7 @@ class LogProvisionTest(unittest.TestCase):
             self.assertEqual(routed, {"playerbots.dungeonclear": {"4"}, "playerbots.dungeonclear.pull": {"6"}})
         finally:
             synthetic.close()
+
 
 class OverlayProvisionTest(unittest.TestCase):
     def test_provision_writes_the_layout_s_overlay_and_refuses_an_unknown_one(self):

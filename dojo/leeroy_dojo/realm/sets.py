@@ -564,7 +564,7 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     if ids.fingerprints(paths + layers) != state["sql"]:
         raise LayoutError("the --sql-out files changed since the run; G1 would judge other rows")
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
-                  sql=state["sql"], left=_left(table, state), paused=None)
+                  sql=state["sql"], overlay=state.get("overlay", table.overlay), left=_left(table, state), paused=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     if report["left"]:
@@ -615,6 +615,12 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         if state.get("cap") != cap:
             raise LayoutError(f"the realm's MaxPlayerLevel is {cap}, the run began at {state.get('cap')}; "
                               "start a new one")
+        # A state from before #752 names no overlay: its table's pin was then the only one the sets accepted.
+        began = state.get("overlay", table.overlay)
+        if began != layout.rules_overlay:
+            raise LayoutError(f"the run began under the {began} overlay and the layout names {layout.rules_overlay}; "
+                              f"provision {began} to resume it, or start a new one")
+        state["overlay"] = began
         state.setdefault("faults", [])
         state.setdefault("inflight", None)
         _recover_logs(layout, out, state)
@@ -624,13 +630,13 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{table.key}-sets-"
                                              + uuid.uuid4().hex[:8])
         out.mkdir(parents=True, exist_ok=False)
-        state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap, sessions=[], runs=[],
-                     faults=[], inflight=None)
+        state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap,
+                     overlay=layout.rules_overlay, sessions=[], runs=[], faults=[], inflight=None)
         if partial is not None:
             state["partial"] = partial
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
-                  preflight=preflight, overlay=getattr(layout, "rules_overlay", None), paused=None)
+                  preflight=preflight, overlay=state["overlay"], paused=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     done = {(r["set"], r["seed"]) for r in state["runs"]}
