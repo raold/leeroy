@@ -1,6 +1,6 @@
-From 5f42c5eac5c734ea3f0f9afa2269e21f8f249b00 Mon Sep 17 00:00:00 2001
+From e3c2c1e19886090ba156b2636e3cf063abd22d82 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 00:02:30 -0500
+Date: Thu, 24 Dec 2026 00:02:31 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
  safely
 
@@ -64,9 +64,9 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  conf/mod_dungeon_clear.conf.dist              |   44 +-
  mod-dungeon-clear.cmake                       |    1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |   90 +-
- .../DungeonClear/Action/DcRezGuardActions.cpp |  129 +-
+ .../DungeonClear/Action/DcRezGuardActions.cpp |  165 +-
  .../DungeonClear/Action/DcRezGuardActions.h   |   61 +-
- src/Ai/Dungeon/DungeonClear/DcRunState.h      |   21 +
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   23 +
  src/Ai/Dungeon/DungeonClear/DcValueKeys.h     |    1 +
  .../DungeonClear/DungeonClearActionContext.h  |    9 +-
  .../Multiplier/DungeonClearMultiplier.cpp     |   14 +
@@ -77,7 +77,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  .../DungeonClear/Util/DcAggroDiscs.cpp        |  291 ++-
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  106 +-
  .../Dungeon/DungeonClear/Util/DcRezDecision.h |    7 +-
- src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  |  889 ++++++++
+ src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  |  896 ++++++++
  .../DungeonClear/Util/DcRezRecovery.cpp       |   69 +-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |   12 +
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |    2 +
@@ -86,7 +86,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  t/TestAggroDisc.cpp                           |  410 +++-
  t/TestPostCombatRez.cpp                       |   29 +
  t/TestRezPlan.cpp                             | 1832 +++++++++++++++++
- 25 files changed, 4194 insertions(+), 88 deletions(-)
+ 25 files changed, 4239 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -270,17 +270,24 @@ index 0432044..f1cd456 100644
      {
          DC_PULL_TRACE("[DC:{}] rez party: approaching {}'s body ({:.1f}yd)",
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-index 7e6f169..e9d9bd9 100644
+index 7e6f169..b2c320b 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-@@ -16,4 +16,6 @@
+@@ -9,4 +9,5 @@
+ #include "Log.h"
+ #include "Map.h"
++#include "MoveSpline.h"
+ #include "Player.h"
+ #include "PlayerbotAI.h"
+@@ -16,4 +17,7 @@
  #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezPlan.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
-@@ -55,9 +57,16 @@ namespace
+@@ -55,9 +59,16 @@ namespace
          DcAggroDisc::SelfResReading r;
          DcAggroDisc::SelfResInputs in;
 -        in.enabled = DcSettings::GetBool(bot, "SelfResHold");
@@ -299,13 +306,13 @@ index 7e6f169..e9d9bd9 100644
 +        if (in.inDcRun || in.latched)
          {
              DcAggroDiscs::Scan const scan = DcAggroDiscs::ScanAround(bot, bot, DC_SELF_RES_HOSTILE_YD);
-@@ -68,4 +77,5 @@ namespace
+@@ -68,4 +79,5 @@ namespace
              in.corpseInDisc = DcAggroDisc::Inside(at, scan.discs);
              r.discs = static_cast<std::uint32_t>(scan.discs.size());
 +            r.respawn = scan.respawn;
              r.margin = DcAggroDisc::NearestMargin(at, scan.discs);
              r.around = scan.around;
-@@ -73,4 +83,7 @@ namespace
+@@ -73,4 +85,7 @@ namespace
          }
          r.hold = DcAggroDisc::DecideSelfResHold(in);
 +        // Held in an active run: the hold keeps deciding as in a run on this corpse after the run ends (I-1).
@@ -313,7 +320,7 @@ index 7e6f169..e9d9bd9 100644
 +            run.selfResLatch = DcAggroDisc::SelfResLatch{true, bot->GetMapId(), bot->GetInstanceId(), at};
          run.selfResCache.stamped = true;
          run.selfResCache.ms = now;
-@@ -80,10 +93,29 @@ namespace
+@@ -80,10 +95,42 @@ namespace
      }
  
 -    // "discs=2 margin=-4.1 evading=0 inCombat=1 engaged=0": counts and yards only.
@@ -344,16 +351,29 @@ index 7e6f169..e9d9bd9 100644
 +    {
 +        Player* body = target ? target->ToPlayer() : nullptr;
 +        return body && body->isDead() && body->GetMapId() == bot->GetMapId() ? body : nullptr;
++    }
++
++    // The walk the reach launched last, while it is still the bot's spline (Codex P2 on #746 r2).
++    bool ReachWalkUnderWay(Player* bot, PlayerbotAI* botAI)
++    {
++        return bot->movespline &&
++               DcRezPlan::OwnWalk(bot->isMoving(), bot->movespline->Finalized(), bot->movespline->GetId(),
++                                  DcRun::Of(botAI).reachSplineId);
++    }
++
++    void NoteReachWalk(Player* bot, PlayerbotAI* botAI)
++    {
++        DcRun::Of(botAI).reachSplineId = (bot->isMoving() && bot->movespline) ? bot->movespline->GetId() : 0;
      }
  }
-@@ -93,5 +125,5 @@ bool DungeonClearSelfResurrectAction::isUseful()
+@@ -93,5 +140,5 @@ bool DungeonClearSelfResurrectAction::isUseful()
      if (!SelfResurrectAction::isUseful())
          return false;
 -    if (!DcSettings::GetBool(bot, "SelfResHold") || !OnInstanceMap(bot))
 +    if (!DcSettings::GetBool(bot, "RezAvoidAggro") || !OnInstanceMap(bot))
          return true;
  
-@@ -112,6 +144,89 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
+@@ -112,6 +159,110 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
      DcAggroDisc::SelfResReading const reading = dungeon ? ReadSelfRes(bot, botAI) : DcAggroDisc::SelfResReading{};
      bool const used = SelfResurrectAction::Execute(event);
 -    if (used && reading.inRun)
@@ -375,8 +395,10 @@ index 7e6f169..e9d9bd9 100644
 +        return stockUseful;
 +    // In a disc within the spell's range of its body, stock's in-range test says "no walk" while the veto holds its
 +    // class rez: the plan is asked first, so it steps out (#746 r1, I-4). Stock's "stay" and channelling checks stay
-+    // first (ReachTargetActions.cpp:15-27).
-+    if (!stockUseful && !DcAggroDiscs::CasterInDisc(bot))
++    // first (ReachTargetActions.cpp:15-27). Its own walk under way is asked about wherever it is: a disc that came
++    // since may cut it off, and the class rez cannot start while it walks (Codex P2 on #746 r2).
++    bool const ownWalk = ReachWalkUnderWay(bot, botAI);
++    if (!stockUseful && !ownWalk && !DcAggroDiscs::CasterInDisc(bot))
 +        return false;
 +    bool const stayOrChannelling =
 +        botAI->HasStrategy("stay", botAI->GetState()) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
@@ -384,7 +406,8 @@ index 7e6f169..e9d9bd9 100644
 +        return false;
 +    DcRezPlan::Approach const plan =
 +        DcAggroDiscs::PlanRezApproach(bot, body, DC_REZ_SPELL_RANGE_FALLBACK, DcAggroDiscs::RezRole::Reach).kind;
-+    return DcRezPlan::ReachUseful(guard, stockUseful, stayOrChannelling, plan);
++    return DcRezPlan::ReachUseful(guard, stockUseful, stayOrChannelling, plan) ||
++           DcRezPlan::ReachStopsItsWalk(guard, plan, ownWalk);
 +}
 +
 +bool DungeonClearReachRezAction::Execute(Event event)
@@ -408,7 +431,12 @@ index 7e6f169..e9d9bd9 100644
 +    switch (approach.kind)
 +    {
 +        case DcRezPlan::Approach::Straight:
-+            return ReachPartyMemberToResurrectAction::Execute(event);
++        {
++            bool const walked = ReachPartyMemberToResurrectAction::Execute(event);
++            if (walked)
++                NoteReachWalk(bot, botAI);
++            return walked;
++        }
 +        case DcRezPlan::Approach::WalkToSpot:
 +        case DcRezPlan::Approach::StepOut:
 +        {
@@ -416,12 +444,25 @@ index 7e6f169..e9d9bd9 100644
 +                DcAggroDiscs::IssueRezMove(bot, approach.to, DcAggroDiscs::RezRole::Reach,
 +                                           [&]() { return MoveTo(body->GetMapId(), approach.to.x, approach.to.y,
 +                                                                 approach.to.z); });
++            if (v == DcRezPlan::MoveVerdict::Walking)
++                NoteReachWalk(bot, botAI);
 +            return v == DcRezPlan::MoveVerdict::Walking || v == DcRezPlan::MoveVerdict::Arrived;  // not Blocked
 +        }
 +        case DcRezPlan::Approach::CastHere:
 +        case DcRezPlan::Approach::Hold:
 +        case DcRezPlan::Approach::Searching:
++        {
++            // The walk it launched stops here: a disc that came since may lie on it, and the class rez cannot start
++            // while the bot moves. Another action's walk is left alone (Codex P2 on #746 r2).
++            bool const ownWalk = ReachWalkUnderWay(bot, botAI);
++            if (DcRezPlan::ReachStopsItsWalk(DcRezPlan::ReachGuard::Planner, approach.kind, ownWalk))
++            {
++                DcMovement::StopBot(bot, DcMovement::Stop::Soft);
++                DcRun::Of(botAI).reachSplineId = 0;
++                return true;
++            }
 +            break;
++        }
 +    }
 +    return false;
 +}
@@ -531,7 +572,7 @@ index 690b81d..46738b2 100644
 +
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index c4d03e6..8b1bd3e 100644
+index c4d03e6..d1c605b 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
 @@ -20,4 +20,5 @@
@@ -540,7 +581,7 @@ index c4d03e6..8b1bd3e 100644
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezPlan.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h"
-@@ -691,4 +692,22 @@ struct DcRunState
+@@ -691,4 +692,24 @@ struct DcRunState
      DcAggroDisc::SelfResCache selfResCache;
      DcAggroDisc::HeldLog selfResHeldLog;
 +    // The hold's latch (DcAggroDisc::SelfResLatch), set when it holds this bot's corpse in an active run. Keyed on the
@@ -553,17 +594,19 @@ index c4d03e6..8b1bd3e 100644
 +    // Per bot. One path-search budget for every role and body; the rung's and the reach's plans, each rebuilt when its
 +    // body or the run owner's rezAnnounceMs changes; the rung's recovery episode, keyed on that stamp (a follower's
 +    // state outlives the run, and the next stamp replaces it); the stock class-rez veto's last "caster in a disc" read;
-+    // the bot's disc scan of this tick, shared by the rung, the reach and the veto (#746 r1, M-3).
++    // the bot's disc scan of this tick, shared by the rung, the reach and the veto (#746 r1, M-3); the spline id of the
++    // reach's last walk, which it stops when its plan casts or waits (0: none; Codex P2 on #746 r2).
 +    DcRezPlan::Budget rezBudget;
 +    DcRezPlan::BodyPlan rungPlan;
 +    DcRezPlan::BodyPlan reachPlan;
++    uint32 reachSplineId = 0;
 +    DcRezPlan::Episode rungEpisode;
 +    DcRezPlan::Recent rezVetoInDisc;
 +    DcRezPlan::ScanStamp rezScan;
 +    std::vector<DcAggroDisc::Disc> rezScanDiscs;
  
      // --- per-bot throttles (see Util/DcThrottle.h) --------------------------
-@@ -922,8 +941,10 @@ struct DcRunState
+@@ -922,8 +943,10 @@ struct DcRunState
          std::vector<DcTestExtra> extras = std::move(testExtras);
          DcRunWing::Latch wing = std::move(runWing);
 +        DcAggroDisc::SelfResLatch const selfRes = selfResLatch;
@@ -1448,10 +1491,10 @@ index e6c481f..9541251 100644
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
-index 0000000..9a3af86
+index 0000000..66e1b7c
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-@@ -0,0 +1,889 @@
+@@ -0,0 +1,896 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -2294,15 +2337,22 @@ index 0000000..9a3af86
 +        return false;
 +    }
 +
-+    // Red stubs (Codex P2 on #746 r2): the reach never stops a walk.
-+    inline bool OwnWalk(bool, bool, std::uint32_t, std::uint32_t)
++    // The reach's walk under way is the spline it launched last (every MoveSplineInit launch takes a new id), while
++    // the bot still moves on it: a walk another action launched since (follow, a strategy's) is not (Codex P2 on #746
++    // r2).
++    inline bool OwnWalk(bool moving, bool finalized, std::uint32_t splineId, std::uint32_t launchedId)
 +    {
-+        return false;
++        return moving && !finalized && launchedId != 0 && splineId == launchedId;
 +    }
 +
-+    inline bool ReachStopsItsWalk(ReachGuard, Approach, bool)
++    // A plan that casts from here or must wait stops the reach's own walk, as the rung stops its own: it does not run
++    // on into a disc that has come since, and a class rez cannot start while the bot moves (PlayerbotAI::CanCastSpell
++    // refuses a cast time then). A walk to a spot or a step-out goes on, or is re-issued; a straight walk is stock's.
++    inline bool ReachStopsItsWalk(ReachGuard guard, Approach plan, bool ownWalk)
 +    {
-+        return false;
++        if (guard != ReachGuard::Planner || !ownWalk)
++            return false;
++        return plan == Approach::CastHere || plan == Approach::Hold || plan == Approach::Searching;
 +    }
 +
 +    // One disc scan per bot per world tick, shared by the rung, the reach and the veto (#746 r1, M-3): round `at`,
