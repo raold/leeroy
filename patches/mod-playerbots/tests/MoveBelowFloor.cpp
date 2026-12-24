@@ -665,6 +665,40 @@ void FreeOnTheNextTick()
               same(bot.orders[0].end.z, ROOM_Z),
           "the next tick decides anew");
 }
+
+// Over every spot past the room's edge a balcony 8 yd up, 150 yd of walking away, and the terrain 100 yd down.
+World Balcony()
+{
+    World made;
+    made.terrain = ROOM_Z - 100.0f;
+    made.floors.push_back({ 100.0f, 165.0f, 800.0f, 1100.0f, ROOM_Z + 8.0f, true, true, 1 });
+    made.floors.back().detour = 150.0f;
+    return made;
+}
+void WayOutBeforeTheWalk()
+{
+    world = Balcony();
+    world.floors.push_back({ 100.0f, 165.0f, 800.0f, 920.0f, ROOM_Z, true, true, 1 });
+    Unit boss(176.7f, 934.9f, ROOM_Z);
+    Player bot(BOT_X, BOT_Y, ROOM_Z);
+    MovementAction action(bot, "brc skullcracker run");
+    check(action.MoveAway(&boss, 17.0f) && bot.orders.size() == 1, "one spot is on the bot's own floor");
+    check(same(bot.orders[0].end.x, 161.57f) && same(bot.orders[0].end.y, 918.53f) &&
+              same(bot.orders[0].end.z, ROOM_Z),
+          "a direction on the bot's own floor before the long walk to another");
+    check(logged.size() == 1, "the direction given up for it is logged");
+}
+void TheWalkIfNothingElse()
+{
+    world = Balcony();
+    Unit boss(176.7f, 934.9f, ROOM_Z);
+    Player bot(BOT_X, BOT_Y, ROOM_Z);
+    MovementAction action(bot, "brc skullcracker run");
+    check(action.MoveAway(&boss, 17.0f) && bot.orders.size() == 1, "with no other direction the bot takes the walk");
+    check(same(bot.orders[0].end.x, 150.41f) && same(bot.orders[0].end.y, 933.77f) &&
+              same(bot.orders[0].end.z, ROOM_Z + 8.0f),
+          "the walk of the first direction, straight away from the boss");
+}
 void AwayOnOpenFloor()
 {
     Unit boss(290.0f, 934.5f, ROOM_Z);
@@ -718,6 +752,16 @@ void StepPastTheEdge()
                 "an exact spot up to 3 yd past the edge");
         check(same(bot.orders[0].end.x, 165.0f) && same(bot.orders[0].end.z, ROOM_Z), "the bot stops at the edge");
     }
+}
+void StepPastADeepEdge()
+{
+    // A ramp leads to a floor 100 yd down that ends 2.4 yd short of the spot: the core walks the bot to that edge.
+    world.floors.push_back({ 100.0f, 148.0f, 800.0f, 1100.0f, 90.9f, true, true, 1 });
+    Player bot(BOT_X, BOT_Y, ROOM_Z);
+    MovementAction action(bot);
+    Allowed(Send(action, PAST_X, PAST_Y, 90.9f, Way::Exact), bot, PAST_X, PAST_Y, 90.9f,
+            "an exact spot just past the edge of a floor 100 yd down");
+    check(same(bot.orders[0].end.x, 148.0f) && same(bot.orders[0].end.z, 90.9f), "the bot stops at the deep edge");
 }
 
 // A room whose navmesh takes the long way round, 100 yd over the terrain. The search looks from 8 yd below the asked
@@ -999,10 +1043,13 @@ int main()
     Case("no_way_out_stays", NoWayOutStays);
     Case("takes_the_way_out", TakesTheWayOut);
     Case("free_on_the_next_tick", FreeOnTheNextTick);
+    Case("way_out_before_the_walk", WayOutBeforeTheWalk);
+    Case("the_walk_if_nothing_else", TheWalkIfNothingElse);
     Case("away_on_open_floor", AwayOnOpenFloor);
     Case("deep_on_the_navmesh", DeepOnTheNavmesh);
     Case("second_look_on_the_navmesh", SecondLookOnTheNavmesh);
     Case("step_past_the_edge", StepPastTheEdge);
+    Case("step_past_a_deep_edge", StepPastADeepEdge);
     Case("walk_instead_of_the_line", WalkInsteadOfTheLine);
     Case("line_still_wins", LineStillWins);
     Case("water_just_below", WaterJustBelow);
