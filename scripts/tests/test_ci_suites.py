@@ -349,10 +349,35 @@ class Narrowed(unittest.TestCase):
 
     def test_a_rewrite_that_cannot_be_compared_still_passes(self):
         """`plan` is a required check: failing here would keep the rewrite from ever merging."""
-        self.assertIn("::could not compare", self.narrowed(("\nSUITES = {", "\nTABLE = {")))
+        for broken in ("\nTABLE = {", "\nsys.exit(3)\nSUITES = {", "\nraise OSError\nSUITES = {", "\nSUITES = {{"):
+            with self.subTest(broken=broken):
+                self.assertIn("::could not compare", self.narrowed(("\nSUITES = {", broken)))
 
 
 class Table(unittest.TestCase):
+    def test_a_question_whether_a_path_exists_is_found_in_every_spelling(self):
+        root = "REPO = Path(__file__).resolve().parents[2]\n"
+        for text, lines in (
+                (root + 'assert not (REPO / "config" / "x.conf").exists()', {2}),
+                (root + 'OLD = REPO / "config"\nNEW = OLD / "x.conf"\nassert not NEW.is_file()', {4}),
+                (root + 'assert not os.path.exists(REPO / "config" / "x.conf")', {2}),
+                ('assert not os.path.isfile(os.path.join(os.path.dirname(__file__), "../..", "config/x.conf"))', {1}),
+                (root + 'class T:\n    AT = REPO / "config"\n    def test(self):\n'
+                        '        self.assertFalse(self.AT.joinpath("x.conf").is_dir())', {5}),
+                (root + 'for name in ("x.conf",):\n    assert (REPO / "config" / name).exists() is False', {3}),
+                # The same path twice in one file.
+                (root + 'assert not (REPO / "config/x.conf").exists()\nassert not (REPO / "config/x.conf").exists()',
+                 {2, 3})):
+            with self.subTest(text=text):
+                self.assertEqual(asked_for("dojo/tests/test_a.py", text), {"config/x.conf": lines})
+        for text in ('assert not (tmp_path / "config" / "x.conf").exists()',
+                     'assert not Path("/config/x.conf").exists()',
+                     root + 'def test(where):\n    assert not (where / "config" / "x.conf").exists()'):
+            with self.subTest(text=text):
+                self.assertEqual(asked_for("dojo/tests/test_a.py", text), {})
+        self.assertEqual(asked_for("dojo/tests/test_a.py", root + 'assert not (REPO / "config" / name()).exists()'),
+                         {"config/?": {2}})
+
     def test_a_path_the_tests_want_absent_is_looked_for(self):
         """No read shows it, so each has to be in the table by hand: add it to ABSENT and to its suites."""
         absent = re.compile(r"(?:assertFalse\(|\bnot ).*(?:REPO|ROOT|parents\[).*\b(?:exists|is_file|is_dir)\(\)")
