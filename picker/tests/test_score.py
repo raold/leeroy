@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from leeroy_picker import onnx_export, score
-from leeroy_picker.files import Refused, jsonl, sha256
+from leeroy_picker.files import Failed, Refused, jsonl, sha256
 
 from test_pairs import side
 from test_train import LINES, FAST, Set, pairs_set, run, tiny  # noqa: F401 (fixtures)
@@ -255,6 +255,27 @@ def test_an_export_that_is_there_is_kept_and_never_another_models(tmp_path):
     folder_with(trained, {"version.json": b'{"version": "v2", "trained_on": "t"}'})
     with pytest.raises(Refused, match="output_exists"):
         onnx_export.export(trained, out)
+
+
+@pytest.mark.parametrize("at", [0, -1])
+@pytest.mark.parametrize("model, off", [("model.onnx", float("nan")), ("model.onnx", float("inf")), ("model.onnx", 0.02),
+                                        ("model.int8.onnx", float("nan"))])
+def test_an_export_that_differs_or_gives_no_number_is_none(tmp_path, monkeypatch, events, at, model, off):
+    trained, asked = folder_with(tmp_path / "trained", {"version.json": b'{"max_len": 192}', "tokenizer.json": b"t"}), []
+
+    def ran(path, ids):
+        asked.append(path.name)
+        got = [0.5] * len(ids)
+        got[at] += off if path.name == model else 0.005
+        return got
+    monkeypatch.setattr(onnx_export, "_to_onnx", lambda model_dir, path, opset: path.write_bytes(b"x"))
+    monkeypatch.setattr(onnx_export, "_to_int8", lambda exact, path: path.write_bytes(b"x"))
+    monkeypatch.setattr(onnx_export, "Encoder", lambda path, max_len: lambda lines: [[1]] * len(lines))
+    monkeypatch.setattr(onnx_export, "encoded_scores", lambda folder, lines: [0.5] * len(lines))
+    monkeypatch.setattr(onnx_export, "_run", ran)
+    with pytest.raises(Failed, match="export_differs"):
+        onnx_export.export(trained, tmp_path / "onnx", emit=events.emit)
+    assert asked[-1] == model and events == [] and [p.name for p in tmp_path.iterdir()] == ["trained"]
 
 
 @pytest.mark.model
