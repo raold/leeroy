@@ -1,32 +1,1168 @@
-"""The Vortex Pinnacle gate's judge: not built yet. It gives no verdict a bar can mean, so its tests are seen to fail
-one by one before the judge is written (task9-prereg.md)."""
+"""The Vortex Pinnacle gate's judge: the bars registered on 2026-12-24 (vortex-pinnacle-plan.md "Dojo gate", addendum
+entries 1-10), read as task9-prereg.md pins them (rules R1-R14, rulings P1-P11). Set A is ten dungeon-clear runs at 84
+(G2, G4-G7, C3), set B five at 82 (G3); C1, C2, C5-C8 and C10 read both. S6's clear at 83 is G10, and S1-S5 and
+S7-S10 are the stimuli (G8, G9, G11, C2, C3, C4, C9). Shared parts and field types: gates.py.
+
+Inputs per set run: its dc_testruns.jsonl record, the Server.log lines written while it ran (mod-leeroy's `vp_` lines
+and the dojo observer's), its DungeonClear.log span (gates.Run.dc_lines) and its Playerbots.log span (bot_lines,
+reported only). A boss is ertan, altairus or asaad, the instance's encounter numbers 0-2; an island is a, b or c, which
+the instance's own lines number 0-2. A member is its low GUID in every position line (R13).
+
+    vp_encounter boss=<boss> event=engage|wipe|done ms=<count> alive=<count> deaths=<count>
+    vp_slipstream trigger=<count> guid=<count> verdict=blocked|live
+        before the teleport; it may repeat while a member stands in the box
+    vp_catch island=0|1|2 via=box|hang guid=<count>
+        after the teleport: the island the member lands on, not the one it fell from
+    vp_catch_noisland, vp_relocate, vp_save refused: counted in the watch report
+    dojo_vp_open instance=<count>
+        one per run, at its first player in: it and the mech line bound the run's span
+    dojo_vp_island guid=<count> island=a|b|c live=0|1 ms=<count>
+        a member's grounded island at its first sample in the instance and at each change; live is the leg's state then
+    dojo_vp_port guid=<count> from=a|b|c|na box=a|b|c|na spot=arrival|a|l1|l2|other ms=<count>
+        a teleport inside map 657: the last grounded island, the catch box holding the member then, where it goes
+    dojo_vp_land guid=<count> spot=<spot> dist=<rate|na> ms=<count>
+        the first sample after that teleport; na when none came within 5 s
+    dojo_vp_back boss=<boss> guid=<count> ms=<count>
+        a creature of a dead boss's group added to the world after that done
+    dojo_vp_currents pull=<count1> result=kill|wipe carrying=<count> changed=<count>
+        one per Altairus pull, 10 s after its end: the Air Currents holding 88244, and those with another GUID
+    dojo_vp_fight, dojo_vp_hit, dojo_vp_loot, dojo_vp_gold, dojo_vp_xp: the Stonecore's fields, a hit without dist
+    dojo_vp_mech instance=<count> <every MECH field>
+        exactly once per run, at its close. A kill field (KILL_FIELDS) is the kill pull's, na exactly in a run without
+        that kill (R9). trash_due_<boss>: of the group's dead at the done, those due back within a day 5 s after it
+
+dungeon-clear's line for a member TeleportParty moved, in DungeonClear.log:
+`VortexPinnacle <dash> hook <n> fallback: trigger=<count> guid=<count> reason=<word>`.
+
+Stimuli: `dojo_vp_stim name=<stimulus> ...` (STIM) and `dojo_vp_step name=<stimulus> step=<word> result=ok|timeout`; a
+timed-out step leaves its stimulus's gates no data unless another part of them fails (R11). A stimulus whose setup
+finished always writes its line, na for what never happened, and that na fails.
+
+The judge reads a run's lines in order and works out which legs are open from the done lines it has passed; it never
+asks the instance's own rule whether a leg was live (R14). Fail closed: a set of the wrong size, a missing or malformed
+line, a population too small or a zero that nothing could have broken makes a gate "no data", never a pass, and a known
+fail beats no data (R1). Verdicts carry ids and counts only, never a log line's text or a bot's name."""
 
 from __future__ import annotations
 
-from .gates import Boot, Gate, LoadIds, Run
+import re
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
 
-MAP = 0
-BOSSES = ("ertan", "altairus", "asaad")
+from . import gates as g
+from .gates import Boot, Gate, LoadIds, Malformed, Run
+
+MAP = 657
+LABEL = "the Vortex Pinnacle"
+BOSSES = ("ertan", "altairus", "asaad")  # the instance's encounter numbers 0-2 (VortexPinnacle.h, DATA_*)
+ISLANDS = ("a", "b", "c")
+
 ORDER = tuple(f"G{i}" for i in range(1, 12)) + tuple(f"C{i}" for i in range(1, 11)) + ("W",)
 STIM_GATES = ("G8", "G9", "G11", "C2", "C3", "C4", "C9")
-PLAYER_AURAS: dict = {}
-LOOT: dict = {}
-DROPS: dict = {}
-DROPPED = (0,)
-OPEN_TAG = MECH_TAG = ""
-RUN_FIELDS: tuple = ()
-KILL_FIELDS: dict = {}
+
+SET_84, CLEARS_84 = 10, 9
+SET_82, CLEARS_82 = 5, 3
+CLEAR_LIMIT_S = 3000
+ALL_DONE = 0b111
+WINDOWS_MS = {"ertan": (95000, 230000), "altairus": (100000, 250000), "asaad": (125000, 300000)}
+MIN_KILL_MS = 30000
+WIPES_MAX = 2
+TOUGH_NEED = 2
+ROW_NEED = 8  # G7's and C3's "in >= 8/10"
+CROSSED_NEED = 9  # C10: set A's runs with a crossing on each leg (P5)
+FALLBACK_RUNS = 1  # C10: runs of the fifteen that may have a named fallback (P5)
+REACHED_NEED = 9  # C1, C5-C8: set A's runs that must have got as far as the bar reads (entry 10, E)
+PARTY_SIZE = 5
+XP_LEVEL = 83
+XP_NEEDED = 1738600  # level 83's XP
+XP_RANGE = (521580, 625896)  # 30-36% of it
+XP_MEMBERS = frozenset(range(1, PARTY_SIZE + 1))
+
+BACK_MS = 40000  # G8
+SPOT_YD = 5.0  # G8's home, and every landing
+SUPREMACY_MS = 20000  # S3: the wipe at least 20 s into the pull
+QUICK_KILL_MS = 60000  # G9 (P2)
+VOID_MS = 5000  # C2
+BOX_CATCH_MS = 5000  # C2's S10
+GALE_CATCH_MS, GALE_SPOTS = 10000, 5  # C3's S8 (P4)
+FOLLOW_MEMBERS, FOLLOW_MS, FOLLOW_TRIGGER = 4, 30000, 30004  # C9 (S7)
+
+# The legs: the boss whose death opens each island and each slipstream, each slipstream's island, and each island's spot
+OPENED_BY = {"a": None, "b": "ertan", "c": "altairus"}
+SLIPSTREAMS = {30004: ("ertan", "b"), 30007: ("ertan", "b"), 30005: ("altairus", "c"), 30008: ("altairus", "c"),
+               30006: ("asaad", "a")}
+SLIP_SPOT = {30004: "l1", 30007: "l1", 30005: "l2", 30008: "l2", 30006: "arrival"}
+CATCH_SPOT = {"a": "a", "b": "l1", "c": "l2"}
+BOX_ISLAND = {6477: "a", 6652: "b", 6663: "c"}  # S10's three catch boxes
+RESTART_LEG = {"ertan": 30004, "altairus": 30005}  # S5
+REENTRY_TRIGGER = 30008  # S9
+
+# C6: Task 3's batch on main (modules/mod-leeroy/tools/level90_items/vortex_pinnacle.json), pinned by the tests
+LOOT = {"ertan": (55830, 55831, 55832, 55833, 55834), "altairus": (55835, 55838, 55839, 55840, 55841),
+        "asaad": (55842, 55844, 55846, 55847, 55848, 55849, 55850, 55851, 55853)}
+DROPS = {"ertan": 1, "altairus": 1, "asaad": 2}
+DROPPED = (52078, 52506, 63040, 65660, 71635, 71715)
+GOLD_RANGE = (1673, 11712)
+
+# G9: each boss's list, an entry of two being either one (P1, P2)
+PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "asaad": ((87474,),)}
+# The damage spells G7 counts: Storm's Edge, the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
+HIT_SPELLS = frozenset((86299, 86292, 88357, 88308, 87553))
+
+ROLES = ("tank", "healer", "dps")
+STEP = re.compile(r"[a-z0-9][a-z0-9_-]*")
+FALLBACK = re.compile(r"\bVortexPinnacle \S+ hook \d+ fallback:(.*)")
+FALLBACK_FIELDS = re.compile(r"\s+trigger=(\d+) guid=(\d+) reason=[a-z][a-z0-9_-]*\s*")
+
+# The span's boundaries: runs.py pairs each span with its dc record by instance, which the judge never reads
+OPEN_TAG, OPEN = "dojo_vp_open", {"instance": "count"}
+ENCOUNTER_TAG = "vp_encounter"
+ENCOUNTER = {"boss": "boss", "event": ("engage", "wipe", "done"), "ms": "count", "alive": "count", "deaths": "count"}
+FIGHT_TAG, FIGHT = "dojo_vp_fight", {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "count",
+                                     "tank_loss_pct_s": "rate"}
+SLIP_TAG, SLIP = "vp_slipstream", {"trigger": "count", "guid": "count", "verdict": ("blocked", "live")}
+CATCH_TAG, CATCH = "vp_catch", {"island": ("0", "1", "2"), "via": ("box", "hang"), "guid": "count"}
+ISLAND_TAG, ISLAND = "dojo_vp_island", {"guid": "count", "island": ISLANDS, "live": "flag", "ms": "count"}
+SPOTS = ("arrival", "a", "l1", "l2", "other")
+PORT_TAG, PORT = "dojo_vp_port", {"guid": "count", "from": ISLANDS + ("na",), "box": ISLANDS + ("na",), "spot": SPOTS,
+                                  "ms": "count"}
+LAND_TAG, LAND = "dojo_vp_land", {"guid": "count", "spot": SPOTS, "dist": "rate|na", "ms": "count"}
+BACK_TAG, BACK = "dojo_vp_back", {"boss": "boss", "guid": "count", "ms": "count"}
+CURRENTS_TAG, CURRENTS = "dojo_vp_currents", {"pull": "count1", "result": ("kill", "wipe"), "carrying": "count",
+                                              "changed": "count"}
+HIT_TAG, HIT = "dojo_vp_hit", {"spell": "count", "victim": "count1", "role": ROLES, "src": "count", "ms": "count",
+                               "pct": "rate"}
+LOOT_TAG, LOOT_LINE = "dojo_vp_loot", {"boss": "boss", "items": "ids", "credit": "count"}
+GOLD_TAG, GOLD = "dojo_vp_gold", {"entry": "count", "summon": "flag", "copper": "count", "items": "ids"}
+XP_TAG, XP = "dojo_vp_xp", {"member": "count1", "level": "count", "gained": "count", "gained5": "count",
+                            "dead_kills": "count", "paying_kills": "count"}
+MECH_TAG = "dojo_vp_mech"
+
+RUN_FIELDS = (("done_mask", "count"), ("gale_casts", "count"), ("gale_hits", "count"), ("gale_quiets", "count"),
+              ("void_ms_max", "count"))
+KILL_FIELDS = {
+    "ertan": ("ert_visuals", "ert_auras", "ert_checks", "ert_edge_avoidable", "ert_vortex_hits", "summoned_ertan",
+              "summons_alive_5s_ertan", "trash_dead_ertan", "trash_due_ertan"),
+    "altairus": ("alt_safe_10s", "alt_breaths", "alt_winds", "alt_blast_hits", "alt_breath_others",
+                 "summoned_altairus", "summons_alive_5s_altairus", "trash_dead_altairus", "trash_due_altairus"),
+    "asaad": ("asa_fields", "asa_supremacies", "asa_supremacy_hits", "summoned_asaad", "summons_alive_5s_asaad",
+              "trash_dead_asaad", "trash_due_asaad")}
+MECH = {name: kind for name, kind in RUN_FIELDS} | {
+    name: ("flag|na" if name == "alt_safe_10s" else "count|na") for names in KILL_FIELDS.values() for name in names}
+# Row F, the floors under each boss's G7 row and C5 clause (R7)
+FLOORS = {"ertan": {"ert_visuals": 1, "ert_auras": 1, "ert_checks": 1, "summoned_ertan": 8},
+          "altairus": {"alt_safe_10s": 1, "alt_breaths": 1, "alt_winds": 1, "summoned_altairus": 1},
+          "asaad": {"asa_fields": 1, "asa_supremacies": 1, "summoned_asaad": 1}}
+CLAUSES = {"ertan": ("ert_edge_avoidable", "ert_vortex_hits"), "altairus": ("alt_blast_hits", "alt_breath_others"),
+           "asaad": ("asa_supremacy_hits",)}
+ROW_LABEL = {"ertan": "nobody hit by an avoidable Storm's Edge or by a vortex",
+             "altairus": "nobody hit by Lightning Blast 88357, nobody by another member's Chilling Breath",
+             "asaad": "nobody hit by Supremacy of the Storm 87553"}
+
+STIM_TAG, STEP_TAG = "dojo_vp_stim", "dojo_vp_step"
+STIM = {
+    "wipe": {"boss": "boss", "into_ms": "count", "in_supremacy": "flag|na", "back_ms": "count|na",
+             "back_dist": "rate|na", "attackable": "flag", "forced": "flag", "killed": "flag",
+             "summon_alive_before_max": "count", "alive_max": "count"},
+    "quickkill": {"boss": "boss", "kill_ms": "count", "forced": "flag", "held": "ids", "auras_left": "ids"},
+    "restart": {"point": tuple(RESTART_LEG), "trigger": "count", "landed": ISLANDS + ("na",), "dist": "rate|na",
+                "misplaced": "count", "relocated": "count", "trash_dead": "count", "trash_alive": "count",
+                "trash_up": "count"},
+    "followers": {"members": "count", "box_bots": "count", "first_ports": "count", "first_moves": "count",
+                  "on_b": "count", "last_ms": "count|na"},
+    "gale": {"spot": "count1", "phase": ("quiet", "weak", "strong"), "hit": "flag", "over_void": "flag",
+             "caught_ms": "count|na", "island": ISLANDS + ("na",), "dist": "rate|na"},
+    "reentry": {"members": "count", "on_c": "count", "killed": "flag", "manual": "flag"},
+    "box": {"trigger": "count", "path": ("client", "poll"), "in_box": "flag", "handled": "flag", "live": "flag",
+            "caught_ms": "count|na", "void_ms": "count", "island": ISLANDS + ("na",), "dist": "rate|na"},
+}
 
 
-def _unbuilt(name: str) -> Gate:
-    return Gate(name, "unbuilt", "dojo_vp_ unbuilt")
+def _slips(lines) -> list[dict]:
+    out = g.rows(lines, SLIP_TAG, SLIP)
+    if any(r["trigger"] not in SLIPSTREAMS for r in out):
+        raise Malformed("a slipstream line for a trigger that is none of the five")
+    return out
+
+
+def _fallbacks(dc_lines) -> list[tuple[int, int]]:
+    """(guid, trigger) of every fallback line; one out of contract is malformed."""
+    out = []
+    for line in dc_lines:
+        m = FALLBACK.search(line)
+        if not m:
+            continue
+        fields = FALLBACK_FIELDS.fullmatch(m.group(1))
+        if not fields or int(fields.group(1)) not in SLIPSTREAMS:
+            raise Malformed("a bad fallback line in the dungeon-clear log")
+        out.append((int(fields.group(2)), int(fields.group(1))))
+    return out
+
+
+def _landed(r: dict, island: str) -> bool:
+    return r["island"] == island and _within(r["dist"], SPOT_YD)
+
+
+# -- the stimuli -------------------------------------------------------------------------------------------------------
+
+def _steps(lines, name: str) -> list[tuple[str, str]]:
+    """The stimulus's (step, result) lines in order; one of another stimulus or out of contract is malformed."""
+    out = []
+    for fields in g.raw(lines, STEP_TAG):
+        if fields.get("name") != name:
+            raise Malformed(f"stimulus {name}: a step line of another stimulus")
+        step, result = fields.get("step", ""), fields.get("result", "")
+        if not STEP.fullmatch(step) or result not in ("ok", "timeout"):
+            raise Malformed(f"stimulus {name}: a bad step line")
+        out.append((step, result))
+    return out
+
+
+def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
+    """Every line given for one stimulus, typed; a line the contract refuses makes the whole stimulus no data."""
+    try:
+        out = []
+        for fields in g.raw(stimuli.get(name, []), STIM_TAG):
+            if fields.get("name") != name:
+                raise Malformed(f"stimulus {name}: a line of another stimulus")
+            row = g.typed(fields, STIM[name], f"stimulus {name}", BOSSES)
+            if name == "wipe" and (row["in_supremacy"] is None) != (row["boss"] != "asaad"):
+                raise Malformed("stimulus wipe: the Supremacy is read at Asaad's wipe only")
+            if name == "restart" and row["trigger"] != RESTART_LEG[row["point"]]:
+                raise Malformed("stimulus restart: not the leg's trigger")
+            if name == "box" and row["trigger"] not in BOX_ISLAND:
+                raise Malformed("stimulus box: a box that is none of the three")
+            out.append(row)
+        if name == "gale" and (len({r["spot"] for r in out}) != len(out) or any(r["spot"] > GALE_SPOTS for r in out)):
+            raise Malformed(f"stimulus gale: a spot twice, or past the {GALE_SPOTS} allowed")
+    except Malformed as e:
+        return None, str(e)
+    return (out, "") if out else (None, f"no {name} stimulus")
+
+
+def _each(rows: list[dict] | None, why: str, ok, label: str):
+    if not rows:
+        return None, why
+    good = sum(1 for r in rows if ok(r))
+    return good == len(rows), f"{label} in {good}/{len(rows)}"
+
+
+def _floored(part, met: bool, why: str):
+    """R7: below its floor a clean reading reads nothing; one that breaks its bar fails."""
+    ok, detail = part
+    return (None, f"{detail}; {why}") if ok and not met else part
+
+
+def _within(value, most) -> bool:
+    """A reading that never came, na, is over its bar."""
+    return value is not None and value <= most
+
+
+def _forced(rows: list[dict] | None) -> str:
+    """Printed, never judged: the bosses the fixture had to pull itself."""
+    names = [r["boss"] for r in rows or () if r["forced"]]
+    return f"; forced pulls: {', '.join(names)}" if names else ""
+
+
+def _blocked(lines) -> set[int]:
+    """The slipstreams that turned a member away in a stimulus."""
+    return {s["trigger"] for s in _slips(lines) if s["verdict"] == "blocked"}
+
+
+def _stepped(gate: Gate, stimuli: dict, name: str) -> Gate:
+    """R11: a timed-out step names itself, and leaves a gate that would pass no data; a fail stays a fail."""
+    try:
+        notes = [f"{name} step {step}: timeout" for step, result in _steps(stimuli.get(name, []), name)
+                 if result == "timeout"]
+    except Malformed as e:
+        notes = [str(e)]
+    if not notes:
+        return gate
+    return Gate(gate.name, "fail" if gate.verdict == "fail" else "no data", f"{gate.detail}; " + "; ".join(notes))
+
+
+def _g8(stimuli: dict) -> Gate:
+    """S1-S3: home within 40 s, attackable, then a kill; one copy, never two (each summon's alive_before and every
+    sample's count) and never none. S3 reads only a wipe 20 s in, inside a Supremacy of the Storm."""
+    rows, why = _stim(stimuli, "wipe")
+    parts = []
+    for number, boss in enumerate(BOSSES, 1):
+        mine = [r for r in rows or () if r["boss"] == boss]
+        missing = why or f"no S{number} wipe"
+        if boss == "asaad" and mine:
+            mine = [r for r in mine if r["in_supremacy"] == 1 and r["into_ms"] >= SUPREMACY_MS]
+            missing = f"no S{number} wipe {SUPREMACY_MS // 1000} s in, inside a Supremacy of the Storm"
+        parts.append(_each(mine, missing,
+                           lambda r: _within(r["back_ms"], BACK_MS) and _within(r["back_dist"], SPOT_YD)
+                           and r["attackable"] == 1 and r["killed"] == 1 and r["summon_alive_before_max"] == 0
+                           and r["alive_max"] == 1,
+                           f"S{number}: home in {BACK_MS // 1000} s within {SPOT_YD:g} yd, attackable, a kill, always "
+                           "one copy"))
+    got = g.gate("G8", parts, fail_first=True)
+    return Gate(got.name, got.verdict, got.detail + _forced(rows))
+
+
+def _g9(stimuli: dict) -> Gate:
+    """S4: one kill of each boss on a tick the fixture holds every entry of the boss's list, within 60 s; one second
+    later none of the list is left. An aura left fails whatever else is missing."""
+    rows, why = _stim(stimuli, "quickkill")
+    if rows is None:
+        return Gate("G9", "no data", why)
+
+    def left(r):
+        return sum(1 for entry in PLAYER_AURAS[r["boss"]] for aura in entry if aura in r["auras_left"])
+
+    def reads(r):
+        return r["kill_ms"] <= QUICK_KILL_MS and all(any(aura in r["held"] for aura in entry)
+                                                     for entry in PLAYER_AURAS[r["boss"]])
+    good = [r for r in rows if reads(r)]
+    detail = (f"{len(good)} of {len(rows)} kills within {QUICK_KILL_MS // 1000} s with the whole list held: "
+              + ", ".join(f"{r['boss']} {r['kill_ms'] / 1000:.1f} s, {left(r)} left" for r in rows) + _forced(rows))
+    if any(left(r) for r in rows):
+        return Gate("G9", "fail", detail)
+    if sorted(r["boss"] for r in good) != sorted(BOSSES) or len(rows) != len(BOSSES):
+        return Gate("G9", "no data", f"S4 needs one such kill of each boss, {len(BOSSES)} in all; {detail}")
+    return Gate("G9", "pass", detail)
+
+
+def _g11(stimuli: dict) -> Gate:
+    """S5: after each restart the leg's trigger reads live and lands the fixture on its island; every misplaced member
+    is relocated; none of the dead boss's trash stands again. The floors: some of that trash had died and some had not
+    (only the living could stand again), and after Ertan's restart a member stood on C, whose leg is shut."""
+    rows, why = _stim(stimuli, "restart")
+    try:
+        slips, slips_why = _slips(stimuli.get("restart", [])), ""
+    except Malformed as e:
+        slips, slips_why = [], str(e)
+    floors = (("trash_dead", tuple(RESTART_LEG)), ("trash_alive", tuple(RESTART_LEG)), ("misplaced", ("ertan",)))
+    parts = []
+    for point, trigger in RESTART_LEG.items():
+        mine = [r for r in rows or () if r["point"] == point]
+        island = SLIPSTREAMS[trigger][1]
+        said = [s["verdict"] for s in slips if s["trigger"] == trigger]
+        parts.append((None, slips_why or f"no slipstream line for {trigger}") if not said else
+                     ("live" in said, f"{trigger} live {said.count('live')} of {len(said)}"))
+        short = [name for name, points in floors if point in points and any(r[name] < 1 for r in mine)]
+        parts.append(_floored(
+            _each(mine, why or f"no restart after {point}",
+                  lambda r, i=island: _landed({"island": r["landed"], "dist": r["dist"]}, i)
+                  and r["relocated"] == r["misplaced"] and r["trash_up"] == 0,
+                  f"after {point}: landed on {island} within {SPOT_YD:g} yd, every misplaced member relocated, no "
+                  "trash back"),
+            not short, f"{', '.join(short)} below its floor"))
+    return g.gate("G11", parts, fail_first=True)
+
+
+def _s10(stimuli: dict) -> Gate:
+    """C2's S10: each of the six placements caught to its box's island within 5 s. A placement counts only with the
+    member in the box on a live leg, a poll's only when no script handled a trigger; a client's trigger its script did
+    not handle fails. The void bar's floor: one placement the observer's own reading saw over the void."""
+    rows, why = _stim(stimuli, "box")
+    parts = []
+    for trigger, island in BOX_ISLAND.items():
+        for path in ("client", "poll"):
+            mine = [r for r in rows or () if (r["trigger"], r["path"]) == (trigger, path) and r["live"] == 1
+                    and r["in_box"] == 1 and (path == "client" or not r["handled"])]
+            parts.append(_each(mine, why or f"S10: no {path} placement in {trigger} to read",
+                               lambda r, i=island: r["handled"] == int(r["path"] == "client")
+                               and _within(r["caught_ms"], BOX_CATCH_MS) and _landed(r, i),
+                               f"S10 {trigger} {path}: caught to {island}"))
+    over = sum(1 for r in rows or () if r["void_ms"] > 0)
+    parts.append((True if over else None, f"{over} placements seen over the void (needs 1)"))
+    return g.gate("C2", parts, fail_first=True)
+
+
+def _s8(stimuli: dict) -> Gate:
+    """C3's S8: a bot an unquieted gale hit and that is over the void is caught to L1 within 10 s (P4)."""
+    rows, why = _stim(stimuli, "gale")
+    read = [r for r in rows or () if r["hit"] == 1 and r["over_void"] == 1 and r["phase"] != "quiet"]
+    ok, detail = _each(read, why or "S8: no bot hit by an unquieted gale and over the void",
+                       lambda r: _within(r["caught_ms"], GALE_CATCH_MS) and _landed(r, "b"),
+                       f"S8: caught to L1 within {GALE_CATCH_MS // 1000} s")
+    return g.gate("C3", [(ok, detail + (f"; {len(rows)} spots tried" if rows else ""))])
+
+
+def _c4(stimuli: dict) -> Gate:
+    """S9: after the wipe every member's own 30008 reads live, all stand on C, no fallback, then Asaad dies with no
+    manual command."""
+    rows, why = _stim(stimuli, "reentry")
+    if rows:
+        rows = [r for r in rows if r["members"] == PARTY_SIZE]
+        why = f"no S9 with a party of {PARTY_SIZE}"
+    parts = [_each(rows, why, lambda r: r["on_c"] == r["members"] and r["killed"] == 1 and r["manual"] == 0,
+                   "S9: every member on C, a kill, no manual command")]
+    lines = stimuli.get("reentry", [])
+    try:
+        wiped = next((i for i, line in enumerate(lines) if ("wipe", "ok") in _steps([line], "reentry")), None)
+        if wiped is None or not rows:
+            parts.append((None, "S9: no wipe step" if wiped is None else "S9: nobody's slipstreams to count"))
+        else:
+            through = {s["guid"] for s in _slips(lines[wiped + 1:])
+                       if s["trigger"] == REENTRY_TRIGGER and s["verdict"] == "live"}
+            parts.append((len(through) >= PARTY_SIZE,
+                          f"{len(through)} members through {REENTRY_TRIGGER} live after the wipe (needs {PARTY_SIZE})"))
+    except Malformed as e:
+        parts.append((None, str(e)))
+    dc = stimuli.get("reentry-dc")
+    try:
+        moved = _fallbacks(dc or ())
+        parts.append((not moved, f"{len(moved)} fallbacks") if dc else (None, "S9: no dungeon-clear lines"))
+    except Malformed as e:
+        parts.append((None, str(e)))
+    return g.gate("C4", parts, fail_first=True)
+
+
+def _c9(stimuli: dict) -> Gate:
+    """S7: nobody ports or changes island on the first try; after Ertan's death all four bots on B within 30 s. The
+    floors: one bot that stood in the box (P6), and the slipstream turning someone away, so that a try was made."""
+    rows, why = _stim(stimuli, "followers")
+    if rows:
+        rows = [r for r in rows if r["members"] == FOLLOW_MEMBERS]
+        why = f"no S7 with {FOLLOW_MEMBERS} bots"
+    try:
+        tried, tried_why = FOLLOW_TRIGGER in _blocked(stimuli.get("followers", [])), f"{FOLLOW_TRIGGER} blocked nobody"
+    except Malformed as e:
+        tried, tried_why = False, str(e)
+    ok, detail = _floored(
+        _each(rows, why, lambda r: r["first_ports"] == 0 and r["first_moves"] == 0 and r["on_b"] == r["members"]
+              and _within(r["last_ms"], FOLLOW_MS),
+              f"S7: nobody moved on the first try, then every bot on B within {FOLLOW_MS // 1000} s"),
+        all(r["box_bots"] >= 1 for r in rows or ()), "nobody stood in the box")
+    ok, detail = _floored((ok, detail), tried, tried_why)
+    return g.gate("C9", [(ok, detail + "".join(f"; {r['box_bots']} bots in the box" for r in rows or ()))])
 
 
 def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
-    return [_unbuilt(name) for name in STIM_GATES]
+    """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone; C2 and C3 are their S10 and
+    S8 halves."""
+    return [_stepped(_g8(stimuli), stimuli, "wipe"), _stepped(_g9(stimuli), stimuli, "quickkill"),
+            _stepped(_g11(stimuli), stimuli, "restart"), _stepped(_s10(stimuli), stimuli, "box"),
+            _stepped(_s8(stimuli), stimuli, "gale"), _stepped(_c4(stimuli), stimuli, "reentry"),
+            _stepped(_c9(stimuli), stimuli, "followers")]
+
+
+# -- the sets ----------------------------------------------------------------------------------------------------------
+
+@dataclass
+class _Walk:
+    """What one ordered pass over a run's lines saw (R14). Each reason leaves its reading unread; a fail already seen
+    stands beside it."""
+    bad: list[str] = field(default_factory=list)  # malformed position lines: every reading below is unread
+    seen: dict[str, set[int]] = field(default_factory=lambda: {i: set() for i in ISLANDS})  # island -> its members
+    early: list[str] = field(default_factory=list)  # C1: islands stood on before their boss's done
+    disagree: list[str] = field(default_factory=list)  # C1: a leg the line calls shut after its boss's done
+    caught: Counter = field(default_factory=Counter)  # (island landed on, way)
+    off: int = 0  # C2: catches off their island's spot
+    unpaired: list[str] = field(default_factory=list)  # C2: catches without their port or landing
+    engaged: bool = False  # Altairus was pulled
+    gale_catches: int = 0  # C3: catches from or to B before that
+    crossed: Counter = field(default_factory=Counter)  # C10: island -> crossings to it
+    unexplained: list[tuple[int, str]] = field(default_factory=list)  # C10: (guid, island) with no live slipstream
+    early_live: list[int] = field(default_factory=list)  # C10: triggers live before their boss's done
+    turned: bool = False  # C10: a slipstream blocked somebody before its boss's done
+
+
+def _walk(lines) -> _Walk:
+    w = _Walk()
+    done: set[str] = set()
+    last: dict[int, str] = {}  # each member's last island
+    pending: dict[int, int] = {}  # each member's live slipstream not yet followed by its teleport
+    ports: dict[int, dict] = {}  # each member's latest teleport
+
+    def opened(island: str) -> bool:
+        return OPENED_BY[island] is None or OPENED_BY[island] in done
+
+    def drop(guid: int):
+        """A teleport replaced or never landed: a catch waiting for its landing stays without one."""
+        if ports.get(guid, {}).get("caught") and not ports[guid]["landed"]:
+            w.unpaired.append("a catch without its landing")
+
+    def encounter(r):
+        if r["event"] == "done":
+            done.add(r["boss"])
+        elif r["event"] == "engage" and r["boss"] == "altairus":
+            w.engaged = True
+
+    def slip(r):
+        if r["trigger"] not in SLIPSTREAMS:
+            raise Malformed("a slipstream line for a trigger that is none of the five")
+        if r["verdict"] == "live":
+            pending[r["guid"]] = r["trigger"]
+        if SLIPSTREAMS[r["trigger"]][0] not in done:
+            if r["verdict"] == "live":
+                w.early_live.append(r["trigger"])
+            else:
+                w.turned = True
+
+    def port(r):
+        drop(r["guid"])
+        trigger = pending.pop(r["guid"], None)
+        through = trigger is not None and SLIP_SPOT[trigger] == r["spot"]
+        ports[r["guid"]] = r | {"to": SLIPSTREAMS[trigger][1] if through else None, "caught": False, "landed": False}
+
+    def catch(r):
+        to, p = ISLANDS[int(r["island"])], ports.get(r["guid"])
+        w.caught[to, r["via"]] += 1
+        if p is None or p["caught"] or p["landed"] or (r["via"] == "box" and p["box"] == "na"):
+            w.unpaired.append("a catch without its port")
+            w.gale_catches += to == "b" and not w.engaged
+            return
+        p |= {"caught": True, "to": None}
+        w.gale_catches += "b" in (p["from"], to) and not w.engaged
+        fell = p["box"] if r["via"] == "box" else "a" if p["from"] == "na" else p["from"]
+        want = fell if opened(fell) else "a"
+        p["off"] = to != want or p["spot"] != CATCH_SPOT[want]
+        w.off += p["off"]
+
+    def land(r):
+        p = ports.get(r["guid"])
+        if p is None or p["landed"] or p["spot"] != r["spot"]:
+            raise Malformed("a landing without its port")
+        pending.pop(r["guid"], None)
+        p["landed"] = True
+        if p["caught"] and not p["off"]:
+            w.off += r["dist"] is None or r["dist"] > SPOT_YD
+
+    def island(r):
+        guid, to = r["guid"], r["island"]
+        w.seen[to].add(guid)
+        if not opened(to):
+            w.early.append(to)
+        elif not r["live"]:
+            w.disagree.append(f"a line calls {to} shut after its boss's done")
+        if ISLANDS.index(to) > ISLANDS.index(last.get(guid, "a")):
+            w.crossed[to] += 1
+            if ports.get(guid, {}).get("to") != to:
+                w.unexplained.append((guid, to))
+            ports.get(guid, {})["to"] = None  # one teleport explains one crossing
+        last[guid] = to
+
+    readers = ((ENCOUNTER_TAG, ENCOUNTER, encounter), (SLIP_TAG, SLIP, slip), (PORT_TAG, PORT, port),
+               (CATCH_TAG, CATCH, catch), (LAND_TAG, LAND, land), (ISLAND_TAG, ISLAND, island))
+    for line in lines:
+        for tag, schema, read in readers:
+            if tag not in line:
+                continue
+            try:
+                for r in g.rows([line], tag, schema, BOSSES):
+                    read(r)
+            except Malformed as e:
+                w.bad.append(str(e))
+    for guid in ports:
+        drop(guid)
+    return w
+
+
+@dataclass
+class _Parsed:
+    run: Run
+    label: str = ""  # the run's place in its set, for details
+    bad: dict[str, str] = field(default_factory=dict)
+    killed: int | None = None
+    duration: int | None = None
+    deaths: int | None = None
+    done: dict[str, dict] = field(default_factory=dict)
+    wiped: set[str] = field(default_factory=set)
+    kills: dict[str, dict] = field(default_factory=dict)
+    pulls: dict[tuple[str, int], str] = field(default_factory=dict)  # (boss, pull) -> kill or wipe
+    mech: dict = field(default_factory=dict)
+    mask_suspect: bool = False
+    walk: _Walk | None = None
+    back: list[dict] = field(default_factory=list)
+    currents: list[dict] = field(default_factory=list)
+    fallbacks: list[tuple[int, int]] = field(default_factory=list)
+    loot: dict[str, dict] = field(default_factory=dict)
+    gold: list[dict] = field(default_factory=list)
+    dropped: set[int] = field(default_factory=set)  # dropped ids seen raw in any loot or gold line: a known fail
+    xp: list[dict] = field(default_factory=list)
+    hits: list[dict] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, run: Run, label: str = "") -> "_Parsed":
+        p = cls(run, label)
+        for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight), ("mech", p._mech),
+                           ("legs", p._legs), ("back", p._back), ("currents", p._currents), ("dc", p._dc),
+                           ("loot", p._loot), ("xp", p._xp), ("hit", p._hit)):
+            if run.no_lines is not None and kind != "record":
+                p.bad[kind] = run.no_lines
+                continue
+            try:
+                step()
+            except Malformed as e:
+                p.bad[kind] = str(e)
+        return p
+
+    def _rows(self, tag: str, schema: dict) -> list[dict]:
+        return g.rows(self.run.lines, tag, schema, BOSSES)
+
+    def _record(self):
+        got = g.read_record(self.run)
+        if got is not None:
+            self.killed, self.duration, self.deaths = got
+
+    def _encounter(self):
+        rows = self._rows(ENCOUNTER_TAG, ENCOUNTER)
+        if not rows:
+            raise Malformed("vp_encounter: missing")
+        open_pulls: set[str] = set()
+        for r in rows:
+            boss, event = r["boss"], r["event"]
+            if event == "engage":
+                if boss in open_pulls or boss in self.done:
+                    raise Malformed("vp_encounter: an engage inside a pull or after the done")
+                open_pulls.add(boss)
+                continue
+            if boss not in open_pulls:
+                raise Malformed("vp_encounter: a wipe or done outside a pull")
+            open_pulls.discard(boss)
+            if event == "done":
+                self.done[boss] = r
+            else:
+                self.wiped.add(boss)
+
+    def _fight(self):
+        if "encounter" in self.bad:
+            raise Malformed("dojo_vp_fight: vp_encounter unusable")
+        for r in self._rows(FIGHT_TAG, FIGHT):
+            key = (r["boss"], r["pull"])
+            if key in self.pulls or (r["result"] == "kill" and r["boss"] in self.kills):
+                raise Malformed("dojo_vp_fight: twice")
+            self.pulls[key] = r["result"]
+            if r["result"] == "kill":
+                self.kills[r["boss"]] = r
+        if set(self.kills) != set(self.done):
+            raise Malformed("dojo_vp_fight: kill lines do not match the done lines")
+
+    def _mech(self):
+        rows = self._rows(MECH_TAG, MECH)
+        if len(rows) != 1:
+            raise Malformed("dojo_vp_mech: missing" if not rows else "dojo_vp_mech: twice")
+        mech = rows[0]
+        if "encounter" not in self.bad:
+            mask = mech["done_mask"]
+            if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(self.done):
+                self.mask_suspect = True
+                raise Malformed("dojo_vp_mech: done_mask does not match the done lines")
+            for boss, names in KILL_FIELDS.items():
+                for name in names:
+                    if (mech[name] is None) == (boss in self.done):
+                        raise Malformed(f"dojo_vp_mech: {name} is na exactly in a run without {boss}'s kill")
+        self.mech = mech
+
+    def _legs(self):
+        """The ordered pass. Without usable encounter lines, or when the mask names a kill they lack, nothing says when
+        a leg opened."""
+        if "encounter" in self.bad:
+            raise Malformed(f"legs: {self.bad['encounter']}")
+        mask = self.raw_mask()
+        if mask is not None and any(mask >> i & 1 and b not in self.done for i, b in enumerate(BOSSES)):
+            raise Malformed("legs: the mask names a kill without its done line")
+        self.walk = _walk(self.run.lines)
+
+    def _back(self):
+        if "encounter" in self.bad:
+            raise Malformed(f"trash: {self.bad['encounter']}")
+        self.back = self._rows(BACK_TAG, BACK)
+        if any(r["boss"] not in self.done for r in self.back):
+            raise Malformed("trash: a creature back for a boss still standing")
+
+    def _currents(self):
+        self.currents = self._rows(CURRENTS_TAG, CURRENTS)
+        if "fight" in self.bad:
+            raise Malformed(f"currents: {self.bad['fight']}")
+        if len({r["pull"] for r in self.currents}) != len(self.currents) or any(
+                self.pulls.get(("altairus", r["pull"])) != r["result"] for r in self.currents):
+            raise Malformed("currents: a line for no pull of Altairus, or twice for one")
+        if "altairus" in self.done and not any(r["result"] == "kill" for r in self.currents):
+            raise Malformed("currents: no line for Altairus's kill pull")
+
+    def _dc(self):
+        if self.run.dc_lines is None:
+            raise Malformed("no dungeon-clear lines")
+        self.fallbacks = _fallbacks(self.run.dc_lines)
+
+    def _loot(self):
+        for tag in (LOOT_TAG, GOLD_TAG):
+            for line in self.run.lines:
+                if tag not in line:
+                    continue
+                try:
+                    fields = g.raw([line], tag)
+                except Malformed:
+                    continue
+                for f in fields:
+                    self.dropped |= {int(x) for x in f.get("items", "").split(",") if x.isdigit()} & set(DROPPED)
+        if "encounter" in self.bad:
+            raise Malformed("dojo_vp_loot: vp_encounter unusable")
+        for r in self._rows(LOOT_TAG, LOOT_LINE):
+            if r["boss"] in self.loot:
+                raise Malformed("dojo_vp_loot: twice")
+            self.loot[r["boss"]] = r
+        if set(self.loot) != set(self.done):
+            raise Malformed("dojo_vp_loot: loot lines do not match the done lines")
+        self.gold = self._rows(GOLD_TAG, GOLD)
+
+    def _xp(self):
+        self.xp = self._rows(XP_TAG, XP)
+        if len({r["member"] for r in self.xp}) != len(self.xp):
+            raise Malformed("dojo_vp_xp: a member twice")
+        if any(r["level"] != XP_LEVEL for r in self.xp):
+            raise Malformed(f"dojo_vp_xp: a line at another level than {XP_LEVEL}")
+
+    def _hit(self):
+        self.hits = self._rows(HIT_TAG, HIT)
+        if any(h["spell"] not in HIT_SPELLS for h in self.hits):
+            raise Malformed("hits: a spell the contract does not name")
+
+    def raw_mask(self) -> int | None:
+        """The done mask read on its own, so a bad field elsewhere never hides a run that did not clear."""
+        try:
+            rows = g.raw(self.run.lines, MECH_TAG)
+        except Malformed:
+            return None
+        value = rows[0].get("done_mask", "") if len(rows) == 1 else ""
+        return int(value) if g.COUNT.fullmatch(value) else None
+
+    def cleared(self) -> bool | None:
+        """True or False for a judged run, None when its record or its mech line is unusable."""
+        if self.run.crashed or self.run.manual:
+            return False
+        mask = None if self.mask_suspect or self.run.no_lines is not None else self.raw_mask()
+        if mask is not None and mask != ALL_DONE:
+            return False
+        if "record" in self.bad or "mech" in self.bad:
+            return None
+        return self.duration <= CLEAR_LIMIT_S
+
+    def clear_problem(self) -> str:
+        return self.bad.get("record") or self.bad["mech"]
+
+
+def cleared(run: Run) -> bool | None:
+    """A clear as G2 and G3 count it: all three bosses done in the instance's boss states within the clear limit, never
+    a crashed or manual run; None when the record or the mech line is unusable."""
+    return _Parsed.of(run).cleared()
+
+
+def _named(runs: list[_Parsed], kinds: tuple[str, ...]) -> str:
+    return "; ".join(f"run {p.label}: {next(p.bad[k] for k in kinds if k in p.bad)}" for p in runs)
+
+
+def _sizes(a: list[_Parsed], b: list[_Parsed] | None) -> str:
+    """Why the sets are not the registered ones, or nothing."""
+    if b is None:
+        return "" if len(a) == SET_84 else f"{len(a)} runs; the bar needs {SET_84}"
+    if (len(a), len(b)) == (SET_84, SET_82):
+        return ""
+    return f"{len(a)} and {len(b)} runs; the bar needs {SET_84} and {SET_82}"
+
+
+def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, unread_aware: bool = True) -> Gate:
+    """A bar over set A, its parts from parts_of(read runs, unread runs). A run missing one of its kinds is unread, and
+    named: the bar is no data, never a pass, but fails when the read runs fail it whatever the unread ones hold. A
+    median bar cannot know that and stays no data."""
+    if _sizes(runs, None):
+        return Gate(name, "no data", _sizes(runs, None))
+    unread = [p for p in runs if any(k in p.bad for k in kinds)]
+    read = [p for p in runs if not any(k in p.bad for k in kinds)]
+    if not unread:
+        return g.gate(name, parts_of(read, []), fail_first=True)
+    if not unread_aware:
+        return Gate(name, "no data", _named(unread, kinds))
+    return g.gate(name, parts_of(read, unread) + [(None, _named(unread, kinds))], fail_first=True)
+
+
+def _fight_length(runs: list[_Parsed], unread: list[_Parsed]):
+    """G4: no kill under 30 s over every kill a done line gives, a run missing only its fight line included; each median
+    inside its window, which needs every run."""
+    timed = runs + [p for p in unread if "encounter" not in p.bad]
+    fast = [f"run {p.label} {b} {p.done[b]['ms'] / 1000:.3f} s" for p in timed for b in BOSSES
+            if b in p.done and p.done[b]["ms"] < MIN_KILL_MS]
+    kills = sum(len(p.done) for p in timed)
+    floor = (False if fast else None if unread else True,
+             f"no kill under {MIN_KILL_MS // 1000} s: {len(fast)} of {kills} under" + "".join(f"; {s}" for s in fast))
+    if unread:
+        return [floor, (None, "medians need every run")]
+    return [floor] + g.fight_length(runs, BOSSES, WINDOWS_MS, 0)
+
+
+def _deaths(runs: list[_Parsed], unread: list[_Parsed]):
+    """G5. The wipe count is a count, so a known fail stands beside an unread run; the medians do not."""
+    if not unread:
+        return g.deaths(runs, BOSSES)
+    return [(False if wipes > WIPES_MAX else None, f"{boss} wiped in {wipes}/{len(runs)} read runs (max {WIPES_MAX})")
+            for boss, wipes in ((b, sum(1 for p in runs if b in p.wiped)) for b in BOSSES)]
+
+
+def _below(p: _Parsed, boss: str) -> list[str]:
+    """Row F's items the boss's kill pull is missing (R7)."""
+    return [name for name, least in FLOORS[boss].items() if p.mech[name] < least]
+
+
+def _row(runs: list[_Parsed], unread: int, boss: str):
+    """G7 for one boss, one count over its clauses (P3): a run fails without the kill or with any clause broken, passes
+    with every clause clean over its floors, and is otherwise unread and named."""
+    good, blank, notes = 0, 0, []
+    for p in runs:
+        if boss not in p.done or any(p.mech[c] for c in CLAUSES[boss]):
+            continue
+        short = _below(p, boss)
+        if short:
+            blank += 1
+            notes.append(f"; run {p.label}: {', '.join(short)} below its floor")
+        else:
+            good += 1
+    total, unread = len(runs) + unread, unread + blank
+    broken = " ".join(f"{c} {sum(1 for p in runs if boss in p.done and p.mech[c])}" for c in CLAUSES[boss])
+    detail = (f"{ROW_LABEL[boss]} {good}/{total} (needs {ROW_NEED}) [runs with {broken}]"
+              + (f", {unread} unread" if unread else "") + "".join(notes))
+    return (False if good + unread < ROW_NEED else None if unread else True), detail
+
+
+def _mechanics(runs: list[_Parsed], unread: list[_Parsed]):
+    return [_row(runs, len(unread), boss) for boss in BOSSES]
+
+
+NOTHING = "nothing"  # a run outside a bar's population: no kill to read
+
+
+def _every(runs: list[_Parsed], reading, label: str):
+    """An every-run part from a per-run reading (True, False, None with its reason, or NOTHING): a run that fails it
+    fails the part whatever the unread ones hold. Whether enough runs were judged is _reached's part."""
+    got = [(p,) + reading(p) for p in runs]
+    judged = [(p, ok, why) for p, ok, why in got if ok != NOTHING]
+    bad = [f"run {p.label}: {why}" for p, ok, why in judged if ok is False]
+    unread = [f"run {p.label}: {why}" for p, ok, why in judged if ok is None]
+    detail = f"{label} in {sum(1 for _, ok, _ in judged if ok)}/{len(judged)}" + "".join(f"; {n}" for n in bad + unread)
+    return (False if bad else None if unread else True), detail
+
+
+def _reached(a: list[_Parsed], there, label: str):
+    """A run that never got as far as a bar reads is left out of it, so at least nine of set A's must have."""
+    n = sum(1 for p in a if there(p))
+    return True if n >= REACHED_NEED else None, f"{label} in {n}/{len(a)} of set A (needs {REACHED_NEED})"
+
+
+def _killed(a: list[_Parsed], bosses: tuple[str, ...] = BOSSES):
+    return [_reached(a, lambda p, b=boss: b in p.done, f"{boss}'s kill") for boss in bosses]
+
+
+def _over_both(name: str, a: list[_Parsed], b: list[_Parsed], parts_of, reached) -> Gate:
+    """A bar over every run of sets A and B (P11), and how many of set A's runs got there."""
+    if _sizes(a, b):
+        return Gate(name, "no data", _sizes(a, b))
+    return g.gate(name, parts_of(a + b) + reached(a), fail_first=True)
+
+
+def _three(fails: list[str], missing: list[str]):
+    """A known fail beats a missing reading (R1)."""
+    if fails:
+        return False, ", ".join(fails)
+    return (None, missing[0]) if missing else (True, "")
+
+
+def _legs(runs: list[_Parsed]):
+    """C1: nobody on an island before its boss's done. The floor: every member seen on A, and in a clear B and C stood
+    on, so empty hulls, which write no line, read nothing."""
+    def reading(p):
+        w = p.walk
+        if w is None:
+            return None, p.bad["legs"]
+        missing = w.bad + w.disagree
+        everyone = set().union(*w.seen.values())
+        if len(w.seen["a"]) < PARTY_SIZE or w.seen["a"] != everyone:
+            missing.append(f"{len(w.seen['a'])} members seen on a, {len(everyone)} in all")
+        if len(p.done) == len(BOSSES):
+            missing += [f"a clear with nobody seen on {i}" for i in ("b", "c") if not w.seen[i]]
+        return _three([f"{n} on {i} before its boss's done" for i, n in sorted(Counter(w.early).items())], missing)
+    return [_every(runs, reading, "nobody on b before Ertan's done or on c before Altairus's")]
+
+
+def _stood(a: list[_Parsed]):
+    """C1's exposure: only a run that stands on an island can show anyone early on it."""
+    return [_reached(a, lambda p, i=island: p.walk and p.walk.seen[i], f"{island} stood on") for island in ("b", "c")]
+
+
+def _catches(runs: list[_Parsed]):
+    """C2 over the sets: every catch on the spot of the island its member fell from, or A's while that leg is shut;
+    nobody past 5 s with no floor under them (P7)."""
+    def reading(p):
+        fails, missing = [], []
+        if p.walk is None:
+            missing.append(p.bad["legs"])
+        else:
+            missing += p.walk.bad + p.walk.unpaired
+            if p.walk.off:
+                fails.append(f"{p.walk.off} catches off their spot")
+        if "mech" in p.bad:
+            missing.append(p.bad["mech"])
+        elif p.mech["void_ms_max"] > VOID_MS:
+            fails.append(f"{p.mech['void_ms_max']} ms over the void")
+        return _three(fails, missing)
+    n = sum(sum(p.walk.caught.values()) for p in runs if p.walk)
+    return [_every(runs, reading, f"all {n} catches on their spots, nobody past {VOID_MS // 1000} s over the void")]
+
+
+def _gales(runs: list[_Parsed]) -> Gate:
+    """C3 over set A: a run crosses clean when nobody is caught from or to B before Altairus's first engage, which is
+    past both gales; a run that never pulled him did not cross. The floors gate only a pass."""
+    if _sizes(runs, None):
+        return Gate("C3", "no data", _sizes(runs, None))
+
+    def reading(p):
+        w = p.walk
+        if w is None:
+            return None, p.bad["legs"]
+        fails = [f"{w.gale_catches} catches"] if w.gale_catches else []
+        if not w.engaged and not w.bad:
+            fails.append("never reached Altairus")
+        missing = w.bad + w.unpaired
+        if "mech" in p.bad:
+            missing.append(p.bad["mech"])
+        else:
+            missing += [f"{k} below its floor" for k in ("gale_casts", "gale_quiets") if p.mech[k] < 1]
+        return _three(fails, missing)
+    got = [(p,) + reading(p) for p in runs]
+    good, unread = (sum(1 for _, ok, _ in got if ok is want) for want in (True, None))
+    detail = (f"both gales crossed with nobody caught {good}/{len(runs)} (needs {ROW_NEED})"
+              + "".join(f"; run {p.label}: {why}" for p, ok, why in got if not ok))
+    return g.gate("C3", [(False if good + unread < ROW_NEED else None if unread else True, detail)])
+
+
+def _kill_part(runs: list[_Parsed], boss: str, kinds: tuple[str, ...], fails_of, short_of, label: str):
+    """A part over every kill of one boss: fails_of(p) known from the lines alone, short_of(p) the floors it misses."""
+    def reading(p):
+        if "encounter" in p.bad:
+            return None, p.bad["encounter"]
+        if boss not in p.done:
+            return NOTHING, ""
+        missing = [p.bad[k] for k in ("mech",) + kinds if k in p.bad]
+        if "mech" not in p.bad:
+            missing += [f"{name} below its floor" for name in short_of(p)]
+        return _three(fails_of(p), missing)
+    return _every(runs, reading, label)
+
+
+def _summons(runs: list[_Parsed]):
+    """C5: 5 s after each boss's done none of its summons is alive, over row F's floors."""
+    def fails(boss):
+        key = f"summons_alive_5s_{boss}"
+        return lambda p: [f"{p.mech[key]} alive"] if p.mech.get(key) else []
+    return [_kill_part(runs, boss, (), fails(boss), lambda p, b=boss: _below(p, b),
+                       f"none of {boss}'s summons alive 5 s after the done") for boss in BOSSES]
+
+
+def _trash(runs: list[_Parsed]):
+    """C7: nothing of a dead boss's group comes back, where some of it had died, and none of its dead is due back: their
+    respawn takes 2 hours, longer than a run."""
+    def fails(boss):
+        return lambda p: ([f"{n} back" for n in [sum(1 for r in p.back if r["boss"] == boss)] if n]
+                          + [f"{n} due back" for n in [p.mech.get(f"trash_due_{boss}")] if n])
+    return [_kill_part(runs, boss, ("back",), fails(boss),
+                       lambda p, k=f"trash_dead_{boss}": [k] if p.mech[k] < 1 else [],
+                       f"none of {boss}'s trash back after the done") for boss in BOSSES]
+
+
+def _air(runs: list[_Parsed]):
+    """C8: 10 s after every Altairus pull none of the four Air Currents holds 88244 and all are the ones he had at
+    engage. A wiped pull's line that breaks either fails too; the floor is a wind in the kill pull."""
+    def fails(p):
+        return [f"pull {r['pull']} {k} {r[k]}" for r in p.currents for k in ("carrying", "changed") if r[k]]
+
+    def reading(p):
+        if fails(p):
+            return False, ", ".join(fails(p))
+        if "encounter" in p.bad or "currents" in p.bad:
+            return None, p.bad.get("encounter") or p.bad["currents"]
+        if "altairus" not in p.done:
+            return NOTHING, ""
+        if "mech" in p.bad:
+            return None, p.bad["mech"]
+        return (True, "") if p.mech["alt_winds"] >= 1 else (None, "alt_winds below its floor")
+    return [_every(runs, reading, "the four Air Currents calm and the same")]
+
+
+def _crossings(a: list[_Parsed], b: list[_Parsed], stimuli: dict) -> Gate:
+    """C10 (P5): every crossing is the member's own live slipstream or, in at most one of the fifteen runs, a named
+    fallback; no slipstream live before its boss's done, where one turned somebody away (in S7 or in a run); at least
+    nine of set A's runs cross each leg."""
+    if _sizes(a, b):
+        return Gate("C10", "no data", _sizes(a, b))
+    named = [p for p in a + b if p.fallbacks]
+    try:
+        turned = bool(_blocked(stimuli.get("followers", [])))
+    except Malformed:
+        turned = False  # C9 names it
+    turned = turned or any(p.walk and p.walk.turned for p in a + b)
+
+    def reading(p):
+        w = p.walk
+        if w is None:
+            return None, p.bad["legs"]
+        fails = [f"{t} live before its boss's done" for t in sorted(set(w.early_live))]
+        missing = list(w.bad)
+        if "dc" in p.bad:
+            missing.append(p.bad["dc"])
+        else:
+            spare = Counter((guid, SLIPSTREAMS[trigger][1]) for guid, trigger in p.fallbacks)
+            left = 0
+            for crossing in w.unexplained:
+                if spare[crossing]:
+                    spare[crossing] -= 1
+                else:
+                    left += 1
+            fails += [f"{left} crossings unexplained"] if left else []
+        return _three(fails, missing)
+    both = sum(1 for p in a if p.walk and p.walk.crossed["b"] and p.walk.crossed["c"])
+    parts = [_every(a + b, reading, "every crossing explained"),
+             (len(named) <= FALLBACK_RUNS, f"{len(named)} runs with a fallback (max {FALLBACK_RUNS})"
+              + "".join(f"; run {p.label}: {len(p.fallbacks)}" for p in named)),
+             (True if both >= CROSSED_NEED else None,
+              f"a crossing on each leg in {both}/{len(a)} of set A (needs {CROSSED_NEED})"),
+             (True if turned else None, f"a slipstream turned somebody away: {'yes' if turned else 'never seen'}")]
+    return g.gate("C10", parts, fail_first=True)
+
+
+def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> Gate:
+    """C6 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
+    ever (boss or elite trash corpse, summons' included), elite gold in its band over the elites placed in creature
+    rows, the summons set aside and counted. A known fail beats an unread run and a missing item table."""
+    if _sizes(a, b):
+        return Gate("C6", "no data", _sizes(a, b))
+    lo, hi = GOLD_RANGE
+    kills = good = golds = gold_ok = summons = 0
+    dropped: set[int] = set()
+    missing: set[int] = set()
+    unread = []
+    for p in a + b:
+        dropped |= p.dropped
+        if "loot" in p.bad:
+            unread.append(f"run {p.label}: {p.bad['loot']}")
+            continue
+        for boss, r in p.loot.items():
+            kills += 1
+            good += len(r["items"]) == DROPS[boss] and all(i in LOOT[boss] for i in r["items"])
+            missing |= {i for i in r["items"] if items is not None and i not in items}
+        placed = [r for r in p.gold if not r["summon"]]
+        summons += len(p.gold) - len(placed)
+        golds += len(placed)
+        gold_ok += sum(1 for r in placed if lo <= r["copper"] <= hi)
+    detail = (f"{good}/{kills} kills with their drops from their lists, {gold_ok}/{golds} elite golds within "
+              f"{lo}-{hi} copper, summon kills set aside {summons}, dropped ids seen {len(dropped)}, not installed "
+              f"{len(missing)}")
+    if items is None:
+        detail += "; no installed item table"
+    few = [why for ok, why in _killed(a) if not ok]
+    if not unread:
+        detail += "" if golds else "; no elite gold"
+    detail += "".join(f"; {why}" for why in few)
+    detail += "".join(f"; {u}" for u in unread)
+    if dropped or missing or good < kills or gold_ok < golds:
+        return Gate("C6", "fail", detail)
+    if unread or items is None or few or not golds:
+        return Gate("C6", "no data", detail)
+    return Gate("C6", "pass", detail)
+
+
+def _xp(runs: list[_Parsed]) -> Gate:
+    """G10, S6's clear at 83: each judged member's five-member share 30-36% of level 83's XP; a member dead at a paying
+    kill is reported, not judged. A run that is not a clear, a clear missing a member's line, or one with no judged
+    member is no data unless a judged member already fails."""
+    if len(runs) != 1:
+        return Gate("G10", "no data", f"{len(runs)} S6 runs; the bar needs 1")
+    p = runs[0]
+    clear = p.cleared()
+    if clear is None:
+        return Gate("G10", "no data", f"S6: {p.clear_problem()}")
+    if not clear:
+        return Gate("G10", "no data", "S6's run is not a clear")
+    if "xp" in p.bad:
+        return Gate("G10", "no data", f"S6: {p.bad['xp']}")
+    lo, hi = XP_RANGE
+    judged = [r for r in p.xp if r["dead_kills"] == 0]
+    members = {r["member"] for r in p.xp}
+    inside = sum(1 for r in judged if lo <= r["gained5"] <= hi)
+    problems = []
+    if members != XP_MEMBERS:
+        problems.append(f"xp lines for {len(members & XP_MEMBERS)} of {len(XP_MEMBERS)} members"
+                        + (f", {len(members - XP_MEMBERS)} for others" if members - XP_MEMBERS else ""))
+    if not judged:
+        problems.append("no judged member")
+    detail = (f"S6: {inside}/{len(judged)} judged members inside 30-36%, {len(p.xp) - len(judged)} skipped"
+              + "".join(f"; {why}" for why in problems))
+    if inside < len(judged):
+        return Gate("G10", "fail", detail)
+    return Gate("G10", "no data" if problems else "pass", detail)
+
+
+def _tally(counts: Counter) -> str:
+    return " ".join(f"{key} {n}" for key, n in sorted(counts.items())) or "none"
+
+
+def _watch(runs: list[_Parsed]) -> Gate:
+    """The watch lines, reported and never judged: catches by island and way, the instance's oddities, hits by spell and
+    role, and the bots' two log lines (P8)."""
+    notes = []
+    catches = sum((p.walk.caught for p in runs if p.walk), Counter())
+    odd = Counter()
+    hits: dict[int, Counter] = {}
+    radius, steps = Counter(), Counter()
+    for p in runs:
+        for line in p.run.lines:
+            for tag, label in (("vp_catch_noisland", "off every island"), ("vp_relocate", "relocated"),
+                               ("vp_save", "saves refused")):
+                odd[label] += re.search(rf"(?:^|\s){tag}\s", line) is not None
+        if "hit" in p.bad:
+            notes.append(f"run {p.label}: {p.bad['hit']}")
+        else:
+            for h in p.hits:
+                hits.setdefault(h["spell"], Counter())[h["role"]] += 1
+        if p.run.bot_lines is None:
+            notes.append(f"run {p.label}: no bot lines")
+        for line in p.run.bot_lines or ():
+            for counter, pattern in ((radius, r"\bvp_radius_fallback spell=(\d+)\b"),
+                                     (steps, r"\bvp_hazard_step reason=least_bad .*\bhazard=(\d+)\b")):
+                m = re.search(pattern, line)
+                if m:
+                    counter[m.group(1)] += 1
+    parts = ["catches: " + _tally(Counter({f"{i} {via}": n for (i, via), n in catches.items()})),
+             "the instance: " + " ".join(f"{label} {odd[label]}"
+                                         for label in ("off every island", "relocated", "saves refused")),
+             "hits: " + (", ".join(f"{spell} {_tally(roles)}" for spell, roles in sorted(hits.items())) or "none"),
+             "radius fallbacks " + _tally(radius), "least bad steps " + _tally(steps)]
+    return Gate("W", "report", "; ".join(parts + notes))
+
+
+def _both(sets: Gate, stimulus: Gate) -> Gate:
+    """C2 and C3 need their sets' half and their stimulus's half; a fail of either beats the other's no data."""
+    verdicts = (sets.verdict, stimulus.verdict)
+    verdict = "fail" if "fail" in verdicts else "no data" if "no data" in verdicts else "pass"
+    return Gate(sets.name, verdict, f"{sets.detail}; {stimulus.detail}")
 
 
 def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: dict[str, list[str]],
           boot: Boot | tuple[Boot, ...] | None, ids: LoadIds, counts: dict[str, int] | None = None,
           items: frozenset[int] | None = None) -> list[Gate]:
-    return [_unbuilt(name) for name in ORDER]
+    """Every gate, in ORDER. `counts` are the installed rows' sizes the dry runs printed (G1); `items` the loot ids
+    the dojo realm's item_template holds (C6), None when not read."""
+    a = [_Parsed.of(r, f"A{i}") for i, r in enumerate(set_84, 1)]
+    b = [_Parsed.of(r, f"B{i}") for i, r in enumerate(set_82, 1)]
+    c = [_Parsed.of(r, f"S6-{i}") for i, r in enumerate(clear_83, 1)]
+    stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
+    gates = {
+        "G1": g.load(boot, ids, counts, MAP, LABEL),
+        "G2": g.clears("G2", a, SET_84, CLEARS_84, True), "G3": g.clears("G3", b, SET_82, CLEARS_82, True),
+        "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length),
+        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), _deaths),
+        "G6": _set_gate("G6", a, ("encounter", "fight"), lambda r, _: g.not_trivial(r, BOSSES, TOUGH_NEED), False),
+        "G7": _set_gate("G7", a, ("encounter", "mech"), _mechanics),
+        "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
+        "C1": _over_both("C1", a, b, _legs, _stood),
+        "C2": _both(_over_both("C2", a, b, _catches, lambda _: []), stim["C2"]),
+        "C3": _both(_gales(a), stim["C3"]), "C4": stim["C4"], "C5": _over_both("C5", a, b, _summons, _killed),
+        "C6": _loot(a, b, items), "C7": _over_both("C7", a, b, _trash, _killed),
+        "C8": _over_both("C8", a, b, _air, lambda runs: _killed(runs, ("altairus",))),
+        "C9": stim["C9"], "C10": _crossings(a, b, stimuli), "W": _watch(a + b),
+    }
+    return [gates[n] for n in ORDER]
