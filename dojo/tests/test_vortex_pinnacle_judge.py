@@ -1178,6 +1178,21 @@ class LootTest(GateCase):
         self.check("no data", 2, skip=("asaad",))
         self.check("pass", 5, where="b", skip=("asaad",))
 
+    def test_a_kill_only_the_mask_still_names_is_unread_never_a_boss_not_reached(self):
+        """Rule E: all of a boss's lines lost from a whole span is a run that did get there and can't be read."""
+        for where in ("a", "b"):
+            for boss in BOSSES:
+                with self.subTest(where=where, boss=boss):
+                    log = [line for line in run_lines() if f"boss={boss}" not in line]
+                    self.assertIn("dojo_vp_mech", log[-1])
+                    self.assertIn(boss, self.check("no data", where=where, log=log).detail)
+
+    def test_a_wrong_drop_fails_beside_a_kill_whose_lines_are_lost(self):
+        log = [line for line in run_lines(loot={"ertan": "1"}) if "boss=asaad" not in line]
+        self.check("fail", log=log)
+        lost = dict(log=[line for line in run_lines() if "boss=asaad" not in line])
+        self.assertEqual(verdict_of("C6", a=set_a({0: lost, 1: dict(loot={"ertan": "1"})})), "fail")
+
     def test_the_lists_are_the_batch(self):
         batch = json.loads(ITEMS.read_text(encoding="utf-8"))
         self.assertEqual(batch["map"], vp.MAP)
