@@ -1,6 +1,6 @@
-From 4d88830862a97df358d446b08cd7af9b1ab70bfc Mon Sep 17 00:00:00 2001
+From 8362bb3c927846c6977ecd08525cf47b2e4b317f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 15:04:50 -0500
+Date: Thu, 24 Dec 2026 15:06:52 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Send pets and held boosts at Rom'ogg's
  chain
 
@@ -18,18 +18,19 @@ them; hunters, warriors and death knights have no such strategy.
 
 Fire Elemental Totem and Summon Gargoyle are left out: what they call
 fights only what it is in combat with, and a chain never enters combat.
-They stay held while Rom'ogg is engaged, chain or not.
+For these two the hold is the other way round: they wait while a chain is
+up and are free on Rom'ogg when none is.
 ---
  src/Ai/Dungeon/BRC/BRCActionContext.h  |  2 ++
  src/Ai/Dungeon/BRC/BRCActions.cpp      | 31 +++++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCActions.h        |  9 +++++++
- src/Ai/Dungeon/BRC/BRCMultipliers.cpp  |  3 +++
- src/Ai/Dungeon/BRC/BRCRules.h          |  7 +++++
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp  |  6 ++++-
+ src/Ai/Dungeon/BRC/BRCRules.h          |  8 ++++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp     |  2 ++
  src/Ai/Dungeon/BRC/BRCTriggerContext.h |  2 ++
  src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 36 ++++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCTriggers.h       | 10 +++++++
- 9 files changed, 101 insertions(+), 1 deletion(-)
+ 9 files changed, 104 insertions(+), 2 deletions(-)
 
 diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
 index 622189f5..946ef683 100644
@@ -132,29 +133,33 @@ index ae6b1618..5d2dbfc6 100644
  {
  public:
 diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
-index 2aea0fe7..9eef701f 100644
+index 2aea0fe7..8ce7e0f3 100644
 --- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
-@@ -26,6 +26,9 @@ float BrcBurstMultiplier::GetValue(Action* action)
+@@ -26,7 +26,11 @@ float BrcBurstMultiplier::GetValue(Action* action)
  {
      if (!BrcRules::HeldForChain(action->getName()))
          return 1.0f;
-+    // Patch 0104: held through the chains too, since the unholy death knight's rotation would cast its gargoyle there.
+-    return BrcHoldsBurst(bot) ? 0.0f : 1.0f;
++    bool const noChain = BrcHoldsBurst(bot);  // Rom'ogg is engaged and no chain is up
++    // Patch 0104: the other way round for a boost that does nothing to a chain.
 +    if (BrcRules::IdleOnChain(action->getName()) && BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER))
-+        return 0.0f;
-     return BrcHoldsBurst(bot) ? 0.0f : 1.0f;
++        return noChain ? 1.0f : 0.0f;
++    return noChain ? 0.0f : 1.0f;
  }
  
+ float BrcPositionMultiplier::GetValue(Action* action)
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 1241c82c..cee32a17 100644
+index 1241c82c..4dd66fb0 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
-@@ -330,6 +330,13 @@ inline bool HeldForChain(std::string const& action)
+@@ -330,6 +330,14 @@ inline bool HeldForChain(std::string const& action)
      return std::any_of(names.begin(), names.end(), [&](char const* name) { return action == name; });
  }
  
-+// Patch 0104: the held boosts that do nothing to a chain. The Greater Fire Elemental and the Ebon Gargoyle fight only
-+// what they are in combat with, and a chain never enters combat. No chain releases them.
++// Patch 0104: the boosts on that list that do nothing to a chain. The Greater Fire Elemental and the Ebon Gargoyle
++// fight only what they are in combat with, and a chain never enters combat. So for these two the hold is the other way
++// round: they wait while a chain is up and are free on Rom'ogg when none is.
 +inline bool IdleOnChain(std::string const& action)
 +{
 +    return action == "fire elemental totem" || action == "summon gargoyle";
