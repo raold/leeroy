@@ -630,8 +630,10 @@ def _sentries(stimuli: dict):
 def _neptulon(runs: list[_Parsed], unread: int):
     kills = [r["min_pct"] for p in runs for r in p.neptulon if r["result"] == "kill"]
     wipes = [r["min_pct"] for p in runs for r in p.neptulon if r["result"] == "wipe"]
-    lost = [p for p in runs if "ozumat" not in p.done and p.mech.get("done_mask", 0) >> BOSSES.index("ozumat") & 1]
-    unread += len(lost)  # the mask names a kill without its lines
+    him = 1 << BOSSES.index("ozumat")
+    # The mask names a kill without its lines, or there is none to tell; a crashed run has none and ended there.
+    unread += sum(1 for p in runs
+                  if "ozumat" not in p.done and p.mech.get("done_mask", 0 if p.run.crashed else him) & him)
     if not kills:
         return [(None, "no Ozumat kill")]
     above = min(kills) >= NEPTULON_FLOOR_PCT
