@@ -143,15 +143,17 @@ def at_hour(hours, minutes=0):
 class ClockDriver:
     """The rehearsals' fake clock. Each step of `step` seconds is held while a Discord turn works on
     real read workers or the low model slot rather than asleep on the clock, for at most one real-time
-    `budget`: else the steps outrun its 120 s deadline (a DM opener dropped "expired") and stretch every
-    conversation with the CPU's load, so MAX_LIVE turns starts away and the phase band measures the
-    machine, not the rate. `budgets` counts the budgets spent with Discord work still pending.
+    `budget`: else the steps stretch every conversation with the CPU's load, so MAX_LIVE turns starts
+    away and the phase band measures the machine, not the rate. A DM opener that has not reached the
+    model yet holds the clock past that, since its generation's 120 s deadline (DISCORD_DEADLINE_S) is
+    on this clock and the day has one opener slot (#740); after `bound` budgets the run fails loudly,
+    naming the opener's path. `budgets` counts the budgets spent with Discord work still pending.
     watch() also records the DM opener's path (#740: the desk's gaps, the planner's picks, the openers
     admitted and their drops) for describe(), so a missing opener names where it was lost."""
 
     def __init__(self, clock, *, budget=1.0, bound=60):
         self.clock, self.budget, self.bound = clock, budget, bound
-        self.sleeping, self.budgets = set(), 0
+        self.sleeping, self.budgets, self.held_most = set(), 0, 0
         self.app = self.llm = self.on_opener = None
         self.openers = {}  # an admitted server:dm opener's task -> llm.openers when it was admitted
         self.trace = {'gaps': [], 'picks': [], 'admitted': [], 'drops': []}
@@ -203,11 +205,22 @@ class ClockDriver:
     def describe(self):
         t = self.trace
         return (f"openers={self.llm.openers if self.llm is not None else '-'} dm gaps={t['gaps']} "
-                f"picks={t['picks']} admitted={t['admitted']} dm drops={t['drops']} budgets={self.budgets}")
+                f"picks={t['picks']} admitted={t['admitted']} dm drops={t['drops']} budgets={self.budgets} "
+                f"longest opener hold={self.held_most}")
 
     def discord_work(self):
         return any(is_discord(turn.channel) and job not in self.sleeping and not job.done()
                    for job,turn in list(self.app.engine._current.items()))
+
+    def waiting_opener(self):
+        """An admitted DM opener's task that is working (not asleep on the clock) and has not reached the
+        model yet, or None."""
+        for task, asked in list(self.openers.items()):
+            if task.done():
+                del self.openers[task]
+            elif task not in self.sleeping and task in self.app.engine._current and self.llm.openers == asked:
+                return task
+        return None
 
     async def budgets_spent(self, n):
         target = self.budgets + n
@@ -223,7 +236,12 @@ class ClockDriver:
                     spent += 1
                     self.budgets += 1
                     self._spent.set()
-                    break
+                    if self.waiting_opener() is None:
+                        break
+                    self.held_most = max(self.held_most, spent)
+                    if spent >= self.bound:
+                        raise AssertionError(f'a DM opener held the clock {spent} real-time budgets of '
+                                             f'{self.budget} s without reaching the model: {self.describe()}')
                 await asyncio.sleep(.002)
             await self.clock.advance(min(step,target-self.clock.now()),step)
             # Real SQLite read workers and the loopback dispatcher must settle.
@@ -553,6 +571,7 @@ def test_a_dm_opener_waiting_on_the_low_slot_keeps_its_deadline(tmp_path, monkey
             assert held and gate.is_set(), driver.describe()
             assert llm.openers == 1, driver.describe()
             assert not [d for d in driver.trace['drops'] if d[2] == 'expired'], driver.describe()
+            assert driver.held_most >= 13, driver.describe()  # the clock waited out the hog in one hold
         finally:
             gate.set()
             for t in held:
