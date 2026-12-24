@@ -184,8 +184,9 @@ threads.
 ## Serving
 
 The mind starts `serve` and asks it over its pipes, one JSON object a line (`serve.py`). It runs on the CPU only and
-sees no GPU. The drafts are read after the same lines, but each is scored on its own: an 8-bit model takes the range of its numbers from the whole batch, so
-in one batch a draft's score would depend on the others. Its answers and its log hold numbers, never a text.
+sees no GPU. The drafts are read after the same lines, but each is scored on its own: an 8-bit model takes the range of
+its numbers from the whole batch, so in one batch a draft's score would depend on the others. Its answers and its log
+hold numbers, never a text.
 
 The tokenizer is one for both: `train` turns the base model's `spm.model` into the `tokenizer.json` it then trains
 with, and `serve` loads that file.
