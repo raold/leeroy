@@ -2130,6 +2130,17 @@ are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come 
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
 
+Under `dungeon-gate-pulltrace` (B's gate, PM rulings 2026-12-24) the sets run the same way with dungeon-clear's
+pull trace written. It is `dungeon-gate` plus two logging keys in worldserver.conf:
+`Logger.playerbots.dungeonclear.pull = "6,DungeonClear"` and `Appender.DungeonClear = "2,6,1,DungeonClear.log"`
+(an appender drops every message above its own level). `Logger.playerbots.dungeonclear` stays at info and the
+playerbots engine trace stays off, so `realm/trace.py` lets it through. The sets accept it for every table pinned to
+`dungeon-gate`, and no other overlay is added to the sets; the stimuli run under it as they do under `dungeon-gate`. A
+run keeps the overlay it began under in its state: it resumes only under that overlay, and its report, `--judge`
+included, names it. Provision `dungeon-gate` again after the gate's runs
+(`realm provision --configs-only`, then preflight). The trace grows DungeonClear.log every tick, and the runner reads
+that log whole at each poll: check its size after the first run.
+
 Temple of the Jade Serpent's table (`sets.TJS`, PM 2026-12-23) holds two sets and no S5: A (10 runs at level 86, ilvl
 308, seeds 1-10) and B (5 at level 85, ilvl 264, seeds 11-15). G10 reads set A's own `dojo_tjs_xp` lines, and the
 report's `xp` says so; `--only S5` and `--seeds S5=N` are refused. Its spans run from `dojo_tjs_open` to

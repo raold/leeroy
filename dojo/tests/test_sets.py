@@ -870,6 +870,39 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(len(boots), 2)
         self.assertEqual(boots[0].lines, ("Using configuration file worldserver.conf",))
 
+    def test_a_dungeon_gate_table_runs_under_the_pulltrace_overlay_too(self):
+        """B's gate (PM 2026-12-24, Q-A): dungeon-gate-pulltrace is dungeon-gate plus two logging keys, so a table
+        pinned to dungeon-gate accepts it; every other overlay, and none, is still refused."""
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        for overlay in ("tott-r8-trace", "brc-foundation", "brc-foundation-stim", "sota-switch-off", None):
+            with self.subTest(overlay=overlay):
+                self.layout.rules_overlay = overlay
+                self.assertIn("overlay", sets.refusal(self.layout, self.table))
+        other = sets.Sets(key="brc", label="Other", overlay="brc-foundation", specs=SPECS, tags=self.table.tags,
+                          slugs=self.table.slugs, stim_kind="dojo-brc-stim", xp_lines=self.xp_lines,
+                          judge=self.judge, cleared=self.cleared)
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertIn("overlay", sets.refusal(self.layout, other))
+        self.layout.rules_overlay = "dungeon-gate"
+
+    def test_the_report_names_the_overlay_the_layout_ran_under(self):
+        """B's receipts read which overlay a gate's sets ran under: the layout's, never only the table's pin."""
+        self.layout.rules_overlay = sets.PULLTRACE
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["overlay"], sets.PULLTRACE)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["overlay"], sets.PULLTRACE)
+
+    def test_every_shipped_table_accepts_the_pulltrace_overlay(self):
+        for key, table in sets.TABLES.items():
+            with self.subTest(table=key):
+                self.assertEqual(table.overlay, "dungeon-gate")
+                self.assertIn(sets.PULLTRACE, sets.accepted_overlays(table))
+                self.assertEqual(sets.accepted_overlays(table), ("dungeon-gate", sets.PULLTRACE))
+
     def test_refused_before_any_change(self):
         cases = (("rules_overlay", "brc-foundation-stim"), ("rules_overlay", None))
         for attr, value in cases:
@@ -1033,6 +1066,63 @@ class SetsTest(unittest.TestCase):
         (self.root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 80\n", encoding="utf-8")
         with self.assertRaises(LayoutError):
             sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
+
+    def paused_run(self, overlay) -> Path:
+        """A run begun under `overlay` and paused by the owner after two seeds."""
+        self.layout.rules_overlay = overlay
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual(report["paused"], "owner online")
+        return Path(report["out"])
+
+    def test_a_resume_under_another_overlay_is_refused(self):
+        """#752 r1 I-1: one run, one overlay, so no run mixes traced and untraced seeds: a run begun under dungeon-gate
+        never resumes under the pull trace's, nor the reverse; under its own it does, and says so."""
+        for began, other in (("dungeon-gate", sets.PULLTRACE), (sets.PULLTRACE, "dungeon-gate")):
+            with self.subTest(began=began):
+                out = self.paused_run(began)
+                state = (out / "state.json").read_text(encoding="utf-8")
+                self.layout.rules_overlay = other
+                with self.assertRaisesRegex(LayoutError, f"began under the {began} overlay"):
+                    sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+                self.assertEqual((out / "state.json").read_text(encoding="utf-8"), state)
+                self.layout.rules_overlay = began
+                report = self.run_sets(resume=out)
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(report["overlay"], began)
+        self.layout.rules_overlay = "dungeon-gate"
+
+    def test_a_run_from_before_the_overlay_was_kept_began_under_its_table_s(self):
+        """A state.json written before #752 names no overlay: its table's pin was the only one the sets accepted."""
+        out = self.paused_run("dungeon-gate")
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["overlay"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.layout.rules_overlay = sets.PULLTRACE
+        with self.assertRaisesRegex(LayoutError, "began under the dungeon-gate overlay"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.layout.rules_overlay = "dungeon-gate"
+        report = self.run_sets(resume=out)
+        self.assertEqual(report["overlay"], "dungeon-gate")
+        self.assertEqual(json.loads((out / "state.json").read_text(encoding="utf-8"))["overlay"], "dungeon-gate")
+        # #752 r2 M-6: judging such a run again names its table's overlay, whatever the layout names now.
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["overlay"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertEqual(sets.rejudge(self.layout, self.table, out)["overlay"], "dungeon-gate")
+        self.layout.rules_overlay = "dungeon-gate"
+
+    def test_judging_again_names_the_overlay_the_run_ran_under(self):
+        """#752 r1 I-1: the chain provisions dungeon-gate again after B's runs; a later rejudge still says pulltrace."""
+        self.layout.rules_overlay = sets.PULLTRACE
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.layout.rules_overlay = "dungeon-gate"
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["overlay"], sets.PULLTRACE)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["overlay"], sets.PULLTRACE)
 
     def test_a_start_that_fails_before_the_world_opens_its_logs_borrows_no_other_boot_s_log(self):
         """Codex P2 on #692: the logs a failed start finds are the preceding world's unless written since it began;
