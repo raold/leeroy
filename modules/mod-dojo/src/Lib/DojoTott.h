@@ -197,8 +197,10 @@ struct EnslaveLine
 };
 inline constexpr uint64_t EnslaveLookFromMs = 2000;
 std::string FormatEnslave(EnslaveLine const& line);
-// missed: the paid kills the player was not there alive for.
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t missed);
+// gained5: its share of each kill as if five members were alive (Tjs::Gained5); none once a payment's rate was unread.
+// missed: the paid kills the player was not there alive for, of payingKills in the run.
+std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
+                         uint32_t missed, uint32_t payingKills);
 // The stimuli's lines (DojoTottStim.h; src/Runtime/DojoTottStimulus.cpp), each with tott.py's STIM fields in order.
 std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2, bool leftOver);  // leftOver: Ozumat of the wiped attempt
 std::string FormatRestartStim(bool ulthokSummoned, bool engaged, bool forced);
@@ -288,6 +290,7 @@ public:
     // XP it was given here (before any rested bonus), even none, and the paid kills it missed. At the cap no XP can
     // come, so no line: no data.
     void Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap);
+    void KillRate(uint64_t player, double xpRate);  // the core's rate for the kill whose XP comes next
     // One player's XP for a kill, with the players alive in the instance at it. The core rewards a kill in one tick, so
     // the victim and the time name it; whoever is not among the living missed it, whatever it was given.
     void XpGained(uint64_t player, uint32_t amount, uint64_t victim, std::set<uint64_t> const& living, uint64_t nowMs);
@@ -385,6 +388,8 @@ private:
         uint32_t cap;
         uint64_t gained;
         uint32_t missed;
+        std::optional<double> gained5{ 0.0 };
+        std::optional<double> rate{};
     };
     std::map<uint64_t, Entrant> entrants;
     std::set<std::pair<uint64_t, uint64_t>> paid;  // the paid kills: the victim, when
