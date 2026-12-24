@@ -330,10 +330,11 @@ def test_nothing_leaks_between_the_splits(busy):
     rows = export_rows(busy)
     assert {(p.source, p.split) for p in rows} == {
         ("slot", "train"), ("slot", "holdout_time"), ("slot", "after_cut"), ("draft", "train"),
-        ("draft", "holdout_time"), ("flag", "train"), ("flag", "holdout_time"), ("flag", "holdout_flags")}
+        ("draft", "holdout_time"), ("draft", "gate_only"), ("flag", "train"), ("flag", "holdout_time"),
+        ("flag", "holdout_flags")}
     talks, ids, refs = defaultdict(set), defaultdict(set), defaultdict(set)
     for p in rows:
-        late = p.split in ("after_cut", "holdout_flags")
+        late = p.split in ("after_cut", "holdout_flags", "gate_only")
         for s in (p.human, p.bot):
             assert (time_of(busy, s.ref) >= CUT) == late, (p.id, p.split)
             assert s.ts == time_of(busy, s.ref)
@@ -348,7 +349,8 @@ def test_nothing_leaks_between_the_splits(busy):
     assert talks["train"] and talks["holdout_time"]
     assert not talks["train"] & talks["holdout_time"]
     assert not ids["train"] & ids["holdout_time"]
-    assert not {r: s for r, s in refs.items() if len(s) > 1}
+    # a late draft may stand beside a late line that is a side of its own; no late line trains
+    assert not {r: s for r, s in refs.items() if len(s - {"gate_only"}) > 1}
     assert len({p.id for p in rows}) == len(rows)
 
 
@@ -383,11 +385,27 @@ def test_a_flagged_line_after_the_cut_is_in_no_slot_pair(empty):
     assert not {flag.human.ref, flag.bot.ref} & {s.ref for p in slots for s in (p.human, p.bot)}
 
 
-def test_late_drafts_are_left_out_and_counted(empty, bank):
-    for ts in (T0, LATE):
-        empty.draft(empty.talk(101, ts)[1], "A raw draft.")
+def test_late_drafts_are_for_the_gate_only(empty, bank):
+    """Against his nearest line from after the cut, whatever he said before it."""
+    old = empty.talk(101, T0)
+    early = empty.draft(old[1], "A raw draft.")
+    refs = empty.talk(101, LATE, n=2)
+    late = empty.draft(refs[3], "A later raw draft.")
+    alone = empty.say(LATE + 10, 102, "Hello.")
+    empty.say(CUT - 10, HUMAN, "ok sure", member=102)
+    empty.draft(alone, "Nobody answered this one.")
+    rows = {p.bot.ref: p for p in pairs(empty, "draft")}
+    assert {r: p.split for r, p in rows.items()} == {early: "train", late: "gate_only"}
+    assert rows[late].human.ref in (refs[2], refs[4]) and rows[late].bot.text == "a later raw draft"
     m = export_manifest(empty, bank)
-    assert sum(m["counts"]["draft"].values()) == 1 and m["excluded"]["draft_after_cut"] == 1
+    assert m["counts"]["draft"] == {"train": 1, "gate_only": 1} and m["excluded"]["no_partner"] == 1
+
+
+def test_a_late_draft_in_the_banks_test_split_is_left_out_too(empty, bank):
+    """The lock comes before the cut."""
+    empty.draft(empty.talk(LOCKED, LATE)[1], "A raw draft.")
+    m = export_manifest(empty, bank)
+    assert m["counts"] == {} and m["excluded"]["test_lock"] == 2  # the slot pair and the draft
 
 
 def test_the_manifest_reports_the_size_of_holdout_time(empty, bank):
@@ -411,7 +429,8 @@ def test_an_empty_split_has_no_window(empty, bank):
     refs = empty.talk(101, T0)
     m = export_manifest(empty, bank)
     assert m.get("windows") == {"train": [time_of(empty, refs[1]), time_of(empty, refs[2])],
-                                "holdout_time": None, "after_cut": None, "holdout_flags": None}
+                                "holdout_time": None, "after_cut": None, "holdout_flags": None,
+                                "gate_only": None}
     assert m["holdout_time"]["began_from"] is None
 
 
@@ -438,7 +457,8 @@ def test_a_late_pair_whose_context_reaches_back_over_the_cut_is_marked(empty, ba
             **dict.fromkeys((*new[1::2], old[5], old[7], flagged[1]), False)}
     assert {r: marked[r] for r in late} == late
     assert not any(v for r, v in marked.items() if r not in late) and len(marked) == len(late) + 3
-    assert export_manifest(empty, bank).get("context_crosses_cut") == {"after_cut": 4, "holdout_flags": 1}
+    assert export_manifest(empty, bank).get("context_crosses_cut") == {
+        "after_cut": 4, "holdout_flags": 1, "gate_only": 0}
 
 
 # -- the bank's test lock ------------------------------------------------------------------------
@@ -497,7 +517,7 @@ def test_one_quiet_member_costs_the_others_nothing(empty, bank, capsys):
     assert m["member_cap"] == {
         "members": 34, "pairs": 991, "limit": 88, "removed": 0,  # 88 = ceil(3 * 991 / 34)
         "largest_share": {"train": round(30 / 991, 4), "holdout_time": 0.125, "after_cut": 0.0,
-                          "holdout_flags": 0.0}}
+                          "holdout_flags": 0.0, "gate_only": 0.0}}
     assert cli(empty) == 0 and "warning" not in capsys.readouterr().err
 
 
@@ -528,7 +548,7 @@ def test_among_five_members_three_even_shares_are_kept_newest_first(empty, bank,
     assert m["member_cap"] == {
         "members": 5, "pairs": 44, "limit": 27, "removed": 13,
         "largest_share": {"train": round(27 / 31, 4), "holdout_time": 1.0, "after_cut": 0.0,
-                          "holdout_flags": 0.0}}
+                          "holdout_flags": 0.0, "gate_only": 0.0}}
     assert cli(empty) == 0
     err = capsys.readouterr().err
     assert "one of 5 members holds 87.1% of train" in err
@@ -548,7 +568,7 @@ def test_the_holdouts_are_never_trimmed_and_take_nothing_from_train(empty, bank)
     m = export_manifest(empty, bank)
     assert m["excluded"]["member_cap"] == m["member_cap"]["removed"] == 19
     assert m["member_cap"]["largest_share"] == {
-        "train": 0.5, "holdout_time": 0.9375, "after_cut": 1.0, "holdout_flags": 1.0}
+        "train": 0.5, "holdout_time": 0.9375, "after_cut": 1.0, "holdout_flags": 1.0, "gate_only": 0.0}
 
 
 @pytest.mark.parametrize("sizes, held, warned", [
@@ -565,7 +585,8 @@ def test_a_set_without_train_pairs_is_exported(empty, bank):
     empty.talk(101, LATE)
     assert export_manifest(empty, bank)["member_cap"] == {
         "members": 0, "pairs": 0, "limit": 0, "removed": 0,
-        "largest_share": {"train": 0.0, "holdout_time": 0.0, "after_cut": 1.0, "holdout_flags": 0.0}}
+        "largest_share": {"train": 0.0, "holdout_time": 0.0, "after_cut": 1.0, "holdout_flags": 0.0,
+                          "gate_only": 0.0}}
 
 
 # -- what is paired ------------------------------------------------------------------------------
@@ -794,8 +815,8 @@ def test_the_manifest_counts_and_digests(db, bank):
     assert m["version"] == out.name and m["cut"] == CUT and m["bank"] == "v1"
     assert m["counts"] == {"slot": {"holdout_time": 1}, "draft": {"train": 1}, "flag": {"train": 1}}
     assert (m["his_lines"], m["members"], m["flags"]) == (2, 3, 1)
-    assert set(m["excluded"]) == {"test_lock", "machine", "member_cap", "draft_after_cut", "draft_line",
-                                  "flag_line", "no_partner", "empty"}
+    assert set(m["excluded"]) == {"test_lock", "machine", "member_cap", "draft_line", "flag_line",
+                                  "no_partner", "empty"}
     names = {"pairs_local.jsonl", "bench_prompts.jsonl", "preset.json"}
     assert m["files"] == {n: hashlib.sha256((out / n).read_bytes()).hexdigest() for n in names}
     assert {p.name for p in out.iterdir()} == names | {"manifest.json"}

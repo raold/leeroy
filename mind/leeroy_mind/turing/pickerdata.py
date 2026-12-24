@@ -6,8 +6,9 @@ context.
   against her line answering him, paired as the night judge's are (turing.pairs); in a game
   channel, his line against a member's when the last line before each, by anyone but the two of
   them, is the same line, at most ANSWER_S earlier. A line is in one slot pair at most.
-- **draft**: a captured turn's raw first draft against his nearest line in its conversation. The
-  line the turn became must be in the corpus: a voiced or deleted one, or another group's, is not.
+- **draft**: a captured turn's raw first draft against his nearest line in its conversation on its
+  side of the cut. The line the turn became must be in the corpus: a voiced or deleted one, or
+  another group's, is not.
 - **flag**: a line he flagged as a bot moment, weighted FLAG_WEIGHT, against another line of the
   same member from the same calendar week (`human` by label only), in her same conversation when
   there is one.
@@ -15,11 +16,13 @@ context.
 Splits. Both sides of a pair lie on the same side of the cut, by the lines' own times. Before it,
 the newest HOLDOUT_TIME of the conversations, by their first line, are `holdout_time` and the
 rest `train`; a member's whispers and DMs with him are one conversation, as in the talk bank.
-After it, slot pairs are `after_cut` and flags `holdout_flags`, whose lines no slot pair uses;
-drafts are left out. So no conversation is in both `train` and `holdout_time`, and no line is a side
-in two splits. A context is not cut, though: a late line's may show lines from before the cut, which
-may be sides in `train`. Such a pair is marked (`context_crosses_cut`) and counted in the manifest,
-so an evaluation can also report without them.
+After it, slot pairs are `after_cut` and flags `holdout_flags`, whose lines no slot pair uses, and
+drafts are `gate_only`: the gate reads them to see that a picker is no content filter, and **no
+training step may read them** (pickerbase.train stops at any pair but a `train` one). So no
+conversation is in both `train` and `holdout_time`, and no line is a side in two splits, but for the
+late lines a `gate_only` draft stands against. A context is not cut, though: a late line's may show
+lines from before the cut, which may be sides in `train`. Such a pair is marked
+(`context_crosses_cut`) and counted in the manifest, so an evaluation can also report without them.
 
 Left out: every conversation and turn of the talk bank's test split, machine text, and a member's
 oldest `train` pairs over the cap (`capped`); the other splits measure and are never trimmed. The
@@ -54,9 +57,8 @@ HOLDOUT_TIME = 0.20
 GAP_S = pairs.SEGMENT_GAP_S     # 1800 s: a longer silence starts another stretch
 ANSWER_S = 180.0
 BENCH_PROMPTS = 200
-EXCLUDED = ("test_lock", "machine", "member_cap", "draft_after_cut", "draft_line", "flag_line",
-            "no_partner", "empty")
-SPLITS = ("train", "holdout_time", "after_cut", "holdout_flags")
+EXCLUDED = ("test_lock", "machine", "member_cap", "draft_line", "flag_line", "no_partner", "empty")
+SPLITS = ("train", "holdout_time", "after_cut", "holdout_flags", "gate_only")
 EVER = float("inf")
 
 
@@ -84,7 +86,7 @@ class PairRow:
     human: Side
     bot: Side
     weight: float
-    split: Literal["train", "holdout_time", "after_cut", "holdout_flags"]
+    split: Literal["train", "holdout_time", "after_cut", "holdout_flags", "gate_only"]
     context_crosses_cut: bool   # a late pair, one of whose contexts shows a line from before the cut
 
 
@@ -216,7 +218,9 @@ class _Talk:
                 out.append(replace(p, split="after_cut"))
             else:
                 early.append(p)
-        early += self.drafts()
+        drafts = self.drafts()
+        out += [replace(p, split="gate_only") for p in drafts if self.late(p.bot)]
+        early += [p for p in drafts if not self.late(p.bot)]
         self.set_boundary([p.bot for p in early] + [x for x in flagged if not self.late(x)])
         out += [replace(p, split=self.split_of(p.bot)) for p in early]
         out += [self.flag(x) for x in flagged if not self.late(x)]
@@ -272,7 +276,7 @@ class _Talk:
 
     def drafts(self) -> list[_Pick]:
         out = []
-        his: dict[str, list[Line]] = {}
+        his: dict[tuple[str, bool], list[Line]] = {}
         for turn in self.captured:
             text = pairs._raw(turn.attempt, turn.sent.reply, turn.first.reply)
             line = self.turn_line(turn)
@@ -282,13 +286,12 @@ class _Talk:
                 self.excluded["draft_line"] += 1
             elif self.locked(line):
                 self.excluded["test_lock"] += 1
-            elif self.late(line):
-                self.excluded["draft_after_cut"] += 1
             elif self.usable(f"b:{turn.id}", text):
-                if line.conv not in his:
-                    his[line.conv] = [x for x in self.convs[line.conv] if x.human and not self.late(x)
-                                      and self.usable(x.ref, x.text)]
-                mate = min(his[line.conv], key=lambda x: (abs(x.ts - line.ts), x.ts, x.ref), default=None)
+                key = line.conv, self.late(line)
+                if key not in his:
+                    his[key] = [x for x in self.convs[line.conv] if x.human and self.late(x) == self.late(line)
+                                and self.usable(x.ref, x.text)]
+                mate = min(his[key], key=lambda x: (abs(x.ts - line.ts), x.ts, x.ref), default=None)
                 if mate is None:
                     self.excluded["no_partner"] += 1
                 else:
@@ -421,7 +424,7 @@ def export(conn, *, human: int, cut: float, bank: Path, out: Path, seed: str, ma
                              "conversations": len({r.bot.conv for r in timed}),
                              # the first line of the oldest conversation held out
                              "began_from": talk.boundary[0] if talk.boundary else None},
-            "context_crosses_cut": {split: crossing[split] for split in ("after_cut", "holdout_flags")},
+            "context_crosses_cut": {split: crossing[split] for split in SPLITS[2:]},  # the late ones
             "his_lines": len({r.human.ref for r in rows if r.source != "flag"}),
             "members": len({r.bot.speaker for r in rows}), "flags": len(talk.flagged),
             "member_cap": cap, "unmasked": unmasked(rows, masker),

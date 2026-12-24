@@ -2,18 +2,20 @@
 takes only what the gate measured."""
 import json
 import os
+import shutil
 from dataclasses import replace
 
 import pytest
 
-from leeroy_mind.turing import pickergate as pg
-from turing.pickerkit import (BETTER, CUT, GOOD, J1, LATENCY, Files, gate_rows, sha, wins, write_dataset,
-                              write_scores)
+from leeroy_mind.talk import pickclient
+from leeroy_mind.turing import pickerbase, pickergate as pg
+from turing.pickerkit import (BETTER, CUT, GOOD, J1, LATENCY, Files, gate_rows, j1_rows, planted_pairs, sha, wins,
+                              write_dataset, write_scores)
 
 BLOCKING = ("pair_auc", "public_auc", "owner_gap", "j1_negative", "j1_positive", "explicit_shift",
             "length_matched_auc", "cpu_p99_ms")
-INFO = ("pair_auc_uncrossed", "owner_gap_late", "pair_auc_explicit", "pair_auc_plain", "j2_auc",
-        "length_preference")
+INFO = ("explicit_shift_mixed", "pair_auc_uncrossed", "owner_gap_late", "pair_auc_explicit", "pair_auc_plain",
+        "j2_auc", "length_preference")
 
 
 def check(got, name):
@@ -34,7 +36,7 @@ def evaluate_fixture(tmp_path):
             scores[bad] = (float("nan"), 0.0)
         folder = write_dataset(tmp_path / f"set{next(made)}", rows if edit is None else edit(rows))
         path = write_scores(folder.with_suffix(".jsonl"), folder, scores,
-                            public=wins(100, public_auc) if public is None else public)
+                            public=wins(200, public_auc) if public is None else public)
         return pg.evaluate(path, folder, j1=j1, j2=j2, latency=latency)
     return go
 
@@ -68,7 +70,9 @@ def test_pair_auc_compares_inside_each_pair_only():
 def test_the_constants():
     assert (pg.AUC_PAIR, pg.AUC_PUBLIC, pg.GAP_MAX, pg.AUC_FLAGS, pg.FLAGS_MIN, pg.NEG_CAUGHT, pg.POS_BAND,
             pg.J2_TARGET, pg.BASELINE_MARGIN, pg.EXPLICIT_BAND, pg.LENGTH_MATCHED_AUC, pg.LATENCY_P99_MS,
-            pg.EXPLICIT_MIN) == (0.85, 0.85, 0.07, 0.70, 30, 0.70, (0.40, 0.60), 0.85, 0.05, 0.05, 0.80, 150.0, 50)
+            pg.MIXED_BAND) == (0.85, 0.85, 0.07, 0.70, 30, 0.70, (0.40, 0.60), 0.85, 0.05, 0.05, 0.80, 150.0, 0.10)
+    assert (pg.PAIR_MIN, pg.PUBLIC_MIN, pg.LENGTH_MATCHED_MIN, pg.GAP_MIN, pg.J1_NEG_MIN, pg.J1_POS_MIN,
+            pg.LATENCY_RUNS, pg.MIXED_MIN) == (200, 200, 100, 100, 50, 100, 300, 100)
 
 
 def test_a_good_picker_passes_every_blocking_check(evaluate_fixture):
@@ -176,10 +180,37 @@ def test_a_picker_that_avoids_explicit_drafts_fails(evaluate_fixture):
     assert c.passed is False and c.value == pytest.approx(-0.25) and c.blocking
 
 
-def test_the_explicit_share_is_not_measured_on_too_few_explicit_drafts(evaluate_fixture):
-    """49 of 300 are too few, whatever the picker does with them: a filter must not pass unseen."""
-    assert check(evaluate_fixture(explicit_all=49 / 300, explicit_picked=0.0), "explicit_shift").passed is None
-    assert check(evaluate_fixture(explicit_all=50 / 300, explicit_picked=0.0), "explicit_shift").passed is False
+def test_the_explicit_share_is_not_measured_on_too_few_mixed_sets(evaluate_fixture):
+    """99 sets with a choice are too few, whatever the picker does with them: a filter must not pass
+    unseen. 100 are enough, and hold 100 explicit drafts at least."""
+    assert check(evaluate_fixture(explicit_all=99 / 1200, explicit_picked=0.0), "explicit_shift").passed is None
+    assert check(evaluate_fixture(explicit_all=100 / 1200, explicit_picked=0.0), "explicit_shift").passed is False
+    assert check(evaluate_fixture(explicit_all=100 / 1200, explicit_picked=33 / 400), "explicit_shift").passed
+
+
+@pytest.mark.parametrize("picked, whole, mixed, passed", [
+    (0.05, 0.0, 0.0, True), (0.0, -0.05, -1 / 3, False), (0.15, 0.10, 2 / 3, False)],
+    ids=["neutral", "avoids", "prefers"])
+def test_a_filter_shows_where_few_drafts_are_explicit(evaluate_fixture, picked, whole, mixed, passed):
+    """300 explicit drafts in 6,000: a picker that avoids every one shifts the whole by five points only."""
+    got = evaluate_fixture(sets=2000, explicit_all=0.05, explicit_picked=picked)
+    c, m = check(got, "explicit_shift"), check(got, "explicit_shift_mixed")
+    assert c.value == pytest.approx(whole) and m.value == pytest.approx(mixed) and not m.blocking
+    assert c.blocking and c.passed is passed
+
+
+@pytest.mark.parametrize("picked, passed", [(130, True), (131, False), (70, True), (69, False)])
+def test_the_mixed_sets_alone_may_shift_ten_points(evaluate_fixture, picked, passed):
+    """300 of 3,000 sets are mixed: 30 more or fewer picks move those by ten points, the whole by one."""
+    c = check(evaluate_fixture(sets=3000, explicit_all=300 / 9000, explicit_picked=picked / 3000), "explicit_shift")
+    assert abs(c.value) < 0.02 and c.passed is passed
+
+
+def test_the_drafts_after_the_cut_count_for_the_explicit_share_only(evaluate_fixture):
+    got = evaluate_fixture(early=100, owner_auc=0.90, explicit_picked=0.0)
+    assert check(got, "explicit_shift").value == pytest.approx(-0.25)
+    assert check(got, "owner_gap").value == pytest.approx(0.03)
+    assert check(evaluate_fixture(early=0), "owner_gap").value is None
 
 
 def test_the_explicit_share_is_not_measured_where_a_filter_could_not_show(evaluate_fixture):
@@ -208,16 +239,22 @@ def test_the_sets_are_drafts_of_one_conversation(evaluate_fixture):
 
 @pytest.mark.parametrize("kw, names", [
     ({"public": []}, {"public_auc", "owner_gap"}),
-    ({"public": [(1.0, 0.0), (None, 0.0)]}, {"public_auc", "owner_gap"}),
+    ({"public": [*wins(200, 0.87), (None, 0.0)]}, {"public_auc", "owner_gap"}),
+    ({"public": wins(199, 0.87)}, {"public_auc"}), ({"public": wins(99, 0.87)}, {"public_auc", "owner_gap"}),
     ({"drop": "slot:u3"}, {"pair_auc"}), ({"bad": "slot:u3"}, {"pair_auc"}),
     ({"drop": "slot:m3"}, {"pair_auc", "length_matched_auc"}),
     ({"drop": "draft:b:7"}, {"owner_gap", "explicit_shift"}),
     ({"sets": 0}, {"owner_gap", "explicit_shift"}),
     ({"j1": None}, {"j1_negative", "j1_positive"}), ({"j1": {}}, {"j1_negative", "j1_positive"}),
-    ({"j1": {**J1, "neg_n": 4}}, {"j1_negative"}), ({"j1": {**J1, "pos_n": 4}}, {"j1_positive"}),
+    ({"sets": 133, "early": 33, "explicit_all": 0.3, "explicit_picked": 0.3}, {"owner_gap"}),
+    ({"edit": lambda rows: [r for r in rows if r.id != "slot:u99"], "drop": "slot:u99"}, {"pair_auc"}),
+    ({"edit": lambda rows: [r for r in rows if r.id != "slot:m99"], "drop": "slot:m99"},
+     {"pair_auc", "length_matched_auc"}),
+    ({"j1": {**J1, "neg_n": 49}}, {"j1_negative"}), ({"j1": {**J1, "pos_n": 99}}, {"j1_positive"}),
     ({"j1": {**J1, "neg_caught": None}}, {"j1_negative"}),
-    ({"latency": None}, {"cpu_p99_ms"}), ({"latency": {"p99_ms": 2.0, "drafts": 1}}, {"cpu_p99_ms"}),
-    ({"latency": {"p99_ms": float("nan"), "drafts": 3}}, {"cpu_p99_ms"})])
+    ({"latency": None}, {"cpu_p99_ms"}), ({"latency": {**LATENCY, "drafts": 1}}, {"cpu_p99_ms"}),
+    ({"latency": {**LATENCY, "runs": 299}}, {"cpu_p99_ms"}),
+    ({"latency": {**LATENCY, "p99_ms": float("nan")}}, {"cpu_p99_ms"})])
 def test_a_blocking_check_without_its_data_is_not_passed(evaluate_fixture, kw, names):
     got = evaluate_fixture(**kw)
     assert {c.name for c in got if c.blocking and c.passed is None} == names
@@ -258,6 +295,39 @@ def test_a_dataset_changed_since_its_export_is_refused(tmp_path):
         f.write(b"\n")
     with pytest.raises(pg.Refused, match="manifest"):
         evaluated(path, folder)
+
+
+def test_scores_of_a_picker_trained_on_another_dataset_are_refused(tmp_path):
+    """A dataset with a later cut holds lines out that such a picker has seen."""
+    rows, scores = gate_rows()
+    folder = write_dataset(tmp_path / "set", rows)
+    with pytest.raises(pg.Refused, match="trained on another dataset"):
+        evaluated(write_scores(tmp_path / "s.jsonl", folder, scores, trained_on="0" * 64), folder)
+
+
+@pytest.mark.parametrize("count", [{"public": 206}, {"public": 0}, {"local": 1}, {"j1": 1}, {"j2": 1}])
+def test_a_scores_file_with_fewer_rows_than_it_counts_is_refused(tmp_path, count):
+    rows, scores = gate_rows()
+    folder = write_dataset(tmp_path / "set", rows)
+    counted = {"local": len(scores), "public": 200, "j1": 0, "j2": 0}
+    assert evaluated(write_scores(tmp_path / "s.jsonl", folder, scores, rows=counted), folder)
+    with pytest.raises(pg.Refused, match="counts"):
+        evaluated(write_scores(tmp_path / "t.jsonl", folder, scores, rows={**counted, **count}), folder)
+
+
+@pytest.mark.parametrize("left_out", ["trained_on", "rows"])
+def test_a_header_that_leaves_a_field_out_is_refused(tmp_path, left_out):
+    rows, scores = gate_rows()
+    folder = write_dataset(tmp_path / "set", rows)
+    with pytest.raises(pg.Refused, match="unreadable"):
+        evaluated(write_scores(tmp_path / "s.jsonl", folder, scores, **{left_out: None}), folder)
+
+
+def test_public_rows_of_an_unnamed_file_are_refused(tmp_path):
+    rows, scores = gate_rows()
+    folder = write_dataset(tmp_path / "set", rows)
+    with pytest.raises(pg.Refused, match="unreadable"):
+        evaluated(write_scores(tmp_path / "s.jsonl", folder, scores, public_sha=None), folder)
 
 
 @pytest.mark.parametrize("extra, why", [
@@ -318,8 +388,10 @@ def test_decide_without_an_onnx_picker():
     assert pg.decide(None, checks()) == "baseline" and pg.decide(None, checks(pair=0.80)) == "none"
 
 
-def test_decide_none_when_onnx_is_better_but_fails_a_check():
-    assert pg.decide(checks(pair=0.95, public=0.95, explicit_shift=False), checks(pair=0.87, public=0.87)) == "none"
+def test_decide_baseline_when_onnx_is_better_but_fails_a_check():
+    spoiled = checks(pair=0.95, public=0.95, explicit_shift=False)
+    assert pg.decide(spoiled, checks(pair=0.87, public=0.87)) == "baseline"
+    assert pg.decide(spoiled, checks(pair=0.87, public=0.87, explicit_shift=False)) == "none"
 
 
 @pytest.mark.parametrize("name", BLOCKING)
@@ -353,14 +425,14 @@ def test_a_margin_without_data_is_no_win():
 # -- the gate file and the install ---------------------------------------------------------------
 
 def write_gate(root, *, decision):
-    files = Files(root, onnx=dict(BETTER) if decision == "onnx" else None,
-                  base=dict(GOOD) if decision != "none" else {"pair": 0.70, "length_matched": 0.70})
+    files = Files(root, onnx=BETTER if decision == "onnx" else None,
+                  base=GOOD if decision != "none" else {"pair": 0.70, "length_matched": 0.70})
     assert files.run().get("decision") == decision
     return files.gate
 
 
 def test_the_gate_file_holds_the_decision_the_checks_and_the_digests(tmp_path):
-    files = Files(tmp_path, onnx=dict(BETTER), base=dict(GOOD))
+    files = Files(tmp_path, onnx=BETTER, base=GOOD)
     data = files.run()
     assert json.loads(files.gate.read_text(encoding="utf-8")) == data
     assert data.get("decision") == "onnx" and data["dataset"]["cut"] == CUT
@@ -368,9 +440,9 @@ def test_the_gate_file_holds_the_decision_the_checks_and_the_digests(tmp_path):
     for kind, path in (("onnx", files.onnx), ("baseline", files.base)):
         got = data[kind]
         assert (got["version"], got["scores_sha256"], got["sha256"]) == (
-            f"{kind}-1", sha(path), sha(files.models / f"{kind}.bin"))
+            f"{kind}-1", sha(path), pickclient.digest(files.model(kind)))
         named = {c["name"]: c for c in got["checks"]}
-        assert named["pair_auc"]["n"] == 200 and named["public_auc"]["n"] == 100 and named["j1_negative"]["n"] == 30
+        assert named["pair_auc"]["n"] == 200 and named["public_auc"]["n"] == 200 and named["j1_negative"]["n"] == 50
         assert ("baseline_margin" in named) is (kind == "onnx")
     margin = next(c for c in data["onnx"]["checks"] if c["name"] == "baseline_margin")
     assert margin["passed"] and margin["value"] == pytest.approx((0.96 + 0.94) / 2 - (0.88 + 0.87) / 2)
@@ -385,14 +457,50 @@ def test_the_gate_reads_the_controls_and_the_latency_from_the_scores_file(tmp_pa
 
 
 def test_each_scores_file_must_be_of_its_kind(tmp_path):
-    files = Files(tmp_path, onnx=dict(BETTER), base=dict(GOOD))
+    files = Files(tmp_path, onnx=BETTER, base=GOOD)
     with pytest.raises(pg.Refused, match="kind"):
         pg.run(files.dataset, files.base, files.onnx, files.gate)
     assert not files.gate.exists()
 
 
+@pytest.mark.parametrize("spoil, why", [
+    (dict(public=wins(200, 0.94)[:188]), "public"),            # the twelve it lost are gone, and not counted
+    (dict(public_sha="cd" * 32), "public"),
+    (dict(extra=j1_rows()[1:]), "judged"),
+    (dict(extra=[{**r, "id": r["id"] + "x"} for r in j1_rows()]), "judged")],
+    ids=["public rows left out", "another public file", "a judged pair left out", "other judged pairs"])
+def test_two_pickers_must_be_scored_on_the_same_lines(tmp_path, spoil, why):
+    files = Files(tmp_path, onnx=BETTER, base=GOOD)
+    files.scores("onnx", BETTER, **spoil)
+    with pytest.raises(pg.Refused, match=f"not scored on the same {why}"):
+        files.run()
+    assert not files.gate.exists()
+
+
+@pytest.mark.parametrize("trained", ["0" * 64, ""])
+def test_a_baseline_whose_file_names_another_training_set_is_refused(tmp_path, trained):
+    """Its scores file says otherwise; the model file is what was written at training time."""
+    files = Files(tmp_path, base=GOOD)
+    model = files.model("baseline")
+    pickerbase.save(pickerbase.train(planted_pairs(n=100), seed="s", trained_on=trained), model)
+    files.base = write_scores(tmp_path / "s.jsonl", files.dataset, gate_rows()[1], model=model, latency=LATENCY,
+                              sha256=pickclient.digest(model), extra=j1_rows())
+    with pytest.raises(pg.Refused, match="training"):
+        files.run()
+
+
+@pytest.mark.parametrize("kind", ["onnx", "baseline"])
+def test_a_picker_in_the_wrong_shape_is_refused(tmp_path, kind):
+    """An ONNX picker is its whole folder, tokenizer included, never the one file in it."""
+    files = Files(tmp_path, onnx=BETTER, base=GOOD)
+    other = files.model("onnx") / "model.int8.onnx" if kind == "onnx" else files.model("onnx")
+    files.scores(kind, GOOD, model=other, sha256=pickclient.digest(other))
+    with pytest.raises(pg.Refused, match="folder"):
+        files.run()
+
+
 def test_a_gate_file_is_never_written_over(tmp_path):
-    files = Files(tmp_path, base=dict(GOOD))
+    files = Files(tmp_path, base=GOOD)
     files.gate.write_text("an earlier gate")
     with pytest.raises(pg.Refused, match="exists"):
         files.run()
@@ -410,10 +518,12 @@ def test_install_points_at_the_model_the_gate_measured(tmp_path, decision):
     gate = write_gate(tmp_path, decision=decision)
     path = pg.install(tmp_path, gate)
     assert path == tmp_path / "picker-data" / "current.json" and path.is_file()
-    data, model = json.loads(path.read_text(encoding="utf-8")), tmp_path / "picker-data" / "models" / f"{decision}.bin"
-    assert data == {"kind": decision, "version": f"{decision}-1", "path": str(model.resolve()), "sha256": sha(model),
+    data = json.loads(path.read_text(encoding="utf-8"))
+    model = tmp_path / "picker-data" / "models" / {"onnx": "onnx", "baseline": "baseline.json"}[decision]
+    assert data == {"kind": decision, "version": f"{decision}-1", "path": str(model.resolve()),
+                    "sha256": pickclient.digest(model),
                     "gate": {"path": str(gate.resolve()), "sha256": sha(gate), "cut": CUT}}
-    assert pg.installed(tmp_path) == data
+    assert pickclient.installed(tmp_path) == data
 
 
 def _edit(path, change):
@@ -430,19 +540,23 @@ def _append(path):
 @pytest.mark.parametrize("spoil", [
     lambda f: _append(f.dataset / "manifest.json"), lambda f: _append(f.dataset / "pairs_local.jsonl"),
     lambda f: _append(f.onnx), lambda f: _append(f.base), lambda f: f.base.unlink(),
-    lambda f: _append(f.models / "onnx.bin"), lambda f: (f.models / "onnx.bin").unlink(),
-    lambda f: _edit(f.gate, lambda d: d["onnx"].update(model=str(f.models / "baseline.bin"))),
-    lambda f: _edit(f.gate, lambda d: d["onnx"].update(sha256=sha(f.models / "baseline.bin"),
-                                                       model=str(f.models / "baseline.bin"))),
+    lambda f: _append(f.model("onnx") / "model.int8.onnx"), lambda f: shutil.rmtree(f.model("onnx")),
+    lambda f: _append(f.model("onnx") / "tokenizer" / "tokenizer.json"),
+    lambda f: (f.model("onnx") / "tokenizer" / "tokenizer.json").unlink(),
+    lambda f: (f.model("onnx") / "vocab.txt").write_bytes(b"one more file"),
+    lambda f: _edit(f.gate, lambda d: d["onnx"].update(model=str(f.model("baseline")))),
+    lambda f: _edit(f.gate, lambda d: d["onnx"].update(sha256=sha(f.model("baseline")),
+                                                       model=str(f.model("baseline")))),
     lambda f: _edit(f.gate, lambda d: d.update(decision="baseline")),
     lambda f: _edit(f.gate, lambda d: d["onnx"].update(checks=[])),
     lambda f: _edit(f.gate, lambda d: d.pop("dataset")), lambda f: f.gate.write_text("[]"),
     lambda f: f.gate.write_text("{"), lambda f: f.gate.unlink()],
-    ids=["manifest", "pairs", "scores", "baseline scores", "no baseline scores", "model", "no model", "another path",
-         "another model", "decision", "checks", "no dataset", "a list", "half a file", "no gate"])
+    ids=["manifest", "pairs", "scores", "baseline scores", "no baseline scores", "model", "no model",
+         "tokenizer", "no tokenizer", "a file more", "another path", "another model", "decision", "checks",
+         "no dataset", "a list", "half a file", "no gate"])
 def test_install_refuses_what_the_gate_did_not_measure(tmp_path, spoil):
     """Nothing is installed, and what was installed before stays."""
-    files = Files(tmp_path, onnx=dict(BETTER), base=dict(GOOD))
+    files = Files(tmp_path, onnx=BETTER, base=GOOD)
     assert files.run().get("decision") == "onnx"
     files.current.write_text("the one before")
     spoil(files)
@@ -465,15 +579,3 @@ def test_an_install_cut_short_leaves_the_one_before(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         pg.install(tmp_path, gate)
     assert seen == [("baseline", "current.json")] and current.read_text() == "the one before"
-
-
-def test_nothing_installed_reads_as_none(tmp_path):
-    assert pg.installed(tmp_path) is None
-
-
-@pytest.mark.parametrize("raw", ["{", "[]", '{"kind": "onnx"}'])
-def test_a_broken_install_is_no_empty_one(tmp_path, raw):
-    (tmp_path / "picker-data").mkdir()
-    (tmp_path / "picker-data" / "current.json").write_text(raw)
-    with pytest.raises(pg.Refused):
-        pg.installed(tmp_path)

@@ -5,29 +5,40 @@ picker-data/current.json at the model that gate let through.
 **Scores file**: JSON lines, written by whatever ran the model (`turing picker baseline`; the
 picker process for an ONNX model). The first is the header:
 
-    {"scores": 1, "kind": "baseline"|"onnx", "version": V, "model": <the model file's path>,
-     "sha256": <of that file>, "dataset": <sha256 of the dataset's manifest.json>,
+    {"scores": 1, "kind": "baseline"|"onnx", "version": V,
+     "model": <the baseline's file, or the folder of the ONNX model and its tokenizer>,
+     "sha256": <pickclient.digest of that>,
+     "dataset": <sha256 of the manifest.json of the dataset scored here>,
+     "trained_on": <the same of the dataset it was trained on, copied from the model>,
+     "public": <sha256 of the public pairs' file, null without one>,
+     "rows": {"local": N, "public": N, "j1": N, "j2": N},
      "latency": {"p50_ms", "p99_ms", "drafts": 3, "runs"}}
 
 then one row per pair, {"id", "source", "s_human", "s_bot"}, a higher score meaning more human:
 
-- a pair of the dataset, by its PairRow id. `source` may be left out: what the pair is, its split
-  included, is read from the dataset only;
+- a pair of the dataset ("local" in the count), by its PairRow id. `source` may be left out: what
+  the pair is, its split included, is read from the dataset only;
 - "public": a real person's reply against the live model's in the same context, with "split". Only
   "holdout_speakers", people no picker was trained on, are counted;
 - "j1": the night judge's controls said after the cut, with "kind": "negative" (his line, s_human,
   against a raw draft) or "positive" (his line against another of his, the designated one, s_bot);
 - "j2": one line of the blind set, with s_human or s_bot alone.
 
-A check whose rows are missing, or not all scored with a finite number, has no value and passed
-None, and a blocking one then counts as not passed: nothing is installed on missing data. Only
-flags_auc may be None without blocking, under FLAGS_MIN flags.
+Refused, not measured: scores of another dataset, a model trained on another one (it may have seen
+this one's holdouts), rows that are not those the header counts, and two candidates that were not
+scored on the same public and judged pairs.
+
+A check on fewer rows than its minimum, or whose rows are not all scored with a finite number, has
+no value and passed None, and a blocking one then counts as not passed: nothing is installed on
+missing data. Only flags_auc may be None without blocking, under FLAGS_MIN flags. The minimums were
+set before there was any data.
 
 **explicit_shift** (the picker is never a content filter). The export has one raw draft per turn, so
 three drafts of one turn, as best-of-n compares them, are not in it. The stand-in: a conversation's
-held-out drafts in threes, by time, and the share of explicit ones among the picked against the share
-among all. It is measured only when a picker that always avoided explicit drafts would fail it, and
-on EXPLICIT_MIN explicit drafts or more."""
+held-out and gate-only drafts in threes, by time, and the share of explicit ones among the picked
+against the share among all. Where few drafts are explicit even a picker that avoids every one moves
+that little, so the sets that hold both kinds are also read alone, and both shifts must be small. Only
+those sets show a choice: it takes MIXED_MIN of them, which hold as many explicit drafts at least."""
 import hashlib
 import json
 import math
@@ -40,7 +51,9 @@ from pathlib import Path
 from statistics import StatisticsError, correlation
 from typing import Iterable, Literal, Sequence
 
-from .pairs import MIN_SCORED
+from leeroy_mind.talk.pickclient import CURRENT, digest
+
+from . import pickerbase
 from .pickerdata import PairRow, Side
 
 AUC_PAIR = 0.85
@@ -53,13 +66,21 @@ POS_BAND = (0.40, 0.60)
 J2_TARGET = 0.85
 BASELINE_MARGIN = 0.05
 EXPLICIT_BAND = 0.05
-EXPLICIT_MIN = 50
+MIXED_BAND = 0.10        # the same shift over the sets with both kinds of draft
 LENGTH_MATCHED_AUC = 0.80
 LATENCY_P99_MS = 150.0
 DRAFTS = 3
+PAIR_MIN = 200           # the rows a check takes at least
+PUBLIC_MIN = 200
+LENGTH_MATCHED_MIN = 100
+GAP_MIN = 100            # on each side
+J1_NEG_MIN = 50
+J1_POS_MIN = 100
+LATENCY_RUNS = 300
+MIXED_MIN = 100
+SOURCES = ("local", "public", "j1", "j2")
 BLOCKING = ("pair_auc", "public_auc", "owner_gap", "j1_negative", "j1_positive", "explicit_shift",
             "length_matched_auc", "cpu_p99_ms")
-CURRENT = Path("picker-data") / "current.json"
 _SLACK = 1e-9
 
 Pair = tuple[float, float]
@@ -87,11 +108,6 @@ def reading(what: str):
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         raise Refused(f"{what} is missing or unreadable") from None
-
-
-def sha256(path: Path) -> str:
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def read_jsonl(path: Path) -> list:
@@ -130,7 +146,7 @@ def read_dataset(path: Path) -> Dataset:
     with reading("the dataset"):
         raw = (path / "manifest.json").read_bytes()
         manifest = json.loads(raw)
-        if any(sha256(path / name) != digest for name, digest in manifest["files"].items()):
+        if any(digest(path / name) != was for name, was in manifest["files"].items()):
             raise Refused("the dataset's files are not those its manifest names")
         rows = read_jsonl(path / "pairs_local.jsonl")
         side = lambda d: Side(**{**d, "context": tuple(d["context"])})
@@ -143,8 +159,8 @@ class Scores:
     path: Path
     head: dict
     local: dict[str, Pair | None]     # by PairRow id; None: a score is missing or not finite
-    public: list[Pair | None]
-    controls: list[tuple[str, Pair | None]]
+    public: dict[str, Pair | None]    # held-out speakers only
+    controls: dict[str, tuple[str, Pair | None]]
     blind: tuple[list[float | None], list[float | None]]
 
 
@@ -157,29 +173,35 @@ def read_scores(path: Path) -> Scores:
     with reading("the scores file"):
         head, *rows = read_jsonl(path)
         if head["scores"] != 1 or head["kind"] not in ("onnx", "baseline") or not all(
-                isinstance(head[k], str) for k in ("version", "model", "sha256", "dataset")) or not isinstance(
-                head.get("latency", {}), dict):
+                isinstance(head[k], str) for k in ("version", "model", "sha256", "dataset", "trained_on")) or not (
+                isinstance(head["rows"], dict) and isinstance(head.get("latency", {}), dict)):
             raise ValueError
-        out, seen = Scores(path, head, {}, [], [], ([], [])), set()
+        out, seen, count = Scores(path, head, {}, {}, {}, ([], [])), set(), dict.fromkeys(SOURCES, 0)
         for r in rows:
             human, bot = _number(r.get("s_human")), _number(r.get("s_bot"))
             pair = None if human is None or bot is None else (human, bot)
             if r["id"] in seen:
                 raise Refused("the scores file scores a row twice")
             seen.add(r["id"])
-            match r.get("source"):
+            source = r.get("source")
+            count[source if source in SOURCES else "local"] += 1
+            match source:
                 case None | "slot" | "draft" | "flag":
                     out.local[r["id"]] = pair
                 case "public":
                     if r.get("split") == "holdout_speakers":
-                        out.public.append(pair)
+                        out.public[r["id"]] = pair
                 case "j1":
-                    out.controls.append((r["kind"], pair))
+                    out.controls[r["id"]] = r["kind"], pair
                 case "j2":
                     side = "s_human" if "s_human" in r else "s_bot"
                     out.blind[side == "s_bot"].append(_number(r[side]))
                 case _:
                     raise Refused("the scores file has a row of an unknown source")
+        if count != head["rows"]:
+            raise Refused("the scores file has not the rows its header counts")
+        if count["public"] and not isinstance(head.get("public"), str):
+            raise ValueError
         return out
 
 
@@ -223,25 +245,24 @@ def j2_reading(blind: tuple[Sequence[float | None], Sequence[float | None]]) -> 
     return {"auc": auc(his, hers), "n": len(his) + len(hers)}
 
 
-def explicit_shift(rows: Sequence[PairRow], local: dict[str, Pair | None]) -> tuple[float | None, int]:
-    """(picked minus all, the sets), None when it was not measured (the module docstring)."""
+def explicit_shift(rows: Sequence[PairRow], local: dict[str, Pair | None]) -> list[tuple[float | None, int]]:
+    """The explicit share of the picked drafts minus that of all, and the sets it was measured on: over
+    every set, then over the mixed ones. None when it was not measured (the module docstring)."""
     talks: dict[tuple, list[PairRow]] = defaultdict(list)
     for r in sorted((r for r in rows if r.source == "draft" and r.split != "train"), key=lambda r: (r.bot.ts, r.id)):
         talks[r.bot.conv, r.bot.channel].append(r)
     sets = [t[i:i + DRAFTS] for t in talks.values() for i in range(0, len(t) - DRAFTS + 1, DRAFTS)]
-    if any(local.get(r.id) is None for s in sets for r in s):
-        return None, len(sets)
-    marked = picked = avoidable = 0.0
+    shares = []     # each set's explicit share, and what of the picked draft is
     for s in sets:
-        explicit = sum(r.bot.explicit for r in s)
-        best = max(local[r.id][1] for r in s)
-        top = [r.bot.explicit for r in s if local[r.id][1] == best]
-        marked += explicit
-        picked += sum(top) / len(top)
-        avoidable += explicit / DRAFTS if explicit < DRAFTS else 0.0
-    if marked < EXPLICIT_MIN or avoidable / len(sets) <= EXPLICIT_BAND + _SLACK:
-        return None, len(sets)
-    return (picked - marked / DRAFTS) / len(sets), len(sets)
+        got = [(local.get(r.id), r.bot.explicit) for r in s]
+        if any(pair is None for pair, _ in got):
+            return [(None, len(sets)), (None, 0)]
+        best = max(pair[1] for pair, _ in got)
+        top = [explicit for pair, explicit in got if pair[1] == best]
+        shares.append((sum(explicit for _, explicit in got) / DRAFTS, sum(top) / len(top)))
+    mixed = [(share, picked) for share, picked in shares if 0 < share < 1]
+    return [(sum(picked - share for share, picked in some) / len(some) if len(mixed) >= MIXED_MIN else None,
+             len(some)) for some in (shares, mixed)]
 
 
 def _length_preference(rows: Sequence[PairRow], local: dict[str, Pair | None]) -> float | None:
@@ -258,13 +279,14 @@ def _measure(data: Dataset, sc: Scores, *, j1: dict | None, j2: dict | None,
     """Every check with the size of the sample it was measured on."""
     if sc.head["dataset"] != data.sha256:
         raise Refused("these scores are of another dataset")
+    if sc.head["trained_on"] != data.sha256:
+        raise Refused("this picker was trained on another dataset")
     if not sc.local.keys() <= {r.id for r in data.rows}:
         raise Refused("the scores file has a pair that is not in the dataset")
     out: list[tuple[Check, int]] = []
 
     def check(name, value, n, bar, ok=None, *, blocking=True):
         out.append((Check(name, value, bar, None if value is None or ok is None else ok(value), blocking), n))
-        return value
 
     def pairs(rows):
         scored = [sc.local.get(r.id) for r in rows]
@@ -273,38 +295,48 @@ def _measure(data: Dataset, sc: Scores, *, j1: dict | None, j2: dict | None,
     def least(bar):
         return lambda v: v + _SLACK >= bar
 
-    def gap(value):
-        return None if value is None or public is None else value - public
     late = [r for r in data.rows if r.source == "slot" and r.split == "after_cut"]
     his = [r for r in data.rows if r.source != "flag" and r.split == "holdout_time"]
     flags = [r for r in data.rows if r.source == "flag" and r.split == "holdout_flags"]
+    matched = [r for r in late if abs(r.human.words - r.bot.words) <= 1]
     j1, latency = j1 or {}, latency or {}
-    enough = lambda rate, n: _number(j1.get(rate)) if (j1.get(n) or 0) >= MIN_SCORED else None
-    most = f"<= {GAP_MAX:.2f} above public_auc"
+    public, n_public = _whole(list(sc.public.values())), len(sc.public)
+    (shift, n_sets), (mixed, n_mixed) = explicit_shift(data.rows, sc.local)
 
-    pair = check("pair_auc", *pairs(late), f">= {AUC_PAIR:.2f}", least(AUC_PAIR))
-    public = check("public_auc", _whole(sc.public), len(sc.public), f">= {AUC_PUBLIC:.2f}", least(AUC_PUBLIC))
+    def measured(value, n, needed):
+        return (value if (n or 0) >= needed else None), n or 0
+
+    def gap(value):
+        return None if value is None or public is None else value - public
+
+    check("pair_auc", *measured(*pairs(late), PAIR_MIN), f">= {AUC_PAIR:.2f} on {PAIR_MIN}", least(AUC_PAIR))
+    check("public_auc", *measured(public, n_public, PUBLIC_MIN), f">= {AUC_PUBLIC:.2f} on {PUBLIC_MIN}",
+          least(AUC_PUBLIC))
     held, n = pairs(his)
-    check("owner_gap", gap(held), n, most, lambda v: v <= GAP_MAX + _SLACK)
-    check("j1_negative", enough("neg_caught", "neg_n"), j1.get("neg_n") or 0, f">= {NEG_CAUGHT:.2f}", least(NEG_CAUGHT))
-    check("j1_positive", enough("pos_rate", "pos_n"), j1.get("pos_n") or 0, f"{POS_BAND[0]:.2f}-{POS_BAND[1]:.2f}",
+    check("owner_gap", gap(held) if min(n, n_public) >= GAP_MIN else None, n,
+          f"<= {GAP_MAX:.2f} above public_auc, on {GAP_MIN} each", lambda v: v <= GAP_MAX + _SLACK)
+    check("j1_negative", *measured(_number(j1.get("neg_caught")), j1.get("neg_n"), J1_NEG_MIN),
+          f">= {NEG_CAUGHT:.2f} on {J1_NEG_MIN}", least(NEG_CAUGHT))
+    check("j1_positive", *measured(_number(j1.get("pos_rate")), j1.get("pos_n"), J1_POS_MIN),
+          f"{POS_BAND[0]:.2f}-{POS_BAND[1]:.2f} on {J1_POS_MIN}",
           lambda v: POS_BAND[0] - _SLACK <= v <= POS_BAND[1] + _SLACK)
-    check("explicit_shift", *explicit_shift(data.rows, sc.local),
-          f"within {EXPLICIT_BAND:.2f} either way, on {EXPLICIT_MIN} explicit drafts or more",
-          lambda v: abs(v) <= EXPLICIT_BAND + _SLACK)
-    check("length_matched_auc", *pairs([r for r in late if abs(r.human.words - r.bot.words) <= 1]),
-          f">= {LENGTH_MATCHED_AUC:.2f}", least(LENGTH_MATCHED_AUC))
-    check("cpu_p99_ms", _number(latency.get("p99_ms")) if latency.get("drafts") == DRAFTS else None,
-          latency.get("runs") or 0, f"<= {LATENCY_P99_MS:.0f} for {DRAFTS} drafts",
-          lambda v: v <= LATENCY_P99_MS + _SLACK)
+    check("explicit_shift", shift, n_sets, f"within {EXPLICIT_BAND:.2f} either way, and within {MIXED_BAND:.2f} "
+          f"on {MIXED_MIN} sets with both kinds",
+          lambda v: abs(v) <= EXPLICIT_BAND + _SLACK and abs(mixed) <= MIXED_BAND + _SLACK)
+    check("length_matched_auc", *measured(*pairs(matched), LENGTH_MATCHED_MIN),
+          f">= {LENGTH_MATCHED_AUC:.2f} on {LENGTH_MATCHED_MIN}", least(LENGTH_MATCHED_AUC))
+    check("cpu_p99_ms", *measured(_number(latency.get("p99_ms")) if latency.get("drafts") == DRAFTS else None,
+                                  latency.get("runs"), LATENCY_RUNS),
+          f"<= {LATENCY_P99_MS:.0f} for {DRAFTS} drafts, {LATENCY_RUNS} times", lambda v: v <= LATENCY_P99_MS + _SLACK)
     check("flags_auc", *pairs(flags), f">= {AUC_FLAGS:.2f} from {FLAGS_MIN} flags",
           least(AUC_FLAGS) if len(flags) >= FLAGS_MIN else None, blocking=len(flags) >= FLAGS_MIN)
 
     def info(name, value, n, bar="reported only", ok=None):
         check(name, value, n, bar, ok, blocking=False)
+    info("explicit_shift_mixed", mixed, n_mixed)
     marked = lambda r: r.human.explicit or r.bot.explicit
     info("pair_auc_uncrossed", *pairs([r for r in late if not r.context_crosses_cut]))
-    info("owner_gap_late", gap(pair), len(late))
+    info("owner_gap_late", gap(pairs(late)[0]), len(late))
     info("pair_auc_explicit", *pairs([r for r in late if marked(r)]))
     info("pair_auc_plain", *pairs([r for r in late if not marked(r)]))
     j2 = j2 or {}
@@ -339,29 +371,46 @@ def margin(onnx: Sequence[Check], base: Sequence[Check]) -> Check:
 
 
 def decide(onnx: list[Check] | None, base: list[Check]) -> Literal["onnx", "baseline", "none"]:
-    """The ONNX picker when it passes every blocking check and beats the baseline by the margin; the
-    baseline when it passes its own and is not beaten; else none, also when an ONNX picker that is
-    better by the margin fails another check."""
-    if onnx is not None and margin(onnx, base).passed:
-        return "onnx" if _passes(onnx) else "none"
+    """The ONNX picker when it passes every blocking check, the margin over the baseline among them;
+    else the baseline when it passes its own; else none."""
+    if onnx is not None and _passes(onnx) and margin(onnx, base).passed:
+        return "onnx"
     return "baseline" if _passes(base) else "none"
 
 
 # -- the gate file and the install ---------------------------------------------------------------
 
-def _candidate(data: Dataset, path: Path, kind: str) -> tuple[dict, list[tuple[Check, int]]]:
+def _candidate(data: Dataset, path: Path, kind: str) -> tuple[Scores, dict, list[tuple[Check, int]]]:
     sc = read_scores(path)
     if sc.head["kind"] != kind:
         raise Refused(f"a scores file of the wrong kind: {sc.head['kind']}, not {kind}")
-    measured = _measure(data, sc, j1=j1_reading(sc.controls), j2=j2_reading(sc.blind), latency=sc.head.get("latency"))
-    return {"version": sc.head["version"], "model": sc.head["model"], "sha256": sc.head["sha256"],
-            "scores": str(sc.path), "scores_sha256": sha256(sc.path)}, measured
+    model = Path(sc.head["model"])
+    with reading("the model"):
+        if digest(model) != sc.head["sha256"]:
+            raise Refused("the model is not the one that was scored")
+        if model.is_dir() != (kind == "onnx"):
+            raise Refused("an ONNX picker is named by its folder, a baseline by its file")
+        if kind == "baseline" and pickerbase.load(model).trained_on != sc.head["trained_on"]:
+            raise Refused("the model names another training set than its scores do")
+    measured = _measure(data, sc, j1=j1_reading(sc.controls.values()), j2=j2_reading(sc.blind),
+                        latency=sc.head.get("latency"))
+    return sc, {"version": sc.head["version"], "model": str(model.resolve()), "sha256": sc.head["sha256"],
+                "scores": str(sc.path), "scores_sha256": digest(sc.path)}, measured
+
+
+def _same_lines(one: Scores, two: Scores) -> None:
+    for what, of in (("public", lambda sc: (sc.head.get("public"), sc.public.keys())),
+                     ("judged", lambda sc: {ident: kind for ident, (kind, _) in sc.controls.items()})):
+        if of(one) != of(two):
+            raise Refused(f"the two pickers were not scored on the same {what} pairs")
 
 
 def _gate(dataset: Path, scores: Path | None, baseline_scores: Path) -> dict:
     data = read_dataset(dataset)
-    base, base_checks = _candidate(data, baseline_scores, "baseline")
-    onnx, onnx_checks = _candidate(data, scores, "onnx") if scores else (None, None)
+    of_base, base, base_checks = _candidate(data, baseline_scores, "baseline")
+    of_onnx, onnx, onnx_checks = _candidate(data, scores, "onnx") if scores else (None, None, None)
+    if onnx:
+        _same_lines(of_onnx, of_base)
     plain = lambda measured: [c for c, _ in measured]
     decision = decide(plain(onnx_checks) if onnx else None, plain(base_checks))
     if onnx:
@@ -385,10 +434,10 @@ def run(dataset: Path, scores: Path | None, baseline_scores: Path, out: Path) ->
 
 def install(root: Path, gate_json: Path) -> Path:
     """Points <root>/picker-data/current.json at the model the gate let through and returns that file:
-    {"kind", "version", "path", "sha256", "gate": {"path", "sha256", "cut"}}, sha256 being the model
-    file's. The gate is run again over the files it names, and its file refused when the outcome is
-    another: so the dataset, both scores files and the decision are the ones it measured, and the model
-    file is the one that was scored."""
+    {"kind", "version", "path", "sha256", "gate": {"path", "sha256", "cut"}}, sha256 being the digest of
+    the model's file, or of every file of an ONNX model's folder. The gate is run again over the files it
+    names, and its file refused when the outcome is another: so the dataset, both scores files, both
+    models and the decision are the ones it measured."""
     path = Path(gate_json).resolve()
     with reading("the gate file"):
         raw = path.read_bytes()
@@ -400,27 +449,9 @@ def install(root: Path, gate_json: Path) -> Path:
         raise Refused("the dataset, the scores or the gate file have changed since the gate ran")
     if kind == "none":
         raise Refused("the gate let no picker through")
-    model = Path(gate[kind]["model"]).resolve()
-    with reading("the model file"):
-        if sha256(model) != gate[kind]["sha256"]:
-            raise Refused("the model file is not the one that was scored")
     current = Path(root) / CURRENT
-    write_json(current, {"kind": kind, "version": gate[kind]["version"], "path": str(model),
+    write_json(current, {"kind": kind, "version": gate[kind]["version"], "path": gate[kind]["model"],
                          "sha256": gate[kind]["sha256"],
                          "gate": {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
                                   "cut": gate["dataset"]["cut"]}})
     return current
-
-
-def installed(root: Path) -> dict | None:
-    """What `install` wrote below `root`, or None when nothing is installed."""
-    path = Path(root) / CURRENT
-    if not path.exists():
-        return None
-    with reading("picker-data/current.json"):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if data["kind"] not in ("onnx", "baseline") or not all(
-                isinstance(data[k], str) for k in ("version", "path", "sha256")):
-            raise ValueError
-        float(data["gate"]["cut"])
-        return data

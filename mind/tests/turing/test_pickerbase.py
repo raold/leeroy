@@ -51,8 +51,8 @@ def test_an_empty_reply_has_only_its_channel():
 def test_a_pairs_weight_counts(heavy, first):
     """Two pairs that contradict each other: the one with three times the weight wins."""
     a, b = side("c:1", "apple"), side("c:2", "pear")
-    rows = [row("x", a, b, weight=3.0 if heavy == "apple" else 1.0),
-            row("y", b, a, weight=3.0 if heavy == "pear" else 1.0)]
+    rows = [row("x", a, b, split="train", weight=3.0 if heavy == "apple" else 1.0),
+            row("y", b, a, split="train", weight=3.0 if heavy == "pear" else 1.0)]
     m = pb.train(rows, seed="s")
     apple, pear = pb.score(m, (), "whisper", "apple"), pb.score(m, (), "whisper", "pear")
     assert apple != pear and (apple > pear) is first
@@ -86,3 +86,22 @@ def test_a_damaged_model_is_refused(tmp_path, change):
     path.write_text(json.dumps({**data, **change}), encoding="utf-8")
     with pytest.raises(ValueError):
         pb.load(path)
+
+
+@pytest.mark.parametrize("split", ["gate_only", "holdout_time", "after_cut", "holdout_flags"])
+def test_training_stops_at_a_pair_that_is_no_train_pair(split):
+    pairs = planted_pairs(n=4)
+    with pytest.raises(ValueError, match=split):
+        pb.train([*pairs[:3], replace(pairs[3], split=split)], seed="s")
+
+
+def test_a_model_names_what_it_was_trained_on(tmp_path):
+    """So the gate can tell a model from another dataset, whatever its scores file says."""
+    m = pb.train(planted_pairs(n=4), seed="s", trained_on="ab" * 32)
+    pb.save(m, tmp_path / "m.json")
+    assert m.trained_on == "ab" * 32 == pb.load(tmp_path / "m.json").trained_on
+    data = json.loads((tmp_path / "m.json").read_text())
+    for bad in ({**data, "trained_on": 1}, {k: v for k, v in data.items() if k != "trained_on"}):
+        (tmp_path / "m.json").write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            pb.load(tmp_path / "m.json")

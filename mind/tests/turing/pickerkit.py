@@ -2,9 +2,12 @@
 import hashlib
 import json
 import random
+import sys
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
+from leeroy_mind.talk import pickclient
 from leeroy_mind.turing import pickerbase, pickergate
 from leeroy_mind.turing.pickerdata import PairRow, Side
 
@@ -61,16 +64,18 @@ def wins(n, share):
     return [(1.0, 0.0)] * won + [(0.0, 1.0)] * (n - won)
 
 
-J1 = {"neg_caught": 0.80, "neg_n": 30, "pos_rate": 0.50, "pos_n": 30}
+J1 = {"neg_caught": 0.80, "neg_n": 50, "pos_rate": 0.50, "pos_n": 100}
 LATENCY = {"p50_ms": 1.0, "p99_ms": 2.0, "drafts": 3, "runs": 300}
+PUBLIC = "ab" * 32       # the public pairs' file, as both candidates name it
 
 
 def gate_rows(*, pair=0.88, length_matched=0.88, owner_auc=0.88, flags=0, flags_auc=0.80,
-              explicit_all=0.25, explicit_picked=0.25, sets=100, crossing=None, together=False):
+              explicit_all=0.25, explicit_picked=0.25, sets=400, early=None, crossing=None, together=False):
     """(rows, their scores by id). after_cut: 200 slot pairs, half of them length-matched (with
-    `crossing`, 100 more whose context crosses the cut, that share of them won). holdout_time: `sets`
-    sets of three drafts, one draft explicit in as many sets as give the share (`together`: whole sets
-    explicit instead), the explicit one picked in as many as `explicit_picked` says."""
+    `crossing`, 100 more whose context crosses the cut, that share of them won). `sets` sets of three
+    drafts, the first `early` of them (default: all) in holdout_time and the others gate_only; one draft
+    explicit in as many sets as give the share (`together`: whole sets explicit instead), the explicit
+    one picked in as many as `explicit_picked` says."""
     rows, scores = [], {}
 
     def add(ident, human, bot, got, **kw):
@@ -86,35 +91,93 @@ def gate_rows(*, pair=0.88, length_matched=0.88, owner_auc=0.88, flags=0, flags_
         add(f"flag:{i}", side(f"c:3{i}", "yes"), side(f"c:6{i}", "indeed yes"), got, source="flag",
             split="holdout_flags", weight=3.0)
     marked = round(sets * 3 * explicit_all)
-    ahead = iter(wins(3 * sets, owner_auc))
+    early = sets if early is None else early
+    ahead = iter(wins(3 * early, owner_auc))
     for i in range(3 * sets):
         nth, at = divmod(i, 3)
         explicit = i < marked if together else at == 0 and nth < marked
         # the explicit draft is first of its set: picked in the first sets, last in the others
         s_bot = {0: 5.0 if nth < round(sets * explicit_picked) else 1.0, 1: 3.0, 2: 2.0}[at]
-        won = next(ahead)[0] == 1.0
-        add(f"draft:b:{i}", side(f"c:4{i}", "sure"), side(f"b:{i}", "a draft", ts=CUT - 1000 + i, explicit=explicit),
-            (s_bot + 1, s_bot) if won else (s_bot - 1, s_bot), source="draft", split="holdout_time")
+        won = next(ahead, (0.0, 1.0))[0] == 1.0
+        add(f"draft:b:{i}", side(f"c:4{i}", "sure"), side(f"b:{i}", "a draft", ts=CUT - 10000 + i, explicit=explicit),
+            (s_bot + 1, s_bot) if won else (s_bot - 1, s_bot), source="draft",
+            split="holdout_time" if nth < early else "gate_only")
     return rows, scores
 
 
 def write_scores(path: Path, dataset: Path, scores, *, kind="baseline", version="v1", model="model.json",
-                 sha256="0" * 64, public=wins(100, 0.87), extra=(), **head):
-    lines = [{"scores": 1, "kind": kind, "version": version, "model": str(model), "sha256": sha256,
-              "dataset": sha(dataset / "manifest.json"), **head}]
-    lines += [{"id": k, "s_human": h, "s_bot": b} for k, (h, b) in scores.items()]
+                 sha256="0" * 64, public=wins(200, 0.87), public_sha=PUBLIC, extra=(), **head):
+    """Rows of one source each, counted in the header as a scorer does; `head` overrides."""
+    lines = [{"id": k, "s_human": h, "s_bot": b} for k, (h, b) in scores.items()]
     lines += [{"id": f"public:{i}", "source": "public", "split": "holdout_speakers", "s_human": h, "s_bot": b}
               for i, (h, b) in enumerate(public)]
-    return write_lines(path, [*lines, *extra])
+    lines += extra
+    count = Counter(r.get("source", "local") for r in lines)
+    digest = sha(dataset / "manifest.json")
+    return write_lines(path, [{
+        "scores": 1, "kind": kind, "version": version, "model": str(model), "sha256": sha256, "dataset": digest,
+        "trained_on": digest, "public": public_sha if count["public"] else None,
+        "rows": {k: count[k] for k in ("local", "public", "j1", "j2")}, **head}, *lines])
 
 
-def j1_rows(neg=0.80, pos=0.50, n=30):
+def j1_rows(neg=0.80, pos=0.50, n=50):
     """The scores file's rows of the night judge's controls: his line against a draft (neg: the share
-    caught) and against another of his (pos: the share in which the designated one is ahead)."""
+    caught, of n) and against another of his (pos: the share in which the designated one is ahead, of 2n)."""
     return ([{"id": f"j1:n:{i}", "source": "j1", "kind": "negative", "s_human": h, "s_bot": b}
              for i, (h, b) in enumerate(wins(n, neg))]
             + [{"id": f"j1:p:{i}", "source": "j1", "kind": "positive", "s_human": b, "s_bot": h}
-               for i, (h, b) in enumerate(wins(n, pos))])
+               for i, (h, b) in enumerate(wins(2 * n, pos))])
+
+
+# A picker process as the client sees one: argv is the folder, the version it says, then what it does wrong.
+SERVE = '''
+import json, os, sys, time
+from pathlib import Path
+folder, version, *how = sys.argv[1:]
+how = how[0] if how else ""
+def say(**kw):
+    print(json.dumps(kw), flush=True)
+with open(Path(folder).parent / "starts", "a") as f:
+    f.write("|".join([str(os.getpid()), os.environ["CUDA_VISIBLE_DEVICES"]]) + "\\n")
+if how == "no model":
+    sys.exit(1)
+if how == "noise":
+    print("loading...", flush=True)
+say(ready=True, version=version, sha256="")
+for n, line in enumerate(sys.stdin):
+    got = json.loads(line)
+    if how == "dies" or how == "dies later" and n == 3:
+        sys.exit(1)
+    if how == "slow once" and n == 0:
+        time.sleep(0.6)
+    if how == "hangs":
+        time.sleep(60)
+    scores = [("lol" in d) - ("honestly" in d) + 0.01 * len(got["context"]) for d in got["drafts"]]
+    if how == "one short":
+        scores = scores[1:]
+    if how == "nan":
+        scores[0] = float("nan")
+    if how == "words":
+        scores[0] = "0.5"
+    if how == "refuses":
+        say(id=got["id"], ok=False, error="bad_request")
+    else:
+        say(id=got["id"], ok=got["op"] == "score" and got["channel"] in ("whisper", "guild"), scores=scores, ms=1)
+'''
+
+
+def serve_command(folder: Path, version: str, how: str = "") -> list[str]:
+    script = folder.parent / "serve.py"
+    script.write_text(SERVE, encoding="utf-8")
+    return [sys.executable, str(script), str(folder), version, how]
+
+
+def onnx_model(folder: Path) -> Path:
+    """What an ONNX picker's folder holds, in invented bytes."""
+    (folder / "tokenizer").mkdir(parents=True)
+    (folder / "model.int8.onnx").write_bytes(b"an onnx model")
+    (folder / "tokenizer" / "tokenizer.json").write_bytes(b"its tokenizer")
+    return folder
 
 
 class Files:
@@ -129,17 +192,22 @@ class Files:
         self.onnx = self.scores("onnx", onnx or {}) if onnx is not None else None
         self.base = self.scores("baseline", base or {})
 
-    def scores(self, kind, kw):
-        model = self.models / f"{kind}.bin"
-        if kind == "baseline":
-            pickerbase.save(pickerbase.train(planted_pairs(n=100), seed="s"), model)
-        else:
-            model.write_bytes(b"an onnx model")
-        public = wins(100, kw.pop("public", 0.87))
-        neg = kw.pop("neg", 0.80)
-        return write_scores(self.root / f"{kind}.jsonl", self.dataset, gate_rows(**kw)[1], kind=kind, model=model,
-                            version=f"{kind}-1", sha256=sha(model), public=public, latency=LATENCY,
-                            extra=j1_rows(neg=neg))
+    def model(self, kind):
+        return self.models / ("onnx" if kind == "onnx" else "baseline.json")
+
+    def scores(self, kind, kw, **head):
+        """`kw`: `public` and `neg`, the shares won there, and what gate_rows takes; `head`: write_scores'
+        own, header fields among them."""
+        model, kw = self.model(kind), dict(kw)
+        if kind == "onnx" and not model.exists():
+            onnx_model(model)
+        elif kind == "baseline":
+            digest = sha(self.dataset / "manifest.json")
+            pickerbase.save(pickerbase.train(planted_pairs(n=100), seed="s", trained_on=digest), model)
+        public, neg = wins(200, kw.pop("public", 0.87)), kw.pop("neg", 0.80)
+        head = {"kind": kind, "model": model, "version": f"{kind}-1", "sha256": pickclient.digest(model),
+                "public": public, "extra": j1_rows(neg=neg), "latency": LATENCY, **head}
+        return write_scores(self.root / f"{kind}.jsonl", self.dataset, gate_rows(**kw)[1], **head)
 
     def run(self):
         return pickergate.run(self.dataset, self.onnx, self.base, self.gate)

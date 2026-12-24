@@ -29,6 +29,7 @@ FORMAT = "picker-baseline-1"
 class Baseline:
     weights: dict[int, float]
     version: str
+    trained_on: str = ""
 
 
 @lru_cache(maxsize=1 << 16)
@@ -52,10 +53,13 @@ def features(context: Sequence[str], channel: str, reply: str) -> dict[int, floa
 
 
 def train(pairs: "Iterable[PairRow]", *, epochs: int = 5, lr: float = 0.1, l2: float = 1e-6,
-          seed: str) -> Baseline:
-    """Trained on every pair given: the caller leaves the holdouts out."""
+          seed: str, trained_on: str = "") -> Baseline:
+    """`trained_on`: the sha256 of the manifest of the dataset the pairs come from, kept in the model.
+    ValueError at a pair of any split but `train`: a holdout, or a draft only the gate may read."""
     rows = []
     for p in pairs:
+        if p.split != "train":
+            raise ValueError(f"a pair of the split {p.split} among the training pairs")
         diff = features(p.human.context, p.human.channel, p.human.text)
         for k, v in features(p.bot.context, p.bot.channel, p.bot.text).items():
             diff[k] = diff.get(k, 0.0) - v
@@ -72,7 +76,7 @@ def train(pairs: "Iterable[PairRow]", *, epochs: int = 5, lr: float = 0.1, l2: f
             for k, v in zip(keys, values):
                 w[k] = w.get(k, 0.0) * (1.0 - lr * l2) + step * v
     w = {k: w[k] for k in sorted(w)}
-    return Baseline(w, "base-" + hashlib.blake2b(json.dumps(w).encode(), digest_size=6).hexdigest())
+    return Baseline(w, "base-" + hashlib.blake2b(json.dumps(w).encode(), digest_size=6).hexdigest(), trained_on)
 
 
 def score(model: Baseline, context: Sequence[str], channel: str, reply: str) -> float:
@@ -83,7 +87,8 @@ def save(model: Baseline, path: Path) -> None:
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps({"format": FORMAT, "version": model.version, "buckets": BUCKETS,
-                               "weights": model.weights}, allow_nan=False) + "\n", encoding="utf-8")
+                               "trained_on": model.trained_on, "weights": model.weights}, allow_nan=False) + "\n",
+                   encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -91,9 +96,10 @@ def load(path: Path) -> Baseline:
     """ValueError for anything `save` did not write."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if (not isinstance(data, dict) or data.get("format") != FORMAT or data.get("buckets") != BUCKETS
-            or not isinstance(data.get("version"), str) or not isinstance(data.get("weights"), dict)):
+            or not all(isinstance(data.get(k), str) for k in ("version", "trained_on"))
+            or not isinstance(data.get("weights"), dict)):
         raise ValueError("not a picker baseline")
     weights = {int(k): v for k, v in data["weights"].items()}
     if not all(0 <= k < BUCKETS and type(v) is float and math.isfinite(v) for k, v in weights.items()):
         raise ValueError("a picker baseline with a bad weight")
-    return Baseline(weights, data["version"])
+    return Baseline(weights, data["version"], data["trained_on"])

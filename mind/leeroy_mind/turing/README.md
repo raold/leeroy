@@ -224,10 +224,12 @@ compares with the baseline.
 nothing while none is installed. On the pairs the night judge judged in the window (the night before's),
 both lines said after the picker's training cut: `picker.pair_auc` (his line above hers),
 `picker.neg_caught` (his line above a raw draft) and `picker.pos_rate` (the designated one of two of
-his, 50% in expectation); `picker.blind_auc` on the latest blind set, when there is one; and
-`picker.sent_score_median` over the members' lines, a diagnostic only: best-of-n selects on the
-picker, so it never measures progress. An ONNX picker writes nothing yet (log
-`turing_picker_no_client`): the mind has no client for one.
+his, 50% in expectation); `picker.blind_auc` on the latest blind set, when there is one (a malformed
+set is skipped: log `turing_picker_blind_skipped`); and `picker.sent_score_median` over the members'
+lines, a diagnostic only: best-of-n selects on the picker, so it never measures progress. It scores
+through `talk/pickclient.py`: the baseline in this process, an ONNX picker in the picker process
+(`<repo>/picker/.venv`, CPU only). When that is missing or fails, nothing is written (log
+`turing_picker_no_client`).
 
 ## Reading it
 
@@ -259,19 +261,23 @@ picker, so it never measures progress. An ONNX picker writes nothing yet (log
   that has not migrated yet. Counts and rates only, never text.
 - `python -m leeroy_mind turing picker export --out <repo>/picker-data/datasets/<YYYYMMDD> --cut
   YYYY-MM-DD --bank-version V [--seed S] --data-dir D` (`pickerdata.py`): the reply picker's masked
-  training pairs and holdouts, with a manifest of counts. It prints counts only, but the files hold
-  private text: they stay in the ignored `picker-data/`. **The manifest stays with the data and
-  never goes to an outside judge**: it holds the seed, and with it the opaque speaker and
-  conversation ids can be worked back to the members' guids.
+  training pairs and holdouts, with a manifest of counts. The drafts from after the cut are marked
+  `gate_only`: no training step may read them, and the baseline's stops with an error at one. It
+  prints counts only, but the files hold private text: they stay in the ignored `picker-data/`. **The
+  manifest stays with the data and never goes to an outside judge**: it holds the seed, and with it
+  the opaque speaker and conversation ids can be worked back to the members' guids.
 - `turing picker baseline --dataset DIR --out FILE [--score HOLDOUTS] [--score-out FILE]`
   (`pickerbase.py`) trains the standard-library baseline on the dataset's `train` pairs and scores
   the held-out ones, the public pairs of HOLDOUTS, and from mind.db the night judge's pairs and the
   latest blind set, lines said after the cut only. `turing picker gate --dataset DIR [--scores FILE]
   --baseline-scores FILE --out FILE` (`pickergate.py`, whose docstring gives the scores file's format)
-  prints gate P0's checks and decides `onnx`, `baseline` or `none`: a check without its data is not
-  passed. `turing picker install --gate FILE --data-dir D` runs that gate again over the files it names
-  and, when nothing has changed, points `picker-data/current.json` beside the data dir at the model;
-  `turing picker status` shows it. Models and scores go to `picker-data/` too, each in a new file.
+  prints gate P0's checks and decides `onnx`, `baseline` or `none`: a check without enough data is not
+  passed, and scores of a model trained on another dataset, or two pickers not scored on the same
+  public and judged pairs, are refused. It is `onnx` when that picker passes every check, the margin
+  over the baseline among them, else `baseline` when that passes its own. `turing picker install --gate
+  FILE --data-dir D` runs that gate again over the files it names and, when nothing has changed, points
+  `picker-data/current.json` beside the data dir at the model; `turing picker status` shows it. Models
+  and scores go to `picker-data/` too, each in a new file.
 - The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
   (`labmodel.pairsView`): the valid nights pooled, the baseline and the change from it (or why it
   does not count), and by night its status and reason, the member rate only when the night

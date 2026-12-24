@@ -13,11 +13,13 @@ from leeroy_mind.nightly.pipeline import STAGES
 from leeroy_mind.nightly.runner import NightRunner
 from leeroy_mind.nightly.settings import load_settings
 from leeroy_mind.protocol import Member
+from leeroy_mind.selfies.job import pid_alive
 from leeroy_mind.storage.store import Store
-from leeroy_mind.turing import blind, night, pairs, panel, pickerbase, pickergate, pickerpanel, store as tstore
+from leeroy_mind.talk import pickclient
+from leeroy_mind.turing import blind, night, pairs, panel, pickerbase, pickergate, store as tstore
 from nightly.conftest import START, NightHarness, StepClock
 from conftest import seed_test_cast
-from turing.pickerkit import BETTER, GOOD, Files, planted_pairs
+from turing.pickerkit import BETTER, GOOD, Files, planted_pairs, serve_command
 from turing.test_night_pairs import draft
 
 T0 = START.timestamp()
@@ -44,7 +46,7 @@ class Rig:
         self.units, self.ctx = 0, None
 
     def install(self, *, decision="baseline", cut=CUT):
-        files = Files(self.root, onnx=dict(BETTER) if decision == "onnx" else None, base=dict(GOOD), cut=cut)
+        files = Files(self.root, onnx=BETTER if decision == "onnx" else None, base=GOOD, cut=cut)
         files.run()
         pickergate.install(self.root, files.gate)
         return files
@@ -191,7 +193,7 @@ def test_the_sent_score_is_the_median_of_the_members_lines_in_the_window(rig):
     rig.say(T0 - 4000, 1, "lol lol lol", channel="guild")
     rig.say(WINDOW[0] - 50, 102, "honestly not in it", channel="guild")
     rig.say(WINDOW[1] + 50, 102, "honestly not in it", channel="guild")
-    model = pickerbase.load(files.models / "baseline.bin")
+    model = pickerbase.load(files.model("baseline"))
     want = statistics.median(pickerbase.score(model, (), "guild", t) for t in said)
     assert run_night(rig)["picker.sent_score_median"] == (pytest.approx(want), 5)
 
@@ -215,6 +217,41 @@ def test_the_latest_blind_set_is_scored_when_one_exists(rig):
     assert run_night(rig)["picker.blind_auc"] == (0.5, 3)
 
 
+SPOILED = {
+    "a line gone": lambda d: (d / "blind-lines.md").write_text("# Blind lines\n\nL1 (whisper): lol\n"),
+    "no lines": lambda d: (d / "blind-lines.md").unlink(),
+    "a key row gone": lambda d: (d / "blind-key.md").write_text(
+        (d / "blind-key.md").read_text().replace("| 2 | AI |", "| 2 | who |")),
+    "no until": lambda d: (d / "manifest.json").write_text('{"lines": 2}'),
+    "until no number": lambda d: (d / "manifest.json").write_text('{"until": "soon", "lines": 2}'),
+    "no json": lambda d: (d / "manifest.json").write_text("{"),
+    "a list": lambda d: (d / "manifest.json").write_text("[]"),
+    "no text": lambda d: (d / "blind-lines.md").write_bytes(b"L1 (whisper): \xff\n")}
+
+
+@pytest.mark.parametrize("spoil", SPOILED.values(), ids=SPOILED)
+def test_a_malformed_blind_set_is_skipped_and_counted(rig, caplog, spoil):
+    """The set before it is scored instead."""
+    rig.install()
+    his, hers, *_ = rig.talk(T0 - 3 * DAY)
+    for name, until in (("good", 1.0), ("bad", 2.0)):
+        blind_set(rig, name, until, [("him", his, "lol"), ("bot", hers, "honestly")])
+    spoil(rig.data / blind.BLIND_DIR / "bad")
+    with caplog.at_level(logging.INFO):
+        assert run_night(rig)["picker.blind_auc"] == (1.0, 2)
+    assert "turing_picker_blind_skipped: n=1" in caplog.text
+
+
+def test_a_judged_draft_whose_turn_is_damaged_is_left_out(rig):
+    rig.install()
+    rig.judged()
+    for i, refs in enumerate(["[]", "{", "null", "[3]", "{}"]):
+        raw = rig.talk(T0 - 3 * DAY + 1000 * (i + 1))[2]
+        rig.store.conn.execute("UPDATE bakeoff_turn SET refs = ? WHERE id = ?", (refs, int(raw[2:])))
+        rig.pair("negative", rig.say(T0 - 3 * DAY + 1000 * (i + 1) + 60, 1, "lol yes"), raw)
+    assert run_night(rig)["picker.neg_caught"] == (1.0, 1)
+
+
 def test_a_blind_line_from_before_the_cut_is_left_out(rig):
     rig.install(cut=T0 - 5 * DAY)
     old_his, old_hers, *_ = rig.talk(T0 - 6 * DAY)
@@ -228,8 +265,8 @@ def test_a_blind_line_from_before_the_cut_is_left_out(rig):
 
 @pytest.mark.parametrize("spoil", [
     lambda f: f.current.write_text("{"),
-    lambda f: pickerbase.save(pickerbase.train(planted_pairs(n=9), seed="other"), f.models / "baseline.bin"),
-    lambda f: (f.models / "baseline.bin").unlink()], ids=["current.json", "another model", "no model"])
+    lambda f: pickerbase.save(pickerbase.train(planted_pairs(n=9), seed="other"), f.model("baseline")),
+    lambda f: (f.model("baseline")).unlink()], ids=["current.json", "another model", "no model"])
 def test_a_broken_install_is_a_failed_unit_and_writes_nothing(rig, spoil):
     files = rig.install()
     rig.judged()
@@ -237,14 +274,51 @@ def test_a_broken_install_is_a_failed_unit_and_writes_nothing(rig, spoil):
     assert run_night(rig) == {} and rig.ctx.failures[panel.STAGE_PANEL] == 1
 
 
-def test_an_onnx_picker_writes_nothing_and_says_so(rig, caplog):
-    """No client for it in the mind yet."""
+@pytest.fixture
+def onnx(rig, monkeypatch):
+    """onnx(how): an ONNX picker installed, its process the stand-in doing `how`."""
+    def go(how=""):
+        files = rig.install(decision="onnx")
+        monkeypatch.setattr(pickclient, "command", lambda root, model: serve_command(model, "onnx-1", how))
+        return files
+    return go
+
+
+def no_client(caplog):
+    return [r.getMessage() for r in caplog.records if "no_client" in r.getMessage()] == [
+        "turing_picker_no_client: kind=onnx"]
+
+
+def test_an_onnx_picker_judges_through_its_process(rig, onnx, caplog):
+    files = onnx()
+    rig.judged()
+    with caplog.at_level(logging.INFO):
+        rows = run_night(rig)
+    assert rows.pop("picker.sent_score_median") == (None, 0)
+    assert rows == {"picker.pair_auc": (1.0, 1), "picker.neg_caught": (1.0, 1),
+                    "picker.pos_rate": (pytest.approx(1 / 3), 3)}
+    assert not no_client(caplog)
+    pid = int((files.models / "starts").read_text().split("|")[0])
+    assert not pid_alive(pid)
+
+
+@pytest.mark.parametrize("how", ["no model", "noise", "dies", "dies later", "nan"])
+def test_a_picker_process_that_fails_writes_nothing_and_says_so(rig, onnx, caplog, how):
+    """Also one that goes in the middle: no metric of half the lines."""
+    onnx(how)
+    rig.judged()
+    with caplog.at_level(logging.INFO):
+        assert run_night(rig) == {}
+    assert no_client(caplog) and panel.STAGE_PANEL not in rig.ctx.failures
+
+
+def test_a_missing_picker_process_writes_nothing_and_says_so(rig, caplog):
+    """There is no <root>/picker/.venv here, as on a machine without the picker package."""
     rig.install(decision="onnx")
     rig.judged()
     with caplog.at_level(logging.INFO):
         assert run_night(rig) == {}
-    assert [r.getMessage() for r in caplog.records if "picker" in r.getMessage()][0] == (
-        "turing_picker_no_client: kind=onnx")
+    assert no_client(caplog) and panel.STAGE_PANEL not in rig.ctx.failures
 
 
 def test_the_log_holds_no_text(rig, caplog, capsys):

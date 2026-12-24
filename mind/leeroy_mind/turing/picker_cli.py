@@ -4,17 +4,21 @@ the public pairs and the judges' own (pickerbase.py, pickerpanel.py), `gate` dec
 points the nightly panel at the picker it let through (pickergate.py), `status` shows it. mind.db is
 opened mode=ro. They print counts, rates and ids, never a line."""
 import argparse
+import itertools
 import json
 import math
+import os
 import sqlite3
 import sys
 import time
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 from leeroy_mind.config import default_data_dir
 from leeroy_mind.eval import bank
+from leeroy_mind.talk import pickclient
 
 from . import blind, pickerbase, pickerdata, pickergate
 from .cli import _date, _human
@@ -23,7 +27,6 @@ from .pickertext import Masker
 
 SHARE_WARN = 0.10    # one member's share of `train`, after the cap
 REMOVED_WARN = 0.25  # the part of `train` the cap removed
-LATENCY_RUNS = 300
 
 
 def main(argv, data_dir: str | None = None) -> int:
@@ -76,7 +79,7 @@ def main(argv, data_dir: str | None = None) -> int:
     except (pickerdata.Refused, bank.Refused, pickergate.Refused) as exc:
         print(f"turing picker {args.action}: {exc}", file=sys.stderr)
         return 2
-    except (sqlite3.Error, ValueError, OSError) as exc:
+    except (sqlite3.Error, ValueError, OSError, LookupError, TypeError, AttributeError) as exc:
         print(f"turing picker {args.action} failed: {type(exc).__name__}", file=sys.stderr)
         return 1
 
@@ -104,58 +107,80 @@ def _new_file(path: Path, root: Path) -> Path:
     return pickerdata.check_out(path, root)
 
 
-def _public(path: Path) -> list[tuple[dict, Said, Said]]:
-    """The public rows of `path`, by their id and split; its local ones are read from the dataset."""
+@contextmanager
+def _in_place(*paths: Path):
+    """A temporary file beside each new one, put in its place when the block ends well."""
+    new = [p.with_name(p.name + ".new") for p in paths]
+    for p in paths:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        yield new
+        for tmp, p in zip(new, paths):
+            os.replace(tmp, p)
+    finally:
+        for tmp in new:
+            tmp.unlink(missing_ok=True)
+
+
+def _public(path: Path) -> tuple[list[tuple[dict, Said, Said]], str]:
+    """The public rows of `path`, by their id and split (its local ones are read from the dataset), and
+    its sha256."""
     side = lambda d: Said(tuple(map(str, d["context"])), str(d["channel"]), str(d["text"]))
     with pickergate.reading("the public pairs' file"):
         return [({"id": r["id"], "source": "public", "split": r["split"]}, side(r["human"]), side(r["bot"]))
-                for r in pickergate.read_jsonl(path) if r["source"] == "public"]
+                for r in pickergate.read_jsonl(path) if r["source"] == "public"], pickclient.digest(path)
 
 
 def _latency(score, drafts: list[Said]) -> dict | None:
-    """What it takes to score three drafts, over up to LATENCY_RUNS sets of them."""
-    took = []
-    n = pickergate.DRAFTS
-    for i in range(0, min(len(drafts) // n, LATENCY_RUNS) * n, n):
+    """What it takes to score three drafts, LATENCY_RUNS times over."""
+    took, again = [], itertools.cycle(drafts)
+    for _ in range(pickergate.LATENCY_RUNS if drafts else 0):
+        some = list(itertools.islice(again, pickergate.DRAFTS))
         began = time.perf_counter()
-        for d in drafts[i:i + n]:
+        for d in some:
             score(d)
         took.append((time.perf_counter() - began) * 1000)
     took.sort()
     at = lambda share: round(took[math.ceil(share * len(took)) - 1], 4)
-    return {"p50_ms": at(0.50), "p99_ms": at(0.99), "drafts": n, "runs": len(took)} if took else None
+    return {"p50_ms": at(0.50), "p99_ms": at(0.99), "drafts": pickergate.DRAFTS, "runs": len(took)} if took else None
 
 
 def _baseline(conn, args, root: Path) -> int:
     out = _new_file(args.out, root)
     scores = _new_file(args.score_out or args.out.with_suffix(".scores.jsonl"), root)
+    if os.path.normcase(out) == os.path.normcase(scores):
+        raise pickergate.Refused("--out and --score-out are one file")
     data = pickergate.read_dataset(args.dataset)
     train = [r for r in data.rows if r.split == "train"]
     if not train:
         raise pickergate.Refused("the dataset has no train pairs")
     held = [({"id": r.id}, *(Said(s.context, s.channel, s.text) for s in (r.human, r.bot)))
             for r in data.rows if r.split != "train"]
-    public = _public(args.score) if args.score else []
+    public, public_sha = _public(args.score) if args.score else ([], None)
     reader = Reader(conn, human=_human(conn), cut=data.cut, data_dir=root)
     judged = [({"id": f"j1:{c.id}", "source": "j1", "kind": c.kind}, c.his, c.other) for c in reader.controls()]
-    found = reader.blind_set()
-    model = pickerbase.train(train, seed=args.seed)
+    marked, skipped = reader.blind_set()
+    model = pickerbase.train(train, seed=args.seed, trained_on=data.sha256)
     score = lambda s: pickerbase.score(model, s.context, s.channel, s.text)
     latency = _latency(score, [bot for _, _, bot in held])
     rows = [{**head, "s_human": score(his), "s_bot": score(other)} for head, his, other in held + public + judged]
     rows += [{"id": f"j2:{ident}", "source": "j2", "s_human" if his else "s_bot": score(line)}
-             for ident, his, line in (found[1] if found else ())]
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pickerbase.save(model, out)
-    head = {"scores": 1, "kind": "baseline", "version": model.version, "model": str(out),
-            "sha256": pickergate.sha256(out), "dataset": data.sha256, **({"latency": latency} if latency else {})}
-    with open(scores, "x", encoding="utf-8", newline="\n") as f:
-        f.writelines(json.dumps(r) + "\n" for r in (head, *rows))
+             for ident, his, line in marked or ()]
+    with _in_place(out, scores) as (new_model, new_scores):
+        pickerbase.save(model, new_model)
+        head = {"scores": 1, "kind": "baseline", "version": model.version, "model": str(out),
+                "sha256": pickclient.digest(new_model), "dataset": data.sha256, "trained_on": model.trained_on,
+                "public": public_sha, "rows": {"local": len(held), "public": len(public), "j1": len(judged),
+                                               "j2": len(marked or ())},
+                **({"latency": latency} if latency else {})}
+        with open(new_scores, "w", encoding="utf-8", newline="\n") as f:
+            f.writelines(json.dumps(r) + "\n" for r in (head, *rows))
     kinds = Counter(c["kind"] for c, _, _ in judged)
     print(f"picker baseline {model.version}: trained on {len(train)} pairs of dataset {data.version}\n"
           f"  scored: {len(held)} held-out pairs, {len(public)} public, judged since the cut "
           + ", ".join(f"{kinds[k]} {k}" for k in ("test", "negative", "positive"))
-          + f", {len(found[1]) if found else 0} blind lines\n"
+          + f", {len(marked or ())} blind lines\n"
+          + (f"  {skipped} malformed blind set{'s' * (skipped > 1)} skipped\n" if skipped else "")
           + (f"  {latency['drafts']} drafts: p50 {latency['p50_ms']} ms, p99 {latency['p99_ms']} ms\n"
              if latency else "") + f"  model {out}\n  scores {scores}")
     return 0
@@ -178,22 +203,22 @@ def _gate(args) -> int:
 
 def _install(args, root: Path) -> int:
     path = pickergate.install(root.parent, args.gate)
-    data = pickergate.installed(root.parent)
+    data = pickclient.installed(root.parent)
     print(f"picker installed: {data['kind']} {data['version']} in {path}")
     return 0
 
 
 def _status(root: Path) -> int:
     try:
-        data = pickergate.installed(root.parent)
-    except pickergate.Refused as exc:
+        data = pickclient.installed(root.parent)
+    except ValueError as exc:
         print(f"turing picker status: {exc}", file=sys.stderr)
         return 1
     if data is None:
         print("picker: none installed")
         return 0
     path = Path(data["path"])
-    whole = path.is_file() and pickergate.sha256(path) == data["sha256"]
+    whole = path.exists() and pickclient.digest(path) == data["sha256"]
     print(f"picker: {data['kind']} {data['version']}, trained on lines before "
           f"{datetime.fromtimestamp(data['gate']['cut']):%Y-%m-%d}\n  gate {data['gate']['path']}\n"
           f"  model {path}: {'ok' if whole else 'missing, or not the one installed'}")
