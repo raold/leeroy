@@ -68,7 +68,7 @@ _LATER_NAMES = (
     # Cataclysm
     "Deepholm|Vashj'ir|Twilight Highlands|Kezan|Lost Isles|Firelands|Molten Front|Skywall|"
     "End Time|Maw of Shu'ma|Gallywix|Ramkahen|Guardians of Hyjal|Avengers of Hyjal|"
-    "Vortex Pinnacle|Halls of Origination|"  # Throne of the Tides and the Stonecore are in the game here
+    "Halls of Origination|"  # Throne of the Tides, the Stonecore and the Vortex Pinnacle are in the game
     "Gilneas Liberation Front|Zephras Isle|Baradin's Wardens|Hellscream's Reach|"
     "(?:Justice|Valor|Conquest) Points?|[Pp]rime [Gg]lyphs?|Vanishing Powder|"
     "Dust of Disappearance|"
@@ -87,8 +87,7 @@ _LATER_NAMES = (
     "Frostfire Ridge|Gorgrond|Talador|Spires of Arak|Tanaan|Ashran|Warspear|Lunarfall|"
     "Frostwall|Yrel|Embaari Village|"
     # Legion
-    # Red: the Court of Stars left out, the opposite answer, until the change lands
-    "Eye of Azshara|Darkheart Thicket|Neltharion's Lair|Maw of Souls|Legionfall|"
+    "Eye of Azshara|Darkheart Thicket|Neltharion's Lair|Court of Stars|Maw of Souls|Legionfall|"
     "Army of the Light|Xe'ra|Argussian Reach|Court of Farondis|Dreamweavers|[Tt]he Deathlord|"
     "Etraeus|Aluneth|Nightwine|Bonich|Shattered Locus|[Ss]hardmaidens?|"
     # Battle for Azeroth

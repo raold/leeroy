@@ -107,13 +107,15 @@ RAID_MAPS = frozenset(m for m, _ in BOSS_NAMES)
 OPEN_WORLD = frozenset({0, 1, 530, 571, 609})
 
 # The 5-man dungeons, named as prose ("in the Nexus"): Wrath's, and the Cataclysm ones this server
-# added (mod-leeroy Dungeons/): Throne of the Tides, Blackrock Caverns and the Stonecore.
+# added (mod-leeroy Dungeons/): Throne of the Tides, Blackrock Caverns, the Stonecore and the
+# Vortex Pinnacle.
 DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Stratholme",
             599: "the Halls of Stone", 600: "Drak'Tharon Keep", 601: "Azjol-Nerub",
             602: "the Halls of Lightning", 604: "Gundrak", 608: "the Violet Hold",
             619: "Ahn'kahet: The Old Kingdom", 632: "the Forge of Souls",
             650: "the Trial of the Champion", 668: "the Halls of Reflection",
-            643: "Throne of the Tides", 645: "Blackrock Caverns", 725: "the Stonecore"}
+            643: "Throne of the Tides", 645: "Blackrock Caverns", 725: "the Stonecore",
+            657: "the Vortex Pinnacle"}
 
 # Their fights by (map, boss_id), the instance script's SetBossState index, as for raids.
 # Only fights are listed. Left out on purpose: the Nexus's sphere locks (576, 5-7) and its
@@ -155,7 +157,7 @@ DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
         "Rom'ogg Bonecrusher", "Corla", "Karsh Steelbender", "Beauty", "Ascendant Lord Obsidius"))},
     **{(725, i): n for i, n in enumerate((
         "Corborus", "Slabhide", "Ozruk", "High Priestess Azil"))},
-    (657, 3): "Asaad",  # Red: an id past Asaad's named, the opposite answer, until the change lands
+    **{(657, i): n for i, n in enumerate(("Grand Vizier Ertan", "Altairus", "Asaad"))},
 }
 
 # The continents, and every map named: a card's or an episode's place, perception's yardstick
