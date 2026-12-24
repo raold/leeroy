@@ -61,9 +61,9 @@ function renderSelfies() {
   $("sf-next").disabled = at >= pg.pages - 1;
   var sig = JSON.stringify([pg.rows, ok, why, recent]);
   if (sig !== drawn) {  // a poll that changed nothing keeps the rows, and the focus in them
-    drawn = sig;
     drawQueue(pg.rows, ok, why);
     drawRecent(recent, ok, why);
+    drawn = sig;  // after both: a card that a throw left half drawn is drawn again at the next read
   }
   if (who.guid) { renderMemberPhoto(); }
 }
@@ -189,8 +189,13 @@ function change(args, status) {
   if (changing) { return; }
   changing = true;
   drawn = "";
-  renderSelfies();
-  say(status, DOING[args.action]);
+  try {
+    renderSelfies();
+    say(status, DOING[args.action]);
+  } catch (e) {  // nothing was sent, and the buttons must still work
+    changing = false;
+    throw e;
+  }
   var refused = true, guid = num(args.guid);
   post("/api/selfie", args).then(function (r) {
     if (r.ok !== true) { say(status, "Not done: " + (str(r.error) || "refused"), true); return; }
@@ -198,8 +203,8 @@ function change(args, status) {
     guid = num(r.guid) || guid;
     say(status, str(r.message) || "Done.", false, args.action === "pick" && typeof r.pick === "number" ? r.pick : 0);
   }, function () { say(status, "Not done: the console could not be reached.", true); })
+    .finally(function () { changing = false; })
     .then(function () {
-      changing = false;
       if (!refused && guid) { forgetShots(SHOTS, guid); }
       drawn = "";
       renderSelfies();
