@@ -27,6 +27,7 @@ PICKER = Path(__file__).resolve().parents[3] / "picker"
 LIVE = "live-model:q4"
 DIGEST = "ab" * 32
 PRESET = {"model": LIVE, "think": False, "options": {"temperature": 0.9, "num_ctx": 4096}}
+PINS = {"torch": "2.11.0", "transformers": "5.22.1", "sentencepiece": "0.2.1", "onnx": "1.24.0", "onnxruntime": "1.31.1"}
 
 
 @pytest.fixture
@@ -59,7 +60,8 @@ def ollama():
 
 
 class Ready(Made):
-    """A mind, a dataset and a training folder with everything `prepare` asks for."""
+    """A mind, a dataset and a training folder with everything `prepare` asks for. The picker's venv is a
+    file: `versions` is what its Python would say is installed."""
 
     def __init__(self, rig, ollama):  # noqa: F811
         super().__init__(rig)
@@ -77,7 +79,15 @@ class Ready(Made):
         self.python = Path(pickclient.command(rig.root, Path("m"))[0])
         self.python.parent.mkdir(parents=True)
         self.python.write_bytes(b"")
+        (self.repo / "picker" / "pyproject.toml").write_text("[project.optional-dependencies]\ntrain = " + json.dumps(
+            [f"{name}=={pin}" for name, pin in PINS.items()]), encoding="utf-8")
+        self.versions = {**PINS, "torch": "2.11.0+cu128"}
         self.replies = self.train / "picker" / "replies" / DIGEST / "replies.jsonl"
+
+    def answer(self, python, *args, cwd=None):
+        """In the place of pickerrun._ask."""
+        assert python == self.python and args[:2] == ("-I", "-c")
+        return json.dumps({name: self.versions.get(name) for name in args[3:]})
 
     def add_to_dataset(self, files):
         manifest = json.loads((self.dataset / "manifest.json").read_text(encoding="utf-8"))
@@ -103,8 +113,10 @@ class Ready(Made):
 
 
 @pytest.fixture
-def ready(rig, ollama):  # noqa: F811
-    return Ready(rig, ollama)
+def ready(rig, ollama, monkeypatch):  # noqa: F811
+    made = Ready(rig, ollama)
+    monkeypatch.setattr(pickerrun, "_ask", made.answer, raising=False)
+    return made
 
 
 def names(plan):
@@ -244,6 +256,33 @@ def test_what_is_missing_is_said_and_nothing_is_written(ready, ollama, capsys):
     ollama.server_close()
     assert ready.prepare() == 2 and "Ollama" in capsys.readouterr().err
     assert ready.prepare("Picker 1") == 2 and "id" in capsys.readouterr().err
+
+
+def test_a_venv_that_cannot_train_is_said_before_the_evening(ready, capsys):
+    """What is missing there would else show after forty quiet minutes."""
+    ready.versions = {**ready.versions, "transformers": "4.57.1", "onnx": None, "torch": "2.11.0"}
+    assert ready.prepare() == 2
+    err = capsys.readouterr().err
+    assert all(x in err for x in ("onnx is missing", "transformers is 4.57.1, not 5.22.1", "torch is 2.11.0, not its cu128"))
+    assert "onnxruntime" not in err and "sentencepiece" not in err and len(err.splitlines()) == 1
+    assert not ready.run().exists() and not (ready.rig.data / ledger.PLANS).exists()
+    ready.versions = {**PINS, "torch": "2.11.0+cu128"}
+    assert ready.prepare() == 0
+
+
+def test_the_pickers_own_python_is_asked(ready, capsys, monkeypatch):
+    monkeypatch.undo()
+    assert pickerrun._versions(Path(sys.executable), ["pytest", "leeroy-no-such-package"]) == {
+        "pytest": pytest.__version__, "leeroy-no-such-package": None}
+    with pytest.raises(pickergate.Refused, match="does not run"):
+        pickerrun._versions(ready.python, ["pytest"])       # an empty file
+
+
+@pytest.mark.skipif(not (PICKER / "pyproject.toml").is_file(), reason="no picker/ beside the mind")
+def test_the_picker_pins_what_a_run_needs():
+    pins = pickerrun._pins(PICKER)
+    assert {"torch", "transformers", "sentencepiece", "onnx", "onnxruntime", "tokenizers"} <= set(pins)
+    assert all(pin[0].isdigit() for pin in pins.values())
 
 
 def test_a_run_that_has_begun_is_not_prepared_again(ready, capsys):
