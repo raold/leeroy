@@ -1,11 +1,12 @@
 """[photos] unsolicited: only highly romantic women, only while the GPU is idle, capped, off by
 default; the photo goes through the request render (NSFW gate) and her DM with him."""
 import asyncio
+import sqlite3
 from dataclasses import replace
 
 import pytest
 
-from conftest import TEST_CAST, run
+from conftest import TEST_CAST, mem, run
 from photos.test_request_priority import PRIORITY
 from photos.test_request_recovery import Worker, make_app
 from photos.test_request_service import ON, drive, offline
@@ -242,6 +243,118 @@ def test_tick_does_nothing_with_the_dial_at_zero_or_while_busy(tmp_path):
             app.cfg = replace(app.cfg, talk=replace(app.cfg.talk, selfies=0))
             await service.tick()
             assert not made
+        finally:
+            await app.stop()
+    run(go())
+
+
+# -- owner, 2026-12-24: drawn members only from his closest 50; members in lust at any place ------
+
+def outrank(app, n, *, guids=()):
+    """`n` more cast members (and any `guids`) closer to him than anyone in TEST_CAST."""
+    extra = [*range(2000, 2000 + n), *guids]
+    app.store.upsert_cast([mem(guid) for guid in extra], 1000.0)
+    for guid in extra:
+        app.store.put_relationship(Relationship(a=guid, b=app.human_guid, affinity=.5))
+
+
+def drawn_102(app):
+    """102 is drawn and deep enough, first in the ranking after whoever outrank() adds."""
+    romantic(app, 102, stance='drawn', stage='late_nights')
+    app.store.put_relationship(Relationship(a=102, b=app.human_guid, affinity=.1,
+                                            romance_stage='late_nights'))
+
+
+def who(app):
+    app.photos.unsolicited._up = lambda guid, p, member, now: True
+    return dict(app.photos.unsolicited.candidates(app.clock.now(),
+                                                  app.clock.local().date().isoformat()))
+
+
+@pytest.mark.parametrize('ahead,found', [(49, {102: 1.0}), (50, {})])
+def test_a_drawn_member_only_from_his_closest_fifty(tmp_path, ahead, found):
+    async def go():
+        app = await idle_app(tmp_path)
+        try:
+            drawn_102(app)
+            outrank(app, ahead)
+            assert who(app) == found
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_a_member_in_lust_at_any_place(tmp_path):
+    async def go():
+        app = await idle_app(tmp_path)
+        try:
+            romantic(app, 101, stance='lust')
+            outrank(app, 50)
+            assert who(app) == {101: 2.0}
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_his_own_id_takes_no_place(tmp_path):
+    async def go():
+        app = await idle_app(tmp_path)
+        try:
+            drawn_102(app)
+            outrank(app, 49, guids=[app.human_guid])
+            assert who(app) == {102: 1.0}
+        finally:
+            await app.stop()
+    run(go())
+
+
+@pytest.mark.parametrize('failure,code', [(None, 'empty'),
+                                          (sqlite3.OperationalError('private words'), 'other')])
+def test_no_ranking_leaves_only_the_members_in_lust(tmp_path, monkeypatch, failure, code):
+    def ranking(*args, **kwargs):
+        if failure is not None:
+            raise failure
+        return ()
+
+    async def go():
+        app = await idle_app(tmp_path)
+        try:
+            romantic(app, 101, stance='lust')
+            drawn_102(app)
+            monkeypatch.setattr(U, 'close_circle', ranking, raising=False)
+            logged = []
+            monkeypatch.setattr(U, 'log', lambda event, **fields: logged.append((event, fields)))
+            assert who(app) == {101: 2.0}
+            assert logged == [('selfie_unsolicited_circle_failed', {'code': code})]
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_the_ranking_is_read_once_a_tick(tmp_path, monkeypatch):
+    calls = []
+
+    def ranking(conn, *, human, n, now):
+        calls.append((human, n))
+        return (101, 102, 103)
+
+    async def go():
+        app = await idle_app(tmp_path)
+        try:
+            service = app.photos.unsolicited
+            romantic(app, 101, stance='lust')
+            for guid in (102, 103):
+                romantic(app, guid, stance='drawn', stage='late_nights')
+            service._up = lambda guid, p, member, now: True
+            service.rng.random = lambda: 0.0
+            made = []
+
+            async def make(guid, date):
+                made.append(guid)
+            service.make = make
+            monkeypatch.setattr(U, 'close_circle', ranking, raising=False)
+            await service.tick()
+            assert calls == [(app.human_guid, 50)] and len(made) == 1
         finally:
             await app.stop()
     run(go())

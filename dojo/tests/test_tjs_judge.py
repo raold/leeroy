@@ -39,7 +39,8 @@ def lorewalker(case, **over):
 
 
 def s7(part, **over):
-    base = ({"s7_part": "a", "stack10_ms": 21000, "ultimate_ms": 1200, "intensity_after": 0, "ultimate_casts": 1}
+    base = ({"s7_part": "a", "stack10_ms": 21000, "ultimate_ms": 1200, "intensity_after": 0, "ultimate_casts": 1,
+             "ultimate_aura": 1, "intensity_on": 1, "blows_landed": 22, "since_blow_ms": 21400}
             if part == "a" else {"s7_part": "b", "release_heals": 1, "figment_dead_ms": 600})
     return line("s7", **(base | over))
 
@@ -108,6 +109,44 @@ class S7Test(unittest.TestCase):
     def test_one_cast_while_its_aura_holds(self):
         self.check("a", "fail", ultimate_casts=2)
         self.check("a", "fail", ultimate_casts=0)
+
+    def test_ultimate_power_s_aura_must_have_been_on_him(self):
+        """A23: a cast whose aura never landed used to read as one clean cast."""
+        self.check("a", "fail", ultimate_aura=0)
+
+    def test_intensity_a_second_after_the_first_blow_is_printed_never_judged(self):
+        for on, word in ((1, "on"), (0, "off"), ("na", "not read")):
+            with self.subTest(on=on):
+                gate, = (g for g in tjs.stimulus_gates(clean() | {"s7": [s7("a", intensity_on=on), s7("b")]})
+                         if g.name == "G7-S7")
+                self.assertEqual(gate.verdict, "pass")
+                self.assertIn(f"Intensity {word} 1 s after the first blow", gate.detail)
+
+    def test_a_part_a_line_without_its_new_readings_is_no_data(self):
+        old = line("s7", s7_part="a", stack10_ms=21000, ultimate_ms=1200, intensity_after=0, ultimate_casts=1)
+        self.assertEqual(verdicts(clean() | {"s7": [old, s7("b")]})["G7-S7"], "no data")
+        older = line("s7", s7_part="a", stack10_ms=21000, ultimate_ms=1200, intensity_after=0, ultimate_casts=1,
+                     ultimate_aura=1, intensity_on=1)
+        self.assertEqual(verdicts(clean() | {"s7": [older, s7("b")]})["G7-S7"], "no data")
+
+    def test_intensity_never_on_him_fails_and_names_the_blows(self):
+        """PM 2026-12-24, gate rule B: the runtime writes this line only for blows that landed in his fight."""
+        stalled = s7("a", stack10_ms=10900, ultimate_ms=4294967295, ultimate_casts=0, ultimate_aura=0, intensity_on=0,
+                     blows_landed=9, since_blow_ms=9800)
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"s7": [stalled, s7("b")]}) if g.name == "G7-S7")
+        self.assertEqual(gate.verdict, "fail")
+        self.assertIn("Intensity off 1 s after the first blow, 9 blows landed in 9800 ms", gate.detail)
+
+    def test_a_stimulus_without_a_line_names_how_it_ended(self):
+        """PM 2026-12-24: a repeated no data can't hide what is wrong."""
+        ended = {"figments": "sha_door_open", "s7-a": "no_blow_landed", "quickkill-liu": "aura_not_landed"}
+        lines = clean() | {"figments": [], "s7": [s7("b")]}
+        gates = {gate.name: gate for gate in tjs.stimulus_gates(lines, ended)}
+        for name, words in (("C4-S5", "figments ended sha_door_open"), ("C8-S5", "figments ended sha_door_open"),
+                            ("G7-S7", "s7-a ended no_blow_landed")):
+            self.assertEqual(gates[name].verdict, "no data", name)
+            self.assertIn(words, gates[name].detail)
+        self.assertEqual({n: gate.verdict for n, gate in gates.items()}, verdicts(lines))
 
     def test_one_heal_and_the_figment_dead_within_2_s(self):
         self.check("b", "pass", figment_dead_ms=2000)
@@ -210,6 +249,15 @@ class G9Test(unittest.TestCase):
     def test_an_aura_cast_by_a_tjs_creature_fails_whatever_its_id(self):
         kills = [quickkill(b, auras_left=999999, casters=56792) if b == "sha" else quickkill(b) for b in tjs.BOSSES]
         self.assertEqual(self.g9(*kills), "fail")
+
+    def test_a_boss_without_a_named_aura_is_said_to_check_nothing(self):
+        """Gate audit: Lorewalker has no PlayerAuras, so his kill reads only what temple creatures cast."""
+        self.assertEqual([b for b in tjs.BOSSES if not tjs.PLAYER_AURAS[b]], ["lorewalker"])
+        for kills in ([quickkill(b) for b in tjs.BOSSES], [quickkill("mari")],
+                      [quickkill(b, auras_left=106653, casters=0) if b == "mari" else quickkill(b)
+                       for b in tjs.BOSSES]):
+            gate, = (g for g in tjs.stimulus_gates(clean() | {"quickkill": kills}) if g.name == "G9")
+            self.assertIn("lorewalker: no aura of his own to check", gate.detail)
 
     def test_a_done_buff_and_a_non_tjs_caster_pass(self):
         kills = [quickkill(b, auras_left="122714,121483,118714,8076", casters="0,56448,0,2630")
@@ -365,8 +413,9 @@ TRIAL_MECH = dict(variant="trial", suns_dead=0, zao_corrupted=0, intensity_max_5
                   lore_holder=59726, first_loot_empty=1)
 REST_MECH = dict(essence_pct="68.50", yulon_pct="28.00", jade_fire_puddles=4, jade_fire_streak_s_max=1,
                  bounds_casts=2, bounds_by_figments=2, bounds_expired=0, gathering_doubt_seen=3, release_heals=0,
-                 touch_dispels=2, door_mari_wrong=0, twin_opened=1, twin_after_ms=1000, exits_opened=1,
-                 exits_after_ms=1000, doors_early=0, door_sha_wrong=0, kill17_ms=900000, liu_summoned=1,
+                 touch_dispels=2, door_mari_wrong=0, door_mari_samples=150, twin_opened=1, twin_after_ms=1000,
+                 exits_opened=1, exits_after_ms=1000, doors_early=0, door_sha_wrong=0, door_sha_samples=150,
+                 kill17_ms=900000, liu_summoned=1,
                  liu_after_ms=2000, mari_loot=1, mari_credit=1, liu_loot=1, liu_credit=1, lore_credit=1, lore_loot=1,
                  figments_expected=8, figments_made=8, figments_wrong=0, water4_to_burst_ms=5000,
                  burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, bubble_gone_seen=1, lethal_to_breath_ms=4000,
@@ -589,6 +638,19 @@ class FightLengthTest(unittest.TestCase):
     def test_no_kill_under_30_s(self):
         for ms, want in ((30000, "pass"), (29999, "fail")):
             self.assertEqual(verdict_of("G4", a=set_a({3: {"kill_ms": {"liu": ms}}})), want, ms)
+
+    def test_lorewalker_s_30_s_is_said_to_be_his_talk_s(self):
+        """Gate audit: from the Scroll's death his story alone talks 30.6 s to the suns and 29.9 s to the trial, so the
+        30 s floor holds him to nothing; his medians do."""
+        text = (TJS_SOURCES / "Lorewalker.cpp").read_text(encoding="utf-8")
+
+        def talk(first, *later):
+            waits = [re.search(rf"case {first}:\s*events\.ScheduleEvent\(\w+, (\d+)ms\);", text)]
+            waits += [re.search(rf"ScheduleEvent\({event}, (\d+)ms\);", text) for event in later]
+            return sum(int(w.group(1)) for w in waits)
+        self.assertEqual(talk("ACTION_LOREWALKER_SUNS", "EVENT_SUN_1", "EVENT_SUN_2", "EVENT_SUN_3"), 30641)
+        self.assertEqual(talk("ACTION_LOREWALKER_TRIAL", "EVENT_STRIFE_1", "EVENT_STRIFE_2", "EVENT_STRIFE_3"), 29860)
+        self.assertIn("lorewalker's talk alone takes 30.6 s (suns) or 29.9 s (trial)", judged()["G4"].detail)
 
     def test_each_median_inside_its_window(self):
         for boss, ms, want in (("mari", 240000, "pass"), ("mari", 241000, "fail"), ("mari", 99000, "fail"),
@@ -1016,6 +1078,27 @@ class DoorsTest(unittest.TestCase):
         for over in ({"door_mari_wrong": 1}, {"door_sha_wrong": 1}):
             self.assertEqual(verdict_of("C1", a=set_a({1: {"mech": over}})), "fail", over)
 
+    def test_a_door_never_read_in_its_boss_s_fight_is_no_data(self):
+        """Gate audit: a door that was never loaded while its boss fought is no reading in that run, never a door that
+        was right; a wrong sample anywhere still fails, whatever else was not read."""
+        for field in ("door_mari", "door_sha"):
+            with self.subTest(field=field):
+                blank = {"mech": {f"{field}_samples": 0}}
+                gate = judged(a=set_a({3: blank}))["C1"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 4", gate.detail)
+                self.assertEqual(verdict_of("C1", a=set_a({3: {"mech": {f"{field}_samples": 1}}})), "pass")
+                self.assertEqual(verdict_of("C1", a=set_a({3: blank, 5: {"mech": {f"{field}_wrong": 2}}})), "fail")
+                self.assertEqual(verdict_of("C1", a=set_a({3: {"mech": {f"{field}_samples": 0,
+                                                                       f"{field}_wrong": 2}}})), "fail")
+
+    def test_a_run_that_never_pulled_mari_says_so(self):
+        """Review of #780, Minor 3: with no fight there was no door to load."""
+        gate = judged(a=set_a({3: {"skip": ("mari",), "mech": {"done_mask": 14, "door_mari_samples": 0}}}))["C1"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 4: no Mari pull, no reading", gate.detail)
+        self.assertNotIn("in Mari's fight", gate.detail)
+
     def test_a_run_without_a_reading_is_no_data_unless_another_fails(self):
         """A5 (PM): no 213544 reading without both Mari and Lorewalker done, no 213548 one without a Sha pull."""
         early = {"skip": ("lorewalker", "liu", "sha"), "mech": {"done_mask": 1}}
@@ -1105,6 +1188,12 @@ class FigmentsTest(unittest.TestCase):
         """A19 M3: one Bounds' extra figment cannot cancel another's missing one; figments_wrong counts them."""
         self.assertEqual(verdict_of("C4", a=set_a({4: {"mech": {"figments_wrong": 2}}})), "fail")
         self.assertEqual(verdict_of("C4", a=set_a({4: {"mech": {"figments_wrong": 0}}})), "pass")
+
+    def test_the_stunned_member_is_said_to_be_checked_by_no_run(self):
+        """Gate audit: no line reads a stunned member's figment; only TjsScripts_FigmentSummonIsTriggered holds it."""
+        for a in (None, set_a({4: {"mech": {"figments_wrong": 2}}})):
+            gate = (judged() if a is None else judged(a=a))["C4"]
+            self.assertIn("a stunned member's figment: nothing to check in a run", gate.detail)
 
     def test_c4_ands_s5(self):
         self.assertEqual(verdict_of("C4", stimuli=clean() | {"figments": [figments(figments_made=5)]}), "fail")
@@ -1534,7 +1623,9 @@ class SetsLinesTest(unittest.TestCase):
                                   ("burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "count"),
                                   ("bubble_stuck_pulls", "bubble_gone_seen", "flag"),
                                   ("lethal_to_breath_ms", "lethal_seen", "flag"),
-                                  ("waters_hits_wading", "waters_hits_unknown", "count")):
+                                  ("waters_hits_wading", "waters_hits_unknown", "count"),
+                                  ("door_mari_wrong", "door_mari_samples", "count"),
+                                  ("door_sha_wrong", "door_sha_samples", "count")):
             with self.subTest(field=new):
                 self.assertEqual(names[names.index(before) + 1], new)
                 self.assertEqual(dict(tjs.MECH_FIELDS)[new], kind)  # its kind; KillFieldsNaTest pins the |na

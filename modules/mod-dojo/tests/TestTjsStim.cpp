@@ -116,9 +116,40 @@ DOJO_TEST(TjsStimS1ReadsLiuSReturnLongNeverShort)
     static_assert(LiuBackWaitMs > 60000, "a return later than G8's 60 s reads past the bar, never under it");
     CHECK(!LiuBackWaitOver(10000, 10000 + LiuBackWaitMs - 1));
     CHECK(LiuBackWaitOver(10000, 10000 + LiuBackWaitMs));
-    CHECK_EQ(std::string(WipeFailure(false, false)), std::string("phase3_not_reached"));
-    CHECK_EQ(std::string(WipeFailure(true, false)), std::string("no_wipe"));
-    CHECK(WipeFailure(true, true).empty());
+}
+
+DOJO_TEST(TjsStimS1AFightThatNeverEndsIsAReadingNotAFailure)
+{
+    // A23: only a phase 3 never reached is no data. A Liu who never leaves her fight is S1's reading, the whole wait.
+    CHECK_EQ(std::string(WipeFailure(false)), std::string("phase3_not_reached"));
+    CHECK_EQ(std::string(WipeFailure(true)), std::string(""));
+}
+
+DOJO_TEST(TjsStimS1LiuIsBackOnlyHomeAndFreeOfBothFlags)
+{
+    LiuHome home;
+    home.alive = home.notStarted = true;
+    home.homeYards = LiuHomeYards;
+    static_assert(LiuHomeYards == 4.0f, "home within 4 yd");
+    CHECK(LiuIsBack(home));
+    LiuHome one = home;
+    one.alive = false;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.evading = true;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.notSelectable = true;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.nonAttackable = true;  // A23: she can be selected and still not be attacked
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.homeYards = 4.01f;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.notStarted = false;
+    CHECK(!LiuIsBack(one));
 }
 
 DOJO_TEST(TjsStimS3NamesEachBossSMomentNeverSeen)
@@ -128,6 +159,29 @@ DOJO_TEST(TjsStimS3NamesEachBossSMomentNeverSeen)
     CHECK_EQ(std::string(MomentFailure(Boss::Liu)), std::string("yulon_not_summoned"));
     CHECK_EQ(std::string(MomentFailure(Boss::Sha)), std::string("bounds_not_seen"));
     static_assert(QuickKillLimitMs == 5000, "G9's registered 5 s");
+}
+
+DOJO_TEST(TjsStimS3MariSFixtureTakesTheNearestPool)
+{
+    std::vector<Pool> const pools = { Pool{ Spot{ 10.0f, 0.0f, 0.0f }, 5.0f }, Pool{ Spot{ 0.0f, 6.0f, 0.0f }, 5.0f },
+                                      Pool{ Spot{ -8.0f, 0.0f, 0.0f }, 5.0f } };
+    CHECK(NearestPool(Point{}, pools) == std::optional<std::size_t>(1));
+    CHECK(NearestPool(Point{ 9.0f, 0.0f, 0.0f }, pools) == std::optional<std::size_t>(0));
+    // Across the ground: her pool lies yards under the landing, which makes no pool farther than another.
+    std::vector<Pool> const deep = { Pool{ Spot{ 7.0f, 0.0f, 0.0f }, 5.0f }, Pool{ Spot{ 6.0f, 0.0f, -9.0f }, 5.0f } };
+    CHECK(NearestPool(Point{}, deep) == std::optional<std::size_t>(1));
+    CHECK(!NearestPool(Point{}, {}));
+}
+
+DOJO_TEST(TjsStimS3WaitsForThePoolSAuraWithinTheKillSWindow)
+{
+    // A26: in a pool with its aura on, or still waiting: nothing to say. Past G9's 5 s: which of the two never came.
+    CHECK_EQ(std::string(PoolFailure(true, true, 0)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(true, true, QuickKillLimitMs)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(false, false, QuickKillLimitMs - 1)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(true, false, QuickKillLimitMs - 1)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(false, false, QuickKillLimitMs)), std::string("residue_pool_missing"));
+    CHECK_EQ(std::string(PoolFailure(true, false, QuickKillLimitMs)), std::string("aura_not_landed"));
 }
 
 DOJO_TEST(TjsStimS4WaitsPastTheScrollSDecay)
@@ -170,6 +224,55 @@ DOJO_TEST(TjsStimS7ReadsTheTriggersLong)
     CHECK(S7Failure(S7Part::B, true, false).empty());
 }
 
+DOJO_TEST(TjsStimS7ReadsIntensityASecondAfterTheFirstBlow)
+{
+    static_assert(IntensityReadMs == 1000, "PM 2026-12-24: one second after the first landed blow");
+    CHECK(!IntensityDue(std::nullopt, 60000));  // no blow has landed: nothing to read
+    CHECK(!IntensityDue(std::optional<uint64_t>(5000), 5999));
+    CHECK(IntensityDue(std::optional<uint64_t>(5000), 6000));
+}
+
+// PM 2026-12-24, gate rule B: blows landed on him in his fight and Intensity never came, so the line is written.
+DOJO_TEST(TjsStimS7WritesItsLineWhenIntensityNeverCame)
+{
+    IntensityWatch watch;
+    watch.Sample(false, false);  // before the first blow he is in no fight, and has left none
+    watch.Blow(false, true, 1000);
+    watch.Blow(true, true, 2000);
+    watch.Sample(false, true);
+    watch.Blow(true, true, 3000);
+    watch.Sample(false, true);
+    CHECK_EQ(watch.blows, 2u);
+    CHECK_EQ(watch.SinceFirstMs(12500).value_or(0), 10500u);
+    CHECK_EQ(std::string(watch.StallFailure()), std::string());
+}
+
+DOJO_TEST(TjsStimS7NamesAStallItDidNotRead)
+{
+    IntensityWatch none;
+    none.Sample(false, true);
+    none.Blow(false, true, 1000);  // a miss
+    none.Blow(true, false, 2000);  // a blow on a foe who is in no fight
+    CHECK_EQ(none.blows, 0u);
+    CHECK(!none.SinceFirstMs(12000));
+    CHECK_EQ(std::string(none.StallFailure()), std::string("no_blow_landed"));
+
+    // He left once and was hit again: that isn't one fight, whatever he does later.
+    IntensityWatch left;
+    left.Blow(true, true, 1000);
+    left.Sample(false, false);
+    left.Blow(true, true, 2000);
+    left.Sample(false, true);
+    CHECK_EQ(std::string(left.StallFailure()), std::string("strife_left"));
+
+    // Seen once is seen, also before the first blow: his partner's fight can start it.
+    IntensityWatch early;
+    early.Sample(true, false);
+    early.Blow(true, true, 1000);
+    early.Sample(false, true);
+    CHECK_EQ(std::string(early.StallFailure()), std::string("stacks_stalled"));
+}
+
 DOJO_TEST(TjsStimS2CountsTheCourtyard)
 {
     static_assert(CourtyardPrepKills == 9 && CourtyardKills == 17, "9 of the courtyard's 17 before the restart");
@@ -203,6 +306,50 @@ DOJO_TEST(TjsStimS5KillsBeforeTheSecondBoundsAndCountsTouchHolders)
     CHECK_EQ(touch.HoldersMax(), 2u);
 }
 
+DOJO_TEST(TjsStimS5StartsOnlyWithTheWholePartyInHisRoom)
+{
+    // A scene: his door at the origin, his home 50 yd south of it, the room in between and about him.
+    Point const door{};
+    Point const home{ 0.0f, -50.0f, 0.0f };
+    static_assert(ShaLeashYards == 53.0f && DoorInsideYards == 2.0f, "his leash; clear of the doorway");
+    CHECK(InsideRoom(Point{ 0.0f, -2.0f, 0.0f }, door, home));
+    CHECK(!InsideRoom(Point{ 0.0f, -1.9f, 0.0f }, door, home));  // in the doorway
+    CHECK(!InsideRoom(Point{ 0.0f, 3.0f, 0.0f }, door, home));   // outside it
+    CHECK(InsideRoom(Point{ 20.0f, -30.0f, 0.0f }, door, home));
+    CHECK(InsideRoom(Point{ 0.0f, -100.0f, 0.0f }, door, home));
+    CHECK(!InsideRoom(Point{ 0.0f, -103.5f, 0.0f }, door, home));  // past the door's plane, but beyond his leash
+    CHECK(!InsideRoom(Point{ 0.0f, -50.0f, 60.0f }, door, home));  // on another floor
+    CHECK_EQ(std::string(RoomFailure(0, true)), std::string(""));
+    CHECK_EQ(std::string(RoomFailure(1, true)), std::string("party_outside_room"));
+    CHECK_EQ(std::string(RoomFailure(1, false)), std::string("party_outside_room"));
+    CHECK_EQ(std::string(RoomFailure(0, false)), std::string("sha_door_open"));
+}
+
+DOJO_TEST(TjsStimS6PutsThePartyThirtyYardsOfPathBack)
+{
+    // Round a corner: 20 yd east, then north. 30 yd of path is 10 yd up the second leg, 22.36 yd as the crow flies.
+    std::vector<Point> const corner = { Point{}, Point{ 20.0f, 0.0f, 0.0f }, Point{ 20.0f, 40.0f, 0.0f } };
+    std::optional<PathSpot> const spot = AlongPath(corner, 30.0f);
+    CHECK(spot.has_value());
+    if (spot)
+    {
+        CHECK(Near(spot->at.x, 20.0f) && Near(spot->at.y, 10.0f) && Near(spot->at.z, 0.0f));
+        CHECK(Near(spot->walked, 30.0f));
+        CHECK(Near(spot->straight, 22.36f));
+    }
+    std::optional<PathSpot> const corner20 = AlongPath(corner, 20.0f);  // exactly a path's own point
+    CHECK(corner20 && Near(corner20->at.x, 20.0f) && Near(corner20->at.y, 0.0f) && Near(corner20->walked, 20.0f));
+    // Shorter than asked: its end, with the yards there are.
+    std::optional<PathSpot> const end = AlongPath({ Point{}, Point{ 3.0f, 4.0f, 0.0f } }, 30.0f);
+    CHECK(end && Near(end->at.x, 3.0f) && Near(end->at.y, 4.0f) && Near(end->walked, 5.0f) &&
+          Near(end->straight, 5.0f));
+    // A point repeated on the path is no leg.
+    std::optional<PathSpot> const twice = AlongPath({ Point{}, Point{}, Point{ 0.0f, 10.0f, 0.0f } }, 4.0f);
+    CHECK(twice && Near(twice->at.y, 4.0f) && Near(twice->walked, 4.0f));
+    CHECK(!AlongPath({ Point{} }, 30.0f));
+    CHECK(!AlongPath({}, 30.0f));
+}
+
 DOJO_TEST(TjsStimS6UsesTheRegisteredPoints)
 {
     static_assert(EntranceTrigger == 7854 && ExitTrigger == 7687, "retail's entrance on niche 7, its exit inside");
@@ -212,10 +359,10 @@ DOJO_TEST(TjsStimS6UsesTheRegisteredPoints)
     CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 1.5f, 1.5f, 1.0f }));
     CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.0f, 1.0f, 1.0f }));  // 1 yd is within 1 yd
     CHECK(!StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.5f, 1.0f, 1.0f }));
-    CHECK_EQ(std::string(EntranceFailure(false, 4, true)), std::string("trigger_missing"));
-    CHECK_EQ(std::string(EntranceFailure(true, 0, true)), std::string("no_party"));
-    CHECK_EQ(std::string(EntranceFailure(true, 4, false)), std::string("fixture_not_teleported"));
-    CHECK(EntranceFailure(true, 4, true).empty());
+    CHECK_EQ(std::string(EntranceFailure(false, 4)), std::string("trigger_missing"));
+    CHECK_EQ(std::string(EntranceFailure(true, 0)), std::string("no_party"));
+    // A portal that moves nobody is G11's reading (arrived=0), never no data (tjs gate audit).
+    CHECK_EQ(std::string(EntranceFailure(true, 4)), std::string(""));
 }
 
 DOJO_TEST(TjsStimMariStandsOnEveryVolleysKeepOut)

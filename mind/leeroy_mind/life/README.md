@@ -10,7 +10,7 @@ sets 6, the design point) moves Discord presence and the replies on her own time
 how soon") and her stepping away mid-conversation (below, "Interruptions and coming back").
 **`[life] state`**
 (default true) records each member's feeling through the day (below, "Her
-feeling right now"); nothing reads it in a prompt yet. There is no migration and no native change.
+feeling right now"); talk reads it into her prompt. There is no migration and no native change.
 
 The day, presence, state and interruption models (`day.py`, `presence.py`, `state.py`,
 `interrupt.py`) are pure: no clock, no
@@ -210,11 +210,14 @@ stepped away ("someone was at the door").
 ```toml
 [life]
 availability = 0   # 0-10: how often members are away, busy or slow to answer (0: always there)
-state = false      # her feeling through the day (below, "Her feeling right now")
+state = true       # her feeling through the day (below, "Her feeling right now")
+dm_wait_cap_s = 75 # 0-3600: the longest his DM waits for her answer, in seconds; 0: no cap
+day_plans = true   # members' outings in the world
+dungeons = true    # members' heroics while he is away
 wow_vs_life = 5    # 0-10: the night's WoW-vs-life theme (nightly.settings.load_life)
 ```
 
-`config.LifeCfg(availability=0, state=False, wow_vs_life=5)` is `MindConfig.life`. An invalid
+These defaults are `config.LifeCfg`, read as `MindConfig.life`. An invalid
 `[life]` key never blocks the rest of mind.toml (a login still applies his other edits): an
 `availability` that is not an integer 0-10 (a bool is not) reads as 0, a `state` that is not a
 boolean as false and a `wow_vs_life` that is not an integer 0-10 as 5, each logged once per value
@@ -440,8 +443,7 @@ whisper or her Discord DM her day can call her away mid-conversation (spec secti
 Section 3 of the human-likeness design. **`[life] state`** (default true): while it is on, `LifeService.state` is a `StateBook` and each member carries five numbers,
 each in [-1, 1], that move through her day. While it is off, `LifeService.state` is None and
 nothing is read or written. Game latency and who answers read her energy, stress and social (above,
-"In game"); no prompt, intent or shape reads it yet (later tasks: her mood line, "It lands", and
-the draws). Only cast members move: a guild
+"In game"), and talk reads it for her mood line, "It lands" and the draws. Only cast members move: a guild
 member at level 80 or more with a persona, never him.
 
 | Axis | Baseline (where it rests) |
@@ -514,7 +516,7 @@ state eased to now (her baseline when none is stored; neutral without a persona)
 value reads as none. Turning the switch off leaves the keys, unread; to forget them, delete the
 `life:state:%` meta rows with the mind stopped.
 
-**Words** (for her prompt, later): `words(state, to_him=, forms=)` is one line of at most three
+**Words** (for her prompt): `words(state, to_him=, forms=)` is one line of at most three
 parts ("You're tired and a bit short today.", "You're in a great mood and not feeling chatty
 today."); her feeling about him ("happy with him right now", "a bit annoyed with him right now")
 only when `to_him`, never on another member's turn.

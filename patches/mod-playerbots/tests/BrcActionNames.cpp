@@ -214,6 +214,11 @@ int main()
     }
     check(nodes >= 8 && triggers.count("brc chain ranged") && actions.count("brc chain ranged"),
           "the strategy's trigger nodes are read");
+    // Patch 0104: the burst on a chain runs only if the strategy names it: below the attack on the chain, which picks
+    // the target it fires at, and above every stock rotation.
+    std::regex const burst(R"re(TriggerNode\(\s*"brc chain burst"\s*,\s*\{\s*NextAction\(\s*"brc chain burst"\s*,)re"
+                           R"re(\s*ACTION_RAID \+ 1\))re");
+    check(std::regex_search(strategy, burst), "the strategy fires \"brc chain burst\" just below the chain's attack");
 
     std::cout << "brc action names: ok (" << shots << " chain shots, " << held << " held boosts, " << nodes
               << " trigger nodes)\n";

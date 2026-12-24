@@ -91,6 +91,7 @@ class Dungeon:
     counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
     trace: bool = False  # the R8 capture's: runs under the engine trace's overlay, which every gate refuses
     presence_gap_s: int = 0  # > 0: each boot's presence check reads the live realm twice, this many seconds apart
+    names_ends: bool = False  # the judge also takes endings_of(), and names in a verdict how a stimulus ended
     live_guards: bool = False  # the live realm read again between stimuli, fg_game's now() through each: either stops
     #                            the run, named, and the stimulus it caught is void, never judged
 
@@ -256,6 +257,12 @@ def stimuli_of(cases):
     return out
 
 
+def endings_of(cases):
+    """How each stimulus that failed ended, by its name and argument."""
+    return {c["name"] + (f"-{c['arg']}" if c.get("arg") is not None else ""): c["observation"]["failure"]
+            for c in cases if (c.get("observation") or {}).get("failure")}
+
+
 def passed(report, d):
     cases = report["stimuli"]
     clean = len(cases) == sum(len(s) for s in d.sessions) and all(
@@ -388,7 +395,8 @@ def run(layout, d, log=print):
             except Exception as error:
                 report["logs_error"] = f"{type(error).__name__}: {error}"
         try:
-            judged = d.judge(stimuli_of(report["stimuli"]))
+            ends = (endings_of(report["stimuli"]),) if d.names_ends else ()
+            judged = d.judge(stimuli_of(report["stimuli"]), *ends)
             report["gates"] = [asdict(g) for g in judged if g.name in d.gates]
         except Exception as error:  # a malformed observation must never cost the receipt
             report["verdict_error"] = f"{type(error).__name__}: {error}"
