@@ -137,6 +137,10 @@ install.
   and opens a `patch-drift` issue. A patch series is gated by `verify-observe`'s live-base step
   at `build.yml`'s pins. Do not flag the tip step's absence there or re-add it; a nightly tip
   failure means rebasing the series before the next `ac-update.sh` or core move.
+- Owner ruling 2026-12-24: on a pull request, `ci` may skip a suite when `scripts/ci/suites.py`
+  lists none of the changed paths for it; a push to `main` runs every suite. Do not flag a suite
+  skipped this way. Do flag a PR that takes a path out of that table, or removes a job's
+  `suites.py mark` or `check` step, without showing that the suite no longer reads the path.
 - A workflow change belongs in its own PR, not together with the code it tests (P2). The
   `verify` workflow warns when a PR mixes them.
 - No self-hosted runners and no deploy jobs: the repo is public, and either would let a pull
