@@ -1950,13 +1950,14 @@ from the production one: check which step failed before rebasing anything.
 
 ### The dungeon gates' sets
 
-`realm --layout <layout> sets --dungeon brc|tott|tjs` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
+`realm --layout <layout> sets --dungeon brc|tott|tjs|sc` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
-`sets.TOTT`, `sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers,
-its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp
-lines, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+`sets.TOTT`, `sets.TJS`, `sets.STONECORE`): its dungeon-clear token, its sets, its span tags, its `install_cata.py`
+slugs, its layers, its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A,
+B and S5 with xp lines or `s5_runs`, or A and B without.
+ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
 are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
@@ -1981,6 +1982,36 @@ when the ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.
   ids, and the map layer's rows by themselves (`world_rows`: `map_dbc` 960, and `instance_template` 960 with its
   script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
   `--resume` and `--judge`.
+
+The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; stonecore-plan.md Q8, PM on #733) holds A (10 runs at level
+84, ilvl 245, seeds 1-10), B (5 at level 82, ilvl 232, seeds 11-15) and S5 (one at level 83, ilvl 245, seed 16). Its
+plans start under dungeon-clear's row, `.dc test plan start stonecore ...` (the table's `token`), while the dojo's key
+stays `sc`. Its spans run from `dojo_sc_open` to `dojo_sc_mech`, its slugs are `stonecore` and `stonecore-creatures`,
+its stimuli come from a `realm sc-stim` report (`dojo-sc-stim`), and its clear is `stonecore.cleared`.
+
+- **S5 to the judge.** The table has `s5_runs` and no xp lines: S5's runs go to `stonecore.judge` as a set of their
+  own, and its G10 reads their clear (a run that is not a clear is G10's no data, never the runner's).
+- **C8's items.** At the first judgment the runner reads which of `stonecore.LOOT`'s 19 ids the dojo world's
+  `item_template` holds (SELECT only). It reads only from the realm the run was made on (`state.json`'s `realm`); a
+  `--judge` under another layout is refused, named. It keeps that read in `state.json` (`judged_with.items`) with its
+  provenance: the realm, the database, the read time, the ids read and the ids asked. It keeps it before the judge
+  runs, so a judge that raises loses neither the read nor the stimuli choice.
+- **Reuse, checked.** A `--judge` reuses the stored read, and the report's `items` says so (`reused: true`), as does
+  the console (`items: <read>/<asked> installed, <realm>/<db> at <time> (reused)`), so a later realm never changes a
+  kept verdict. A stored read is reused only if it is whole (every field, of its type), consistent with itself (ids
+  read = `read`, none repeated, every one asked) and asked the table's loot ids now. Otherwise the judgment is refused,
+  named, and nothing is read in its place: a loot list changed since the read needs a fresh read, never the stored
+  one.
+- **A fresh read, asked for.** `--judge <run dir> --reread-items` reads the run's realm afresh, under the same realm
+  rule, and stores that read with its provenance. Once it succeeds, the read it replaces is kept, as it was, under
+  `judged_with.items_previous`. The console says so (`(re-read; the previous read kept as items_previous)`). It is the
+  way out of both refusals above; state.json is never edited by hand. A failed or refused re-read changes nothing.
+  Another table's `--reread-items` is refused, and so is the flag without `--judge`.
+- **A failed read** of any kind (a MySQL error, a hung server, no `mysql.exe`) stops the judgment as the named C8 read
+  failure (`judge_error`, also on the console) and stores nothing.
+- **Refused until the re-stage.** G1 needs the staged rows' counts, which the 80511 re-stage defines as
+  `stonecore.LOAD_COUNTS`. Until it gives the entries, guids and spells G1 compares, each a whole number above 0, the
+  table refuses both a run and a `--judge` before anything changes, and its judge fails closed.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
 seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
@@ -2033,7 +2064,8 @@ runner holds the realm between runs:
   (otherwise they are another world's, and the session records them as lost).
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
-  `MaxPlayerLevel`. `--only A`
+  `MaxPlayerLevel`, and a Stonecore run also on another realm than its own (C8 reads that realm), before anything is
+  settled or saved. `--only A`
   (or B, S5; repeatable; a set the table lacks is refused) runs some sets now and leaves the rest for a resume.
 - **A partial run** (PM, 2026-12-22, for diagnostics such as BRC's round 0): `--seeds A=5 --seeds B=2` runs only the
   named sets, each its first N seeds, as one run. `state.json` and `report.json` both carry `partial` (the counts) for

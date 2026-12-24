@@ -63,6 +63,9 @@ def add_parser(sub) -> None:
     dungeon_sets.add_argument("--resume", type=Path, help="go on with the run in this directory")
     once = dungeon_sets.add_mutually_exclusive_group()
     once.add_argument("--judge", type=Path, help="judge the run in this directory again; runs nothing")
+    dungeon_sets.add_argument("--reread-items", action="store_true",
+                              help="with --judge: read C8's installed items afresh from the run's realm; the read it "
+                                   "replaces is kept (judged_with.items_previous)")
     once.add_argument("--seeds", action=SeedCounts, metavar="SET=N",
                       help="run only these sets, each its first N seeds (repeat per set); the run is partial and no "
                            "gate gives it a verdict")
@@ -304,8 +307,10 @@ def run(args: argparse.Namespace) -> int:
         elif command == "sets":
             from . import sets
             table = sets.TABLES[args.dungeon]
+            if args.reread_items and not args.judge:
+                raise LayoutError("--reread-items goes with --judge: it reads C8's items afresh for a finished run")
             if args.judge:
-                report = sets.rejudge(layout, table, args.judge)
+                report = sets.rejudge(layout, table, args.judge, reread_items=args.reread_items)
             else:
                 report = sets.run(layout, table, only=tuple(args.only) if args.only else None, resume=args.resume,
                                   seeds=args.seeds)
@@ -313,6 +318,13 @@ def run(args: argparse.Namespace) -> int:
                      else "partial run (" + ", ".join(f"{k} {v}" for k, v in report["partial"].items())
                      + "): no gate verdict" if report.get("partial") and not report.get("left") else "NOT passed")
             print(f"{table.label} sets: {state} ({report['out']})")
+            if items := report.get("items"):
+                print(f"     items: {items['read']}/{items['asked']} installed, {items['realm']}/{items['db']} at "
+                      f"{items['read_at']} " + ("(re-read; the previous read kept as items_previous)"
+                                                 if items.get("reread") else "(reused)" if items["reused"]
+                                                 else "(read now)"))
+            if report.get("judge_error"):
+                print(f"     judge_error: {report['judge_error']}")
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))
             for gate in report.get("gates", []):

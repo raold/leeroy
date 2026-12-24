@@ -3,10 +3,13 @@
 is the registered plan's run s), which lets the runner check the owner, the hard cap and the world between runs."""
 
 import argparse
+import contextlib
 import dataclasses
+import io
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -15,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, ids, runs, sets, tjs, tott
+from leeroy_dojo.realm import brc, cli, gates, ids, runs, sets, stonecore, stonecore_stim, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -61,7 +64,7 @@ class FakeDc:
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
     other variant, `clear_garbled` answers a clear with something else, and `clear_kills` takes the world down at the
-    clear (RA drops)."""
+    clear (RA drops). `dc_extra` maps a seed to the lines its run writes to DungeonClear.log before its record."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -74,6 +77,7 @@ class FakeDc:
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
         self.clear_kills = False
+        self.dc_extra = {}
 
     def command(self, text):
         self.sent.append(text)
@@ -165,6 +169,8 @@ class FakeDc:
             return
         p["done"] = True
         i = p["instance"]
+        if lines := self.dc_extra.get(p["seed"]):
+            self.test.log("DungeonClear.log", *lines)
         self.test.log("Server.log", f"dojo_brc_pool instance={i} pool=900", f"brc_encounter seed={p['seed']}",
                       f"dojo_brc_mech instance={i}")
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
@@ -228,6 +234,19 @@ class PlanEventsTest(unittest.TestCase):
     def test_a_refused_launch_is_not_a_launch(self):
         refused = self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0]
         self.assertEqual(self.events(refused, "tp-20261222-100000"), (None, False))
+
+    def test_a_run_s_dc_span_is_its_plan_s_launch_line_through_its_end_line(self):
+        """#735 Codex P2 (PM 2026-12-23): plan_events' two lines bound the run's DungeonClear.log span (R11's hook
+        pairs), other components' lines between included; a plan id that is another's prefix never takes the other's
+        lines; a missing line is named by its code."""
+        lines = (self.WORLD_1 + self.WORLD_2).splitlines()
+        self.assertEqual(sets.dc_span(lines, "tp-20261222-090000"), (tuple(lines[2:5]), None))
+        self.assertEqual(sets.dc_span(lines, "tp-10"), (tuple(lines[5:7]), None))
+        self.assertEqual(sets.dc_span(lines, "tp-1"), (None, "no END line"))
+        self.assertEqual(sets.dc_span(lines, "tp-20261222-100000"), (None, "no END line"))
+        self.assertEqual(sets.dc_span(lines, "tp-20261222-110000"), (None, "no launch line"))
+        refused = self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0].splitlines()
+        self.assertEqual(sets.dc_span(refused, "tp-20261222-100000"), (None, "no launch line"))
 
     def test_a_last_line_still_being_written_counts_once_its_marker_is_whole(self):
         """The launch line is written after the launch and END after the plan ended, so a line cut after its marker is
@@ -1537,6 +1556,458 @@ class SetsTest(unittest.TestCase):
                     sets.run(self.layout, self.table, log=lambda _: None)
         self.assertEqual(self.calls, [])
 
+    # The Stonecore's shape (PM, #733 follow-up): S5's runs go to the judge as a set of their own, G10 reading their
+    # clear, with C8's installed item ids read from the dojo world once and kept with their provenance.
+
+    def stonecore(self, **kw):
+        """The runner over a table of the Stonecore's shape: three sets, S5's runs to the judge, no xp_lines, its loot
+        ids read through installed_items (two of three installed)."""
+        self.items_read, self.installed = [], frozenset({55792, 55793})
+
+        def read(layout, asked):
+            self.items_read.append(tuple(asked))
+            return self.installed
+        patch.object(sets, "installed_items", side_effect=read).start()
+        self.layout.instance, self.layout.schemas = "dojo-test", {"world": "dojo_world"}
+        self.table = dataclasses.replace(self.table, key="sc", label="Stonecore", token="stonecore", xp_lines=None,
+                                         s5_runs=True, item_ids=(55794, 55792, 55793), judge=self.judge_s5, **kw)
+
+    def judge_s5(self, a, b, s5, stimuli, boots, load_ids, items):
+        self.judged.append(dict(a=a, b=b, s5=s5, stimuli=stimuli, boots=boots, ids=load_ids, items=items))
+        return [gates.Gate("G1", "pass", "x")]
+
+    def state(self, report):
+        return json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+
+    def stim_sc(self, stamp, name):
+        """A stim report the Stonecore's table finds: its key in the directory, its kind and this build's source."""
+        d = self.root / "data/runs" / f"{stamp}-sc-stim-{name}"
+        d.mkdir()
+        (d / "report.json").write_text(json.dumps(dict(
+            kind=self.table.stim_kind, source=dict(source="abc"),
+            stimuli=[dict(name="softlock", observation=dict(lines=[f"softlock from {name}"]))])), encoding="utf-8")
+
+    def stored_items(self, report, change):
+        """state.json's stored item read rewritten by `change`, as a hand edit or a partial restore leaves it."""
+        state = self.state(report)
+        state["judged_with"]["items"] = change(state["judged_with"]["items"])
+        (Path(report["out"]) / "state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    def rejudge_refused(self, report, pattern):
+        """Judging again refused by name: the judge not called, nothing read again, report.json as it was."""
+        out = Path(report["out"])
+        before = (out / "report.json").read_text(encoding="utf-8")
+        judged, read = len(self.judged), list(self.items_read)
+        with self.assertRaisesRegex(LayoutError, pattern):
+            sets.rejudge(self.layout, self.table, out)
+        self.assertEqual(len(self.judged), judged)
+        self.assertEqual(self.items_read, read)
+        self.assertEqual((out / "report.json").read_text(encoding="utf-8"), before)
+
+    def test_s5_s_runs_go_to_the_judge_as_their_own_set_with_the_installed_items(self):
+        self.stonecore()
+        report = self.run_sets()
+        [j] = self.judged
+        self.assertEqual([r.record["compSeed"] for r in j["a"]], [1, 2, 3])
+        self.assertEqual([r.record["compSeed"] for r in j["b"]], [11, 12])
+        self.assertEqual([r.record["compSeed"] for r in j["s5"]], [16])
+        self.assertNotIn("xp", j["stimuli"])
+        self.assertEqual(j["items"], frozenset({55792, 55793}))
+        self.assertEqual(self.items_read, [(55792, 55793, 55794)])
+        self.assertEqual(report["items"], dict(realm="dojo-test", db="dojo_world", read_at="20261222_120000",
+                                               asked=3, read=2, reused=False))
+        self.assertTrue(report["ok"])
+        self.assertEqual(self.state(report)["realm"], "dojo-test")  # M1: the realm C8 may read, kept at creation
+
+    def test_the_judge_gets_all_seven_arguments_in_their_places(self):
+        """#735 r1 I2: A, B, S5, stimuli, boots, load_ids and items by position, each told from every other, so any
+        swap fails: a stim report really written, a boot's READY line, the staged rows' guids."""
+        self.stonecore()
+        self.stim_sc("20261222_100000", "first")
+        calls = []
+
+        def judge(*args, **kw):
+            calls.append((args, kw))
+            return [gates.Gate("G1", "pass", "x")]
+        self.table = dataclasses.replace(self.table, judge=judge)
+        self.run_sets()
+        [(args, kw)] = calls
+        self.assertEqual(kw, {})
+        self.assertEqual(len(args), 7)
+        a, b, s5, stimuli, boots, load_ids, items = args
+        self.assertEqual([r.record["compSeed"] for r in a], [1, 2, 3])
+        self.assertEqual([r.record["compSeed"] for r in b], [11, 12])
+        self.assertEqual([r.record["compSeed"] for r in s5], [16])
+        self.assertEqual(stimuli, {"softlock": ["softlock from first"]})
+        self.assertIsInstance(boots, tuple)
+        self.assertTrue(boots and all(isinstance(boot, gates.Boot) for boot in boots))
+        self.assertEqual(boots[0].lines, ("Using configuration file worldserver.conf", READY))
+        self.assertEqual(load_ids.guids, frozenset({1645001}))
+        self.assertEqual(items, frozenset({55792, 55793}))
+
+    def test_the_plans_start_under_dungeon_clear_s_own_token(self):
+        self.stonecore()
+        self.run_sets()
+        self.assertEqual(len(self.starts()), 6)
+        self.assertTrue(all(t.startswith(".dc test plan start stonecore total=1 ") for t in self.starts()),
+                        self.starts())
+
+    # R11 (#735 Codex P2, PM 2026-12-23): each run's DungeonClear.log span, from its plan's launch line to its END
+    # line (plan_events' lines), reaches the judge in Run.dc_lines, so a stall names itself.
+
+    HOOK76 = "[DC:Tank] Stonecore \u2014 hook 76 fired: areatrigger 6076 from (1.0,2.0,3.0), progress 0 -> 1"
+
+    def parsed(self, set_runs):
+        return [stonecore._Parsed(run=r, number=n) for n, r in enumerate(set_runs, 1)]
+
+    def session_dc_log(self, report) -> Path:
+        [session] = self.state(report)["sessions"]
+        return Path(report["out"]) / session["name"] / "DungeonClear.log"
+
+    def test_each_run_takes_its_own_dungeon_clear_span_so_c1_names_its_stall(self):
+        """A hook 76 fired with no done in seed 2's run: C1's note names run 2's stall, and W says no run lacks its
+        dc lines."""
+        self.stonecore()
+        self.dc.dc_extra = {2: [self.HOOK76]}
+        self.run_sets()
+        [j] = self.judged
+        every = j["a"] + j["b"] + j["s5"]
+        for run in every:
+            plan = run.record["planId"]
+            with self.subTest(plan=plan):
+                self.assertIsNotNone(run.dc_lines)
+                self.assertRegex(run.dc_lines[0], rf"^TESTPLAN {plan} launched tr-{plan} ")
+                self.assertRegex(run.dc_lines[-1], rf"^TESTPLAN END {plan} ")
+                self.assertIsNone(run.no_dc_lines)
+        self.assertEqual(j["a"][1].record["compSeed"], 2)
+        self.assertEqual([stonecore.stalls(r) for r in every], [[], [76], [], [], [], []])
+        self.assertEqual(stonecore._stall_note(self.parsed(j["a"]), 76), "; run 2: stall=hook76")
+        watch = stonecore._hook_watch(self.parsed(j["a"]))
+        self.assertIn("run 2: stall=hook76", watch)
+        self.assertNotIn("no dc lines", watch)
+
+    def test_a_run_without_its_launch_or_end_line_has_no_dc_lines_and_w_says_which(self):
+        """The span needs both of its plan's lines: a run whose launch line or END line is not in its session's
+        DungeonClear.log keeps None, with the code W prints; the other runs keep theirs."""
+        self.stonecore()
+        report = self.run_sets()
+        [j] = self.judged
+        first, second = (r.record["planId"] for r in j["a"][:2])
+        path = self.session_dc_log(report)
+        gone = (f"TESTPLAN {first} launched ", f"TESTPLAN END {second} ")
+        kept = [x for x in path.read_text(encoding="utf-8").splitlines() if not x.startswith(gone)]
+        path.write_text("".join(f"{x}\n" for x in kept), encoding="utf-8")
+        sets.rejudge(self.layout, self.table, Path(report["out"]))
+        a = self.judged[-1]["a"]
+        self.assertEqual([(r.dc_lines, r.no_dc_lines) for r in a[:2]],
+                         [(None, "no launch line"), (None, "no END line")])
+        self.assertIsNotNone(a[2].dc_lines)
+        watch = stonecore._hook_watch(self.parsed(a))
+        self.assertIn("run 1: no dc lines (no launch line)", watch)
+        self.assertIn("run 2: no dc lines (no END line)", watch)
+        self.assertNotIn("run 3: no dc lines", watch)
+
+    def test_a_session_without_its_dungeon_clear_log_gives_no_run_dc_lines_and_w_says_so(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.session_dc_log(report).unlink()
+        sets.rejudge(self.layout, self.table, Path(report["out"]))
+        j = self.judged[-1]
+        self.assertEqual({(r.dc_lines, r.no_dc_lines) for r in j["a"] + j["b"] + j["s5"]},
+                         {(None, "no DungeonClear.log")})
+        self.assertIn("run 1: no dc lines (no DungeonClear.log)", stonecore._hook_watch(self.parsed(j["a"])))
+
+    def test_a_crashed_run_is_sliced_too_and_named_by_its_missing_end_line(self):
+        """A world that died under seed 2's run wrote its launch line and never its END line."""
+        self.stonecore()
+        self.dc.crash = {2}
+        self.run_sets()
+        [j] = self.judged
+        crashed = j["a"][1]
+        self.assertTrue(crashed.crashed)
+        self.assertEqual((crashed.dc_lines, crashed.no_dc_lines), (None, "no END line"))
+        self.assertIsNotNone(j["a"][0].dc_lines)
+        self.assertIsNotNone(j["a"][2].dc_lines)
+
+    def test_an_s5_run_that_is_not_a_clear_still_goes_to_the_judge_whose_g10_reads_it(self):
+        self.stonecore()
+        self.dc.hang = {16}
+        self.run_sets()
+        [j] = self.judged
+        [s5] = j["s5"]
+        self.assertEqual(s5.record["compSeed"], 16)
+        self.assertFalse(self.cleared(s5))
+
+    def test_judging_again_reuses_the_stored_item_read_and_says_so(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.installed = frozenset({55792})  # the realm changed after the run
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(self.items_read, [(55792, 55793, 55794)])
+        self.assertEqual(self.judged[1]["items"], frozenset({55792, 55793}))
+        self.assertEqual(again["items"], dict(report["items"], reused=True))
+        self.assertEqual(self.state(report)["judged_with"]["items"],
+                         dict(realm="dojo-test", db="dojo_world", read_at="20261222_120000", asked=3, read=2,
+                              ids=[55792, 55793], asked_ids=[55792, 55793, 55794]))
+
+    def test_a_stored_item_read_that_is_malformed_is_never_reused(self):
+        """#735 r1 I1: a stored read is reused only whole and consistent with itself; anything else refuses the
+        judgment by name and never reads again in its place."""
+        self.stonecore()
+        report = self.run_sets()
+        kept = self.state(report)["judged_with"]["items"]
+        shapes = {f"{key} missing": (lambda s, key=key: {k: v for k, v in s.items() if k != key})
+                  for key in ("realm", "db", "read_at", "asked", "read", "ids", "asked_ids")}
+        shapes.update({
+            "not a record": lambda s: [55792, 55793],
+            "realm not text": lambda s: dict(s, realm=7),
+            "read as text": lambda s: dict(s, read="2"),
+            "ids not a list": lambda s: dict(s, ids="55792,55793"),
+            "an id as text": lambda s: dict(s, ids=["55792", 55793]),
+            "an id a bool": lambda s: dict(s, ids=[True, 55793]),
+            "ids widened past read": lambda s: dict(s, ids=[55792, 55793, 55794]),
+            "a duplicate id": lambda s: dict(s, ids=[55792, 55792]),
+            "an id never asked": lambda s: dict(s, ids=[55792, 55799]),
+            "asked not its list's length": lambda s: dict(s, asked=4),
+            "a duplicate asked id": lambda s: dict(s, asked_ids=[55792, 55792, 55794]),
+        })
+        for name, change in shapes.items():
+            with self.subTest(name):
+                self.stored_items(report, lambda s: dict(kept))
+                self.stored_items(report, change)
+                self.rejudge_refused(report,
+                                     r"^state\.json's stored item read is malformed \(.+\); C8 cannot reuse it: "
+                                     r"--judge --reread-items reads it afresh$")
+
+    def test_a_loot_list_changed_since_the_read_needs_a_fresh_read_never_the_stored_one(self):
+        """#735 r1 I1: the stored read covers the ids asked then; a table that asks others now is refused, named, and
+        nothing is read in its place."""
+        self.stonecore()
+        report = self.run_sets()
+        self.table = dataclasses.replace(self.table, item_ids=(55792, 55793, 55795))
+        self.rejudge_refused(report, r"^state\.json's stored item read asked other loot ids than the table's now "
+                                     r"\(\[55792, 55793, 55794\] then, \[55792, 55793, 55795\] now\); C8 needs a "
+                                     r"fresh read, never the stored one: --judge --reread-items takes one$")
+
+    def test_a_resume_on_another_realm_is_refused_before_anything_is_settled_or_saved(self):
+        """#735 r2 N1: a Stonecore run resumes only on the realm it was made on, refused with the other resume checks,
+        before its logs are recovered, its runs settled or its state saved."""
+        self.stonecore()
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertTrue(report["left"])
+        out = Path(report["out"])
+        before = (out / "state.json").read_bytes()
+        self.calls.clear()
+        self.layout.instance = "another-realm"
+        with self.assertRaisesRegex(LayoutError, "^the run was made on realm dojo-test; the layout names "
+                                                 "another-realm; resume it on its own realm$"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.assertEqual(self.calls, [])
+        self.assertEqual((out / "state.json").read_bytes(), before)
+        self.layout.instance = "dojo-test"
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_reread_items_reads_the_run_s_realm_afresh_and_keeps_the_read_it_replaces(self):
+        """#735 r2 N2: `--judge --reread-items` reads the run's own realm again, stores that read with its provenance,
+        keeps the one it replaces under judged_with.items_previous and says it re-read: state.json is never edited by
+        hand. Judging again after it reuses the new read."""
+        self.stonecore()
+        report = self.run_sets()
+        first = self.state(report)["judged_with"]["items"]
+        self.installed = frozenset({55792})
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]), reread_items=True)
+        self.assertEqual(self.items_read, [(55792, 55793, 55794)] * 2)
+        self.assertEqual(self.judged[1]["items"], frozenset({55792}))
+        self.assertEqual(again["items"], dict(realm="dojo-test", db="dojo_world", read_at="20261222_120000",
+                                              asked=3, read=1, reused=False, reread=True))
+        kept = self.state(report)["judged_with"]
+        self.assertEqual(kept["items_previous"], first)
+        self.assertEqual(kept["items"], dict(first, read=1, ids=[55792]))
+        later = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(len(self.items_read), 2)
+        self.assertEqual(later["items"], dict(realm="dojo-test", db="dojo_world", read_at="20261222_120000",
+                                              asked=3, read=1, reused=True))
+
+    def test_reread_items_takes_the_fresh_read_a_changed_loot_list_or_a_malformed_read_needs(self):
+        """#735 r2 N2: the two refusals' way out. A loot list changed since the read is read afresh for the ids asked
+        now; a malformed stored read is kept as it was under items_previous and read afresh."""
+        self.stonecore()
+        report = self.run_sets()
+        self.table = dataclasses.replace(self.table, item_ids=(55792, 55793, 55795))
+        sets.rejudge(self.layout, self.table, Path(report["out"]), reread_items=True)
+        self.assertEqual(self.items_read[-1], (55792, 55793, 55795))
+        kept = self.state(report)["judged_with"]
+        self.assertEqual(kept["items"]["asked_ids"], [55792, 55793, 55795])
+        self.assertEqual(kept["items_previous"]["asked_ids"], [55792, 55793, 55794])
+        self.stored_items(report, lambda s: None)
+        sets.rejudge(self.layout, self.table, Path(report["out"]), reread_items=True)
+        self.assertEqual(len(self.items_read), 3)
+        kept = self.state(report)["judged_with"]
+        self.assertIsNone(kept["items_previous"])
+        self.assertEqual(kept["items"]["asked_ids"], [55792, 55793, 55795])
+
+    def test_a_reread_is_refused_on_another_realm_and_a_failed_one_keeps_the_stored_read(self):
+        """#735 r2 N2: a re-read is realm-checked as a first read is, and nothing changes unless it succeeds: the
+        stored read stays, state.json byte for byte, and the judge is not called."""
+        self.stonecore()
+        report = self.run_sets()
+        out = Path(report["out"])
+        before = (out / "state.json").read_bytes()
+        self.layout.instance = "another-realm"
+        with self.assertRaisesRegex(LayoutError, "^the run was made on realm dojo-test; the layout names "
+                                                 "another-realm: C8 reads the installed items only from the run's own "
+                                                 "realm$"):
+            sets.rejudge(self.layout, self.table, out, reread_items=True)
+        self.layout.instance = "dojo-test"
+        sets.installed_items.side_effect = sets.mysql.MysqlError("the query failed")
+        with self.assertRaisesRegex(LayoutError,
+                                    "^C8's installed item ids could not be read from dojo_world: the query failed$"):
+            sets.rejudge(self.layout, self.table, out, reread_items=True)
+        self.assertEqual((out / "state.json").read_bytes(), before)
+        self.assertEqual(len(self.judged), 1)
+
+    def test_reread_items_is_refused_for_a_table_that_reads_no_items(self):
+        """#735 r2 N2: only C8 reads items; another table's --judge --reread-items is refused before anything."""
+        report = self.run_sets()
+        out = Path(report["out"])
+        before = (out / "state.json").read_bytes()
+        with self.assertRaisesRegex(LayoutError, "^--reread-items re-reads C8's installed items; the .+ sets read "
+                                                 "none$"):
+            sets.rejudge(self.layout, self.table, out, reread_items=True)
+        self.assertEqual((out / "state.json").read_bytes(), before)
+
+    def test_a_fresh_read_on_judging_again_reads_only_the_run_s_own_realm(self):
+        """#735 r1 M1: a run whose first read failed is read again only from the realm it was made on."""
+        self.stonecore()
+        sets.installed_items.side_effect = sets.mysql.MysqlError("the query failed")
+        report = self.run_sets()
+        sets.installed_items.side_effect = lambda layout, asked: frozenset({55792})
+        self.layout.instance = "another-realm"
+        with self.assertRaisesRegex(LayoutError, "^the run was made on realm dojo-test; the layout names "
+                                                 "another-realm: C8 reads the installed items only from the run's own "
+                                                 "realm$"):
+            sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(sets.installed_items.call_count, 1)
+        self.layout.instance = "dojo-test"
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(sets.installed_items.call_count, 2)
+        self.assertEqual(again["items"]["realm"], "dojo-test")
+
+    def test_a_read_that_times_out_or_fails_any_other_way_is_the_named_c8_read_failure(self):
+        """#735 r1 M3: a hung server (TimeoutExpired), a missing mysql.exe or anything else the read raises ends as the
+        named C8 read failure, in a run and in judging again, never a traceback."""
+        self.stonecore()
+        sets.installed_items.side_effect = subprocess.TimeoutExpired(["mysql"], 120)
+        report = self.run_sets()
+        self.assertEqual(self.judged, [])
+        self.assertTrue(report["judge_error"].startswith(
+            "LayoutError: C8's installed item ids could not be read from dojo_world: "), report["judge_error"])
+        for error in (subprocess.TimeoutExpired(["mysql"], 120), FileNotFoundError("mysql.exe"),
+                      RuntimeError("something else")):
+            with self.subTest(type(error).__name__):
+                sets.installed_items.side_effect = error
+                with self.assertRaisesRegex(LayoutError,
+                                            "^C8's installed item ids could not be read from dojo_world: "):
+                    sets.rejudge(self.layout, self.table, Path(report["out"]))
+                self.assertNotIn("items", self.state(report).get("judged_with", {}))
+
+    def test_a_good_read_survives_a_judge_that_raises_and_judging_again_keeps_its_stimuli(self):
+        """#735 r1 M4: the read and the stimuli choice are kept before the judge runs, so a judge that raises loses
+        neither: judging again reuses the read and the stim report, a newer one notwithstanding."""
+        self.stonecore()
+        self.stim_sc("20261222_100000", "first")
+        calls = []
+
+        def judge(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise ValueError("a malformed observation")
+            return [gates.Gate("G1", "pass", "x")]
+        self.table = dataclasses.replace(self.table, judge=judge)
+        report = self.run_sets()
+        self.assertEqual(report["judge_error"], "ValueError: a malformed observation")
+        kept = self.state(report)["judged_with"]
+        self.assertEqual(kept["items"]["ids"], [55792, 55793])
+        self.assertEqual(kept["stimuli_report"], "20261222_100000-sc-stim-first")
+        self.installed = frozenset({55792})
+        self.stim_sc("20261222_130000", "later")
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(self.items_read, [(55792, 55793, 55794)])
+        self.assertTrue(again["items"]["reused"])
+        self.assertEqual(again["stimuli_report"], "20261222_100000-sc-stim-first")
+        self.assertEqual(calls[1][3], {"softlock": ["softlock from first"]})
+        self.assertEqual(calls[1][6], frozenset({55792, 55793}))
+
+    def test_an_item_read_that_fails_stops_the_judgment_by_name_and_stores_nothing(self):
+        self.stonecore()
+        sets.installed_items.side_effect = sets.mysql.MysqlError("the query failed")
+        report = self.run_sets()
+        self.assertEqual(self.judged, [])
+        self.assertEqual(report["judge_error"],
+                         "LayoutError: C8's installed item ids could not be read from dojo_world: the query failed")
+        self.assertNotIn("gates", report)
+        self.assertFalse(report["ok"])
+        self.assertNotIn("items", self.state(report).get("judged_with", {}))
+        with self.assertRaisesRegex(LayoutError, "C8's installed item ids could not be read"):
+            sets.rejudge(self.layout, self.table, Path(report["out"]))
+        sets.installed_items.side_effect = lambda layout, asked: frozenset({55792})
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["items"]["reused"], False)
+        self.assertEqual(self.judged[0]["items"], frozenset({55792}))
+
+    def test_a_table_s_refusal_stops_the_run_before_any_change(self):
+        self.stonecore(refuse=lambda: "the counts are not defined yet")
+        with self.assertRaisesRegex(LayoutError, "^the counts are not defined yet$"):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(list((self.root / "data/runs").iterdir()), [])
+        self.assertEqual(self.items_read, [])
+        sets.mysql.Client.assert_not_called()
+
+    def test_a_table_s_refusal_stops_judging_again_and_keeps_the_report(self):
+        self.stonecore()
+        report = self.run_sets()
+        before = (Path(report["out"]) / "report.json").read_text(encoding="utf-8")
+        self.table = dataclasses.replace(self.table, refuse=lambda: "the counts are not defined yet")
+        with self.assertRaisesRegex(LayoutError, "^the counts are not defined yet$"):
+            sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual((Path(report["out"]) / "report.json").read_text(encoding="utf-8"), before)
+        self.assertEqual(len(self.judged), 1)
+
+    # BRC, ToT and TJS: their judges are called exactly as before, and no item is read for them
+
+    def record_judge(self):
+        calls = []
+
+        def judge(*args, **kw):
+            calls.append((len(args), kw))
+            return [gates.Gate("G1", "pass", "x")]
+        self.table = dataclasses.replace(self.table, judge=judge)
+        return calls
+
+    def test_a_table_with_xp_lines_calls_its_judge_as_before_and_reads_no_items(self):
+        read = patch.object(sets, "installed_items").start()
+        calls = self.record_judge()
+        report = self.run_sets()
+        self.assertEqual(calls, [(5, {})])
+        read.assert_not_called()
+        self.assertNotIn("items", report)
+        self.assertNotIn("items", self.state(report)["judged_with"])
+        self.assertNotIn("realm", self.state(report))  # #735 r2 N3
+
+    def test_a_two_set_table_calls_its_judge_as_before_and_reads_no_items(self):
+        read = patch.object(sets, "installed_items").start()
+        self.tjs()
+        calls = self.record_judge()
+        report = self.run_sets()
+        self.assertEqual(calls, [(5, {})])
+        read.assert_not_called()
+        self.assertNotIn("items", report)
+        self.assertNotIn("items", self.state(report)["judged_with"])
+        self.assertNotIn("realm", self.state(report))
+
+
 class BrcTableTest(unittest.TestCase):
     def test_brc_s_table_is_the_registered_sets(self):
         t = sets.BRC
@@ -1699,6 +2170,92 @@ class TjsTableTest(unittest.TestCase):
                 self.assertEqual(got["G1"], "no data")
 
 
+class StonecoreTableTest(unittest.TestCase):
+    """The Stonecore's sets (stonecore-plan.md Q8; PM, #733 follow-up): set A at 84/245 (seeds 1-10), set B at 82/232
+    (seeds 11-15), S5 at 83 (seed 16) whose runs go to the judge as a set of their own; dungeon-clear's row is
+    `stonecore`, the dojo's key `sc`; C8 reads the installed item_template rows of LOOT's ids. G1 needs the staged rows'
+    counts, which only the 80511 re-stage defines: until stonecore.LOAD_COUNTS exists the table neither runs nor
+    judges."""
+
+    def ids(self):
+        return gates.LoadIds(entries=frozenset({1}), guids=frozenset({2}), spells=frozenset(), scripts=frozenset())
+
+    def test_stonecore_s_table_is_registered_with_its_three_sets(self):
+        t = sets.TABLES["sc"]
+        self.assertIs(t, sets.STONECORE)
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
+                         [("A", 84, 245, 1, 10), ("B", 82, 232, 11, 5), ("S5", 83, 245, 16, 1)])
+        self.assertEqual((t.key, t.token, t.overlay, t.tags, t.slugs, t.layers, t.stim_kind),
+                         ("sc", "stonecore", "dungeon-gate", ("dojo_sc_open", "dojo_sc_mech"), stonecore_stim.SLUGS,
+                          (), f"dojo-{stonecore_stim.DUNGEON.key}-stim"))
+        self.assertEqual(t.key, stonecore_stim.DUNGEON.key)
+        self.assertEqual((stonecore.OPEN_TAG, stonecore.MECH_TAG), t.tags)
+        self.assertIsNone(t.xp_lines)
+        self.assertTrue(t.s5_runs)
+        self.assertIs(t.cleared, stonecore.cleared)
+        self.assertEqual(t.item_ids, tuple(sorted(i for loot in stonecore.LOOT.values() for i in loot)))
+        self.assertEqual(len(t.item_ids), 19)
+        self.assertEqual(t.specs[2].command(t.token, 16),
+                         ".dc test plan start stonecore total=1 concurrent=1 level=83 ilvl=245 seed=16")
+
+    def test_brc_tott_and_tjs_keep_their_shape(self):
+        for t in (sets.BRC, sets.TOTT, sets.TJS):
+            with self.subTest(t.key):
+                self.assertEqual((t.s5_runs, t.item_ids, t.refuse, t.token), (False, (), None, None))
+
+    def test_without_load_counts_the_table_refuses_before_reading_the_layout(self):
+        with patch.object(stonecore, "LOAD_COUNTS", None, create=True):
+            why = sets.refusal(SimpleNamespace(), sets.STONECORE)
+        self.assertIn("stonecore.LOAD_COUNTS", why)
+        self.assertIn("80511", why)
+
+    COUNTS = {"entries": 1, "guids": 2, "spells": 3}
+
+    def test_with_load_counts_the_table_no_longer_refuses(self):
+        with patch.object(stonecore, "LOAD_COUNTS", dict(self.COUNTS), create=True):
+            self.assertIsNone(sets.STONECORE.refuse())
+
+    def test_load_counts_without_every_count_g1_needs_still_refuses(self):
+        """#735 r1 M5: G1 compares the staged rows' entries, guids and spells with these; counts that are empty, short
+        of a kind, not whole numbers above 0 or of a kind G1 never reads would burn a whole set run for no data."""
+        boot = gates.Boot(lines=(READY,), errors=())
+        for bad in ({}, {"entries": 1, "guids": 2}, dict(self.COUNTS, spells=0), dict(self.COUNTS, guids="2"),
+                    dict(self.COUNTS, guids=True), dict(self.COUNTS, scripts=1), [1, 2, 3], 0):
+            with self.subTest(bad=bad), patch.object(stonecore, "LOAD_COUNTS", bad, create=True):
+                why = sets.STONECORE.refuse()
+                self.assertIsNotNone(why)
+                self.assertIn("stonecore.LOAD_COUNTS", why)
+                with self.assertRaisesRegex(LayoutError, "stonecore.LOAD_COUNTS"):
+                    sets.STONECORE.judge([], [], [], {}, (boot,), self.ids(), frozenset())
+
+    def test_its_judge_fails_closed_without_load_counts(self):
+        boot = gates.Boot(lines=(READY,), errors=())
+        with patch.object(stonecore, "LOAD_COUNTS", None, create=True), \
+                self.assertRaisesRegex(LayoutError, "stonecore.LOAD_COUNTS"):
+            sets.STONECORE.judge([], [], [], {}, (boot,), self.ids(), frozenset())
+
+    def test_its_judge_is_stonecore_judge_at_the_counts_with_s5_s_runs_and_the_installed_items(self):
+        boot = gates.Boot(lines=(READY,), errors=())
+        counts = dict(self.COUNTS)
+        with patch.object(stonecore, "LOAD_COUNTS", counts, create=True), \
+                patch.object(stonecore, "judge", wraps=stonecore.judge) as judge:
+            got = sets.STONECORE.judge([], [], [], {}, (boot, boot), self.ids(), frozenset({55792}))
+        judge.assert_called_once_with([], [], [], {}, (boot, boot), self.ids(), counts, frozenset({55792}))
+        want = stonecore.judge([], [], [], {}, (boot, boot), self.ids(), counts, frozenset({55792}))
+        self.assertEqual([(g.name, g.verdict, g.detail) for g in got], [(g.name, g.verdict, g.detail) for g in want])
+
+    def test_a_table_holds_s5_runs_or_xp_lines_never_both_and_s5_runs_name_their_items(self):
+        base = dict(key="x", label="X", overlay="o", tags=(), slugs=(), stim_kind="k", judge=print, cleared=print)
+        three = (sets.SetSpec("A", 1, 1, 1, 1), sets.SetSpec("B", 1, 1, 2, 1), sets.SetSpec("S5", 1, 1, 3, 1))
+        with self.assertRaises(ValueError):
+            sets.Sets(specs=three, xp_lines=print, s5_runs=True, item_ids=(1,), **base)
+        with self.assertRaises(ValueError):
+            sets.Sets(specs=three[:2], xp_lines=None, s5_runs=True, item_ids=(1,), **base)
+        with self.assertRaises(ValueError):
+            sets.Sets(specs=three, xp_lines=None, s5_runs=True, **base)
+        self.assertTrue(sets.Sets(specs=three, xp_lines=None, s5_runs=True, item_ids=(1,), **base).s5_runs)
+
+
 class FakeClient:
     """The dojo's mysql.Client: answers by the first key its query contains, and keeps each query and schema."""
 
@@ -1797,6 +2354,32 @@ class WorldRowsTest(unittest.TestCase):
                 sets.missing_world_rows(self.layout, (("map_dbc", (("ID", value),)),))
 
 
+class InstalledItemsTest(unittest.TestCase):
+    """C8's read of the dojo world's item_template (SELECT only, its own schema): the asked ids it holds."""
+
+    layout = SimpleNamespace(server=SimpleNamespace(root_cnf="x"), schemas=dict(world="dojo_world"))
+
+    def test_it_selects_the_asked_ids_from_the_dojo_world_and_gives_those_installed(self):
+        fake = FakeClient({"item_template": [["55792"], ["55801"]]})
+        with patch.object(sets.mysql, "Client", return_value=fake):
+            got = sets.installed_items(self.layout, (55801, 55792, 55799))
+        self.assertEqual(got, frozenset({55792, 55801}))
+        self.assertEqual(fake.asked, [("SELECT `entry` FROM `item_template` WHERE `entry` IN (55792, 55799, 55801)",
+                                       "dojo_world")])
+
+    def test_an_id_that_is_not_a_whole_number_is_refused_before_any_query(self):
+        fake = FakeClient({})
+        class Sneaky(int):  # #735 r1 M6: an int whose text is not its number
+            def __str__(self):
+                return "1) OR (1=1"
+
+        for bad in ("1) OR (1=1", True, 0, 2.5, Sneaky(5)):
+            with self.subTest(bad=bad), patch.object(sets.mysql, "Client", return_value=fake), \
+                    self.assertRaises(ValueError):
+                sets.installed_items(self.layout, (55792, bad))
+        self.assertEqual(fake.asked, [])
+
+
 class CliTest(unittest.TestCase):
     @staticmethod
     def parse(*argv):
@@ -1814,7 +2397,7 @@ class CliTest(unittest.TestCase):
                              0)
             run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
-            rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+            rejudge.assert_called_once_with("layout", sets.BRC, Path("D"), reread_items=False)
 
     def test_sets_takes_each_set_s_seed_count(self):
         partial = dict(ok=False, out="o", gates=[dict(name="G1", verdict="partial", detail="d")], left={},
@@ -1840,7 +2423,7 @@ class CliTest(unittest.TestCase):
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--only", "S5")), 0)
             run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
-            rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
+            rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"), reread_items=False)
 
     def test_sets_takes_tjs_s_table(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None)
@@ -1853,6 +2436,59 @@ class CliTest(unittest.TestCase):
         for argv in (("--dungeon", "nowhere"), ("--dungeon", "brc", "--only", "C"), ()):
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 self.parse(*argv)
+
+    def test_sets_prints_the_item_read_and_the_judge_s_error(self):
+        """#735 r1 M2: the console says how many of the asked items the read found, from where and when, whether it
+        was reused, and why a judgment failed."""
+        items = dict(realm="claude-brc", db="dojo_world", read_at="2026-12-23 10:00:00", asked=19, read=17,
+                     reused=True)
+        cases = (
+            (dict(items, reused=True), None,
+             "     items: 17/19 installed, claude-brc/dojo_world at 2026-12-23 10:00:00 (reused)"),
+            (dict(items, reused=False), "LayoutError: C8's installed item ids could not be read from dojo_world: down",
+             "     items: 17/19 installed, claude-brc/dojo_world at 2026-12-23 10:00:00 (read now)"),
+        )
+        for got, error, line in cases:
+            with self.subTest(reused=got["reused"]):
+                report = dict(ok=False, out="o", gates=[], left={}, paused=None, items=got)
+                if error:
+                    report["judge_error"] = error
+                with patch.object(cli, "load", return_value="layout"), \
+                        patch.object(sets, "rejudge", return_value=report), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(cli.run(self.parse("--dungeon", "sc", "--judge", "D")), 1)
+                lines = out.getvalue().splitlines()
+                self.assertIn(line, lines)
+                if error:
+                    self.assertIn(f"     judge_error: {error}", lines)
+                else:
+                    self.assertFalse(any("judge_error" in x for x in lines))
+
+    def test_sets_rereads_the_items_only_with_judge_and_says_it_re_read(self):
+        """#735 r2 N2: `--reread-items` goes to the judgment again, the console says the read was taken afresh and the
+        previous one kept, and without --judge it is refused before anything runs."""
+        items = dict(realm="claude-sc", db="dojo_world", read_at="2026-12-23 10:00:00", asked=19, read=18,
+                     reused=False, reread=True)
+        report = dict(ok=True, out="o", gates=[], left={}, paused=None, items=items)
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "rejudge", return_value=report) as rejudge, \
+                patch.object(sets, "run") as run, \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.run(self.parse("--dungeon", "sc", "--judge", "D", "--reread-items")), 0)
+            rejudge.assert_called_once_with("layout", sets.STONECORE, Path("D"), reread_items=True)
+            self.assertIn("     items: 18/19 installed, claude-sc/dojo_world at 2026-12-23 10:00:00 (re-read; the "
+                          "previous read kept as items_previous)", out.getvalue().splitlines())
+            self.assertEqual(cli.run(self.parse("--dungeon", "sc", "--reread-items")), 1)
+            run.assert_not_called()
+            self.assertIn("realm sets: --reread-items goes with --judge", err.getvalue())
+
+    def test_sets_takes_the_stonecore_s_table(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None)
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=done) as run:
+            self.assertEqual(cli.run(self.parse("--dungeon", "sc", "--only", "S5")), 0)
+            run.assert_called_once_with("layout", sets.STONECORE, only=("S5",), resume=None, seeds=None)
 
 
 if __name__ == "__main__":

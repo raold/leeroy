@@ -772,6 +772,17 @@ def _stall_note(runs: list[_Parsed], hook: int) -> str:
     return "".join(f"; run {p.number}: stall=hook{hook}" for p in runs if hook in (stalls(p.run) or ()))
 
 
+def _hook_watch(runs: list[_Parsed]) -> str:
+    """W's R11 line: each run's stalled hooks, and each run whose dc lines were not collected."""
+    hooks = []
+    for p in runs:
+        got = stalls(p.run)
+        if got is None:
+            hooks.append(f"run {p.number}: no dc lines" + (f" ({p.run.no_dc_lines})" if p.run.no_dc_lines else ""))
+        hooks += [f"run {p.number}: stall=hook{h}" for h in got or ()]
+    return "hooks 76 and 77: " + ("every fired hook done" if not hooks else "; ".join(hooks))
+
+
 def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = "") -> Gate:
     """An every-run bar from a per-run reading (True, False, or None with its reason): a read run that fails it fails
     the bar whatever the unread ones hold, and an unread run is named."""
@@ -961,13 +972,7 @@ def _watch(runs: list[_Parsed], stimuli: dict) -> Gate:
     n3 = (f"N3 dead band in front of Ozruk: max {max(bands):.1f} s, median {statistics.median(bands):.1f} s"
           if bands else "N3 dead band: no Ozruk kill read")
     m1 = f"M1 pulls on the knocked-back group: m1 {sum(len(p.m1) for p in runs if 'm1' not in p.bad)}"
-    hooks = []
-    for p in runs:
-        got = stalls(p.run)
-        if got is None:
-            hooks.append(f"run {p.number}: no dc lines")
-        hooks += [f"run {p.number}: stall=hook{h}" for h in got or ()]
-    hook = "hooks 76 and 77: " + ("every fired hook done" if not hooks else "; ".join(hooks))
+    hook = _hook_watch(runs)
     restarts, _ = _stim(stimuli, "restart")
     first = next((r for r in restarts or () if r["point"] == "corborus"), None)
     m5 = ("M5 first restart: " + (f"planned path {first['planned_path_yd']:.1f} yd, near Millhouse's first spot "
