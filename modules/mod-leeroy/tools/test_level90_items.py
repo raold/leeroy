@@ -483,5 +483,31 @@ class VortexPinnacle(CommittedBatch, unittest.TestCase):
                          {i: r["InventoryType"] for i, r in self.templates.items() if r["class"] == 2})
         self.assertEqual(973, items.stats_of(self.templates[55834])[45], "the dagger's spell power")
 
+
+class StormstoutBrewery(CommittedBatch, unittest.TestCase):
+    """Normal mode, Mists of Pandaria: item level 410 at its own required level 85. The 463 heroic copies and the
+    heroic-only Inelava 87545 are left out, and so are two quest items that are no gear (71636 Monstrous Egg,
+    103651 Slosh of Brew). Yan-Zhu's two drops come from one list (the source's reference 80894)."""
+    STEM = "stormstout_brewery"
+    LEVEL, REQUIRED, CASTER_SPELL_POWER = 410, 85, 1253
+
+    def test_the_sql_holds_exactly_the_batch(self):
+        want = list(range(80892, 80904))
+        self.assertEqual(12, len(want))
+        self.holds_exactly(want)
+
+    def test_the_drop_list(self):
+        self.assertEqual([(56637, 1, 3), (56717, 1, 3), (59479, 2, 6)],
+                         [(b["entry"], b["drops"], len(b["items"])) for b in self.batch["bosses"]])
+
+    def test_no_trinket_and_no_spell(self):
+        self.assertEqual({}, {i: r["spellid_1"] for i, r in self.templates.items() if r["spellid_1"]})
+        self.assertFalse([r["name"] for r in self.templates.values() if r["InventoryType"] == 12])
+
+    def test_the_weapons(self):
+        self.assertEqual({80892: 13, 80894: 13, 80895: 26}, {i: r["InventoryType"] for i, r in self.templates.items()
+                                                             if r["class"] == 2})
+
+
 if __name__ == "__main__":
     unittest.main()

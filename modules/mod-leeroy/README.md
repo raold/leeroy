@@ -2189,7 +2189,8 @@ then Temple of the Jade Serpent's 15 (item level 410 at its own required level 8
 then The Stonecore's 19 (item level 316 at required level 81; four trinkets without a main stat and two items that
 are no gear are left out; Tear of Blood has a stock healer's proc; not released yet),
 then The Vortex Pinnacle's 19 (item level 316 at required level 81; a trinket without a main stat is left out; not
-released yet).
+released yet), then Stormstout Brewery's 12 (item level 410 at its own required level 85; two quest items that are no
+gear are left out; not released yet).
 They keep their real ids, names and item levels, but their stats, damage and armour follow our own curve
 (`tools/level90_items.py`), and each looks like a stock item. The rows alone drop nowhere: the dungeon needs loot rows.
 
