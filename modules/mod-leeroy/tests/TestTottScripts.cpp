@@ -9,6 +9,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -33,6 +34,21 @@ std::string Block(std::string const& text, std::string const& head)
     }
 
     return std::string();
+}
+
+// What `text` does in a switch's `case label:`, up to its break; empty when there is no such case.
+std::string Case(std::string const& text, std::string const& label)
+{
+    std::size_t const at = text.find("case " + label + ":");
+    return at == std::string::npos ? std::string() : text.substr(at, text.find("break;", at) - at);
+}
+
+std::size_t Count(std::string const& text, std::string const& what)
+{
+    std::size_t count = 0;
+    for (std::size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + what.size()))
+        ++count;
+    return count;
 }
 
 // Whether `first` comes before `then` in `text`, both being there.
@@ -160,6 +176,74 @@ LEEROY_TEST(TottScripts_NeptulonCanBeFoughtOzumatCannot)
     CHECK(ozumat.find("SetIsCombatDisallowed") == std::string::npos);
 }
 
+// The sappers and Ozumat are never in combat, and the core gives a creature out of combat a third of its health every
+// two seconds, more than any party deals. Neptulon, who summons them, turns that off.
+LEEROY_TEST(TottScripts_SappersAndOzumatDoNotRegenerate)
+{
+    std::string const neptulon = Block(ReadTott("Ozumat.cpp"), "struct npc_ozumat_neptulonAI");
+    std::string const summoned = Block(neptulon, "void JustSummoned(Creature* summon) override");
+    // The whole line at the case's own indentation: in no comment, condition or event. And nothing sets it back.
+    std::string const off = "\n                summon->SetRegeneratingHealth(false);\n";
+    CHECK(Case(summoned, "NPC_FACELESS_SAPPER").find(off) != std::string::npos);
+    CHECK(Case(summoned, "BOSS_OZUMAT").find(off) != std::string::npos);
+    CHECK_EQ(Count(ReadTott("Ozumat.cpp"), "SetRegeneratingHealth("), std::size_t(2));
+}
+
+// A member raised after Tidal Surge gets it too, within half a second, for as long as the fight lasts.
+LEEROY_TEST(TottScripts_TidalSurgeReachesWhoeverLacksIt)
+{
+    std::string const neptulon = Block(ReadTott("Ozumat.cpp"), "struct npc_ozumat_neptulonAI");
+    std::string const update = Block(neptulon, "void UpdateAI(uint32 diff) override");
+    CHECK(Case(update, "EVENT_TIDAL_SURGE_2").find("_events.ScheduleEvent(EVENT_RENEW_TIDAL_SURGE, 500ms);")
+        != std::string::npos);
+    CHECK(Before(Case(update, "EVENT_RENEW_TIDAL_SURGE"), "RenewTidalSurge();", "_events.Repeat(500ms);"));
+    CHECK(Block(neptulon, "void RenewTidalSurge()").find(
+        "\n            if (!player->IsAlive() || player->HasAura(SPELL_TIDAL_SURGE_2))\n                return;\n"
+        "\n            player->CastSpell(player, SPELL_TIDAL_SURGE_2, true);\n") != std::string::npos);
+    // The last blow and a failure both stop it, or it would give back what they took off.
+    CHECK(Case(Block(neptulon, "void DoAction(int32 action) override"), "ACTION_COMPLETE_ENCOUNTER")
+        .find("_events.Reset();") != std::string::npos);
+    CHECK(Block(neptulon, "void Fail()").find("_events.Reset();") != std::string::npos);
+}
+
+// A renewal that gives it to somebody says so: with the whole party in the log half a second after Neptulon's cast,
+// that cast reached nobody.
+LEEROY_TEST(TottScripts_TidalSurgeRenewalsAreLogged)
+{
+    std::string const neptulon = Block(ReadTott("Ozumat.cpp"), "struct npc_ozumat_neptulonAI");
+    CHECK(Before(Block(neptulon, "void RenewTidalSurge()"),
+        "\n            player->CastSpell(player, SPELL_TIDAL_SURGE_2, true);\n",
+        "\n            if (player->HasAura(SPELL_TIDAL_SURGE_2))\n                LOG_INFO(\"module.leeroy\", "
+        "\"tott_surge_renewed player={}\", player->GetGUID().GetCounter());\n"));
+}
+
+// A member who has Tidal Surge is not given it again: beside its declaration, the file names it in the one cast on the
+// whole party, in the check for who lacks it, in the cast behind that check and in the look at what that cast gave.
+LEEROY_TEST(TottScripts_TidalSurgeIsNotGivenTwice)
+{
+    std::string const text = ReadTott("Ozumat.cpp");
+    CHECK_EQ(Count(text, "SPELL_TIDAL_SURGE_2"), std::size_t(5));
+    CHECK_EQ(Count(text, "DoCastSpellOnPlayers(SPELL_TIDAL_SURGE_2);"), std::size_t(1));
+    std::string const renew = Block(Block(text, "struct npc_ozumat_neptulonAI"), "void RenewTidalSurge()");
+    CHECK_EQ(Count(renew, "|| player->HasAura(SPELL_TIDAL_SURGE_2))\n                return;"), std::size_t(1));
+    CHECK_EQ(Count(renew, "CastSpell("), std::size_t(1));
+}
+
+// Nor is anyone given it before Neptulon has cast it on the party: only that cast starts the renewal, and nothing else
+// runs it.
+LEEROY_TEST(TottScripts_TidalSurgeIsRenewedOnlyOnceCast)
+{
+    std::string const text = ReadTott("Ozumat.cpp");
+    std::string const neptulon = Block(text, "struct npc_ozumat_neptulonAI");
+    std::string const update = Block(neptulon, "void UpdateAI(uint32 diff) override");
+    CHECK(Before(Case(update, "EVENT_TIDAL_SURGE_2"),
+        "\n                    _instance->DoCastSpellOnPlayers(SPELL_TIDAL_SURGE_2);\n",
+        "\n                    _events.ScheduleEvent(EVENT_RENEW_TIDAL_SURGE, 500ms);\n"));
+    CHECK_EQ(Count(text, "ScheduleEvent(EVENT_RENEW_TIDAL_SURGE,"), std::size_t(1));
+    CHECK_EQ(Count(text, "RenewTidalSurge();"), std::size_t(1));
+    CHECK(Case(update, "EVENT_RENEW_TIDAL_SURGE").find("RenewTidalSurge();") != std::string::npos);
+}
+
 // The blow that beats Ozumat frees the players at once, not at DONE three seconds on.
 LEEROY_TEST(TottScripts_OzumatsLastBlowFreesEveryone)
 {
@@ -196,6 +280,34 @@ LEEROY_TEST(TottScripts_EnslaveEndsWithoutAVictim)
     CHECK(Before(update, "WatchEnslaved(diff);", "UpdateVictim()"));
 }
 
+// The log says why each Enslave ended and what health it left, read before the auras that carry it come off.
+LEEROY_TEST(TottScripts_EnslaveEndSaysWhy)
+{
+    std::string const ghursha = Block(ReadTott("ErunakGhursha.cpp"), "struct boss_mindbender_ghursha");
+    CHECK(Block(ghursha, "void EnterEvadeMode(EvadeReason why) override").find("FreeEnslaved(EnslaveEnd::Reset);")
+        != std::string::npos);
+    CHECK(Block(ghursha, "void JustDied(Unit* killer) override").find("FreeEnslaved(EnslaveEnd::GhurshaDead);")
+        != std::string::npos);
+    CHECK(Block(ghursha, "void WatchEnslaved(uint32 diff)").find("EnslaveEndOf(_enslavedMs, ") != std::string::npos);
+    std::string const freed = Block(ghursha, "void FreeEnslaved(EnslaveEnd why)");
+    CHECK(Before(freed, "HeldMember()", "RemoveAurasDueToSpell(SPELL_ENSLAVE_BUFF)"));
+    CHECK(freed.find("EnslaveEndLine(") != std::string::npos);
+    std::string const held = Block(ghursha, "Held HeldMember() const");
+    CHECK(held.find("player->GetHealthPct()") != std::string::npos);
+    // The core leaves a priest in Spirit of Redemption alive, without the charm: dead, not freed some other way.
+    CHECK(held.find(".alive = player->IsAlive() && !player->HasSpiritOfRedemptionAura(),") != std::string::npos);
+}
+
+// A member taken below half health goes free at once and nobody broke them free: the start line has the health to tell.
+LEEROY_TEST(TottScripts_EnslaveStartSaysTheHealth)
+{
+    std::string const ghursha = Block(ReadTott("ErunakGhursha.cpp"), "struct boss_mindbender_ghursha");
+    std::string const enslave = Block(ghursha, "void Enslave(Player* target)");
+    CHECK(Before(enslave, "float const healthPct = target->GetHealthPct();", "DoCast(target, SPELL_ENSLAVE, true);"));
+    CHECK(Before(enslave, "DoCast(target, SPELL_ENSLAVE, true);",
+        "EnslaveLine(target->GetGUID().GetCounter(), healthPct)"));
+}
+
 // The instance saves through the policy's helpers, which TottPolicy_SaveDataRoundTrips round-trips, and reads every
 // part of the layout it restarts with.
 LEEROY_TEST(TottScripts_InstanceSavesThroughThePolicy)
@@ -211,6 +323,36 @@ LEEROY_TEST(TottScripts_InstanceSavesThroughThePolicy)
         CHECK(instance.find(part) != std::string::npos);
     std::string const load = Block(instance, "void Load(char const* data) override");
     CHECK(Before(load, "wingSpawned", "SpawnGroupDespawn(SpawnGroupOzumatWing)"));
+}
+
+// An object's despawn lasts as long as its spawn row says, 2 h in our rows; then the core shows it again where it was,
+// and OnGameObjectCreate never hears of it. So the tentacles the defense system removes and the coral Ulthok breaks
+// go for good, at the moment itself and after a restart.
+LEEROY_TEST(TottScripts_WhatIsClearedStaysAway)
+{
+    std::string const instance = ReadTott("Instance.cpp");
+    std::string const create = Block(instance, "void OnGameObjectCreate(GameObject* go) override");
+    for (char const* gone : { "GO_DOODAD_ABYSSAL_LEVIATHAN_TENTACLE_1", "GO_DOODAD_ABYSSAL_LEVIATHAN_TENTACLE_2",
+        "GO_DOODAD_ABYSSAL_CORAL_CHUNK_CEILING" })
+        CHECK(Case(create, gone).find("go->DespawnOrUnsummon(0ms, Seconds(YEAR));") != std::string::npos);
+    CHECK_EQ(Count(create, "DespawnOrUnsummon("), std::size_t(2));
+
+    std::string const defense = Block(instance, "void ActivateDefenseSystem()");
+    std::vector<std::string> const leave = {
+        "GetGameObject(DATA_LEVIATHAN_TENTACLE_1))\n            tentacle->DespawnOrUnsummon(20s, Seconds(YEAR));",
+        "GetGameObject(DATA_LEVIATHAN_TENTACLE_2))\n            tentacle->DespawnOrUnsummon(15s, Seconds(YEAR));" };
+    for (std::string const& part : leave)
+        CHECK(defense.find(part) != std::string::npos);
+    CHECK_EQ(Count(defense, "DespawnOrUnsummon("), std::size_t(2));
+
+    CHECK(instance.find("coral->DespawnOrUnsummon(800ms, Seconds(YEAR));") != std::string::npos);
+    CHECK_EQ(Count(instance, "coral->DespawnOrUnsummon("), std::size_t(1));
+
+    // Nothing brings one back: no respawn at all, and the only times set are those of the sentries' wing.
+    CHECK_EQ(Count(instance, "Respawn("), std::size_t(0));
+    std::string const wing = Block(instance, "void SentryKilled()");
+    for (char const* time : { "RespawnTime(", "RespawnDelay(" })
+        CHECK_EQ(Count(instance, time), Count(wing, time));
 }
 
 // The login hook takes Enslave's auras off a player who logs in outside the dungeon, and Ghur'sha's file registers it.
