@@ -544,6 +544,8 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual((g.verdict, g.detail), ("no data", "no run reached Ghur'sha"))
         for missing, want in ((9, "no data"), (2, "no data"), (1, "pass")):  # rule E: nine of the ten
             self.assertEqual(verdict("C5", set_82=mixed(lost, missing)), want, missing)
+        late = {**lost, "mech": {**lost["mech"], "charm_after_ms_max": 2001}}  # only a fight of his writes that
+        self.assertEqual(verdict("C5", set_82=mixed(late, 1, **lost)), "fail")
 
     def test_c5_needs_a_member_charmed_as_ghursha_ended(self):
         """#686 review r1 (d) and the PM's rule A, 2026-12-24: with nobody charmed at any of his ends, nobody could
