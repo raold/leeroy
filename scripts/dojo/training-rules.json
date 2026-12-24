@@ -24,6 +24,7 @@
         "Ra.IP": {"value": "127.0.0.1", "why": "loopback only"},
         "SOAP.Enabled": {"value": "0", "why": "unused"},
         "ProcessPriority": {"value": "0", "why": "never raise the training worker above the owner's game"},
+        "MaxCoreStuckTime": {"value": "0", "why": "never let a world end itself: with a limit, one suspended for a while would count the pause as a stuck world thread and stop on resuming"},
         "MinWorldUpdateTime": {"value": "10", "why": "at most one world update per 10 ms, the substep D07 fixes for the step driver; at the stock 1 ms an idle worker spends most of a core polling beside the owner's game"},
         "Death.CorpseReclaimDelay.PvE": {"value": "0", "why": "live's value: from core #28716 a rez accept waits out the corpse-reclaim delay (playerbots #3116 holds it), so the stock 1 held every PvE rez accept until about 29 s after the death, which the live realm (0) never does; PvP keeps the stock delay"},
         "Battleground.StoreStatistics.Enable": {"value": "1", "why": "record SotA demolishers and gates per player as a second receipt"},
@@ -58,6 +59,7 @@
       "dist": "modules/playerbots.conf.dist",
       "isolation": ["PlayerbotsDatabaseInfo"],
       "training": {
+        "Playerbots.CommandServerPort": {"value": "0", "why": "no bot command server: the stock 8888 listens on every network address and every world would ask for the same port; live has it off"},
         "Playerbots.RandomBotAutologin": {"value": "0", "why": "no random-bot population"},
         "Playerbots.MinRandomBots": {"value": "0", "why": "no random-bot population"},
         "Playerbots.MaxRandomBots": {"value": "0", "why": "no random-bot population, and no random-bot accounts are created"},
