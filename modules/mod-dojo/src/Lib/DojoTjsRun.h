@@ -230,6 +230,11 @@ private:
     {
         uint64_t engaged = 0;
         std::optional<uint64_t> wiped;  // the party's last member dead
+        // The end line's: the last reading while he fought, and his own evade if he left it by one.
+        std::optional<double> healthPct;
+        std::optional<double> homeYards;
+        std::optional<uint32_t> living;
+        std::optional<uint8_t> evade;
         // Mari
         uint32_t waters = 0;
         std::optional<uint64_t> water4;
@@ -328,7 +333,8 @@ private:
     bool Open(Boss boss) const { return open[static_cast<std::size_t>(boss)]; }
     PullCounts& Of(Boss boss) { return counts[static_cast<std::size_t>(boss)]; }
     void Engage(Boss boss, uint64_t nowMs);
-    std::vector<std::string> End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs);
+    std::vector<std::string> End(Boss boss, bool kill, bool partyLeft, Sample const& sample, uint64_t nowMs);
+    static PullEnd EndOf(PullCounts const& c, bool kill, bool partyLeft, std::optional<uint32_t> alive);
     void Read(Sample const& sample, uint64_t nowMs);
     void CloseWave(PullCounts& c);
     void FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs);

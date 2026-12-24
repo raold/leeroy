@@ -181,12 +181,14 @@ enum class MechId : std::size_t
     ShaMsMax,
     ShasMeleeHit,
     DoorMariWrong,
+    DoorMariSamples,  // her door loaded in her own fight; 0 leaves door_mari_wrong unread
     TwinOpened,
     TwinAfterMs,
     ExitsOpened,
     ExitsAfterMs,
     DoorsEarly,
     DoorShaWrong,
+    DoorShaSamples,
     Kill17Ms,
     LiuSummoned,
     LiuAfterMs,
@@ -226,10 +228,11 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "wash_seen", "wash_ticks", "wash_hits_max", "variant", "suns_dead", "zao_corrupted", "intensity_max_59051",
     "intensity_max_59726", "ultimate_casts", "essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max",
     "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals", "touch_dispels",
-    "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "door_mari_wrong", "twin_opened",
-    "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early", "door_sha_wrong", "kill17_ms", "liu_summoned",
-    "liu_after_ms", "mari_loot", "mari_credit", "liu_loot", "liu_credit", "lore_credit", "lore_holder", "lore_loot",
-    "first_loot_empty", "figments_expected", "figments_made", "figments_wrong", "water4_to_burst_ms",
+    "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "door_mari_wrong",
+    "door_mari_samples", "twin_opened", "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early",
+    "door_sha_wrong", "door_sha_samples", "kill17_ms", "liu_summoned", "liu_after_ms", "mari_loot", "mari_credit",
+    "liu_loot", "liu_credit", "lore_credit", "lore_holder", "lore_loot", "first_loot_empty",
+    "figments_expected", "figments_made", "figments_wrong", "water4_to_burst_ms",
     "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "bubble_gone_seen", "lethal_to_breath_ms", "lethal_seen",
     "breath_to_done_ms", "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading",
     "waters_hits_unknown", "touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"
@@ -364,7 +367,7 @@ std::string FormatLorewalkerWipeStim(LorewalkerWipe const& wipe);
 // ultimateAura: Ultimate Power's aura was seen on Strife. intensityOn: Intensity's own aura was on him one second after
 // the first blow that landed; none when that second never came.
 std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts,
-                          bool ultimateAura = false, std::optional<bool> intensityOn = std::nullopt);
+                          bool ultimateAura, std::optional<bool> intensityOn);
 std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs);
 std::string FormatRestartStim(uint32_t killsSaved, bool twinOpen, bool exitsOpen, uint32_t liuMs);
 std::string FormatFigmentsStim(uint32_t living, uint32_t figmentsMade, uint32_t killedBeforeMs,

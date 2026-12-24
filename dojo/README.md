@@ -1959,8 +1959,11 @@ it opens a run for each map 960 instance on the first player entering, with `doj
 forced=<story>`, and closes it with the mech line on the last player leaving or the map unloading. Each second it reads
 the four encounter states and a sample: Lorewalker's told story, the script's Hydrolance volley, Wash Away and Corrupted
 Waters counts, Mari's Water Bubble, Wash Away and reach, Liu's health and Jade Essence, Yu'lon present and beaten
-(NON_ATTACKABLE), the selectable suns, any figment with Gathering Doubt, and the five doors (kept by guid as they load,
-with no grid load; a door not loaded is no reading). The hooks add the casts (Bubble Burst's start and end, Ultimate
+(NON_ATTACKABLE), the selectable suns, any figment with Gathering Doubt, the five doors (kept by guid as they load,
+with no grid load; a door not loaded is no reading), the living members, and each boss's health and distance from home
+while he fights (alive, in combat, not evading; Lorewalker's health is his foes'). `door_mari_samples` and
+`door_sha_samples` count the samples of doors 213545 and 213548 in their own boss's fight: a run with none and no wrong
+sample has no reading of that door for C1. The hooks add the casts (Bubble Burst's start and end, Ultimate
 Power, Cleansing Breath, every Touch of Nothingness pulse), the summons, the auras (with the remove mode; a creature's
 evade comes first, so a reset is never a scripted remove), the deaths (with the loot and whether the kill paid), Release
 Doubt's heals, the doors' openings with the bosses' states as the hook sees them, each boss's credit
@@ -1985,6 +1988,12 @@ the party's wipe (a death with no member left living) and the tick that ends it;
 kill, Mari's waters, burst and chains and Liu's chains come from the last pull, Liu's `lethal_seen` with them. Each of
 the 47 fields a kill pull writes (`KillOnly`, those seven included) prints `na` when nothing wrote it, so a run without
 that boss's kill never reads as a measured 0, and those seven are `na` only for a boss never pulled (PM 2026-12-23).
+
+Each boss pull ends in a `dojo_tjs_end` line right after its fight line (PM 2026-12-24), which no gate reads:
+`result` (`kill`; `wipe`, the whole party dead, even if it then left; `reset`, the boss gone with members alive; `lost`,
+the party gone alive; `unknown`), `ms`, the boss's last health (`boss_pct`) and distance from home (`home_yd`) while he
+fought, the living members (`alive`), and `evade`, the core's reason (`OnUnitEnterEvadeMode`) when he left the fight by
+one, with the distance read in that hook, before he walks home. A boss who fights on after an evade clears it.
 
 The run setup is the observer's only change to the world. `.dojo tjs force suns|trial|clear` (console) leaves a force
 for the next map 960 instance made, which takes it once, at its creation, as `DATA_LOREWALKER_FORCED_VARIANT`; the open
@@ -2021,12 +2030,25 @@ burn only a foe on their threat list, beside the corpse so its cell keeps updati
 `tjs.stimulus_gates` judges the lines. C1's verdict is the AND of its registered clauses, and these stimuli report two
 of them. S4 times the Scroll's return and the foes' going from the wipe, each on its own clock (`scroll_back_ms`,
 `foes_gone_ms`), and reads the Scroll's returns again 6 s after the reset held; S2 needs the courtyard count kept at 9,
-and a restart that found another count writes its line with Liu's whole wait, a fail. Once S1 has read Liu back, a new
-attempt that cannot pull her or loses her writes its line with `phase2_again=0`, a fail. S3's Sha must die with his
-Bounds still on (`bounds_gone` otherwise). S7 (a) counts casts until the first Ultimate Power ends, waiting only while
-its reading can pass (one cast, no stack left; `ultimate_held` past 120 s), and writes a cast short of the 10th stack
-past every bar. S6 refuses to start unless `DungeonAccessRequirements.PrintMode` is 1 (`print_mode_not_1`), the only
-mode that sends the level refusal as an area-trigger message. Cleanup resurrects and heals every member, so S5's dead
+and a restart that found another count writes its line with Liu's whole wait, a fail. S1 waits its 90 s whether or not
+Liu has left her fight, and writes a line that fails when she never does; she is back only with both NOT_SELECTABLE and
+NON_ATTACKABLE gone (A23). Once S1 has read Liu back, a new attempt that cannot pull her or loses her writes its line
+with `phase2_again=0`, a fail. S3's Sha must die with his Bounds still on (`bounds_gone` otherwise). S3's Mari needs Sha
+Residue on the fixture, which only a pool gives: the fourth water dies by a blow, so it splits and leaves one, and the
+fixture steps into the nearest pool before the kill. No pool in 5 s is `residue_pool_missing` and no aura
+`aura_not_landed` (or `residue_pool_not_reached`, `residue_pool_teleport_refused`); the report has `water_killers`,
+`pool_yards` and `pool_yards_at_kill`. S5's fixture goes into the Sha's room first (`sha_room_not_reached`,
+`sha_room_teleport_refused`) and the party joins it there; the reading starts once all five are inside and door 213548
+is shut, else it ends `party_outside_room`, with their guids in `outside_room`, or `sha_door_open`. S7 (a) counts casts
+until the first Ultimate Power ends, waiting only while its reading can pass (one cast, no stack left; `ultimate_held`
+past 120 s), and writes a cast short of the 10th stack past every bar; its line also says whether Ultimate Power's aura
+was seen on Strife, without which it fails, and whether Intensity was on him one second after the first blow that
+landed, which is only printed. S7 (b) ends `fixture_died`, with no line, when the fixture dies during the watch. S6's
+party starts 30 yd of navmesh path from the portal, on the way from Dalaran's landing (`party_path_yards`,
+`party_straight_yards`; `no_party_spot` without a real path), and a portal that moves nobody writes its line with
+`arrived=0`, a fail. Every report has the fixture's `weapon_skill` and `weapon_skill_max`. S6 refuses to start unless
+`DungeonAccessRequirements.PrintMode` is 1 (`print_mode_not_1`), the only mode that sends the level refusal as an
+area-trigger message. Cleanup resurrects and heals every member, so S5's dead
 bot does not stop S6. Mari's stimuli stand the fixture where every Hydrolance volley leaves the most room in her room
 (`DojoTjsStim.h`'s `MariStand`: the Bottom volley's triggers as her script finds them, their grids loaded first, the
 side volleys' spots and the three pulse lines, each kept out by its spell's radius and 4 yd; candidates every 15
@@ -2044,7 +2066,7 @@ angle while out of it or never reached. Three placements in a phase is the ruled
 `melee_teleport_refused` at once, and a teleport still unacknowledged after 5 s ends either stimulus at once with its
 placement's `_not_reached` name (no new placement can go while it is pending). The stall clock (`stacks_stalled`) starts once the fixture is in place, so a slow
 placement never reads as a stall. S3's Sha goes on from Liu's phase 3 through her beaten
-blow, as S7 (b) does. A Liu fight that never ends (`no_wipe`, a return that never comes, `liu_not_done`) writes her
+blow, as S7 (b) does. A Liu fight that never ends (a return that never comes, `liu_not_done`) writes her
 state in `liu_state`: her boss state, combat, engagement, evade, react state and root, each combat reference by the
 other's entry (0 for a player), her threat list's size and Yu'lon's combat. Reports go under
 `<data>/runs/*-tjs-stim-*/`.

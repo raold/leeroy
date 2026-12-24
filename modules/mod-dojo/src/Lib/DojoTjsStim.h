@@ -67,7 +67,8 @@ Parsed ParseStart(std::string_view args);
 inline constexpr uint64_t LiuBackWaitMs = 90000;
 uint32_t LiuBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs);
 bool LiuBackWaitOver(uint64_t wipedMs, uint64_t nowMs);
-std::string_view WipeFailure(bool phase3Reached, bool wiped = false);  // phase3_not_reached, no_wipe
+// phase3_not_reached. A Liu who never leaves her fight is the reading failing, not no data (A23).
+std::string_view WipeFailure(bool phase3Reached);
 // Liu back where a new attempt can start (A23): alive, not evading, both of the flags that keep a player off her gone,
 // home, and her fight not started.
 inline constexpr float LiuHomeYards = 4.0f;
@@ -290,6 +291,8 @@ inline constexpr uint32_t EntranceTrigger = 7854;
 inline constexpr uint32_t ExitTrigger = 7687;
 inline constexpr Point EntranceArrival{ 953.37f, -2487.5f, 180.43f };
 inline constexpr Point NicheLand{ 5803.97f, 591.09f, 660.88f };
+// Where a player who takes Dalaran's teleport lands: the party's way to the portal starts here.
+inline constexpr Point DalaranLanding{ 5804.15f, 624.77f, 647.77f };
 inline constexpr uint64_t BotsWatchMs = ElevatorWatchMs;
 inline constexpr float StayYards = 1.0f;
 bool StayedPut(Point from, Point now);
@@ -302,8 +305,9 @@ struct PathSpot
     float straight = 0.0f;
 };
 std::optional<PathSpot> AlongPath(std::vector<Point> const& path, float yards);
-// trigger_missing (a trigger row absent from the world database), no_party, fixture_not_teleported
-std::string_view EntranceFailure(bool triggersFound, uint32_t members, bool fixtureTeleported = false);
+// trigger_missing (a trigger row absent from the world database), no_party. A portal that moves nobody is the reading
+// failing: its line says arrived=0.
+std::string_view EntranceFailure(bool triggersFound, uint32_t members);
 }  // namespace Dojo::TjsStim
 
 #endif

@@ -659,8 +659,8 @@ class NativeStimulusTest(unittest.TestCase):
 
     def test_every_liu_fight_that_never_ends_writes_what_holds_her(self):
         """stim-fix D: the next run names the holder. Her combat, engagement, evade, react state, root, combat
-        references by the other's entry, threat list size and Yu'lon's, on no_wipe, the return that never comes and
-        liu_not_done; ids and counts only."""
+        references by the other's entry, threat list size and Yu'lon's, on a fight or a return that never comes
+        to its end and liu_not_done; ids and counts only."""
         facts = self.method("LiuFacts")
         for word in ("IsInCombat()", "IsEngaged()", "IsInEvadeMode()", "GetReactState()", "UNIT_STATE_ROOT",
                      "GetPvECombatRefs()", "GetPvPCombatRefs()", "GetThreatListSize()", "L::DATA_YU_LON_GUID",
