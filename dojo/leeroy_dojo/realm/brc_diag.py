@@ -725,7 +725,7 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
         known, why = False, f"an unreadable line ({error})"
         found.harness += [why] * (why not in found.harness)
     found.known = found.known and known
-    if part.boss == "corla" and found.shown["began"]:
+    if part.boss == "corla" and (found.shown["began"] or not found.known):  # a run that is not known may hide a fight
         found.shown["beams"] = beams(mine)
     return found
 
@@ -984,8 +984,9 @@ def _beam_notes(boss: dict) -> list[str]:
                     else " none that can be read" if fight["left_late"] == "not known"
                     else " none in this fight, though others have some")
             pull = f", pull {fight['pull'] or 'not known'}" if len(found["fights"]) > 1 else ""
-            lasted = ("nobody read how long the fight lasted" if fight["ms"] is None
-                      else f"the fight lasted {fight['ms'] / 1000:.1f} s")
+            lasted = (f"the fight lasted {fight['ms'] / 1000:.1f} s" if fight["ms"] is not None
+                      else "nobody read how long the fight lasted" if row["began"]
+                      else "no line tells whether she was fought")
             out.append(f"  seed {row['seed']}{pull}, {lasted}. The leaves of her beams:{said}")
             if fight["leaves"]:
                 out += _table([["member", "held a post", "stacks", "left at", "back after", "died", "feared"]] + [
