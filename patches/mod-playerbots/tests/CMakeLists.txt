@@ -788,6 +788,48 @@ extract_method("${vp}/VORTEXPINNACLEStrategy.cpp" "void CataDungeonVortexPinnacl
 extract_method("${vp}/VORTEXPINNACLEScripts.cpp" "class VpSpellListenerScript : public AllSpellScript" VpwListener)
 add_executable(vortex_pinnacle_world_test VortexPinnacleWorld.cpp)
 target_include_directories(vortex_pinnacle_world_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${vp}")
+# Patch 0103: "invalid target" yields to an encounter's forced target, so Ghur'sha's enslaved member stays the target.
+set(values "${PLAYERBOTS_SOURCE}/src/Ai/Base/Value")
+extract_method("${values}/PvpValues.cpp" "bool IsUnavailableCombatTarget(Player const* player, Unit const* target)"
+    ForcedUnavailable)
+extract_method("${values}/AttackersValue.cpp" "bool AttackersValue::IsPossibleTarget(" ForcedPossibleTarget)
+extract_method("${values}/AttackersValue.cpp" "bool AttackersValue::IsValidTarget(" ForcedValidTarget)
+extract_method("${values}/InvalidTargetValue.cpp" "bool InvalidTargetValue::Calculate()" ForcedInvalidTarget)
+add_executable(invalid_target_forced_test InvalidTargetForced.cpp)
+target_include_directories(invalid_target_forced_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# ... the value that asks the strategies, and the answer Throne of the Tides' strategy gives it ...
+extract_method("${values}/TargetValue.cpp" "Unit* EncounterForcedTargetValue::Calculate()" ForcedValue)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp" "bool Attackable(Player* bot, Unit* unit)"
+    ForcedAttackable)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp" "Player* TottEnslavedMember(Player* bot)"
+    ForcedTottEnslavedMember)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
+    "Unit* CataDungeonTottStrategy::GetForcedTarget()" ForcedTottStrategy)
+add_executable(tott_forced_member_test TottForcedMember.cpp)
+target_include_directories(tott_forced_member_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the wiring between them. A value nobody registers, or a flag an engine never collects, leaves the rule off
+# with nothing said.
+function(require_text source text)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+    file(READ "${source}" content)
+    string(FIND "${content}" "${text}" at)
+    if(at LESS 0)
+        message(FATAL_ERROR "Missing from ${source}: ${text}")
+    endif()
+endfunction()
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/ValueContext.h"
+    "creators[\"encounter forced target\"] = &ValueContext::encounter_forced_target;")
+# No check interval behind the name: the value is worked out anew on every read.
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.h"
+    "const name = \"encounter forced target\")\n        : UnitCalculatedValue(botAI, name)\n")
+foreach(engine Engine ReactionEngine)
+    require_text("${PLAYERBOTS_SOURCE}/src/Bot/Engine/${engine}.cpp"
+        "hasForcedTarget |= strategy->HasForcedTarget();")
+endforeach()
+require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "engines[BOT_STATE_COMBAT]->HasForcedTarget()")
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
+    "bool HasForcedTarget() const override { return true; }")
 # Patch 0106: an ordinary move never ends on the terrain far below a dungeon's floor. The real MoveTo and what it runs
 # on, MoveAway above it, and the bot's last movement.
 set(movement "${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp")
@@ -840,4 +882,6 @@ add_test(NAME stonecore_world_test COMMAND stonecore_world_test)
 add_test(NAME vortex_pinnacle_rules_test COMMAND vortex_pinnacle_rules_test)
 add_test(NAME vortex_pinnacle_position_multiplier_test COMMAND vortex_pinnacle_position_multiplier_test)
 add_test(NAME vortex_pinnacle_world_test COMMAND vortex_pinnacle_world_test)
+add_test(NAME invalid_target_forced_test COMMAND invalid_target_forced_test)
+add_test(NAME tott_forced_member_test COMMAND tott_forced_member_test)
 add_test(NAME move_below_floor_test COMMAND move_below_floor_test)

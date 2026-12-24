@@ -2308,7 +2308,10 @@ command has `ms=0`.
 - TDB keeps Ghur'sha, Neptulon, Ozumat and the Faceless Sappers out of combat
   (`CREATURE_FLAG_EXTRA_CANNOT_ENTER_COMBAT`). Ghur'sha's release and Neptulon's reset lift it, so Ghur'sha fights and
   Ozumat's adds go for Neptulon. Ozumat and the sappers keep it, as in CPP: they are never in combat, which their spells
-  and the players' damage do not need.
+  and the players' damage do not need. The core gives a creature out of combat a third of its health every two seconds,
+  so Neptulon turns their regeneration off as he summons them.
+- Neptulon gives Tidal Surge to any living member without it, twice a second until the fight ends: a member raised in
+  the last phase has it too.
 - Agony is no channel in 3.3.5a: Ghur'sha holds it for six seconds, and any spell that interrupts ends it. Absorb Magic
   heals him by the magic damage it takes. Mind Fog sits under a random member for a minute.
 - Ozumat holds still where CPP's vehicle held him, within reach of the floor, and cannot be targeted until the waters
@@ -2323,7 +2326,11 @@ command has `ms=0`.
 
 **The encounter record.** As Blackrock Caverns': `tott_encounter boss=nazjar|ulthok|ghursha|ozumat
 event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the opening events), `tott_sentry dead=`,
-`tott_enslave player=`, `tott_enslave_end player= ms=` and `tott_agony_interrupted spell=`, with ids and counts only.
+`tott_enslave player= hp=`, `tott_enslave_end player= ms= hp= why=`, `tott_agony_interrupted spell=` and
+`tott_surge_renewed player=` (Tidal Surge given to a member who lacked it), with ids and counts only. An Enslave ends at
+`half` health, by its `timer`, or because the member `died` or `left` (then `hp=-`), the charm came off some other way
+(`charm_gone`), Ghur'sha died (`ghursha_dead`) or the fight started over (`reset`). A member taken at or below half
+health ends at `half` in the next update, whoever hit them; the first line's `hp=` tells those apart.
 
 **The Stonecore** (map 725, `src/Dungeons/Stonecore`), normal mode. Where it differs from CPP on purpose:
 
