@@ -4,6 +4,7 @@ is the registered plan's run s), which lets the runner check the owner, the hard
 
 import argparse
 import dataclasses
+import itertools
 import json
 import os
 import socket
@@ -632,9 +633,9 @@ class SetsTest(unittest.TestCase):
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         return (out / "state.json").read_bytes()
 
-    def test_a_tott_state_from_before_the_seed_lists_resumes(self):
+    def test_a_state_from_before_the_seed_lists_resumes_on_the_seeds_it_began_with(self):
         table = sets.TOTT
-        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs)
+        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=FULL)
         self.live = [None, None, "owner online"]
         out = Path(self.run_sets()["out"])
         self.as_before(out)
@@ -644,21 +645,19 @@ class SetsTest(unittest.TestCase):
         self.as_before(out)
         self.assertEqual(sets.rejudge(self.layout, self.table, out)["gates"], report["gates"])
 
-    def test_a_brc_state_from_before_the_seed_lists_is_refused(self):
+    def test_a_brc_or_tott_state_from_before_the_seed_lists_is_refused(self):
         """Round 3 judges parties 17 to 31 (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from
         those deaths. No finished or half-run round goes on, or is judged, as round 3. The judge of a round's own commit
-        still reads it."""
-        shipped = sets.BRC
-        old = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
-        for live in ([None, None, "owner online"], []):
+        still reads it. The same for ToT's runs on seeds 1 to 3, since its set A moved to 17 to 26."""
+        for shipped, live in itertools.product((sets.BRC, sets.TOTT), ([None, None, "owner online"], [])):
             self.setUp()
-            self.table = dataclasses.replace(self.table, key=shipped.key, label=shipped.label, specs=old)
+            self.table = dataclasses.replace(self.table, key=shipped.key, label=shipped.label, specs=FULL)
             self.live = list(live)
             out = Path(self.run_sets()["out"])
             before = self.as_before(out)
             table = dataclasses.replace(self.table, specs=shipped.specs)
             for judge_again in (False, True):
-                with self.subTest(finished=not live, judge_again=judge_again):
+                with self.subTest(table=shipped.key, finished=not live, judge_again=judge_again):
                     self.live = ["owner online"]  # a version that takes the state starts nothing
                     with self.assertRaisesRegex(LayoutError, "began with set A's seeds 1, .*17, 18, .*start a new one"):
                         if judge_again:
@@ -3875,14 +3874,14 @@ class BrcTableTest(unittest.TestCase):
 
 
 class TottTableTest(unittest.TestCase):
-    """ToT's sets (tot-creatures-plan.md setup notes 2026-12-22): BRC's specs and overlay, the observer's open and mech
-    tags, its two slugs' --sql-out files, its stim kind, and G1 at the counts the staged rows' dry run gave."""
+    """ToT's sets (tot-creatures-plan.md setup notes 2026-12-22): BRC's levels, gear and overlay, the observer's open
+    and mech tags, its two slugs' --sql-out files, its stim kind, and G1 at the counts the staged rows' dry run gave."""
 
     def test_tott_s_table_is_registered_with_its_sets(self):
         t = sets.TABLES["tott"]
         self.assertIs(t, sets.TOTT)
         self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
-                         [("A", 82, 245, 1, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
+                         [("A", 82, 245, 17, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
         self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.stim_kind),
                          ("tott", "dungeon-gate", ("dojo_tott_open", "dojo_tott_mech"),
                           ("throne-of-the-tides", "throne-of-the-tides-creatures"), "dojo-tott-stim"))
