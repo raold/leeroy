@@ -764,6 +764,7 @@ DOJO_TEST(VortexPinnacleRunIsOverAtItsClose)
     rig.Pull(Boss::Ertan, 1000, 60000);
     rig.Close(70000);
     CHECK(rig.run.Closed());
+    rig.world.members = Party(Island::A);  // a party back in the instance is no longer this run's
     std::string const after = rig.Tick(80000) + rig.Set(Boss::Altairus, Enc::InProgress, 81000) +
                               Text(rig.run.Close(rig.states, rig.world, Open + 82000)) +
                               Txt(rig.run.Added(Boss::Ertan, 5404001, Open + 83000)) +
