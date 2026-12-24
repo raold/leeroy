@@ -1,16 +1,16 @@
-From d44dc5798ed46aa5befb62dacaf6f37e396e1a44 Mon Sep 17 00:00:00 2001
+From 7f4c8fb0fb2bd09d8a836c071c86ce92966e15e0 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 13:58:22 -0500
+Date: Thu, 24 Dec 2026 14:28:08 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Keep the bots on the member Ghur'sha
  enslaves
 
 R8 has every non-healer hit the member Ghur'sha's Enslave holds, down to half health, which ends it. The bots never did: "tott attack forced target" put them on the member, and on the next tick "invalid target" refused a charmed teammate and "drop target" took them off again. In the dojo's capture that happened in all three enslaves, and none was broken by damage.
 
-"Invalid target" now yields to an encounter's forced target. A strategy can name the unit its encounter holds the bot on (Strategy::GetForcedTarget, nullptr by default, with a flag the engines collect as they do for target exclusions), and the value "encounter forced target" asks the bot's combat strategies on every read and keeps nothing. For the current target only, "invalid target" accepts that exact unit when it is on the bot's map, visible and open to the bot's attack by the core's own check. That passes over every clause that refuses a charmed teammate: the own-team charm, the unflagged player and the PvP-prohibited zone, and also polymorph and fear, since a hit is what frees the member and the encounter's rule would only name them again.
+"Invalid target" now yields to an encounter's forced target. A strategy can name the unit its encounter holds the bot on (Strategy::GetForcedTarget, nullptr by default, with a flag the engines collect as they do for target exclusions), and the value "encounter forced target" asks the bot's combat strategies on every read and keeps nothing. For the current target only, "invalid target" accepts that exact unit when it is visible and open to the bot's attack by the core's own check. The flag comes first, so a bot whose strategies force nothing never looks the value up. That passes over every clause that refuses a charmed teammate: the own-team charm, the unflagged player and the PvP-prohibited zone, and also polymorph, fear, Cyclone and Banish, immunity to all damage and line of sight, since a hit is what frees the member and the encounter's rule would only name them again.
 
-Throne of the Tides' strategy names R8's member and nothing else; its other forced targets are creatures the old rule accepts. When the enslave ends the value is empty and the old rule applies on that same read. AttackersValue is unchanged: the target pickers use it too.
+Throne of the Tides' strategy names R8's member and nothing else; its other forced targets are creatures the old rule accepts. When the enslave ends the value is empty and the old rule applies on that same read. No bot starts a new hit on the freed member; damage over time, the rest of a channel and a shot in flight still land. AttackersValue is unchanged: the target pickers use it too.
 ---
- src/Ai/Base/Value/InvalidTargetValue.cpp |  7 ++++
+ src/Ai/Base/Value/InvalidTargetValue.cpp |  9 +++++
  src/Ai/Base/Value/TargetValue.cpp        | 15 +++++++++
  src/Ai/Base/Value/TargetValue.h          | 12 +++++++
  src/Ai/Base/ValueContext.h               |  2 ++
@@ -21,23 +21,31 @@ Throne of the Tides' strategy names R8's member and nothing else; its other forc
  src/Bot/Engine/Engine.cpp                |  2 ++
  src/Bot/Engine/Engine.h                  |  2 ++
  src/Bot/Engine/ReactionEngine.cpp        |  2 ++
- src/Bot/Engine/Strategy/Strategy.h       |  4 +++
+ src/Bot/Engine/Strategy/Strategy.h       |  7 ++++
  src/Bot/PlayerbotAI.cpp                  |  5 +++
  src/Bot/PlayerbotAI.h                    |  1 +
- 14 files changed, 83 insertions(+), 22 deletions(-)
+ 14 files changed, 88 insertions(+), 22 deletions(-)
 
 diff --git a/src/Ai/Base/Value/InvalidTargetValue.cpp b/src/Ai/Base/Value/InvalidTargetValue.cpp
-index fb18f853..7b770f7c 100644
+index fb18f853..24e04f35 100644
 --- a/src/Ai/Base/Value/InvalidTargetValue.cpp
 +++ b/src/Ai/Base/Value/InvalidTargetValue.cpp
-@@ -22,6 +22,13 @@ bool InvalidTargetValue::Calculate()
+@@ -16,12 +16,21 @@ bool InvalidTargetValue::Calculate()
+     if (IsUnavailableCombatTarget(bot, target))
+         return true;
+ 
++    // No friend check: a teammate the bot fought while they were charmed is safe here only because the core ends that
++    // combat as the charm goes (Unit::RemoveCharmedBy).
+     Unit* enemy = AI_VALUE(Unit*, "enemy player target");
+     if (target && enemy && target == enemy && target->IsAlive())
+         return false;
  
      if (target && qualifier == "current target")
      {
-+        // The unit an encounter's rule holds the bot on stays its target, a charmed, polymorphed or feared teammate
-+        // too, as long as the bot can hit it. The rules below would drop it and the encounter's would take it back,
-+        // every tick.
-+        if (target == AI_VALUE(Unit*, "encounter forced target") && target->GetMapId() == bot->GetMapId() &&
++        // The unit an encounter's rule holds the bot on stays its target, a charmed teammate too, as long as the core
++        // lets the bot attack it. The rules below would drop it and the encounter's would take it back, every tick.
++        // Strategy::GetForcedTarget lists what this skips. The flag comes first: no other bot looks the value up.
++        if (botAI->HasForcedTarget() && target == AI_VALUE(Unit*, "encounter forced target") &&
 +            target->IsVisible() && bot->IsValidAttackTarget(target))
 +            return false;
 +
@@ -275,15 +283,18 @@ index c2774297..855f3dde 100644
          strategy->InitReactionTriggers(triggers);
          for (auto& iter : strategy->actionNodeFactories.creators)
 diff --git a/src/Bot/Engine/Strategy/Strategy.h b/src/Bot/Engine/Strategy/Strategy.h
-index a2aed06e..87ef3b6f 100644
+index a2aed06e..84e22e84 100644
 --- a/src/Bot/Engine/Strategy/Strategy.h
 +++ b/src/Bot/Engine/Strategy/Strategy.h
-@@ -82,6 +82,10 @@ public:
+@@ -82,6 +82,13 @@ public:
      virtual void AppendTargetExclusions([[maybe_unused]] GuidSet& exclusions,
                                          [[maybe_unused]] TargetValueExclusionType type) {}
      virtual bool HasTargetExclusions() const { return false; }
-+    // The unit an encounter's rule holds the bot on now, else null. "Invalid target" accepts that exact unit even when
-+    // it is a charmed teammate, so a rule answers only while it wants that unit hit. Asked on every read, never kept.
++    // The unit an encounter's rule holds the bot on now, else null. Asked on every read, never kept. As the current
++    // target, "invalid target" accepts that exact unit whenever the core lets the bot attack it, so a rule answers only
++    // while it wants that unit hit. Skipped are: a charmed player of the bot's faction, a player without a PvP flag, a
++    // zone where playerbots may not fight players, polymorph, fear, Cyclone and Banish, immunity to all damage, line of
++    // sight, and for a creature evading, an idle critter and another party's claim on it.
 +    virtual Unit* GetForcedTarget() { return nullptr; }
 +    virtual bool HasForcedTarget() const { return false; }
      virtual std::string const getName() = 0;
