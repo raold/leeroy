@@ -2261,38 +2261,65 @@ stop failed, but the run passes only with its world confirmed down and every att
 
 ### The Blackrock Caverns diagnosis
 
-`realm --layout <layout> diag --follow X Y Z PAST_X` plays a few tries at each Blackrock Caverns boss and writes down
-what happened. It is a diagnosis and never a gate: both reports say so on their first line, and no judge reads its
-folder. It runs on a stopped realm behind the sets' own checks (`dungeon-gate`, mod-leeroy off, the same `--sql-out`
-files), every party at level 82, ilvl 245, one at a time. `--at-once` takes only 1: the bots' plan reports name no
-instance, so with two parties nobody could tell whose they are. Code: `realm/brc_diag.py`.
+`realm --layout <layout> diag` plays a few tries at each Blackrock Caverns boss and writes down what happened. It is a
+diagnosis and never a gate: both reports say so on their first line, and no judge reads its folder. It runs on a
+stopped realm behind the sets' own checks (`dungeon-gate`, mod-leeroy off, the same `--sql-out` files), every party at
+level 82, ilvl 245, one at a time. `--at-once` takes only 1: the bots' plan reports name no instance, so with two
+parties nobody could tell whose they are. Code: `realm/brc_diag.py`.
 
 In order, and by the names `--only` takes (repeat it for several):
 
 - `romogg`: the ordinary run from the entrance, stopped at Rom'ogg's first `dojo_brc_end` line.
-- `follow`: one `brc-karsh` run outside the tries. The dojo sets a follower down at X Y Z, above the landing, once the
-  tank is past PAST_X, and the follower has to walk back to the tank. The run's first path to Karsh must be complete,
-  and dungeon-clear must have opened the landing since the world started.
+- `follow`: one `brc-karsh` run outside the tries. The dojo sets a follower down above the landing once the tank is past
+  it, and the follower has to walk back to the tank. The run's first path to Karsh must be complete, and dungeon-clear
+  must have opened the landing since the world started, with no failure to open it before the run ended. The spot,
+  `493.33 821.60 116.45` once the tank is past x `450`, was registered before any run; `--follow X Y Z PAST_X` tries
+  another one, and the report says which it was. If the run ends with the check still waiting, the runner stops the
+  check, and starts a new world only when that fails.
 - `corla`, `karsh`, `beauty`, `obsidius`: dungeon-clear's later starts `brc-corla`, `brc-karsh`, `brc-beauty` and
   `brc-obsidius`, which only a build that has them can run.
 
 A boss gets seeds 1-5, then 6-10 in order until he has 3 kills or 3 lost pulls; if the seeds run out first he is
-undecided. He stops early when his first two tries end in the same fault 1, or when two harness faults come in a row.
-The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. A real pull is a fight in a try without a fault.
+undecided. A real pull is a fight in a try without a fault. A party that dies on its way to him made no try at him. He
+stops early when his first two tries end in the same fault 1, when two harness faults come in a row, or when two
+parties in a row die on their way by the same cause: then the start point may be bad, and a person decides.
 
-The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server went
-down, or a script logged an error). What only a person can judge it marks "to look at", with the evidence: a boss who
-left the fight with members alive, a kill dungeon-clear did not count, a mechanic that never came. Such a try counts
-neither way until someone has ruled on it. A lost fight alone is never a fault, and neither is a party that died on its
-way. A harness fault says nothing about the dungeon: no stage line at a later start, a pull at Obsidius without Raz, a
-run that was cut off. A stage line in a run from the entrance stops the whole session.
+The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server
+went down, or a script logged an error). What only a person can judge it marks "to look at", with the evidence: a boss
+who left the fight with members alive, a kill with nobody left alive or one dungeon-clear did not count, a mechanic
+that never came, more than 15 s without a state line. A lost fight alone is never a fault. A harness fault says
+nothing about the dungeon: no stage line at a later start, a pull at Obsidius without Raz, a run that was cut off or
+never set up. A stage line in a run from the entrance stops the whole session. A mob that fought already as a pull
+began is named by entry and spawn, and changes nothing in what the try counts as; a group that was dead by then leaves
+no line.
+
+The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: no" is printed only when every
+boss is decided, the follower check has passed, no fault is left to fix and no open mark could change it. Until then
+the report lists what is open.
+
+A try "to look at" counts neither way until a person rules on it, and the report gives the range ("kills 1 to 3 of
+5"). Put the rulings in `rulings.json` in the run's folder, with the plan and seed the report names, and run `realm
+--layout <layout> diag --report <dir>`. It starts nothing and asks no realm; `--resume` reads the rulings too.
+`ruling` is `kill`, `lost` or `none` (it counts neither way), a loss can't be ruled a kill, and an entry that fits no
+open try is refused:
+
+```json
+[{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
+```
+
+The machine's guard may pause the world under a try. It writes `guard-void.json` in the run's folder first, and such a
+try is void: no kill, no loss, no fault. The report lists it with its reason, and its seed runs again; after three
+paused tries of one seed the session stops for a person. If the file is there and can't be used, nothing is decided
+and no plan starts until it is mended.
 
 "No data" means that nothing read the value; it is never 0. A Chains of Woe channel with `cut_by=none` ran out or was
 cut by something no hook could see, and the report says that rather than choosing.
 
 The folder is `<data>/runs/<stamp>-brc-diag-<id>`: `state.json`, each session's logs (Errors.log too, whole),
-`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Nothing runs twice
-except a plan that never launched. The command returns 0 when nothing asked for is left and nothing went wrong.
+`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Nothing else runs
+twice except a plan that never launched. Ctrl+C stops the world and writes the report. A runner that is killed leaves
+its world running: `realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for
+is left and nothing went wrong.
 
 ### Build with the harness
 

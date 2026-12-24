@@ -73,14 +73,19 @@ def add_parser(sub) -> None:
     once.add_argument("--mode", choices=MODES,
                       help="read (the default) runs everything; proof starts no run once a set's clear bar is out of "
                            "reach. A resume keeps the run's mode")
-    from .brc_diag import NAMES as DIAG_PARTS
+    from .brc_diag import FOLLOW_AT, NAMES as DIAG_PARTS
     diag = cmds.add_parser("diag", help="the Blackrock Caverns diagnosis: a few tries at each boss, some from later "
-                           "starts, and the follower check; never a gate")
+                           "starts, and the follower check; never a gate",
+                           epilog="Ctrl+C stops the world and writes the report. A runner that is killed leaves its "
+                           "world running: `realm world-stop` ends it, then --resume goes on.")
     diag.add_argument("--only", action="append", choices=DIAG_PARTS, help="run only these parts now")
-    diag.add_argument("--resume", type=Path, help="go on with the diagnosis in this directory")
-    diag.add_argument("--report", type=Path)
+    folder = diag.add_mutually_exclusive_group()
+    folder.add_argument("--resume", type=Path, help="go on with the diagnosis in this directory")
+    folder.add_argument("--report", type=Path, help="write the report of the diagnosis in this directory again, with "
+                        "the rulings in its rulings.json; starts nothing")
     diag.add_argument("--follow", nargs=4, type=float, metavar=("X", "Y", "Z", "PAST_X"),
-                      help="the follower check's spot above the landing, and the x the way to Karsh goes below past it")
+                      help="another spot for the follower check than the registered "
+                      + " ".join(f"{v:g}" for v in FOLLOW_AT) + ", and the x past the landing")
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
@@ -359,8 +364,13 @@ def run(args: argparse.Namespace) -> int:
             return 0 if report["ok"] else 1
         elif command == "diag":
             from . import brc_diag
-            report = brc_diag.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
-                                  follow=args.follow, at_once=args.at_once)
+            if args.report:
+                if args.only or args.follow:
+                    raise LayoutError("--report reads the whole run again: it takes no --only and no --follow")
+                report = brc_diag.reread(args.report)
+            else:
+                report = brc_diag.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
+                                      follow=args.follow, at_once=args.at_once)
             print(brc_diag.text(report), end="")
             asked = set(args.only or brc_diag.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
