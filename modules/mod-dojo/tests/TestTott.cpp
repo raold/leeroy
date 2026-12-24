@@ -994,9 +994,9 @@ DOJO_TEST(TottRunWritesHowThePartyMetEachEnslave)
     run.Tick(fight, sample, 30000);
     run.AuraApplied(TottPlayer(C), Id::Enslave, 1, {}, 30000);
     lines = run.Close(31000);
-    CHECK_EQ(lines.size(), std::size_t(3));
-    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_enslave player=13 free_min=2 looks=0 on=0 of=0");
-    CHECK(lines.size() == 3 && lines[2].rfind("dojo_tott_mech ", 0) == 0);
+    CHECK_EQ(lines.size(), std::size_t(4));  // his pull's fight and end lines first
+    CHECK(lines.size() == 4 && lines[2] == "dojo_tott_enslave player=13 free_min=2 looks=0 on=0 of=0");
+    CHECK(lines.size() == 4 && lines[3].rfind("dojo_tott_mech ", 0) == 0);
 }
 
 DOJO_TEST(TottRunReadsTheCorruptionsAfterDoorFour)

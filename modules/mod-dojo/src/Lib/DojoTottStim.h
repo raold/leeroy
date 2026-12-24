@@ -122,7 +122,8 @@ inline constexpr uint64_t GossipSettleMs = 2000;
 inline constexpr uint32_t GossipSettleTicks = 3;
 bool GossipSettled(uint64_t sinceLoadMs, uint32_t ticksSinceLoad);
 // From his start to the stimulus's own wipe or kill: his encounter out of IN_PROGRESS while the fixture lives
-// (neptulon_reset_after_start), a setup fault named at once with the state it fell to, never a phase 2 waited for.
+// (neptulon_reset_after_start), named at once with the state it fell to, never a phase 2 waited for. A setup fault,
+// except in S1's second attempt, where it is the reading: the line is written with no phase 2.
 std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive);
 // The core's EncounterState (InstanceScript.h) by name: not_started, in_progress, fail, done, special,
 // to_be_decided; unknown past them.

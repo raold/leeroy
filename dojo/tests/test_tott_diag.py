@@ -28,20 +28,20 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "11bbfdc1d3d718e029e6cc310673b312803de6667cdf561eb97e194c54d7ad7b",
+    "dojo/leeroy_dojo/realm/tott.py": "07eee8a4e8562d50157e4657bb649fbc9a7e35c5a2ee2bc6dc37a38596d023b2",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
-        "2150864ecef2db882128095312d9393aae43fdcff5c522fec3b0e223104f5708",
+        "fbd38068347ed5be6d93d2237520c02ca1a050c8d4f02f9f5a055e54a4dc6ba2",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "1ae860210108c12d124c12e63ab2ca4dfa508ceae8997cc3b175e993f1ef59a6",
+        "8a36676bc4e5928c82a161a02d68193accbafd520b08c9698d7c0edd02d44871",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
-    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "3969833cd8b830a0c8df62238301ccf8a4f3d7fdeb6df998a2b0d2f1c5dbe917",
-    "modules/mod-dojo/src/Lib/DojoTottStim.h": "36ca6ad68fa6ed16892efbbbcf29153b60ee21c5c20ce25042576d7de9dded2b",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "d3581e683f5cfeb05ddd05cadbfe261449b26c3e7db03a7c045b560a820106de",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "cf9a1a2a69ba1c33806305ba5296f42777a88a337077bdfa74f80057d9a8b5e4",
+    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
+    "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "1522af05234a707abf93a9b35752ed4440da4373c983402ca6c5667e357a002a",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "7c5be47f1de01d1a9993f6100f16d2a9e9c9b6d56cb10445559994c33e0ccae3",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104
@@ -438,13 +438,32 @@ class AfterReleaseTest(unittest.TestCase):
         self.assertIs(self.result(fine, later)["accepted"], False)
 
     def test_a_member_dead_as_its_release_is_read_died_of_the_hold_s_damage_too(self):
-        """Its killing blow may have landed under the Enslave: the hold's own damage lines tell whose it was."""
+        """Its killing blow may have landed under the Enslave: the hold's own damage lines tell whose it was. PM
+        2026-12-24: a member the party killed was not freed, and it is printed as its own case, never as a death after
+        the release."""
         dead = aftermath(MAGE, ms=0, alive=0, low=0.0, lost=0, party=0)
-        for role, by, accepted in (("d", ROGUE, False), ("h", HEALER, False), ("x", 77, True)):
+        for role, by, accepted, party in (("d", ROGUE, False, 14000), ("h", HEALER, False, 14000), ("x", 77, True, 0)):
             with self.subTest(role=role):
                 hold = window(MAGE, [90.0, 70.0], [], held=9000, at=0.0, alive=0, after=dead,
-                              damages=[damage(MAGE, by, role, 14000)])
-                self.assertIs(self.result(hold)["accepted"], accepted)
+                              damages=[damage(MAGE, by, role, 14000), damage(MAGE, 78, "x", 500)])
+                result = self.result(hold)
+                self.assertIs(result["accepted"], accepted)
+                self.assertIn(f"Dojodpsa dead as its release was read, {party} of the 14500 damage in its hold by the "
+                              "party", result["after"])
+                self.assertNotIn("after a release", result["after"])
+        # Let go and hit again in one map update: the blow counts to the time after, and is the party's all the same.
+        same_tick = aftermath(MAGE, ms=0, alive=0, low=0.0, lost=900, party=900)
+        self.assertIs(self.result(self.one(same_tick, alive=0, at=0.0))["accepted"], False)
+
+    def test_the_verdict_and_the_healing_left_out_are_said(self):
+        """PM 2026-12-24: the line says that a freed member was not healed, as everyone else was."""
+        dead = aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=9000)
+        for after, verdict in ((True, "accepted"), (dead, "not accepted"), (False, "no verdict"),
+                               (aftermath(MAGE, ms=4000), "no verdict")):
+            with self.subTest(verdict=verdict):
+                told = self.result(self.one(after))["after"]
+                self.assertTrue(told.startswith(f"{verdict}: "), told)
+                self.assertIn("a freed member is not healed", told)
 
     def test_a_short_reading_is_listed_and_a_missing_one_never_accepted(self):
         short = self.one(aftermath(MAGE, ms=4000))  # Ghur'sha died, or took the same member again

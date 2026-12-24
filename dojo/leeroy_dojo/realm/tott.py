@@ -1,10 +1,11 @@
 """The Throne of the Tides gate's judge: the pre-registered bars (tot-creatures-plan.md "Gates": G1-G12, C1-C7; G2, C1,
-C3 and G9 as re-registered 2026-12-21) over two sets of dungeon-clear test runs (ten at level 82, five at 80), the
-stimulus runs and the boot log. Shared parts and field types: gates.py.
+C3 and G9 as re-registered 2026-12-21; G7's Enslave bar and the counts behind the bars that pass on zero as registered
+2026-12-24) over two sets of dungeon-clear test runs (ten at level 82, five at 80), the stimulus runs and the boot log.
+Shared parts and field types: gates.py.
 
 Inputs per run: its dc_testruns.jsonl record and the Server.log lines written while it ran: mod-leeroy's
-`tott_encounter` and the dojo observer's lines. A boss is nazjar, ulthok, ghursha or ozumat (Ozumat's engage is
-Neptulon's gossip).
+`tott_encounter` and Enslave lines and the dojo observer's. A boss is nazjar, ulthok, ghursha or ozumat (Ozumat's engage
+is Neptulon's gossip).
 
     tott_encounter boss=<boss> event=engage|wipe|done ms=<count> alive=<count> deaths=<count>
         one engage per pull, one wipe per lost pull, at most one done per boss
@@ -20,13 +21,15 @@ Neptulon's gossip).
         kill; the others cover the whole run.
             done_mask             the instance's boss states at close, bit i set when boss i is DONE (G2, G3)
             nazjar_shields        kill pull: Waterspout Shield phases
-            geyser_hits           kill pull: players hit by Geyser Eruption (75700)
+            geyser_casts, geyser_hits   kill pull: Geyser Eruptions (75700) begun, and players hit by one
             shock_interrupts      kill pull: Shock Blast (76008) interrupted
+            fissure_casts         kill pull: Dark Fissure's damage (76085, each second of each fissure) begun
             fissure_streak_s_max  kill pull: most seconds in a row one player took Dark Fissure damage: the larger of
                                   one fissure's ticks and the whole seconds his hits from any fissure span, plus one
-            erunak_release_pct    kill pull: Erunak's health % on the first second after his hold (76616) ended; 0 never
+            erunak_release_pct    kill pull: Erunak's health % as his hold (76616) ended; 0 never
             erunak_friendly       at Ghur'sha's done, Erunak friendly
-            absorb_heal_pct       kill pull: Absorb Magic's heals (76308) in % of Ghur'sha's maximum health
+            absorb_casts, absorb_heal_pct   kill pull: Absorb Magic (76307) begun, and its heals (76308) in % of
+                                  Ghur'sha's maximum health
             enslave_ms_max, enslave_update_ms   the longest Enslave (76207) on a player, and Ghur'sha's update
                                   interval when it ended: the script ends it at his first update 20 s in
             agony_interrupts      kill pull: hits on Ghur'sha by a spell with an interrupt-cast effect while he has
@@ -52,27 +55,46 @@ Neptulon's gossip).
             corruptions_read      both corruption readings taken: the run lasted 120 s past door 4's opening
             corruptions_65s, corruptions_120s, corruptions_new   Unstable Corruptions alive 65 s and 120 s after door 4
                                   opened, and corruption lives begun after it (alive, and not at the second before)
+            charmed_at_end        players charmed at the last second before each end of Ghur'sha's: his death, a wipe or
+                                  an evade
             charm_after_ms_max    the longest a player stayed charmed after Ghur'sha's death, a wipe or an evade,
                                   read long: from his death (a wipe or an evade: the second before it is seen) to the
                                   first second the player is seen free, or to the run's close
+    tott_enslave player=<count> hp=<rate>
+    dojo_tott_enslave player=<count> free_min=<count> looks=<count> on=<count> of=<count>
+    tott_enslave_end player=<count> ms=<count> hp=<rate>|- why=<ENSLAVE_WHY>
+        each Enslave, in this order: the script takes a member, at its health then; the observer's line as the aura goes
+        (the fewest living free non-healers there were; and over the seconds from the third on, how often one of them
+        had the member as its attack target); the script lets go, at the member's health then (- for one who left the
+        instance, and only then), with its reason. The script takes the aura off before it writes, so a break or a timer
+        always has the observer's line; at any other end it can come late or be missing. No end line: the run closed.
+    dojo_tott_end instance=<count> pull=<count> boss=<boss> result=<result> ms=<count> boss_pct=<rate|na>
+                  alive=<count|na>
+        one per boss pull, for reading a lost one: the judge does not read it
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
-    dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag>            S1
-    dojo_tott_stim name=restart ulthok_summoned=<flag> engaged=<flag>        S2
+    dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag> left_over=<flag>   S1; left_over: the wiped attempt's
+                                  Ozumat still alive as the second attempt starts, so its phase 2 reads nothing
+    dojo_tott_stim name=restart ulthok_summoned=<flag> engaged=<flag> forced=<flag>  S2; forced: the pull was forced
     dojo_tott_stim name=quickkill boss=<boss> kill_ms=<count> auras_left=<count>   S3 (QUICK_KILL_AURAS, one second
                                   after the kill, kill_ms after the pull; Ozumat's: after phase 3 began)
-    dojo_tott_stim name=sentries door4_open=<flag> corruptions=<count>       S4
-    dojo_tott_stim name=xp level=81 gained=<count> needed=<count1>           S5, from the runs' spans
+    dojo_tott_regen unit=sapper|ozumat max=<count> half=<count> after=<count> ms=<count>   S3's Ozumat kill, before its
+                                  own line: the unit's health halved, and read `ms` later
+    dojo_tott_stim name=sentries door4_open=<flag> corruptions=<count>       S4, and its prep when door 4 stays shut
+    dojo_tott_stim name=xp level=81 gained=<count> needed=<count1> missed=<count>   S5, from the runs' spans; missed:
+                                  the paid kills the member was not there alive for
     dojo_tott_stim name=elevator members=<count1> reached=<count> slowest_ms=<count>   S6
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count). A clear is
 the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts objectives
 (#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all ten runs,
-a run without the kill counting against it, as BRC's do. C1, C2 and C3 are registered for every run: a run with no
-door 1 sample, lost before the defense system was used or before the fourth sentry died, or closed before the
-corruptions' 120 s reading after door 4 opened, has no reading, and makes the bar no data, never a pass (PM,
-2026-12-21). A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines, since
-every kill-pull reading is written with its kill line. A known fail beats no data (PM, 2026-12-21, #686 review r1): a
+a run without the kill counting against it, as BRC's do. A bar that passes on zero hits or heals needs the cast to have
+begun: a clean kill with none begun is no success, and no miss either (PM, 2026-12-24, rule A). C1, C2 and C3 read the
+runs that got that far, and need nine of the ten: a run with no door 1 sample, lost before the defense system was used
+or before the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, is left out by
+name (rule E). A run whose lines a bar needs are unusable is unread, and makes the bar no data, never a pass: G7 and G12
+need the fight lines, since every kill-pull reading is written with its kill line. A known fail beats no data (PM,
+2026-12-21, #686 review r1): a
 count the unread runs could not rescue, a read run failing an every-run bar, or one part of a bar failing while another
 has no data, fails it; a median bar (G4-G6) cannot know that and stays no data. A run's done_mask must name exactly the
 bosses with done lines, and Ozumat needs one fight line for each engage. Verdicts carry ids and counts only."""
@@ -104,9 +126,14 @@ LOAD_COUNTS = {"entries": 53, "guids": 177, "spells": 129}
 FLAT_SPELLS = (76155,)
 QUICK_KILL_AURAS = (80564, 75992, 76026, 76094, 76207, 76213, 76230, 76155, 83561, 83608)
 QUICK_KILL_MS = 5000  # S3: within 5 s of the pull (Ozumat's: of phase 3)
-ERUNAK_RELEASE_PCT = (45, 50)  # the script holds him at ceil(max/2); the observer reads the next 1 s tick (PM)
+ERUNAK_RELEASE_PCT = (45, 50)  # the script holds him at ceil(max/2); the observer reads him as the hold ends (PM)
 ENSLAVE_MS = 20000
 ENSLAVE_UPDATE_CAP_MS = 500  # the script's backstop ends Enslave at Ghur'sha's update; allowed past 20 s (PM)
+ENSLAVE_BREAK_PCT = 50  # Ghur'sha lets go of a member at half health or less
+ENSLAVE_FREE_MIN = 2  # fewer living free non-healers at any moment cannot be asked to break it
+ENSLAVE_LOOKS_MIN = 3  # fewer looks at what the party did name no cause
+REGEN_READ_MS = 3000  # past the two seconds between two heals of a creature out of combat
+REACHED_NEED = 9  # rule E: a check on a late fight reads the runs that reached it, at least this many of set A's ten
 NEPTULON_FLOOR_PCT = 30
 P3_LIMIT_MS = 90000
 O2_AT = 3
@@ -119,8 +146,9 @@ OPEN_TAG = "dojo_tott_open"
 OPEN = {"instance": "count"}
 AGONY = {"spell": "count"}
 MECH_FIELDS = (
-    ("done_mask", "count"), ("nazjar_shields", "count"), ("geyser_hits", "count"), ("shock_interrupts", "count"),
-    ("fissure_streak_s_max", "count"), ("erunak_release_pct", "count"), ("erunak_friendly", "flag"),
+    ("done_mask", "count"), ("nazjar_shields", "count"), ("geyser_casts", "count"), ("geyser_hits", "count"),
+    ("shock_interrupts", "count"), ("fissure_casts", "count"), ("fissure_streak_s_max", "count"),
+    ("erunak_release_pct", "count"), ("erunak_friendly", "flag"), ("absorb_casts", "count"),
     ("absorb_heal_pct", "rate"), ("enslave_ms_max", "count"), ("enslave_update_ms", "count"),
     ("agony_interrupts", "count"),
     ("neptulon_alive", "flag"), ("sappers_killed", "count"), ("surge_all", "flag"), ("p3_ms", "count"),
@@ -128,21 +156,71 @@ MECH_FIELDS = (
     ("door1_shut", "count"), ("defense_used", "flag"), ("ulthok_summoned", "flag"),
     ("ulthok_after_defense_ms", "count"), ("stalls_before_ulthok", "count"), ("sentry4_dead", "flag"),
     ("door4_opened", "flag"), ("door4_after_ms", "count"), ("corruptions_read", "flag"), ("corruptions_65s", "count"),
-    ("corruptions_120s", "count"), ("corruptions_new", "count"), ("charm_after_ms_max", "count"))
+    ("corruptions_120s", "count"), ("corruptions_new", "count"), ("charmed_at_end", "count"),
+    ("charm_after_ms_max", "count"))
 MECH = dict(MECH_FIELDS)
-PARTY_ENSLAVE = {}
+ENSLAVE = {"player": "count", "hp": "rate"}
+PARTY_ENSLAVE = {"player": "count", "free_min": "count", "looks": "count", "on": "count", "of": "count"}
+ENSLAVE_WHY = ("half", "timer", "died", "left", "charm_gone", "ghursha_dead", "reset")  # EnslaveEnd, LeeroyTottPolicy.h
+ENSLAVE_END = {"player": "count", "ms": "count", "hp": "rate", "why": ENSLAVE_WHY}
+ENSLAVE_CUT = ("died", "left", "ghursha_dead", "reset")  # nobody could still break it
 FLAT = {"spell": "count", "amount": "int"}
 STIM_TAG = "dojo_tott_stim"
-STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag"},
-        "restart": {"ulthok_summoned": "flag", "engaged": "flag"},
+STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag"},
+        "restart": {"ulthok_summoned": "flag", "engaged": "flag", "forced": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "count"},
         "sentries": {"door4_open": "flag", "corruptions": "count"},
-        "xp": {"level": "count", "gained": "count", "needed": "count1"},
+        "xp": {"level": "count", "gained": "count", "needed": "count1", "missed": "count"},
         "elevator": {"members": "count1", "reached": "count", "slowest_ms": "count"}}
+REGEN_TAG = "dojo_tott_regen"
+REGEN_UNITS = ("sapper", "ozumat")
+REGEN = {"unit": REGEN_UNITS, "max": "count", "half": "count", "after": "count", "ms": "count"}
 
 
 def _rows(lines, tag: str, schema: dict) -> list[dict]:
     return g.rows(lines, tag, schema, BOSSES)
+
+
+def enslave_end(line: str) -> dict:
+    """A tott_enslave_end line. A member who left has no health to read: hp=- there, read as None, and nowhere else."""
+    fields, = g.raw([line], "tott_enslave_end")
+    gone = fields.get("why") == "left"
+    row = g.typed(fields, {**ENSLAVE_END, "hp": ("-",)} if gone else ENSLAVE_END, "tott_enslave_end")
+    return {**row, "hp": None} if gone else row
+
+
+@dataclass
+class _Enslave:
+    player: int
+    taken: float              # the member's health %, as Ghur'sha took it
+    party: dict | None = None  # the observer's line
+    end: dict | None = None    # the script's, none when the run closed first
+
+    def uncounted(self) -> str | None:
+        """Why the party could not have broken it, or none: only such an Enslave says nothing about the party."""
+        if self.taken <= ENSLAVE_BREAK_PCT:
+            return "taken under half"
+        if self.end is None:
+            return "run closed"
+        if self.end["why"] in ENSLAVE_CUT:
+            return self.end["why"]
+        if self.party and self.party["free_min"] < ENSLAVE_FREE_MIN:
+            return "fewer than two free"
+        return None
+
+    def broken(self) -> bool:
+        return (self.end["why"] == "half" and self.end["hp"] <= ENSLAVE_BREAK_PCT and self.end["ms"] < ENSLAVE_MS)
+
+    def failure(self) -> str:
+        """How it ended unbroken, and the cause the party's targets name (PM 2026-12-24): on the member and too weak
+        ("level"), or not on it ("R8")."""
+        at = f"{self.end['why']} at {self.end['hp']:.2f}%"
+        if self.party is None:
+            return f"{at}, the party not read"
+        on, of = self.party["on"], self.party["of"]
+        cause = ("too short to tell" if self.party["looks"] < ENSLAVE_LOOKS_MIN else
+                 "level" if 10 * on >= 9 * of else "R8")
+        return f"{at} ({cause}: on the member in {on} of {of})"
 
 
 @dataclass
@@ -161,13 +239,15 @@ class _Parsed:
     ozumat: set[tuple[int, str]] = field(default_factory=set)  # his fight lines' pulls and results
     neptulon: list[dict] = field(default_factory=list)
     mech: dict = field(default_factory=dict)
+    enslaves: list[_Enslave] = field(default_factory=list)
     flats: list[dict] = field(default_factory=list)
 
     @classmethod
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
         p = cls(run, number)
         for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
-                           ("neptulon", p._neptulon), ("mech", p._mech), ("agony", p._agony), ("flat", p._flat)):
+                           ("neptulon", p._neptulon), ("mech", p._mech), ("agony", p._agony),
+                           ("enslave", p._enslave), ("flat", p._flat)):
             if run.no_lines is not None and kind != "record":
                 p.bad[kind] = run.no_lines
                 continue
@@ -257,6 +337,30 @@ class _Parsed:
         if done and kill_pull != self.mech["agony_interrupts"]:
             raise Malformed("tott_agony_interrupted: not the kill pull's agony_interrupts")
 
+    def _enslave(self):
+        """Every Enslave of the run, its lines in the order the docstring gives."""
+        held: _Enslave | None = None
+        for line in self.run.lines:
+            for r in _rows([line], "tott_enslave", ENSLAVE):
+                if held:
+                    raise Malformed("tott_enslave: inside another")
+                held = _Enslave(r["player"], r["hp"])
+                self.enslaves.append(held)
+            for r in _rows([line], "dojo_tott_enslave", PARTY_ENSLAVE):
+                of = held or (self.enslaves[-1] if self.enslaves else None)  # the aura can outlive the charm
+                if not of or of.party or of.player != r["player"]:
+                    raise Malformed("dojo_tott_enslave: not one for each tott_enslave")
+                if r["on"] > r["of"] or r["looks"] > r["of"]:
+                    raise Malformed("dojo_tott_enslave: more than were looked at")
+                of.party = r
+            if g.raw([line], "tott_enslave_end"):
+                r = enslave_end(line)
+                if not held or held.player != r["player"]:
+                    raise Malformed("tott_enslave_end: without its tott_enslave")
+                if r["why"] in ("half", "timer") and held.party is None:
+                    raise Malformed("tott_enslave_end: no dojo_tott_enslave before it")
+                held.end, held = r, None
+
     def _flat(self):
         self.flats = _rows(self.run.lines, "dojo_tott_flat", FLAT)
 
@@ -307,6 +411,52 @@ def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
     return [p for p in runs if boss in p.done]
 
 
+def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread: int, need: int = 8):
+    """`need` of the runs killed the boss clean of a cast that did begin (PM 2026-12-24, rule A). A clean kill with none
+    begun is unknown: no success, and no miss."""
+    kills = _killed(runs, boss)
+    good = sum(1 for p in kills if clean(p) and _m(p, casts))
+    blank = sum(1 for p in kills if clean(p) and not _m(p, casts))
+    detail = f"{label} {good}/{len(runs)} (needs {need})"
+    if blank:
+        detail += f", {blank} clean with none cast"
+    if unread:
+        detail += f", {unread} unread"
+    if good + blank + unread < need:
+        return False, detail
+    return (True if good >= need and not unread else None), detail
+
+
+def _enslaves(runs: list[_Parsed], unread: int):
+    """Every counted Enslave broken by damage, in every run, killed or not (registered 2026-12-24). One that nobody
+    could have been asked to break is listed and not counted, and a kill without a counted one has no reading."""
+    counted, failed, listed, blank = 0, [], [], []
+    for p in runs:
+        mine = 0
+        for enslave in p.enslaves:
+            if why := enslave.uncounted():
+                listed.append(f"run {p.number} {why}")
+                continue
+            mine += 1
+            if not enslave.broken():
+                failed.append(f"run {p.number}: {enslave.failure()}")
+        counted += mine
+        if "ghursha" in p.done and not mine:
+            blank.append(f"run {p.number}")
+    detail = f"every counted Enslave broken by damage {counted - len(failed)}/{counted}"
+    if failed:
+        detail += ": " + ", ".join(failed)
+    if listed:
+        detail += "; not counted: " + ", ".join(listed)
+    if blank:
+        detail += "; a kill without a counted Enslave: " + ", ".join(blank)
+    if unread:
+        detail += f", {unread} unread"
+    if failed:
+        return False, detail
+    return (True if counted and not blank and not unread else None), detail
+
+
 def _mechanics(runs: list[_Parsed], unread: int):
     def did(boss, ok):
         return lambda p: boss in p.done and ok(p)
@@ -315,22 +465,23 @@ def _mechanics(runs: list[_Parsed], unread: int):
     return [
         g.every(_killed(runs, "nazjar"), lambda p: _m(p, "nazjar_shields") >= 2, "both shield phases in Naz'jar kills",
                 unread),
-        g.ratio(runs, did("nazjar", lambda p: _m(p, "geyser_hits") == 0), 8, "nobody hit by a Geyser eruption",
-                unread),
+        _begun(runs, "nazjar", "geyser_casts", lambda p: _m(p, "geyser_hits") == 0, "nobody hit by a Geyser eruption",
+               unread),
         g.ratio(runs, did("nazjar", lambda p: _m(p, "shock_interrupts") >= 1), 8, "Shock Blast interrupted", unread),
-        g.ratio(runs, did("ulthok", lambda p: _m(p, "fissure_streak_s_max") < 3), 8,
-                "nobody in Dark Fissure 3 s in a row", unread),
+        _begun(runs, "ulthok", "fissure_casts", lambda p: _m(p, "fissure_streak_s_max") < 3,
+               "nobody in Dark Fissure 3 s in a row", unread),
         g.every(_killed(runs, "ghursha"),
                 lambda p: lo <= _m(p, "erunak_release_pct") <= hi and _m(p, "erunak_friendly") == 1,
                 f"Erunak let go at {lo}-{hi}%, then friendly", unread),
-        g.ratio(runs, did("ghursha", lambda p: _m(p, "absorb_heal_pct") < 5), 8, "Absorb Magic healed under 5%",
-                unread),
+        _begun(runs, "ghursha", "absorb_casts", lambda p: _m(p, "absorb_heal_pct") < 5, "Absorb Magic healed under 5%",
+               unread),
         g.every(runs, _enslave_over, "every Enslave over in 20 s", unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
         g.every(_killed(runs, "ozumat"),
                 lambda p: _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3 and _m(p, "surge_all") == 1,
                 "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread),
+        _enslaves(runs, unread),
     ]
 
 
@@ -356,14 +507,17 @@ def _reach(runs: list[_Parsed], unread: int):
 
 
 def _every_read(runs: list[_Parsed], unread: int, checks, ok, label: str):
-    """A bar registered for every run needs every run's reading. A run without one (each check is (missing(run), why))
-    makes it no data, never a pass, unless a read run already fails it."""
+    """A check on a late part of the run reads the runs that got there (PM 2026-12-24, rule E), at least REACHED_NEED of
+    them, and each must meet it. One that did not (each check is (missing(run), why)) is left out by name."""
     missing = [(p, why) for p in runs for absent, why in checks if absent(p)]
     blank = {id(p) for p, _ in missing}
-    verdict, detail = g.every([p for p in runs if id(p) not in blank], ok, label, unread + len(blank))
+    read = [p for p in runs if id(p) not in blank]
+    verdict, detail = g.every(read, ok, label, unread)
+    if len(read) < REACHED_NEED:
+        verdict = False if verdict is False else None
+        detail += f" (needs {REACHED_NEED} runs that got there)"
     if missing:
-        p, why = missing[0]
-        detail += f"; run {p.number}: {why}, no reading"
+        detail += "; left out: " + ", ".join(f"run {p.number} {why}" for p, why in missing)
     return [(verdict, detail)]
 
 
@@ -398,10 +552,14 @@ def _door4(stimuli: dict):
 
 
 def _sentries(stimuli: dict):
-    rows, why = _stim(stimuli, "sentries")
+    """S4's line after the restart, and its prep's: written only when door 4 stayed shut, which is the fail."""
+    after = stimuli.get("sentries", [])
+    rows, why = _stim({"sentries": [*after, *stimuli.get("sentries-prep", [])]}, "sentries")
     if rows is None:
         return None, why
     good = sum(1 for s in rows if s["door4_open"] == 1 and s["corruptions"] == 0)
+    if good == len(rows) and not g.raw(after, STIM_TAG):
+        return None, "no sentries stimulus after the restart"
     return good == len(rows), f"S4: door 4 open and no corruption after the restart in {good}/{len(rows)}"
 
 
@@ -418,10 +576,13 @@ def _neptulon(runs: list[_Parsed], unread: int):
 
 
 def _charm(runs: list[_Parsed], unread: int):
-    if not unread and not any("ghursha" in p.engaged for p in runs):
-        return [(None, "no run reached Ghur'sha")]
-    return [g.every(runs, lambda p: _m(p, "charm_after_ms_max") <= 2000,
-                    "nobody charmed 2 s after Ghur'sha's death, a wipe or an evade", unread)]
+    """Nobody charmed at any of his ends could not have stayed charmed after one: no data (PM 2026-12-24, rule A)."""
+    verdict, detail = g.every(runs, lambda p: _m(p, "charm_after_ms_max") <= 2000,
+                              "nobody charmed 2 s after Ghur'sha's death, a wipe or an evade", unread)
+    charmed = sum(_m(p, "charmed_at_end") for p in runs)
+    if charmed:
+        return [(verdict, f"{detail}, {charmed} charmed as he ended")]
+    return [(False if verdict is False else None, f"{detail}; nobody charmed as Ghur'sha ended")]
 
 
 def _flat(runs: list[_Parsed]) -> Gate:
@@ -455,38 +616,83 @@ def _wipe_restart(stimuli: dict) -> Gate:
     if wipes is None:
         parts.append((None, why))
     else:
-        good = sum(1 for s in wipes if s["gossip_back_ms"] <= 60000 and s["phase2"] == 1)
-        parts.append((good == len(wipes), f"S1: gossip back in 60 s and phase 2 again in {good}/{len(wipes)}"))
+        good = sum(1 for s in wipes if s["gossip_back_ms"] <= 60000 and s["phase2"] == 1 and s["left_over"] == 0)
+        over = sum(s["left_over"] for s in wipes)
+        parts.append((good == len(wipes), f"S1: gossip back in 60 s and phase 2 again in {good}/{len(wipes)}"
+                                          + (f", Ozumat left over from the wipe in {over}" if over else "")))
     restarts, why = _stim(stimuli, "restart")
     if restarts is None:
         parts.append((None, why))
     else:
         good = sum(1 for s in restarts if s["ulthok_summoned"] == 1 and s["engaged"] == 1)
-        parts.append((good == len(restarts), f"S2: Ulthok summoned and engaged in {good}/{len(restarts)}"))
+        forced = sum(s["forced"] for s in restarts)  # printed, never a bar (PM 2026-12-24, rule G)
+        parts.append((good == len(restarts), f"S2: Ulthok summoned and engaged in {good}/{len(restarts)}, "
+                                             f"{forced} by a forced pull"))
     return g.gate("G8", parts, fail_first=True)
 
 
 def _quick_kill(stimuli: dict) -> Gate:
-    """S3 is one quick kill of each boss (PM 2026-12-21: four runs). A kill past QUICK_KILL_MS is no quick kill and
-    reads nothing; a quick kill that left an aura fails the bar whatever else is missing."""
+    """S3: the quick kills, and the two units that never fight showing they don't heal themselves. Either failing fails
+    the bar whatever the other could not read."""
+    return g.gate("G9", [_quick_kills(stimuli), _regen(stimuli)], fail_first=True)
+
+
+def _regen(stimuli: dict):
+    """A sapper and Ozumat, each halved and read at least REGEN_READ_MS later (PM 2026-12-24): a creature out of combat
+    gives itself a third of its health every two seconds, unless its script stops that. Health that went up fails."""
+    rows, unread = [], []
+    for line in stimuli.get("quickkill", []):
+        try:
+            rows += _rows([line], REGEN_TAG, REGEN)
+        except Malformed as e:
+            unread.append(str(e))
+    healed = [r for r in rows if r["after"] > r["half"]]
+    if healed:
+        return False, ", ".join(f"{r['unit']} healed itself: {r['half']} to {r['after']} of {r['max']} in {r['ms']} ms"
+                                for r in healed)
+    for unit in REGEN_UNITS:
+        mine = [r for r in rows if r["unit"] == unit]
+        if not mine:
+            unread.append(f"{unit} not read for healing itself")
+        elif any(r["half"] != r["max"] // 2 or not r["after"] or r["ms"] < REGEN_READ_MS for r in mine):
+            unread.append(f"{unit} read dead, not halved or too soon")
+    if unread:
+        return None, ", ".join(unread)
+    return True, f"halved and read {REGEN_READ_MS // 1000} s later, neither healed itself: " + " ".join(
+        f"{r['unit']}={r['half']}->{r['after']}" for r in rows)
+
+
+def _quick_kills(stimuli: dict):
+    """One quick kill of each boss (PM 2026-12-21: four runs). A kill past QUICK_KILL_MS is no quick kill and reads
+    nothing; a quick kill that left an aura fails the bar whatever else is missing."""
     rows, why = _stim(stimuli, "quickkill")
     if rows is None:
-        return Gate("G9", "no data", why)
+        return None, why
     quick = [s for s in rows if s["kill_ms"] <= QUICK_KILL_MS]
     left = {b: max((s["auras_left"] for s in quick if s["boss"] == b), default=0) for b in BOSSES}
     detail = (f"{len(quick)} of {len(rows)} kills within {QUICK_KILL_MS // 1000} s, most auras left: "
               + " ".join(f"{b}={n}" for b, n in left.items()))
     if any(left.values()):
-        return Gate("G9", "fail", detail)
+        return False, detail
     if sorted(s["boss"] for s in quick) != sorted(BOSSES) or len(rows) != len(BOSSES):
         missing = [b for b in BOSSES if b not in {s["boss"] for s in quick}]
-        return Gate("G9", "no data", f"S3 needs one quick kill of each boss, {len(BOSSES)} in all"
-                                     + (f"; none of {', '.join(missing)}" if missing else "") + f"; {detail}")
-    return Gate("G9", "pass", detail)
+        return None, (f"S3 needs one quick kill of each boss, {len(BOSSES)} in all"
+                      + (f"; none of {', '.join(missing)}" if missing else "") + f"; {detail}")
+    return True, detail
 
 
 def _xp(stimuli: dict) -> Gate:
-    return g.xp(*_stim(stimuli, "xp"), "G10")
+    """A kill pays the living only, so the clear's share is read from the members alive at every paid kill, trash
+    included; the others are left out by their count (PM 2026-12-24, rule D)."""
+    rows, why = _stim(stimuli, "xp")
+    if rows is None:
+        return Gate("G10", "no data", why)
+    missed = [str(r["missed"]) for r in rows if r["missed"]]
+    left_out = f"{len(missed)} left out, paid kills missed {', '.join(missed)}"
+    if len(missed) == len(rows):
+        return Gate("G10", "no data", f"nobody alive at every paid kill; {left_out}")
+    gate = g.xp([r for r in rows if not r["missed"]], "", "G10")
+    return Gate("G10", gate.verdict, f"{gate.detail}; {left_out}") if missed else gate
 
 
 def _elevator(stimuli: dict) -> Gate:
@@ -523,7 +729,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
                         lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
         "G5": _set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), _mechanics, True),
+        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony", "enslave"), _mechanics, True),
         "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
         "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
         "C1": _set_gate("C1", a, ("mech",), _door1, True),

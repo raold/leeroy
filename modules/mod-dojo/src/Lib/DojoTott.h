@@ -291,8 +291,8 @@ public:
     // One player's XP for a kill, with the players alive in the instance at it. The core rewards a kill in one tick, so
     // the victim and the time name it; whoever is not among the living missed it, whatever it was given.
     void XpGained(uint64_t player, uint32_t amount, uint64_t victim, std::set<uint64_t> const& living, uint64_t nowMs);
-    // The party has gone: each pull still open is lost. Their fight and Neptulon lines, the xp lines, then the mech
-    // line; nothing once closed.
+    // The party has gone: each pull still open is lost. Their lines, those of the Enslaves still on, the xp lines, then
+    // the mech line; nothing once closed.
     std::vector<std::string> Close(uint64_t nowMs);
     // The same, with the bosses' states and the sample as the instance has them when its last player leaves: read once
     // more first, so a boss dead in the second before is a kill rather than a lost pull.
@@ -302,6 +302,7 @@ private:
     // A kill pull's counts, started afresh at each engage.
     struct PullCounts
     {
+        std::optional<double> bossPct;  // the boss's health when last read
         uint32_t shields = 0;
         uint32_t geyserCasts = 0;
         uint32_t geyserHits = 0;
@@ -333,7 +334,7 @@ private:
     bool Open(Boss boss) const { return open[static_cast<std::size_t>(boss)]; }
     PullCounts& Of(Boss boss) { return counts[static_cast<std::size_t>(boss)]; }
     void Engage(Boss boss, uint64_t nowMs);
-    std::vector<std::string> End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs);
+    std::vector<std::string> End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs, bool left = false);
     void Read(Sample const& sample, uint64_t nowMs);
     struct Hold
     {
@@ -348,6 +349,7 @@ private:
     bool closed = false;
     bool started = false;
     std::optional<uint64_t> lastRead;  // the last sample's time
+    std::optional<uint32_t> lastAlive;  // the members alive when last read
     BossWatch watch;
     Pulls pulls;
     Mech mech;

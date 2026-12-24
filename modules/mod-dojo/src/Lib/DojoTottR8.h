@@ -11,6 +11,7 @@
 #define MOD_DOJO_TOTT_R8_H
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -106,7 +107,8 @@ struct Aftermath
 {
     uint64_t ms;       // since Ghur'sha's release, at the end of the reading
     uint64_t enslaved; // the member that was
-    uint64_t afterMs;  // from its release to the end: AfterMs, or less if it died, was taken again or the capture ended
+    uint64_t afterMs;  // from its release to the end: the first tick at AfterMs, or less if it died, was taken again or
+                       // the capture ended
     bool alive;
     double lowPct;     // its lowest health in that time
     uint64_t lost;     // the health damage took off it, never more than it had
@@ -194,6 +196,18 @@ public:
     std::vector<Aftermath> Cut(uint64_t ms);  // the capture's end: every freed member's, short
     bool Watches(uint64_t member) const;      // freed, and its reading not over
     bool Open() const;                        // any such member
+
+private:
+    struct Watch
+    {
+        std::optional<uint64_t> freedMs;  // none while it is still held: only its hits count so far
+        bool alive = true;
+        double lowPct = 100.0;
+        uint64_t lost = 0;
+        uint64_t party = 0;
+    };
+    static Aftermath Read(uint64_t member, Watch const& watch, uint64_t ms);
+    std::map<uint64_t, Watch> watches;
 };
 
 // The damage hook counts a hit only while the capture watches, in its own instance, on one of its party under 76207.

@@ -146,7 +146,14 @@ bool GossipWaitOver(uint64_t wipedMs, uint64_t nowMs) { return nowMs >= wipedMs 
 
 std::string_view WipeFailure(bool phase2Reached) { return phase2Reached ? std::string_view() : "phase2_not_reached"; }
 
-PhaseTwo PhaseTwoAgain(bool /*ozumatAlive*/, uint64_t /*sinceStartMs*/, bool /*leftOver*/) { return PhaseTwo::Wait; }
+PhaseTwo PhaseTwoAgain(bool ozumatAlive, uint64_t sinceStartMs, bool leftOver)
+{
+    if (leftOver || (ozumatAlive && sinceStartMs < PhaseTwoMinMs))
+        return PhaseTwo::Missed;
+    if (ozumatAlive)
+        return PhaseTwo::Reached;
+    return sinceStartMs >= PhaseTwoWaitMs ? PhaseTwo::Missed : PhaseTwo::Wait;
+}
 
 bool GossipSettled(uint64_t sinceLoadMs, uint32_t ticksSinceLoad)
 {
@@ -364,7 +371,7 @@ std::string_view ElevatorFailure(uint32_t members, bool inTrigger)
 {
     if (members == 0)
         return "no_party";
-    return inTrigger ? std::string_view() : "fixture_not_teleported";
+    return inTrigger ? std::string_view() : "elevator_trigger_not_entered";
 }
 
 PartyLogout PartyLogoutState(bool anyOnline, uint64_t sinceLoginMs, uint64_t sinceLogoutMs)
