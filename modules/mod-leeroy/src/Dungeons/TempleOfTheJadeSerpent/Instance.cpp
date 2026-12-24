@@ -613,7 +613,8 @@ private:
                 // pandaria's AddAura: Draw Sha's area target has no conditions, so a cast would reach every unit near.
                 creature->AddAura(SPELL_DRAW_SHA, creature);
                 creature->CastSpell(scroll, SPELL_DRAW_SHA_2, false);
-                creature->DespawnOrUnsummon(2s);
+                // For good: their spawn rows would bring them back after 2 h, three Haunting Shas among them.
+                creature->DespawnOrUnsummon(2s, Seconds(YEAR));
             }
         }
         corruptedCreatures.clear();
