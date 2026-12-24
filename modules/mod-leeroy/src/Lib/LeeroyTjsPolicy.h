@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -181,6 +182,12 @@ enum class ScrollBack : std::uint32_t
     SpawnId = 2
 };
 std::string ScrollBackLine(ScrollBack path);
+
+// No creature of these spawns comes back for `seconds`: not one that lives and leaves now, not one already dead.
+template <typename Map, typename SpawnIds>
+void KeepAway(Map& /*map*/, SpawnIds const& /*spawnIds*/, std::time_t /*now*/, std::uint32_t /*seconds*/)
+{
+}
 
 // The fifth Haunting Sha's death corrupts Zao.
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated);

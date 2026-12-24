@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -152,6 +154,206 @@ struct CastingFoe
         aura = spell;
     }
 };
+}
+
+namespace
+{
+// A map's respawns as the core keeps them under dynamic respawn. A death in a dungeon saves the creature's own time at
+// once; its corpse saves that time again as it decays, and takes the object with it. A spawn without an object comes
+// back at the saved time. A creature loaded dead stays an object and waits for its own time.
+struct RespawnMap
+{
+    enum class State { Alive, Corpse, Dead };
+
+    struct Spawn
+    {
+        RespawnMap* map;
+        State state = State::Alive;
+        std::uint32_t delay = 7200;
+        std::time_t back = 0;
+        std::time_t decays = 0;
+
+        bool IsAlive() const { return state == State::Alive; }
+        void SetRespawnDelay(std::uint32_t seconds) { delay = seconds; }
+        void SetRespawnTime(std::uint32_t seconds) { back = map->now + seconds; }
+    };
+
+    static constexpr std::uint32_t CorpseDelay = 300;
+    std::time_t now = 1000000;
+    std::vector<std::uint32_t> spawns;
+    std::map<std::uint32_t, std::time_t> saved;
+    std::multimap<std::uint32_t, Spawn*> objects;
+    std::map<std::uint32_t, Spawn> made;
+
+    explicit RespawnMap(std::vector<std::uint32_t> ids) : spawns(std::move(ids)) { Load(); }
+    RespawnMap(RespawnMap const&) = delete;
+
+    std::multimap<std::uint32_t, Spawn*>& GetCreatureBySpawnIdStore() { return objects; }
+    void SaveCreatureRespawnTime(std::uint32_t spawnId, std::time_t& back) { saved[spawnId] = back; }
+
+    void Make(std::uint32_t spawnId)
+    {
+        Spawn spawn{ this };
+        if (auto const at = saved.find(spawnId); at != saved.end())
+        {
+            spawn.state = State::Dead;
+            spawn.back = at->second;
+        }
+        made[spawnId] = spawn;
+        objects.emplace(spawnId, &made[spawnId]);
+    }
+
+    // A server restart: the objects go, and every spawn is made again from what was saved.
+    void Load()
+    {
+        objects.clear();
+        made.clear();
+        for (std::uint32_t spawnId : spawns)
+            Make(spawnId);
+    }
+
+    void Kill(std::uint32_t spawnId)
+    {
+        Spawn& spawn = made.at(spawnId);
+        spawn.state = State::Corpse;
+        spawn.decays = now + CorpseDelay;
+        spawn.back = now + spawn.delay + CorpseDelay;
+        saved[spawnId] = spawn.back;
+    }
+
+    void Wait(std::time_t seconds)
+    {
+        now += seconds;
+        for (std::uint32_t spawnId : spawns)
+        {
+            if (auto const at = made.find(spawnId); at != made.end())
+            {
+                Spawn& spawn = at->second;
+                if (spawn.state == State::Corpse && spawn.decays <= now)
+                {
+                    saved[spawnId] = spawn.back;
+                    objects.erase(spawnId);
+                    made.erase(at);
+                }
+                else if (spawn.state == State::Dead && spawn.back <= now)
+                {
+                    spawn.state = State::Alive;
+                    saved.erase(spawnId);
+                }
+            }
+
+            if (!made.count(spawnId) && saved.at(spawnId) <= now)
+            {
+                saved.erase(spawnId);
+                Make(spawnId);
+            }
+        }
+    }
+
+    bool Stands(std::uint32_t spawnId) const { return made.count(spawnId) && made.at(spawnId).IsAlive(); }
+};
+
+constexpr std::uint32_t LibraryElite = 5402183;
+constexpr std::uint32_t HauntingSha = 5402106;
+constexpr std::uint32_t AYear = 31536000;
+constexpr std::time_t TwoHoursAndMore = 2 * 3600 + 600;
+constexpr std::time_t LongerThanAnInstance = 8 * 86400;
+
+// Neither the hours in which their spawn rows would bring them back nor a restart does.
+void CheckGone(RespawnMap& map)
+{
+    for (std::time_t wait : { std::time_t(10), std::time_t(RespawnMap::CorpseDelay), TwoHoursAndMore })
+    {
+        map.Wait(wait);
+        CHECK(!map.Stands(LibraryElite));
+        CHECK(!map.Stands(HauntingSha));
+    }
+
+    map.Load();
+    CHECK(!map.Stands(LibraryElite));
+    map.Wait(LongerThanAnInstance);
+    CHECK(!map.Stands(LibraryElite));
+    CHECK(!map.Stands(HauntingSha));
+}
+}
+
+// The story takes its creatures for good. The bots' route kills them all before the Scroll, whose death starts it, and
+// their spawn rows bring back what was killed after 2 h. Without the story they are ordinary trash.
+LEEROY_TEST(TjsPolicy_WithoutTheStoryTheyComeBackAfterTwoHours)
+{
+    RespawnMap map({ LibraryElite, HauntingSha });
+    map.Kill(LibraryElite);
+    map.Wait(RespawnMap::CorpseDelay);
+    CHECK(map.GetCreatureBySpawnIdStore().count(LibraryElite) == 0);
+    CHECK(!map.Stands(LibraryElite));
+    CHECK(map.Stands(HauntingSha));
+    map.Wait(TwoHoursAndMore);
+    CHECK(map.Stands(LibraryElite));
+}
+
+LEEROY_TEST(TjsPolicy_KilledBeforeTheStoryWithItsCorpseThere)
+{
+    RespawnMap map({ LibraryElite, HauntingSha });
+    map.Kill(LibraryElite);
+    map.Kill(HauntingSha);
+    map.Wait(60);
+    CHECK(map.GetCreatureBySpawnIdStore().count(LibraryElite) == 1);
+    KeepAway(map, map.spawns, map.now, AYear);
+    CheckGone(map);
+}
+
+LEEROY_TEST(TjsPolicy_KilledBeforeTheStoryWithItsCorpseGone)
+{
+    RespawnMap map({ LibraryElite, HauntingSha });
+    map.Kill(LibraryElite);
+    map.Kill(HauntingSha);
+    map.Wait(3600);
+    CHECK(map.GetCreatureBySpawnIdStore().empty());
+    KeepAway(map, map.spawns, map.now, AYear);
+    CheckGone(map);
+}
+
+// Alive, they leave with the story. One that dies first, by a blow or by the script that takes it away, has its year.
+LEEROY_TEST(TjsPolicy_AliveAsTheStoryStarts)
+{
+    RespawnMap map({ LibraryElite, HauntingSha });
+    KeepAway(map, map.spawns, map.now, AYear);
+    CHECK(map.Stands(LibraryElite));
+    map.Wait(1);
+    map.Kill(LibraryElite);
+    map.Kill(HauntingSha);
+    CheckGone(map);
+}
+
+// Killed, then a restart, then the story: they are loaded dead, and such an object waits for its own time, not for the
+// saved one.
+LEEROY_TEST(TjsPolicy_KilledBeforeARestartAndTheStory)
+{
+    RespawnMap map({ LibraryElite, HauntingSha });
+    map.Kill(LibraryElite);
+    map.Kill(HauntingSha);
+    map.Wait(3600);
+    map.Load();
+    CHECK(map.GetCreatureBySpawnIdStore().count(LibraryElite) == 1);
+    KeepAway(map, map.spawns, map.now, AYear);
+    CheckGone(map);
+}
+
+// Loaded again right after the story started, before anything else was saved: the year is what counts.
+LEEROY_TEST(TjsPolicy_AfterAReloadTheSavedYearCounts)
+{
+    RespawnMap map({ LibraryElite, HauntingSha });
+    map.Kill(LibraryElite);
+    map.Wait(3600);
+    std::time_t const told = map.now;
+    KeepAway(map, map.spawns, map.now, AYear);
+    map.Load();
+    for (std::uint32_t spawnId : map.spawns)
+    {
+        CHECK(map.saved.count(spawnId) == 1);
+        CHECK(map.saved[spawnId] == told + std::time_t(AYear));
+    }
+    CheckGone(map);
 }
 
 // S7 (a) stalled on this: Agony is being cast 1.5 s of every 2 s, and a first hit that landed then got no Intensity for
