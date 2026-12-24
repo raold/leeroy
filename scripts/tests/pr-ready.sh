@@ -170,6 +170,7 @@ receipt_only; REQUESTED=09:00 REQUEST_ASSOC=NONE; run "a stranger's request does
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true; run "findings with every Codex thread resolved pass" 0 "codex: finished with findings on bbbbbbb, 0 of its 1 thread(s) open"
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=false; run "findings with a Codex thread open block" 1 "Codex's findings on bbbbbbb have 1 open thread(s)"
 receipt_only; STATE=completed STATE_FINDINGS=true; run "findings without a Codex thread block" 1 "Codex reports findings on bbbbbbb but has no thread to resolve"
+receipt_only; STATE=completed; run "finished without a word on findings is not called clean" 0 "codex: finished on bbbbbbb, findings not stated"
 receipt_only; STATE=failed STATE_FINDINGS=true; run "a failed review blocks" 1 "Codex's review of bbbbbbb failed"
 receipt_only; STATE=paused; run "an unknown status blocks" 1 "Codex's state cannot be read: unknown status paused"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\": -->"'; run "a broken state blocks" 1 "Codex's state cannot be read"

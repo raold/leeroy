@@ -162,6 +162,8 @@ def codex(comments, covered, reviewed):
         return f"none, it never started on {covered[0][:7]}{latest}", None
     if st["status"] == "failed":
         return f"failed on {at}", f"Codex's review of {at} failed"
+    if st.get("has_unresolved_findings") is None:
+        return f"finished on {at}, findings not stated", None
     if not st.get("has_unresolved_findings"):
         return f"finished with findings on {at}, resolved" if st.get("has_any_findings") else f"finished clean on {at}", None
     # The state is not updated when a thread is resolved, so the threads decide.
