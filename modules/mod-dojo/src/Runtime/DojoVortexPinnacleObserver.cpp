@@ -451,8 +451,6 @@ public:
         Run* run = RunOf(creature->FindMap());
         if (!run)
             return;
-        if (TrashOf(creature))
-            run->TrashDied(creature->GetSpawnId(), Now());
         WriteIf(run->Died(death));
     }
 

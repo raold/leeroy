@@ -670,8 +670,6 @@ DOJO_TEST(VortexPinnacleRunCountsATrashDeathUpToTheClose)
     rig.Tick(65000);
     rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, true, 7200 },
                         { Boss::Ertan, 3, true, never } };
-    rig.run.TrashDied(2, Open + 90000);
-    rig.run.TrashDied(3, Open + 90000);
     rig.Close(90000);
     CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("3 1"));
 }

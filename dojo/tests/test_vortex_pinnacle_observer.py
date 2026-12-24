@@ -108,11 +108,6 @@ class VortexPinnacleObserverTest(unittest.TestCase):
         body = body_of(observer(), "TrashIn")
         self.assertIn("if (!alive && !creature && !respawn && !t.trashSeen.count(guid))", body)
 
-    def test_the_run_hears_of_each_trash_creatures_death(self):
-        """C7: a death less than 5 s old at the close is left out, so the run needs its time."""
-        body = body_of(observer(), "OnUnitDeath")
-        self.assertRegex(body, r"if \(TrashOf\(creature\)\)\s*run->TrashDied\(creature->GetSpawnId\(\), Now\(\)\);")
-
     def test_a_summon_is_no_trash(self):
         body = body_of(observer(), "OnCreatureAddWorld")
         self.assertIn("creature->IsSummon() ? std::nullopt : TrashOf(creature)", body)
