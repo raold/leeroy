@@ -85,7 +85,7 @@ std::string Format(nlohmann::json const& c)
 DOJO_TEST(BrcLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadCases();
-    CHECK_EQ(cases.size(), std::size_t(15));
+    CHECK_EQ(cases.size(), std::size_t(18));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(Format(c), c.at("line").get<std::string>());
 }
