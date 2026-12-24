@@ -2,11 +2,13 @@
 between the two marks the native writes, and carry, one word of the prep's facts handed to the restart. A dungeon that
 sets neither is run and judged exactly as before."""
 
+import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, brc_stim, stim
+from leeroy_dojo.realm import brc, brc_stim, sets, stim
 from test_brc_stim import INSTANCE, LINES, FakeNative, RunHarness
 
 TAGS = ("dojo_brc_stim", "dojo_brc_step", "brc_encounter")
@@ -80,8 +82,15 @@ class OptionsTest(RunHarness):
         def swapped(lines, i):
             lines[i["start"]], lines[i["end"]] = lines[i["end"]], lines[i["start"]]
             return lines
+
+        def another(lines, i):
+            return lines[:i["end"]] + [mark("brc-puppy-0", "start")] + lines[i["end"]:]
+
+        def cut(lines, i):
+            return lines[:i["end"]] + ["dojo_stim_mark token=brc-wi"] + lines[i["end"]:]
         for label, change in dict(no_start=without("start"), no_end=without("end"), two_starts=twice("start"),
-                                  two_ends=twice("end"), swapped=swapped).items():
+                                  two_ends=twice("end"), swapped=swapped, another_inside=another,
+                                  cut_inside=cut).items():
             with self.subTest(label):
                 self.native, self.logged, self.judged = FakeNative(), 0, []
 
@@ -97,10 +106,56 @@ class OptionsTest(RunHarness):
                 self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G9"], "pass")  # the others stand
 
     def test_a_line_the_native_reported_and_the_log_lacks_voids_the_stimulus(self):
-        self.edit = lambda session, lines: [line for line in lines if line != OWN]
+        run_together = f"brc_encounter boss=wipe guid=7{OWN}"
+        for label, change in dict(gone=lambda line: [], run_together=lambda line: [run_together]).items():
+            with self.subTest(label):
+                self.native, self.logged, self.judged = FakeNative(), 0, []
+                self.edit = lambda session, lines: [new for line in lines for new in (
+                    change(line) if line == OWN else [line])]
+                report = self.run_with(log_tags=TAGS)
+                self.assertIn("lacks", self.case(report, "wipe")["void"])
+                self.assertNotIn("wipe", self.judged[0])
+
+    def test_a_void_by_the_log_aborts_the_report_and_prints_the_stimuluss_own_lines(self):
+        """A person decides on a failing line in it, so no reader of reports may take this one for a finished run."""
+        failing = "dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=0"
+        self.native = FakeNative(fail={"wipe": "obsidius_not_back"}, fail_lines={"wipe": [failing]},
+                                 lines=LINES | {"wipe": [failing]})
+        self.edit = lambda session, lines: [line for line in lines if "token=brc-puppy-" not in line and
+                                            not ("token=brc-wipe-" in line and line.endswith("at=end"))]
         report = self.run_with(log_tags=TAGS)
-        self.assertIn("lacks", self.case(report, "wipe")["void"])
-        self.assertNotIn("wipe", self.judged[0])
+        self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G8"], "no data")
+        self.assertTrue(set(sets.STIM_ABORTS) & set(report))
+        for said in ("wipe", "puppy", failing, LINES["puppy"][0], "its marks in Server.log read start, not start, end"):
+            self.assertIn(said, report["logs_error"])
+        self.assertNotIn("restart", report["logs_error"])
+
+    def test_a_void_by_the_log_leaves_the_lost_logs_own_error_standing(self):
+        self.edit = lambda session, lines: self.fail("no log") if session == "after-restart" else lines
+        report = self.run_with(log_tags=TAGS)
+        self.assertIn("AssertionError: no log", report["logs_error"])
+        self.assertIn("restart", report["logs_error"])
+
+    def test_a_stimulus_whose_log_was_never_read_is_unread_not_without_lines(self):
+        """A run killed on the way leaves its stimuli so far (progress.json), and nobody has read a log by then."""
+        for tags, expected in ((TAGS, {}), ((), {"wipe": [OWN]})):
+            with self.subTest(tags=tags):
+                self.native, self.logged, left = FakeNative(), 0, []
+                real = stim.run_stimulus
+
+                def killed(client, name, arg, out, cases, *args, **more):
+                    case = real(client, name, arg, out, cases, *args, **more)
+                    left.append(json.dumps(cases))
+                    return case
+                with patch.object(stim, "run_stimulus", side_effect=killed):
+                    self.run_with(log_tags=tags)
+                self.assertEqual(stim.stimuli_of(json.loads(left[0])), expected)
+
+    def test_logs_that_cannot_be_read_leave_every_stimulus_unread(self):
+        with patch.object(stim, "read_logs", side_effect=PermissionError("locked")):
+            report = self.run_with(log_tags=TAGS)
+        self.assertIn("locked", report["verdict_error"])
+        self.assertEqual(stim.stimuli_of(report["stimuli"]), {})
 
     def test_a_stimulus_is_read_from_its_own_boots_log_only(self):
         kept = {}
@@ -142,13 +197,22 @@ class OptionsTest(RunHarness):
         self.assertNotIn("carry", self.case(report, "wipe"))
 
     def test_a_prep_without_a_sound_word_is_never_restarted_into(self):
-        for word in (None, "", "1,,2", "1,2 3", "1,2;quit", 12):
+        for word in (None, "", "1,,2", "1,2 3", "1,2;quit", 12, "1,\u0662", "1," * 300 + "1"):
             with self.subTest(word=word):
                 facts = {"instance": INSTANCE} | ({} if word is None else {"carry": word})
                 self.native = FakeNative(facts={"restart-prep": facts})
                 report = self.run_with(carry=True)
                 self.assertIn("carry", report["error"])
                 self.assertEqual(self.restarted(), [])
+
+    def test_only_a_boot_that_starts_in_the_preps_instance_asks_for_it(self):
+        boots = ((("wipe", None), ("puppy", None)), (("puppy", None),))
+        for carry in (False, True):
+            with self.subTest(carry=carry):
+                self.native = FakeNative()
+                report = self.run_with(carry=carry, sessions=boots)
+                self.assertNotIn("error", report)
+                self.assertEqual(self.starts(), [["wipe"], ["puppy"], ["puppy"]])
 
 
 if __name__ == "__main__":
