@@ -263,6 +263,16 @@ LEEROY_TEST(VortexPinnacleSource_BlastRangeUsesTheAurasMeasure)
     CHECK(!Has(altairus, "IsInDist2d"));
 }
 
+// Trash that dies after its boss stays dead however it leaves: the core saves its respawn from its delay right after
+// OnUnitDeath. A despawn 3 s later never came for a Skyfall Star and its Skyfall, which leave at once (Trash.cpp).
+LEEROY_TEST(VortexPinnacleSource_LateTrashDeathSetsItsRespawnDelay)
+{
+    std::string const death = Block(ReadVortexPinnacle("Instance.cpp"), "void OnUnitDeath(Unit* unit) override");
+    CHECK(Has(death, "TrashBossOf(creature)"));
+    CHECK(Has(death, "creature->SetRespawnDelay(YEAR);"));
+    CHECK(!Has(death, "DespawnOrUnsummon"));
+}
+
 // r1 I2: whoever comes in on an island whose leg is not live goes to the arrival, from each of the six teleports into
 // 657 and in every state.
 LEEROY_TEST(VortexPinnaclePolicy_EntryOnALegNotLiveGoesToTheArrival)
