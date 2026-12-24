@@ -349,9 +349,7 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& now, W
             mask |= 1u << i;
     for (TrashSpawn const& spawn : world.trash)
     {
-        auto const died = trashDiedMs.find(spawn.guid);
-        bool const fresh = died != trashDiedMs.end() && ms < died->second + LateDeathMs;
-        if (!Dead(spawn.group) || !spawn.dead || fresh)
+        if (!Dead(spawn.group) || !spawn.dead)
             continue;
         ++deadEnd;
         dueEnd += Due(spawn) ? 1 : 0;
