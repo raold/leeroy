@@ -470,26 +470,24 @@ LEEROY_TEST(GrimBatolPolicy_EggsStayDownAfterDone)
 LEEROY_TEST(GrimBatolPolicy_SaveDataRoundTrips)
 {
     using S = EncounterState;
+    // Saves as the core writes them (InstanceScript::GetSaveData): "G B ", then each boss's state and a space.
     BossStates const cleared = { S::Done, S::Done, S::Done, S::Done };
-    CHECK_EQ(SaveString(cleared), std::string("G B 3 3 3 3 "));
-    CHECK(LoadBossStates(SaveString(cleared)) == cleared);
+    CHECK(LoadBossStates("G B 3 3 3 3 ") == cleared);
 
-    BossStates const insideDrahga = { S::Done, S::Done, S::InProgress, S::NotStarted };
-    CHECK_EQ(SaveString(insideDrahga), std::string("G B 3 3 1 0 "));
+    // A restart inside Drahga's phase Two (him IN_PROGRESS) brings him back NOT_STARTED.
     BossStates const restarted = { S::Done, S::Done, S::NotStarted, S::NotStarted };
-    std::optional<BossStates> const loaded = LoadBossStates(SaveString(insideDrahga));
+    std::optional<BossStates> const loaded = LoadBossStates("G B 3 3 1 0 ");
     CHECK(loaded == restarted);
     CHECK(loaded.has_value() && (*loaded)[DrahgaAt] == S::NotStarted);
 
-    BossStates const odd = { S::Fail, S::Special, S::Done, S::NotStarted };
+    // FAIL (2) and SPECIAL (4) load as NOT_STARTED; only DONE survives.
     BossStates const oddRead = { S::NotStarted, S::NotStarted, S::Done, S::NotStarted };
-    CHECK(LoadBossStates(SaveString(odd)) == oddRead);
+    CHECK(LoadBossStates("G B 2 4 3 0 ") == oddRead);
 
     CHECK(!LoadBossStates("S C 3 3 3 3 "));
     CHECK(!LoadBossStates(""));
 }
 
-// A Faceless Corruptor is summoned only while Erudax is engaged.
 LEEROY_TEST(GrimBatolPolicy_ShortSaveIsRefused)
 {
     // PM ruling 2026-12-24, as VP's: a save with fewer than four boss states, or a state that is no number, is refused
@@ -504,9 +502,10 @@ LEEROY_TEST(GrimBatolPolicy_ShortSaveIsRefused)
     CHECK(LoadBossStates("G B 3 3 3 3 ").has_value());
     CHECK(LoadBossStates("G B 3 3 3 3").has_value());
     CHECK(LoadBossStates("G B 3 3 3 3 7 ").has_value());
-    CHECK(LoadBossStates(SaveString(BossStates{})).has_value());
+    CHECK(LoadBossStates("G B 0 0 0 0 ") == BossStates{});
 }
 
+// A Faceless Corruptor is summoned only while Erudax is engaged.
 LEEROY_TEST(GrimBatolPolicy_CorruptorOnlyWhileErudaxEngaged)
 {
     CHECK(SummonCorruptor(EncounterState::InProgress));

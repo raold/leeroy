@@ -230,11 +230,10 @@ inline constexpr std::size_t DrahgaAt = 2;
 inline constexpr std::size_t ErudaxAt = 3;
 using BossStates = std::array<EncounterState, BossCount>;
 
-// The save as the core writes it (InstanceScript::GetSaveData): each header letter, then each boss's state, each
-// followed by a space. The header and the four bosses are all the instance declares; the drake state is not saved
-// (decision 2).
+// The instance's save header. The core writes the save (InstanceScript::GetSaveData): each header letter, then each
+// boss's state, each followed by a space. The header and the four bosses are all the instance declares; the drake state
+// is not saved (decision 2).
 inline constexpr char const* SaveHeader = "GB";
-std::string SaveString(BossStates const& states);
 // The save read back as the core reads it (InstanceScript::Load): a header that differs, fewer than four states or a
 // state that is no number loads nothing (PM ruling 2026-12-24), so a corrupt row is refused, never half reset; a boss
 // caught in progress, failing or special loads as not started, so a restart inside Drahga's phase Two brings him back

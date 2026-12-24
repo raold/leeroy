@@ -247,24 +247,6 @@ std::vector<std::uint32_t> EggQueue::Due()
     return due;
 }
 
-std::string SaveString(BossStates const& states)
-{
-    std::string saved;
-    for (char const* header = SaveHeader; *header != '\0'; ++header)
-    {
-        saved += *header;
-        saved += ' ';
-    }
-
-    for (EncounterState state : states)
-    {
-        saved += std::to_string(static_cast<unsigned>(state));
-        saved += ' ';
-    }
-
-    return saved;
-}
-
 std::optional<BossStates> LoadBossStates(std::string_view saved)
 {
     std::istringstream in{ std::string(saved) };
