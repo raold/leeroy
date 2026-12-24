@@ -24,9 +24,18 @@ uv pip install --python .venv/Scripts/python.exe -e ".[test]"
 .venv/Scripts/python -m pytest -q          # no model, GPU, Ollama or network but loopback
 ```
 
-Everything but `train`, `finish` and `serve` needs the standard library only. The `train` extra brings torch,
-which comes from its own index: add `--extra-index-url https://download.pytorch.org/whl/cu128`. The `serve`
-extra (onnxruntime, tokenizers, numpy) is what the mind's subprocess needs, and part of `train`.
+Everything but `train`, `finish` and `serve` needs the standard library only. For those, and so for a GPU run and for the
+picker the mind asks, install the extras too. torch comes from an index of its own; the one from PyPI has no CUDA on
+Windows:
+
+```bash
+uv pip install --python .venv/Scripts/python.exe -e ".[train,serve]" \
+  --extra-index-url https://download.pytorch.org/whl/cu128
+```
+
+`turing picker prepare` asks this Python for its versions and refuses, with their names, when a package of the
+`train` extra is missing or not the pinned one. The `serve` extra (onnxruntime, tokenizers, numpy) is what the mind's
+subprocess needs, and part of `train`.
 
 With the `train` extra, `CUDA_VISIBLE_DEVICES="" .venv/Scripts/python -m pytest -q -m model` trains, exports and
 serves a tiny random model on the CPU, in about a minute.

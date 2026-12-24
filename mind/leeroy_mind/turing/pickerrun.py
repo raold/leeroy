@@ -13,8 +13,11 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import time
+import tomllib
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +34,8 @@ from .pickerpanel import Reader, Said
 
 TRAIN_ROOT = Path("F:/leeroy-train")    # where picker/ keeps its corpora, replies and base model
 REPLIES_MIN = 0.95      # of the contexts: a reply that failed is not worth another half hour
+TORCH_BUILD = "cu128"   # the index picker/README.md names; torch from PyPI has no CUDA on Windows
+ANSWER_S = 300.0        # what a question to picker/'s Python may take
 CHECKS = ("B1 three drafts cost at most 1 s more", *(f"P0 {name}" for name in (
     *pickergate.BLOCKING, "flags_auc", "baseline_margin")))
 
@@ -71,6 +76,58 @@ def load_judged(path: Path) -> Judged:
                        for r in rows if r["source"] == "j1"],
                       [(r["id"], "human" in r, side(r["human"] if "human" in r else r["bot"]))
                        for r in rows if r["source"] == "j2"])
+
+
+# -- picker/'s own Python --------------------------------------------------------------------------------
+
+_INSTALLED = """import json, sys
+from importlib import metadata
+def version(name):
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+print(json.dumps({name: version(name) for name in sys.argv[1:]}))"""
+
+
+def _ask(python: Path, *args, cwd: Path | None = None) -> str:
+    """What `python` prints for `args`, whatever it ends with."""
+    try:
+        return subprocess.run([str(python), *map(str, args)], stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=ANSWER_S, cwd=cwd).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("the Python of picker/'s venv does not run: see its README") from None
+
+
+def _versions(python: Path, names: Sequence[str]) -> dict[str, str | None]:
+    """What is installed there, None for a package that is not. Nothing is imported."""
+    said = _ask(python, "-I", "-c", _INSTALLED, *names)
+    with pickergate.reading("the answer of picker/'s Python"):
+        got = json.loads(said)
+        return {name: got[name] for name in names}
+
+
+def _pins(picker: Path) -> dict[str, str]:
+    """The packages a run needs, with their versions: picker/'s `train` extra."""
+    with pickergate.reading("picker/pyproject.toml"):
+        extra = tomllib.loads((picker / "pyproject.toml").read_text(encoding="utf-8"))
+        return dict(pin.split("==") for pin in extra["project"]["optional-dependencies"]["train"])
+
+
+def _can_train(python: Path, picker: Path) -> None:
+    """Refused, with their names, when packages are missing or not the pinned ones: the run would find out
+    after the bench and the replies."""
+    pins, wrong = _pins(picker), []
+    for name, got in _versions(python, list(pins)).items():
+        version, _, build = (got or "").partition("+")
+        if got is None:
+            wrong.append(f"{name} is missing")
+        elif version != pins[name]:
+            wrong.append(f"{name} is {got}, not {pins[name]}")
+        elif name == "torch" and build != TORCH_BUILD:
+            wrong.append(f"torch is {got}, not its {TORCH_BUILD} build")
+    if wrong:
+        raise Refused(f"picker/'s venv cannot train: {', '.join(wrong)}. Its README has the command")
 
 
 # -- the plan --------------------------------------------------------------------------------------------
@@ -128,6 +185,7 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
     picker = pickclient.python(repo)
     if not picker.is_file():
         raise Refused("picker/ has no venv yet: see its README")
+    _can_train(picker, repo / "picker")
     with pickergate.reading("the dataset's preset.json"):
         preset = json.loads((data.path / "preset.json").read_text(encoding="utf-8"))
         if preset["model"] != live:
