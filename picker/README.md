@@ -137,8 +137,11 @@ answer: the higher, the more human. The loss is Bradley-Terry's on each pair, ti
 `[channel] line | line` and the reply, 192 tokens in all. The newest line is the one that is answered, so of a longer
 pair the older lines go first, each of them whole and the oldest before the others. A newest line that is too long alone
 is cut at its front, so its end always stays, and a reply only when it would leave less than 16 tokens of that line. The
-channel tag stays, and no mask is cut in two. `serve` shortens in the same way (`score.fit`), and the
-`loaded` event's `cut_share` says how many of the sides it trains on were shortened.
+channel tag stays, and no mask is cut in two. **Replies that are compared are read after the same lines**: those the
+longest of them leaves room for, or a few tokens more would cost a draft a whole line. That holds for the two sides of
+a pair with one context and for the drafts of a request (`score.fit` is one for `train`, `finish` and `serve`); a pair of
+lines from two conversations has two contexts. The `loaded` event's `cut_share` says how many of the sides it trains
+on were shortened.
 
 - **It does not start when the gate could not pass or the replies are odd**: with fewer than 200 held-out public pairs, or
   more than a third of the model's replies left out. The code has the numbers (`few_holdout_pairs_120_of_200`,
@@ -171,7 +174,7 @@ threads.
 ## Serving
 
 The mind starts `serve` and asks it over its pipes, one JSON object a line (`serve.py`). It runs on the CPU only and
-sees no GPU. Each draft is scored on its own: an 8-bit model takes the range of its numbers from the whole batch, so
+sees no GPU. The drafts are read after the same lines, but each is scored on its own: an 8-bit model takes the range of its numbers from the whole batch, so
 in one batch a draft's score would depend on the others. Its answers and its log hold numbers, never a text.
 
 The tokenizer is one for both: `train` turns the base model's `spm.model` into the `tokenizer.json` it then trains

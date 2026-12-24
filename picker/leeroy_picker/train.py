@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .files import Failed, Refused, check_out, read_jsonl, sha256
-from .score import TOKENIZER, VERSION, Encoder, Line, digest
+from .score import TOKENIZER, VERSION, Encoder, Line, compared, digest
 
 WARM_UP = 0.1           # the part of the steps in which the rate rises
 WEIGHT_DECAY = 0.01
@@ -167,13 +167,16 @@ def _by_split(held: Sequence[dict], scores: Sequence[float]) -> dict:
 
 def _encode(encoder: Encoder, rows: Sequence[dict]) -> tuple[list[array], int]:
     """The ids of the human sides, then of the others, and how many of them had to be shortened."""
-    lines, out = [(s["context"], s["channel"], s["text"]) for side in ("human", "bot") for s in (r[side] for r in rows)], []
-    cut = 0
-    for at in range(0, len(lines), 2000):
-        ids, shortened = encoder.encode(lines[at:at + 2000])
-        out += (array("i", i) for i in ids)
+    asked = [(i, one, sides) for i, r in enumerate(rows) for one, sides in compared(r)]
+    out, cut = {"human": [None] * len(rows), "bot": [None] * len(rows)}, 0
+    for at in range(0, len(asked), 2000):
+        some = asked[at:at + 2000]
+        every, shortened = encoder.encode([one for _, one, _ in some])
+        for (i, _, sides), got in zip(some, every, strict=True):
+            for side, ids in zip(sides, got, strict=True):
+                out[side][i] = array("i", ids)
         cut += shortened
-    return out, cut
+    return out["human"] + out["bot"], cut
 
 
 def train(cfg: Config, *, base: Path, train: Path, holdouts: Path, out: Path, emit: Callable[[dict], object],

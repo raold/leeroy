@@ -1,6 +1,6 @@
 """The picker at work, on the CPU: a score for each draft of a reply, higher for more human.
 
-`Encoder` turns (context, channel, reply) into the model's ids, for the trainer and for the server alike.
+`Encoder` turns a context and the replies to it into the model's ids, for the trainer and for the server alike.
 It reads the tokenizer.json the trainer wrote, so serving needs `tokenizers` only. `Scorer` runs the
 exported model, and `score_file` writes what gate P0 reads (the mind's turing/pickergate.py)."""
 import hashlib
@@ -26,6 +26,7 @@ WARM_UP = (("anyone around tonight",), "guild", "yeah just got on")     # invent
 _SPECIAL = 3        # [CLS] ... [SEP] ... [SEP]
 
 Line = tuple[Sequence[str], str, str]   # context, channel tag, reply
+Asked = tuple[Sequence[str], str, Sequence[str]]    # context, channel tag, the replies that are compared
 Spans = Callable[[str], Sequence[tuple[int, int]]]      # where each token of a text begins and ends in it
 
 
@@ -58,26 +59,39 @@ def _shorter(text: str, spans: Spans, over: Callable[[str], int], *, front: bool
     return ""
 
 
-def fit(context: Sequence[str], channel: str, reply: str, spans: Spans, max_len: int = MAX_LEN) -> tuple[str, str]:
-    """(first_text, reply) in `max_len` tokens. The newest line is the one that is answered, so whole lines
-    go first, the oldest before the others; a newest line that is too long alone is cut at its front. Only a
-    reply that would leave less than CONTEXT_MIN tokens of that line is cut, at its end."""
+def fit(context: Sequence[str], channel: str, replies: Sequence[str], spans: Spans,
+        max_len: int = MAX_LEN) -> tuple[str, list[str]]:
+    """(first_text, replies), each reply with that text in `max_len` tokens. The text is one for all, so that
+    replies are compared on the same lines: the longest says how much of it there is room for. The newest line
+    is the one that is answered, so whole lines go first, the oldest before the others; a newest line that is too
+    long alone is cut at its front. Only a reply that would leave less than CONTEXT_MIN tokens of that line is
+    cut, at its end."""
     def count(text: str) -> int:
         return len(spans(text))
     lines, room = list(context), max_len - _SPECIAL
     least = min(count(first_text(lines[-1:], channel)), count(first_text((), channel)) + CONTEXT_MIN)
-    reply = _shorter(reply, spans, lambda text: count(text) + least - room, front=False)
-    room -= count(reply)
+    replies = [_shorter(r, spans, lambda text: count(text) + least - room, front=False) for r in replies]
+    room -= max(map(count, replies), default=0)
     while len(lines) > 1 and count(first_text(lines, channel)) > room:
         del lines[0]
     if len(lines) == 1:
         lines = [_shorter(lines[0], spans, lambda text: count(first_text([text], channel)) - room, front=True)]
-    return first_text(lines, channel), reply
+    return first_text(lines, channel), replies
+
+
+def compared(row: dict) -> list[tuple[Asked, list[str]]]:
+    """What is asked for a pair, each time with the sides its replies are: once for both when they answer the
+    same lines, as drafts do."""
+    sides = [side for side in ("human", "bot") if side in row]
+    at = [(row[side]["context"], row[side]["channel"]) for side in sides]
+    if len(sides) == 2 and at[0] == at[1]:
+        return [((*at[0], [row[side]["text"] for side in sides]), sides)]
+    return [((*where, [row[side]["text"]]), [side]) for where, side in zip(at, sides)]
 
 
 class Encoder:
     """The ids of (first_text, reply), as a tokenizer of transformers gives them for a pair, after `fit` when
-    they are too many."""
+    those of one of the replies are too many."""
 
     def __init__(self, path: Path, max_len: int = MAX_LEN):
         from tokenizers import Tokenizer
@@ -87,20 +101,25 @@ class Encoder:
     def _spans(self, text: str) -> list[tuple[int, int]]:
         return self._tokenizer.encode(text, add_special_tokens=False).offsets
 
-    def fit(self, context: Sequence[str], channel: str, reply: str) -> tuple[str, str]:
-        return fit(context, channel, reply, self._spans, self._max_len)
+    def fit(self, context: Sequence[str], channel: str, replies: Sequence[str]) -> tuple[str, list[str]]:
+        return fit(context, channel, replies, self._spans, self._max_len)
 
-    def encode(self, lines: Sequence[Line]) -> tuple[list[list[int]], int]:
-        """The ids of each line, and how many lines had to be shortened."""
-        pairs = [(first_text(context, channel), reply) for context, channel, reply in lines]
-        ids = [e.ids for e in self._tokenizer.encode_batch(pairs)]
-        long = [i for i, got in enumerate(ids) if len(got) > self._max_len]
-        for i in long:
-            ids[i] = self._tokenizer.encode(*self.fit(*lines[i])).ids
-        return ids, len(long)
+    def encode(self, asked: Sequence[Asked]) -> tuple[list[list[list[int]]], int]:
+        """The ids of every reply of each, and how many replies are read with less than was given."""
+        whole = [[(first_text(context, channel), r) for r in replies] for context, channel, replies in asked]
+        ids, out, cut = iter(self._tokenizer.encode_batch(list(itertools.chain(*whole)))), [], 0
+        for one, pairs in zip(asked, whole):
+            got = [e.ids for e in itertools.islice(ids, len(pairs))]
+            if any(len(i) > self._max_len for i in got):
+                first, replies = self.fit(*one)
+                cut += sum((first, r) != pair for r, pair in zip(replies, pairs))
+                got = [e.ids for e in self._tokenizer.encode_batch([(first, r) for r in replies])]
+            out.append(got)
+        return out, cut
 
     def __call__(self, lines: Sequence[Line]) -> list[list[int]]:
-        return self.encode(lines)[0]
+        """The ids of each line, read on its own."""
+        return [ids for [ids] in self.encode([(context, channel, [reply]) for context, channel, reply in lines])[0]]
 
 
 class Scorer:
@@ -120,14 +139,14 @@ class Scorer:
         # a waiting thread would else keep its core busy between two requests, beside the game
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self._session = onnxruntime.InferenceSession(str(self.folder / MODEL), options, providers=["CPUExecutionProvider"])
-        self._encode, self._np = Encoder(self.folder / TOKENIZER, about["max_len"]), numpy
+        self._encoder, self._np = Encoder(self.folder / TOKENIZER, about["max_len"]), numpy
         self.version, self.sha256 = about["version"], digest(self.folder)
 
     def score(self, context: Sequence[str], channel: str, drafts: Sequence[str]) -> list[float]:
-        """Each draft on its own: the int8 model takes the range of its numbers from the whole batch, so one
-        draft's score would depend on the others and on the padding."""
-        out = []
-        for ids in self._encode([(context, channel, d) for d in drafts]):
+        """Read after the same lines, but each in a batch of its own: the int8 model takes the range of its
+        numbers from the whole batch, so one draft's score would depend on the others and on the padding."""
+        [every], out = self._encoder.encode([(context, channel, drafts)])[0], []
+        for ids in every:
             row = self._np.array([ids], dtype=self._np.int64)
             [got] = self._session.run(None, {"input_ids": row, "attention_mask": self._np.ones_like(row)})
             out.append(float(got[0]))
@@ -184,17 +203,13 @@ def score_file(model: Path, rows: Path, out: Path, *, threads: int = 2, judged: 
         if {k: v for k, v in was.items() if k != "latency"} != head or [r["id"] for r in scored] != [r["id"] for r in lines]:
             raise Refused("output_exists", Path(out).name)
         return Path(out)
-    sides = [(i, side) for i, r in enumerate(lines) for side in ("human", "bot") if side in r]
-
-    def one(at: tuple[int, str]) -> float:
-        line = lines[at[0]][at[1]]
-        return scorer.score(line["context"], line["channel"], [line["text"]])[0]
+    asked = [(i, one, sides) for i, r in enumerate(lines) for one, sides in compared(r)]
     scored = [{"id": r["id"], "source": r["source"], **{k: r[k] for k in ("split", "kind") if k in r}} for r in lines]
     with ThreadPoolExecutor(WORKERS) as pool:
-        for n, ((i, side), got) in enumerate(zip(sides, pool.map(one, sides)), 1):
-            scored[i]["s_human" if side == "human" else "s_bot"] = got
-            if n % 500 == 0 or n == len(sides):
-                emit({"type": "step", "step": n, "of": len(sides)})
+        for n, ((i, _, sides), got) in enumerate(zip(asked, pool.map(lambda a: scorer.score(*a[1]), asked)), 1):
+            scored[i].update({f"s_{side}": s for side, s in zip(sides, got, strict=True)})
+            if n % 500 == 0 or n == len(asked):
+                emit({"type": "step", "step": n, "of": len(asked)})
     took = latency(scorer.score, [r["bot"] for r in held if _source(r) == "local"] or [r["bot"] for r in held])
     if took:
         head["latency"] = took
