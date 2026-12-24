@@ -71,6 +71,31 @@ FloorBand TjsBandOf(nlohmann::json const& value)
          : name == "unknown" ? FloorBand::Unknown : FloorBand::Dry;
 }
 
+// A reading that may be missing: null in the fixture, na on the line.
+template <typename T>
+std::optional<T> TjsOptional(nlohmann::json const& value)
+{
+    return value.is_null() ? std::nullopt : std::optional<T>(value.get<T>());
+}
+
+PullEnd TjsPullEndOf(nlohmann::json const& value)
+{
+    std::string const name = value.get<std::string>();
+    return name == "kill" ? PullEnd::Kill : name == "wipe" ? PullEnd::Wipe : name == "reset" ? PullEnd::Reset
+         : name == "lost" ? PullEnd::Lost : PullEnd::Unknown;
+}
+
+// The core's EvadeReason (CreatureAI.h) by the line's names; "other" for any past them.
+std::optional<uint8_t> TjsEvadeOf(nlohmann::json const& value)
+{
+    std::string const name = value.get<std::string>();
+    std::vector<std::string> const names = { "no_hostiles", "boundary", "sequence", "no_path", "other" };
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (name == names[i])
+            return static_cast<uint8_t>(i);
+    return std::nullopt;
+}
+
 std::string TjsFormat(nlohmann::json const& c)
 {
     std::string const kind = c.at("kind").get<std::string>();
@@ -81,6 +106,11 @@ std::string TjsFormat(nlohmann::json const& c)
         return FormatFight({ TjsBossOf(f.at("boss")), f.at("pull").get<uint32_t>(), f.at("result") == "kill",
                              f.at("ms").get<uint64_t>(), f.at("tank_loss_pct_s").get<double>() },
                            TjsVariantOf(f.at("variant")));
+    if (kind == "end")
+        return FormatEnd({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), TjsBossOf(f.at("boss")),
+                           TjsPullEndOf(f.at("result")), f.at("ms").get<uint64_t>(),
+                           TjsOptional<double>(f.at("boss_pct")), TjsOptional<uint32_t>(f.at("alive")),
+                           TjsOptional<double>(f.at("home_yd")), TjsEvadeOf(f.at("evade")) });
     if (kind == "hit")
         return FormatHit({ f.at("spell").get<uint32_t>(), f.at("victim").get<uint32_t>(), TjsRoleOf(f.at("role")),
                            f.at("src").get<uint32_t>(), f.at("ms").get<uint32_t>(), TjsBandOf(f.at("floor_band")),
@@ -138,7 +168,14 @@ std::string TjsFormat(nlohmann::json const& c)
     }
     if (kind == "s7" && f.at("s7_part") == "a")
         return FormatS7aStim(f.at("stack10_ms").get<uint32_t>(), f.at("ultimate_ms").get<uint32_t>(),
-                             f.at("intensity_after").get<uint32_t>(), f.at("ultimate_casts").get<uint32_t>());
+                             f.at("intensity_after").get<uint32_t>(), f.at("ultimate_casts").get<uint32_t>(),
+                             f.at("ultimate_aura") == 1,
+                             f.at("intensity_on").is_null() ? std::nullopt
+                                                            : std::optional<bool>(f.at("intensity_on") == 1),
+                             f.at("blows_landed").get<uint32_t>(),
+                             f.at("since_blow_ms").is_null()
+                                 ? std::nullopt
+                                 : std::optional<uint32_t>(f.at("since_blow_ms").get<uint32_t>()));
     if (kind == "s7")
         return FormatS7bStim(f.at("release_heals").get<uint32_t>(), f.at("figment_dead_ms").get<uint32_t>());
     if (kind == "restart")
@@ -159,7 +196,7 @@ std::string TjsFormat(nlohmann::json const& c)
 DOJO_TEST(TjsLinesMatchTheGoldenFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTjsCases();
-    CHECK(cases.size() >= 22u);
+    CHECK(cases.size() >= 28u);
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TjsFormat(c), c.at("line").get<std::string>());
 }
@@ -183,6 +220,32 @@ DOJO_TEST(TjsStimEntranceDistancesKeepTwoDecimals)
     CHECK_EQ(FormatEntranceStim(true, 0.4f, 4, 0, 12.3456f, false),
              std::string("dojo_tjs_stim name=entrance arrived=1 arrival_dist=0.40 bots=4 bots_ms_max=0 exit_dist=12.35 "
                          "refused79=0"));
+}
+
+DOJO_TEST(TjsEndLineNamesAnEvadeReasonPastTheCoresAsOther)
+{
+    EndLine line;
+    line.instance = 7;
+    line.pull = 2;
+    line.boss = Boss::Sha;
+    line.result = PullEnd::Reset;
+    line.ms = 21500;
+    line.evade = static_cast<uint8_t>(9);
+    CHECK_EQ(FormatEnd(line), std::string("dojo_tjs_end instance=7 pull=2 boss=sha result=reset ms=21500 boss_pct=na "
+                                          "alive=na home_yd=na evade=other"));
+}
+
+DOJO_TEST(TjsMechCountsEachDoorsSamplesBesideItsWrongOnes)
+{
+    // The gate audit: a door the run never read in its boss's fight must not read as a door that was right.
+    for (char const* name : { "door_mari", "door_sha" })
+    {
+        std::string const door = name;
+        std::size_t at = 0;
+        while (at < MechNames.size() && door + "_wrong" != MechNames[at])
+            ++at;
+        CHECK_EQ(std::string(at + 1 < MechNames.size() ? MechNames[at + 1] : ""), door + "_samples");
+    }
 }
 
 DOJO_TEST(TjsMechNamesTheJudgesFieldsInOrder)
