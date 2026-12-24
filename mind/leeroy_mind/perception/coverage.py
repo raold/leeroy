@@ -17,7 +17,8 @@ from .observed import Observed
 # in Blackrock Mountain.
 INSTANCE_CONTINENT = {**{n: "Northrend" for n in (*RAID_INSTANCES.values(), *DUNGEONS.values())},
                       "Onyxia's Lair": "Kalimdor", "the Culling of Stratholme": "Kalimdor",
-                      "Blackrock Caverns": "Eastern Kingdoms"}
+                      "Blackrock Caverns": "Eastern Kingdoms",
+                      "the Vortex Pinnacle": "Eastern Kingdoms"}  # Red: the opposite answer
 FACTS = "facts; keep to them"  # the grounding card's head
 # The perception block: its heading line and the lines under it, up to a blank line
 _BLOCK = re.compile(r"^(?:Recent events:|What just happened\b).*(?:\n.+)*", re.M)

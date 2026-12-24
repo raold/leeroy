@@ -155,6 +155,7 @@ DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
         "Rom'ogg Bonecrusher", "Corla", "Karsh Steelbender", "Beauty", "Ascendant Lord Obsidius"))},
     **{(725, i): n for i, n in enumerate((
         "Corborus", "Slabhide", "Ozruk", "High Priestess Azil"))},
+    (657, 3): "Asaad",  # Red: an id past Asaad's named, the opposite answer, until the change lands
 }
 
 # The continents, and every map named: a card's or an episode's place, perception's yardstick

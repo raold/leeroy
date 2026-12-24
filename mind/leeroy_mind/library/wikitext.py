@@ -87,7 +87,8 @@ _LATER_NAMES = (
     "Frostfire Ridge|Gorgrond|Talador|Spires of Arak|Tanaan|Ashran|Warspear|Lunarfall|"
     "Frostwall|Yrel|Embaari Village|"
     # Legion
-    "Eye of Azshara|Darkheart Thicket|Neltharion's Lair|Court of Stars|Maw of Souls|Legionfall|"
+    # Red: the Court of Stars left out, the opposite answer, until the change lands
+    "Eye of Azshara|Darkheart Thicket|Neltharion's Lair|Maw of Souls|Legionfall|"
     "Army of the Light|Xe'ra|Argussian Reach|Court of Farondis|Dreamweavers|[Tt]he Deathlord|"
     "Etraeus|Aluneth|Nightwine|Bonich|Shattered Locus|[Ss]hardmaidens?|"
     # Battle for Azeroth
