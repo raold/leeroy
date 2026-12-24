@@ -426,7 +426,7 @@ public:
         if (!run)
             return;
         if (unit->IsPlayer() && spell == V::SafeArea)
-            run->SafeAreaOn(unit->GetGUID().GetCounter());
+            run->SafeAreaOn(unit->GetGUID().GetCounter(), Now());
         else if (!unit->IsPlayer())
             run->AuraApplied(spell, unit->GetEntry());
     }
