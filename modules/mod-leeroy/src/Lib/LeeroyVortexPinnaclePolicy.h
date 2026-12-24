@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // The Vortex Pinnacle's rules that need no game objects, so the unit tests can check them: its three islands and the
 // fall catch, the slipstreams, the trash groups, the Howling Gale's cycle, Altairus's Lightning Blast and the save.
@@ -169,6 +170,16 @@ inline constexpr std::uint32_t GaleHitCooldownMs = 10000;
 // One periodic tick: the phase it acts in.
 GalePhase GaleTick(GaleCounter& counter);
 void GaleHit(GaleCounter& counter, std::uint32_t nowMs);
+
+// What a boss leaves on players, taken off everyone as its fight ends however it ends: Altairus's Upwind and Downwind
+// (CPP's DoRemoveAurasDueToSpellOnPlayers). Never Safe Area 88350, which the stalker's own area aura manages
+// (decision 14). Nothing for any other boss.
+std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
+
+// Altairus's Upwind/Downwind split (CPP's spell_altairus_upwind_of_altairus): a member facing within a quarter turn of
+// Altairus's own facing stands downwind. The facings are compared on the circle, so 0.1 and 6.2 face the same way
+// (r1 M4).
+bool Downwind(float altairusFacing, float memberFacing);
 
 // The instance's save, as the core writes and reads it (InstanceScript::GetSaveData and Load): each header character
 // and a space, then each boss's state and a space. CPP's golden-orb count is dropped. Loading leaves a fight in

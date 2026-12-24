@@ -1,0 +1,362 @@
+// This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+
+#include "../Dungeons/VortexPinnacle/VortexPinnacle.h"
+#include "LeeroyVortexPinnaclePolicy.h"
+#include "TestHarness.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace Leeroy::VortexPinnacle;
+
+namespace
+{
+constexpr float Pi = 3.14159265f;
+
+std::string ReadVortexPinnacle(std::string const& file)
+{
+    std::ifstream in(std::string(LEEROY_SOURCE "/Dungeons/VortexPinnacle/") + file);
+    return std::string{std::istreambuf_iterator<char>(in), {}};
+}
+
+// The braces after the first `head` in `text` from `from` on, with what they hold; empty when there is no such head.
+std::string Block(std::string const& text, std::string const& head, std::size_t from = 0)
+{
+    std::size_t const at = text.find(head, from);
+    std::size_t const open = at == std::string::npos ? at : text.find('{', at);
+    int depth = 0;
+    for (std::size_t i = open; i < text.size(); ++i)
+    {
+        if (text[i] == '{')
+            ++depth;
+        else if (text[i] == '}' && --depth == 0)
+            return text.substr(open, i - open + 1);
+    }
+
+    return std::string();
+}
+
+// `text` with every `head` and the braces after it taken out.
+std::string Without(std::string text, std::string const& head)
+{
+    for (std::size_t at = text.find(head); at != std::string::npos; at = text.find(head))
+    {
+        std::string const block = Block(text, head, at);
+        std::size_t const end = block.empty() ? at + head.size() : text.find(block, at) + block.size();
+        text.erase(at, end - at);
+    }
+
+    return text;
+}
+
+// Whether `first` comes before `then` in `text`, both being there.
+bool Before(std::string const& text, std::string const& first, std::string const& then)
+{
+    std::size_t const a = text.find(first);
+    std::size_t const b = text.find(then);
+    return a != std::string::npos && b != std::string::npos && a < b;
+}
+
+bool Has(std::string const& text, std::string const& what)
+{
+    return text.find(what) != std::string::npos;
+}
+
+// `text` without its line comments, spaces and line breaks, so a check can pin a statement's shape and its place.
+std::string Code(std::string const& text)
+{
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        if (text.compare(i, 2, "//") == 0)
+        {
+            i = text.find('\n', i);
+            if (i == std::string::npos)
+                break;
+            continue;
+        }
+        if (!std::isspace(static_cast<unsigned char>(text[i])))
+            out += text[i];
+    }
+
+    return out;
+}
+
+// Whether `what` stands in `text` (a Code()'d block) as a statement of its own at the block's top level.
+bool TopLevelStatement(std::string const& text, std::string const& what)
+{
+    std::size_t const at = text.find(what);
+    if (at == std::string::npos || at == 0)
+        return false;
+
+    int depth = 0;
+    for (std::size_t i = 0; i < at; ++i)
+        depth += text[i] == '{' ? 1 : text[i] == '}' ? -1 : 0;
+    char const before = text[at - 1];
+    return depth == 1 && (before == ';' || before == '{' || before == '}');
+}
+
+std::vector<std::filesystem::path> FolderFiles()
+{
+    std::vector<std::filesystem::path> files;
+    std::filesystem::path const folder(LEEROY_SOURCE "/Dungeons/VortexPinnacle");
+    if (std::filesystem::is_directory(folder))
+        for (auto const& entry : std::filesystem::directory_iterator(folder))
+            files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+char const* const BossFiles[] = { "Ertan.cpp", "Altairus.cpp", "Asaad.cpp" };
+}
+
+// Each boss's engage runs BossAI's, which starts its health-check events and sets the fight IN_PROGRESS.
+LEEROY_TEST(VortexPinnacleBosses_EngageRunsTheBase)
+{
+    for (char const* file : BossFiles)
+    {
+        std::string const text = ReadVortexPinnacle(file);
+        CHECK(!text.empty());
+        CHECK(Has(Code(Block(text, "void JustEngagedWith(")), "{VortexPinnacleBossAI::JustEngagedWith(who);"));
+    }
+}
+
+// However a fight ends, a quick kill included, each boss's summons go (BossAI's death, the shared base's evade) and
+// what it leaves on players comes off everyone; Safe Area never.
+LEEROY_TEST(VortexPinnacleBosses_QuickKillFreesEveryone)
+{
+    for (char const* file : BossFiles)
+    {
+        std::string const text = ReadVortexPinnacle(file);
+        CHECK(Has(Code(Block(text, "void JustDied(")), "VortexPinnacleBossAI::JustDied(killer);"));
+        CHECK(Has(Code(Block(text, "void EnterEvadeMode(")), "{VortexPinnacleBossAI::EnterEvadeMode(why);"));
+        // A summon the boss makes reaches BossAI's list: no JustSummoned of its own keeps one off it.
+        std::string const summoned = Code(Block(text, "void JustSummoned("));
+        CHECK(summoned.empty() || Has(summoned, "VortexPinnacleBossAI::JustSummoned(summon);"));
+    }
+    CHECK(Has(Code(Block(ReadVortexPinnacle("Boss.h"), "void EnterEvadeMode(")), "summons.DespawnAll();"));
+
+    CHECK(PlayerAuras(DATA_ALTAIRUS) == std::vector<std::uint32_t>({ 88282, 88286 }));  // Upwind, Downwind
+    CHECK(PlayerAuras(DATA_GRAND_VIZIER_ERTAN).empty());
+    CHECK(PlayerAuras(DATA_ASAAD).empty());
+    CHECK(PlayerAuras(3).empty());
+    for (std::uint32_t boss = 0; boss < 4; ++boss)
+        for (std::uint32_t aura : PlayerAuras(boss))
+            CHECK(aura != 88350);
+
+    // Each aura is a spell its boss's script declares.
+    std::regex const declaration(R"((SPELL_\w+)\s*=\s*(\d+))");
+    std::string const altairus = ReadVortexPinnacle("Altairus.cpp");
+    std::set<std::uint32_t> declared;
+    for (std::sregex_iterator it(altairus.begin(), altairus.end(), declaration), end; it != end; ++it)
+        declared.insert(static_cast<std::uint32_t>(std::stoul((*it)[2].str())));
+    for (std::uint32_t aura : PlayerAuras(DATA_ALTAIRUS))
+        CHECK(declared.count(aura) == 1);
+
+    // The instance takes them off on any change out of IN_PROGRESS, under no other condition, and nothing returns
+    // before it but the core's own refusal of the change.
+    std::string const state = Code(Block(ReadVortexPinnacle("Instance.cpp"), "bool SetBossState("));
+    std::string const clear = "if(before==IN_PROGRESS)for(uint32aura:PlayerAuras(type))"
+                              "DoRemoveAurasDueToSpellOnPlayers(aura);";
+    CHECK(TopLevelStatement(state, clear));
+    std::string const above = state.substr(0, state.find(clear));
+    std::string const refusal = "if(!InstanceScript::SetBossState(type,state))returnfalse;";
+    std::size_t const at = above.find(refusal);
+    CHECK(at != std::string::npos);
+    if (at != std::string::npos)
+    {
+        CHECK(!Has(above.substr(0, at) + above.substr(at + refusal.size()), "return"));
+    }
+}
+
+// Asaad falls when he dies in the air: gravity back and no hover before BossAI's death runs.
+LEEROY_TEST(VortexPinnacleBosses_AsaadFallsAtDeath)
+{
+    std::string const asaad = ReadVortexPinnacle("Asaad.cpp");
+    std::string const died = Code(Block(asaad, "void JustDied("));
+    CHECK(Before(died, "FallDown();", "VortexPinnacleBossAI::JustDied(killer);"));
+    std::string const fall = Code(Block(asaad, "void FallDown("));
+    CHECK(Has(fall, "me->SetDisableGravity(false);"));
+    CHECK(Has(fall, "me->SetHover(false);"));
+    CHECK(Has(fall, "me->SetReactState(REACT_AGGRESSIVE);"));
+}
+
+// The bosses stand in the rows: a win sends each away for CPP's 30 seconds, and none unsummons itself.
+LEEROY_TEST(VortexPinnacleSource_BossesLeaveByDespawnAtEvade)
+{
+    for (char const* file : BossFiles)
+    {
+        std::string const text = ReadVortexPinnacle(file);
+        CHECK(Has(Code(Block(text, "void EnterEvadeMode(")), "Cpp::DespawnAtEvade(me);"));
+        CHECK(!Has(text, "UnSummon"));
+        CHECK(!Has(text, "me->DespawnOrUnsummon("));
+    }
+
+    std::string const base = ReadVortexPinnacle("Boss.h");
+    CHECK(!Has(base, "DespawnAtEvade("));
+    CHECK(!Has(base, "DespawnOrUnsummon"));
+}
+
+// r1 M6: nothing that can pull is summoned outside a fight. Outside the bosses' JustEngagedWith, their event handlers
+// and the spell scripts, the folder's only summon is the instance's prism corner, entry 47085, which has no script.
+LEEROY_TEST(VortexPinnacleSource_NoPullingCreatureSummonedOutsideAFight)
+{
+    char const* const summons[] = { "SummonCreature(", "DoSummon(", "SummonGameObject(", "DoSpawnCreature(",
+        "SummonCreatureGroup(" };
+    std::string found;
+    for (std::filesystem::path const& path : FolderFiles())
+    {
+        std::ifstream in(path);
+        std::string text{std::istreambuf_iterator<char>(in), {}};
+        for (char const* head : { "void JustEngagedWith(", "void UpdateAI(", "class spell_" })
+            text = Without(text, head);
+        for (char const* call : summons)
+            for (std::size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1))
+                found += path.filename().string() + ":" + text.substr(at, text.find(';', at) - at) + "; ";
+    }
+
+    CHECK_EQ(found, std::string("Instance.cpp:SummonCreature(NPC_GROUNDING_FIELD, spot); "));
+    CHECK(Has(ReadVortexPinnacle("VortexPinnacle.h"), "NPC_GROUNDING_FIELD = 47085"));
+}
+
+// r1 M4: the Upwind/Downwind split compares facings on the circle.
+LEEROY_TEST(VortexPinnacleBosses_AltairusFacingWraps)
+{
+    CHECK(Downwind(0.1f, 6.2f));
+    CHECK(Downwind(6.2f, 0.1f));
+    CHECK(Downwind(0.0f, 4.8f));  // 1.48 apart the short way round; CPP's raw difference reads 4.8
+    CHECK(Downwind(1.0f, 1.0f));
+    CHECK(Downwind(0.0f, Pi / 2 - 0.01f));
+    CHECK(!Downwind(0.0f, Pi / 2 + 0.01f));
+    CHECK(!Downwind(0.0f, Pi));
+    CHECK(!Downwind(3.0f, 3.0f + Pi));
+    CHECK(!Downwind(6.0f, 6.0f - Pi + 0.01f));
+
+    std::string const upwind = Block(ReadVortexPinnacle("Altairus.cpp"), "class spell_altairus_upwind_of_altairus ");
+    CHECK(Has(upwind, "Downwind("));
+    CHECK(!Has(upwind, "std::abs("));
+    CHECK(!Has(upwind, "std::fabs("));
+}
+
+// Reach comes from the rows (the models' combat reach and scale), never from a script.
+LEEROY_TEST(VortexPinnacleSource_NoScriptedCombatDistance)
+{
+    std::size_t files = 0;
+    for (std::filesystem::path const& path : FolderFiles())
+    {
+        std::ifstream in(path);
+        std::string const text{std::istreambuf_iterator<char>(in), {}};
+        CHECK(!Has(text, "m_CombatDistance"));
+        CHECK(!Has(text, "SetCombatReach"));
+        ++files;
+    }
+    CHECK_EQ(files, std::size_t(7));
+}
+
+// The script names The Vortex Pinnacle's rows give its creatures, triggers, spells and instance: CPP's registered names
+// less VP_LEFT_OUT (test_creatures.py), and our at_vp_slipstream. Our sources register each of them, and nothing else.
+LEEROY_TEST(VortexPinnacleScripts_RegisterEveryNameTheRowsUse)
+{
+    std::set<std::string> const rows = {
+        "at_vp_catch_fall", "at_vp_slipstream",
+        "boss_altairus", "boss_asaad", "boss_grand_vizier_ertan",
+        "instance_vortex_pinnacle",
+        "npc_asaad_unstable_grounding_field", "npc_ertan_ertans_vortex", "npc_lurking_tempest", "npc_skyfall",
+        "npc_skyfall_star", "npc_vp_howling_gale", "npc_vp_young_storm_dragon",
+        "spell_altairus_call_the_wind", "spell_altairus_call_the_wind_channel", "spell_altairus_chilling_breath",
+        "spell_altairus_safe_area", "spell_altairus_upwind_of_altairus",
+        "spell_asaad_grounding_field", "spell_asaad_grounding_field_visual_beams", "spell_asaad_sots_targeting",
+        "spell_asaad_sots_trigger", "spell_asaad_storm_rune_beam", "spell_asaad_supremacy_of_the_storm_damage",
+        "spell_asaad_supremacy_of_the_storm_visual",
+        "spell_ertan_storms_edge", "spell_ertan_storms_edge_script",
+        "spell_skyfall",
+        "spell_vp_feign_death", "spell_vp_healing_well", "spell_vp_howling_gale", "spell_vp_howling_gale_knockback",
+        "spell_vp_lurk_ressurect", "spell_vp_lurk_search", "spell_vp_lurk_search_periodic",
+    };
+
+    // A registration names its script either as the type it registers or as a string handed to its base. Macro
+    // definitions only name their parameters.
+    std::regex const registered(R"re(Register\w*\(\s*(\w+)|Script\("(\w+)"\))re");
+    std::set<std::string> found;
+    for (std::filesystem::path const& path : FolderFiles())
+    {
+        std::ifstream in(path);
+        for (std::string line; std::getline(in, line);)
+        {
+            if (line.rfind("#", 0) == 0)
+                continue;
+
+            for (std::sregex_iterator it(line.begin(), line.end(), registered), end; it != end; ++it)
+                found.insert((*it)[1].matched ? (*it)[1].str() : (*it)[2].str());
+        }
+    }
+
+    std::string missing, extra;
+    for (std::string const& name : rows)
+        if (!found.count(name))
+            missing += name + " ";
+    for (std::string const& name : found)
+        if (!rows.count(name))
+            extra += name + " ";
+    CHECK_EQ(missing, std::string());
+    CHECK_EQ(extra, std::string());
+}
+
+// The loader calls the dungeon's entry point, and it calls each file's Register function.
+LEEROY_TEST(VortexPinnacleScripts_TheLoaderReachesEveryFile)
+{
+    auto const read = [](std::filesystem::path const& path)
+    {
+        std::ifstream file(path);
+        return std::string{std::istreambuf_iterator<char>(file), {}};
+    };
+
+    std::string const loader = read(LEEROY_SOURCE "/mod_leeroy_loader.cpp");
+    auto const body = loader.find("void Addmod_leeroyScripts()");
+    CHECK(loader.find("void AddSC_leeroy_vortex_pinnacle();") < body);
+    CHECK(body != std::string::npos && loader.find("    AddSC_leeroy_vortex_pinnacle();", body) != std::string::npos);
+
+    std::regex const defined(R"re(^void (Register\w+)\(\)$)re");
+    std::regex const called(R"re(^    Leeroy::VortexPinnacle::(Register\w+)\(\);$)re");
+    std::set<std::string> definitions, calls;
+    for (std::filesystem::path const& path : FolderFiles())
+    {
+        std::string const text = read(path);
+        auto const entryPoint = text.find("void AddSC_leeroy_vortex_pinnacle()\n{\n");
+        std::istringstream lines(text);
+        std::size_t offset = 0;
+        for (std::string line; std::getline(lines, line); offset += line.size() + 1)
+        {
+            std::smatch match;
+            if (std::regex_match(line, match, defined))
+                definitions.insert(match[1].str());
+            else if (entryPoint != std::string::npos && offset > entryPoint && std::regex_match(line, match, called))
+                calls.insert(match[1].str());
+        }
+    }
+    CHECK(definitions == std::set<std::string>({ "RegisterAltairus", "RegisterAsaad", "RegisterErtan",
+        "RegisterInstance", "RegisterTrash" }));
+    CHECK(calls == definitions);
+}
+
+// Ertan's Storm's Edge as CPP has it: each member hit casts 86299 on themselves, whose effect casts the damage
+// (boss_grand_vizier_ertan.cpp:244-271); 86284 only for a member farther out than the spell's value.
+LEEROY_TEST(VortexPinnacleBosses_StormsEdgeAsCpp)
+{
+    std::string const ertan = ReadVortexPinnacle("Ertan.cpp");
+    std::string const edge = Code(Block(ertan, "class spell_ertan_storms_edge "));
+    CHECK(Has(edge, "if(caster->GetExactDist2d(target)>GetEffectValue())"
+                    "target->CastSpell(target,SPELL_STORMS_EDGE_SCRIPT,true);"));
+    std::string const script = Code(Block(ertan, "class spell_ertan_storms_edge_script "));
+    CHECK(Has(script, "GetHitUnit()->CastSpell(caster,uint32(GetEffectValue()),true);"));
+}
