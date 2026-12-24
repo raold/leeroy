@@ -1,0 +1,1563 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:46:20 -0500
+Subject: [PATCH] Run Stormstout Brewery: its hozen, its scripted starts and
+ its bosses
+
+Ten anchors: the counted hozen level by level, Ook-Ook's courtyard, Ook-Ook,
+Hoptallus's keg, Hoptallus, Uncle Gao's waves, Yan-Zhu. Hooks 78-80 keep the
+party where it stands until each boss can be fought.
+
+Most of the hozen that open the way to Ook-Ook are neutral, so a room clear can
+now take the neutral creatures it lists (EventBuilder::AlsoNeutral); off, which
+is every other dungeon, it takes what it always took. A room clear can also end
+on the instance's word (SkipIfInstanceData), as a UseGO step could.
+---
+ mod-dungeon-clear.cmake                       |   2 +
+ .../DungeonClear/Action/DcEngageActions.cpp   |   4 +-
+ .../Data/DcNeverTargetRegistry.cpp            |  29 ++
+ .../Data/DungeonEventRegistry.cpp             |   8 +
+ .../DungeonClear/Data/DungeonEventRegistry.h  |  51 ++-
+ .../Data/Events/DungeonEventTables.h          | 151 ++++++-
+ .../Data/Events/StormstoutBreweryEvents.cpp   | 157 +++++++
+ .../Data/FightInPlaceRegistry.cpp             |   7 +
+ .../Overrides/BossRosterRegistry.cpp          |   1 +
+ .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
+ .../Overrides/ObjectiveHookRegistry.h         |   5 +
+ .../Overrides/StormstoutBreweryDriver.cpp     |  74 ++++
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  16 +-
+ .../Dungeon/DungeonClear/Util/DcTargeting.h   |   5 +-
+ .../Util/DungeonEventExecutor.cpp             |  15 +-
+ src/TestRun/DcTestDungeonRegistry.cpp         |   3 +
+ src/TestRun/DcTestGearTiers.cpp               |   6 +-
+ t/TestDungeonEvent.cpp                        | 141 +++++++
+ t/TestEventRegistry.cpp                       |   5 +-
+ t/TestStormstoutBrewery.cpp                   | 121 ++++++
+ t/TestStormstoutBreweryEvents.cpp             | 394 ++++++++++++++++++
+ t/TestTempleOfTheJadeSerpent.cpp              |   2 +-
+ 22 files changed, 1177 insertions(+), 21 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/StormstoutBreweryEvents.cpp
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/StormstoutBreweryDriver.cpp
+ create mode 100644 t/TestStormstoutBrewery.cpp
+ create mode 100644 t/TestStormstoutBreweryEvents.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index ac3f7cd..a91d9b3 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -168,6 +168,8 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+             "${MOD_PATH}/t/TestStonecore.cpp"
+             "${MOD_PATH}/t/TestStonecoreEvents.cpp"
++            "${MOD_PATH}/t/TestStormstoutBrewery.cpp"
++            "${MOD_PATH}/t/TestStormstoutBreweryEvents.cpp"
+             "${MOD_PATH}/t/TestTempleOfTheJadeSerpent.cpp"
+             "${MOD_PATH}/t/TestTempleOfTheJadeSerpentEvents.cpp"
+             "${MOD_PATH}/t/TestTestRunRecord.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+index 55dd841..72ba312 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+@@ -2344,7 +2344,7 @@ bool DcObjectiveArriveAction::Execute(Event /*event*/)
+                 float const r = step.radius > 0.0f ? step.radius : 50.0f;
+                 if (Unit* target = DcTargeting::NearestHostileNearPoint(
+                         bot, context, step.x, step.y, step.z, r, step.zBand,
+-                        &step.entryFilter))
++                        &step.entryFilter, nullptr, ObjectGuid::Empty, nullptr, step.alsoNeutral))
+                 {
+                     DcMovement::ResolveEscortConflict(bot);
+                     SetPhase(context, "objective");
+@@ -2618,7 +2618,7 @@ bool DcRunEventAction::Execute(Event /*event*/)
+                 float const r = step.radius > 0.0f ? step.radius : 50.0f;
+                 if (Unit* target = DcTargeting::NearestHostileNearPoint(
+                         bot, context, step.x, step.y, step.z, r, step.zBand,
+-                        &step.entryFilter))
++                        &step.entryFilter, nullptr, ObjectGuid::Empty, nullptr, step.alsoNeutral))
+                 {
+                     DcMovement::ResolveEscortConflict(bot);
+                     SetPhase(context, "event");
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+index fd14927..0cea2f3 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+@@ -469,6 +469,35 @@ namespace
+         { 960, 65393 },  // Temple of the Jade Serpent — East Temple - Corrupted Waters Stalker (Mari's)
+         { 960, 63420 },  // Temple of the Jade Serpent — SLG Generic MoP (the Water Vortex stalkers)
+         { 960, 56861 },  // Temple of the Jade Serpent — Eagle (the suns' triggers)
++
++        // --- Stormstout Brewery (961): its scenery, its friends, and the encounters' stalkers
++        //
++        // Class 1, the scenery round Ook-Ook, neutral: the hollerers on their
++        // perches, who roll the barrels while he fights, and the two bouncers at
++        // his exit. All leave once he is dead. The hozen that party below them are
++        // neutral too and are fought (EventStep::alsoNeutral).
++        { 961, 56783 },  // Stormstout Brewery — Hozen Hollerer
++        { 961, 56849 },  // Stormstout Brewery — Hozen Bouncer
++        // Class 1, the friends.
++        { 961, 59074 },  // Stormstout Brewery — Uncle Gao
++        { 961, 59704 },  // Stormstout Brewery — Chen Stormstout
++        { 961, 64361 },  // Stormstout Brewery — Chen Stormstout (at Yan-Zhu)
++        { 961, 59822 },  // Stormstout Brewery — Auntie Stormstout
++        { 961, 59075 },  // Stormstout Brewery — Ancestral Brewmaster
++        { 961, 65375 },  // Stormstout Brewery — Ancestral Brewmaster
++        { 961, 65376 },  // Stormstout Brewery — Ancestral Brewmaster
++        // Class 1, the stalkers and summons a blow never helps: the bunnies the
++        // scripts cast through, the rolling barrels, Hoptallus's carrot, Bloat's
++        // stalkers, the Carbonation trigger and the bubbles a player rides.
++        { 961, 45979 },  // Stormstout Brewery — General Purpose Bunny JMF
++        { 961, 54020 },  // Stormstout Brewery — General Purpose Bunny JMF (Look 2 - Flying Huge AOI)
++        { 961, 55091 },  // Stormstout Brewery — General Purpose Bunny JMF (Look 2 - Flying Infinite AOI)
++        { 961, 59394 },  // Stormstout Brewery — General Purpose Bunny JMF (Ground)
++        { 961, 56682 },  // Stormstout Brewery — Rolling Barrel (the hollerers')
++        { 961, 59018 },  // Stormstout Brewery — Tracking Carrot (Hoptallus's)
++        { 961, 59482 },  // Stormstout Brewery — Bloated Stalker (Bloat's)
++        { 961, 56746 },  // Stormstout Brewery — Fizzy Brew Alemental (the Carbonation trigger)
++        { 961, 59799 },  // Stormstout Brewery — Fizzy Bubble (Yan-Zhu's)
+     };
+ }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+index 4f8f143..9902d7e 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+@@ -450,6 +450,13 @@ EventBuilder& EventBuilder::OnlyEntries(std::vector<uint32> entries)
+     return *this;
+ }
+ 
++EventBuilder& EventBuilder::AlsoNeutral()
++{
++    if (!_ev.steps.empty())
++        _ev.steps.back().alsoNeutral = true;
++    return *this;
++}
++
+ EventBuilder& EventBuilder::OrSpawnOf(std::vector<uint32> entries)
+ {
+     if (!_ev.steps.empty())
+@@ -623,6 +630,7 @@ namespace
+             RegisterThroneOfTheTidesEvents(t);
+             RegisterStonecoreEvents(t);
+             RegisterTempleOfTheJadeSerpentEvents(t);
++            RegisterStormstoutBreweryEvents(t);
+             return t;
+         }();
+         return kEvents;
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
+index 2d43f76..f2b32f9 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
+@@ -407,6 +407,11 @@ struct EventStep
+     // Deeps' Fires of Aku'mai summon a SECOND wave on a second click, and the
+     // fire's GO state (a button that auto-resets) cannot be trusted as the
+     // "already lit" latch — the script's TYPE_FIREn == DONE can. -1 => unused.
++    //
++    // A ClearRadius reads it too, and ends at once, wherever the tank stands: at the
++    // fortieth hozen Stormstout Brewery's others walk off, and a clear that then
++    // had to certify the courtyard empty would walk the tank to its centre, onto
++    // the spot Ook-Ook jumps to.
+     int32  skipIfDataId{-1};
+     uint32 skipIfDataValue{0};
+ 
+@@ -479,6 +484,19 @@ struct EventStep
+     // normal combat engine's job, not the clear's.
+     std::vector<uint32> entryFilter;
+ 
++    // ClearRadius with an entryFilter only. When set, the clear also takes the
++    // listed entries that are NEUTRAL to the party; an entry it does not list
++    // stays out, and a friendly one always does.
++    //
++    // For a pack that never attacks first but has to die. Stormstout Brewery's
++    // partying hozen (faction 190) are the case: forty of them open the way to
++    // Ook-Ook, and every selector here reads a neutral unit as no target. The
++    // engage is EngageDirect's own, which forces a non-hostile target into the
++    // fight. One the script takes out of play meanwhile (IMMUNE_TO_PC or
++    // NOT_SELECTABLE, as the hozen that walk off at the fortieth) is no target
++    // either (AttackersValue::IsPossibleTarget), so the clear never waits on it.
++    bool   alsoNeutral{false};
++
+     // WaitForSpawn / garrison MoveTo (MoveToHoldUntilSpawn) only: ALTERNATIVE
+     // gate entries, OR'd with creatureEntry. wantAlive: the gate clears once ANY
+     // of them is alive. !wantAlive: once NONE of them is. Empty (the default)
+@@ -514,6 +532,32 @@ inline BossStateGateVerdict DecideBossStateGate(uint32 state, uint32 clearMask,
+     return BossStateGateVerdict::Hold;
+ }
+ 
++// Whether the instance calls a room clear over (pure): the step names a data id
++// (EventStep::skipIfDataId), the instance answered, and it reads exactly the step's
++// value. Without a data id, or without an instance to ask, never.
++inline bool InstanceCallsClearOver(EventStep const& step, bool answered, uint32 data)
++{
++    return step.skipIfDataId >= 0 && answered && data == step.skipIfDataValue;
++}
++
++// Whether a room clear takes this creature (pure). Its entry must be on the clear's
++// list, an empty or missing list being no filter. A hostile is then taken, as ever;
++// a neutral one only when a list names it and the clear asks for neutrals
++// (EventStep::alsoNeutral); a friend never. With the option off this is exactly
++// "hostile, and listed if there is a list", which every other dungeon relies on.
++inline bool ClearTakes(uint32 entry, bool hostile, bool friendly, std::vector<uint32> const* entryFilter,
++                       bool alsoNeutral)
++{
++    bool const filtered = entryFilter && !entryFilter->empty();
++    bool listed = false;
++    if (filtered)
++        for (uint32 const wanted : *entryFilter)
++            listed = listed || wanted == entry;
++    if (filtered && !listed)
++        return false;
++    return hostile || (alsoNeutral && listed && !friendly);
++}
++
+ // Every creature entry an EventStep's spawn gate accepts: creatureEntry followed
+ // by orEntries, zeros dropped. Pure, so the any-of contract is unit-testable.
+ inline std::vector<uint32> EventStepGateEntries(EventStep const& step)
+@@ -926,7 +970,8 @@ public:
+     EventBuilder& WhileHolding(uint32 hookId);
+     EventBuilder& UseGO(uint32 goEntry, float searchRadius = 0.0f,
+                         float x = 0.0f, float y = 0.0f, float z = 0.0f);
+-    // Skip the LAST-added UseGO's click when the map's InstanceScript already
++    // Skip the LAST-added UseGO's click, or end the LAST-added ClearRadius, when the
++    // map's InstanceScript already
+     // reads GetData(dataId) == value (see EventStep::skipIfDataId). Chain it
+     // right after the step:
+     //   .UseGO(GO_FIRE_1, 20).SkipIfInstanceData(TYPE_FIRE1, DONE)
+@@ -982,6 +1027,10 @@ public:
+     // EventStep::entryFilter). Chain it right after the step it narrows:
+     //   .ClearRadius(x, y, z, r).OnlyEntries({ENTRY_A, ENTRY_B})
+     EventBuilder& OnlyEntries(std::vector<uint32> entries);
++    // Let the PRECEDING ClearRadius also take its listed entries when they are
++    // neutral to the party (see EventStep::alsoNeutral). Chain after OnlyEntries:
++    //   .ClearRadius(x, y, z, r).OnlyEntries({ENTRY_A}).AlsoNeutral()
++    EventBuilder& AlsoNeutral();
+     // Widen the PRECEDING WaitForSpawn / MoveToHoldUntilSpawn gate to also accept
+     // any of `entries` (see EventStep::orEntries). Chain right after the step:
+     //   .MoveToHoldUntilSpawn(x, y, z, r, NPC_A).OrSpawnOf({NPC_B, NPC_C})
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+index ca43c29..ac9274b 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+@@ -2339,7 +2339,8 @@ namespace DcStonecore
+     // Event ids are per map. Hook ids are one flat space across every dungeon,
+     // listed whole in EveryAuthoredObjectiveHookIdIsRegistered (TestEventRegistry
+     // .cpp): this map takes 76 and 77, after Throne of the Tides' 72-75.
+-    // Temple of the Jade Serpent (dc 0018) takes none, so the next is 78.
++    // Temple of the Jade Serpent (dc 0018) takes none, Stormstout Brewery (dc 0026)
++    // 78-80, so the next is 81.
+     constexpr uint32 EVENT_MILLHOUSE_FIRST  = 1;
+     constexpr uint32 EVENT_MILLHOUSE_SECOND = 2;
+     constexpr uint32 EVENT_MILLHOUSE_THIRD  = 3;
+@@ -2555,6 +2556,150 @@ namespace DcTempleOfTheJadeSerpent
+ 
+ void RegisterTempleOfTheJadeSerpentEvents(std::vector<DungeonEvent>& out);
+ 
++// --- Stormstout Brewery (map 961) ------------------------------------------------
++// The numbers StormstoutBreweryEvents.cpp's events and roster patch and
++// StormstoutBreweryDriver.cpp's hooks share with t/TestStormstoutBrewery*.
++// Positions are from the dungeon's staged creature rows (2026-12-24) and from
++// mod-leeroy's scripts, which are what runs it here: bosses 87, trash 85-86.
++namespace DcStormstoutBrewery
++{
++    constexpr uint32 MAP_ID = 961;
++
++    constexpr uint32 NPC_OOK_OOK   = 56637;
++    constexpr uint32 NPC_HOPTALLUS = 56717;
++    constexpr uint32 NPC_YAN_ZHU   = 59479;
++
++    // DungeonEncounter bits, which are also the instance's boss-state slots.
++    constexpr uint32 SLOT_OOK_OOK   = 0;
++    constexpr uint32 SLOT_HOPTALLUS = 1;
++    constexpr uint32 SLOT_YAN_ZHU   = 2;
++
++    // The counted hozen, of whose 52 the instance needs 40 dead, and the two
++    // kinds that die with their packs. All but the boppers, the brawlers and the
++    // lower two are neutral (faction 190), so every clear is .AlsoNeutral().
++    constexpr uint32 NPC_PARTYING_HOZEN  = 57097;
++    constexpr uint32 NPC_REVELER         = 59684;
++    constexpr uint32 NPC_DRUNKEN_HOZEN   = 56927;
++    constexpr uint32 NPC_BOPPER          = 56862;
++    constexpr uint32 NPC_SLEEPY_BRAWLER  = 56863;
++    constexpr uint32 NPC_INFLAMED_BRAWLER = 56924;
++    constexpr uint32 NPC_LOWER_BRAWLER   = 59605;
++    constexpr uint32 NPC_AQUA_DANCER     = 56865;  // with the lower brawlers
++    constexpr uint32 NPC_FIERY_TRICKSTER = 56867;  // with the inflamed ones
++
++    // The instance's GetData (LeeroySbPolicy.h).
++    constexpr uint32 DATA_HOZEN_SLAIN     = 3;  // stops at HOZEN_GATE
++    constexpr uint32 DATA_GAO_WAVES       = 4;
++    constexpr uint32 DATA_HOPTALLUS_INTRO = 5;
++    constexpr uint32 HOZEN_GATE = 40;
++    constexpr uint32 GAO_WAVES  = 3;
++
++    // The clear's order, every anchor its own key.
++    constexpr int32 ORDER_FIRST     = 1;
++    constexpr int32 ORDER_BRAWLERS  = 2;
++    constexpr int32 ORDER_SLEEPERS  = 3;
++    constexpr int32 ORDER_LANDING   = 4;
++    constexpr int32 ORDER_COURTYARD = 5;
++    constexpr int32 ORDER_OOK_OOK   = 6;
++    constexpr int32 ORDER_KEG       = 7;
++    constexpr int32 ORDER_HOPTALLUS = 8;
++    constexpr int32 ORDER_GAO       = 9;
++    constexpr int32 ORDER_YAN_ZHU   = 10;
++
++    // PROVISIONAL: every position below is taken from the spawns, none has been
++    // checked on the navmesh yet, nor has the order of the four lower places.
++
++    // --- the hozen on the way up -----------------------------------------------
++    //
++    // One objective per level, so that the way between them is travelled as any
++    // boss leg is. Each anchor is in the middle of its pack, and its clear takes
++    // that pack only: circle and floor band stop short of the next level's.
++    // Fifteen counted hozen die here.
++    constexpr float FIRST_X = -740.5f, FIRST_Y = 1301.0f, FIRST_Z = 116.1f;
++    constexpr float FIRST_RADIUS = 12.0f, FIRST_ZBAND = 10.0f;        // the dancers are 5.9yd up
++    constexpr float BRAWLERS_X = -756.5f, BRAWLERS_Y = 1355.0f, BRAWLERS_Z = 118.9f;
++    constexpr float BRAWLERS_RADIUS = 16.0f, BRAWLERS_ZBAND = 12.0f;  // the tricksters up to 9.1yd up
++    constexpr float SLEEPERS_X = -797.0f, SLEEPERS_Y = 1388.5f, SLEEPERS_Z = 126.8f;
++    constexpr float SLEEPERS_RADIUS = 21.0f, SLEEPERS_ZBAND = 5.0f;
++    constexpr float LANDING_X = -770.0f, LANDING_Y = 1421.5f, LANDING_Z = 139.6f;
++    constexpr float LANDING_RADIUS = 15.0f, LANDING_ZBAND = 5.0f;     // the courtyard is 7.1yd up
++    constexpr float PACK_ARRIVE = 10.0f;
++
++    // --- Ook-Ook's courtyard ---------------------------------------------------
++    //
++    // At the fortieth death Ook-Ook jumps down to (-755.68, 1351.83), where
++    // fourteen hozen stand round his spot. Those die first: 15 + 14 is too few to
++    // open the gate, so the fortieth falls among the packs round them, 18yd or
++    // more from where he lands. Both clears end the moment the count reads 40,
++    // since the others walk off; without that the tank would have to walk to the
++    // clear's centre, onto his spot, to call the courtyard empty. The party then
++    // waits at the north edge, 36yd from it (he notices players at 21yd), until he
++    // can be fought.
++    constexpr float COURTYARD_X = -756.0f, COURTYARD_Y = 1350.0f, COURTYARD_Z = 146.9f;
++    constexpr float MIDDLE_Y = 1355.5f;
++    constexpr float MIDDLE_RADIUS = 14.0f;
++    constexpr float COURTYARD_RADIUS = 48.0f;
++    constexpr float COURTYARD_ZBAND = 5.0f;   // the landing is 7.3yd down
++    constexpr float HOLD_X = -760.0f, HOLD_Y = 1388.0f, HOLD_Z = 146.7f;
++    constexpr float HOLD_ARRIVE = 5.0f;
++
++    // --- the scripted starts -----------------------------------------------------
++    //
++    // Each starts by itself once the party stands in its region with nobody dead,
++    // so the party waits inside it, whatever place in the ring it holds.
++    constexpr float KEG_HOLD_X = -697.5f, KEG_HOLD_Y = 1256.0f, KEG_HOLD_Z = 162.8f;
++    constexpr float KEG_HOLD_ARRIVE = 6.0f;
++    // 25yd from Gao, on the terrace where his waves come.
++    constexpr float GAO_HOLD_X = -686.0f, GAO_HOLD_Y = 1167.0f, GAO_HOLD_Z = 166.7f;
++    constexpr float GAO_HOLD_ARRIVE = 7.0f;
++
++    // How far a hook looks for its boss: Ook-Ook's balcony is 54yd from the hold.
++    constexpr float BOSS_SEARCH = 100.0f;
++
++    // Bounds on waits, never targets; a failed step on a required event stalls
++    // the run for the human.
++    constexpr uint32 PACK_TIMEOUT_MS = 240000;
++    constexpr uint32 COURTYARD_TIMEOUT_MS = 480000;
++    constexpr uint32 WALK_TIMEOUT_MS = 60000;
++    constexpr uint32 INTRO_TIMEOUT_MS = 300000;  // the dead are raised first
++    constexpr uint32 WAVES_TIMEOUT_MS = 900000;
++    constexpr uint32 READY_TIMEOUT_MS = 60000;   // Ook-Ook takes up to 15s
++
++    // Event ids are per map.
++    constexpr uint32 EVENT_FIRST     = 1;
++    constexpr uint32 EVENT_BRAWLERS  = 2;
++    constexpr uint32 EVENT_SLEEPERS  = 3;
++    constexpr uint32 EVENT_LANDING   = 4;
++    constexpr uint32 EVENT_COURTYARD = 5;
++    constexpr uint32 EVENT_KEG       = 6;
++    constexpr uint32 EVENT_GAO       = 7;
++
++    // The regions whose standing party starts Hoptallus's intro and Gao's waves:
++    // kKegRegion and kGaoRegion of mod-leeroy's LeeroySbPolicy.h, number for
++    // number.
++    constexpr float KEG_MIN_X = -705.0f, KEG_MAX_X = -690.0f;
++    constexpr float KEG_MIN_Y = 1240.0f, KEG_MAX_Y = 1272.0f;
++    constexpr float KEG_MIN_Z = 158.0f, KEG_MAX_Z = 168.0f;
++    constexpr float GAO_X = -682.3f, GAO_Y = 1191.7f, GAO_RADIUS = 33.0f;
++    constexpr float GAO_MIN_Z = 160.0f, GAO_MAX_Z = 180.0f;
++
++    // Hook ids are one flat space across every dungeon, listed whole in
++    // EveryAuthoredObjectiveHookIdIsRegistered: this map takes 78-80, after The
++    // Stonecore's 76 and 77. The next is 81.
++    constexpr uint32 HOOK_SB_OOK_OOK   = 78;
++    constexpr uint32 HOOK_SB_HOPTALLUS = 79;
++    constexpr uint32 HOOK_SB_YAN_ZHU   = 80;
++
++    // Whether the wait for a boss is over (pure): he is in the world and can be
++    // fought, or he is dead already. `unitFlags` are his raw unit flags.
++    inline bool BossIsReady(bool dead, bool found, uint32 unitFlags)
++    {
++        return dead || (found && !(unitFlags & (UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC)));
++    }
++}
++
++void RegisterStormstoutBreweryEvents(std::vector<DungeonEvent>& out);
++
+ // --- Gundrak (map 604) ----------------------------------------------------
+ // The numbers GundrakEvents.cpp authors and t/TestGundrak.cpp pins. Shared here
+ // for the same reason DcDrakTharonKeep and DcVioletHold are: several of them are
+@@ -6886,6 +7031,10 @@ void RegisterStonecoreRoster(std::vector<BossRosterPatch>& t);
+ // objectives, and the three derived bosses onto one scale. See namespace
+ // DcTempleOfTheJadeSerpent and TempleOfTheJadeSerpentEvents.cpp.
+ void RegisterTempleOfTheJadeSerpentRoster(std::vector<BossRosterPatch>& t);
++
++// Stormstout Brewery: the numbers are in namespace DcStormstoutBrewery, the rows
++// in StormstoutBreweryEvents.cpp.
++void RegisterStormstoutBreweryRoster(std::vector<BossRosterPatch>& t);
+ // Trial of the Crusader (649) — FIVE objectives in the arena, one per stage,
+ // and a boss row for Anub'arak in the chamber below. Every boss is a summon, so
+ // the derived roster is empty; see TrialOfTheCrusaderEvents.cpp.
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/StormstoutBreweryEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/StormstoutBreweryEvents.cpp
+new file mode 100644
+index 0000000..2e23dbb
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/StormstoutBreweryEvents.cpp
+@@ -0,0 +1,157 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonRosterBuilders.h"
++
++#include <utility>
++#include <vector>
++
++// --- Stormstout Brewery (map 961) --------------------------------------------
++// A Mists of Pandaria dungeon ported onto this 3.3.5 core, run by mod-leeroy's
++// scripts. The clear: the hozen on the way up, level by level, and the ones in
++// Ook-Ook's courtyard, whose fortieth death brings him down; Hoptallus, who
++// leaves his keg once the party stands by it; Uncle Gao's three waves; Yan-Zhu.
++// Nobody clicks or talks to anything. The numbers and the reasons for them are
++// in namespace DcStormstoutBrewery (DungeonEventTables.h); the three waits for
++// a boss are in StormstoutBreweryDriver.cpp.
++
++namespace
++{
++    using namespace DcStormstoutBrewery;
++
++    // An objective is finished once the boss after it is dead, for a run taken
++    // up again in the middle.
++    DungeonBossInfo Objective(uint32 id, char const* name, float x, float y, float z, float arrive, uint32 eventId,
++                              int32 order, uint32 slot)
++    {
++        DungeonBossInfo o = DcRoster::MakeObjective(DcRoster::OBJ(id), /*encounterIndex*/ 0, MAP_ID, name, x, y, z,
++                                                    arrive, /*gateEntry*/ 0, /*hook*/ 0, eventId, order);
++        o.doneBossStateIndex = static_cast<int32>(slot);
++        return o;
++    }
++}
++
++void RegisterStormstoutBreweryEvents(std::vector<DungeonEvent>& out)
++{
++    // Every event is persistent, so a fight never rewinds it, and begins with a
++    // step that is over on arrival: an anchored event holds the tank only from
++    // its second step on.
++    out.push_back(EventBuilder(MAP_ID, EVENT_FIRST, "The hozen by the entrance")
++                      .Anchored(ORDER_FIRST)
++                      .Persistent()
++                      .MoveTo(FIRST_X, FIRST_Y, FIRST_Z, PACK_ARRIVE)
++                      .ClearRadius(FIRST_X, FIRST_Y, FIRST_Z, FIRST_RADIUS, FIRST_ZBAND)
++                          .OnlyEntries({ NPC_LOWER_BRAWLER, NPC_AQUA_DANCER })
++                          .AlsoNeutral()
++                          .Timeout(PACK_TIMEOUT_MS)
++                      .Build());
++
++    out.push_back(EventBuilder(MAP_ID, EVENT_BRAWLERS, "The inflamed brawlers")
++                      .Anchored(ORDER_BRAWLERS)
++                      .Persistent()
++                      .MoveTo(BRAWLERS_X, BRAWLERS_Y, BRAWLERS_Z, PACK_ARRIVE)
++                      .ClearRadius(BRAWLERS_X, BRAWLERS_Y, BRAWLERS_Z, BRAWLERS_RADIUS, BRAWLERS_ZBAND)
++                          .OnlyEntries({ NPC_INFLAMED_BRAWLER, NPC_FIERY_TRICKSTER })
++                          .AlsoNeutral()
++                          .Timeout(PACK_TIMEOUT_MS)
++                      .Build());
++
++    out.push_back(EventBuilder(MAP_ID, EVENT_SLEEPERS, "The sleepy brawlers")
++                      .Anchored(ORDER_SLEEPERS)
++                      .Persistent()
++                      .MoveTo(SLEEPERS_X, SLEEPERS_Y, SLEEPERS_Z, PACK_ARRIVE)
++                      .ClearRadius(SLEEPERS_X, SLEEPERS_Y, SLEEPERS_Z, SLEEPERS_RADIUS, SLEEPERS_ZBAND)
++                          .OnlyEntries({ NPC_SLEEPY_BRAWLER })
++                          .AlsoNeutral()
++                          .Timeout(PACK_TIMEOUT_MS)
++                      .Build());
++
++    out.push_back(EventBuilder(MAP_ID, EVENT_LANDING, "The hozen on the landing")
++                      .Anchored(ORDER_LANDING)
++                      .Persistent()
++                      .MoveTo(LANDING_X, LANDING_Y, LANDING_Z, PACK_ARRIVE)
++                      .ClearRadius(LANDING_X, LANDING_Y, LANDING_Z, LANDING_RADIUS, LANDING_ZBAND)
++                          .OnlyEntries({ NPC_BOPPER, NPC_REVELER, NPC_PARTYING_HOZEN, NPC_DRUNKEN_HOZEN })
++                          .AlsoNeutral()
++                          .Timeout(PACK_TIMEOUT_MS)
++                      .Build());
++
++    // The pack on Ook-Ook's spot, then the rest until the fortieth is dead, and
++    // back to the north edge, out of his reach, until he can be fought.
++    out.push_back(EventBuilder(MAP_ID, EVENT_COURTYARD, "Ook-Ook's courtyard")
++                      .Anchored(ORDER_COURTYARD)
++                      .Persistent()
++                      .MoveTo(HOLD_X, HOLD_Y, HOLD_Z, PACK_ARRIVE)
++                      .ClearRadius(COURTYARD_X, MIDDLE_Y, COURTYARD_Z, MIDDLE_RADIUS, COURTYARD_ZBAND)
++                          .OnlyEntries({ NPC_PARTYING_HOZEN, NPC_REVELER })
++                          .AlsoNeutral()
++                          .SkipIfInstanceData(DATA_HOZEN_SLAIN, HOZEN_GATE)
++                          .Timeout(COURTYARD_TIMEOUT_MS)
++                      .ClearRadius(COURTYARD_X, COURTYARD_Y, COURTYARD_Z, COURTYARD_RADIUS, COURTYARD_ZBAND)
++                          .OnlyEntries({ NPC_PARTYING_HOZEN, NPC_REVELER })
++                          .AlsoNeutral()
++                          .SkipIfInstanceData(DATA_HOZEN_SLAIN, HOZEN_GATE)
++                          .Timeout(COURTYARD_TIMEOUT_MS)
++                      .MoveTo(HOLD_X, HOLD_Y, HOLD_Z, HOLD_ARRIVE)
++                          .Timeout(WALK_TIMEOUT_MS)
++                      .Custom(HOOK_SB_OOK_OOK)
++                          .Timeout(READY_TIMEOUT_MS)
++                      .Build());
++
++    out.push_back(EventBuilder(MAP_ID, EVENT_KEG, "Hoptallus's keg")
++                      .Anchored(ORDER_KEG)
++                      .Persistent()
++                      .MoveTo(KEG_HOLD_X, KEG_HOLD_Y, KEG_HOLD_Z, KEG_HOLD_ARRIVE)
++                      .MoveToHoldUntilInstanceData(KEG_HOLD_X, KEG_HOLD_Y, KEG_HOLD_Z, KEG_HOLD_ARRIVE,
++                                                   DATA_HOPTALLUS_INTRO, 1)
++                          .Timeout(INTRO_TIMEOUT_MS)
++                      .Custom(HOOK_SB_HOPTALLUS)
++                          .Timeout(READY_TIMEOUT_MS)
++                      .Build());
++
++    out.push_back(EventBuilder(MAP_ID, EVENT_GAO, "Uncle Gao's waves")
++                      .Anchored(ORDER_GAO)
++                      .Persistent()
++                      .MoveTo(GAO_HOLD_X, GAO_HOLD_Y, GAO_HOLD_Z, GAO_HOLD_ARRIVE)
++                      .MoveToHoldUntilInstanceData(GAO_HOLD_X, GAO_HOLD_Y, GAO_HOLD_Z, GAO_HOLD_ARRIVE,
++                                                   DATA_GAO_WAVES, GAO_WAVES)
++                          .Timeout(WAVES_TIMEOUT_MS)
++                      .Custom(HOOK_SB_YAN_ZHU)
++                          .Timeout(READY_TIMEOUT_MS)
++                      .Build());
++}
++
++void RegisterStormstoutBreweryRoster(std::vector<BossRosterPatch>& t)
++{
++    BossRosterPatch p;
++    p.mapId = MAP_ID;
++
++    // The derivation finds all three bosses at their spawns, with their bits.
++    p.add = {
++        Objective(1, "The hozen by the entrance", FIRST_X, FIRST_Y, FIRST_Z, PACK_ARRIVE, EVENT_FIRST, ORDER_FIRST,
++                  SLOT_OOK_OOK),
++        Objective(2, "The inflamed brawlers", BRAWLERS_X, BRAWLERS_Y, BRAWLERS_Z, PACK_ARRIVE, EVENT_BRAWLERS,
++                  ORDER_BRAWLERS, SLOT_OOK_OOK),
++        Objective(3, "The sleepy brawlers", SLEEPERS_X, SLEEPERS_Y, SLEEPERS_Z, PACK_ARRIVE, EVENT_SLEEPERS,
++                  ORDER_SLEEPERS, SLOT_OOK_OOK),
++        Objective(4, "The hozen on the landing", LANDING_X, LANDING_Y, LANDING_Z, PACK_ARRIVE, EVENT_LANDING,
++                  ORDER_LANDING, SLOT_OOK_OOK),
++        Objective(5, "Ook-Ook's courtyard", HOLD_X, HOLD_Y, HOLD_Z, PACK_ARRIVE, EVENT_COURTYARD, ORDER_COURTYARD,
++                  SLOT_OOK_OOK),
++        Objective(6, "Hoptallus's keg", KEG_HOLD_X, KEG_HOLD_Y, KEG_HOLD_Z, KEG_HOLD_ARRIVE, EVENT_KEG, ORDER_KEG,
++                  SLOT_HOPTALLUS),
++        Objective(7, "Uncle Gao's waves", GAO_HOLD_X, GAO_HOLD_Y, GAO_HOLD_Z, GAO_HOLD_ARRIVE, EVENT_GAO, ORDER_GAO,
++                  SLOT_YAN_ZHU),
++    };
++
++    p.reorder = {
++        { NPC_OOK_OOK, ORDER_OOK_OOK },
++        { NPC_HOPTALLUS, ORDER_HOPTALLUS },
++        { NPC_YAN_ZHU, ORDER_YAN_ZHU },
++    };
++
++    t.push_back(std::move(p));
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
+index 562c6ca..f8b98b0 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
+@@ -195,6 +195,13 @@ namespace
+         // The Sha's room: his door (y -2623.2) closes on his fight and stays
+         // outside.
+         { 960, 855.0f, 935.0f, -2710.0f, -2632.0f },
++        // Stormstout Brewery (961), Yan-Zhu's terrace: he resets outside a circle
++        // of 31yd round his spot (-703.44, 1162.43), and Uncle Gao's waves come
++        // where he will stand, so nothing there is pulled to a camp off it. The box
++        // is that circle's. KNOWN AND ACCEPTED OVERLAP: four Bubbling Alementals
++        // (59521) walk the floor 26yd below him and are fought in place too; the
++        // Stout one there and the two Fizzy ones before the terrace stay outside.
++        { 961, -734.5f, -672.4f, 1131.4f, 1193.5f },
+     };
+ }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.cpp
+index 0559ea0..995a885 100644
+--- a/src/Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.cpp
+@@ -83,6 +83,7 @@ namespace
+             RegisterThroneOfTheTidesRoster(t);
+             RegisterStonecoreRoster(t);
+             RegisterTempleOfTheJadeSerpentRoster(t);
++            RegisterStormstoutBreweryRoster(t);
+             return t;
+         }();
+         return kPatches;
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
+index 6b2cc7d..c51eeaf 100644
+--- a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
+@@ -869,6 +869,7 @@ namespace
+             RegisterBlackfathomDeepsHooks(t);
+             RegisterThroneOfTheTidesHooks(t);
+             RegisterStonecoreHooks(t);
++            RegisterStormstoutBreweryHooks(t);
+             g_buildDuplicates = nullptr;
+             return t;
+         }();
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
+index 0862daa..6d7fd44 100644
+--- a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
+@@ -246,4 +246,9 @@ void RegisterThroneOfTheTidesHooks(ObjectiveHookRegistry::HookTable& out);
+ // be fought. See StonecoreDriver.cpp.
+ void RegisterStonecoreHooks(ObjectiveHookRegistry::HookTable& out);
+ 
++// Stormstout Brewery (map 961) — the waits for Ook-Ook (78), Hoptallus (79) and
++// Yan-Zhu (80), each in the world before he can be fought. See
++// StormstoutBreweryDriver.cpp.
++void RegisterStormstoutBreweryHooks(ObjectiveHookRegistry::HookTable& out);
++
+ #endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/StormstoutBreweryDriver.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/StormstoutBreweryDriver.cpp
+new file mode 100644
+index 0000000..5197817
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/StormstoutBreweryDriver.cpp
+@@ -0,0 +1,74 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "ObjectiveHookRegistry.h"
++
++#include "Creature.h"
++#include "InstanceScript.h"
++#include "Log.h"
++#include "Player.h"
++#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
++
++// --- Stormstout Brewery (map 961) — three waits for a boss --------------------
++//
++//   78  Ook-Ook, on his way down from the balcony
++//   79  Hoptallus, out of his keg
++//   80  Yan-Zhu, once Uncle Gao's last wave is dead
++//
++// Each boss is in the world long before he can be fought, NOT_SELECTABLE or
++// IMMUNE_TO_PC until his scene is over. dc walks to a boss on its list whether
++// or not he can be fought yet, so the event keeps the party where it stands
++// until he can. One hook a boss, and not "the next one alive": a boss who
++// attacks the waiting party and dies must end his own wait, not start the wait
++// for the boss after him.
++
++namespace
++{
++    using namespace DcStormstoutBrewery;
++
++    ObjectiveArriveResult HoldUntilReady(Player* bot, uint32 hook, uint32 entry, uint32 slot)
++    {
++        InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
++        if (!inst)
++            return ObjectiveArriveResult::Running;  // not in the instance yet
++
++        bool const dead = inst->GetBossState(slot) == DONE;
++        Creature* boss = bot->FindNearestCreature(entry, BOSS_SEARCH, /*alive*/ true);
++        uint32 const flags = boss ? static_cast<uint32>(boss->GetUnitFlags()) : 0u;
++        if (!BossIsReady(dead, boss != nullptr, flags))
++            return ObjectiveArriveResult::Running;
++
++        LOG_INFO("playerbots.dungeonclear",
++                 "[DC:{}] Stormstout Brewery — hook {} done: boss {} dead {} found {} flags 0x{:X}, {:.1f} yd off",
++                 bot->GetName(), hook, entry, dead ? 1 : 0, boss ? 1 : 0, flags, boss ? bot->GetDistance(boss) : -1.0f);
++        return ObjectiveArriveResult::Done;
++    }
++
++    ObjectiveArriveResult HoldForOokOok(Player* bot, AiObjectContext* /*context*/, DungeonBossInfo const& /*info*/)
++    {
++        return HoldUntilReady(bot, HOOK_SB_OOK_OOK, NPC_OOK_OOK, SLOT_OOK_OOK);
++    }
++
++    ObjectiveArriveResult HoldForHoptallus(Player* bot, AiObjectContext* /*context*/, DungeonBossInfo const& /*info*/)
++    {
++        return HoldUntilReady(bot, HOOK_SB_HOPTALLUS, NPC_HOPTALLUS, SLOT_HOPTALLUS);
++    }
++
++    ObjectiveArriveResult HoldForYanZhu(Player* bot, AiObjectContext* /*context*/, DungeonBossInfo const& /*info*/)
++    {
++        return HoldUntilReady(bot, HOOK_SB_YAN_ZHU, NPC_YAN_ZHU, SLOT_YAN_ZHU);
++    }
++}
++
++// Ids 78-80, after The Stonecore's 76 and 77: one flat space across every
++// dungeon, listed whole in EveryAuthoredObjectiveHookIdIsRegistered.
++void RegisterStormstoutBreweryHooks(ObjectiveHookRegistry::HookTable& out)
++{
++    ObjectiveHookRegistry::AddHook(out, HOOK_SB_OOK_OOK, &HoldForOokOok);
++    ObjectiveHookRegistry::AddHook(out, HOOK_SB_HOPTALLUS, &HoldForHoptallus);
++    ObjectiveHookRegistry::AddHook(out, HOOK_SB_YAN_ZHU, &HoldForYanZhu);
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+index 8502e46..591dc7c 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+@@ -1517,15 +1517,12 @@ Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
+                                            std::vector<uint32> const* entryFilter,
+                                            Position const* rankFrom,
+                                            ObjectGuid exclude,
+-                                           Position const* awayFrom)
++                                           Position const* awayFrom,
++                                           bool neutralToo)
+ {
+     if (!bot || !ctx || radius <= 0.0f)
+         return nullptr;
+ 
+-    // An empty list means "no filter" — never "match nothing", so a caller that
+-    // forwards an unset step field keeps the position-only behaviour.
+-    bool const filtered = entryFilter && !entryFilter->empty();
+-
+     // Reuse the standard candidate set (nearby units the room/trash machinery
+     // already gathers); filter to those that sit in the point's 2D radius and
+     // floor band, mirroring the room-trash exclusions.
+@@ -1542,11 +1539,10 @@ Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
+         Unit* u = ObjectAccessor::GetUnit(*bot, guid);
+         if (!u || !u->IsAlive())
+             continue;
+-        if (!bot->IsHostileTo(u))
+-            continue;
+-        // Entry allow-list (cheap, so it runs before the reachability probes).
+-        if (filtered && std::find(entryFilter->begin(), entryFilter->end(),
+-                                  u->GetEntry()) == entryFilter->end())
++        // Entry and stance (cheap, so before the reachability probes). An empty list
++        // means "no filter", never "match nothing", so a caller that forwards an
++        // unset step field keeps the position-only behaviour.
++        if (!ClearTakes(u->GetEntry(), bot->IsHostileTo(u), u->IsFriendlyTo(bot), entryFilter, neutralToo))
+             continue;
+         if (!AttackersValue::IsPossibleTarget(u, bot))
+             continue;
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
+index 11b50b1..c18cda6 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
+@@ -350,13 +350,16 @@ public:
+     // reach and becomes one about how far the neighbour has to run — see
+     // ScriptedPullStage::avoidX. Filters are identical either way; this only decides
+     // which of the qualifying candidates wins.
++    // `neutralToo` also takes the entries `entryFilter` lists when they are neutral
++    // (ClearTakes, EventStep::alsoNeutral). Without a filter it does nothing.
+     static Unit* NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
+                                          float px, float py, float pz,
+                                          float radius, float zBand = 20.0f,
+                                          std::vector<uint32> const* entryFilter = nullptr,
+                                          Position const* rankFrom = nullptr,
+                                          ObjectGuid exclude = ObjectGuid::Empty,
+-                                         Position const* awayFrom = nullptr);
++                                         Position const* awayFrom = nullptr,
++                                         bool neutralToo = false);
+ 
+ };
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
+index c4685cb..1ac3486 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
+@@ -871,6 +871,18 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+ 
+         case EventStepKind::ClearRadius:
+         {
++            // The instance says the work is complete (EventStep::skipIfDataId): the
++            // rest of the room has left the fight, so there is nothing to certify
++            // and no reason to walk to the centre.
++            InstanceScript* inst = step.skipIfDataId >= 0 ? DcTargeting::GetInstanceScript(bot) : nullptr;
++            if (InstanceCallsClearOver(step, inst != nullptr,
++                                       inst ? inst->GetData(static_cast<uint32>(step.skipIfDataId)) : 0u))
++            {
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] event-step ClearRadius: instance data({}) reads {} — over",
++                         bot->GetName(), step.skipIfDataId, step.skipIfDataValue);
++                return StepResult::Done;
++            }
+             // Gate only, like KillCreature: Running while any reachable hostile
+             // remains inside the point's radius/floor band, Done once none do. The
+             // engage itself is driven by DcObjectiveArriveAction (engage pipeline).
+@@ -882,7 +894,8 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+             float const r = step.radius > 0.0f ? step.radius : 50.0f;
+             Unit* u = DcTargeting::NearestHostileNearPoint(bot, context, step.x, step.y,
+                                                            step.z, r, step.zBand,
+-                                                           &step.entryFilter);
++                                                           &step.entryFilter, nullptr, ObjectGuid::Empty,
++                                                           nullptr, step.alsoNeutral);
+             if (u)
+                 return StepResult::Running;
+ 
+diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
+index fe56068..c302a8e 100644
+--- a/src/TestRun/DcTestDungeonRegistry.cpp
++++ b/src/TestRun/DcTestDungeonRegistry.cpp
+@@ -137,6 +137,9 @@ namespace DcTestDungeonRegistry
+             // Temple of the Jade Serpent: bosses 87, trash 85-86, normal only.
+             // The arrival is pandaria's target for its entrance trigger 7854.
+             { "tjs",             "Temple of the Jade Serpent",    960,   953.37f, -2487.5f,   180.43f, 4.369f, 86, "" },
++            // Stormstout Brewery: bosses 87, trash 85-86 (one of Gao's waves 87),
++            // normal only. The arrival is pandaria's target for its entrance trigger.
++            { "stormstout-brewery", "Stormstout Brewery",         961,  -732.115f, 1266.13f,  116.108f, 1.81208f, 87, "" },
+ 
+             // --- RAIDS (raid-support Plan D/E). Entrances are the world-DB
+             // areatrigger targets (MC 2886, BWL 3726, Gruul 4535, Kara 4131); no heroic
+diff --git a/src/TestRun/DcTestGearTiers.cpp b/src/TestRun/DcTestGearTiers.cpp
+index 8d31f18..c0c5df3 100644
+--- a/src/TestRun/DcTestGearTiers.cpp
++++ b/src/TestRun/DcTestGearTiers.cpp
+@@ -93,12 +93,12 @@ namespace DcTestGearTiers
+                         {308, "Blackrock Caverns and Throne of the Tides (308)"},
+                     };
+                 // A party arrives in Wrath's best or the Cataclysm dungeons'
+-                // gear; the last step is what Temple of the Jade Serpent drops.
++                // gear; the last step is what both ported dungeons drop.
+                 case Expansion::Mop:
+                     return {
+                         {264, "Tier 10 25-man (264)"},
+                         {308, "Cataclysm dungeons (308)"},
+-                        {410, "Temple of the Jade Serpent (410)"},
++                        {410, "Temple of the Jade Serpent and Stormstout Brewery (410)"},
+                     };
+             }
+             return {};
+@@ -120,7 +120,7 @@ namespace DcTestGearTiers
+         static std::set<std::uint32_t> const wotlk =
+             {249, 574, 575, 576, 578, 595, 599, 600, 601, 602, 604, 608, 619, 632, 650, 658, 668};
+         static std::set<std::uint32_t> const cata = {643, 645, 725};
+-        static std::set<std::uint32_t> const mop = {960};
++        static std::set<std::uint32_t> const mop = {960, 961};
+ 
+         if (cata.count(mapId))
+             return Expansion::Cata;
+diff --git a/t/TestDungeonEvent.cpp b/t/TestDungeonEvent.cpp
+index 7407a74..1c03eee 100644
+--- a/t/TestDungeonEvent.cpp
++++ b/t/TestDungeonEvent.cpp
+@@ -9,8 +9,10 @@
+ #include <cmath>
+ #include <filesystem>
+ #include <fstream>
++#include <iterator>
+ #include <sstream>
+ #include <string>
++#include <vector>
+ 
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
+@@ -883,6 +885,145 @@ TEST(DungeonEventBuilderTest, ClearRadiusStep)
+     EXPECT_TRUE(e.steps[0].engage);
+ }
+ 
++// A clear that names its entries can take neutral ones as well (Stormstout Brewery's partying hozen, faction 190, which
++// never attack first): only a clear, and only for the entries it lists.
++TEST(DungeonEventBuilderTest, AlsoNeutralMarksTheClear)
++{
++    DungeonEvent const e = EventBuilder(1, 1, "e")
++                               .ClearRadius(10.0f, 20.0f, 30.0f, 55.0f)
++                                   .OnlyEntries({ 7, 8 })
++                                   .AlsoNeutral()
++                               .ClearRadius(10.0f, 20.0f, 30.0f, 55.0f)
++                                   .OnlyEntries({ 7, 8 })
++                               .Build();
++    ASSERT_EQ(e.steps.size(), 2u);
++    EXPECT_TRUE(e.steps[0].alsoNeutral);
++    EXPECT_EQ(e.steps[0].entryFilter, (std::vector<uint32>{ 7, 8 }));
++    EXPECT_FALSE(e.steps[1].alsoNeutral) << "the step it follows, no other";
++}
++
++namespace
++{
++    struct InRoom
++    {
++        uint32 entry;
++        bool hostile, friendly;
++    };
++
++    // A room with everything in it: the listed 7 and 8 and the unlisted 9, each hostile, neutral and friendly, the
++    // neutral 9 in the middle of the pack.
++    constexpr InRoom ROOM[] = { { 7, true, false }, { 7, false, false }, { 9, false, false }, { 8, false, false },
++                                { 8, true, false }, { 9, true, false },  { 7, false, true },  { 9, false, true } };
++
++    // The room's creatures a clear takes, by their place in it.
++    std::vector<std::size_t> Taken(std::vector<uint32> const* entryFilter, bool alsoNeutral)
++    {
++        std::vector<std::size_t> out;
++        for (std::size_t i = 0; i < std::size(ROOM); ++i)
++            if (ClearTakes(ROOM[i].entry, ROOM[i].hostile, ROOM[i].friendly, entryFilter, alsoNeutral))
++                out.push_back(i);
++        return out;
++    }
++}
++
++// Every other dungeon's clear: with the option off a neutral creature in the room changes nothing.
++TEST(DungeonEventClear, OffTakesWhatItAlwaysTook)
++{
++    std::vector<uint32> const none;
++    std::vector<uint32> const listed = { 7, 8 };
++    EXPECT_EQ(Taken(nullptr, false), (std::vector<std::size_t>{ 0, 4, 5 })) << "no list: every hostile";
++    EXPECT_EQ(Taken(&none, false), (std::vector<std::size_t>{ 0, 4, 5 })) << "an empty list is no list";
++    EXPECT_EQ(Taken(&listed, false), (std::vector<std::size_t>{ 0, 4 })) << "a list: its hostiles";
++}
++
++TEST(DungeonEventClear, OnTakesTheListedNeutralsAndNoOther)
++{
++    std::vector<uint32> const none;
++    std::vector<uint32> const listed = { 7, 8 };
++    EXPECT_EQ(Taken(&listed, true), (std::vector<std::size_t>{ 0, 1, 3, 4 }))
++        << "not the neutral 9 amid the pack, nor a friend";
++    EXPECT_EQ(Taken(nullptr, true), (std::vector<std::size_t>{ 0, 4, 5 })) << "without a list the option does nothing";
++    EXPECT_EQ(Taken(&none, true), (std::vector<std::size_t>{ 0, 4, 5 }));
++}
++
++// Both options change what a clear does to a room, so another dungeon that wants one brings a run of its own in a real
++// world, and its map here.
++TEST(DungeonEventClear, NoOtherDungeonsClearAsksForEither)
++{
++    std::size_t clears = 0;
++    for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
++        for (EventStep const& s : ev.steps)
++        {
++            if (s.kind != EventStepKind::ClearRadius || ev.mapId == DcStormstoutBrewery::MAP_ID)
++                continue;
++            ++clears;
++            EXPECT_FALSE(s.alsoNeutral) << "map " << ev.mapId << ", " << ev.name;
++            EXPECT_LT(s.skipIfDataId, 0) << "map " << ev.mapId << ", " << ev.name;
++        }
++    EXPECT_GT(clears, 0u);
++}
++
++// The gate that ends a clear and the two actions that drive it see the same creatures: a gate blind to neutrals ends
++// the step with the pack alive, and an action blind to them holds the tank beside it until the step times out.
++TEST(DungeonEventClear, TheGateAndBothDriversAskForTheSameCreatures)
++{
++    std::string const gate = Code(Source("src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp"));
++    std::string const drivers = Code(Source("src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp"));
++    std::string const selector = Code(Source("src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp"));
++    ASSERT_FALSE(gate.empty() || drivers.empty() || selector.empty()) << "sources not found from " << DC_FIXTURE_DIR;
++
++    EXPECT_EQ(Count(gate, "&step.entryFilter"), 1u);
++    EXPECT_EQ(Count(gate, "step.alsoNeutral"), 1u) << "the ClearRadius gate";
++    EXPECT_EQ(Count(drivers, "&step.entryFilter"), 2u);
++    EXPECT_EQ(Count(drivers, "step.alsoNeutral"), 2u) << "the objective's action and the conditional event's";
++
++    std::size_t const at = selector.find("DcTargeting::NearestHostileNearPoint(");
++    ASSERT_NE(at, std::string::npos);
++    std::string const body = selector.substr(at, selector.find("\n}", at) - at);
++    EXPECT_EQ(Count(body, "ClearTakes("), 1u);
++    EXPECT_EQ(Count(body, "IsHostileTo("), 1u) << "the stance is asked there and nowhere else";
++    // What keeps a walking-off hozen (IMMUNE_TO_PC, NOT_SELECTABLE) and a never-target out, neutral or not.
++    EXPECT_EQ(Count(body, "AttackersValue::IsPossibleTarget(u, bot)"), 1u);
++    EXPECT_EQ(Count(body, "DcNeverTargetRegistry::IsNeverTarget("), 1u);
++}
++
++// Every other dungeon's clear names no data id, and nothing the instance says ends it. One that names an id ends at its
++// value and at no other: not one short of it, and not while there is no instance to ask.
++TEST(DungeonEventClear, TheInstanceCallsItOverAtItsValueOnly)
++{
++    EventStep const unset;
++    for (uint32 const data : { 0u, 39u, 40u })
++        for (bool const answered : { true, false })
++            EXPECT_FALSE(InstanceCallsClearOver(unset, answered, data)) << data;
++
++    DungeonEvent const e = EventBuilder(1, 1, "e")
++                               .ClearRadius(10.0f, 20.0f, 30.0f, 55.0f).SkipIfInstanceData(3, 40)
++                               .ClearRadius(10.0f, 20.0f, 30.0f, 55.0f).SkipIfInstanceData(3, 0)
++                               .Build();
++    ASSERT_EQ(e.steps.size(), 2u);
++    EXPECT_TRUE(InstanceCallsClearOver(e.steps[0], true, 40));
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[0], true, 39)) << "the fortieth is still alive";
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[0], true, 0));
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[0], false, 40)) << "no instance to ask";
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[1], false, 0)) << "a missing answer is not a zero";
++}
++
++// A clear the instance can call over (EventStep::skipIfDataId) asks it before anything else, so it ends where the tank
++// stands: not after a walk to the centre, nor on what is still in sight.
++TEST(DungeonEventClear, TheInstancesWordComesBeforeTheRoom)
++{
++    std::string const code = Code(Source("src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp"));
++    std::size_t const select = code.find("DcTargeting::NearestHostileNearPoint(");
++    ASSERT_NE(select, std::string::npos);
++    std::size_t const begin = code.rfind("case EventStepKind::ClearRadius:", select);
++    ASSERT_NE(begin, std::string::npos);
++    std::string const before = code.substr(begin, select - begin);
++    EXPECT_EQ(Count(before, "InstanceCallsClearOver(step, inst != nullptr,"), 1u);
++    EXPECT_EQ(Count(before, "inst->GetData(static_cast<uint32>(step.skipIfDataId))"), 1u);
++    EXPECT_EQ(Count(before, "return StepResult::Done;"), 1u);
++    EXPECT_EQ(Count(before, "HopTo("), 0u);
++}
++
+ // ZulFarrak temple (Executioner / Bly's Band) event: a PERSISTENT anchored step
+ // list that runs the whole pyramid set-piece — kill the executioner, crack a cage
+ // (UseGO), survive the waves (wait for Sezz'ziz), descend to kill the temple
+diff --git a/t/TestEventRegistry.cpp b/t/TestEventRegistry.cpp
+index 0a5b717..7319c2f 100644
+--- a/t/TestEventRegistry.cpp
++++ b/t/TestEventRegistry.cpp
+@@ -1711,9 +1711,12 @@ namespace
+         { 74, 643, "Throne of the Tides — SendFirstInvaders" },
+         { 75, 643, "Throne of the Tides — SendGauntlet" },
+         // The Stonecore (dc 0017) takes 76 and 77. Temple of the Jade Serpent (dc 0018) takes none: no encounter
+-        // there starts from an area trigger or a gossip. The next hook is 78.
++        // there starts from an area trigger or a gossip. Stormstout Brewery (dc 0026) takes 78-80; the next is 81.
+         { 76, 725, "The Stonecore — SendCorborusIntro" },
+         { 77, 725, "The Stonecore — SendSlabhideIntro" },
++        { 78, 961, "Stormstout Brewery — HoldUntilReady, Ook-Ook" },
++        { 79, 961, "Stormstout Brewery — HoldUntilReady, Hoptallus" },
++        { 80, 961, "Stormstout Brewery — HoldUntilReady, Yan-Zhu" },
+     };
+ 
+     HookRow const* FindHookRow(uint32 id)
+diff --git a/t/TestStormstoutBrewery.cpp b/t/TestStormstoutBrewery.cpp
+new file mode 100644
+index 0000000..cc040e3
+--- /dev/null
++++ b/t/TestStormstoutBrewery.cpp
+@@ -0,0 +1,121 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
++#include "TestRun/DcTestDungeonRegistry.h"
++#include "TestRun/DcTestGearTiers.h"
++
++// Stormstout Brewery (map 961), the second Mists of Pandaria dungeon ported to this 3.3.5 core. The entries and
++// positions below are its staged creature rows and mod-leeroy's scripts (2026-12-24).
++namespace
++{
++    constexpr std::uint32_t SB = 961;
++
++    std::vector<std::uint32_t> Ilvls(std::vector<DcTestGearTiers::Choice> const& choices)
++    {
++        std::vector<std::uint32_t> out;
++        for (DcTestGearTiers::Choice const& c : choices)
++            out.push_back(c.ilvl);
++        return out;
++    }
++}
++
++// Map 961 has no expansion dc knows: it would class it as Classic and gear a level-87 party for level 60. Its bosses
++// drop item level 410, as Temple of the Jade Serpent's do, so it shares that ladder.
++TEST(StormstoutBrewery, GearIsMop)
++{
++    using namespace DcTestGearTiers;
++    EXPECT_EQ(ExpansionOf(SB), Expansion::Mop);
++    EXPECT_EQ(DungeonGearIlvl(ExpansionOf(SB), 85), 308u);
++    EXPECT_EQ(DungeonGearIlvl(ExpansionOf(SB), 90), 410u);
++
++    std::vector<Choice> const capped = Ladder(SB, 90);
++    EXPECT_EQ(Ilvls(capped), (std::vector<std::uint32_t>{ 264, 308, 410 }));
++    ASSERT_EQ(capped.size(), 3u);
++    EXPECT_EQ(capped[2].label, "Temple of the Jade Serpent and Stormstout Brewery (410)");
++}
++
++// Its bosses are 87. A run is made at its row's level, never above the realm's cap.
++TEST(StormstoutBrewery, RunLevelCapsAtTheServerCap)
++{
++    DcTestDungeonRegistry::Row const* row = DcTestDungeonRegistry::Find("stormstout-brewery");
++    ASSERT_NE(row, nullptr) << "no .dc test row for Stormstout Brewery";
++    EXPECT_EQ(DcTestDungeonRegistry::Find("961"), row);
++    EXPECT_EQ(row->mapId, SB);
++    EXPECT_EQ(row->recommendedLevel, 87u);
++    EXPECT_EQ(row->heroicLevel, 0u) << "the port is normal only";
++    EXPECT_STREQ(row->wing, "");
++
++    using DcTestGearTiers::RunLevelOf;
++    EXPECT_EQ(RunLevelOf(*row, false, 0, 90), 87u);
++    EXPECT_EQ(RunLevelOf(*row, false, 0, 85), 85u);
++    EXPECT_EQ(RunLevelOf(*row, false, 86, 90), 86u);
++}
++
++// What stands in the brewery and is never fought: the stalkers and bunnies its scripts cast through, the barrels, the
++// carrot and the bubbles a player rides, the hollerers and the bouncers (scenery that leaves with Ook-Ook), and its
++// friends.
++TEST(StormstoutBrewery, StalkersAreNeverTargets)
++{
++    for (std::uint32_t const entry : { 45979u,    // General Purpose Bunny JMF
++                                       54020u,    // General Purpose Bunny JMF (Look 2 - Flying Huge AOI)
++                                       55091u,    // General Purpose Bunny JMF (Look 2 - Flying Infinite AOI)
++                                       59394u,    // General Purpose Bunny JMF (Ground)
++                                       59018u,    // Tracking Carrot, Hoptallus's
++                                       59482u,    // Bloated Stalker, Bloat's
++                                       59799u,    // Fizzy Bubble, Yan-Zhu's
++                                       56682u,    // Rolling Barrel, the hollerers'
++                                       56746u,    // Fizzy Brew Alemental, the Carbonation trigger
++                                       56783u,    // Hozen Hollerer
++                                       56849u,    // Hozen Bouncer
++                                       59074u,    // Uncle Gao
++                                       59704u,    // Chen Stormstout
++                                       64361u,    // Chen Stormstout, at Yan-Zhu
++                                       59822u,    // Auntie Stormstout
++                                       59075u, 65375u, 65376u })  // Ancestral Brewmasters
++        EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(SB, entry)) << entry;
++
++    // Fought: the bosses, the hozen, the alementals and what a boss brings to his fight, the Bubble Shield too.
++    for (std::uint32_t const entry : { 56637u, 56717u, 59479u, 57097u, 59684u, 56927u, 56862u, 56863u, 56924u, 59605u,
++                                       56865u, 56867u, 59518u, 59519u, 59520u, 59521u, 56631u, 59458u, 59459u, 59460u,
++                                       59461u, 56718u, 59426u, 65522u })
++        EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(SB, entry)) << entry;
++
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(960, 56849)) << "this map only";
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 45979));
++}
++
++// Yan-Zhu resets outside a circle of 31 yd round his spot, so nothing on his terrace is pulled to a camp off it.
++TEST(StormstoutBrewery, YanZhuFightsWhereHeStands)
++{
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -703.44f, 1162.43f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -703.44f + 30.9f, 1162.43f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -703.44f - 30.9f, 1162.43f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -703.44f, 1162.43f + 30.9f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -703.44f, 1162.43f - 30.9f));
++    // Gao's waves come where Yan-Zhu will stand.
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -713.58f, 1168.67f));
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -693.20f, 1157.04f));
++    // A zone has no height: the four Bubbling Alementals on the floor below him (z 140.6) are fought in place too.
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(SB, -709.26f, 1165.29f));
++
++    // Pulled as before: the arrival, the hozen, Ook-Ook's courtyard, Hoptallus's hall, the Stout Alemental below, the
++    // two Fizzy ones before the terrace; and other maps.
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(SB, -732.115f, 1266.13f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(SB, -740.95f, 1306.08f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(SB, -755.68f, 1351.83f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(SB, -698.62f, 1259.4f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(SB, -656.28f, 1187.56f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(SB, -663.2f, 1131.5f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(SB, -671.19f, 1129.73f));
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(960, -703.44f, 1162.43f));
++}
+diff --git a/t/TestStormstoutBreweryEvents.cpp b/t/TestStormstoutBreweryEvents.cpp
+new file mode 100644
+index 0000000..da811d1
+--- /dev/null
++++ b/t/TestStormstoutBreweryEvents.cpp
+@@ -0,0 +1,394 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <iterator>
++#include <string>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++#include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
++
++// Stormstout Brewery (961). Forty of its 52 counted hozen open the way to Ook-Ook, and most of them are neutral: they
++// die only because the clears name them. Hoptallus and Uncle Gao's waves start by themselves once the whole living
++// party stands in their region, and each boss is waited for until he can be fought. Positions are the staged creature
++// rows (2026-12-24) and mod-leeroy's scripts; the anchors are provisional until the navcheck.
++namespace
++{
++    constexpr std::uint32_t SB = 961;
++
++    constexpr std::uint32_t OOK_OOK = 56637;
++    constexpr std::uint32_t HOPTALLUS = 56717;
++    constexpr std::uint32_t YAN_ZHU = 59479;
++
++    // The counted hozen (the instance's IsCountedHozen) and who stands among them.
++    constexpr std::uint32_t PARTYING = 57097, REVELER = 59684, DRUNK = 56927, BOPPER = 56862, SLEEPER = 56863,
++                            BRAWLER = 56924, LOWER = 59605;
++    constexpr std::uint32_t COUNTED[] = { PARTYING, REVELER, DRUNK, BOPPER, SLEEPER, BRAWLER, LOWER };
++    constexpr std::uint32_t DANCER = 56865, TRICKSTER = 56867;                    // uncounted, killed with their packs
++    constexpr std::uint32_t HOLLERER = 56783, BOUNCER = 56849, HABANERO = 56731;  // in no clear's list
++    constexpr std::uint32_t FORTY = 40;
++
++    // The instance's GetData: hozen slain, Gao's waves done, Hoptallus's intro begun.
++    constexpr std::uint32_t DATA_SLAIN = 3, DATA_WAVES = 4, DATA_INTRO = 5;
++
++    struct Spawn
++    {
++        std::uint32_t entry;
++        float x, y, z;
++    };
++
++    // Every counted hozen, dancer and trickster of the map, by the place it stands in.
++    std::vector<Spawn> const FIRST = { { LOWER, -737.6f, 1299.1f, 116.1f }, { LOWER, -743.0f, 1297.7f, 116.1f },
++                                       { DANCER, -740.9f, 1306.1f, 122.0f }, { DANCER, -745.4f, 1304.9f, 122.0f } };
++    std::vector<Spawn> const BRAWLERS = {
++        { BRAWLER, -751.6f, 1356.4f, 118.9f },   { BRAWLER, -755.6f, 1351.3f, 118.9f },
++        { BRAWLER, -761.9f, 1354.0f, 118.9f },   { TRICKSTER, -747.2f, 1360.9f, 125.7f },
++        { TRICKSTER, -763.1f, 1355.7f, 126.4f }, { TRICKSTER, -755.2f, 1353.2f, 128.0f }
++    };
++    std::vector<Spawn> const SLEEPERS = { { SLEEPER, -780.6f, 1391.9f, 126.8f }, { SLEEPER, -800.0f, 1400.2f, 126.8f },
++                                          { SLEEPER, -801.9f, 1379.4f, 126.8f },
++                                          { SLEEPER, -807.7f, 1380.3f, 126.8f } };
++    std::vector<Spawn> const LANDING = { { BOPPER, -773.4f, 1415.4f, 139.6f },   { BOPPER, -775.0f, 1420.4f, 139.6f },
++                                         { DRUNK, -773.6f, 1431.5f, 139.6f },    { PARTYING, -768.4f, 1428.8f, 139.6f },
++                                         { REVELER, -766.1f, 1419.1f, 139.6f },
++                                         { REVELER, -767.1f, 1413.9f, 139.6f } };
++    // The courtyard's fourteen round Ook-Ook's floor spot, then its other twenty-three.
++    std::vector<Spawn> const MIDDLE = {
++        { PARTYING, -749.2f, 1355.0f, 146.9f }, { PARTYING, -750.1f, 1359.3f, 146.9f },
++        { PARTYING, -753.9f, 1363.2f, 146.9f }, { PARTYING, -754.2f, 1356.2f, 146.9f },
++        { PARTYING, -758.4f, 1362.1f, 146.9f }, { PARTYING, -758.6f, 1354.2f, 146.9f },
++        { PARTYING, -762.8f, 1349.2f, 146.9f }, { PARTYING, -763.2f, 1353.0f, 146.9f },
++        { PARTYING, -763.6f, 1356.7f, 146.9f }, { PARTYING, -755.1f, 1348.2f, 147.3f },
++        { PARTYING, -748.9f, 1350.8f, 147.4f }, { PARTYING, -751.7f, 1349.3f, 147.4f },
++        { PARTYING, -758.5f, 1348.0f, 147.4f }, { PARTYING, -761.7f, 1360.2f, 147.5f }
++    };
++    std::vector<Spawn> const ROUND = {
++        { PARTYING, -727.8f, 1371.5f, 146.7f }, { PARTYING, -728.9f, 1359.8f, 146.7f },
++        { PARTYING, -729.6f, 1376.5f, 146.7f }, { PARTYING, -729.9f, 1352.1f, 146.7f },
++        { PARTYING, -733.6f, 1372.5f, 146.7f }, { PARTYING, -734.9f, 1380.3f, 146.7f },
++        { PARTYING, -735.2f, 1356.7f, 146.7f }, { PARTYING, -738.2f, 1309.5f, 146.7f },
++        { PARTYING, -739.7f, 1379.4f, 146.7f }, { PARTYING, -741.0f, 1384.8f, 146.7f },
++        { PARTYING, -743.4f, 1310.3f, 146.7f }, { PARTYING, -747.5f, 1307.2f, 146.7f },
++        { PARTYING, -778.8f, 1344.4f, 146.7f }, { PARTYING, -783.7f, 1365.5f, 146.7f },
++        { PARTYING, -784.9f, 1371.2f, 146.7f }, { PARTYING, -786.1f, 1341.9f, 146.7f },
++        { PARTYING, -787.3f, 1344.6f, 146.7f }, { PARTYING, -788.6f, 1347.4f, 146.7f },
++        { PARTYING, -789.6f, 1364.7f, 146.7f }, { PARTYING, -774.1f, 1350.7f, 146.8f },
++        { PARTYING, -776.2f, 1347.9f, 146.8f }, { REVELER, -759.0f, 1389.2f, 146.7f },
++        { REVELER, -770.6f, 1385.9f, 146.7f }
++    };
++
++    // Where Ook-Ook lands when the gate opens, and where he resets (kOokBoundary, StormstoutBrewery's policy).
++    constexpr float OOK_X = -755.68f, OOK_Y = 1351.83f, OOK_Z = 146.92f;
++
++    DungeonBossInfo Derived(std::uint32_t entry, std::uint32_t bit, float x, float y, float z)
++    {
++        DungeonBossInfo b;
++        b.entry = entry;
++        b.encounterIndex = bit;
++        b.mapId = SB;
++        b.x = x;
++        b.y = y;
++        b.z = z;
++        b.kind = DungeonAnchorKind::Boss;
++        return b;
++    }
++
++    std::vector<DungeonBossInfo> Route()
++    {
++        for (BossRosterPatch const& p : BossRosterRegistry::AllPatches())
++            if (p.mapId == SB)
++                return BossRosterRegistry::ApplyPatch(p, { Derived(OOK_OOK, 0, OOK_X, OOK_Y, OOK_Z),
++                                                           Derived(HOPTALLUS, 1, -698.62f, 1259.4f, 162.79f),
++                                                           Derived(YAN_ZHU, 2, -703.44f, 1162.43f, 166.22f) });
++        return {};
++    }
++
++    constexpr std::size_t kFirst = 0, kBrawlers = 1, kSleepers = 2, kLanding = 3, kCourtyard = 4, kOokOok = 5,
++                          kKeg = 6, kHoptallus = 7, kGao = 8, kYanZhu = 9, kAnchors = 10;
++
++    DungeonEvent const* EventOf(DungeonBossInfo const& anchor)
++    {
++        return anchor.kind == DungeonAnchorKind::Objective ? DungeonEventRegistry::Find(SB, anchor.eventId) : nullptr;
++    }
++
++    std::vector<EventStep> Clears(DungeonEvent const& ev)
++    {
++        std::vector<EventStep> out;
++        for (EventStep const& s : ev.steps)
++            if (s.kind == EventStepKind::ClearRadius)
++                out.push_back(s);
++        return out;
++    }
++
++    bool Holds(std::vector<std::uint32_t> const& set, std::uint32_t entry)
++    {
++        return std::find(set.begin(), set.end(), entry) != set.end();
++    }
++
++    // Whether a clear takes this spawn: its entry, its circle and its floor band, 2 yd to spare for a creature's steps.
++    bool Reaches(EventStep const& clear, Spawn const& s, float spare = 2.0f)
++    {
++        return Holds(clear.entryFilter, s.entry) && std::hypot(s.x - clear.x, s.y - clear.y) + spare <= clear.radius &&
++               std::fabs(s.z - clear.z) + spare <= clear.zBand;
++    }
++
++    std::uint32_t CountedIn(std::vector<Spawn> const& spawns)
++    {
++        std::uint32_t n = 0;
++        for (Spawn const& s : spawns)
++            if (std::find(std::begin(COUNTED), std::end(COUNTED), s.entry) != std::end(COUNTED))
++                ++n;
++        return n;
++    }
++
++    void ExpectReachesEach(EventStep const& clear, std::vector<Spawn> const& spawns)
++    {
++        for (Spawn const& s : spawns)
++            EXPECT_TRUE(Reaches(clear, s)) << s.entry << " at " << s.x << ", " << s.y << ", " << s.z;
++    }
++
++    void ExpectReachesNone(EventStep const& clear, std::vector<Spawn> const& spawns)
++    {
++        for (Spawn const& s : spawns)
++            EXPECT_FALSE(Reaches(clear, s, -2.0f)) << s.entry << " at " << s.x << ", " << s.y << ", " << s.z;
++    }
++}
++
++// The clear, in order: the hozen on the way up, level by level, Ook-Ook's courtyard, Ook-Ook, Hoptallus's keg,
++// Hoptallus, Uncle Gao's waves, Yan-Zhu.
++TEST(StormstoutBreweryEvents, RouteOrder)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors) << "no roster patch for Stormstout Brewery, or not ten anchors in it";
++    for (std::size_t i = 1; i < route.size(); ++i)
++        EXPECT_LT(BossOrderKey(route[i - 1]), BossOrderKey(route[i])) << "anchor " << i;
++
++    // Each objective is finished with the boss after it, and by nothing else.
++    std::int32_t const slotOf[] = { 0, 0, 0, 0, 0, 0, 1, 1, 2, 2 };
++    for (std::size_t i = 0; i < route.size(); ++i)
++    {
++        EXPECT_LT(route[i].doneInstanceDataId, 0) << "anchor " << i;
++        if (i == kOokOok || i == kHoptallus || i == kYanZhu)
++        {
++            EXPECT_EQ(route[i].kind, DungeonAnchorKind::Boss) << "anchor " << i;
++            EXPECT_EQ(route[i].encounterIndex, static_cast<std::uint32_t>(slotOf[i])) << "anchor " << i;
++            continue;
++        }
++        ASSERT_EQ(route[i].kind, DungeonAnchorKind::Objective) << "anchor " << i;
++        EXPECT_EQ(route[i].doneBossStateIndex, slotOf[i]) << route[i].name;
++        DungeonEvent const* ev = EventOf(route[i]);
++        ASSERT_NE(ev, nullptr) << route[i].name << " runs no event";
++        EXPECT_TRUE(ev->required) << ev->name;
++        EXPECT_TRUE(ev->persistent) << ev->name << ": a fight must not rewind it";
++        ASSERT_FALSE(ev->steps.empty()) << ev->name;
++        // An anchored event holds the tank only from its second step on, so the first is over on arrival.
++        EXPECT_EQ(ev->steps.front().kind, EventStepKind::MoveTo) << ev->name;
++        EXPECT_FLOAT_EQ(ev->steps.front().x, route[i].x) << ev->name;
++        EXPECT_FLOAT_EQ(ev->steps.front().y, route[i].y) << ev->name;
++        EXPECT_GE(ev->steps.front().radius, route[i].arriveRadius) << ev->name;
++        for (std::size_t n = 1; n < ev->steps.size(); ++n)
++            EXPECT_GT(ev->steps[n].timeoutMs, 0u) << ev->name << ": step " << n << " waits for ever";
++    }
++    EXPECT_EQ(route[kOokOok].entry, OOK_OOK);
++    EXPECT_EQ(route[kHoptallus].entry, HOPTALLUS);
++    EXPECT_EQ(route[kYanZhu].entry, YAN_ZHU);
++}
++
++// The clears take all 52 counted hozen between them, each pack from its own level, so the fortieth falls in the
++// courtyard. A clear there is over at the fortieth: the others walk off and nothing is left to look for.
++TEST(StormstoutBreweryEvents, HozenGateKillsUntilForty)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors);
++    std::vector<Spawn> const* const places[] = { &FIRST, &BRAWLERS, &SLEEPERS, &LANDING };
++    std::uint32_t before = 0;
++    for (std::size_t i = kFirst; i <= kLanding; ++i)
++    {
++        DungeonEvent const* ev = EventOf(route[i]);
++        ASSERT_NE(ev, nullptr) << i;
++        std::vector<EventStep> const clears = Clears(*ev);
++        ASSERT_EQ(clears.size(), 1u) << ev->name;
++        ExpectReachesEach(clears[0], *places[i]);
++        for (std::size_t other = kFirst; other <= kLanding; ++other)
++            if (other != i)
++                ExpectReachesNone(clears[0], *places[other]);
++        ExpectReachesNone(clears[0], MIDDLE);
++        ExpectReachesNone(clears[0], ROUND);
++        EXPECT_LT(clears[0].skipIfDataId, 0) << ev->name << ": its pack dies whatever the count";
++        before += CountedIn(*places[i]);
++    }
++    EXPECT_EQ(before, 15u);
++    EXPECT_EQ(before + CountedIn(MIDDLE) + CountedIn(ROUND), 52u) << "every counted hozen of the map";
++
++    DungeonEvent const* courtyard = EventOf(route[kCourtyard]);
++    ASSERT_NE(courtyard, nullptr);
++    std::vector<EventStep> const clears = Clears(*courtyard);
++    ASSERT_EQ(clears.size(), 2u);
++    ExpectReachesEach(clears[1], MIDDLE);
++    ExpectReachesEach(clears[1], ROUND);
++    for (EventStep const& c : clears)
++    {
++        EXPECT_EQ(c.skipIfDataId, static_cast<std::int32_t>(DATA_SLAIN));
++        EXPECT_EQ(c.skipIfDataValue, FORTY);
++        for (std::size_t i = kFirst; i <= kLanding; ++i)
++            ExpectReachesNone(c, *places[i]);
++    }
++}
++
++// The fourteen round Ook-Ook's floor spot die first, too few to open the gate, so the fortieth falls among the packs
++// round them and not where he lands.
++TEST(StormstoutBreweryEvents, TheFortiethFallsAwayFromHisLanding)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors);
++    DungeonEvent const* ev = EventOf(route[kCourtyard]);
++    ASSERT_NE(ev, nullptr);
++    std::vector<EventStep> const clears = Clears(*ev);
++    ASSERT_EQ(clears.size(), 2u);
++    ExpectReachesEach(clears[0], MIDDLE);
++    ExpectReachesNone(clears[0], ROUND);
++    EXPECT_LT(CountedIn(FIRST) + CountedIn(BRAWLERS) + CountedIn(SLEEPERS) + CountedIn(LANDING) + CountedIn(MIDDLE),
++              FORTY);
++    for (Spawn const& s : ROUND)
++        EXPECT_GT(std::hypot(s.x - OOK_X, s.y - OOK_Y), 18.0f) << s.x << ", " << s.y;
++}
++
++// What stands round Ook-Ook besides the counted hozen: the brawlers' tricksters die with them, before he lands. The
++// hollerers, the bouncers and the brews are in no clear's list, so none is ever waited on.
++TEST(StormstoutBreweryEvents, HozenGateClearsTheCourtyard)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors);
++    for (std::size_t i = kFirst; i <= kCourtyard; ++i)
++    {
++        DungeonEvent const* ev = EventOf(route[i]);
++        ASSERT_NE(ev, nullptr) << i;
++        for (EventStep const& c : Clears(*ev))
++        {
++            EXPECT_FALSE(c.entryFilter.empty()) << ev->name;
++            for (std::uint32_t const entry : { HOLLERER, BOUNCER, HABANERO, OOK_OOK })
++                EXPECT_FALSE(Holds(c.entryFilter, entry)) << ev->name << ": " << entry;
++        }
++    }
++    DungeonEvent const* brawlers = EventOf(route[kBrawlers]);
++    ASSERT_NE(brawlers, nullptr);
++    ASSERT_EQ(Clears(*brawlers).size(), 1u);
++    EXPECT_TRUE(Holds(Clears(*brawlers)[0].entryFilter, TRICKSTER));
++}
++
++// Most of them never attack first (faction 190), so every clear asks for the neutral ones too.
++TEST(StormstoutBreweryEvents, HozenGateEngagesNeutralHozen)
++{
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors);
++    std::size_t n = 0;
++    for (std::size_t i = kFirst; i <= kCourtyard; ++i)
++    {
++        DungeonEvent const* ev = EventOf(route[i]);
++        ASSERT_NE(ev, nullptr) << i;
++        for (EventStep const& c : Clears(*ev))
++        {
++            EXPECT_TRUE(c.alsoNeutral) << ev->name;
++            ++n;
++        }
++    }
++    EXPECT_EQ(n, 6u);
++}
++
++// With the gate open the party waits 30 yd or more from where Ook-Ook lands, beyond his 21 yd, until he can be fought.
++TEST(StormstoutBreweryEvents, HozenGateHandsOverOokOok)
++{
++    using namespace DcStormstoutBrewery;
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors);
++    DungeonEvent const* ev = EventOf(route[kCourtyard]);
++    ASSERT_NE(ev, nullptr);
++    ASSERT_GE(ev->steps.size(), 2u);
++    EventStep const& walk = ev->steps[ev->steps.size() - 2];
++    EventStep const& hold = ev->steps.back();
++    ASSERT_EQ(walk.kind, EventStepKind::MoveTo);
++    EXPECT_GE(std::hypot(walk.x - OOK_X, walk.y - OOK_Y) - walk.radius, 30.0f);
++    ASSERT_EQ(hold.kind, EventStepKind::Custom);
++    EXPECT_EQ(hold.hookId, HOOK_SB_OOK_OOK);
++    EXPECT_GE(hold.timeoutMs, 15000u) << "he is up to 15 s on his way down";
++}
++
++// The verdict of the three holds: done once the boss is in the world and can be fought, or is dead already.
++TEST(StormstoutBreweryEvents, ABossIsReadyWhenHeCanBeFought)
++{
++    using DcStormstoutBrewery::BossIsReady;
++    constexpr std::uint32_t unselectable = 0x02000000, immune = 0x00000100, combat = 0x00080000;
++    EXPECT_FALSE(BossIsReady(/*dead*/ false, /*found*/ false, 0)) << "not in the world yet";
++    EXPECT_FALSE(BossIsReady(false, true, unselectable));
++    EXPECT_FALSE(BossIsReady(false, true, immune)) << "Ook-Ook on his balcony";
++    EXPECT_FALSE(BossIsReady(false, true, unselectable | immune | combat));
++    EXPECT_TRUE(BossIsReady(false, true, 0));
++    EXPECT_TRUE(BossIsReady(false, true, combat)) << "he struck first";
++    EXPECT_TRUE(BossIsReady(true, false, 0)) << "dead, in a run taken up again";
++}
++
++// Hoptallus's intro and Gao's waves start once the party stands in the region and nobody is dead (the
++// instance's own rule), so each hold ends on what the instance says has happened, never on time or a head count here:
++// while a member is dead the number does not move and the party stays.
++TEST(StormstoutBreweryEvents, ScriptedStartsWaitForTheLiving)
++{
++    using namespace DcStormstoutBrewery;
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors);
++    struct Start
++    {
++        std::size_t anchor;
++        std::uint32_t dataId, minValue, hook;
++    };
++    Start const starts[] = { { kKeg, DATA_INTRO, 1, HOOK_SB_HOPTALLUS }, { kGao, DATA_WAVES, 3, HOOK_SB_YAN_ZHU } };
++    for (Start const& s : starts)
++    {
++        DungeonEvent const* ev = EventOf(route[s.anchor]);
++        ASSERT_NE(ev, nullptr) << s.anchor;
++        ASSERT_EQ(ev->steps.size(), 3u) << ev->name;
++        EventStep const& hold = ev->steps[1];
++        EXPECT_EQ(hold.kind, EventStepKind::MoveTo) << ev->name;
++        EXPECT_EQ(hold.instanceDataId, static_cast<std::int32_t>(s.dataId)) << ev->name;
++        EXPECT_EQ(hold.instanceDataMin, s.minValue) << ev->name;
++        EXPECT_EQ(ev->steps[2].kind, EventStepKind::Custom) << ev->name;
++        EXPECT_EQ(ev->steps[2].hookId, s.hook) << ev->name;
++    }
++}
++
++// Where the party waits lies inside the region that starts the fight, from any place in the hold's ring
++// (kKegRegion and kGaoRegion of mod-leeroy's LeeroySbPolicy.h).
++TEST(StormstoutBreweryEvents, WalkTargetsInsideTheRegions)
++{
++    using namespace DcStormstoutBrewery;
++    std::vector<DungeonBossInfo> const route = Route();
++    ASSERT_EQ(route.size(), kAnchors);
++    DungeonEvent const* keg = EventOf(route[kKeg]);
++    DungeonEvent const* gao = EventOf(route[kGao]);
++    ASSERT_TRUE(keg && gao);
++    ASSERT_GE(keg->steps.size(), 2u);
++    ASSERT_GE(gao->steps.size(), 2u);
++
++    EventStep const& k = keg->steps[1];
++    EXPECT_GE(k.x - k.radius, KEG_MIN_X);
++    EXPECT_LE(k.x + k.radius, KEG_MAX_X);
++    EXPECT_GE(k.y - k.radius, KEG_MIN_Y);
++    EXPECT_LE(k.y + k.radius, KEG_MAX_Y);
++    EXPECT_GT(k.z, KEG_MIN_Z);
++    EXPECT_LT(k.z, KEG_MAX_Z);
++
++    EventStep const& g = gao->steps[1];
++    EXPECT_LE(std::hypot(g.x - GAO_X, g.y - GAO_Y) + g.radius, GAO_RADIUS);
++    EXPECT_GT(g.z, GAO_MIN_Z);
++    EXPECT_LT(g.z, GAO_MAX_Z);
++}
+diff --git a/t/TestTempleOfTheJadeSerpent.cpp b/t/TestTempleOfTheJadeSerpent.cpp
+index 9c741f1..8dc68be 100644
+--- a/t/TestTempleOfTheJadeSerpent.cpp
++++ b/t/TestTempleOfTheJadeSerpent.cpp
+@@ -89,7 +89,7 @@ TEST(TempleOfTheJadeSerpent, GearIsMop)
+     ASSERT_EQ(capped.size(), 3u);
+     EXPECT_EQ(capped[0].label, "Tier 10 25-man (264)");
+     EXPECT_EQ(capped[1].label, "Cataclysm dungeons (308)");
+-    EXPECT_EQ(capped[2].label, "Temple of the Jade Serpent (410)");
++    EXPECT_EQ(capped[2].label, "Temple of the Jade Serpent and Stormstout Brewery (410)");
+ 
+     EXPECT_EQ(Ilvls(Ladder(TJS, 86)), (std::vector<std::uint32_t>{ 308, 328, 361 })) << "its row's level";
+ }
