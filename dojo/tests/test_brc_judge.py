@@ -255,19 +255,20 @@ class ChecklistTest(unittest.TestCase):
         for wardens, want in ((7, "pass"), (6, "fail"), (8, "pass")):
             self.assertEqual(verdict("C3", set_82=mixed({"mech": {"wardens_dead_at_engage": wardens}}, 1)), want)
 
-    def test_c3_reads_the_runs_that_reached_obsidius_and_needs_nine(self):
-        """Rule E (PM, 2026-12-24, before any C3 reading): the one run left out is a non-clear, which G2 counts."""
+    def test_c3_needs_every_run_at_obsidius_and_names_those_that_were_not(self):
+        """main's verdict: one run that never engaged him is no data, whatever the others read."""
         missed = {"skip": ("obsidius",), "mech": {"wardens_dead_at_engage": 0}}
         got = gates(set_82=mixed(missed, 1))["C3"]
-        self.assertEqual(got.verdict, "pass")
-        self.assertIn("9/10 runs reached Obsidius", got.detail)
-        self.assertEqual(verdict("C3", set_82=mixed(missed, 2)), "no data")
-        short = [run(**missed), run(mech={"wardens_dead_at_engage": 6})] + [run() for _ in range(8)]
-        self.assertEqual(verdict("C3", set_82=short), "fail")
+        self.assertEqual(got.verdict, "no data")
+        self.assertIn("9/10 runs reached Obsidius, not run 1", got.detail)
+        two = gates(set_82=mixed(missed, 2))["C3"]
+        self.assertEqual(two.verdict, "no data")
+        self.assertIn("8/10 runs reached Obsidius, not run 1 2", two.detail)
 
     def test_c4_beam_waits(self):
         for back, want in ((19, "pass"), (20, "pass"), (21, "fail")):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_return_s_max": back}}, 1)), want, back)
+        self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 0, "beam_return_s_max": 0}}, 1)), "no data")
         self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 1}}, 10)), "pass")
         for unbeamed, count, want in ((15, 10, "pass"), (16, 2, "pass"), (16, 3, "fail")):
             runs = mixed({"mech": {"zealot_unbeamed_s_max": unbeamed}}, count)
@@ -276,32 +277,30 @@ class ChecklistTest(unittest.TestCase):
                       "beam_return_other_s_max"):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {field: None}}, 1)), "no data", field)
 
-    def test_c4_reads_the_runs_with_a_post_turn_and_needs_nine(self):
-        """The exposure registered before the hand-off ships (PM, 2026-12-24): a turn at a post past 50 stacks, left
-        alive in the fight. A run without one is not read, whatever its other counters say."""
-        idle = {"mech": {"post_turns": 0, "beam_return_s_max": 99, "zealot_unbeamed_s_max": 99}}
-        got = gates(set_82=mixed(idle, 1))["C4"]
-        self.assertEqual(got.verdict, "pass")
-        self.assertIn("post turns a run 0 2 2 2 2 2 2 2 2 2", got.detail)
-        self.assertIn("not read, no post turn: run 1, a zealot unbeamed 99 s", got.detail)  # review M6 on #772
-        under = gates(set_82=mixed(idle, 2))["C4"]
-        self.assertEqual(under.verdict, "no data")
-        self.assertIn("8/10", under.detail)
+    def test_c4_judges_whoever_left_at_70_with_a_post_or_without(self):
+        """main's beam_left and beam_return_s_max cover everyone who left a beam at 70 stacks. The observer now tells who
+        held a post; the bar reads both together, so neither the need for a leave nor the 20 s got easier."""
+        others = {"beam_left": 0, "beam_return_s_max": 0, "beam_left_other": 1}
+        for back, want in ((20, "pass"), (21, "fail")):
+            runs = mixed({"mech": {**others, "beam_return_other_s_max": back}}, 1)
+            self.assertEqual(verdict("C4", set_82=runs), want, back)
+        none = gates(set_82=mixed({"mech": {**others, "beam_left_other": 0}}, 1))["C4"]
+        self.assertEqual(none.verdict, "no data")
+        self.assertIn("run 1: nobody left a beam at 70 stacks", none.detail)
 
-    def test_c4_s_return_part_keeps_its_trigger_and_says_so_when_nobody_left_at_70(self):
-        none_left = {"beam_left": 0, "beam_return_s_max": 0}
-        got = gates(set_82=mixed({"mech": none_left}, 10))["C4"]
+    def test_c4_prints_the_post_turns_beside_the_bar_and_never_reads_them(self):
+        idle = {"mech": {"post_turns": 0}}
+        got = gates(set_82=mixed(idle, 2))["C4"]
         self.assertEqual(got.verdict, "pass")
-        self.assertIn("nobody left at 70", got.detail)
-        slow = mixed({"mech": {**none_left, "zealot_unbeamed_s_max": 16}}, 3, mech=none_left)
-        self.assertEqual(verdict("C4", set_82=slow), "fail")  # the 15 s part decides alone
-        one = gates(set_82=mixed({"mech": none_left}, 9))["C4"]
-        self.assertNotIn("nobody left at 70", one.detail)
+        self.assertIn("post turns a run 0 0 2 2 2 2 2 2 2 2", got.detail)
+        slow = {"mech": {"post_turns": 0, "zealot_unbeamed_s_max": 16}}
+        self.assertEqual(verdict("C4", set_82=mixed(slow, 3)), "fail")  # a run without a turn is judged as any other
+        self.assertIn("post turns a run", gates(set_82=mixed({"mech": {"beam_left": 0}}, 1))["C4"].detail)
 
-    def test_c4_reports_who_held_no_post_beside_the_bar(self):
-        got = gates(set_82=mixed({"mech": {"beam_left_other": 3, "beam_return_other_s_max": 44}}, 1))["C4"]
+    def test_c4_tells_who_left_with_a_post_and_who_without(self):
+        got = gates(set_82=mixed({"mech": {"beam_left_other": 3, "beam_return_other_s_max": 14}}, 1))["C4"]
         self.assertEqual(got.verdict, "pass")
-        self.assertIn("others who left: 3, longest 44 s", got.detail)
+        self.assertIn("left at 70 from a post 20, longest 8 s; others 3, longest 14 s", got.detail)
 
     def test_c5_flicker(self):
         for flicker, want in ((2, "pass"), (3, "pass"), (4, "fail"), ("na", "no data")):
@@ -434,17 +433,16 @@ class StimuliTest(unittest.TestCase):
         two = STIMULI["xp"] + ["dojo_brc_stim name=xp level=81 gained=500000 needed=1704400 dead_kills=0"]
         self.assertEqual(verdict("G10", stimuli=self.stim(xp=two)), "fail")
 
-    def test_g10_judges_only_who_was_alive_at_every_paid_kill(self):
-        """Rule D: a dead member is paid nothing for that kill, so its share says nothing about the rows. It is
-        reported beside the bar; the window stays."""
+    def test_g10_judges_every_member_and_tells_who_was_dead_at_a_paid_kill(self):
+        """main's verdict: a member paid too little fails the bar, dead at a kill or not. The kills it missed are printed."""
         dead = "dojo_brc_stim name=xp level=81 gained=300000 needed=1704400 dead_kills=2"
         got = gates(stimuli=self.stim(xp=STIMULI["xp"] + [dead]))["G10"]
-        self.assertEqual(got.verdict, "pass")
-        self.assertIn("1/1 inside 30-36%", got.detail)
-        self.assertIn("left out, dead at a paid kill: 17.602% (2)", got.detail)
-        nobody = gates(stimuli=self.stim(xp=[dead]))["G10"]
-        self.assertEqual(nobody.verdict, "no data")
-        self.assertIn("nobody was alive at every paid kill", nobody.detail)
+        self.assertEqual(got.verdict, "fail")
+        self.assertIn("1/2 inside 30-36%", got.detail)
+        self.assertIn("dead at a paid kill: 17.602% missed 2", got.detail)
+        inside = "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=1"
+        self.assertEqual(verdict("G10", stimuli=self.stim(xp=[inside])), "pass")
+        self.assertNotIn("dead at", gates()["G10"].detail)
 
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")
