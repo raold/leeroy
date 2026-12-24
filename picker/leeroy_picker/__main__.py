@@ -1,7 +1,7 @@
 """python -m leeroy_picker <command>. What it prints is what a GPU run of the mind takes from a phase
 (leeroy_mind/gputrain/procs.py), one JSON line per event on stdout:
 
-    loaded, step, eval   numbers; a warning is an `eval` too, whose key begins with "few"
+    loaded, step, eval   numbers; a warning is an `eval` too, whose key begins with "few" or "many"
     done                 `outputs`, the sha256 of each file, and `metrics`, the numbers of every `eval`
     error                `code`
 
@@ -56,8 +56,10 @@ def _generate(args, emit) -> dict:
 
 def _bench(args, emit) -> dict:
     preset = _read_preset(args.preset or args.prompts.with_name("preset.json"))
-    bench.run(args.prompts, ollama=args.ollama, model=preset["model"], n=args.n, tail_ms=args.tail_ms, out=args.out,
-              emit=emit, think=preset["think"])
+    result = bench.run(args.prompts, ollama=args.ollama, model=preset["model"], n=args.n, tail_ms=args.tail_ms,
+                       out=args.out, emit=emit, think=preset["think"])
+    if result["passed"] is None:
+        raise OllamaError("bench_not_measured")
     return {"bench.json": sha256(args.out)}
 
 

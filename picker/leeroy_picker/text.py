@@ -12,6 +12,8 @@ _TAGS = {"whisper": "whisper", "party": "party", "raid": "raid", "raid_warning":
          "guild": "guild", "officer": "guild", "say": "guild", "yell": "guild"}
 _WORD = re.compile(r"[\w\[\]\\`^{}|-]+")    # what an IRC nick may be made of
 _EDGES = "-_`^|[]{}\\"
+_TO = re.compile(r"\W*(?:\[NAME\]|[^\s:]+:(?:\s|$))", re.IGNORECASE)    # "nick: text", as one says who is answered
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 def normalize(text: str) -> str:
@@ -47,3 +49,16 @@ def mask_public(text: str, speakers: Iterable[str]) -> str:
                 return word[0].replace(form, NAME, 1)
         return word[0]
     return re.sub(r"^\[NAME\]:(?=\s|$)", NAME, _WORD.sub(swap, text))
+
+
+def spoken(reply: str) -> str:
+    """A model's reply without its thinking, or "" when that never ends."""
+    said = _THINK.sub("", reply)
+    return "" if "<think>" in said else said.strip()
+
+
+def left_out(text: str) -> str:
+    """Why a line is no side of a public pair, a person's and a model's alike: "nick" when it opens with
+    the one it answers, "empty", or "". Only its form counts. A rule for one side would show the picker
+    which side it reads."""
+    return "nick" if _TO.match(text) else "" if normalize(text) else "empty"

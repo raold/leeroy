@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 
 from .corpora import Corpus
-from .files import Refused, sha256
+from .files import Refused, check_out, sha256
 
 CORPORA = Path("F:/leeroy-train/corpora")
 MODELS = Path("F:/leeroy-train/models")
@@ -34,10 +34,13 @@ def matches(path: Path, pin: str) -> bool:
 
 
 def _get(folder: Path, url: str, revision: str, files) -> None:
+    check_out(folder)
     for name, pin in files.items():
         path = folder / name
-        if path.is_file() and matches(path, pin):
-            continue
+        if path.is_file():
+            if matches(path, pin):
+                continue
+            path.unlink()       # now: the download may fail
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_name(path.name + ".part")
         try:
@@ -49,6 +52,10 @@ def _get(folder: Path, url: str, revision: str, files) -> None:
             os.replace(part, path)
         finally:
             part.unlink(missing_ok=True)
+
+
+def _all_there(folder: Path, files) -> bool:
+    return all((folder / name).is_file() and matches(folder / name, pin) for name, pin in files.items())
 
 
 def _folder(corpus: Corpus, dest_root: Path) -> Path:
@@ -67,13 +74,28 @@ def fetch(corpus: Corpus, dest_root: Path = CORPORA) -> list[str]:
 def checked_folder(corpus: Corpus, dest_root: Path = CORPORA) -> Path:
     """Where `fetch` put the corpus; refused unless every file is there and the pinned one."""
     folder = _folder(corpus, dest_root)
-    if not all((folder / name).is_file() and matches(folder / name, pin) for name, pin in corpus.files.items()):
+    if not _all_there(folder, corpus.files):
         raise Refused("corpus_not_fetched", corpus.name)
     return folder
 
 
+def _model_folder(dest_root: Path) -> Path:
+    return Path(dest_root) / "deberta-v3-base" / MODEL_REVISION
+
+
 def fetch_model(dest_root: Path = MODELS) -> Path:
     """The base model into <dest_root>/deberta-v3-base/<revision>/, which it returns."""
-    folder = Path(dest_root) / "deberta-v3-base" / MODEL_REVISION
+    folder = _model_folder(dest_root)
     _get(folder, MODEL_URL, MODEL_REVISION, MODEL_FILES)
+    return folder
+
+
+def checked_model(dest_root: Path = MODELS) -> Path:
+    """Where `fetch_model` put the model, for whoever loads it; refused unless every file is there and the
+    pinned one, and no other: a loader would take a model.safetensors before the pinned weights."""
+    folder = _model_folder(dest_root)
+    if not _all_there(folder, MODEL_FILES):
+        raise Refused("model_not_fetched")
+    if {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()} != set(MODEL_FILES):
+        raise Refused("model_with_other_files")
     return folder

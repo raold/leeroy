@@ -15,8 +15,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .files import Refused, jsonl, read_jsonl, sha256, write_new
-from .public import TWITCH, Context, Emit, asked, evenly, read_contexts, warn_if_few, with_share
-from .text import CHANNEL_TAGS, channel_tag, normalize
+from .public import TWITCH, Context, Emit, asked, evenly, model_reply, read_contexts, warn_if_few, with_share
+from .text import CHANNEL_TAGS, channel_tag, left_out, normalize
 
 HIS = ("slot", "draft")     # the sources whose human side is a line of his
 SOURCES = (*HIS, "flag")
@@ -48,22 +48,23 @@ def _side(ref: str, c: Context, text: str, speaker: str) -> dict:
             "text": text, "speaker": speaker, "explicit": None, "words": len(text.split())}
 
 
-def _public(contexts: list[Context], replies: list[dict], left_out: Counter) -> dict[str, list[tuple[Context, dict]]]:
+def _public(contexts: list[Context], replies: list[dict], counts: Counter) -> dict[str, list[tuple[Context, dict]]]:
     """The public pairs by split, each with its context."""
     people = {split: {c.speaker for c in contexts if c.split == split} for split in ("train", "holdout_speakers")}
     if people["train"] & people["holdout_speakers"]:
         raise Refused("speaker_on_both_sides")
-    said = {(r["id"], r["context"]): r["reply"] for r in replies}
+    replied = {(r["id"], r["context"]): r["reply"] for r in replies}
     out = defaultdict(list)
     for c in contexts:
-        reply = said.get((c.id, asked(c)))
+        reply = replied.get((c.id, asked(c)))
         if reply is None:
-            left_out["no_reply"] += 1
+            counts["no_reply"] += 1
             continue
-        human, bot = normalize(c.human_reply), normalize(reply)
-        if not human or not bot:
-            left_out["empty"] += 1
+        human_why, (answer, model_why) = left_out(c.human_reply), model_reply(reply)
+        if human_why or model_why:
+            counts[f"human_{human_why}" if human_why else f"model_{model_why}"] += 1
             continue
+        human, bot = normalize(c.human_reply), normalize(answer)
         out[c.split].append((c, {
             "id": f"public:{c.id}", "source": "public", "human": _side(f"p:{c.id}", c, human, c.speaker),
             "bot": _side(f"m:{c.id}", c, bot, "live"), "weight": 1.0, "split": c.split, "context_crosses_cut": False}))
@@ -76,13 +77,14 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
     """train.jsonl and holdouts.jsonl in the folder `out`, by default the export's own."""
     local, emit = Path(local), emit or (lambda event: None)
     rows = _local(local)
-    left_out = Counter(no_reply=0, empty=0, twitch_share=0, his_share=0)
+    counts = Counter(no_reply=0, human_nick=0, human_empty=0, model_nick=0, model_think=0, model_empty=0,
+                     twitch_share=0, his_share=0)
     public = {}
-    for split, pairs in _public(read_contexts(contexts), read_jsonl(public_replies), left_out).items():
+    for split, pairs in _public(read_contexts(contexts), read_jsonl(public_replies), counts).items():
         twitch = evenly((p for p in pairs if p[0].corpus == TWITCH), ident=lambda p: p[0].id,
                         of=lambda p: p[0].speaker, seed=seed)
         kept = with_share([p for p in pairs if p[0].corpus != TWITCH], twitch, twitch_share_max)
-        left_out["twitch_share"] += len(pairs) - len(kept)
+        counts["twitch_share"] += len(pairs) - len(kept)
         public[split] = [row for _, row in kept]
     if not public.get("train"):
         raise Refused("no_public_pairs")
@@ -90,7 +92,7 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
     his = evenly((r for r in learned if r["source"] in HIS), ident=lambda r: r["id"], of=lambda r: r["human"]["ref"],
                  seed=seed)
     train = with_share([r for r in learned if r["source"] not in HIS] + public["train"], his, his_share_max)
-    left_out["his_share"] = len(learned) + len(public["train"]) - len(train)
+    counts["his_share"] = len(learned) + len(public["train"]) - len(train)
     holdouts = [r for r in rows if r["split"] != "train"] + public.get("holdout_speakers", [])
 
     folder = Path(out) if out else local.parent
@@ -99,6 +101,6 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
     emit({"type": "eval", **{f"train_{k}": v for k, v in Counter(r["source"] for r in train).items()},
           **{f"holdouts_{k}": v for k, v in Counter(r["split"] for r in holdouts).items()},
           "his_share": round(sum(r["source"] in HIS for r in train) / len(train), 4),
-          **{f"left_out_{k}": v for k, v in left_out.items()}})
+          **{f"left_out_{k}": v for k, v in counts.items()}})
     warn_if_few(len(public.get("holdout_speakers", ())), emit)
     return paths

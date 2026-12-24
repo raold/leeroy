@@ -7,9 +7,9 @@ reply to each, with the live preset and a neutral card (card.py). pairs.py puts 
 
 What `read_talk` leaves out of an IRC log, so that the human side is what a person typed to another:
 the lines of the channel's scripts and those typed to them ("!..."), a line that lost a character in
-the corpus's ASCII copy, and a reply that opens with a nick. Over half of the replies in a busy channel do;
-the live model never would, and a picker would learn that habit instead of how people talk.
-Nothing is ever left out for what it says."""
+the corpus's ASCII copy, and a reply that opens with "nick" or "word:" (text.left_out). Most replies in a
+busy channel do, and a picker would learn that habit instead of how people talk. A model's reply that
+opens so is left out by the same rule, when the pairs are made. Nothing is ever left out for what it says."""
 import functools
 import hashlib
 import itertools
@@ -29,7 +29,7 @@ from .card import CHATTER_CARD
 from .corpora import Corpus
 from .files import Refused, check_out, jsonl, read_jsonl
 from .ollama import Ollama, OllamaError
-from .text import NAME, mask_public, normalize, words
+from .text import left_out, mask_public, spoken, words
 
 T = TypeVar("T")
 Emit = Callable[[dict], object]
@@ -63,6 +63,7 @@ class Reply:
 class Talk:
     corpus: str
     replies: tuple[Reply, ...]
+    opened_with_nick: int = 0   # the replies that are not among them for that
 
 
 # -- drawing -------------------------------------------------------------------------------------
@@ -102,7 +103,9 @@ def sample(corpora: Iterable[Talk], *, n: int = 10000, seed: str, speaker_holdou
     the people, and of the contexts, are held out. TwitchChat gives single lines, and at most its
     share of either split. In a seeded order, so a run that stops early has some of everything."""
     pools: dict[tuple[str, bool], list[Context]] = defaultdict(list)
+    opened_with_nick = 0
     for talk in corpora:
+        opened_with_nick += talk.opened_with_nick
         twitch = talk.corpus == TWITCH
         people = sorted({r.speaker for r in talk.replies}, key=lambda p: _rank(seed, p))
         held = set(people[:round(speaker_holdout * len(people))])
@@ -125,7 +128,7 @@ def sample(corpora: Iterable[Talk], *, n: int = 10000, seed: str, speaker_holdou
         held = [c.speaker for c in out if c.split == "holdout_speakers"]
         emit({"type": "eval", "contexts": len(out), "train": len(out) - len(held), "holdout_speakers": len(held),
               "people": len({c.speaker for c in out}), "people_held_out": len(set(held)),
-              "twitch": sum(c.corpus == TWITCH for c in out)})
+              "twitch": sum(c.corpus == TWITCH for c in out), "left_out_human_nick": opened_with_nick})
         if len(out) < n:
             emit({"type": "eval", "fewer_than_asked": len(out), "asked": n})
         warn_if_few(len(held), emit)
@@ -142,10 +145,14 @@ def read_contexts(path: Path) -> list[Context]:
 
 # -- reading a corpus ----------------------------------------------------------------------------
 
+def _folded(nick: str) -> str:
+    nick = nick.lower()
+    return nick.partition("|")[0].rstrip("_-`^") or nick
+
+
 def person(corpus: str, nick: str) -> str:
     """An opaque id: one for "Bob", "bob_" and "bob|away"."""
-    nick = nick.lower()
-    nick = nick.partition("|")[0].rstrip("_-`^") or nick
+    nick = _folded(nick)
     return hashlib.blake2b(f"{corpus}|{nick}".encode(), digest_size=8).hexdigest()
 
 
@@ -153,7 +160,8 @@ def read_talk(corpus: Corpus, root: Path = fetch.CORPORA) -> Talk:
     """The replies of a fetched corpus; refused when a file of it is not the pinned one."""
     if corpus.format != "irc":
         raise Refused("corpus_format_unknown", corpus.name)
-    return Talk(corpus.name, tuple(_irc(corpus, fetch.checked_folder(corpus, root))))
+    found = list(_irc(corpus, fetch.checked_folder(corpus, root)))
+    return Talk(corpus.name, tuple(r for r in found if r), found.count(None))
 
 
 _SAID = re.compile(r"\[\d\d:\d\d\] <([^>\s]+)> ?(.*)")
@@ -167,10 +175,13 @@ class _Session:
 
     def __init__(self, name: str, log: str, links: str, bots: set[str]):
         self.name, self.nicks, self.words = name, set(), Counter()
+        self.renamed: list[tuple[str, str]] = []
         self.lines: list[tuple[str, str] | None] = []
         for line in log.split("\n"):
             if seen := _SEEN.match(line):
                 self.nicks.update(n.lower() for n in seen.groups() if n)
+                if seen[2]:
+                    self.renamed.append((_folded(seen[1]), _folded(seen[2])))
             said = _SAID.fullmatch(line)
             if said:
                 self.nicks.add(said[1].lower())
@@ -186,7 +197,17 @@ class _Session:
                     self.before[max(one, other)].append(min(one, other))
 
 
-def _irc(corpus: Corpus, folder: Path) -> Iterable[Reply]:
+def _one_nick_each(renamed: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """For every nick somebody changed from or to, the first by the alphabet of all that person used. A nick
+    many use ("ubuntu") makes one person of them: for the split that errs on the safe side."""
+    group: dict[str, set[str]] = {}
+    for old, new in renamed:
+        both = group.get(old, {old}) | group.get(new, {new})
+        group.update(dict.fromkeys(both, both))
+    return {nick: min(nicks) for nick, nicks in group.items()}
+
+
+def _irc(corpus: Corpus, folder: Path) -> Iterable[Reply | None]:
     text = lambda name: (folder / name).read_text(encoding="utf-8")
     bots, sessions = {b.lower() for b in corpus.bots}, []
     for name in sorted(corpus.files):
@@ -202,18 +223,24 @@ def _irc(corpus: Corpus, folder: Path) -> Iterable[Reply]:
         anywhere.update(s.words)
         here.update({n: s.words[n] for n in s.nicks})
     ordinary = {n for n in here if anywhere[n] - here[n] > here[n]}
+    first = _one_nick_each(r for s in sessions for r in s.renamed)
     for s in sessions:
-        yield from _replies(corpus.name, s, s.nicks - ordinary)
+        yield from _replies(corpus.name, s, s.nicks - ordinary, first)
 
 
-def _replies(corpus: str, s: _Session, nicks: set[str]) -> Iterable[Reply]:
-    who = lambda at: person(corpus, s.lines[at][0])
+def _replies(corpus: str, s: _Session, nicks: set[str], first: dict[str, str]) -> Iterable[Reply | None]:
+    """The session's replies to another person; None for one that opens with a nick."""
+    who = lambda at: person(corpus, first.get(nick := _folded(s.lines[at][0]), nick))
     said = functools.cache(lambda at: mask_public(s.lines[at][1], nicks))
     for at in sorted(s.before):
         if s.lines[at] is None:
             continue
         answered = [x for x in s.before[at] if s.lines[x] and who(x) != who(at)]
-        if not answered or said(at).startswith(NAME) or _TO.match(said(at)) or not normalize(said(at)):
+        if not answered:
+            continue
+        if why := left_out(said(at)):
+            if why == "nick":
+                yield None
             continue
         chain = [max(answered)]
         while len(chain) < CONTEXT_LINES and (up := [x for x in s.before.get(chain[-1], ()) if s.lines[x]]):
@@ -230,6 +257,13 @@ def asked(context: Context) -> str:
     return hashlib.blake2b(json.dumps(context.lines).encode(), digest_size=8).hexdigest()
 
 
+def model_reply(raw: str) -> tuple[str, str]:
+    """What the model said in a stored reply, and why no pair takes it: "nick", "think" (it never got to an
+    answer), "empty" or ""."""
+    said = spoken(raw)
+    return said, "think" if not said and "<think>" in raw else left_out(said)
+
+
 def _replies_file(out: Path, digest: str, preset: dict) -> Path:
     """<out>/<digest>/replies.jsonl, with what was sent along beside it in setup.json; refused when
     that is not what would be sent now."""
@@ -243,15 +277,15 @@ def _replies_file(out: Path, digest: str, preset: dict) -> Path:
     return folder / "replies.jsonl"
 
 
-def _done(path: Path) -> set[tuple[str, str]]:
+def _done(path: Path) -> dict[tuple[str, str], str]:
     """The replies that are there. A last one cut off half way is taken out of the file."""
     if not path.exists():
-        return set()
+        return {}
     raw = path.read_bytes()
     whole = raw.rfind(b"\n") + 1
     if whole < len(raw):
         os.truncate(path, whole)
-    return {(r["id"], r["context"]) for r in read_jsonl(path)}
+    return {(r["id"], r["context"]): r["reply"] for r in read_jsonl(path)}
 
 
 def generate(contexts: Sequence[Context], *, ollama: str, model: str, preset: dict, out: Path, slots: int = 4,
@@ -259,8 +293,9 @@ def generate(contexts: Sequence[Context], *, ollama: str, model: str, preset: di
     """The live model's reply to each context, one JSON line each in <out>/<the model's digest>/, `slots`
     at a time. `preset` is an export's preset.json, sent as it is. What is there already is not asked
     again, so a run that was stopped goes on, and a later one with the same model reuses it all. A
-    reply that fails is left for the next run; OllamaError after FAILED_IN_ROW of them. Returns the
-    replies' file."""
+    reply that fails is left for the next run; OllamaError after FAILED_IN_ROW of them. It ends with how
+    many replies to these contexts no pair will take, and a warning when that is over a third: look at
+    the card before anything is trained. Returns the replies' file."""
     if not isinstance(preset.get("options"), dict) or not preset["options"] or "think" not in preset:
         raise Refused("preset_incomplete")
     server = Ollama(ollama)
@@ -297,6 +332,13 @@ def generate(contexts: Sequence[Context], *, ollama: str, model: str, preset: di
                 written, in_row = written + 1, 0
                 f.write(jsonl([{"id": c.id, "context": asked(c), "reply": reply}]))
                 f.flush()
+                done[c.id, asked(c)] = reply
                 emit({"type": "step", "step": written, "of": len(todo), "ms": ms, "failed": failed.total()})
-    emit({"type": "eval", "written": written, "failed": failed.total(), **failed})
+    there = [done[key] for c in contexts if (key := (c.id, asked(c))) in done]
+    out_for = Counter(nick=0, think=0, empty=0)
+    out_for.update(why for reply in there if (why := model_reply(reply)[1]))
+    emit({"type": "eval", "written": written, "failed": failed.total(), **failed,
+          **{f"left_out_model_{why}": k for why, k in out_for.items()}})
+    if 3 * out_for.total() > len(there):
+        emit({"type": "eval", "many_left_out": out_for.total(), "model_replies": len(there)})
     return path

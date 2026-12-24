@@ -39,7 +39,8 @@ $P -m leeroy_picker fetch                      # the enabled corpora; --corpus N
 $P -m leeroy_picker public sample --out F:/leeroy-train/picker/contexts.jsonl
 $P -m leeroy_picker public generate --contexts F:/leeroy-train/picker/contexts.jsonl \
   --preset DATASET/preset.json --out F:/leeroy-train/picker/replies        # asks the live model
-$P -m leeroy_picker bench --prompts DATASET/bench_prompts.jsonl --out bench.json   # asks the live model
+$P -m leeroy_picker bench --prompts DATASET/bench_prompts.jsonl \
+  --out F:/leeroy-train/picker/bench.json                                  # asks the live model
 $P -m leeroy_picker pairs merge --local DATASET/pairs_local.jsonl \
   --public-replies F:/leeroy-train/picker/replies/DIGEST/replies.jsonl \
   --contexts F:/leeroy-train/picker/contexts.jsonl --seed SEED
@@ -52,8 +53,8 @@ the guild.** Both ask Ollama on this machine only.
 Every command prints one JSON line per event, in the shapes a GPU run takes from its phases
 (`leeroy_mind/gputrain/README.md`; any other line would end the run): `loaded`, `step` and `eval` with
 numbers, then `done` with the sha256 of each file it wrote and the numbers again, or `error` with a
-code. Never a text. A warning is an `eval` whose key begins with `few`, such as `few_holdout_pairs`. The exit
-code is 0 (done), 1 (failed) or 2 (refused).
+code. Never a text. A warning is an `eval` whose key begins with `few` or `many`, such as `few_holdout_pairs`.
+The exit code is 0 (done), 1 (failed) or 2 (refused).
 
 ## The public half
 
@@ -69,13 +70,36 @@ is `enabled`, which takes a permissive licence somebody confirmed; one that is o
 
 `public sample` takes replies that answer another person, each with up to four lines before it along the
 annotated reply links, from as many people as there are. Nicks become `[NAME]`. A tenth of the people are
-held out: the gate tests on their replies, and no training context shows a line of theirs. A reply that
-opens with a nick is not taken, since most in a busy channel do and the live model never would: the
-picker would learn that habit instead.
+held out: the gate tests on their replies, and no training context shows a line of theirs.
+
+A person is one across spellings (`bob_`, `bob|away`) and across every nick change the logs mark ("is now
+known as", 5,104 lines). A nick many people use, such as `ubuntu`, makes one person of them, which cannot
+put anybody on both sides. The logs do not mark everybody: 152 of the 16,514 people who speak share their
+exact host with another one, so some of those are still counted twice.
 
 `public generate` sends each context to the live model with the export's `preset.json` and one neutral
 card (`card.py`), and appends the replies to `<out>/<the model's digest>/replies.jsonl`. A run that was
 stopped goes on where it was, and a later run with the same model reuses the replies.
+
+### What is left out
+
+Only for its form, never for what it says:
+
+- **A line that opens with a nick**, that is with `[NAME]` or any `word:`, whatever punctuation comes first. Most
+  people's replies in a busy channel do, and the picker would learn that habit instead of how people talk.
+  The rule is one function for both sides (`text.left_out`): if it held for one side only, an opening nick
+  would give the other away. Of the people's replies in the IRC corpus it leaves out 25,865 of 37,818
+  (`left_out_human_nick` when `public sample` is done; 11,953 remain). How many of the model's it leaves out is not
+  known before the first run: `left_out_model_nick` when `public generate` is done. `pairs merge` applies it to
+  both sides and prints both counts.
+- **A model's reply that never got past its thinking.** A closed `<think>` block is only cut out, as the mind does.
+- A line with nothing left once normalized, such as "?!".
+- From an IRC log: the channel's scripts (`bots` in `corpora.toml`), lines typed to them (`!...`), and lines that lost
+  a character in the corpus's ASCII copy.
+
+When more than a third of the model's replies would be left out, `public generate` ends with the warning
+`many_left_out`: look at the card (`card.py`) before anything is trained. The replies stay in the file as they
+came.
 
 ## The training set
 
@@ -97,8 +121,12 @@ and warn below that.
 the same time, and writes `bench.json`. Bar B1 is passed when three drafts add at most 1 s at the median,
 and at most 1.5 s at p90 if the wait for the others ends 1.5 s after the first.
 
+One failed request, in either arm, and the bench has measured nothing: `passed` and the times are null,
+`failed` has the count, and the command ends with 1 and `bench_not_measured`. Run it again.
+
 ## Data
 
 Nothing here is committed: corpora, contexts, replies and models live in `F:/leeroy-train`, the merged set
-beside the export in the ignored `picker-data/`. The package refuses to write into a git checkout
-anywhere else.
+beside the export in the ignored `picker-data/`. Every command, `fetch` too, refuses to write into a git
+checkout anywhere else. Whoever loads the base model takes its folder from `fetch.checked_model()`, which
+checks every file against its pin and refuses one that has none.
