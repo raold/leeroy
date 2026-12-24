@@ -195,15 +195,29 @@ struct Read
     Read* operator->() { return this; }
     T Get() { return value; }
 };
+struct Strategy
+{
+};
+Strategy boostStrategy;
 class AiObjectContext
 {
 public:
     template <class T>
     Read<T> GetValue(std::string const& name, std::string const& param = "");
 
+    // As the bot's own class registers it, on or off; null when the class has none of that name.
+    Strategy* GetStrategy(std::string const& name)
+    {
+        check(name == "boost", "the fake holds no strategy \"" + name + "\"");
+        ++strategyAsks;
+        return classHasBoost ? &boostStrategy : nullptr;
+    }
+
     Unit* currentTarget = nullptr;
     LastSpellCast last;
     uint32 living = 5;
+    bool classHasBoost = true;
+    int strategyAsks = 0;
 };
 template <>
 Read<Unit*> AiObjectContext::GetValue<Unit*>(std::string const& name, std::string const& /*param*/)
@@ -238,6 +252,12 @@ Read<uint8> AiObjectContext::GetValue<uint8>(std::string const& name, std::strin
 struct Event
 {
 };
+enum BotState
+{
+    BOT_STATE_COMBAT = 0,
+    BOT_STATE_NON_COMBAT = 1,
+    BOT_STATE_DEAD = 2
+};
 class PlayerbotAI
 {
 public:
@@ -248,6 +268,11 @@ public:
     Player* GetBot() { return bot; }
     AiObjectContext* GetAiObjectContext() { return context; }
     float GetRange(std::string const& type) const { return type == "spell" ? 28.5f : 5.0f; }
+    // Only a strategy the class has can be on.
+    bool HasStrategy(std::string const& name, BotState state) const
+    {
+        return name == "boost" && state == BOT_STATE_COMBAT && context->classHasBoost && boostOn;
+    }
 
     // As playerbots runs an action by name: not when it is on cooldown, nor one with a global cooldown while that runs.
     // A spell becomes the last one cast, at the bot's target; a trinket does not.
@@ -276,6 +301,7 @@ public:
     std::multiset<std::string> ready;  // the held boosts off cooldown; two trinkets are two of the same name
     std::vector<std::string> done;     // what went off
     bool globalCooldown = false;
+    bool boostOn = true;  // as every bot starts; "co -boost" turns it off
 
 private:
     Player* bot;
@@ -523,6 +549,18 @@ int main()
         for (int turn = 0; turn < 3; ++turn)
             check(fight.Turn() == Names{ "hit" }, "and the burst does not fire them past the hold");
         check(searches == 0, "a bot whose target is no chain looks nothing up");
+        check(fight.context.strategyAsks == 0, "nor is its boost strategy asked for");
+    }
+
+    // A player who switched a bot's boosts off meant it, on a chain too. Hunters, warriors and death knights have no
+    // boost strategy, so it is never on for them: they burst.
+    check(Waits([](Fight& f) { f.ai.boostOn = false; }), "boost switched off: nothing");
+    check(Bursts([](Fight& f) { f.ai.boostOn = true; }), "switched on: the boosts go");
+    check(Bursts([](Fight& f) { f.context.classHasBoost = false; }), "a class without the switch bursts");
+    {
+        Fight fight;
+        check(!fight.trigger.IsActive() && fight.context.strategyAsks == 0,
+              "on the chain before its first hit the strategy is not asked for");
     }
 
     std::cout << "brc chain burst: ok\n";
