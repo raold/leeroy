@@ -408,7 +408,7 @@ def _s10(stimuli: dict) -> Gate:
     its member and no other, and a client's inside the forged trigger's own call. The hang rule and the poll reach the
     same spot in time, so only those tell a broken box or script. A placement counts only with the member in the box
     on a live leg, a poll's only when no script handled a trigger; a client's trigger its script did not handle fails.
-    The void bar's floor: one placement the observer's own reading saw over the void."""
+    The void bar holds here too, and this is its floor: one placement the observer's own reading saw over the void."""
     rows, why = _stim(stimuli, "box")
     try:
         said = _placements(stimuli.get("box", []))
@@ -428,8 +428,10 @@ def _s10(stimuli: dict) -> Gate:
                                and own_path(*pair, i) and _within(pair[0]["caught_ms"], BOX_CATCH_MS)
                                and _landed(pair[0], i),
                                f"S10 {trigger} {path}: caught to {island} by its own path"))
-    over = sum(1 for r in rows or () if r["void_ms"] > 0)
-    parts.append((True if over else None, f"{over} placements seen over the void (needs 1)"))
+    over = [r["void_ms"] for r in rows or () if r["void_ms"] > 0]
+    longest = max(over, default=0)
+    parts.append((False if longest > VOID_MS else True if over else None,
+                  f"{len(over)} placements seen over the void (needs 1), the longest {longest / 1000:.1f} s"))
     return g.gate("C2", parts, fail_first=True)
 
 
