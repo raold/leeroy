@@ -109,7 +109,9 @@ struct boss_grand_vizier_ertan : public VortexPinnacleBossAI
     void JustEngagedWith(Unit* who) override
     {
         VortexPinnacleBossAI::JustEngagedWith(who);
-        DoCastSelf(SPELL_STORMS_EDGE_PERIODIC);
+        // Storm's Edge is cast triggered, unlike CPP's: a kicked Lightning Bolt locks his school, and the core would
+        // refuse it.
+        DoCastSelf(SPELL_STORMS_EDGE_PERIODIC, true);
         Talk(SAY_AGGRO);
 
         for (uint8 i = 0; i < MaxVortexPoints; ++i)
@@ -158,12 +160,12 @@ struct boss_grand_vizier_ertan : public VortexPinnacleBossAI
                 }
                 case EVENT_STORMS_EDGE_AURA:
                     me->RemoveAurasDueToSpell(SPELL_STORMS_EDGE_PERIODIC);
-                    DoCastSelf(SPELL_STORMS_EDGE_PERIODIC_2);
+                    DoCastSelf(SPELL_STORMS_EDGE_PERIODIC_2, true);
                     events.ScheduleEvent(EVENT_END_STORMS_EDGE, 6s);
                     break;
                 case EVENT_END_STORMS_EDGE:
                     me->RemoveAurasDueToSpell(SPELL_STORMS_EDGE_PERIODIC_2);
-                    DoCastSelf(SPELL_STORMS_EDGE_PERIODIC);
+                    DoCastSelf(SPELL_STORMS_EDGE_PERIODIC, true);
                     break;
                 case EVENT_LIGHTNING_BOLT:
                     DoCastVictim(SPELL_LIGHTNING_BOLT);
@@ -172,6 +174,9 @@ struct boss_grand_vizier_ertan : public VortexPinnacleBossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
     }
 };

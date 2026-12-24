@@ -169,6 +169,9 @@ struct boss_altairus : public VortexPinnacleBossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
