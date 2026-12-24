@@ -255,6 +255,7 @@ class _Parsed:
     engaged: set[str] = field(default_factory=set)
     engages: dict[str, int] = field(default_factory=dict)
     wiped: set[str] = field(default_factory=set)
+    unended: set[str] = field(default_factory=set)  # the bosses with a pull whose end no script line tells
     kills: dict[str, dict] = field(default_factory=dict)
     ozumat: set[tuple[int, str]] = field(default_factory=set)  # his fight lines' pulls and results
     neptulon: list[dict] = field(default_factory=list)
@@ -275,6 +276,7 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
+        p.unended = g.unended(run.lines, "tott_encounter", "dojo_tott_fight")
         if "mech" not in p.bad and "encounter" not in p.bad:
             mask = p.mech["done_mask"]
             if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):

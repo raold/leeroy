@@ -134,15 +134,19 @@ class LostEndTest(unittest.TestCase):
 
 class UnendedTest(unittest.TestCase):
     def test_the_bosses_with_a_pull_without_its_end(self):
-        def of(*events, fights=()):
-            rows = [dict(boss=b, event=e) for b, e in events]
-            return gates.unended(rows, [dict(boss=b, result=r) for b, r in fights])
+        def of(*events, fights=(), more=()):
+            lines = [f"x_encounter boss={b} event={e} ms=0" for b, e in events]
+            return gates.unended([*lines, *(f"dojo_x_fight boss={b} pull=1 result={r}" for b, r in fights), *more],
+                                 "x_encounter", "dojo_x_fight")
         self.assertEqual(of(("a", "engage"), ("a", "wipe"), ("a", "engage"), ("a", "done")), set())
         self.assertEqual(of(("a", "engage"), ("a", "engage"), ("a", "done")), {"a"})
         self.assertEqual(of(("a", "engage"), ("b", "engage"), ("b", "done")), {"a"})
         self.assertEqual(of(("a", "engage"), ("a", "beaten"), ("a", "done")), set())
         self.assertEqual(of(("a", "engage"), ("a", "done"), fights=(("a", "wipe"), ("a", "kill"))), {"a"})
         self.assertEqual(of(("a", "engage"), ("a", "wipe"), fights=(("a", "wipe"),)), set())
+        self.assertEqual(of(("a", "engage"), ("a", "done"), fights=(("a", "kill"), ("b", "kill"))), {"b"})
+        self.assertEqual(of(("a", "engage"), ("a", "done"), more=("x_encounter boss=b boss=b event=engage",
+                                                                  "dojo_x_fight result=wipe", "x_encounter")), set())
 
 
 if __name__ == "__main__":
