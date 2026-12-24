@@ -281,28 +281,30 @@ inline constexpr float kBlackoutMovedYd = 0.5f;
 BlackoutStep BlackoutNext(int stacks, bool moving);
 bool BlackoutMoving(bool flagMoving, bool falling, float movedYd);
 
-// A brew lasts while its caster lives. Bloat, Blackout Brew and Brew Bolt fly, so one can land after its caster's death
-// has taken the others off, and a corpse is still there to ask.
+// A brew lasts while its caster lives and fights. Bloat, Blackout Brew and Brew Bolt fly, so one can land after its
+// caster's death has taken the others off. A corpse is still there to ask, and an alemental that evades walks home
+// alive.
 template <typename Caster>
 bool BrewHolds(Caster const* caster)
 {
-    return caster != nullptr;
+    return caster && caster->IsAlive() && caster->IsEngaged();
 }
 
 // A Bloat's spray stays while its host carries the Bloat of whoever summoned it: a second caster's takes the first
-// one's place, and brings sprays of its own.
+// one's place, and brings sprays of its own. The core takes an empty GUID for anybody's Bloat, so none stays for it.
 template <typename Host, typename Guid>
-bool SprayStays(Host const* host, std::uint32_t bloat, Guid const& /*summoner*/)
+bool SprayStays(Host const* host, std::uint32_t bloat, Guid const& summoner)
 {
-    return host && host->HasAura(bloat);
+    return host && !summoner.IsEmpty() && host->HasAura(bloat, summoner);
 }
 
-// An evade strips a brawler's illusion, and he takes it back.
+// An evade strips a brawler's illusion, and he takes it back as an aura alone. The illusions are channels without an
+// end: one he cast on himself he would channel for good, and neither chase nor swing.
 template <typename Brawler>
 void KeepIllusion(Brawler& brawler, std::uint32_t illusion)
 {
     if (illusion && !brawler.HasAura(illusion))
-        brawler.CastSpell(&brawler, illusion, true);
+        brawler.AddAura(illusion, &brawler);
 }
 
 // The Carrot Door's aura comes off once Hoptallus is done.

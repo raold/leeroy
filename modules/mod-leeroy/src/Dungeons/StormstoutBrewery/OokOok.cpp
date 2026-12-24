@@ -20,9 +20,10 @@
 // The THANKS file above is THANKS.md of alexkulya/pandaria_5.4.8 at e6b18fd2.
 // Left out: riding a barrel (decision 7), and Going Bananas's emote, which has no row in creature_text.
 // Not pandaria's: his home is his DB spawn, the courtyard below his balcony, and the save says where he appears
-// (decision 4); the first Ground Pound comes in the 8 to 14 s pandaria names, where a slip in its C++ always gives 14,
-// and its hold lasts as long as its aura, not a timed 5 s; his barrels leave with his fight, and one roll keeps its
-// heading; each barrel's burst is numbered for the log.
+// (decision 4); the fortieth hozen's death takes nobody out of combat; the first Ground Pound comes in the 8 to 14 s
+// pandaria names, where a slip in its C++ always gives 14, and its hold lasts as long as its cast and its aura, not a
+// timed 5 s; his barrels leave with his fight, and one roll keeps its heading; each barrel's burst is numbered for the
+// log.
 
 #include "Boss.h"
 #include "../CppCompat.h"
@@ -34,6 +35,7 @@
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
+#include "SpellInfo.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
 #include "StormstoutBrewery.h"
@@ -75,6 +77,13 @@ constexpr uint32 PointCourtyard = 1;
 constexpr float BarrelReach = 150.0f;
 
 Position const Balcony = { -751.381f, 1336.92f, 162.634f, 1.7768f };
+
+// A Ground Pound, from the start of its cast to its last pulse: he stands, faces one way and takes no swings.
+void HoldPound(Creature* boss, bool held)
+{
+    HoldFacing(boss, held);
+    boss->SetReactState(held ? REACT_PASSIVE : REACT_AGGRESSIVE);
+}
 }
 
 struct boss_ook_ook : public Cpp::Appearing<SbBossAI>
@@ -143,15 +152,30 @@ struct boss_ook_ook : public Cpp::Appearing<SbBossAI>
                 events.Repeat(2s);
                 break;
             case EVENT_GROUND_POUND:
+                // Held first: a root stops a turn that has only begun.
+                HoldPound(me, true);
                 if (Unit* victim = me->GetVictim())
                     me->SetFacingTo(me->GetAngle(victim));
-                DoCastSelf(SPELL_GROUND_POUND);
+                if (DoCastSelf(SPELL_GROUND_POUND) != SPELL_CAST_OK)
+                {
+                    HoldPound(me, false);
+                    events.Repeat(1s, 2s);
+                    break;
+                }
                 Talk(SAY_SPELL);
                 events.Repeat(10s, 14s);
                 break;
             default:
                 break;
         }
+    }
+
+    // A pound broken off in its cast never brings the aura that would let him go.
+    void OnSpellFailed(SpellInfo const* spell) override
+    {
+        SbBossAI::OnSpellFailed(spell);
+        if (spell->Id == SPELL_GROUND_POUND)
+            HoldPound(me, false);
     }
 
 private:
@@ -240,7 +264,7 @@ private:
     bool armed = false;
 };
 
-// 106807: he stands, faces one way and takes no swings for its three pulses, which the spell casts.
+// 106807: its three pulses, which the spell casts. He has been held since the cast began, and is let go as it ends.
 class spell_ground_pound : public AuraScript
 {
     PrepareAuraScript(spell_ground_pound);
@@ -248,19 +272,13 @@ class spell_ground_pound : public AuraScript
     void Hold(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Creature* boss = GetTarget()->ToCreature())
-        {
-            HoldFacing(boss, true);
-            boss->SetReactState(REACT_PASSIVE);
-        }
+            HoldPound(boss, true);
     }
 
     void Release(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Creature* boss = GetTarget()->ToCreature())
-        {
-            HoldFacing(boss, false);
-            boss->SetReactState(REACT_AGGRESSIVE);
-        }
+            HoldPound(boss, false);
     }
 
     void Register() override

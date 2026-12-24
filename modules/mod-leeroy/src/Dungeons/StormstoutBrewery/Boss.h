@@ -80,11 +80,15 @@ struct SbBossAI : public BossAI
     {
         BossAI::JustEngagedWith(who);
         room = RoomWatch{};
-        scheduler.Schedule(1s, [this](TaskContext context)
-        {
-            if (WatchRoom())
-                context.Repeat(1s);
-        });
+    }
+
+    // The room watch counts its own seconds: BossAI's tasks stand still while he casts.
+    void UpdateAI(uint32 diff) override
+    {
+        if (me->IsEngaged() && RoomPollDue(room, diff) && !WatchRoom())
+            return;
+
+        BossAI::UpdateAI(diff);
     }
 
     // His summons first: his state takes the fight's auras off the members, and nothing may be left to put one back.

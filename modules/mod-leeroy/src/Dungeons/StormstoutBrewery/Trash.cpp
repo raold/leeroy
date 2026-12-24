@@ -391,8 +391,7 @@ struct npc_controlled_hozen : public ScriptedAI
                 illusion = spell;
 
         ScriptedAI::EnterEvadeMode(why);
-        if (illusion && !me->HasAura(illusion))
-            DoCastSelf(illusion, true);
+        KeepIllusion(*me, illusion);
     }
 };
 

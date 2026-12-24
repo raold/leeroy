@@ -20,11 +20,12 @@
 // The THANKS file above is THANKS.md of alexkulya/pandaria_5.4.8 at e6b18fd2.
 // Left out: the brews he never draws here and their creatures, riding a Fizzy Bubble, and the seats that held his
 // shields and Bloat's sprays (decision 7).
-// Not pandaria's: he stands unseen in his row until Gao's third wave is down (decision 4); his shields hang at + 3 yd,
-// in melee reach; Bloat's two sprays are creatures that stand on their host; the bubbles shelter whoever is under
-// them, and go with his channel; the first shields come in the 6 to 14 s pandaria names, where a slip in its C++ always
-// gives 6; Blackout Brew reads the ground a member covered as well as their movement flags. Each Bloat, spray and
-// Blackout Drunk is numbered for the log.
+// Not pandaria's: he stands unseen in his row until Gao's third wave is down (decision 4), and then waits to be pulled;
+// his shields hang at + 3 yd, in melee reach; Bloat's two sprays are creatures that stand on their host; the bubbles
+// shelter whoever is under them, and go with his channel, not after 12 s; the first shields come in the 6 to 14 s
+// pandaria names, where a slip in its C++ always gives 6; Blackout Brew reads the ground a member covered as well as
+// their movement flags; a brew ends with its caster's fight, so none lands or counts once they are dead or gone home.
+// Each Bloat, spray and Blackout Drunk is numbered for the log.
 
 #include "Boss.h"
 #include "../CppCompat.h"
@@ -142,7 +143,11 @@ struct boss_yanzhu : public Cpp::Appearing<SbBossAI>
                 break;
             case EVENT_CARBONATION:
                 summons.DespawnEntry(NPC_FIZZY_BUBBLE);
-                DoCastSelf(SPELL_CARBONATION);
+                if (DoCastSelf(SPELL_CARBONATION) != SPELL_CAST_OK)
+                {
+                    events.Repeat(1s, 2s);
+                    break;
+                }
                 for (uint8 bubble = 0; bubble < kFizzyBubbles; ++bubble)
                 {
                     Position spot = me->GetRandomNearPosition(BubbleSpread);
@@ -166,7 +171,7 @@ struct boss_yanzhu : public Cpp::Appearing<SbBossAI>
         }
     }
 
-    // The bubbles leave with the channel, and with a channel that never came.
+    // The bubbles leave with the channel, and with one broken off in its cast.
     void OnAuraRemove(AuraApplication* aurApp, AuraRemoveMode /*mode*/) override
     {
         if (aurApp->GetBase()->GetId() == SPELL_CARBONATION)
@@ -242,7 +247,8 @@ struct npc_fizzy_bubble : public ScriptedAI
     }
 };
 
-// 59482: one of a Bloat's two sprays. It stands on its host, one facing as they do and one away, while they carry it.
+// 59482: one of a Bloat's two sprays. It stands on its host, one facing as they do and one away, while they carry its
+// summoner's Bloat.
 struct npc_bloated_stalker : public ScriptedAI
 {
     using ScriptedAI::ScriptedAI;
@@ -294,7 +300,8 @@ struct npc_bloated_stalker : public ScriptedAI
     void UpdateAI(uint32 /*diff*/) override
     {
         Unit* carrier = ObjectAccessor::GetUnit(*me, host);
-        if (!carrier || !carrier->HasAura(SPELL_BLOAT))
+        TempSummon const* summon = me->ToTempSummon();
+        if (!SprayStays(carrier, SPELL_BLOAT, summon ? summon->GetSummonerGUID() : ObjectGuid::Empty))
         {
             me->DespawnOrUnsummon();
             return;
@@ -312,6 +319,7 @@ private:
 };
 
 // 106546, Yan-Zhu's and the Bloated Alementals': the caster summons the sprays, so they leave with the caster's fight.
+// One that lands after that fight brings none.
 class spell_bloat_aura : public AuraScript
 {
     PrepareAuraScript(spell_bloat_aura);
@@ -320,8 +328,11 @@ class spell_bloat_aura : public AuraScript
     {
         Unit* host = GetTarget();
         Unit* caster = GetCaster();
-        if (!caster)
+        if (!BrewHolds(caster))
+        {
+            Remove();
             return;
+        }
 
         uint32 const bloat = NextCast();
         for (uint8 stalker = 0; stalker < kBloatStalkers; ++stalker)
@@ -407,7 +418,26 @@ class spell_carbonation : public SpellScript
     }
 };
 
-// 106851, Yan-Zhu's and the Stout Alementals': a stack for each second stood still, one off for each second moved.
+// 114548: a bolt that lands after his fight leaves no mark.
+class spell_sb_brew_bolt : public AuraScript
+{
+    PrepareAuraScript(spell_sb_brew_bolt);
+
+    void Mark(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (!BrewHolds(GetCaster()))
+            Remove();
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_sb_brew_bolt::Mark, EFFECT_1,
+            SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 106851, Yan-Zhu's and the Stout Alementals': a stack for each second stood still, one off for each second moved, and
+// nothing more once the caster's fight is over.
 class spell_blackout_brew : public AuraScript
 {
     PrepareAuraScript(spell_blackout_brew);
@@ -421,6 +451,12 @@ class spell_blackout_brew : public AuraScript
     {
         Unit* member = GetTarget();
         Unit* caster = GetCaster();
+        if (!BrewHolds(caster))
+        {
+            Remove();
+            return;
+        }
+
         bool const moving = BlackoutMoving(member->isMoving(), member->IsFalling(), member->GetExactDist2d(last));
         last = member->GetPosition();
 
@@ -432,10 +468,9 @@ class spell_blackout_brew : public AuraScript
         }
 
         // It is put on them and never cast, so no hit is seen: this is its line.
-        if (caster)
-            if (drunk && caster->AddAura(SPELL_BLACKOUT_DRUNK, member))
-                LOG_INFO("module.leeroy", "sb_hit spell={} target={} cast={}", uint32(SPELL_BLACKOUT_DRUNK),
-                    member->GetGUID().GetCounter(), NextCast());
+        if (drunk && caster->AddAura(SPELL_BLACKOUT_DRUNK, member))
+            LOG_INFO("module.leeroy", "sb_hit spell={} target={} cast={}", uint32(SPELL_BLACKOUT_DRUNK),
+                member->GetGUID().GetCounter(), NextCast());
         Remove();
     }
 
@@ -459,6 +494,7 @@ void RegisterYanZhu()
     RegisterSpellScript(spell_bloat_aura);
     RegisterSpellScript(spell_sb_gushing_brew);
     RegisterSpellScript(spell_carbonation);
+    RegisterSpellScript(spell_sb_brew_bolt);
     RegisterSpellScript(spell_blackout_brew);
 }
 }

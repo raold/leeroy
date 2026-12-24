@@ -178,7 +178,12 @@ struct boss_hoptallus : public Cpp::Appearing<SbBossAI>
                 if (Creature* carrot = me->SummonCreature(NPC_CARROT_BREATH_STALKER, spot.x, spot.y, CarrotZ))
                 {
                     me->SetOrientation(me->GetAngle(carrot));
-                    DoCast(carrot, SPELL_CARROT_BREATH);
+                    if (DoCast(carrot, SPELL_CARROT_BREATH) != SPELL_CAST_OK)
+                    {
+                        carrot->DespawnOrUnsummon();
+                        events.Repeat(1s, 2s);
+                        break;
+                    }
                 }
                 events.Repeat(25s, 27s);
                 break;
@@ -206,7 +211,7 @@ struct boss_hoptallus : public Cpp::Appearing<SbBossAI>
         }
     }
 
-    // The carrot leaves with the breath, and with a breath that never came.
+    // The carrot leaves with the breath, and with one broken off in its cast.
     void OnAuraRemove(AuraApplication* aurApp, AuraRemoveMode /*mode*/) override
     {
         if (aurApp->GetBase()->GetId() == SPELL_CARROT_BREATH)
