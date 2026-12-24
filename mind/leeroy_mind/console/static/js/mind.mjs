@@ -1,6 +1,6 @@
 import { $, api, arr, clear, el, emit, hhmm, obj, on, post, refused, setText, str } from "./core.mjs";
 import { S } from "./state.mjs";
-import { newerStrip } from "./resilience.mjs";
+import { newerStrip, voiceProcess } from "./resilience.mjs";
 import { gameWords, mindClass, setPill } from "./strip.mjs";
 import { registerTab } from "./tabs.mjs";
 import { serverRows } from "./gameserver.mjs";
@@ -31,14 +31,13 @@ function renderMind() {
   serviceButtons("mind", { start: ok && (m.state === "stopped" || m.state === "crashed"),
                            restart: ok && m.state === "running",
                            stop: ok && (m.state === "running" || m.state === "starting") });
-  // The voice process's facts (its lock, its pid) come from the health reply drawn last. One older than the strip
-  // shown (#739's order: a push landed while its read was out, or after it) is not weighed against a strip that calls
-  // the service down, so the row never says "running" under "voice service down".
-  var v = S.status.voice, stale = !!lastHealth && !newerStrip(S.status, lastHealth.strip);
-  var hv = lastHealth && !(stale && v.service === false) ? obj(lastHealth.voice) : {};
-  var up = v.service || hv.lock === true;
+  // The voice process's facts (its lock, its pid) come from the health reply drawn last, judged by the relay state
+  // read with them: voiceProcess drops them when they were read before a stop the strip now shows. Ports and detail
+  // stay from the reply.
+  var v = S.status.voice, hv = lastHealth ? obj(lastHealth.voice) : {}, vp = voiceProcess(S.status, lastHealth);
+  var up = vp.up;
   setPill("w-state", up ? "ok" : "", up ? "running" : "stopped", "");
-  setText("w-proc", hv.pid ? "pid " + hv.pid : up ? "running" : "none");
+  setText("w-proc", vp.pid ? "pid " + vp.pid : up ? "running" : "none");
   setText("w-ports", hv.ui_port ? "page " + hv.ui_port + ", mind " + hv.mind_port : "-");
   setText("w-link", !v.service ? "-" : v.link ? "the mind is connected" : "the mind is not connected");
   var vok = !svc.voice && !busy;

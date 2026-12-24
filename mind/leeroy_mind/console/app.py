@@ -792,6 +792,7 @@ class ConsoleApp:
 
     def _voice_event(self, msg: dict) -> None:
         if msg.get("type") == "link":
+            self._voice_lock = None  # a stop or start the console did not run: the next health read probes the lock
             self._publish_status()
             if not msg.get("up"):
                 self.broadcast("voice", {"type": "down"})
