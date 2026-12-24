@@ -424,10 +424,26 @@ def test_the_gate_phase_trains_the_baseline_and_prints_events_only(ready, capsys
     assert pickclient.installed(ready.repo)["path"] == str((run / "baseline.json").resolve())
 
 
-def test_a_gate_phase_that_was_stopped_starts_over_and_a_finished_one_stays(ready, capsys):
+def test_a_gate_phase_that_was_stopped_starts_over_and_a_finished_one_ends_as_it_did(ready, capsys):
+    """It may have been killed when gate.json was there and its last line was not."""
     run = finished(ready)
     (run / "baseline.json").write_text("half a model")
+    code, events = gate_phase(ready, capsys)
+    assert code == 0
+    was = {p.name: p.read_bytes() for p in run.iterdir() if p.is_file()}
+    assert gate_phase(ready, capsys) == (0, events[-1:])
+    assert {p.name: p.read_bytes() for p in run.iterdir() if p.is_file()} == was
+
+
+@pytest.mark.parametrize("name", ["scores.jsonl", "baseline.scores.jsonl", "baseline.json", "gate.json"])
+def test_a_gate_of_other_files_than_those_there_is_refused_and_kept(ready, capsys, name):
+    run = finished(ready)
     assert gate_phase(ready, capsys)[0] == 0
+    if name == "gate.json":
+        (run / name).write_text((run / name).read_text(encoding="utf-8").replace('"decision": "baseline"', '"decision": "onnx"'),
+                                encoding="utf-8")
+    else:
+        (run / name).write_bytes((run / name).read_bytes().replace(b"0.5", b"0.25") + b"\n")
     was = (run / "gate.json").read_bytes()
     assert gate_phase(ready, capsys) == (2, [{"type": "error", "code": "gate_refused"}])
     assert (run / "gate.json").read_bytes() == was
