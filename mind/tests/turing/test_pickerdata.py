@@ -417,11 +417,16 @@ def test_an_empty_split_has_no_window(empty, bank):
 
 def test_a_late_pair_whose_context_reaches_back_over_the_cut_is_marked(empty, bank):
     """102 has only talked since; 103's first two answers show a line from before, her later two four
-    lines from after it. One side is enough: his second answer to her has four late lines itself."""
-    for m in (101, 103):
+    lines from after it. One side is enough: his second answer to 103 shows late lines only, and so
+    does 107's answer, which is paired with an earlier one of his."""
+    for m in (101, 103, 107):
         empty.talk(m, T0)
     one, new = empty.talk(101, LATE), empty.talk(102, LATE, n=3)
     old = empty.talk(103, LATE, n=4)
+    empty.say(LATE, 107, "Hello again.")
+    for i in range(3):
+        empty.say(LATE + 10 + i, HUMAN, f"ok sure {i}", member=107)
+    his_only = empty.say(LATE + 20, 107, "How lovely.")
     empty.say(T0, 104, "Hello.")
     flagged = []
     for m in (104, 106):
@@ -429,11 +434,11 @@ def test_a_late_pair_whose_context_reaches_back_over_the_cut_is_marked(empty, ba
         flagged.append(empty.say(LATE + 50, m, "As your companion, I am here."))
         empty.flag(flagged[-1])
     marked = {p.bot.ref: p.context_crosses_cut for p in export_rows(empty)}
-    late = {**dict.fromkeys((one[1], old[1], old[3], flagged[0]), True),
+    late = {**dict.fromkeys((one[1], old[1], old[3], his_only, flagged[0]), True),
             **dict.fromkeys((*new[1::2], old[5], old[7], flagged[1]), False)}
     assert {r: marked[r] for r in late} == late
-    assert not any(v for r, v in marked.items() if r not in late) and len(marked) == len(late) + 2
-    assert export_manifest(empty, bank).get("context_crosses_cut") == {"after_cut": 3, "holdout_flags": 1}
+    assert not any(v for r, v in marked.items() if r not in late) and len(marked) == len(late) + 3
+    assert export_manifest(empty, bank).get("context_crosses_cut") == {"after_cut": 4, "holdout_flags": 1}
 
 
 # -- the bank's test lock ------------------------------------------------------------------------
