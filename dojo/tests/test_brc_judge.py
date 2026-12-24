@@ -297,6 +297,28 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(verdict("C4", set_82=mixed(slow, 3)), "fail")  # a run without a turn is judged as any other
         self.assertIn("post turns a run", gates(set_82=mixed({"mech": {"beam_left": 0}}, 1))["C4"].detail)
 
+    def test_c4_prints_the_late_returns_and_never_reads_them(self):
+        """two and the PM, 2026-12-24: whether Corla's fear or a death made a return late. An open return's time is the
+        fight's length less the last stack and the aura's 15 s."""
+        def beams(*lines):
+            extra = [f"dojo_brc_beam instance=1 pull=2 member=12 {line}" for line in lines]
+            return gates(set_82=[run(extra=extra)] + [run() for _ in range(9)])["C4"]
+        plain = gates()["C4"]
+        self.assertIn("returns over 20 s: 0 of 0 reported", plain.detail)
+        length = KILL_MS["corla"]
+        got = beams("post=1 stacks=82 left_ms=1000 back_ms=20000 ended=back died=0 feared=1",
+                    "post=1 stacks=82 left_ms=1000 back_ms=20001 ended=back died=0 feared=1",
+                    "post=0 stacks=70 left_ms=1000 back_ms=30000 ended=back died=1 feared=0",
+                    "post=1 stacks=57 left_ms=1000 back_ms=30000 ended=back died=0 feared=1",
+                    f"post=1 stacks=83 left_ms={length - 35000} back_ms=-1 ended=over died=1 feared=0",
+                    f"post=1 stacks=83 left_ms={length - 35001} back_ms=-1 ended=over died=1 feared=0")
+        self.assertEqual(got.verdict, plain.verdict)
+        self.assertIn("returns over 20 s: 3 of 5 reported (1 feared, 2 died)", got.detail)
+        broken = beams("post=1 stacks=EVIL left_ms=1000 back_ms=5 ended=back died=0 feared=0")
+        self.assertEqual(broken.verdict, plain.verdict)
+        self.assertIn("returns over 20 s: unreadable in run 1", broken.detail)
+        self.assertNotIn("EVIL", broken.detail)
+
     def test_c4_tells_who_left_with_a_post_and_who_without(self):
         got = gates(set_82=mixed({"mech": {"beam_left_other": 3, "beam_return_other_s_max": 14}}, 1))["C4"]
         self.assertEqual(got.verdict, "pass")

@@ -62,6 +62,11 @@ std::string Format(nlohmann::json const& c)
                             f.at("entries").get<std::vector<uint32_t>>() });
     if (kind == "flat")
         return FormatFlat(f.at("spell").get<uint32_t>(), f.at("amount").get<int32_t>());
+    if (kind == "beam")
+        return FormatBeam({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), f.at("member").get<uint64_t>(),
+                            f.at("post") == 1, f.at("stacks").get<uint32_t>(), f.at("left_ms").get<uint64_t>(),
+                            f.at("ended") == "back" ? std::optional<uint64_t>(f.at("back_ms").get<uint64_t>()) : std::nullopt,
+                            f.at("died") == 1, f.at("feared") == 1 });
     if (kind == "wipe" || kind == "restart")
         return FormatWipeStim(kind == "restart", f.at("obsidius_attackable") == 1, f.at("engaged") == 1,
                               f.at("forced").get<uint32_t>());
@@ -2261,6 +2266,86 @@ DOJO_TEST(BrcRunJudgesAHolderByItsLastStack)
     run.AuraRemoved(Player(P1), Id::Evolution, 71, true, 45400);
     std::map<std::string, std::string> mech = Closed(run, 50000);
     CHECK(mech["beam_left"] == "0" && mech["beam_left_other"] == "1");
+}
+
+// PM and two, 2026-12-24, before round 3's runs: each leave of a beam in Corla's fight and the way back. No gate reads them.
+namespace
+{
+std::vector<std::string> BeamLines(std::vector<std::string> const& lines)
+{
+    std::vector<std::string> beams;
+    for (std::string const& line : lines)
+        if (line.rfind("dojo_brc_beam ", 0) == 0)
+            beams.push_back(line);
+    return beams;
+}
+
+// `player` leaves its beam with these stacks at `lastMs`, and its Evolution runs out 15 s later.
+void Leave(Run& run, uint64_t player, uint32_t stacks, uint64_t lastMs, bool atPost)
+{
+    Beam(run, player, stacks, stacks, lastMs, atPost);
+    run.AuraRemoved(Player(player), Id::Evolution, stacks, true, lastMs + 15000);
+}
+}  // namespace
+
+DOJO_TEST(BrcRunWritesALineForEachLeaveOfABeamAndTheWayBack)
+{
+    Run run = Corla();
+    Leave(run, P1, 38, 19000, true);  // a post's short first turn
+    std::vector<std::string> lines = run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 36500);
+    CHECK_EQ(lines.size(), std::size_t(1));
+    CHECK_EQ(lines.empty() ? std::string() : lines[0],
+             "dojo_brc_beam instance=77 pull=1 member=" + std::to_string(P1) +
+                 " post=1 stacks=38 left_ms=18000 back_ms=2500 ended=back died=0 feared=0");
+    CHECK(run.AuraApplied(Player(P1), Id::Evolution, 2, {}, 36900).empty());  // said once
+    Leave(run, P2, 70, 40000, false);  // no post, but at the bar's 70
+    lines = run.AuraApplied(Player(P2), Id::Evolution, 1, {}, 60000);
+    CHECK(lines.size() == 1 && lines[0].find(" post=0 stacks=70 left_ms=39000 back_ms=5000 ") != std::string::npos);
+    Leave(run, Bot, 69, 40000, false);  // it only crossed a beam
+    CHECK(run.AuraApplied(Player(Bot), Id::Evolution, 1, {}, 60000).empty());
+}
+
+DOJO_TEST(BrcRunEndsAnOpenLeaveWithCorlasFightBeforeItsEndLine)
+{
+    Run run = Corla();
+    Leave(run, P1, 82, 40000, true);
+    run.Died(Player(P1), 56000);
+    std::vector<std::string> const lines = run.Tick(With(Boss::Corla, Done), 0, false, 80000);
+    std::vector<std::string> const beams = BeamLines(lines);
+    CHECK_EQ(beams.size(), std::size_t(1));
+    CHECK(beams.size() == 1 &&
+          beams[0].find(" stacks=82 left_ms=39000 back_ms=-1 ended=over died=1 feared=0") != std::string::npos);
+    auto const at = [&lines](char const* tag) {
+        return std::find_if(lines.begin(), lines.end(), [tag](std::string const& line) { return line.rfind(tag, 0) == 0; });
+    };
+    CHECK(at("dojo_brc_end ") != lines.end() && at("dojo_brc_beam ") < at("dojo_brc_end "));
+    CHECK(run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 90000).empty());  // the next pull's
+    CHECK(BeamLines(run.Close(100000)).empty());
+
+    Run left = Corla();  // or with the party leaving
+    Leave(left, P1, 82, 40000, true);
+    CHECK_EQ(BeamLines(left.Close(60000)).size(), std::size_t(1));
+}
+
+DOJO_TEST(BrcRunTellsWhetherAMemberWasFearedOnItsWayBack)
+{
+    auto const feared = [](std::optional<uint64_t> on, std::optional<uint64_t> off) {
+        Run run = Corla();
+        if (on && *on < 55000)
+            run.AuraApplied(Player(P1), Id::DarkCommand, 1, {}, *on);
+        if (off && *off < 55000)
+            run.AuraRemoved(Player(P1), Id::DarkCommand, 1, true, *off);
+        Leave(run, P1, 82, 40000, true);  // the aura's end, and so the clock's start, is 55000
+        if (on && *on >= 55000)
+            run.AuraApplied(Player(P1), Id::DarkCommand, 1, {}, *on);
+        run.AuraApplied(Player(P2), Id::DarkCommand, 1, {}, 56000);  // somebody else's fear
+        std::vector<std::string> const lines = run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 60000);
+        return lines.size() == 1 && lines[0].find(" feared=1") != std::string::npos;
+    };
+    CHECK(!feared(std::nullopt, std::nullopt));
+    CHECK(feared(57000, std::nullopt));
+    CHECK(feared(54000, std::nullopt));  // already on as the clock starts
+    CHECK(!feared(30000, 33000));        // over before it
 }
 
 // Rule D (PM, 2026-12-24).
