@@ -36,7 +36,8 @@ the instance's own lines number 0-2. A member is its low GUID in every position 
         ert_edge_held: members' 86299 while Ertan holds 86310; ert_edge_avoidable: while he does not.
         asa_stars: 52019 summoned. trash_due_<boss>: of the group's dead at the done, those due back within a day, or
         with no saved respawn, 5 s after it. trash_dead_end, trash_due_end: the same two over every dead boss's group at
-        the run's close, without a death less than 5 s old: the instance gives a late one its long respawn 3 s after it
+        the run's close, without a death less than 5 s old: the instance gives a late one its long respawn 3 s after it.
+        Both due counts also take in a creature dead at its boss's done that stands again or is missing by then
 
 dungeon-clear's line for a member TeleportParty moved, in DungeonClear.log:
 `VortexPinnacle <dash> hook <n> fallback: trigger=<count> guid=<count> reason=<word>`.
