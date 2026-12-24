@@ -30,8 +30,10 @@ SCRIPTS = {("creature_template", "ScriptName"), ("instance_template", "script"),
            ("spell_script_names", "ScriptName"), ("areatrigger_scripts", "ScriptName"),
            ("gameobject_template", "ScriptName"), ("item_template", "ScriptName")}
 ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table, _ in SCRIPTS)
-DAMAGE_EFFECTS = frozenset((2, 7, 9, 17, 31, 58, 121))  # school, environmental, health leech, the four of weapons
-DAMAGE_AURAS = frozenset((3, 53, 89))  # periodic: damage, health leech, damage by percent
+# What the core hurts a unit with under the spell's own id, so that an observer sees it. Not environmental damage (7):
+# on a player it names no spell.
+DAMAGE_EFFECTS = frozenset((2, 9, 17, 31, 58, 62, 121))  # school, health leech, power burn, the four of weapons
+DAMAGE_AURAS = frozenset((3, 43, 53, 89, 162))  # periodic, on a proc, leech, periodic by percent, power burn
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
 TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -41,6 +43,7 @@ STATEMENT = re.compile(r"\bUPDATE\b", re.I)
 SCRIPT_WORD = re.compile(r"\b(?:" + "|".join(sorted({name for pair in SCRIPTS for name in pair})) + r")\b", re.I)
 QUALIFIED = re.compile(r"\bUPDATE\s+`?\w+`?\s*\.", re.I)
 UPDATE = re.compile(r"UPDATE `(\w+)` SET (.+?) WHERE [^;]+;")
+SPELL_UPDATE = re.compile(r"UPDATE `spell_dbc` SET (.+) WHERE `ID` = (\d+);")
 ASSIGN = re.compile(r"`(\w+)` = (" + VALUE.pattern + ")")
 
 
@@ -147,17 +150,40 @@ def count_rows(path: Path, table: str, where) -> int:
                for _, row in rows(path, tables={table}))
 
 
+def _spell_updates(path: Path):
+    """(spell, {column: value}) for every UPDATE of spell_dbc in the file. One that does not set plain values on one
+    spell refuses the file."""
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if line.lstrip().startswith(("--", "#")) or not STATEMENT.search(line):
+            continue
+        bare = TOKEN.sub(lambda m: m.group(1) or " 0 ", line)
+        if not STATEMENT.search(bare) or "spell_dbc" not in bare.lower():
+            continue
+        m = SPELL_UPDATE.fullmatch(line)
+        assigned = _assignments(m.group(1)) if m else None
+        if assigned is None:
+            raise SqlOutError(f"{Path(path).name} line {number}: not an UPDATE of one spell_dbc row this reader knows")
+        yield int(m.group(2)), {column: _values(value)[0] for column, value in assigned}
+
+
+def _does_damage(row) -> bool:
+    return any(row.get(f"Effect_{i}") in DAMAGE_EFFECTS
+               or row.get(f"Effect_{i}") and row.get(f"EffectAura_{i}") in DAMAGE_AURAS for i in (1, 2, 3))
+
+
 def without_damage(paths, layers, spells) -> dict[int, str]:
-    """Of `spells`, those the files and the spell layers give no damage of their own, with why. One that only triggers
-    the spell that hurts is among them: nobody is ever hit by it."""
-    found = {}
+    """Of `spells`, those the files and then the spell layers, each with its UPDATEs, give no damage of their own, with
+    why. One that only triggers the spell that hurts is among them: nobody is ever hit by it."""
+    held = {}
     for path, only in [(p, None) for p in paths] + [(p, {"spell_dbc"}) for p in layers]:
         for table, row in rows(path, only):
             if table == "spell_dbc" and row.get("ID") in spells:
-                found[row["ID"]] = any(
-                    row.get(f"Effect_{i}") in DAMAGE_EFFECTS
-                    or row.get(f"Effect_{i}") and row.get(f"EffectAura_{i}") in DAMAGE_AURAS for i in (1, 2, 3))
-    return {s: "does no damage" if s in found else "has no spell_dbc row" for s in sorted(spells) if not found.get(s)}
+                held[row["ID"]] = row
+        for spell, changed in _spell_updates(path):
+            if spell in held:
+                held[spell].update(changed)
+    return {s: "does no damage" if s in held else "is not in the dungeon's --sql-out files"
+            for s in sorted(spells) if s not in held or not _does_damage(held[s])}
 
 
 def _read(paths, tables=None, layers=()) -> tuple[dict[tuple[str, str], frozenset[int]], frozenset[str]]:

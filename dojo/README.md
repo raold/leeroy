@@ -1545,7 +1545,10 @@ without the dungeon's content: each `--sql-out` file of the table's slugs (`blac
 them first); Throne of the Tides and the Temple of the Jade Serpent refuse the same with theirs. The Temple also
 refuses without its spell layer (`jade-serpent-spells.sql`, every `spell_dbc` row of it in the dojo world; its other
 DBC tables' positional rows are passed over) and when its creatures file holds other than the 10 Bottom volley triggers
-(npc 56542 on map 960) that Mari's stand counts on. It restores or
+(npc 56542 on map 960) that Mari's stand counts on. Each dungeon's table also names the spells its judge or observer
+counts as hits (`Dungeon.hits`): one that those files, their `UPDATE`s applied, give no damage of its own refuses the
+run, since a bar that counts it would read no hits and pass, and so does a table that names none (`()` says that nothing
+is counted). It restores or
 prepares the synthetic checkpoint
 (the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
 world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling

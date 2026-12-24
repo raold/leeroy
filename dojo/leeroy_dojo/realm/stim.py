@@ -153,7 +153,7 @@ def content_refusal(layout, d):
             return (f"{c.slug}.sql holds {n} {c.table} rows with {where}, not the {c.count} {c.why}: install it "
                     "again from the overlay")
     if harmless:
-        return (f"the {d.label} judge or observer counts hits of spells that can't hit: "
+        return (f"the {d.label} judge or observer counts hits of spells its files give no damage: "
                 + ", ".join(f"{spell} {why}" for spell, why in harmless.items())
                 + "; count the spell that does the damage")
     if gaps := missing_rows(layout, sources):
