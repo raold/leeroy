@@ -1,0 +1,106 @@
+"""The stimuli's prepare step refuses a dungeon that counts as a hit a spell that does no damage. The Stonecore's judge
+once counted a Seismic Shard's missile, which only triggers the spell that hurts: its bar read no hits and passed. Each
+dungeon's table names its hit spells (Dungeon.hits), held here to the judge's or the observer's own."""
+
+import dataclasses
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from leeroy_dojo.realm import brc_stim, stim, stonecore, stonecore_stim, tjs, tjs_stim, tott_diag, tott_stim
+
+SRC = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src"
+SKULLCRACKER_BLOW = 75428  # what 75543 triggers: the observer finds it in the core's own spell data
+
+
+def spell(number, **columns):
+    row = {"ID": number, **columns}
+    return f"INSERT INTO `spell_dbc` ({', '.join(f'`{c}`' for c in row)}) VALUES ({', '.join(map(str, row.values()))});"
+
+
+def named_ids(lib: str, text: str) -> set[int]:
+    """The Id:: constants `text` names, by their values in the Lib's header."""
+    values = dict(re.findall(r"inline constexpr uint32_t (\w+) = (\d+);", (SRC / "Lib" / lib).read_text("utf-8")))
+    return {int(values[name]) for name in re.findall(r"\bId::(\w+)", text)}
+
+
+class StimHitsTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.sql = Path(temporary.name) / "sql"
+        self.sql.mkdir()
+        self.layout = SimpleNamespace(data=temporary.name)
+        loaded = patch.object(stim, "missing_rows", return_value={})  # the dojo world holds every row
+        loaded.start()
+        self.addCleanup(loaded.stop)
+
+    def refusal(self, hits, *spells, layer=()):
+        (self.sql / "place.sql").write_text(
+            "\n".join(("INSERT INTO `creature` (`guid`, `id`) VALUES (9001, 1);", *spells)) + "\n", encoding="utf-8")
+        (self.sql / "layer.sql").write_text("\n".join(layer) + "\n", encoding="utf-8")
+        table = dataclasses.replace(brc_stim.DUNGEON, label="Synthetic", slugs=("place",), hits=hits,
+                                    spell_slugs=("layer",) if layer else ())
+        return stim.content_refusal(self.layout, table)
+
+    def test_a_spell_that_only_triggers_the_one_that_hurts_is_refused(self):
+        rows = (spell(91014, Effect_1=42, Effect_2=32, EffectTriggerSpell_2=91021), spell(91021, Effect_1=2))
+        self.assertIsNone(self.refusal((91021,), *rows))
+        why = self.refusal((91021, 91014), *rows)
+        self.assertRegex(why, r"Synthetic.*91014.*no damage")
+        self.assertNotIn("91021", why)
+
+    def test_every_effect_and_aura_that_does_damage_counts_in_any_slot(self):
+        for slot in (1, 2, 3):
+            for effect in (2, 7, 9, 17, 31, 58, 121):
+                with self.subTest(slot=slot, effect=effect):
+                    self.assertIsNone(self.refusal((91001,), spell(91001, **{f"Effect_{slot}": effect})))
+            for aura in (3, 53, 89):
+                with self.subTest(slot=slot, aura=aura):
+                    self.assertIsNone(self.refusal(
+                        (91001,), spell(91001, **{f"Effect_{slot}": 6, f"EffectAura_{slot}": aura})))
+
+    def test_other_effects_and_auras_do_not(self):
+        for columns in (dict(Effect_1=6, EffectAura_1=23), dict(Effect_1=0, EffectAura_1=3), dict(Effect_1=3),
+                        dict(Effect_1=6, EffectAura_1=2), dict()):
+            with self.subTest(columns=columns):
+                self.assertRegex(self.refusal((91001,), spell(91001, **columns)), r"91001.*no damage")
+
+    def test_a_spell_the_files_do_not_hold_is_refused(self):
+        self.assertRegex(self.refusal((91002,), spell(91001, Effect_1=2)), r"91002.*no spell_dbc row")
+
+    def test_a_spell_of_the_dungeon_s_own_layer_is_read_there(self):
+        self.assertIsNone(self.refusal((91001,), layer=(spell(91001, Effect_1=2),)))
+        self.assertRegex(self.refusal((91001,), layer=(spell(91001, Effect_1=3),)), r"91001.*no damage")
+
+    def test_a_table_that_names_none_is_refused_until_it_says_so(self):
+        self.assertRegex(self.refusal(None), r"Synthetic.*hits")
+        self.assertIsNone(self.refusal(()))
+
+    def test_a_new_table_names_none(self):
+        table = stim.Dungeon(key="x", label="X", sessions=(), session_names=(), gates=(), judge=lambda _: [], scope="",
+                             overlay="", deadline_s=1)
+        self.assertIsNone(table.hits)
+
+    def test_the_judges_hit_spells(self):
+        self.assertEqual(set(tjs_stim.DUNGEON.hits), tjs.HIT_SPELLS - {0})  # 0 is the Sha's melee, no spell
+        self.assertEqual(set(stonecore_stim.DUNGEON.hits), stonecore.HIT_SPELLS)
+
+    def test_blackrock_s_are_the_observer_s(self):
+        text = (SRC / "Lib" / "DojoBrc.cpp").read_text("utf-8")
+        body = re.search(r"bool CountsLaterSpell\(uint32_t spell\)\s*\{(.*?)\n\}", text, re.S).group(1)
+        self.assertEqual(set(brc_stim.DUNGEON.hits), named_ids("DojoBrc.h", body) | {SKULLCRACKER_BLOW})
+
+    def test_the_throne_s_are_the_observer_s(self):
+        text = (SRC / "Runtime" / "DojoTottObserver.cpp").read_text("utf-8")
+        body = re.search(r"void ModifySpellDamageTaken\(.*?\n    \}\n", text, re.S).group(0)
+        self.assertEqual(set(tott_stim.DUNGEON.hits),
+                         named_ids("DojoTott.h", " ".join(re.findall(r"spellInfo->Id != (Id::\w+)", body))))
+        self.assertEqual(tott_diag.DUNGEON.hits, tott_stim.DUNGEON.hits)
+
+
+if __name__ == "__main__":
+    unittest.main()
