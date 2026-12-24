@@ -324,6 +324,28 @@ LEEROY_TEST(TottScripts_InstanceSavesThroughThePolicy)
     CHECK(Before(load, "wingSpawned", "SpawnGroupDespawn(SpawnGroupOzumatWing)"));
 }
 
+// An object's despawn lasts as long as its spawn row says, 2 h in our rows; then the core shows it again where it was,
+// and OnGameObjectCreate never hears of it. So the tentacles the defense system removes and the coral Ulthok breaks
+// go for good, at the moment itself and after a restart.
+LEEROY_TEST(TottScripts_WhatIsClearedStaysAway)
+{
+    std::string const instance = ReadTott("Instance.cpp");
+    std::string const create = Block(instance, "void OnGameObjectCreate(GameObject* go) override");
+    CHECK(Case(create, "GO_DOODAD_ABYSSAL_LEVIATHAN_TENTACLE_2").find("go->DespawnOrUnsummon(0ms, Seconds(YEAR));")
+        != std::string::npos);
+    CHECK(Case(create, "GO_DOODAD_ABYSSAL_CORAL_CHUNK_CEILING").find("go->DespawnOrUnsummon(0ms, Seconds(YEAR));")
+        != std::string::npos);
+    CHECK_EQ(Count(create, "DespawnOrUnsummon("), std::size_t(2));
+
+    std::string const defense = Block(instance, "void ActivateDefenseSystem()");
+    CHECK(defense.find("tentacle->DespawnOrUnsummon(20s, Seconds(YEAR));") != std::string::npos);
+    CHECK(defense.find("tentacle->DespawnOrUnsummon(15s, Seconds(YEAR));") != std::string::npos);
+    CHECK_EQ(Count(defense, "DespawnOrUnsummon("), std::size_t(2));
+
+    CHECK(instance.find("coral->DespawnOrUnsummon(800ms, Seconds(YEAR));") != std::string::npos);
+    CHECK_EQ(Count(instance, "coral->DespawnOrUnsummon("), std::size_t(1));
+}
+
 // The login hook takes Enslave's auras off a player who logs in outside the dungeon, and Ghur'sha's file registers it.
 LEEROY_TEST(TottScripts_EnslaveGoesAtALoginElsewhere)
 {
