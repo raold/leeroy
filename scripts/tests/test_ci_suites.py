@@ -347,6 +347,10 @@ class Narrowed(unittest.TestCase):
         self.assertRegex(said, r"(?m)^::warning .*::dojo .*patches/mod-playerbots/dojo")
         self.assertRegex(said, r"(?m)^::warning .*::dojo-microsim ")
 
+    def test_a_rewrite_that_cannot_be_compared_still_passes(self):
+        """`plan` is a required check: failing here would keep the rewrite from ever merging."""
+        self.assertIn("::could not compare", self.narrowed(("\nSUITES = {", "\nTABLE = {")))
+
 
 class Table(unittest.TestCase):
     def test_a_path_the_tests_want_absent_is_looked_for(self):

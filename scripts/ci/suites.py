@@ -4,11 +4,13 @@
     suites.py plan          ci.yml's first job: writes the suites this pull request can skip to GITHUB_OUTPUT
     suites.py mark          before a suite's tests: makes every tracked file and folder look unread
     suites.py check SUITE   after them: exits 1 when the suite read a file whose change would not run it
+    suites.py narrowed FILE names each path that runs fewer suites by the table in FILE than by this one
 
 A pull request runs a suite when it changes a path the suite reads, and every suite when it changes a path in
 EVERYTHING, a path the table does not know, or carries the full-ci label. A push to main always runs every suite.
 When a suite starts to read another file, `check` fails in its job and prints the path: add it to the suite below."""
 import functools
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -40,6 +42,9 @@ DOJO = ["dojo/**", "modules/mod-dojo/**", "modules/mod-leeroy/**", "patches/dojo
         "patches/mod-playerbots/**/*.patch", "patches/mod-dungeon-clear/**/*.patch",
         "patches/mod-ollama-chat/**/*.patch", "patches/mod-individual-progression/**/*.patch",
         "scripts/dojo/**", "scripts/ac-soap.py"]
+# Another wants the dojo's own series to stay out of the playerbots one. A path that is absent is never read, so `check`
+# cannot find it; the table's test looks for such tests.
+DOJO_ABSENT = ["patches/mod-playerbots/dojo**"]
 
 # suite (its job in ci.yml): (the paths it reads, the paths it only looks for: a change runs it when they come or go)
 SUITES = {
@@ -51,8 +56,8 @@ SUITES = {
     "voice": (["voice/**"], []),
     "selfie": (["selfie/**"], []),
     "dojo-tests": (["modules/mod-dojo/**", "dojo/scenarios/**"], []),
-    "dojo": (DOJO, []),
-    "dojo-microsim": (DOJO, []),
+    "dojo": (DOJO, DOJO_ABSENT),
+    "dojo-microsim": (DOJO, DOJO_ABSENT),
     "voice-rehearsal": ([*MIND, "voice/**"], ["scripts/*"]),
 }
 
@@ -110,8 +115,10 @@ def plan(repo, event: str, payload: dict) -> tuple[list[str], dict[str, str]]:
         why = f"every suite runs with the label {LABEL}"
     elif len(_git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()) != 3:
         why = "every suite runs: the checkout is not a pull request's merge commit"
+    elif not (changed := changes(repo)):
+        why = "every suite runs: the merge commit changes nothing"
     else:
-        found = needed(changes(repo))
+        found = needed(changed)
         return [s for s in SUITES if s not in found], found
     return [], dict.fromkeys(SUITES, why)
 
@@ -127,7 +134,9 @@ def folders(files) -> list[str]:
 
 def mark(repo) -> None:
     # Setting an access time moves the inode's change time, by which git would reread every file at its next status.
-    _git(repo, "config", "core.trustctime", "false")
+    # Only on a runner: elsewhere the config belongs to a repository that people work in.
+    if os.environ.get("GITHUB_ACTIONS"):
+        _git(repo, "config", "core.trustctime", "false")
     files = tracked(repo)
     for name in [*files, *folders(files)]:
         path = Path(repo, name)
@@ -163,6 +172,24 @@ def missing(repo, suite: str) -> list[str]:
                   + [p + "/" for p in read if p not in known and not names_inside(suite, p)])
 
 
+def narrowed(repo, table: Path) -> dict[str, list[str]]:
+    """The paths that no longer run a suite by the table in `table`, for each suite. Every tracked file, changed or new,
+    and for the patterns that match none, a new file by an invented name."""
+    spec = importlib.util.spec_from_file_location("proposed", table)
+    new = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(new)
+    patterns = {p for t in (SUITES, new.SUITES) for lists in t.values() for some in lists for p in some}
+    patterns.update(EVERYTHING, NOBODY, new.EVERYTHING, new.NOBODY)
+    files = tracked(repo)
+    invented = {p.replace("**/", "").replace("**", "x").replace("*", "x") for p in patterns}
+    out = {}
+    for path, status in [*((f, s) for f in files for s in "MA"), *((p, "A") for p in sorted(invented - set(files)))]:
+        for suite in needed({path: status}).keys() - new.needed({path: status}).keys():
+            if path not in out.setdefault(suite, []):
+                out[suite].append(path)
+    return dict(sorted(out.items()))
+
+
 def main(argv: list[str]) -> int:
     command, *rest = argv or ["help"]
     if command == "plan" and not rest:
@@ -189,6 +216,16 @@ def main(argv: list[str]) -> int:
         for path in found:
             print(f"::error file=scripts/ci/suites.py::{rest[0]} read {path}, which the table does not list for it")
         return 1 if found else 0
+    if command == "narrowed" and len(rest) == 1:
+        try:
+            lost = narrowed(repo, Path(rest[0]).resolve())
+        except Exception as e:  # a rewrite of this file may drop these names, and must still be able to merge
+            print(f"::warning file=scripts/ci/suites.py::could not compare the table with the target branch's: {e!r}")
+            return 0
+        for suite, paths in lost.items():
+            print(f"::warning file=scripts/ci/suites.py::{suite} would no longer run for {len(paths)} path(s), such as "
+                  f"{paths[0]}; the job's log lists them", *paths, sep="\n")
+        return 0
     print(__doc__)
     return 2
 
