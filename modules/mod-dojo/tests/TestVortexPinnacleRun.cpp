@@ -375,7 +375,7 @@ DOJO_TEST(VortexPinnacleRunReadsTheSafeAreaTenSecondsIn)
     CHECK_EQ(safe({ 101, 102 }, two, 11000), std::string("1"));
     CHECK_EQ(safe({ 101 }, two, 11000), std::string("0"));
     CHECK_EQ(safe({ 101 }, two, 11000, { 102 }), std::string("0"));  // it came after the ten seconds
-    CHECK_EQ(safe({ 101 }, two, 10700, { 102 }), std::string("1"));  // and here within them
+    CHECK_EQ(safe({ 101 }, two, 10900, { 102 }), std::string("1"));  // and here within them
     CHECK_EQ(safe({ 101 }, { On(101, Island::B), Fallen(102) }, 11000), std::string("1"));  // the dead need none
     CHECK_EQ(safe({}, { Fallen(101), Fallen(102) }, 11000), std::string("0"));              // nobody left to have it
 }
