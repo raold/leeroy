@@ -151,6 +151,35 @@ std::string_view WipeFailure(bool phase2Reached, bool wiped)
     return wiped ? std::string_view() : "no_wipe";
 }
 
+bool GossipSettled(uint64_t sinceLoadMs, uint32_t ticksSinceLoad)
+{
+    return sinceLoadMs >= GossipSettleMs && ticksSinceLoad >= GossipSettleTicks;
+}
+
+std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive)
+{
+    return !inProgress && fixtureAlive ? "neptulon_reset_after_start" : std::string_view();
+}
+
+char const* EncounterStateName(uint32_t state)
+{
+    static constexpr std::array<char const*, 6> Names = {
+        "not_started", "in_progress", "fail", "done", "special", "to_be_decided" };
+    return state < Names.size() ? Names[state] : "unknown";
+}
+
+bool ReleaseGivenUp(uint64_t sinceBlowMs, uint32_t ticksSinceBlow)
+{
+    return sinceBlowMs >= ReleaseWaitMs && ticksSinceBlow >= ReleaseWaitTicks;
+}
+
+std::string_view ReleaseFailure(ReleaseMoment const& moment)
+{
+    bool const lost = moment.ghurshaPresent && moment.ghurshaUnselectable && moment.erunakAlive &&
+        !moment.erunakEvading && moment.blowLanded;
+    return lost ? "erunak_release_lost" : "ghursha_not_released";
+}
+
 std::string_view UlthokTriggerFailure(bool inTrigger)
 {
     return inTrigger ? std::string_view() : "ulthok_trigger_not_entered";

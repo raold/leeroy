@@ -424,14 +424,17 @@ def test_a_paragraph_is_cut_at_its_first_later_era_sentence():
                               "Before that he served Tirion."]
 
 
-def test_throne_of_the_tides_is_in_the_game_and_the_stonecore_is_not():
-    """Throne of the Tides is installed here (map 643): a line naming it is no later-era line,
-    in the wiki's text or in the guild's chat (the "era" tell). The Stonecore is not, and still is."""
+def test_the_installed_dungeons_are_in_the_game_and_the_vortex_pinnacle_is_not():
+    """Throne of the Tides (map 643) and the Stonecore (725) are installed here: a line naming
+    either is no later-era line, in the wiki's text or in the guild's chat (the "era" tell). The
+    Vortex Pinnacle is not, and still is."""
     tides, stone = "We cleared Throne of the Tides.", "Then we went to the Stonecore."
-    assert not is_later_era(tides) and not names_later(tides)
-    assert is_later_era(stone) and names_later(stone)
-    (sec,) = wikitext_to_sections(f"== Runs ==\n{tides} {stone}\n")
-    assert sec.paragraphs == [tides]
+    vortex = "Next week, the Vortex Pinnacle."
+    for line in (tides, stone):
+        assert not is_later_era(line) and not names_later(line)
+    assert is_later_era(vortex) and names_later(vortex)
+    (sec,) = wikitext_to_sections(f"== Runs ==\n{tides} {stone} {vortex}\n")
+    assert sec.paragraphs == [f"{tides} {stone}"]
 
 
 def test_a_later_era_list_item_takes_its_sub_items_and_a_term_its_items():

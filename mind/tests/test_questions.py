@@ -6,6 +6,7 @@ import pytest
 
 from conftest import make_persona
 from leeroy_mind.library.chunks import KINDS
+from leeroy_mind.talk.names import name_level, names_in
 from leeroy_mind.talk.questions import ALIASES, DETECTOR_WORDS, expand, fit_tier, game_question
 
 # His game questions, the rehearsal's first: what each is about and so where the library looks.
@@ -187,6 +188,18 @@ def test_a_question_carries_the_written_out_query_and_its_names():
     assert game_question("who was arthas before he became the lich king?").names == (
         "arthas", "lich king")  # the longest name at each place, never "the lich"
     assert "heroic" not in game_question("how do we beat the lich king on heroic?").names
+
+
+@pytest.mark.parametrize("line,name", [
+    ("did we clear the stonecore last night", "stonecore"),
+    ("anyone up for throne of the tides?", "throne of the tides"),
+    ("blackrock caverns again tonight", "blackrock caverns"),
+])
+def test_the_installed_cataclysm_dungeons_are_dungeon_names(line, name):
+    """#732 review r1 M3 (and #685's gap): the Stonecore, Throne of the Tides and Blackrock
+    Caverns are in the game here, so a line about one names a dungeon, never a place or a boss."""
+    assert names_in(line) == (name,)
+    assert name_level(name) == 2
 
 
 @pytest.mark.parametrize("line,name", [

@@ -63,6 +63,8 @@ def test_words_fold_the_casts_typing():
     ('we wipe on ozumat again', ('on', 'ozumat', 'again'), False),    # Throne of the Tides' boss
     ('so we ran blackrock caverns', ('ran', 'blackrock', 'caverns'), False),
     ('hey there beauty', ('hey', 'there', 'beauty'), True),  # BRC's Beauty: an everyday word too
+    ('we wipe on slabhide again', ('on', 'slabhide', 'again'), False),  # the Stonecore's boss
+    ('so we ran the stonecore', ('ran', 'the', 'stonecore'), False),
 ])
 def test_eligible_phrases(text, phrase, eligible):
     _, found_ = phrases.candidates(text, frozenset({('rabbi',)}) | phrases.game_names())

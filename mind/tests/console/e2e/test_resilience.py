@@ -255,6 +255,9 @@ def test_large_gallery_keeps_every_displayed_thumbnail_loaded(rehearsal):
             await expect(dialog.get_by_role("button", name="Photo 96", exact=True)).to_have_attribute("aria-current", "true")
             await expect(dialog.locator(".gallery-strip img")).to_have_count(32)
             await dialog.get_by_role("button", name="Close", exact=True).click()
+            # Thumbnails and status-pushed gallery reads may still be in their handlers: let them finish before
+            # the browser closes, as the roster test does (#731 item 4).
+            await r.page.unroute_all(behavior="wait")
             assert not r.errors, r.errors
     asyncio.run(run())
 
@@ -319,6 +322,101 @@ def test_mind_bridge_and_voice_down_up_are_words_on_every_tab(rehearsal):
     asyncio.run(run())
 
 
+def test_a_health_reply_older_than_a_status_push_never_puts_its_strip_back(rehearsal):
+    """#731 item 3 (#733's red 98928231): the Mind tab's health reply carries the strip it took when its read
+    began. A status push that lands while the read is out is newer, so the reply must not put the older strip
+    back. A strip from a restarted console (another epoch, its sequence started again) always applies.
+    Every text the pill takes is recorded: while the console is new its strip still settles and pushes, and a
+    later push would hide an older strip that was put back for a moment."""
+    async def run():
+        from playwright.async_api import expect
+        from console.test_console_voice import FakeVoice
+        from leeroy_mind.console.ws import WsClient
+
+        def mark(event):  # a log line that shows when renderHealth has drawn this reply (its strip is set with it)
+            return [{"ts": "2026-12-23T12:00:00", "level": "INFO", "event": event, "fields": {}}]
+
+        async def record(page):  # from now on, each text the voice pill takes
+            await page.evaluate("""() => {
+              const pill = document.getElementById("s-vlink");
+              window.vlinkSeen = [];
+              if (!window.vlinkObserver) {
+                window.vlinkObserver = new MutationObserver(() => window.vlinkSeen.push(pill.textContent));
+                window.vlinkObserver.observe(pill, { subtree: true, childList: true, characterData: true });
+              }
+            }""")
+
+        async def recorded(page):
+            return await page.evaluate("() => window.vlinkSeen.slice()")
+
+        async with rehearsal() as r:
+            fake = FakeVoice()
+            await fake.start()
+            r.ports.add(fake.port)
+            r.console.s.voice_enabled = True
+            r.console.s.voice_ui_port = fake.port
+            r.console.relay._connect = WsClient.connect
+            r.console.relay._retry_s = 0.05
+            vlink, log = r.page.locator("#s-vlink"), r.page.locator("#h-log")
+            taken, release, restart, done = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+            reads, older = [], {}
+
+            async def health(route):
+                reads.append(1)
+                try:
+                    if len(reads) == 1:  # the first read takes its strip now, and its reply lands after the push
+                        response = await route.fetch()
+                        body = await response.json()
+                        older.update(body["strip"])
+                        taken.set()
+                        await asyncio.wait_for(release.wait(), 30)
+                        await route.fulfill(response=response, json={**body, "log": mark("older_reply")})
+                    elif len(reads) == 2:  # a restarted console's strip: another epoch, a lower sequence
+                        await asyncio.wait_for(restart.wait(), 60)
+                        response = await route.fetch()
+                        body = await response.json()
+                        await route.fulfill(response=response, json={
+                            **body, "strip": {**older, "epoch": "restarted-console", "seq": 0},
+                            "log": mark("restarted_console")})
+                    else:  # later polls wait, so none corrects the strip while it is checked
+                        await done.wait()
+                        await route.continue_()
+                except Exception:
+                    if not done.is_set():
+                        raise
+
+            await r.page.route("**/api/health", health)
+            try:
+                await open_console(r)
+                await expect(vlink).to_contain_text("voice linked")
+                await visit(r.page, "mind")
+                await asyncio.wait_for(taken.wait(), 10)
+                assert older["voice"] == {"enabled": True, "service": True, "link": True}
+                await fake.close()
+                await expect(vlink).to_contain_text("voice service down")  # the push
+                await record(r.page)
+                release.set()
+                await expect(log).to_contain_text("older_reply")  # drawn: its strip was weighed in the same task
+                seen = await recorded(r.page)
+                assert not [t for t in seen if "voice linked" in t], seen
+                await expect(vlink).to_contain_text("voice service down")
+                await record(r.page)
+                restart.set()
+                await visit(r.page, "ops")
+                await visit(r.page, "mind")
+                await expect(log).to_contain_text("restarted_console")
+                seen = await recorded(r.page)
+                assert [t for t in seen if "voice linked" in t], seen  # the restarted console's strip applied
+                assert not r.errors, r.errors
+            finally:
+                await r.page.unroute_all(behavior="ignoreErrors")
+                done.set()
+                release.set()
+                restart.set()
+                await fake.close()
+    asyncio.run(run())
+
+
 def test_changed_roster_keeps_the_profile_button_focused(rehearsal):
     async def run():
         from playwright.async_api import expect
@@ -340,5 +438,8 @@ def test_changed_roster_keeps_the_profile_button_focused(rehearsal):
             await expect(profile).to_be_focused()
             await r.page.keyboard.press("Enter")
             await expect(r.page.locator("#p-detail")).to_be_visible()
+            # Opening the member asks the roster again through `changed`: let that read finish before the
+            # browser closes, or its response is disposed mid-read and Browser.close raises it (#731 item 4).
+            await r.page.unroute_all(behavior="wait")
             assert not r.errors, r.errors
     asyncio.run(run())
