@@ -2929,7 +2929,8 @@ class SetsTest(unittest.TestCase):
 
     def test_a_stimulus_run_whose_guard_file_cannot_be_read_is_not_used_and_no_older_one_stands_in(self):
         """Whether it was void is unknown: without stimuli the gates over them are no data. So it is when the guard says
-        itself that a file before this one was damaged. Read again once the file is put right."""
+        itself that a file before this one was damaged. Read again once the file is put right, and one an earlier
+        judgment kept is then still the run's, over a newer one."""
         name = "20261222_100000-brc-stim-newest"
         path = self.root / "data/runs" / name / "guard-void.json"
         spoiled = {"cut short": lambda: path.write_text("{", encoding="utf-8"),
@@ -2944,6 +2945,8 @@ class SetsTest(unittest.TestCase):
                     if not kept:
                         spoil()
                     report = self.run_sets()
+                    if kept:
+                        self.stim("20261222_110000", "since")
                     path.unlink(missing_ok=True)
                     spoil()
                     again = sets.rejudge(self.layout, self.table, Path(report["out"]))
@@ -3100,6 +3103,31 @@ class SetsTest(unittest.TestCase):
             self.assertEqual(judged.get("voids"), self.listed(("tp-5", "B", 12)))
             self.assertEqual([r.record["planId"] for r in self.judged[-1]["b"]], ["tp-4", "tp-7"])
 
+    def test_a_finished_run_from_before_the_modes_with_a_void_is_not_finished_either(self):
+        self.gated()
+        out = Path(self.run_sets()["out"])
+        self.as_before(out)
+        self.note(out, dict(plan="tp-2", set="A", seed=2, state="launched"))
+        with self.assertRaisesRegex(LayoutError, r"not finished \(A 1 left, 1 void"):
+            sets.rejudge(self.layout, self.table, out)
+        report = self.run_sets(resume=out)
+        self.assertEqual((self.seeds_started()[16:], report["ok"]), ([2], True))
+
+    def test_a_held_run_whose_result_is_not_read_yet_stays_its_runner_s(self):
+        """--judge beside the runner of a held last run: refused as ever. The runner reads the result, then finds the
+        void, and the seed runs again."""
+        out = Path(self.run_sets()["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        state["runs"][-1].update(record=None, pending=True)
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.note(out, dict(plan="tp-6", set="S5", seed=16, state="launched"))
+        with self.assertRaisesRegex(LayoutError, "a run's record is not read yet"):
+            sets.rejudge(self.layout, self.table, out)
+        report = self.run_sets(resume=out)
+        self.assertEqual((self.seeds_started()[6:], report["ok"]), ([16], True))
+        [void] = self.state_of(report)["voids"]
+        self.assertEqual((void["record"]["planId"], "pending" in void), ("tp-6", False))
+
     def test_a_void_on_the_last_run_of_all_runs_its_seed_again(self):
         self.hold("tp-6", "tp-7+")
         report = self.run_sets()
@@ -3183,6 +3211,14 @@ class SetsTest(unittest.TestCase):
         self.assertNotIn("void_cap", report)
         self.assertEqual(len(report["voids"]), 4)
 
+    def test_a_seed_with_three_voids_does_not_stop_another_set_for_a_void_of_its_own(self):
+        self.hold("tp-2", "tp-3", "tp-4", "tp-5")
+        out = Path(self.run_sets()["out"])
+        report = self.run_sets(resume=out, only=("B",))
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 2, 11, 11, 12])
+        self.assertNotIn("error", report)
+        self.assertEqual((report["left"], report["void_cap"]), ({"A": 2, "S5": 1}, "set A seed 2: 3 void attempts"))
+
     def test_a_third_void_found_at_a_resume_stops_the_sets_before_a_boot(self):
         """The guard's long hold ended the runner, so nobody was there to say so."""
         noted = []
@@ -3217,7 +3253,9 @@ class SetsTest(unittest.TestCase):
                      null_plan=dict(good, plan=None), empty_plan=dict(good, plan=""), number_plan=dict(good, plan=2),
                      unknown_plan=dict(good, plan="tp-99"), other_seed=dict(good, seed=seed + 1),
                      other_set=dict(good, set="B"), list_set=dict(good, set=[name]),
-                     text_seed=dict(good, seed=str(seed)), no_seed=dict(plan=plan, set=name, state="launched"))
+                     text_seed=dict(good, seed=str(seed)), no_seed=dict(plan=plan, set=name, state="launched"),
+                     list_seed_not_noted=dict(plan="tp-99", set=name, seed=[seed],
+                                              state="plan started, not in state.json"))
 
         def doc(*holds, unreadable=()):
             return dict(rule="x", void=[dict(hold=1.0, instance="claude-brc", reason="wow", at="x", tries=held)
