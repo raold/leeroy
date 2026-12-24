@@ -8,8 +8,10 @@ again faster, so one and three drafts are asked for different prompts, half the 
 A request that fails has no time, and any stand-in for one could help either side of the bar: its turn is
 left out of the times, and the bench does not pass, however good the others are. An answer without a word
 in it came too soon: its turn is left out too, and with more than a few such drafts (EMPTY_MAX) nothing was
-measured. None of that is an error, since the training that follows needs nothing from here. It is one when the
-live model does not answer (FAILED_MAX, or FAILED_IN_ROW), as the next phase asks the same one."""
+measured. After MEASURE_MAX_S no other turn begins, as a few timeouts could outlast the phase: the times are then
+those of the turns there were, and the bench does not pass. None of that is an error, since the training that
+follows needs nothing from here. It is one when the live model does not answer (FAILED_MAX, or FAILED_IN_ROW), as
+the next phase asks the same one."""
 import json
 import math
 import os
@@ -26,6 +28,7 @@ from .text import spoken
 BENCH_P50_DELTA_MS = 1000
 BENCH_P90_SLACK_MS = 1500
 TIMEOUT_S = 60
+MEASURE_MAX_S = 25 * 60     # a run gives the phase 40 minutes, and its estimate is 10
 PROMPTS_MIN = 100   # an export has 200; p90 of a few turns says nothing
 EMPTY_MAX = 0.02    # the share of all drafts that may be empty
 FAILED_MAX = 0.20   # and of all requests that may fail before the model counts as gone
@@ -53,8 +56,9 @@ def forget(out: Path) -> Path:
 
 def run(prompts: Path, *, ollama: str, model: str, n: int = 3, tail_ms: int = 1500, out: Path,
         emit: Callable[[dict], object], think: bool | None = False) -> dict:
-    """The bench's result, also written to `out`. `passed` is None when a request failed (`failed`), and the
-    times are too when too many drafts were empty (`empty`); the last event has it only when it is true.
+    """The bench's result, also written to `out`. `passed` is None when a request failed (`failed`) or was never
+    sent for want of time (`requests`), and the times are too when too many drafts were empty (`empty`); the last
+    event has it only when it is true.
     Failed ("live_model_not_answering"), or OllamaError when not even the first request gets an answer.
     `think` goes along as the export's preset.json has it: a model that thinks by default would otherwise be
     timed thinking."""
@@ -67,6 +71,7 @@ def run(prompts: Path, *, ollama: str, model: str, n: int = 3, tail_ms: int = 15
     server = Ollama(ollama, timeout=TIMEOUT_S)
     one, many, capped, failed, empty, asked, in_row = [], [], [], 0, 0, 0, 0
     planned, gone, too_empty = (n + 1) * len(rows), False, False
+    until = time.perf_counter() + MEASURE_MAX_S
     with ThreadPoolExecutor(n) as pool:
         def drafts(row: dict, seeds: Sequence[int | None]) -> list[float | None]:
             """The milliseconds until each draft was there: None for a failed request, 0 for an empty answer."""
@@ -94,11 +99,11 @@ def run(prompts: Path, *, ollama: str, model: str, n: int = 3, tail_ms: int = 15
                 capped.append(min(max(times[1:]), min(times[1:]) + tail_ms))
             emit({"type": "step", "step": i + 1, "of": len(rows), "failed": failed, "empty": empty})
             gone, too_empty = failed > FAILED_MAX * planned or in_row >= FAILED_IN_ROW, empty > EMPTY_MAX * planned
-            if gone or too_empty:
+            if gone or too_empty or time.perf_counter() > until:
                 break
     measured = ({"n1": None, f"n{n}": None, "passed": None} if gone or too_empty or not one
                 else judge(one, many, capped, n=n))
-    if failed:
+    if failed or asked < planned:
         measured["passed"] = None
     result = {**measured, "prompts": len(rows), "requests": asked, "failed": failed, "empty": empty, "tail_ms": tail_ms}
     target.parent.mkdir(parents=True, exist_ok=True)
