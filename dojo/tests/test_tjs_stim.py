@@ -33,6 +33,8 @@ SESSIONS = ["before-restart", "restart"]
 NATIVE = RUNTIME / "DojoTjsStimulus.cpp"
 SLUGS = ("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures")
 WISE_MARI = RUNTIME.parents[2] / "mod-leeroy" / "src" / "Dungeons" / "TempleOfTheJadeSerpent" / "WiseMari.cpp"
+LOREWALKER = WISE_MARI.parent / "Lorewalker.cpp"
+SHA_OF_DOUBT = WISE_MARI.parent / "ShaOfDoubt.cpp"
 STIM_H = RUNTIME.parent / "Lib" / "DojoTjsStim.h"
 TJS_H = WISE_MARI.parent / "TempleOfTheJadeSerpent.h"
 SPELL_SLUG = "jade-serpent-spells"
@@ -377,6 +379,14 @@ class RunTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertNotIn("error", report)
 
+    def test_s5_s_open_door_is_named_in_its_verdicts(self):
+        """PM 2026-12-24: C4-S5 and C8-S5 say sha_door_open themselves, not only the run's error."""
+        self.native = FakeNative(fail={"figments": "sha_door_open"})
+        gates = {gate["name"]: gate for gate in self.report()["gates"]}
+        for name in ("C4-S5", "C8-S5"):
+            self.assertEqual(gates[name]["verdict"], "no data")
+            self.assertIn("figments ended sha_door_open", gates[name]["detail"])
+
     def test_a_restart_prep_that_failed_is_never_restarted_into(self):
         self.native = FakeNative(fail={"restart-prep": "count_not_saved"})
         report = self.report()
@@ -407,8 +417,10 @@ class NativeStimulusTest(unittest.TestCase):
         return NATIVE.read_text(encoding="utf-8")
 
     def method(self, name):
-        found = re.search(rf"^    (?:static )?(?:void|bool|std::string|std::optional<S::Point>|S::Arrival) {name}\([^)]*\)"
-                          rf"\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        kinds = (r"void|bool|uint32|std::string|std::string_view|std::optional<S::Point>|std::optional<S::PathSpot>"
+                 r"|S::Arrival|S::LiuHome")
+        found = re.search(rf"^    (?:static )?(?:{kinds}) {name}\([^)]*\)(?: const)?\n    \{{\n(.*?)^    \}}$",
+                          self.native(), re.M | re.S)
         self.assertIsNotNone(found, f"one {name} in DojoTjsStimulus.cpp")
         return found.group(1)
 
@@ -484,10 +496,30 @@ class NativeStimulusTest(unittest.TestCase):
         wipe = self.method("Wipe")
         self.assertLess(wipe.index("Unit::Kill("), wipe.index("wipedMs = elapsed;"))
         back = self.method("LiuBack")
-        for word in ("S::LiuBackWaitOver(", "S::LiuBackMs(", "NOT_STARTED", "UNIT_FLAG_NOT_SELECTABLE",
-                     "IsInEvadeMode()", "L::NPC_YU_LON", "L::NPC_JADE_FIRE", "DragonWave"):
+        for word in ("S::LiuBackWaitOver(", "S::LiuBackMs(", "S::LiuIsBack(LiuAt(", "LiuSummons("):
             self.assertIn(word, back)
         self.assertNotIn("wipedMs =", back)
+        summons = self.method("LiuSummons")
+        for word in ("L::NPC_YU_LON", "L::NPC_JADE_FIRE", "DragonWave"):
+            self.assertIn(word, summons)
+
+    def test_s1_reads_home_from_both_of_her_flags(self):
+        """A23: the home test needs NOT_SELECTABLE and NON_ATTACKABLE both clear, whichever one she kept."""
+        at = self.method("LiuAt")
+        for word in ("IsAlive()", "IsInEvadeMode()", "HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)",
+                     "HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE)", "GetExactDist(liu->GetHomePosition())", "NOT_STARTED"):
+            self.assertIn(word, at)
+
+    def test_s1_waits_its_90_s_for_a_fight_that_never_ends_and_writes_it(self):
+        """A23: a Liu still in her fight 90 s after the wipe is S1's reading, the whole wait, never no data."""
+        wipe = self.method("Wipe")
+        self.assertIn("S::LiuBackWaitOver(wipedMs, elapsed)", wipe)
+        self.assertIn("NeverBack(", wipe)
+        self.assertNotIn("Fail(", wipe)
+        never = self.method("NeverBack")
+        self.assertIn("T::FormatWipeStim(true, summons, S::LiuBackMs(wipedMs, std::nullopt, elapsed), false)", never)
+        self.assertIn("NeverBack(", self.method("LiuBack"))
+        self.assertNotRegex(self.native(), r"\bWipeMs\b")
 
     def test_mari_s_fixture_stands_where_every_volley_leaves_the_most_room(self):
         """stim-fix A: no stand straight ahead of her (her Bottom volley killed the fixture there); the Lib's stand
@@ -600,7 +632,11 @@ class NativeStimulusTest(unittest.TestCase):
         guard = guard[:guard.index('if (state == "enter")')]
         self.assertIn("S::ArrivalOf(*sentTo,", guard)
         self.assertIn("== S::Arrival::NotReached", guard)
-        self.assertIn('Fail(standSent ? "stand_not_reached" : "melee_not_reached");', guard)
+        self.assertIn("Fail(NotReached());", guard)
+        names = self.method("NotReached")
+        for word in ("standSent", '"stand_not_reached"', '"kill"', '"residue_pool_not_reached"', '"sha_room"',
+                     '"sha_room_not_reached"', '"melee_not_reached"'):
+            self.assertIn(word, names)
         self.assertLess(update.index('Fail("tjs_deadline")'), update.index("if (player->IsBeingTeleported())"))
 
     def test_the_stall_clock_never_runs_through_a_placement_s_wait(self):
@@ -631,18 +667,17 @@ class NativeStimulusTest(unittest.TestCase):
 
     def test_every_liu_fight_that_never_ends_writes_what_holds_her(self):
         """stim-fix D: the next run names the holder. Her combat, engagement, evade, react state, root, combat
-        references by the other's entry, threat list size and Yu'lon's, on no_wipe, the return that never comes and
-        liu_not_done; ids and counts only."""
+        references by the other's entry, threat list size and Yu'lon's, on a fight or a return that never comes
+        to its end and liu_not_done; ids and counts only."""
         facts = self.method("LiuFacts")
         for word in ("IsInCombat()", "IsEngaged()", "IsInEvadeMode()", "GetReactState()", "UNIT_STATE_ROOT",
                      "GetPvECombatRefs()", "GetPvPCombatRefs()", "GetThreatListSize()", "L::DATA_YU_LON_GUID",
                      "GetBossState(L::DATA_LIU)", 'facts["liu_state"]'):
             self.assertIn(word, facts)
         self.assertNotIn("GetName(", facts)
-        wipe = self.method("Wipe")
-        self.assertLess(wipe.index("LiuFacts(map);"), wipe.index("Fail(S::WipeFailure(true, false))"))
-        back = self.method("LiuBack")
-        self.assertLess(back.index("LiuFacts(map);"), back.index('facts["liu_home_at_end"]'))
+        never = self.method("NeverBack")  # both of S1's waits that end without her
+        self.assertLess(never.index("LiuFacts(map);"), never.index('facts["liu_home_at_end"]'))
+        self.assertLess(never.index('facts["liu_home_at_end"]'), never.index("Line("))
         beaten = self.method("LiuBeaten")
         self.assertLess(beaten.index("LiuFacts(map);"), beaten.index('Fail("liu_not_done")'))
 
@@ -670,6 +705,58 @@ class NativeStimulusTest(unittest.TestCase):
             self.assertIn(word, sample)
         for moment in ("BubbleBurst", "L::SPELL_SHA_CORRUPTION_2", "BoundsOfReality"):
             self.assertIn(moment, self.native())
+
+    def test_s3_s_fourth_water_dies_by_a_blow_that_leaves_its_pool(self):
+        """A26: Unit::Kill skips the water's DamageTaken, which is what splits it and leaves its Sha Residue pool. Only
+        the quick kill's fourth water dies by damage, once its jump ended (the core never sets UNIT_STATE_JUMPING, so
+        by its spline), and who struck it is printed from the death hook."""
+        mari = self.method("Mari")
+        self.assertIn("start.kind == S::Kind::QuickKill && watersDead == MariWaters - 1", mari)
+        self.assertIn("water->movespline->Finalized()", mari)
+        self.assertIn("Unit::DealDamage(player, water, water->GetHealth());", mari)
+        self.assertLess(mari.index("Finalized()"), mari.index("Unit::DealDamage(player, water,"))
+        self.assertIn("Unit::Kill(player, water);", mari)
+        for word in ("Seen::Death", "++watersDead;", 'facts["water_killers"]'):
+            self.assertIn(word, mari)
+        text = self.native()
+        self.assertNotIn("UNIT_STATE_JUMPING", text)
+        self.assertIn('#include "MoveSpline.h"', text)
+        self.assertIn("UNITHOOK_ON_UNIT_DEATH", text)
+        self.assertRegex(text, r"void OnUnitDeath\(Unit\* unit, Unit\* killer\) override\n    \{[^}]*"
+                               r"L::NPC_CORRUPT_LIVING_WATER")
+        self.assertIn("watersDead = 0", self.method("Start"))
+
+    def test_mari_s_waters_droplets_are_the_split_ones_and_only_hers(self):
+        """A26: the droplets a dying water leaves are 56658, summoned by it; the dungeon's own stay."""
+        text = self.native()
+        self.assertIn("MariDroplet = 56658;", text)
+        self.assertRegex(WISE_MARI.read_text(encoding="utf-8"), r"NPC_CORRUPT_DROPLET_SPLIT = 56658\b")
+        droplets = self.method("KillDroplets")
+        for word in ("LivingList(mari, MariDroplet)", "GetSummonerGUID().GetEntry() == L::NPC_CORRUPT_LIVING_WATER",
+                     "Unit::Kill(player, droplet)"):
+            self.assertIn(word, droplets)
+        self.assertIn("KillDroplets(player, mari);", self.method("Mari"))
+        self.assertNotIn("L::NPC_CORRUPT_DROPLET", text)
+
+    def test_s3_s_mari_dies_with_the_fixture_in_a_live_pool(self):
+        """A26: Sha Residue is a persistent area aura, which AddAura cannot put on (aura_not_landed): the fixture steps
+        into the nearest live pool and the kill waits for the aura, to G9's 5 s."""
+        text = self.native()
+        self.assertIn("ShaResidue = 106653;", text)
+        self.assertRegex(WISE_MARI.read_text(encoding="utf-8"), r"SPELL_SHA_RESIDUE = 106653,")
+        pool = self.method("InPool")
+        for word in ("start.boss != Boss::Mari", "S::NearestPool(", "Place(player,", "Arrival(player)",
+                     "player->HasAura(ShaResidue)", "S::PoolFailure(", 'facts["pool_yards"]', "poolSent"):
+            self.assertIn(word, pool)
+        self.assertNotIn("AddAura(", pool)
+        kill = self.method("Kill")
+        self.assertLess(kill.index("InPool(player)"), kill.index("clock.KillDue("))
+        self.assertIn('facts["pool_yards_at_kill"]', kill)
+        self.assertLess(kill.index('facts["pool_yards_at_kill"]'), kill.index("clock.Killed("))
+        # No aura that only a pool gives is ever put on by hand; the rest still are, in the kill's own tick.
+        self.assertRegex(kill, r"if \(caster && !OnlyFromPool\(spell\)\)\s*caster->AddAura\(spell, player\);")
+        self.assertRegex(text, r"bool OnlyFromPool\(uint32 spell\)\n\{[^}]*SPELL_EFFECT_PERSISTENT_AREA_AURA")
+        self.assertIn("poolSent = false", self.method("Start"))
 
     def test_s4_forces_the_variant_before_the_scroll_dies_and_reads_it_back(self):
         story = self.method("Story")
@@ -709,6 +796,66 @@ class NativeStimulusTest(unittest.TestCase):
                      "BubbleBurst = 106612", "S::StacksStalled(", "S::UltimateMs("):
             self.assertIn(word, text)
 
+    def test_s7a_reads_intensity_itself_a_second_after_the_first_blow_that_landed(self):
+        """PM 2026-12-24: the next stall names its cause. A blow landed when Strife's health is lower right after it;
+        Intensity's own aura is 113316, never its stack."""
+        text = self.native()
+        self.assertIn("IntensityProc = 113316;", text)
+        self.assertRegex(LOREWALKER.read_text(encoding="utf-8"), r"SPELL_INTENSITY = 113316,")
+        swing = self.method("Swing")
+        self.assertRegex(swing, r"uint32 const before = strife->GetHealth\(\);\n"
+                                r"\s*player->AttackerStateUpdate\(strife\);\n"
+                                r"\s*intensity\.Blow\(strife->GetHealth\(\) < before, InFight\(strife\), elapsed\);")
+        self.assertIn("if (!intensityOn && S::IntensityDue(intensity.firstMs, elapsed))", swing)
+        self.assertIn("intensityOn = strife->HasAura(IntensityProc);", swing)
+        # Before any return a stall or a lost reach could take, so the receipt has it with a failure too.
+        self.assertLess(swing.index("S::IntensityDue("), swing.index("if (sentTo)"))
+        self.assertIn('facts["intensity_on"]', swing)
+        for word in ("intensity = {}", "intensityOn.reset()", "ultimateAura = false"):
+            self.assertIn(word, self.method("Start"))
+
+    def test_s7a_s_stall_is_a_failing_line_only_with_blows_in_his_fight_and_no_intensity(self):
+        """PM 2026-12-24, gate rule B: the library decides (TestTjsStim.cpp), from a sample each update, before any
+        return and before a blow could pull him back, and once more as the stall is read."""
+        swing = " ".join(self.method("Swing").split())
+        sample = "WatchIntensity(strife);"
+        self.assertEqual(swing.count(sample), 2)
+        self.assertLess(swing.index(sample), swing.index("if (sentTo)"))
+        self.assertIn("if (S::StacksStalled(lastRiseMs, elapsed)) { WatchIntensity(strife); "
+                      "if (std::string_view const why = intensity.StallFailure(); !why.empty()) { Fail(why); return; } "
+                      "WriteS7a(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter); }", swing)
+        self.assertEqual(" ".join(self.method("WatchIntensity").split()),
+                         "intensity.Sample(maxStack > 0 || strife->HasAura(IntensityProc) || "
+                         "strife->HasAura(IntensityStack), InFight(strife));")
+        self.assertEqual(" ".join(self.method("InFight").split()),
+                         "return foe->IsAlive() && foe->IsEngaged() && !foe->IsInEvadeMode();")
+
+    def test_s7a_s_line_says_whether_ultimate_power_s_aura_was_on_him(self):
+        """A23: seen by the aura hook, on every line S7 (a) writes."""
+        swing = " ".join(self.method("Swing").split())
+        self.assertIn("else if (e.seen == Seen::AuraApply && e.spell == UltimatePower) ultimateAura = true;", swing)
+        self.assertEqual(swing.count("WriteS7a("), 4)
+        self.assertEqual(self.native().count("T::FormatS7aStim("), 1)
+        self.assertIn("casts, ultimateAura, intensityOn, intensity.blows, intensity.SinceFirstMs(elapsed))",
+                      " ".join(self.method("WriteS7a").split()))
+        self.assertRegex(self.native(), r"spell != IntensityStack && spell != BoundsOfReality && "
+                                        r"spell != TouchOfNothingness &&\s+spell != UltimatePower")
+
+    def test_s7b_s_dead_fixture_is_fixture_died_never_a_reading(self):
+        """Gate audit: a fixture dead in the watch used to be healed and read on."""
+        doubt = self.method("Doubt")
+        dead = 'if (!player->IsAlive()) { Fail("fixture_died"); return; }'
+        self.assertIn(dead, doubt)
+        self.assertLess(doubt.index(dead), doubt.index("KeepWhole(player);"))
+
+    def test_every_stimulus_prints_the_fixture_s_weapon_skill_once(self):
+        """PM 2026-12-24: once per stimulus, as he logs in."""
+        login = self.method("Login")
+        for word in ('facts["weapon_skill"] = player->GetBaseWeaponSkillValue(BASE_ATTACK);',
+                     'facts["weapon_skill_max"] = player->GetMaxSkillValueForLevel();'):
+            self.assertIn(word, login)
+        self.assertEqual(self.native().count('facts["weapon_skill"]'), 1)
+
     def test_s2_reads_the_saved_count_and_the_instance_it_kept(self):
         self.assertIn("S::PrepFailure(", self.method("Courtyard"))
         self.assertIn("GetData(L::DATA_COURTYARD_KILLS)", self.method("Courtyard"))
@@ -729,13 +876,66 @@ class NativeStimulusTest(unittest.TestCase):
         swing = self.method("Swing")
         self.assertIn("casts == 1 && intensityAfter == 0 && strife->HasAura(UltimatePower)", swing)
         self.assertIn("S::UltimateShortMs", swing)
-        self.assertLess(swing.index("S::UltimateShortMs"), swing.index("S::S7Failure(S::S7Part::A, true, true)"))
+        self.assertLess(swing.index("S::UltimateShortMs"), swing.index("intensity.StallFailure()"))
 
     def test_s5_kills_a_member_55_s_after_the_first_bounds_and_counts_touch_holders_from_the_hooks(self):
         text = self.native()
         for word in ("S::KillAfterFirstBoundsMs", "S::FigmentsFailure(", ".Application(", ".Sample(",
                      "T::FormatFigmentsStim("):
             self.assertIn(word, text)
+
+    def test_s5_s_party_gathers_in_his_room_before_the_pull(self):
+        """A25: his door shuts at the pull, and a member outside drew him past his leash. The fixture goes in first,
+        out of his aggro; the four are teleported to it; then he is pulled."""
+        self.assertIn('Phase(start.kind == S::Kind::Figments ? "sha_room" : "sha_pull");', self.method("FreeSha"))
+        room = self.method("ShaRoom")
+        for word in ("Place(player, S::ShaRoomSpot,", 'Fail("sha_room_teleport_refused")', "Arrival(player)",
+                     'Fail("sha_room_not_reached")', 'Phase("party");'):
+            self.assertIn(word, room)
+        self.assertIn('Phase(start.kind == S::Kind::Figments ? "room_check" : "bounds");', self.method("ShaPull"))
+        update = self.method("Update")
+        for state, call in (("sha_room", "ShaRoom(player, map)"), ("room_check", "RoomCheck(player, map)")):
+            self.assertIn(f'else if (state == "{state}") {call};', update)
+
+    def test_s5_starts_only_with_all_five_inside_and_the_door_shut(self):
+        """A25: it says who is outside, by guid, or that the door stood open; the touches of those seconds count."""
+        check = self.method("RoomCheck")
+        for word in ("S::InsideRoom(", "Table().shaDoor.front()", "S::RoomFailure(", 'facts["outside_room"]',
+                     "GetCounter()", 'Phase("figments");', "SettleMs", "ReadTouches();"):
+            self.assertIn(word, check)
+        self.assertIn("ReadTouches();", self.method("Figments"))
+        text = self.native()
+        self.assertIn("data.id == L::GO_DOOR_SHA_OF_DOUBT", text)
+        self.assertIn("t.shaDoor.size() != 1", text)
+
+    def test_his_leash_in_the_lib_is_the_script_s(self):
+        leash, = re.findall(r"constexpr float EvadeRange = (\d+\.\d+)f;", SHA_OF_DOUBT.read_text(encoding="utf-8"))
+        self.assertIn(f"inline constexpr float ShaLeashYards = {leash}f;", STIM_H.read_text(encoding="utf-8"))
+        self.assertIn("S::ShaLeashYards", self.method("RoomCheck"))
+
+    def test_s6_puts_the_party_on_the_way_through_dalaran_to_the_portal(self):
+        """A25: no spot within 30 yd of niche 7 is a straight walk (no_party_spot); 30 yd of real path is what S6 tests,
+        or the longest there is. The path's length and the straight distance are printed."""
+        spot = self.method("PartySpot")
+        for word in ("PathGenerator path(player);", "S::DalaranLanding", "PATHFIND_NORMAL", "path.GetPath()",
+                     "S::AlongPath(", "BehindYards"):
+            self.assertIn(word, spot)
+        behind = self.method("Behind")
+        for word in ("PartySpot(player)", 'facts["party_path_yards"]', 'facts["party_straight_yards"]',
+                     "InTrigger(niche,", 'Fail("no_party_spot")'):
+            self.assertIn(word, behind)
+        self.assertNotIn("Candidates(", behind)
+
+    def test_s6_s_portal_that_moves_nobody_writes_its_line(self):
+        """Gate audit: a dead portal read as no data; it is G11 failing (arrived=0)."""
+        fire = self.method("Fire")
+        self.assertIn("S::EntranceFailure(true, members)", fire)
+        self.assertRegex(fire, r"if \(!teleported\)\s*\{\s*NeverArrived\(\);\s*return;")
+        never = self.method("NeverArrived")
+        for word in ("watching.store(false,", 'facts["arrived"] = false;',
+                     "T::FormatEntranceStim(false, 0.0f, 0, 0, NoExit, false)", 'Phase("cleanup");'):
+            self.assertIn(word, never)
+        self.assertIn("NeverArrived();", self.method("Watch"))
 
     def test_s6_reads_the_level_message_from_the_packet_hook_and_refuses_without_its_triggers(self):
         text = self.native()
