@@ -319,6 +319,11 @@ class ChecklistTest(unittest.TestCase):
             self.assertEqual(verdict("C5", set_82=mixed({"mech": unknown}, 1)), "no data", unknown)
         loud = mixed({"mech": {"beam_plans": 0, "flicker_max_10s": 4}}, 1)
         self.assertEqual(verdict("C5", set_82=loud), "fail")  # the bar itself is over every run
+        quiet = {"mech": {"beam_plans": 0}}
+        for others in (quiet, {"mech": {"beam_plans": "na"}}, {"mech": {"flicker_max_10s": "na"}}):
+            runs = mixed(others, 3)
+            runs[-1] = run(mech={"flicker_max_10s": 4})
+            self.assertEqual(verdict("C5", set_82=runs), "fail", others)  # too few heard never hides a flicker seen
 
     def test_a_plan_counter_two_instances_shared_never_reads_as_zero(self):
         got = gates(set_82=mixed({"mech": {"tank_released": "na"}}, 1))["C2"]
@@ -359,6 +364,9 @@ class ChecklistTest(unittest.TestCase):
             got = gates(set_82=[run(pools=pools) for _ in range(10)])["C7"]
             self.assertEqual(got.verdict, "no data", len(pools))
             self.assertIn(f"{len(pools)} pools", got.detail)
+            short = ["dojo_brc_pool pool=900 spawned=0 limit=1 entries=", *pools[1:]]
+            runs = [run(pools=short), *(run(pools=pools) for _ in range(9))]
+            self.assertEqual(verdict("C7", set_82=runs), "fail", len(pools))  # as on main, whatever the count
 
     def test_c9_corla_beam(self):
         for hits, want in ((1, "pass"), (0, "fail"), (3, "pass")):
