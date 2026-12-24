@@ -500,7 +500,7 @@ LEEROY_TEST(SbPolicy_StartWaitsForTheLiving)
 {
     Who const inside = Living(HoptallusLanding);
     Who const elsewhere = Living(OokFloor);
-    std::uint32_t const ready = kStartGraceS + 1;
+    std::uint32_t const ready = kStartGraceS + 2;
 
     Who dead = inside;
     dead.alive = false;
@@ -525,9 +525,10 @@ LEEROY_TEST(SbPolicy_StartWaitsForTheLiving)
     CHECK(StartFires(kKegRegion, std::vector<Who>{ inside }, ready));
     CHECK(StartFires(kKegRegion, std::vector<Who>{ inside, deadGmElsewhere }, ready));
 
-    // 31 polls of everyone alive: the first comes up to 1 s after the rise, so 30 more make 30 full seconds
+    // 32 polls of everyone alive: the first comes up to 1 s after the rise, and one that came late is caught up by the
+    // next, so 30 more can fall short of 30 s; 31 more can't (P1b, PM ruling 2026-12-24)
     std::uint32_t allAlive = 0;
-    for (int poll = 0; poll < 30; ++poll)
+    for (int poll = 0; poll < 31; ++poll)
         allAlive = AllAliveNext(allAlive, false);
     CHECK(!StartFires(kKegRegion, std::vector<Who>{ inside }, allAlive));
     allAlive = AllAliveNext(allAlive, false);
@@ -558,14 +559,15 @@ LEEROY_TEST(SbPolicy_AllAliveCounts)
     CHECK(AllAliveNext(5, true) == 0);
     CHECK(AllAliveNext(0, true) == 0);
 
-    // Capped at kStartGraceS + 1 (PM ruling 2026-12-24, option (a), in the plan's addendum): the plan named a cap
-    // without a value, and 31 is the first count past which StartFires (allAliveS > kStartGraceS) cannot change.
+    // Capped at kStartGraceS + 2 (PM rulings 2026-12-24, option (a) and P1b, in the plan's addendum): the plan named a
+    // cap without a value, and 32 is the first count past which StartFires (allAliveS > kStartGraceS + 1) can't change.
     std::uint32_t allAlive = 0;
     for (int poll = 0; poll < 1000; ++poll)
         allAlive = AllAliveNext(allAlive, false);
-    CHECK(allAlive == kStartGraceS + 1);
-    CHECK(AllAliveNext(kStartGraceS + 1, false) == kStartGraceS + 1);
-    CHECK(AllAliveNext(kStartGraceS + 1, true) == 0);
+    CHECK(allAlive == kStartGraceS + 2);
+    CHECK(AllAliveNext(kStartGraceS + 1, false) == kStartGraceS + 2);
+    CHECK(AllAliveNext(kStartGraceS + 2, false) == kStartGraceS + 2);
+    CHECK(AllAliveNext(kStartGraceS + 2, true) == 0);
 }
 
 // r1 C2; r2 N1; r3 m-r3-5: each boundary holds his fighting start and his fight, and not the arrival, the other

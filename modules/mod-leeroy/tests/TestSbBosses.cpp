@@ -455,13 +455,14 @@ LEEROY_TEST(SbBosses_NoCarrotWithoutABreath)
         "{carrot->DespawnOrUnsummon();events.Repeat(1s,2s);break;}"));
 }
 
-// A hopper lights its fuse 3 to 5 s into its fight and explodes when Explosive Brew's cast is done; the line counts the
-// lit ones.
+// A hopper lights its fuse 3 to 5 s into its fight and explodes when Explosive Brew's cast is done. The line counts the
+// casts that began: G7's floor asks for a blast that could have hit (P1c, PM ruling 2026-12-24).
 LEEROY_TEST(SbBosses_HoppersLightTheirFuse)
 {
     std::string const hopper = Block(ReadSb("Hoptallus.cpp"), "struct npc_explosive_hopper ");
     CHECK(Has(Code(Block(hopper, "void JustEngagedWith(")), "ScheduleEvent(EVENT_EXPLODE,3s,5s);"));
-    CHECK(Has(Code(hopper), "\"sb_hopper_lit"));
+    CHECK(Has(Code(Block(hopper, "void OnTimer(")), "if(DoCastSelf(" + SpellName("Hoptallus.cpp", 114291) +
+        ")==SPELL_CAST_OK)LOG_INFO(\"module.leeroy\",\"sb_hopper_litcast={}\",NextCast());"));
     CHECK(Before(Code(hopper), SpellName("Hoptallus.cpp", 114290), SpellName("Hoptallus.cpp", 114291)));
 }
 

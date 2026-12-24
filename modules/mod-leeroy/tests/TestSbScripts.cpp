@@ -299,7 +299,8 @@ LEEROY_TEST(SbSource_RoomWatchEvades)
     CHECK(Has(watch, "IsInBoundary("));
     CHECK(Has(watch, "CountsForRoom("));
     CHECK(Has(watch, "RoomEmptyNext("));
-    CHECK(Before(watch, "\"sb_room_emptyboss={}\"", "EnterEvadeMode(EVADE_REASON_OTHER);"));
+    CHECK(Before(watch, "\"sb_room_emptyboss={}at={}\",me->GetEntry(),NowMs());",
+        "EnterEvadeMode(EVADE_REASON_OTHER);"));
     CHECK(Has(watch, "RoomWatch"));
 }
 
@@ -363,6 +364,23 @@ LEEROY_TEST(SbScripts_StartsWaitThroughThePolicy)
     CHECK(Has(instance, "GaoNext("));
     CHECK(Has(instance, "GaoWave("));
     CHECK(Has(instance, "SPAWN_HOPTALLUS"));
+}
+
+// The gate reads times across two modules (P1a, PM ruling 2026-12-24): each line that opens or closes something carries
+// the core's game time, the clock the dojo's observer writes too. An encounter line's length and time are one reading.
+LEEROY_TEST(SbScripts_LinesCarryTheGameTime)
+{
+    CHECK(Has(Code(ReadSb("Boss.h")), "inlineuint32NowMs(){returnuint32(GameTime::GetGameTimeMS().count());}"));
+
+    std::string const instance = Code(ReadSb("Instance.cpp"));
+    for (char const* line : { "\"sb_hozenslain={}at={}\",slain,NowMs());",
+        "\"sb_hozen_gateslain={}at={}\",SavedHozenSlain(*this),NowMs());", "\"sb_hoptallus_introat={}\",NowMs());",
+        "\"sb_wavewave={}event={}at={}\",number+1,event,NowMs());" })
+        CHECK(Has(instance, line));
+
+    std::string const record = Code(Block(ReadSb("Instance.cpp"), "void Record(uint32 boss, std::string_view event)"));
+    CHECK(Before(record, "uint32constnow=NowMs();", "\"sb_encounterboss={}event={}ms={}alive={}deaths={}at={}\""));
+    CHECK(Has(record, "pull.deaths,now);"));
 }
 
 // Decision 6 and Task 4: every door is the instance's DoorData, as decision 6 sets them, and the scripts reach DB
