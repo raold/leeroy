@@ -175,8 +175,9 @@ def _tott_judge(set_82, set_80, stimuli, boots, load_ids) -> list:
     return tott.judge(set_82, set_80, stimuli, boots, load_ids, tott.LOAD_COUNTS)
 
 
+# Set A's fresh parties (PM 2026-12-24): 1 to 3 ran before, and fixes were built from those runs. B and S5 never ran.
 TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
-            specs=(SetSpec("A", 82, 245, 1, 10), SetSpec("B", 80, 232, 11, 5), SetSpec("S5", 81, 245, 16, 1)),
+            specs=(SetSpec("A", 82, 245, 17, 10), SetSpec("B", 80, 232, 11, 5), SetSpec("S5", 81, 245, 16, 1)),
             tags=("dojo_tott_open", "dojo_tott_mech"),
             slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"),
             stim_kind="dojo-tott-stim", xp_lines=tott.xp_lines, judge=_tott_judge, cleared=tott.cleared,
