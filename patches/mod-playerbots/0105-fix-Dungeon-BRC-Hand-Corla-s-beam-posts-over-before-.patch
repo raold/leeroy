@@ -1,6 +1,6 @@
-From 1850c3726adfc455a845be4755640a2ee5dd630d Mon Sep 17 00:00:00 2001
+From 640163f8a43dcf35bc69a4f7cffc6ae9463c7e0e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 16:02:06 -0500
+Date: Thu, 24 Dec 2026 16:51:20 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Hand Corla's beam posts over before they
  turn
 
@@ -17,8 +17,9 @@ instance:
   are spread over the posts.
 - With one bot free and two holders to relieve, it goes to the one with
   fewer stacks left.
-- A relief that isn't there 10 s after its call can't get there: the next
-  is called, and the first casts again where it stands.
+- A relief that isn't there 13 s after its call can't get there: the next
+  is called, and the first casts again where it stands. One that was feared
+  on its way still comes.
 - The healer takes turns while only one or two damage dealers are alive.
   With none alive nobody is given a post. It leaves any beam at 57
   stacks, also while it takes no turns.
@@ -34,7 +35,7 @@ for the wait.
 PostZealot, WaitOutEvolution, BeamPost and LeaveBeam, the rules for one
 bot a post, are gone from BRCRules.h: nothing reads them now.
 ---
- src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 363 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 364 ++++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCMultipliers.cpp |   5 +
  src/Ai/Dungeon/BRC/BRCMultipliers.h   |   8 +
  src/Ai/Dungeon/BRC/BRCRules.h         |  50 +---
@@ -42,15 +43,15 @@ bot a post, are gone from BRCRules.h: nothing reads them now.
  src/Ai/Dungeon/BRC/BRCStrategy.cpp    |   1 +
  src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 140 ++++++----
  src/Ai/Dungeon/BRC/BRCTriggers.h      |  12 +-
- 8 files changed, 485 insertions(+), 109 deletions(-)
+ 8 files changed, 486 insertions(+), 109 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCBeamTurns.h
 
 diff --git a/src/Ai/Dungeon/BRC/BRCBeamTurns.h b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
 new file mode 100644
-index 00000000..2e7d5c73
+index 00000000..d083f2c7
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,364 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -91,8 +92,9 @@ index 00000000..2e7d5c73
 +constexpr float BEAM_REACH = 8.0f;
 +// A relief this close to its spot has arrived.
 +constexpr float BEAM_ARRIVED = 1.0f;
-+// A relief that hasn't arrived this long after its call can't get there, and another is called.
-+constexpr std::uint32_t BEAM_RELIEF_WALK_MS = 10000;
++// A relief that hasn't arrived this long after its call can't get there, and another is called. The walk takes up to
++// 8 s, and Corla's fear on the way costs 3 s and the way back.
++constexpr std::uint32_t BEAM_RELIEF_WALK_MS = 13000;
 +
 +// A living zealot's beam; `spot` is the fixed place it kneels on.
 +struct BeamLine
