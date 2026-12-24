@@ -1,4 +1,23 @@
+/*
+* This file is part of the Pandaria 5.4.8 Project. See THANKS file for Copyright information
+*
+* This program is free software; you can redistribute it and/or modify it
+* under the terms of the GNU General Public License as published by the
+* Free Software Foundation; either version 2 of the License, or (at your
+* option) any later version.
+*
+* This program is distributed in the hope that it will be useful, but WITHOUT
+* ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+* FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+* more details.
+*
+* You should have received a copy of the GNU General Public License along
+* with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
+// Modified 2026-12 for leeroy from alexkulya/pandaria_5.4.8 e6b18fd2: the points and rules of instance_stormstout_brewery.cpp, stormstout_brewery.h, boss_ook_ook.cpp, boss_hoptallus.cpp and boss_yanzhu_the_uncasked.cpp.
+// The THANKS file above is THANKS.md of alexkulya/pandaria_5.4.8 at e6b18fd2.
 
 #ifndef MOD_LEEROY_SB_POLICY_H
 #define MOD_LEEROY_SB_POLICY_H
@@ -179,18 +198,23 @@ struct Region
 
 bool InRegion(Region const& region, float x, float y, float z);
 
-// Red: the regions are empty until the rules are written; then they take provisional shapes that Task 3's navcheck
-// checks against the floor.
-// The keg's start and Gao's (decision 10).
-inline constexpr Region kKegRegion{};
-inline constexpr Region kGaoRegion{};
+// The keg's start and Gao's (decision 10). Provisional until Task 3's navcheck checks them against the floor.
+// The keg's: a box on the landing approach that holds pandaria's strip (x past -705 within 20 yd of Hoptallus once both
+// reaches come off) and the landing, and starts 13 yd short of the landing on the way in from 211133.
+inline constexpr Region kKegRegion{ Shape::Box, -705.0f, 1240.0f, -690.0f, 1272.0f, 158.0f, 168.0f };
+// Gao's: pandaria's 30 yd round him plus both reaches (his 1.5, a player's 1.5), above the floor below his terrace.
+inline constexpr Region kGaoRegion{ Shape::Cylinder, -682.3f, 1191.7f, 33.0f, 0.0f, 160.0f, 180.0f };
 
-// Each boss's room, for LoadBossBoundaries (decision 9).
-inline constexpr Region kOokBoundary{};
-inline constexpr Region kHoptallusBoundary{};
-inline constexpr Region kYanZhuBoundary{};
+// Each boss's room, for LoadBossBoundaries (decision 9). Provisional until Task 3's navcheck: it measures the ranged
+// spots round Ook-Ook's and Hoptallus's fights, which their rooms must hold.
+// Ook-Ook's courtyard, between 211132 and the Barrel Door 211127, below his balcony.
+inline constexpr Region kOokBoundary{ Shape::Box, -795.0f, 1295.0f, -718.0f, 1394.5f, 140.0f, 158.0f };
+// Hoptallus's hall, the keg's start within it, between 211133 and the Carrot Door 211126, high above the arrival.
+inline constexpr Region kHoptallusBoundary{ Shape::Box, -735.0f, 1232.0f, -677.0f, 1285.0f, 155.0f, 175.0f };
+// Yan-Zhu's: 31 yd round his spot, so the bubble disc (20 + 3 yd) and the ranged ring (28.5 + 1.5 yd) are inside.
+inline constexpr Region kYanZhuBoundary{ Shape::Cylinder, -703.44f, 1162.43f, 31.0f, 0.0f, 160.0f, 180.0f };
 
-// A player in the map, as the scripted starts and the room watch see him.
+// What the scripted starts and the room watch know of a player in the map.
 struct Who
 {
     bool gm;
