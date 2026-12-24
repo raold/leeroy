@@ -1070,6 +1070,14 @@ class DoorsTest(unittest.TestCase):
                 self.assertEqual(verdict_of("C1", a=set_a({3: {"mech": {f"{field}_samples": 0,
                                                                        f"{field}_wrong": 2}}})), "fail")
 
+    def test_a_run_that_never_pulled_mari_says_so(self):
+        """Review of #780, Minor 3: with no fight there was no door to load."""
+        gate = judged(a=set_a({3: {"skip": ("mari", "lorewalker", "liu", "sha"),
+                                   "mech": {"done_mask": 0, "door_mari_samples": 0}}}))["C1"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 4: no Mari pull, no reading", gate.detail)
+        self.assertNotIn("in Mari's fight", gate.detail)
+
     def test_a_run_without_a_reading_is_no_data_unless_another_fails(self):
         """A5 (PM): no 213544 reading without both Mari and Lorewalker done, no 213548 one without a Sha pull."""
         early = {"skip": ("lorewalker", "liu", "sha"), "mech": {"done_mask": 1}}
