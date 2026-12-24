@@ -423,6 +423,30 @@ class LateFightTest(unittest.TestCase):
                     self.assertEqual(got.verdict, "no data", got.detail)
                     self.assertIn("1 unread", got.detail)
 
+    def test_a_run_that_lost_only_some_lines_of_a_boss_did_get_there(self):
+        """Whatever still names the boss (another event, the fight line, the counter written at his engage) shows that
+        the run got there: without its engage line it is unread, and a breach that it shows still fails."""
+        def torn(gone, **kw):
+            return run(log=[line for line in lines(**kw) if not ("boss=obsidius" in line and gone(line))],
+                       killed=4 if kw.get("wipes") else 5)
+        wiped = dict(skip=("obsidius",), wipes=("obsidius",))
+        for name, gone, kw in (("the engage of a kill", lambda x: "event=engage" in x, {}),
+                               ("the engage of a wipe", lambda x: "event=engage" in x, wiped),
+                               ("all but the fight line", lambda x: "brc_encounter" in x, wiped),
+                               ("every line", lambda x: True, wiped)):
+            with self.subTest(name=name):
+                got = gates(set_82=[torn(gone, **kw)] + [run() for _ in range(9)])["C3"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+                self.assertIn("run 1: Obsidius's engage line is lost", got.detail)
+                early = torn(gone, **kw, mech={"wardens_dead_at_engage": 6})
+                self.assertEqual(verdict("C3", set_82=[early] + [run() for _ in range(9)]), "fail")
+
+    def test_a_fight_line_alone_still_names_a_kill(self):
+        for boss, name in (("corla", "C9"),):
+            log = [line for line in lines() if not ("brc_encounter" in line and f"boss={boss}" in line)]
+            got = gates(set_82=[run(record=None, log=log)] + [run() for _ in range(9)])[name]
+            self.assertEqual(got.verdict, "no data", got.detail)
+
     def test_an_eight_in_ten_bar_is_no_data_only_if_the_unread_run_could_decide_it(self):
         for unread in ({"mech": False}, {"log": [line for line in lines() if "brc_encounter" not in line]}):
             for short, want in ((0, "pass"), (1, "pass"), (2, "no data"), (3, "fail")):
