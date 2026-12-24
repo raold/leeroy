@@ -191,6 +191,19 @@ class StimFailsTest(Fixture):
         self.put(12, "later")
         self.assertEqual(self.verdicts(self.rejudged(out))["G8"][0], "pass")
 
+    def test_the_same_failing_line_fails_from_a_sound_older_run_and_is_no_data_from_a_held_one(self):
+        """The last run was held, so nothing passes G8 here; a sound one after it passes G8 only over the held line."""
+        for held, now, later in ((False, "fail", "fail"), (True, "no data", "pass")):
+            with self.subTest(held=held):
+                self.setUp()
+                self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
+                out = self.run_sets()["out"]
+                self.put(9, "older", lines=G8_FAIL, void=held)
+                self.put(10, "last", void=True)
+                self.assertEqual(self.verdicts(self.rejudged(out))["G8"][0], now)
+                self.put(11, "since")
+                self.assertEqual(self.verdicts(self.rejudged(out))["G8"][0], later)
+
     def test_the_failing_lines_of_a_run_the_guard_held_are_listed_and_not_counted(self):
         """So are those of a run whose guard file leaves open whether it was held."""
         for unreadable in (False, True):
