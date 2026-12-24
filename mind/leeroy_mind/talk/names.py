@@ -14,7 +14,7 @@ import re
 from typing import Sequence
 
 from leeroy_mind.library.wiki import INSTANCE_PAGES, SEEDS
-from leeroy_mind.wow import BOSS_NAMES, CLASSES, RAID_INSTANCES
+from leeroy_mind.wow import BOSS_NAMES, CLASSES, PORTED_DUNGEONS, RAID_INSTANCES
 
 # Raider shorthand and the names it stands for (the probe: "icc" and "t10" reached the search
 # as they were typed). Two-letter shorthand that is also a word ("os", "up", "an") is left out;
@@ -28,6 +28,7 @@ ALIASES: dict[str, str] = {
     "toc5": "Trial of the Champion", "vh": "Violet Hold", "dtk": "Drak'Tharon Keep",
     "draktharon": "Drak'Tharon Keep", "hol": "Halls of Lightning", "occ": "Oculus",
     "azjol nerub": "Azjol-Nerub", "ahnkahet": "Ahn'kahet",
+    **{n: d.name.removeprefix("the ") for d in PORTED_DUNGEONS.values() for n in d.nicknames},
     # bosses
     "lk": "Lich King", "bq": "Blood-Queen Lana'thel", "bql": "Blood-Queen Lana'thel",
     "blood queen": "Blood-Queen Lana'thel", "dbs": "Deathbringer Saurfang",
@@ -101,8 +102,8 @@ INSTANCE_WORDS = (
     "trial of the champion", "utgarde keep", "utgarde pinnacle", "the nexus", "oculus",
     "gundrak", "drak'tharon", "violet hold", "azjol-nerub", "ahn'kahet", "halls of lightning",
     "halls of stone", "culling of stratholme", "frozen halls",
-    # the installed Cataclysm 5-mans
-    "throne of the tides", "blackrock caverns", "stonecore", "vortex pinnacle",
+    *(n for d in PORTED_DUNGEONS.values()
+      for n in (d.name.removeprefix("the ").casefold(), *d.nicknames)),
     *(bare(p).casefold() for p in INSTANCE_PAGES))
 BOSS_WORDS = (
     "marrowgar", "deathwhisper", "gunship", "saurfang", "festergut", "rotface", "putricide",
