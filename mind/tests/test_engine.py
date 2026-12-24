@@ -2249,6 +2249,26 @@ def test_the_member_screen_through_the_engine(store, clock, tmp_path, kind, line
     run(main())
 
 
+FAR_S = 3600.0  # a deadline no wait in run_to_end reaches
+
+
+async def run_to_end(r, turn, meta):
+    """Run a turn to its end, as tests/guards/test_live.py's speak() does (#749). With the clock's
+    `_yields` 0 a fixed advance is a real-time budget for the turn's worker-thread reads, and the
+    fake clock keeps running while they wait: so the clock goes on until the turn is done, and a
+    turn that names no deadline gets one no wait here reaches."""
+    if turn.deadline <= 0:
+        turn.deadline = r.clock.now() + FAR_S
+    task = asyncio.create_task(r.engine._speak(turn, meta))
+    await r.advance(40)
+    for _ in range(600):  # a loaded machine: until the turn ends, 25 fake minutes at most
+        if task.done():
+            break
+        await r.advance(2.5)
+    assert task.done()
+    return task.result()
+
+
 @pytest.mark.parametrize("aware", [False, True, "slow"])
 def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path, aware, monkeypatch):
     """Fix round 2 (re-review NB4): the other answers to his line backed a bystander's
@@ -2284,15 +2304,12 @@ def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path,
         his = his_line(r, store, "arkon did belra ever pay you back for that epic gem?")
         first = Turn(kind=TurnKind.REPLY_HUMAN, speaker=101, channel="guild", addressee=HUMAN,
                      trigger_line=his.id)
-        task = asyncio.create_task(r.engine._speak(first, TurnMeta("t1", answers_human=True)))
-        await r.advance(40)
-        assert task.result() == [answer]
+        assert await run_to_end(r, first, TurnMeta("t1", answers_human=True)) == [answer]
         bystander = Turn(kind=TurnKind.REPLY_HUMAN, speaker=103, channel="guild",
                          addressee=HUMAN, trigger_line=his.id)
         held["clock"], held["until"] = r.clock, r.clock.now() + 45
-        task = asyncio.create_task(r.engine._speak(bystander, TurnMeta("t2", answers_human=True)))
-        await r.advance(40)
-        assert task.result() == [] and r.utterances()[-1]["dropped"] == "tells"
+        assert await run_to_end(r, bystander, TurnMeta("t2", answers_human=True)) == []
+        assert r.utterances()[-1]["dropped"] == "tells"
     run(main())
 
 
