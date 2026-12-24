@@ -1,10 +1,10 @@
-From e13e99cb641ca78ac2d4e45ef4dbf6f4e52f9906 Mon Sep 17 00:00:00 2001
+From e06b9c329891bf67a36cde0fad2ecbf234d14329 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 11:49:44 -0500
+Date: Thu, 24 Dec 2026 11:57:30 -0500
 Subject: [PATCH] feat(Dungeon/VortexPinnacle): Add a strategy for The Vortex
  Pinnacle
 
-Red: the cata-vortex-pinnacle strategy's interface, wired in for map 657, with every rule, scan, lookup and action giving the wrong answer, so each of the strategy's tests fails on its own assertion. The strategy itself replaces this revision.
+Red, second half: the cata-vortex-pinnacle strategy's interface, wired in for map 657, with every rule, scan, lookup and action giving the opposite wrong answer (true for false, one of every hazard for none, any star or gale for none), so each of the strategy's tests that checks an absence fails on its own assertion too. The strategy itself replaces this revision.
 ---
  src/Ai/Dungeon/CataDungeonActionContext.h     |   1 +
  src/Ai/Dungeon/CataDungeonTriggerContext.h    |   1 +
@@ -15,17 +15,17 @@ Red: the cata-vortex-pinnacle strategy's interface, wired in for map 657, with e
  .../VORTEXPINNACLEMultipliers.cpp             |  26 +
  .../VORTEXPINNACLEMultipliers.h               |  21 +
  .../VORTEXPINNACLE/VORTEXPINNACLERules.h      | 525 ++++++++++++++++++
- .../VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp  |  24 +
- .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp |  34 ++
+ .../VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp  |  35 ++
+ .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp |  39 ++
  .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.h   |  23 +
  .../VORTEXPINNACLETriggerContext.h            |  31 ++
- .../VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp | 209 +++++++
+ .../VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp | 227 ++++++++
  .../VORTEXPINNACLE/VORTEXPINNACLETriggers.h   |  74 +++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   1 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
  src/Bot/PlayerbotAI.cpp                       |   5 +-
  src/Script/Playerbots.cpp                     |   2 +
- 19 files changed, 1138 insertions(+), 1 deletion(-)
+ 19 files changed, 1172 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActionContext.h
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
@@ -326,7 +326,7 @@ index 00000000..0eb6170f
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
 new file mode 100644
-index 00000000..2b64f448
+index 00000000..47ea697a
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
 @@ -0,0 +1,525 @@
@@ -463,46 +463,46 @@ index 00000000..2b64f448
 +
 +inline float Distance(Point /*a*/, Point /*b*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline float Distance2d(Point /*a*/, Point /*b*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline float AngleBetween(float /*a*/, float /*b*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline float Margin(bool /*countsTargetSize*/, float /*targetSize*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +// A spell's radius from the core's spell data (0 when it has none) and the margin; without it, the radius in our data.
 +inline float KeepOut(float /*spellRadius*/, float /*fallback*/, float /*margin*/ = KEEP_OUT_MARGIN)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +// A keep-in: the radius (or its fallback) less a yard.
 +inline float KeepIn(float /*radius*/, float /*fallback*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +// A cone's full arc: its spell_cone row's (0 when it has none), else the converted data's.
 +inline float ConeArc(std::uint32_t /*rowDegrees*/, float /*fallback*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
@@ -519,41 +519,41 @@ index 00000000..2b64f448
 +
 +inline Zone Round(Point /*at*/, float /*keepOut*/, bool /*ground*/, std::uint32_t /*source*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +// Addendum entry 6: a moving vortex keeps out round its way from where it is to where it is a lead ahead.
 +inline Zone Sweep(Point /*now*/, Point /*ahead*/, float /*keepOut*/, std::uint32_t /*source*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +// Where a straight move to `dest` with msLeft to go stands leadMs from now: its end when it ends sooner.
 +inline Point Ahead(Point /*now*/, Point /*dest*/, std::int32_t /*msLeft*/, std::uint32_t /*leadMs*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +// The spot on a zone's line nearest to `spot`.
 +inline Point ClosestOnZone(Point /*spot*/, Zone const& /*zone*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +inline float ZoneDistance(Point /*spot*/, Zone const& /*zone*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline bool InZone(Point /*spot*/, Zone const& /*zone*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// A cone a caster casts ahead of it.
@@ -569,8 +569,8 @@ index 00000000..2b64f448
 +// Within the ring a cone always hits; beyond its reach it never does.
 +inline bool InCone(Cone const& /*cone*/, Point /*spot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// A keep-in round a spot: a bot stays within keepIn of it.
@@ -584,69 +584,69 @@ index 00000000..2b64f448
 +
 +inline float RingDistance(Point /*spot*/, Ring const& /*ring*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline bool OutsideRing(Point /*spot*/, Ring const& /*ring*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// R1: within 25 yd of Ertan (86284's value), measured flat as our 86284 script measures it, a yard inside.
 +inline Ring ErtanRing(Point /*ertan*/, float /*range*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return {};
++    // Red: the opposite wrong answer until the strategy lands.
++    return {{}, 0.0f, true, 0};
 +}
 +
 +// R1 (addendum entry 2): from Storm's Edge's visual until 86310 ends, out of 86311's knockback round him.
 +inline Zone KnockbackZone(Point /*ertan*/, float /*radius*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +inline bool StormsEdgeUp(bool /*castingVisual*/, bool /*visualAura*/, bool /*edgeAura*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// R2 (addendum entry 7): inside Safe Area by the enemy aura's own measure: 3D from the stalker, its size left out, the
 +// member's counted; a yard inside.
 +inline float SafeAreaKeepIn(float /*radius*/, float /*botSize*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline Ring SafeAreaRing(Point /*stalker*/, float /*radius*/, float /*botSize*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return {};
++    // Red: the opposite wrong answer until the strategy lands.
++    return {{}, 0.0f, true, 0};
 +}
 +
 +// R2 (addendum entry 3): no member but the breath's target in 88308's cone, from its cast start.
 +inline bool BreathHolds(bool /*isTarget*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// He faces the member he breathes at.
 +inline Cone BreathCone(Point /*altairus*/, Point /*target*/, float /*arcDegrees*/, float /*reach*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +// R3: from the Unstable Grounding Field's appearance (or the Grounding Field it becomes) until Supremacy (86930) ends.
 +inline bool SupremacyWindow(bool /*fieldAlive*/, bool /*supremacyUp*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// R3: the trio's triangle, kept a yard inside every edge; flat, as Supremacy's TriangleBoundary is.
@@ -660,7 +660,7 @@ index 00000000..2b64f448
 +
 +inline Triangle StormTriangle(Point /*a*/, Point /*b*/, Point /*c*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
@@ -671,60 +671,60 @@ index 00000000..2b64f448
 +// triangle with no area holds nothing, so every spot is clear of it.
 +inline float TriangleClearance(Point /*spot*/, Triangle const& /*triangle*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline bool OutsideTriangle(Point /*spot*/, Triangle const& /*triangle*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +inline Point Centroid(Triangle const& /*triangle*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +// R3: a living Skyfall Star is a ranged member's first target.
 +inline bool StarFirst(bool /*isRanged*/, bool /*starAlive*/, bool /*targetIsStar*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// R4: non-tanks keep out of Chilling Blast while a dragon casts it.
 +inline bool BlastHolds(bool /*isTank*/, bool /*casting*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// R4: a dragon heals within its Healing Well's radius, its own size counted; it is dragged half a yard past that.
 +inline float WellKeepOut(float /*radius*/, float /*dragonSize*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
 +inline bool NeedsDrag(bool /*isTank*/, float /*dragonFromWell*/, float /*keepOut*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// R4: the tank stands its melee range past the well's edge on its own side, so the dragon following it stops outside.
 +inline Point DragSpot(Point /*well*/, Point /*from*/, float /*keepOut*/, float /*meleeRange*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +// R5 (addendum entry 4): an unquieted gale's knockback radius and 2 yd; none while it is quiet.
 +inline float GaleKeepOut(std::uint32_t /*phase*/, float /*strongRadius*/, float /*weakRadius*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
@@ -732,8 +732,8 @@ index 00000000..2b64f448
 +// is already on its way.
 +inline bool ShootsGale(std::uint32_t /*phase*/, bool /*shotInFlight*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// R5: the harmful ranged attacks that quiet a gale (85084 procs on any harmful hit), instants first, a wand last.
@@ -750,15 +750,15 @@ index 00000000..2b64f448
 +// none is ready.
 +inline int PickShooter(std::vector<ShooterCandidate> const& /*candidates*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return -1;
++    // Red: the opposite wrong answer until the strategy lands.
++    return 0;
 +}
 +
 +// The casts that bring a keep-out with them: a bot casting in it then stops its cast.
 +inline bool StartsHazard(std::uint32_t /*caster*/, std::uint32_t /*spell*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +struct Hazards
@@ -771,15 +771,15 @@ index 00000000..2b64f448
 +
 +inline bool ClearOf(Hazards const& /*hazards*/, Point /*spot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// Where a stock move to `range` of a target ends: on the flat line from the target toward the bot, at that range; where
 +// the bot stands when it is already in range.
 +inline Point ReachEnd(Point /*bot*/, Point /*target*/, float /*range*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
@@ -796,22 +796,22 @@ index 00000000..2b64f448
 +// bot stands in nothing.
 +inline bool AwayFrom(Hazards const& /*hazards*/, Point /*bot*/, float& /*away*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// The step spots about a bot, nearest ring first, at its height.
 +inline std::vector<Point> StepSpots(Point /*at*/, float /*away*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return {};
 +}
 +
 +// The first spot clear of every hazard; -1 when there is none.
 +inline int NearestClear(std::vector<Point> const& /*spots*/, Hazards const& /*hazards*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return -1;
++    // Red: the opposite wrong answer until the strategy lands.
++    return 0;
 +}
 +
 +// Whether a straight walk enters no keep-out it does not start in, and leaves no keep-in it starts in, checked every
@@ -820,14 +820,14 @@ index 00000000..2b64f448
 +
 +inline bool PathClear(Hazards const& /*hazards*/, Point /*from*/, Point /*to*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +// How far a spot stands outside a cone, below 0 inside it: the nearer of its ring and its wedge.
 +inline float ConeClearance(Cone const& /*cone*/, Point /*spot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
++    // Red: the opposite wrong answer until the strategy lands.
 +    return 0.0f;
 +}
 +
@@ -841,26 +841,26 @@ index 00000000..2b64f448
 +
 +inline Edge NearestEdge(Point /*spot*/, Hazards const& /*hazards*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return {0.0f, -1};
++    // Red: the opposite wrong answer until the strategy lands.
++    return {0.0f, 0};
 +}
 +
 +// With no clear spot: the spot farthest from the nearest hazard's edge, if it beats where the bot stands; -1 when none
 +// does.
 +inline int LeastBad(Point /*at*/, std::vector<Point> const& /*spots*/, Hazards const& /*hazards*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return -1;
++    // Red: the opposite wrong answer until the strategy lands.
++    return 0;
 +}
 +}  // namespace VortexPinnacleRules
 +
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp
 new file mode 100644
-index 00000000..b4e74446
+index 00000000..31a453f2
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,35 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -868,6 +868,7 @@ index 00000000..b4e74446
 + */
 +
 +#include "AllSpellScript.h"
++#include "Map.h"
 +#include "Playerbots.h"
 +#include "Spell.h"
 +#include "SpellInfo.h"
@@ -878,19 +879,29 @@ index 00000000..b4e74446
 +public:
 +    VpSpellListenerScript() : AllSpellScript("VpSpellListenerScript", {ALLSPELLHOOK_ON_PREPARE}) {}
 +
-+    void OnSpellPrepare(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/) override
++    void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* /*spellInfo*/) override
 +    {
-+        // Red: stops nothing until the strategy lands.
++        // Red: stops every bot's cast, for any cast, until the strategy lands.
++        if (!caster)
++            return;
++        Map::PlayerList const& players = caster->GetMap()->GetPlayers();
++        for (Map::PlayerList::const_iterator it = players.begin(); it != players.end(); ++it)
++        {
++            Player* player = it->GetSource();
++            PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
++            if (botAI)
++                botAI->RequestSpellInterrupt();
++        }
 +    }
 +};
 +
 +void AddSC_VortexPinnacleBotScripts() { new VpSpellListenerScript(); }
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp
 new file mode 100644
-index 00000000..c35da7fa
+index 00000000..463953eb
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,39 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -898,6 +909,8 @@ index 00000000..c35da7fa
 + */
 +
 +#include "VORTEXPINNACLEStrategy.h"
++
++#include <list>
 +
 +#include "Playerbots.h"
 +#include "VORTEXPINNACLEMultipliers.h"
@@ -920,10 +933,13 @@ index 00000000..c35da7fa
 +    multipliers.push_back(new VpPositionMultiplier(botAI));
 +}
 +
-+void CataDungeonVortexPinnacleStrategy::AppendTargetExclusions(GuidSet& /*exclusions*/,
-+                                                               TargetValueExclusionType /*type*/)
++void CataDungeonVortexPinnacleStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType /*type*/)
 +{
-+    // Red: leaves nothing out until the strategy lands.
++    // Red: leaves every gale out, anywhere and always, until the strategy lands.
++    std::list<Creature*> found;
++    botAI->GetBot()->GetCreatureListWithEntryInGrid(found, NPC_VP_HOWLING_GALE, VortexPinnacleRules::EXCLUSION_RANGE);
++    for (Creature* creature : found)
++        exclusions.insert(creature->GetGUID());
 +}
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.h
 new file mode 100644
@@ -993,10 +1009,10 @@ index 00000000..65ba15c7
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp
 new file mode 100644
-index 00000000..f1addd79
+index 00000000..8fef6748
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,227 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1011,7 +1027,8 @@ index 00000000..f1addd79
 +#include "Playerbots.h"
 +#include "Spell.h"
 +
-+// Red: every lookup gives the wrong answer until the strategy lands.
++// Red, second half: every lookup gives the opposite wrong answer until the strategy lands, so each check of an
++// absence fails on its own too.
 +namespace
 +{
 +[[maybe_unused]] VortexPinnacleRules::Point PointOf(WorldObject const* /*object*/)
@@ -1110,6 +1127,7 @@ index 00000000..f1addd79
 +    // Red: the wrong answer until the strategy lands.
 +    return {};
 +}
++
 +}  // namespace
 +
 +Creature* VpBoss(Player* /*bot*/, uint32 /*boss*/)
@@ -1126,26 +1144,40 @@ index 00000000..f1addd79
 +
 +VortexPinnacleRules::Hazards VpLiveHazards(Player* /*bot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return {};
++    // Red: one of every hazard, everywhere, until the strategy lands.
++    VortexPinnacleRules::Hazards hazards;
++    hazards.zones.push_back({{}, {}, 0.0f, false, NPC_VP_ERTANS_VORTEX});
++    hazards.zones.push_back({{}, {}, 0.0f, false, SPELL_VP_STORMS_EDGE_KNOCKBACK});
++    hazards.zones.push_back({{}, {}, 0.0f, false, NPC_VP_HOWLING_GALE});
++    hazards.cones.push_back({{}, 0.0f, 0.0f, 0.0f, 0});
++    hazards.rings.push_back({{}, 0.0f, false, 0});
++    hazards.triangles.push_back({{}, {}, {}, 0.0f});
++    return hazards;
 +}
 +
 +VortexPinnacleRules::Hazards VpHazardsNow(Player* /*bot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return {};
++    // Red: one of every hazard, everywhere, until the strategy lands.
++    VortexPinnacleRules::Hazards hazards;
++    hazards.zones.push_back({{}, {}, 0.0f, false, NPC_VP_ERTANS_VORTEX});
++    hazards.zones.push_back({{}, {}, 0.0f, false, SPELL_VP_STORMS_EDGE_KNOCKBACK});
++    hazards.zones.push_back({{}, {}, 0.0f, false, NPC_VP_HOWLING_GALE});
++    hazards.cones.push_back({{}, 0.0f, 0.0f, 0.0f, 0});
++    hazards.rings.push_back({{}, 0.0f, false, 0});
++    hazards.triangles.push_back({{}, {}, {}, 0.0f});
++    return hazards;
 +}
 +
 +bool VpInHazard(Player* /*bot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +bool VpStopsForHazard(Player* /*bot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
 +uint64 VpHazardKey(VortexPinnacleRules::Hazards const& /*hazards*/, int /*hazard*/)
@@ -1156,26 +1188,28 @@ index 00000000..f1addd79
 +
 +bool VpFollowEnd(Player* /*bot*/, VortexPinnacleRules::Point& /*end*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
-+Creature* VpStarToAttack(Player* /*bot*/, Unit* /*target*/)
++Creature* VpStarToAttack(Player* bot, Unit* /*target*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return nullptr;
++    // Red: any star, alive or dead, for anyone, until the strategy lands.
++    Creature* found = bot->FindNearestCreature(NPC_VP_SKYFALL_STAR, VortexPinnacleRules::ROOM_SEARCH);
++    return found ? found : bot->FindNearestCreature(NPC_VP_SKYFALL_STAR, VortexPinnacleRules::ROOM_SEARCH, false);
 +}
 +
 +bool VpDragSpot(Player* /*bot*/, VortexPinnacleRules::Point& /*to*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return false;
++    // Red: the opposite wrong answer until the strategy lands.
++    return true;
 +}
 +
-+Creature* VpGaleToShoot(Player* /*bot*/, std::string& /*shot*/)
++Creature* VpGaleToShoot(Player* bot, std::string& /*shot*/)
 +{
-+    // Red: the wrong answer until the strategy lands.
-+    return nullptr;
++    // Red: any gale, for anyone, until the strategy lands.
++    Creature* found = bot->FindNearestCreature(NPC_VP_HOWLING_GALE, VortexPinnacleRules::ROOM_SEARCH);
++    return found ? found : bot->FindNearestCreature(NPC_VP_HOWLING_GALE, VortexPinnacleRules::ROOM_SEARCH, false);
 +}
 +
 +void VpNoteGaleShot(Creature* /*gale*/)
