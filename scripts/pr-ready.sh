@@ -8,6 +8,8 @@
 # clean word of Codex's, on that commit or a later one. Its markers and `claude-local reviewed <sha>` count at the
 # top of a comment only, not in a quote or a code block. --codex-skip goes on without Codex, prints the reason and
 # the state it skipped, and lifts neither a stated finding nor a running review: wait for that.
+# A required check that is SKIPPED is excused only when it is a suite that plan may skip, plan succeeded in the newest
+# ci run on this head, that run is complete and not cancelled, and the check is a job of its newest attempt.
 # Exit 0 ready, 1 not ready (reasons printed), 2 tool error.
 # GH=<cmd> overrides the gh binary (tests); PR_READY_SLEEP overrides the 10 s UNKNOWN retry wait.
 set -euo pipefail
@@ -66,6 +68,21 @@ while [ "$state" = UNKNOWN ] && [ "$tries" -lt 6 ]; do
 done
 
 ghc api "repos/$repo/rulesets/$ruleset" >"$tmp/ruleset.json" || err "reading ruleset $ruleset failed"
+# The newest ci run on the head and its jobs, by default those of its newest attempt, say who skipped a check.
+echo '{"workflow_runs":[]}' >"$tmp/runs.json"
+echo '[]' >"$tmp/jobs.json"
+if grep -q '"SKIPPED"' "$tmp/pr.json"; then
+    head=$("$py" -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1]))["headRefOid"])' "$tmp/pr.json") ||
+        err "reading the head of pr $pr failed"
+    ghc api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$head&per_page=100" >"$tmp/runs.json" ||
+        err "reading ci's runs failed"
+    run=$("$py" -c '
+import json, sys
+runs = json.load(open(sys.argv[1], encoding="utf-8"))["workflow_runs"]
+sys.stdout.write(str(max(runs, key=lambda r: r["run_number"])["id"]) if runs else "")' "$tmp/runs.json") || err "reading ci's newest run failed"
+    [ -z "$run" ] || ghc api --paginate --slurp "repos/$repo/actions/runs/$run/jobs?per_page=100" >"$tmp/jobs.json" ||
+        err "reading the jobs of ci run $run failed"
+fi
 ghc api --paginate --slurp "repos/$repo/pulls/$pr/commits" >"$tmp/commits.json" || err "reading commits failed"
 ghc api --paginate --slurp "repos/$repo/pulls/$pr/comments" >"$tmp/rcomments.json" || err "reading review comments failed"
 ghc api --paginate --slurp "repos/$repo/pulls/$pr/reviews" >"$tmp/reviews.json" || err "reading reviews failed"
@@ -73,6 +90,7 @@ ghc api --paginate --slurp "repos/$repo/issues/$pr/comments" >"$tmp/icomments.js
 ghc api graphql -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$pr" -f query='
 query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
+    object(expression:"main:scripts/ci/suites.py"){ ... on Blob{ text } }
     pullRequest(number:$number){
       reviewThreads(first:100){ pageInfo{hasNextPage} nodes{
         isResolved comments(first:1){ nodes{ author{ login __typename } originalCommit{ oid } } }
@@ -83,7 +101,7 @@ query($owner:String!,$name:String!,$number:Int!){
 
 set +e
 PYTHONIOENCODING=utf-8 "$py" - "$tmp" "$json" "$bot" "$skip" <<'PY'
-import json, re, sys
+import ast, json, re, sys
 
 tmp, as_json, bot, skip = sys.argv[1], sys.argv[2] == "1", sys.argv[3], sys.argv[4]
 sys.stdout.reconfigure(newline="\n")
@@ -284,6 +302,55 @@ def codex(comments, order, covered, reviewed):
             f"Codex hasn't started or hasn't finished; wait (nothing from it on {head})")
 
 
+def suite_names(blob):
+    """The suites plan may skip: main's own table of them, or this list until main has one. Empty when the table
+    cannot be read."""
+    if blob is None:
+        return ["leeroy-tests", "mind", "voice", "dojo-tests", "dojo", "voice-rehearsal", "console-e2e", "selfie",
+                "dojo-microsim"]
+    try:
+        table = next(node.value for node in ast.parse(blob["text"]).body
+                     if isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] == ["SUITES"])
+        names = [key.value for key in table.keys]
+    except (AttributeError, KeyError, StopIteration, SyntaxError, TypeError, ValueError):
+        return []
+    return [name for name in names if name not in ("shellcheck", "secrets", "plan", "verify-observe")]
+
+
+def job_id(check):
+    """The Actions job behind a check, whatever the check and its workflow are named."""
+    m = re.search(r"/actions/runs/\d+/job/(\d+)$", check.get("detailsUrl") or "")
+    return int(m[1]) if m else None
+
+
+def not_excused(name, check):
+    """Why the skipped check of this name is not excused, or None when ci's plan skipped it."""
+    if not suites:
+        return ", and scripts/ci/suites.py on main cannot be read"
+    if name not in suites:
+        return ", which plan may not decide"
+    if not ci:
+        return ", and there is no ci run on this head"
+    # A cancelled run shows its suites as skipped without anybody having decided it.
+    how = ci["conclusion"] if ci["status"] == "completed" else ci["status"]
+    if how not in ("success", "failure"):
+        return f", and the newest ci run is {how}"
+    plans = [j["conclusion"] or j["status"] for j in jobs if j["name"] == "plan"]
+    if plans != ["success"]:
+        return f", and plan is {plans[0]}" if plans else ", and the newest ci run has no plan"
+    if job_id(check) not in [j["id"] for j in jobs if j["name"] == name and j["conclusion"] == "skipped"]:
+        return ", and the newest ci run did not skip it"
+    return None
+
+
+def outdated(name, check, checks):
+    """Whether an older ci run on this head skipped the suite and the newest has a check of its own for it."""
+    newest = [j["id"] for j in jobs if j["name"] == name]
+    older = re.search(r"/actions/runs/(\d+)/", check.get("detailsUrl") or "")
+    return (name in suites and bool(older) and int(older[1]) in [r["id"] for r in runs if r["id"] != ci["id"]]
+            and any(job_id(c) in newest for c in checks))
+
+
 def count_checks(rollup):
     passed, pending, failed, skipped = 0, 0, [], 0
     for r in rollup:
@@ -311,7 +378,13 @@ def is_maintainer(c):
 pr, ruleset = load("pr"), load("ruleset")
 commits, rcomments = flatten(load("commits")), flatten(load("rcomments"))
 icomments = flatten(load("icomments"))
-threads = load("threads")["data"]["repository"]["pullRequest"]["reviewThreads"]
+repository = load("threads")["data"]["repository"]
+threads = repository["pullRequest"]["reviewThreads"]
+suites = suite_names(repository["object"])
+runs = [r for r in load("runs")["workflow_runs"] if r["head_sha"] == pr["headRefOid"]]
+ci = max(runs, key=lambda r: r["run_number"], default=None)
+jobs = [j for page in load("jobs") for j in page["jobs"]
+        if ci and (j["run_id"], j["run_attempt"]) == (ci["id"], ci["run_attempt"])]
 reasons = []
 sources = {"checks": count_checks(pr["statusCheckRollup"] or [])}
 
@@ -328,21 +401,24 @@ for rule in ruleset.get("rules", []):
         required += [c["context"] for c in rule["parameters"]["required_status_checks"]]
 if not required:
     reasons.append("ruleset lists no required status checks")
-# ci's plan job skips the suites a change cannot affect: its word counts only when every check of that name on
-# this head succeeded.
-plans = [r.get("conclusion") for r in pr["statusCheckRollup"] or [] if r.get("name") == "plan"]
-planned = bool(plans) and all(c == "SUCCESS" for c in plans)
+excused = []
 for ctx in required:
-    runs = [r for r in pr["statusCheckRollup"] or []
-            if r.get("name") == ctx or r.get("context") == ctx]
-    if not runs:
+    checks = [r for r in pr["statusCheckRollup"] or []
+              if r.get("name") == ctx or r.get("context") == ctx]
+    if not checks:
         reasons.append(f"required check {ctx} is missing")
         continue
-    for r in runs:
+    for r in checks:
         res = r.get("conclusion") or r.get("state") or r.get("status") or "PENDING"
-        if res != "SUCCESS" and not (res == "SKIPPED" and planned):
-            reasons.append(f"required check {ctx} is {res}")
+        if res == "SUCCESS" or res == "SKIPPED" and outdated(ctx, r, checks):
+            continue
+        why = not_excused(ctx, r) if res == "SKIPPED" else ""
+        if why is not None:
+            reasons.append(f"required check {ctx} is {res}{why}")
             break
+        excused.append(ctx)
+if excused:
+    sources["skipped by plan"] = ", ".join(dict.fromkeys(excused))
 
 if threads["pageInfo"]["hasNextPage"]:
     reasons.append("more than 100 review threads; cannot verify all resolved")
