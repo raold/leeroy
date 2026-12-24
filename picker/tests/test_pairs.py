@@ -170,8 +170,27 @@ def test_merge_leaves_out_contexts_without_a_usable_reply_and_counts_them(inputs
     train, holdouts = inputs.merge(emit=events.emit)
     assert sum(r["source"] == "public" for r in train) == 54 and sum(r["source"] == "public" for r in holdouts) == 7
     left_out = {k.removeprefix("left_out_"): v for k, v in events[0].items() if k.startswith("left_out_")}
-    assert left_out == {"no_reply": 2, "empty": 1, "twitch_share": 0, "his_share": 100 - sum(
-        r["source"] in ("slot", "draft") for r in train)}
+    assert left_out == {"no_reply": 2, "human_nick": 0, "human_empty": 0, "model_nick": 0, "model_think": 0,
+                        "model_empty": 1, "twitch_share": 0,
+                        "his_share": 100 - sum(r["source"] in ("slot", "draft") for r in train)}
+
+
+def test_one_rule_of_form_holds_for_both_sides_of_a_public_pair(inputs, events):
+    """If it held for the people only, an opening nick would give the model away."""
+    said = {c.id: "Yeah, SAME here." for c in CONTEXTS}
+    ids = list(said)
+    said |= {ids[0]: "[NAME]: yeah", ids[1]: "@[name] yeah", ids[2]: "<think>hm</think>[NAME] yeah",
+             ids[3]: "yeah <think>and", ids[4]: "<think>hm</think>\nYeah, [NAME]!", ids[-1]: "[NAME], yeah"}
+    people = [CONTEXTS[5], CONTEXTS[-2]]
+    contexts = [context(int(c.id.partition(":")[2]), c.split, human_reply="[NAME], me too") if c in people else c
+                for c in CONTEXTS]
+    inputs.write(ROWS, contexts, replies=said)
+    train, holdouts = inputs.merge(emit=events.emit)
+    public_rows = {r["id"].partition(":")[2]: r for r in train + holdouts if r["source"] == "public"}
+    assert public_rows.keys() == set(ids) - {*ids[:4], ids[5], ids[-1], ids[-2]}
+    assert public_rows[ids[4]]["bot"]["text"] == "yeah, [NAME]"
+    assert events[0]["left_out_model_nick"] == 4 and events[0]["left_out_model_think"] == 1
+    assert events[0]["left_out_human_nick"] == 2 and events[-1]["few_holdout_pairs"] == 6
 
 
 def test_merge_reports_counts_and_warns_about_few_held_out(inputs, events):

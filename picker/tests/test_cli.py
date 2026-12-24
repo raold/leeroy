@@ -1,6 +1,9 @@
 """The commands, run in this process: they pass their arguments on and print events, never a text."""
 import hashlib
 import json
+import re
+import shlex
+from pathlib import Path
 
 import pytest
 
@@ -34,7 +37,7 @@ def test_sample_reads_the_enabled_corpora_and_writes_a_new_file(tmp_path, capfd,
     done = events[-1]
     assert code == 0 and done["type"] == "done" and done["outputs"] == {"contexts.jsonl": sha256(out)}
     assert done["metrics"]["contexts"] == 400 and done["metrics"]["twitch"] == 0
-    assert done["metrics"]["few_holdout_pairs"] == 40
+    assert done["metrics"]["few_holdout_pairs"] == 40 and done["metrics"]["left_out_human_nick"] == 0
     assert public.read_contexts(out) == public.sample(FIXTURE_CORPORA[:1], n=400, seed="s")
     was = out.read_bytes()
     code, events = run(capfd, "public", "sample", "--out", out, "--seed", "t", "--corpora", tmp_path)
@@ -50,7 +53,8 @@ def test_generate_and_bench_take_model_think_and_options_from_the_preset(tmp_pat
     code, events = run(capfd, "public", "generate", "--contexts", tmp_path / "contexts.jsonl", "--preset",
                        tmp_path / "preset.json", "--out", tmp_path / "replies", "--ollama", fake_ollama.url)
     assert code == 0 and events[-1] == {
-        "type": "done", "metrics": {"written": 3, "failed": 0},
+        "type": "done", "metrics": {"written": 3, "failed": 0, "left_out_model_nick": 0, "left_out_model_think": 0,
+                                    "left_out_model_empty": 0},
         "outputs": {"model": DIGEST, "replies.jsonl": sha256(tmp_path / "replies" / DIGEST / "replies.jsonl")}}
     assert fake_ollama.requests[0]["options"] == PRESET["options"] and fake_ollama.requests[0]["think"] is False
     code, events = run(capfd, "bench", "--prompts", tmp_path / "bench_prompts.jsonl", "--preset",
@@ -71,7 +75,29 @@ def test_pairs_merge(tmp_path, capfd):
         "holdouts.jsonl": sha256(tmp_path / "out" / "holdouts.jsonl"),
         "manifest.json": sha256(inputs.folder / "manifest.json")}
     assert events[-1]["metrics"]["train_public"] == 56
+    assert events[-1]["metrics"]["left_out_human_nick"] == events[-1]["metrics"]["left_out_model_nick"] == 0
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["holdouts.jsonl", "train.jsonl"]
+
+
+def test_a_bench_that_measured_nothing_is_an_error(tmp_path, capfd, fake_ollama):
+    fake_ollama.broken = lambda body: body["options"].get("seed") == 2
+    (tmp_path / "preset.json").write_text(json.dumps(PRESET), encoding="utf-8")
+    prompt = {"id": "b:1", "messages": [{"role": "user", "content": "an invented line"}], "options": {}}
+    (tmp_path / "bench_prompts.jsonl").write_text(json.dumps(prompt) + "\n", encoding="utf-8")
+    code, events = run(capfd, "bench", "--prompts", tmp_path / "bench_prompts.jsonl", "--out", tmp_path / "bench.json",
+                       "--ollama", fake_ollama.url)
+    assert code == 1 and events[-2:] == [{"type": "eval", "prompts": 1, "failed": 1},
+                                         {"type": "error", "code": "bench_not_measured"}]
+    assert json.loads((tmp_path / "bench.json").read_text(encoding="utf-8"))["passed"] is None
+
+
+def test_the_readmes_commands_are_commands_and_write_outside_a_checkout():
+    readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8").replace("\\\n", " ")
+    commands = re.findall(r"^\$P -m leeroy_picker (.*)$", readme, re.M)
+    assert len(commands) == 5
+    for command in commands:
+        args = cli.parser().parse_args(shlex.split(command, comments=True))
+        assert getattr(args, "out", None) is None or args.out.as_posix().startswith("F:/leeroy-train/")
 
 
 def test_fetch_takes_the_enabled_corpora(tmp_path, capfd, monkeypatch):

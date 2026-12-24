@@ -4,6 +4,7 @@ import pytest
 
 from leeroy_picker import bench
 from leeroy_picker.files import Refused
+from leeroy_picker.ollama import OllamaError
 
 from conftest import check_event
 
@@ -58,10 +59,27 @@ def test_the_bench_bars(one, three, capped, passed):
     assert bench.judge(one, three, capped, n=3)["passed"] is passed
 
 
-def test_a_failed_draft_counts_as_the_slowest(fake_ollama, prompts, tmp_path):
-    fake_ollama.broken = lambda body: body["options"].get("seed") == 2
-    b = bench.run(prompts, ollama=fake_ollama.url, model="live", out=tmp_path / "b.json", emit=say)
-    assert b["failed"] == 8 and b["n3"]["p50_ms"] == bench.TIMEOUT_S * 1000 and b["passed"] is False
+@pytest.mark.parametrize("broken, failed", [
+    (lambda line, seed: seed is None and line == "(3)", 1),     # one prompt, alone
+    (lambda line, seed: seed == 2 and line == "(3)", 1),        # one draft of three
+    (lambda line, seed: line, 8 + 3 * 8),                       # everything but the warm-up
+])
+def test_a_bench_with_a_failed_request_has_measured_nothing(fake_ollama, prompts, tmp_path, broken, failed):
+    fake_ollama.broken = lambda body: broken(body["messages"][-1]["content"].partition("line ")[2],
+                                             body["options"].get("seed"))
+    seen = []
+    b = bench.run(prompts, ollama=fake_ollama.url, model="live", out=tmp_path / "b.json", emit=seen.append)
+    assert b == {"n1": None, "n3": None, "passed": None, "prompts": 8, "failed": failed, "tail_ms": 1500}
+    assert json.loads((tmp_path / "b.json").read_text(encoding="utf-8")) == b
+    assert check_event(seen[-1]) == {"type": "eval", "prompts": 8, "failed": failed}
+
+
+def test_an_earlier_pass_does_not_outlive_a_bench_that_cannot_run(fake_ollama, prompts, tmp_path):
+    (tmp_path / "b.json").write_text('{"passed": true}', encoding="utf-8")
+    fake_ollama.broken = lambda body: True
+    with pytest.raises(OllamaError):
+        bench.run(prompts, ollama=fake_ollama.url, model="live", out=tmp_path / "b.json", emit=say)
+    assert not (tmp_path / "b.json").exists()
 
 
 def test_bench_events_carry_no_text(fake_ollama, prompts, tmp_path, capfd):

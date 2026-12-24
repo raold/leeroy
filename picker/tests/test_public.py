@@ -104,18 +104,28 @@ LINKS += "4 7 -\n16 17 -\n17 18 -\n18 19 -\n"
 ELSEWHERE = "[09:00] <tib> a printer is a printer\n" + "[09:01] <oona> my printer agrees\n" * 5
 
 
-@pytest.fixture
-def irc(tmp_path):
-    """The invented session of irc_sample.txt, and one whose people use a nick of it as a word."""
-    texts = {"data/one.ascii.txt": SAMPLE.read_text(encoding="utf-8"), "data/one.annotation.txt": LINKS,
-             "data/two.ascii.txt": ELSEWHERE, "data/two.annotation.txt": "0 0 -\n0 1 -\n"}
+def irc_talk(tmp_path, sessions: dict[str, tuple[str, str]]) -> Talk:
+    """What the reader makes of invented sessions, a log and its links each."""
+    texts = {f"data/{name}.{kind}.txt": text for name, session in sessions.items()
+             for kind, text in zip(("ascii", "annotation"), session)}
     folder = tmp_path / "invented" / "r1"
     (folder / "data").mkdir(parents=True)
     for name, text in texts.items():
         (folder / name).write_bytes(text.encode())
     files = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
     corpus = Corpus(name="invented", enabled=True, format="irc", revision="r1", files=files, bots=("HelpBot",))
-    return {r.id.partition("one:")[2]: r for r in public.read_talk(corpus, tmp_path).replies if "one:" in r.id}
+    return public.read_talk(corpus, tmp_path)
+
+
+@pytest.fixture
+def session(tmp_path):
+    """The invented session of irc_sample.txt, and one whose people use a nick of it as a word."""
+    return irc_talk(tmp_path, {"one": (SAMPLE.read_text(encoding="utf-8"), LINKS), "two": (ELSEWHERE, "0 0 -\n0 1 -\n")})
+
+
+@pytest.fixture
+def irc(session):
+    return {r.id.partition("one:")[2]: r for r in session.replies if "one:" in r.id}
 
 
 def test_irc_replies_come_with_the_lines_they_answer(irc):
@@ -131,6 +141,23 @@ def test_irc_leaves_out_what_is_no_reply_typed_to_a_person(irc):
     # with its own line, 12 answers the bot, 14 is empty once normalized, 15 lost a character in the
     # corpus's ASCII copy
     assert sorted(irc, key=int) == ["2", "4", "5", "8", "11", "13", "16", "18"]
+
+
+def test_replies_left_out_for_an_opening_nick_are_counted(session, events):
+    assert session.opened_with_nick == 3
+    public.sample([session, Talk("another", (), 4)], n=1, seed="s", emit=events.emit)
+    assert events[0]["left_out_human_nick"] == 7
+
+
+def test_irc_a_person_who_changes_nick_stays_one_person(tmp_path):
+    talk = irc_talk(tmp_path, {
+        "a": ("[10:00] <marmot> hi you\n[10:01] <quillan> new nick, who dis\n", "0 1 -\n"),
+        "b": ("[10:00] <wrenling> anyone here\n=== wrenling is now known as Ottoline_\n[10:01] <ottoline> hello again\n"
+              "[10:02] <marmot> hi you\n", "0 2 -\n2 3 -\n"),
+        "c": ("=== Ottoline is now known as quillan\n[10:00] <marmot> any news\n[10:01] <wrenling> none yet\n", "1 2 -\n")})
+    by = {r.id.partition(":")[2]: r for r in talk.replies}
+    assert sorted(by) == ["a:1", "b:3", "c:2"]          # b:2 goes on under a new nick: no reply to another
+    assert by["a:1"].speaker == by["c:2"].speaker == by["b:3"].others[-1] != by["b:3"].speaker
 
 
 def test_irc_masks_nicks_but_no_ordinary_word_that_is_one(irc):
@@ -255,7 +282,8 @@ def test_a_reply_is_in_the_file_before_its_event(fake_ollama, tmp_path):
 def test_generate_goes_on_while_some_replies_come(fake_ollama, tmp_path):
     fake_ollama.broken = lambda body: body["messages"][-1]["content"][-2] in "13579"
     seen = run_generate(fake_ollama, tmp_path, ctx=contexts(60))
-    assert seen[-1] == {"type": "eval", "written": 30, "failed": 30, "failed_http_500": 30}
+    assert {k: v for k, v in seen[-1].items() if "left_out" not in k} == {
+        "type": "eval", "written": 30, "failed": 30, "failed_http_500": 30}
 
 
 def test_generate_skips_a_failed_reply_and_stops_when_the_model_keeps_failing(fake_ollama, tmp_path):
@@ -267,6 +295,29 @@ def test_generate_skips_a_failed_reply_and_stops_when_the_model_keeps_failing(fa
     with pytest.raises(public.OllamaError):
         run_generate(fake_ollama, tmp_path / "2", ctx=contexts(60), slots=2)
     assert len(fake_ollama.requests) - before < 60
+
+
+def number(body) -> int:
+    return int(body["messages"][-1]["content"].rpartition("-")[2].rstrip(")"))
+
+
+def test_generate_counts_the_replies_a_merge_will_leave_out(fake_ollama, tmp_path):
+    say = {1: "[NAME]: yeah", 2: "yeah <think>and", 3: " ?! ", 4: "<think>a</think>@[NAME] yeah"}
+    fake_ollama.reply = lambda body: say.get(number(body), "yeah [NAME]")
+    seen = run_generate(fake_ollama, tmp_path, ctx=contexts(12))
+    assert seen[-1] == {"type": "eval", "written": 12, "failed": 0, "left_out_model_nick": 2,
+                        "left_out_model_think": 1, "left_out_model_empty": 1}
+    assert {r["reply"] for r in replies(tmp_path)} == {*say.values(), "yeah [NAME]"}       # kept as they came
+
+
+def test_generate_warns_when_more_than_a_third_would_be_left_out_cached_ones_too(fake_ollama, tmp_path):
+    fake_ollama.reply = lambda body: "[NAME], yeah" if number(body) <= 4 else "yeah"
+    run_generate(fake_ollama, tmp_path, ctx=contexts(12))
+    asked = len(fake_ollama.requests)
+    assert run_generate(fake_ollama, tmp_path, ctx=contexts(12))[-1]["left_out_model_nick"] == 4     # just a third
+    seen = run_generate(fake_ollama, tmp_path, ctx=contexts(11))
+    assert seen[-1] == {"type": "eval", "many_left_out": 4, "model_replies": 11}
+    assert seen[-2]["written"] == 0 and len(fake_ollama.requests) == asked
 
 
 @pytest.mark.parametrize("url", ["http://192.0.2.1:9", "https://127.0.0.1:9", "http://example.invalid"])

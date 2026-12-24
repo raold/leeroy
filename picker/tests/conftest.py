@@ -70,6 +70,7 @@ class FakeOllama(Server):
         self.requests: list[dict] = []
         self.delay = lambda body: 0.0          # seconds before the answer
         self.broken = lambda body: False       # answers with a 500
+        self.reply = lambda body: "Haha yeah, same here!"
         self.serving = self.most = 0           # requests at once, now and at most
 
     @property
@@ -99,7 +100,7 @@ class FakeOllama(Server):
             self.serving -= 1
         if self.broken(body):
             return 500, b"{}"
-        return 200, json.dumps({"message": {"role": "assistant", "content": "Haha yeah, same here!"}}).encode()
+        return 200, json.dumps({"message": {"role": "assistant", "content": self.reply(body)}}).encode()
 
 
 class FakeFiles(Server):
@@ -148,6 +149,6 @@ def events():
             self.append(check_event(event))
 
         def warnings(self):
-            return [k for e in self for k in e if k.startswith("few")]
+            return [k for e in self for k in e if k.startswith(("few", "many"))]
     seen = Events()
     return seen

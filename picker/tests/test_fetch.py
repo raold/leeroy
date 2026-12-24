@@ -1,4 +1,5 @@
 import hashlib
+import urllib.error
 
 import pytest
 
@@ -38,6 +39,30 @@ def test_fetch_puts_a_revision_in_its_own_folder_once(tmp_path, corpus, fake_htt
     assert there.read_bytes() == TEXT and len(fake_http.asked) == 2
 
 
+def test_a_wrong_file_that_was_there_goes_even_when_no_right_one_comes(tmp_path, corpus, fake_http):
+    there = tmp_path / "invented" / "r1" / "data" / "a.txt"
+    there.parent.mkdir(parents=True)
+    there.write_bytes(b"changed")
+    fake_http.files["/r1/data/a.txt"] = b"changed too"
+    with pytest.raises(Refused):
+        fetch.fetch(corpus(), tmp_path)
+    assert not there.exists()
+    there.write_bytes(b"changed")
+    fake_http.files.clear()
+    with pytest.raises(urllib.error.HTTPError):
+        fetch.fetch(corpus(), tmp_path)
+    assert not there.exists()
+
+
+def test_nothing_is_fetched_into_a_git_checkout(tmp_path, corpus, fake_http):
+    (tmp_path / ".git").mkdir()
+    for get in (lambda: fetch.fetch(corpus(), tmp_path / "corpora"), lambda: fetch.fetch_model(tmp_path / "models")):
+        with pytest.raises(Refused, match="output_in_git_checkout"):
+            get()
+    assert fake_http.asked == [] and [p.name for p in tmp_path.iterdir()] == [".git"]
+    fetch.fetch(corpus(), tmp_path / "picker-data" / "corpora")
+
+
 def test_fetch_refuses_a_disabled_corpus(tmp_path, corpus, fake_http):
     with pytest.raises(Refused):
         fetch.fetch(corpus(enabled=False), tmp_path)
@@ -66,6 +91,24 @@ def test_fetch_model_checks_large_files_by_sha256_and_small_ones_by_git_blob(tmp
     monkeypatch.setattr(fetch, "MODEL_FILES", {"config.json": "0" * 40})
     with pytest.raises(Refused):
         fetch.fetch_model(tmp_path / "again")
+
+
+def test_checked_model_refuses_a_missing_a_changed_and_an_unpinned_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "MODEL_FILES", {"weights.bin": SHA, "config.json": SHA})
+    folder = tmp_path / "deberta-v3-base" / fetch.MODEL_REVISION
+    folder.mkdir(parents=True)
+    (folder / "weights.bin").write_bytes(TEXT)
+    with pytest.raises(Refused, match="model_not_fetched"):
+        fetch.checked_model(tmp_path)
+    (folder / "config.json").write_bytes(TEXT)
+    assert fetch.checked_model(tmp_path) == folder
+    (folder / "config.json").write_bytes(b"changed")
+    with pytest.raises(Refused, match="model_not_fetched"):
+        fetch.checked_model(tmp_path)
+    (folder / "config.json").write_bytes(TEXT)
+    (folder / "model.safetensors").write_bytes(b"what a loader would take first")
+    with pytest.raises(Refused, match="model_with_other_files"):
+        fetch.checked_model(tmp_path)
 
 
 def test_the_model_is_pinned():

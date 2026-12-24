@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from leeroy_picker import text
 from leeroy_picker.text import channel_tag, mask_public, normalize
 
 HERE = Path(__file__).resolve().parent
@@ -35,3 +36,23 @@ def test_the_golden_is_the_minds_byte_for_byte():
 ])
 def test_mask_public_masks_nicks_and_the_prefix_of_an_answer(text, masked):
     assert mask_public(text, ["bob_", "[Zed]^", "zed2"]) == masked
+
+
+@pytest.mark.parametrize("reply, said", [
+    ("<think>what would\nthey say</think>\n oh nice", "oh nice"),
+    ("oh <think>a</think>nice<think>b</think>", "oh nice"),
+    ("oh nice <think>and then", ""),
+    ("<think>a</think> oh <think>b", ""),
+    ("  oh nice ", "oh nice"),
+])
+def test_spoken_is_a_reply_without_its_thinking_and_nothing_when_that_never_ends(reply, said):
+    assert text.spoken(reply) == said
+
+
+@pytest.mark.parametrize("line, why", [
+    ("[NAME] yes", "nick"), ("[NAME], yes", "nick"), (" [name]: yes", "nick"), ("@[NAME] yes", "nick"),
+    ("<[NAME]> yes", "nick"), ("bob: yes", "nick"), (" ?! ", "empty"), ("", "empty"),
+    ("hey [NAME], yes", ""), ("it is 10:30", ""), ("http://a.example/b", ""), (":) yes", ""), ("yes", ""),
+])
+def test_a_line_is_left_out_for_its_form_alone(line, why):
+    assert text.left_out(line) == why
