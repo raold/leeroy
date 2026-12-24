@@ -370,7 +370,7 @@ GUARD_KILLS = ("no_kill", "no_breath")  # A10: no_killer is no I16 retry
 HIT_GROUPS = (("hydrolance", (106267, 106105, 106104)), ("wash_away", (106334,)), ("jade_fire", (107110,)),
               ("wither_will", (106736,)), ("sha_melee", (0,)))
 CORRUPTED_WATERS = 115167
-NOTHINGNESS = 106228  # counted on the mechanics line only (nothingness_hits), so no hit line may name it
+NOTHINGNESS = 106228  # on the mechanics line (nothingness_hits) and in S5's own line, so no hit line may name it
 HIT_SPELLS = frozenset(s for _, ids in HIT_GROUPS for s in ids) | {CORRUPTED_WATERS}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))
 

@@ -34,6 +34,7 @@ ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table
 # on a player it names no spell.
 DAMAGE_EFFECTS = frozenset((2, 9, 17, 31, 58, 62, 121))  # school, health leech, power burn, the four of weapons
 DAMAGE_AURAS = frozenset((3, 43, 53, 89, 162))  # periodic, on a proc, leech, periodic by percent, power burn
+SPELL_COLUMNS = {name.lower(): name for i in (1, 2, 3) for name in ("ID", f"Effect_{i}", f"EffectAura_{i}")}
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
 TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -152,16 +153,23 @@ def count_rows(path: Path, table: str, where) -> int:
 
 def _spell_updates(path: Path):
     """(spell, {column: value}) for every UPDATE of spell_dbc in the file. One that does not set plain values on one
-    spell refuses the file."""
+    spell refuses the file, and so does one that names a column read here in another case, which MySQL takes for the
+    same. They are applied after the file's rows, so any other statement on spell_dbc after one refuses it too."""
+    updated = False
     for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
-        if line.lstrip().startswith(("--", "#")) or not STATEMENT.search(line):
+        if line.lstrip().startswith(("--", "#")) or "spell_dbc" not in line.lower():
             continue
         bare = TOKEN.sub(lambda m: m.group(1) or " 0 ", line)
-        if not STATEMENT.search(bare) or "spell_dbc" not in bare.lower():
+        if "spell_dbc" not in bare.lower():
             continue
+        if not STATEMENT.search(bare):
+            if updated:
+                raise SqlOutError(f"{Path(path).name} line {number}: a spell_dbc statement after an UPDATE of it")
+            continue
+        updated = True
         m = SPELL_UPDATE.fullmatch(line)
         assigned = _assignments(m.group(1)) if m else None
-        if assigned is None:
+        if assigned is None or any(SPELL_COLUMNS.get(column.lower(), column) != column for column, _ in assigned):
             raise SqlOutError(f"{Path(path).name} line {number}: not an UPDATE of one spell_dbc row this reader knows")
         yield int(m.group(2)), {column: _values(value)[0] for column, value in assigned}
 
