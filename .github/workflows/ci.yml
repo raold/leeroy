@@ -52,6 +52,8 @@ jobs:
         run: bash scripts/tests/pr-ready.sh
       - name: flaky report self-test (invented runs only)
         run: python3 scripts/tests/test_flaky_report.py
+      - name: suite table self-test (temporary repositories only)
+        run: python3 scripts/tests/test_ci_suites.py
 
   secrets:
     runs-on: ubuntu-latest
