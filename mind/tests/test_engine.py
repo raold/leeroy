@@ -12,7 +12,7 @@ import pytest
 
 from conftest import HUMAN, TEST_CAST, make_mem, make_persona, run, seed_test_cast
 from engine_rig import (NICK, OVERLAY, REAL, FakeLibrary, HeldReads, chunk, engine_clock, make_rig,
-                        numbered, save_member)
+                        numbered, run_to_end, save_member)
 from leeroy_mind.bridge import AckTimeout, ConnectionLost, NotConnected
 from leeroy_mind.config import HumanCfg
 from leeroy_mind.llm.presets import LIVE
@@ -2247,26 +2247,6 @@ def test_the_member_screen_through_the_engine(store, clock, tmp_path, kind, line
             turn = Turn(kind=TurnKind.OPEN, speaker=104, channel="guild")
         assert (await spoken(r, turn) == [line]) is out, r.utterances()[-1]["dropped"]
     run(main())
-
-
-FAR_S = 3600.0  # a deadline no wait in run_to_end reaches
-
-
-async def run_to_end(r, turn, meta):
-    """Run a turn to its end, as tests/guards/test_live.py's speak() does (#749). With the clock's
-    `_yields` 0 a fixed advance is a real-time budget for the turn's worker-thread reads, and the
-    fake clock keeps running while they wait: so the clock goes on until the turn is done, and a
-    turn that names no deadline gets one no wait here reaches."""
-    if turn.deadline <= 0:
-        turn.deadline = r.clock.now() + FAR_S
-    task = asyncio.create_task(r.engine._speak(turn, meta))
-    await r.advance(40)
-    for _ in range(600):  # a loaded machine: until the turn ends, 25 fake minutes at most
-        if task.done():
-            break
-        await r.advance(2.5)
-    assert task.done()
-    return task.result()
 
 
 @pytest.mark.parametrize("aware", [False, True, "slow"])

@@ -146,6 +146,40 @@ class HeldReads:
         self.clock, self.until = clock, clock.now() + seconds
 
 
+FAR_S = 3600.0  # a deadline no wait in run_to_end reaches
+
+
+async def run_to_end(r, turn, meta, *, advance=None):
+    """Run a turn to its end and return its lines, as tests/guards/test_live.py's speak() does
+    (#749). A turn that reads mind.db on a worker thread (awareness, the live review) waits on real
+    time while the fake clock moves: a fixed advance is then a real-time budget, and the clock runs
+    on past the turn's deadline. So a turn that names no deadline gets one no wait here reaches,
+    and the clock goes on, 2.5 s at a time, until the turn is done. `advance` moves the clock: the
+    rig's by default, whose steps sleep real time when the clock's `_yields` is 0. On a yields
+    clock (engine_clock()) a turn with no thread read settles by yields alone, so the default is
+    harmless there; a turn with one needs real_steps(r)."""
+    advance = advance or r.advance
+    if turn.deadline <= 0:
+        turn.deadline = r.clock.now() + FAR_S
+    task = asyncio.create_task(r.engine._speak(turn, meta))
+    for _ in range(640):  # 1600 fake seconds at most
+        if task.done():
+            break
+        await advance(2.5)
+    assert task.done(), f"turn still running at fake time {r.clock.now()}: {task}"
+    return task.result()
+
+
+def real_steps(r, real_s: float = 0.005):
+    """An `advance` for run_to_end on a yields clock, whose steps pass no real time: the rig's
+    advance, then `real_s` of real time for the store's reader thread. One sleep a call, not one a
+    fake second: Windows rounds each sleep up to its 15.6 ms timer tick."""
+    async def advance(seconds):
+        await r.advance(seconds)
+        await asyncio.sleep(real_s)
+    return advance
+
+
 class Sent:
     """The recording `send`: every command with the FakeClock time it went out. `ack(cmd)`
     returns (ok, error) or raises a bridge error."""

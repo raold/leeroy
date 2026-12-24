@@ -14,7 +14,7 @@ import pytest
 
 from conftest import HUMAN, seed_test_cast
 from dbtemplate import open_migrated
-from engine_rig import HeldReads, engine_clock, make_rig, save_member
+from engine_rig import HeldReads, engine_clock, make_rig, real_steps, run_to_end, save_member
 from leeroy_mind.config import load_config
 from leeroy_mind.discord import store as dstore
 from leeroy_mind.discord.transport import DiscordTarget
@@ -67,17 +67,10 @@ def said(r, text, *, guid=HUMAN, name="Testmage", channel="guild", to_guid=0):
     return row
 
 
-def speak(r, turn, meta, seconds=200.0):
-    """The turn through the whole pipeline: its lines."""
-    async def go():
-        task = asyncio.create_task(r.engine._speak(turn, meta))
-        for _ in range(int(seconds)):
-            if task.done():
-                break
-            await r.advance(1)
-            await asyncio.sleep(0.002)
-        return task.result()
-    return r.sync(go())
+def speak(r, turn, meta):
+    """The turn through the whole pipeline: its lines, run to its end (#749: engine_rig.run_to_end,
+    with a little real time for the store's reader thread at each step)."""
+    return r.sync(run_to_end(r, turn, meta, advance=real_steps(r)))
 
 
 def drawn(r, turn, meta):
@@ -416,7 +409,7 @@ def test_line_prompt_and_num_predict_fit_num_ctx(store, clock, tmp_path, monkeyp
     lines and a paragraph shape at dm_words 200: the line's prompt times ESTIMATE_SLACK plus its
     num_predict fits num_ctx; the beat call keeps its own think_budget. "slow" (#749):
     its mind.db reads finish only once the fake clock is 210 s past the turn's start, past the
-    200 s the speak loop waited and before the owed answer's 300 s deadline."""
+    200 s speak once waited and before the owed answer's 300 s deadline."""
     held = HeldReads(monkeypatch) if slow else None
     force(monkeypatch, ShapeDraw(Shape.PARAGRAPH, 200, 1, num_predict(200)))
     r = rig_of(store, clock, tmp_path, intent=True, situation=True, life_state=True,
