@@ -143,6 +143,8 @@ struct Floor
     bool built;   // a floor of the building; otherwise only navmesh, over the terrain or a lake
     bool meshed;  // the navmesh knows it
     int group;    // floors of one group are joined on the navmesh
+    bool onePolygon = false;  // its navmesh is a single polygon
+    float detour = 0.0f;      // how much longer than the straight line a walk on it is
 
     // How far a point is from the floor's rectangle on each axis.
     float OffX(float x) const { return std::max(0.0f, std::max(minX - x, x - maxX)); }
@@ -344,9 +346,15 @@ public:
         // On the mesh: to the end, or as close to it as the bot's own floor goes.
         bool const joined = from->group == to->group;
         Floor const& last = joined ? *to : *from;
-        G3D::Vector3 const end{ std::clamp(dest.x, last.minX, last.maxX), std::clamp(dest.y, last.minY, last.maxY),
-                                last.z };
+        G3D::Vector3 end{ std::clamp(dest.x, last.minX, last.maxX), std::clamp(dest.y, last.minY, last.maxY), last.z };
+        // Within one polygon the end is not drawn to the edge: it is the very point, dropped to whatever lies under it.
+        if (from == to && to->onePolygon && flags == 0)
+        {
+            end = dest;
+            owner->Settle(end.x, end.y, end.z);
+        }
         points = { start, end };
+        detour = last.detour;
         type = joined && flags == 0 ? uint32(PATHFIND_NORMAL) : PATHFIND_INCOMPLETE | flags;
         return true;
     }
@@ -354,7 +362,7 @@ public:
     Movement::PointsArray const& GetPath() const { return points; }
     float getPathLength() const
     {
-        float length = 0.0f;
+        float length = detour;
         for (std::size_t i = 1; i < points.size(); ++i)
             length += std::hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y,
                                  points[i].z - points[i - 1].z);
@@ -366,12 +374,14 @@ private:
     {
         owner->Settle(dest.x, dest.y, dest.z);
         points = { start, dest };
+        detour = 0.0f;
         type = kind;
         return true;
     }
 
     Unit const* owner;
     Movement::PointsArray points;
+    float detour = 0.0f;
     uint32 type = PATHFIND_BLANK;
 };
 
@@ -607,6 +617,14 @@ void FortyYardsDown()
     Refused(Send(action, PAST_X, PAST_Y, ROOM_Z, Way::Search), bot, "terrain 40 yd down, searched");
     Refused(Send(action, PAST_X, PAST_Y, world.terrain, Way::Exact), bot, "terrain 40 yd down, exact");
 }
+void PastTheEdgeAndDown()
+{
+    Player bot(172.0f, BOT_Y, ROOM_Z);
+    MovementAction action(bot);
+    Refused(Send(action, 161.0f, BOT_Y, ROOM_Z, Way::Exact), bot, "4 yd past the edge the core finds no floor either");
+    world.floors[0].onePolygon = true;
+    Refused(Send(action, 163.0f, BOT_Y, ROOM_Z, Way::Exact), bot, "within one polygon the core lets the bot fall");
+}
 
 // -- MoveAway, with the study's boss.
 void NoWayOutStays()
@@ -686,6 +704,71 @@ void SecondLookOnTheNavmesh()
     MovementAction action(bot);
     Allowed(Send(action, PAST_X, PAST_Y, 184.9f, Way::Search), bot, PAST_X, PAST_Y, 120.9f,
             "the type of the path the search took counts, not of the first it built");
+}
+void StepPastTheEdge()
+{
+    // No floor under the spot, but the room's navmesh within 3 yd of it: the core walks the bot to the edge.
+    for (float x : { 164.0f, 163.0f, 162.5f })
+    {
+        Player bot(172.0f, BOT_Y, ROOM_Z);
+        MovementAction action(bot);
+        Allowed(Send(action, x, BOT_Y, ROOM_Z, Way::Exact), bot, x, BOT_Y, ROOM_Z,
+                "an exact spot up to 3 yd past the edge");
+        check(same(bot.orders[0].end.x, 165.0f) && same(bot.orders[0].end.z, ROOM_Z), "the bot stops at the edge");
+    }
+}
+
+// A room whose navmesh takes the long way round, 100 yd over the terrain. The search looks from 8 yd below the asked
+// height too, there from under the floor, and finds the terrain: the straight line to it is the shorter path.
+World LongWayRound()
+{
+    World made;
+    made.terrain = ROOM_Z - 100.0f;
+    made.floors[0].detour = 200.0f;
+    return made;
+}
+void StepAlong(float asked, float chosen, char const* what,
+               MovementPriority priority = MovementPriority::MOVEMENT_COMBAT)
+{
+    Player bot(280.0f, BOT_Y, ROOM_Z);
+    MovementAction action(bot);
+    Allowed(Send(action, 290.0f, BOT_Y, asked, Way::Search, priority), bot, 290.0f, BOT_Y, chosen, what);
+}
+void WalkInsteadOfTheLine()
+{
+    for (float asked : { ROOM_Z + 1.0f, ROOM_Z - 5.0f })  // the search finds the floor first, or second
+    {
+        world = LongWayRound();
+        StepAlong(asked, ROOM_Z, "the walk on the navmesh, not the line to the terrain");
+    }
+    for (float detour : { 150.0f, 250.0f })
+    {
+        world = LongWayRound();
+        world.floors.push_back({ 165.0f, 400.0f, 800.0f, 1100.0f, 198.0f, true, true, 1 });
+        world.floors.back().detour = detour;
+        StepAlong(ROOM_Z + 1.0f, detour < 200.0f ? 198.0f : ROOM_Z, "the shorter of two walks on the navmesh");
+    }
+}
+void LineStillWins()
+{
+    // Where the line is not refused, the search's own choice stands.
+    world = LongWayRound();
+    float const terrain = world.terrain;
+    StepAlong(ROOM_Z + 1.0f, terrain, "a forced move takes the line", MovementPriority::MOVEMENT_FORCED);
+    world.dungeon = false;
+    StepAlong(ROOM_Z + 1.0f, terrain, "outside dungeons and raids the line is taken");
+    world = LongWayRound();
+    world.floors.push_back({ 165.0f, 400.0f, 800.0f, 1100.0f, 137.0f, true, false, 0 });
+    StepAlong(ROOM_Z + 1.0f, 137.0f, "a line to a built floor the navmesh lacks is taken");
+}
+void WaterJustBelow()
+{
+    // A lake as deep as the terrain, its surface 5 yd below the bot and not on the navmesh.
+    world.water = ROOM_Z - 5.0f;
+    Player bot(BOT_X, BOT_Y, ROOM_Z);
+    MovementAction action(bot);
+    Allowed(Send(action, PAST_X, PAST_Y, ROOM_Z, Way::Exact), bot, PAST_X, PAST_Y, ROOM_Z,
+            "a step down to the water, however deep it is");
 }
 void ForcedMove()
 {
@@ -866,7 +949,9 @@ void WhatAnOrderCosts()
     check(!Send(stop, PAST_X, PAST_Y, ROOM_Z, Way::Search), "a refused searched order");
     Costs(4, 3, "a refused searched order adds one path to its search's three: the bot's own spot");
     check(!Send(stop, PAST_X, PAST_Y, ROOM_Z, Way::Exact), "a refused exact order");
-    Costs(2, 1, "a refused exact order costs one height and two paths: the spot and the bot's own");
+    Costs(3, 1, "a refused exact order: one height and three paths, to the ground, the asked height and its own spot");
+    check(!Send(stop, PAST_X, PAST_Y, UNDER_THE_MAP, Way::Exact), "a refused exact order to the ground itself");
+    Costs(2, 1, "asked for the ground's own height, it builds no path twice");
     world.terrain = ROOM_Z - 20.0f;
     Player level(280.0f, BOT_Y, ROOM_Z);
     MovementAction stroll(level);
@@ -908,12 +993,17 @@ int main()
     Case("exact_at_the_bots_height", ExactAtTheBotsHeight);
     Case("exact_with_spline_paths_off", ExactWithSplinePathsOff);
     Case("forty_yards_down", FortyYardsDown);
+    Case("past_the_edge_and_down", PastTheEdgeAndDown);
     Case("no_way_out_stays", NoWayOutStays);
     Case("takes_the_way_out", TakesTheWayOut);
     Case("free_on_the_next_tick", FreeOnTheNextTick);
     Case("away_on_open_floor", AwayOnOpenFloor);
     Case("deep_on_the_navmesh", DeepOnTheNavmesh);
     Case("second_look_on_the_navmesh", SecondLookOnTheNavmesh);
+    Case("step_past_the_edge", StepPastTheEdge);
+    Case("walk_instead_of_the_line", WalkInsteadOfTheLine);
+    Case("line_still_wins", LineStillWins);
+    Case("water_just_below", WaterJustBelow);
     Case("forced_move", ForcedMove);
     Case("small_step_down", SmallStepDown);
     Case("ledge_the_navmesh_lacks", LedgeTheNavmeshLacks);
