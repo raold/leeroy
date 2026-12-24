@@ -2074,7 +2074,9 @@ no verdict moves on it (G11 names `restart-prep`'s too).
 - S1 and S2: the fixture dies to the boss 5 s into the pull (S2 once both her walls read shut, at most 6 s after her
   engage, C3's bar: still open then is G8's FAIL). For 60 s the stimulus reads the boss's return against its respawn
   spot, the copies alive at each of its summons (an add-to-world hook, R10) and at each 1 s sample, and S2's
-  two walls; then it kills the boss. A boss that never came back writes its line with the whole watch.
+  two walls; then it kills the boss. A boss that never came back writes its line with the whole watch. One that
+  came back but can't be pulled or killed (S8's Azil too) writes it as well, with `killed=0`; both after their step's
+  `timeout` line.
 - S3: 2 s into the pull, the boss's player auras go on the fixture, then the blow; the auras he holds 1 s later.
 - S4: the restart reads the boss's distance from its respawn spot, whether it is attackable, rock door 207343 and, at
   the Corborus point, M5's path to Corborus and whether it passes within 20 yd of Millhouse (`na` with no path). A boss

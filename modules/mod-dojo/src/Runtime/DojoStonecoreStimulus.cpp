@@ -374,6 +374,7 @@ struct Trial
     uint32 elapsed = 0, phaseMs = 0, instance = 0;
     bool active = false, cleanup = false, entered = false, forced = false;
     bool stepForced = false;  // a pull of the step under way was forced, in any of its phases (the audit's rule G)
+    bool stepWritten = false;  // the step under way has its line: one a step (R11)
     S::PhaseClock clock;  // the phase's settle or give-up, begun on its first tick
     uint64 sentMs = 0, engagedMs = 0;
     bool placing = false;  // a near teleport sent and not yet acknowledged
@@ -427,7 +428,11 @@ struct Trial
         LOG_INFO("module.dojo", "{}", line);
     }
     // R11: the plan's step under way, done or given up.
-    void Step(bool ok) { Line(C::FormatStep(S::KindName(start.kind), S::StepWord(Current()), ok, stepForced)); }
+    void Step(bool ok)
+    {
+        stepWritten = true;
+        Line(C::FormatStep(S::KindName(start.kind), S::StepWord(Current()), ok, stepForced));
+    }
     // A fact's key, kept apart for a wipe's second attempt.
     std::string Tag(std::string const& key) const { return (wiped ? "again_" : "") + key; }
 
@@ -649,6 +654,7 @@ struct Trial
             return;
         }
         stepForced = false;
+        stepWritten = false;
         switch (Current().step)
         {
             case S::Step::CorborusIntro: Phase("corborus_intro"); break;
@@ -694,9 +700,10 @@ struct Trial
     }
 
     // Once the stimulus's reading was taken, what goes wrong after is its own result, never no data: after a wipe's
-    // watch, its line with no kill; after S7's hold, its line with no clear when an intro or a landing gave up (the
-    // softlock C2b reads); S6's teleporter that never moved the fixture from its box, the arrivals as they stand
-    // (nobody in her room: C7's FAIL). Anything else, or anything before the reading, stays a named failure.
+    // watch, its step given up (unless the caller did) and its line with no kill; after S7's hold, its line with no
+    // clear when an intro or a landing gave up (the softlock C2b reads); S6's teleporter that never moved the fixture
+    // from its box, the arrivals as they stand (nobody in her room: C7's FAIL). Anything else, or anything before the
+    // reading, stays a named failure.
     void Lost(std::string_view why)
     {
         bool const wipeRead = wiped && (Current().step == S::Step::Wipe || Current().step == S::Step::AzilWipe);
@@ -711,7 +718,11 @@ struct Trial
         }
         Note(std::string(why));
         if (wipeRead)
+        {
+            if (!stepWritten)
+                Step(false);
             WipeLine(false);
+        }
         else if (teleportRead)
             TeleportLine();
         else
@@ -1001,7 +1012,8 @@ struct Trial
     }
 
     // Azil, from the stimulus's engage to its own wipe or kill: her start held, or named on the cause the tick shows
-    // (S::AzilStartFailure), with the phase and the time since the engage that saw it undone. Other bosses pass.
+    // (S::AzilStartFailure), with the phase and the time since the engage that saw it undone. Undone after S8's wipe,
+    // the reading stands (Lost). Other bosses pass.
     bool AzilHeld(Player* player, Map* map)
     {
         if (Current().boss != Boss::Azil)
@@ -1029,7 +1041,7 @@ struct Trial
             { "fury_shield", moment.furyShield }, { "casting", moment.casting }, { "vanished", moment.vanished } };
         facts["start_undone_phase"] = state;
         facts["start_undone_ms"] = elapsed - engagedMs;
-        Fail(why);
+        Lost(why);
         return false;
     }
 
@@ -1233,6 +1245,7 @@ struct Trial
         if (!backMs)
         {
             Note("boss_never_back");
+            Step(false);
             WipeLine(false);
             Phase("cleanup");
             return;
@@ -1319,6 +1332,7 @@ struct Trial
         if (!backMs)
         {
             Note("azil_never_back");
+            Step(false);
             WipeLine(false);
             Phase("cleanup");
             return;

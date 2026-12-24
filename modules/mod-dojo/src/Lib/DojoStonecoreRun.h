@@ -26,6 +26,9 @@ namespace Dojo::Stonecore
 {
 // The ids the run reads, mod-leeroy's Stonecore's (the observer pins them against its Stonecore.h).
 inline constexpr uint32_t CorborusEntry = 43438, SlabhideEntry = 43214, OzrukEntry = 42188, AzilEntry = 42333;
+// No script names the Rock Borer, and the staged rows stay local, so it was read by hand (2026-12-24) in the staged
+// spell_dbc.sql: Submerge 81629 triggers 82190, 82190 forces 82188, and 82188's Effect_1 is 28 (summon) with
+// EffectMiscValue_1 = 43917. The same rows give 43159 for the stalactite triggers, by 81028 and by 80656's 80650.
 inline constexpr uint32_t RockBorer = 43917, ChargeStalker = 43743, LavaFissure = 43242, StalactiteTrigger = 43159;
 inline constexpr uint32_t DevoutFollower = 42428, SeismicShard = 42355, GravityWell = 42499;
 inline constexpr uint32_t GroundSlam = 78903, WellDamage = 79249;
