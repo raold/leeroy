@@ -1,0 +1,50 @@
+From e4ab140891cbf077f8a6b1d6a3495e3f1d61c88d Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:27:51 -0500
+Subject: [PATCH] fix(AI/Movement): Refuse an order that ends below a dungeon's
+ floor
+
+A bot sent to a spot with no floor under it gets the height of the bare terrain
+far below the building, and the path generator, which finds no navmesh there,
+draws a straight line to it. The bot walks through the floor.
+
+This step only names the check, MovementAction::EndsBelowFloor. It still answers
+no to every order, and MoveTo does not ask it yet.
+---
+ src/Ai/Base/Actions/MovementActions.cpp | 7 +++++++
+ src/Ai/Base/Actions/MovementActions.h   | 1 +
+ 2 files changed, 8 insertions(+)
+
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 1517c9e5..6604e926 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -1831,6 +1831,13 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+     return result;
+ }
+ 
++// True when an order to (x, y, z) would take the bot through a dungeon's floor to the terrain far below it. askedZ is
++// the height the caller asked for, z the one MoveTo chose.
++bool MovementAction::EndsBelowFloor(float /*x*/, float /*y*/, float /*askedZ*/, float /*z*/)
++{
++    return false;
++}
++
+ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards)
+ {
+     if (!unit)
+diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
+index fdf26d5b..1cf27dc8 100644
+--- a/src/Ai/Base/Actions/MovementActions.h
++++ b/src/Ai/Base/Actions/MovementActions.h
+@@ -86,6 +86,7 @@ private:
+     // normal_only = false, float step = 8.0f);
+     const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
+                                                   bool normal_only = false, float step = 8.0f);
++    bool EndsBelowFloor(float x, float y, float askedZ, float z);
+     bool wasMovementRestricted = false;
+     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
+ };
+-- 
+2.56.0.windows.2
+
