@@ -2054,8 +2054,9 @@ pull trace written. It is `dungeon-gate` plus two logging keys in worldserver.co
 `Logger.playerbots.dungeonclear.pull = "6,DungeonClear"` and `Appender.DungeonClear = "2,6,1,DungeonClear.log"`
 (an appender drops every message above its own level). `Logger.playerbots.dungeonclear` stays at info and the
 playerbots engine trace stays off, so `realm/trace.py` lets it through. The sets accept it for every table pinned to
-`dungeon-gate`; nothing else does. A run keeps the overlay it began under in its state: it resumes only under that
-overlay, and its report, `--judge` included, names it. Provision `dungeon-gate` again after the gate's runs
+`dungeon-gate`, and no other overlay is added to the sets; the stimuli run under it as they do under `dungeon-gate`. A
+run keeps the overlay it began under in its state: it resumes only under that overlay, and its report, `--judge`
+included, names it. Provision `dungeon-gate` again after the gate's runs
 (`realm provision --configs-only`, then preflight). The trace grows DungeonClear.log every tick, and the runner reads
 that log whole at each poll: check its size after the first run.
 

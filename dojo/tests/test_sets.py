@@ -1105,6 +1105,13 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets(resume=out)
         self.assertEqual(report["overlay"], "dungeon-gate")
         self.assertEqual(json.loads((out / "state.json").read_text(encoding="utf-8"))["overlay"], "dungeon-gate")
+        # #752 r2 M-6: judging such a run again names its table's overlay, whatever the layout names now.
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["overlay"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertEqual(sets.rejudge(self.layout, self.table, out)["overlay"], "dungeon-gate")
+        self.layout.rules_overlay = "dungeon-gate"
 
     def test_judging_again_names_the_overlay_the_run_ran_under(self):
         """#752 r1 I-1: the chain provisions dungeon-gate again after B's runs; a later rejudge still says pulltrace."""
