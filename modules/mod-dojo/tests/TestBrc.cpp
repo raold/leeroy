@@ -2056,6 +2056,21 @@ DOJO_TEST(BrcRunForgetsTrashThatLeftTheFight)
     CHECK(!lines.empty() && Fields(lines[0]).at("pull") == "2" && Fields(lines[0]).at("reason") == "fighting");
 }
 
+DOJO_TEST(BrcRunKeepsTrashThatDiedBeforeTheTickSawTheEngage)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.TrashFights(W1, Spawn1, 39978, 300);
+    run.BossFights(Boss::Corla, 500);
+    run.TrashDied(W1, 700);
+    std::vector<std::string> const lines = run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+    CHECK(lines == (std::vector<std::string>{
+                       "dojo_brc_trash instance=77 pull=1 boss=corla ms=0 event=join entry=39978 spawn=1645010 "
+                       "reason=fighting",
+                       "dojo_brc_trash instance=77 pull=1 boss=corla ms=0 event=died entry=39978 spawn=1645010 "
+                       "reason=fighting" }));
+}
+
 DOJO_TEST(BrcRunWritesTheLastTrashBeforeThePullsEnd)
 {
     Run run(Instance);
