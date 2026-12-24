@@ -6,6 +6,7 @@ import dataclasses
 import json
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import test_brc_judge
@@ -236,6 +237,30 @@ class StimFailsTest(Fixture):
         self.assertNotIn("failing", report["attempts"][1])
         on_disk = json.loads((self.root / "data/runs" / out / "report.json").read_text(encoding="utf-8"))
         self.assertEqual(on_disk["attempts"], report["attempts"])
+
+    def test_a_refused_judgment_names_the_failing_lines_its_report_does_not_list(self):
+        """A stimulus run failed after the report was written: whoever takes that report as it stands is told. A held
+        run's line and another build's say nothing."""
+        self.put(10, "sound")
+        out = Path(self.run_sets()["out"])
+        sql = self.root / "data/sql/test-dungeon.sql"
+
+        def said():
+            sql.write_text(test_sets.SQL + "-- another\n", encoding="utf-8")  # refused, whatever else there is
+            text = self.refused(out)
+            sql.write_text(test_sets.SQL, encoding="utf-8")
+            return text
+
+        self.put(11, "held", lines=G8_FAIL, void=True)
+        self.put(12, "foreign", lines=G8_FAIL, source="other")
+        self.assertNotIn(self.STALE, said())
+        bad = self.put(13, "bad", "killed", G8_FAIL)
+        self.assertRegex(said(), f"--sql-out files changed.*{self.STALE}; .*not in it: {bad}: G8 ")
+        self.rejudged(out)  # which lists it
+        self.assertNotIn(self.STALE, said())
+        worse = self.put(14, "worse", lines={**G8_FAIL, **C8_FAIL})
+        self.assertRegex(said(), f"{self.STALE}; .*{worse}: G8 .*{worse}: C8 ")
+        self.assertNotIn(bad, said())
 
     def test_a_failing_line_changes_no_verdict_of_a_partial_run_or_of_one_with_unread_voids(self):
         partial = self.run_sets(seeds={"A": 1, "B": 1})["out"]

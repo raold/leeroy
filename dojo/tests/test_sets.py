@@ -397,7 +397,7 @@ class SetsTest(unittest.TestCase):
         self.table = sets.Sets(key="brc", label="Test", overlay="dungeon-gate", specs=SPECS,
                                tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("test-dungeon", "test-dungeon-creatures"),
                                stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
-                               cleared=self.cleared)
+                               cleared=self.cleared, stim_gates=brc.stimulus_gates)
         self.running = False
         self.dc = FakeDc(self)
         self.calls = []
@@ -1126,7 +1126,7 @@ class SetsTest(unittest.TestCase):
                 self.assertIn("overlay", sets.refusal(self.layout, self.table))
         other = sets.Sets(key="brc", label="Other", overlay="brc-foundation", specs=SPECS, tags=self.table.tags,
                           slugs=self.table.slugs, stim_kind="dojo-brc-stim", xp_lines=self.xp_lines,
-                          judge=self.judge, cleared=self.cleared)
+                          judge=self.judge, cleared=self.cleared, stim_gates=brc.stimulus_gates)
         self.layout.rules_overlay = sets.PULLTRACE
         self.assertIn("overlay", sets.refusal(self.layout, other))
         self.layout.rules_overlay = "dungeon-gate"
@@ -2297,15 +2297,17 @@ class SetsTest(unittest.TestCase):
         self.assertIn("state.json", report["settle_error"])
         self.assertEqual((report["ok"], self.running, self.seeds_started()), (False, False, [1]))
 
-    def test_an_aborted_or_another_kind_s_stim_report_is_passed_over(self):
-        """M6."""
+    def test_another_kind_s_stim_report_is_passed_over_and_an_aborted_one_is_not(self):
+        """M6; since 2026-12-24 (PM) no older report stands in for one that aborted, and no set starts over it."""
         self.stim("20261222_090000", "complete")
-        self.stim("20261222_100000", "aborted", error="worldserver exited")
         self.stim("20261222_110000", "other-kind", kind="dojo-tott-stim")
         report = self.run_sets()
         [j] = self.judged
         self.assertEqual(j["stimuli"]["wipe"], ["wipe from complete"])
         self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-complete")
+        self.stim("20261222_100000", "aborted", error="worldserver exited")
+        with self.assertRaisesRegex(LayoutError, "20261222_100000-brc-stim-aborted: ended with error.*have run again"):
+            self.run_sets()
 
     # review r2 of #692
     def test_a_record_that_lands_between_the_record_read_and_the_log_read_is_never_lost(self):
@@ -2376,16 +2378,22 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
         self.assertEqual((report["faults"], report["manual"]), (0, 0))
 
-    def test_a_stim_report_that_did_not_finish_cleanly_is_passed_over(self):
-        """N3: stim.passed's error keys each mark a report that did not finish cleanly."""
-        self.stim("20261222_090000", "complete")
-        self.stim("20261222_100000", "verdict", verdict_error="KeyError: G8")
-        self.stim("20261222_110000", "logs", logs_error="OSError: Server.log")
-        self.stim("20261222_120000", "shutdown", shutdown_error="WorldError: did not exit")
-        report = self.run_sets()
-        [j] = self.judged
-        self.assertEqual(j["stimuli"]["wipe"], ["wipe from complete"])
-        self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-complete")
+    def test_no_older_report_stands_in_for_one_that_did_not_finish_cleanly(self):
+        """N3: stim.passed's error keys each mark a report that did not finish cleanly. PM, 2026-12-24: the stimuli run
+        again then."""
+        for key, why in dict(verdict_error="KeyError: G8", logs_error="OSError: Server.log",
+                             shutdown_error="WorldError: did not exit").items():
+            with self.subTest(key=key):
+                self.setUp()
+                out = Path(self.run_sets()["out"])
+                self.stim("20261222_090000", "complete")
+                self.stim("20261222_100000", "unclean", **{key: why})
+                report = sets.rejudge(self.layout, self.table, out)
+                self.assertNotIn("wipe", self.judged[-1]["stimuli"])
+                self.assertRegex(report["stimuli_report"], f"^none found: .*-unclean: ended with {key}")
+                self.stim("20261222_110000", "since")
+                self.assertEqual(sets.rejudge(self.layout, self.table, out)["stimuli_report"],
+                                 "20261222_110000-brc-stim-since")
 
     def test_a_stim_report_whose_own_gates_failed_is_still_the_newest_of_its_build(self):
         """N3: a failed verdict is an observation. Reaching past it for an older report would loosen G8, G9 and G11."""
