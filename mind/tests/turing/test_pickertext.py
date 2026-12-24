@@ -88,15 +88,34 @@ def test_context_is_the_four_lines_before_in_the_same_conversation(db):
 
 
 def test_context_keeps_sessions_apart_and_leaves_out_what_the_corpus_does(store):
-    chat(store, T0 + 1, "guild", 101, "Old Session.", session=None)
-    chat(store, T0 + 2, "party", 1, "First!", session=None)
-    a = chat(store, T0 + 3, "guild", 101, "Raw, As Typed!!", session=None)
-    chat(store, T0 + 4, "guild", 101, "Recount - Damage Done for Thing")
-    chat(store, T0 + 5, "guild", 1, "same second")
-    b = chat(store, T0 + 5, "guild", 101, "asked about")
-    assert context_for(store.conn, f"c:{a}", human=1) == ["Old Session."]
-    assert context_for(store.conn, f"c:{b}", human=1) == ["Old Session.", "Raw, As Typed!!",
-                                                          "same second"]
+    old, now = store.start_session(T0), store.start_session(T0 + 2)
+    chat(store, T0 + 1, "guild", 101, "Old Session.", session=old)
+    a = chat(store, T0 + 3, "guild", 101, "Raw, As Typed!!", session=now)
+    chat(store, T0 + 3.5, "party", 1, "First!", session=now)
+    chat(store, T0 + 4, "guild", 101, "Recount - Damage Done for Thing", session=now)
+    chat(store, T0 + 5, "guild", 1, "same second", session=now)
+    b = chat(store, T0 + 5, "guild", 101, "asked about", session=now)
+    assert context_for(store.conn, f"c:{a}", human=1) == []
+    assert context_for(store.conn, f"c:{b}", human=1) == ["Raw, As Typed!!", "same second"]
+
+
+def test_context_leaves_out_spoken_lines(store):
+    chat(store, T0 + 1, "whisper", 1, "typed", to=101)
+    heard = chat(store, T0 + 2, "whisper", 1, "push to talk", to=101)
+    voiced = chat(store, T0 + 3, "whisper", 101, "read aloud", to=1)
+    c = chat(store, T0 + 4, "whisper", 101, "asked about", to=1)
+    discord(store, T0 + 1, "general", 101, "posted")
+    note = discord(store, T0 + 2, "general", 101, "voice note")
+    d = discord(store, T0 + 3, "general", 1, "asked about")
+    with store.transaction():
+        store.conn.execute("INSERT INTO voice_heard(line_id, raw, confidence, speech_ms, latency_ms) "
+                           "VALUES (?,'x',0.9,900,300)", (heard,))
+        store.conn.execute("INSERT INTO voice_line(speak_id, line_id, room, state, ts) "
+                           "VALUES ('r.1',?,'whisper','done',?)", (voiced, T0 + 3))
+        store.conn.execute("INSERT INTO discord_voice(message, origin, ms, bytes, transcript_ok) "
+                           "VALUES (?,'mind',900,900,1)", (note,))
+    assert context_for(store.conn, f"c:{c}", human=1) == ["typed"]
+    assert context_for(store.conn, f"d:{d}", human=1) == ["posted"]
 
 
 def test_context_of_a_discord_line(store):
