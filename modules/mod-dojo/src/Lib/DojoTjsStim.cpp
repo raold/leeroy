@@ -277,13 +277,34 @@ bool IntensityDue(std::optional<uint64_t> firstBlowMs, uint64_t nowMs)
     return firstBlowMs && Over(*firstBlowMs, nowMs, IntensityReadMs);
 }
 
-void IntensityWatch::Blow(bool /*landed*/, bool /*inFight*/, uint64_t /*nowMs*/) { }
+void IntensityWatch::Blow(bool landed, bool inFight, uint64_t nowMs)
+{
+    if (!landed || !inFight)
+        return;
+    ++blows;
+    if (!firstMs)
+        firstMs = nowMs;
+}
 
-void IntensityWatch::Sample(bool /*on*/, bool /*inFight*/) { }
+void IntensityWatch::Sample(bool on, bool inFight)
+{
+    seen = seen || on;
+    left = left || (firstMs && !inFight);
+}
 
-std::optional<uint32_t> IntensityWatch::SinceFirstMs(uint64_t /*nowMs*/) const { return 1; }
+std::optional<uint32_t> IntensityWatch::SinceFirstMs(uint64_t nowMs) const
+{
+    return firstMs ? std::optional<uint32_t>(Read(*firstMs, nowMs, nowMs)) : std::nullopt;
+}
 
-std::string_view IntensityWatch::StallFailure() const { return "unread"; }
+std::string_view IntensityWatch::StallFailure() const
+{
+    if (!blows)
+        return "no_blow_landed";
+    if (left)
+        return "strife_left";
+    return seen ? S7Failure(S7Part::A, true, true) : "";
+}
 
 std::string_view S7Failure(S7Part part, bool started, bool missing)
 {

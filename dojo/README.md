@@ -2045,7 +2045,11 @@ is shut, else it ends `party_outside_room`, with their guids in `outside_room`, 
 until the first Ultimate Power ends, waiting only while its reading can pass (one cast, no stack left; `ultimate_held`
 past 120 s), and writes a cast short of the 10th stack past every bar; its line also says whether Ultimate Power's aura
 was seen on Strife, without which it fails, and whether Intensity was on him one second after the first blow that
-landed, which is only printed. S7 (b) ends `fixture_died`, with no line, when the fixture dies during the watch. S6's
+landed, which is only printed. A stall of 10 s without a new stack writes the line too, a fail, when the fixture's
+blows landed on Strife in his fight and Intensity was never on him; `blows_landed` and `since_blow_ms`, from the first
+of them, show that he was exposed (PM 2026-12-24). Otherwise it ends `no_blow_landed`, `strife_left` or
+`stacks_stalled`, with no line. A verdict without a line names how its stimulus ended (`figments ended
+sha_door_open`). S7 (b) ends `fixture_died`, with no line, when the fixture dies during the watch. S6's
 party starts 30 yd of navmesh path from the portal, on the way from Dalaran's landing (`party_path_yards`,
 `party_straight_yards`; `no_party_spot` without a real path), and a portal that moves nobody writes its line with
 `arrived=0`, a fail. Every report has the fixture's `weapon_skill` and `weapon_skill_max`. S6 refuses to start unless

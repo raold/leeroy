@@ -175,12 +175,13 @@ std::string FormatLorewalkerWipeStim(LorewalkerWipe const& w)
 }
 
 std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts,
-                          bool ultimateAura, std::optional<bool> intensityOn, uint32_t /*blowsLanded*/,
-                          std::optional<uint32_t> /*sinceBlowMs*/)
+                          bool ultimateAura, std::optional<bool> intensityOn, uint32_t blowsLanded,
+                          std::optional<uint32_t> sinceBlowMs)
 {
     return "dojo_tjs_stim name=s7 s7_part=a stack10_ms=" + N(stack10Ms) + " ultimate_ms=" + N(ultimateMs) +
            " intensity_after=" + N(intensityAfter) + " ultimate_casts=" + N(ultimateCasts) +
-           " ultimate_aura=" + Bit(ultimateAura) + " intensity_on=" + (intensityOn ? Bit(*intensityOn) : "na");
+           " ultimate_aura=" + Bit(ultimateAura) + " intensity_on=" + (intensityOn ? Bit(*intensityOn) : "na") +
+           " blows_landed=" + N(blowsLanded) + " since_blow_ms=" + (sinceBlowMs ? N(*sinceBlowMs) : "na");
 }
 
 std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs)

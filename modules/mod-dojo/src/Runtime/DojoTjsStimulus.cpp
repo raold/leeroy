@@ -648,7 +648,7 @@ struct Trial
     uint32 sunsKilled = 0, foeDeaths = 0, scrollBacksBefore = 0, maxStack = 0, casts = 0, intensityAfter = 0;
     ObjectGuid strifeGuid;
     uint32 placements = 0;
-    std::optional<uint64> firstBlowMs;
+    S::IntensityWatch intensity;
     std::optional<bool> intensityOn;
     bool ultimateAura = false;
     // S5 and S7 (b)
@@ -790,7 +790,7 @@ struct Trial
         armedMs.reset(); stack10Ms.reset(); castMs.reset(); foesGoneMs.reset(); settledMs.reset();
         sunsKilled = foeDeaths = scrollBacksBefore = maxStack = casts = intensityAfter = 0;
         strifeGuid.Clear();
-        firstBlowMs.reset(); intensityOn.reset();
+        intensity = {}; intensityOn.reset();
         ultimateAura = false;
         firstBoundsMs.reset(); secondBoundsMs.reset(); killedMs.reset(); healMs.reset(); figmentDeadMs.reset();
         bounds = living = heals = 0;
@@ -2079,6 +2079,25 @@ struct Trial
         Phase("lore_armed");
     }
 
+    static bool InFight(Creature const* foe)
+    {
+        return foe->IsAlive() && foe->IsEngaged() && !foe->IsInEvadeMode();
+    }
+
+    // Whether Intensity has ever been on Strife, by its own aura or a stack, and whether he is still in his fight.
+    void WatchIntensity(Creature const* strife)
+    {
+        intensity.Sample(maxStack > 0 || strife->HasAura(IntensityProc) || strife->HasAura(IntensityStack),
+            InFight(strife));
+    }
+
+    void WriteS7a(uint32 stack10, uint32 ultimate, uint32 after)
+    {
+        Line(T::FormatS7aStim(stack10, ultimate, after, casts, ultimateAura, intensityOn, intensity.blows,
+            intensity.SinceFirstMs(elapsed)));
+        Phase("cleanup");
+    }
+
     // strife6 and S7 (a): the fixture's own melee on Strife, one swing a second (AttackerStateUpdate), so Intensity's
     // proc sees a player's blow. Strife is kept whole: no swing may end the trial. The stacks and Ultimate Power come
     // from the hooks, since the tenth stack becomes Ultimate Power within the proc that adds it.
@@ -2095,8 +2114,10 @@ struct Trial
             Melee(player, strife);
             return;
         }
-        // Whether Intensity itself is on him, so a stall names its cause (PM 2026-12-24).
-        if (!intensityOn && S::IntensityDue(firstBlowMs, elapsed))
+        // Whether Intensity itself is on him, so a stall names its cause (PM 2026-12-24). Before a blow of this update
+        // could pull him back into a fight he left.
+        WatchIntensity(strife);
+        if (!intensityOn && S::IntensityDue(intensity.firstMs, elapsed))
         {
             intensityOn = strife->HasAura(IntensityProc);
             facts["intensity_on"] = *intensityOn;
@@ -2135,8 +2156,7 @@ struct Trial
             player->SetFacingToObject(strife);
             uint32 const before = strife->GetHealth();
             player->AttackerStateUpdate(strife);
-            if (!firstBlowMs && strife->GetHealth() < before)
-                firstBlowMs = elapsed;
+            intensity.Blow(strife->GetHealth() < before, InFight(strife), elapsed);
             lastSwingMs = elapsed;
             facts["swings"] = facts.value("swings", 0u) + 1;
         }
@@ -2187,22 +2207,27 @@ struct Trial
             // stack read long and the cast past every bar.
             if (casts > 0)
             {
-                Line(T::FormatS7aStim(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter, casts,
-                    ultimateAura, intensityOn));
-                Phase("cleanup");
+                WriteS7a(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter);
                 return;
             }
+            // So is Intensity that never came to a foe hit in his fight; any other stall reads nothing.
             if (S::StacksStalled(lastRiseMs, elapsed))
-                Fail(S::S7Failure(S::S7Part::A, true, true));
+            {
+                WatchIntensity(strife);
+                if (std::string_view const why = intensity.StallFailure(); !why.empty())
+                {
+                    Fail(why);
+                    return;
+                }
+                WriteS7a(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter);
+            }
             return;
         }
         if (!castMs)
         {
             if (elapsed - *stack10Ms < S::UltimateWaitMs)
                 return;
-            Line(T::FormatS7aStim(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, std::nullopt, elapsed), now,
-                0, ultimateAura, intensityOn));
-            Phase("cleanup");
+            WriteS7a(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, std::nullopt, elapsed), now);
             return;
         }
         // The casts while the first one's aura holds, to its end (#706 review r1 M7); the swings go on over that time.
@@ -2214,9 +2239,7 @@ struct Trial
                 Fail("ultimate_held");
             return;
         }
-        Line(T::FormatS7aStim(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, castMs, elapsed), intensityAfter,
-            casts, ultimateAura, intensityOn));
-        Phase("cleanup");
+        WriteS7a(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, castMs, elapsed), intensityAfter);
     }
 
     // The registered cases' wipe: Lorewalker's check runs each second once he meditates; then the fixture is killed.

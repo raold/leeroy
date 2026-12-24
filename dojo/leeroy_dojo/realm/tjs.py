@@ -162,7 +162,8 @@ LOREWALKER = {"case": CASES, "variant": ("suns", "trial"), "scroll_back_ms": "co
               "foes_gone_ms": "count", "suns_next": "count", "done_at_death": "count", "next_done": "flag"}
 DECAY = {"scroll_dead_s": "count", "scroll_looted": "flag", "story_again": "flag"}
 S7_PARTS = {"a": {"stack10_ms": "count", "ultimate_ms": "count", "intensity_after": "count", "ultimate_casts": "count",
-                  "ultimate_aura": "flag", "intensity_on": "flag|na"},
+                  "ultimate_aura": "flag", "intensity_on": "flag|na", "blows_landed": "count",
+                  "since_blow_ms": "count|na"},
             "b": {"release_heals": "count", "figment_dead_ms": "count"}}
 STIM = {"wipe": {"phase3": "flag", "summons_left": "count", "liu_back_ms": "count", "phase2_again": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "ids", "casters": "ids"},
@@ -187,6 +188,15 @@ def stim_schema(name: str, fields: dict) -> dict:
     return schema
 
 
+ENDED = "ended"  # beside the lines in stimulus_gates: how each stimulus without a line ended, by its name (and part)
+
+
+def _ended(stimuli: dict, name: str) -> str:
+    """How the stimulus ended without a line, or each of its cases or parts, for a verdict with nothing to read."""
+    return "".join(f"; {key} ended {why}" for key, why in stimuli.get(ENDED, {}).items()
+                   if key == name or key.startswith(f"{name}-"))
+
+
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
     """Every line given for one stimulus, typed; a line of another stimulus, or a quick kill whose auras and casters do
     not pair up, is malformed."""
@@ -201,7 +211,7 @@ def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
             out.append(row)
     except Malformed as e:
         return None, str(e)
-    return (out, "") if out else (None, f"no {name} stimulus")
+    return (out, "") if out else (None, f"no {name} stimulus{_ended(stimuli, name)}")
 
 
 def _each(rows: list[dict] | None, why: str, ok, label: str):
@@ -216,8 +226,9 @@ INTENSITY_ON = {1: "on", 0: "off", None: "not read"}
 
 def _s7(stimuli: dict) -> Gate:
     """(a) Ultimate Power within 3 s of the 10th Intensity stack, the stacks gone at the cast, one cast while its aura
-    holds, and that aura seen on him (A23); whether Intensity itself was on him a second after the first blow is only
-    printed. (b) Release Doubt heals the Sha exactly once, its figment dead within 2 s of the heal."""
+    holds, and that aura seen on him (A23); whether Intensity itself was on him a second after the first blow, and the
+    blows that landed, are only printed. A foe hit in his fight without Intensity ever on him has a line too, with no
+    cast (PM 2026-12-24). (b) Release Doubt heals the Sha exactly once, its figment dead within 2 s of the heal."""
     rows, why = _stim(stimuli, "s7")
     checks = {"a": (lambda r: r["ultimate_ms"] <= ULTIMATE_MS and r["intensity_after"] == 0
                     and r["ultimate_casts"] == 1 and r["ultimate_aura"] == 1,
@@ -227,9 +238,11 @@ def _s7(stimuli: dict) -> Gate:
     parts = []
     for part, (ok, label) in checks.items():
         mine = None if rows is None else [r for r in rows if r["s7_part"] == part] or None
-        verdict, detail = _each(mine, why if rows is None else f"no S7 ({part})", ok, label)
+        verdict, detail = _each(mine, why if rows is None else f"no S7 ({part}){_ended(stimuli, f's7-{part}')}", ok,
+                                label)
         if mine and part == "a":
-            detail += "".join(f"; Intensity {INTENSITY_ON[r['intensity_on']]} 1 s after the first blow" for r in mine)
+            detail += "".join(f"; Intensity {INTENSITY_ON[r['intensity_on']]} 1 s after the first blow, "
+                              f"{r['blows_landed']} blows landed in {r['since_blow_ms'] or 0} ms" for r in mine)
         parts.append((verdict, detail))
     return g.gate("G7-S7", parts, fail_first=True)
 
@@ -330,7 +343,9 @@ def _figments(stimuli: dict, name: str, ok, label: str, needs=None) -> Gate:
 
 
 def stimulus_gates(stimuli: dict[str, list[str]], ended: dict[str, str] | None = None) -> list[Gate]:
-    """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone."""
+    """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone; `ended` only names, in a
+    verdict without a line, how that stimulus ended."""
+    stimuli = {**stimuli, ENDED: ended or {}}
     return [
         _s7(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),
         _restart(stimuli, "C1-S2", lambda r: r["twin_open"] == 1 and r["exits_open"] == 1,
