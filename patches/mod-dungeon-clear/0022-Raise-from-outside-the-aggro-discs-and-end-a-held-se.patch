@@ -1,6 +1,6 @@
-From ce9a9f766a2f6e54f86f9e6115be204982d8efda Mon Sep 17 00:00:00 2001
+From ae4b78c09c9473eb68271fc6d6362e6f33db0088 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 01:08:06 -0500
+Date: Thu, 24 Dec 2026 01:43:42 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
  safely
 
@@ -33,9 +33,9 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
   recovery episode and says so ("rez party: no cast, fell back after
   Ns"). A cast from where it stands goes before the 30s guard while
   its casts start or it drinks there for the mana; three refused there
-  in a row for anything else leave it to the guards. Under the 30s
-  guard alone a disc coming or going, or a new body, earns one fresh
-  plan.
+  in a row for anything but mana or a wait (twenty waits in a row count
+  as one) leave it to the guards. Under the 30s guard alone a disc
+  coming or going, or a new body, earns one fresh plan.
 - "reach party member to resurrect" is overridden: it stands down for
   the elected rezzer and plans, never falling back, for the run's
   other rezzers; one standing in a disc asks its plan before stock's
@@ -83,16 +83,16 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  .../DungeonClear/Util/DcAggroDiscs.cpp        |  313 ++-
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  123 +-
  .../Dungeon/DungeonClear/Util/DcRezDecision.h |    7 +-
- src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1027 ++++++++
+ src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1037 ++++++++
  .../DungeonClear/Util/DcRezRecovery.cpp       |   69 +-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |   12 +
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |    2 +
- .../DungeonClear/Util/DungeonClearTuning.h    |   49 +
+ .../DungeonClear/Util/DungeonClearTuning.h    |   51 +
  src/DungeonClearModule.cpp                    |   21 +
- t/TestAggroDisc.cpp                           |  410 +++-
+ t/TestAggroDisc.cpp                           |  410 ++-
  t/TestPostCombatRez.cpp                       |   29 +
- t/TestRezPlan.cpp                             | 2091 +++++++++++++++++
- 25 files changed, 4728 insertions(+), 88 deletions(-)
+ t/TestRezPlan.cpp                             | 2191 +++++++++++++++++
+ 25 files changed, 4840 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -1600,10 +1600,10 @@ index e6c481f..9541251 100644
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
-index 0000000..b0d86f7
+index 0000000..345f87a
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-@@ -0,0 +1,1027 @@
+@@ -0,0 +1,1037 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1991,6 +1991,21 @@ index 0000000..b0d86f7
 +        return true;
 +    }
 +
++    // The reach's own walk (#746 r2, M-r2-2, M-r2-3): where the last walk its call launched ends. A call launched one
++    // only when the bot moves after it on a spline that was not there before it (stock's wait guard turns a move down
++    // under a follow walk, which then still runs). The id alone does not name it: a point move relaunches its spline,
++    // with a new id, on a speed change or a stall (PointMovementGenerator), so the walk is told by where it ends.
++    struct WalkMark
++    {
++        bool set = false;
++        Point to;
++    };
++
++    // Red stub (#746 r3, M-r3-2): a stop does not forget the mark yet.
++    inline void ForgetIfStopped(WalkMark&, bool)
++    {
++    }
++
 +    // One role's plan for one body (the rung's and the reach's are separate: #736 r3, route 2). Rebuilt when the
 +    // body or the plan key changes: the rung's recovery episode, the reach's recovery clock, so a plan and the spots it
 +    // refused end with their episode and their run (#746 r1, M-2). The budget is not.
@@ -2025,6 +2040,7 @@ index 0000000..b0d86f7
 +        bool walked = false;
 +        Point walkedTo;
 +        bool walking = false;
++        WalkMark walkMark;  // red stub: kept across the plan's reset, as round 4's DcRunState field was
 +    };
 +
 +    // Whether this plan has issued a walk to `to` (a leg launched toward it, within the arrival radius): only then is a
@@ -2065,6 +2081,7 @@ index 0000000..b0d86f7
 +        std::uint32_t castRefusals = 0;
 +        Point castRefusedAt;
 +        std::uint64_t castRefusedBody = 0;
++        std::uint32_t castWaits = 0;  // red stub: never counted
 +    };
 +
 +    // How the rung's cast from where it stands went (#746 r2, M-r2-1).
@@ -2191,7 +2208,9 @@ index 0000000..b0d86f7
 +    {
 +        if (bp.bodyId != in.bodyId || bp.planKey != in.planKey)
 +        {
++            WalkMark const kept = bp.walkMark;  // red stub
 +            bp = BodyPlan{};
++            bp.walkMark = kept;
 +            bp.bodyId = in.bodyId;
 +            bp.planKey = in.planKey;
 +        }
@@ -2554,16 +2573,7 @@ index 0000000..b0d86f7
 +        return false;
 +    }
 +
-+    // The reach's own walk (#746 r2, M-r2-2, M-r2-3): where the last walk its call launched ends. A call launched one
-+    // only when the bot moves after it on a spline that was not there before it (stock's wait guard turns a move down
-+    // under a follow walk, which then still runs). The id alone does not name it: a point move relaunches its spline,
-+    // with a new id, on a speed change or a stall (PointMovementGenerator), so the walk is told by where it ends.
-+    struct WalkMark
-+    {
-+        bool set = false;
-+        Point to;
-+    };
-+
++    // Notes the walk a call launched (WalkMark, above).
 +    inline void NoteLaunch(WalkMark& w, std::uint32_t idBefore, std::uint32_t idAfter, bool moving, Point end)
 +    {
 +        if (moving && idAfter != idBefore)
@@ -2792,7 +2802,7 @@ index 4c0d248..4a7527d 100644
      UpHarpoonLog,        // the Utgarde Pinnacle harpoon driver's telemetry line
      UpHarpoonMissingLog, // "in the pocket, and launcher 192175 is not there"
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-index 5d61fb5..854c12f 100644
+index 5d61fb5..2c8aa19 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 @@ -8,4 +8,5 @@
@@ -2801,7 +2811,7 @@ index 5d61fb5..854c12f 100644
 +#include <cstddef>
  #include <cstdint>
  
-@@ -300,4 +301,52 @@ constexpr float DC_AGGRO_DISC_EVADER_EXTRA_YD = 100.0f;
+@@ -300,4 +301,54 @@ constexpr float DC_AGGRO_DISC_EVADER_EXTRA_YD = 100.0f;
  // How long one reading of a corpse serves the self-res hold (DcAggroDisc::SelfResCache).
  constexpr uint32 DC_SELF_RES_READ_KEEP_MS = 1000;
 +// A spawn the map brings back within this many seconds makes a disc at its spawn point (DcAggroDisc::RespawnDiscs).
@@ -2838,6 +2848,8 @@ index 5d61fb5..854c12f 100644
 +// A cast from where it stands refused this many times in a row, for anything but mana or time, ends that spot's
 +// CastHere shortcut, and the rung's guards decide (#746 r2, M-r2-1).
 +constexpr uint32 DC_REZ_CAST_REFUSALS = 3;
++// Red stub (#746 r3, M-r3-1): the waits in a row there that count as one of those refusals.
++constexpr uint32 DC_REZ_CAST_WAITS_PER_REFUSAL = DC_REZ_NO_CAST_FALLBACK_CALLS;
 +// A point move ending within this of where the reach's last launched walk ended (flat) is the reach's own walk,
 +// whatever its spline id (#746 r2, M-r2-3).
 +constexpr float DC_REZ_OWN_WALK_YD = 0.5f;
@@ -3382,10 +3394,10 @@ index a8e6ed9..b3107d0 100644
  {
 diff --git a/t/TestRezPlan.cpp b/t/TestRezPlan.cpp
 new file mode 100644
-index 0000000..55be158
+index 0000000..c595e14
 --- /dev/null
 +++ b/t/TestRezPlan.cpp
-@@ -0,0 +1,2091 @@
+@@ -0,0 +1,2191 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -3996,7 +4008,7 @@ index 0000000..55be158
 +    std::string const guard = ModuleCode("src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp");
 +    std::string const useful = Body(guard, "bool DungeonClearReachRezAction::isUseful(");
 +    ASSERT_FALSE(useful.empty());
-+    EXPECT_NE(useful.find("if (!stockUseful && !ownWalk && !DcAggroDiscs::CasterInDisc(bot))"), std::string::npos);
++    EXPECT_NE(useful.find("if (!stockUseful && !walking && !DcAggroDiscs::CasterInDisc(bot))"), std::string::npos);
 +    EXPECT_NE(useful.find("botAI->HasStrategy(\"stay\", botAI->GetState())"), std::string::npos);
 +    EXPECT_NE(useful.find("bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)"), std::string::npos);
 +    EXPECT_NE(useful.find("DcRezPlan::ReachUseful(guard, stockUseful, stayOrChannelling, approach.kind)"),
@@ -4019,6 +4031,53 @@ index 0000000..55be158
 +    EXPECT_FALSE(DcRezPlan::OwnWalk(w, true, true, true, {10, 0, 0}));           // its spline has ended
 +    EXPECT_FALSE(DcRezPlan::OwnWalk(w, false, false, true, {10, 0, 0}));         // standing
 +    EXPECT_FALSE(DcRezPlan::OwnWalk(DcRezPlan::WalkMark{}, true, false, true, {10, 0, 0}));  // none launched
++}
++
++TEST(DcRezPlanTest, AWalkMarkIsForgottenOnceTheBotIsSeenStopped)
++{
++    // #746 r3, M-r3-2: the walk has ended; a later point move another action makes to the same spot is not the reach's.
++    DcRezPlan::WalkMark w;
++    DcRezPlan::NoteLaunch(w, 5, 6, true, {10, 0, 0});
++    DcRezPlan::ForgetIfStopped(w, true);
++    EXPECT_TRUE(w.set);
++    DcRezPlan::ForgetIfStopped(w, false);
++    EXPECT_FALSE(w.set);
++    EXPECT_FALSE(DcRezPlan::OwnWalk(w, true, false, true, {10, 0, 0}));
++}
++
++TEST(DcRezPlanTest, AFollowersWalkMarkDoesNotSurviveIntoTheNextEpisode)
++{
++    // A follower's run state is never reset: the reach's mark lives in its body plan, which a new body or episode
++    // starts afresh (#746 r3, M-r3-2).
++    std::vector<Disc> const discs{DiscAt(0, 0, 22)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    DcRezPlan::World const world = fw.Make();
++    Rezzer r;
++    PlanInputs in = Planning(fw.rezzer, {0, 0, 0}, 1000, false);
++    in.planKey = 7;
++    ASSERT_EQ(r.Reach(in, discs, world).kind, Approach::WalkToSpot);
++    DcRezPlan::NoteLaunch(r.reach.walkMark, 1, 2, true, {-25, 0, 0});
++    r.Reach(in, discs, world);
++    EXPECT_TRUE(r.reach.walkMark.set);  // the same body and episode keep it
++    in.nowMs = 5000;
++    in.planKey = 9;
++    r.Reach(in, discs, world);
++    EXPECT_FALSE(r.reach.walkMark.set);
++}
++
++TEST(DcRezPlanTest, TheReachReadsItsOwnWalkAgainAfterItsPlanStartsAfresh)
++{
++    std::string const guard = ModuleCode("src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp");
++    std::string const useful = Body(guard, "bool DungeonClearReachRezAction::isUseful(");
++    ASSERT_FALSE(useful.empty());
++    std::size_t const plan = useful.find("DcAggroDiscs::PlanRezApproach(");
++    std::size_t const own = useful.find("bool const ownWalk = ReachWalkUnderWay(bot, botAI);");
++    ASSERT_NE(plan, std::string::npos);
++    ASSERT_NE(own, std::string::npos);
++    EXPECT_LT(plan, own);  // a plan for a new body or episode drops the old mark first
++    EXPECT_EQ(guard.find("reachWalk"), std::string::npos);
++    EXPECT_NE(guard.find("DcRun::Of(botAI).reachPlan.walkMark"), std::string::npos);
 +}
 +
 +TEST(DcRezPlanTest, AReachMoveTheWaitGuardRefusesUnderAFollowWalkNotesNothing)
@@ -4121,7 +4180,8 @@ index 0000000..55be158
 +    // Its walk is a point move ending where the walk it launched ended, whatever its spline id (M-r2-3).
 +    std::string const under = Body(guard, "bool ReachWalkUnderWay(Player* bot, PlayerbotAI* botAI)");
 +    EXPECT_NE(under.find("mm->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE"), std::string::npos);
-+    EXPECT_NE(under.find("DcRezPlan::OwnWalk(DcRun::Of(botAI).reachWalk, bot->isMoving(),"), std::string::npos);
++    EXPECT_NE(under.find("DcRezPlan::ForgetIfStopped(mark, bot->isMoving());"), std::string::npos);
++    EXPECT_NE(under.find("DcRezPlan::OwnWalk(mark, bot->isMoving(),"), std::string::npos);
 +    EXPECT_EQ(guard.find("GetId() == "), std::string::npos);
 +}
 +
@@ -4863,15 +4923,67 @@ index 0000000..55be158
 +    EXPECT_TRUE(p.halfway);
 +}
 +
-+TEST(DcRezPlanTest, ACastWaitingOnTheGlobalCooldownIsACallWithoutACastButNeverOneOfTheThree)
++TEST(DcRezPlanTest, ACastWaitingOnTheGlobalCooldownIsACallWithoutACastAndTwentyInARowAreOneRefusal)
 +{
-+    // A healer's top-up puts the rezzer on the global cooldown for a tick or more: time cures that, not a walk.
++    // A healer's top-up puts the rezzer on the global cooldown for a tick or more: time cures that, not a walk. A wait
++    // that never ends is a refusal all the same (#746 r3, M-r3-1).
 +    CastSpot c;
-+    for (std::uint32_t t = 1000; t <= 20000; t += 500)
++    std::uint32_t t = 1000;
++    for (std::uint32_t i = 1; i < DC_REZ_CAST_WAITS_PER_REFUSAL; ++i, t += 500)
 +        ASSERT_EQ(c.Call(t, DcRezPlan::CastResult::Waiting).kind, Approach::CastHere) << t;
 +    EXPECT_EQ(c.r.episode.castRefusals, 0u);
 +    EXPECT_EQ(c.r.episode.sinceMs, 1000u);  // guard (a) was not restarted
-+    EXPECT_EQ(c.r.episode.calls, 39u);
++    EXPECT_EQ(c.r.episode.calls, DC_REZ_CAST_WAITS_PER_REFUSAL - 1);
++    ASSERT_EQ(c.Call(t, DcRezPlan::CastResult::Waiting).kind, Approach::CastHere);
++    EXPECT_EQ(c.r.episode.castRefusals, 1u);
++    EXPECT_EQ(c.r.episode.castWaits, 0u);
++}
++
++TEST(DcRezPlanTest, APerpetualWaitFallsBackThirtySecondsAfterTheLastRestart)
++{
++    // A channel or a cast that never ends: the CastHere branch returned before guard (a), so only the half-gone clock
++    // ended it (#746 r3, M-r3-1). Its waits now reach the refusal streak, and (a) then falls back and says so.
++    CastSpot c;
++    std::uint32_t fellAt = 0;
++    int logged = 0;
++    bool halfway = true;
++    for (std::uint32_t t = 1000; t <= 91000; t += 500)
++    {
++        Plan const p = c.Call(t, DcRezPlan::CastResult::Waiting);
++        logged += p.fellBackNow ? 1 : 0;
++        if (p.fellBack && !fellAt)
++        {
++            fellAt = t;
++            halfway = p.halfway;
++        }
++    }
++    EXPECT_EQ(fellAt, 31000u);  // the episode's first call at 1000 was its last restart
++    EXPECT_EQ(logged, 1);
++    EXPECT_FALSE(halfway);
++}
++
++TEST(DcRezPlanTest, AnInterleavedWaitKeepsTheRefusalStreak)
++{
++    CastSpot c;
++    c.Call(1000, DcRezPlan::CastResult::Refused);
++    c.Call(1500, DcRezPlan::CastResult::Waiting);
++    c.Call(2000, DcRezPlan::CastResult::Refused);
++    c.Call(2500, DcRezPlan::CastResult::Waiting);
++    ASSERT_EQ(c.Call(3000, DcRezPlan::CastResult::Refused).kind, Approach::CastHere);
++    EXPECT_NE(c.Call(3500, DcRezPlan::CastResult::Refused).kind, Approach::CastHere);
++}
++
++TEST(DcRezPlanTest, ALineOfSightRefusalUnderAnAutorepeatShotReadsAsRefused)
++{
++    // A wand's Shoot holds the autorepeat slot, which IsNonMeleeSpellCast counts unless told to skip it: a refusal for
++    // the spell's own sight then read as a wait (#746 r3, M-r3-1). With the slot skipped and no global cooldown, a
++    // refused cast is a refusal.
++    std::string const rung = ModuleCode("src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp");
++    std::string const result = Body(rung, "DcRezPlan::CastResult RezCastResult(");
++    ASSERT_FALSE(result.empty());
++    EXPECT_NE(result.find("bot->IsNonMeleeSpellCast(false, false, /*skipAutorepeat*/ true)"), std::string::npos);
++    EXPECT_EQ(result.find("IsNonMeleeSpellCast(false)"), std::string::npos);
++    EXPECT_EQ(DcRezPlan::CastResultOf(false, false, false), DcRezPlan::CastResult::Refused);
 +}
 +
 +TEST(DcRezPlanTest, TheRungNotesHowItsCastFromWhereItStandsWent)
