@@ -63,8 +63,7 @@ enum HoptallusSpells : uint32
     SPELL_HOPPER_LOOK = 114284,
     SPELL_FUSE_BLINK = 114287,
     SPELL_LIT_FUSE = 114290,
-    SPELL_EXPLOSIVE_BREW = 114291,
-    SPELL_BOPPER_LOOK = 114530
+    SPELL_EXPLOSIVE_BREW = 114291
 };
 
 enum HoptallusEvents : uint32
@@ -307,15 +306,10 @@ struct npc_sb_hopling : public ScreechAddAI
     using ScreechAddAI::ScreechAddAI;
 };
 
+// Without pandaria's mallet on its back (114530): no 3.3.5 look fits.
 struct npc_hammer_bopper : public ScreechAddAI
 {
     using ScreechAddAI::ScreechAddAI;
-
-    void InitializeAI() override
-    {
-        ScreechAddAI::InitializeAI();
-        me->AddAura(SPELL_BOPPER_LOOK, me);
-    }
 };
 
 struct npc_explosive_hopper : public ScreechAddAI
