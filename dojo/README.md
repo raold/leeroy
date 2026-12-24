@@ -1339,7 +1339,8 @@ raw value.
 Registered 2026-12-24, before any set of round 3's build; no bar's number moved. Rules D and E are the owner's
 decisions of that day, for every dungeon's judge. Rule E: a per-run bar on a fight that a run may not reach reads the
 runs that reached it, needs at least nine of set A's ten and is `no data` with fewer; a breach fails it at any count,
-and a run whose lines are lost is unread, never one that didn't get there. Rule D: G10 judges the members alive at
+and a run whose lines are lost is unread, never one that didn't get there. So is one whose record (here) or done mask
+(the other judges) can't be read to tell the two apart, unless it crashed. Rule D: G10 judges the members alive at
 every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
