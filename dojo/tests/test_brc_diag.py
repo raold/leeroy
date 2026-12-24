@@ -493,6 +493,46 @@ class ReadTest(unittest.TestCase):
         self.assertTrue(read("karsh", rec=record(result="aborted", bossesKilled=1), manual=True).real)
 
 
+class VoidsTest(unittest.TestCase):
+    """guard-void.json, as the machine's guard writes it."""
+    TRY = dict(plan="tp-2", set="karsh", seed=2, state="launched")
+
+    def read(self, data):
+        with tempfile.TemporaryDirectory() as out:
+            if data is not None:
+                (Path(out) / "guard-void.json").write_text(data if isinstance(data, str) else json.dumps(data),
+                                                           encoding="utf-8")
+            try:
+                return brc_diag.voids(Path(out))
+            except ValueError as error:
+                return str(error)
+
+    def test_each_try_is_named_by_its_plan_with_the_hold_s_reason(self):
+        self.assertEqual(self.read(None), {})
+        self.assertEqual(self.read(dict(rule="r", void=[], unreadable=[])), {})
+        other = dict(plan="tp-3", set=None, seed=2, state="plan started, not in state.json")
+        found = self.read(dict(rule="r", unreadable=[], void=[
+            dict(hold=1.5, instance="x", reason="game", at="t", tries=[self.TRY]),
+            dict(hold=2.5, instance="x", tries=[self.TRY, other])]))
+        self.assertEqual(found, {"tp-2": dict(set="karsh", seed=2, state="launched", void="game"),
+                                 "tp-3": dict(set=None, seed=2, state=other["state"], void="no reason given")})
+
+    def test_a_file_that_leaves_a_try_open_is_an_error_by_name(self):
+        def tries(*found):
+            return dict(void=[dict(reason="game", tries=list(found))])
+        for name, data in (("no JSON", "{"), ("empty", ""), ("a list", []), ("no holds", {}),
+                           ("no tries", dict(void=[{}])),
+                           ("a hold that is none", dict(void=[3])), ("holds that are none", dict(void=3)),
+                           ("the guard's own word", dict(tries(self.TRY), unreadable=["x"])),
+                           ("no plan", tries(dict(self.TRY, plan=None, state="unknown: x"))),
+                           ("an empty plan", tries(dict(self.TRY, plan=""))),
+                           ("no seed at all", tries({k: v for k, v in self.TRY.items() if k != "seed"})),
+                           ("a seed as text", tries(dict(self.TRY, seed="2"))),
+                           ("a set as a number", tries(dict(self.TRY, set=2))), ("a try that is none", tries(3))):
+            with self.subTest(name=name):
+                self.assertIn("guard-void.json can't be used (", str(self.read(data)))
+
+
 class NearTest(unittest.TestCase):
     """Karsh's third reading: every living member within 100 yd of him at some moment in the first 30 s."""
 
@@ -834,7 +874,7 @@ class SessionTest(unittest.TestCase):
         self.assertIn("out", report)
         return report
 
-    def pause(self, *plans, reason="commit high", broken=None):
+    def pause(self, *plans, reason="game", broken=None):
         """The machine's guard: as each plan is first polled it notes the open try, then pauses the world. It finds the
         try in state.json, by the keys the sets' state has."""
         left = list(plans)
@@ -849,8 +889,9 @@ class SessionTest(unittest.TestCase):
                     run.get("pending") or run is state["inflight"])]
                 found = [dict({k: run.get(k) for k in ("plan", "set", "seed")}, state="open") for run in runs]
                 path = out / "guard-void.json"
-                held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else dict(rule="r", void=[])
-                held["void"].append(dict(instance=1, what="suspend", reason=reason, at="12:00:05", tries=found))
+                held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else (
+                    dict(rule="r", void=[], unreadable=[]))
+                held["void"].append(dict(hold=1.0, instance="x", reason=reason, at="12:00:05", tries=found))
                 path.write_text(broken or json.dumps(held), encoding="utf-8")
             self.realm.tick()
         self.clock.on_sleep = poll
@@ -1083,15 +1124,16 @@ class SessionTest(unittest.TestCase):
         self.assertEqual([(t["seed"], t["verdict"]) for t in self.boss(report, "karsh")["tries"]],
                          [(1, "kill"), (2, "kill"), (3, "kill"), (4, "lost pull"), (5, "kill")])
         self.assertEqual((report["voids"], report["faults_first"]),
-                         ([dict(set="karsh", seed=2, why="commit high at 12:00:05", plan="tp-2")], []))
-        self.assertIn("karsh seed 2 (plan tp-2, commit high at 12:00:05)", brc_diag.text(report))
+                         ([dict(plan="tp-2", set="karsh", seed=2, void="game")], []))
+        self.assertIn("karsh seed 2 (plan tp-2, game)", brc_diag.text(report))
 
     def test_a_note_that_comes_after_the_session_voids_its_try_too(self):
         report = self.diag(only=("karsh",))
         self.write(report, "guard-void.json", dict(void=[dict(reason="x", tries=[
-            dict(plan="tp-3", set="karsh", seed=3, state="open")])]))
+            dict(plan="tp-3", set=None, seed=3, state="plan started, not in state.json")])]))
         self.assertEqual(self.boss(brc_diag.reread(report["out"]), "karsh")["kills"], 4)
-        self.assertEqual(self.boss(self.diag(resume=Path(report["out"]), only=("karsh",)), "karsh")["kills"], 5)
+        again = self.boss(self.diag(resume=Path(report["out"]), only=("karsh",)), "karsh")
+        self.assertEqual((again["kills"], [t["seed"] for t in again["tries"]]), (5, [1, 2, 3, 4, 5]))
         self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5, 3])
 
     def test_the_follower_s_run_runs_again_when_the_guard_paused_it(self):
@@ -1125,6 +1167,19 @@ class SessionTest(unittest.TestCase):
         self.assertNotIn("error", report)
         self.assertEqual(([s for _, s in self.ran()], report["never_launched"]), ([1, 1, 1, 2, 3, 4, 5], 1))
         self.assertEqual(self.boss(report, "karsh")["kills"], 5)
+
+    def test_a_note_about_no_try_of_the_run_leaves_everything_open(self):
+        """But a plan the guard read in the world's log alone may never have come into state.json."""
+        report = self.diag(only=("karsh",))
+        for fields, state, kills in ((dict(plan="tp-9"), "launched", 0), (dict(seed=4), "launched", 0),
+                                     (dict(set="corla"), "launched", 0), ({}, "launched", 4),
+                                     (dict(plan="tp-9"), "plan started, not in state.json", 5)):
+            with self.subTest(fields=fields, state=state):
+                tried = dict(plan="tp-3", set="karsh", seed=3, state=state) | fields
+                self.write(report, "guard-void.json", dict(void=[dict(reason="x", tries=[tried])]))
+                again = brc_diag.reread(report["out"])
+                self.assertEqual((self.boss(again, "karsh")["kills"], len(again["voids"])), (kills, int(kills > 0)))
+                self.assertEqual("is no try of this run" in " ".join(again["open"]), not kills)
 
     def test_a_guard_s_file_that_cannot_be_used_decides_nothing_and_stops_the_session(self):
         """Nobody knows then which tries were paused: none is a kill, a loss or a fault 1, and no plan starts."""
@@ -1196,6 +1251,16 @@ class SessionTest(unittest.TestCase):
                     self.diag(resume=Path(report["out"]))
                 self.assertEqual(self.starts, starts)
 
+    def test_marks_that_can_never_make_it_a_no_are_said_to(self):
+        """Ten losses to look at: a person can only find that the sets wait, or that nobody knows."""
+        for plays, never in (({("brc-karsh", s): "reset" for s in range(1, 11)}, True),
+                             ({("brc-karsh", s): "reset" for s in (1, 2, 3)}, False)):
+            with self.subTest(never=never):
+                self.realm.plays = plays
+                report = self.diag(only=("karsh",))
+                self.assertEqual(self.boss(report, "karsh")["sets_wait"], "undecided")
+                self.assertEqual("no ruling makes it a no" in " ".join(report["open"]), never)
+
     def test_a_ruling_on_a_try_the_guard_paused_is_refused(self):
         self.realm.plays = {("brc-karsh", 1): "reset"}
         report = self.diag(only=("karsh",))
@@ -1221,6 +1286,7 @@ class SessionTest(unittest.TestCase):
                 report = self.diag(only=change.get("only"))
                 self.assertEqual(report["sets_wait"], "undecided")
                 self.assertIn(said, " ".join(report["open"]))
+                self.assertEqual("The follower check did not pass (opened)" in report["faults_first"], bool(self.shut))
                 self.assertIn(f"  open: {report['open'][0]}\n", brc_diag.text(report))
 
     # One part alone, and a session that goes on
@@ -1288,6 +1354,15 @@ class SessionTest(unittest.TestCase):
         out = self.killed(lambda: self.realm.plans.get("tp-2", {}).get("polls") == 1, only=("karsh",))
         with self.assertRaisesRegex(LayoutError, "not settled.*world-stop.*--resume"):
             brc_diag.reread(out)
+        path = Path(self.diag(only=("karsh",))["out"]) / "state.json"
+        settled = json.loads(path.read_text(encoding="utf-8"))
+        for name, change in (("a plan not launched", dict(inflight=settled["runs"][0])),
+                             ("a run without its result", dict(runs=[dict(settled["runs"][0], pending=True)])),
+                             ("a session whose logs are not kept", dict(sessions=[
+                                 {k: v for k, v in settled["sessions"][0].items() if k != "native_logs"}]))):
+            with self.subTest(name=name), self.assertRaisesRegex(LayoutError, "not settled"):
+                path.write_text(json.dumps(settled | change), encoding="utf-8")
+                brc_diag.reread(path.parent)
 
     def test_the_report_alone_reads_another_build_s_diagnosis_and_nothing_else(self):
         report = self.diag(only=("karsh",))
