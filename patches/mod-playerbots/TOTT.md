@@ -1,4 +1,4 @@
-# Throne of the Tides (patch 0094)
+# Throne of the Tides (patches 0094 and 0103)
 
 Throne of the Tides is the second Cataclysm 5-man ported to this server, as map 643.
 mod-leeroy scripts its four encounters (`modules/mod-leeroy/src/Dungeons/ThroneOfTheTides/`);
@@ -11,8 +11,8 @@ the elevator, the interrupter) live in `src/Ai/Dungeon/TOTT/TOTTRules.h` and are
 `tests/TottRules.cpp`. The other tests compile real code from the patched module against fakes:
 `TottPositionMultiplier.cpp` the position multiplier, `TottTargetMultipliers.cpp` the
 forced-target and Absorb Magic multipliers and the school a hit takes, `TottElevator.cpp`
-`TottElevatorFor`, and `TottStopsMagic.cpp` `TottStopsMagic`. The `patches` workflow builds and
-runs them all.
+`TottElevatorFor`, `TottStopsMagic.cpp` `TottStopsMagic`, and `InvalidTargetForced.cpp` and
+`TottForcedMember.cpp` patch 0103. The `patches` workflow builds and runs them all.
 
 ## Hazards (R1, R3, R5, R7, R12)
 
@@ -61,6 +61,19 @@ A target a rule gives (R2, R8-R11) must be alive, selectable, hostile and in lin
 while one exists `dps assist`, `tank assist` and `dps aoe` are held so they do not pull the bot
 back to the usual choice every tick. Healers get no target from R2 or R9-R11. The tank gets
 none from R2 or R9 (it holds those adds by threat), and gets R8's, R10's and R11's.
+
+Patch 0103 makes R8's target stick. "Invalid target" refuses a charmed teammate, so a bot put on
+the enslaved member was taken off again on the next tick, all through the enslave. The strategy now
+names that member (`Strategy::GetForcedTarget`, read by the value `encounter forced target`), and
+"invalid target" accepts that exact unit as the bot's current target while it is on the bot's map,
+visible and open to attack by the core's own check. Three clauses would refuse the member (a charmed
+player of the bot's own faction, a player without a PvP flag, a zone where playerbots may not fight
+players), and two more a polymorphed or feared one: hits are what frees them, and R8 would name them
+again on the next tick. Nothing is kept between reads, so once the charm ends the old rule applies
+at once. The other rules' targets are creatures the old rule accepts, and are not named.
+
+A bot that hits the enslaved member gets the core's ordinary PvP flag, for about five minutes after
+its last hit. On a PvP realm everyone in this dungeon carries it anyway.
 
 ## The elevator (R13)
 
@@ -116,8 +129,8 @@ None of this has run in game. The checklist for the dojo gates (plan Task 10):
 - Hazards: whether a bot that finds no clear spot walks out through `MoveAway`, and whether a
   step cut short by a wall leaves it inside.
 - Erunak: whether melee reach him from 4 yd behind; whether ranged spots stay in line of sight.
-- Ghur'sha: whether the bots let the enslaved member go once the charm ends (their current
-  target turns friendly); whether a held caster with a magic wand idles the whole of Absorb
+- Ghur'sha: whether every Enslave is now broken at half health before its 20 s are up, and whether
+  the bots let the member go once the charm ends (patch 0103); whether a held caster with a magic wand idles the whole of Absorb
   Magic; whether DoT ticks, procs, totems, bolts in flight, AoE channels or guardians without pet
   controls heal him enough to matter (G7); that the picked interrupter's kick lands (a dodge or
   parry gives no `SpellHit`, and the next tick picks again once its interrupt is on cooldown).
