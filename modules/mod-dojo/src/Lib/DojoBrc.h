@@ -169,7 +169,9 @@ std::string FormatWipeStim(bool restart, bool obsidiusAttackable, bool engaged, 
 std::string FormatQuickKillStim(Boss boss, uint32_t aurasLeft);
 std::string FormatPuppyStim(bool beautyOut, uint32_t pulls);
 // deadKills: the kills that paid the party XP while this member was dead, so got none of it.
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t deadKills);
+// gained5: its share of each kill as if five members were alive (Tjs::Gained5); none once a kill's rate was unread.
+std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
+                         uint32_t deadKills);
 
 // A bot's Corla beam or Karsh tank plan, as playerbots' dojo patch 0005 reports it, and its kinds (BrcPlanHook::Kind).
 // NoPath and Unsearched are Skullcracker plans alone (the dojo's 0007).
@@ -552,6 +554,22 @@ struct EndLine
 };
 std::string FormatEnd(EndLine const& line);
 
+// A leave of a beam in Corla's fight and the way back (PM and two, 2026-12-24; no gate reads it): a player's Evolution
+// ran out after it held a post, or at BeamLeaveStacks or more.
+struct BeamLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint64_t member;
+    bool post;
+    uint32_t stacks;
+    uint64_t leftMs;                 // from her engage to its last stack
+    std::optional<uint64_t> backMs;  // from its Evolution's end to its next stack; none when the fight ended first
+    bool died;                       // these two at any moment of that way
+    bool feared;                     // by her Dark Command
+};
+std::string FormatBeam(BeamLine const& line);
+
 // A trash mob's way into a pull, the first of these that holds.
 enum class JoinReason : uint8_t
 {
@@ -783,6 +801,7 @@ public:
     // player who entered at XpStimLevel below the cap gets an xp line at close, before the mech line, with the kill XP it
     // was given here (before any rested bonus), even none. At the cap no XP can come, so no line: no data, not a fail.
     void Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap);
+    void KillRate(uint64_t player, double xpRate);  // the core's rate for the kill whose XP comes next
     void XpGained(uint64_t player, uint32_t amount);
     // Rule D (PM, 2026-12-24): a kill that paid the party XP, once for each victim, with the members alive at it. Every
     // other member who has entered got none of it.
@@ -816,6 +835,7 @@ private:
     std::vector<std::string> EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs);
     std::vector<std::string> TrashLines();  // what the trash did since the last tick, in the pull engaged last
     void CountPostTurns(uint64_t nowMs);
+    std::vector<std::string> OpenLeaves();  // each way back her fight's end cut short
 
     uint32_t instance;
     bool closed = false;
@@ -988,6 +1008,13 @@ private:
         uint64_t since;
         bool held;  // it held a post: the bar's clock, else the one beside it
     };
+    struct Leave
+    {
+        uint64_t sinceMs;  // its Evolution's end
+        BeamLine line;
+    };
+    std::map<uint64_t, Leave> leaves;  // who is on the way back to a beam in Corla's open pull
+    std::set<uint64_t> feared;         // players with Dark Command's fear on them
     std::map<uint64_t, Clock> clocks;        // a player who left its beam at 70 stacks: when its Evolution ran out
     std::map<uint64_t, Stretch> stretches;   // a zealot feeding itself, nobody in its beam
     std::set<std::pair<uint32_t, int32_t>> flats;
@@ -998,6 +1025,8 @@ private:
         uint32_t cap;
         uint64_t gained;
         uint32_t deadKills;
+        std::optional<double> gained5{ 0.0 };
+        std::optional<double> rate{};
     };
     std::map<uint64_t, Entrant> entrants;
     std::set<uint64_t> paidVictims;

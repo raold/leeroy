@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTjsObserver.cpp")
 STONECORE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoStonecoreObserver.cpp")
+BRC_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoBrcObserver.cpp")
 OBSERVER_H = RUNTIME / "DojoTjsObserver.h"
 RAID = RUNTIME / "DojoRaid.cpp"
 STIMULUS = RUNTIME / "DojoTjsStimulus.cpp"
@@ -23,7 +24,7 @@ KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerR
 # Blackrock Caverns' and Throne of the Tides' golden lines, as they stand before the observer: B changes neither (Q1).
 # Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24.
 GOLDEN_SHA256 = {
-    "brc_lines.jsonl": "9fb9f0779c6985d92048b991d4f3ca596c44bc97240d494bf4c6620fade884a9",
+    "brc_lines.jsonl": "c949668143db0abb008ea9013c03f06e864d2673cbeea7af3f31f62b358b875a",
     "tott_lines.jsonl": "6e67eac7f672601fb28b960d5388d25bd89ce99d413e7fef58f59cf30920e5a8",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
@@ -104,9 +105,10 @@ class KillRewarderTest(unittest.TestCase):
     def test_the_gate_observers_are_the_only_kill_rewarder_users(self):
         """G10's gained5 scales each kill by the rate OnPlayerRewardKillRewarder passes by reference: no other script
         of the dojo build may register that hook, so the rate the observer reads is the core's own (N3-M3). The
-        Stonecore gate's observer reads it the same way (task 9); neither ever writes it."""
-        self.assertEqual(kill_rewarder_users(), {OBSERVER, STONECORE_OBSERVER})
-        for path in (OBSERVER, STONECORE_OBSERVER):
+        Stonecore gate's observer reads it the same way (task 9), and Blackrock Caverns' since 2026-12-24; none ever
+        writes it."""
+        self.assertEqual(kill_rewarder_users(), {OBSERVER, STONECORE_OBSERVER, BRC_OBSERVER})
+        for path in (OBSERVER, STONECORE_OBSERVER, BRC_OBSERVER):
             with self.subTest(path=path.name):
                 body = body_of((ROOT / path).read_text(encoding="utf-8"), "OnPlayerRewardKillRewarder")
                 self.assertTrue(body, "the hook's body")

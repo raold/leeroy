@@ -105,6 +105,12 @@ class BrcObserverWiringTest(unittest.TestCase):
         body = method_body(class_body("BrcXp"), "OnPlayerGiveXP")
         self.assertLess(body.index("PaidKill("), body.index("XpGained("))
 
+    def test_a_kill_s_rate_reaches_the_run_for_the_share_of_five(self):
+        """G10's gained5: the core shows a kill's rate in its own hook, just before that kill's XP."""
+        xp = class_body("BrcXp")
+        self.assertIn("PLAYERHOOK_ON_REWARD_KILL_REWARDER", xp)
+        self.assertIn("->KillRate(", method_body(xp, "OnPlayerRewardKillRewarder"))
+
     def test_the_stimulus_writes_its_line_beside_each_failure_of_what_it_tests(self):
         """Rule B: every way the wiped boss, the puppy or the restarted instance can let the test down goes through
         FailTested, which asks the Lib whether the failing line is due."""
