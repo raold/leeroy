@@ -69,6 +69,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -96,7 +97,6 @@ constexpr uint32 PhaseTwoMs = 110000;    // Neptulon's phase 2 comes 96 s after 
 constexpr uint32 PhaseThreeMs = 30000;   // Ozumat attackable about 11 s after the third sapper died
 constexpr uint32 WipeMs = 5000;          // his encounter failed after the fixture's death (checked 100 ms on)
 constexpr uint32 UlthokReadyMs = 20000;  // his intro: summoned, home, a roar, ready about 8 s after the summon
-constexpr uint32 ReleaseMs = 5000;       // Ghur'sha in his fight once Erunak is let go at his next update
 constexpr uint32 CorruptionsMs = 65000;  // every corruption's first life ends within 60 s, its despawn 3 s later
 constexpr uint32 PartyMs = 30000;        // S6's four logged in, and later teleported in
 constexpr uint32 LeaderUpMs = 5000;      // the fixture upstairs after the trigger's handler
@@ -120,6 +120,8 @@ constexpr uint32 OzumatBlight = 83585;   // Ozumat.cpp's SPELL_BLIGHT_OF_OZUMAT,
 constexpr std::array<std::pair<uint32, uint32>, 2> Blights = { { { L::NPC_BLIGHT_OF_OZUMAT, 83561 },
                                                                   { L::NPC_BLIGHT_OF_OZUMAT_2, 83608 } } };
 constexpr uint32 NeptulonStart = GOSSIP_ACTION_INFO_DEF + 1;  // Ozumat.cpp's GOSSIP_ACTION_START
+static_assert(NOT_STARTED == 0 && IN_PROGRESS == 1 && FAIL == 2 && DONE == 3 && SPECIAL == 4 && TO_BE_DECIDED == 5,
+    "S::EncounterStateName names the core's EncounterState in its order");
 constexpr char const* UlthokSummonScript = "at_tott_commander_ulthok_summon";
 constexpr std::array<char const*, 4> PartyNames = { "Dojotank", "Dojoheala", "Dojodpsa", "Dojodpsb" };
 Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.f);  // map 0: where the fixture's preparation leaves him
@@ -459,6 +461,11 @@ struct Trial
     bool wiped = false;
     uint64 wipedMs = 0;
     std::optional<uint64> gossipBackMs;
+    // S1 and S3's Ozumat: Neptulon's settle, counted from the tick he was loaded or seen back, and his start
+    uint32 settleFrom = 0, settleTicks = 0, startedMs = 0;
+    // S3's Ghur'sha: the blow at Erunak's floor, and the ticks waited for the release since
+    bool blowLanded = false;
+    uint32 releaseTicks = 0;
     // S2 and S3
     S::QuickKill clock;
     bool forced = false, summoned = false;
@@ -758,7 +765,26 @@ struct Trial
             neptulon->SetFullHealth();
     }
 
-    // S1 and S3's Ozumat: beside Neptulon, then his gossip as a client opens and picks it.
+    // From Neptulon's start to the stimulus's own wipe or kill his encounter stays IN_PROGRESS while the fixture
+    // lives. Out of it, the start was undone: named at once with the state it fell to (S::StartHeldFailure).
+    bool StartHeld(Player* player, Map* map)
+    {
+        InstanceScript* script = ScriptOf(map);
+        uint32 const encounter =
+            script ? uint32(script->GetBossState(L::DATA_OZUMAT)) : std::numeric_limits<uint32>::max();
+        std::string_view const why = S::StartHeldFailure(encounter == IN_PROGRESS, player->IsAlive());
+        if (why.empty())
+            return true;
+        facts["ozumat_state_after_start"] = S::EncounterStateName(encounter);
+        facts["start_undone_phase"] = state;
+        facts["start_undone_ms"] = elapsed - startedMs;  // from his start, whichever phase saw it undone
+        Fail(why);
+        return false;
+    }
+
+    // S1 and S3's Ozumat: beside Neptulon, then his gossip as a client opens and picks it, once he has settled: his
+    // first Update after his load (Loaded) or his return runs his Reset, which would set a start before it back
+    // (S::GossipSettled, from the tick he was loaded or seen back). The phase fails at once if he is not alive.
     void Gossip(Player* player, Map* map)
     {
         Creature* neptulon = Neptulon(map);
@@ -768,9 +794,15 @@ struct Trial
             float x, y, z;
             neptulon->GetNearPoint(player, x, y, z, player->GetCombatReach(), GossipYards, neptulon->GetOrientation());
             player->NearTeleportTo(x, y, z, neptulon->GetAngle(x, y) + Pi);
+            settleFrom = phaseMs;
+            settleTicks = 0;
             return;
         }
+        ++settleTicks;
+        if (!S::GossipSettled(phaseMs - settleFrom, settleTicks))
+            return;
         std::string const tag = wiped ? "gossip_again" : "gossip";
+        facts[tag + "_settled_ms"] = phaseMs;
         WorldPacket hello(CMSG_GOSSIP_HELLO, 8);
         hello << neptulon->GetGUID();
         if (!Send(player, hello, tag + "_hello"))
@@ -790,6 +822,7 @@ struct Trial
         bool const started = script && script->GetBossState(L::DATA_OZUMAT) == IN_PROGRESS;
         facts[tag + "_started"] = started;
         if (!started) { Fail("neptulon_not_started"); return; }
+        startedMs = elapsed;
         Phase(start.kind == S::Kind::Wipe ? "phase2" : "sappers");
     }
 
@@ -797,6 +830,8 @@ struct Trial
     void PhaseTwo(Player* player, Map* map)
     {
         KeepWhole(player, map);
+        if (!StartHeld(player, map))
+            return;
         Creature* ozumat = ByData(map, L::DATA_OZUMAT);
         bool const reached = ozumat && ozumat->IsInWorld() && ozumat->IsAlive();
         if (!reached && phaseMs < PhaseTwoMs)
@@ -853,6 +888,8 @@ struct Trial
     void Sappers(Player* player, Map* map)
     {
         KeepWhole(player, map);
+        if (!StartHeld(player, map))
+            return;
         Creature* neptulon = Neptulon(map);
         std::list<Creature*> found;
         if (neptulon)
@@ -886,6 +923,8 @@ struct Trial
     void PhaseThree(Player* player, Map* map)
     {
         KeepWhole(player, map);
+        if (!StartHeld(player, map))
+            return;
         Creature* ozumat = ByData(map, L::DATA_OZUMAT);
         if (!ozumat || !ozumat->IsAlive() || ozumat->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
         {
@@ -1023,6 +1062,7 @@ struct Trial
             erunak->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, erunak->GetOrientation());
             player->NearTeleportTo(x, y, z, erunak->GetAngle(x, y) + Pi);
             forced = false;
+            blowLanded = false;
             return;
         }
         player->SetFullHealth();
@@ -1041,20 +1081,35 @@ struct Trial
         }
         Unit::DealDamage(player, erunak, erunak->GetHealth());
         facts["erunak_pct_after_blow"] = uint32(erunak->GetHealthPct());
+        blowLanded = erunak->IsAlive() && L::ErunakReleased(erunak->GetHealth(), erunak->GetMaxHealth());
+        facts["erunak_blow_landed"] = blowLanded;
         Phase("let_go");
     }
 
     // Ghur'sha let go and in his fight: his pull. His Mind Fog lands as in his fight: a fog he summons where the
     // fixture stands casts 76230 on itself, an enemy area aura its owner never carries, and takes the fixture in at
-    // the fog's next update, well before the kill.
+    // the fog's next update, well before the kill. Still no release once both its time and its ticks have passed: the
+    // tick names what it shows (ReleaseFailure). A dead fixture fails at once.
     void LetGo(Player* player, Map* map)
     {
+        if (!player->IsAlive()) { Fail("fixture_died"); return; }
+        if (First())
+            releaseTicks = 0;
+        ++releaseTicks;
         player->SetFullHealth();
         Creature* ghursha = ByData(map, L::DATA_MINDBENDER_GHURSHA);
         if (!InFight(ghursha, map, Boss::Ghursha))
         {
-            if (phaseMs >= ReleaseMs)
-                Fail("ghursha_not_released");
+            if (!S::ReleaseGivenUp(phaseMs, releaseTicks))
+                return;
+            Creature* erunak = Spawned(map, Table().erunak.front().first);
+            S::ReleaseMoment moment;
+            moment.ghurshaPresent = ghursha != nullptr;
+            moment.ghurshaUnselectable = ghursha && ghursha->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
+            moment.erunakAlive = erunak && erunak->IsAlive();
+            moment.erunakEvading = erunak && erunak->IsInEvadeMode();
+            moment.blowLanded = blowLanded;
+            Fail(S::ReleaseFailure(moment));
             return;
         }
         facts["release_ms"] = phaseMs;
@@ -1077,7 +1132,11 @@ struct Trial
         Creature* boss = Target(map);
         if (!player->IsAlive()) { Fail("fixture_died"); return; }
         if (start.boss == Boss::Ozumat)
+        {
             KeepWhole(player, map);
+            if (!StartHeld(player, map))  // to his beaten blow: its Complete sets DONE 3 s later, in the sample
+                return;
+        }
         S::KillMoment moment;
         moment.bossInFight = InFight(boss, map, start.boss);
         if (!moment.bossInFight) { Fail(S::KillFailure(moment)); return; }

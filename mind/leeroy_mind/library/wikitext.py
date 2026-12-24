@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass, field
 
 from leeroy_mind.library.chunks import split_sentences
+from leeroy_mind.wow import PORTED_DUNGEONS
 
 # -- the era filter ----------------------------------------------------------------------
 
@@ -68,7 +69,7 @@ _LATER_NAMES = (
     # Cataclysm
     "Deepholm|Vashj'ir|Twilight Highlands|Kezan|Lost Isles|Firelands|Molten Front|Skywall|"
     "End Time|Maw of Shu'ma|Gallywix|Ramkahen|Guardians of Hyjal|Avengers of Hyjal|"
-    "Vortex Pinnacle|Halls of Origination|"  # Throne of the Tides and the Stonecore are in the game here
+    "Halls of Origination|"
     "Gilneas Liberation Front|Zephras Isle|Baradin's Wardens|Hellscream's Reach|"
     "(?:Justice|Valor|Conquest) Points?|[Pp]rime [Gg]lyphs?|Vanishing Powder|"
     "Dust of Disappearance|"
@@ -83,6 +84,9 @@ _LATER_NAMES = (
     "Taran Zhu|Thunder King|Shrine of (?:Seven Stars|Two Moons)|Grand Commendation|"
     "Commendation of [Tt]he|Dominance Offensive|Operation: Shieldwall|Kirin Tor Offensive|"
     "Sunreaver Onslaught|Scarlet Halls|"
+    # Pandaria's five-mans this server lacks (Shado-Pan Monastery is caught above). The ones it has
+    # are wow.PORTED_DUNGEONS, whose names never count here (_INSTALLED).
+    "Gate of the Setting Sun|Siege of Niuzao Temple|Mogu'shan Palace|"
     # Warlords of Draenor
     "Frostfire Ridge|Gorgrond|Talador|Spires of Arak|Tanaan|Ashran|Warspear|Lunarfall|"
     "Frostwall|Yrel|Embaari Village|"
@@ -294,8 +298,21 @@ NOISE_HEADINGS = frozenset({
     "legacy", "in other games", "cameos", "misc. character information"})
 
 
+# The dungeons this server added and their bosses that these rules would take for a later era's
+# ("Lorewalker Stonestep"): they are in the game here, in any case, so they are read past.
+_INSTALLED_NAMES = [n for d in PORTED_DUNGEONS.values()
+                    for n in (x.removeprefix("the ") for x in (d.name, *d.bosses))
+                    if _LATER.search(n)]
+_INSTALLED = re.compile(  # "(?!)" matches nothing
+    r"\b(?:" + ("|".join(map(re.escape, _INSTALLED_NAMES)) or "(?!)") + r")\b", re.I)
+
+
+def _uninstalled(text: str) -> str:
+    return _INSTALLED.sub("it", text)
+
+
 def _later_event(text: str) -> bool:
-    text = text.replace("\u2011", "-")  # a non-breaking hyphen: "account‑wide"
+    text = _uninstalled(text.replace("\u2011", "-"))  # a non-breaking hyphen: "account‑wide"
     if _LATER.search(text):
         return True
     if any(a.search(text) and b.search(text) and not (u and u.search(text))
@@ -320,7 +337,7 @@ def names_later(text: str) -> bool:
     on, as written, capitalised ("the Molten Front", "Three Hammers"): the era filter's names
     alone, never its prose rules (a "retail" job, a "mastery" of something, a year). The live
     guild's member lines had none of these on 2026-11-16 (talk.filters "era")."""
-    return _LATER_NAMED.search(text or "") is not None
+    return _LATER_NAMED.search(_uninstalled(text or "")) is not None
 
 
 def is_later_heading(heading: str) -> bool:

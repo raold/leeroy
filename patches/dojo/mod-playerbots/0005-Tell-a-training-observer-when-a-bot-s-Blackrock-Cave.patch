@@ -1,8 +1,8 @@
-From d98bddb037296a13218c57e4752faff1b0410bbb Mon Sep 17 00:00:00 2001
+From 916a7909427003eb648f1ffc2fa66d44ff84699b Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 20:05:15 -0500
-Subject: [PATCH] Tell a training observer when a bot's Blackrock Caverns plan
- changes
+Subject: [PATCH 5/7] Tell a training observer when a bot's Blackrock Caverns
+ plan changes
 
 BrcPlanHook::Plans() remembers each bot's last Corla beam plan and Karsh
 tank plan (Stay, Go or Stuck) and calls the observer a caller sets, such
@@ -15,8 +15,8 @@ remembers anything. The observer runs outside the tracker's lock, on
 the map thread that updated the bot.
 ---
  src/Ai/Dungeon/BRC/BRCPlanHook.h   | 81 ++++++++++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp | 17 +++++--
- 2 files changed, 94 insertions(+), 4 deletions(-)
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 16 ++++--
+ 2 files changed, 93 insertions(+), 4 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCPlanHook.h
 
 diff --git a/src/Ai/Dungeon/BRC/BRCPlanHook.h b/src/Ai/Dungeon/BRC/BRCPlanHook.h
@@ -107,18 +107,18 @@ index 00000000..c471eca8
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index b72dc862..5f6796fe 100644
+index 7a379aef..e27a1e9a 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -11,6 +11,7 @@
- #include <list>
+@@ -13,6 +13,7 @@
  #include <vector>
  
+ #include "BRCBeamTurns.h"
 +#include "BRCPlanHook.h"
  #include "BRCRules.h"
  #include "Group.h"
- #include "Map.h"
-@@ -186,6 +187,13 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
+ #include "LastSpellCastValue.h"
+@@ -223,6 +224,13 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
          return BrcRules::MovePlan::Stuck;
      return BrcRules::MovePlan::Go;
  }
@@ -132,26 +132,25 @@ index b72dc862..5f6796fe 100644
  }  // namespace
  
  Creature* BrcEngagedBoss(Player* bot, uint32 entry)
-@@ -234,7 +242,7 @@ bool BrcBeamMove(Player* bot, Position& to)
-     std::vector<Beam> const beams = Beams(corla);
-     // Anyone at 70 stacks gets out of whichever beam it stands in.
-     if (BrcRules::LeaveBeam(stacks))
--        return BeamEscape(bot, beams, to) == BrcRules::MovePlan::Go;
-+        return Noted(bot, BrcPlanHook::Kind::Beam, BeamEscape(bot, beams, to)) == BrcRules::MovePlan::Go;
-     Beam mine{};
-     if (!PostOf(bot, beams, mine))
+@@ -342,7 +350,7 @@ bool BrcBeamMove(Player* bot, Position& to)
          return false;
-@@ -271,7 +279,8 @@ bool BrcWaitsOutEvolution(Player* bot)
-     bool const holdsPost = PostOf(bot, beams, mine);
-     bool const nearPost = holdsPost && bot->GetExactDist2d(PostPosition(mine)) <= POST_NEAR;
+     std::vector<Beam> const beams = Beams(corla);
+     BrcRules::BeamOrder const order = PostsNow(bot, corla, beams).Of(bot->GetGUID().GetRawValue());
+-    BrcRules::MovePlan const plan = BeamLeavePlan(bot, beams, order, to);
++    BrcRules::MovePlan const plan = Noted(bot, BrcPlanHook::Kind::Beam, BeamLeavePlan(bot, beams, order, to));
+     if (plan != BrcRules::MovePlan::Stay || order.duty == BrcRules::BeamDuty::None)
+         return plan == BrcRules::MovePlan::Go;
+     to = Position(order.stand.x, order.stand.y, beams.front().zealot->GetPositionZ());
+@@ -371,7 +379,7 @@ bool BrcWaitsOutEvolution(Player* bot)
+     BrcRules::BeamOrder const order = PostsNow(bot, corla, beams).Of(bot->GetGUID().GetRawValue());
      Position to;
--    bool const stuck = BrcRules::LeaveBeam(stacks) && BeamEscape(bot, beams, to) == BrcRules::MovePlan::Stuck;
-+    bool const stuck = BrcRules::LeaveBeam(stacks) &&
-+                       Noted(bot, BrcPlanHook::Kind::Beam, BeamEscape(bot, beams, to)) == BrcRules::MovePlan::Stuck;
-     return BrcRules::WaitOutEvolution(stacks, holdsPost, nearPost, stuck);
+     return BrcRules::LeavesBeam(order, stacks) &&
+-           BeamLeavePlan(bot, beams, order, to) != BrcRules::MovePlan::Stuck;
++           Noted(bot, BrcPlanHook::Kind::Beam, BeamLeavePlan(bot, beams, order, to)) != BrcRules::MovePlan::Stuck;
  }
  
-@@ -281,13 +290,13 @@ bool BrcHoldsKarsh(Player* bot)
+ void BrcCutBeamCasts(Unit* fed)
+@@ -412,13 +420,13 @@ bool BrcHoldsKarsh(Player* bot)
      if (!karsh)
          return false;
      Position to;
@@ -167,3 +166,6 @@ index b72dc862..5f6796fe 100644
  }
  
  bool BrcTooCloseToLava(Player* bot)
+-- 
+2.56.0.windows.2
+

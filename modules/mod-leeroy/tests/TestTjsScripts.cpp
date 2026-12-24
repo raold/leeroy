@@ -96,6 +96,26 @@ std::size_t Count(std::string const& text, std::string const& part)
     return count;
 }
 
+// The arguments of every CastSpell in `text`, one string a call.
+std::vector<std::string> CastArguments(std::string const& text)
+{
+    std::vector<std::string> calls;
+    std::string const call = "CastSpell(";
+    for (std::size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1))
+    {
+        std::size_t const from = at + call.size();
+        int depth = 1;
+        for (std::size_t i = from; i < text.size() && depth; ++i)
+        {
+            depth += (text[i] == '(') - (text[i] == ')');
+            if (!depth)
+                calls.push_back(text.substr(from, i - from));
+        }
+    }
+
+    return calls;
+}
+
 // The code of a file without its comments.
 std::string Code(std::string const& text)
 {
@@ -350,6 +370,69 @@ LEEROY_TEST(TjsScripts_LiuAtTheSeventeenthKill)
     CHECK(!Has(instance, "185.070f"));
 }
 
+// S1 failed twice on this: Liu and Yu'lon may attack the Serpent Warriors, who refuse them, and the core never evades a
+// creature that someone has on its threat list, so they held each other and Liu's wipe never ended. A warrior's
+// leaving now ends its fights and lets no creature start another: immune first, since SetImmuneToNPC(true) ends every
+// fight with a unit no player controls and keeps new ones out, then CombatStop, which clears whatever is left.
+LEEROY_TEST(TjsScripts_AWarriorsLeavingEndsItsFights)
+{
+    std::string const warrior = Block(Code(ReadTjs("Trash.cpp")), "struct npc_lie_flameheart_trash_base_ai");
+    std::string const evade = Block(warrior, "void EnterEvadeMode(EvadeReason /*why*/) override");
+    CHECK(Before(From(evade, "if (!WarriorLeaves(me->IsAlive(), leaving))"), "return;", "leaving = true;"));
+    CHECK(Before(evade, "leaving = true;", "me->SetImmuneToNPC(true);"));
+    CHECK(Before(evade, "me->SetImmuneToNPC(true);", "me->CombatStop(true);"));
+    CHECK(Before(evade, "me->CombatStop(true);", "init.MovebyPath(path);"));
+}
+
+// The warriors go in the call that summons Liu, before her, so she never has a tick with one in reach.
+LEEROY_TEST(TjsScripts_TheWarriorsLeaveBeforeLiuComes)
+{
+    CHECK_EQ(NameOf(ReadTjs("TempleOfTheJadeSerpent.h"), 62171), "NPC_SERPENT_WARRIOR");
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    std::string const warrior =
+        Branch(Block(instance, "void OnCreatureCreate(Creature* creature) override"), "case NPC_SERPENT_WARRIOR:");
+    CHECK(Has(warrior, "warriors.push_back(creature->GetGUID());"));
+    CHECK(Before(Block(instance, "void SummonLiu()"), "SendWarriorsOff();",
+        "instance->SummonCreature(NPC_LIU_FLAMEHEART, LiuSpawnPosition)"));
+    std::string const send = Block(instance, "void SendWarriorsOff()");
+    CHECK(Before(send, "for (ObjectGuid const& guid : warriors)", "instance->GetCreature(guid)"));
+    CHECK(Before(send, "if (warrior->IsAIEnabled)", "AI()->EnterEvadeMode();"));
+}
+
+// After a restart, or its 2 h respawn, a warrior is a new creature while Liu may be there: out of her reach from its
+// creation, and off at the next update.
+LEEROY_TEST(TjsScripts_AWarriorBackAfterLiuLeavesToo)
+{
+    std::string const create =
+        Block(Code(ReadTjs("Instance.cpp")), "void OnCreatureCreate(Creature* creature) override");
+    std::string const warrior = Branch(create, "case NPC_SERPENT_WARRIOR:");
+    CHECK(Before(warrior, "if (SavedLiuSummoned(*this))", "creature->SetImmuneToNPC(true);"));
+    CHECK(Before(warrior, "creature->SetImmuneToNPC(true);", "scheduler.Schedule(1s,"));
+    CHECK(Has(From(warrior, "scheduler.Schedule(1s,"), "SendWarriorsOff();"));
+}
+
+// Each boss's fight logs who it started with, from the shared base: Liu's and Yu'lon's own scripts stay as they are.
+LEEROY_TEST(TjsScripts_AFightLogsWhoStartedIt)
+{
+    std::string const base = Block(Code(ReadTjs("Boss.h")), "struct JadeBossAI : public BossAI");
+    CHECK(Has(base, "BossAI(creature, bossId), boss(bossId) { }"));
+    CHECK(Before(Block(base, "void JustEngagedWith(Unit* who) override"), "BossAI::JustEngagedWith(who);",
+        "->Engaged("));
+    std::string const engaged =
+        Block(Code(ReadTjs("Instance.cpp")), "void Engaged(uint32 boss, Unit const* who) override");
+    CHECK(Has(engaged, "TjsPolicy::EngagedLine(BossNames[boss], who->IsPlayer(),"));
+    CHECK(Has(engaged, "who->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr, who->GetEntry()));"));
+}
+
+// The trial's foes take up Intensity through the policy, whose cast no Agony refuses (UnitAI::DoCast). Peril fights
+// Osong from the start, so he is often casting as the party's first hit on Strife reaches him.
+LEEROY_TEST(TjsScripts_TheTrialsFoesTakeUpIntensityThroughThePolicy)
+{
+    std::string const foe = Block(Code(ReadTjs("Lorewalker.cpp")), "struct npc_strife_peril : public ScriptedAI");
+    CHECK(Has(Block(foe, "void TakeUpIntensity()"),
+        "TjsPolicy::TakeUpIntensity(*this, SPELL_INTENSITY, fighting, me->HasAura(SPELL_INTENSITY));"));
+}
+
 // Liu is a summon: an evade that despawned her would leave nothing to fight (S1), so neither she nor the shared base
 // despawns on evade.
 LEEROY_TEST(TjsScripts_LiuNeverDespawnsOnEvade)
@@ -487,6 +570,79 @@ LEEROY_TEST(TjsScripts_OnSpellFailedChainsBoss)
     CHECK(Before(failed, "BossAI::OnSpellFailed(spellInfo);", "SPELL_HYDROLANCE_VISUAL"));
     CHECK(Before(failed, "me->IsEngaged()", "events.RescheduleEvent(EVENT_HYDROLANCE_START"));
     CHECK(!std::regex_search(failed, std::regex(R"re((^|[^\w])ScheduleEvent\(EVENT_HYDROLANCE_START)re")));
+}
+
+// An untriggered cast takes the caster's slot even when it is instant, and cuts what is being cast there
+// (Unit::SetCurrentCastedSpell). So an aura's hooks (ticks, applies, removes, procs) cast triggered, with `true` in so
+// many words: Hydrolance's pulse could end Bubble Burst, which went out once. The trial's Dissipation and Ultimate Power
+// may cut Agony, which comes again 2 s later.
+LEEROY_TEST(TjsScripts_NoTickCutsItsOwnersCast)
+{
+    std::size_t hooks = 0;
+    std::set<std::string> untriggered;
+    for (auto const& entry : std::filesystem::directory_iterator(LEEROY_SOURCE "/Dungeons/TempleOfTheJadeSerpent"))
+    {
+        std::string const text = Code(ReadPath(entry.path()));
+        std::regex const hook(R"re(\bAura\w*Fn\((\w+)::(\w+))re");
+        for (std::sregex_iterator it(text.begin(), text.end(), hook), end; it != end; ++it, ++hooks)
+        {
+            std::string const handler =
+                Block(Block(text, "class " + (*it)[1].str() + " "), " " + (*it)[2].str() + "(");
+            CHECK(!handler.empty());
+            for (std::string const& arguments : CastArguments(handler))
+            {
+                std::smatch spell;
+                if (!std::regex_search(arguments, std::regex(R"re(,\s*true\s*$)re")))
+                    untriggered.insert(std::regex_search(arguments, spell, std::regex(R"re(\bSPELL_\w+)re"))
+                        ? spell[0].str() : arguments);
+            }
+        }
+    }
+
+    CHECK(hooks >= 8);
+    CHECK(untriggered == std::set<std::string>({ "SPELL_DISSIPATION", "SPELL_ULTIMATE_POWER" }));
+    CHECK(Has(Block(Code(ReadTjs("WiseMari.cpp")), "class spell_wise_hydrolance_pulse"),
+        "SPELL_HYDROLANCE_PULSE_DAMAGE, true);"));
+}
+
+// Bubble Burst goes out once, and only its end takes Mari's bubble off: refused or cut, it comes again 1 s later.
+LEEROY_TEST(TjsScripts_ALostBubbleBurstComesAgain)
+{
+    std::string const mari = Code(ReadTjs("WiseMari.cpp"));
+    std::string const burst =
+        Branch(Block(mari, "void ExecuteCosmeticEvent(uint32 eventId)"), "case EVENT_BUBBLE_BURST:");
+    CHECK(Before(burst, "if (me->CastSpell(me, SPELL_BUBBLE_BURST, false) != SPELL_CAST_OK)", "RearmBurst();"));
+
+    std::string const failed = Block(mari, "void OnSpellFailed(SpellInfo const* spellInfo) override");
+    CHECK(Before(failed, "BossAI::OnSpellFailed(spellInfo);", "if (spellInfo->Id == SPELL_BUBBLE_BURST)"));
+    CHECK(Has(Block(failed, "if (spellInfo->Id == SPELL_BUBBLE_BURST)"), "RearmBurst();"));
+    CHECK_EQ(Count(failed, "RearmBurst();"), std::size_t(1));
+
+    std::string const again = Block(mari, "void RearmBurst()");
+    CHECK(Before(again, "if (!me->IsInEvadeMode() && BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))",
+        "Note(instance, DATA_WISE_MARI, \"burst_rearm\");"));
+    CHECK(Before(again, "Note(instance, DATA_WISE_MARI, \"burst_rearm\");",
+        "cosmeticEvents.RescheduleEvent(EVENT_BUBBLE_BURST, 1s);"));
+}
+
+// Only the fourth water and RearmBurst() schedule the burst; a wipe, her beaten blow and phase two each end it.
+LEEROY_TEST(TjsScripts_NothingElseCastsBubbleBurst)
+{
+    std::string const mari = Code(ReadTjs("WiseMari.cpp"));
+    CHECK_EQ(Count(mari, "ScheduleEvent(EVENT_BUBBLE_BURST,"), std::size_t(1));
+    CHECK_EQ(Count(mari, "RescheduleEvent(EVENT_BUBBLE_BURST,"), std::size_t(1));
+    CHECK_EQ(Count(mari, "SPELL_BUBBLE_BURST, "), std::size_t(1));
+    CHECK(!Has(Branch(Block(mari, "void ExecuteCosmeticEvent(uint32 eventId)"), "case EVENT_BUBBLE_BURST:"), "Events."));
+
+    std::string const reset = Block(mari, "void Reset() override");
+    CHECK(Before(reset, "cosmeticEvents.Reset();", "cosmeticEvents.ScheduleEvent("));
+    CHECK(Has(reset, "beaten = false;"));
+    CHECK(Has(reset, "washing = false;"));
+    CHECK(Has(Branch(Block(mari, "void DoAction(int32 action) override"), "case ACTION_WASH_AWAY:"), "washing = true;"));
+
+    std::string const blow = Block(mari, "void BeatenBlow()");
+    CHECK(Before(blow, "beaten = true;", "me->CastStop();"));
+    CHECK(Has(blow, "cosmeticEvents.CancelEvent(EVENT_BUBBLE_BURST);"));
 }
 
 // N3-I1: the pulse reads the volley's facing from the instance, never the caster's current orientation.

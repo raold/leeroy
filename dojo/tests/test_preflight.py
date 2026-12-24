@@ -767,6 +767,53 @@ class PreflightTest(unittest.TestCase):
                 self.assertIn("Playerbots.AddClassAccountPoolSize",
                               self.failures(report).get("rules modules/playerbots.conf", ""), output)
 
+    def test_the_r8_trace_overlay_admits_the_engine_trace_only_beside_dungeon_gate_s_keys(self):
+        """The R8 capture's realm (PM ruling 2026-12-23): dungeon-gate's realm plus the playerbots engine trace,
+        Logger.playerbots at debug and LogInGroupOnly 0. The trace is refused with no overlay and under the gate's;
+        under its own overlay it boots, and dungeon-gate's keys are still required."""
+        stock = {"Appender.Errors": "2,2,0,Errors.log,w", "Logger.root": "2,Console Server",
+                 "Logger.server": "4,Console Server", "Logger.mmaps": "4,Server", "Logger.module": "4,Console Server",
+                 "Logger.spells.scripts": "2,Console Errors"}
+        gate_logging = {"Appender.Errors": "2,3,0,Errors.log,w", "Logger.root": "3,Console Server Errors",
+                        "Logger.server": "4,Console Server Errors", "Logger.mmaps": "4,Server Errors",
+                        "Logger.module": "4,Console Server Errors", "Logger.spells.scripts": "3,Console Errors"}
+        dist = self.dist_configs / "worldserver.conf.dist"
+        bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"
+        world = self.train_configs / "worldserver.conf"
+        bots = self.train_configs / "modules" / "playerbots.conf"
+        dist_text, world_text = dist.read_text(encoding="utf-8"), world.read_text(encoding="utf-8")
+        bot_dist_text, bots_text = bot_dist.read_text(encoding="utf-8"), bots.read_text(encoding="utf-8")
+        lines = lambda values: "".join(f'{k} = "{v}"\n' for k, v in values.items())
+        at_90 = world_text.replace("MaxPlayerLevel = 80", "MaxPlayerLevel = 90")
+        traced, count = re.subn(r"^Logger\.playerbots\s*=.*$", 'Logger.playerbots = "5,Playerbots"', at_90, flags=re.M)
+        self.assertEqual(count, 1)
+        pooled = bots_text.replace("Playerbots.AddClassAccountPoolSize = 0", "Playerbots.AddClassAccountPoolSize = 20")
+        every_bot = pooled + "Playerbots.LogInGroupOnly = 0\n"
+        self.assertNotEqual(pooled, bots_text)
+        gate = {**self.layout, "rules_overlay": "dungeon-gate"}
+        capture = {**self.layout, "rules_overlay": "tott-r8-trace"}
+        refused = lambda report: " ".join(c["detail"] for c in report["checks"] if c["status"] == "FAIL")
+        with self.with_file(dist, dist_text + lines(stock)), \
+                self.with_file(bot_dist, bot_dist_text + "Playerbots.LogInGroupOnly = 1\n"):
+            with self.with_file(world, traced + lines(gate_logging)), self.with_file(bots, every_bot):
+                for layout in (self.layout, gate):
+                    with self.subTest(overlay=layout.get("rules_overlay")):
+                        code, report, output = self.run_preflight(layout)
+                        self.assertEqual(code, 1, output)
+                        self.assertIn("Logger.playerbots is '5,Playerbots'", refused(report), output)
+                        self.assertIn("Playerbots.LogInGroupOnly", refused(report), output)
+                code, report, output = self.run_preflight(capture)
+                self.assertEqual(self.failures(report), {}, output)
+                self.assertEqual(code, 0, output)
+            for name, world_now, bots_now, words in (
+                    ("no trace", at_90 + lines(gate_logging), every_bot, "Logger.playerbots"),
+                    ("grouped only", traced + lines(gate_logging), pooled, "Playerbots.LogInGroupOnly"),
+                    ("stock logging", traced + lines(stock), every_bot, "Logger.root")):
+                with self.subTest(name), self.with_file(world, world_now), self.with_file(bots, bots_now):
+                    code, report, output = self.run_preflight(capture)
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(words, refused(report), output)
+
     def test_optional_stock_setting_is_checked_when_present(self):
         bot_conf = self.train_configs / "modules" / "playerbots.conf"
         bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"

@@ -254,6 +254,21 @@ class RulesTest(unittest.TestCase):
             for key, entry in spec["training"].items():
                 self.assertTrue(entry["why"], key)
 
+    def test_no_training_world_opens_the_bot_command_port_or_ends_itself_when_resumed(self):
+        """Playerbots' command server listens on every address at 8888 unless the port is 0, and worlds would share it;
+        a MaxCoreStuckTime other than 0 lets a suspended world end itself on resuming. Rendered from a .dist that says
+        otherwise, so the values come from the rules alone, with every overlay as without one."""
+        pinned = (("worldserver.conf", "MaxCoreStuckTime", "60"),
+                  ("modules/playerbots.conf", "Playerbots.CommandServerPort", "8888"))
+        overlays = json.loads(RULES.read_text(encoding="utf-8"))["overlays"]
+        for overlay in (None, *overlays):
+            rules = conf.load_rules(RULES, overlay)
+            for name, key, other in pinned:
+                with self.subTest(overlay=overlay, key=key):
+                    dist = f"{key} = {other}\n"
+                    wanted = {k: v for k, v in rules[name].training.items() if k == key}
+                    self.assertEqual(conf.parse(conf.render(dist, wanted))[key], "0")
+
     def overlay_rules(self, overlays) -> Path:
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -468,6 +483,58 @@ class LogProvisionTest(unittest.TestCase):
                                           if not line.startswith("BindIP =")), encoding="utf-8")
                 with self.assertRaisesRegex(conf.ConfError, "BindIP"):
                     provision.write_configs(lay, only={"worldserver.conf"}, log=lambda _: None)
+        finally:
+            synthetic.close()
+
+    def test_the_pulltrace_overlay_adds_the_pull_logger_and_routes_nothing_else_to_trace(self):
+        """B's gate (PM 2026-12-24, Q-A): under dungeon-gate-pulltrace the core template lacks the .pull logger, which
+        provision adds as a reviewed slot; DungeonClear's appender takes TRACE in both files that set it; and only
+        dungeon-clear's own logger (INFO) and its .pull child (TRACE) route to that appender."""
+        synthetic = Synthetic()
+        try:
+            lay = synthetic.load(ports__leeroy=13444, rules_overlay="dungeon-gate-pulltrace")
+            rules_file = Path(lay.roots["source"]) / provision.RULES
+            rules_file.parent.mkdir(parents=True)
+            rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
+            rules = conf.load_rules(rules_file, "dungeon-gate-pulltrace")["worldserver.conf"]
+            logging_keys = {"Appender.DungeonClear", "Logger.playerbots.dungeonclear", "Logger.playerbots.dungeonclear.pull",
+                            "Appender.WormRoute", "Logger.playerbots.toc_worm"}
+            values = {**dict.fromkeys(rules.isolation, ""), **rules.ordinary,
+                      **{k: v for k, v in rules.training.items() if k not in logging_keys}}
+            original = "".join(f'{key} = "{value}"\n' for key, value in values.items())
+            dist_dir = lay.build_bin / "configs"
+            (dist_dir / "modules").mkdir(parents=True)
+            (dist_dir / rules.dist).write_text(original, encoding="utf-8")
+            (dist_dir / "modules/mod_dungeon_clear.conf.dist").write_text(
+                'DungeonClear.TestRun.DriverCharacter = ""\nDungeonClear.TestRun.DriverAccount = ""\n'
+                'DungeonClear.OfflineValithria = "1"\nAppender.DungeonClear = "2,4,0,DungeonClear.log"\n'
+                'Logger.playerbots.dungeonclear = "4,DungeonClear"\n', encoding="utf-8")
+            (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
+                json.dumps({"raid_acceptance": False, "offline_acceptance": True}), encoding="utf-8")
+            # A full provision writes modules/playerbots.conf first, which makes the folder; this one writes two files.
+            (lay.configs / "modules").mkdir(parents=True, exist_ok=True)
+            only = {"worldserver.conf", "modules/mod_dungeon_clear.conf"}
+            with mock.patch.object(mysql, "read_client_cnf", return_value={"password": "fixture-only"}), \
+                    mock.patch.object(mysql, "restrict_to_owner", return_value="fixture ACL"):
+                provision.write_configs(lay, only=only, log=lambda _: None)
+            world_text = (lay.configs / "worldserver.conf").read_text(encoding="utf-8")
+            world = conf.parse(world_text)
+            dc = conf.parse((lay.configs / "modules/mod_dungeon_clear.conf").read_text(encoding="utf-8"))
+            # AzerothCore LogCommon.h: INFO=4, TRACE=6.
+            self.assertEqual(world["Logger.playerbots.dungeonclear.pull"], "6,DungeonClear")
+            self.assertEqual(world["Appender.DungeonClear"], "2,6,1,DungeonClear.log")
+            self.assertEqual(world["Logger.playerbots.dungeonclear"], "4,DungeonClear")
+            self.assertEqual(world["Logger.playerbots"], "4,Console Playerbots")
+            self.assertEqual(world_text.count("Logger.playerbots.dungeonclear.pull ="), 1)
+            self.assertEqual(conf.check(rules, world, conf.parse(original)), [])
+            self.assertEqual(dc["Appender.DungeonClear"], "2,6,1,DungeonClear.log")
+            routed = {}
+            for name, parsed in (("worldserver.conf", world), ("modules/mod_dungeon_clear.conf", dc)):
+                for key, value in parsed.items():
+                    appenders = value.split(",", 1)[1].split() if "," in value else []
+                    if key.startswith("Logger.") and "DungeonClear" in appenders:
+                        routed.setdefault(key[len("Logger."):], set()).add(value.split(",", 1)[0].strip())
+            self.assertEqual(routed, {"playerbots.dungeonclear": {"4"}, "playerbots.dungeonclear.pull": {"6"}})
         finally:
             synthetic.close()
 
@@ -851,6 +918,7 @@ class ExeConfigsTest(unittest.TestCase):
             seen.append((Path(cwd), (self.lay.bin / "configs" / "modules" / "playerbots.conf").is_file()))
             return 4242
         with mock.patch.object(world, "preflight", return_value={"ok": True}), \
+                mock.patch.object(world.fggame, "watch", return_value=None), \
                 mock.patch.object(world, "_require_mysql"), mock.patch.object(world, "_ports_free"), \
                 mock.patch.object(mysql, "spawn_detached", side_effect=spawned), \
                 mock.patch.object(mysql, "port_listening", return_value=True), \

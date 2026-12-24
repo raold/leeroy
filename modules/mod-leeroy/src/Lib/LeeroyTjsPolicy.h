@@ -19,6 +19,10 @@ namespace Leeroy::TjsPolicy
 std::string EncounterLine(std::string_view boss, std::string_view event, std::uint32_t ms, unsigned alive,
     unsigned deaths, std::string_view reason = {});
 
+// "tjs_engaged boss=<boss> by=player|pet|creature entry=<the creature's, 0 for a player>": who a boss's fight started
+// with. A line of its own, since the dojo's judge takes only the events it knows from tjs_encounter.
+std::string EngagedLine(std::string_view boss, bool player, bool playersOwn, std::uint32_t entry);
+
 // The save, after the core's header and boss states: the courtyard kills and whether Liu was summoned. "T J S B", so a
 // pandaria save ("T J S" then its door and Liu numbers) is refused at its fourth character and loads nothing. The core
 // keeps only a header's letters, so the fourth is a letter: B, the second format.
@@ -66,6 +70,22 @@ bool LiuDue(std::uint32_t courtyardKills);
 // Liu is a summon, so a restart loses her: summon her again once the map is up when she was summoned and is not
 // beaten. Never before her summons, never after her death.
 bool ResummonLiu(bool liuSummoned, bool liuDone);
+
+// Whether a Serpent Warrior sets off now, sent or by its own evade: once, and only alive.
+bool WarriorLeaves(bool alive, bool leaving);
+
+// A trial foe takes up Intensity once a fight, at the first hit of a player or a pet on it or its partner. Triggered,
+// since the core's DoCast refuses any other cast while Agony is being cast, and nothing would try again; an instant
+// triggered cast leaves Agony running.
+template <typename Ai>
+void TakeUpIntensity(Ai& ai, std::uint32_t spell, bool& fighting, bool hasIntensity)
+{
+    if (fighting || hasIntensity)
+        return;
+
+    fighting = true;
+    ai.DoCastSelf(spell, true);
+}
 
 // The doors, as the instance's DoorData rows give them (the core ANDs every row of a door: a room door shuts while its
 // boss fights, a passage opens once its boss is done). The twin dragons door 213544 opens once Mari and Lorewalker are
@@ -116,6 +136,10 @@ enum class HydroPhase : std::uint32_t
 // Where Mari faces for a volley; any other number reads as the bottom's.
 float HydroFacing(std::uint32_t phase);
 HydroPhase NextHydroPhase(std::uint32_t phase);
+
+// Whether a Bubble Burst that was refused or cut is cast again. Its end is the only way into phase two, so she would
+// stay in her bubble without it: always, but not once she is dead, out of her fight, beaten or already washing.
+bool BurstAgain(bool alive, bool engaged, bool beaten, bool washing);
 
 // A scripted kill's killer, as raw guids: the loot recipient while alive in the instance, else the first living
 // member, else nobody (0), when there is no kill and the encounter resets.

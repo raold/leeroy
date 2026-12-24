@@ -82,8 +82,8 @@ LOGIN_KEY = "guild:offline:last-login"
 REASON_LIMIT = 200
 PROGRESS_FRESH_S = 120
 # Instance maps a cast member is found in: the raids, and the 5-mans DUNGEONS names (Wrath's and
-# the installed Cataclysm ones, Throne of the Tides, Blackrock Caverns and the Stonecore), plus
-# Utgarde Pinnacle 575, the Oculus 578 and the Pit of Saron 658, which set no boss state.
+# the ported ones), plus Utgarde Pinnacle 575, the Oculus 578 and the Pit of Saron 658, which set
+# no boss state.
 # Native refuses a start while any requested body is in a dungeon (InstanceConflict).
 INSTANCE_MAPS = RAID_MAPS | frozenset(DUNGEONS) | {575, 578, 658}
 

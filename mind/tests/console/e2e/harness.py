@@ -27,7 +27,7 @@ from selfies.fakes import fake_command, request, until
 from leeroy_mind.selfies.worker import SelfieWorker
 
 from .seed import members, seed
-from shipped_off import off
+from shipped_off import keep_pins, off
 
 
 def fake_ffmpeg(monkeypatch):
@@ -120,7 +120,7 @@ class Rehearsal:
         self.worker = None
 
     async def start(self, state="running", *, photos=False, learning=False, voice_notes=False,
-                    godmode=False, videos=False):
+                    godmode=False, videos=False, heat=False):
         cast = []
         for member in members():
             row = asdict(member)
@@ -130,6 +130,8 @@ class Rehearsal:
                               "guild_id": GUILD_ID, "human_guid": HUMAN}], cast=cast, human_guid=HUMAN)
         port = await self.bridge.start()
         self.ports.add(port)
+        if heat:
+            keep_pins(self.monkeypatch)  # a mind with heat on pins its HeatLive process-wide: put back at the end
         (self.data / "mind.toml").write_text(
             off(f"[bridge]\nport = {port}\n[talk]\nchattiness = 0\n"
             "[selfies]\nenabled = true\n[realm]\nenabled = true\n"
@@ -139,7 +141,8 @@ class Rehearsal:
             + ('[signals]\nenabled = true\n[learn]\nenabled = true\n' if learning else '')
             + ('[voice_notes]\nenabled = true\n' if voice_notes else '')
             + ('[godmode]\nenabled = true\n' if godmode else '')
-            + ('[videos]\nenabled = true\n' if videos else '')), encoding="utf-8")
+            + ('[videos]\nenabled = true\n' if videos else '')
+            + ('[heat]\nenabled = true\n' if heat else '')), encoding="utf-8")
         if videos:
             fake_ffmpeg(self.monkeypatch)
         seed(self.data)

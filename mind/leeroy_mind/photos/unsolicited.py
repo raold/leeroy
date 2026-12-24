@@ -6,6 +6,7 @@ On by default (`[photos] unsolicited`); it needs `requests` (the borrow gate and
 nothing else wants the GPU (no Free GPU pause; no WoW login, offline raid, voice or Discord desk
 lease, only the server's pin; no night running or due; no booth, bulk or request render; no
 request waiting; he offline from WoW for ten minutes), it may, at CHANCE a minute, pick one woman
+(in lust at any closeness, drawn only from his closest CLOSEST_N, talk.circle; owner, 2026-12-24)
 whose attitude to him is lust, or drawn and at least at late nights on their arc, who is up and on
 Discord, her own romance dial (or the world's) at MIN_DIAL or more, weighted twice for one he has
 been heating up with in their DM lately (talk.romance.his_heat). It renders one photo of her from
@@ -24,7 +25,9 @@ from leeroy_mind.llm.scheduler import Priority
 from leeroy_mind.logs import log
 from leeroy_mind.selfies import snaps
 from leeroy_mind.selfies.ration import SEND_MIN_AGE
+from leeroy_mind.storage.db import error_code
 from leeroy_mind.storage.rows import ROMANCE_STAGES
+from leeroy_mind.talk.circle import close_circle
 from leeroy_mind.talk.turns import Turn, TurnKind
 from . import request_store as records
 
@@ -38,6 +41,7 @@ HEAT_S = 3 * 86400.0
 LIFETIME_S = 6 * 3600.0
 MIN_DIAL = 6
 DEEP_STAGE = ROMANCE_STAGES.index('late_nights')
+CLOSEST_N = 50  # a drawn member sends only from this far up his ranking (talk.circle)
 DAY_KEY = 'photos:unsolicited:day:{date}'
 LAST_KEY = 'photos:unsolicited:last'
 MEMBER_KEY = 'photos:unsolicited:member:{guid}'
@@ -119,10 +123,24 @@ class UnsolicitedPhotos:
             'SELECT 1 FROM away WHERE guid=? AND returned_at IS NULL '
             'AND (returns_at IS NULL OR returns_at>?) LIMIT 1', (guid, now)).fetchone() is None
 
+    def _closest(self, now: float) -> frozenset[int]:
+        """His closest CLOSEST_N; none when the ranking can't be read."""
+        import sqlite3
+        app = self.app
+        try:
+            ring = frozenset(close_circle(app.store.conn, human=app.human_guid, n=CLOSEST_N, now=now))
+            code = 'empty'
+        except sqlite3.Error as error:
+            ring, code = frozenset(), error_code(error)
+        if not ring:
+            log('selfie_unsolicited_circle_failed', code=code)
+        return ring
+
     def candidates(self, now: float, date: str) -> list[tuple[int, float]]:
         app = self.app
         human = app.human_guid
         out = []
+        closest = self._closest(now)
         for guid, member in app.world.discord_members().items():
             p = app.personas.get(guid)
             if (guid == human or p is None or p.identity.player_gender != 'female'
@@ -131,7 +149,7 @@ class UnsolicitedPhotos:
             rel = app.store.get_relationship(guid, human, lens=True)
             stage = getattr(rel, 'romance_stage', 'none')
             deep = stage in ROMANCE_STAGES and stage != 'ex' and ROMANCE_STAGES.index(stage) >= DEEP_STAGE
-            weight = 2.0 if p.romance.stance == 'lust' else 1.0 if p.romance.stance == 'drawn' and deep else 0.0
+            weight = 2.0 if p.romance.stance == 'lust' else 1.0 if p.romance.stance == 'drawn' and deep and guid in closest else 0.0
             dial = p.romance.dial if p.romance.dial is not None else app.cfg.romance.dial
             if weight <= 0 or dial < MIN_DIAL:
                 continue
