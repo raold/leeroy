@@ -495,6 +495,7 @@ class FakeRealm:
         self.test, self.plays, self.refuse = test, {}, {}
         self.sent, self.plans, self.instance, self.worlds = [], {}, 0, 0
         self.follow, self.follow_reply = "idle", "started"
+        self.follow_waits = False  # the tank never comes past the landing
 
     def boot(self):
         self.worlds += 1
@@ -553,7 +554,7 @@ class FakeRealm:
                 continue
             p["polls"] += 1
             i, play = p["instance"], p["play"]
-            if self.follow == "waiting":  # the follower check runs in this plan
+            if self.follow == "waiting" and not self.follow_waits:  # the follower check runs in this plan
                 self.test.log("Server.log", made(WALKING, instance=i), made(PASS, instance=i))
                 self.follow = "done"
                 continue
@@ -723,6 +724,16 @@ class SessionTest(unittest.TestCase):
         report = self.diag(only=("follow",), follow=AT)
         self.assertEqual((report["follower"] or {}).get("verdict"), "no data")
         self.assertIn("busy", json.dumps(report["follower"]))
+
+    def test_a_follower_check_still_waiting_ends_its_world_before_the_next_try(self):
+        self.realm.follow_waits = True  # the dojo would set the next party's follower down
+        for play in ("trash", "setup"):
+            with self.subTest(play=play):
+                self.starts, self.realm.plays = 0, {("brc-karsh", 1): play}
+                report = self.diag(only=("follow", "corla"), follow=AT)
+                self.assertEqual((self.starts, report["sessions"], (report["follower"] or {}).get("verdict")),
+                                 (2 if play == "trash" else 1, 2 if play == "trash" else 1, "no data"))
+                self.assertEqual(self.boss(report, "corla")["kills"], 5)
 
     def test_the_follower_check_needs_its_coordinates_before_anything_starts(self):
         for kw in (dict(follow=None), dict(follow=None, only=("follow",)), dict(follow=(1.0, 2.0, 3.0)),
