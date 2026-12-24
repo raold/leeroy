@@ -909,9 +909,12 @@ class MechanicsTest(unittest.TestCase):
                              1: {"mech": {"release_heals": 2, "touch_dispels": 0}}}).verdict, "pass")
 
     def test_a_run_without_the_kill_counts_against_its_row(self):
-        """I6: three runs without a Mari kill fail Mari's row; two pass."""
+        """I6: three runs without a Mari kill fail Mari's row; two pass it, and leave the bars over every Mari kill
+        short of the nine that rule E asks for."""
         lost = {"skip": ("mari",), "mech": {"done_mask": 14}}
-        self.assertEqual(g7(every_index(lost, (0, 6))).verdict, "pass")
+        two = g7(every_index(lost, (0, 6)))
+        self.assertRegex(two.detail, r"nobody hit by Wash Away more than 4 times 8/10 \(needs 8\)")
+        self.assertEqual(two.verdict, "no data")
         self.assertEqual(g7(every_index(lost, (0, 3, 6))).verdict, "fail")
 
     def test_each_row_and_floored_ratio_counts_all_ten_runs(self):
