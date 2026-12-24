@@ -121,10 +121,10 @@ DOJO_TEST(FellLineIsKeyValueWithoutASpaceInAValue)
 
 DOJO_TEST(FellOnTheFloorIsTheNavmeshCloseBy)
 {
-    CHECK(OnFloor({ 0.0f, 0.0f, 10.0f }, { 1.2f, 1.6f, 5.0f }));     // 2 yd aside, 5 yd under
-    CHECK(!OnFloor({ 0.0f, 0.0f, 10.0f }, { 2.1f, 0.0f, 10.0f }));
-    CHECK(!OnFloor({ 0.0f, 0.0f, 10.0f }, { 0.0f, 0.0f, 4.9f }));
-    CHECK(!OnFloor({ 0.0f, 0.0f, 10.0f }, { 0.0f, 0.0f, 15.1f }));
+    CHECK(OnFloor({ 0.0f, 0.0f, 10.0f }, Spot{ 1.2f, 1.6f, 5.0f }));     // 2 yd aside, 5 yd under
+    CHECK(!OnFloor({ 0.0f, 0.0f, 10.0f }, Spot{ 2.1f, 0.0f, 10.0f }));
+    CHECK(!OnFloor({ 0.0f, 0.0f, 10.0f }, Spot{ 0.0f, 0.0f, 4.9f }));
+    CHECK(!OnFloor({ 0.0f, 0.0f, 10.0f }, Spot{ 0.0f, 0.0f, 15.1f }));
     CHECK(!OnFloor({ 0.0f, 0.0f, 10.0f }, std::nullopt));
 }
 
