@@ -104,6 +104,26 @@ class StimHitsTest(unittest.TestCase):
                 self.assertRegex(self.refusal((91001,), layer=(row, line)), r"layer\.sql line 2: .*spell_dbc")
         self.assertIsNone(self.refusal((91001,), layer=(row, "-- UPDATE `spell_dbc` by hand")))
 
+    def test_an_update_naming_a_column_in_another_case_refuses_the_file(self):
+        """MySQL takes `effect_1` for `Effect_1`: read as a column of its own, it left a harmless spell a hit."""
+        row = spell(91001, Effect_1=2)
+        for column in ("effect_1", "EFFECT_1", "effectaura_1"):
+            with self.subTest(column=column):
+                line = f"UPDATE `spell_dbc` SET `{column}` = 3 WHERE `ID` = 91001;"
+                self.assertRegex(self.refusal((91001,), layer=(row, line)), r"layer\.sql line 2: .*spell_dbc")
+
+    def test_a_row_after_an_update_refuses_the_file(self):
+        """The rows are read first and the UPDATEs after them, so a file with another order would be read wrong."""
+        row, harmless = spell(91001, Effect_1=2), spell(91001, Effect_1=3)
+        hurts = "UPDATE `spell_dbc` SET `Effect_1` = 2 WHERE `ID` = 91001;"
+        gone = "DELETE FROM `spell_dbc` WHERE `ID` = 91001;"
+        for name, lines, number in (("update first", (hurts, harmless), 2), ("deleted", (row, hurts, gone), 3),
+                                    ("written again", (row, hurts, gone, harmless), 3)):
+            with self.subTest(name=name):
+                self.assertRegex(self.refusal((91001,), layer=lines), rf"layer\.sql line {number}: .*spell_dbc")
+        note = "-- `spell_dbc` ends here"
+        self.assertIsNone(self.refusal((91001,), layer=(gone, row, hurts, note, "DELETE FROM `spell_group`;")))
+
     def test_a_table_that_names_none_is_refused_until_it_says_so(self):
         self.assertRegex(self.refusal(None), r"Synthetic.*hits")
         self.assertIsNone(self.refusal(()))
