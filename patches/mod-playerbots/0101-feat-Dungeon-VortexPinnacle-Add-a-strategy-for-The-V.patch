@@ -1,12 +1,12 @@
-From 5af85b0f08ba713cac693084e2285aacabeb6f66 Mon Sep 17 00:00:00 2001
+From 2d865b7cd30e3d4431368c7e6dd6882dfbeccea7 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 12:55:27 -0500
+Date: Thu, 24 Dec 2026 13:25:29 -0500
 Subject: [PATCH] feat(Dungeon/VortexPinnacle): Add a strategy for The Vortex
  Pinnacle
 
 The Vortex Pinnacle (map 657) is ported from Cataclysm; mod-leeroy scripts its encounters. The cata-vortex-pinnacle strategy, applied on map 657, teaches the bots the fights. The pure rules live in VORTEXPINNACLERules.h. Every boss's check, and every target exclusion tied to a boss, reads that encounter's boss state before it looks at the world; the dragons and the gales are trash and need none. The tank's rules are the group's main tank's. A radius comes from the spell's data at run time; one that reaches past its rule's own scan (60 yd, 120 yd for Altairus) cannot be real, so the rule keeps the source's radius instead and logs vp_radius_fallback once a spell.
 
-Grand Vizier Ertan: everyone stays within 25 yd of him (86284's value, measured flat as mod-leeroy's script measures it) less a yard, clear of each vortex by 86292's 3 yd (read through the trigger of the vortex's aura, 86267) and a yard, and of the way a moving vortex sweeps in the next second; from Storm's Edge's visual until 86310 has come and gone, out of 86311's knockback round him and a yard (86310 can come up to a Lightning Bolt's cast late, so the bots remember the visual for 2 s). Altairus: everyone stays inside Safe Area round the stalker that owns the aura, by the aura's own measure (3D, the stalker's size left out, the bot's counted), a yard inside; from Chilling Breath's cast start everyone but its target keeps out of its cone toward that target. Asaad: from the Unstable Grounding Field's appearance, or the Grounding Field it becomes, until Supremacy ends, everyone stays a yard inside the triangle of the three storm targets his AI names, measured flat, and a bot outside it goes to its middle first; a living Skyfall Star is a ranged member's first target. Young Storm Dragons: non-tanks keep out of Chilling Blast's cone while a dragon casts it; the tank drags a dragon that stands in its Healing Well its melee range past the well's edge. Howling Gales: everyone keeps out of an unquieted gale's knockback and 2 yd, measured flat, by the phase the instance publishes under the gale's spawn id (one yet to publish counts as strong); the nearest ranged member with a harmful shot ready and in range hits a gale within 40 yd of the party's leader, ties to the lower GUID, and nobody else in that instance fires at it while that shot is being cast or in flight.
+Grand Vizier Ertan: everyone stays within 25 yd of him (86284's value, measured flat as mod-leeroy's script measures it) less a yard, clear of each vortex by 86292's 3 yd (read through the trigger of the vortex's aura, 86267) and a yard, and of the way a moving vortex sweeps in the next second; from Storm's Edge's visual until 86310 has come and gone, out of 86311's knockback round him and a yard (86310 can come up to a Lightning Bolt's cast late, so the bots remember the visual for 3 s). Altairus: everyone stays inside Safe Area round the stalker that owns the aura, by the aura's own measure (3D, the stalker's size left out, the bot's counted), a yard inside; from Chilling Breath's cast start everyone but its target keeps out of its cone toward that target. Asaad: from the Unstable Grounding Field's appearance, or the Grounding Field it becomes, until Supremacy ends, everyone stays a yard inside the triangle of the three storm targets his AI names, measured flat, and a bot outside it goes to its middle first; a living Skyfall Star is a ranged member's first target. Young Storm Dragons: non-tanks keep out of Chilling Blast's cone while a dragon casts it; the tank drags a dragon that stands in its Healing Well its melee range past the well's edge. Howling Gales: everyone keeps out of an unquieted gale's knockback and 2 yd, measured flat, by the phase the instance publishes under the gale's spawn id (one yet to publish counts as strong); the nearest ranged member with a harmful shot ready and in range hits a gale within 40 yd of the party's leader, ties to the lower GUID, and nobody else in that instance fires at it while that shot is being cast or in flight.
 
 A bot's engine does not run while it fills a cast bar, so a spell listener asks a bot standing in any keep-out to stop its cast when Storm's Edge's visual, Chilling Breath or Chilling Blast starts.
 
@@ -20,7 +20,7 @@ A step out of a hazard is judged where the walk ends, after collision cuts it sh
  .../VORTEXPINNACLE/VORTEXPINNACLEActions.h    |  72 ++
  .../VORTEXPINNACLEMultipliers.cpp             |  68 ++
  .../VORTEXPINNACLEMultipliers.h               |  21 +
- .../VORTEXPINNACLE/VORTEXPINNACLERules.h      | 664 ++++++++++++++++++
+ .../VORTEXPINNACLE/VORTEXPINNACLERules.h      | 665 ++++++++++++++++++
  .../VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp  |  38 +
  .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp |  49 ++
  .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.h   |  23 +
@@ -31,7 +31,7 @@ A step out of a hazard is judged where the walk ends, after collision cuts it sh
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
  src/Bot/PlayerbotAI.cpp                       |   5 +-
  src/Script/Playerbots.cpp                     |   2 +
- 19 files changed, 1773 insertions(+), 1 deletion(-)
+ 19 files changed, 1774 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActionContext.h
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
@@ -450,10 +450,10 @@ index 00000000..0eb6170f
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
 new file mode 100644
-index 00000000..63ac7c79
+index 00000000..e55e22b4
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
-@@ -0,0 +1,664 @@
+@@ -0,0 +1,665 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -555,8 +555,9 @@ index 00000000..63ac7c79
 +constexpr std::uint32_t GALE_STRONG = 2;
 +// R5: a shot is on its way for this long after it leaves, so nobody else fires at the gale meanwhile.
 +constexpr std::uint32_t GALE_SHOT_FLIGHT_MS = 1500;
-+// R1: 86310 falls due as 86329 ends, but waits out a Lightning Bolt (1.5 s) Ertan is casting then; and half a second.
-+constexpr std::uint32_t STORMS_EDGE_GAP_MS = 2000;
++// R1: 86310 falls due as 86329 ends, but waits out a Lightning Bolt Ertan is casting then (1.5 s, 1.95 s under a 30%
++// cast slow); the last scan that saw 86329 can be half a second older; and half a second.
++constexpr std::uint32_t STORMS_EDGE_GAP_MS = 3000;
 +// The memory the bots share, a gale's last shot or an Ertan's Storm's Edge, must not grow without end.
 +constexpr std::size_t SHARED_MEMORY_CAP = 64;
 +// R5: the party passes a gale within this distance of its leader.

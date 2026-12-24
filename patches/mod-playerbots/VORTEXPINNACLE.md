@@ -48,9 +48,10 @@ angle. A keep-in is its radius less 1 yd.
 | Chilling Blast's cone, from a Young Storm Dragon (45919) toward its cast's target, else ahead, while it casts it | 88194 | non-tanks | 120 degrees, 50 yd and the bot's size and half a yard |
 | A Howling Gale (45572) that is not quiet: its knockback and 2 yd, flat (entry 4) | 85159 strong, 85085 weak | everyone | 19 yd strong, 7 yd weak, none quiet |
 
-86310 falls due as 86329 ends, but Ertan first finishes a Lightning Bolt he is casting (1.5 s), and
-meanwhile neither is on him. The bots remember when 86329 was last up and keep the knockback's ring
-for 2 s after it, or until 86310 comes, so nobody walks back in between the two.
+86310 falls due as 86329 ends, but Ertan first finishes a Lightning Bolt he is casting (1.5 s, or
+1.95 s under a 30% cast slow), and meanwhile neither is on him. The bots remember when 86329 was
+last up and keep the knockback's ring for 3 s after it, or until 86310 comes, so nobody walks back in
+between the two.
 
 Distances are the core's, in three dimensions, except Ertan's keep-in, the triangle and the gales,
 which are flat. The triangle needs all three corners: with one the AI cannot name, or with Asaad's
