@@ -2275,7 +2275,9 @@ In order, and by the names `--only` takes (repeat it for several):
   must have opened the landing since the world started, with no failure to open it before the run ended. The spot,
   `493.33 821.60 116.45` once the tank is past x `450`, was registered before any run; `--follow X Y Z PAST_X` tries
   another one, and the report says which it was. If the run ends with the check still waiting, the runner stops the
-  check, and starts a new world only when that fails.
+  check, and starts a new world only when that fails. A check that reads "no data" may run once more in the same folder,
+  by `diag --resume <dir> --follow-again` and never by itself; the report lists both. A pass or a fail is final, and a
+  second "no data" stays open for a person.
 - `corla`, `karsh`, `beauty`, `obsidius`: dungeon-clear's later starts `brc-corla`, `brc-karsh`, `brc-beauty` and
   `brc-obsidius`, which only a build that has them can run.
 
@@ -2289,19 +2291,24 @@ went down, or a script logged an error). What only a person can judge it marks "
 who left the fight with members alive, a kill with nobody left alive or one dungeon-clear did not count, a mechanic
 that never came, more than 15 s without a state line. A lost fight alone is never a fault. A harness fault says
 nothing about the dungeon: no stage line at a later start, a pull at Obsidius without Raz, a run that was cut off or
-never set up. A stage line in a run from the entrance stops the whole session. A mob that fought already as a pull
-began is named by entry and spawn, and changes nothing in what the try counts as; a group that was dead by then leaves
-no line.
+never set up. Where one is only a missing or unreadable line, he may have wiped the party in it, so it is "to look at"
+as well: his pull has no end line, his end line can't be read, his first end line is not pull 1's, there is no stage
+line, no record or no instance, or dungeon-clear tells of a fight that no line shows. A stage line in a run from the
+entrance stops the whole session. A mob that fought already as a pull began is named by entry and spawn, and changes
+nothing in what the try counts as; a group that was dead by then leaves no line.
 
-The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: no" is printed only when every
-boss is decided, the follower check has passed, no fault is left to fix and no open mark could change it. Until then
-the report lists what is open.
+The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: yes" is printed as soon as the
+lost pulls alone decide it, with whatever is still open beside it. "The sets wait: no" needs everything to be there:
+each boss has one try for each registered seed, known to its end and with nothing left to rule on, and no early stop;
+the follower check passed at the registered spot without a mark; no fault is left to fix, the guard's file can be used,
+and the last session ended without an error or a pause. Whatever is not shown to be settled is listed as open, also
+where no ruling could change the answer.
 
 A try "to look at" counts neither way until a person rules on it, and the report gives the range ("kills 1 to 3 of
 5"). Put the rulings in `rulings.json` in the run's folder, with the plan and seed the report names, and run `realm
 --layout <layout> diag --report <dir>`. It starts nothing and asks no realm; `--resume` reads the rulings too.
-`ruling` is `kill`, `lost` or `none` (it counts neither way), a loss can't be ruled a kill, and an entry that fits no
-open try is refused:
+`ruling` is `kill`, `lost` or `none` (it counts neither way), only a kill with a mark can be ruled a kill, and an entry
+that fits no open try is refused:
 
 ```json
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
@@ -2312,19 +2319,22 @@ try is void: no kill, no loss, no fault. The report lists it with its reason, an
 paused tries of one seed the session stops for a person. If the file is there and can't be used, nothing is decided
 and no plan starts until it is mended.
 
-For Corla the report also prints each fight's length and every leave of her beams (`dojo_brc_beam`: who left, with how
-many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none evolved,
-no member charmed) and whether a post holder left at 70 stacks or more, then one line over all her fights. The runner
-decides nothing from it. A build without the line reads "not reported", and a line that can't be read is named.
+For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
+how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none
+evolved, no member charmed) and whether a post holder left at 70 stacks or more, then one line over all her fights. The
+hand-off counts are the whole run's: where one of two pulls went wrong, neither pull's answer is known. That last line
+says "not known", never 0, while the leaves or the length of a fight that matters are not known. The runner decides
+nothing from it. A build without the line reads "not reported", and a line that can't be read is named.
 
 "No data" means that nothing read the value; it is never 0. A Chains of Woe channel with `cut_by=none` ran out or was
 cut by something no hook could see, and the report says that rather than choosing.
 
 The folder is `<data>/runs/<stamp>-brc-diag-<id>`: `state.json`, each session's logs (Errors.log too, whole),
-`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Nothing else runs
-twice except a plan that never launched. Ctrl+C stops the world and writes the report. A runner that is killed leaves
-its world running: `realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for
-is left and nothing went wrong.
+`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Only three things
+run twice: a plan that never launched, a try the guard paused, and a follower check that read "no data", by
+`--follow-again`. Ctrl+C stops the world and writes the report. A runner that is killed leaves its world running:
+`realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for is left and nothing
+went wrong.
 
 ### Build with the harness
 

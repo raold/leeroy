@@ -1642,10 +1642,9 @@ class SessionTest(unittest.TestCase):
     def test_whatever_else_is_open_keeps_the_answer_from_being_a_no(self):
         """All of these printed "no" and named nothing."""
         def warn():
-            self.realm.tick()
-            if self.realm.follow == "waiting" and any(p["polls"] == 1 and not p["over"]
-                                                      for p in self.realm.plans.values()):
+            if self.realm.follow == "waiting" and "Something" not in (self.logs / "Errors.log").read_text("utf-8"):
                 self.log("Errors.log", "Something nobody has read")
+            self.realm.tick()
         start = ".dc test plan start brc-obsidius total=1 concurrent=1 level=82 ilvl=245 seed=4"
         left = "Obsidius, kills 3 of 3 real pulls so far: no try at seeds 4, 5"
         for name, change, said, resumed in (

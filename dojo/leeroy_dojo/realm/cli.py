@@ -87,7 +87,7 @@ def add_parser(sub) -> None:
                       help="another spot for the follower check than the registered "
                       + " ".join(f"{v:g}" for v in FOLLOW_AT) + ", and the x past the landing")
     diag.add_argument("--follow-again", action="store_true", help="with --resume: run the follower check once more, "
-                      "where its one run read \"no data\"")
+                      "where its only run read \"no data\"; a pass or a fail is final")
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
@@ -367,12 +367,13 @@ def run(args: argparse.Namespace) -> int:
         elif command == "diag":
             from . import brc_diag
             if args.report:
-                if args.only or args.follow:
-                    raise LayoutError("--report reads the whole run again: it takes no --only and no --follow")
+                if args.only or args.follow or args.follow_again:
+                    raise LayoutError("--report reads the whole run again: it takes no --only, --follow or "
+                                      "--follow-again")
                 report = brc_diag.reread(args.report)
             else:
                 report = brc_diag.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
-                                      follow=args.follow, at_once=args.at_once)
+                                      follow=args.follow, follow_again=args.follow_again, at_once=args.at_once)
             print(brc_diag.text(report), end="")
             asked = set(args.only or brc_diag.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
