@@ -18,6 +18,7 @@ from unittest.mock import patch
 from leeroy_dojo.realm import brc, cli, gates, ids, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
+REPLACE = os.replace  # before any test patches it
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
@@ -2213,13 +2214,13 @@ class SetsTest(unittest.TestCase):
 
     def refuse_replaces(self, refused):
         """Windows refuses to replace a file another process has open: os.replace's calls numbered in `refused` fail."""
-        real, calls = os.replace, []
+        calls = []
 
         def replace(source, target):
             calls.append(Path(target).name)
             if len(calls) in refused:
                 raise PermissionError(13, "Access is denied", str(source), 5, str(target))
-            real(source, target)
+            REPLACE(source, target)
         patch.object(sets.os, "replace", side_effect=replace).start()
         return calls
 

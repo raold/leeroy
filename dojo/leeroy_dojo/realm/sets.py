@@ -9,12 +9,13 @@ launch: a run ends when its record reaches dc_testruns.jsonl (it must be the see
 table's party rule); one past HARD_CAP_S from its plan is stopped (`.dc test plan stop <plan>`) and marked manual; a
 world that dies under a launched run leaves it crashed (a failed run, not missing data), and the next boot goes on at
 the next seed. A plan that ends with no launch (a refusal, a stall, no driver), a world that dies before the launch, no
-launch within LAUNCH_WAIT_S, or a launched run whose record says its setup failed is a setup fault, never a run: the
-seed runs again, and FAULTS_IN_ROW of them in a row stop the sets. No plan starts before the last one's END line. A
-table with forces (TJS: the Lorewalker's story, R7) sends `.dojo <key> force <variant>` before each plan, and its exact
-answer is required; after a setup fault in a world still up, `.dojo <key> force clear` must answer `cleared` (a new
-world holds no force). Any other answer stops the sets, and the report keeps its code, never the console's text.
-state.json keeps each seed's variant and each fault's clear.
+launch within LAUNCH_WAIT_S, or a launched run whose setup failed before anybody of its party could be in the instance
+(SETUP_FAULTS) is a setup fault, never a run: the seed runs again, and FAULTS_IN_ROW of them in a row stop the sets. A
+setup that failed later, or at a stage the table does not name, is a lost run. No plan starts before the last one's END
+line. A table with forces (TJS: the Lorewalker's story, R7) sends `.dojo <key> force <variant>` before each plan, and
+its exact answer is required; after a setup fault or a failed setup in a world still up, `.dojo <key> force clear` must
+answer `cleared` (a new world holds no force). Any other answer stops the sets, and the report keeps its code, never the
+console's text. state.json keeps each seed's variant and each clear.
 
 Before each boot the live realm must read 0 players (presence.owner_offline), and again after each run: the owner
 coming online stops the world and pauses the sets, and `--resume DIR` goes on with what is left. Then, the world still
@@ -32,8 +33,9 @@ The judge runs once every set is done, from the run's directory alone (`rejudge`
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
 of the same build that did not abort (the first one a judgment finds is kept; none is not) and S5's xp lines, from a
 clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the
-run's records (written whole or not at all); report.json keeps ids and counts only, and names every other attempt of the
-build (`attempts`), so that a stimulus or a set repeated until it passed is seen.
+run's records (written whole or not at all); report.json keeps ids and counts, each fault and failed setup with its
+cause (`failed_setups`: the stage and the reason in dungeon-clear's words), and every other attempt of the build
+(`attempts`), so that a stimulus or a set repeated until it passed is seen.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -71,6 +73,15 @@ STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
 FAULTS_IN_ROW = 2  # plans in a row that never set up a run stop the sets: a systematic fault burns no seeds
 SETUP_FAILED = "setup_failed"  # dungeon-clear's result for a run that ended before its party stood ready (FailSetup)
+# Its stages (DcTestRunJob::StageName), and whether a setup that fails there is a setup fault (PM 2026-12-24): only
+# while nobody of the party can be in the instance. In `teleporting` the tank stands there alone before the others are
+# sent, and in `starting` they all do, so a death may be why. From then on, and at any other stage or none, it is a lost
+# run: doubt never hides a loss.
+SETUP_FAULTS = dict(spawning_bots=True, provisioning=True, grouping=True,
+                    teleporting=False, starting=False, monitoring=False, lab=False, tearing_down=False)
+OLD_SEEDS = dict(A=[*range(1, 11)], B=[*range(11, 16)], S5=[16])  # every table's, before state.json named its seeds
+SAVE_TRIES = 5  # Windows refuses to replace a file while another process reads it: tried again SAVE_RETRY_S apart
+SAVE_RETRY_S = 1
 LEDGERS = ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE")  # dungeon-clear's overrides of where records and plans go
 CLASSES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
 ALLIANCE = (1, 3, 4, 7, 11)  # playerbots' PrepareAddclassCache
@@ -99,11 +110,7 @@ class SetSpec:
                              f"{self.total} from {self.seed}")
 
     def seeds(self) -> tuple[int, ...]:
-        return self.listed or self.ranged()
-
-    def ranged(self) -> tuple[int, ...]:
-        """The seeds that run on from the first: a set without a list, and every set before the lists (A24)."""
-        return tuple(range(self.seed, self.seed + self.total))
+        return self.listed or tuple(range(self.seed, self.seed + self.total))
 
     def command(self, key: str, seed: int) -> str:
         return f".dc test plan start {key} total=1 concurrent=1 level={self.level} ilvl={self.ilvl} seed={seed}"
@@ -297,7 +304,11 @@ def _lines(path: Path) -> list[str]:
 
 class PreLaunch(world.WorldError):
     """A plan that ended, or a world that went down, before dungeon-clear launched its run, or a launched run whose
-    setup failed: a setup fault, never a run; the seed runs again."""
+    record is a setup_fault: a setup fault, never a run; the seed runs again."""
+
+    def __init__(self, why: str, record: dict | None = None):
+        super().__init__(why)
+        self.failure = setup_failure(record)
 
 
 def plan_events(paths, plan: str) -> tuple[str | None, bool]:
@@ -329,16 +340,28 @@ def mismatch(record: dict, table: Sets, spec: SetSpec, seed: int) -> str | None:
     bad = [f"{k} {record.get(k)}" for k, v in want.items() if record.get(k) != v]
     if bad:
         return ", ".join(bad) + f", asked seed {seed} level {spec.level} ilvl {spec.ilvl}"
-    if table.party is None or setup_failure(record):  # a failed setup's party is only as far as it got
+    # A failed setup's party is only as far as it got; refused for it, a lost run would run again.
+    if table.party is None or setup_failure(record):
         return None
     why = table.party(spec, seed, record.get("comp"))
     return why and f"{why}, result {record.get('result')}"
 
 
-def setup_failure(record: dict) -> str | None:
+def setup_failure(record: dict | None) -> dict:
+    """What the state and the report keep of a launched run whose setup failed: dungeon-clear's stage and reason. Empty
+    for any other run."""
+    if record is None or record.get("result") != SETUP_FAILED:
+        return {}
+    return dict(setupStage=record.get("setupStage"), failReason=record.get("failReason"))
+
+
+def setup_fault(record: dict) -> str | None:
     """What makes a launched run a setup fault (PM 2026-12-24), or None: dungeon-clear logs the launch before its bots
-    log in. Its one result alone, since a run that fought and lost must never run again."""
-    return f"the run's setup failed, result {SETUP_FAILED}" if record.get("result") == SETUP_FAILED else None
+    log in. Its one result and SETUP_FAULTS' stages alone, since a run lost in the instance must never run again."""
+    failure = setup_failure(record)
+    if not failure or not SETUP_FAULTS.get(str(failure["setupStage"])):
+        return None
+    return f"the run's setup failed, result {SETUP_FAILED}, stage {failure['setupStage']}"
 
 
 def _answer(reply: str, key: str) -> str:
@@ -372,8 +395,8 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
     once dungeon-clear accepts the plan, on_launch(plan, run) once its run
     launched (the seed is the sample's from then on) and on_stop(plan) before a stop, so the caller keeps each step
     before anything can cut it off. Raises PreLaunch when the plan ends, or the world goes down, before a launch, no
-    launch comes within LAUNCH_WAIT_S, or the launched run's setup failed. A table with forces names the seed's variant
-    first, in its own session."""
+    launch comes within LAUNCH_WAIT_S, or the launched run is a setup_fault. A table with forces names the seed's
+    variant first, in its own session."""
     def command(text):
         with ra() as client:
             return client.command(text)
@@ -405,8 +428,8 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
     def the_run(record, manual, gone):
         if record is not None and (why := mismatch(record, table, spec, seed)):
             raise world.WorldError(f"{label}: plan {plan}'s record is not the seed's run: {why}")
-        if record is not None and (why := setup_failure(record)):
-            raise PreLaunch(f"{label}: plan {plan}: {why}")
+        if record is not None and (why := setup_fault(record)):
+            raise PreLaunch(f"{label}: plan {plan}: {why}", record)
         return dict(plan=plan, record=record, manual=manual, crashed=record is None, world_gone=gone)
 
     for _ in range(int(HARD_CAP_S / POLL_S) + 2):
@@ -447,7 +470,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
 def _settle(layout, out: Path, state: dict, table: Sets) -> None:
     """A seed cut off before its result (RA dropped, the runner died) is the sample's once its run launched: its record
     if dungeon-clear wrote one, a crashed run otherwise, and it never runs again. One cut off before its launch, or
-    whose record says its setup failed, is a setup fault and runs again. A record that is not the seed's run is a fault,
+    whose record is a setup_fault, is a setup fault and runs again. A record that is not the seed's run is a fault,
     never a run."""
     specs = {spec.name: spec for spec in table.specs}
     if (cut := state.get("inflight")) is not None:
@@ -468,10 +491,11 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             entry["crashed"] = entry["record"] is None
             if entry["record"] is not None and (
                     why := mismatch(entry["record"], table, specs[entry["set"]], entry["seed"])
-                    or setup_failure(entry["record"])):
+                    or setup_fault(entry["record"])):
                 state["runs"].remove(entry)
                 state["faults"].append(dict(set=entry["set"], seed=entry["seed"], session=entry["session"],
-                                            plan=entry["plan"], why=f"record: {why}"))
+                                            plan=entry["plan"], why=f"record: {why}",
+                                            **setup_failure(entry["record"])))
 
 
 def _recover_logs(layout, out: Path, state: dict) -> None:
@@ -522,10 +546,17 @@ def _cap(layout) -> int:
 
 
 def _save(out: Path, state: dict) -> None:
-    """state.json whole or not at all: a kill mid-write leaves the last one."""
+    """state.json whole or not at all: a kill mid-write leaves the last one. A replace that stays refused raises: a
+    runner's state is never lost silently."""
     temp = out / "state.json.tmp"
     temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(temp, out / "state.json")
+    for tries_left in reversed(range(SAVE_TRIES)):
+        try:
+            return os.replace(temp, out / "state.json")
+        except PermissionError:
+            if not tries_left:
+                raise
+            time.sleep(SAVE_RETRY_S)
 
 
 def _no_stim(table: Sets) -> str:
@@ -627,12 +658,13 @@ def _held(table: Sets, state: dict) -> list[str]:
 
 def _stop_early(table: Sets, out: Path, state: dict, live: dict[str, Path] | None = None) -> None:
     """proof: keep in the state each set whose lost runs leave its clear bar out of reach while it, or a later set, has
-    runs left to start. Only a run read as no clear (False) is lost, never an unread one (None)."""
+    runs left to start. Only a run read as no clear (False), or whose setup failed, is lost, never an unread one
+    (None)."""
     if state["mode"] != "proof":
         return
     sets_runs, _ = assemble(out, state, table, live)
     for at, (spec, needed) in enumerate(zip(table.specs, table.clears)):
-        read = [table.cleared(run) for run in sets_runs[spec.name]]
+        read = [False if setup_failure(run.record) else table.cleared(run) for run in sets_runs[spec.name]]
         lost = sum(1 for clear in read if clear is False)
         left = _left(table, state)
         if spec.total - lost < needed and any(later.name in left for later in table.specs[at:]):
@@ -719,9 +751,9 @@ def _set_seeds(table: Sets) -> dict[str, list[int]]:
 
 
 def _refuse_other_seeds(table: Sets, state: dict) -> None:
-    """A run goes on, and is judged, only on the seeds it began with. A state from before the seed lists names none: its
-    sets' seeds then ran on from the first."""
-    began = state.get("set_seeds", {spec.name: list(spec.ranged()) for spec in table.specs})
+    """A run goes on, and is judged, only on the seeds it began with. A state from before the seed lists names none: it
+    began on OLD_SEEDS, whatever its table holds now."""
+    began = state.get("set_seeds", OLD_SEEDS)
     for name, seeds in _set_seeds(table).items():
         if began.get(name) != seeds:
             raise LayoutError(f"the run began with set {name}'s seeds {', '.join(map(str, began.get(name) or ()))}; "
@@ -760,10 +792,21 @@ def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
         raise LayoutError(f"the {table.label} table names no clear bars for proof mode")
 
 
+def _failed_setups(state: dict) -> list[dict]:
+    """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed;
+    the stage and the reason are dungeon-clear's."""
+    keep = ("set", "seed", "why", "setupStage", "failReason")
+    return [dict({k: fault[k] for k in keep if k in fault}, counted="setup fault")
+            for fault in state.get("faults", [])] + [
+        dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
+        for r in state["runs"] if (failure := setup_failure(r["record"]))]
+
+
 def _counts(state: dict, report: dict) -> None:
     if state.get("stopped_early"):
         report["stopped_early"] = state["stopped_early"]
     report["faults"] = len(state.get("faults", []))
+    report["failed_setups"] = _failed_setups(state)
     report["not_booted"] = sum(1 for s in state["sessions"] if s.get("booted") is False)
 
 
@@ -916,6 +959,23 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         raise world.WorldError(f"the add-class pool holds fewer than {POOL_NEED} on the driver's side: "
                                + ", ".join(f"class {c}: {n}" for c, n in sorted(short.items())))
 
+    def clear_force(spec, seed, kept):
+        """After a failed setup in a world still up: the force no instance took is pending."""
+        if table.variants is None or not world.running(layout):
+            return
+        label = f"{table.label} set {spec.name} seed {seed}"
+        try:
+            with world.ra(layout) as client:
+                force(client, table, "clear", label)
+        except (RaError, world.WorldError, OSError):  # a dead world refuses RA's connect (OSError)
+            if world.running(layout):
+                raise
+            log(f"{label}: the world went down before the clear")
+        else:
+            kept["force"] = "cleared"
+            _save(out, state)
+            log(f"{label}: cleared the pending force")
+
     faults_in_row = 0
     try:
         i = 0
@@ -959,10 +1019,10 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             except PreLaunch as fault:
                 cut = state["inflight"] or dict(set=spec.name, seed=seed, session=session["name"], plan=None,
                                                 **planned(spec, seed))
-                if entry:  # launched, and its setup failed: no run of the sample
+                if entry:  # launched, and its record is a setup fault: no run of the sample
                     state["runs"].remove(entry)
                     cut.update(plan=entry["plan"], run=entry["run"])
-                state["faults"].append(dict(cut, why=str(fault)))
+                state["faults"].append(dict(cut, why=str(fault), **fault.failure))
                 state["inflight"] = None
                 _save(out, state)
                 faults_in_row += 1
@@ -971,19 +1031,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                     raise world.WorldError(f"{faults_in_row} plans in a row never launched a run, or never set it up; "
                                            f"the last: {fault}")
                 last_plan = cut["plan"]
-                if table.variants is not None and world.running(layout):  # the force no instance took is pending
-                    label = f"{table.label} set {spec.name} seed {seed}"
-                    try:
-                        with world.ra(layout) as client:
-                            force(client, table, "clear", label)
-                    except (RaError, world.WorldError, OSError):  # a dead world refuses RA's connect (OSError)
-                        if world.running(layout):
-                            raise
-                        log(f"{label}: the world went down before the clear")
-                    else:
-                        state["faults"][-1]["force"] = "cleared"
-                        _save(out, state)
-                        log(f"{label}: cleared the pending force")
+                clear_force(spec, seed, state["faults"][-1])
                 if not world.running(layout):
                     if table.variants is not None:  # a new world holds no force
                         state["faults"][-1].setdefault("force", "world down")
@@ -1005,6 +1053,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                 log(f"{table.label} set {spec.name} seed {seed}: the world went down under the run")
                 end_session()
                 continue
+            if setup_failure(entry["record"]):  # lost, and its record can't show whether an instance took the force
+                clear_force(spec, seed, entry)
             if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                 report["paused"] = stopped
                 break

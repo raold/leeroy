@@ -2152,15 +2152,16 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   its first five seeds, the trial in the rest; set B: suns, trial, suns, trial, suns), and requires the observer's exact
   answer. A refusal (`force_pending`, `bad_force`), the other variant or any other answer stops the sets before the
   plan, with the answer's code in the report (never the console's text); fix the cause and `--resume`. After a setup
-  fault in a world still up, `.dojo tjs force clear` must answer `cleared` or the sets stop; the clear is logged and
-  kept on the fault in `state.json` (`force: cleared`, or `world down` when the world went down, since a new world holds
-  no force). `state.json` keeps each seed's planned variant too.
+  fault or a failed setup in a world still up, `.dojo tjs force clear` must answer `cleared` or the sets stop; the clear
+  is logged and kept on the fault or the run in `state.json` (`force: cleared`, or `world down` on a fault whose world
+  went down, since a new world holds no force). `state.json` keeps each seed's planned variant too.
 - **Seed list and party rule** (PM, 2026-12-24, A24). A set may list its seeds in order (`SetSpec.listed`) instead of
   running on from its first, and no table names a seed twice. Set A is 1, 2, 3, 19, 22 (suns), then 24, 7, 8, 25, 10
   (trial). Its recorded party must have a priest or paladin healer, and in a suns run a melee damage dealer too. A
   record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
   for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
-  refuse a run begun on others. The report's `limit` states what set A says nothing about: druid and shaman healers.
+  refuse a run begun on others. A state from before the lists names none: it began on 1-10, 11-15 and 16, whatever its
+  table holds now. The report's `limit` states what set A says nothing about: druid and shaman healers.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
@@ -2207,10 +2208,18 @@ runner holds the realm between runs:
     `running()`, and probes from another process (a watcher, another checkout's `world-status`) are not counted, so
     a backlog they make still reads as a plain timeout.
 - **A setup fault is never a run.** A plan that ends with no launch (a refused comp, a stall, no driver), a world that
-  goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. So is a launched run whose
-  record's `result` is `setup_failed` (a login that timed out, a party half made), in every table: never a party
-  mismatch and never a lost run. The fault is kept in `state.json`, and the seed runs again, on a new boot if the world
-  went down. Two faults in a row stop the sets with the seed left to run, so a systematic fault burns no seeds.
+  goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. So is, in every table, a
+  launched run whose record's `result` is `setup_failed` at a `setupStage` in which nobody of the party can be in the
+  instance: `spawning_bots`, `provisioning` or `grouping`. The fault is kept in `state.json`, and the seed runs again,
+  on a new boot if the world went down. Two faults in a row stop the sets with the seed left to run, so a systematic
+  fault burns no seeds.
+- **A setup that failed later is a lost run** (PM, 2026-12-24): it never runs again, and proof mode counts it as lost
+  even where the table can't read it. In `teleporting` the tank stands in the instance alone before the others are sent,
+  and in `starting` `dc on` is refused while a member is dead, so a death may be why. `monitoring`, `lab`,
+  `tearing_down`, a stage `sets.SETUP_FAULTS` does not name and a record without one count the same: doubt never hides
+  a loss. A failed setup is never a party mismatch, since its party is only as far as it got. The report's
+  `failed_setups` lists every fault with its cause and every such lost run, with dungeon-clear's `setupStage` and
+  `failReason`.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
@@ -2254,8 +2263,10 @@ kept before the judge runs, so one that raises can't lead to another. Every judg
 keys, and every other set folder with its runs, faults, stop and gates. A folder that can't be read is named as such.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
-or not at all (a temp file, then a rename), and keeps the runs' records. `report.json` keeps ids and counts only: the
-`--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts, and the boots.
+or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
+reads the file; a rename still refused stops the sets), and keeps the runs' records. `report.json` keeps ids and counts:
+the `--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts, and the
+boots; only `failed_setups` holds dungeon-clear's own words.
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 
