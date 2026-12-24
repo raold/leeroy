@@ -414,4 +414,14 @@ DOJO_TEST(StonecoreStimReadsTheFixturesHealthUpToItsOwnWipe)
     CHECK_EQ(died.MaxHp(), uint32_t(24500));
     CHECK_EQ(died.MinHp(), uint32_t(0));
     CHECK(died.Died());
+
+    FixtureWatch hurt;  // he logs in as he was saved: the first sample is before any refill, so no hit of her fight
+    hurt.Sample(9500, 24500);
+    hurt.Sample(21000, 24500);
+    CHECK_EQ(hurt.MinHp(), uint32_t(21000));
+
+    FixtureWatch deadAtOnce;
+    deadAtOnce.Sample(0, 24500);
+    CHECK_EQ(deadAtOnce.MinHp(), uint32_t(0));
+    CHECK(deadAtOnce.Died());
 }
