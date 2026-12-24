@@ -229,7 +229,7 @@ struct CoreUnit
     bool alive = true;
     bool fighting = true;
     bool channels = false;
-    std::vector<std::pair<std::uint32_t, CoreGuid>> auras;
+    std::vector<std::pair<std::uint32_t, CoreGuid>> auras{};
 
     bool IsAlive() const { return alive; }
     bool IsEngaged() const { return fighting; }
