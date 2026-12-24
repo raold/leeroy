@@ -55,26 +55,54 @@ class StimHitsTest(unittest.TestCase):
 
     def test_every_effect_and_aura_that_does_damage_counts_in_any_slot(self):
         for slot in (1, 2, 3):
-            for effect in (2, 7, 9, 17, 31, 58, 121):
+            for effect in (2, 9, 17, 31, 58, 62, 121):
                 with self.subTest(slot=slot, effect=effect):
                     self.assertIsNone(self.refusal((91001,), spell(91001, **{f"Effect_{slot}": effect})))
-            for aura in (3, 53, 89):
+            for aura in (3, 43, 53, 89, 162):
                 with self.subTest(slot=slot, aura=aura):
                     self.assertIsNone(self.refusal(
                         (91001,), spell(91001, **{f"Effect_{slot}": 6, f"EffectAura_{slot}": aura})))
 
     def test_other_effects_and_auras_do_not(self):
+        """Environmental damage (7) among them: the core hurts a player with it and names no spell to the observer."""
         for columns in (dict(Effect_1=6, EffectAura_1=23), dict(Effect_1=0, EffectAura_1=3), dict(Effect_1=3),
-                        dict(Effect_1=6, EffectAura_1=2), dict()):
+                        dict(Effect_1=6, EffectAura_1=2), dict(Effect_1=7), dict()):
             with self.subTest(columns=columns):
                 self.assertRegex(self.refusal((91001,), spell(91001, **columns)), r"91001.*no damage")
 
     def test_a_spell_the_files_do_not_hold_is_refused(self):
-        self.assertRegex(self.refusal((91002,), spell(91001, Effect_1=2)), r"91002.*no spell_dbc row")
+        self.assertRegex(self.refusal((91002,), spell(91001, Effect_1=2)), r"91002 is not in .*--sql-out files")
 
     def test_a_spell_of_the_dungeon_s_own_layer_is_read_there(self):
         self.assertIsNone(self.refusal((91001,), layer=(spell(91001, Effect_1=2),)))
         self.assertRegex(self.refusal((91001,), layer=(spell(91001, Effect_1=3),)), r"91001.*no damage")
+
+    def test_the_layer_s_row_is_the_one_the_world_has(self):
+        """The layer is loaded after the dungeon's own files, so its row counts for a spell both hold."""
+        harmful, harmless = spell(91001, Effect_1=2), spell(91001, Effect_1=3)
+        self.assertRegex(self.refusal((91001,), harmful, layer=(harmless,)), r"91001 does no damage")
+        self.assertIsNone(self.refusal((91001,), harmless, layer=(harmful,)))
+
+    def test_an_update_changes_the_row(self):
+        row = spell(91001, Effect_1=2, EffectBasePoints_1=10)
+        points = "UPDATE `spell_dbc` SET `EffectBasePoints_1` = 4179, `EffectDieSides_1` = 440 WHERE `ID` = 91001;"
+        heals = "UPDATE `spell_dbc` SET `Effect_1` = 10 WHERE `ID` = 91001;"
+        other = "UPDATE `spell_dbc` SET `Effect_1` = 10 WHERE `ID` = 91003;"
+        hurts = "UPDATE `spell_dbc` SET `Effect_2` = 6, `EffectAura_2` = 3 WHERE `ID` = 91001;"
+        self.assertIsNone(self.refusal((91001,), layer=(row, points, other)))
+        self.assertRegex(self.refusal((91001,), layer=(row, heals)), r"91001 does no damage")
+        self.assertRegex(self.refusal((91001,), row, heals), r"91001 does no damage")
+        self.assertIsNone(self.refusal((91001,), layer=(row, heals, hurts)))
+
+    def test_an_update_of_spells_it_cannot_read_refuses_the_file(self):
+        row = spell(91001, Effect_1=2)
+        for line in ("UPDATE `spell_dbc` SET `Effect_1` = 10 WHERE `ID` IN (91001);",
+                     "UPDATE `spell_dbc` SET `Effect_1` = 10;",
+                     "UPDATE spell_dbc SET Effect_1 = 10 WHERE ID = 91001;",
+                     "UPDATE `spell_dbc` SET `Effect_1` = `Effect_2` WHERE `ID` = 91001;"):
+            with self.subTest(line=line):
+                self.assertRegex(self.refusal((91001,), layer=(row, line)), r"layer\.sql line 2: .*spell_dbc")
+        self.assertIsNone(self.refusal((91001,), layer=(row, "-- UPDATE `spell_dbc` by hand")))
 
     def test_a_table_that_names_none_is_refused_until_it_says_so(self):
         self.assertRegex(self.refusal(None), r"Synthetic.*hits")
@@ -85,9 +113,19 @@ class StimHitsTest(unittest.TestCase):
                              overlay="", deadline_s=1)
         self.assertIsNone(table.hits)
 
-    def test_the_judges_hit_spells(self):
-        self.assertEqual(set(tjs_stim.DUNGEON.hits), tjs.HIT_SPELLS - {0})  # 0 is the Sha's melee, no spell
+    def test_the_stonecore_s_are_the_judge_s(self):
         self.assertEqual(set(stonecore_stim.DUNGEON.hits), stonecore.HIT_SPELLS)
+
+    def test_the_temple_s_are_the_observer_s(self):
+        """The judge's hit lines leave out Nothingness, which the observer only counts, for the mechanics line."""
+        lib = (SRC / "Lib" / "DojoTjsRun.cpp").read_text("utf-8")
+        boss = re.search(r"std::optional<Boss> HitBoss\(uint32_t spell\)\s*\{(.*?)\n\}", lib, re.S).group(1)
+        runtime = (SRC / "Runtime" / "DojoTjsObserver.cpp").read_text("utf-8")
+        watched = re.search(r"bool Watched\(uint32 spell\) \{(.*?)\}", runtime).group(1)
+        self.assertIn("HitBoss(spell)", watched)
+        spells = named_ids("DojoTjsRun.h", boss + watched) - {0}  # 0 is the Sha's melee, no spell
+        self.assertLess(tjs.HIT_SPELLS - {0}, spells)
+        self.assertEqual(set(tjs_stim.DUNGEON.hits), spells)
 
     def test_blackrock_s_are_the_observer_s(self):
         text = (SRC / "Lib" / "DojoBrc.cpp").read_text("utf-8")
