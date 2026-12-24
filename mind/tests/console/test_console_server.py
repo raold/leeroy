@@ -398,6 +398,26 @@ def test_health_reuses_the_status_loops_reading_and_its_voice_lock_reading(data)
     run(go())
 
 
+def test_a_voice_link_change_reads_the_voice_lock_again(data):
+    """#748 r1 M1: only the console's own controls dropped the lock reading. After a stop it did not run (a crash,
+    ac-voice.sh stop) health kept the old lock and pid for VOICE_LOCK_S under "voice service down". A link change
+    reads the lock again at the next health read."""
+    mind = running(data)
+    reads = []
+    voice = SimpleNamespace(missing=lambda: None, held=lambda: reads.append(1) or (500 if len(reads) == 1 else None))
+    clock = [0.0]
+    async def go():
+        async with served(make_app(data, mind=mind, voice=voice,
+                                   monotonic=lambda: clock[0])) as app:
+            h = (await http(app, "GET", "/api/health")).json()
+            assert h["voice"]["pid"] == 500 and h["voice"]["lock"] is True and len(reads) == 1
+            app._voice_event({"type": "link", "up": False})
+            h = (await http(app, "GET", "/api/health")).json()
+            assert len(reads) == 2  # at once, not VOICE_LOCK_S later
+            assert h["voice"]["pid"] is None and h["voice"]["lock"] is False
+    run(go())
+
+
 def passes(app, seconds, clock, *, every=2.0, between=None):
     """The status loop's worker-thread half, once every `every` s of a fake clock."""
     for step in range(int(seconds / every)):

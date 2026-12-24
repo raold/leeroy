@@ -446,7 +446,7 @@ def test_the_voice_row_never_shows_an_older_health_reply_s_process_over_the_stri
             vlink, log = r.page.locator("#s-vlink"), r.page.locator("#h-log")
             state, proc = r.page.locator("#w-state"), r.page.locator("#w-proc")
             taken, release, current, done = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
-            reads = []
+            reads, first = [], {}
 
             async def health(route):
                 reads.append(1)
@@ -454,6 +454,7 @@ def test_the_voice_row_never_shows_an_older_health_reply_s_process_over_the_stri
                     if len(reads) == 1:  # taken now, while the service runs; its reply lands after the stop's push
                         response = await route.fetch()
                         body = await response.json()
+                        first.update(body["voice"])
                         taken.set()
                         await asyncio.wait_for(release.wait(), 30)
                         await route.fulfill(response=response, json=held(body, "older_reply"))
@@ -475,6 +476,7 @@ def test_the_voice_row_never_shows_an_older_health_reply_s_process_over_the_stri
                 await expect(vlink).to_contain_text("voice linked")
                 await visit(r.page, "mind")
                 await asyncio.wait_for(taken.wait(), 10)
+                assert first["service"] is True  # read with the relay up (r1): the reply's facts predate the stop
                 await fake.close()
                 await expect(vlink).to_contain_text("voice service down")  # the push
                 release.set()
@@ -492,6 +494,138 @@ def test_the_voice_row_never_shows_an_older_health_reply_s_process_over_the_stri
                 done.set()
                 release.set()
                 current.set()
+                await fake.close()
+    asyncio.run(run())
+
+
+def voice_rehearsal(r):
+    """A FakeVoice the relay links to, as #739's tests set it up."""
+    from console.test_console_voice import FakeVoice
+    from leeroy_mind.console.ws import WsClient
+    fake = FakeVoice()
+    r.console.s.voice_enabled = True
+    r.console.relay._connect = WsClient.connect
+    r.console.relay._retry_s = 0.05
+    return fake
+
+
+def test_the_voice_row_drops_a_lock_read_before_a_stop_its_reply_s_strip_shows(rehearsal):
+    """#748 r1 I1: _health reads the relay state and the voice lock before its Ollama, GPU and endpoint probes, and
+    takes the strip after them. A stop in that gap gives a reply whose strip is current (it applies, "voice service
+    down") while its lock and pid were read with the service up. The reply's own voice.service says when they were
+    read: up, under a strip that now says down, they predate the stop, and the row drops them, only them."""
+    async def run():
+        from playwright.async_api import expect
+
+        def mark(event):  # a log line that shows when renderHealth has drawn this reply (the row is drawn with it)
+            return [{"ts": "2026-12-24T12:00:00", "level": "INFO", "event": event, "fields": {}}]
+
+        async with rehearsal() as r:
+            fake = voice_rehearsal(r)
+            await fake.start()
+            r.ports.add(fake.port)
+            r.console.s.voice_ui_port = fake.port
+            vlink, log = r.page.locator("#s-vlink"), r.page.locator("#h-log")
+            state, proc = r.page.locator("#w-state"), r.page.locator("#w-proc")
+            stopped, done, faked = asyncio.Event(), asyncio.Event(), []
+
+            async def health(route):
+                try:
+                    if not stopped.is_set():  # before the stop: the console's own reply
+                        await route.continue_()
+                    elif not faked:  # taken after the stop's push, its voice facts read before the stop
+                        faked.append(1)
+                        response = await route.fetch()
+                        body = await response.json()
+                        voice = {**body["voice"], "service": True, "lock": True, "pid": 4321, "detail": ""}
+                        await route.fulfill(response=response, json={**body, "voice": voice,
+                                                                     "log": mark("pre_stop_facts")})
+                    else:  # later polls wait, so none corrects the row while it is checked
+                        await done.wait()
+                        await route.continue_()
+                except Exception:
+                    if not done.is_set():
+                        raise
+
+            await r.page.route("**/api/health", health)
+            try:
+                await open_console(r)
+                await expect(vlink).to_contain_text("voice linked")
+                await fake.close()
+                await expect(vlink).to_contain_text("voice service down")  # the push
+                stopped.set()
+                await visit(r.page, "mind")
+                await expect(log).to_contain_text("pre_stop_facts", timeout=15000)
+                await expect(vlink).to_contain_text("voice service down")
+                await expect(state).to_contain_text("stopped")
+                await expect(proc).to_have_text("none")
+                await expect(r.page.locator("#w-ports")).to_contain_text(f"page {fake.port}")  # the rest stays
+                assert not r.errors, r.errors
+            finally:
+                await r.page.unroute_all(behavior="ignoreErrors")
+                done.set()
+                await fake.close()
+    asyncio.run(run())
+
+
+def test_a_lock_held_without_a_link_stays_on_the_voice_row_through_an_unrelated_push(rehearsal):
+    """#748 r1 I2: a service starting holds its lock before it links, so a reply read with the relay down and the
+    lock held says "running". A later push about something else (here the bridge going down) is newer than the
+    reply's strip but says nothing about the voice: the row keeps the lock, its pid and the reply's ports."""
+    async def run():
+        from playwright.async_api import expect
+
+        def mark(event):  # a log line that shows when renderHealth has drawn this reply (the row is drawn with it)
+            return [{"ts": "2026-12-24T12:00:00", "level": "INFO", "event": event, "fields": {}}]
+
+        async with rehearsal() as r:
+            fake = voice_rehearsal(r)
+            await fake.start()
+            r.ports.add(fake.port)
+            r.console.s.voice_ui_port = fake.port
+            vlink, log = r.page.locator("#s-vlink"), r.page.locator("#h-log")
+            state, proc, ports = r.page.locator("#w-state"), r.page.locator("#w-proc"), r.page.locator("#w-ports")
+            stopped, done, faked = asyncio.Event(), asyncio.Event(), []
+
+            async def health(route):
+                try:
+                    if not stopped.is_set():  # before the stop: the console's own reply
+                        await route.continue_()
+                    elif not faked:  # read with the relay down, the lock held: a service starting
+                        faked.append(1)
+                        response = await route.fetch()
+                        body = await response.json()
+                        voice = {**body["voice"], "lock": True, "pid": 4321, "detail": ""}
+                        await route.fulfill(response=response, json={**body, "voice": voice,
+                                                                     "log": mark("held_unlinked")})
+                    else:  # later polls wait, so none corrects the row while it is checked
+                        await done.wait()
+                        await route.continue_()
+                except Exception:
+                    if not done.is_set():
+                        raise
+
+            await r.page.route("**/api/health", health)
+            try:
+                await open_console(r)
+                await expect(vlink).to_contain_text("voice linked")
+                await fake.close()
+                await expect(vlink).to_contain_text("voice service down")
+                stopped.set()
+                await visit(r.page, "mind")
+                await expect(log).to_contain_text("held_unlinked", timeout=15000)
+                await expect(state).to_contain_text("running")
+                await expect(proc).to_have_text("pid 4321")
+                await r.bridge.go_down()  # a push newer than the reply's strip, about something else
+                await expect(r.page.locator("#h-bridge")).to_contain_text("down")  # drawn by the row's own redraw
+                await expect(state).to_contain_text("running")
+                await expect(proc).to_have_text("pid 4321")
+                await expect(ports).to_contain_text(f"page {fake.port}")
+                await r.bridge.come_up()
+                assert not r.errors, r.errors
+            finally:
+                await r.page.unroute_all(behavior="ignoreErrors")
+                done.set()
                 await fake.close()
     asyncio.run(run())
 
