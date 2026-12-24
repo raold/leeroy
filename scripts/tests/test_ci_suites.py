@@ -2,8 +2,10 @@
 """scripts/ci/suites.py: the decision, the record of what a suite read, the table against this repository, and the
 workflow that uses them. scripts/ci/main_red.py: what it says about main. Temporary repositories only; no network."""
 import ast
+import contextlib
 from datetime import datetime, timedelta, timezone
 import functools
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
@@ -19,6 +22,7 @@ import main_red  # noqa: E402
 import suites  # noqa: E402
 
 ALL = set(suites.SUITES)
+ON_A_RUNNER = {"GITHUB_ACTIONS": "true"}
 WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 TRACKED = suites.tracked(ROOT)
 
@@ -85,6 +89,12 @@ class Needed(unittest.TestCase):
                 self.assertIn("mind", needed(path, status="D"))
                 self.assertIn("mind", needed(path, status="A"))
 
+    def test_a_path_a_suite_wants_absent_runs_it_when_it_comes(self):
+        # dojo/tests/test_module.py: the dojo's own series never lands in the playerbots one.
+        for path in ("patches/mod-playerbots/dojo/README.md", "patches/mod-playerbots/dojo"):
+            with self.subTest(path=path):
+                self.assertEqual(needed(path, status="A"), {"dojo", "dojo-microsim"})
+
 
 class Plan(unittest.TestCase):
     """The first job's decision, over a merge commit as GitHub checks one out."""
@@ -144,6 +154,16 @@ class Plan(unittest.TestCase):
     def test_a_checkout_that_is_no_merge_runs_everything(self):
         self.assertEqual(self.skipped(), set())
 
+    def test_a_pull_request_without_a_change_runs_everything(self):
+        """Its content reached main another way. The suites it would have needed are not known any more."""
+        for branch in ("topic", "main"):
+            git(self.repo, "switch", "-q", *(["-c"] if branch == "topic" else []), branch)
+            write(self.repo, {"README.md": "b\n"})
+            git(self.repo, "commit", "-qam", branch)
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "topic")
+        self.assertEqual(suites.changes(self.repo), {})
+        self.assertEqual(self.skipped(), set())
+
     def test_the_command_writes_the_output_the_jobs_read(self):
         self.merge(lambda: write(self.repo, {"dojo/leeroy_dojo/a.py": "a\n"}))
         event, out, summary = (self.repo.parent / n for n in ("event.json", "out", "summary"))
@@ -175,7 +195,13 @@ class Reads(unittest.TestCase):
             if path.is_file() and ".git" not in path.parts:
                 os.utime(path, (10**9, 10**9))
         git(self.repo, "add", "-A")
-        suites.mark(self.repo)
+        with mock.patch.dict(os.environ, ON_A_RUNNER):
+            suites.mark(self.repo)
+
+    def command(self, *argv):
+        said = io.StringIO()
+        with contextlib.chdir(self.repo), contextlib.redirect_stdout(said):
+            return suites.main(list(argv)), said.getvalue()
 
     def read(self, *names):
         for name in names:
@@ -217,9 +243,31 @@ class Reads(unittest.TestCase):
         self.assertEqual(suites.missing(self.repo, "voice"), ["dojo/a.py", "patches/mod-dungeon-clear/"])
         self.assertTrue(suites.records_reads(self.repo))
 
+    def test_the_commands_fail_on_a_read_the_table_lacks(self):
+        self.assertEqual(self.command("mark"), (0, ""))
+        self.assertEqual(self.command("check", "voice"), (0, ""))
+        (self.repo / "dojo/a.py").read_bytes()
+        code, said = self.command("check", "voice")
+        self.assertEqual(code, 1)
+        self.assertIn("voice read dojo/a.py", said)
+
+    def test_mark_fails_where_a_read_leaves_no_trace(self):
+        with mock.patch.object(suites.Path, "read_bytes", lambda path: b""):
+            self.assertFalse(suites.records_reads(self.repo))
+            self.assertEqual(self.command("mark")[0], 1)
+
+    def test_mark_leaves_the_repositorys_config_alone_outside_a_runner(self):
+        """A worktree here shares its config with the live checkout."""
+        git(self.repo, "config", "--unset", "core.trustctime")
+        for environ, value in (({"GITHUB_ACTIONS": ""}, "\n"), (ON_A_RUNNER, "false\n")):
+            with self.subTest(environ=environ), mock.patch.dict(os.environ, environ):
+                suites.mark(self.repo)
+                self.assertEqual(git(self.repo, "config", "--default", "", "--get", "core.trustctime"), value)
+
     def test_git_status_reads_no_file(self):
         git(self.repo, "commit", "-qm", "all")
-        suites.mark(self.repo)
+        with mock.patch.dict(os.environ, ON_A_RUNNER):
+            suites.mark(self.repo)
         git(self.repo, "status", "--porcelain", "--untracked-files=no")
         self.assertEqual([p for p in suites.missing(self.repo, "voice") if not p.endswith("/")], [])
 
@@ -264,12 +312,59 @@ def covered(suite, name):
                if f == name or f.startswith(name + "/"))
 
 
+# What a suite's tests want to be absent, and the tests that do.
+ABSENT = {"patches/mod-playerbots/dojo**": "dojo/tests/test_module.py"}
+
+
+class Narrowed(unittest.TestCase):
+    """`plan` judges a pull request by the base's table, so a table that lost a path would show nowhere: it is named."""
+
+    def narrowed(self, *changes):
+        text = Path(suites.__file__).read_text(encoding="utf-8")
+        for old, new in changes:
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / "suites.py"
+            table.write_text(text, encoding="utf-8")
+            done = subprocess.run([sys.executable, suites.__file__, "narrowed", str(table)], cwd=ROOT, text=True,
+                                  capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_a_table_that_lost_nothing_says_nothing(self):
+        self.assertEqual(self.narrowed(), "")
+        self.assertEqual(self.narrowed(('"voice": (["voice/**"]', '"voice": (["voice/**", "dojo/**"]')), "")
+
+    def test_a_lost_path_is_named_with_its_suite(self):
+        said = self.narrowed(('"voice-rehearsal": ([*MIND, "voice/**"]', '"voice-rehearsal": (MIND'))
+        self.assertRegex(said, r"(?m)^::warning file=scripts/ci/suites\.py::voice-rehearsal .*voice/")
+        self.assertIn("\nvoice/leeroy_voice/config.py\n", said)
+        self.assertNotIn("mind/", said)
+
+    def test_a_lost_entry_shows_although_no_file_has_that_name(self):
+        said = self.narrowed(('"patches/mod-playerbots/dojo**"', ""))
+        self.assertRegex(said, r"(?m)^::warning .*::dojo .*patches/mod-playerbots/dojo")
+        self.assertRegex(said, r"(?m)^::warning .*::dojo-microsim ")
+
+
 class Table(unittest.TestCase):
+    def test_a_path_the_tests_want_absent_is_looked_for(self):
+        """No read shows it, so each has to be in the table by hand: add it to ABSENT and to its suites."""
+        absent = re.compile(r"(?:assertFalse\(|\bnot ).*(?:REPO|ROOT|parents\[).*\b(?:exists|is_file|is_dir)\(\)")
+        found = {file for file in TRACKED if file.endswith(".py") and "/tests/" in file
+                 and file.startswith(("mind/", "voice/", "selfie/", "dojo/", "modules/"))
+                 and absent.search((ROOT / file).read_text(encoding="utf-8"))}
+        self.assertEqual(found, set(ABSENT.values()))
+        looked_for = {p for _reads, looks in suites.SUITES.values() for p in looks}
+        self.assertLessEqual(set(ABSENT), looked_for)
+
     def test_every_pattern_names_something(self):
         for pattern in [*suites.EVERYTHING, *suites.NOBODY, *(p for reads, looks in suites.SUITES.values()
                                                               for p in (*reads, *looks))]:
             with self.subTest(pattern=pattern):
-                self.assertTrue(any(suites.match(pattern, f) for f in TRACKED), "a stale entry, or a typo")
+                self.assertEqual(any(suites.match(pattern, f) for f in TRACKED), pattern not in ABSENT,
+                                 "a stale entry, or a typo")
 
     def test_the_table_covers_every_path_the_suites_name(self):
         own = {"mind": ["mind/"], "console-e2e": ["mind/leeroy_mind/", "mind/tests/console/e2e/"],
@@ -334,11 +429,23 @@ class Workflow(unittest.TestCase):
         self.assertIn('git show "HEAD^1:$script" >', jobs()["plan"])
         self.assertIn("fetch-depth: 2\n", jobs()["plan"])
 
-    def test_each_suite_checks_what_it_read(self):
+    def test_a_pull_request_that_narrows_the_table_is_told_by_the_bases_copy(self):
+        self.assertIn('python3 "$RUNNER_TEMP/suites.py" narrowed scripts/ci/suites.py', jobs()["plan"])
+
+    def test_each_suite_marks_then_tests_then_checks_last(self):
+        """Both steps stand alone, without an `if`, `continue-on-error` or `||`. No test runs before the first or after
+        the second."""
+        tests = re.compile(r"pytest|unittest|py_compile|cmake|_tests\b|lua5\.1 modules|run_rehearsal|leeroy_dojo")
         for suite in suites.SUITES:
             with self.subTest(suite=suite):
-                text = jobs()[suite]
-                self.assertRegex(text, rf"(?s)scripts/ci/suites\.py mark\n.*scripts/ci/suites\.py check {suite}\n")
+                text = re.sub(r"(?m)^ *#.*\n", "", jobs()[suite]).split("    steps:\n", 1)[1]
+                steps = [step.strip() for step in re.split(r"(?m)^      - ", text)[1:]]
+                mark, check = (i for i, step in enumerate(steps) if "suites.py" in step)
+                self.assertRegex(steps[mark], r"\Arun: python3? (\.\./)?scripts/ci/suites\.py mark\Z")
+                self.assertRegex(steps[check], rf"\Arun: python3? (\.\./)?scripts/ci/suites\.py check {suite}\Z")
+                self.assertFalse([step for step in steps[:mark] if tests.search(step)])
+                self.assertTrue([step for step in steps[mark:check] if tests.search(step)])
+                self.assertFalse([step for step in steps[check + 1:] if "run:" in step])
 
     def test_the_other_jobs_always_run(self):
         others = set(jobs()) - ALL
