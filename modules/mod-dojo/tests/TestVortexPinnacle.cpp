@@ -101,7 +101,7 @@ std::string VpStim(std::string const& kind, Json const& f)
         return FormatRestartStim({ BossOf(f, "point"), Num(f, "trigger"), IslandOf(f, "landed"),
                                    Maybe<float>(f, "dist"), Num(f, "misplaced"), Num(f, "relocated"),
                                    Maybe<float>(f, "relocated_dist"), Num(f, "trash_dead"), Num(f, "trash_alive"),
-                                   Num(f, "trash_up") });
+                                   Num(f, "trash_up"), Num(f, "late_dead"), Num(f, "late_due") });
     if (kind == "followers")
         return FormatFollowersStim({ Num(f, "members"), Num(f, "box_bots"), Num(f, "first_ports"),
                                      Num(f, "first_moves"), Num(f, "on_b"), Maybe<uint32_t>(f, "last_ms") });

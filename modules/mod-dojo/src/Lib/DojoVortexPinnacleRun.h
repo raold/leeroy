@@ -158,6 +158,8 @@ public:
     std::optional<std::string> Port(Teleport const& teleport, uint64_t nowMs);
     // A creature row of a boss's trash group added to the world: its line when that boss is dead.
     std::optional<std::string> Added(Boss group, uint32_t guid, uint64_t nowMs);
+    // A creature row of a boss's trash group died, by its spawn id.
+    void TrashDied(uint32_t guid, uint64_t nowMs);
 
     void TankLoss(uint32_t damage, uint32_t maxHealth);  // in every open pull
     // The core's spell hooks: a cast begun and one gone off, with or without a target.

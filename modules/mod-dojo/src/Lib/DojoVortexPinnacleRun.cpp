@@ -389,6 +389,8 @@ std::optional<std::string> Run::Added(Boss group, uint32_t guid, uint64_t nowMs)
     return FormatBack(group, guid, Since(nowMs));
 }
 
+void Run::TrashDied(uint32_t, uint64_t) { }
+
 void Run::TankLoss(uint32_t damage, uint32_t maxHealth)
 {
     for (std::size_t i = 0; i < BossCount; ++i)

@@ -265,6 +265,8 @@ struct RestartStim
     uint32_t trashDead = 0;
     uint32_t trashAlive = 0;
     uint32_t trashUp = 0;
+    uint32_t lateDead = 0;  // the group's creatures the stimulus killed after the done, before the restart
+    uint32_t lateDue = 0;   // of those, due back 5 s after the death
 };
 std::string FormatRestartStim(RestartStim const& restart);
 // S7: the first ports and moves count the fixture and the bots, members and onB the bots alone.
