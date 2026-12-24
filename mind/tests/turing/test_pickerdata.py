@@ -394,7 +394,46 @@ def test_the_manifest_reports_the_size_of_holdout_time(empty, bank):
     for i in range(4):
         empty.talk(111 + i, T0 + 1000 * i)
     empty.talk(115, T0 + 9000, n=3)
-    assert export_manifest(empty, bank)["holdout_time"] == {"pairs": 3, "members": 1, "conversations": 1}
+    assert export_manifest(empty, bank)["holdout_time"] == {
+        "pairs": 3, "members": 1, "conversations": 1, "began_from": T0 + 9000}
+
+
+def test_the_manifest_holds_the_seed_and_each_splits_window(busy, bank):
+    m = export_manifest(busy, bank)
+    times = defaultdict(list)
+    for p in export_rows(busy):
+        times[p.split] += [time_of(busy, p.human.ref), time_of(busy, p.bot.ref)]
+    assert m.get("seed") == "s" and m.get("windows") == {k: [min(v), max(v)] for k, v in times.items()}
+    assert m["windows"]["train"][1] < CUT <= m["windows"]["after_cut"][0]
+
+
+def test_an_empty_split_has_no_window(empty, bank):
+    refs = empty.talk(101, T0)
+    m = export_manifest(empty, bank)
+    assert m.get("windows") == {"train": [time_of(empty, refs[1]), time_of(empty, refs[2])],
+                                "holdout_time": None, "after_cut": None, "holdout_flags": None}
+    assert m["holdout_time"]["began_from"] is None
+
+
+def test_a_late_pair_whose_context_reaches_back_over_the_cut_is_marked(empty, bank):
+    """102 has only talked since; 103's first two answers show a line from before, her later two four
+    lines from after it. One side is enough: his second answer to her has four late lines itself."""
+    for m in (101, 103):
+        empty.talk(m, T0)
+    one, new = empty.talk(101, LATE), empty.talk(102, LATE, n=3)
+    old = empty.talk(103, LATE, n=4)
+    empty.say(T0, 104, "Hello.")
+    flagged = []
+    for m in (104, 106):
+        empty.say(LATE, m, "Hello again.")
+        flagged.append(empty.say(LATE + 50, m, "As your companion, I am here."))
+        empty.flag(flagged[-1])
+    marked = {p.bot.ref: p.context_crosses_cut for p in export_rows(empty)}
+    late = {**dict.fromkeys((one[1], old[1], old[3], flagged[0]), True),
+            **dict.fromkeys((*new[1::2], old[5], old[7], flagged[1]), False)}
+    assert {r: marked[r] for r in late} == late
+    assert not any(v for r, v in marked.items() if r not in late) and len(marked) == len(late) + 2
+    assert export_manifest(empty, bank).get("context_crosses_cut") == {"after_cut": 3, "holdout_flags": 1}
 
 
 # -- the bank's test lock ------------------------------------------------------------------------
@@ -723,7 +762,8 @@ def test_what_the_mask_left_is_counted_and_warned_of(empty, bank, capsys):
     empty.say(T0 + 20, 101, "Bel'ra is in Nightfallen.")
     empty.say(T0 + 40, HUMAN, "ok ashfordian rabbit", member=101)
     assert export_manifest(empty, bank).get("unmasked") == {
-        "name": {"whole": 2, "glued": 1}, "guild": {"whole": 0, "glued": 2}, "place": {"whole": 0, "glued": 1}}
+        "name": {"whole": 2, "glued": 1}, "guild": {"whole": 0, "glued": 2},
+        "place": {"whole": 0, "glued": 1}}
     assert cli(empty) == 0
     warning, = (x for x in capsys.readouterr().err.splitlines() if "still hold" in x)
     assert "name 2 whole, 1 glued; guild 0 whole, 2 glued; place 0 whole, 1 glued" in warning
@@ -839,7 +879,8 @@ def test_no_listed_places_is_exported_with_a_warning(db, capsys, places, warned)
     out = db.out()
     assert cli(db, "--out", str(out)) == 0 and len(read_rows(out)) == 3
     err = capsys.readouterr().err
-    assert ("lists no places" in err) == warned and "Ashford" not in err
+    assert ("lists no places: only the US members' home states are masked; no town is" in err) == warned
+    assert "Ashford" not in err and "home towns" not in err
 
 
 def test_the_command_prints_counts_and_no_text(db, capsys):

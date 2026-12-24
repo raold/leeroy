@@ -39,9 +39,9 @@ def channel_tag(channel: str) -> str:
     return "discord"
 
 
-def context_for(conn, ref: str, *, human: int, n: int = CONTEXT_LINES) -> list[str]:
-    """Up to `n` lines before `ref` in its corpus conversation, oldest first, as typed; none for
-    a ref the corpus does not hold."""
+def context_lines(conn, ref: str, *, human: int, n: int = CONTEXT_LINES) -> list[corpus.Line]:
+    """Up to `n` lines before `ref` in its corpus conversation, oldest first; none for a ref the
+    corpus does not hold."""
     found = corpus.read_refs(conn, [ref], human=human)
     if not found or n <= 0:
         return []
@@ -51,14 +51,19 @@ def context_for(conn, ref: str, *, human: int, n: int = CONTEXT_LINES) -> list[s
                            (corpus._DISCORD, corpus._discord, corpus._spoken_discord))
     rows = conn.execute(query + "channel = ? AND (ts, id) < (?, ?)" + spoken(corpus.tables(conn))
                         + " ORDER BY ts DESC, id DESC", (line.channel, line.ts, int(ref[2:])))
-    out: list[str] = []
+    out: list[corpus.Line] = []
     for row in rows:
         before = make(row, human)
         if before is not None and before.conv == line.conv:
-            out.append(before.text)
+            out.append(before)
             if len(out) == n:
                 break
     return out[::-1]
+
+
+def context_for(conn, ref: str, *, human: int, n: int = CONTEXT_LINES) -> list[str]:
+    """The text of `context_lines`, as typed."""
+    return [x.text for x in context_lines(conn, ref, human=human, n=n)]
 
 
 class Masker:

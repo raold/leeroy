@@ -17,7 +17,9 @@ the newest HOLDOUT_TIME of the conversations, by their first line, are `holdout_
 rest `train`; a member's whispers and DMs with him are one conversation, as in the talk bank.
 After it, slot pairs are `after_cut` and flags `holdout_flags`, whose lines no slot pair uses;
 drafts are left out. So no conversation is in both `train` and `holdout_time`, and no line is a side
-in two splits.
+in two splits. A context is not cut, though: a late line's may show lines from before the cut, which
+may be sides in `train`. Such a pair is marked (`context_crosses_cut`) and counted in the manifest,
+so an evaluation can also report without them.
 
 Left out: every conversation and turn of the talk bank's test split, machine text, and a member's
 oldest `train` pairs over the cap (`capped`); the other splits measure and are never trimmed. The
@@ -42,7 +44,7 @@ from leeroy_mind.talk.turns import TurnKind
 
 from . import blind, corpus, pairs
 from .corpus import Line
-from .pickertext import CONTEXT_LINES, channel_tag, context_for, prepared
+from .pickertext import CONTEXT_LINES, channel_tag, context_lines, prepared
 
 MEMBER_SHARE_MAX = 0.03
 EVEN_SHARES = 3         # or this many even shares, where that is more: 3 * pairs / members
@@ -82,6 +84,7 @@ class PairRow:
     bot: Side
     weight: float
     split: Literal["train", "holdout_time", "after_cut", "holdout_flags"]
+    context_crosses_cut: bool   # a late pair, one of whose contexts shows a line from before the cut
 
 
 @dataclass(frozen=True)
@@ -309,22 +312,22 @@ class _Talk:
     # -- what is written -------------------------------------------------------------------------
 
     def row(self, p: _Pick) -> PairRow:
-        if p.turn:  # context_for knows no draft: the lines before the turn, in the corpus's order
+        his = context_lines(self.conn, p.human.ref, human=self.human)
+        if p.turn:  # no line of the corpus: those before its turn, in the corpus's order
             conv = self.convs[p.bot.conv]
-            before = [x.text for x in conv[:self.place[p.bot.ref]] if x.ref not in p.turn.refs]
-            bot = self.side(p.bot_ref, p.bot, p.text, before[-CONTEXT_LINES:])
+            hers = [x for x in conv[:self.place[p.bot.ref]] if x.ref not in p.turn.refs][-CONTEXT_LINES:]
         else:
-            bot = self.typed(p.bot)
-        return PairRow(f"{p.source}:{p.bot_ref}", p.source, self.typed(p.human), bot,
-                       FLAG_WEIGHT if p.source == "flag" else 1.0, p.split)
+            hers = context_lines(self.conn, p.bot.ref, human=self.human)
+        return PairRow(f"{p.source}:{p.bot_ref}", p.source,
+                       self.side(p.human.ref, p.human, p.human.text, his),
+                       self.side(p.bot_ref, p.bot, p.text if p.turn else p.bot.text, hers),
+                       FLAG_WEIGHT if p.source == "flag" else 1.0, p.split,
+                       self.late(p.bot) and not all(map(self.late, (*his, *hers))))
 
-    def typed(self, line: Line) -> Side:
-        return self.side(line.ref, line, line.text, context_for(self.conn, line.ref, human=self.human))
-
-    def side(self, ref: str, line: Line, text: str, context: Sequence[str]) -> Side:
+    def side(self, ref: str, line: Line, text: str, context: Sequence[Line]) -> Side:
         said = self.clean(text)
         return Side(ref, self.opaque(unit_of(line)), line.ts, channel_tag(line.channel),
-                    tuple(map(self.clean, context)), said, self.opaque(line.speaker),
+                    tuple(self.clean(x.text) for x in context), said, self.opaque(line.speaker),
                     blind.rule(text, "explicit", self.cfg), len(said.split()))
 
     def opaque(self, what) -> str:
@@ -407,10 +410,17 @@ def export(conn, *, human: int, cut: float, bank: Path, out: Path, seed: str, ma
     for r in rows:
         counts.setdefault(r.source, Counter())[r.split] += 1
     timed = [r for r in rows if r.split == "holdout_time"]
-    data = {"version": out.name, "cut": cut, "bank": path.name,
+    crossing = Counter(r.split for r in rows if r.context_crosses_cut)
+    times = {split: [s.ts for r in rows if r.split == split for s in (r.human, r.bot)] for split in SPLITS}
+    data = {"version": out.name, "cut": cut, "bank": path.name, "seed": seed,
+            # the first and last line of each split's sides
+            "windows": {split: [min(ts), max(ts)] if ts else None for split, ts in times.items()},
             "counts": {k: dict(v) for k, v in counts.items()},
             "holdout_time": {"pairs": len(timed), "members": len({r.bot.speaker for r in timed}),
-                             "conversations": len({r.bot.conv for r in timed})},
+                             "conversations": len({r.bot.conv for r in timed}),
+                             # the first line of the oldest conversation held out
+                             "began_from": talk.boundary[0] if talk.boundary else None},
+            "context_crosses_cut": {split: crossing[split] for split in ("after_cut", "holdout_flags")},
             "his_lines": len({r.human.ref for r in rows if r.source != "flag"}),
             "members": len({r.bot.speaker for r in rows}), "flags": len(talk.flagged),
             "member_cap": cap, "unmasked": unmasked(rows, masker),

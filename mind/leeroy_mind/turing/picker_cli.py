@@ -56,8 +56,8 @@ def main(argv, data_dir: str | None = None) -> int:
               + "; ".join(f"{k} {by['whole']} whole, {by['glued']} glued" for k, by in left.items()),
               file=sys.stderr)
     if not blind.load_local(root).places:
-        print("warning: turing/blind.toml lists no places: only the members' home towns in mind.db are "
-              "masked as places", file=sys.stderr)
+        print("warning: turing/blind.toml lists no places: only the US members' home states are masked; "
+              "no town is", file=sys.stderr)
     return 0
 
 
