@@ -1768,7 +1768,8 @@ into their own:
   another with the four sentries dead;
 - `sentries-restart/`: `sentries <instance>`, door 4 and the corruptions after the restart (S4), then `elevator` (S6),
   last because its party and the fixture's PlayerbotMgr carry the most new cleanup: a failure there costs no other
-  stimulus.
+  stimulus. Its report says what each member was doing at the trigger (`party_at_trigger`) and once the leader is up
+  (`party_leader_up`): health, mana, sitting, a bot AI that waits 5 s or longer, and its last action. No bar reads it.
 
 Each goes through the native `dojo tott start <stimulus> <token> [boss | instance]` and `dojo tott status` (one
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the

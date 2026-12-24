@@ -31,7 +31,7 @@ REGISTERED = {
     "dojo/leeroy_dojo/realm/tott.py": "a43d1a89a9a1f3404afe8c6e5859dda3c1ab1fbe5f925793df4082d1c590d37a",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
-        "fbd38068347ed5be6d93d2237520c02ca1a050c8d4f02f9f5a055e54a4dc6ba2",
+        "574ebd1bd921879a74630d82f9894c2718abad74e651d5204c53a67570ac66a4",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
