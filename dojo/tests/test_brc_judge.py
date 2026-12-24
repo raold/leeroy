@@ -11,8 +11,10 @@ KILL_MS = {"romogg": 60000, "corla": 55000, "karsh": 70000, "beauty": 50000, "ob
 GOOD_MECH = dict(chain_up=1, chain_first=1, skull_casts=2, skull_hits=0, zealots_evolved=0, mind_controlled=0,
                  karsh_armour=1, karsh_stacks_max=5, obsidius_69=1, obsidius_34=1, dark_command_interrupts=2,
                  raz_area2=1, raz_stall_near=0, wardens_dead_at_engage=7, beam_left=2, beam_return_s_max=8,
-                 zealot_unbeamed_s_max=4, flicker_max_10s=1, beam_on_player=1, tank_released=0)
-POOLS = ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978", "dojo_brc_pool pool=901 spawned=2 limit=2 entries=39985,39986"]
+                 zealot_unbeamed_s_max=4, flicker_max_10s=1, beam_on_player=1, tank_released=0, post_turns=2,
+                 beam_left_other=0, beam_return_other_s_max=0, beam_plans=3, karsh_plans=2)
+POOLS = ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978", "dojo_brc_pool pool=901 spawned=2 limit=2 entries=39985,39986",
+         *(f"dojo_brc_pool pool={pool} spawned=1 limit=1 entries=39978" for pool in range(902, 918))]
 SET_BARS = ("G4", "G5", "G6", "G7", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C9")
 
 
@@ -55,11 +57,11 @@ def mixed(bad: dict, count: int, **good):
 
 
 STIMULI = {
-    "wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1"],
-    "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1"],
+    "wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=1"],
+    "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"],
     "quickkill": [f"dojo_brc_stim name=quickkill boss={b} auras_left=0" for b in brc.BOSSES],
     "puppy": ["dojo_brc_stim name=puppy beauty_out=1 pulls=2"],
-    "xp": ["dojo_brc_stim name=xp level=81 gained=560000 needed=1704400"],
+    "xp": ["dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=0"],
 }
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 BOOT = brc.Boot(lines=("Using configuration file worldserver.conf", READY), errors=())
@@ -252,22 +254,79 @@ class ChecklistTest(unittest.TestCase):
     def test_c3_wardens(self):
         for wardens, want in ((7, "pass"), (6, "fail"), (8, "pass")):
             self.assertEqual(verdict("C3", set_82=mixed({"mech": {"wardens_dead_at_engage": wardens}}, 1)), want)
-        self.assertEqual(verdict("C3", set_82=mixed({"skip": ("obsidius",)}, 1)), "no data")
+
+    def test_c3_reads_the_runs_that_reached_obsidius_and_needs_nine(self):
+        """Rule E (PM, 2026-12-24, before any C3 reading): the one run left out is a non-clear, which G2 counts."""
+        missed = {"skip": ("obsidius",), "mech": {"wardens_dead_at_engage": 0}}
+        got = gates(set_82=mixed(missed, 1))["C3"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("9/10 runs reached Obsidius", got.detail)
+        self.assertEqual(verdict("C3", set_82=mixed(missed, 2)), "no data")
+        short = [run(**missed), run(mech={"wardens_dead_at_engage": 6})] + [run() for _ in range(8)]
+        self.assertEqual(verdict("C3", set_82=short), "fail")
 
     def test_c4_beam_waits(self):
         for back, want in ((19, "pass"), (20, "pass"), (21, "fail")):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_return_s_max": back}}, 1)), want, back)
-        self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 0, "beam_return_s_max": 0}}, 1)), "no data")
         self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 1}}, 10)), "pass")
         for unbeamed, count, want in ((15, 10, "pass"), (16, 2, "pass"), (16, 3, "fail")):
             runs = mixed({"mech": {"zealot_unbeamed_s_max": unbeamed}}, count)
             self.assertEqual(verdict("C4", set_82=runs), want, (unbeamed, count))
-        for field in ("beam_left", "beam_return_s_max", "zealot_unbeamed_s_max"):
+        for field in ("beam_left", "beam_return_s_max", "zealot_unbeamed_s_max", "post_turns", "beam_left_other",
+                      "beam_return_other_s_max"):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {field: None}}, 1)), "no data", field)
 
+    def test_c4_reads_the_runs_with_a_post_turn_and_needs_nine(self):
+        """The exposure registered before the hand-off ships (PM, 2026-12-24): a turn at a post past 50 stacks, left
+        alive in the fight. A run without one is not read, whatever its other counters say."""
+        idle = {"mech": {"post_turns": 0, "beam_return_s_max": 99, "zealot_unbeamed_s_max": 99}}
+        got = gates(set_82=mixed(idle, 1))["C4"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("post turns a run 0 2 2 2 2 2 2 2 2 2", got.detail)
+        under = gates(set_82=mixed(idle, 2))["C4"]
+        self.assertEqual(under.verdict, "no data")
+        self.assertIn("8/10", under.detail)
+
+    def test_c4_s_return_part_keeps_its_trigger_and_says_so_when_nobody_left_at_70(self):
+        none_left = {"beam_left": 0, "beam_return_s_max": 0}
+        got = gates(set_82=mixed({"mech": none_left}, 10))["C4"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("nobody left at 70", got.detail)
+        slow = mixed({"mech": {**none_left, "zealot_unbeamed_s_max": 16}}, 3, mech=none_left)
+        self.assertEqual(verdict("C4", set_82=slow), "fail")  # the 15 s part decides alone
+        one = gates(set_82=mixed({"mech": none_left}, 9))["C4"]
+        self.assertNotIn("nobody left at 70", one.detail)
+
+    def test_c4_reports_who_held_no_post_beside_the_bar(self):
+        got = gates(set_82=mixed({"mech": {"beam_left_other": 3, "beam_return_other_s_max": 44}}, 1))["C4"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("others who left: 3, longest 44 s", got.detail)
+
     def test_c5_flicker(self):
-        for flicker, want in ((2, "pass"), (3, "pass"), (4, "fail")):
+        for flicker, want in ((2, "pass"), (3, "pass"), (4, "fail"), ("na", "no data")):
             self.assertEqual(verdict("C5", set_82=mixed({"mech": {"flicker_max_10s": flicker}}, 1)), want, flicker)
+
+    def test_c5_needs_both_fights_with_plans_heard_in_nine_runs(self):
+        """brc-4: without a plan heard nothing could have flickered, so the zero says nothing."""
+        for bad in ({"mech": {"beam_plans": 0}}, {"mech": {"karsh_plans": 0}}, {"skip": ("corla",)},
+                    {"skip": ("karsh",)}):
+            with self.subTest(bad=bad):
+                got = gates(set_82=mixed(bad, 1))["C5"]
+                self.assertEqual(got.verdict, "pass")
+                self.assertIn("9/10", got.detail)
+                self.assertEqual(verdict("C5", set_82=mixed(bad, 2)), "no data")
+        for unknown in ({"beam_plans": "na"}, {"karsh_plans": "na"}, {"beam_plans": None}):
+            self.assertEqual(verdict("C5", set_82=mixed({"mech": unknown}, 1)), "no data", unknown)
+        loud = mixed({"mech": {"beam_plans": 0, "flicker_max_10s": 4}}, 1)
+        self.assertEqual(verdict("C5", set_82=loud), "fail")  # the bar itself is over every run
+
+    def test_a_plan_counter_two_instances_shared_never_reads_as_zero(self):
+        got = gates(set_82=mixed({"mech": {"tank_released": "na"}}, 1))["C2"]
+        self.assertEqual(got.verdict, "pass")  # C2's count is a report line
+        self.assertIn("tank released for no free spot: no data in 1/10 runs", got.detail)
+        self.assertIn("released for no free spot 0 times", gates()["C2"].detail)
+        for field in ("post_turns", "skull_casts", "beam_left"):
+            self.assertEqual(verdict("C4", set_82=mixed({"mech": {field: "na"}}, 1)), "no data", field)
 
     def test_c6_flat_amounts_are_reported_never_judged(self):
         flat = ["dojo_brc_flat spell=76478 amount=750", "dojo_brc_flat spell=77568 amount=-500"]
@@ -282,16 +341,24 @@ class ChecklistTest(unittest.TestCase):
         g = gates()["C7"]
         self.assertEqual(g.verdict, "pass")
         self.assertIn("repeats", g.detail)
-        short = ["dojo_brc_pool pool=900 spawned=0 limit=1 entries=", POOLS[1]]
+        self.assertIn("18 pools", g.detail)
+        short = ["dojo_brc_pool pool=900 spawned=0 limit=1 entries=", *POOLS[1:]]
         self.assertEqual(verdict("C7", set_82=mixed({"pools": short}, 1)), "fail")
-        for pools in ([], [POOLS[0]], ["dojo_brc_pool pool=900 limit=1 entries=39978", POOLS[1]],
-                      ["dojo_brc_pool pool=900 spawned=1 entries=39978", POOLS[1]], POOLS + [POOLS[0]],
-                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978,x", POOLS[1]],
-                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978,39979", POOLS[1]],
-                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=", POOLS[1]],
-                      ["dojo_brc_pool pool=900 spawned=0 limit=0 entries=", POOLS[1]]):
+        for pools in ([], [POOLS[0]], ["dojo_brc_pool pool=900 limit=1 entries=39978", *POOLS[1:]],
+                      ["dojo_brc_pool pool=900 spawned=1 entries=39978", *POOLS[1:]], POOLS + [POOLS[0]],
+                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978,x", *POOLS[1:]],
+                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978,39979", *POOLS[1:]],
+                      ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=", *POOLS[1:]],
+                      ["dojo_brc_pool pool=900 spawned=0 limit=0 entries=", *POOLS[1:]]):
             with self.subTest(pools=pools):
                 self.assertEqual(verdict("C7", set_82=mixed({"pools": pools}, 1)), "no data")
+
+    def test_c7_needs_the_eighteen_pools_of_the_installed_rows(self):
+        """brc-12: ten runs that all lack the same pool agree with each other."""
+        for pools in (POOLS[:17], [*POOLS, "dojo_brc_pool pool=918 spawned=1 limit=1 entries=39978"]):
+            got = gates(set_82=[run(pools=pools) for _ in range(10)])["C7"]
+            self.assertEqual(got.verdict, "no data", len(pools))
+            self.assertIn(f"{len(pools)} pools", got.detail)
 
     def test_c9_corla_beam(self):
         for hits, want in ((1, "pass"), (0, "fail"), (3, "pass")):
@@ -305,12 +372,28 @@ class StimuliTest(unittest.TestCase):
 
     def test_g8_every_wipe_and_restart_line(self):
         self.assertEqual(verdict("G8"), "pass")
-        bad = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=1"
+        bad = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=1 forced=0"
         self.assertEqual(verdict("G8", stimuli=self.stim(restart=STIMULI["restart"] + [bad])), "fail")
         self.assertEqual(verdict("G8", stimuli=self.stim(restart=[bad] + STIMULI["restart"])), "fail")
         self.assertEqual(verdict("G8", stimuli=self.stim(wipe=[])), "no data")
-        odd = "dojo_brc_stim name=wipe obsidius_attackable=yes engaged=1"
-        self.assertEqual(verdict("G8", stimuli=self.stim(wipe=[odd])), "no data")
+        for odd in ("obsidius_attackable=yes engaged=1 forced=0", "obsidius_attackable=1 engaged=1",
+                    "obsidius_attackable=1 engaged=1 forced=x"):
+            wipe = [f"dojo_brc_stim name=wipe {odd}"]
+            self.assertEqual(verdict("G8", stimuli=self.stim(wipe=wipe)), "no data", odd)
+
+    def test_g8_prints_the_forced_pulls_and_never_judges_them(self):
+        """Rule G (PM, 2026-12-24)."""
+        got = gates()["G8"]
+        self.assertIn("wipe: attackable and engaged in 1/1, pulls forced 1", got.detail)
+        self.assertIn("restart: attackable and engaged in 1/1, pulls forced 0", got.detail)
+        both = ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=2"]
+        self.assertEqual(verdict("G8", stimuli=self.stim(wipe=both)), "pass")
+
+    def test_g9_names_the_boss_with_nothing_to_check(self):
+        """Rule C: Karsh leaves no aura on a player, so his quick kill's zero proves nothing."""
+        self.assertIn("karsh: nothing to check", gates()["G9"].detail)
+        for boss in ("romogg", "corla", "beauty", "obsidius"):
+            self.assertNotIn(f"{boss}: nothing to check", gates()["G9"].detail)
 
     def test_g9_every_quick_kill_line(self):
         self.assertEqual(verdict("G9"), "pass")
@@ -323,30 +406,44 @@ class StimuliTest(unittest.TestCase):
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=odd)), "no data")
 
     def test_every_stimulus_line_is_its_own_stimulus(self):
-        restart_as_wipe = self.stim(wipe=["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1"])
+        restart_as_wipe = self.stim(wipe=["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"])
         self.assertEqual(verdict("G8", stimuli=restart_as_wipe), "no data")
-        self.assertEqual(verdict("G8", stimuli=self.stim(wipe=["dojo_brc_stim obsidius_attackable=1 engaged=1"])),
-                         "no data")
+        nameless = self.stim(wipe=["dojo_brc_stim obsidius_attackable=1 engaged=1 forced=0"])
+        self.assertEqual(verdict("G8", stimuli=nameless), "no data")
         wrong = self.stim(quickkill=STIMULI["quickkill"] + ["dojo_brc_stim name=wipe boss=karsh auras_left=0"])
         self.assertEqual(verdict("G9", stimuli=wrong), "no data")
         self.assertEqual(verdict("C8", stimuli=self.stim(puppy=["dojo_brc_stim name=xp beauty_out=1 pulls=2"])),
                          "no data")
         for level, want in ((80, "no data"), (81, "pass"), (82, "no data")):
-            xp = [f"dojo_brc_stim name=xp level={level} gained=560000 needed=1704400"]
+            xp = [f"dojo_brc_stim name=xp level={level} gained=560000 needed=1704400 dead_kills=0"]
             self.assertEqual(verdict("G10", stimuli=self.stim(xp=xp)), want, level)
 
     def test_g10_xp_edges(self):
         for gained, want in ((511319, "fail"), (511320, "pass"), (511321, "pass"), (613583, "pass"),
                              (613584, "pass"), (613585, "fail")):
-            xp = [f"dojo_brc_stim name=xp level=81 gained={gained} needed=1704400"]
+            xp = [f"dojo_brc_stim name=xp level=81 gained={gained} needed=1704400 dead_kills=0"]
             self.assertEqual(verdict("G10", stimuli=self.stim(xp=xp)), want, gained)
-        for line in ("dojo_brc_stim name=xp level=81 needed=1704400",
-                     "dojo_brc_stim name=xp level=81 gained=abc needed=1704400",
-                     "dojo_brc_stim name=xp level=81 gained=560000 needed=0"):
+        for line in ("dojo_brc_stim name=xp level=81 needed=1704400 dead_kills=0",
+                     "dojo_brc_stim name=xp level=81 gained=abc needed=1704400 dead_kills=0",
+                     "dojo_brc_stim name=xp level=81 gained=560000 needed=0 dead_kills=0",
+                     "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400",
+                     "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=x"):
             self.assertEqual(verdict("G10", stimuli=self.stim(xp=[line])), "no data", line)
         self.assertEqual(verdict("G10", stimuli={}), "no data")
-        two = STIMULI["xp"] + ["dojo_brc_stim name=xp level=81 gained=500000 needed=1704400"]
+        two = STIMULI["xp"] + ["dojo_brc_stim name=xp level=81 gained=500000 needed=1704400 dead_kills=0"]
         self.assertEqual(verdict("G10", stimuli=self.stim(xp=two)), "fail")
+
+    def test_g10_judges_only_who_was_alive_at_every_paid_kill(self):
+        """Rule D: a dead member is paid nothing for that kill, so its share says nothing about the rows. It is
+        reported beside the bar; the window stays."""
+        dead = "dojo_brc_stim name=xp level=81 gained=300000 needed=1704400 dead_kills=2"
+        got = gates(stimuli=self.stim(xp=STIMULI["xp"] + [dead]))["G10"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("1/1 inside 30-36%", got.detail)
+        self.assertIn("left out, dead at a paid kill: 17.602% (2)", got.detail)
+        nobody = gates(stimuli=self.stim(xp=[dead]))["G10"]
+        self.assertEqual(nobody.verdict, "no data")
+        self.assertIn("nobody was alive at every paid kill", nobody.detail)
 
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")
@@ -370,7 +467,7 @@ class StimuliTest(unittest.TestCase):
 
 
 class XpLinesTest(unittest.TestCase):
-    XP = "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400"
+    XP = "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=0"
 
     def runs(self):
         mech = "dojo_brc_mech instance=7 " + " ".join(f"{k}={v}" for k, v in GOOD_MECH.items())

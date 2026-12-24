@@ -161,4 +161,6 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
         return {};
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
 }
+
+bool FailureWritesLine(Kind /*kind*/, bool /*tested*/, std::string_view /*failure*/) { return false; }
 }  // namespace Dojo::BrcStim

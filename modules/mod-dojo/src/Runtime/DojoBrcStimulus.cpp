@@ -569,7 +569,7 @@ struct Trial
             Phase("return");
             return;
         }
-        Line(Dojo::Brc::FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged));
+        Line(Dojo::Brc::FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged, 0));
         Phase("cleanup");
     }
 

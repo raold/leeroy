@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-OBSERVER = (REPO / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoBrcObserver.cpp").read_text(encoding="utf-8")
+RUNTIME = REPO / "modules" / "mod-dojo" / "src" / "Runtime"
+OBSERVER = (RUNTIME / "DojoBrcObserver.cpp").read_text(encoding="utf-8")
+STIMULUS = (RUNTIME / "DojoBrcStimulus.cpp").read_text(encoding="utf-8")
 
 
 def class_body(name: str) -> str:
@@ -19,6 +21,12 @@ def method_body(text: str, name: str) -> str:
     start = re.search(rf"\bvoid {name}\(", text).start()
     end = re.search(r"\n    \}\n", text[start:]).end()
     return text[start:start + end]
+
+
+def function_body(text: str, signature: str) -> str:
+    """A file-scope function, comments gone."""
+    start = text.index("\n" + signature + "(") + 1
+    return re.sub(r"//[^\n]*", "", text[start:text.index("\n}\n", start)])
 
 
 def hook_name(method: str) -> str:
@@ -56,6 +64,49 @@ class BrcObserverWiringTest(unittest.TestCase):
             with self.subTest(hook=hook):
                 self.assertIn("SeeShadowHit(", method_body(units, hook))
         self.assertNotIn("ShadowStruck(", method_body(units, "OnDamage"))
+
+    def test_a_second_instance_marks_both_runs_plans_shared(self):
+        """PM, 2026-12-24: the plan hook names no instance, so from the moment two are open neither run's plan counters
+        say anything."""
+        body = function_body(OBSERVER, "void Open")
+        self.assertRegex(body, r"runs\.size\(\) > 1\)\s*for \(auto& \w+ : runs\)\s*\w+\.second\.PlansShared\(\);")
+        self.assertLess(body.index("runs.emplace("), body.index("PlansShared("))
+
+    def test_the_fight_is_read_before_the_tick_that_may_end_it(self):
+        """The end line's last reading and its living members come from the same second."""
+        body = function_body(OBSERVER, "void Tick")
+        self.assertLess(body.index("SeeFights("), body.index("run->Tick("))
+        self.assertLess(body.index("TrashStanding("), body.index("run->Tick("))
+
+    def test_only_a_stage_touches_the_instance(self):
+        """The PM's condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The
+        observer reads; only the stage writes to the instance, and only once a run has one."""
+        body = function_body(OBSERVER, "void KeepStage")
+        self.assertRegex(body, r"^void KeepStage\([^)]*\)\s*\{\s*if \(!run\.StageOf\(\)\)\s*return;")
+        outside = OBSERVER.replace(OBSERVER[OBSERVER.index("\nvoid KeepStage("):
+                                            OBSERVER.index("\n}\n", OBSERVER.index("\nvoid KeepStage("))], "")
+        for write in ("SetBossState(", "SetData(", "DespawnOrUnsummon(", "NearTeleportTo(", "KillSelf(", "SetHealth("):
+            with self.subTest(write=write):
+                self.assertNotIn(write, outside)
+
+    def test_a_paid_kill_is_counted_before_the_dead_are_left_out(self):
+        """Rule D: a dead member gets no XP, so its own hook call returns early; the kill is taken from a living one's."""
+        body = method_body(class_body("BrcXp"), "OnPlayerGiveXP")
+        self.assertLess(body.index("PaidKill("), body.index("XpGained("))
+
+    def test_the_stimulus_writes_its_line_beside_each_failure_of_what_it_tests(self):
+        """Rule B: every way the wiped boss, the puppy or the restarted instance can let the test down goes through
+        FailTested, which asks the Lib whether the failing line is due."""
+        fail = method_body(STIMULUS, "FailTested")
+        self.assertIn("S::FailureWritesLine(", fail)
+        self.assertLess(fail.index("Line("), fail.index("Fail("))
+        for step in ("Staged", "Pull", "Return", "PullPuppy", "PuppyHome"):
+            with self.subTest(step=step):
+                self.assertNotRegex(method_body(STIMULUS, step), r"(?<!Tested)\bFail\(")
+
+    def test_the_wipe_line_counts_the_forced_pulls(self):
+        self.assertRegex(method_body(STIMULUS, "Pull"), r"\+\+forcedPulls")
+        self.assertIn("FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged, forcedPulls)", STIMULUS)
 
 
 if __name__ == "__main__":

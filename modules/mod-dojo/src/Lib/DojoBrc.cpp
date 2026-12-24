@@ -72,7 +72,7 @@ std::string FormatFight(FightLine const& line)
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond);
 }
 
-std::string FormatMech(uint32_t instance, Mech const& mech)
+std::string FormatMech(uint32_t instance, Mech const& mech, bool /*plansShared*/)
 {
     std::string out = "dojo_brc_mech instance=" + std::to_string(instance);
     for (std::size_t i = 0; i < MechNames.size(); ++i)
@@ -95,7 +95,7 @@ std::string FormatFlat(uint32_t spell, int32_t amount)
     return "dojo_brc_flat spell=" + std::to_string(spell) + " amount=" + std::to_string(amount);
 }
 
-std::string FormatWipeStim(bool restart, bool obsidiusAttackable, bool engaged)
+std::string FormatWipeStim(bool restart, bool obsidiusAttackable, bool engaged, uint32_t /*forced*/)
 {
     return std::string("dojo_brc_stim name=") + (restart ? "restart" : "wipe") +
            " obsidius_attackable=" + Bit(obsidiusAttackable) + " engaged=" + Bit(engaged);
@@ -111,7 +111,7 @@ std::string FormatPuppyStim(bool beautyOut, uint32_t pulls)
     return "dojo_brc_stim name=puppy beauty_out=" + Bit(beautyOut) + " pulls=" + std::to_string(pulls);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed)
+std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t /*deadKills*/)
 {
     return "dojo_brc_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
            " needed=" + std::to_string(needed);
@@ -125,8 +125,8 @@ std::string FormatRomogg(RomoggLine const& line)
            " helpers_fighting=" + std::to_string(line.helpersFighting) + " chains=" + std::to_string(line.chains) +
            " chains_killed=" + std::to_string(line.chainsKilled) + " skull_begun=" + std::to_string(line.skullBegun) +
            " skull_landed=" + std::to_string(line.skullLanded) + " skull_hits=" + std::to_string(line.skullHits) +
-           " chain_bots=" + std::to_string(line.chainBots) + " run_bots=" + std::to_string(line.runBots) +
-           " stuck_bots=" + std::to_string(line.stuckBots);
+           " chain_bots=" + OrNone(line.chainBots) + " run_bots=" + OrNone(line.runBots) +
+           " stuck_bots=" + OrNone(line.stuckBots);
 }
 
 std::string FormatChain(ChainLine const& line)
@@ -144,7 +144,7 @@ std::string FormatChain(ChainLine const& line)
            " end_cause=" + EndCause(line) + " first_d_ms=" + OrNone(line.firstDpsMs) +
            " first_t_ms=" + OrNone(line.firstTankMs) + " first_h_ms=" + OrNone(line.firstHealerMs) +
            " on_chain=" + OrNone(line.onChain) + " melee_far=" + OrNone(line.meleeFar) + " no_los=" + OrNone(line.noLos) +
-           " heal_breaks=" + std::to_string(line.healBreaks) + " ranged_on_chain=" + std::to_string(line.rangedOnChain) +
+           " heal_breaks=" + OrNone(line.healBreaks) + " ranged_on_chain=" + std::to_string(line.rangedOnChain) +
            " burst_on_chain=" + std::to_string(line.burstOnChain);
 }
 
@@ -216,6 +216,14 @@ bool CountsMemberAura(uint32_t spell)
 {
     return spell == Id::TerrifyingRoar || spell == Id::CrepuscularVeil;
 }
+
+std::optional<Stage> StageAt(std::vector<StageStart> const& /*starts*/, Spot const& /*arrival*/) { return std::nullopt; }
+bool AtPost(Spot const& /*member*/, Spot const& /*zealot*/, Spot const& /*source*/) { return false; }
+std::string FormatState(StateLine const& /*line*/) { return {}; }
+std::string FormatEnd(EndLine const& /*line*/) { return {}; }
+std::string FormatTrash(TrashLine const& /*line*/) { return {}; }
+std::string FormatFollow(uint32_t /*instance*/, FollowNow const& /*now*/, FollowResult /*result*/) { return {}; }
+FollowResult FollowWatch::See(FollowNow const& /*now*/) { return result; }
 
 std::string FormatSkullHit(SkullHitLine const& line)
 {
@@ -338,6 +346,15 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         mech.Add(MechId::RazStallNear);
     return lines;
 }
+
+std::vector<std::string> Run::Arrived(std::vector<StageStart> const& /*starts*/, Spot const& /*arrival*/) { return {}; }
+std::vector<std::string> Run::See(Boss /*boss*/, PullNow const& /*now*/, uint64_t /*nowMs*/, At /*at*/) { return {}; }
+void Run::BossFights(Boss /*boss*/, uint64_t /*nowMs*/) { }
+void Run::TrashFights(uint64_t /*guid*/, uint64_t /*spawn*/, uint32_t /*entry*/, uint64_t /*nowMs*/) { }
+void Run::TrashHit(uint64_t /*guid*/, uint64_t /*nowMs*/) { }
+void Run::TrashStanding(std::set<uint64_t> const& /*fighting*/) { }
+void Run::TrashDied(uint64_t /*guid*/, uint64_t /*nowMs*/) { }
+void Run::PaidKill(uint64_t /*victim*/, std::set<uint64_t> const& /*alive*/) { }
 
 void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
 {
@@ -645,7 +662,7 @@ void Run::ChainUp(uint64_t chain, uint64_t nowMs, uint32_t dpsAlive, bool exact)
     RomoggChain(chain, nowMs, exact ? ChainAnchor::Aura : ChainAnchor::Scan, dpsAlive);
 }
 
-void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs, ChannelCause cause)
+void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs, ChannelCause cause, CutBy /*cutBy*/, uint32_t /*cutSpell*/)
 {
     if (auto const known = romogg.chains.find(chain); known != romogg.chains.end() && !known->second.channelEndMs)
     {
@@ -654,7 +671,7 @@ void Run::ChainChannelEnded(uint64_t chain, uint64_t nowMs, ChannelCause cause)
     }
 }
 
-void Run::ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t damage, uint64_t nowMs)
+void Run::ChainDamaged(uint64_t chain, uint64_t player, Role role, uint32_t damage, uint64_t nowMs, bool /*byPet*/)
 {
     Chain& up = RomoggChain(chain, nowMs, ChainAnchor::Late, std::nullopt);
     std::optional<uint64_t>& first =
@@ -869,7 +886,7 @@ void Run::Died(Who who, uint64_t nowMs)
 }
 
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                          uint64_t nowMs, uint32_t maxStacks)
+                                          uint64_t nowMs, uint32_t maxStacks, bool /*atPost*/)
 {
     std::vector<std::string> lines;
     if (spell == Id::Evolution)
@@ -1010,8 +1027,8 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
         if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
             lines.push_back(FormatXpStim(entrant.level,
                                          static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)),
-                                         entrant.needed));
-    lines.push_back(FormatMech(instance, mech));
+                                         entrant.needed, 0));
+    lines.push_back(FormatMech(instance, mech, plansShared));
     return lines;
 }
 
