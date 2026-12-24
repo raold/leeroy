@@ -79,7 +79,7 @@ struct TrashSpawn
 struct World
 {
     std::vector<MemberSample> members;
-    std::vector<CurrentSample> currents;
+    std::vector<CurrentSample> currents;  // at most one for each of the four Air Currents' spawn ids
     std::vector<GaleSample> gales;
     std::vector<uint32_t> summons;  // the entries of the living TempSummons
     std::vector<TrashSpawn> trash;
@@ -107,8 +107,6 @@ public:
     // The landings, then the islands. live is each island's leg, as the boss states have it.
     std::vector<std::string> Sample(std::vector<MemberSample> const& members, std::array<bool, IslandCount> const& live,
                                     uint64_t ms);
-    // The falls still going of members no longer sampled: they lasted until now.
-    void Gone(uint64_t ms);
     uint64_t VoidMsMax() const;
 
 private:
@@ -231,6 +229,9 @@ private:
     bool Dead(Boss boss) const;
     std::array<bool, IslandCount> Live() const;
     std::vector<std::string> Apply(std::array<uint8_t, BossCount> const& states, World const& world, uint64_t ms);
+    // What the run is owed by now: landings, islands and falls, a kill's readings AfterKillMs after it, a pull's Air
+    // Currents and the gales' phases. The close takes it too, but not the open pulls' party: it has left by then.
+    std::vector<std::string> Read(World const& world, uint64_t ms);
     void End(Boss boss, Result result, World const& world, uint64_t ms, std::vector<std::string>& lines);
     std::string ReadCurrents(World const& world);
     static bool AllSafe(PullCounts const& pull);

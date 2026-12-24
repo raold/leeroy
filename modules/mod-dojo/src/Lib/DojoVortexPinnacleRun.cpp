@@ -111,7 +111,7 @@ std::vector<std::string> Walk::Sample(std::vector<MemberSample> const& members,
             continue;
         }
         std::optional<float> dist;
-        if (landed)
+        if (landed && ms <= it->second.ms + LandMs)
             dist = std::hypot(member->at.x - it->second.dest.x, member->at.y - it->second.dest.y,
                               member->at.z - it->second.dest.z);
         lines.push_back(FormatLand(it->first, it->second.spot, dist, ms));
@@ -146,18 +146,12 @@ std::vector<std::string> Walk::Sample(std::vector<MemberSample> const& members,
         fall.last = ms;
         now[m.guid] = fall;
     }
-    Gone(ms);
+    for (auto const& [guid, fall] : falls)  // members no longer sampled: their falls lasted until now
+        if (fall.from)
+            voidMax = std::max(voidMax, ms - *fall.from);
     falls = std::move(now);
     sampled = ms;
     return lines;
-}
-
-void Walk::Gone(uint64_t ms)
-{
-    for (auto const& [guid, fall] : falls)
-        if (fall.from)
-            voidMax = std::max(voidMax, ms - *fall.from);
-    falls.clear();
 }
 
 uint64_t Walk::VoidMsMax() const { return voidMax; }
@@ -198,7 +192,8 @@ std::string Run::ReadCurrents(World const& world)
         carrying += current.carrying ? 1 : 0;
         same += engagedCurrents.count(current.guid) ? 1 : 0;
     }
-    uint32_t const changed = CurrentCount - std::min(same, CurrentCount);  // another GUID, or missing
+    // Another GUID, or missing: a new one leaves one of the engage's missing, since no more than CurrentCount are read.
+    uint32_t const changed = CurrentCount - std::min(same, CurrentCount);
     std::string line = FormatCurrents(currents->pull, currents->kill, carrying, changed);
     currents.reset();
     return line;
@@ -278,21 +273,28 @@ std::vector<std::string> Run::Sample(World const& world, uint64_t nowMs)
     if (closed)
         return {};
     uint64_t const ms = Since(nowMs);
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        if (!open[i])
+            continue;
+        PullCounts& pull = counts[i];
+        pull.sampled = true;
+        pull.hp = world.bossHp[i];
+        pull.living.clear();
+        for (MemberSample const& m : world.members)
+            if (m.alive)
+                pull.living.insert(m.guid);
+        if (i == Index(Boss::Altairus) && !pull.safe10s && ms >= pull.engaged + SafeAreaMs)
+            pull.safe10s = AllSafe(pull);
+    }
+    return Read(world, ms);
+}
+
+std::vector<std::string> Run::Read(World const& world, uint64_t ms)
+{
     std::vector<std::string> lines = walk.Sample(world.members, Live(), ms);
     for (std::size_t i = 0; i < BossCount; ++i)
     {
-        if (open[i])
-        {
-            PullCounts& pull = counts[i];
-            pull.sampled = true;
-            pull.hp = world.bossHp[i];
-            pull.living.clear();
-            for (MemberSample const& m : world.members)
-                if (m.alive)
-                    pull.living.insert(m.guid);
-            if (i == Index(Boss::Altairus) && !pull.safe10s && ms >= pull.engaged + SafeAreaMs)
-                pull.safe10s = AllSafe(pull);
-        }
         if (!kills[i] || kills[i]->after || ms < doneMs[i] + AfterKillMs)
             continue;
         PullCounts& kill = *kills[i];
@@ -332,6 +334,8 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& now, W
         return {};
     uint64_t const ms = Since(nowMs);
     std::vector<std::string> lines = Apply(now, world, ms);
+    std::vector<std::string> const due = Read(world, ms);
+    lines.insert(lines.end(), due.begin(), due.end());
     for (std::size_t i = 0; i < BossCount; ++i)
         if (open[i])
             End(static_cast<Boss>(i), Result::Lost, world, ms, lines);
@@ -358,7 +362,6 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& now, W
             for (uint32_t const guid : kill->trashDead)
                 dueEnd += std::none_of(world.trash.begin(), world.trash.end(),
                                        [guid](TrashSpawn const& s) { return s.guid == guid && s.dead; }) ? 1 : 0;
-    walk.Gone(ms);
     mech.Set(MechId::DoneMask, mask);
     mech.Set(MechId::GaleCasts, galeCasts);
     mech.Set(MechId::GaleHits, galeHits);

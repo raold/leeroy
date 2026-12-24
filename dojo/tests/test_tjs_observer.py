@@ -31,7 +31,7 @@ HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", 
          "ModifySpellDamageTaken", "ModifyPeriodicDamageAurasTick", "ModifyMeleeDamage", "ModifyHealReceived",
          "OnAuraApply", "OnAuraRemove", "OnUnitDeath", "OnSpellPrepare", "OnSpellCast", "OnCreatureAddWorld",
          "OnGameObjectStateChanged", "OnAfterUpdateEncounterState", "OnPlayerGiveXP", "OnPlayerRewardKillRewarder",
-         "OnPlayerJustDied", "OnPlayerResurrect")
+         "OnPlayerJustDied", "OnPlayerResurrect", "OnUnitEnterEvadeMode")
 # The core's global types the observer's headers carry: a Lib type of the same name is ambiguous under the observer's
 # using-directive (r1 C1: the core's enum HitInfo, Unit.h:96).
 CORE_GLOBALS = frozenset({
@@ -185,6 +185,21 @@ class ObserverSourceTest(unittest.TestCase):
         for phase in clears:
             self.assertIn(phase, ('Phase("done")', 'Phase("cleanup_failed")',
                                   'Phase(cleanup ? "done" : "cleanup_failed")'))
+
+    def test_each_pull_s_end_is_read_while_the_boss_still_fights(self):
+        """PM 2026-12-24: the end line's health, distance from home and living members. A boss read after he left his
+        fight is home and whole, which says nothing, so only a living one in combat and not evading is read; where he
+        evaded comes from the hook, since his leash is read every tick and the sample once a second."""
+        text = observer()
+        sample = body_of(text, "SampleOf")
+        for word in ("sample.living = Living(map);", "sample.healthPct[", "sample.homeYards[", "Fights("):
+            self.assertIn(word, sample)
+        fights = body_of(text, "Fights")
+        for word in ("IsAlive()", "IsInCombat()", "!creature->IsInEvadeMode()"):
+            self.assertIn(word, fights)
+        evade = body_of(text, "OnUnitEnterEvadeMode")
+        self.assertHas(evade, r"run->Evaded\(WhoOf\(unit\), evadeReason, unit->GetExactDist\([^;]*GetHomePosition\(\)\)\);")
+        self.assertIn("UNITHOOK_ON_UNIT_ENTER_EVADE_MODE", text)
 
     def test_an_absorbed_hit_drops_its_kept_hit(self):
         """r1 M1: a watched hit absorbed to 0 still reaches Lost, which drops its kept hit; the damage test comes after
