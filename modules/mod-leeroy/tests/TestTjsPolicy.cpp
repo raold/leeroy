@@ -134,6 +134,48 @@ LEEROY_TEST(TjsPolicy_AWarriorLeavesOnceAndAlive)
     CHECK(!WarriorLeaves(false, true));
 }
 
+namespace
+{
+// A trial foe that casts as the core's UnitAI::DoCast lets it: an untriggered cast is refused during another.
+struct CastingFoe
+{
+    bool agony;
+    std::uint32_t aura = 0;
+    int asked = 0;
+
+    void DoCastSelf(std::uint32_t spell, bool triggered = false)
+    {
+        ++asked;
+        if (agony && !triggered)
+            return;
+
+        aura = spell;
+    }
+};
+}
+
+// S7 (a) stalled on this: Agony is being cast 1.5 s of every 2 s, and a first hit that landed then got no Intensity for
+// the whole fight. It comes with that hit whatever the foe is casting, and Agony goes on.
+LEEROY_TEST(TjsPolicy_TheFirstHitBringsIntensityDuringAgony)
+{
+    CastingFoe foe{ true };
+    bool fighting = false;
+    TakeUpIntensity(foe, 113316, fighting, false);
+    CHECK_EQ(foe.aura, 113316u);
+    CHECK(foe.agony);
+    CHECK(fighting);
+
+    TakeUpIntensity(foe, 113316, fighting, false);  // once a fight
+    CHECK_EQ(foe.asked, 1);
+
+    CastingFoe idle{ false };
+    fighting = false;
+    TakeUpIntensity(idle, 113316, fighting, true);  // it has it already
+    CHECK_EQ(idle.asked, 0);
+    TakeUpIntensity(idle, 113316, fighting, false);
+    CHECK_EQ(idle.aura, 113316u);
+}
+
 LEEROY_TEST(TjsPolicy_LiuAtTheSeventeenthKill)
 {
     CHECK(LiuAfterKills == 17);

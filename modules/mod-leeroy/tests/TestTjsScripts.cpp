@@ -404,6 +404,15 @@ LEEROY_TEST(TjsScripts_AFightLogsWhoStartedIt)
     CHECK(Has(engaged, "who->GetEntry()"));
 }
 
+// The trial's foes take up Intensity through the policy, whose cast no Agony refuses (UnitAI::DoCast). Peril fights
+// Osong from the start, so he is often casting as the party's first hit on Strife reaches him.
+LEEROY_TEST(TjsScripts_TheTrialsFoesTakeUpIntensityThroughThePolicy)
+{
+    std::string const foe = Block(Code(ReadTjs("Lorewalker.cpp")), "struct npc_strife_peril : public ScriptedAI");
+    CHECK(Has(Block(foe, "void TakeUpIntensity()"),
+        "TjsPolicy::TakeUpIntensity(*this, SPELL_INTENSITY, fighting, me->HasAura(SPELL_INTENSITY));"));
+}
+
 // Liu is a summon: an evade that despawned her would leave nothing to fight (S1), so neither she nor the shared base
 // despawns on evade.
 LEEROY_TEST(TjsScripts_LiuNeverDespawnsOnEvade)

@@ -74,6 +74,17 @@ bool ResummonLiu(bool liuSummoned, bool liuDone);
 // Whether a Serpent Warrior sets off now, sent or by its own evade: once, and only alive.
 bool WarriorLeaves(bool alive, bool leaving);
 
+// A trial foe takes up Intensity once a fight, at the first hit of a player or a pet on it or its partner.
+template <typename Ai>
+void TakeUpIntensity(Ai& ai, std::uint32_t spell, bool& fighting, bool hasIntensity)
+{
+    if (fighting || hasIntensity)
+        return;
+
+    fighting = true;
+    ai.DoCastSelf(spell);
+}
+
 // The doors, as the instance's DoorData rows give them (the core ANDs every row of a door: a room door shuts while its
 // boss fights, a passage opens once its boss is done). The twin dragons door 213544 opens once Mari and Lorewalker are
 // done, and shuts while Liu fights.
