@@ -280,4 +280,9 @@ bool SoftlockWatch::OrderOk() const
 {
     return _corborusMs && _slabhideMs && *_corborusMs < *_slabhideMs;
 }
+
+Stonecore::RestartStim NotBack(Stonecore::Intro, bool)
+{
+    return {};
+}
 }

@@ -188,4 +188,9 @@ std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok
     return "dojo_sc_step name=" + std::string(stimulus) + " step=" + std::string(step) +
            " result=" + (ok ? "ok" : "timeout");
 }
+
+std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok, bool)
+{
+    return FormatStep(stimulus, step, ok);
+}
 }  // namespace Dojo::Stonecore

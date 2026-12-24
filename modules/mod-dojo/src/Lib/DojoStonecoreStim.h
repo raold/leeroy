@@ -198,6 +198,10 @@ private:
     std::optional<uint64_t> _corborusMs;
     std::optional<uint64_t> _slabhideMs;
 };
+
+// S4: the reading of a boss that never came back after the restart (the audit's rule B: what the stimulus tests
+// went wrong, so its line is written). Its distance is past G11's bar and it is not attackable; M5's path is unread.
+Stonecore::RestartStim NotBack(Stonecore::Intro point, bool doorOpen);
 }
 
 #endif

@@ -560,6 +560,10 @@ std::optional<std::string> Run::MemberHit(Hit hit, uint64_t wellGuid, uint32_t d
 
 void Run::AzilEvaded(uint64_t) { Count(MechId::AzilEvades); }
 
+void Run::AzilEvaded(std::vector<uint64_t> const&, uint64_t) { }
+
+void Run::SummonSeen(uint32_t, uint64_t) { }
+
 void Run::AzilLanded(uint64_t nowMs)
 {
     PullCounts& c = counts[std::size_t(Boss::Azil)];

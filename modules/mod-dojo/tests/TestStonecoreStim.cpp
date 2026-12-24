@@ -372,3 +372,14 @@ DOJO_TEST(StonecoreStimSoftlockReadsTheHoldThenTheIntrosOrder)
     CHECK_EQ(none.ProgressMax(), uint32_t(0));
     CHECK(!none.OrderOk());
 }
+
+DOJO_TEST(StonecoreStimABossThatNeverCameBackReadsPastG11sBar)
+{
+    // The audit's rule B: the boss missing after the restart is what S4 tests, so its line is written and G11 fails.
+    CHECK_EQ(Dojo::Stonecore::FormatRestartStim(NotBack(Intro::Corborus, true)),
+             std::string("dojo_sc_stim name=restart point=corborus boss_dist=9999.00 attackable=0 door_open=1 "
+                         "planned_path_yd=na near_millhouse=na"));
+    CHECK_EQ(Dojo::Stonecore::FormatRestartStim(NotBack(Intro::Slabhide, false)),
+             std::string("dojo_sc_stim name=restart point=slabhide boss_dist=9999.00 attackable=0 door_open=0 "
+                         "planned_path_yd=na near_millhouse=na"));
+}

@@ -307,6 +307,8 @@ std::string FormatAzilWipeStim(AzilWipeStim const& wipe);
 std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs, float pathYd, float straightYd);
 // R11: one stimulus step, done or timed out.
 std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok);
+// With whether any pull of the step was forced (the audit's rule G: printed, never a bar).
+std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok, bool forced);
 }  // namespace Dojo::Stonecore
 
 #endif

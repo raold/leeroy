@@ -16,6 +16,7 @@ from leeroy_dojo.realm import brc_stim, found_run, stim, stonecore, stonecore_st
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
 import test_tjs_stim  # the same
 from test_stonecore_judge import clean as judge_clean
+from test_stonecore_judge import restart as judge_restart
 from test_stonecore_judge import step as judge_step
 from test_stonecore_judge import teleport as judge_teleport
 from test_tott_stim import stage_world
@@ -484,6 +485,24 @@ class StonecoreRunTest(unittest.TestCase):
         self.assertEqual(self.verdicts(report),
                          {g: "no data" if g == "C7" else "pass" for g in stonecore.STIM_GATES})
 
+    def test_a_boss_that_never_came_back_fails_g11(self):
+        """The restart ends without a failure of its own, its line past the bar beside the read step's timeout."""
+        lines = sc_lines() | {"restart 77": [judge_step("restart", "read", "timeout"), judge_restart(
+            "corborus", boss_dist="9999.00", attackable=0, planned_path_yd="na", near_millhouse="na")]}
+        self.native = ScNative(lines=lines)
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.starts(), self.ORDER)
+        self.assertEqual(self.verdicts(report), {g: "fail" if g == "G11" else "pass" for g in stonecore.STIM_GATES})
+
+    def test_a_forced_pull_in_the_restart_s_preparation_reaches_g11_s_detail(self):
+        lines = sc_lines() | {"restart-prep slabhide": [judge_step("restart-prep", "clear-corborus", forced=1)]}
+        self.native = ScNative(lines=lines)
+        report = self.report()
+        self.assertTrue(report["ok"], report)
+        detail, = (g["detail"] for g in report["gates"] if g["name"] == "G11")
+        self.assertIn("restart-prep step clear-corborus: forced pull", detail)
+
 
 class NativeStimulusTest(unittest.TestCase):
     """`dojo sc` itself (DojoStonecoreStimulus.cpp), which CI compiles only in mod-dojo's disabled build: the replay
@@ -758,6 +777,33 @@ class NativeStimulusTest(unittest.TestCase):
         for word in ("CorborusTrigger", "SlabhideTrigger", "IsInAreaTriggerRadius(", "C::FormatRestartStim("):
             self.assertIn(word, read)
         self.assertLess(read.index("clock.Settled()"), read.index("C::FormatRestartStim("))
+
+    def test_a_boss_that_never_came_back_writes_its_restart_line(self):
+        """The audit's rule B (PM 2026-12-24): what S4 tests went wrong, so its line is written past G11's bar and the
+        stimulus ends without a failure of its own. A fault of the stimulus still ends without a line."""
+        read = self.method("Read")
+        self.assertNotIn('Fail("boss_not_back")', read)
+        self.assertIn('Note("boss_not_back");', read)
+        self.assertIn("C::FormatRestartStim(S::NotBack(*point, ", read)
+        order = [read.index(word) for word in ("clock.GivenUp(ReadWaitMs)", "Step(false);",
+                                               "C::FormatRestartStim(S::NotBack(", 'Phase("cleanup");')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('Fail("restart_point_unknown");', read)
+        self.assertLess(read.index('Fail("restart_point_unknown");'), order[0])
+
+    def test_a_forced_pull_goes_on_its_step_s_line(self):
+        """The audit's rule G (PM 2026-12-24): each phase clears forced, so the step keeps its own flag, from its first
+        phase to its line; a wipe's second pull is in the same step."""
+        text = self.native()
+        self.assertIn("C::FormatStep(S::KindName(start.kind), S::StepWord(Current()), ok, stepForced)", text)
+        pulled = self.method("Pulled")
+        self.assertIn("stepForced = true;", pulled)
+        begin = self.method("Begin")
+        self.assertIn("stepForced = false;", begin)
+        self.assertLess(begin.index("stepForced = false;"), begin.index("switch (Current().step)"))
+        phase = re.search(r"void Phase\(std::string const& next\) \{[^\n]*\}", text).group(0)
+        self.assertIn("forced = false;", phase)
+        self.assertNotIn("stepForced", phase)
 
     def test_cleanup_resurrects_and_heals_every_member_and_restores_the_level(self):
         cleanup = self.method("Cleanup")

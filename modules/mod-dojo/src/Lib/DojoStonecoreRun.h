@@ -265,6 +265,10 @@ public:
     std::optional<std::string> MemberHit(Hit hit, uint64_t wellGuid, uint32_t damage, uint32_t maxHealth,
                                          uint64_t nowMs);
     void AzilEvaded(uint64_t nowMs);   // azil_evades, in her open pull
+    // azil_evades: her evade while a member who has not died since her engage is still alive in the instance, living
+    // being the players alive there. Counted for the run: the core ends her pull before the evade's hook. A full
+    // party death is no evade, and a member who died and came back is not one of the living.
+    void AzilEvaded(std::vector<uint64_t> const& living, uint64_t nowMs);
     void AzilLanded(uint64_t nowMs);   // her Earth Fury landing's end: azil_land_ms from her pull's engage, the first
     void MeleeOnAzil(uint64_t nowMs);  // a melee hit on her after that landing: azil_p3_melee_hits
     // Party damage to a creature: M1's line for the first on each of C1's 14 within 10 s after Corborus's intro was
@@ -295,6 +299,9 @@ public:
     // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355); a kill the run closes before that sample
     // leaves summons_alive_5s na.
     void Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs);
+    // C5's floors: a summon entering the world. corb_borers counts the Rock Borers 43917 of Corborus's kill pull,
+    // slab_stalactites the stalactite triggers 43159 of Slabhide's.
+    void SummonSeen(uint32_t entry, uint64_t nowMs);
     std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
                                    uint64_t nowMs);
     bool Closed() const;
