@@ -380,7 +380,8 @@ class ReadTest(unittest.TestCase):
                 self.assertEqual((t.real, t.open, len(t.look)), (False, True, 1))
 
     def test_a_kill_with_nobody_left_alive_is_to_look_at(self):
-        for alive, marks in ((0, 1), (1, 0), ("na", 0)):
+        """And so is one where nobody read who was."""
+        for alive, marks in ((0, 1), (1, 0), ("na", 1)):
             with self.subTest(alive=alive):
                 t = read("karsh", pull_lines("karsh", 77, "kill", alive=alive))
                 self.assertEqual((t.pull, len(t.look), t.real), ("kill", marks, not marks))
@@ -432,8 +433,9 @@ class ReadTest(unittest.TestCase):
                 self.assertEqual((t.pull, len(t.look)), ("kill" if looks else "lost", looks), t)
 
     def test_a_later_start_without_its_stage_line_is_a_harness_fault(self):
-        """Only a line that names another start shows what the run was. Without one, the line may be lost."""
+        """Only a line that names another start shows what the run was. Without one, or garbled, it may be lost."""
         for stage, known in (([], False), ([made(STAGE, **{"from": "brc-corla"})], True), ([STAGE, STAGE], False),
+                             ([made(STAGE, **{"from": "brc-karhs"})], False),
                              ([made(STAGE, instance=7)], False)):
             with self.subTest(stage=stage):
                 t = read("karsh", stage=stage)
@@ -510,7 +512,7 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(len(read("karsh", errors=None).look), 1)  # the log was not kept: nothing is ruled out
 
     def test_runs_the_harness_lost_are_harness_faults(self):
-        """Settled where the record or a line shows it; where something is only missing, a person rules (open)."""
+        """Settled where its record or a line shows it; where that is missing or another's, a person rules (open)."""
         kill = pull_lines("karsh", 77)
         setup = record(result="setup_failed", failReason="login timed out")
         blamed = record(failReason="party wiped on Karsh Steelbender (last standing: Tank)")
@@ -518,14 +520,14 @@ class ReadTest(unittest.TestCase):
                 ("ended without a record", True, read("karsh", kill[:-1], None)),
                 ("ended without a record", True, read("karsh", [], None)),
                 ("cut off before its result", True, read("karsh", kill[:-1], None, cut=True)),
-                ("cut off before its result", False, read("karsh", [], None, cut=True)),  # he was not fought yet
+                ("cut off before its result", True, read("karsh", [], None, cut=True)),  # it may have stalled
                 ("setup failed (stage spawning_bots: login timed out)", False,
                  read("karsh", [], dict(setup, setupStage="spawning_bots", instanceId=0))),
                 # the party stood in the instance, and nobody raises for it: only the result says so
                 ("setup failed (stage starting: login timed out)", False,
                  read("karsh", [], dict(setup, setupStage="starting"))),
                 ("two instances", True, read("karsh", kill, record(instance=78))),
-                ("not the seed's run: compSeed 9", False, read("karsh", kill, mismatch="compSeed 9")),
+                ("not the seed's run: compSeed 9", True, read("karsh", kill, mismatch="compSeed 9")),
                 ("the runner's own limit of 3600 s", False,
                  read("karsh", [], record(result="aborted"), manual=True)),
                 ("aborted the run", False, read("karsh", [], record(result="aborted", failReason="leader gone"))),
@@ -723,6 +725,7 @@ class BeamTest(unittest.TestCase):
                          self.corla(BEAM, seed=4, mech=dict(zealots_evolved=1)),
                          self.corla(BEAM, seed=5, stage=[STAGE]),
                          read("corla", [], record(result="wipe", failReason=""), seed=6))
+        self.assertRegex(told, r"(?m)^  1 +\| kill .*\| - +\| kill$")  # no hits of hers are counted
         self.assertRegex(told, r"(?m)^  seed 1, the fight lasted 90\.0 s\. The leaves of her beams:\n"
                                r"    member \| held a post \| stacks \| left at \| back after +\| died \| feared\n"
                                r"    12 +\| yes +\| 83 +\| 36\.4 s +\| 21\.3 s +\| no +\| yes\n"
@@ -1738,7 +1741,8 @@ class SessionTest(unittest.TestCase):
         out = self.killed(lambda: self.realm.plans.get("tp-2", {}).get("polls") == 1, only=("karsh",))
         report = self.diag(resume=out, only=("karsh",))
         self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5])
-        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault", "kill", "kill", "kill"])
+        self.assertEqual(self.verdicts(report, "karsh"),
+                         ["kill", "harness fault, to look at", "kill", "kill", "kill"])
         self.assertEqual(self.boss(report, "karsh")["tries"][1]["harness"], ["cut off before its result"])
 
     def test_a_pull_that_ended_before_the_runner_died_is_read(self):
