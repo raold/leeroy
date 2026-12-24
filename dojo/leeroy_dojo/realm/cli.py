@@ -70,6 +70,7 @@ def add_parser(sub) -> None:
     once.add_argument("--seeds", action=SeedCounts, metavar="SET=N",
                       help="run only these sets, each its first N seeds (repeat per set); the run is partial and no "
                            "gate gives it a verdict")
+    once.add_argument("--mode", choices=("read", "proof"))
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "

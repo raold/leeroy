@@ -113,6 +113,8 @@ class Sets:
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
     world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number names, one each
     party: Callable | None = None  # (spec, seed, the record's comp) -> why it breaks the set's party rule, or None
+    clears: tuple = ()
+    runless: tuple = ()
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -632,7 +634,7 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     return report
 
 
-def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> dict:
+def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=print) -> dict:
     partial = _partial(table, seeds, only)
     if only and (unknown := [name for name in only if name not in {spec.name for spec in table.specs}]):
         raise LayoutError(f"the {table.label} sets hold no set {', '.join(unknown)}")
