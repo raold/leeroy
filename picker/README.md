@@ -97,6 +97,12 @@ Only for its form, never for what it says:
 - From an IRC log: the channel's scripts (`bots` in `corpora.toml`), lines typed to them (`!...`), and lines that lost
   a character in the corpus's ASCII copy.
 
+The rule changes what remains: most first answers in a thread open with a nick, and most short follow-ups do
+not. `public sample` shows it for all replies and for those kept (`all_...`, `kept_...`: the median of words,
+the share of one-word replies, the share of first answers). `pairs merge` prints the median of words of
+either side of the public pairs (`public_words_human`, `public_words_model`): a gap there is what a picker
+could learn instead of tone.
+
 When more than a third of the model's replies would be left out, `public generate` ends with the warning
 `many_left_out`: look at the card (`card.py`) before anything is trained. The replies stay in the file as they
 came.
@@ -121,8 +127,11 @@ and warn below that.
 the same time, and writes `bench.json`. Bar B1 is passed when three drafts add at most 1 s at the median,
 and at most 1.5 s at p90 if the wait for the others ends 1.5 s after the first.
 
-One failed request, in either arm, and the bench has measured nothing: `passed` and the times are null,
-`failed` has the count, and the command ends with 1 and `bench_not_measured`. Run it again.
+One failed request, in either arm, and the bench stops: it has measured nothing, `passed` and the times are
+null, `failed` has the count, and the command ends with 1 and `bench_not_measured`. Run it again. An answer
+without a word in it is no fast one: its turn is left out of the times (`empty`), and with more than 2% of
+them nothing was measured. A list under 100 prompts is refused (`few_prompts`). An earlier `bench.json` is
+gone as soon as the command starts, so it never stands for a bench that could not run.
 
 ## Data
 

@@ -57,6 +57,11 @@ def spoken(reply: str) -> str:
     return "" if "<think>" in said else said.strip()
 
 
+def after_nick(text: str) -> str:
+    """What a line says once it has named the one it answers."""
+    return _TO.sub("", text, count=1).lstrip(" ,.:;!?-")
+
+
 def left_out(text: str) -> str:
     """Why a line is no side of a public pair, a person's and a model's alike: "nick" when it opens with
     the one it answers, "empty", or "". Only its form counts. A rule for one side would show the picker

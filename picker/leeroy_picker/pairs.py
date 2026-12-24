@@ -13,6 +13,7 @@ file that exists is never replaced."""
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
+from statistics import median
 
 from .files import Refused, jsonl, read_jsonl, sha256, write_new
 from .public import TWITCH, Context, Emit, asked, evenly, model_reply, read_contexts, warn_if_few, with_share
@@ -100,6 +101,8 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
     write_new({path: jsonl(part) for path, part in zip(paths, (train, holdouts))})
     emit({"type": "eval", **{f"train_{k}": v for k, v in Counter(r["source"] for r in train).items()},
           **{f"holdouts_{k}": v for k, v in Counter(r["split"] for r in holdouts).items()},
+          **{f"public_words_{who}": median(r[side]["words"] for rows in public.values() for r in rows)
+             for who, side in (("human", "human"), ("model", "bot"))},
           "his_share": round(sum(r["source"] in HIS for r in train) / len(train), 4),
           **{f"left_out_{k}": v for k, v in counts.items()}})
     warn_if_few(len(public.get("holdout_speakers", ())), emit)

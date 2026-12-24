@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
+from statistics import median
 from typing import Literal, TypeVar
 
 from . import fetch
@@ -29,7 +30,7 @@ from .card import CHATTER_CARD
 from .corpora import Corpus
 from .files import Refused, check_out, jsonl, read_jsonl
 from .ollama import Ollama, OllamaError
-from .text import left_out, mask_public, spoken, words
+from .text import after_nick, left_out, mask_public, normalize, spoken, words
 
 T = TypeVar("T")
 Emit = Callable[[dict], object]
@@ -57,13 +58,21 @@ class Reply:
     lines: tuple[str, ...]
     others: tuple[str, ...]     # who said each of `lines`
     text: str
+    first: bool = False         # a thread's first answer: the line it answers answers none
+
+
+@dataclass(frozen=True)
+class Shape:
+    """What is counted of a reply no pair takes."""
+    words: int                  # without the opening nick
+    first: bool
 
 
 @dataclass(frozen=True)
 class Talk:
     corpus: str
     replies: tuple[Reply, ...]
-    opened_with_nick: int = 0   # the replies that are not among them for that
+    opened_with_nick: tuple[Shape, ...] = ()    # the replies that are not among them for that
 
 
 # -- drawing -------------------------------------------------------------------------------------
@@ -97,15 +106,27 @@ def warn_if_few(held_out: int, emit: Emit) -> None:
         emit({"type": "eval", "few_holdout_pairs": held_out, "gate_needs": PUBLIC_MIN})
 
 
+def _shapes(which: str, of: Sequence[Shape]) -> dict:
+    """How long replies are and where they stand, as numbers of an event."""
+    share = lambda some: round(sum(some) / len(of), 4)
+    return {f"{which}_replies": len(of)} | ({
+        f"{which}_words_median": median(s.words for s in of),
+        f"{which}_one_word_share": share(s.words == 1 for s in of),
+        f"{which}_first_answer_share": share(s.first for s in of)} if of else {})
+
+
 def sample(corpora: Iterable[Talk], *, n: int = 10000, seed: str, speaker_holdout: float = 0.10,
            twitch_share_max: float = 0.20, emit: Emit | None = None) -> list[Context]:
     """`n` contexts, or as many as there are, from as many people as there are: `speaker_holdout` of
     the people, and of the contexts, are held out. TwitchChat gives single lines, and at most its
-    share of either split. In a seeded order, so a run that stops early has some of everything."""
+    share of either split. In a seeded order, so a run that stops early has some of everything. The counts
+    show what leaving out the replies that open with a nick does to the length and the place of the rest."""
     pools: dict[tuple[str, bool], list[Context]] = defaultdict(list)
-    opened_with_nick = 0
+    kept: list[Shape] = []
+    nick: list[Shape] = []
     for talk in corpora:
-        opened_with_nick += talk.opened_with_nick
+        kept += (Shape(len(normalize(r.text).split()), r.first) for r in talk.replies)
+        nick += talk.opened_with_nick
         twitch = talk.corpus == TWITCH
         people = sorted({r.speaker for r in talk.replies}, key=lambda p: _rank(seed, p))
         held = set(people[:round(speaker_holdout * len(people))])
@@ -128,7 +149,8 @@ def sample(corpora: Iterable[Talk], *, n: int = 10000, seed: str, speaker_holdou
         held = [c.speaker for c in out if c.split == "holdout_speakers"]
         emit({"type": "eval", "contexts": len(out), "train": len(out) - len(held), "holdout_speakers": len(held),
               "people": len({c.speaker for c in out}), "people_held_out": len(set(held)),
-              "twitch": sum(c.corpus == TWITCH for c in out), "left_out_human_nick": opened_with_nick})
+              "twitch": sum(c.corpus == TWITCH for c in out), "left_out_human_nick": len(nick),
+              **_shapes("all", kept + nick), **_shapes("kept", kept)})
         if len(out) < n:
             emit({"type": "eval", "fewer_than_asked": len(out), "asked": n})
         warn_if_few(len(held), emit)
@@ -161,7 +183,8 @@ def read_talk(corpus: Corpus, root: Path = fetch.CORPORA) -> Talk:
     if corpus.format != "irc":
         raise Refused("corpus_format_unknown", corpus.name)
     found = list(_irc(corpus, fetch.checked_folder(corpus, root)))
-    return Talk(corpus.name, tuple(r for r in found if r), found.count(None))
+    return Talk(corpus.name, tuple(r for r in found if isinstance(r, Reply)),
+                tuple(r for r in found if isinstance(r, Shape)))
 
 
 _SAID = re.compile(r"\[\d\d:\d\d\] <([^>\s]+)> ?(.*)")
@@ -207,7 +230,7 @@ def _one_nick_each(renamed: Iterable[tuple[str, str]]) -> dict[str, str]:
     return {nick: min(nicks) for nick, nicks in group.items()}
 
 
-def _irc(corpus: Corpus, folder: Path) -> Iterable[Reply | None]:
+def _irc(corpus: Corpus, folder: Path) -> Iterable[Reply | Shape]:
     text = lambda name: (folder / name).read_text(encoding="utf-8")
     bots, sessions = {b.lower() for b in corpus.bots}, []
     for name in sorted(corpus.files):
@@ -228,8 +251,8 @@ def _irc(corpus: Corpus, folder: Path) -> Iterable[Reply | None]:
         yield from _replies(corpus.name, s, s.nicks - ordinary, first)
 
 
-def _replies(corpus: str, s: _Session, nicks: set[str], first: dict[str, str]) -> Iterable[Reply | None]:
-    """The session's replies to another person; None for one that opens with a nick."""
+def _replies(corpus: str, s: _Session, nicks: set[str], first: dict[str, str]) -> Iterable[Reply | Shape]:
+    """The session's replies to another person; only the shape of one that opens with a nick."""
     who = lambda at: person(corpus, first.get(nick := _folded(s.lines[at][0]), nick))
     said = functools.cache(lambda at: mask_public(s.lines[at][1], nicks))
     for at in sorted(s.before):
@@ -238,15 +261,17 @@ def _replies(corpus: str, s: _Session, nicks: set[str], first: dict[str, str]) -
         answered = [x for x in s.before[at] if s.lines[x] and who(x) != who(at)]
         if not answered:
             continue
+        chain = [max(answered)]
+        begins = not s.before.get(chain[0])
         if why := left_out(said(at)):
             if why == "nick":
-                yield None
+                yield Shape(len(normalize(after_nick(said(at))).split()), begins)
             continue
-        chain = [max(answered)]
         while len(chain) < CONTEXT_LINES and (up := [x for x in s.before.get(chain[-1], ()) if s.lines[x]]):
             chain.append(max(up))
         chain.reverse()
-        yield Reply(f"{corpus}:{s.name}:{at}", who(at), tuple(map(said, chain)), tuple(map(who, chain)), said(at))
+        yield Reply(f"{corpus}:{s.name}:{at}", who(at), tuple(map(said, chain)), tuple(map(who, chain)), said(at),
+                    begins)
 
 
 # -- the live model's replies --------------------------------------------------------------------
