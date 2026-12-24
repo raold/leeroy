@@ -86,6 +86,8 @@ def add_parser(sub) -> None:
     diag.add_argument("--follow", nargs=4, type=float, metavar=("X", "Y", "Z", "PAST_X"),
                       help="another spot for the follower check than the registered "
                       + " ".join(f"{v:g}" for v in FOLLOW_AT) + ", and the x past the landing")
+    diag.add_argument("--follow-again", action="store_true", help="with --resume: run the follower check once more, "
+                      "where its one run read \"no data\"")
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))

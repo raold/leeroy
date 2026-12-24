@@ -148,14 +148,19 @@ def read(boss="karsh", lines=None, rec=KILLED, errors=(), stage=None, mech=None,
 
 def tries(text, seeds=range(1, 11)):
     """Tries by letter: K a kill, L a lost pull, k and l one to look at, P no path, S a stall, N never fought, H a
-    harness fault, I one the runner died in, C a crash, T and t a party that died on its way, of two causes."""
+    harness fault, h one that is only a missing line, I one the runner died in, C a crash, T and t a party that died on
+    its way, of two causes."""
     kinds = dict(K=dict(pull="kill"), L=dict(pull="lost"), k=dict(pull="kill", look=["x"]),
                  l=dict(pull="lost", look=["x"]), P=dict(fault1="no path"), S=dict(fault1="stall"),
                  N=dict(fault1="boss never fought"), H=dict(pull="kill", harness=["x"]),
-                 I=dict(harness=["cut off"], cut=True), C=dict(pull="lost", fault5="the server went down"),
-                 T=dict(died="Mad Prisoner"), t=dict(died="Crazed Mage"))
-    return [Try(seed=i, **{k: list(v) if isinstance(v, list) else v for k, v in kinds[c].items()})
-            for i, c in zip(seeds, text)]
+                 h=dict(harness=["x"]), I=dict(harness=["cut off"], cut=True),
+                 C=dict(pull="lost", fault5="the server went down"), T=dict(died="Mad Prisoner"),
+                 t=dict(died="Crazed Mage"))
+    found = [Try(seed=i, **{k: list(v) if isinstance(v, list) else v for k, v in kinds[c].items()})
+             for i, c in zip(seeds, text)]
+    for t, c in zip(found, text):
+        t.known = c != "h"  # everything else is shown to its end
+    return found
 
 
 def ruled(text, rulings):
@@ -189,6 +194,7 @@ class RulesTest(unittest.TestCase):
         for text, seeds, want in (("KKKK", (1, 3, 4, 5), 2), ("KKLLT", (1, 2, 3, 4, 6), 5),
                                   ("KKLLT", (1, 2, 3, 4, 5), 6), ("KKLLTt", (1, 2, 3, 4, 5, 7), 6),
                                   ("KKKLLT", (1, 2, 3, 4, 5, 7), None),
+                                  ("KKLLTL", (1, 2, 3, 4, 5, 7), 6),  # seed 7's loss does not stand for seed 6
                                   ("KTtTtTtTt", (1, 2, 3, 4, 5, 6, 8, 9, 10), 7)):
             with self.subTest(text=text, seeds=seeds):
                 self.assertEqual(brc_diag.next_seed(tries(text, seeds)), want)
@@ -238,6 +244,30 @@ class RulesTest(unittest.TestCase):
                            ("HLLKKPK", False)):
             with self.subTest(text=text):
                 self.assertIs(brc_diag.sets_wait(tries(text)), want)
+
+    def test_a_seed_left_to_run_can_still_change_the_answer(self):
+        """A paused try's seed runs again before the later ones that ran already."""
+        for text, seeds, want in (("KLKLL", (1, 3, 4, 5, 6), None), ("KKLK", (1, 3, 4, 5), False),
+                                  ("LLLKK", (1, 2, 3, 4, 6), True)):  # three losses alone decide it
+            with self.subTest(text=text, seeds=seeds):
+                self.assertIs(brc_diag.sets_wait(tries(text, seeds)), want)
+
+    def test_a_harness_fault_that_is_only_a_missing_line_waits_for_a_person(self):
+        """He may have wiped the party in it. A person can find a lost pull or nothing, never a kill."""
+        found = tries("hLLKKK")
+        self.assertEqual((found[0].open, found[0].counted, brc_diag.rulable(found[0])), (True, None, ("lost", "none")))
+        self.assertFalse(tries("H")[0].open)
+        self.assertIsNone(brc_diag.sets_wait(found))
+        self.assertIs(brc_diag.sets_wait(tries("HLLKKK")), False)
+        for ruling, counted, wait in (("lost", (3, 3), True), ("none", (3, 2), False)):
+            with self.subTest(ruling=ruling):
+                found = ruled("hLLKKK", {1: ruling})
+                self.assertEqual((brc_diag.counts(found), brc_diag.sets_wait(found)), (counted, wait))
+
+    def test_a_missing_line_still_counts_among_two_harness_faults_until_it_is_ruled_a_loss(self):
+        self.assertIsNotNone(brc_diag.early_stop(tries("hh")))
+        self.assertIsNotNone(brc_diag.early_stop(ruled("hh", {1: "none"})))
+        self.assertIsNone(brc_diag.early_stop(ruled("hh", {1: "lost"})))
 
     def test_a_try_to_look_at_counts_neither_way_until_a_person_rules(self):
         self.assertIsNone(brc_diag.sets_wait(tries("KKLLl")))
@@ -324,8 +354,18 @@ class ReadTest(unittest.TestCase):
         t = read("karsh", pull_lines("karsh", 77, "wipe") + pull_lines("karsh", 77, "kill", number=2))
         self.assertEqual((t.pull, t.shown.get("later_pulls")),
                          ("lost", [dict(pull=2, result="kill", ms=90000, boss_pct=1.5, alive=4)]))
-        t = read("karsh", pull_lines("corla", 77, "wipe") + pull_lines("karsh", 77, number=2))
-        self.assertEqual((t.pull, t.shown.get("pull")), ("kill", 2))
+
+    def test_a_first_end_line_that_is_not_pull_1_s_leaves_the_try_to_a_person(self):
+        """Pulls are numbered by boss, so pull 1's end line is lost, and nobody knows how it ended."""
+        one = pull_lines("karsh", 77, "wipe")
+        for name, lines, said in (("no line of pull 1", pull_lines("karsh", 77, number=2), "pull 2"),
+                                  ("pull 1 has no end", one[:-1] + pull_lines("karsh", 77, number=2), "pull 2"),
+                                  ("pull 1 ended twice", one + pull_lines("karsh", 77), "two end lines")):
+            with self.subTest(name=name):
+                t = read("karsh", pull_lines("corla", 77, "wipe") + lines)
+                self.assertEqual((t.counted, t.open, brc_diag.rulable(t)), (None, True, ("lost", "none")))
+                self.assertIn(said, " ".join(t.harness))
+                self.assertEqual([end["result"] for end in t.shown["later_pulls"]][-1:], ["kill"])
 
     def test_a_pull_that_ended_with_members_alive_is_to_look_at_and_never_decided(self):
         lines = pull_lines("karsh", 77, "reset", ms=20000, alive=1)
@@ -392,10 +432,13 @@ class ReadTest(unittest.TestCase):
                 self.assertEqual((t.pull, len(t.look)), ("kill" if looks else "lost", looks), t)
 
     def test_a_later_start_without_its_stage_line_is_a_harness_fault(self):
-        for stage in ([], [made(STAGE, **{"from": "brc-corla"})], [STAGE, STAGE], [made(STAGE, instance=7)]):
+        """Only a line that names another start shows what the run was. Without one, the line may be lost."""
+        for stage, known in (([], False), ([made(STAGE, **{"from": "brc-corla"})], True), ([STAGE, STAGE], False),
+                             ([made(STAGE, instance=7)], False)):
             with self.subTest(stage=stage):
                 t = read("karsh", stage=stage)
-                self.assertEqual((len(t.harness), t.real, brc_diag.verdict(t)), (1, False, "harness fault"))
+                self.assertEqual((len(t.harness), t.real, t.open, brc_diag.verdict(t)),
+                                 (1, False, not known, "harness fault" + ("" if known else ", to look at")))
         self.assertEqual(read("karsh").harness, [])
 
     def test_a_stage_line_in_a_run_from_the_entrance_is_reported(self):
@@ -435,7 +478,8 @@ class ReadTest(unittest.TestCase):
                 ("disabled", "run disabled: Tank died and no one left alive can resurrect", nobody),
                 ("disabled", "run disabled: Tank died and no one left alive can resurrect \u2014 killed by trash: Mad "
                              "Prisoner", "Mad Prisoner"),
-                ("disabled", "run disabled: The party wiped \u2014 killed by Karsh Steelbender", "Karsh Steelbender")):
+                ("disabled", "run disabled: The party wiped \u2014 killed by Rom'ogg Bonecrusher",
+                 "Rom'ogg Bonecrusher")):
             with self.subTest(reason=reason):
                 t = read("karsh", [], record(result=result, failReason=reason))
                 self.assertEqual((t.pull, t.fault1, t.fault5, t.harness, t.look), (None, None, None, [], []))
@@ -466,26 +510,57 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(len(read("karsh", errors=None).look), 1)  # the log was not kept: nothing is ruled out
 
     def test_runs_the_harness_lost_are_harness_faults(self):
+        """Settled where the record or a line shows it; where something is only missing, a person rules (open)."""
         kill = pull_lines("karsh", 77)
         setup = record(result="setup_failed", failReason="login timed out")
-        for why, t in (("ended without a record", read("karsh", kill[:-1], None)),
-                       ("cut off before its result", read("karsh", kill[:-1], None, cut=True)),
-                       ("setup failed (stage spawning_bots: login timed out)",
-                        read("karsh", [], dict(setup, setupStage="spawning_bots", instanceId=0))),
-                       # the party stood in the instance, and nobody raises for it: only the result says so
-                       ("setup failed (stage starting: login timed out)",
-                        read("karsh", [], dict(setup, setupStage="starting"))),
-                       ("two instances", read("karsh", kill, record(instance=78))),
-                       ("not the seed's run: compSeed 9", read("karsh", kill, mismatch="compSeed 9")),
-                       ("the runner's own limit of 3600 s", read("karsh", [], record(result="aborted"), manual=True)),
-                       ("aborted the run", read("karsh", [], record(result="aborted", failReason="leader gone"))),
-                       ("no stage line", read("karsh", kill, stage=[])),
-                       ("no end line", read("karsh", kill[:-1])),
-                       ("no end line", read("karsh", without(kill, "dojo_brc_state", "dojo_brc_end"), record())),
-                       ("an unreadable line", read("karsh", [made(END, boss="karsh", ms="soon")]))):
-            with self.subTest(why=why):
-                self.assertEqual((len(t.harness), t.fault1, t.real), (1, None, False), t.harness)
+        blamed = record(failReason="party wiped on Karsh Steelbender (last standing: Tank)")
+        for why, is_open, t in (
+                ("ended without a record", True, read("karsh", kill[:-1], None)),
+                ("ended without a record", True, read("karsh", [], None)),
+                ("cut off before its result", True, read("karsh", kill[:-1], None, cut=True)),
+                ("cut off before its result", False, read("karsh", [], None, cut=True)),  # he was not fought yet
+                ("setup failed (stage spawning_bots: login timed out)", False,
+                 read("karsh", [], dict(setup, setupStage="spawning_bots", instanceId=0))),
+                # the party stood in the instance, and nobody raises for it: only the result says so
+                ("setup failed (stage starting: login timed out)", False,
+                 read("karsh", [], dict(setup, setupStage="starting"))),
+                ("two instances", True, read("karsh", kill, record(instance=78))),
+                ("not the seed's run: compSeed 9", False, read("karsh", kill, mismatch="compSeed 9")),
+                ("the runner's own limit of 3600 s", False,
+                 read("karsh", [], record(result="aborted"), manual=True)),
+                ("aborted the run", False, read("karsh", [], record(result="aborted", failReason="leader gone"))),
+                ("no stage line", True, read("karsh", kill, stage=[])),
+                ("no end line", True, read("karsh", kill[:-1])),
+                ("no end line", True, read("karsh", without(kill, "dojo_brc_state", "dojo_brc_end"), record())),
+                ("no end line", True, read("karsh", [made(KARSH)], record())),
+                ("record tells of a fight with him", True, read("karsh", [], blamed)),
+                ("record tells of a fight with him", True, read("karsh", [])),  # it counts a kill
+                ("an unreadable line", True, read("karsh", [made(END, boss="karsh", ms="soon")])),
+                ("an unreadable line", True, read("karsh", [*kill[:-1], made(kill[-1], alive="x")]))):
+            with self.subTest(why=why, open=is_open):
+                self.assertEqual((len(t.harness), t.fault1, t.real, t.open), (1, None, False, is_open), t.harness)
                 self.assertIn(why, t.harness[0])
+                self.assertEqual(brc_diag.rulable(t), ("lost", "none"))
+
+    def test_an_end_line_with_a_field_twice_ends_no_session(self):
+        line = pull_lines("karsh", 77)[-1] + " ms=1"
+        for rec in (None, KILLED):
+            with self.subTest(record=rec is not None):
+                try:
+                    t = read("karsh", [line], rec)
+                except ValueError as error:
+                    self.fail(f"it is raised: {error}")
+                self.assertEqual((t.open, t.harness), (True, ["an unreadable line (dojo_brc_end: a field twice)"]))
+
+    def test_any_mark_is_open_also_where_he_was_not_fought(self):
+        """An error nobody has read may be a fault of the build, whatever became of the run."""
+        for name, t in (("died on its way", read("karsh", [], record(failReason="party wiped to trash: Mad Prisoner"),
+                                                 errors=[(70, SHUT[1])])),
+                        ("a harness fault", read("obsidius", pull_lines("obsidius", 77, raz=1),
+                                                 errors=[(70, SHUT[1])]))):
+            with self.subTest(name=name):
+                self.assertEqual((t.open, t.counted, brc_diag.rulable(t)), (True, None, ("lost", "none")))
+                self.assertIn(", to look at", brc_diag.verdict(t))
 
     def test_a_pull_whose_end_line_is_there_stands_when_the_runner_died_before_its_record(self):
         for result, reads in (("wipe", "lost pull"), ("kill", "kill")):
@@ -493,7 +568,7 @@ class ReadTest(unittest.TestCase):
                 t = read("karsh", pull_lines("karsh", 77, result), None, cut=True)
                 self.assertEqual((t.harness, t.cut, brc_diag.verdict(t)), ([], False, reads))
         t = read("karsh", pull_lines("karsh", 77)[:-1], None, cut=True)
-        self.assertEqual((len(t.harness), t.cut), (1, True))
+        self.assertEqual((len(t.harness), t.cut, t.open), (1, True, True))
 
     def test_a_pull_that_ended_before_the_runner_s_limit_still_counts(self):
         self.assertTrue(read("karsh", rec=record(result="aborted", bossesKilled=1), manual=True).real)
@@ -505,10 +580,10 @@ class BeamTest(unittest.TestCase):
     LEAVE = dict(member=12, post=1, stacks=83, left_ms=36400, back_ms=21300, ended="back", died=0, feared=1)
 
     @staticmethod
-    def corla(*lines, ms=90000, seed=1, mech=None, **kw):
+    def corla(*beams, ms=90000, seed=1, mech=None, lines=None, **kw):
         """A Corla try; its mech line reads as a fight whose hand-offs worked, but for `mech`."""
         clean = dict(zealots_evolved=0, mind_controlled=0, zealot_unbeamed_s_max=15)
-        return read("corla", [*pull_lines("corla", 77, ms=ms), *(made(line, instance=77) for line in lines)],
+        return read("corla", [*(lines or pull_lines("corla", 77, ms=ms)), *(made(line, instance=77) for line in beams)],
                     mech=[made(MECH, instance=77, **(clean | (mech or {})))], seed=seed, **kw)
 
     @staticmethod
@@ -516,16 +591,85 @@ class BeamTest(unittest.TestCase):
         """Corla's part of the report's text."""
         boss = brc_diag.boss_report(PARTS["corla"], list(found))
         report = dict(diagnosis="d", out="o", finished=True, left=[], sets_wait="no", waits_for=[], open=[], voids=[],
-                      faults_first=[], follower=None, bosses=[boss])
+                      faults_first=[], follower=None, follower_before=[], bosses=[boss])
         return brc_diag.text(report)
 
-    def test_the_leaves_of_the_pull_come_in_the_order_they_left(self):
-        t = self.corla(made(BEAM, left_ms=60000), made(OVER, pull=1), BEAM, OVER, made(BEAM, pull=3))
+    def last(self, *found):
+        """The last line: what it says over all fights, and over those of 80 s or more with working hand-offs."""
+        line = next((line for line in self.told(*found).splitlines() if line.startswith("  All fights")), "")
+        over_all, _, long = line.partition(" Of these, ")
+        return over_all, long
+
+    def two(self, *lines, first=85000, second=90000, mech=None, end=True, **kw):
+        """A Corla run whose first pull ended in a reset, and a second one, whose end line is lost at `end=False`."""
+        clean = dict(zealots_evolved=0, mind_controlled=0, zealot_unbeamed_s_max=15)
+        pulls = [*pull_lines("corla", 77, "reset", ms=first), *pull_lines("corla", 77, ms=second, number=2)]
+        return read("corla", [*(pulls if end else pulls[:-1]), *(made(line, instance=77) for line in lines)],
+                    mech=[made(MECH, instance=77, **(clean | (mech or {})))], **kw)
+
+    def test_the_leaves_come_by_pull_in_the_order_they_left(self):
+        t = self.two(made(BEAM, left_ms=60000), made(OVER, pull=1), BEAM, OVER)
         found = t.shown.get("beams") or {}
-        self.assertEqual(found.get("leaves"), [
-            self.LEAVE, dict(member=13, post=0, stacks=70, left_ms=51000, back_ms=-1, ended="over", died=1, feared=0),
-            dict(self.LEAVE, left_ms=60000)])
+        over = dict(member=13, post=0, stacks=70, left_ms=51000, back_ms=-1, ended="over", died=1, feared=0)
+        self.assertEqual([(f["pull"], f["result"], f["ms"], f["leaves"]) for f in found.get("fights", [])],
+                         [(1, "reset", 85000, [self.LEAVE, over, dict(self.LEAVE, left_ms=60000)]),
+                          (2, "kill", 90000, [over])])
         self.assertEqual(found.get("unreadable"), [])
+
+    def test_each_pull_s_leaves_stand_under_its_own_length(self):
+        t = self.two(made(BEAM, pull=2))
+        self.assertRegex(self.told(t), r"(?m)^  seed 1, pull 1, the fight lasted 85\.0 s\. The leaves of her beams: "
+                                       r"none in this fight, though others have some\n"
+                                       r"    hand-offs worked: yes .*; a post holder left at 70 or more: no\n"
+                                       r"  seed 1, pull 2, the fight lasted 90\.0 s\. The leaves of her beams:\n"
+                                       r"    member .*\n    12 +\| yes +\| 83 .*\n"
+                                       r"    hand-offs worked: yes .*; a post holder left at 70 or more: yes$")
+        over_all, long = self.last(t, self.corla(made(BEAM, stacks=57), seed=2))
+        self.assertIn("3 (seeds 1 pull 1, 1 pull 2, 2)", over_all)
+        self.assertTrue(long.startswith("80 s or more with working hand-offs: 3 (seeds 1 pull 1, 1 pull 2, 2); a post "
+                                        "holder left at 70 or more in 1 (seed 1 pull 2). "), long)
+
+    def test_a_long_fight_whose_leaves_are_not_known_is_never_a_no(self):
+        """A no would let 50 replace 70: the last line says "not known" until every such fight is read."""
+        fine, late = made(BEAM, stacks=57), made(BEAM, stacks="x")
+        ended = pull_lines("corla", 77)
+        for name, t, which in (
+                ("a leave that can't be read", self.corla(fine, late), "seed 1"),
+                ("in the second pull", self.two(fine, made(late, pull=2)), "seeds 1 pull 1, 1 pull 2"),
+                ("the second pull has no end line", self.two(fine, end=False), "seed 1 pull 2"),
+                ("a pull known by a leave alone", self.corla(fine, made(fine, pull=2)), "seed 1 pull 2"),
+                ("no line of the first pull", self.corla(made(fine, pull=2), lines=pull_lines("corla", 77, number=2)),
+                 "seed 1 pull 1"),
+                ("an end line that can't be read", self.corla(fine, lines=[*ended[:-1], made(ended[-1], ms="x")]),
+                 "seed 1"),
+                ("a build without the line", self.corla(), "seed 1"),
+                ("a late leave, and no reading of the hand-offs", self.corla(BEAM, mech=dict(mind_controlled="na")),
+                 "seed 1"),
+                ("a late leave in one of two pulls, and one evolved", self.two(BEAM, mech=dict(zealots_evolved=1)),
+                 "seed 1 pull 1"),
+                ("a late leave, and no stage line", self.corla(BEAM, stage=[]), "seed 1")):
+            with self.subTest(name=name):
+                _, long = self.last(t)
+                self.assertIn(f"a post holder left at 70 or more not known in {which.count(',') + 1} ({which}). ", long)
+                self.assertNotRegex(long, r"\bin 0\b|\bno\b")
+
+    def test_a_short_fight_whose_leaves_are_not_known_leaves_the_question_alone(self):
+        over_all, long = self.last(self.corla(made(BEAM, stacks="x"), ms=79000), self.corla(BEAM, seed=2))
+        self.assertIn("a post holder left at 70 or more in 1 (seed 2), not known in 1 (seed 1).", over_all)
+        self.assertTrue(long.startswith("80 s or more with working hand-offs: 1 (seed 2); a post holder left at 70 or "
+                                        "more in 1 (seed 2). "), long)
+        self.assertTrue(self.last(self.corla(BEAM, ms=79000))[1].startswith(
+            "80 s or more with working hand-offs: 0. The runner"))
+
+    def test_a_ruling_takes_a_try_without_a_line_into_the_fights_or_out_of_them(self):
+        late = "; a post holder left at 70 or more in 1 (seed 1)"
+        for ruling, fights, long in (("lost", "1 (seed 1)", "1 (seed 1)" + late), ("none", "0", "0")):
+            with self.subTest(ruling=ruling):
+                t = self.corla(BEAM, stage=[])
+                t.ruling = dict(ruling=ruling, reason="x", by="x")
+                told = self.last(t)
+                self.assertIn(f"All fights without a fault, {fights}: ", told[0])
+                self.assertTrue(told[1].startswith(f"80 s or more with working hand-offs: {long}. "), told[1])
 
     def test_a_line_that_cannot_be_read_is_named_and_changes_nothing_in_the_try(self):
         for line, why in ((made(BEAM, stacks="EVIL"), "bad stacks"), (made(BEAM, pull="x"), "bad pull"),
@@ -535,8 +679,8 @@ class BeamTest(unittest.TestCase):
             with self.subTest(line=line):
                 t = self.corla(BEAM, line)
                 found = t.shown.get("beams") or {}
-                self.assertEqual((found.get("leaves"), found.get("unreadable")),
-                                 ([self.LEAVE], [f"line 2 of the run's: dojo_brc_beam: {why}"]))
+                self.assertEqual(([f["leaves"] for f in found.get("fights", [])], found.get("unreadable")),
+                                 ([[self.LEAVE]], [f"line 2 of the run's: dojo_brc_beam: {why}"]))
                 self.assertEqual((t.counted, t.harness, t.look), ("kill", [], []))
                 self.assertIn(f"can't be read: line 2 of the run's: dojo_brc_beam: {why}", self.told(t))
                 self.assertNotIn("EVIL", self.told(t))
@@ -546,6 +690,7 @@ class BeamTest(unittest.TestCase):
                 ({}, "yes (no zealot unbeamed over 15 s, none evolved, no member charmed)"),
                 (dict(zealot_unbeamed_s_max=16), "no (a zealot unbeamed for 16 s)"),
                 (dict(zealots_evolved=1, mind_controlled=2), "no (1 evolved, 2 charmed)"),
+                (dict(mind_controlled=1), "no (1 charmed)"),
                 (dict(zealot_unbeamed_s_max="na"), "no data (no reading of zealot_unbeamed_s_max)"),
                 (dict(zealot_unbeamed_s_max="na", zealots_evolved=1), "no (1 evolved)")):
             with self.subTest(mech=mech):
@@ -567,32 +712,36 @@ class BeamTest(unittest.TestCase):
         told = self.told(self.corla(), self.corla(seed=2))
         self.assertIn("seed 1, the fight lasted 90.0 s. The leaves of her beams: not reported\n", told)
         self.assertIn("a post holder left at 70 or more: not reported\n", told)
-        self.assertNotRegex(told, "none in this try|no leave")
+        self.assertNotRegex(told, "none in this fight|no leave")
         told = self.told(self.corla(), self.corla(BEAM, seed=2))  # this build writes it: seed 1 has none
-        self.assertRegex(told, r"seed 1, the fight lasted 90\.0 s\. The leaves of her beams: none in this try, though "
-                               r"other tries have some\n.*a post holder left at 70 or more: no\n")
+        self.assertRegex(told, r"seed 1, the fight lasted 90\.0 s\. The leaves of her beams: none in this fight, "
+                               r"though others have some\n.*a post holder left at 70 or more: no\n")
 
     def test_the_text_shows_each_fight_and_one_line_over_all(self):
         told = self.told(self.corla(BEAM, made(OVER, pull=1)), self.corla(made(BEAM, stacks=38), ms=79000, seed=2),
                          self.corla(made(BEAM, stacks=57), ms=80000, seed=3),
                          self.corla(BEAM, seed=4, mech=dict(zealots_evolved=1)),
-                         self.corla(BEAM, seed=5, stage=[]),
+                         self.corla(BEAM, seed=5, stage=[STAGE]),
                          read("corla", [], record(result="wipe", failReason=""), seed=6))
         self.assertRegex(told, r"(?m)^  seed 1, the fight lasted 90\.0 s\. The leaves of her beams:\n"
                                r"    member \| held a post \| stacks \| left at \| back after +\| died \| feared\n"
                                r"    12 +\| yes +\| 83 +\| 36\.4 s +\| 21\.3 s +\| no +\| yes\n"
                                r"    13 +\| no +\| 70 +\| 51\.0 s +\| the fight ended \| yes +\| no\n"
                                r"    hand-offs worked: yes .*; a post holder left at 70 or more: yes$")
-        self.assertIn("  All fights without a fault, 4 (seeds 1, 2, 3, 4): hand-offs worked in 3 (seeds 1, 2, 3), no "
-                      "data in 0; a post holder left at 70 or more in 2 (seeds 1, 4), not known in 0. Of these, 80 s "
-                      "or more with working hand-offs: 2 (seeds 1, 3); a post holder left at 70 or more in 1 (seed 1), "
-                      "not known in 0. The runner decides nothing from this.\n", told)
+        self.assertIn("  All fights without a fault, 4 (seeds 1, 2, 3, 4): hand-offs worked in 3 (seeds 1, 2, 3); a "
+                      "post holder left at 70 or more in 2 (seeds 1, 4). Of these, 80 s or more with working "
+                      "hand-offs: 2 (seeds 1, 3); a post holder left at 70 or more in 1 (seed 1). The runner decides "
+                      "nothing from this.\n", told)
         self.assertNotIn("seed 6, the fight", told)
 
-    def test_a_later_pull_of_the_run_is_said_to_be_in_the_counts(self):
-        t = read("corla", [*pull_lines("corla", 77, "wipe"), made(BEAM, instance=77),
-                           *pull_lines("corla", 77, number=2)])
-        self.assertIn("hand-offs worked: no (2 evolved; counted over the run's 2 pulls)", self.told(t))
+    def test_hand_offs_that_failed_in_one_of_two_pulls_are_not_known_for_either(self):
+        """The counts are the whole run's. Where they are clean, both fights were."""
+        told = self.told(self.two(BEAM, mech=dict(zealots_evolved=2)))
+        self.assertEqual(told.count("hand-offs worked: not known (2 evolved; counted over the run's 2 pulls)"), 2)
+        self.assertIn("hand-offs worked in 0, not known in 2 (seeds 1 pull 1, 1 pull 2);", told)
+        clean = ("hand-offs worked: yes (no zealot unbeamed over 15 s, none evolved, no member charmed; counted over "
+                 "the run's 2 pulls)")
+        self.assertEqual(self.told(self.two(BEAM)).count(clean), 2)
 
     def test_no_other_boss_s_try_has_them(self):
         t = read("karsh", [*pull_lines("karsh", 77), made(BEAM, instance=77)])
@@ -630,6 +779,9 @@ class VoidsTest(unittest.TestCase):
         for name, data in (("no JSON", "{"), ("empty", ""), ("a list", []), ("no holds", {}),
                            ("no tries", dict(void=[{}])),
                            ("a hold that is none", dict(void=[3])), ("holds that are none", dict(void=3)),
+                           ("holds as an object", dict(void={})), ("holds as text", dict(void="")),
+                           ("tries as an object", dict(void=[dict(reason="game", tries={})])),
+                           ("tries as text", dict(void=[dict(reason="game", tries="")])),
                            ("the guard's own word", dict(tries(self.TRY), unreadable=["x"])),
                            ("no plan", tries(dict(self.TRY, plan=None, state="unknown: x"))),
                            ("an empty plan", tries(dict(self.TRY, plan=""))),
@@ -771,8 +923,9 @@ class Clock:
 class FakeRealm:
     """dungeon-clear and the dojo's observer over RA. `plays[(token, seed)]` says what a plan does, a kill by default:
     a pull's result, or stall, trash (dead on the way), crash, setup, hang, nostage, stage (an entrance run that shows
-    one), noraz, script (an error in Errors.log), starting (a setup that fails in the instance), setupcrash (the world
-    goes down in a setup that failed), diestop (it goes down at the runner's stop). `refuse[(token, seed)]` plans end
+    one), noraz, noend (a wipe whose end line is lost), badend (one whose end line can't be read), script (an error in
+    Errors.log), starting (a setup that fails in the instance), setupcrash (the world goes down in a setup that
+    failed), diestop (it goes down at the runner's stop). `refuse[(token, seed)]` plans end
     with no launch, and `lost[text]` commands that start so get no answer. A plan's END line comes a poll late."""
 
     def __init__(self, test):
@@ -883,8 +1036,11 @@ class FakeRealm:
                 boss = next(boss for boss, token in FIVE.items() if token == p["token"])
                 if play == "script":
                     self.test.log("Errors.log", "Script: `boss_x` Spell: `1` AuraScript::GetTarget called in a hook")
-                result = play if play in ("kill", "wipe", "reset") else "kill"
-                self.test.log("Server.log", *pull_lines(boss, i, result, **({"raz": 1} if play == "noraz" else {})))
+                result = play if play in ("wipe", "reset") else "wipe" if play in ("noend", "badend") else "kill"
+                lines = pull_lines(boss, i, result, **({"raz": 1} if play == "noraz" else {}))
+                if play in ("noend", "badend"):
+                    lines[-1:] = [made(lines[-1], alive="x")] if play == "badend" else []
+                self.test.log("Server.log", *lines)
                 p["killed"] = result == "kill"
                 if p["token"] != "brc":  # a run from the entrance goes on to the next boss until it is stopped
                     self.end(plan, result="success" if p["killed"] else "wipe")
@@ -926,6 +1082,7 @@ class SessionTest(unittest.TestCase):
                                       server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")
         self.shut = None  # dungeon-clear's line for a landing it did not open
+        self.stuck = False  # the world does not stop
         self.owner, self.asked = [], 0  # the live realm's answers, in order: None (offline) once they run out
         self.pool = {c: 3 for c in sets.CLASSES}
         self.clock, self.realm = Clock(), FakeRealm(self)
@@ -957,6 +1114,8 @@ class SessionTest(unittest.TestCase):
         self.log("Errors.log", "Script named 'boss_corborus' is not assigned in the database.")
 
     def stop(self, layout, log=print):
+        if self.stuck:
+            raise RuntimeError("the world does not stop")
         if self.running:
             self.log("Errors.log", "Server shutdown in 1 second(s).")
         self.running = False
@@ -1112,6 +1271,62 @@ class SessionTest(unittest.TestCase):
                 report = self.diag(only=("follow",))
                 self.assertEqual((report["follower"] or {}).get("verdict"), "no data" if ends else "passed")
                 self.assertIn(ends, report.get("error", "")) if ends else self.assertNotIn("error", report)
+
+    def no_data(self):
+        """A diagnosis whose one follower check read "no data": the party died on its way."""
+        self.realm.follow_waits, self.realm.plays = True, {("brc-karsh", 1): "trash"}
+        report = self.diag(only=("follow",))
+        self.assertEqual(report["follower"]["verdict"], "no data")
+        self.realm.follow_waits, self.realm.plays = False, {}
+        return report
+
+    def test_a_check_that_read_no_data_runs_once_more_by_command_alone(self):
+        report = self.no_data()
+        out = Path(report["out"])
+        self.assertIn("reads no data; --resume with --follow-again runs it once more", " ".join(report["open"]))
+        self.assertEqual(self.diag(resume=out, only=("follow",))["follower"]["verdict"], "no data")
+        self.assertEqual(len(self.ran()), 1)  # never by itself
+        self.diag(resume=out, only=("follow",), follow_again=True)
+        self.assertEqual(self.ran(), [("brc-karsh", 1)] * 2)
+        report = brc_diag.reread(out)
+        self.assertEqual((report["follower"]["verdict"], [c["verdict"] for c in report.get("follower_before", [])]),
+                         ("passed", ["no data"]))
+        self.assertRegex(brc_diag.text(report), r"(?s)\nThe follower check \(brc-karsh, seed 1\): no data\n.*"
+                                                r"\nThe follower check, once more \(brc-karsh, seed 1\): passed\n")
+        report = self.diag(resume=out)
+        self.assertEqual((report["sets_wait"], report["open"], len(self.ran())), ("no", [], 27))
+
+    def test_a_second_no_data_stays_open_and_there_is_no_third(self):
+        out = Path(self.no_data()["out"])
+        self.realm.follow_waits, self.realm.plays = True, {("brc-karsh", 1): "trash"}
+        report = self.diag(resume=out, only=("follow",), follow_again=True)
+        self.assertEqual((report["follower"]["verdict"], len(report.get("follower_before", [])), len(self.ran())),
+                         ("no data", 1, 2))
+        self.assertIn("the follower check reads no data, its second time", report["open"])
+        with self.assertRaisesRegex(LayoutError, "--follow-again: .*has run twice"):
+            self.diag(resume=out, follow_again=True)
+
+    def test_a_second_check_the_guard_paused_runs_again(self):
+        out = Path(self.no_data()["out"])
+        self.pause("tp-2")
+        report = self.diag(resume=out, only=("follow",), follow_again=True)
+        self.assertEqual((len(self.ran()), report["follower"]["verdict"], len(report.get("follower_before", []))),
+                         (3, "passed", 1))
+
+    def test_no_other_check_runs_again(self):
+        for name, shut, only, again, why in (
+                ("it passed", None, ("follow",), {}, "passed, which is final"),
+                ("it failed", SHUT[0], ("follow",), {}, "not passed, which is final"),
+                ("it has not run", None, ("corla",), {}, "has not run"),
+                ("another part", None, ("follow",), dict(only=("corla",)), "--only"),
+                ("a new diagnosis", None, None, dict(resume=None), "--resume")):
+            with self.subTest(name=name):
+                self.shut = shut
+                kw = dict(resume=Path(self.diag(only=only)["out"])) if only else {}
+                starts, runs = self.starts, len(list((self.root / "data/runs").iterdir()))
+                with self.assertRaisesRegex(LayoutError, f"--follow-again.*{why}"):
+                    self.diag(**(kw | again), follow_again=True)
+                self.assertEqual((self.starts, len(list((self.root / "data/runs").iterdir()))), (starts, runs))
 
     def test_a_spot_that_is_none_is_refused_before_anything_starts(self):
         for spot in ((1.0, 2.0, 3.0), (1.0, 2.0, 3.0, float("nan"))):
@@ -1379,17 +1594,25 @@ class SessionTest(unittest.TestCase):
             brc_diag.reread(report["out"])
 
     def test_the_sets_need_not_wait_only_when_nothing_is_open(self):
-        """All bosses decided, the follower check passed, no fault to fix and no mark that could change it."""
+        """Every try of every boss settled, the follower check passed, and no fault to fix."""
         self.realm.plays = {("brc-karsh", 5): "reset"}
-        report = self.diag()
-        self.assertEqual((report["sets_wait"], report["open"]), ("no", []))  # 4 kills: no ruling changes it
+        report = self.diag()  # 4 kills: no ruling could change the answer, and one is still needed
+        self.assertEqual((report["sets_wait"], report["open"]),
+                         ("undecided", ["Karsh, kills 4 of 5 real pulls so far: 1 to rule on (seed 5)"]))
+        self.assertIn("(kills 4 of 5, by how they are ruled); stopped by: 4 kills; undecided", brc_diag.text(report))
+        self.rule(report, "karsh", s5="lost")
+        report = brc_diag.reread(report["out"])
+        self.assertEqual((report["sets_wait"], report["open"]), ("no", []))
         for name, change, said in (
                 ("no follower check", dict(only=FIVE), "the follower check has not run"),
-                ("one boss left", dict(only=[n for n in PARTS if n != "beauty"]), "Beauty, kills 0 of 0"),
+                ("one boss left", dict(only=[n for n in PARTS if n != "beauty"]),
+                 "Beauty, kills 0 of 0 real pulls so far: no try at seeds 1, 2, 3, 4, 5"),
                 ("a fault", dict(plays={("brc-beauty", 5): "crash"}), "faults to fix first: 1"),
                 ("a check that failed", dict(shut=SHUT[0]), "the follower check reads not passed"),
+                ("a bad start point", dict(plays={("brc-beauty", s): "trash" for s in (4, 5)}),
+                 "Beauty, kills 3 of 3 real pulls so far: stopped early, two parties in a row died on their way"),
                 ("marks that could change it", dict(plays={("brc-karsh", s): "reset" for s in (2, 3, 4)}),
-                 "Karsh, kills 2 to 3 of 5 real pulls so far, 3 to rule on")):
+                 "Karsh, kills 2 to 3 of 5 real pulls so far: 3 to rule on (seeds 2, 3, 4)")):
             with self.subTest(name=name):
                 self.realm.plays, self.shut = change.get("plays", {}), change.get("shut")
                 report = self.diag(only=change.get("only"))
@@ -1397,6 +1620,73 @@ class SessionTest(unittest.TestCase):
                 self.assertIn(said, " ".join(report["open"]))
                 self.assertEqual("The follower check did not pass (opened)" in report["faults_first"], bool(self.shut))
                 self.assertIn(f"  open: {report['open'][0]}\n", brc_diag.text(report))
+
+    def test_a_lost_end_line_never_turns_a_yes_into_a_no(self):
+        """Karsh wipes the party at seeds 1 to 3 and dies at 4 to 6, so the sets wait; but seed 2's end is lost."""
+        for play, why in (("noend", "his pull has no end line"),
+                          ("badend", "an unreadable line (dojo_brc_end: bad alive)")):
+            with self.subTest(play=play):
+                self.realm.plays = {**{("brc-karsh", s): "wipe" for s in (1, 3)}, ("brc-karsh", 2): play}
+                report = self.diag()
+                self.assertEqual((report["sets_wait"], report["open"]), (
+                    "undecided", ["Karsh, kills 2 to 3 of 5 real pulls so far: 1 to rule on (seed 2)"]))
+                told = brc_diag.text(report)
+                plan = self.boss(report, "karsh")["tries"][1]["plan"]
+                self.assertIn(f"seed 2 (plan {plan}), harness fault, to look at: {why}\n", told)
+                self.assertRegex(told, r"(?m)^  2 +\| no data +\| no data +\| no data .*\| harness fault, to look at$")
+                for ruling, answer, still in (("lost", "yes", []), ("none", "no", [])):
+                    self.rule(report, "karsh", s2=ruling)
+                    again = brc_diag.reread(report["out"])
+                    self.assertEqual((again["sets_wait"], again["open"]), (answer, still))
+
+    def test_whatever_else_is_open_keeps_the_answer_from_being_a_no(self):
+        """All of these printed "no" and named nothing."""
+        def warn():
+            self.realm.tick()
+            if self.realm.follow == "waiting" and any(p["polls"] == 1 and not p["over"]
+                                                      for p in self.realm.plans.values()):
+                self.log("Errors.log", "Something nobody has read")
+        start = ".dc test plan start brc-obsidius total=1 concurrent=1 level=82 ilvl=245 seed=4"
+        left = "Obsidius, kills 3 of 3 real pulls so far: no try at seeds 4, 5"
+        for name, change, said, resumed in (
+                ("an error", dict(lost={start: 1}), ("the session stopped on an error: ", left), "no"),
+                ("a pause", dict(owner=[None] * 24 + ["the owner is online"]),
+                 ("the session is paused: the owner is online", left), "no"),
+                ("a world that did not stop", dict(stuck=True), ("RuntimeError: the world does not stop",), "no"),
+                ("another spot", dict(follow=OTHER_SPOT),
+                 ("the follower check ran at another spot than the registered one",), "undecided"),
+                ("the follower's own mark", dict(poll=warn), ("the follower check has 1 mark to look at",),
+                 "undecided")):
+            with self.subTest(name=name):
+                self.running, self.realm.lost, self.owner = False, change.get("lost", {}), change.get("owner", [])
+                self.stuck, self.clock.on_sleep = change.get("stuck", False), change.get("poll", self.realm.tick)
+                report = self.diag(follow=change.get("follow"))
+                self.assertEqual((report["follower"]["verdict"], report["sets_wait"]), ("passed", "undecided"))
+                for words in said:
+                    self.assertIn(words, "\n".join(report["open"]))
+                self.assertEqual(brc_diag.reread(report["out"])["open"], report["open"])
+                self.stuck = self.running = False
+                again = self.diag(resume=Path(report["out"]))
+                self.assertEqual((again["sets_wait"], again["open"] == []), (resumed, resumed == "no"))
+
+    def test_a_try_paused_after_the_session_is_open_until_its_seed_ran_again(self):
+        report = self.diag()
+        plan = self.boss(report, "karsh")["tries"][2]["plan"]
+        tried = dict(plan=plan, set="karsh", seed=3)
+        self.write(report, "guard-void.json", dict(void=[dict(reason="x", tries=[tried])]))
+        again = brc_diag.reread(report["out"])
+        self.assertEqual((again["sets_wait"], again["open"]),
+                         ("undecided", ["Karsh, kills 4 of 4 real pulls so far: no try at seed 3"]))
+        again = self.diag(resume=Path(report["out"]))
+        self.assertEqual((again["sets_wait"], again["open"]), ("no", []))
+
+    def test_a_yes_is_printed_beside_what_is_open(self):
+        self.realm.plays = {("brc-karsh", s): "wipe" for s in (1, 2, 3)}
+        self.owner = [None] * 4 + ["the owner is online"]
+        report = self.diag(only=("follow", "karsh"))
+        self.assertEqual((report["sets_wait"], report["waits_for"]), ("yes", ["Karsh, kills 0 of 3 real pulls"]))
+        self.assertIn("Karsh, kills 0 of 3 real pulls so far: no try at seeds 4, 5", report["open"])
+        self.assertIn("the session is paused: the owner is online", report["open"])
 
     # One part alone, and a session that goes on
 
@@ -1546,8 +1836,7 @@ class SessionTest(unittest.TestCase):
         report = self.diag(only=("karsh",))
         text = brc_diag.text(report)
         self.assertRegex(text, r"Karsh \(brc-karsh\): kills 3, lost pulls 0, faults 1, harness faults 0, to look at 1 "
-                               r"\(kills 3 of 4, by how they are ruled\); stopped by: 3 kills; for him the sets need "
-                               r"not wait")
+                               r"\(kills 3 of 4, by how they are ruled\); stopped by: 3 kills; undecided")
         self.assertRegex(text, r"(?m)^  3 +\| kill +\| 90\.0 s \| 1\.5% +\| 4 +\| 45\.0 s t by 39980 \(melee\) +\| "
                                r"cleave_nontank 0, reheat_stacks 3,5 \| yes +\| kill$")
         self.assertRegex(text, r"seed 1 \(plan tp-1\), to look at: he left the fight with 4 alive")
@@ -1556,6 +1845,7 @@ class SessionTest(unittest.TestCase):
         with patch.dict(OWN, karsh=made(KARSH, cleave_nontank="na")):
             text = brc_diag.text(self.diag(only=("karsh",)))
         self.assertIn("cleave_nontank no data", text)
+        self.assertIn("stopped by: 5 kills; for him the sets need not wait\n", text)
 
     def test_no_judge_and_no_set_ever_picks_the_diagnosis_up(self):
         out = Path(self.diag()["out"])
@@ -1581,7 +1871,7 @@ class CliTest(unittest.TestCase):
 
     def call(self, *argv, **report):
         report = dict(diagnosis=brc_diag.NOTICE, out="o", finished=True, left=[], sets_wait="no", waits_for=[], open=[],
-                      voids=[], faults_first=[], follower=None, bosses=[], paused=None) | report
+                      voids=[], faults_first=[], follower=None, follower_before=[], bosses=[], paused=None) | report
         with patch.object(cli, "load", return_value="layout"), \
                 patch.object(brc_diag, "run", return_value=report) as run, \
                 patch.object(brc_diag, "reread", return_value=report) as self.reread, \
@@ -1591,10 +1881,14 @@ class CliTest(unittest.TestCase):
 
     def test_it_runs_the_whole_session_or_the_parts_named(self):
         run, code, printed = self.call("--follow", "470", "-830.5", "126.5", "466")
-        run.assert_called_once_with("layout", only=None, resume=None, follow=[470.0, -830.5, 126.5, 466.0], at_once=1)
+        run.assert_called_once_with("layout", only=None, resume=None, follow=[470.0, -830.5, 126.5, 466.0],
+                                    follow_again=False, at_once=1)
         self.assertEqual((code, printed.splitlines()[:1]), (0, [brc_diag.NOTICE]))
         run, _, _ = self.call("--only", "karsh", "--resume", "D", "--at-once", "3")
-        run.assert_called_once_with("layout", only=("karsh",), resume=Path("D"), follow=None, at_once=3)
+        run.assert_called_once_with("layout", only=("karsh",), resume=Path("D"), follow=None, follow_again=False,
+                                    at_once=3)
+        run, _, _ = self.call("--resume", "D", "--follow-again")
+        run.assert_called_once_with("layout", only=None, resume=Path("D"), follow=None, follow_again=True, at_once=1)
 
     def test_a_session_with_something_left_or_an_error_returns_1(self):
         self.assertEqual(self.call(finished=False, left=["karsh"])[1], 1)
@@ -1609,7 +1903,7 @@ class CliTest(unittest.TestCase):
         run, code, printed = self.call("--report", "D")
         self.reread.assert_called_once_with(Path("D"))
         self.assertEqual((run.called, code, printed.splitlines()[:1]), (False, 0, [brc_diag.NOTICE]))
-        for more in (("--only", "karsh"), ("--follow", "1", "2", "3", "4")):
+        for more in (("--only", "karsh"), ("--follow", "1", "2", "3", "4"), ("--follow-again",)):
             with self.subTest(more=more), contextlib.redirect_stderr(io.StringIO()) as told:
                 run, code, _ = self.call("--report", "D", *more)
                 self.assertEqual((run.called, self.reread.called, code), (False, False, 1))
