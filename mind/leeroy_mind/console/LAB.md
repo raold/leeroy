@@ -86,7 +86,7 @@ read-only for the last 14 days: per channel family a trend chart (solid: the sty
 classifier's AUC; dotted: the blind judge's balanced accuracy, never its raw accuracy, which an
 always-AI judge would score high; dashed: 0.50, chance for both), the latest AUC with its
 approximate interval, the judge's balanced accuracy and both sides of it, the style tells in
-words ("contractions with an apostrophe (i'm, don't): him 6%, members 51%"), the tells
+words ("contractions with an apostrophe (i'm, don't): him N%, members N%"), the tells
 the judge caught by code with up to three of its short phrases (kept only from windows
 on public channels), and the nights. The chart is a clone of the page's own empty
 `<svg>`, so scripts carry no namespace URL. Without the tables, or before the first

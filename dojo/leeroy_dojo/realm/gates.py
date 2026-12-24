@@ -44,6 +44,7 @@ class Run:
     no_lines: str | None = None  # why the runner could not assemble its lines, ids and counts only
     dc_lines: tuple[str, ...] | None = None  # the run's DungeonClear.log span, for its hook lines (stonecore R11);
     #                                          None when the runner did not collect it
+    bot_lines: tuple[str, ...] | None = None  # its Playerbots.log span, for vortex_pinnacle's watch report; likewise
 
 
 @dataclass(frozen=True)
@@ -349,7 +350,9 @@ def summary(gates: list[Gate]) -> str:
 
 
 def judge(dungeon: str, *args) -> list[Gate]:
-    """The dungeon's own judge (brc, tott, tjs, stonecore) over its arguments; an unknown dungeon is a KeyError."""
-    from . import brc, stonecore, tjs, tott
-    judges = {"brc": brc.judge, "tott": tott.judge, "tjs": tjs.judge, "stonecore": stonecore.judge}
+    """The dungeon's own judge (brc, tott, tjs, stonecore, vortex-pinnacle) over its arguments; an unknown dungeon is a
+    KeyError."""
+    from . import brc, stonecore, tjs, tott, vortex_pinnacle
+    judges = {"brc": brc.judge, "tott": tott.judge, "tjs": tjs.judge, "stonecore": stonecore.judge,
+              "vortex-pinnacle": vortex_pinnacle.judge}
     return judges[dungeon](*args)

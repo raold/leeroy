@@ -161,4 +161,21 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
         return {};
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
 }
+
+bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)
+{
+    if (!tested)
+        return false;
+    switch (kind)
+    {
+        case Kind::Wipe:
+            return failure == "obsidius_not_back" || failure == "obsidius_missing";
+        case Kind::Restart:
+            return failure == "obsidius_missing";
+        case Kind::Puppy:
+            return failure == "lucky_not_home" || failure == "lucky_missing" || failure == "puppy_pull2_unanswered";
+        default:
+            return false;
+    }
+}
 }  // namespace Dojo::BrcStim

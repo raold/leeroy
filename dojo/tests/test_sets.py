@@ -22,6 +22,7 @@ REPLACE = os.replace  # before any test patches it
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
+FULL = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
 TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
 ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER}  # each judge's gates
 TJS_SEEDS = (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)  # A24: set A's ten, five suns then five trial
@@ -631,19 +632,40 @@ class SetsTest(unittest.TestCase):
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         return (out / "state.json").read_bytes()
 
-    def test_a_brc_or_tott_state_from_before_the_seed_lists_resumes(self):
-        for table in (sets.BRC, sets.TOTT):
-            with self.subTest(table=table.key):
-                self.setUp()
-                self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs)
-                self.live = [None, None, "owner online"]
-                out = Path(self.run_sets()["out"])
-                self.as_before(out)
-                report = self.run_sets(resume=out)
-                self.assertTrue(report["ok"], report)
-                self.assertEqual(self.seeds_started(), list(range(1, 17)))
-                self.as_before(out)
-                self.assertEqual(sets.rejudge(self.layout, self.table, out)["gates"], report["gates"])
+    def test_a_tott_state_from_before_the_seed_lists_resumes(self):
+        table = sets.TOTT
+        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs)
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        self.as_before(out)
+        report = self.run_sets(resume=out)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started(), list(range(1, 17)))
+        self.as_before(out)
+        self.assertEqual(sets.rejudge(self.layout, self.table, out)["gates"], report["gates"])
+
+    def test_a_brc_state_from_before_the_seed_lists_is_refused(self):
+        """Round 3 judges parties 17 to 31 (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from
+        those deaths. No finished or half-run round goes on, or is judged, as round 3. The judge of a round's own commit
+        still reads it."""
+        shipped = sets.BRC
+        old = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
+        for live in ([None, None, "owner online"], []):
+            self.setUp()
+            self.table = dataclasses.replace(self.table, key=shipped.key, label=shipped.label, specs=old)
+            self.live = list(live)
+            out = Path(self.run_sets()["out"])
+            before = self.as_before(out)
+            table = dataclasses.replace(self.table, specs=shipped.specs)
+            for judge_again in (False, True):
+                with self.subTest(finished=not live, judge_again=judge_again):
+                    self.live = ["owner online"]  # a version that takes the state starts nothing
+                    with self.assertRaisesRegex(LayoutError, "began with set A's seeds 1, .*17, 18, .*start a new one"):
+                        if judge_again:
+                            sets.rejudge(self.layout, table, out)
+                        else:
+                            sets.run(self.layout, table, resume=out, log=lambda _: None)
+                    self.assertEqual((out / "state.json").read_bytes(), before)
 
     def test_a_state_that_names_no_seeds_began_on_the_old_ones_whatever_its_table_holds_now(self):
         """Re-review R2: every set before the seed lists ran 1 to 10, 11 to 15 and 16. A table whose range moved since
@@ -1283,7 +1305,44 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-first")
         self.assertEqual(again["gates"], report["gates"])
 
-    G8_LINES = [dict(name=name, observation=dict(lines=[f"dojo_brc_stim name={name} obsidius_attackable=1 engaged=1"]))
+    def test_a_judgment_without_a_stim_report_is_not_kept_for_the_next(self):
+        """The gate audit (2026-12-24): the stimuli can run after the sets, so judging again looks for their report once
+        more instead of keeping "none found"."""
+        report = self.run_sets()
+        self.assertIn("no dojo-brc-stim report", report["stimuli_report"])
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertNotIn("judged_with", state)
+        self.stim("20261222_130000", "later")
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(self.judged[1]["stimuli"]["wipe"], ["wipe from later"])
+        self.assertEqual(again["stimuli_report"], "20261222_130000-brc-stim-later")
+        self.stim("20261222_140000", "newest")  # found once, kept from then on
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["stimuli_report"], "20261222_130000-brc-stim-later")
+
+    def test_the_verdict_states_the_guard_s_void_runs(self):
+        """brc-13: a run the guard suspended is void whatever its result, and the notes that say so were beside the
+        report, never in it."""
+        report = self.run_sets()
+        self.assertEqual(report["void"], "not stated: no guard-notes.json")
+        out = Path(report["out"])
+        for notes, want in ((dict(void=[], unreadable=[]), "none"), (dict(void=False, guard_lines=[]), "none"),
+                            (dict(void=[dict(set="A", seed=3, guard_lines=["x"]), dict(set="B", seed=1)], unreadable=[]),
+                             "A seed 3, B seed 1"),
+                            (dict(void=[], unreadable=["one"]), "none; 1 suspend to check by hand"),
+                            (dict(void=True), "the whole run"), ([], "not stated: guard-notes.json unreadable"),
+                            (dict(rule="x"), "not stated: guard-notes.json unreadable"),
+                            (dict(void=[dict(seed=3)]), "not stated: guard-notes.json unreadable")):
+            with self.subTest(notes=notes):
+                (out / "guard-notes.json").write_text(json.dumps(notes), encoding="utf-8")
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual(again["void"], want)
+                self.assertEqual(again["gates"], report["gates"])  # stated, never judged
+        (out / "guard-notes.json").write_text("{", encoding="utf-8")
+        self.assertEqual(sets.rejudge(self.layout, self.table, out)["void"], "not stated: guard-notes.json unreadable")
+
+    G8_LINES = [dict(name=name, observation=dict(lines=[f"dojo_brc_stim name={name} obsidius_attackable=1 engaged=1 "
+                                                          "forced=0"]))
                 for name in ("wipe", "restart")]
 
     def test_a_run_judged_before_any_stim_report_takes_the_first_one_made_since(self):
@@ -2419,6 +2478,16 @@ class SetsTest(unittest.TestCase):
 
     EARLY = ("no data", "stopped early")
 
+    @staticmethod
+    def runner_specs(table):
+        """A table's sets for the tests of the runner. They name the seeds they lose, so BRC's and ToT's run on FULL,
+        whatever seeds their round's sets moved to."""
+        if table.xp_lines is None:
+            return table.specs
+        assert [(s.name, s.level, s.ilvl, s.total) for s in table.specs] == [(s.name, s.level, s.ilvl, s.total)
+                                                                             for s in FULL]
+        return FULL
+
     def gated(self, key="brc"):
         """The runner over a dungeon's registered sets, under a judge that passes every one of its gates: what reads
         otherwise in the report is the runner's doing."""
@@ -2429,8 +2498,8 @@ class SetsTest(unittest.TestCase):
         def judge(a, b, stimuli, boots, load_ids):
             self.judged.append(dict(a=a, b=b))
             return [gates.Gate(name, "pass", "judged") for name in ORDERS[key]]
-        self.table = dataclasses.replace(self.table, key=key, label=shipped.label, specs=shipped.specs, judge=judge,
-                                         clears=shipped.clears, runless=shipped.runless)
+        self.table = dataclasses.replace(self.table, key=key, label=shipped.label, specs=self.runner_specs(shipped),
+                                         judge=judge, clears=shipped.clears, runless=shipped.runless)
         return self.table
 
     @staticmethod
@@ -2575,7 +2644,7 @@ class SetsTest(unittest.TestCase):
         table = sets.TABLES[faults.pop("key", "brc")]
         if table.key == "tjs":
             self.tjs()
-        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs,
+        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=self.runner_specs(table),
                                          judge=table.judge, clears=table.clears, runless=table.runless)
         only = faults.pop("first", None)
         for name, seeds in faults.items():
@@ -2747,7 +2816,7 @@ class SetsTest(unittest.TestCase):
                 bare = {g.name: g for g in table.judge([], [], {}, (), gates.LoadIds(*[frozenset()] * 4))}
                 needs = {name for name, g in bare.items() if "0 runs; the bar needs" in g.detail}
                 self.assertTrue({"G2", "G3", "G4", "C1"} <= needs)
-                self.dc.lose = set(table.specs[0].seeds()[:2])
+                self.dc.lose = set(self.table.specs[0].seeds()[:2])
                 report = self.run_sets(mode="proof")
                 said = self.verdicts(report)
                 early = needs - {"G2"} | ({"G10"} if table.xp_lines is not None else set())
@@ -3529,9 +3598,11 @@ class SetsTest(unittest.TestCase):
 
 class BrcTableTest(unittest.TestCase):
     def test_brc_s_table_is_the_registered_sets(self):
+        """Round 3's third pre-data entry (PM 2026-12-24, 14:59): the next 15 seeds in order, none left out. S5 keeps 16."""
         t = sets.BRC
-        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
-                         [("A", 82, 245, 1, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seeds()) for s in t.specs],
+                         [("A", 82, 245, tuple(range(17, 27))), ("B", 80, 232, tuple(range(27, 32))),
+                          ("S5", 81, 245, (16,))])
         self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.stim_kind),
                          ("brc", "dungeon-gate", ("dojo_brc_pool", "dojo_brc_mech"),
                           ("blackrock-caverns", "blackrock-caverns-creatures"), "dojo-brc-stim"))
@@ -3690,13 +3761,12 @@ class TjsTableTest(unittest.TestCase):
             self.assertEqual(sets.mismatch(record, table, spec, 1), "level 80, asked seed 1 level 82 ilvl 245")
             self.assertIsNone(sets.mismatch(dict(record, level=82), table, spec, 1))
 
-    def test_brc_s_and_tott_s_seeds_and_commands_are_as_they_were(self):
-        """Byte for byte, in order: the seed list is the Jade Serpent's alone."""
-        for table, key in ((sets.BRC, "brc"), (sets.TOTT, "tott")):
-            want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}"
-                     for s in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)]
-                    + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}"
-                       for s in (11, 12, 13, 14, 15)]
+    def test_brc_s_and_tott_s_seeds_and_commands(self):
+        """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's."""
+        for table, key, a, b in ((sets.BRC, "brc", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (27, 28, 29, 30, 31)),
+                                 (sets.TOTT, "tott", (1, 2, 3, 4, 5, 6, 7, 8, 9, 10), (11, 12, 13, 14, 15))):
+            want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}" for s in a]
+                    + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}" for s in b]
                     + [f".dc test plan start {key} total=1 concurrent=1 level=81 ilvl=245 seed=16"])
             with self.subTest(table=key):
                 self.assertEqual([spec.command(table.key, s) for spec in table.specs for s in spec.seeds()], want)
