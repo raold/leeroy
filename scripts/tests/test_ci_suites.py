@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """scripts/ci/suites.py: the decision, the record of what a suite read, the table against this repository, and the
-workflow that uses them. Temporary repositories only; no network."""
+workflow that uses them. scripts/ci/main_red.py: what it says about main. Temporary repositories only; no network."""
 import ast
+from datetime import datetime, timedelta, timezone
 import functools
 import json
 import os
@@ -14,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
+import main_red  # noqa: E402
 import suites  # noqa: E402
 
 ALL = set(suites.SUITES)
@@ -340,7 +342,7 @@ class Workflow(unittest.TestCase):
 
     def test_the_other_jobs_always_run(self):
         others = set(jobs()) - ALL
-        self.assertEqual(others, {"plan", "shellcheck", "secrets", "main-red"})
+        self.assertEqual(others, {"plan", "shellcheck", "secrets", "main-red", "main-stale"})
         for job in ("plan", "shellcheck", "secrets"):
             self.assertNotRegex(jobs()[job], r"(?m)^    (if|needs):")
 
@@ -350,30 +352,97 @@ class Workflow(unittest.TestCase):
         self.assertIn("types: [opened, synchronize, reopened, labeled]\n", WORKFLOW)
         self.assertNotRegex(WORKFLOW, r"(?m)^\s*(concurrency|cancel-in-progress):")
 
-    def test_a_failure_on_main_opens_an_issue_and_a_run_a_person_cancels_does_not(self):
-        """The condition itself, worked out in Python. A job that reaches its timeout-minutes ends as cancelled in a run
-        that nobody cancelled, so cancelled() stays false and the job's result has to be the reason."""
-        text = jobs()["main-red"]
-        condition = re.search(r"(?s)    if: >-\n      \$\{\{ (.*?) \}\}\n", text)[1]
-        for github, python in (("needs.*.result", "results"), ("github.event_name", "event"), ("&&", " and "),
-                               ("||", " or "), ("!cancelled()", "(not cancelled())")):
-            condition = condition.replace(github, python)
-        condition = " ".join(condition.split())
-        for event, by_a_person, results, opens in (
-                ("push", False, ["success", "success"], False),
-                ("push", False, ["success", "failure"], True),
-                ("push", False, ["success", "cancelled"], True),  # it timed out
-                ("push", False, ["success", "skipped"], True),
-                ("push", True, ["success", "cancelled"], False),
-                ("push", True, ["failure", "cancelled", "skipped"], False),
-                ("pull_request", False, ["success", "failure", "skipped"], False)):
+    def test_main_gets_a_full_run_every_night(self):
+        """Without one, a red main is heard of only when a push run gets to its end. A schedule runs on main, and `plan`
+        skips nothing on any event but a pull request."""
+        self.assertRegex(WORKFLOW, r"(?m)^  schedule:\n(    #.*\n)*    - cron: '\d+ \d+ \* \* \*'\n")
+        self.assertEqual(suites.plan(ROOT, "schedule", {})[0], [])
+
+    def test_main_reports_a_job_that_failed_and_a_run_that_a_person_cancelled(self):
+        """The conditions themselves, worked out in Python. A job that reaches its timeout-minutes ends as cancelled in
+        a run that nobody cancelled, so cancelled() stays false there and the job's result has to be the reason. A job
+        that had failed before a person cancelled the run is still reported. One of the two jobs runs at most, or both
+        could open an issue."""
+        def runs(job, event, by_a_person, results):
+            condition = re.search(r"(?s)    if: >-\n      \$\{\{ (.*?) \}\}\n", jobs()[job])[1]
+            for github, python in (("needs.*.result", "results"), ("github.event_name", "event"), ("&&", " and "),
+                                   ("||", " or "), ("!cancelled()", "(not cancelled())")):
+                condition = condition.replace(github, python)
+            return eval(" ".join(condition.split()), {"__builtins__": {}}, {
+                "event": event, "results": results, "contains": lambda many, one: one in many,
+                "cancelled": lambda: by_a_person, "always": lambda: True})
+
+        for event, by_a_person, results, red, stale in (
+                ("push", False, ["success", "success"], False, False),
+                ("push", False, ["success", "failure"], True, False),
+                ("push", False, ["success", "cancelled"], True, False),  # it timed out
+                ("push", False, ["success", "skipped"], True, False),
+                ("push", True, ["success", "cancelled"], False, True),
+                ("push", True, ["success", "skipped"], False, True),
+                ("push", True, ["failure", "cancelled", "skipped"], True, False),
+                ("schedule", False, ["success", "failure"], True, False),
+                ("schedule", True, ["success", "cancelled"], False, True),
+                ("pull_request", False, ["success", "failure", "skipped"], False, False),
+                ("pull_request", True, ["failure", "cancelled"], False, False)):
             with self.subTest(event=event, by_a_person=by_a_person, results=results):
-                names = {"event": event, "results": results, "contains": lambda many, one: one in many,
-                         "cancelled": lambda: by_a_person, "always": lambda: True}
-                self.assertEqual(eval(condition, {"__builtins__": {}}, names), opens)
-        self.assertIn("issues: write", text)
-        needs = re.search(r"(?s)    needs: \[(.*?)\]", text)[1]
-        self.assertEqual(set(re.split(r"[,\s]+", needs.strip())), set(jobs()) - {"main-red"})
+                self.assertEqual((runs("main-red", event, by_a_person, results),
+                                  runs("main-stale", event, by_a_person, results)), (red, stale))
+
+    def test_both_reports_wait_for_every_job_and_may_write_the_issue(self):
+        for job, command in (("main-red", "failed"), ("main-stale", "stale")):
+            with self.subTest(job=job):
+                text = jobs()[job]
+                needs = re.search(r"(?s)    needs: \[(.*?)\]", text)[1]
+                self.assertEqual(set(re.split(r"[,\s]+", needs.strip())), set(jobs()) - {"main-red", "main-stale"})
+                self.assertIn("issues: write", text)
+                self.assertRegex(text, rf"run: python3 scripts/ci/main_red\.py {command}\n")
+        self.assertIn("actions: read", jobs()["main-stale"])
+
+
+class MainRed(unittest.TestCase):
+    """What main_red.py says, with a stand-in for gh."""
+    NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+    def run_(self, hours, conclusion, event="push"):
+        return {"event": event, "conclusion": conclusion, "html_url": f"https://run/{hours}",
+                "created_at": (self.NOW - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def test_every_job_that_did_not_pass_is_named(self):
+        needs = {"plan": {"result": "success"}, "mind": {"result": "failure"}, "voice": {"result": "cancelled"}}
+        text = main_red.failed(needs, "abc", "https://run/1")
+        self.assertIn("abc", text)
+        self.assertIn("mind failure, voice cancelled", text)
+        self.assertIn("https://run/1", text)
+        self.assertNotIn("plan", text)
+
+    def test_main_is_stale_when_its_newest_finished_run_is_older_than_a_day(self):
+        cancelled = [self.run_(h, "cancelled") for h in (1, 2, 23)]
+        for runs, says in (([*cancelled, self.run_(23.9, "success")], None),
+                           ([*cancelled, self.run_(23.9, "failure")], None),  # its own run reported it
+                           ([*cancelled, self.run_(23.9, "success", "schedule")], None),
+                           ([*cancelled, self.run_(24.1, "success"), self.run_(30, "success")], "https://run/24.1"),
+                           # A fork's branch called main shows up under the same filter.
+                           ([self.run_(1, "success", "pull_request"), self.run_(40, "success")], "https://run/40"),
+                           (cancelled, "none of the last 3"), ([], "none of the last 0")):
+            with self.subTest(runs=[(r["event"], r["conclusion"], r["html_url"]) for r in runs]):
+                text = main_red.stale(runs, self.NOW)
+                self.assertIsNone(text) if says is None else self.assertIn(says, text)
+
+    def report(self, open_issue):
+        calls = []
+
+        def gh(*args):
+            calls.append(args)
+            return open_issue if args[:2] == ("issue", "list") else ""
+
+        main_red.report("the text", gh)
+        return [(c[:2], "the text" in " ".join(c)) for c in calls]
+
+    def test_it_opens_one_issue_and_then_comments_on_it(self):
+        self.assertEqual(self.report(""), [(("label", "create"), False), (("issue", "list"), False),
+                                           (("issue", "create"), True)])
+        self.assertEqual(self.report("12\n"), [(("label", "create"), False), (("issue", "list"), False),
+                                               (("issue", "comment"), True)])
 
 
 if __name__ == "__main__":
