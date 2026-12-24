@@ -108,11 +108,11 @@ std::string FormatEnslave(EnslaveLine const& line)
            " looks=" + std::to_string(line.looks) + " on=" + std::to_string(line.on) + " of=" + std::to_string(line.of);
 }
 
-std::string FormatXpStim(uint32_t /*member*/, uint32_t level, uint32_t gained, std::optional<uint32_t> gained5,
+std::string FormatXpStim(uint32_t member, uint32_t level, uint32_t gained, std::optional<uint32_t> gained5,
                          uint32_t needed, uint32_t missed, uint32_t payingKills)
 {
-    return "dojo_tott_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
-           " gained5=" + (gained5 ? std::to_string(*gained5) : "na") + " needed=" + std::to_string(needed) +
+    return "dojo_tott_stim name=xp member=" + std::to_string(member) + " level=" + std::to_string(level) +
+           " gained=" + std::to_string(gained) + " gained5=" + (gained5 ? std::to_string(*gained5) : "na") + " needed=" + std::to_string(needed) +
            " missed=" + std::to_string(missed) + " paying_kills=" + std::to_string(payingKills);
 }
 
@@ -594,16 +594,20 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
     charmWatch.clear();
     std::vector<std::string> const held = CloseEnslaves(nowMs);
     lines.insert(lines.end(), held.begin(), held.end());
+    uint32_t member = 0;
     for (auto const& [player, entrant] : entrants)
+    {
+        ++member;
         if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
         {
             std::optional<uint32_t> five;
             if (entrant.gained5)
                 five = static_cast<uint32_t>(
                     std::min(std::round(*entrant.gained5), double(std::numeric_limits<uint32_t>::max())));
-            lines.push_back(FormatXpStim(0, entrant.level, Ms(entrant.gained), five, entrant.needed, entrant.missed,
-                                         static_cast<uint32_t>(paid.size())));
+            lines.push_back(FormatXpStim(member, entrant.level, Ms(entrant.gained), five, entrant.needed,
+                                         entrant.missed, static_cast<uint32_t>(paid.size())));
         }
+    }
     uint32_t mask = 0;
     for (std::size_t i = 0; i < BossCount; ++i)
         if (lastStates[i] == Encounter::Done)

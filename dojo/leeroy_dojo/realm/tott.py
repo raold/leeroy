@@ -83,8 +83,9 @@ is Neptulon's gossip).
     dojo_tott_regen unit=sapper|ozumat max=<count> half=<count> after=<count> ms=<count>   S3's Ozumat kill, before its
                                   own line: the unit's health halved, and read `ms` later
     dojo_tott_stim name=sentries door4_open=<flag> corruptions=<count>       S4, and its prep when door 4 stays shut
-    dojo_tott_stim name=xp level=81 gained=<count> gained5=<count|na> needed=<count1> missed=<count>
-                                  paying_kills=<count>   S5, from the runs' spans. gained5: its share of each kill as if
+    dojo_tott_stim name=xp member=<count1> level=81 gained=<count> gained5=<count|na> needed=<count1> missed=<count>
+                                  paying_kills=<count>   S5, from the runs' spans. member: its number among the players
+                                  who entered, from 1. gained5: its share of each kill as if
                                   five members were alive, for the core pays the living more while one is dead; na once
                                   a payment's rate was unread. missed: the paid kills the member was not there alive
                                   for, of the run's paying_kills
@@ -175,13 +176,13 @@ STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag
         "restart": {"ulthok_summoned": "flag", "engaged": "flag", "forced": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "count"},
         "sentries": {"door4_open": "flag", "corruptions": "count"},
-        "xp": {"level": "count", "gained": "count", "gained5": "count|na", "needed": "count1", "missed": "count",
-               "paying_kills": "count"},
+        "xp": {"member": "count1", "level": "count", "gained": "count", "gained5": "count|na", "needed": "count1",
+               "missed": "count", "paying_kills": "count"},
         "elevator": {"members": "count1", "reached": "count", "slowest_ms": "count"}}
 # Read each on its own (_apart): one that cannot be read takes a pass away, and never hides what the line's other
 # fields fail.
-APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed", "gained5",
-         "paying_kills")
+APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed", "member",
+         "gained5", "paying_kills")
 REGEN_TAG = "dojo_tott_regen"
 REGEN_UNITS = ("sapper", "ozumat")
 REGEN = {"unit": REGEN_UNITS, "max": "count", "half": "count", "after": "count", "ms": "count"}
@@ -743,7 +744,8 @@ def _xp(stimuli: dict) -> Gate:
     read = [r for r in rows if r["gained5"] is not None]
     five = g.xp([{**r, "gained": r["gained5"]} for r in read], why, "G10")
     parts = [paid.detail] + ([f"as if five were alive {five.detail}"] if read else [])
-    unread = {"share of five": len(rows) - len(read), "missed kills": sum(1 for r in rows if r["missed"] is None),
+    unread = {"member": sum(1 for r in rows if r["member"] is None), "share of five": len(rows) - len(read),
+              "missed kills": sum(1 for r in rows if r["missed"] is None),
               "paying kills": sum(1 for r in rows if r["paying_kills"] is None)}
     parts += [f"no {name} in {n} of {len(rows)} lines" for name, n in unread.items() if n]
     missed = [r["missed"] for r in rows]
