@@ -131,14 +131,20 @@ def held(sql, *args, **kwargs):
     return [[str(len(listed.group(1).split(",")) if listed else 0)]]
 
 
-def stage_world(layout, slugs):
+def damage_rows(spells):
+    """A spell_dbc row for each spell, with school damage as its first effect."""
+    return "".join(f"INSERT INTO `spell_dbc` (`ID`, `Effect_1`) VALUES ({spell}, 2);\n" for spell in spells)
+
+
+def stage_world(layout, slugs, hits=()):
     """A dungeon's world content as its stimuli need it loaded: one --sql-out file a slug, each with one creature row,
-    in the dojo's sql folder, and a dojo world (the patched mysql.Client) that holds every row they name."""
+    and the `hits` spells in the last, in the dojo's sql folder, and a dojo world (the patched mysql.Client) that holds
+    every row they name."""
     folder = Path(layout.data) / "sql"
     folder.mkdir(parents=True, exist_ok=True)
     for n, slug in enumerate(slugs, 1):
-        (folder / f"{slug}.sql").write_text(f"INSERT INTO `creature` (`guid`, `id`) VALUES ({9000 + n}, 1);\n",
-                                            encoding="utf-8")
+        (folder / f"{slug}.sql").write_text(f"INSERT INTO `creature` (`guid`, `id`) VALUES ({9000 + n}, 1);\n"
+                                            + (damage_rows(hits) if n == len(slugs) else ""), encoding="utf-8")
     layout.schemas = dict(world="dojo_world")
     mysql.Client.return_value.query.side_effect = held
 
@@ -215,7 +221,7 @@ class RunTest(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"))
+        stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"), tott_stim.DUNGEON.hits)
 
     def prepare(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")

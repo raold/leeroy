@@ -89,6 +89,8 @@ class Dungeon:
     slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
     spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
     counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
+    hits: tuple | None = None  # each spell the judge or observer counts as a hit; one the files give no damage of its
+    #                            own is refused at prepare, and so is a table that names none: () where nothing counts
     trace: bool = False  # the R8 capture's: runs under the engine trace's overlay, which every gate refuses
     presence_gap_s: int = 0  # > 0: each boot's presence check reads the live realm twice, this many seconds apart
     live_guards: bool = False  # the live realm read again between stimuli, fg_game's now() through each: either stops
@@ -122,7 +124,11 @@ def missing_rows(layout, sources) -> dict[str, int]:
 def content_refusal(layout, d):
     """Why the dojo world lacks the dungeon's content, or None: each of its slugs' --sql-out files, readable, and every
     row they name in the dojo world; its spell layer's files, every spell_dbc row of them in the dojo world (#716 review
-    r1 I1); and each RowCount's rows, exactly as many (SELECT only)."""
+    r1 I1); each RowCount's rows, exactly as many; and damage of its own for each spell counted as a hit (SELECT
+    only)."""
+    if d.hits is None:
+        return (f"the {d.label} stimuli's table names no hit spells: give Dungeon.hits each spell the judge or the "
+                "observer counts as a hit, or () where none does")
     folder = Path(layout.data) / "sql"
     paths = [sql_path(layout, slug) for slug in d.slugs]
     missing = [slug for slug, path in zip(d.slugs, paths) if not path.is_file()]
@@ -138,6 +144,7 @@ def content_refusal(layout, d):
         sources = ids.by_source(paths)
         spells = ids.by_source(spell_paths, tables={"spell_dbc"}) if spell_paths else {}
         counted = [(c, ids.count_rows(sql_path(layout, c.slug), c.table, dict(c.where))) for c in d.counts]
+        harmless = ids.without_damage(paths, spell_paths, frozenset(d.hits))
     except ids.SqlOutError as error:
         return str(error)
     for c, n in counted:
@@ -145,6 +152,10 @@ def content_refusal(layout, d):
             where = ", ".join(f"{column}={value}" for column, value in c.where)
             return (f"{c.slug}.sql holds {n} {c.table} rows with {where}, not the {c.count} {c.why}: install it "
                     "again from the overlay")
+    if harmless:
+        return (f"the {d.label} judge or observer counts hits of spells that can't hit: "
+                + ", ".join(f"{spell} {why}" for spell, why in harmless.items())
+                + "; count the spell that does the damage")
     if gaps := missing_rows(layout, sources):
         return (f"the dojo world lacks rows of the {d.label} --sql-out files: "
                 + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")

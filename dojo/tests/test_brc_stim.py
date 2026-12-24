@@ -122,7 +122,7 @@ class RunTest(unittest.TestCase):
             sleep=patch.object(brc_stim.time, "sleep"))
         self.mocks = {k: v.start() for k, v in patches.items()}
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
+        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"), brc_stim.DUNGEON.hits)
 
     def prepare(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")

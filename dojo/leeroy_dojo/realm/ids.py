@@ -30,6 +30,8 @@ SCRIPTS = {("creature_template", "ScriptName"), ("instance_template", "script"),
            ("spell_script_names", "ScriptName"), ("areatrigger_scripts", "ScriptName"),
            ("gameobject_template", "ScriptName"), ("item_template", "ScriptName")}
 ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table, _ in SCRIPTS)
+DAMAGE_EFFECTS = frozenset((2, 7, 9, 17, 31, 58, 121))  # school, environmental, health leech, the four of weapons
+DAMAGE_AURAS = frozenset((3, 53, 89))  # periodic: damage, health leech, damage by percent
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
 TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -143,6 +145,19 @@ def count_rows(path: Path, table: str, where) -> int:
     missing = object()
     return sum(all(row.get(column, missing) == value for column, value in where.items())
                for _, row in rows(path, tables={table}))
+
+
+def without_damage(paths, layers, spells) -> dict[int, str]:
+    """Of `spells`, those the files and the spell layers give no damage of their own, with why. One that only triggers
+    the spell that hurts is among them: nobody is ever hit by it."""
+    found = {}
+    for path, only in [(p, None) for p in paths] + [(p, {"spell_dbc"}) for p in layers]:
+        for table, row in rows(path, only):
+            if table == "spell_dbc" and row.get("ID") in spells:
+                found[row["ID"]] = any(
+                    row.get(f"Effect_{i}") in DAMAGE_EFFECTS
+                    or row.get(f"Effect_{i}") and row.get(f"EffectAura_{i}") in DAMAGE_AURAS for i in (1, 2, 3))
+    return {s: "does no damage" if s in found else "has no spell_dbc row" for s in sorted(spells) if not found.get(s)}
 
 
 def _read(paths, tables=None, layers=()) -> tuple[dict[tuple[str, str], frozenset[int]], frozenset[str]]:

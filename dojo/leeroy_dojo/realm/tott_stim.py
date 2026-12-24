@@ -61,7 +61,8 @@ DUNGEON = Dungeon(key="tott", label="ToT",
                   scope="S1-S4 and S6: G8, G9, G11 and C3's S4 half; G10 comes from S5's clear at level 81 in the "
                         "sets (tott.xp_lines)",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP, BOSS_RESET),
-                  slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"))
+                  slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"),
+                  hits=(75700, 76085))  # Geyser Eruption, and Dark Fissure's 1 s tick
 
 
 def run(layout, log=print):

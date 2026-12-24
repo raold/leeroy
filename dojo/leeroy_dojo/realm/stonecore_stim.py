@@ -65,7 +65,8 @@ DUNGEON = Dungeon(key="sc", label="Stonecore", sessions=(FIRST_BOOT, SECOND_BOOT
                   scope="S1-S4 and S6-S8: G8, G9, G11, C2b, C5b and C7; G10 comes from S5's clear at level 83 in the "
                         "sets",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=CORE_PINS, deadlines=DEADLINES,
-                  slugs=SLUGS, presence_gap_s=PRESENCE_GAP_S, live_guards=True)
+                  slugs=SLUGS, presence_gap_s=PRESENCE_GAP_S, live_guards=True,
+                  hits=tuple(sorted(stonecore.HIT_SPELLS)))
 
 
 def run(layout, log=print):
