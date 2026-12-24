@@ -159,11 +159,8 @@ def tries(text, seeds=range(1, 11)):
                  h=dict(harness=["x"]), I=dict(harness=["cut off"], cut=True),
                  C=dict(pull="lost", fault5="the server went down"), T=dict(died="Mad Prisoner"),
                  t=dict(died="Crazed Mage"))
-    found = [Try(seed=i, **{k: list(v) if isinstance(v, list) else v for k, v in kinds[c].items()})
-             for i, c in zip(seeds, text)]
-    for t, c in zip(found, text):
-        t.known = c != "h"  # everything else is shown to its end
-    return found
+    return [Try(seed=i, **{k: list(v) if isinstance(v, list) else v for k, v in kinds[c].items()})
+            for i, c in zip(seeds, text)]
 
 
 def swap(lines, tag, **fields):
@@ -365,7 +362,8 @@ class RulesTest(unittest.TestCase):
     def test_a_seed_left_to_run_can_still_change_the_answer(self):
         """A paused try's seed runs again before the later ones that ran already."""
         for text, seeds, want in (("KLKLL", (1, 3, 4, 5, 6), None), ("KKLK", (1, 3, 4, 5), False),
-                                  ("LLLKK", (1, 2, 3, 4, 6), True)):  # three losses alone decide it
+                                  ("LLLKK", (1, 2, 3, 4, 6), True),  # three losses alone decide it
+                                  ("LLKKK", (2, 3, 4, 5, 6), None)):  # a loss at seed 1 leaves two kills in five
             with self.subTest(text=text, seeds=seeds):
                 self.assertIs(brc_diag.sets_wait(tries(text, seeds)), want)
 
@@ -656,6 +654,7 @@ class ReadTest(unittest.TestCase):
                 dc = ["TESTRUN tr-tp-1 running: instance 77 with 1 bosses/objectives"]
                 t = brc_diag.read_try(part, entry("karsh", rec, gone=True), server, dc, [])
                 self.assertEqual((t.fault5, t.fault1, t.harness), ("the server went down", None, []))
+        self.assertEqual(read(rec=None, gone=True).look, [])  # and it explains why there is no record
 
     def test_a_script_s_error_is_fault_5_and_any_other_error_is_to_look_at(self):
         script = (69, "Script: `spell_karsh_quicksilver_armor` Spell: `75854` AuraScript::GetTarget called in a hook")
@@ -736,6 +735,13 @@ class ReadTest(unittest.TestCase):
                                      ([], ["the run has no record of its own"], False, True, rulable))
         t = read("karsh", pull_lines("karsh", 77)[:-1], None, cut=True)
         self.assertEqual((len(t.harness), t.cut, t.open), (1, True, True))
+
+    def test_a_kill_without_a_death_s_line_had_none_only_where_it_is_settled(self):
+        lines = without(pull_lines("karsh", 77), "dojo_brc_death")
+        for rec, died in ((KILLED, "none"), (None, "no data")):
+            with self.subTest(died=died):
+                [row] = brc_diag.boss_report(PARTS["karsh"], [read(lines=lines, rec=rec)])["tries"]
+                self.assertEqual(brc_diag._cells(row, "karsh")[5], died)
 
     def test_a_wipe_with_somebody_alive_is_to_look_at(self):
         for alive, marks in ((0, []), (2, ["a wipe with 2 alive"]), ("na", ["a wipe with no data alive"])):
@@ -1120,6 +1126,8 @@ class FollowTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.follow(WALKING, line), ("not passed", dict(walked=False, path=True, opened=True)))
         self.assertEqual(self.follow(WALKING, made(PASS, ms="x"))[1]["walked"], None)
+        found = brc_diag.read_follow(entry("follow", record(), follow="done"), [STAGE, PASS, TELEPORTED], [], [], "")
+        self.assertRegex(found["checks"]["walked"]["detail"], "^teleported at 5.0 s")
 
 
 class Clock:
@@ -1147,9 +1155,10 @@ class Clock:
 class FakeRealm:
     """dungeon-clear and the dojo's observer over RA. `plays[(token, seed)]` says what a plan does, a kill by default:
     a pull's result, or stall, trash (dead on the way), crash, setup, hang, nostage, stage (an entrance run that shows
-    one), noraz, abort (dungeon-clear ends it before a pull), norecord (its stop leaves no record), noend (a wipe whose end line is lost), badend (one whose end line can't be read), script (an error in
-    Errors.log), starting (a setup that fails in the instance), setupcrash (the world goes down in a setup that
-    failed), diestop (it goes down at the runner's stop). `refuse[(token, seed)]` plans end
+    one), noraz, abort (dungeon-clear ends it before a pull), norecord (its stop leaves no record), noend (a wipe whose
+    end line is lost), badend (one whose end line can't be read), script (an error in Errors.log), starting (a setup
+    that fails in the instance), setupcrash (the world goes down in a setup that failed), diestop (it goes down at the
+    runner's stop). `refuse[(token, seed)]` plans end
     with no launch, and `lost[text]` commands that start so get no answer. A plan's END line comes a poll late."""
 
     def __init__(self, test):
@@ -1926,7 +1935,9 @@ class SessionTest(unittest.TestCase):
                     again = brc_diag.reread(report["out"])
                     self.assertEqual((again["sets_wait"], again["open"]), (answer, []))
                     self.assertEqual(self.verdicts(again, "obsidius")[2], f"ruled {ruling}")
-                    self.assertIn(f"seed 3 (plan {found['plan']}), ruled {ruling} by PM: read\n", brc_diag.text(again))
+                    told = brc_diag.text(again)
+                    self.assertIn(f"seed 3 (plan {found['plan']}), ruled {ruling} by PM: read\n", told)
+                    self.assertNotIn("to look at:", told)
 
     def test_a_fault_stays_to_be_fixed_when_its_try_is_ruled_on(self):
         self.realm.plays = {("brc-karsh", 5): "stall"}

@@ -2275,41 +2275,45 @@ In order, and by the names `--only` takes (repeat it for several):
   must have opened the landing since the world started, with no failure to open it before the run ended. The spot,
   `493.33 821.60 116.45` once the tank is past x `450`, was registered before any run; `--follow X Y Z PAST_X` tries
   another one, and the report says which it was. If the run ends with the check still waiting, the runner stops the
-  check, and starts a new world only when that fails. A check that reads "no data" may run once more in the same folder,
-  by `diag --resume <dir> --follow-again` and never by itself; the report lists both. A pass or a fail is final, and a
-  second "no data" stays open for a person.
+  check, and starts a new world only when that fails. A "no" to one of the three questions is a fail, whatever else is
+  wrong with the run. A check that reads "no data" may run once more in the same folder, by `diag --resume <dir>
+  --follow-again` and never by itself; the report lists both. A pass or a fail is final, and a second "no data" stays
+  open for a person. A lost line that says the landing stayed shut can't be noticed when the log also says that it was
+  opened.
 - `corla`, `karsh`, `beauty`, `obsidius`: dungeon-clear's later starts `brc-corla`, `brc-karsh`, `brc-beauty` and
   `brc-obsidius`, which only a build that has them can run.
 
 A boss gets seeds 1-5, then 6-10 in order until he has 3 kills or 3 lost pulls; if the seeds run out first he is
-undecided. A real pull is a fight in a try without a fault. A party that dies on its way to him made no try at him. He
-stops early when his first two tries end in the same fault 1, when two harness faults come in a row, or when two
-parties in a row die on their way by the same cause: then the start point may be bad, and a person decides.
+undecided. A try is settled as one of two things: he died or he wiped the party in his first pull, shown by the run's
+own lines and its own record, with nothing else found. Everything else is "to look at", whatever its name, and counts
+neither way until a person rules on it; it still spends its seed. He stops early when his first two tries end in the
+same fault 1, when two harness faults come in a row, or when two parties in a row die on their way by the same cause:
+then the start point may be bad, and a person decides. No ruling lifts an early stop, and `--resume` starts nothing
+more for him.
 
 The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server
-went down, or a script logged an error). What only a person can judge it marks "to look at", with the evidence: a boss
-who left the fight with members alive, a kill with nobody left alive or where nobody read who was, a kill
-dungeon-clear did not count, a mechanic that never came, more than 15 s without a state line. A lost fight alone is
-never a fault. A harness fault says nothing about the dungeon: no stage line at a later start, a pull at Obsidius
-without Raz, a run that was cut off or never set up. Where the run's own lines or record don't show what it was, he
-may have wiped the party in it, so it is "to look at" as well: it was cut off, his pull has no end line, his end line
-can't be read, his first end line is not pull 1's, there is no stage line, no record of its own or no instance, or
-dungeon-clear tells of a fight that no line shows. A stage line in a run from the entrance stops the whole session. A
-mob that fought already as a pull began is named by entry and spawn, and changes nothing in what the try counts as; a
-group that was dead by then leaves no line.
+went down, or a script logged an error). For the rest it gives the evidence: a boss who left the fight with members
+alive, a kill with nobody left alive or where nobody read who was, a kill dungeon-clear did not count, a pull whose run
+has no record, a mechanic that never came, more than 15 s without a state line. A lost fight alone is never a fault. A
+harness fault says nothing about the dungeon: a setup that failed, a run that was cut off, aborted or stopped at the
+runner's own limit before a pull, a pull at Obsidius without Raz, no stage line at a later start, or lines and a record
+that don't show what the run was. A stage line in a run from the entrance stops the whole session. A mob that fought
+already as a pull began is named by entry and spawn, and changes nothing in what the try counts as; a group that was
+dead by then leaves no line.
 
 The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: yes" is printed as soon as the
 lost pulls alone decide it, with whatever is still open beside it. "The sets wait: no" needs everything to be there:
-each boss has one try for each registered seed, known to its end and with nothing left to rule on, and no early stop;
-the follower check passed at the registered spot without a mark; no fault is left to fix, the guard's file can be used,
-and the last session ended without an error or a pause. Whatever is not shown to be settled is listed as open, also
-where no ruling could change the answer.
+each boss has one try for each registered seed, settled or ruled on, and no early stop; the follower check passed at the
+registered spot without a mark; no fault is left to fix, the guard's file can be used, and the last session ended
+without an error or a pause. Whatever is not shown to be settled is listed as open, also where no ruling could change
+the answer.
 
-A try "to look at" counts neither way until a person rules on it, and the report gives the range ("kills 1 to 3 of
-5"). Put the rulings in `rulings.json` in the run's folder, with the plan and seed the report names, and run `realm
---layout <layout> diag --report <dir>`. It starts nothing and asks no realm; `--resume` reads the rulings too.
-`ruling` is `kill`, `lost` or `none` (it counts neither way), only a kill with a mark can be ruled a kill, and an entry
-that fits no open try is refused:
+While a try is "to look at", the report gives the range ("kills 1 to 3 of 5"). Put the rulings in `rulings.json` in the
+run's folder, with the plan and seed the report names, and run `realm --layout <layout> diag --report <dir>`. It starts
+nothing and asks no realm; `--resume` reads the rulings too.
+`ruling` is `kill`, `lost` or `none` (it counts neither way), and an entry that fits no open try is refused. Only a kill
+that the lines show can be ruled a kill, and only without a fault of any kind. The report shows such a try as ruled,
+with the reason, and a fault stays to be fixed:
 
 ```json
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
@@ -2324,8 +2328,9 @@ For Corla the report also prints each pull's length and every leave of her beams
 how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none
 evolved, no member charmed) and whether a post holder left at 70 stacks or more, then one line over all her fights. The
 hand-off counts are the whole run's: where one of two pulls went wrong, neither pull's answer is known. That last line
-says "not known", never 0, while the leaves or the length of a fight that matters are not known. The runner decides
-nothing from it. A build without the line reads "not reported", and a line that can't be read is named.
+says "not known", never 0, while the leaves or the length of a fight that matters are not known, or its try is still to
+look at. The runner decides nothing from it. A build without the line reads "not reported", and a line that can't be
+read is named.
 
 "No data" means that nothing read the value; it is never 0. A Chains of Woe channel with `cut_by=none` ran out or was
 cut by something no hook could see, and the report says that rather than choosing.

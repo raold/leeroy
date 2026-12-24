@@ -9,24 +9,25 @@ The session, in order (PARTS), every party at level 82, ilvl 245:
 Each try is a one-run plan of `realm sets`' run_one, one party at a time, behind the sets' own checks and boots. The
 rules of a boss are plain functions over its tries (Try), in seed order:
 
-    real pull    the party fought the boss, and the try has no fault, no harness fault and no open mark
+    settled      a try is settled as one of two things, a kill or a loss at this boss, read from its own lines and its
+                 own record with nothing else found. Everything else is open, whatever its name, until a person rules
+    real pull    a try that is settled, or that a person ruled a kill or lost
     next_seed    seeds 1-5, then 6-10 in order until 3 kills or 3 lost pulls; seeds that run out first are undecided
     early_stop   the first two tries at him end in the same fault 1, two harness faults come in a row, or two parties in
-                 a row die on their way to him by the same cause (then the start point is bad)
+                 a row die on their way to him by the same cause (then the start point is bad). No ruling lifts it
     sets_wait    the sets wait when a boss is killed in 2 or fewer of its first 5 real pulls
 
 "The sets wait: yes" is printed as soon as the lost pulls alone decide it. "No" needs a proof (`first_answer`): every
-registered seed of every boss has one try, known to its end and with nothing left to rule on; the follower check passed
-at the registered spot without a mark; no fault to fix, and the last session ended without an error or a pause. What is
-not shown to be settled is listed as open, whatever the reason.
+registered seed of every boss has one try, settled or ruled on, and no early stop; the follower check passed at the
+registered spot without a mark; no fault to fix, and the last session ended without an error or a pause. What is not
+shown to be settled is listed as open, whatever the reason.
 
 Nothing is run again but a plan that never launched, a follower check that read "no data" (once, and by --follow-again
 alone) and a try the machine's guard paused (`voids`): that one is neither a kill, a loss nor a fault, and its seed runs
 again; after MAX_VOIDS paused tries of one seed the session stops. The runner names fault 1 (no path, a stall, a boss
 never fought) and fault 5 (the server went down, a script's error). Faults 2 to 4 need a person: it lists what speaks
-for one and marks the try "to look at". So is a try whose end no line shows (`Try.known`): its end line is missing or
-can't be read, or the first one there is not pull 1's. Such a try counts neither way until a person rules on it in the
-run's rulings.json (`read_rulings`).
+for one. Every try that is not settled is "to look at" and counts neither way until a person rules on it in the run's
+rulings.json (`read_rulings`). It still spends its seed.
 
 A run's lines are those with its instance id. `na` and `invalid` are no reading (None, shown as "no data"), never 0. A
 later start must show its own dojo_brc_stage line, or the try is a harness fault; a run from the entrance that shows one
@@ -83,6 +84,7 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 OPENED = re.compile(r"\[DC\] steep pass map=645 polys=(\d+) opened")
 NOT_OPENED = re.compile(r"\[DC\] steep pass map=645(?:: | expected=)")  # its four ways to fail
 REBUILT = re.compile(r"path rebuilt -> Karsh Steelbender\b.*\bcomplete=(true|false)")
+NOT_WALKED = re.compile(r"\bdojo_brc_follow .*\bresult=(teleported|late|died)(?!\S)")
 FOLLOW_STATUS = re.compile(r"dojo brcfollow: state=(\w+) failure=(\w+)")
 
 END = dict(pull="count1", boss="boss", result=("kill", "wipe", "reset", "lost", "unknown"), ms="count",
@@ -149,44 +151,41 @@ NAMES = tuple(part.name for part in PARTS)
 @dataclass
 class Try:
     seed: int
-    pull: str | None = None  # "kill" or "lost", as the boss's first pull ended; None when the party never fought him
+    pull: str | None = None  # "kill" or "lost", as the boss's first pull ended; None when no line shows an end of it
     fault1: str | None = None  # NO_PATH, STALL or NEVER_FOUGHT
     fault5: str | None = None  # the server went down, or a script logged an error
     harness: list[str] = field(default_factory=list)
-    look: list[str] = field(default_factory=list)  # what speaks for a fault 2, 3 or 4: a person rules on it
-    known: bool = False  # the lines and the record show how it ended, or that it was no try at him and why
-    ruling: dict | None = None  # that person's: ruling (kill, lost or none), reason, by
+    look: list[str] = field(default_factory=list)  # what speaks for a fault 2, 3 or 4, or against the pull's reading
     died: str | None = None  # what killed the party on its way to him: no try at the boss
     cut: bool = False  # the runner died or was stopped in it, and no pull of it had ended
     entrance_stage: bool = False  # a run from the entrance that shows a later start's line
+    ruling: dict | None = None  # a person's: ruling (kill, lost or none), reason, by
     shown: dict = field(default_factory=dict)  # the table's other readings
 
     @property
     def open(self) -> bool:
-        """A person has to rule on it. A fault is open too, but as a fault to fix."""
-        return self.ruling is None and not (self.fault1 or self.fault5) and (bool(self.look) or not self.known)
+        """A person has to rule on it."""
+        return self.ruling is None and settled(self) is None
 
     @property
     def counted(self) -> str | None:
         """What it counts as: "kill", "lost", or None for neither."""
-        if self.fault1 or self.fault5 or self.open:
-            return None
-        found = self.ruling["ruling"] if self.ruling else None if self.harness else self.pull
+        found = self.ruling["ruling"] if self.ruling else settled(self)
         return found if found in ("kill", "lost") else None
 
-    @property
-    def real(self) -> bool:
-        return self.counted is not None
 
-    @property
-    def harnessed(self) -> bool:
-        """A harness fault that no person ruled a lost pull."""
-        return bool(self.harness) and not self.real
+def settled(t: Try) -> str | None:
+    """What a try is settled as: "kill" or "lost", where its own lines and its own record show that end of the boss's
+    first pull (`_fought`), and None for everything else. Nothing else decides it. The try is compared whole, so
+    whatever was found beside the pull leaves it open, also under a name or in a field that is new."""
+    shown = t.pull in ("kill", "lost") and t == Try(t.seed, pull=t.pull, ruling=t.ruling, shown=t.shown)
+    return t.pull if shown else None
 
 
 def rulable(t: Try) -> tuple[str, ...]:
-    """The rulings a person can give an open try. A loss never becomes a kill, and neither does a harness fault."""
-    return ("kill", "lost", "none") if t.pull == "kill" and not t.harness else ("lost", "none")
+    """The rulings a person can give an open try. A loss never becomes a kill, and neither does a fault of any kind:
+    only a mark may stand beside one."""
+    return ("kill", "lost", "none") if settled(replace(t, look=[])) == "kill" else ("lost", "none")
 
 
 def counts(tries) -> tuple[int, int]:
@@ -196,10 +195,11 @@ def counts(tries) -> tuple[int, int]:
 
 
 def outcomes(tries) -> set[tuple[int, int]]:
-    """(kills, real pulls) of the first REAL_PULLS real pulls, under every ruling the open marks could get."""
+    """(kills, real pulls) of the first REAL_PULLS real pulls, under every ruling the open tries could get. None is a
+    seed still to run, which can end in anything."""
     found = {(0, 0)}
     for t in tries:
-        ways = rulable(t) if t.open else (t.counted,)
+        ways = ("kill", "lost", "none") if t is None else rulable(t) if t.open else (t.counted,)
         found = {(kills + (way == "kill"), pulls + 1) if way in ("kill", "lost") and pulls < REAL_PULLS
                  else (kills, pulls) for kills, pulls in found for way in ways}
     return found
@@ -212,13 +212,14 @@ def kills_range(tries) -> tuple[int, int, int]:
 
 
 def early_stop(tries) -> str | None:
-    """Why a hopeless boss stops, or None. A harness fault and a party that died on its way are no try at him."""
-    first = [t.fault1 for t in tries if t.real or not t.harness and (t.pull or t.fault1 or t.fault5)][:2]
+    """Why a hopeless boss stops, or None: from what was found alone, so no ruling lifts it. A harness fault and a party
+    that died on its way are no try at him."""
+    first = [t.fault1 for t in tries if not t.harness and (t.pull or t.fault1 or t.fault5)][:2]
     if len(first) == 2 and first[0] and first[0] == first[1]:
         return f"its first two tries ended in the same fault 1 ({first[0]})"
     whole = [t for t in tries if not t.cut]  # a runner that died says nothing about the harness
     for a, b in zip(whole, whole[1:]):
-        if a.harnessed and b.harnessed:
+        if a.harness and b.harness:
             return f"two harness faults in a row (seeds {a.seed} and {b.seed})"
     for a, b in zip(tries, tries[1:]):
         if a.died and a.died == b.died:
@@ -251,7 +252,7 @@ def sets_wait(tries) -> bool | None:
     """Whether the sets wait for this boss; None while his real pulls, a ruling on an open try, or a seed that runs
     again before the later ones could still decide it either way."""
     ran = {t.seed: t for t in tries}
-    whole = [ran.get(seed) or Try(seed, pull="kill") for seed in range(1, max(ran, default=0) + 1)]
+    whole = [ran.get(seed) for seed in range(1, max(ran, default=0) + 1)]
     answers = {False if kills > WAIT_KILLS else True if pulls - kills >= REAL_PULLS - WAIT_KILLS else None
                for kills, pulls in outcomes(whole)}
     return answers.pop() if len(answers) == 1 else None
@@ -377,16 +378,17 @@ def _rule(rulings: dict, runs: dict) -> None:
         if not t.open:
             raise LayoutError(f"{at} (seed {t.seed}) is not to look at: it reads {verdict(t)!r}")
         if e["ruling"] not in rulable(t):
-            raise LayoutError(f"{at} (seed {t.seed}) shows no kill, so it can't be ruled one")
+            raise LayoutError(f"{at} (seed {t.seed}) shows no kill without a fault, so it can't be ruled one")
         t.ruling = {k: e[k] for k in ("ruling", "reason", "by")}
 
 
 # Reading a run
 
 
-def own_lines(lines, instance: int | None) -> list[str]:
-    mine = re.compile(rf"\binstance={instance}(?!\S)")
-    return [] if instance is None else [line for line in lines if mine.search(line)]
+def own_lines(lines, *instances: int | None) -> list[str]:
+    named = [str(i) for i in instances if i is not None]
+    mine = re.compile(rf"\binstance=(?:{'|'.join(named)})(?!\S)")
+    return [line for line in lines if mine.search(line)] if named else []
 
 
 def running_instance(dc_lines, run: str) -> int | None:
@@ -556,48 +558,44 @@ def missing_mechanics(lines, boss: str, end: dict) -> list[str]:
             if all(v in (0, "none") for v in _counters(lines, tag, names, boss, end["pull"]).values())]
 
 
-def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine: list[str]) -> tuple[list[str], bool]:
-    """The harness faults that need no pull to be seen, and whether the run's own record or a line shows what it was.
-    Where that is missing or in doubt, the run may hide a pull or a fault 1. A server that went down explains a missing
-    line or record, and is the finding; a pull whose end line is there stands without a record."""
+def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine: list[str]) -> list[str]:
+    """The harness faults that need no pull to be seen. A server that went down explains a missing line or record, and
+    is the finding."""
     record = entry["record"] or {}
     if entry.get("mismatch"):
-        return [f"its record is not the seed's run: {entry['mismatch']}"], False
+        return [f"its record is not the seed's run: {entry['mismatch']}"]
     if entry.get("gone"):
-        return [], True
+        return []
     if record.get("result") == sets.SETUP_FAILED:  # at any stage: nobody pulled, whoever died there
         stage, reason = _say(record.get("setupStage")), _say(record.get("failReason"))
-        return [f"the run's setup failed (stage {stage}: {reason})"], True
+        return [f"the run's setup failed (stage {stage}: {reason})"]
     if not record and not any(f.get("boss") == part.boss for f in gates.raw(mine, "dojo_brc_end")):
         return [("cut off before its result" if entry.get("cut") else "its plan ended without a record")
-                + (", and his pull has no end line" if _of_his_pulls(mine, part.boss) else "")], False
+                + (", and his pull has no end line" if _of_his_pulls(mine, part.boss) else "")]
     if len(named) > 1:
-        return ["its record and dungeon-clear's log name two instances"], False
+        return ["its record and dungeon-clear's log name two instances"]
     if instance is None:
-        return ["no instance id"], False
+        return ["no instance id"]
     if not mine:
-        return ["none of its lines is in the log"], False
+        return ["none of its lines is in the log"]
     stages = [f.get("from") for f in gates.raw(mine, "dojo_brc_stage")]
     if part.later and stages != [part.key]:
-        others = {other.key for other in PARTS if other.later} - {part.key}
-        return (["no stage line" if not stages else f"its stage lines name {', '.join(map(str, stages))}"],
-                bool(stages) and set(stages) <= others)
-    if stages and not part.later:
-        return ["a stage line in a run from the entrance"], True
-    return [], True
+        return ["no stage line" if not stages else f"its stage lines name {', '.join(map(str, stages))}"]
+    return ["a stage line in a run from the entrance"] if stages and not part.later else []
 
 
-def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, int | None, list[str]]:
-    """A run's try as far as no pull is needed, its instance and its own lines."""
+def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, set[int], list[str]]:
+    """A run's try as far as no pull is needed, the instances that its record and dungeon-clear's log name, and its own
+    lines: none where those are two."""
     record = entry["record"] or {}
     named = {n for n in (record.get("instanceId"), running_instance(dc, entry["run"])) if n}
     instance = next(iter(named)) if len(named) == 1 else None
     mine = own_lines(server, instance)
     try:
-        faults, known = _run_faults(part, entry, instance, named, mine)
+        faults = _run_faults(part, entry, instance, named, mine)
     except gates.Malformed as error:  # its message names fields alone
-        faults, known = [f"an unreadable line ({error})"], False
-    found = Try(seed=entry["seed"], harness=faults, known=known, cut=bool(entry.get("cut") and faults),
+        faults = [f"an unreadable line ({error})"]
+    found = Try(seed=entry["seed"], harness=faults, cut=bool(entry.get("cut") and faults),
                 fault5="the server went down" if entry.get("gone") else None,
                 entrance_stage=not part.later and any("dojo_brc_stage" in line for line in mine))
     last = (record.get("statusTimeline") or [{}])[-1]
@@ -606,7 +604,7 @@ def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, int | None, lis
                        later_pulls=[], walk_ins=[], began=bool(_of_his_pulls(mine, part.boss)),
                        dc=dict(result=record.get("result"), reason=record.get("failReason") or None,
                                last_status=": ".join(str(last[k]) for k in ("state", "detail") if last.get(k)) or None))
-    return found, instance, mine
+    return found, named, mine
 
 
 def _errors(found: Try, errors) -> None:
@@ -633,16 +631,16 @@ def _ended(end: dict) -> dict:
     return {k: end[k] for k in ("pull", "result", "ms", "boss_pct", "alive")}
 
 
-def _fought(part: Part, entry: dict, found: Try, mine: list[str], ends: list[dict]) -> bool:
-    """The try's pull is the boss's first; later ones are only shown. Whether the lines show how it ended: pulls are
-    numbered by boss, so where the first end line is not pull 1's, that one is lost."""
+def _fought(part: Part, entry: dict, found: Try, mine: list[str], ends: list[dict]) -> None:
+    """The try's pull is the boss's first; later ones are only shown. Pulls are numbered by boss, so where the first end
+    line is not pull 1's, that one is lost. The run's own record has to be there, and to count a boss that died."""
     end, record = ends[0], entry["record"] or {}
     pull = end["pull"]
     if pull != 1 or [e["pull"] for e in ends].count(1) > 1:
         found.harness.append("two end lines of his first pull" if pull == 1 else
                              f"his first end line is pull {pull}'s, so pull 1 has none")
         found.shown.update(later_pulls=[_ended(e) for e in ends])
-        return False
+        return
     found.pull = "kill" if end["result"] == "kill" else "lost"
     tag, avoidable, counted = COUNTERS.get(part.boss, ("", (), ()))
     found.shown.update(_ended(end), raz=end["raz"], later_pulls=[_ended(e) for e in ends[1:]])
@@ -665,20 +663,24 @@ def _fought(part: Part, entry: dict, found: Try, mine: list[str], ends: list[dic
                           + (f", last read at {', '.join(yards)} from him" if yards else ""))
     elif end["result"] == "lost":
         found.look.append(f"the party left the fight with {_say(end['alive'])} alive")
-    elif end["result"] == "unknown":
+    elif end["result"] == "kill":
+        if not end["alive"]:
+            found.look.append("he died, and nobody read who was alive" if end["alive"] is None
+                              else "he died with nobody left alive, so a full run would be lost here")
+        # Rom'ogg's run is stopped at his end line, before dungeon-clear need have counted him
+        if record and part.later and not record.get("bossesKilled"):
+            found.look.append("he died, and dungeon-clear's record counts no boss killed")
+    elif end["result"] != "wipe":
         found.look.append("nobody read who was alive as the pull ended")
-    if end["result"] == "kill" and not end["alive"]:
-        found.look.append("he died, and nobody read who was alive" if end["alive"] is None
-                          else "he died with nobody left alive, so a full run would be lost here")
-    # Rom'ogg's run is stopped at his end line, before dungeon-clear need have counted him
-    if end["result"] == "kill" and part.later and record.get("bossesKilled") == 0:
-        found.look.append("he died, and dungeon-clear's record counts no boss killed")
+    elif end["alive"] != 0:
+        found.look.append(f"a wipe with {_say(end['alive'])} alive")
+    if not record and not entry.get("gone"):
+        found.look.append("the run has no record of its own")
     times = [0, *(s["ms"] for s in readings), end["ms"]]
     if (gap := max(b - a for a, b in zip(times, times[1:]))) > GAP_MS:
         found.look.append(f"no state line for {gap / 1000:.0f} s of the pull, and no note of the guard: did the world "
                           "stand still?")
     found.look += missing_mechanics(mine, part.boss, end)
-    return True
 
 
 def cause(reason: str) -> str:
@@ -687,19 +689,17 @@ def cause(reason: str) -> str:
     return found.group(1) if found else "nothing dungeon-clear names"
 
 
-def _not_fought(part: Part, entry: dict, found: Try) -> bool:
-    """A run without an end line that nothing else explains: fault 1, or a party that died on its way. Whether that is
-    shown: where a line or the record tells of a fight, its end is lost."""
+def _not_fought(part: Part, entry: dict, found: Try) -> None:
+    """A run without an end line that nothing else explains: fault 1, a party that died on its way, or a harness fault.
+    Where a line or the record tells of a fight, its end is lost."""
     dc = found.shown["dc"]
     reason = dc["reason"] or ""
     died = dc["result"] == "wipe" or (dc["result"] == "disabled" and bool(UNRAISED.search(reason)))
     if found.shown["began"]:
         found.harness.append("his pull has no end line")
-        return False
-    if dc["result"] == "success" or entry["record"].get("bossesKilled") or died and part.label in cause(reason):
+    elif dc["result"] == "success" or entry["record"].get("bossesKilled") or died and part.label in cause(reason):
         found.harness.append("dungeon-clear's record tells of a fight with him, and no line does")
-        return False
-    if entry.get("manual"):
+    elif entry.get("manual"):
         found.harness.append(f"stopped at the runner's own limit of {sets.HARD_CAP_S} s before a pull")
     elif dc["result"] == "aborted":
         found.harness.append("dungeon-clear aborted the run before a pull")
@@ -709,7 +709,6 @@ def _not_fought(part: Part, entry: dict, found: Try) -> bool:
         found.fault1 = NO_PATH
     else:
         found.fault1 = STALL if dc["result"] in STALLS else NEVER_FOUGHT
-    return True
 
 
 def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
@@ -718,15 +717,14 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
     _errors(found, errors)
     try:
         if ends := _ends(mine, part.boss):
-            known = _fought(part, entry, found, mine, ends)
-        else:
-            known = bool(found.harness or entry.get("gone")) or _not_fought(part, entry, found)
+            _fought(part, entry, found, mine, ends)
+        elif not (found.harness or entry.get("gone")):
+            _not_fought(part, entry, found)
     except gates.Malformed as error:  # its message names fields alone
-        known, why = False, f"an unreadable line ({error})"
-        found.harness += [why] * (why not in found.harness)
-    found.known = found.known and known
-    if part.boss == "corla" and (found.shown["began"] or not found.known):  # a run that is not known may hide a fight
-        found.shown["beams"] = beams(mine)
+        if (why := f"an unreadable line ({error})") not in found.harness:
+            found.harness.append(why)
+    if part.boss == "corla" and (found.shown["began"] or not _faults(found) and settled(found) is None):
+        found.shown["beams"] = beams(mine)  # an open run may hide a fight
     return found
 
 
@@ -735,14 +733,26 @@ def _since(lines, stamp: str) -> list[str]:
     return [line for line in lines if (m := STAMP.match(line)) and m.group() >= stamp]
 
 
-def _walked(mine: list[str]) -> tuple[bool | None, str]:
-    read = [_typed(f, FOLLOW, "dojo_brc_follow") for f in gates.raw(mine, "dojo_brc_follow")]
-    last = next((f for f in read if f["result"] != "walking"), None)
-    if last is None:
+def _walked(lines: list[str]) -> tuple[bool | None, str]:
+    """Whether the follower walked back, and what says so. Any result but a pass is a no, whatever else is garbled."""
+    read, garbled = [], None
+    for line in lines:
+        try:
+            read += [_typed(f, FOLLOW, "dojo_brc_follow") for f in gates.raw([line], "dojo_brc_follow")]
+        except gates.Malformed as error:
+            garbled = garbled or f"an unreadable line ({error})"
+    ended = [f for f in read if f["result"] != "walking"]
+    failed = next((f for f in ended if f["result"] != "pass"), None)
+    if failed is None and (words := next((m.group(1) for line in lines if (m := NOT_WALKED.search(line))), None)):
+        return False, f"{words}; {garbled}"
+    if garbled and failed is None:
+        return None, garbled
+    if not ended:
         return None, f"{len(read)} readings, none of them a result"
+    last = failed or ended[0]
     at = (f"{last['result']} at {last['ms'] / 1000:.1f} s, {_say(last['yd'], '{:.1f} yd')} from the tank, "
           + ("past" if last["past"] else "not past") + " the landing")
-    if last["result"] != "pass":
+    if failed:
         return False, at
     if last["yd"] is None or any(f["moved"] is None for f in read):
         return None, f"{at}; a reading is missing"
@@ -761,13 +771,12 @@ def _refused(server, mine: list[str]) -> bool:
 
 def read_follow(entry: dict, server, dc, errors, since: str, at=FOLLOW_AT) -> dict:
     """The follower check: the follower walked back, the run's first path to Karsh was complete, and dungeon-clear
-    opened the landing in this world. All three pass, or it has not passed."""
-    found, _, mine = _open_run(FOLLOWER, entry, server, dc)
+    opened the landing in this world. A no to one of them is final, whatever else is wrong with the run; without one, a
+    harness fault or a missing answer is no data."""
+    found, named, mine = _open_run(FOLLOWER, entry, server, dc)
     _errors(found, errors)
-    try:
-        walked, walk = _walked(mine)
-    except gates.Malformed as error:
-        walked, walk = None, f"an unreadable line ({error})"
+    mine = mine or own_lines(server, *named)  # a no in either of two instances is one too
+    walked, walk = _walked(mine)
     if walked is None and (ended := entry.get("follow")) not in (None, "done"):
         walk += f"; the command: {ended}"
     launched, span = re.compile(rf"TESTPLAN {re.escape(entry['plan'])} launched "), None
@@ -789,8 +798,8 @@ def read_follow(entry: dict, server, dc, errors, since: str, at=FOLLOW_AT) -> di
                               detail="it failed, see the steep pass line in Server.log" if refused
                               else f"{opened} polygons" if opened else "no such line since the world's start"))
     answers = [check["ok"] for check in checks.values()]
-    verdict = ("no data" if found.harness or found.fault5 else "not passed" if False in answers
-               else "no data" if None in answers else "passed")
+    verdict = ("not passed" if False in answers
+               else "passed" if all(answers) and not found.harness and not found.fault5 else "no data")
     return dict(verdict=verdict, start=FOLLOWER.key, seed=entry["seed"], spot=list(at),
                 registered=tuple(at) == FOLLOW_AT, harness=found.harness,
                 faults=_faults(found), look=found.look, checks=checks, session=entry["session"],
@@ -814,16 +823,15 @@ def _faults(t: Try) -> list[str]:
 
 
 def verdict(t: Try) -> str:
-    more = ", to look at" if t.open else ""
-    if faults := _faults(t):
-        return "; ".join((["harness fault"] if t.harness else []) + faults)
+    """What the table reads a try as. A ruled one says so, and is never shown as read."""
     if t.ruling:
-        return f"ruled {t.ruling['ruling']}"
-    if t.harness:
-        return "harness fault" + more
-    if t.pull is None:
-        return (f"no pull: the party died on its way ({t.died})" if t.died else "no pull") + more
-    return "to look at" if t.open else "kill" if t.pull == "kill" else "lost pull"
+        return "; ".join([f"ruled {t.ruling['ruling']}", *_faults(t)])
+    if read := settled(t):
+        return "kill" if read == "kill" else "lost pull"
+    found = (["harness fault"] if t.harness else []) + _faults(t)
+    if not found and t.pull is None:
+        found = [f"no pull: the party died on its way ({t.died})" if t.died else "no pull"]
+    return ", ".join([*filter(None, ["; ".join(found)]), "to look at"])
 
 
 def _left_late(fight: dict, found: dict, reported: bool) -> str:
@@ -838,8 +846,8 @@ def _left_late(fight: dict, found: dict, reported: bool) -> str:
 
 def beam_summary(rows: list[dict]) -> dict:
     """Corla's fights together, each named by its seed, and by its pull where the run had more: gives each one its
-    `left_late`, and leaves out a try with a fault. What a try that is not known shows counts as not known, until a
-    person rules on it."""
+    `left_late`, and leaves out a try with a fault, and one without a fight to read that a person ruled none. What an
+    open try shows counts as not known."""
     told = [row for row in rows if "beams" in row]
     reported = any(row["beams"]["lines"] for row in told)
     fights = []
@@ -847,11 +855,11 @@ def beam_summary(rows: list[dict]) -> dict:
         for fight in row["beams"]["fights"]:
             fight["left_late"] = _left_late(fight, row["beams"], reported)
         ruling = (row["ruling"] or {}).get("ruling")
-        if row["faults"] or row["harness"] and (row["known"] or ruling == "none"):
+        if row["faults"] or ruling == "none" and (row["harness"] or row["result"] is None):
             continue
         many = len(row["beams"]["fights"]) > 1
         fights += [(f"{row['seed']}" + (f" pull {fight['pull'] or 'not known'}" if many else ""), fight,
-                    row["known"] or ruling is not None) for fight in row["beams"]["fights"]]
+                    not row["open"]) for fight in row["beams"]["fights"]]
 
     def split(among, answer):
         """The names of the fights that answer yes, and of those whose answer is not known."""
@@ -884,7 +892,7 @@ def boss_report(part: Part, tries) -> dict:
                   stopped=stopped(tries), open=left,
                   sets_wait="yes" if waits else "no" if waits is False and not left and not faults else "undecided",
                   tries=[dict(seed=t.seed, verdict=verdict(t), faults=_faults(t), harness=t.harness, look=t.look,
-                              known=t.known, open=t.open, ruling=t.ruling, **t.shown) for t in tries])
+                              settled=settled(t), open=t.open, ruling=t.ruling, **t.shown) for t in tries])
     if part.boss == "corla":
         report["beams"] = beam_summary(report["tries"])
     return report
@@ -935,7 +943,7 @@ def _cells(row: dict, boss: str) -> list[str]:
         at = _say(death["ms"] and death["ms"] / 1000, "{:.1f} s")
         died = f"{at} {death['role']} by {_say(death['killer'])} ({_say(death['blow'])})"
     else:
-        died = blank if not fought else "none" if row["result"] == "kill" and row["known"] else "no data"
+        died = blank if not fought else "none" if row["settled"] == "kill" else "no data"
     cells = [str(row["seed"]), row["result"] or ("no data" if row["began"] else "no pull"),
              _say(row["ms"] / 1000, "{:.1f} s") if fought else blank,
              _say(row["boss_pct"], "{:.1f}%") if fought else blank, _say(row["alive"]) if fought else blank, died,
@@ -948,9 +956,10 @@ def _cells(row: dict, boss: str) -> list[str]:
 
 def _notes(row: dict) -> list[str]:
     at = f"seed {row['seed']}"
-    mark = f"{at} (plan {row['plan']}), harness fault, to look at" if row["open"] else f"{at}, harness fault"
-    notes = [f"{mark}: {why}" for why in row["harness"]]
+    notes = [f"{at} (plan {row['plan']}), harness fault{', to look at' * row['open']}: {why}" for why in row["harness"]]
     notes += [f"{at} (plan {row['plan']}), to look at: {why}" for why in row["look"]]
+    if row["open"] and not notes:
+        notes = [f"{at} (plan {row['plan']}): {row['verdict']}"]
     if (ruling := row["ruling"]) is not None:
         notes.append(f"{at} (plan {row['plan']}), ruled {ruling['ruling']} by {ruling['by']}: {ruling['reason']}")
     if notes or row["faults"] or row["result"] is None:
@@ -1131,13 +1140,13 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
         if part is FOLLOWER:
             check = read_follow(entry, log["server"], log["dc"], errors, log["since"], state["follow_at"])
             if found.unread:
-                check["verdict"] = "no data"
+                check["verdict"] = "no data" if check["verdict"] == "passed" else check["verdict"]
                 check["look"].append(found.unread)
             found.checks.append(check)
             continue
         t = runs[entry["plan"]] = read_try(part, entry, log["server"], log["dc"], errors)
         if found.unread:  # it may have been paused: no fault 1, and no kill or loss until a person rules on it
-            t.fault1, t.known = None, False
+            t.fault1 = None
             t.look.append(found.unread)
         found.tries[part.name].append(t)
     for tries in found.tries.values():
@@ -1320,13 +1329,13 @@ def _follow_at(state: dict, at) -> None:
     state["follow_at"] = at
 
 
-def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict, again: bool = False) -> None:
+def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict) -> None:
     """The report's findings, from the run's directory alone."""
-    found = _read(out, state, rulings)
+    found, again = _read(out, state, rulings), state.get("follow_again", False)
     bosses = [boss_report(part, found.tries[part.name]) for part in PARTS if part is not FOLLOWER]
     if not _jobs(parts, found, again):
         report["paused"] = None  # nothing asked for is left to pause
-    left = [part.name for part, _ in _jobs(PARTS, found)]
+    left = [part.name for part, _ in _jobs(PARTS, found, again)]
     faults = [f"{boss['label']} {why}" for boss in bosses for why in boss["faults"]]
     for check in found.checks:
         faults += [f"{FOLLOWER.label}: {why}" for why in check["faults"]]
@@ -1388,6 +1397,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     found = _read(out, state, rulings)  # a ruling that fits no try is refused before anything starts
     if follow_again and (why := _final(found)):
         raise LayoutError(f"--follow-again: {why}")
+    state["follow_again"] = follow_again  # as this session was asked: until it ran, the check is left to run
     out.mkdir(parents=True, exist_ok=bool(resume))
     sets._save(out, state)
     report = dict(_blank(state, out), preflight=checked.preflight)
@@ -1479,7 +1489,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
             _settle(layout, out, state)
             state["ended"] = {k: report[k] for k in ("paused", *ERRORS) if report.get(k)}
             sets._save(out, state)
-            _conclude(out, state, parts, rulings, report, follow_again)
+            _conclude(out, state, parts, rulings, report)
         except Exception as error:
             report["read_error"] = f"{type(error).__name__}: {error}"
             report["open"] = [f"the run's folder could not be read: {report['read_error']}"]
