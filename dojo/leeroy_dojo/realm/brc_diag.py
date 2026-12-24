@@ -674,6 +674,11 @@ def _follow_step(layout, entry: dict, at) -> str | None:
     return f"the follower check is over: {entry['follow']}"
 
 
+def _still_following(entry: dict) -> bool:
+    """The dojo's check outlives its run, and would set down a follower of the next party: only a new world ends it."""
+    return "follow" in entry and entry["follow"].split()[0] not in ("done", "failed")
+
+
 def _until(layout, part: Part, entry: dict, at):
     """What ends a run before dungeon-clear does: Rom'ogg's first pull, and the follower check's result."""
     def until(plan, run) -> str | None:
@@ -792,6 +797,10 @@ def run(layout, only=None, resume=None, follow=None, at_once: int = 1, log=print
                 sessions.end()
             if sessions.last_plan is not None:
                 sets._drain(layout, sessions.last_plan)
+            if sessions.live is not None and any(entry["session"] == sessions.live["name"] and _still_following(entry)
+                                                 for entry in state["runs"]):
+                log(f"{LABEL}: the follower check is still waiting, so the next run gets a new world")
+                sessions.end()
             tries, follower = _read(layout, out, state, sessions.live and sessions.live["name"])
             if why := _entrance_stage(tries):
                 raise world.WorldError(why)
