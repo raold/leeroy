@@ -9,6 +9,7 @@
 #include "DojoPoison.h"
 #include "DojoFoundStimulus.h"
 #include "DojoBrcFollow.h"
+#include "DojoFellWatch.h"
 #include "DojoBrcObserver.h"
 #include "DojoBrcStimulus.h"
 #include "DojoTottDiag.h"
@@ -2064,6 +2065,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_brc();
     AddSC_dojo_brc_stimulus();
     AddSC_dojo_brc_follow();
+    AddSC_dojo_fell();
     AddSC_dojo_tott();
     AddSC_dojo_tott_stimulus();
     AddSC_dojo_tott_diag();

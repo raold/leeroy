@@ -1695,6 +1695,24 @@ not home, or not answering the second pull.
     `watcher` (whether the spot was chosen against it);
   - `engaged_refs` counts every combat reference, so a combat flag with nobody listed shows as such.
 
+### A fall through the floor, and a death at a chosen spot
+
+Every five-man run writes a `dojo_fell` line for each member that falls through the floor (`src/Runtime/DojoFellWatch.cpp`;
+`src/Lib/DojoFell.h` says what counts as a fall):
+
+```text
+dojo_fell instance=<id> map=<id> player=<guid> x= y= z= from_x= from_y= from_z= off_ms=<ms> dead=0|1 move=<action> move_off=<action>
+```
+
+`from_*` is where it last stood on the navmesh, `off_ms` the time since, `move` the last action it ran there and
+`move_off` the last one at the first reading off it. The line only reports. No judge reads it, and it changes nothing in
+a run.
+
+`dojo killat start <name> <x> <y> <z>` puts one bot down at a spot and, once it stands there, kills it without an
+attacker. It takes only a playerbot nobody plays, alive, in a five-man dungeon, and leaves the self-res it has. The death
+is written as `dojo_killat instance= map= player= x= y= z= dead= spirit= self_res=<spell>`; `spirit=1` is a priest in
+Spirit of Redemption, who isn't dead yet. `dojo killat status` says `state=idle|placing|done|failed` and why it failed.
+
 ### Throne of the Tides gate: the judge
 
 `realm/tott.py` judges the Throne of the Tides gate from its pre-registered bars, G1-G12 and the checklist C1-C7, the
