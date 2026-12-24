@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs, tjs, tott, world
+from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs, tjs, tott, trace, world
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -164,6 +164,8 @@ def refusal(layout, table: Sets) -> str | None:
     overlay = getattr(layout, "rules_overlay", None)
     if overlay != table.overlay:
         return f"the {table.label} sets run under the {table.overlay} overlay; the layout names {overlay or 'none'}"
+    if why := trace.refusal(layout):
+        return why
     path = layout.configs / LEEROY
     settings = read_conf(path) if path.is_file() else {}
     if settings.get("Leeroy.Enable", "1").lower() in SWITCH_ON:

@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import fggame, mysql
+from . import fggame, mysql, trace
 from .layout import Layout, LayoutError, norm
 from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
@@ -194,12 +194,17 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
     clean_tmp(layout)
 
 
-def start(layout: Layout, timeout: float = 900, log=print, *, fg_watch=None, ready=None) -> int:
-    """Boot the realm's worldserver and wait for RA. After preflight, the boot holds on the foreground-game check
-    (fg_watch, a reader the tests stub; by default fggame.watch on its configured script); a busy or unknown hold
-    refuses it before anything runs. `ready`, the caller's last check, runs after the hold and right before the boot;
-    its error refuses the boot (the guarded stimuli read the live realm there again, r1 M-4)."""
+def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = False, fg_watch=None,
+          ready=None) -> int:
+    """Boot the realm's worldserver and wait for RA. A realm whose configs carry the playerbots engine trace (or name
+    its overlay) never boots unless the caller opts in with trace_ok: only the R8 capture's runner does. After
+    preflight and that refusal, the boot holds on the foreground-game check (fg_watch, a reader the tests stub; by
+    default fggame.watch on its configured script); a busy or unknown hold refuses it before anything runs. `ready`,
+    the caller's last check, runs after the hold and right before the boot; its error refuses the boot (the guarded
+    stimuli read the live realm there again, r1 M-4)."""
     preflight(layout)
+    if not trace_ok and (why := trace.refusal(layout)):
+        raise LayoutError(why)
     log(f"fg_game: holding the world start until the check reads free (up to {FG_GAME_CAP_S} s)")
     hold = fg_watch or (lambda cap_s: fggame.watch(cap_s, fggame.script_path()))
     if why := hold(FG_GAME_CAP_S):

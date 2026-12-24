@@ -83,7 +83,11 @@ class WorldStartHoldTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
-        self.lay = SimpleNamespace(logs=root, runtime=root, ports={"ra": 1})
+        # The trace refusal runs before the hold and fails closed: the realm's configs exist, untraced.
+        (root / "configs/modules").mkdir(parents=True)
+        (root / "configs/worldserver.conf").write_text("", encoding="utf-8")
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
+        self.lay = SimpleNamespace(logs=root, runtime=root, ports={"ra": 1}, configs=root / "configs")
         self.order = []
         patches = [
             mock.patch.object(world, "preflight", side_effect=lambda _: self.order.append("preflight")),

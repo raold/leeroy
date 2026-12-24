@@ -235,9 +235,10 @@ class DungeonRecordTest(unittest.TestCase):
         shared.assert_called_once_with("layout", stonecore_stim.DUNGEON, print)
 
 
-def guarded_start(self, layout, log=print, ready=None):
+def guarded_start(self, layout, log=print, trace_ok=False, ready=None):
     """world.start as the guarded runner calls it (r1 M-4): its fg_game hold, then `ready`, the live realm read again
     right before the boot; a refusal there leaves the realm unbooted."""
+    self.assertFalse(trace_ok, "a gate's stimuli never opt in to world.start's trace refusal")
     if ready is not None:
         self.calls.append(("fg hold",))
         ready()
@@ -422,7 +423,7 @@ class StonecoreRunTest(unittest.TestCase):
     six stimulus gates, and S6's two causes as the PM ruled them on 2026-12-23."""
 
     _tjs = test_tjs_stim.RunTest
-    stop, presence, keep_logs, ra = (_tjs.stop, _tjs.presence, _tjs.keep_logs, _tjs.ra)
+    stop, presence, keep_logs, ra, prepare = (_tjs.stop, _tjs.presence, _tjs.keep_logs, _tjs.ra, _tjs.prepare)
     start = guarded_start
     ORDER = ([["quickkill", b] for b in stonecore.BOSSES]
              + [["wipe", "corborus"], ["wipe", "slabhide"], ["azil-wipe"], ["softlock"], ["restart-prep", "corborus"],

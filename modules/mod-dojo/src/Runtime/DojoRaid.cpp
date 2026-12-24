@@ -10,6 +10,7 @@
 #include "DojoFoundStimulus.h"
 #include "DojoBrcObserver.h"
 #include "DojoBrcStimulus.h"
+#include "DojoTottDiag.h"
 #include "DojoTottObserver.h"
 #include "DojoTottStimulus.h"
 #include "DojoTjsObserver.h"
@@ -2063,6 +2064,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_brc_stimulus();
     AddSC_dojo_tott();
     AddSC_dojo_tott_stimulus();
+    AddSC_dojo_tott_diag();
     AddSC_dojo_tjs_stimulus();
     AddSC_dojo_tjs();
     AddSC_dojo_stonecore();
