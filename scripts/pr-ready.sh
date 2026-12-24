@@ -5,7 +5,8 @@
 # Codex decides too, whoever else reviewed: not ready before it has finished on the last non-merge commit or a
 # later merge of main, while a review of it is requested or running, or when it failed, cannot be read or does not
 # say whether it has findings. A finding it stated on any commit of the pull request needs a resolved thread or a
-# clean word of Codex's, on that commit or a later one. Its markers and `claude-local reviewed <sha>` count at the
+# clean word of Codex's, on that commit or a later one; one of its security review needs a resolved thread or that
+# review's own word, never the code review's. Its markers and `claude-local reviewed <sha>` count at the
 # top of a comment only, not in a quote or a code block. --codex-skip goes on without Codex, prints the reason and
 # the state it skipped, and lifts neither a stated finding nor a running review: wait for that.
 # A required check that is SKIPPED is excused only when main's scripts/ci/suites.py names it as a suite, plan succeeded
@@ -190,12 +191,24 @@ def security_review(body):
         return "cannot be read"
 
 
-def states_finding(body):
-    """Whether a state comment, readable or not, says that findings are open or leaves open whether they are."""
+def review_parts(body):
+    """The text of a state comment without its security review, and that of the security review, readable or not."""
+    pieces = re.split(r'"(code|security)_review"\s*:', body)
+    code, security = pieces[0], ""
+    for name, text in zip(pieces[1::2], pieces[2::2]):
+        if name == "security":  # what stands behind the state is no word of this review's
+            inside, _, text = text.partition("-->")
+            security += inside
+        code += text
+    return code, security
+
+
+def states_finding(part):
+    """Whether this part of a state comment says that findings are open or leaves open whether they are."""
     flag = r'"has_%s_findings"\s*:%s'
-    return bool(re.search(flag % ("unresolved", r"(?!\s*(?:false|null)\b)"), body)
-                or re.search(flag % ("any", r"(?!\s*(?:false|null)\b)"), body)
-                and not re.search(flag % ("unresolved", r"\s*false\b"), body))
+    return bool(re.search(flag % ("unresolved", r"(?!\s*(?:false|null)\b)"), part)
+                or re.search(flag % ("any", r"(?!\s*(?:false|null)\b)"), part)
+                and not re.search(flag % ("unresolved", r"\s*false\b"), part))
 
 
 def stated_commit(body):
@@ -222,7 +235,7 @@ def codex_requested(comments):
 def codex_findings(comments, judged, order, covered):
     """(what a finished review says of findings, why findings block the merge, whether it says nothing of them).
     A finding on any commit of the pull request blocks until it is settled on that commit or a later one: one stated
-    in a state comment by a resolved thread, any by a clean receipt or a clean finish."""
+    in a state comment by a resolved thread, any of the code review's by a clean receipt or a clean finish."""
     receipts = [(receipt_commit(c["body"]), c.get("created_at") or "")
                 for c in codex_comments(comments, "codex-review-receipt")]
     last = order.index(covered[0])
@@ -264,9 +277,19 @@ def codex_findings(comments, judged, order, covered):
     left = sum(1 for _, resolved in own if not resolved)
     count = f"{left} of its {len(own)} thread(s) open"
     for c, _, _ in judged:
-        if not states_finding(c["body"]):
+        code, security = review_parts(c["body"])
+        if states_finding(security):
+            sha = stated_commit(security)
+            on = short(sha)
+            said = said or f"finished with security findings on {on}, {count}"
+            if left:
+                blocks.append(f"Codex's security findings on {on} have {left} open thread(s)")
+            elif not any(place(named) >= onward(sha) for named, _ in own):
+                blocks.append(f"Codex's security review has findings on {on}, and no resolved thread of its own "
+                              "settles them")
+        if not states_finding(code):
             continue
-        sha = stated_commit(c["body"])
+        sha = stated_commit(code)
         on = short(sha)
         if clean(sha):
             said = said or f"finished on {on} with a clean receipt, the findings are on other commits"
@@ -380,7 +403,8 @@ def not_excused(name, check):
         attempt = ci if n == ci["run_attempt"] else load(f"attempt-{n}")
         how = attempt["conclusion"] if attempt["status"] == "completed" else attempt["status"]
         if how not in ("success", "failure"):
-            return f", and {'' if attempt is ci else f'attempt {n} of '}the newest ci run is {how}"
+            clears = "; only a new run (a push) clears that" if attempt["status"] == "completed" else ""
+            return f", and {'' if attempt is ci else f'attempt {n} of '}the newest ci run is {how}{clears}"
     plans = [j["conclusion"] or j["status"] for j in jobs if j["name"] == "plan"]
     if plans != ["success"]:
         return f", and plan is {plans[0]}" if plans else ", and the newest ci run has no plan"
