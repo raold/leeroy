@@ -208,7 +208,8 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
             # conf.render still refuses every other missing override.
             present = conf.parse(dist_text)
             for key in ("Appender.DungeonClear", "Logger.playerbots.dungeonclear",
-                        "Appender.WormRoute", "Logger.playerbots.toc_worm"):
+                        "Logger.playerbots.dungeonclear.pull", "Appender.WormRoute",
+                        "Logger.playerbots.toc_worm"):
                 if key not in present and key in file_rules.training:
                     dist_text = dist_text.rstrip() + f'\n{key} = ""\n'
         overrides = dict(file_rules.training)
@@ -245,7 +246,7 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
                 "DungeonClear.TestRun.DriverCharacter": "Dojodriver",
                 "DungeonClear.TestRun.DriverAccount": DRIVER_ACCOUNT,
                 "DungeonClear.OfflineValithria": "0",
-                "Appender.DungeonClear": "2,4,1,DungeonClear.log"},
+                "Appender.DungeonClear": rules["worldserver.conf"].training["Appender.DungeonClear"]},
             "modules/mod_leeroy.conf": {
                 "Leeroy.Enable": "0", "Leeroy.GuildId": "0", "Leeroy.HumanGuid": "0",
                 "Leeroy.Bridge.Host": "127.0.0.1", "Leeroy.Bridge.Port": str(port)}}

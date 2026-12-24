@@ -156,14 +156,23 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
                        ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))))
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS}
+# B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
+# it too. Every other overlay, the R8 capture's included, stays refused.
+PULLTRACE = "dungeon-gate-pulltrace"
+
+
+def accepted_overlays(table: Sets) -> tuple:
+    """The overlays a table's sets run under: its own, and the pull trace's for a dungeon-gate table."""
+    return (table.overlay, PULLTRACE) if table.overlay == "dungeon-gate" else (table.overlay,)
 
 
 def refusal(layout, table: Sets) -> str | None:
     if redirected := [name for name in LEDGERS if os.environ.get(name)]:
         return f"{', '.join(redirected)} would send dungeon-clear's records elsewhere; unset it for the sets"
     overlay = getattr(layout, "rules_overlay", None)
-    if overlay != table.overlay:
-        return f"the {table.label} sets run under the {table.overlay} overlay; the layout names {overlay or 'none'}"
+    if overlay not in accepted_overlays(table):
+        return (f"the {table.label} sets run under the {' or '.join(accepted_overlays(table))} overlay; "
+                f"the layout names {overlay or 'none'}")
     if why := trace.refusal(layout):
         return why
     path = layout.configs / LEEROY
@@ -621,7 +630,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
             state["partial"] = partial
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
-                  preflight=preflight, overlay=table.overlay, paused=None)
+                  preflight=preflight, overlay=getattr(layout, "rules_overlay", None), paused=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     done = {(r["set"], r["seed"]) for r in state["runs"]}

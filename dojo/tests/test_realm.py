@@ -497,6 +497,8 @@ class LogProvisionTest(unittest.TestCase):
                 'Logger.playerbots.dungeonclear = "4,DungeonClear"\n', encoding="utf-8")
             (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
                 json.dumps({"raid_acceptance": False, "offline_acceptance": True}), encoding="utf-8")
+            # A full provision writes modules/playerbots.conf first, which makes the folder; this one writes two files.
+            (lay.configs / "modules").mkdir(parents=True, exist_ok=True)
             only = {"worldserver.conf", "modules/mod_dungeon_clear.conf"}
             with mock.patch.object(mysql, "read_client_cnf", return_value={"password": "fixture-only"}), \
                     mock.patch.object(mysql, "restrict_to_owner", return_value="fixture ACL"):
