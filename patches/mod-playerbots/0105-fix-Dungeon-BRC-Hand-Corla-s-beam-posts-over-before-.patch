@@ -1,6 +1,6 @@
-From 2e0db7d49a7d463c3924e50312cdf6047ce8f834 Mon Sep 17 00:00:00 2001
+From d907b9d8d18deaeca7064e4a492e5d09fbc4ad06 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 15:07:07 -0500
+Date: Thu, 24 Dec 2026 15:17:29 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Hand Corla's beam posts over before they
  turn
 
@@ -28,7 +28,7 @@ for the wait.
 PostZealot, WaitOutEvolution and BeamPost, the rules for one bot a post,
 are gone from BRCRules.h: nothing reads them now.
 ---
- src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 325 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 326 ++++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCMultipliers.cpp |   5 +
  src/Ai/Dungeon/BRC/BRCMultipliers.h   |   8 +
  src/Ai/Dungeon/BRC/BRCRules.h         |  45 ----
@@ -36,15 +36,15 @@ are gone from BRCRules.h: nothing reads them now.
  src/Ai/Dungeon/BRC/BRCStrategy.cpp    |   1 +
  src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 137 ++++++-----
  src/Ai/Dungeon/BRC/BRCTriggers.h      |  11 +-
- 8 files changed, 441 insertions(+), 106 deletions(-)
+ 8 files changed, 442 insertions(+), 106 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCBeamTurns.h
 
 diff --git a/src/Ai/Dungeon/BRC/BRCBeamTurns.h b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
 new file mode 100644
-index 00000000..ecc44f00
+index 00000000..3970720b
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,326 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -178,11 +178,12 @@ index 00000000..ecc44f00
 +    }
 +
 +    // A bot can't act during a cast. Whether to cut this one's: it was just fed and must leave, or it is a damage
-+    // dealer called as relief, once for each call. A healer finishes its heal when it is called.
++    // dealer called as relief, once for each call. A healer finishes its heal when it is called. With no zealot left
++    // there is no beam to leave or to take.
 +    bool TakeCut(std::uint64_t guid, bool fed)
 +    {
 +        BeamMember const* const member = Member(guid);
-+        if (!member)
++        if (!member || posts.empty())
 +            return false;
 +        BeamOrder const order = Of(guid);
 +        if (order.duty != BeamDuty::Relief)
