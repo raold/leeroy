@@ -505,6 +505,15 @@ LEEROY_TEST(SbPolicy_AllAliveCounts)
     CHECK(AllAliveNext(5, false) == 6);
     CHECK(AllAliveNext(5, true) == 0);
     CHECK(AllAliveNext(0, true) == 0);
+
+    // Capped at kStartGraceS + 1 (PM ruling 2026-12-24, option (a), in the plan's addendum): the plan named a cap
+    // without a value, and 31 is the first count past which StartFires (allAliveS > kStartGraceS) cannot change.
+    std::uint32_t allAlive = 0;
+    for (int poll = 0; poll < 1000; ++poll)
+        allAlive = AllAliveNext(allAlive, false);
+    CHECK(allAlive == kStartGraceS + 1);
+    CHECK(AllAliveNext(kStartGraceS + 1, false) == kStartGraceS + 1);
+    CHECK(AllAliveNext(kStartGraceS + 1, true) == 0);
 }
 
 // r1 C2; r2 N1; r3 m-r3-5: each boundary holds his fighting start and his fight, and not the arrival, the other

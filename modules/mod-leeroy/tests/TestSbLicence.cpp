@@ -2,9 +2,11 @@
 
 #include "TestHarness.h"
 
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
 
 namespace
@@ -48,6 +50,23 @@ std::map<std::string, std::string> const Ported = {
     { LEEROY_SOURCE "/Lib/LeeroySbPolicy.cpp", Rules },
     { LEEROY_SOURCE "/../tests/TestSbPolicy.cpp", Rules + ", and its world database's spawns" },
 };
+
+// Each file in the dungeon's folder and the pandaria files it comes from; an empty one is ours alone.
+std::map<std::string, std::string> const Folder = {
+    { "Boss.h", "" },
+    { "Instance.cpp", "instance_stormstout_brewery.cpp" },
+    { "StormstoutBrewery.h", "stormstout_brewery.h" },
+    { "Trash.cpp", "stormstout_brewery.cpp, the hollerers of boss_ook_ook.cpp, and Uncle Gao and the alementals of "
+        "boss_yanzhu_the_uncasked.cpp" },
+};
+
+std::string const FolderPath = LEEROY_SOURCE "/Dungeons/StormstoutBrewery/";
+
+std::string Expected(std::string const& upstream)
+{
+    return Notice + "\n" + Ours + "// Modified 2026-12 for leeroy from alexkulya/pandaria_5.4.8 e6b18fd2: " + upstream +
+        ".\n" + Thanks;
+}
 }
 
 // Plan review §4: the policy files' regions and rules are pandaria's, so they keep its whole notice first, then say
@@ -56,9 +75,49 @@ LEEROY_TEST(SbLicence_PortedFilesKeepTheUpstreamNotice)
 {
     for (auto const& [path, upstream] : Ported)
     {
-        std::string const text = Read(path);
-        std::string const expected = Notice + "\n" + Ours +
-            "// Modified 2026-12 for leeroy from alexkulya/pandaria_5.4.8 e6b18fd2: " + upstream + ".\n" + Thanks;
-        CHECK_EQ(text.substr(0, expected.size()), expected);
+        std::string const expected = Expected(upstream);
+        CHECK_EQ(Read(path).substr(0, expected.size()), expected);
     }
+
+    for (auto const& [file, upstream] : Folder)
+        if (!upstream.empty())
+        {
+            std::string const expected = Expected(upstream);
+            CHECK_EQ(Read(FolderPath + file).substr(0, expected.size()), expected);
+        }
+}
+
+// The boss base is ours: no pandaria notice in it.
+LEEROY_TEST(SbLicence_OursCarryNoUpstreamNotice)
+{
+    for (auto const& [file, upstream] : Folder)
+        if (upstream.empty())
+        {
+            std::string const text = Read(FolderPath + file);
+            CHECK_EQ(text.substr(0, std::string(Ours).size()), std::string(Ours));
+            CHECK(text.find("Pandaria 5.4.8 Project") == std::string::npos);
+        }
+}
+
+// The map names every file in the folder, and between them Task 5's files come from pandaria's instance, header and
+// trash files and the trash parts of two boss files. Task 6 adds the bosses' files and boss_hoptallus.cpp.
+LEEROY_TEST(SbLicence_FileMapNamesEverySource)
+{
+    std::set<std::string> files;
+    if (std::filesystem::is_directory(FolderPath))
+        for (auto const& entry : std::filesystem::directory_iterator(FolderPath))
+            files.insert(entry.path().filename().string());
+
+    std::set<std::string> mapped;
+    std::string sources;
+    for (auto const& [file, upstream] : Folder)
+    {
+        mapped.insert(file);
+        sources += upstream + " ";
+    }
+    CHECK(files == mapped);
+
+    for (char const* source : { "instance_stormstout_brewery.cpp", "stormstout_brewery.h", "stormstout_brewery.cpp",
+        "boss_ook_ook.cpp", "boss_yanzhu_the_uncasked.cpp" })
+        CHECK(sources.find(source) != std::string::npos);
 }
