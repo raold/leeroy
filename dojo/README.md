@@ -2149,19 +2149,26 @@ included, names it. Provision `dungeon-gate` again after the gate's runs
 that log whole at each poll: check its size after the first run.
 
 Temple of the Jade Serpent's table (`sets.TJS`, PM 2026-12-23) holds two sets and no S5: A (10 runs at level 86, ilvl
-308, seeds 1-10) and B (5 at level 85, ilvl 264, seeds 11-15). G10 reads set A's own `dojo_tjs_xp` lines, and the
-report's `xp` says so; `--only S5` and `--seeds S5=N` are refused. Its spans run from `dojo_tjs_open` to
-`dojo_tjs_mech`, its slugs are `temple-of-the-jade-serpent` and `temple-of-the-jade-serpent-creatures`, its stimuli
-come from a `realm tjs-stim` report (`dojo-tjs-stim`), its judge is `tjs.judge` at `tjs.LOAD_COUNTS` (G1 is no data
-when the ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
+308, A24's seed list below) and B (5 at level 85, ilvl 264, seeds 11-15). G10 reads set A's own `dojo_tjs_xp` lines, and
+the report's `xp` says so; `--only S5` and `--seeds S5=N` are refused. Its spans run from `dojo_tjs_open` to
+`dojo_tjs_mech`, its slugs are `temple-of-the-jade-serpent` and `temple-of-the-jade-serpent-creatures`, its stimuli come
+from a `realm tjs-stim` report (`dojo-tjs-stim`), its judge is `tjs.judge` at `tjs.LOAD_COUNTS` (G1 is no data when the
+ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
 
-- **Forces.** Before each plan the runner names the Lorewalker's story, `.dojo tjs force suns|trial` (set A: the suns
-  in seeds 1-5, the trial in 6-10; set B: suns, trial, suns, trial, suns), and requires the observer's exact answer.
-  A refusal (`force_pending`, `bad_force`), the other variant or any other answer stops the sets before the plan, with
-  the answer's code in the report (never the console's text); fix the cause and `--resume`. After a setup fault in a
-  world still up, `.dojo tjs force clear` must answer `cleared` or the sets stop; the clear is logged and kept on the
-  fault in `state.json` (`force: cleared`, or `world down` when the world went down, since a new world holds no
-  force). `state.json` keeps each seed's planned variant too.
+- **Forces.** Before each plan the runner names the Lorewalker's story, `.dojo tjs force suns|trial` (set A: the suns in
+  its first five seeds, the trial in the rest; set B: suns, trial, suns, trial, suns), and requires the observer's exact
+  answer. A refusal (`force_pending`, `bad_force`), the other variant or any other answer stops the sets before the
+  plan, with the answer's code in the report (never the console's text); fix the cause and `--resume`. After a setup
+  fault or a failed setup in a world still up, `.dojo tjs force clear` must answer `cleared` or the sets stop; the clear
+  is logged and kept on the fault or the run in `state.json` (`force: cleared`, or `world down` on a fault whose world
+  went down, since a new world holds no force). `state.json` keeps each seed's planned variant too.
+- **Seed list and party rule** (PM, 2026-12-24, A24). A set may list its seeds in order (`SetSpec.listed`) instead of
+  running on from its first, and no table names a seed twice. Set A is 1, 2, 3, 19, 22 (suns), then 24, 7, 8, 25, 10
+  (trial). Its recorded party must have a priest or paladin healer, and in a suns run a melee damage dealer too. A
+  record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
+  for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
+  refuse a run begun on others. A state from before the lists names none: it began on 1-10, 11-15 and 16, whatever its
+  table holds now. The report's `limit` states what set A says nothing about: druid and shaman healers.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
@@ -2191,11 +2198,11 @@ runner holds the realm between runs:
   is judged on every boot: an id named in any of them fails, and otherwise a boot that never reached World Initialized
   is no data. A world that fails to start keeps its boot log too, but only logs written since it began. A session
   whose world wrote neither log is not a boot: G1 leaves it out, and the report counts it (`not_booted`).
-- **Each run** is followed in DungeonClear.log by its plan's `TESTPLAN <plan> launched <run>` and `TESTPLAN END
-  <plan>` lines. A seed is the sample's from its launch, and is kept in `state.json` then. It ends when its record
-  reaches `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl), or the sets stop.
-  A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan stop`). No plan starts
-  before the last one's END line (up to 300 s after its record).
+- **Each run** is followed in DungeonClear.log by its plan's `TESTPLAN <plan> launched <run>` and `TESTPLAN END <plan>`
+  lines. A seed is the sample's from its launch, and is kept in `state.json` then. It ends when its record reaches
+  `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl, and the table's party
+  rule), or the sets stop. A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan
+  stop`). No plan starts before the last one's END line (up to 300 s after its record).
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
@@ -2208,9 +2215,18 @@ runner holds the realm between runs:
     `running()`, and probes from another process (a watcher, another checkout's `world-status`) are not counted, so
     a backlog they make still reads as a plain timeout.
 - **A setup fault is never a run.** A plan that ends with no launch (a refused comp, a stall, no driver), a world that
-  goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. The fault is kept in
-  `state.json`, and the seed runs again, on a new boot if the world went down. Two faults in a row stop the sets with
-  the seed left to run, so a systematic fault burns no seeds.
+  goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. So is, in every table, a
+  launched run whose record's `result` is `setup_failed` at a `setupStage` in which nobody of the party can be in the
+  instance: `spawning_bots`, `provisioning` or `grouping`. The fault is kept in `state.json`, and the seed runs again,
+  on a new boot if the world went down. Two faults in a row stop the sets with the seed left to run, so a systematic
+  fault burns no seeds.
+- **A setup that failed later is a lost run** (PM, 2026-12-24): it never runs again, and proof mode counts it as lost
+  even where the table can't read it. In `teleporting` the tank stands in the instance alone before the others are sent,
+  and in `starting` `dc on` is refused while a member is dead, so a death may be why. `monitoring`, `lab`,
+  `tearing_down`, a stage `sets.SETUP_FAULTS` does not name and a record without one count the same: doubt never hides
+  a loss. A failed setup is never a party mismatch, since its party is only as far as it got. The report's
+  `failed_setups` lists every fault with its cause and every such lost run, with dungeon-clear's `setupStage` and
+  `failReason`.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
@@ -2228,6 +2244,14 @@ runner holds the realm between runs:
   never a verdict or a quiet no data, and the report is never `ok`, so no release gate takes it. A resume keeps the run's
   own seeds (`--seeds` again must match them), a full run never resumes as a partial one, and `--seeds` beside `--only`
   or `--judge`, or outside 1 to the set's own count, is refused before anything changes.
+- **The mode** (PM, 2026-12-24): `--mode read`, the default, runs everything. `--mode proof` starts no run once a set's
+  clear bar is out of reach: the runs lost (a crash, a run stopped at the cap, a run that did not clear) leave fewer
+  than the 9 of 10 (set A) or 3 of 5 (set B) that G2 or G3 needs. An unread run is no clear, but never counts as lost.
+  The stopped set and every set after it start nothing more, on a resume too. Its gate reads `fail` (`stopped: 2 clears
+  in 4 runs, 9 needed`), every gate over runs that did not happen reads `no data` (`stopped early`), and the others keep
+  their verdict. A set that was not stopped reports the same in both modes. `state.json` and `report.json` name the
+  mode, a resume never changes it (a state from before the modes is `read`; one that names its seeds and no mode is
+  refused), and `proof` does not go with `--seeds`.
 
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
@@ -2238,13 +2262,20 @@ report whose own gates failed still counts: its observations are the build's, an
 xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
 crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's
 `xp`. A run is called crashed only after its record is read once more past its END line or the world's end
-(dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first judgment's stimuli are kept
-in `state.json`, so judging again never reads a newer report or another cap. `--judge` refuses an unfinished run and
-leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a rename), and keeps the
-runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates, the runs left, the
-crashed, manual, fault and not-booted counts, and the boots. The gates are judged even when the last stop failed, but
-the run passes only with its world confirmed down and every attempt settled (no `shutdown_error`, `settle_error` or
-`judge_error`).
+(dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first stimuli
+report a judgment finds is kept in `state.json`, so judging again never reads a newer one, or another cap. A judgment
+that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. A report found is
+kept before the judge runs, so one that raises can't lead to another. Every judgment's report lists the build's
+`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
+keys, and every other set folder with its runs, faults, stop and gates. A folder that can't be read is named as such.
+`--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
+yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
+or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
+reads the file; a rename still refused stops the sets), and keeps the runs' records. `report.json` keeps ids and counts:
+the `--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts, and the
+boots; only `failed_setups` holds dungeon-clear's own words.
+The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
+attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 
 ### Build with the harness
 
