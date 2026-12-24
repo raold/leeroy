@@ -44,7 +44,8 @@ reset() {
     ISSUE_BODY="" INLINE_SHA="" INLINE_NOW="" REVIEWER_TYPE=Bot LOCAL_ASSOC=OWNER LOCAL_USER=raold NO_REVIEW=false
     PENDING_CHECK="" CODEX_THREAD=""
     STATE="" STATE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb STATE_FINDINGS=null STATE_USER="chatgpt-codex-connector[bot]"
-    SECURITY="" REQUESTED="" REQUEST_ASSOC=OWNER
+    REQUESTED="" REQUEST_ASSOC=OWNER
+    SECURITY="" SEC_ANY=null SEC_OPEN=null                 # the state's security review; SEC_OPEN: empty leaves it out
     HEAD="" THREAD_SHA=$STATE_SHA                          # HEAD: empty is the last commit
     STATE2="" STATE2_SHA=$STATE_SHA STATE2_AT=09:30        # a second, older state comment
     RECEIPT="" RECEIPT_AT=09:59 FINDING="" FINDING_AT=09:58 # a clean receipt, a finding posted as a plain comment
@@ -132,7 +133,7 @@ JSON
     [ -n "$ISSUE_BODY" ] && ic+=("{\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T09:59:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":$ISSUE_BODY}")
     local security=null of=null
     [ -z "$SECURITY" ] || security="\\\"$SECURITY\\\"" of="\\\"$STATE_SHA\\\""
-    security=",\\\"security_review\\\":{\\\"commit_sha\\\":$of,\\\"has_any_findings\\\":null,\\\"has_unresolved_findings\\\":null,\\\"status\\\":$security}"
+    security=",\\\"security_review\\\":{\\\"commit_sha\\\":$of,\\\"has_any_findings\\\":$SEC_ANY,${SEC_OPEN:+\\\"has_unresolved_findings\\\":$SEC_OPEN,}\\\"status\\\":$security}"
     # Codex edits one state comment for the pull request's whole life: created early, updated at 10:00.
     [ -n "$STATE" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE_SHA\\\",\\\"has_any_findings\\\":$STATE_FINDINGS,\\\"has_unresolved_findings\\\":$STATE_FINDINGS,\\\"status\\\":\\\"$STATE\\\"}$security} -->\"}")
     [ -n "$STATE2" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T$STATE2_AT:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE2_SHA\\\",\\\"has_unresolved_findings\\\":false,\\\"status\\\":\\\"$STATE2\\\"}} -->\"}")
@@ -239,12 +240,13 @@ for name in failure cancelled skipped; do
 done
 skipped mind; PLAN="" OTHER=plan; run "the plan of another workflow does not count" 1 "required check mind is SKIPPED, and the newest ci run has no plan"
 skipped mind; PLAN=failure OLDER=mind; run "the plan of an older ci run does not count" 1 "required check mind is SKIPPED, and plan is failure"
-skipped mind; CI='"completed","conclusion":"cancelled"'; run "a cancelled ci run excuses nothing" 1 "required check mind is SKIPPED, and the newest ci run is cancelled"
+skipped mind; CI='"completed","conclusion":"cancelled"'; run "a cancelled ci run excuses nothing" 1 "required check mind is SKIPPED, and the newest ci run is cancelled; only a new run (a push) clears that"
 skipped mind; CI='"completed","conclusion":"timed_out"'; run "a ci run that timed out excuses nothing" 1 "required check mind is SKIPPED, and the newest ci run is timed_out"
 for name in in_progress queued; do
     skipped mind; CI="\"$name\",\"conclusion\":null"; run "a ci run that is $name excuses nothing" 1 "required check mind is SKIPPED, and the newest ci run is $name"
 done
 skipped mind; CI=""; run "a skipped suite without a ci run blocks" 1 "required check mind is SKIPPED, and there is no ci run on this head"
+skipped mind; CI='"in_progress","conclusion":null'; run "a ci run at work needs no new one" 1 '["required check mind is SKIPPED, and the newest ci run is in_progress"]' --json
 skipped mind; CI_HEAD=$old; run "a ci run on another head does not count" 1 "required check mind is SKIPPED, and there is no ci run on this head"
 reset; LEAVE_OUT=mind OLDER=mind; run "a suite only an older ci run skipped blocks" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
 reset; OLDER=mind; run "a suite the newest ci run ran passes, whatever an older one skipped" 0 "ready"
@@ -253,10 +255,10 @@ reset; OLDER=shellcheck; run "an older ci run may not skip shellcheck either" 1 
 skipped mind; ATTEMPT=1 CI_ATTEMPT=2; run "an older attempt of the ci run does not count" 1 "required check mind is SKIPPED, and the newest ci run has no plan"
 skipped mind; ATTEMPT=2; run "the newest attempt of the ci run counts" 0 "skipped by plan: mind"
 # A rerun of the failed jobs may copy what a cancelled attempt skipped.
-skipped mind; ATTEMPT=2 EARLIER=cancelled; run "a ci run with a cancelled attempt excuses nothing" 1 "required check mind is SKIPPED, and attempt 1 of the newest ci run is cancelled"
+skipped mind; ATTEMPT=2 EARLIER=cancelled; run "a ci run with a cancelled attempt excuses nothing" 1 "required check mind is SKIPPED, and attempt 1 of the newest ci run is cancelled; only a new run (a push) clears that"
 skipped mind; ATTEMPT=3 EARLIER="cancelled failure"; run "the first of three attempts counts" 1 "and attempt 1 of the newest ci run is cancelled"
 skipped mind; ATTEMPT=3 EARLIER="failure cancelled"; run "the second of three attempts counts" 1 "and attempt 2 of the newest ci run is cancelled"
-skipped mind; ATTEMPT=2 EARLIER=timed_out; run "an attempt that timed out excuses nothing" 1 "and attempt 1 of the newest ci run is timed_out"
+skipped mind; ATTEMPT=2 EARLIER=timed_out; run "an attempt that timed out excuses nothing" 1 "and attempt 1 of the newest ci run is timed_out; only a new run (a push) clears that"
 skipped mind; ATTEMPT=2 EARLIER=unreadable; run "an attempt that cannot be read is a tool error" 2 "reading attempt 1 of ci run 200 failed"
 reset; OTHER=mind; run "a check of another workflow named like a suite blocks" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
 reset; LEAVE_OUT=mind OTHER=mind; run "a check of another workflow does not stand in for a suite" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
@@ -421,6 +423,34 @@ receipt_only; STATE=completed FINDING=$old; run "a finish without a word on find
 receipt_only; RECEIPT=$old ISSUE_BODY="\"<!-- codex-code-review-finding:v1 --> /blob/$old/x.sh /blob/$new/x.sh\""; run "a posted finding belongs to the newest commit it links to" 1 "Codex posted a finding on bbbbbbb" --codex-skip stuck
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_any_findings\":true,\"has_unresolved_findings\":false}} -->"'; run "findings Codex calls resolved pass" 0 "codex: finished on bbbbbbb, the pull request's findings are resolved"
 receipt_only; CODEX_THREAD=true ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_any_findings\":true}} -->"'; run "a resolved thread does not say that nothing else is open" 1 "without saying whether it has findings"
+
+# Each part of a state speaks for itself: a finding of the security review is settled by a resolved thread or by that
+# part's own word, never by the code review's.
+state='<!-- codex-review-state:v1 {' code='\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"'
+security='\"security_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"'
+any='\"has_any_findings\":true' none='\"has_unresolved_findings\":false'
+secure() { receipt_only; STATE=completed STATE_FINDINGS=false SECURITY=completed SEC_ANY=true; }
+for skip in "" stuck; do
+    args=() with=""
+    [ -z "$skip" ] || { args=(--codex-skip "$skip"); with=", also with a skip"; }
+    secure; SEC_OPEN=true RECEIPT=$new; run "a clean receipt does not settle a security finding$with" 1 "Codex's security review has findings on bbbbbbb, and no resolved thread of its own settles them" "${args[@]}"
+    secure; SEC_OPEN=null; run "security findings that may be open block$with" 1 "Codex's security review has findings on bbbbbbb" "${args[@]}"
+    secure; SEC_OPEN=""; run "security findings without a word on open ones block$with" 1 "Codex's security review has findings on bbbbbbb" "${args[@]}"
+    secure; SEC_OPEN=null RECEIPT=$new; run "nor does a receipt settle those$with" 1 "Codex's security review has findings on bbbbbbb" "${args[@]}"
+done
+for name in failed paused; do
+    secure; SECURITY=$name; run "skip does not lift the findings of a security review that is $name" 1 "Codex's security review has findings on bbbbbbb" --codex-skip stuck
+done
+secure; SECURITY="" SEC_ANY=true; run "skip does not lift the findings of a security review without a status" 1 "Codex's security review has findings on an unnamed commit" --codex-skip stuck
+receipt_only; ISSUE_BODY="\"$state$code,$none},$security,$any -->\""; run "skip does not lift security findings of a broken state" 1 "Codex's security review has findings on bbbbbbb" --codex-skip stuck
+receipt_only; ISSUE_BODY="\"$state$security,$any},$code,$none}} -->\""; run "the order of the parts does not matter" 1 "Codex's security review has findings on bbbbbbb"
+receipt_only; ISSUE_BODY="\"$state$code,$none},$security,$any}} -->\\n$none\""; run "nor does what stands behind the state" 1 "Codex's security review has findings on bbbbbbb"
+receipt_only; ISSUE_BODY="\"$state$code,$any},$security,$none}} -->\""; run "the security review does not settle the code review's findings" 1 "Codex reports findings" --codex-skip stuck
+secure; SEC_OPEN=true STATE_SHA=$old STATE2=completed STATE2_AT=10:30; run "a later clean finish does not settle a security finding" 1 "Codex's security review has findings on aaaaaaa"
+secure; SEC_OPEN=true CODEX_THREAD=true THREAD_SHA=$old; run "a resolved thread on an older commit does not either" 1 "Codex's security review has findings on bbbbbbb"
+secure; SEC_OPEN=true CODEX_THREAD=false; run "an open thread keeps a security finding open" 1 "Codex's security findings on bbbbbbb have 1 open thread(s)"
+secure; SEC_OPEN=true CODEX_THREAD=true; run "a resolved thread settles a security finding" 0 "codex: finished with security findings on bbbbbbb, 0 of its 1 thread(s) open"
+secure; SEC_OPEN=false; run "security findings Codex calls resolved pass" 0 "codex: finished clean on bbbbbbb"
 
 # --codex-skip lifts a state that is missing, unanswered, failed or unreadable, never one that is running, and never
 # a finding.
