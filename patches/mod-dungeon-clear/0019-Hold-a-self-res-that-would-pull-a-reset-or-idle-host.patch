@@ -1,4 +1,4 @@
-From a697675c7c4db9fe7439e61e48d132f000305a1f Mon Sep 17 00:00:00 2001
+From 220d7f22307152a490fc25a58eb574761b33e00a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 21:09:39 -0500
 Subject: [PATCH] Hold a self-res that would pull a reset or idle hostile
@@ -34,20 +34,19 @@ after the wipe, and pulled him alone.
 
 The rez rung and every stock class rez are unchanged.
 ---
- conf/mod_dungeon_clear.conf.dist              |  18 +
+ conf/mod_dungeon_clear.conf.dist              |  20 +
  mod-dungeon-clear.cmake                       |   1 +
- .../DungeonClear/Action/DcRezGuardActions.cpp |  69 +++
- .../DungeonClear/Action/DcRezGuardActions.h   |  34 ++
- src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
+ .../DungeonClear/Action/DcRezGuardActions.cpp | 117 ++++
+ .../DungeonClear/Action/DcRezGuardActions.h   |  36 ++
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |  11 +
  .../DungeonClear/DungeonClearActionContext.h  |   9 +
  .../Settings/DcSettingsRegistry.h             |   5 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 257 +++++++++
- .../DungeonClear/Util/DcAggroDiscs.cpp        | 124 +++++
- .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  44 ++
- src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   1 +
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 316 +++++++++++
+ .../DungeonClear/Util/DcAggroDiscs.cpp        | 144 +++++
+ .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  47 ++
  .../DungeonClear/Util/DungeonClearTuning.h    |  18 +
  t/TestAggroDisc.cpp                           | 504 ++++++++++++++++++
- 13 files changed, 1091 insertions(+)
+ 12 files changed, 1228 insertions(+)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -56,23 +55,25 @@ The rez rung and every stock class rez are unchanged.
  create mode 100644 t/TestAggroDisc.cpp
 
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
-index b54117a..942d4b0 100644
+index b54117a..69e2be0 100644
 --- a/conf/mod_dungeon_clear.conf.dist
 +++ b/conf/mod_dungeon_clear.conf.dist
-@@ -323,6 +323,24 @@ DungeonClear.PostCombatRez = 1
+@@ -323,6 +323,26 @@ DungeonClear.PostCombatRez = 1
  
  DungeonClear.PostCombatRezTimeoutSecs = 90
  
 +#
 +#    DungeonClear.SelfResHold
-+#        Dungeon and raid maps, in an active dungeon-clear run only. A
++#        Dungeon and raid maps, in an active dungeon-clear run only (paused
++#        or not; the owner's own groups count once he types .dc on). A
 +#        self-resurrect (Soulstone, Reincarnation) comes back where the corpse
-+#        lies, so it is held while the wipe has begun (no living member
-+#        fighting in the last 2 seconds, a hostile near the corpse still in
-+#        combat), while a hostile near the corpse is resetting, or while the
-+#        corpse lies in the aggro radius of a hostile not in the fight. While
-+#        the party still fights it is used as before. A held self-res is kept:
-+#        a rez or a raid regroup still raises the bot.
++#        lies, so it is held while the corpse lies in the aggro radius of a
++#        hostile not in the fight, even while the party still fights (it
++#        would add that hostile to the fight). Once no living member has
++#        fought for 2 seconds it is also held while a hostile near the corpse
++#        is still in combat or resetting. The radius ignores line of sight and
++#        height, so it holds some self-resurrects that would have been safe.
++#        A held self-res is kept: a rez still raises the bot.
 +#            0 = off (self-resurrect at once, as before)
 +#            1 = on
 +#
@@ -98,21 +99,24 @@ index bca9ab3..f75887a 100644
              "${MOD_PATH}/t/TestSocialQuarantine.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 new file mode 100644
-index 0000000..ec7a897
+index 0000000..e095951
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,117 @@
 +/*
 + * mod-dungeon-clear — DcRezGuardActions.cpp
 + */
 +
 +#include "DcRezGuardActions.h"
 +
++#include <string>
++
 +#include "Log.h"
 +#include "Map.h"
 +#include "Player.h"
 +#include "PlayerbotAI.h"
 +#include "Playerbots.h"
++#include "StringFormat.h"
 +#include "Timer.h"
 +#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
@@ -142,41 +146,86 @@ index 0000000..ec7a897
 +        }
 +        return "none";
 +    }
++
++    // One reading of the corpse and the party, at most once a second per bot (PM review r1, M-5): the run owner's walk,
++    // one grid visit for the discs and the hostiles within DC_SELF_RES_HOSTILE_YD, and the group's engagement.
++    DcAggroDisc::SelfResReading const& ReadSelfRes(Player* bot, PlayerbotAI* botAI)
++    {
++        DcRunState& run = DcRun::Of(botAI);
++        DcAggroDisc::Point const at = DcAggroDiscs::PointOf(bot);
++        uint32 const now = getMSTime();
++        if (DcAggroDisc::CacheFresh(run.selfResCache, at, now))
++            return run.selfResCache.reading;
++
++        DcAggroDisc::SelfResReading r;
++        DcAggroDisc::SelfResInputs in;
++        in.enabled = DcSettings::GetBool(bot, "SelfResHold");
++        in.dungeonMap = OnInstanceMap(bot);
++        in.inDcRun = in.dungeonMap && DcAggroDiscs::InActiveRun(bot);
++        r.inRun = in.inDcRun;
++        if (in.inDcRun)
++        {
++            DcAggroDiscs::Scan const scan = DcAggroDiscs::ScanAround(bot, bot, DC_SELF_RES_HOSTILE_YD);
++            in.anyMemberEngaged = DcAggroDisc::RecentlyEngaged(DcAggroDiscs::AnyMemberEngaged(bot), run.selfResEngaged,
++                                                               now, DC_SELF_RES_ENGAGED_HOLD_MS);
++            in.hostileInCombatNear = scan.around.inCombat > 0;
++            in.hostileEvadingNear = scan.around.evading > 0;
++            in.corpseInDisc = DcAggroDisc::Inside(at, scan.discs);
++            r.discs = static_cast<std::uint32_t>(scan.discs.size());
++            r.margin = DcAggroDisc::NearestMargin(at, scan.discs);
++            r.around = scan.around;
++            r.engaged = in.anyMemberEngaged;
++        }
++        r.hold = DcAggroDisc::DecideSelfResHold(in);
++        run.selfResCache.stamped = true;
++        run.selfResCache.ms = now;
++        run.selfResCache.at = at;
++        run.selfResCache.reading = r;
++        return run.selfResCache.reading;
++    }
++
++    // "discs=2 margin=-4.1 evading=0 inCombat=1 engaged=0": counts and yards only.
++    std::string Describe(DcAggroDisc::SelfResReading const& r)
++    {
++        std::string const margin = r.discs ? Acore::StringFormat("{:.1f}", r.margin) : std::string("none");
++        return Acore::StringFormat("discs={} margin={} evading={} inCombat={} engaged={}", r.discs, margin,
++                                   r.around.evading, r.around.inCombat, r.engaged ? 1 : 0);
++    }
 +}
 +
 +bool DungeonClearSelfResurrectAction::isUseful()
 +{
 +    if (!SelfResurrectAction::isUseful())
 +        return false;
-+
-+    DcAggroDisc::SelfResInputs in;
-+    in.enabled = DcSettings::GetBool(bot, "SelfResHold");
-+    in.dungeonMap = OnInstanceMap(bot);
-+    in.inDcRun = in.enabled && in.dungeonMap && DcAggroDiscs::InActiveRun(bot);
-+    if (in.enabled && in.dungeonMap && in.inDcRun)
-+    {
-+        in.anyMemberEngaged = DcAggroDisc::RecentlyEngaged(DcAggroDiscs::AnyMemberEngaged(bot),
-+                                                           DcRun::Of(botAI).selfResEngaged, getMSTime(),
-+                                                           DC_SELF_RES_ENGAGED_HOLD_MS);
-+        DcAggroDiscs::Activity const around = DcAggroDiscs::HostilesNear(bot, bot, DC_SELF_RES_HOSTILE_YD);
-+        in.hostileInCombatNear = around.inCombat;
-+        in.hostileEvadingNear = around.evading;
-+        in.corpseInDisc = DcAggroDisc::Inside(DcAggroDiscs::PointOf(bot), DcAggroDiscs::DiscsAround(bot, bot));
-+    }
-+
-+    DcAggroDisc::SelfResHold const hold = DcAggroDisc::DecideSelfResHold(in);
-+    if (hold == DcAggroDisc::SelfResHold::None)
++    if (!DcSettings::GetBool(bot, "SelfResHold") || !OnInstanceMap(bot))
 +        return true;
-+    if (!DcRun::Of(botAI).Throttled(DcThrottle::SelfResHoldLog, 30000))
-+        LOG_INFO("playerbots.dungeonclear", "[DC:{}] self_res: held reason={}", bot->GetName(), HoldCode(hold));
++
++    DcAggroDisc::SelfResReading const& r = ReadSelfRes(bot, botAI);
++    if (r.hold == DcAggroDisc::SelfResHold::None)
++        return true;
++    if (DcAggroDisc::ShouldLogHeld(DcRun::Of(botAI).selfResHeldLog, DcAggroDiscs::PointOf(bot), r.hold))
++        LOG_INFO("playerbots.dungeonclear", "[DC:{}] self_res: held reason={} {}", bot->GetName(), HoldCode(r.hold),
++                 Describe(r));
 +    return false;
++}
++
++bool DungeonClearSelfResurrectAction::Execute(Event event)
++{
++    // Read before the self-res: the reading is of the corpse. In an active run every self-res that goes out is logged
++    // with what lay round it (PM review r1, I-5), the setting on or off.
++    bool const dungeon = OnInstanceMap(bot) && !bot->IsAlive();
++    DcAggroDisc::SelfResReading const reading = dungeon ? ReadSelfRes(bot, botAI) : DcAggroDisc::SelfResReading{};
++    bool const used = SelfResurrectAction::Execute(event);
++    if (used && reading.inRun)
++        LOG_INFO("playerbots.dungeonclear", "[DC:{}] self_res: used {}", bot->GetName(), Describe(reading));
++    return used;
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
 new file mode 100644
-index 0000000..e29f202
+index 0000000..4c32ba7
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,36 @@
 +/*
 + * mod-dungeon-clear — DcRezGuardActions.h
 + *
@@ -184,9 +233,9 @@ index 0000000..e29f202
 + * boss reset after a wipe, an idle pack): see Util/DcAggroDisc.h. It is registered under the stock name in
 + * DungeonClearActionContext, and because the shared creator map keeps the LAST registration for a name, this creator
 + * wins for every bot of every class. That is the seam "auto release" already uses (StayDeadAction.h). It acts only for
-+ * bots whose group has an active dc run, on a dungeon or raid map, with its setting on; everywhere else (the owner's
-+ * own groups, random-bot groups) it behaves exactly as stock. Every other stock rez action, and dc's rez rung, are
-+ * unchanged.
++ * bots whose group has an active dc run (paused or not), on a dungeon or raid map, with its setting on; everywhere else
++ * (random-bot groups, the owner's groups without `.dc on`) it behaves exactly as stock. His `.dc on` groups are dc runs
++ * (PM review r1 of #743, I-3). Every other stock rez action, and dc's rez rung, are unchanged.
 + */
 +
 +#ifndef _DUNGEONCLEAR_DCREZGUARDACTIONS_H
@@ -197,22 +246,24 @@ index 0000000..e29f202
 +class PlayerbotAI;
 +
 +// "self resurrect" (DeadStrategy: Soulstone, Reincarnation). A self-res comes back where the corpse lies, so it is
-+// held while the wipe has begun (no living member engaged and a hostile near the corpse still in combat), while a
-+// hostile near the corpse is evading home, or while the corpse lies in the disc of a hostile not in the fight. While
-+// the party still fights it is stock (PM ruling 2026-12-23). A held self-res is not lost: PLAYER_SELF_RES_SPELL
-+// stays set, the bot stays a corpse as under PreventBotRelease, and a party rez from a spot or a raid regroup still
-+// raises it. Setting: DungeonClear.SelfResHold.
++// held while the corpse lies in the disc of a hostile not in the fight, even while the party fights (a self-res there
++// adds that hostile to the fight), and, once no living member is engaged, while a hostile near the corpse is still in
++// combat (the wipe has begun) or evading (PM review r1, I-4). A held self-res is not lost: PLAYER_SELF_RES_SPELL stays
++// set and the bot stays a corpse as under PreventBotRelease, so a party rez still raises it. Every self-res it lets
++// go in an active run is logged ("self_res: used"), and every hold once per corpse and reason. Setting:
++// DungeonClear.SelfResHold.
 +class DungeonClearSelfResurrectAction : public SelfResurrectAction
 +{
 +public:
 +    DungeonClearSelfResurrectAction(PlayerbotAI* botAI) : SelfResurrectAction(botAI) {}
 +
 +    bool isUseful() override;
++    bool Execute(Event event) override;
 +};
 +
 +#endif
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index 6413cb5..7ebdf53 100644
+index 6413cb5..de8fbbd 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
 @@ -18,6 +18,7 @@
@@ -223,15 +274,19 @@ index 6413cb5..7ebdf53 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
-@@ -680,6 +681,12 @@ struct DcRunState
+@@ -680,6 +681,16 @@ struct DcRunState
      // id, so a new instance reads it as unset without anyone clearing it.
      DcRunWing::Latch runWing;
  
 +    // --- dc 0019: the self-res hold (Util/DcAggroDisc.h) ---
-+    // Per bot: when it last saw a member engaged while its own self-res waits. Reset() clears it only on the run
-+    // owner (DisableDungeonClear); a follower's stamp outlives the run, which is harmless: it counts only for
-+    // DC_SELF_RES_ENGAGED_HOLD_MS after it was set (PM review r3, M-r3-5).
++    // Per bot: when it last saw a member engaged while its own self-res waits, its last reading of its corpse (kept
++    // DC_SELF_RES_READ_KEEP_MS) and its last held line. Reset() clears them only on the run owner (DisableDungeonClear);
++    // a follower's outlive the run, which is harmless: the stamp counts only for DC_SELF_RES_ENGAGED_HOLD_MS after it
++    // was set (PM review r3, M-r3-5), the reading only for a second and at the same corpse, and the held line keys on
++    // the corpse.
 +    DcAggroDisc::EngagedClock selfResEngaged;
++    DcAggroDisc::SelfResCache selfResCache;
++    DcAggroDisc::HeldLog selfResHeldLog;
 +
      // --- per-bot throttles (see Util/DcThrottle.h) --------------------------
  
@@ -288,10 +343,10 @@ index 0b25b8c..95cc929 100644
      // navmesh can't recover): it drifts out of range, the between-pulls spread
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..1bbc5c7
+index 0000000..e8667f1
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,316 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -310,15 +365,24 @@ index 0000000..1bbc5c7
 +// Pure kernel for not pulling a hostile the party is not fighting after a wipe: a boss reset beside a corpse, or an
 +// idle pack. In Throne of the Tides seed 1 a shaman Reincarnated at her corpse, 19.9yd from Erunak's spawn, after the
 +// wipe, and pulled him alone: a self-res comes back where the corpse lies. So dc holds a self-res (DecideSelfResHold)
-+// while the wipe is under way, while a hostile near the corpse is resetting, or while the corpse lies in a disc. The
-+// rez walk, which pulled Rom'ogg in Blackrock Caverns round 1, is not changed here.
++// while the corpse lies in a disc, and, once no living member is engaged, while the fight goes on without the party or
++// a hostile near the corpse is resetting. The rez walk, which pulled Rom'ogg in Blackrock Caverns round 1, is not
++// changed here.
 +//
-+// A disc is the space round one such hostile where a living bot pulls it. Centre: its home while it evades (it
-+// cannot aggro before it gets there; Rom'ogg's pull in BRC A8 came "0.0yd from its spawn" 33s after his reset), else
-+// where it stands. Radius: the core's own notice test plus a margin (DiscRadius): CanStartAttack compares the 3D
++// A disc is the space round one such hostile where a living bot pulls it. Centre: where it will idle while it evades
++// (it cannot aggro before it gets there; Rom'ogg's pull in BRC A8 came "0.0yd from its spawn" 33s after his reset),
++// else where it stands. Radius: the core's own notice test plus a margin (DiscRadius): CanStartAttack compares the 3D
 +// centre-to-centre distance with GetAggroRange(who) + m_CombatDistance, both bounding radii excluded (see
 +// DcPullActions' tag-stop note), not dc's padded pull reach. Built by DcAggroDiscs (the glue); everything here is
 +// engine-free.
++//
++// Which hostiles make one follows the core's own refusals, from the creature's side, and nothing else (PM review r1,
++// I-2): CreatureAI::MoveInLineOfSight pulls only for REACT_AGGRESSIVE, then Creature::CanStartAttack refuses a civilian,
++// an IMMUNE_TO_PC creature and one neutral to all, and Unit::_IsValidAttackTarget one treated as a raid unit; a totem's
++// AI never looks. The creature's own NON_ATTACKABLE or NOT_SELECTABLE flags are not among them, nor is dc's
++// never-target list. Deliberately conservative (PM review r1, M-9): a disc ignores line of sight, CanStartAttack's
++// height cap, a REACT_DEFENSIVE creature (which never pulls on sight), the 5s respawn grace and a script's
++// CanAIAttack, so it holds some self-resses the core would have let through.
 +namespace DcAggroDisc
 +{
 +    struct Point
@@ -334,6 +398,12 @@ index 0000000..1bbc5c7
 +        float r = 0.0f;
 +    };
 +
++    inline float Dist(Point a, Point b)
++    {
++        float const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
++        return std::sqrt(dx * dx + dy * dy + dz * dz);
++    }
++
 +    // Creature::GetAggroRange(bot) + the creature's m_CombatDistance (0 unless a script sets it: the Ahn'Qiraj bosses
 +    // reach 50yd) + the margin: the sum CanStartAttack tests, padded.
 +    inline float DiscRadius(float aggroRange, float combatDistance, float margin)
@@ -346,30 +416,37 @@ index 0000000..1bbc5c7
 +    {
 +        Point at;                     // where it stands
 +        Point home;                   // Creature::GetHomePosition
++        bool hasReset = false;        // its idle movement generator gives a reset position (GetResetPosition)
++        Point reset;                  // ... that position: a patrol's current node, a wanderer's destination
 +        float aggroRange = 0.0f;      // Creature::GetAggroRange(bot)
 +        float combatDistance = 0.0f;  // Creature::m_CombatDistance
 +        bool inCombat = false;
-+        bool evading = false;
++        bool evading = false;         // CombatManager::IsInEvadeMode, the test DcCombatFlag::IsEngaged uses
 +        bool onTransport = false;     // GetTransport() != nullptr
-+        bool cannotPull = false;      // REACT_PASSIVE or IMMUNE_TO_PC: CanStartAttack refuses it
-+        bool hasReset = false;        // red: not read yet
-+        Point reset;
-+        bool neverPulls = false;      // red: not read yet
++        bool neverPulls = false;      // civilian, neutral to all, treated as a raid unit, or a totem
++        bool cannotPull = false;      // REACT_PASSIVE or IMMUNE_TO_PC: it does not pull while it keeps that state
 +    };
 +
-+    // Its disc, or false when it makes none: it is in the fight (in combat and not evading home), or it rides a
-+    // transport. A passenger's position is transport-relative and moving, and the transports that matter carry their
-+    // own fight: the Icecrown gunship's NPCs set m_CombatDistance 70, its gunners and rocketeers 150, a disc over the
-+    // whole deck that would hold every self-res on map 631; dc's gunship pass owns that fight. Nor does an
-+    // idle hostile that cannot start an attack (REACT_PASSIVE, or IMMUNE_TO_PC while it waits for its event); one
-+    // evading home keeps its disc, since it can drop that state at home and pull.
++    // Where an evading hostile will idle: HomeMovementGenerator walks it to its idle generator's reset position when
++    // there is one, and to its home only otherwise (and a waypoint creature's home is moved to where it engaged).
++    inline Point IdleCentre(Hostile const& h)
++    {
++        return h.hasReset ? h.reset : h.home;
++    }
++
++    // Its disc, or false when it makes none: the core never lets it pull on sight (neverPulls), it is in the fight (in
++    // combat and not evading home), or it rides a transport. A passenger's position is transport-relative and moving,
++    // and the transports that matter carry their own fight: the Icecrown gunship's NPCs set m_CombatDistance 70, its
++    // gunners and rocketeers 150, a disc over the whole deck that would hold every self-res on map 631; dc's gunship
++    // pass owns that fight. Nor does an idle hostile that cannot start an attack (REACT_PASSIVE, or IMMUNE_TO_PC while
++    // it waits for its event); one evading keeps its disc, since it can drop that state where it idles and pull.
 +    inline bool DiscOf(Hostile const& h, float margin, Disc& out)
 +    {
-+        if (h.onTransport || (h.inCombat && !h.evading))
++        if (h.onTransport || h.neverPulls || (h.inCombat && !h.evading))
 +            return false;
 +        if (h.cannotPull && !h.inCombat && !h.evading)
 +            return false;
-+        out.at = h.evading ? h.home : h.at;
++        out.at = h.evading ? IdleCentre(h) : h.at;
 +        out.r = DiscRadius(h.aggroRange, h.combatDistance, margin);
 +        return true;
 +    }
@@ -408,10 +485,19 @@ index 0000000..1bbc5c7
 +        return base + kMaxAggroRadius * std::max(0.0f, aggroRate - 1.0f);
 +    }
 +
-+    inline float Dist(Point a, Point b)
++    // Whether a creature `dist` yd from the point makes a disc there: anything within the scan, and an evader up to
++    // DC_AGGRO_DISC_EVADER_EXTRA_YD beyond it. In a dungeon the core does not leash (CanCreatureAttack), so a chase can
++    // drag a boss far from the corpse it will walk home past; its disc is centred where it will idle, not where it
++    // stands (PM review r1, M-1).
++    inline bool LooksAt(float dist, float scan, bool evading)
 +    {
-+        float const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-+        return std::sqrt(dx * dx + dy * dy + dz * dz);
++        return dist <= scan || (evading && dist <= scan + DC_AGGRO_DISC_EVADER_EXTRA_YD);
++    }
++
++    // How far the one grid visit reaches: the evaders' scan, or the activity look if that is wider.
++    inline float VisitRadius(float scan, float nearYd)
++    {
++        return std::max(scan + DC_AGGRO_DISC_EVADER_EXTRA_YD, nearYd);
 +    }
 +
 +    inline bool Inside(Point p, std::vector<Disc> const& discs)
@@ -422,54 +508,55 @@ index 0000000..1bbc5c7
 +        return false;
 +    }
 +
-+    // Red stubs (PM review r1 of #743): the rules the tests pin, not written yet.
-+    inline bool LooksAt(float dist, float scan, bool /*evading*/)
++    // Which creatures the scan looks at: every live one hostile to the bot (the target test CanStartAttack starts
++    // from), and DiscOf decides the rest by the core's own refusals. Not dc's targeting filters (DcRezRecovery's
++    // CorpseAmongIdleHostiles, which asks whether a pack is worth walking to): a never-target creature is only one the
++    // clear does not go looking for, and a bot it attacks still fights it (Codex, #743); a NON_ATTACKABLE or
++    // NOT_SELECTABLE one can still start an attack, since the core tests those flags on the target, never on the
++    // attacker (PM review r1, I-2); a passive one turns aggressive again on a timer after some resets (PM review r3,
++    // M-r3-1).
++    struct Candidate
 +    {
-+        return dist <= scan;
-+    }
-+
-+    inline float VisitRadius(float scan, float /*nearYd*/)
-+    {
-+        return scan;
-+    }
-+
-+    struct Activity
-+    {
-+        std::uint32_t inCombat = 0;
-+        std::uint32_t evading = 0;
++        bool alive = true;
++        bool hostile = true;  // IsHostileTo(bot)
 +    };
 +
-+    inline void Count(Activity& a, bool /*onTransport*/, bool inCombat, bool evading)
++    inline bool Considered(Candidate const& c)
 +    {
++        return c.alive && c.hostile;
++    }
++
++    // The hostiles within DC_SELF_RES_HOSTILE_YD of the corpse that are not done fighting.
++    struct Activity
++    {
++        std::uint32_t inCombat = 0;  // in combat and not evading
++        std::uint32_t evading = 0;   // evading (CombatManager::IsInEvadeMode)
++    };
++
++    // A transport's passengers carry their own fight and count for nothing here, as for the discs (PM review r1, M-3).
++    inline void Count(Activity& a, bool onTransport, bool inCombat, bool evading)
++    {
++        if (onTransport)
++            return;
 +        if (evading)
 +            ++a.evading;
 +        else if (inCombat)
 +            ++a.inCombat;
 +    }
 +
-+    inline float NearestMargin(Point /*p*/, std::vector<Disc> const& /*discs*/)
++    // The signed distance from p to the nearest disc's edge: negative inside one. 0 with no disc (logs print none).
++    inline float NearestMargin(Point p, std::vector<Disc> const& discs)
 +    {
-+        return 0.0f;
-+    }
-+
-+    // What the disc scan reads off one creature to decide whether to look at it at all (DcAggroDiscs' filter): alive,
-+    // hostile, attackable and not decorative. DcRezRecovery's CorpseAmongIdleHostiles filters the same way but also
-+    // drops passive and never-target creatures; the scan keeps both. A passive one is DiscOf's to decide (no disc while
-+    // idle; an evading one keeps its home disc), since a boss whose reset sets REACT_PASSIVE turns aggressive again on
-+    // a timer (PM review r3, M-r3-1). A never-target one (DcNeverTargetRegistry) is only a creature the clear does not go
-+    // looking for: a bot it attacks still fights it, so it still pulls a bot that rises beside it (Codex, #743).
-+    struct Candidate
-+    {
-+        bool alive = true;
-+        bool decorative = false;    // a totem, civilian, critter or trigger
-+        bool passive = false;       // REACT_PASSIVE
-+        bool unattackable = false;  // UNIT_FLAG_NON_ATTACKABLE or UNIT_FLAG_NOT_SELECTABLE
-+        bool hostile = true;        // IsHostileTo(bot)
-+    };
-+
-+    inline bool Considered(Candidate const& c)
-+    {
-+        return c.alive && !c.decorative && !c.unattackable && c.hostile;
++        float best = 0.0f;
++        bool any = false;
++        for (Disc const& d : discs)
++        {
++            float const m = Dist(p, d.at) - d.r;
++            if (!any || m < best)
++                best = m;
++            any = true;
++        }
++        return best;
 +    }
 +
 +    struct EngagedClock
@@ -491,8 +578,11 @@ index 0000000..1bbc5c7
 +        return clock.seen && nowMs - clock.ms < holdMs;
 +    }
 +
-+    // The self-res hold (PM ruling 2026-12-23). The case to stop is a self-res into a reset or idle hostile, not a
-+    // Reincarnation back into a fight the party is still winning, so while the party fights the self-res is stock.
++    // The self-res hold (PM ruling 2026-12-23; PM review r1, I-4). The case to stop is a self-res into a reset or idle
++    // hostile, not a Reincarnation back into a fight the party is still winning. A disc holds it even while the party
++    // fights: a self-res into an idle pack's disc adds that pack to the fight. A resetting hostile and a fight going
++    // on without the party hold it only once no living member is engaged; an evader cannot start an attack before it
++    // idles (CanCreatureAttack), and its disc there already decides the corpse.
 +    enum class SelfResHold
 +    {
 +        None,     // stock: self-res as playerbots would
@@ -505,7 +595,7 @@ index 0000000..1bbc5c7
 +    {
 +        bool enabled = true;               // DungeonClear.SelfResHold
 +        bool dungeonMap = false;           // a dungeon or raid map; elsewhere stock always
-+        bool inDcRun = false;              // the bot's group has an active dc run (I-3); elsewhere stock always
++        bool inDcRun = false;              // the bot's group has an active dc run, paused or not; elsewhere stock
 +        bool anyMemberEngaged = false;     // a living same-map member is engaged (DcCombatFlag::IsEngaged)
 +        bool hostileInCombatNear = false;  // a hostile near the corpse is in combat and not evading
 +        bool hostileEvadingNear = false;   // a hostile near the corpse is evading
@@ -518,43 +608,67 @@ index 0000000..1bbc5c7
 +            return SelfResHold::None;
 +        if (in.corpseInDisc)
 +            return SelfResHold::InDisc;
++        if (in.anyMemberEngaged)
++            return SelfResHold::None;
 +        if (in.hostileEvadingNear)
 +            return SelfResHold::Evading;
-+        if (!in.anyMemberEngaged && in.hostileInCombatNear)
++        if (in.hostileInCombatNear)
 +            return SelfResHold::Wipe;
 +        return SelfResHold::None;
 +    }
++
++    // One reading of a corpse and the party, taken at most once a second per bot (PM review r1, M-5) and shared by the
++    // hold and the self-res log lines (I-5).
++    struct SelfResReading
++    {
++        bool inRun = false;  // a dungeon or raid map, and the group's dc run is active
++        SelfResHold hold = SelfResHold::None;
++        std::uint32_t discs = 0;
++        float margin = 0.0f;  // NearestMargin
++        Activity around;
++        bool engaged = false;
++    };
 +
 +    struct SelfResCache
 +    {
 +        bool stamped = false;
 +        std::uint32_t ms = 0;
-+        Point at;
++        Point at;  // where the corpse lay: a corpse elsewhere is another death
++        SelfResReading reading;
 +    };
 +
-+    inline bool CacheFresh(SelfResCache const& /*c*/, Point /*at*/, std::uint32_t /*nowMs*/)
++    inline bool CacheFresh(SelfResCache const& c, Point at, std::uint32_t nowMs)
 +    {
-+        return false;
++        return c.stamped && nowMs - c.ms < DC_SELF_RES_READ_KEEP_MS && Dist(c.at, at) < 1.0f;
 +    }
 +
++    // The held line: once per corpse and reason, so a hold that changes its reason says so and every death is logged
++    // (PM review r1, I-5).
 +    struct HeldLog
 +    {
 +        bool stamped = false;
++        Point at;
++        SelfResHold reason = SelfResHold::None;
 +    };
 +
-+    inline bool ShouldLogHeld(HeldLog& /*log*/, Point /*at*/, SelfResHold /*reason*/)
++    inline bool ShouldLogHeld(HeldLog& log, Point at, SelfResHold reason)
 +    {
-+        return false;
++        if (log.stamped && log.reason == reason && Dist(log.at, at) < 1.0f)
++            return false;
++        log.stamped = true;
++        log.at = at;
++        log.reason = reason;
++        return true;
 +    }
 +}
 +
 +#endif  // _PLAYERBOT_DCAGGRODISC_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 new file mode 100644
-index 0000000..5ab81f0
+index 0000000..f4dfb30
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,144 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -570,6 +684,8 @@ index 0000000..5ab81f0
 +#include "GridNotifiersImpl.h"
 +#include "Group.h"
 +#include "Map.h"
++#include "MotionMaster.h"
++#include "MovementGenerator.h"
 +#include "Player.h"
 +#include "Playerbots.h"
 +#include "World.h"
@@ -582,8 +698,7 @@ index 0000000..5ab81f0
 +{
 +    namespace
 +    {
-+        // The creatures a living bot can pull by walking up to them (DcAggroDisc::Considered), without a combat test,
-+        // which each caller applies its own way.
++        // Every live creature hostile to the bot within `yd` of `at` (DcAggroDisc::Considered); DiscOf decides the rest.
 +        template <typename See>
 +        void ForHostiles(Player* bot, WorldObject* at, float yd, See see)
 +        {
@@ -600,13 +715,25 @@ index 0000000..5ab81f0
 +                    continue;
 +                DcAggroDisc::Candidate k;
 +                k.alive = c->IsAlive();
-+                k.decorative = c->IsTotem() || c->IsCivilian() || c->IsCritter() || c->IsTrigger();
-+                k.passive = c->HasReactState(REACT_PASSIVE);
-+                k.unattackable = c->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
 +                k.hostile = c->IsHostileTo(bot);
 +                if (DcAggroDisc::Considered(k))
 +                    see(c);
 +            }
++        }
++
++        // One evade test for every read here: the one DcCombatFlag::IsEngaged uses, which also covers the unreachable
++        // timer that ends in the walk home (PM review r1, M-3).
++        bool Evading(Creature const* c)
++        {
++            return c->GetCombatManager().IsInEvadeMode();
++        }
++
++        // The core's refusals, from the creature's side, of an attack on sight (DcAggroDisc.h).
++        bool NeverPulls(Creature const* c)
++        {
++            CreatureTemplate const* tmpl = c->GetCreatureTemplate();
++            return c->IsCivilian() || c->IsNeutralToAll() || c->IsTotem() ||
++                   (tmpl && (tmpl->type_flags & CREATURE_TYPE_FLAG_TREAT_AS_RAID_UNIT));
 +        }
 +    }
 +
@@ -615,43 +742,49 @@ index 0000000..5ab81f0
 +        return {o->GetPositionX(), o->GetPositionY(), o->GetPositionZ()};
 +    }
 +
-+    std::vector<DcAggroDisc::Disc> DiscsAround(Player* bot, WorldObject* at)
++    Scan ScanAround(Player* bot, WorldObject* at, float nearYd)
 +    {
-+        std::vector<DcAggroDisc::Disc> discs;
++        Scan scan;
 +        if (!bot || !at)
-+            return discs;
-+        float const scan = DcAggroDisc::ScanRadius(
++            return scan;
++        float const reach = DcAggroDisc::ScanRadius(
 +            at->GetMapId(), DcAggroDisc::BaseScan(DC_AGGRO_DISC_SCAN_YD, sWorld->getRate(RATE_CREATURE_AGGRO)));
-+        ForHostiles(bot, at, scan, [&](Creature* c)
++        ForHostiles(bot, at, DcAggroDisc::VisitRadius(reach, nearYd), [&](Creature* c)
 +        {
++            bool const evading = Evading(c);
++            bool const onTransport = c->GetTransport() != nullptr;
++            if (nearYd > 0.0f && at->IsWithinDistInMap(c, nearYd))
++                DcAggroDisc::Count(scan.around, onTransport, c->IsInCombat(), evading);
++            if (!DcAggroDisc::LooksAt(at->GetExactDist(c), reach, evading))
++                return;
++
 +            DcAggroDisc::Hostile h;
 +            h.at = PointOf(c);
 +            Position const& home = c->GetHomePosition();
 +            h.home = {home.GetPositionX(), home.GetPositionY(), home.GetPositionZ()};
++            // Where HomeMovementGenerator takes it: the idle generator's reset position, else home.
++            float rx = 0.0f, ry = 0.0f, rz = 0.0f;
++            MovementGenerator* idle = c->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_IDLE);
++            h.hasReset = !c->GetMotionMaster()->empty() && idle && idle->GetResetPosition(rx, ry, rz);
++            if (h.hasReset)
++                h.reset = {rx, ry, rz};
 +            h.aggroRange = c->GetAggroRange(bot);
 +            h.combatDistance = c->m_CombatDistance;
 +            h.inCombat = c->IsInCombat();
-+            h.evading = c->IsInEvadeMode();
-+            h.onTransport = c->GetTransport() != nullptr;
++            h.evading = evading;
++            h.onTransport = onTransport;
++            h.neverPulls = NeverPulls(c);
 +            h.cannotPull = c->HasReactState(REACT_PASSIVE) || c->IsImmuneToPC();
 +            DcAggroDisc::Disc d;
 +            if (DcAggroDisc::DiscOf(h, DC_AGGRO_DISC_MARGIN_YD, d))
-+                discs.push_back(d);
++                scan.discs.push_back(d);
 +        });
-+        return discs;
++        return scan;
 +    }
 +
-+    Activity HostilesNear(Player* bot, WorldObject* at, float yd)
++    std::vector<DcAggroDisc::Disc> DiscsAround(Player* bot, WorldObject* at)
 +    {
-+        Activity a;
-+        ForHostiles(bot, at, yd, [&](Creature* c)
-+        {
-+            if (c->IsInEvadeMode())
-+                a.evading = true;
-+            else if (c->IsInCombat())
-+                a.inCombat = true;
-+        });
-+        return a;
++        return ScanAround(bot, at, 0.0f).discs;
 +    }
 +
 +    bool AnyMemberEngaged(Player* bot)
@@ -672,6 +805,7 @@ index 0000000..5ab81f0
 +        return false;
 +    }
 +
++    // A paused run counts as active: a pause stops the clear, not the danger round a corpse (PM review r1, M-4).
 +    bool InActiveRun(Player* bot)
 +    {
 +        Player* owner = bot ? DcLeaderSignal::FindRunOwner(bot) : nullptr;
@@ -681,10 +815,10 @@ index 0000000..5ab81f0
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 new file mode 100644
-index 0000000..2172eb3
+index 0000000..82b0b26
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,47 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -706,41 +840,32 @@ index 0000000..2172eb3
 +{
 +    DcAggroDisc::Point PointOf(WorldObject const* o);
 +
-+    // The discs, measured against `bot`, of every live hostile within DcAggroDisc::ScanRadius of `at` (the
-+    // DC_AGGRO_DISC_SCAN_YD base, wider on the Ahn'Qiraj maps) that is not in the fight: idle where it stands, or
-+    // evading home (centred on its home). DcAggroDisc::Considered picks the creatures, DcAggroDisc::DiscOf decides:
-+    // hostiles still in combat and not evading are the engagement gates' business, as in DcRezRecovery's corpse check,
-+    // creatures on a transport make none, and an idle one that cannot start an attack makes none.
-+    std::vector<DcAggroDisc::Disc> DiscsAround(Player* bot, WorldObject* at);
-+
-+    struct Activity
++    struct Scan
 +    {
-+        bool inCombat = false;  // a hostile is in combat and not evading
-+        bool evading = false;   // a hostile is evading home
++        std::vector<DcAggroDisc::Disc> discs;
++        DcAggroDisc::Activity around;  // within nearYd of the point
 +    };
-+    Activity HostilesNear(Player* bot, WorldObject* at, float yd);
++
++    // One grid visit round `at`, measured against `bot`: the discs of every live hostile within DcAggroDisc::ScanRadius
++    // (the DC_AGGRO_DISC_SCAN_YD base, wider on the Ahn'Qiraj maps) that is not in the fight, idle where it stands or
++    // evading (centred where it will idle), evaders up to DC_AGGRO_DISC_EVADER_EXTRA_YD further (DcAggroDisc::LooksAt);
++    // and, with nearYd > 0, the hostiles within nearYd still fighting or evading. DcAggroDisc::Considered picks the
++    // creatures and DcAggroDisc::DiscOf decides by the core's own refusals.
++    Scan ScanAround(Player* bot, WorldObject* at, float nearYd);
++
++    // ScanAround's discs alone.
++    std::vector<DcAggroDisc::Disc> DiscsAround(Player* bot, WorldObject* at);
 +
 +    // A living same-map group member (the bot included) is engaged (DcCombatFlag::IsEngaged).
 +    bool AnyMemberEngaged(Player* bot);
 +
-+    // `bot`'s group has an active dc run (its run owner, alive or a corpse, has the run enabled). The self-res
-+    // hold acts only there: the owner's own groups and random-bot groups run stock (PM review r1, I-3).
++    // `bot`'s group has an active dc run: its run owner, alive or a corpse, has the run enabled, paused or not. The
++    // self-res hold acts only there; random-bot groups and the owner's groups without `.dc on` run stock (his `.dc on`
++    // groups are dc runs: PM review r1 of #743, I-3).
 +    bool InActiveRun(Player* bot);
 +}
 +
 +#endif  // _PLAYERBOT_DCAGGRODISCS_H
-diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
-index 4c0d248..1aab4a7 100644
---- a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
-+++ b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
-@@ -68,6 +68,7 @@ enum class DcThrottle : uint8
-     HosTribunalLog,      // the Halls of Stone Tribunal garrison line
-     HosWaveLog,          // the Halls of Stone wave telemetry line
-     RezRefusalLog,       // RezRefusalDiag — why a party rez was refused
-+    SelfResHoldLog,      // "self_res: held reason=" (DcRezGuardActions)
-     UpHarpoonLog,        // the Utgarde Pinnacle harpoon driver's telemetry line
-     UpHarpoonMissingLog, // "in the pocket, and launcher 192175 is not there"
-     PosGauntletLog,      // the Pit of Saron gauntlet driver's per-tick line
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 index c2af40e..5d61fb5 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
