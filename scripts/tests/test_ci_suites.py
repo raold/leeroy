@@ -8,7 +8,7 @@ import functools
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -312,8 +312,78 @@ def covered(suite, name):
                if f == name or f.startswith(name + "/"))
 
 
-# What a suite's tests want to be absent, and the tests that do.
-ABSENT = {"patches/mod-playerbots/dojo**": "dojo/tests/test_module.py"}
+ASKS = re.compile(r"\b(exists|lexists|is_file|is_dir|isfile|isdir)\(")
+
+
+def asked_for(file, text):
+    """The paths of this repository that a Python file asks about with exists(), is_file() and the like, each with the
+    lines that ask. A name stands for every value the file gives it. A part that is not plain text shows as `?`. Not
+    seen: a path that starts from an argument or an imported name."""
+    top, given, out = PurePosixPath("/repo"), {}, {}
+    if "__file__" not in text or not ASKS.search(text):
+        return out
+
+    def called(call):
+        return getattr(call.func, "attr", getattr(call.func, "id", ""))
+
+    def joined(first, rest, seen):
+        paths = values(first, seen)
+        for part in rest:
+            paths = {PurePosixPath(p) / v for p in paths for v in values(part, seen) or {"?"}}
+        return paths
+
+    def values(node, seen=()):
+        """What an expression can be: strings, and paths where the source has a path."""
+        name = getattr(node, "id", None)
+        if isinstance(node, ast.Attribute) and getattr(node.value, "id", None) in ("self", "cls"):
+            name = node.attr
+        if name == "__file__":
+            return {top / file}
+        if name:
+            return {v for value in given.get(name, []) if name not in seen for v in values(value, (*seen, name))}
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) else set()
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return joined(node.left, [node.right], seen)
+        if isinstance(node, ast.Attribute) and node.attr == "parent":
+            return {PurePosixPath(v).parent for v in values(node.value, seen)}
+        if (isinstance(node, ast.Subscript) and getattr(node.value, "attr", "") == "parents"
+                and isinstance(node.slice, ast.Constant)):
+            ups = [PurePosixPath(v).parents for v in values(node.value.value, seen)]
+            return {up[node.slice.value] for up in ups if node.slice.value < len(up)}
+        if isinstance(node, ast.Call):
+            if called(node) in ("resolve", "absolute") and isinstance(node.func, ast.Attribute):
+                return values(node.func.value, seen)
+            if called(node) == "joinpath":
+                return joined(node.func.value, node.args, seen)
+            if called(node) in ("Path", "str", "join", "abspath", "realpath") and node.args:
+                return joined(node.args[0], node.args[1:], seen)
+            if called(node) == "dirname":
+                return {PurePosixPath(v).parent for v in values(node.args[0], seen)}
+        return set()
+
+    nodes = list(ast.walk(ast.parse(text)))
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                given.setdefault(getattr(target, "id", getattr(target, "attr", "")), []).append(node.value)
+        elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.iter, (ast.Tuple, ast.List, ast.Set)):
+            given.setdefault(getattr(node.target, "id", ""), []).extend(node.iter.elts)
+    for node in nodes:
+        if isinstance(node, ast.Call) and ASKS.match(called(node) + "("):
+            asked = node.args[0] if node.args else getattr(node.func, "value", None)
+            for value in values(asked) if asked else ():
+                path = PurePosixPath(os.path.normpath(value).replace(os.sep, "/"))
+                if path.is_relative_to(top):
+                    out.setdefault(str(path.relative_to(top)), set()).add(node.lineno)
+    return out
+
+
+# Where each suite's Python is.
+OWN = {"mind": ["mind/"], "console-e2e": ["mind/leeroy_mind/", "mind/tests/console/e2e/"],
+       "voice-rehearsal": ["mind/leeroy_mind/", "voice/"], "voice": ["voice/leeroy_voice/", "voice/tests/"],
+       "selfie": ["selfie/"], "dojo": ["dojo/"], "dojo-microsim": ["dojo/"], "leeroy-tests": ["modules/mod-leeroy/"],
+       "dojo-tests": ["modules/mod-dojo/"]}
 
 
 class Narrowed(unittest.TestCase):
@@ -378,31 +448,33 @@ class Table(unittest.TestCase):
         self.assertEqual(asked_for("dojo/tests/test_a.py", root + 'assert not (REPO / "config" / name()).exists()'),
                          {"config/?": {2}})
 
-    def test_a_path_the_tests_want_absent_is_looked_for(self):
-        """No read shows it, so each has to be in the table by hand: add it to ABSENT and to its suites."""
-        absent = re.compile(r"(?:assertFalse\(|\bnot ).*(?:REPO|ROOT|parents\[).*\b(?:exists|is_file|is_dir)\(\)")
-        found = {file for file in TRACKED if file.endswith(".py") and "/tests/" in file
-                 and file.startswith(("mind/", "voice/", "selfie/", "dojo/", "modules/"))
-                 and absent.search((ROOT / file).read_text(encoding="utf-8"))}
-        self.assertEqual(found, set(ABSENT.values()))
-        looked_for = {p for _reads, looks in suites.SUITES.values() for p in looks}
-        self.assertLessEqual(set(ABSENT), looked_for)
+    def test_a_path_that_is_asked_for_and_absent_runs_the_suite_when_it_comes(self):
+        """No read shows such a question, so the path has to be in the table by hand: among those a suite looks for."""
+        absent = set()
+        for file in TRACKED:
+            if not file.endswith(".py") or not file.startswith(("mind/", "voice/", "selfie/", "dojo/", "modules/")):
+                continue
+            for name, lines in asked_for(file, (ROOT / file).read_text(encoding="utf-8")).items():
+                if name in FILES | FOLDERS or ".venv" in name.split("/"):  # a virtual environment is never committed
+                    continue
+                absent.add(name)
+                for suite, places in OWN.items():
+                    for new in (name, f"{name}/a") if file.startswith(tuple(places)) else ():
+                        with self.subTest(suite=suite, file=file, lines=lines, asks_for=new):
+                            self.assertIn(suite, needed(new, status="A"))
+        self.assertIn("patches/mod-playerbots/dojo", absent)
 
     def test_every_pattern_names_something(self):
         for pattern in [*suites.EVERYTHING, *suites.NOBODY, *(p for reads, looks in suites.SUITES.values()
                                                               for p in (*reads, *looks))]:
             with self.subTest(pattern=pattern):
-                self.assertEqual(any(suites.match(pattern, f) for f in TRACKED), pattern not in ABSENT,
+                self.assertEqual(any(suites.match(pattern, f) for f in TRACKED), pattern not in suites.DOJO_ABSENT,
                                  "a stale entry, or a typo")
 
     def test_the_table_covers_every_path_the_suites_name(self):
-        own = {"mind": ["mind/"], "console-e2e": ["mind/leeroy_mind/", "mind/tests/console/e2e/"],
-               "voice-rehearsal": ["mind/leeroy_mind/", "voice/"], "voice": ["voice/leeroy_voice/", "voice/tests/"],
-               "selfie": ["selfie/"], "dojo": ["dojo/"], "dojo-microsim": ["dojo/"],
-               "leeroy-tests": ["modules/mod-leeroy/"]}
         elsewhere = {("mind/tests/console/test_native_switches.py", "config/modules")}  # in a temporary folder
         seen = 0
-        for suite, places in own.items():
+        for suite, places in OWN.items():
             for file in TRACKED:
                 if not file.startswith(tuple(places)) or not file.endswith(".py"):
                     continue

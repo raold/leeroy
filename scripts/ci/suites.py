@@ -219,7 +219,7 @@ def main(argv: list[str]) -> int:
     if command == "narrowed" and len(rest) == 1:
         try:
             lost = narrowed(repo, Path(rest[0]).resolve())
-        except Exception as e:  # a rewrite of this file may drop these names, and must still be able to merge
+        except (Exception, SystemExit) as e:  # a rewrite may drop these names, and must still be able to merge
             print(f"::warning file=scripts/ci/suites.py::could not compare the table with the target branch's: {e!r}")
             return 0
         for suite, paths in lost.items():
