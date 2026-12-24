@@ -169,7 +169,9 @@ std::string FormatWipeStim(bool restart, bool obsidiusAttackable, bool engaged, 
 std::string FormatQuickKillStim(Boss boss, uint32_t aurasLeft);
 std::string FormatPuppyStim(bool beautyOut, uint32_t pulls);
 // deadKills: the kills that paid the party XP while this member was dead, so got none of it.
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t deadKills);
+// gained5: its share of each kill as if five members were alive (Tjs::Gained5); none once a kill's rate was unread.
+std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
+                         uint32_t deadKills);
 
 // A bot's Corla beam or Karsh tank plan, as playerbots' dojo patch 0005 reports it, and its kinds (BrcPlanHook::Kind).
 // NoPath and Unsearched are Skullcracker plans alone (the dojo's 0007).
@@ -783,6 +785,7 @@ public:
     // player who entered at XpStimLevel below the cap gets an xp line at close, before the mech line, with the kill XP it
     // was given here (before any rested bonus), even none. At the cap no XP can come, so no line: no data, not a fail.
     void Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap);
+    void KillRate(uint64_t player, double xpRate);  // the core's rate for the kill whose XP comes next
     void XpGained(uint64_t player, uint32_t amount);
     // Rule D (PM, 2026-12-24): a kill that paid the party XP, once for each victim, with the members alive at it. Every
     // other member who has entered got none of it.
@@ -998,6 +1001,8 @@ private:
         uint32_t cap;
         uint64_t gained;
         uint32_t deadKills;
+        std::optional<double> gained5{ 0.0 };
+        std::optional<double> rate{};
     };
     std::map<uint64_t, Entrant> entrants;
     std::set<uint64_t> paidVictims;

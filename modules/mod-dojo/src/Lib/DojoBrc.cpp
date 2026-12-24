@@ -2,6 +2,8 @@
 
 #include "DojoBrc.h"
 
+#include "DojoTjs.h"
+
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -138,9 +140,11 @@ std::string FormatPuppyStim(bool beautyOut, uint32_t pulls)
     return "dojo_brc_stim name=puppy beauty_out=" + Bit(beautyOut) + " pulls=" + std::to_string(pulls);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t deadKills)
+std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
+                         uint32_t deadKills)
 {
     return "dojo_brc_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
+           " gained5=" + (gained5 ? std::to_string(*gained5) : "na") +
            " needed=" + std::to_string(needed) + " dead_kills=" + std::to_string(deadKills);
 }
 
@@ -1370,11 +1374,25 @@ void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap
         entrants.emplace(player, Entrant{ level, needed, cap, 0, 0 });
 }
 
+void Run::KillRate(uint64_t player, double xpRate)
+{
+    if (auto const it = entrants.find(player); it != entrants.end())
+        it->second.rate = xpRate;
+}
+
 void Run::XpGained(uint64_t player, uint32_t amount)
 {
     auto const it = entrants.find(player);
-    if (!closed && it != entrants.end())
-        it->second.gained += amount;
+    if (closed || it == entrants.end())
+        return;
+    Entrant& entrant = it->second;
+    entrant.gained += amount;
+    std::optional<double> const five = entrant.rate ? Tjs::Gained5(amount, *entrant.rate) : std::nullopt;
+    entrant.rate.reset();  // one kill's rate pays its one amount
+    if (!five)
+        entrant.gained5.reset();
+    else if (entrant.gained5)
+        *entrant.gained5 += *five;
 }
 
 std::vector<std::string> Run::Close(uint64_t nowMs)
@@ -1407,9 +1425,14 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
     StopClocks(nowMs);
     for (auto const& [player, entrant] : entrants)
         if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
+        {
+            std::optional<uint32_t> five;
+            if (entrant.gained5)
+                five = static_cast<uint32_t>(std::min(std::round(*entrant.gained5), double(UINT32_MAX)));
             lines.push_back(FormatXpStim(entrant.level,
-                                         static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)),
+                                         static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)), five,
                                          entrant.needed, entrant.deadKills));
+        }
     lines.push_back(FormatMech(instance, mech, plansShared));
     return lines;
 }

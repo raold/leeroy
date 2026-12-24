@@ -30,7 +30,9 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         forced: the pulls nobody was attacked in by walking up; printed, never judged
     dojo_brc_stim name=quickkill boss=<boss> auras_left=<count>
     dojo_brc_stim name=puppy beauty_out=<flag> pulls=<count>
-    dojo_brc_stim name=xp level=81 gained=<count> needed=<count, >= 1> dead_kills=<count>
+    dojo_brc_stim name=xp level=81 gained=<count> gained5=<count|na> needed=<count, >= 1> dead_kills=<count>
+        gained5: its share of each kill as if five members were alive, for the core pays the living more while one is
+        dead; na once a kill's rate was unread. A line from before 2026-12-24 has none and reads as na
         dead_kills: the kills that paid the party while this member was dead; printed, never judged
         every stimulus line names its own stimulus
 
@@ -92,7 +94,7 @@ STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "co
         "restart": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "quickkill": {"boss": "boss", "auras_left": "count"},
         "puppy": {"beauty_out": "flag", "pulls": "count"},
-        "xp": {"level": "count", "gained": "count", "needed": "count1", "dead_kills": "count"}}
+        "xp": {"level": "count", "gained": "count", "gained5": "count|na", "needed": "count1", "dead_kills": "count"}}
 
 MAP_LINE = map_line(645)
 
@@ -280,12 +282,22 @@ def _quick_kill(stimuli: dict) -> Gate:
 
 
 def _xp(stimuli: dict) -> Gate:
-    rows, why = _stim(stimuli, "xp")
+    """G10: every member inside 30-36% by what it was paid, and by its share as if five were alive as well (PM,
+    2026-12-24). A line without that share is no data, unless another reading already fails."""
+    lines = [line if " gained5=" in line else f"{line} gained5=na" for line in stimuli.get("xp", ())]
+    rows, why = _stim({**stimuli, "xp": lines}, "xp")
     if rows is None:
         return g.xp(None, why, "G10")
-    got = g.xp(rows, why, "G10")
+    paid = g.xp(rows, why, "G10")
+    read = [s for s in rows if s["gained5"] is not None]
+    five = g.xp([{**s, "gained": s["gained5"]} for s in read], why, "G10")
+    unread = len(rows) - len(read)
+    verdict = "fail" if "fail" in (paid.verdict, five.verdict) else "no data" if unread else "pass"
+    detail = paid.detail + (f"; as if five were alive {five.detail}" if read else "")
+    if unread:
+        detail += f"; no share of five in {unread}/{len(rows)} lines"
     dead = ", ".join(f"{100 * s['gained'] / s['needed']:.3f}% missed {s['dead_kills']}" for s in rows if s["dead_kills"])
-    return Gate("G10", got.verdict, got.detail + (f"; dead at a paid kill: {dead}" if dead else ""))
+    return Gate("G10", verdict, detail + (f"; dead at a paid kill: {dead}" if dead else ""))
 
 
 def _puppy(stimuli: dict) -> Gate:
