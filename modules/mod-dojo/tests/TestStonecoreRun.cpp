@@ -278,6 +278,17 @@ DOJO_TEST(StonecoreWellStreakIsItsTimeInWholeSecondsNeverItsTicks)
     CHECK_EQ(until(3500), 3u);  // six, 3.0 s: the bar
     CHECK_EQ(until(4000), 3u);  // seven, 3.5 s
 
+    // Each hit is stamped with the world update that saw it, so a span is read to the nearest 0.5 s: six ticks are six
+    // whatever the updates did, and five never become six.
+    WellStreak early;  // six, seen 2.48 s apart
+    for (uint64_t ms : { 1010, 1500, 2005, 2500, 3010, 3490 })
+        early.Hit(1, 77, ms);
+    CHECK_EQ(early.Max(), 3u);
+    WellStreak late;  // five, seen 2.02 s apart
+    for (uint64_t ms : { 1000, 1510, 2000, 2515, 3020 })
+        late.Hit(1, 77, ms);
+    CHECK_EQ(late.Max(), 2u);
+
     WellStreak gap;  // a gap over 1.5 s breaks it
     for (uint64_t ms : { 1000, 1500, 2000, 3600, 4100 })
         gap.Hit(1, 77, ms);
