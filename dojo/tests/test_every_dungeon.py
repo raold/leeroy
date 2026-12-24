@@ -652,6 +652,48 @@ class LoopReaderTest(unittest.TestCase):
                          ["npc_one"])
 
 
+# Judges that read nothing after a run's last kill, each with why. Any other judge's map has to be one on which
+# dungeon-clear holds a test run's end (kTestHoldMaps, its patch 0020 and later): the run ends on that kill, and what the
+# harness would read 5 s after it is lost.
+NOTHING_AFTER = {
+    "brc": "its fields on Obsidius are read up to his kill, and nothing of his is looked for afterwards",
+    "tjs": "its doors open on Mari's and Lorewalker's kills, before the Sha's, and a kill's loot is read in its own hook",
+    "tott": "Ozumat's fields end with his kill, and the charm it times after a kill is Ghur'sha's",
+}
+CLEAR_PATCHES = Path(__file__).resolve().parents[2] / "patches" / "mod-dungeon-clear"
+
+
+def held_maps(patches) -> set[int]:
+    """The maps in dungeon-clear's kTestHoldMaps, as the last of the patches that sets the list leaves it."""
+    added = re.compile(r"^\+.*\bkTestHoldMaps\[\]\s*=\s*\{([^}]*)\}", re.M)
+    lists = [found for text in patches for found in added.findall(text)]
+    return {int(n) for n in re.findall(r"\d+", lists[-1])} if lists else set()
+
+
+class LastKillTest(unittest.TestCase):
+    def test_a_judge_that_reads_after_the_last_kill_has_its_map_held(self):
+        held = held_maps(path.read_text(encoding="utf-8") for path in sorted(CLEAR_PATCHES.glob("*.patch")))
+        self.assertTrue(held, "no patch sets kTestHoldMaps")
+        for name in sorted(on_disk()):
+            with self.subTest(name):
+                module = importlib.import_module(f"leeroy_dojo.realm.{name}")
+                source = (REALM / f"{name}.py").read_text(encoding="utf-8")
+                late = re.findall(rf"\b\w+_\d+s_{module.BOSSES[-1]}\b", source)
+                if name in NOTHING_AFTER:
+                    self.assertEqual(late, [], "read seconds after the last boss's kill")
+                    self.assertNotIn(getattr(module, "MAP", None), held, "needs no entry here")
+                else:
+                    self.assertIn(module.MAP, held, "dungeon-clear ends its runs on the last kill")
+        self.assertEqual(set(NOTHING_AFTER) - on_disk(), set(), "no such judge")
+
+    def test_the_last_patch_that_sets_the_list_counts(self):
+        first = "+    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };\n"
+        later = "-    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };\n" + first.replace("725", "725, 657")
+        self.assertEqual(held_maps(["", first]), {725})
+        self.assertEqual(held_maps([first, later, "+for (auto held : kTestHoldMaps)"]), {725, 657})
+        self.assertEqual(held_maps([" " + first[1:]]), set())
+
+
 # Bosses whose list of auras a quick kill is checked for (PlayerAuras) is empty: the policy, the boss's place, and why.
 EMPTY_LISTS = {
     "Brc 2": "Karsh: his fight leaves no aura on a player",
