@@ -641,8 +641,8 @@ def _neptulon(runs: list[_Parsed], unread: int):
 
 def _charm(runs: list[_Parsed], unread: int):
     """Nobody charmed at any of his ends could not have stayed charmed after one: no data (PM 2026-12-24, rule A). No
-    more could they in a set whose lines tell of no pull of his."""
-    if not unread and not any("ghursha" in p.engaged for p in runs):
+    more could they in a set whose lines tell of no pull of his, unless one shows a member still charmed."""
+    if not unread and not any("ghursha" in p.engaged or _m(p, "charm_after_ms_max") > 2000 for p in runs):
         return [(None, "no run reached Ghur'sha")]
     verdict, detail = g.every(runs, lambda p: _m(p, "charm_after_ms_max") <= 2000,
                               "nobody charmed 2 s after Ghur'sha's death, a wipe or an evade", unread)
