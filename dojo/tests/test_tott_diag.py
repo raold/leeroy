@@ -29,17 +29,17 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
     "dojo/leeroy_dojo/realm/tott.py": "11bbfdc1d3d718e029e6cc310673b312803de6667cdf561eb97e194c54d7ad7b",
-    "dojo/leeroy_dojo/realm/tott_stim.py": "6f1ce6d63cf5d846da3c89fb0ece6453e670a7945220ecb548ae832a52709cea",
+    "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
-        "0e242bd710fe8e6d822fa64788497a0d528816923996e16c9272ce8e167bad21",
+        "2150864ecef2db882128095312d9393aae43fdcff5c522fec3b0e223104f5708",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
         "1ae860210108c12d124c12e63ab2ca4dfa508ceae8997cc3b175e993f1ef59a6",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
-    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "99547a026ecb562ffb8e86d4db8a6f83ba40642ec8ccb9164e82c49905414e52",
-    "modules/mod-dojo/src/Lib/DojoTottStim.h": "689177a8643abb7ba4b0a82bc20d789c28191184318895f4d82531821ef6673c",
+    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "3969833cd8b830a0c8df62238301ccf8a4f3d7fdeb6df998a2b0d2f1c5dbe917",
+    "modules/mod-dojo/src/Lib/DojoTottStim.h": "36ca6ad68fa6ed16892efbbbcf29153b60ee21c5c20ce25042576d7de9dded2b",
     "modules/mod-dojo/src/Lib/DojoTott.cpp": "d3581e683f5cfeb05ddd05cadbfe261449b26c3e7db03a7c045b560a820106de",
     "modules/mod-dojo/src/Lib/DojoTott.h": "cf9a1a2a69ba1c33806305ba5296f42777a88a337077bdfa74f80057d9a8b5e4",
 }
