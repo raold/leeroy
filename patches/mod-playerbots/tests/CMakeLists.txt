@@ -140,8 +140,19 @@ extract_method("${brc}/BRCActions.cpp" "bool BrcAttackChainsOfWoeAction::Execute
 extract_method("${brc}/BRCActions.cpp" "bool BrcChainRangedAction::Execute(Event /*event*/)" BrcChainRangedExecute)
 extract_method("${brc}/BRCScripts.cpp" "class BrcChainsOfWoeSpellListenerScript : public AllSpellScript"
     BrcChainsOfWoeListener)
+# Patch 0104: the attack on a chain sends the bot's pets there, with playerbots' own pet order.
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/EncounterHelpers.cpp" "bool IsControllableMinion(Unit* unit)"
+    BrcIsControllableMinion)
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/EncounterHelpers.cpp"
+    "bool CommandPetAttack(Creature* pet, Unit* target)" BrcCommandPetAttack)
 add_executable(brc_chain_wiring_test BrcChainWiring.cpp)
 target_include_directories(brc_chain_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# ... and a damage dealer on a chain fires its held boosts there, between its hits.
+extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToBurst(PlayerbotAI*" BrcChainToBurst)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainBurstTrigger::IsActive()" BrcChainBurstTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcChainBurstAction::Execute(Event /*event*/)" BrcChainBurstExecute)
+add_executable(brc_chain_burst_test BrcChainBurst.cpp)
+target_include_directories(brc_chain_burst_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0100: The Skullcracker's escape, searched once per bot per cast, and its priority over every other action.
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Caster CasterOf(Creature* romogg)" BrcCasterOf)
 extract_method("${brc}/BRCTriggers.cpp" "bool InLavaOrSlime(Player* bot, G3D::Vector3 const& point)" BrcInLavaOrSlime)
@@ -860,6 +871,7 @@ add_test(NAME brc_healer_guard_test COMMAND brc_healer_guard_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
 add_test(NAME brc_action_names_test COMMAND brc_action_names_test)
 add_test(NAME brc_chain_wiring_test COMMAND brc_chain_wiring_test)
+add_test(NAME brc_chain_burst_test COMMAND brc_chain_burst_test)
 add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
 add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
