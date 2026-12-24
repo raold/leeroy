@@ -130,6 +130,7 @@ MECH_FIELDS = (
     ("door4_opened", "flag"), ("door4_after_ms", "count"), ("corruptions_read", "flag"), ("corruptions_65s", "count"),
     ("corruptions_120s", "count"), ("corruptions_new", "count"), ("charm_after_ms_max", "count"))
 MECH = dict(MECH_FIELDS)
+PARTY_ENSLAVE = {}
 FLAT = {"spell": "count", "amount": "int"}
 STIM_TAG = "dojo_tott_stim"
 STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag"},

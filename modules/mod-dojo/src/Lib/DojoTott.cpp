@@ -90,18 +90,20 @@ std::string FormatFlat(uint32_t spell, int32_t amount)
     return "dojo_tott_flat spell=" + std::to_string(spell) + " amount=" + std::to_string(amount);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed)
+std::string FormatEnslave(EnslaveLine const& /*line*/) { return {}; }
+
+std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t /*missed*/)
 {
     return "dojo_tott_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
            " needed=" + std::to_string(needed);
 }
 
-std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2)
+std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2, bool /*leftOver*/)
 {
     return "dojo_tott_stim name=wipe gossip_back_ms=" + std::to_string(gossipBackMs) + " phase2=" + Bit(phase2);
 }
 
-std::string FormatRestartStim(bool ulthokSummoned, bool engaged)
+std::string FormatRestartStim(bool ulthokSummoned, bool engaged, bool /*forced*/)
 {
     return "dojo_tott_stim name=restart ulthok_summoned=" + Bit(ulthokSummoned) + " engaged=" + Bit(engaged);
 }
@@ -278,12 +280,6 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
             }
     }
 
-    if (Open(Boss::Ghursha) && Of(Boss::Ghursha).releasePending)
-    {
-        Of(Boss::Ghursha).releasePending = false;
-        Of(Boss::Ghursha).releasePct = NearestPct(sample.erunakHealth, sample.erunakMaxHealth);
-    }
-
     if (Open(Boss::Ozumat))
     {
         PullCounts& c = Of(Boss::Ozumat);
@@ -321,6 +317,8 @@ void Run::Cast(uint32_t casterEntry, uint32_t spell)
     if (casterEntry == Id::Nazjar && spell == Id::WaterspoutShield && Open(Boss::Nazjar))
         ++Of(Boss::Nazjar).shields;
 }
+
+void Run::CastBegun(uint32_t /*spell*/) { }
 
 void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
 {
@@ -388,7 +386,7 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
     if (!who.IsPlayer() || closed)
         return lines;
     if (spell == Id::Enslave)
-        enslaved.try_emplace(who.guid, nowMs);
+        enslaved.try_emplace(who.guid, Hold{ nowMs, {} });
     if (stacks <= 1 && std::find(FlatSpells.begin(), FlatSpells.end(), spell) != FlatSpells.end())
         for (int32_t amount : amounts)
             if (flats.emplace(spell, amount).second)
@@ -396,19 +394,19 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
     return lines;
 }
 
-void Run::AuraRemoved(Who who, uint32_t spell, uint64_t nowMs)
+std::vector<std::string> Run::AuraRemoved(Who who, uint32_t spell, uint64_t nowMs, uint32_t /*health*/,
+                                          uint32_t /*maxHealth*/)
 {
-    if (spell == Id::ErunakHeld && who.entry == Id::Erunak && Open(Boss::Ghursha) && Of(Boss::Ghursha).releasePct == 0)
-        Of(Boss::Ghursha).releasePending = true;
     if (spell == Id::UnrelentingAgony && who.entry == Id::Ghursha)
         agonyEnded = nowMs;
     if (spell != Id::Enslave || !who.IsPlayer())
-        return;
+        return {};
     auto const it = enslaved.find(who.guid);
     if (it == enslaved.end())
-        return;
-    EnslaveEnded(Ms(Since(it->second, nowMs)), ghurshaUpdateMs);
+        return {};
+    EnslaveEnded(Ms(Since(it->second.since, nowMs)), ghurshaUpdateMs);
     enslaved.erase(it);
+    return {};
 }
 
 void Run::EnslaveEnded(uint32_t ms, uint32_t updateMs)
@@ -437,22 +435,26 @@ void Run::Died(Who who, uint64_t nowMs)
 void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap)
 {
     if (!closed)
-        entrants.emplace(player, Entrant{ level, needed, cap, 0 });
+        entrants.emplace(player, Entrant{ level, needed, cap, 0, 0 });
 }
 
-void Run::XpGained(uint64_t player, uint32_t amount)
+void Run::XpGained(uint64_t player, uint32_t amount, uint64_t /*victim*/, std::set<uint64_t> const& /*living*/,
+                   uint64_t /*nowMs*/)
 {
     auto const it = entrants.find(player);
     if (!closed && it != entrants.end())
         it->second.gained += amount;
 }
 
-void Run::CloseEnslaves(uint64_t nowMs)
+std::vector<std::string> Run::CloseEnslaves(uint64_t nowMs)
 {
-    for (auto const& [player, since] : enslaved)
-        EnslaveEnded(Ms(Since(since, nowMs)), 0);  // the run ended it, not his update
+    for (auto const& [player, hold] : enslaved)
+        EnslaveEnded(Ms(Since(hold.since, nowMs)), 0);  // the run ended it, not his update
     enslaved.clear();
+    return {};
 }
+
+void Run::CountFree(Hold& /*hold*/) const { }
 
 std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs)
 {
@@ -482,7 +484,7 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
     CloseEnslaves(nowMs);
     for (auto const& [player, entrant] : entrants)
         if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
-            lines.push_back(FormatXpStim(entrant.level, Ms(entrant.gained), entrant.needed));
+            lines.push_back(FormatXpStim(entrant.level, Ms(entrant.gained), entrant.needed, entrant.missed));
     uint32_t mask = 0;
     for (std::size_t i = 0; i < BossCount; ++i)
         if (lastStates[i] == Encounter::Done)

@@ -1,0 +1,54 @@
+"""The Throne of the Tides observer's wiring (modules/mod-dojo/src/Runtime/DojoTottObserver.cpp). CI compiles only its
+disabled build, so what each hook hands the run is pinned here from the source; what the run makes of it is the native
+tests' (TestTott.cpp)."""
+
+import re
+import unittest
+from pathlib import Path
+
+OBSERVER = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoTottObserver.cpp"
+
+
+class TottObserverWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.text = OBSERVER.read_text(encoding="utf-8")
+
+    def method(self, name):
+        found = re.search(rf"^    void {name}\([^{{]*\) override\n    \{{\n(.*?)^    \}}$", self.text, re.M | re.S)
+        self.assertIsNotNone(found, f"one {name}")
+        return found.group(1)
+
+    def test_a_removed_aura_brings_the_unit_s_health_and_its_line_is_written(self):
+        """tott-2: Erunak's health is read as his hold leaves him, before the core heals him out of combat."""
+        body = self.method("OnAuraRemove")
+        self.assertRegex(body, r"Write\(run->AuraRemoved\(WhoOf\(unit\), application->GetBase\(\)->GetId\(\), Now\(\),"
+                               r"\s*unit->GetHealth\(\),\s*unit->GetMaxHealth\(\)\)\);")
+        self.assertNotIn("erunakHealth", self.text)
+
+    def test_every_creature_s_cast_is_counted_as_it_begins(self):
+        """tott-5: Spell::prepare calls the hook for every cast that starts, triggered and kicked ones too."""
+        self.assertIn("ALLSPELLHOOK_ON_PREPARE", self.text)
+        body = self.method("OnSpellPrepare")
+        self.assertIn("caster->IsPlayer()", body)
+        self.assertIn("run->CastBegun(spellInfo->Id);", body)
+        for spell in ("GeyserEruption", "FissureDamage", "AbsorbMagic"):  # the only three it locks the runs for
+            self.assertIn(f"Id::{spell}", body)
+
+    def test_a_kill_s_xp_brings_the_victim_and_the_living(self):
+        """tott-4: the players alive in the instance as the core pays a kill; the rest missed it."""
+        body = self.method("OnPlayerGiveXP")
+        self.assertRegex(body, r"run->XpGained\(player->GetGUID\(\)\.GetRawValue\(\), amount, victim->GetGUID\(\)"
+                               r"\.GetRawValue\(\),\s*Living\(player->FindMap\(\)\), Now\(\)\);")
+        self.assertIn("!victim", body)
+        living = re.search(r"^std::set<uint64_t> Living\(Map\* map\)\n\{\n(.*?)^\}$", self.text, re.M | re.S)
+        self.assertIsNotNone(living, "one Living(map)")
+        self.assertIn("player->IsAlive()", living.group(1))
+
+    def test_a_sample_has_the_living_free_non_healers_and_their_targets(self):
+        sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
+        self.assertRegex(sample, r"if \(!player->IsCharmed\(\) && !PlayerbotAI::IsHeal\(player\)\)\n"
+                                 r"\s*sample\.nonHealers\[guid\] = [^;]*GetVictim\(\)[^;]*;")
+
+
+if __name__ == "__main__":
+    unittest.main()
