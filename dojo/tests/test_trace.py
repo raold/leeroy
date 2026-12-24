@@ -201,6 +201,9 @@ class WorldStartRefusesTest(unittest.TestCase):
         p = patch.object(world.mysql, "spawn_detached", self.spawn)
         p.start()
         self.addCleanup(p.stop)
+        p = patch.object(world.fggame, "watch", return_value=None)  # #733's hold reads free; looked up at each call
+        p.start()
+        self.addCleanup(p.stop)
 
     def layout(self, values=None, overlay="dungeon-gate"):
         for name in ("logs", "data"):
@@ -241,6 +244,16 @@ class WorldStartRefusesTest(unittest.TestCase):
                 self.assertRaises(LayoutError):
             world.start(self.layout(*TRACED), log=lambda _: None)
         self.assertEqual(order, ["preflight", "refusal"])
+
+    def test_a_refused_traced_realm_never_reads_fg_game(self):
+        """The merge of #728 with #733: the trace refusal comes before the fg_game hold, so a traced realm is refused
+        even while fg_game reads busy, and the reader is never called."""
+        reader = MagicMock(return_value="fg_game: busy at the 14400 s cap")
+        with self.assertRaises(LayoutError) as caught:
+            world.start(self.layout(*TRACED), log=lambda _: None, fg_watch=reader)
+        self.assertIn("Logger.playerbots", str(caught.exception))
+        reader.assert_not_called()
+        self.spawn.assert_not_called()
 
     def test_the_opt_in_and_an_untraced_realm_boot(self):
         with self.assertRaises(Booted):

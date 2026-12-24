@@ -104,7 +104,7 @@ class EveryGateTest(unittest.TestCase):
                            COUNTS)
         self.assertEqual([g.name for g in got], list(tott.ORDER))
         with self.assertRaises(KeyError):
-            shared.judge("stonecore", [], [], {}, None, IDS, COUNTS)
+            shared.judge("made-up keep", [], [], {}, None, IDS, COUNTS)
 
 
 class ClearsTest(unittest.TestCase):
