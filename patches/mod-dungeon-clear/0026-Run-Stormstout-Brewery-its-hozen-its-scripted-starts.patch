@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 18:24:41 -0500
+Date: Thu, 24 Dec 2026 18:46:20 -0500
 Subject: [PATCH] Run Stormstout Brewery: its hozen, its scripted starts and
  its bosses
 
@@ -17,7 +17,7 @@ on the instance's word (SkipIfInstanceData), as a UseGO step could.
  .../DungeonClear/Action/DcEngageActions.cpp   |   4 +-
  .../Data/DcNeverTargetRegistry.cpp            |  29 ++
  .../Data/DungeonEventRegistry.cpp             |   8 +
- .../DungeonClear/Data/DungeonEventRegistry.h  |  52 ++-
+ .../DungeonClear/Data/DungeonEventRegistry.h  |  51 ++-
  .../Data/Events/DungeonEventTables.h          | 151 ++++++-
  .../Data/Events/StormstoutBreweryEvents.cpp   | 157 +++++++
  .../Data/FightInPlaceRegistry.cpp             |   7 +
@@ -35,7 +35,7 @@ on the instance's word (SkipIfInstanceData), as a UseGO step could.
  t/TestStormstoutBrewery.cpp                   | 121 ++++++
  t/TestStormstoutBreweryEvents.cpp             | 394 ++++++++++++++++++
  t/TestTempleOfTheJadeSerpent.cpp              |   2 +-
- 22 files changed, 1177 insertions(+), 22 deletions(-)
+ 22 files changed, 1177 insertions(+), 21 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/StormstoutBreweryEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/StormstoutBreweryDriver.cpp
  create mode 100644 t/TestStormstoutBrewery.cpp
@@ -143,38 +143,22 @@ index 4f8f143..9902d7e 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
-index 2d43f76..a45a9f8 100644
+index 2d43f76..f2b32f9 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
-@@ -6,6 +6,7 @@
- #ifndef _PLAYERBOT_DUNGEONEVENTREGISTRY_H
- #define _PLAYERBOT_DUNGEONEVENTREGISTRY_H
- 
-+#include <algorithm>
- #include <functional>
- #include <string>
- #include <vector>
-@@ -400,13 +401,18 @@ struct EventStep
-     // over the landing (the Blackfathom stones have 2.9-4.2yd of headroom).
-     float  jumpSpeedZ{0.0f};
- 
--    // --- UseGameObject only -----------------------------------------------
-+    // --- UseGameObject and ClearRadius --------------------------------------
-     // SKIP the click (report Done without Use()) when the map's InstanceScript
-     // GetData(skipIfDataId) == skipIfDataValue. For a GO whose script has no
-     // once-only guard of its own and whose re-click is destructive: Blackfathom
+@@ -407,6 +407,11 @@ struct EventStep
      // Deeps' Fires of Aku'mai summon a SECOND wave on a second click, and the
      // fire's GO state (a button that auto-resets) cannot be trusted as the
      // "already lit" latch — the script's TYPE_FIREn == DONE can. -1 => unused.
 +    //
-+    // On a ClearRadius it ends the clear at once, wherever the tank stands: at the
++    // A ClearRadius reads it too, and ends at once, wherever the tank stands: at the
 +    // fortieth hozen Stormstout Brewery's others walk off, and a clear that then
 +    // had to certify the courtyard empty would walk the tank to its centre, onto
 +    // the spot Ook-Ook jumps to.
      int32  skipIfDataId{-1};
      uint32 skipIfDataValue{0};
  
-@@ -479,6 +485,19 @@ struct EventStep
+@@ -479,6 +484,19 @@ struct EventStep
      // normal combat engine's job, not the clear's.
      std::vector<uint32> entryFilter;
  
@@ -194,7 +178,7 @@ index 2d43f76..a45a9f8 100644
      // WaitForSpawn / garrison MoveTo (MoveToHoldUntilSpawn) only: ALTERNATIVE
      // gate entries, OR'd with creatureEntry. wantAlive: the gate clears once ANY
      // of them is alive. !wantAlive: once NONE of them is. Empty (the default)
-@@ -514,6 +533,30 @@ inline BossStateGateVerdict DecideBossStateGate(uint32 state, uint32 clearMask,
+@@ -514,6 +532,32 @@ inline BossStateGateVerdict DecideBossStateGate(uint32 state, uint32 clearMask,
      return BossStateGateVerdict::Hold;
  }
  
@@ -215,8 +199,10 @@ index 2d43f76..a45a9f8 100644
 +                       bool alsoNeutral)
 +{
 +    bool const filtered = entryFilter && !entryFilter->empty();
-+    bool const listed = filtered &&
-+        std::find(entryFilter->begin(), entryFilter->end(), entry) != entryFilter->end();
++    bool listed = false;
++    if (filtered)
++        for (uint32 const wanted : *entryFilter)
++            listed = listed || wanted == entry;
 +    if (filtered && !listed)
 +        return false;
 +    return hostile || (alsoNeutral && listed && !friendly);
@@ -225,7 +211,7 @@ index 2d43f76..a45a9f8 100644
  // Every creature entry an EventStep's spawn gate accepts: creatureEntry followed
  // by orEntries, zeros dropped. Pure, so the any-of contract is unit-testable.
  inline std::vector<uint32> EventStepGateEntries(EventStep const& step)
-@@ -926,7 +969,8 @@ public:
+@@ -926,7 +970,8 @@ public:
      EventBuilder& WhileHolding(uint32 hookId);
      EventBuilder& UseGO(uint32 goEntry, float searchRadius = 0.0f,
                          float x = 0.0f, float y = 0.0f, float z = 0.0f);
@@ -235,7 +221,7 @@ index 2d43f76..a45a9f8 100644
      // reads GetData(dataId) == value (see EventStep::skipIfDataId). Chain it
      // right after the step:
      //   .UseGO(GO_FIRE_1, 20).SkipIfInstanceData(TYPE_FIRE1, DONE)
-@@ -982,6 +1026,10 @@ public:
+@@ -982,6 +1027,10 @@ public:
      // EventStep::entryFilter). Chain it right after the step it narrows:
      //   .ClearRadius(x, y, z, r).OnlyEntries({ENTRY_A, ENTRY_B})
      EventBuilder& OnlyEntries(std::vector<uint32> entries);
