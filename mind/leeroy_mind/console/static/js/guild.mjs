@@ -1,4 +1,4 @@
-import { $, api, arr, cell, clear, el, emptyRow, num, obj, plural, refused, setText, str } from "./core.mjs";
+import { $, api, arr, cell, clear, el, emptyRow, num, obj, oneRead, plural, refused, setText, str } from "./core.mjs";
 import { nameCell } from "./faces.mjs";
 import { photoButton } from "./gallery.mjs";
 import { S, roomOf } from "./state.mjs";
@@ -9,7 +9,7 @@ import { CLASSES, dkp, mode, when, who } from "./words.mjs";
 // -- the guild tab: mind.db only ------------------------------------------------------------------
 
 var GUILD_MS = 30000;
-var guildTimer = null, guildBusy = false;
+var guildTimer = null;
 
 function renderGuild(g) {
   var view = g, stats = obj(g.stats), roster = arr(g.roster);
@@ -126,18 +126,19 @@ function renderDkpStats(g, view) {
   if (!raids.length) { emptyRow(body, 7, "No raid has ended yet."); }
 }
 function pollGuild() {
-  if (guildBusy || S.tab !== "guild") { return; }
-  guildBusy = true;
-  api("/api/guild", { poll: true }).then(function (r) {
+  if (S.tab !== "guild") { return; }
+  readGuild();
+}
+var readGuild = oneRead(null, function () {
+  return api("/api/guild", { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
     return r.json().then(function (j) { return { status: r.status, j: j }; });
   }).then(function (x) {
     if (!x) { return; }
     if (x.status === 200) { renderGuild(x.j); pollDecisions(); }
     else { $("guild-banner").textContent = str(x.j.error) || "mind.db could not be read."; $("guild-banner").hidden = false; }
-  }, function () { /* the strip says it */ })
-    .then(function () { guildBusy = false; });
-}
+  }, function () { /* the strip says it */ });
+});
 
 registerTab("guild", {
   show: function () { pollGuild(); guildTimer = setInterval(pollGuild, GUILD_MS); },

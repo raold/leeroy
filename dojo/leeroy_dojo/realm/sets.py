@@ -147,8 +147,9 @@ class Sets:
             raise ValueError(f"{self.key}: seeds {', '.join(map(str, twice))} named twice in one table")
 
 
+# Round 3's parties (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from those deaths.
 BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
-           specs=(SetSpec("A", 82, 245, 1, 10), SetSpec("B", 80, 232, 11, 5), SetSpec("S5", 81, 245, 16, 1)),
+           specs=(SetSpec("A", 82, 245, 17, 10), SetSpec("B", 80, 232, 27, 5), SetSpec("S5", 81, 245, 16, 1)),
            tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
            stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge, cleared=brc.cleared,
            clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"))

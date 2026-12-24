@@ -79,7 +79,7 @@ SWITCHES = (
     ('photos','requests','Selfie requests','photos.send; selfies.enabled; selfies.snaps; server.enabled',True),
     ('photos','request_priority','Priority selfie requests while playing','photos.requests; chat waits during rendering',True),
     ('photos','scene_from_words','Selfie scenes from his words','photos.requests',True),
-    ('photos','unsolicited','Unsolicited selfies from romantic members','photos.requests; renders only while the GPU is idle',True),
+    ('photos','unsolicited','Unsolicited selfies from members in lust or close to him','photos.requests; renders only while the GPU is idle',True),
     ('selfies','snaps','Situational photos','selfies.enabled; identity adapter fetched',True),
     ('selfies','booth','Photo booth','selfies.enabled',True), ('looks','diversity','Looks diversity','',True),
     ('selfies','variety','Photo style variety','selfies.enabled',True),
