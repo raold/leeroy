@@ -554,6 +554,10 @@ int main()
             bot->mapId = BRC_MAP_ID;
             pull.Stand(*bot, RESTING, 0);
         }
+        // Their stacks last 15 s longer than the last beam.
+        pull.Stand(pull.ranged, POST_EAST, 40);
+        pull.Stand(pull.second, RESTING, 82);
+        pull.Stand(pull.healer, RESTING, 60);
         pull.east.alive = false;
         pull.west.alive = false;
         check(live && allQuiet(), "no zealot kneels: no post, no hold, no cut");
@@ -573,11 +577,39 @@ int main()
               "a new pull starts from no holders");
         BrcRules::BeamFights fights;
         BrcRules::BeamLine const line = { 0, { 585.03f, 904.9f }, { 585.03f, 982.9f }, 0 };
-        fights.For(1, 100).Update({ line }, { { 1, false, false, 0, { 575.0f, 1000.0f } } });
+        std::vector<BrcRules::BeamMember> const one = { { 1, false, false, 0, { 575.0f, 1000.0f } } };
+        fights.For(1, 100).Update({ line }, one, 100);
         check(fights.For(1, 200).Of(1).duty == BrcRules::BeamDuty::Relief &&
                   fights.For(2, 200).Of(1).duty == BrcRules::BeamDuty::None && fights.Current(1, 300) &&
                   !fights.Current(3, 300) && !fights.Current(1, 6000),
               "each instance has its own fight, and one nobody reads is over");
+        // Two maps' threads read the clock on their own, so one can come a moment after the other with an earlier time.
+        BrcRules::BeamFights late;
+        late.For(1, 5000).Update({ line }, one, 5000);
+        bool const reads = late.Current(1, 4999) != nullptr;
+        late.For(2, 4999);
+        check(reads && late.For(1, 5001).Of(1).duty == BrcRules::BeamDuty::Relief,
+              "a clock read a moment earlier ends nobody's fight");
+    }
+
+    // The way to the post is cut off: after 10 s the relief casts again where it stands, and its cast isn't cut anew.
+    {
+        Pull pull(12);
+        pull.Held(60, 20);
+        pull.Feeds(pull.ranged);
+        pull.map.walled = true;
+        Position to;
+        bool held = true;
+        for (int i = 0; i < 4; ++i)
+        {
+            nowMs += 2400;
+            held = held && !BrcBeamMove(&pull.third, to) && BrcHoldsBeamCasts(&pull.third);
+        }
+        nowMs += 400;
+        bool const walks = BrcBeamMove(&pull.third, to);
+        pull.Feeds(pull.ranged);
+        check(held && !walks && !BrcHoldsBeamCasts(&pull.third) && pull.Cuts(pull.third) == 1,
+              "a relief that can't get there casts again after 10 s");
     }
 
     if (failures)

@@ -1,6 +1,6 @@
-From d907b9d8d18deaeca7064e4a492e5d09fbc4ad06 Mon Sep 17 00:00:00 2001
+From 506d9402e7fe079be05b0dc245077a478834b823 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 15:17:29 -0500
+Date: Thu, 24 Dec 2026 15:53:18 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Hand Corla's beam posts over before they
  turn
 
@@ -28,23 +28,23 @@ for the wait.
 PostZealot, WaitOutEvolution and BeamPost, the rules for one bot a post,
 are gone from BRCRules.h: nothing reads them now.
 ---
- src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 326 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 327 ++++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCMultipliers.cpp |   5 +
  src/Ai/Dungeon/BRC/BRCMultipliers.h   |   8 +
  src/Ai/Dungeon/BRC/BRCRules.h         |  45 ----
  src/Ai/Dungeon/BRC/BRCScripts.cpp     |  15 ++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp    |   1 +
- src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 137 ++++++-----
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 138 ++++++-----
  src/Ai/Dungeon/BRC/BRCTriggers.h      |  11 +-
- 8 files changed, 442 insertions(+), 106 deletions(-)
+ 8 files changed, 444 insertions(+), 106 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCBeamTurns.h
 
 diff --git a/src/Ai/Dungeon/BRC/BRCBeamTurns.h b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
 new file mode 100644
-index 00000000..3970720b
+index 00000000..196c2e4b
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,327 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -111,11 +111,12 @@ index 00000000..3970720b
 +    Relief
 +};
 +
-+// What a bot does about the posts now: its duty, whether it takes turns at all, and where a holder or a relief stands.
++// What a bot does about the posts now: its duty, at how many stacks it leaves a beam while it has none, and where a
++// holder or a relief stands.
 +struct BeamOrder
 +{
 +    BeamDuty duty = BeamDuty::None;
-+    bool rotates = false;
++    int leavesAt = BEAM_LEAVE_STACKS;
 +    std::size_t spot = 0;
 +    Point stand{ 0.0f, 0.0f };
 +};
@@ -149,7 +150,7 @@ index 00000000..3970720b
 +// or the healer while three damage dealers live) at 70 stacks.
 +inline bool LeavesBeam(BeamOrder const& order, int stacks)
 +{
-+    return order.duty == BeamDuty::None && (order.rotates || LeaveBeam(stacks));
++    return order.duty == BeamDuty::None && stacks >= order.leavesAt;
 +}
 +
 +// One fight's posts: who holds each and who relieves it.
@@ -157,7 +158,7 @@ index 00000000..3970720b
 +{
 +public:
 +    // The fight as it stands now. Reading one moment twice changes nothing.
-+    void Update(std::vector<BeamLine> beams, std::vector<BeamMember> const& members)
++    void Update(std::vector<BeamLine> beams, std::vector<BeamMember> const& members, std::uint32_t /*nowMs*/)
 +    {
 +        std::sort(beams.begin(), beams.end(), [](BeamLine const& a, BeamLine const& b) { return a.spot < b.spot; });
 +        Rotate(members);
@@ -306,18 +307,18 @@ index 00000000..3970720b
 +    {
 +        orders.clear();
 +        for (BeamMember const& member : rotation)
-+            orders[member.guid].rotates = true;
++            orders[member.guid].leavesAt = 0;
 +        for (BeamLine const& beam : beams)
 +        {
 +            Post const& post = posts[beam.spot];
 +            if (post.relief)
-+                orders[post.relief] = { BeamDuty::Relief, true, beam.spot, BeamSpot(beam, BEAM_RELIEF_DISTANCE) };
++                orders[post.relief] = { BeamDuty::Relief, 0, beam.spot, BeamSpot(beam, BEAM_RELIEF_DISTANCE) };
 +            if (!post.holder)
 +                continue;
 +            bool const shared = std::any_of(rotation.begin(), rotation.end(), [&](BeamMember const& member)
 +                                            { return member.guid != post.holder && member.guid != post.relief &&
 +                                                     InBeam(beam, member.at); });
-+            orders[post.holder] = { BeamDuty::Holder, true, beam.spot,
++            orders[post.holder] = { BeamDuty::Holder, 0, beam.spot,
 +                                    BeamSpot(beam, shared ? BEAM_RELIEF_DISTANCE : BEAM_POST_DISTANCE) };
 +        }
 +    }
@@ -372,10 +373,10 @@ index 00000000..3970720b
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
-index 2aea0fe7..f8e633c8 100644
+index 8ce7e0f3..c64ad8b2 100644
 --- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
-@@ -41,3 +41,8 @@ float BrcPositionMultiplier::GetValue(Action* action)
+@@ -45,3 +45,8 @@ float BrcPositionMultiplier::GetValue(Action* action)
          return 0.0f;
      return 1.0f;
  }
@@ -402,7 +403,7 @@ index b1edaa09..5dadac1c 100644
 +
  #endif
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 1241c82c..fbec4e3f 100644
+index 4dd66fb0..8ee0061a 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -43,12 +43,6 @@ struct Point
@@ -513,7 +514,7 @@ index ae9326db..5d6fa379 100644
  
  // Never a target: Obsidius' shadows (they absorb everything and turn on whoever hits them), Runty, and Beauty's other
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 79afdce2..7a379aef 100644
+index 79afdce2..175204cd 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -12,6 +12,7 @@
@@ -540,7 +541,7 @@ index 79afdce2..7a379aef 100644
  float const POST_REACHED = 1.0f;
  float const POST_NEAR = 6.0f;           // farther than this, the bot has left its post
  float const KARSH_HEATS = 5.0f;
-@@ -127,52 +128,43 @@ std::vector<Beam> Beams(Creature* corla)
+@@ -127,52 +128,44 @@ std::vector<Beam> Beams(Creature* corla)
      return beams;
  }
  
@@ -609,13 +610,14 @@ index 79afdce2..7a379aef 100644
 +    std::vector<BrcRules::BeamLine> lines;
 +    for (Beam const& beam : beams)
 +        lines.push_back(LineOf(beam));
-+    BrcRules::BeamTurns& turns = BrcRules::CorlaFights().For(bot->GetInstanceId(), getMSTime());
-+    turns.Update(lines, PostMembers(bot, corla));
++    uint32 const now = getMSTime();
++    BrcRules::BeamTurns& turns = BrcRules::CorlaFights().For(bot->GetInstanceId(), now);
++    turns.Update(lines, PostMembers(bot, corla), now);
 +    return turns;
  }
  
  // Out of the beam the bot stands in: the first free spot beside it, Stuck when none is, Stay when in no beam.
-@@ -180,8 +172,7 @@ BrcRules::MovePlan BeamEscape(Player* bot, std::vector<Beam> const& beams, Posit
+@@ -180,8 +173,7 @@ BrcRules::MovePlan BeamEscape(Player* bot, std::vector<Beam> const& beams, Posit
  {
      for (Beam const& beam : beams)
      {
@@ -625,7 +627,7 @@ index 79afdce2..7a379aef 100644
              continue;
          std::vector<BrcRules::Point> const spots = BrcRules::BeamEscapes(
              PointOf(beam.source), PointOf(beam.zealot->GetPosition()), PointOf(bot->GetPosition()));
-@@ -190,6 +181,15 @@ BrcRules::MovePlan BeamEscape(Player* bot, std::vector<Beam> const& beams, Posit
+@@ -190,6 +182,15 @@ BrcRules::MovePlan BeamEscape(Player* bot, std::vector<Beam> const& beams, Posit
      return BrcRules::MovePlan::Stay;
  }
  
@@ -641,7 +643,7 @@ index 79afdce2..7a379aef 100644
  // Karsh, when the bot is the tank he fights.
  Creature* KarshTankedBy(Player* bot)
  {
-@@ -340,32 +340,23 @@ bool BrcBeamMove(Player* bot, Position& to)
+@@ -340,32 +341,23 @@ bool BrcBeamMove(Player* bot, Position& to)
      Creature* corla = BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT);
      if (!corla)
          return false;
@@ -684,7 +686,7 @@ index 79afdce2..7a379aef 100644
  }
  
  bool BrcWaitsOutEvolution(Player* bot)
-@@ -377,12 +368,42 @@ bool BrcWaitsOutEvolution(Player* bot)
+@@ -377,12 +369,42 @@ bool BrcWaitsOutEvolution(Player* bot)
      if (BrcRules::EnterBeam(stacks))
          return false;
      std::vector<Beam> const beams = Beams(corla);
@@ -757,6 +759,3 @@ index 77ab35a2..750924eb 100644
  // Karsh: where his tank must take him, if anywhere: into the lava or out to 15 yd, the first free spot of each.
  bool BrcKarshTankMove(Player* bot, Position& to);
  // Karsh: the bot is the tank he fights, and has somewhere free to take him or is already where it should be.
--- 
-2.56.0.windows.2
-
