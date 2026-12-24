@@ -1,6 +1,6 @@
-From b282b899a77d7973f2c58e00f26885c52d665d1e Mon Sep 17 00:00:00 2001
+From bf65a5ce7b74930d6f30ee3f156a34636047049b Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 12:48:28 -0500
+Date: Thu, 24 Dec 2026 13:29:30 -0500
 Subject: [PATCH] Clear Rom'ogg's room before his pull
 
 Blackrock Caverns' first boss patrols among his trash and calls for help
@@ -12,9 +12,9 @@ joined, a pull-out radius that keeps the packs beside him clearable, and
 a skirt past the core's flee assistance.
 ---
  mod-dungeon-clear.cmake                       |  1 +
- .../DungeonClear/Data/RoomAggroRegistry.cpp   | 24 +++++++++
- t/TestBlackrockCavernsRoom.cpp                | 51 +++++++++++++++++++
- 3 files changed, 76 insertions(+)
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   | 24 ++++++++
+ t/TestBlackrockCavernsRoom.cpp                | 55 +++++++++++++++++++
+ 3 files changed, 80 insertions(+)
  create mode 100644 t/TestBlackrockCavernsRoom.cpp
 
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
@@ -66,10 +66,10 @@ index 0a70fe4..b5dbfb1 100644
  
 diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
 new file mode 100644
-index 0000000..54cd2a5
+index 0000000..df3a950
 --- /dev/null
 +++ b/t/TestBlackrockCavernsRoom.cpp
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,55 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -84,25 +84,29 @@ index 0000000..54cd2a5
 +    std::vector<uint32> const RomoggRoomTrash{ 39978, 39980, 39982, 39985 };
 +}
 +
-+// Recorded geometry, BRC round 2 sets (20261224_085851): the trash that joined his pulls stood 11.3-54.1yd from
-+// him. The room-trash value passes pullOutRadius as the exclusion when a row carries one.
++// Recorded geometry: the nearest pack spawns 11.3yd from his spawn point, and the farthest trash that joined a pull in
++// the BRC round 2 sets (20261224_085851) stood 54.1yd from him. The radius is larger because it also sizes the tank's
++// room-clear window, which has to hold his whole patrol loop. The room-trash value passes pullOutRadius as the exclusion
++// when a row carries one.
 +TEST(RoomAggroRegistryTest, RomoggClearsHisRoomBeforeThePull)
 +{
 +    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39665);
 +    ASSERT_NE(room, nullptr);
-+    EXPECT_FLOAT_EQ(room->radius, 55.0f);
++    EXPECT_FLOAT_EQ(room->radius, 81.0f);
 +    EXPECT_FLOAT_EQ(room->pullOutRadius, 8.0f);
 +    EXPECT_FLOAT_EQ(room->skirtRadius, 40.0f);
 +    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(645, 39665), 40.0f);
 +    EXPECT_FALSE(room->hasYBand);
 +    EXPECT_FALSE(room->hasCampBox);
++    EXPECT_FALSE(room->detourReachable);
++    EXPECT_FLOAT_EQ(room->bossSideLastRadius, 0.0f);
 +    EXPECT_EQ(room->memberEntries.size(), RomoggRoomTrash.size());
 +    for (uint32 entry : RomoggRoomTrash)
 +    {
 +        EXPECT_TRUE(RoomAggroRegistry::IsMemberEntry(*room, entry));
 +        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, entry, 11.3f, room->pullOutRadius));
 +        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, entry, 54.1f, room->pullOutRadius));
-+        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 56.0f, room->pullOutRadius));
++        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 82.0f, room->pullOutRadius));
 +        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 7.9f, room->pullOutRadius));
 +        // The computed ~28yd exclusion would have left the near packs for his pull.
 +        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 11.3f, 28.0f));
