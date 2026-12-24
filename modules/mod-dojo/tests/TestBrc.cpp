@@ -8,9 +8,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -19,9 +21,9 @@ using namespace Dojo::Brc;
 
 namespace
 {
-std::vector<nlohmann::json> LoadCases()
+std::vector<nlohmann::json> LoadCases(std::string const& file = "brc_lines.jsonl")
 {
-    std::ifstream in(std::string(DOJO_TEST_FIXTURES) + "/brc_lines.jsonl", std::ios::binary);
+    std::ifstream in(std::string(DOJO_TEST_FIXTURES) + "/" + file, std::ios::binary);
     std::vector<nlohmann::json> cases;
     std::string line;
     while (std::getline(in, line))
@@ -1881,23 +1883,69 @@ DOJO_TEST(BrcEndLineTellsAWipeFromAResetAndALostPull)
              std::string("dojo_brc_end instance=77 pull=2 boss=corla result=lost ms=2000 boss_pct=77.00 alive=0 raz=0"));
 }
 
-DOJO_TEST(BrcStateLineFormat)
+namespace
 {
-    PullNow now = Now(83.254, true);
-    now.trash = { 39980, 39978, 39978 };
-    now.members = { MemberNow{ 1001, Role::Tank, true, 95.0, std::nullopt, 3.456, 191.2, true, On::Chain },
-                    MemberNow{ 1002, Role::Healer, false, 0.0, 12.5, 20.0, 191.3, false, On::None },
-                    MemberNow{ 1003, Role::Dps, true, 50.0, 7.0, 18.0, 190.0, false, On::Trash } };
-    CHECK_EQ(FormatState({ 77, 2, Boss::Romogg, 33000, At::Cast, now }),
-             std::string("dojo_brc_state instance=77 pull=2 boss=romogg ms=33000 at=cast boss_pct=83.25 "
-                         "trash=39978:2,39980:1 m=1001/t/95.00/na/3.46/191.20/1/chain;"
-                         "1002/h/0.00/12.50/20.00/191.30/0/none;1003/d/50.00/7.00/18.00/190.00/0/trash"));
-    PullNow gone{};
-    CHECK_EQ(FormatState({ 77, 1, Boss::Karsh, 0, At::End, gone }),
-             std::string("dojo_brc_state instance=77 pull=1 boss=karsh ms=0 at=end boss_pct=na trash=none m=none"));
-    for (auto const& [at, name] : { std::pair{ At::Engage, "engage" }, std::pair{ At::Tick, "tick" },
-                                    std::pair{ At::Blow, "blow" } })
-        CHECK_EQ(Fields(FormatState({ 77, 1, Boss::Karsh, 0, at, gone })).at("at"), std::string(name));
+std::optional<double> Opt(nlohmann::json const& value)
+{
+    return value.is_null() ? std::nullopt : std::optional<double>(value.get<double>());
+}
+
+// The place of a word in its enum's order.
+template <typename E>
+E Named(std::string const& word, std::vector<std::string> const& names)
+{
+    auto const at = std::find(names.begin(), names.end(), word);
+    CHECK(at != names.end());
+    return static_cast<E>(at - names.begin());
+}
+
+std::string FormatDiag(nlohmann::json const& c)
+{
+    nlohmann::json const& f = c.at("fields");
+    std::string const kind = c.at("kind");
+    uint32_t const at = f.at("instance").get<uint32_t>();
+    if (kind == "stage")
+    {
+        Run run(at);
+        std::string const token = f.at("start");
+        std::vector<std::string> const lines = run.Arrived({ { token, { 1.0f, 2.0f, 3.0f } } }, { 1.0f, 2.0f, 3.0f });
+        return lines.empty() ? std::string() : lines[0];
+    }
+    if (kind == "follow")
+        return FormatFollow(at, { f.at("ms").get<uint64_t>(), f.at("yd").get<double>(), f.at("moved").get<double>(),
+                                  f.at("past").get<bool>(), f.at("alive").get<bool>() },
+                            Named<FollowResult>(f.at("result"), { "walking", "pass", "teleported", "late", "died" }));
+    uint32_t const pull = f.at("pull").get<uint32_t>();
+    Boss const boss = BossOf(f.at("boss"));
+    uint64_t const ms = f.at("ms").get<uint64_t>();
+    if (kind == "end")
+        return FormatEnd({ at, pull, boss, Named<PullResult>(f.at("result"), { "kill", "wipe", "reset", "lost", "unknown" }),
+                           ms, Opt(f.at("boss_pct")),
+                           f.at("alive").is_null() ? std::nullopt : std::optional<uint32_t>(f.at("alive").get<uint32_t>()),
+                           f.at("raz").get<uint32_t>() });
+    if (kind == "trash")
+        return FormatTrash({ at, pull, boss, ms, f.at("event") == "died", f.at("entry").get<uint32_t>(),
+                             f.at("spawn").get<uint64_t>(),
+                             Named<JoinReason>(f.at("reason"), { "fighting", "call_for_help", "hit", "unknown" }) });
+    PullNow now{};
+    now.bossPct = Opt(f.at("boss_pct"));
+    now.trash = f.at("trash").get<std::vector<uint32_t>>();
+    for (nlohmann::json const& m : f.at("members"))
+        now.members.push_back(MemberNow{ m.at("guid").get<uint64_t>(), Named<Role>(m.at("role"), { "t", "h", "d" }),
+                                         m.at("alive").get<bool>(), m.at("hp").get<double>(), Opt(m.at("mana")),
+                                         m.at("yd").get<double>(), m.at("z").get<double>(), m.at("rooted").get<bool>(),
+                                         Named<On>(m.at("on"), { "none", "boss", "chain", "trash" }) });
+    return FormatState({ at, pull, boss, ms, Named<At>(f.at("at"), { "engage", "tick", "cast", "blow", "end" }), now });
+}
+}  // namespace
+
+// The diagnosis lines' contract with their reader (`realm diag`): the fixture both sides' tests read.
+DOJO_TEST(BrcDiagnosisLinesMatchTheSharedFixture)
+{
+    std::vector<nlohmann::json> const cases = LoadCases("brc_diag_lines.jsonl");
+    CHECK_EQ(cases.size(), std::size_t(17));
+    for (nlohmann::json const& c : cases)
+        CHECK_EQ(FormatDiag(c), c.at("line").get<std::string>());
 }
 
 DOJO_TEST(BrcRunWritesTheStateAtTheEngageEveryFiveSecondsAndEachSecondOfACast)
@@ -2244,14 +2292,4 @@ DOJO_TEST(BrcFollowWatchFailsATeleportADeathAndALateFollower)
         watch.See({ 59000, 45.0, 0.0, false, true });
         CHECK(watch.See({ 60001, 5.0, 7.0, true, true }) == FollowResult::Late);
     }
-}
-
-DOJO_TEST(BrcFollowLineFormat)
-{
-    CHECK_EQ(FormatFollow(77, { 4000, 12.345, 6.5, true, true }, FollowResult::Walking),
-             std::string("dojo_brc_follow instance=77 ms=4000 yd=12.35 moved=6.50 past=1 alive=1 result=walking"));
-    for (auto const& [result, name] :
-         { std::pair{ FollowResult::Pass, "pass" }, std::pair{ FollowResult::Teleported, "teleported" },
-           std::pair{ FollowResult::Late, "late" }, std::pair{ FollowResult::Died, "died" } })
-        CHECK_EQ(Fields(FormatFollow(1, { 0, 1.0, 0.0, false, true }, result)).at("result"), std::string(name));
 }
