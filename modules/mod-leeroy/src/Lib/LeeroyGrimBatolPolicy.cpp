@@ -185,9 +185,30 @@ std::optional<Point> LastGrounded::Spot() const
     return _spot;
 }
 
-Point HangTarget(CatchTables const&, std::optional<Point>, float, float, float)
+Point HangTarget(CatchTables const& tables, std::optional<Point> lastGrounded, float x, float y, float z)
 {
-    return Point{};
+    if (lastGrounded)
+        return *lastGrounded;
+
+    if (std::optional<std::uint32_t> region = CatchRegionOfPoint(tables, x, y, z))
+        return Landing(*region);
+
+    Point nearest = Landing(Regions.front());
+    float nearestSq = -1.0f;
+    for (std::uint32_t region : Regions)
+    {
+        Point const landing = Landing(region);
+        float const dx = landing.x - x;
+        float const dy = landing.y - y;
+        float const distSq = dx * dx + dy * dy;
+        if (nearestSq < 0.0f || distSq < nearestSq)
+        {
+            nearest = landing;
+            nearestSq = distSq;
+        }
+    }
+
+    return nearest;
 }
 
 Point HangTarget(std::optional<Point> lastGrounded, float x, float y, float z)
@@ -274,9 +295,19 @@ bool SummonCorruptor(EncounterState erudax)
     return erudax == EncounterState::InProgress;
 }
 
-std::string_view CastsEdgeName(CastsEdge)
+std::string_view CastsEdgeName(CastsEdge edge)
 {
-    return {};
+    switch (edge)
+    {
+        case CastsEdge::Land:
+            return "land";
+        case CastsEdge::Flee:
+            return "flee";
+        case CastsEdge::Lost:
+            return "lost";
+    }
+
+    return "unknown";
 }
 
 bool DrahgaSelectable(Phase phase)
@@ -325,6 +356,7 @@ Step LandingSteps()
     step.valiona.events = true;
     step.drahga.events = true;
     step.follow = true;
+    step.castsEdge = CastsEdge::Land;
     return step;
 }
 
@@ -358,6 +390,7 @@ Step FleeEdge()
     step.drahga.events = true;
     step.twilightProtection = false;
     step.follow = false;
+    step.castsEdge = CastsEdge::Flee;
     return step;
 }
 
@@ -371,6 +404,7 @@ Step LostEdge()
     step.drahga.events = true;
     step.twilightProtection = false;
     step.follow = false;
+    step.castsEdge = CastsEdge::Lost;
     return step;
 }
 
@@ -391,8 +425,11 @@ void Apply(PairState& state, Step const& step)
     Set(state.posOne, step.posOne);
 }
 
-std::optional<CastsEdge> DrahgaCastsOn(PairState const&, Step const&)
+std::optional<CastsEdge> DrahgaCastsOn(PairState const& before, Step const& step)
 {
+    if (step.castsEdge && step.drahga.events.value_or(false) && !before.drahga.events)
+        return step.castsEdge;
+
     return std::nullopt;
 }
 
