@@ -185,6 +185,16 @@ std::optional<Point> LastGrounded::Spot() const
     return _spot;
 }
 
+Point HangTarget(CatchTables const&, std::optional<Point>, float, float, float)
+{
+    return Point{};
+}
+
+Point HangTarget(std::optional<Point> lastGrounded, float x, float y, float z)
+{
+    return HangTarget(MapTables(), lastGrounded, x, y, z);
+}
+
 bool EggStaysDown(EncounterState erudax)
 {
     return erudax == EncounterState::Done;
@@ -262,6 +272,11 @@ std::optional<BossStates> LoadBossStates(std::string_view saved)
 bool SummonCorruptor(EncounterState erudax)
 {
     return erudax == EncounterState::InProgress;
+}
+
+std::string_view CastsEdgeName(CastsEdge)
+{
+    return {};
 }
 
 bool DrahgaSelectable(Phase phase)
@@ -374,6 +389,11 @@ void Apply(PairState& state, Step const& step)
     Set(state.pulse, step.pulse);
     Set(state.landed, step.landed);
     Set(state.posOne, step.posOne);
+}
+
+std::optional<CastsEdge> DrahgaCastsOn(PairState const&, Step const&)
+{
+    return std::nullopt;
 }
 
 PhaseTwoOutcome PhaseTwoExit(PhaseTwoEvent event)

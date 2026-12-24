@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <vector>
@@ -55,6 +56,21 @@ PairState LandedPair()
     Apply(state, PosOneSteps());
     Apply(state, LandingSteps());
     return state;
+}
+
+// The edges that armed Drahga's casts over a run of steps from phase One, in order.
+std::vector<CastsEdge> Armed(std::initializer_list<Step> steps)
+{
+    PairState state;
+    std::vector<CastsEdge> armed;
+    for (Step const& step : steps)
+    {
+        if (std::optional<CastsEdge> edge = DrahgaCastsOn(state, step))
+            armed.push_back(*edge);
+        Apply(state, step);
+    }
+
+    return armed;
 }
 
 // A unit's auras as the core ticks them: a periodic aura ticks on its period while it is on the unit, NOT_SELECTABLE or
@@ -368,6 +384,32 @@ LEEROY_TEST(GrimBatolPolicy_HangNeverReturnsToAnIsland)
 }
 
 // An unreleased body is caught, by a region and by the hang rule (#746 has no release exit; r1 I1).
+LEEROY_TEST(GrimBatolPolicy_HangWithNoGroundedSpotGoesToALanding)
+{
+    // PM ruling 2026-12-24. A grounded spot always wins, wherever the hang is.
+    Point const deck{ 5.0f, 5.0f, 268.8f };
+    CHECK(HangTarget(Synthetic(), deck, 0.0f, 0.0f, 240.0f) == deck);
+    CHECK(HangTarget(Synthetic(), deck, 3000.0f, 3000.0f, 0.0f) == deck);
+
+    // None yet, inside a region: that region's landing, though the drake ledge's lies nearer the origin.
+    CHECK(HangTarget(Synthetic(), std::nullopt, 0.0f, 0.0f, 240.0f) == Landing(RegionTrench6023));
+    CHECK(HangTarget(Synthetic(), std::nullopt, 100.0f, 0.0f, 200.0f) == Landing(RegionDrakeLedge));
+    // On an island in reach: its region's landing.
+    CHECK(HangTarget(Synthetic(), std::nullopt, -60.0f, 0.0f, 280.0f) == Landing(RegionTrench6023));
+
+    // None yet, in no region: the landing nearest across the floor, whatever the height.
+    CHECK(HangTarget(Synthetic(), std::nullopt, -620.0f, -690.0f, 150.0f) == Landing(RegionTrench6025));
+    CHECK(HangTarget(Synthetic(), std::nullopt, -395.0f, -660.0f, 100.0f) == Landing(RegionEastDrop));
+    CHECK(HangTarget(Synthetic(), std::nullopt, -455.0f, -350.0f, 600.0f) == Landing(RegionDrakeLedge));
+    // On an island out of reach: no region, so the nearest landing.
+    CHECK(HangTarget(Synthetic(), std::nullopt, -60.0f, 80.0f, 280.0f) == Landing(RegionDrakeLedge));
+
+    // Never the zero point.
+    for (float x = -800.0f; x <= 200.0f; x += 100.0f)
+        for (float y = -900.0f; y <= 200.0f; y += 100.0f)
+            CHECK(!(HangTarget(Synthetic(), std::nullopt, x, y, 0.0f) == Point{}));
+}
+
 LEEROY_TEST(GrimBatolPolicy_UnreleasedBodyIsCaught)
 {
     CHECK(Catchable(false, false, false));
@@ -594,6 +636,39 @@ LEEROY_TEST(DrahgaPolicy_ForcedLandingLeavesHerAttackable)
 // X-C2 (b), keyed on state (r2 N-I1): an empty threat list with a living member in reach pulls first and stays if the
 // pull engaged anyone, with the core's real reason (OTHER) or NO_HOSTILES; nobody in reach, or a threat list (a
 // boundary), FAILs. Every reason gives the same answer for the same state.
+LEEROY_TEST(DrahgaPolicy_CastsScheduledExactlyOnce)
+{
+    // PM ruling 2026-12-24: whichever edge comes first arms him, and no later one again.
+    CHECK(Armed({ PhaseTwoEdge() }).empty());
+    CHECK(Armed({ PhaseTwoEdge(), PosOneSteps(), LandingSteps(), FleeEdge() })
+          == std::vector<CastsEdge>{ CastsEdge::Land });
+    CHECK(Armed({ PhaseTwoEdge(), ForcedLandingSteps(false), FleeEdge() })
+          == std::vector<CastsEdge>{ CastsEdge::Land });
+    CHECK(Armed({ PhaseTwoEdge(), PosOneSteps(), LandingSteps(), LostEdge() })
+          == std::vector<CastsEdge>{ CastsEdge::Land });
+
+    // Her flee or her loss before she lands, and a stray landing after it.
+    CHECK(Armed({ PhaseTwoEdge(), PosOneSteps(), FleeEdge() }) == std::vector<CastsEdge>{ CastsEdge::Flee });
+    CHECK(Armed({ PhaseTwoEdge(), PosOneSteps(), FleeEdge(), LandingSteps(), ForcedLandingSteps(true) })
+          == std::vector<CastsEdge>{ CastsEdge::Flee });
+    CHECK(Armed({ PhaseTwoEdge(), FleeEdge() }) == std::vector<CastsEdge>{ CastsEdge::Flee });
+    CHECK(Armed({ PhaseTwoEdge(), PosOneSteps(), LostEdge() }) == std::vector<CastsEdge>{ CastsEdge::Lost });
+    CHECK(Armed({ PhaseTwoEdge(), LostEdge(), LandingSteps() }) == std::vector<CastsEdge>{ CastsEdge::Lost });
+
+    // In phase One his casts are on: a step that would arm them arms nothing.
+    CHECK(Armed({ LandingSteps() }).empty());
+
+    // The steps that are edges carry their own, and the log reads it.
+    CHECK(LandingSteps().castsEdge == CastsEdge::Land);
+    CHECK(ForcedLandingSteps(false).castsEdge == CastsEdge::Land);
+    CHECK(FleeEdge().castsEdge == CastsEdge::Flee);
+    CHECK(LostEdge().castsEdge == CastsEdge::Lost);
+    CHECK(!PhaseTwoEdge().castsEdge && !PosOneSteps().castsEdge);
+    CHECK(CastsEdgeName(CastsEdge::Land) == "land");
+    CHECK(CastsEdgeName(CastsEdge::Flee) == "flee");
+    CHECK(CastsEdgeName(CastsEdge::Lost) == "lost");
+}
+
 LEEROY_TEST(DrahgaPolicy_ValionaEvadeDefersWhileAMemberLives)
 {
     ValionaEvadeRead read;

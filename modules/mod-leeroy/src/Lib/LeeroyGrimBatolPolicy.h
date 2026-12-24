@@ -190,6 +190,16 @@ private:
     std::optional<Point> _spot;
 };
 
+// The six regions, in Landing's order.
+inline constexpr std::array<std::uint32_t, 6> Regions{ RegionTrench6023, RegionTrench6024, RegionTrench6025,
+                                                       RegionTrench6026, RegionDrakeLedge, RegionEastDrop };
+
+// Where a hang sends a member (PM ruling 2026-12-24): its last grounded spot; with none yet (it arrived hanging, or
+// after a restart), the landing of the catch region the point is in, else the landing nearest it across the floor
+// (2D, as the reach rule). Never nowhere.
+Point HangTarget(CatchTables const& tables, std::optional<Point> lastGrounded, float x, float y, float z);
+Point HangTarget(std::optional<Point> lastGrounded, float x, float y, float z);
+
 // The eggs (decision 8): Erudax's FAIL sends them away for 30 s, his DONE for a week, and while they stay down any egg
 // created again goes the same way.
 inline constexpr std::chrono::seconds EggFailRespawn{30};
@@ -244,6 +254,17 @@ enum class Phase : std::uint8_t
 // Drahga is NOT_SELECTABLE exactly in phase Two, from Valiona's summon to her flee.
 bool DrahgaSelectable(Phase phase);
 
+// The edge that armed Drahga's casts in phase Two (PM ruling 2026-12-24): her landing, her flee or her loss. The script
+// schedules them once and logs `gb_drahga casts_on=<name>`.
+enum class CastsEdge : std::uint8_t
+{
+    Land,
+    Flee,
+    Lost
+};
+
+std::string_view CastsEdgeName(CastsEdge edge);
+
 // One unit's part of a step; an empty field leaves that flag as it is.
 struct UnitChange
 {
@@ -269,6 +290,7 @@ struct Step
     std::optional<bool> pulse;               // her 5 s zone pull (X-C2 (a))
     std::optional<bool> landed;              // her gravity on and hover off (true), or flying (false)
     std::optional<bool> posOne;              // her Pos1 steps have run
+    std::optional<CastsEdge> castsEdge;      // the edge this step is, when it turns Drahga's casts on
 };
 
 // His 30%: Valiona summoned as CPP does (NON_ATTACKABLE, passive, hovering) and Drahga NOT_SELECTABLE and passive, his
@@ -313,6 +335,10 @@ struct PairState
 };
 
 void Apply(PairState& state, Step const& step);
+
+// The edge whose step schedules Drahga's casts: only one that turns them on while they are off, so each phase Two
+// schedules them exactly once, whichever of her landing, her flee or her loss comes first.
+std::optional<CastsEdge> DrahgaCastsOn(PairState const& before, Step const& step);
 
 // What can happen in phase Two. Evade is an evade that reaches Drahga's: his own, or hers when her rule did not hold
 // her.
