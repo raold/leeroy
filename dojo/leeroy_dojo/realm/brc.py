@@ -68,7 +68,6 @@ only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
 from . import gates as g
@@ -340,12 +339,10 @@ def _quick_kill(stimuli: dict) -> Gate:
 
 def _xp_line(line: str) -> str:
     """An xp line with na for each later field that is missing or unreadable, so that neither hides another member's
-    fail."""
-    for name in XP_LATER:
-        line, found = re.subn(rf"(\s{name}=)(\S*)", lambda m: m[0] if COUNT.fullmatch(m[2]) else f"{m[1]}na", line)
-        if not found:
-            line += f" {name}=na"
-    return line
+    fail. The names are found as the parser finds them, or one would be written twice."""
+    names = {name for name, _ in FIELD.findall(line)}
+    line = FIELD.sub(lambda m: m[0] if m[1] not in XP_LATER or COUNT.fullmatch(m[2]) else f"{m[1]}=na", line)
+    return line + "".join(f" {name}=na" for name in XP_LATER if name not in names)
 
 
 def _xp(stimuli: dict) -> Gate:
@@ -354,7 +351,7 @@ def _xp(stimuli: dict) -> Gate:
     different members; a missing one's, and a field that cannot be read, is no data, unless a judged one already
     fails, and with nobody to judge the bar is no data. Lines from before the member's number name nobody to miss."""
     lines = stimuli.get("xp", ())
-    numbered = any(f" {name}=" in line for line in lines for name in ("member", "paying_kills"))
+    numbered = any(name in ("member", "paying_kills") for line in lines for name, _ in FIELD.findall(line))
     schema = STIM["xp"] | {"member": "count|na", "paying_kills": "count|na"}
     rows, why = g.stim({"xp": [_xp_line(line) for line in lines]}, "xp", "dojo_brc_stim", {"xp": schema}, XP_LEVEL,
                        BOSSES)
@@ -380,7 +377,7 @@ def _xp(stimuli: dict) -> Gate:
                      for s in rows if s["dead_kills"])
     return Gate("G10", "no data" if problems and five.verdict == "pass" else five.verdict, "; ".join(
         [five.detail, *([f"paid {' '.join(map(share, alive))}"] if alive else []), *problems,
-         *([f"left out, dead or away at a paid kill: {dead}"] if dead else [])]))
+         *([f"left out, dead or absent at a paid kill: {dead}"] if dead else [])]))
 
 
 def _puppy(stimuli: dict) -> Gate:
