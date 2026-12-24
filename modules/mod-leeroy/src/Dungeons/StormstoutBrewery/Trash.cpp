@@ -600,7 +600,7 @@ struct npc_habanero_brew : public ScriptedAI
 
     void JustDied(Unit* /*killer*/) override
     {
-        me->DespawnOrUnsummon(1s);
+        me->DespawnOrUnsummon(1s, Seconds(YEAR));
     }
 
     void UpdateAI(uint32 /*diff*/) override { }
@@ -1112,7 +1112,7 @@ class spell_spicy_explosion : public SpellScript
         if (Creature* brew = GetCaster()->ToCreature())
         {
             brew->RemoveAurasDueToSpell(SPELL_HABANERO_INFUSED);
-            brew->DespawnOrUnsummon(1s);
+            brew->DespawnOrUnsummon(1s, Seconds(YEAR));
         }
     }
 
