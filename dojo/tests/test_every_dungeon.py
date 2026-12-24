@@ -653,11 +653,11 @@ class LoopReaderTest(unittest.TestCase):
 
 
 # Judges that read nothing after a run's last kill, each with why. Any other judge's map has to be one on which
-# dungeon-clear holds a test run's end (kTestHoldMaps, its patch 0020 and later): the run ends on that kill, and what the
-# harness would read 5 s after it is lost.
+# dungeon-clear holds a test run's end (kTestHoldMaps, its patch 0020 and later): the run ends on that kill, and what
+# the harness would read 5 s after it is lost.
 NOTHING_AFTER = {
     "brc": "its fields on Obsidius are read up to his kill, and nothing of his is looked for afterwards",
-    "tjs": "its doors open on Mari's and Lorewalker's kills, before the Sha's, and a kill's loot is read in its own hook",
+    "tjs": "its doors open on Mari's and Lorewalker's kills, before the Sha's, and loot is read in the kill's own hook",
     "tott": "Ozumat's fields end with his kill, and the charm it times after a kill is Ghur'sha's",
 }
 CLEAR_PATCHES = Path(__file__).resolve().parents[2] / "patches" / "mod-dungeon-clear"
