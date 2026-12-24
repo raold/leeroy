@@ -152,7 +152,8 @@ def test_prepare_writes_picker_1(ready, ollama, capsys):
     assert {Path(i.path): i.sha256 for i in plan.inputs} == {
         p: sha(p) for p in (ready.dataset / "manifest.json", contexts, ready.base, judged)}
     assert sha(contexts) == sha(ready.contexts)
-    assert plan.checks[0].startswith("B1") and [c.removeprefix("P0 ") for c in plan.checks[1:]] == [
+    assert plan.checks[0].startswith("B1") and "1 s more at p50" in plan.checks[0] and "1.5 s more at p90" in plan.checks[0]
+    assert [c.removeprefix("P0 ") for c in plan.checks[1:]] == [
         *pickergate.BLOCKING, "flags_auc", "baseline_margin"]
     assert ollama.asked == ["/api/tags"]        # nothing was loaded, nothing was started
     assert ledger.read_active(ready.rig.data) is None and not (ready.rig.data / ledger.RUNS).exists()
@@ -374,9 +375,9 @@ def test_prepare_prints_no_text(ready, capsys):
 
 # -- the gate as a phase ---------------------------------------------------------------------------------
 
-def finished(ready, *, better=True):
+def finished(ready, *args, better=True):
     """What the picker's phases leave in the run's folder; its scores say his line is ahead (`better`)."""
-    assert ready.prepare() == 0
+    assert ready.prepare("picker-1", *args) == 0
     run = ready.run()
     holdouts = write_lines(run / "holdouts.jsonl", lines(ready.public)[:200])
     model = onnx_model(run / "onnx", {"version": "onnx-1", "trained_on": sha(ready.dataset / "manifest.json"),
@@ -457,6 +458,16 @@ def test_a_gate_phase_without_its_files_ends_with_a_code(ready, capsys, name, be
     code, events = gate_phase(ready, capsys)
     assert code == 2 and [e["type"] for e in events[:-1]] == before
     assert events[-1] == {"type": "error", "code": "gate_refused"} and not (run / "gate.json").exists()
+
+
+def test_one_seed_makes_the_whole_run(ready, capsys, monkeypatch):
+    seeds, train = [], pickerbase.train
+    monkeypatch.setattr(pickerbase, "train", lambda rows, *, seed, **kw: seeds.append(seed) or train(rows, seed=seed, **kw))
+    args = ("--seed", "another")
+    finished(ready, *args)
+    merged = ready.plan().phases[2].cmd
+    assert merged[merged.index("--seed") + 1] == "another"
+    assert gate_phase(ready, capsys)[0] == 0 and seeds == ["another"]
 
 
 def test_a_failure_in_the_gate_phase_is_a_code_too(ready, capsys, monkeypatch):
