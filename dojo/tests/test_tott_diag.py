@@ -226,8 +226,27 @@ class ReadingsTest(unittest.TestCase):
         self.assertEqual(self.reading(h1 + again)["reading"], "H1")
 
     def test_a_trace_line_outside_a_window_counts_for_none(self):
-        lines = sample(0) + flicker([TANK, ROGUE], 3) + window(MAGE, [96.0, 90.0], [])
-        self.assertNotEqual(self.reading(lines)["reading"], "H1")
+        """Between two free samples, and after a release before the next free one, no hold can claim a line."""
+        lines = (sample(0) + flicker([TANK, ROGUE], 3) + sample(200) + sample(10000, MAGE, 96.0)
+                 + sample(10200, MAGE, 90.0) + [release(MAGE, 20050, 90.0)] + flicker([TANK, ROGUE], 3) + sample(10400))
+        result = self.reading(lines)
+        self.assertNotEqual(result["reading"], "H1")
+        w, = result["windows"]
+        self.assertEqual((w["alternations"], w["attacks"], w["triggered"]),
+                         ({"Dojodpsd": 0, "Dojotank": 0}, 0, False))
+
+    def test_r8_s_first_trigger_and_attack_before_the_hold_s_first_sample_count_for_its_window(self):
+        """Codex (#728 at 2a96d4df): the native samples after the map update, so R8 can fire and attack before the
+        hold's first sample, and an attack that sets a lasting target need not run again. The lines logged since the
+        free sample before it belong to the window the first held sample opens."""
+        first = [f"{NAMES[b]} T:tott forced target" for b in (TANK, ROGUE)] + [
+            act(TANK, "tott attack forced target"), act(ROGUE, "tott attack forced target")]
+        hits = [damage(MAGE, ROGUE, "d", 6000, 8), damage(MAGE, TANK, "t", 4200, 6)]  # 10,200 of 20,000
+        result = self.reading(sample(0) + first + window(MAGE, [90.0, 70.0], [], held=8000, at=49.5, by=ROGUE,
+                                                         by_role="d", damages=hits))
+        self.assertEqual(result["reading"], "R8 works")
+        w, = result["windows"]
+        self.assertEqual((w["attacks"], w["triggered"]), (2, True))
 
     def test_a_file_appender_s_timestamp_prefix_reads_the_same(self):
         """The dojo's Playerbots and Server appenders write no prefix (flags 0 in the core's .dist, which its configs
@@ -491,6 +510,17 @@ class RunTest(unittest.TestCase):
         self.assertEqual(report["readings"]["reading"], "H1")
         on_disk = json.loads((Path(report["out"]) / "readings.json").read_text(encoding="utf-8"))
         self.assertEqual(on_disk, report["readings"])
+
+    def test_the_saved_report_is_the_one_the_run_returns(self):
+        """Codex (#728 at 2a96d4df): run_dungeon wrote report.json before the readings and the instrument's status:
+        a roster-only log returned ok=false ("no samples") while the saved report said ok=true, without readings."""
+        for lines, ok in ((self.trace_lines, True), (ROSTER, False)):
+            with self.subTest(ok=ok):
+                self.trace_lines = lines
+                report = tott_diag.run(self.layout, log=lambda _: None)
+                self.assertEqual(report["ok"], ok, report.get("error"))
+                on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+                self.assertEqual(on_disk, json.loads(json.dumps(report)))
 
     def test_a_missing_trace_no_samples_or_a_bad_line_is_an_error_not_a_reading(self):
         """M2: the instrument failed; a re-run for "inconclusive" would hide it."""
