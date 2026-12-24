@@ -96,6 +96,26 @@ std::size_t Count(std::string const& text, std::string const& part)
     return count;
 }
 
+// The arguments of every CastSpell in `text`, one string a call.
+std::vector<std::string> CastArguments(std::string const& text)
+{
+    std::vector<std::string> calls;
+    std::string const call = "CastSpell(";
+    for (std::size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1))
+    {
+        std::size_t const from = at + call.size();
+        int depth = 1;
+        for (std::size_t i = from; i < text.size() && depth; ++i)
+        {
+            depth += (text[i] == '(') - (text[i] == ')');
+            if (!depth)
+                calls.push_back(text.substr(from, i - from));
+        }
+    }
+
+    return calls;
+}
+
 // The code of a file without its comments.
 std::string Code(std::string const& text)
 {
@@ -553,28 +573,34 @@ LEEROY_TEST(TjsScripts_OnSpellFailedChainsBoss)
 }
 
 // An untriggered cast takes the caster's slot even when it is instant, and cuts what is being cast there
-// (Unit::SetCurrentCastedSpell). So an aura's tick casts triggered: Hydrolance's pulse could end Bubble Burst, which
-// went out once. The trial's Dissipation may cut Agony, which comes again 2 s later.
+// (Unit::SetCurrentCastedSpell). So an aura's hooks (ticks, applies, removes, procs) cast triggered, with `true` in so
+// many words: Hydrolance's pulse could end Bubble Burst, which went out once. The trial's Dissipation and Ultimate Power
+// may cut Agony, which comes again 2 s later.
 LEEROY_TEST(TjsScripts_NoTickCutsItsOwnersCast)
 {
+    std::size_t hooks = 0;
     std::set<std::string> untriggered;
-    for (char const* file : { "Instance.cpp", "Liu.cpp", "Lorewalker.cpp", "ShaOfDoubt.cpp", "Trash.cpp",
-                              "WiseMari.cpp" })
+    for (auto const& entry : std::filesystem::directory_iterator(LEEROY_SOURCE "/Dungeons/TempleOfTheJadeSerpent"))
     {
-        std::string const text = Code(ReadTjs(file));
-        std::regex const tick(R"re(AuraEffectPeriodicFn\((\w+)::(\w+))re");
-        for (std::sregex_iterator it(text.begin(), text.end(), tick), end; it != end; ++it)
+        std::string const text = Code(ReadPath(entry.path()));
+        std::regex const hook(R"re(\bAura\w*Fn\((\w+)::(\w+))re");
+        for (std::sregex_iterator it(text.begin(), text.end(), hook), end; it != end; ++it, ++hooks)
         {
             std::string const handler =
-                Block(Block(text, "class " + (*it)[1].str() + " "), "void " + (*it)[2].str() + "(");
+                Block(Block(text, "class " + (*it)[1].str() + " "), " " + (*it)[2].str() + "(");
             CHECK(!handler.empty());
-            std::regex const cast(R"re(CastSpell\([^;]*\b(SPELL_\w+),\s*false\);)re");
-            for (std::sregex_iterator c(handler.begin(), handler.end(), cast); c != end; ++c)
-                untriggered.insert((*c)[1].str());
+            for (std::string const& arguments : CastArguments(handler))
+            {
+                std::smatch spell;
+                if (!std::regex_search(arguments, std::regex(R"re(,\s*true\s*$)re")))
+                    untriggered.insert(std::regex_search(arguments, spell, std::regex(R"re(\bSPELL_\w+)re"))
+                        ? spell[0].str() : arguments);
+            }
         }
     }
 
-    CHECK(untriggered == std::set<std::string>({ "SPELL_DISSIPATION" }));
+    CHECK(hooks >= 8);
+    CHECK(untriggered == std::set<std::string>({ "SPELL_DISSIPATION", "SPELL_ULTIMATE_POWER" }));
     CHECK(Has(Block(Code(ReadTjs("WiseMari.cpp")), "class spell_wise_hydrolance_pulse"),
         "SPELL_HYDROLANCE_PULSE_DAMAGE, true);"));
 }
@@ -590,11 +616,33 @@ LEEROY_TEST(TjsScripts_ALostBubbleBurstComesAgain)
     std::string const failed = Block(mari, "void OnSpellFailed(SpellInfo const* spellInfo) override");
     CHECK(Before(failed, "BossAI::OnSpellFailed(spellInfo);", "if (spellInfo->Id == SPELL_BUBBLE_BURST)"));
     CHECK(Has(Block(failed, "if (spellInfo->Id == SPELL_BUBBLE_BURST)"), "RearmBurst();"));
+    CHECK_EQ(Count(failed, "RearmBurst();"), std::size_t(1));
 
-    std::string const again =
-        Block(Block(mari, "void RearmBurst()"), "if (BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))");
+    std::string const again = Block(mari, "void RearmBurst()");
+    CHECK(Before(again, "if (!me->IsInEvadeMode() && BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))",
+        "Note(instance, DATA_WISE_MARI, \"burst_rearm\");"));
     CHECK(Before(again, "Note(instance, DATA_WISE_MARI, \"burst_rearm\");",
         "cosmeticEvents.RescheduleEvent(EVENT_BUBBLE_BURST, 1s);"));
+}
+
+// Only the fourth water and RearmBurst() schedule the burst; a wipe, her beaten blow and phase two each end it.
+LEEROY_TEST(TjsScripts_NothingElseCastsBubbleBurst)
+{
+    std::string const mari = Code(ReadTjs("WiseMari.cpp"));
+    CHECK_EQ(Count(mari, "ScheduleEvent(EVENT_BUBBLE_BURST,"), std::size_t(1));
+    CHECK_EQ(Count(mari, "RescheduleEvent(EVENT_BUBBLE_BURST,"), std::size_t(1));
+    CHECK_EQ(Count(mari, "SPELL_BUBBLE_BURST, "), std::size_t(1));
+    CHECK(!Has(Branch(Block(mari, "void ExecuteCosmeticEvent(uint32 eventId)"), "case EVENT_BUBBLE_BURST:"), "Events."));
+
+    std::string const reset = Block(mari, "void Reset() override");
+    CHECK(Before(reset, "cosmeticEvents.Reset();", "cosmeticEvents.ScheduleEvent("));
+    CHECK(Has(reset, "beaten = false;"));
+    CHECK(Has(reset, "washing = false;"));
+    CHECK(Has(Branch(Block(mari, "void DoAction(int32 action) override"), "case ACTION_WASH_AWAY:"), "washing = true;"));
+
+    std::string const blow = Block(mari, "void BeatenBlow()");
+    CHECK(Before(blow, "beaten = true;", "me->CastStop();"));
+    CHECK(Has(blow, "cosmeticEvents.CancelEvent(EVENT_BUBBLE_BURST);"));
 }
 
 // N3-I1: the pulse reads the volley's facing from the instance, never the caster's current orientation.

@@ -755,6 +755,66 @@ DOJO_TEST(TjsRunReadsABurstThatNeverEndsFromWhenItWasDue)
     CHECK_EQ(a.at("bubble_stuck_pulls"), std::string("0"));
 }
 
+// An end that comes at last doesn't make up for the time she was immune: past 9 s after the first start (one cut and
+// its recast) the bubble reads from there, so a loop of cuts fails even when a cast ends.
+DOJO_TEST(TjsRunForgivesABurstOneCutOnly)
+{
+    struct Case
+    {
+        char const* what;
+        std::vector<uint64_t> starts;
+        uint64_t end;
+        std::string gone;
+        std::string stuck;
+    };
+    std::vector<uint64_t> loop;
+    for (uint64_t i = 0; i < 13; ++i)
+        loop.push_back(15000 + i * 4900);
+    for (Case const& c : { Case{ "one cut, as late as it can be", { 15000, 20000 }, 24000, "0", "0" },
+                           Case{ "at the bar", { 15000, 22000 }, 26000, "2000", "0" },
+                           Case{ "past the bar", { 15000, 22001 }, 26001, "2001", "1" },
+                           Case{ "two cuts", { 15000, 19900, 24800 }, 28800, "4800", "1" },
+                           Case{ "one cut, then a minute of refusals", { 15000, 77000 }, 81000, "57000", "1" },
+                           Case{ "twelve cuts", loop, 77800, "53800", "1" } })
+    {
+        Run run = Opened();
+        Engage(run, Boss::Mari, 1000);
+        FourWaters(run, 110, 7000);
+        for (uint64_t start : c.starts)
+            run.Prepared(Id::Mari, Id::BubbleBurst, start);
+        run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, c.end);
+        run.Cast(Id::Mari, Id::BubbleBurst, c.end);
+        Kill(run, Boss::Mari, 120000);
+        std::map<std::string, std::string> const mech = MechOf(run);
+        std::string const what = c.what;
+        std::string const gone = mech.at("burst_end_to_bubble_gone_ms");
+        CHECK_MSG(gone == c.gone, what + ": " + gone);
+        CHECK_MSG(mech.at("bubble_stuck_pulls") == c.stuck, what);
+        CHECK_MSG(mech.at("bubble_gone_seen") == "1", what);
+        CHECK_MSG(mech.at("water4_to_burst_ms") == "5000", what);
+    }
+}
+
+// Only Mari's own Bubble Burst, in her pull, starts the clock.
+DOJO_TEST(TjsRunTakesTheBurstFromMariInHerPull)
+{
+    Run run = Opened();
+    run.Prepared(Id::Mari, Id::BubbleBurst, 500);
+    Engage(run, Boss::Mari, 1000);
+    FourWaters(run, 110, 7000);
+    run.Prepared(Id::Yulon, Id::BubbleBurst, 12000);
+    run.Prepared(Id::Mari, Id::CleansingBreath, 13000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 19000);
+    run.Cast(Id::Mari, Id::BubbleBurst, 19000);
+    Kill(run, Boss::Mari, 60000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 61000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("water4_to_burst_ms"), std::string("5000"));
+    CHECK_EQ(mech.at("burst_end_to_bubble_gone_ms"), std::string("0"));
+    CHECK_EQ(mech.at("bubble_stuck_pulls"), std::string("0"));
+}
+
 DOJO_TEST(TjsRunCountsLorewalkersSunsTrialAndShas)
 {
     Run run = Opened();

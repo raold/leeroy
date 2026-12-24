@@ -481,7 +481,8 @@ def enc(boss, event, ms=0, alive=5, deaths=0, reason=None):
 
 
 def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(),
-              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=(), forced=None, rearms=0, bursts=0):
+              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=(), forced=None, rearms=0, bursts=0,
+              wipe_bursts=0):
     """forced: the open line's force (A21, Q2), the told variant unless given; False leaves the open line out."""
     kill = {**KILL_MS, **(kill_ms or {})}
     fields = mech_of(variant, mech) if mech is not False else None
@@ -491,7 +492,10 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
     for boss in wipes:
         tag = variant if boss == "lorewalker" else "none"
         if encounter:
-            out += [enc(boss, "engage"), enc(boss, "wipe", 40000, 0, 5)]
+            out.append(enc(boss, "engage"))
+            if boss == "mari":
+                out += [enc("mari", "burst_rearm", 30000 + 1000 * n) for n in range(wipe_bursts)]
+            out.append(enc(boss, "wipe", 40000, 0, 5))
         out.append(f"dojo_tjs_fight boss={boss} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00 variant={tag}")
     for boss in tjs.BOSSES:
         if boss in skip:
@@ -936,8 +940,8 @@ class MechanicsTest(unittest.TestCase):
 
     def test_a_burst_cast_again_is_reported(self):
         """#785: the script writes burst_rearm each time Bubble Burst was lost and will be cast again; it moves no
-        verdict."""
-        gate = g7({0: {"bursts": 2}, 1: {"bursts": 1}})
+        verdict. Kill pulls only, like the row's own readings and Hydrolance's re-arms."""
+        gate = g7({0: {"bursts": 2, "wipes": ("mari",), "wipe_bursts": 4}, 1: {"bursts": 1}})
         self.assertEqual(gate.verdict, "pass")
         self.assertIn("(cast again after a loss: 3)", gate.detail)
         self.assertIn("(cast again after a loss: 0)", g7().detail)
