@@ -1,5 +1,5 @@
 """The Vortex Pinnacle gate's judge (realm/vortex_pinnacle.py): the bars registered on 2026-12-24
-(vortex-pinnacle-plan.md "Dojo gate", with its addendum entries 1-9), read as task9-prereg.md pins them. No data is
+(vortex-pinnacle-plan.md "Dojo gate", with its addendum entries 1-12), read as task9-prereg.md pins them. No data is
 never a pass, and a known fail beats no data."""
 
 import json
@@ -37,9 +37,9 @@ def fallback(guid, trigger=30005, reason="stuck"):
 
 def wipe(boss, **over):
     """S1 (Ertan), S2 (Altairus) and S3 (Asaad, inside a Supremacy of the Storm)."""
-    base = {"boss": boss, "into_ms": 26000, "in_supremacy": 1 if boss == "asaad" else "na", "back_ms": 21000,
-            "back_dist": "1.50", "attackable": 1, "forced": 0, "killed": 1, "summon_alive_before_max": 0,
-            "alive_max": 1}
+    base = {"boss": boss, "into_ms": 26000, "in_supremacy": 1 if boss == "asaad" else "na",
+            "supremacy_hits": 3 if boss == "asaad" else "na", "back_ms": 21000, "back_dist": "1.50",
+            "attackable": 1, "forced": 0, "killed": 1, "summon_alive_before_max": 0, "alive_max": 1}
     return stim("wipe", **(base | over))
 
 
@@ -56,7 +56,8 @@ def restart(point, **over):
     to C (30005)."""
     first = point == "ertan"
     base = {"point": point, "trigger": 30004 if first else 30005, "landed": "b" if first else "c", "dist": "0.80",
-            "misplaced": int(first), "relocated": int(first), "trash_dead": 20, "trash_alive": 6, "trash_up": 0}
+            "misplaced": int(first), "relocated": int(first), "relocated_dist": "0.60" if first else "na",
+            "trash_dead": 20, "trash_alive": 6, "trash_up": 0}
     return stim("restart", **(base | over))
 
 
@@ -78,11 +79,16 @@ def back_in(trigger=30008, guids=PARTY, verdict="live"):
     return [slip(trigger, guid, verdict) for guid in guids]
 
 
-def box(trigger, path, **over):
-    base = {"trigger": trigger, "path": path, "in_box": 1, "handled": int(path == "client"), "live": 1,
-            "caught_ms": 900, "void_ms": 0 if path == "client" else 400,
-            "island": {6477: "a", 6652: "b", 6663: "c"}[trigger], "dist": "0.40"}
-    return stim("box", **(base | over))
+def box(trigger, path, vias=("box",), by=None, lands=None, **over):
+    """One placement's lines: what the instance said (a vp_catch line for each of `vias`, about member `by`), then the
+    stimulus's own. The client's trigger is forged for the fixture, 9, and the poll catches a bot, 101."""
+    client = path == "client"
+    row = {"trigger": trigger, "path": path, "guid": 9 if client else 101, "in_box": 1, "handled": int(client),
+           "live": 1, "in_call": 1 if client else "na", "caught_ms": 0 if client else 900,
+           "void_ms": 0 if client else 400, "island": {6477: "a", 6652: "b", 6663: "c"}[trigger], "dist": "0.40"} | over
+    if row["island"] == "na":
+        vias = ()
+    return [catch(by or row["guid"], lands or row["island"], via) for via in vias] + [stim("box", **row)]
 
 
 BOXES = [(t, p) for t in (6477, 6652, 6663) for p in ("client", "poll")]
@@ -91,7 +97,7 @@ BOXES = [(t, p) for t in (6477, 6652, 6663) for p in ("client", "poll")]
 def clean():
     return {"wipe": [wipe(b) for b in BOSSES], "quickkill": [quickkill(b) for b in BOSSES],
             "restart": [slip(30004, 9), restart("ertan"), slip(30005, 9), restart("altairus")],
-            "box": [box(t, p) for t, p in BOXES], "gale": [gale()],
+            "box": [line for t, p in BOXES for line in box(t, p)], "gale": [gale()],
             "reentry": [step("reentry", "wipe"), *back_in(), reentry()], "reentry-dc": ["[DC:Tank] queued"],
             "followers": [slip(30004, 9, "blocked"), followers()]}
 
@@ -172,6 +178,13 @@ class G8Test(unittest.TestCase):
         self.assertEqual(self.g8(asaad=dict(in_supremacy=0)), "no data")
         self.assertEqual(self.g8(asaad=dict(in_supremacy=0, killed=0)), "no data")
         self.assertEqual(self.g8(ertan=dict(into_ms=3000)), "pass")  # S1 and S2 have no such rule
+
+    def test_s3_s_supremacy_hits_somebody(self):
+        """G7 counts that nobody is hit; only here must 87553 land."""
+        self.assertEqual(self.g8(asaad=dict(supremacy_hits=1)), "pass")
+        self.assertEqual(self.g8(asaad=dict(supremacy_hits=0)), "no data")
+        self.assertEqual(self.g8(asaad=dict(supremacy_hits="na")), "no data")
+        self.assertEqual(self.g8(ertan=dict(supremacy_hits=0)), "no data")
 
     def test_a_boss_that_never_comes_home_fails_never_no_data(self):
         """Rule B: what never happened is written na, and na fails."""
@@ -268,6 +281,13 @@ class G11Test(unittest.TestCase):
         self.assertEqual(self.g11(ertan=dict(misplaced=2, relocated=1)), "fail")
         self.assertEqual(self.g11(altairus=dict(misplaced=0, relocated=1)), "fail")
 
+    def test_a_relocated_member_stands_at_the_arrival(self):
+        """The instance writes vp_relocate before the teleport, so its line alone moves nobody."""
+        self.assertEqual(self.g11(ertan=dict(relocated_dist="5.00")), "pass")
+        self.assertEqual(self.g11(ertan=dict(relocated_dist="5.01")), "fail")
+        self.assertEqual(self.g11(ertan=dict(relocated_dist="na")), "fail")
+        self.assertEqual(self.g11(altairus=dict(misplaced=1, relocated=1)), "fail")
+
     def test_the_leg_s_trigger_must_read_live(self):
         self.assertEqual(self.g11(slips=((30004, "live"), (30005, "blocked"))), "fail")
         self.assertEqual(self.g11(slips=((30004, "live"),)), "no data")
@@ -296,7 +316,7 @@ class S10Test(unittest.TestCase):
     island's spot within 5 s."""
 
     def c2(self, change=None, drop=None, extra=()):
-        lines = [box(t, p, **((change or {}).get((t, p), {}))) for t, p in BOXES if (t, p) != drop]
+        lines = [line for t, p in BOXES if (t, p) != drop for line in box(t, p, **((change or {}).get((t, p), {})))]
         return verdicts(clean() | {"box": lines + list(extra)})["C2"]
 
     def test_each_reading_in_each_of_the_six(self):
@@ -308,6 +328,34 @@ class S10Test(unittest.TestCase):
                 self.assertEqual(self.c2({key: dict(dist="5.01")}), "fail")
                 self.assertEqual(self.c2({key: dict(island="a" if key[0] != 6477 else "b")}), "fail")
                 self.assertEqual(self.c2(drop=key), "no data")
+
+    def test_a_placement_the_hang_rule_rescued_fails(self):
+        """The hang rule puts a member back on their last grounded island inside the same 5 s, so with every box broken
+        only the instance's own word tells the two apart."""
+        for key in BOXES:
+            with self.subTest(key=key):
+                self.assertEqual(self.c2({key: dict(vias=("hang",))}), "fail")
+                self.assertEqual(self.c2({key: dict(vias=("hang", "box"))}), "fail")
+
+    def test_a_placement_needs_its_own_member_s_one_box_line(self):
+        for key in BOXES:
+            with self.subTest(key=key):
+                self.assertEqual(self.c2({key: dict(vias=())}), "fail")
+                self.assertEqual(self.c2({key: dict(vias=("box", "box"))}), "fail")
+                self.assertEqual(self.c2({key: dict(by=102)}), "fail")
+                self.assertEqual(self.c2({key: dict(lands="b" if key[0] == 6477 else "a")}), "fail")
+
+    def test_a_catch_belongs_to_the_placement_it_came_before(self):
+        lines = clean()["box"]
+        late = lines[1:2] + lines[:1] + lines[2:]  # the first placement's catch only after its line
+        self.assertEqual(verdicts(clean() | {"box": late})["C2"], "fail")
+
+    def test_a_client_s_catch_comes_inside_the_forge_s_own_call(self):
+        """The trigger's script answers true whatever it did, and half a second later the poll would catch them."""
+        for trigger in (6477, 6652, 6663):
+            self.assertEqual(self.c2({(trigger, "client"): dict(in_call=0, caught_ms=450)}), "fail", trigger)
+            self.assertEqual(self.c2({(trigger, "client"): dict(in_call="na")}), "no data", trigger)
+            self.assertEqual(self.c2({(trigger, "poll"): dict(in_call=0)}), "no data", trigger)
 
     def test_a_client_trigger_its_script_does_not_handle_fails(self):
         """Rule B: the member stood in the box and the trigger was sent, so the script is what failed."""
@@ -332,7 +380,7 @@ class S10Test(unittest.TestCase):
         self.assertEqual(self.c2({(6477, "poll"): dict(caught_ms=9000)}, drop=(6663, "client")), "fail")
 
     def test_a_box_outside_the_three_is_malformed(self):
-        self.assertEqual(self.c2(extra=[box(6652, "poll").replace("6652", "6651")]), "no data")
+        self.assertEqual(self.c2(extra=[box(6652, "poll")[-1].replace("6652", "6651")]), "no data")
 
 
 class S8Test(unittest.TestCase):
@@ -351,9 +399,15 @@ class S8Test(unittest.TestCase):
     def test_only_a_bot_hit_and_over_the_void_is_read(self):
         self.assertEqual(self.c3(gale(hit=0)).verdict, "no data")
         self.assertEqual(self.c3(gale(over_void=0, caught_ms="na", island="na", dist="na")).verdict, "no data")
-        self.assertEqual(self.c3(gale(phase="quiet")).verdict, "no data")
         self.assertEqual(self.c3(gale(phase="weak")).verdict, "pass")
         self.assertEqual(self.c3(gale(1, over_void=0), gale(2)).verdict, "pass")
+
+    def test_a_hit_in_the_quiet_phase_is_read_too_and_printed(self):
+        lost = gale(2, phase="quiet", caught_ms="na", island="na", dist="na")
+        self.assertEqual(self.c3(gale(), lost).verdict, "fail")
+        got = self.c3(gale(phase="quiet"), gale(2, phase="quiet", over_void=0))
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("2 hits in the quiet phase", got.detail)
 
     def test_at_most_five_spots_each_reported(self):
         misses = [gale(i, over_void=0, caught_ms="na", island="na", dist="na") for i in range(1, 5)]
@@ -430,6 +484,14 @@ class C9Test(unittest.TestCase):
         self.assertEqual(self.c9(tried=(), first_ports=1), "fail")
         self.assertEqual(self.c9(tried=("vp_slipstream trigger=30004 guid=9 verdict=shut",)), "no data")
 
+    def test_the_slipstream_was_never_live_before_it_turned_someone_away(self):
+        """A live line first means the leg was open before Ertan died."""
+        shut, live = slip(30004, 9, "blocked"), slip(30004, 9)
+        self.assertEqual(self.c9(tried=(live, shut)), "fail")
+        self.assertEqual(self.c9(tried=(shut, live, shut)), "fail")
+        self.assertEqual(self.c9(tried=(shut, shut, live)), "pass")
+        self.assertEqual(self.c9(tried=(slip(30007, 9), shut)), "pass")  # C9 reads its own trigger
+
     def test_the_floor_is_one_bot_in_the_box_and_the_count_is_reported(self):
         self.assertEqual(self.c9(box_bots=1), "pass")
         self.assertEqual(self.c9(box_bots=0), "no data")
@@ -445,15 +507,17 @@ class C9Test(unittest.TestCase):
 # -- the sets (A: ten runs at 84; B: five at 82; S6's clear at 83) -----------------------------------------------------
 
 KILL_MS = {"ertan": 160000, "altairus": 170000, "asaad": 200000}
-RUN_FIELDS = dict(done_mask=7, gale_casts=9, gale_hits=2, gale_quiets=2, void_ms_max=2500)
+RUN_FIELDS = dict(done_mask=7, gale_casts=9, gale_hits=2, gale_quiets=2, void_ms_max=2500, trash_dead_end=91,
+                  trash_due_end=0)  # one more dead than at the three dones
 KILL = {
-    "ertan": dict(ert_visuals=4, ert_auras=4, ert_checks=120, ert_edge_avoidable=0, ert_vortex_hits=0,
-                  summoned_ertan=8, summons_alive_5s_ertan=0, trash_dead_ertan=27, trash_due_ertan=0),
-    "altairus": dict(alt_safe_10s=1, alt_breaths=8, alt_winds=9, alt_blast_hits=0, alt_breath_others=0,
-                     summoned_altairus=1, summons_alive_5s_altairus=0, trash_dead_altairus=26,
-                     trash_due_altairus=0),
-    "asaad": dict(asa_fields=5, asa_supremacies=60, asa_supremacy_hits=0, summoned_asaad=60, summons_alive_5s_asaad=0,
-                  trash_dead_asaad=37, trash_due_asaad=0)}
+    "ertan": dict(ert_visuals=4, ert_auras=4, ert_checks=120, ert_edge_avoidable=0, ert_edge_held=90,
+                  ert_vortex_hits=0, summoned_ertan=8, summons_alive_5s_ertan=0, trash_dead_ertan=27,
+                  trash_due_ertan=0),
+    "altairus": dict(alt_safe_10s=1, alt_breaths=8, alt_breath_casts=8, alt_breath_done=5, alt_winds=9,
+                     alt_blast_hits=0, alt_breath_others=0, summoned_altairus=1, summons_alive_5s_altairus=0,
+                     trash_dead_altairus=26, trash_due_altairus=0),
+    "asaad": dict(asa_fields=5, asa_supremacies=60, asa_supremacy_hits=0, asa_stars=9, summoned_asaad=60,
+                  summons_alive_5s_asaad=0, trash_dead_asaad=37, trash_due_asaad=0)}
 MECH = {**RUN_FIELDS, **KILL["ertan"], **KILL["altairus"], **KILL["asaad"]}
 LOOT = {"ertan": (55830, 55831, 55832, 55833, 55834), "altairus": (55835, 55838, 55839, 55840, 55841),
         "asaad": (55842, 55844, 55846, 55847, 55848, 55849, 55850, 55851, 55853)}
@@ -542,7 +606,8 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
         out += [f"dojo_vp_fight boss={boss} pull={pull} result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f}",
                 f"dojo_vp_loot boss={boss} items={(loot or {}).get(boss, GOOD_LOOT[boss])} credit=5"]
         if boss == "altairus":
-            out += [currents(pull)] if currents_lines is None else list(currents_lines)
+            wiped = [currents(1, "wipe")] if boss in wipes else []
+            out += [*wiped, currents(pull)] if currents_lines is None else list(currents_lines)
         out += at.get(boss, ())
         if after[boss] and not (boss == "ertan" and "altairus" in skip and "asaad" in skip and "stay" in skip):
             trigger, came_from, to = after[boss]
@@ -550,7 +615,9 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
             out += at.get(to, ())
     out += [*golds, *hits, *xp, *at.get("end", ())]
     if mech is not False:
-        fields = dict(MECH) | {"done_mask": sum(1 << i for i, b in enumerate(BOSSES) if b not in skip)}
+        dead = [b for b in BOSSES if b not in skip]
+        fields = dict(MECH) | {"done_mask": sum(1 << BOSSES.index(b) for b in dead),
+                               "trash_dead_end": sum(KILL[b][f"trash_dead_{b}"] for b in dead) + bool(dead)}
         for boss in BOSSES:
             if boss in skip:
                 fields |= {k: "na" for k in KILL[boss]}
@@ -638,7 +705,7 @@ class SetsEveryGateTest(unittest.TestCase):
         self.assertEqual(got["C9"].verdict, "fail")
 
     def test_c2_and_c3_need_both_their_sets_and_their_stimulus(self):
-        for gate, name, bad in (("C2", "box", [box(6477, "poll", caught_ms=9000)]),
+        for gate, name, bad in (("C2", "box", box(6477, "poll", caught_ms=9000)),
                                 ("C3", "gale", [gale(island="a")])):
             with self.subTest(gate=gate):
                 self.assertEqual(verdict_of(gate, stimuli=clean() | {name: []}), "no data")
@@ -649,6 +716,14 @@ class SetsEveryGateTest(unittest.TestCase):
         self.assertEqual(verdict_of("G1", boot=bad), "fail")
         self.assertEqual(verdict_of("G1", counts=None), "no data")
         self.assertEqual(verdict_of("G1"), "pass")
+
+    def test_g1_reads_the_spawn_groups(self):
+        for group in (65701, 65702, 65703):
+            bad = gates.Boot(lines=BOOT.lines, errors=(f"Invalid spawn group flag 8 on group ID {group} (VP - trash)",))
+            self.assertEqual(verdict_of("G1", boot=bad), "fail", group)
+        other = gates.Boot(lines=BOOT.lines, errors=("Invalid spawn group flag 8 on group ID 65704 (another)",))
+        self.assertEqual(verdict_of("G1", boot=other), "pass")
+        self.assertEqual(verdict_of("G1", counts=COUNTS | {"guids": 303}), "no data")  # the dry run's own size counts
 
     def test_verdicts_carry_no_line_text_and_no_bot_name(self):
         odd = dict(at={"b": caught(101, "b") + [island(102, "c")]}, dc=(fallback(103),),
@@ -664,6 +739,50 @@ class SetsEveryGateTest(unittest.TestCase):
         got = judged(b=set_b()[:4])
         for name in ("G3", "C1", "C2", "C5", "C6", "C7", "C8", "C10"):
             self.assertEqual(got[name].verdict, "no data", name)
+
+
+class UnreadRunTest(unittest.TestCase):
+    """Addendum 12: in an "n of 10" bar a run without a reading counts as not clean. The bar passes when it is met
+    anyway, and is no data only when reading that run could decide it. Medians and "every run" bars still need all."""
+    LOST = dict(log=[], no_lines="instance 7: no span")
+
+    def test_one_unread_run_leaves_the_counted_bars_standing_and_is_named(self):
+        got = judged(a=set_a({3: self.LOST}))
+        for name in ("G2", "G7", "C3"):
+            self.assertEqual(got[name].verdict, "pass", got[name].detail)
+            self.assertIn("instance 7: no span", got[name].detail)
+        for name in ("G4", "G5", "G6", "C1", "C2", "C5", "C6", "C7", "C8", "C10"):
+            self.assertEqual(got[name].verdict, "no data", name)
+        self.assertEqual(verdict_of("G3", b=set_b({3: self.LOST})), "pass")
+
+    def test_a_run_that_could_decide_the_bar_is_no_data(self):
+        for name, spoilt, met in (("G2", dict(skip=("asaad",)), 1), ("G7", dict(mech={"ert_vortex_hits": 1}), 2),
+                                  ("C3", dict(at={"b": caught(102, "b")}), 2)):
+            with self.subTest(name=name):
+                runs = {9: self.LOST}
+                self.assertEqual(verdict_of(name, a=set_a(runs | every_index(spoilt, range(met - 1)))), "pass")
+                self.assertEqual(verdict_of(name, a=set_a(runs | every_index(spoilt, range(met)))), "no data")
+                self.assertEqual(verdict_of(name, a=set_a(runs | every_index(spoilt, range(met + 1)))), "fail")
+        failed = every_index(dict(skip=("asaad",)), (0, 1))
+        self.assertEqual(verdict_of("G3", b=set_b(failed | {4: self.LOST})), "no data")
+
+    def test_a_party_that_dies_before_the_first_pull_is_a_run_without_a_kill(self):
+        """Rule E allows that run: its open line and its mech line's empty mask say that no boss was reached."""
+        early = dict(skip=BOSSES)
+        for name, gate in judged(a=set_a({4: early})).items():
+            self.assertEqual(gate.verdict, "report" if name == "W" else "pass", f"{name} {gate.detail}")
+        got = judged(a=set_a({4: early, 5: early}))
+        self.assertEqual(got["G2"].verdict, "fail")
+        for name in ("C1", "C5", "C6", "C7", "C8", "C10"):
+            self.assertEqual(got[name].verdict, "no data", name)
+
+    def test_a_pull_without_its_encounter_lines_is_still_a_lost_log(self):
+        early = run_lines(skip=BOSSES)
+        for log in (run_lines(skip=BOSSES, wipes=("ertan",), encounter=False),  # the observer saw a fight
+                    run_lines(encounter=False),  # the mask names kills
+                    [line for line in early if "dojo_vp_open" not in line], early[:1] + early,
+                    [line for line in early if "dojo_vp_mech" not in line]):
+            self.assertEqual(verdict_of("G4", a=set_a({0: dict(log=log)})), "no data")
 
 
 class ClearsTest(unittest.TestCase):
@@ -686,8 +805,8 @@ class ClearsTest(unittest.TestCase):
         self.assertEqual(verdict_of("G3", b=set_b(every_index(dict(skip=("asaad",)), (0, 1, 2)))), "fail")
 
     def test_the_mask_must_match_the_done_lines(self):
-        self.assertEqual(verdict_of("G2", a=set_a({0: dict(mech=dict(done_mask=3))})), "no data")
-        self.assertEqual(verdict_of("G2", a=set_a({0: dict(mech=dict(done_mask=15))})), "no data")
+        for mask in (3, 15):
+            self.assertEqual(verdict_of("G2", a=set_a(every_index(dict(mech=dict(done_mask=mask)), (0, 1)))), "no data")
 
     def test_an_unreadable_field_never_hides_a_run_that_did_not_clear(self):
         odd = dict(skip=("asaad",), mech=dict(gale_casts="x"))
@@ -708,8 +827,9 @@ class FightTest(unittest.TestCase):
         self.assertEqual(verdict_of("G4", a=set_a({0: fast, 1: dict(encounter=False)})), "fail")
 
     def test_a_run_without_vp_encounter_lines_is_no_data(self):
+        lost = every_index(dict(encounter=False), (0, 1, 2))
         for gate in ("G4", "G5", "G6", "G7", "C1", "C2", "C3", "C5", "C7", "C8", "C10"):
-            self.assertEqual(verdict_of(gate, a=set_a({0: dict(encounter=False)})), "no data", gate)
+            self.assertEqual(verdict_of(gate, a=set_a(lost)), "no data", gate)
 
     def test_median_deaths(self):
         self.assertEqual(verdict_of("G5", a=set_a(deaths=2)), "pass")
@@ -752,18 +872,29 @@ class MechanicsTest(GateCase):
         for floor, short, clause in (
                 ("ert_visuals", 0, "ert_vortex_hits"), ("ert_auras", 0, "ert_vortex_hits"),
                 ("ert_checks", 0, "ert_edge_avoidable"), ("summoned_ertan", 7, "ert_vortex_hits"),
+                ("ert_edge_held", 0, "ert_edge_avoidable"), ("alt_breath_casts", 0, "alt_breath_others"),
                 ("alt_safe_10s", 0, "alt_blast_hits"), ("alt_breaths", 0, "alt_breath_others"),
                 ("alt_winds", 0, "alt_blast_hits"), ("summoned_altairus", 0, "alt_blast_hits"),
                 ("asa_fields", 0, "asa_supremacy_hits"), ("asa_supremacies", 0, "asa_supremacy_hits"),
                 ("summoned_asaad", 0, "asa_supremacy_hits")):
             with self.subTest(floor=floor):
-                self.check("no data", 1, mech={floor: short})
+                self.assertIn(f"run A1: {floor} below its floor", self.check("pass", 2, mech={floor: short}).detail)
+                self.check("no data", 3, mech={floor: short})
                 self.check("fail", 3, mech={floor: short, clause: 1})
 
     def test_the_least_that_meets_every_floor(self):
-        least = dict(ert_visuals=1, ert_auras=1, ert_checks=1, alt_breaths=1, alt_winds=1, summoned_altairus=1,
-                     asa_fields=1, asa_supremacies=1, summoned_asaad=1)
+        least = dict(ert_visuals=1, ert_auras=1, ert_checks=1, ert_edge_held=1, alt_breaths=1, alt_breath_casts=1,
+                     alt_breath_done=1, alt_winds=1, summoned_altairus=1, asa_fields=1, asa_supremacies=1,
+                     summoned_asaad=1)
         self.check("pass", 10, mech=least)
+
+    def test_one_breath_of_the_set_must_finish(self):
+        """A party may kick every breath of a kill, so the floor on a finished 88308 is the set's."""
+        self.check("pass", 9, mech={"alt_breath_done": 0})
+        self.check("no data", 10, mech={"alt_breath_done": 0})
+        broken = dict(mech={"alt_breath_done": 0, "alt_breath_others": 1})
+        rest = every_index(dict(mech={"alt_breath_done": 0}), range(3, 10))
+        self.assertEqual(verdict_of("G7", a=set_a(every_index(broken, (0, 1, 2)) | rest)), "fail")
 
     def test_a_run_without_the_kill_counts_against_its_row(self):
         self.check("pass", 2, skip=("asaad",))
@@ -913,7 +1044,7 @@ class GalesTest(GateCase):
         self.check("fail", 3, at={"b": caught(102, "c", came_from="b", lands="a")})  # C's leg is shut: back on A
         self.check("fail", 3, at={"b": caught(102, "b", came_from="a")})
         self.check("fail", 3, at={"b": [catch(102, "b", "box")]})  # its port missing, the island known
-        self.check("no data", 1, at={"a": [catch(102, "a", "box")]})  # from where, nothing says
+        self.check("no data", 3, at={"a": [catch(102, "a", "box")]})  # from where, nothing says
 
     def test_the_crossing_ends_at_his_first_engage(self):
         late = [enc("altairus", "engage"), enc("altairus", "wipe", 9000, 0, 5), *caught(102, "b")]
@@ -925,7 +1056,8 @@ class GalesTest(GateCase):
 
     def test_the_floors_gate_only_a_pass(self):
         for floor in ("gale_casts", "gale_quiets"):
-            self.check("no data", 1, mech={floor: 0})
+            self.check("pass", 2, mech={floor: 0})
+            self.check("no data", 3, mech={floor: 0})
             self.check("fail", 3, mech={floor: 0}, at={"b": caught(102, "b")})
             self.check("pass", 10, mech={floor: 1})
 
@@ -945,11 +1077,23 @@ class SummonsTest(GateCase):
 
     def test_the_floors_gate_only_a_pass(self):
         for floor, short, boss in (("summoned_ertan", 7, "ertan"), ("summoned_altairus", 0, "altairus"),
-                                   ("summoned_asaad", 0, "asaad"), ("ert_auras", 0, "ertan"),
-                                   ("alt_breaths", 0, "altairus"), ("asa_fields", 0, "asaad")):
+                                   ("summoned_asaad", 0, "asaad"), ("asa_stars", 0, "asaad")):
             with self.subTest(floor=floor):
                 self.check("no data", mech={floor: short})
                 self.check("fail", mech={floor: short, f"summons_alive_5s_{boss}": 2})
+
+    def test_g7_s_other_floors_say_nothing_about_summons(self):
+        for floor in ("alt_safe_10s", "alt_breaths", "alt_winds", "ert_auras", "asa_supremacies"):
+            for where in ("a", "b"):
+                self.check("pass", where=where, mech={floor: 0})
+
+    def test_a_kill_before_the_first_star_is_due_is_not_read(self):
+        """The 39 Storm Targets come at engage, so only the star's own count shows that one came: 10 s in."""
+        quick = dict(kill_ms={"asaad": 11999}, mech={"asa_stars": 0})
+        self.check("pass", **quick)
+        self.check("no data", 2, **quick)  # rule E: nine of set A's must be read
+        self.check("no data", kill_ms={"asaad": 12000}, mech={"asa_stars": 0})
+        self.check("fail", kill_ms={"asaad": 11999}, mech={"asa_stars": 0, "summons_alive_5s_asaad": 1})
 
     def test_nine_of_set_a_s_runs_must_have_the_kill(self):
         """Rule E: a run without it is left out, and at most one of set A's may be."""
@@ -987,6 +1131,19 @@ class LootTest(GateCase):
         for copper, want in ((1673, "pass"), (1672, "fail"), (11712, "pass"), (11713, "fail")):
             self.check(want, golds=(f"dojo_vp_gold entry=45915 summon=0 copper={copper} items=",))
         self.check("pass", golds=(*GOLDS, "dojo_vp_gold entry=45915 summon=1 copper=0 items="))
+
+    def test_the_band_holds_the_elites_that_pay_and_the_others_are_set_aside(self):
+        """A Lurking Tempest or a Howling Gale is placed and elite, and pays nothing by design."""
+        self.assertEqual(vp.PAYERS, (45477, 45912, 45915, 45917, 45919, 45922, 45924, 45926, 45928, 45930, 45935))
+        for entry in vp.PAYERS:
+            self.check("fail", golds=(*GOLDS, f"dojo_vp_gold entry={entry} summon=0 copper=0 items="))
+        for entry in (45704, 45572):
+            other = f"dojo_vp_gold entry={entry} summon=0 copper=0 items="
+            got = self.check("pass", golds=(*GOLDS, other))
+            self.assertIn("elites that pay nothing set aside 1", got.detail)
+            self.check("fail", golds=(*GOLDS, other + "52078"))
+            only = [other]
+            self.assertEqual(verdict_of("C6", a=set_a(golds=only), b=set_b(golds=only)), "no data")
 
     def test_an_item_not_installed_fails_and_no_item_table_is_no_data(self):
         self.assertEqual(verdict_of("C6", items=INSTALLED - {55842}), "fail")
@@ -1035,6 +1192,14 @@ class TrashTest(GateCase):
         self.check("pass", skip=("asaad",))
         self.check("no data", 2, skip=("asaad",))
 
+    def test_trash_that_dies_after_its_boss_must_not_be_due_back_either(self):
+        """The done handles the trash dead by then; one that dies later has its own code path."""
+        for where in ("a", "b"):
+            self.check("fail", where=where, mech=dict(trash_due_end=1))
+        self.check("fail", skip=("asaad", "altairus"), mech=dict(trash_due_end=1))
+        self.check("no data", mech=dict(trash_due_end="na"))
+        self.assertIn("15 died after their boss", self.check("pass").detail)  # one in each run
+
     def test_a_line_for_a_boss_still_standing_is_malformed(self):
         self.check("no data", skip=("asaad",), at={"end": [back("asaad")]})
 
@@ -1057,6 +1222,17 @@ class CurrentsTest(GateCase):
         self.check("pass", **wiped, currents_lines=[currents(1, "wipe"), currents(2)])
         self.check("fail", **wiped, currents_lines=[currents(1, "wipe", carrying=1), currents(2)])
         self.check("fail", **wiped, currents_lines=[currents(1, "wipe", changed=1), currents(2)])
+
+    def test_a_wiped_pull_needs_its_line_when_another_pull_follows(self):
+        """Registered "after his done or fail". A wipe that ends the run may leave no 10 s to read, and is counted."""
+        wiped = dict(wipes=("altairus",))
+        self.check("no data", **wiped, currents_lines=[currents(2)])
+        self.check("no data", where="b", **wiped, currents_lines=[currents(2)])
+        last = dict(skip=("altairus", "asaad"), **wiped)
+        self.assertIn("1 wiped pulls without their line", self.check("pass", **last).detail)
+        got = self.check("pass", **last, at={"end": [currents(1, "wipe")]})
+        self.assertIn("0 wiped pulls without their line", got.detail)
+        self.check("fail", **last, at={"end": [currents(1, "wipe", carrying=1)]})
 
     def test_nine_of_set_a_s_runs_must_have_the_kill(self):
         self.check("pass", skip=("altairus", "asaad"))
@@ -1165,6 +1341,15 @@ class CrossingsTest(GateCase):
         straight = [line for m in PARTY for line in cross(30008, m)]  # from A to C, no crossing to B
         self.check("no data", 2, legs={"b": [], "c": straight})
 
+    def test_how_many_of_the_five_crossed_is_printed_never_judged(self):
+        alone = {"b": cross(30004, 101, "a"), "c": cross(30005, 101, "b")}
+        got = judged(a=set_a({2: dict(legs=alone)}))
+        self.assertEqual((got["C1"].verdict, got["C10"].verdict), ("pass", "pass"))
+        self.assertIn("members across to b 1-5, to c 1-5", got["C10"].detail)
+        self.assertIn("members on b 1-5, on c 1-5", got["C1"].detail)
+        self.assertIn("members across to b 5, to c 5", judged()["C10"].detail)
+        self.assertIn("members on b 5, on c 5", judged()["C1"].detail)
+
     def test_without_dungeon_clear_s_lines_a_run_is_no_data(self):
         self.check("no data", dc=None)
         self.check("no data", dc=("[DC:Tank] VortexPinnacle \u2014 hook 90 fallback: guid=105",))
@@ -1182,7 +1367,8 @@ class LinesTest(unittest.TestCase):
         for boss in BOSSES:
             for name in KILL[boss]:
                 with self.subTest(name=name):
-                    self.assertEqual(verdict_of("G7", a=set_a({0: dict(mech={name: "na"})})), "no data")
+                    odd = every_index(dict(mech={name: "na"}), (0, 1, 2))
+                    self.assertEqual(verdict_of("G7", a=set_a(odd)), "no data")
         odd = dict(skip=("asaad",), mech=dict(asa_fields=1))
         self.assertEqual(verdict_of("G5", a=set_a({0: odd})), "no data")
 
@@ -1193,7 +1379,7 @@ class LinesTest(unittest.TestCase):
 
     def test_two_mech_lines_or_none_is_no_data(self):
         for over in (dict(mech=False), dict(at={"end": [mech_line(MECH)]})):
-            self.assertEqual(verdict_of("G2", a=set_a({0: over})), "no data")
+            self.assertEqual(verdict_of("G2", a=set_a(every_index(over, (0, 1)))), "no data")
 
     def test_encounter_lines_out_of_order_are_malformed(self):
         for bad in ([enc("ertan", "engage"), enc("ertan", "engage")], [enc("ertan", "wipe")],
@@ -1207,7 +1393,7 @@ class LinesTest(unittest.TestCase):
 
     def test_a_run_the_runner_could_not_assemble_is_named(self):
         got = judged(a=set_a({3: dict(log=[], no_lines="instance 7: no span")}))
-        for name in ("G2", "G4", "G7", "C1", "C2", "C5", "C6", "C7", "C8", "C10"):
+        for name in ("G4", "C1", "C2", "C5", "C6", "C7", "C8", "C10"):
             self.assertEqual(got[name].verdict, "no data", name)
         self.assertIn("instance 7: no span", got["C1"].detail)
 
