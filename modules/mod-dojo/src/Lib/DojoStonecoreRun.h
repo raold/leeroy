@@ -63,7 +63,7 @@ inline constexpr uint64_t ReentryMs = 2000;
 inline constexpr uint64_t WellGapMs = 1500;
 // Gravity Well's 79249 ticks this often (79244's aura period), and each tick stands for that long.
 inline constexpr uint64_t WellTickMs = 500;
-// C5: summons_alive_5s is read at the first sample this long after its boss's done.
+// C5: summons_alive_5s is read at the first sample this long after its boss's done, or at the close if none came.
 inline constexpr uint64_t SummonsSampleMs = 5000;
 // N3: the dead band is read this long after each Ground Slam's end, a sample counting for each member in it the real
 // time since the sample before (from the slam's end at the earliest; r1 M-3). The observer samples
@@ -235,7 +235,8 @@ struct CreatureDeath
 // states with the new one put in, the first call the run's baseline (Dungeon::BossWatch): each pull's fight line at
 // its end, Slabhide's pulls timing the walls. A pull's kill fields start afresh at its engage (R3); each boss the run
 // saw killed has every one of them written at the close and any other boss none (R9). The close reads the states
-// once more, loses each open pull, takes the gone sample if it is still owed (R4) and writes the mech line.
+// once more, loses each open pull, takes the gone sample if it is still owed (R4) and a kill's summons if they are due,
+// and writes the mech line.
 class Run
 {
 public:
@@ -300,14 +301,15 @@ public:
     // C5, each 200 ms sample: the entries of the summoned creatures alive in the map (its TempSummons, so Azil's
     // followers and never the pack's). A killed boss's first sample SummonsSampleMs after its done counts its own
     // (Corborus: Rock Borers 43917 and charge stalkers 43743; Slabhide: Lava Fissures 43242 and stalactite triggers
-    // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355); a kill the run closes before that sample
-    // leaves summons_alive_5s na.
+    // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355). The close counts them too when no sample
+    // has; a kill the run closes sooner than that leaves summons_alive_5s na.
     void Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs);
     // C5's floors: a summon entering the world. corb_borers counts the Rock Borers 43917 of Corborus's kill pull,
     // slab_stalactites the stalactite triggers 43159 of Slabhide's.
     void SummonSeen(uint32_t entry, uint64_t nowMs);
+    // aliveEntries as in Summons, none for a map that unloads.
     std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
-                                   uint64_t nowMs);
+                                   std::optional<std::vector<uint32_t>> const& aliveEntries, uint64_t nowMs);
     bool Closed() const;
 
 private:
