@@ -1,11 +1,13 @@
 """Faults that came back in one ported dungeon after another, looked for in every dungeon on disk. A new dungeon falls
-under each test by itself: its judge is found by its file. What is entered here is only ever a reason."""
+under each test by itself: its judge, its scripts and its policy are found on disk. What is entered here is only ever a
+reason, or a fault that is open on main, with its date (OPEN_FAULTS)."""
 
 import ast
 import dataclasses
 import functools
 import importlib
 import inspect
+import json
 import re
 import textwrap
 import types
@@ -13,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from leeroy_dojo.realm import gates
+from leeroy_dojo.realm import gates, ids
 
 REALM = Path(gates.__file__).parent
 DUNGEONS = Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
@@ -553,3 +555,123 @@ class LoopReaderTest(unittest.TestCase):
         self.assertEqual(run_on(self.loop("").replace("switch (eventId) {  }", one)), [])
         self.assertEqual(run_on(self.loop("").replace("switch (eventId) {  }", one + "DoCastSelf(spells[eventId]);")),
                          ["npc_one"])
+
+
+# Bosses whose list of auras a quick kill is checked for (PlayerAuras) is empty: the policy, the boss's place, and why.
+EMPTY_LISTS = {
+    "Brc 2": "Karsh: his fight leaves no aura on a player",
+    "Brc 5": "no boss of the instance: what any other number reads",
+    "Stonecore 1": "Slabhide: his spells strike a player, and the eruption's own aura stays on its fissure",
+    "Tjs 1": "Lorewalker Stonestep: none of his stories' auras reaches a player",
+}
+# Listed auras the boss's own AddAura doesn't simply put on a member, each with how its quick kill does.
+ODD_AURAS = {
+    75732: "Blackrock's runner puts it on in the tick of the kill, where the charm changes nothing (DojoBrcStimulus)",
+    76628: "a ground aura: Beauty's puppy casts it at the engage and the member stands in it (DojoBrcStimulus, Drool)",
+    76207: "the Throne's runner puts it on in the tick of the kill, where the charm changes nothing (DojoTottStimulus)",
+    76230: "the fog's own area aura: the member stands by a summoned Mind Fog (DojoTottStimulus, MindFogAura)",
+    106653: "a ground aura: the member walks into Mari's residue (DojoTjsStimulus, OnlyFromPool)",
+}
+LIB = DUNGEONS.parent / "Lib"
+CHARMS = {2: "possesses", 6: "charms", 177: "charms"}
+STAGED = next((up / "client-patches" for up in Path(__file__).resolve().parents if (up / "client-patches").is_dir()),
+              None)
+
+
+def aura_lists(policy: str) -> list[list[int]]:
+    """The auras of each boss, in the order of the policy's PlayerAuras."""
+    body = functions(code(policy)).get("PlayerAuras", "")
+    return [[int(n) for n in re.findall(r"\d+", group)] for group in re.findall(r"\{([\d\s,]*)\}", body)]
+
+
+def policies() -> dict[str, tuple[str, list[list[int]]]]:
+    """Every dungeon's folder with its own policy's short name and aura lists. Its scripts may include another dungeon's
+    policy for a helper, so its own is the one the fewest folders include; without one, "" and no list."""
+    included = {}
+    for folder in sorted(path for path in DUNGEONS.iterdir() if path.is_dir()):
+        names = {name for file in folder.iterdir()
+                 for name in re.findall(r'#include "Leeroy(\w+)Policy\.h"', file.read_text(encoding="utf-8"))}
+        lists = {name: aura_lists((LIB / f"Leeroy{name}Policy.cpp").read_text(encoding="utf-8")) for name in names}
+        included[folder.name] = {name: found for name, found in lists.items() if found}
+    shared = [name for names in included.values() for name in names]
+    return {folder: min(lists.items(), key=lambda item: shared.count(item[0]), default=("", []))
+            for folder, lists in included.items()}
+
+
+def odd(row: dict) -> str | None:
+    """Why a boss's AddAura doesn't simply put this spell on a member, or None. AddAura applies a spell's own auras only
+    (effect 6): not the ground's (27), not a caster's area aura, and a spell that only removes (164) has none."""
+    effects = [(int(row[f"Effect_{i}"]), int(row[f"EffectAura_{i}"])) for i in (1, 2, 3)]
+    own = [aura for effect, aura in effects if effect == 6 and aura]
+    if not own:
+        return "no aura of its own: effects " + ", ".join(str(effect) for effect, _ in effects if effect)
+    return next((f"{CHARMS[aura]} whoever has it" for aura in own if aura in CHARMS), None)
+
+
+def staged_spells() -> dict[int, dict]:
+    """The spell rows of every dungeon staged on this machine. They are never committed, so CI has none."""
+    found: dict[int, dict] = {}
+    for path in sorted(STAGED.glob("*/*/install/*.rows.json")) if STAGED else ():
+        for row in json.loads(path.read_text(encoding="utf-8"))["tables"].get("spell_dbc", {}).get("rows", ()):
+            found[int(row["ID"])] = row
+    for path in sorted(STAGED.glob("*/*/install/*-spells.sql")) if STAGED else ():
+        for _, row in ids.rows(path, tables={"spell_dbc"}):
+            found[int(row["ID"])] = row
+    return found
+
+
+class QuickKillAuraTest(unittest.TestCase):
+    def test_every_dungeon_lists_its_bosses_auras_and_an_empty_list_has_a_reason(self):
+        empty, listed, used = set(), set(), set()
+        for folder, (name, found) in policies().items():
+            with self.subTest(folder):
+                self.assertNotIn(name, used | {""}, "no PlayerAuras of its own")
+                used.add(name)
+                empty |= {f"{name} {i}" for i, auras in enumerate(found) if not auras}
+                listed |= {aura for auras in found for aura in auras}
+                module = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).lower()
+                if module in on_disk():
+                    bosses = importlib.import_module(f"leeroy_dojo.realm.{module}").BOSSES
+                    self.assertGreaterEqual(len(found), len(bosses), "a list for every boss")
+        self.assertEqual(empty, set(EMPTY_LISTS), "each empty list needs a reason, and nothing else has one")
+        self.assertEqual(set(ODD_AURAS) - listed, set(), "no boss lists it")
+        for reason in (*EMPTY_LISTS.values(), *ODD_AURAS.values()):
+            self.assertGreater(len(reason.split()), 5)
+
+    def test_every_listed_aura_can_be_put_on_a_member(self):
+        rows, seen = staged_spells(), set()
+        if not rows:
+            self.skipTest("no staged spell rows on this machine")
+        for folder, (_, found) in policies().items():
+            for aura in (aura for auras in found for aura in auras):
+                with self.subTest(folder, aura=aura):
+                    if aura not in rows:
+                        self.skipTest("its row isn't staged here")
+                    why = odd(rows[aura])
+                    seen |= {aura} if why else set()
+                    self.assertTrue(why is None or aura in ODD_AURAS, why)
+        self.assertEqual(set(ODD_AURAS) & set(rows) - seen, set(), "needs no entry here")
+
+    def test_the_rule_for_an_aura_that_cannot_simply_be_put_on(self):
+        def row(*effects):
+            effects += ((0, 0),) * (3 - len(effects))
+            return {f"{key}_{i}": pair[k] for i, pair in enumerate(effects, 1)
+                    for k, key in enumerate(("Effect", "EffectAura"))}
+        self.assertIsNone(odd(row((2, 0), (6, 3))))
+        self.assertIsNone(odd(row((6, 4), (164, 0))))
+        for effects in (((27, 3),), ((3, 0), (27, 3)), ((129, 3),), ((164, 0),), ((2, 0),)):
+            self.assertIn("no aura of its own", odd(row(*effects)))
+        for aura in (2, 6, 177):
+            self.assertIn("whoever has it", odd(row((6, 56), (6, aura))))
+
+    def test_the_lists_are_read_as_the_policies_write_them(self):
+        table = """std::vector<int> const& PlayerAuras(int boss) {
+            static std::array<std::vector<int>, 3> const auras = { {
+                { 11, 12 }, // the first: 99
+                {}, std::vector<int>{ 13 } } };
+            return auras[boss]; }"""
+        self.assertEqual(aura_lists(table), [[11, 12], [], [13]])
+        switch = """std::vector<int> const& PlayerAuras(int boss) { static std::vector<int> const one = { 11 };
+            static std::vector<int> const none; switch (boss) { case 0: return one; default: return none; } }"""
+        self.assertEqual(aura_lists(switch), [[11]])
+        self.assertEqual(aura_lists("int Other() { return 1; }"), [])
