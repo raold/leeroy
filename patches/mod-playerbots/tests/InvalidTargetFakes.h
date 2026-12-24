@@ -97,7 +97,8 @@ struct Unit
     bool charmed = false;
     bool polymorphed = false;
     bool feared = false;
-    bool isolated = false;
+    bool isolated = false;  // Cyclone, Banish
+    bool immune = false;    // to all damage: Ice Block, Divine Shield
     bool pvp = false;
     bool los = true;
     float distance = 10.0f;
@@ -126,7 +127,7 @@ struct Unit
     bool IsPolymorphed() const { return polymorphed; }
     bool IsCharmed() const { return charmed; }
     bool IsFriendlyTo(Unit const* other) const { return friendly || other->friendly; }
-    bool IsImmunedToDamage(SpellSchoolMask) const { return false; }
+    bool IsImmunedToDamage(SpellSchoolMask) const { return immune; }
     bool IsInCombat() const { return true; }
     bool IsPvP() const { return pvp; }
     bool IsFFAPvP() const { return false; }
@@ -256,10 +257,11 @@ Unit* ValueNamed(std::string const& name)
 class InvalidTargetValue
 {
 public:
-    InvalidTargetValue(Player* player, std::string const& what) : bot(player), qualifier(what) {}
+    InvalidTargetValue(Player* player, std::string const& what) : botAI(theAI), bot(player), qualifier(what) {}
     bool Calculate();
 
 private:
+    PlayerbotAI* botAI;
     Player* bot;
     std::string qualifier;
 };

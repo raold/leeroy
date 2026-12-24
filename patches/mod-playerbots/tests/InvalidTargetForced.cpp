@@ -29,6 +29,7 @@ int main()
     Player bot;
     PlayerbotAI ai(&bot);
     theAI = &ai;
+    ai.forces = true;  // a dungeon's strategy that can force a target, whether or not it does right now
     encounterForcedTarget = [] { return forced; };
 
     // The base case: none of the clauses below is live, so whatever a case refuses, its own clause refuses.
@@ -89,6 +90,23 @@ int main()
     check(!Invalid(bot), "a feared member stays the target while the encounter forces them");
     member.feared = false;
 
+    // The same goes for the last two clauses a member of the party can meet: Cyclone or Banish, and full immunity.
+    member.isolated = true;
+    forced = nullptr;
+    check(Invalid(bot), "a teammate in Cyclone or Banish stays off limits when not forced");
+    forced = &member;
+    check(!Invalid(bot), "a member in Cyclone or Banish stays the target while the encounter forces them");
+    member.isolated = false;
+    member.immune = true;
+    forced = nullptr;
+    check(Invalid(bot), "a teammate immune to all damage stays off limits when not forced");
+    forced = &member;
+    check(!Invalid(bot), "a member immune to all damage stays the target while the encounter forces them");
+    member.immune = false;
+
+    // The target pickers' own check knows nothing of it: nobody finds the member by looking for enemies.
+    check(!AttackersValue::IsPossibleTarget(&member, &bot), "AttackersValue still refuses the forced member");
+
     // 3. The enslave has ended. The member is a friend again, or somebody else still holds them and no rule names
     // them: either way the bot lets go on this very read, whatever the last one said.
     member.charmed = false;
@@ -147,6 +165,14 @@ int main()
     forced = &member;
     check(Invalid(bot, "rti target") == before && !forcedReads, "a target other than the current one is unchanged");
     check(Invalid(bot), "no current target is still an invalid one");
+
+    // 7. Outside such a dungeon a bot pays one bool: the value isn't looked up.
+    ai.forces = false;
+    currentTarget = &member;
+    forcedReads = 0;
+    check(Invalid(bot) && !forcedReads, "no strategy forces a target: the value is not read for a teammate");
+    currentTarget = &boss;
+    check(!Invalid(bot) && !forcedReads, "no strategy forces a target: the value is not read for a boss");
 
     if (failures)
         return 1;

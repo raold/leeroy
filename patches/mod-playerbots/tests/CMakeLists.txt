@@ -820,6 +820,9 @@ function(require_text source text)
 endfunction()
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/ValueContext.h"
     "creators[\"encounter forced target\"] = &ValueContext::encounter_forced_target;")
+# No check interval behind the name: the value is worked out anew on every read.
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.h"
+    "const name = \"encounter forced target\")\n        : UnitCalculatedValue(botAI, name)\n")
 foreach(engine Engine ReactionEngine)
     require_text("${PLAYERBOTS_SOURCE}/src/Bot/Engine/${engine}.cpp"
         "hasForcedTarget |= strategy->HasForcedTarget();")
