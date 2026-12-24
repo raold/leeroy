@@ -47,6 +47,7 @@ public:
 class CastReachTargetSpellAction : public CastSpellAction {};
 
 constexpr uint32 BRC_MAP_ID = 645;
+constexpr uint32 NPC_ROMOGG_BONECRUSHER = 39665;
 struct Player
 {
     uint32 map = BRC_MAP_ID;
@@ -74,6 +75,14 @@ bool chainToKill = false;
 bool burstWaits = false;
 Unit* BrcChainToKill(Player*) { return chainToKill ? &chainOfWoe : nullptr; }
 bool BrcHoldsBurst(Player*) { return burstWaits; }
+// Patch 0104: whether he is engaged. BrcHoldsBurst says so too, but only while no chain is up.
+struct Creature : Unit {};
+Creature romogg;
+bool romoggEngaged = false;
+Creature* BrcEngagedBoss(Player*, uint32 entry)
+{
+    return romoggEngaged && entry == NPC_ROMOGG_BONECRUSHER ? &romogg : nullptr;
+}
 
 class BrcPositionMultiplier
 {
@@ -180,6 +189,30 @@ int main()
     burstWaits = false;
     check(burst.GetValue(&lust) == 1.0f && burst.GetValue(&veins) == 1.0f && burst.GetValue(&trinket) == 1.0f,
           "a chain up, or no Rom'ogg: the boosts go");
+
+    // Patch 0104: what the Fire Elemental Totem and Summon Gargoyle call attacks Rom'ogg, never a chain. So for these two
+    // the hold is the other way round: they wait while a chain is up and are free when none is. The other 24 wait for a
+    // chain as before, the ones that call others included.
+    CastSpellAction totem("fire elemental totem");
+    CastSpellAction gargoyle("summon gargoyle");
+    for (char const* name : BrcRules::ChainBurstNames())
+    {
+        CastSpellAction boost(name);
+        bool const idle = boost.getName() == totem.getName() || boost.getName() == gargoyle.getName();
+        romoggEngaged = true;
+        burstWaits = false;
+        check(burst.GetValue(&boost) == (idle ? 0.0f : 1.0f),
+              idle ? "a chain up: the Fire Elemental and the Gargoyle wait" : "a chain up: the other boosts go");
+        burstWaits = true;
+        check(burst.GetValue(&boost) == (idle ? 1.0f : 0.0f),
+              idle ? "no chain up: the Fire Elemental and the Gargoyle are free on Rom'ogg"
+                   : "no chain up: the other boosts wait for one");
+        romoggEngaged = false;
+        burstWaits = false;
+        check(burst.GetValue(&boost) == 1.0f, "Rom'ogg not engaged: every boost goes");
+    }
+    romoggEngaged = true;
+    check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f, "nothing off the list waits out a chain");
 
     std::cout << "brc position multiplier: ok\n";
     return 0;
