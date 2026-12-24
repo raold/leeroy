@@ -1321,6 +1321,8 @@ class CrossingsTest(GateCase):
         """Rule A: S7's blocked line shows it, or one in a run."""
         untried = clean() | {"followers": [followers()]}
         self.assertEqual(verdict_of("C10", stimuli=untried), "no data")
+        let_in = clean() | {"followers": [slip(30004, 9), followers()]}
+        self.assertEqual(verdict_of("C10", stimuli=let_in), "no data")
         tried = set_a({4: dict(at={"a": [slip(30004, 101, "blocked")]})})
         self.assertEqual(verdict_of("C10", stimuli=untried, a=tried), "pass")
         self.assertEqual(verdict_of("C10", stimuli=untried, a=set_a({4: dict(at={"a": [slip(30004, 101)]})})), "fail")
@@ -1349,6 +1351,11 @@ class CrossingsTest(GateCase):
         self.assertIn("members on b 1-5, on c 1-5", got["C1"].detail)
         self.assertIn("members across to b 5, to c 5", judged()["C10"].detail)
         self.assertIn("members on b 5, on c 5", judged()["C1"].detail)
+        back = {"b": [line for m in PARTY[1:] for line in cross(30004, m)],
+                "c": [*cross(30008, PARTY[0]), island(PARTY[0], "b"), *(x for m in PARTY[1:] for x in cross(30005, m))]}
+        got = judged(a=set_a({2: dict(legs=back)}))  # one went from A to C, then down to B: on B, never across to it
+        self.assertIn("members on b 5, on c 5", got["C1"].detail)
+        self.assertIn("members across to b 4-5, to c 5", got["C10"].detail)
 
     def test_without_dungeon_clear_s_lines_a_run_is_no_data(self):
         self.check("no data", dc=None)
