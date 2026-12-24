@@ -2934,15 +2934,20 @@ class SetsTest(unittest.TestCase):
                              result=result)])
 
     def test_an_attempt_held_more_than_once_keeps_every_reason_and_time(self):
-        """One of them may be named after the void was taken."""
-        self.hold("tp-2", write=lambda folder, *tries: [self.note(folder, *tries, reason=why)
-                                                        for why in ("wow", "memory")])
-        report = self.run_sets()
-        self.assertEqual(self.named(report), self.listed(("tp-2", "A", 2), reason="wow; memory"))
-        self.assertEqual(report["voids"][0].get("at"), "2026-12-24 12:00:00; 2026-12-24 12:01:00")
-        self.note(report["out"], dict(plan="tp-2", set="A", seed=2, state="ended while nobody looked"), reason="live")
-        [void] = sets.rejudge(self.layout, self.table, Path(report["out"]))["voids"]
-        self.assertEqual((void["void"], void.get("state")), ("wow; memory; live", "ended while nobody looked"))
+        """One of them may be named after the void was taken, of a run or of a fault."""
+        ended = dict(plan="tp-2", set="A", seed=2, state="ended while nobody looked")
+        for idle in ({}, {2: 1}):
+            with self.subTest(idle=dict(idle)):
+                self.setUp()
+                self.dc.idle = idle
+                self.hold("tp-2", write=lambda folder, *tries: [self.note(folder, *tries, reason=why)
+                                                                for why in ("wow", "memory")])
+                report = self.run_sets()
+                self.assertEqual(self.named(report), self.listed(("tp-2", "A", 2), reason="wow; memory"))
+                self.assertEqual(report["voids"][0].get("at"), "2026-12-24 12:00:00; 2026-12-24 12:01:00")
+                self.note(report["out"], ended, reason="live")
+                [void] = sets.rejudge(self.layout, self.table, Path(report["out"]))["voids"]
+                self.assertEqual((void["void"], void.get("state")), ("wow; memory; live", "ended while nobody looked"))
 
     # What a judgment leaves in the run's folder (review C1 and I2)
 
@@ -3843,6 +3848,16 @@ class SetsTest(unittest.TestCase):
                     with self.assertRaisesRegex(LayoutError, "guard-notes.json.*start once the stimuli have run"):
                         self.run_sets()
                 (stim / "guard-notes.json").unlink()
+        (out / "guard-notes.json").write_text(json.dumps(dict(void=[], unreadable=[])), encoding="utf-8")
+        real, refusals = Path.read_bytes, [PermissionError(13, "Permission denied")] * 2
+
+        def read(path):  # another process has the notes open for a moment
+            if path.name == "guard-notes.json" and refusals:
+                raise refusals.pop()
+            return real(path)
+        with patch.object(Path, "read_bytes", read):
+            self.assertIsNone(sets.rejudge(self.layout, self.table, out).get("void_error"))
+        self.assertEqual(refusals, [])
 
 
 class BrcTableTest(unittest.TestCase):
