@@ -433,6 +433,20 @@ class RunReadingsTest(unittest.TestCase):
                           shock.get("open_at_death_cast_ms")), (2, 1, 46000))
         self.assertIn("kicks", found["holds"])
 
+    def test_a_cast_in_flight_at_the_tank_s_death_that_never_resolves_leaves_the_run_whole(self):
+        """r3's R3-2, Codex's shape: the one case the old rule (a cast left open breaks the run) and the ruled one
+        read apart, a cast begun before the death with no outcome line before the wipe. The old reader read run 0. Her
+        bar shows the cast to the end (an emptied bar would have been its shock_failed line)."""
+        shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
+                  ev(30000, "shock_cast", victim=TANK), ev(33000, "shock_done", victim=TANK),
+                  ev(46000, "shock_cast", victim=TANK)]
+        in_flight = tick(47000, casting=tott_diag.SHOCK_BLAST) + death(48000, TANK)
+        found = read(fight(shocks, in_flight, tick(48200, casting=tott_diag.SHOCK_BLAST), end="wipe", end_ms=48400))
+        shock = found["shock"]
+        self.assertEqual((shock["run_before_tank_death"], shock["open_at_death"], shock["open_at_end"]), (2, 1, 1))
+        self.assertIn("kicks", found["holds"])
+        self.assertFalse(found["reading"].startswith("error"), found["reading"])
+
     def test_a_kick_after_the_tank_s_death_and_a_cast_begun_after_it_are_not_read_for_the_run(self):
         shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
                   ev(30000, "shock_cast", victim=TANK), ev(33000, "shock_done", victim=TANK),
@@ -640,8 +654,10 @@ class NazjarRunTest(RunHarness):
         """r2 on (f): mod-leeroy's group rez releases dead bots where Leeroy.Enable is on (its default, compiled and in
         the .dist), which would end a case on party_member_lost. Only an explicit false (the core's spellings) runs."""
         conf = Path(self.layout.configs) / "modules/mod_leeroy.conf"
+        # r3's R3-3: the core keeps a key's first value in a file and conf.parse its last, so a repeat is refused
         refused = ('Leeroy.Enable = "1"\n', "Leeroy.Enable = 1\nLeeroy.HumanGuid = 13\n", "Leeroy.Enable = 2\n",
-                   "Leeroy.HumanGuid = 0\n", "# Leeroy.Enable = 0\n", None)
+                   "Leeroy.HumanGuid = 0\n", "# Leeroy.Enable = 0\n", None,
+                   "Leeroy.Enable = 1\nLeeroy.Enable = 0\n", "Leeroy.Enable = 0\n  Leeroy.Enable = 0\n")
         for text in refused:
             with self.subTest(text=text):
                 if text is None:
