@@ -1,6 +1,6 @@
-From f630d55f55d3362d8998928128da434bedb6c0dd Mon Sep 17 00:00:00 2001
+From 5f42c5eac5c734ea3f0f9afa2269e21f8f249b00 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 23:40:42 -0500
+Date: Thu, 24 Dec 2026 00:02:30 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
  safely
 
@@ -34,11 +34,13 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
 - "reach party member to resurrect" is overridden: it stands down for
   the elected rezzer and plans, never falling back, for the run's
   other rezzers; one standing in a disc asks its plan before stock's
-  in-range test, so it steps out. Both engines' multipliers veto the
-  stock class rezzes while the caster stands in a disc, first, above
-  the action-name binding and the combat fast path. The rung, the reach
-  and the veto share one disc scan per bot per tick, measured at the
-  lower level of the rezzer and the member it raises.
+  in-range test, so it steps out, and it stops the walk it launched
+  once its plan casts from there or must wait. Both engines'
+  multipliers veto the stock class rezzes while the caster stands in a
+  disc, first, above the action-name binding and the combat fast path.
+  The rung, the reach and the veto share one disc scan per bot per
+  tick, measured at the lower level of the rezzer and the member it
+  raises.
 - On a dungeon map the discs include every spawn the map brings back
   within 60s (or brought back up to 5s ago): a boss despawned on evade
   is absent until it stands again, and only the map's respawn schedule
@@ -75,7 +77,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  .../DungeonClear/Util/DcAggroDiscs.cpp        |  291 ++-
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  106 +-
  .../Dungeon/DungeonClear/Util/DcRezDecision.h |    7 +-
- src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  |  878 ++++++++
+ src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  |  889 ++++++++
  .../DungeonClear/Util/DcRezRecovery.cpp       |   69 +-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |   12 +
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |    2 +
@@ -83,8 +85,8 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  src/DungeonClearModule.cpp                    |   21 +
  t/TestAggroDisc.cpp                           |  410 +++-
  t/TestPostCombatRez.cpp                       |   29 +
- t/TestRezPlan.cpp                             | 1758 +++++++++++++++++
- 25 files changed, 4109 insertions(+), 88 deletions(-)
+ t/TestRezPlan.cpp                             | 1832 +++++++++++++++++
+ 25 files changed, 4194 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -1446,10 +1448,10 @@ index e6c481f..9541251 100644
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
-index 0000000..b7fffab
+index 0000000..9a3af86
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-@@ -0,0 +1,878 @@
+@@ -0,0 +1,889 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -2292,6 +2294,17 @@ index 0000000..b7fffab
 +        return false;
 +    }
 +
++    // Red stubs (Codex P2 on #746 r2): the reach never stops a walk.
++    inline bool OwnWalk(bool, bool, std::uint32_t, std::uint32_t)
++    {
++        return false;
++    }
++
++    inline bool ReachStopsItsWalk(ReachGuard, Approach, bool)
++    {
++        return false;
++    }
++
 +    // One disc scan per bot per world tick, shared by the rung, the reach and the veto (#746 r1, M-3): round `at`,
 +    // measured for the unit `measure`, within the tick `tick` (0: unknown, never shared).
 +    struct ScanStamp
@@ -3073,10 +3086,10 @@ index a8e6ed9..b3107d0 100644
  {
 diff --git a/t/TestRezPlan.cpp b/t/TestRezPlan.cpp
 new file mode 100644
-index 0000000..60aeaf1
+index 0000000..1ae1f08
 --- /dev/null
 +++ b/t/TestRezPlan.cpp
-@@ -0,0 +1,1758 @@
+@@ -0,0 +1,1832 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -3679,16 +3692,90 @@ index 0000000..60aeaf1
 +    EXPECT_FALSE(DcRezPlan::ReachUseful(ReachGuard::Planner, false, false, here.kind));  // the stock class rez casts
 +}
 +
-+TEST(DcRezPlanTest, TheReachAsksThePlanBeforeStocksInRangeTestOnlyInADisc)
++TEST(DcRezPlanTest, TheReachAsksThePlanBeforeStocksInRangeTestInADiscOrOnItsOwnWalk)
 +{
 +    std::string const guard = ModuleCode("src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp");
 +    std::string const useful = Body(guard, "bool DungeonClearReachRezAction::isUseful(");
 +    ASSERT_FALSE(useful.empty());
-+    EXPECT_NE(useful.find("if (!stockUseful && !DcAggroDiscs::CasterInDisc(bot))"), std::string::npos);
++    EXPECT_NE(useful.find("if (!stockUseful && !ownWalk && !DcAggroDiscs::CasterInDisc(bot))"), std::string::npos);
 +    EXPECT_NE(useful.find("botAI->HasStrategy(\"stay\", botAI->GetState())"), std::string::npos);
 +    EXPECT_NE(useful.find("bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)"), std::string::npos);
 +    EXPECT_NE(useful.find("DcRezPlan::ReachUseful(guard, stockUseful, stayOrChannelling, plan)"), std::string::npos);
 +    EXPECT_EQ(useful.find("if (!ReachPartyMemberToResurrectAction::isUseful())"), std::string::npos);
++}
++
++// ---- the reach's own walk (Codex P2 on #746 r2) ------------------------------------------------------------
++
++TEST(DcRezPlanTest, TheReachsWalkIsTheSplineItLaunched)
++{
++    EXPECT_TRUE(DcRezPlan::OwnWalk(true, false, 42, 42));
++    EXPECT_FALSE(DcRezPlan::OwnWalk(true, false, 43, 42));   // another action's walk since (follow, a strategy's)
++    EXPECT_FALSE(DcRezPlan::OwnWalk(true, false, 42, 0));    // the reach launched none
++    EXPECT_FALSE(DcRezPlan::OwnWalk(true, true, 42, 42));    // its spline has ended
++    EXPECT_FALSE(DcRezPlan::OwnWalk(false, false, 42, 42));  // standing
++}
++
++TEST(DcRezPlanTest, TheReachStopsOnlyItsOwnWalkAndOnlyWhenItsPlanCastsOrWaits)
++{
++    for (Approach a : {Approach::CastHere, Approach::Hold, Approach::Searching})
++    {
++        EXPECT_TRUE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Planner, a, true));
++        EXPECT_FALSE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Planner, a, false));  // a walk it did not launch
++        EXPECT_FALSE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Stock, a, true));
++        EXPECT_FALSE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Yield, a, true));     // the rung walks the elected
++    }
++    for (Approach a : {Approach::Straight, Approach::WalkToSpot, Approach::StepOut})
++        EXPECT_FALSE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Planner, a, true));   // it walks on, or is re-issued
++}
++
++TEST(DcRezPlanTest, AReachWalkADiscCutsOffIsStoppedNotWalkedOn)
++{
++    // The reach walks to its spot; a disc that comes covers the whole ring. Its plan waits, and the walk it launched
++    // stops instead of running on toward the new disc.
++    std::vector<Disc> discs{DiscAt(-25, 0, 8)};  // across the walk to the body
++    FakeWorld fw;
++    fw.rezzer = {-50, 0, 0};
++    DcRezPlan::World const world = fw.Make();
++    Rezzer r;
++    Point const body{0, 0, 0};
++    Plan p = r.Reach(Planning(fw.rezzer, body, 1000), discs, world);
++    for (std::uint32_t t = 1100; p.kind == Approach::Searching && t < 3000; t += 100)
++        p = r.Reach(Planning(fw.rezzer, body, t), discs, world);
++    ASSERT_EQ(p.kind, Approach::WalkToSpot);
++
++    fw.rezzer = {fw.rezzer.x + (p.to.x - fw.rezzer.x) / 4, fw.rezzer.y + (p.to.y - fw.rezzer.y) / 4, 0};
++    discs.push_back(DiscAt(5, 0, 40));
++    ASSERT_FALSE(DcRezPlan::Inside(fw.rezzer, discs));
++    PlanInputs in = Planning(fw.rezzer, body, 3000);
++    in.moving = true;
++    Plan const waits = r.Reach(in, discs, world);
++    ASSERT_TRUE(waits.kind == Approach::Hold || waits.kind == Approach::Searching);
++    EXPECT_FALSE(DcRezPlan::ReachUseful(ReachGuard::Planner, true, false, waits.kind));
++    EXPECT_TRUE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Planner, waits.kind, true));
++}
++
++TEST(DcRezPlanTest, TheReachStopsTheWalkItLaunchedWhenItsPlanCastsOrWaits)
++{
++    std::string const guard = ModuleCode("src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp");
++    std::string const useful = Body(guard, "bool DungeonClearReachRezAction::isUseful(");
++    std::string const execute = Body(guard, "bool DungeonClearReachRezAction::Execute(");
++    ASSERT_FALSE(useful.empty());
++    ASSERT_FALSE(execute.empty());
++    // isUseful asks the plan while its own walk is under way, even inside stock's range, and stands up to stop it.
++    EXPECT_NE(useful.find("bool const ownWalk = ReachWalkUnderWay(bot, botAI);"), std::string::npos);
++    EXPECT_NE(useful.find("DcRezPlan::ReachStopsItsWalk(guard, plan, ownWalk)"), std::string::npos);
++    // Execute stops it, and notes every walk it launches.
++    EXPECT_NE(execute.find("DcRezPlan::ReachStopsItsWalk(DcRezPlan::ReachGuard::Planner, approach.kind, ownWalk)"),
++              std::string::npos);
++    EXPECT_NE(execute.find("DcMovement::StopBot(bot, DcMovement::Stop::Soft);"), std::string::npos);
++    std::size_t notes = 0;
++    for (std::size_t at = execute.find("NoteReachWalk(bot, botAI);"); at != std::string::npos;
++         at = execute.find("NoteReachWalk(bot, botAI);", at + 1))
++        ++notes;
++    EXPECT_EQ(notes, 2u);  // stock's straight walk and the plan's
++    // Its walk is the spline it launched.
++    EXPECT_NE(guard.find("DcRezPlan::OwnWalk(bot->isMoving(), bot->movespline->Finalized(), bot->movespline->GetId(),"),
++              std::string::npos);
 +}
 +
 +// ---- one scan a tick (#746 r1, M-3) ------------------------------------------------------------------------
