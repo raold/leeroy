@@ -59,6 +59,16 @@ globalThis.fetch = function (path) {
 function waiting(p) { return out.filter((r) => r.path.split("?")[0] === p.path); }
 function take(p) { const r = waiting(p)[0]; out.splice(out.indexOf(r), 1); return r; }
 async function settle() { for (let i = 0; i < 5; i++) { await new Promise((r) => setImmediate(r)); } }
+// Ends reads until none is out; a poll that never stops asking fails here instead of hanging the run
+async function quiet(any, end) {
+  for (let i = 0; i < 9; i++) {
+    await settle();
+    if (!any()) { return; }
+    end();
+  }
+  assert.fail("a poll kept reading");
+}
+function failAll() { return quiet(() => out.length, () => out.splice(0).forEach((r) => r.fail())); }
 
 // A poll's throw while drawing ends as an unhandled rejection in the browser's log. The test runner would fail the
 // test for it: this file listens in its place, and says what it expects.
@@ -67,7 +77,7 @@ async function begin() {
   process.removeAllListeners("unhandledRejection");
   process.on("unhandledRejection", (e) => thrown.push(e.message));
   S.tab = "status";
-  for (await settle(); out.length; await settle()) { out.shift().fail(); }
+  await failAll();
   thrown = [];
   S.tab = "personas";
 }
@@ -91,7 +101,7 @@ const POLLS = {
   roster: { ask: () => core.emit("selfie", { guid: 0 }), path: "/api/personas", breaks: "p-mood",
             body: () => roster(0) },
 };
-after(async () => { S.tab = "status"; for (; out.length; await settle()) { out.shift().fail(); } });  // no timer left
+after(() => { S.tab = "status"; return failAll(); });  // an unanswered read's deadline would hold the run for 30 s
 
 for (const [name, p] of Object.entries(POLLS)) {
   test(name + ": asked twice more while a read is out, it reads once more when that one ends", async () => {
@@ -141,7 +151,7 @@ for (const [name, p] of Object.entries(POLLS)) {
 async function firstPage() {
   await begin();
   POLLS.roster.ask();
-  for (await settle(); waiting(POLLS.roster).length; await settle()) { take(POLLS.roster).answer(200, roster(0)); }
+  await quiet(() => waiting(POLLS.roster).length, () => take(POLLS.roster).answer(200, roster(0)));
   const [, words, next] = box("p-wall").above.children;
   return { words, next };
 }
