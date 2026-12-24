@@ -646,7 +646,7 @@ std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vec
 }
 
 std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
-                                    uint64_t nowMs)
+                                    std::optional<std::vector<uint32_t>> const& /*aliveEntries*/, uint64_t nowMs)
 {
     if (closed)
         return {};

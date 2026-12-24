@@ -307,7 +307,7 @@ public:
     // slab_stalactites the stalactite triggers 43159 of Slabhide's.
     void SummonSeen(uint32_t entry, uint64_t nowMs);
     std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
-                                   uint64_t nowMs);
+                                   std::optional<std::vector<uint32_t>> const& aliveEntries, uint64_t nowMs);
     bool Closed() const;
 
 private:

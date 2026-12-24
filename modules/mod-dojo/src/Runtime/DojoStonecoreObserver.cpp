@@ -372,8 +372,9 @@ bool Close(uint32 instance, Map* leftBy = nullptr)
     if (it == runs.end())
         return false;
     Tracked& t = tracked[instance];
-    std::vector<std::string> const lines = leftBy ? it->second.Close(States(ScriptOf(leftBy)), PresentOf(leftBy), Now())
-                                                  : it->second.Close(t.states, t.present, Now());
+    std::vector<std::string> const lines =
+        leftBy ? it->second.Close(States(ScriptOf(leftBy)), PresentOf(leftBy), std::nullopt, Now())
+               : it->second.Close(t.states, t.present, std::nullopt, Now());
     runs.erase(it);
     Write(lines);
     return true;
