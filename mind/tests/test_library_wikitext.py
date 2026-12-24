@@ -442,6 +442,27 @@ def test_the_vortex_pinnacle_is_in_the_game():
     assert (is_later_era(vortex), names_later(vortex)) == (False, False)
 
 
+def test_the_jade_serpent_temple_is_in_the_game_and_the_other_pandaria_dungeons_are_not():
+    """The Temple of the Jade Serpent is installed here (map 960): a line naming it or its
+    Lorewalker Stonestep is no later-era line. Lorewalker Cho, the Lorewalkers and the later
+    five-mans of Pandaria still are."""
+    temple, lore = "We cleared the Temple of the Jade Serpent.", "Lorewalker Stonestep told the story twice."
+    court = "Then we went to the Court of Stars."
+    for line in (temple, lore):
+        assert not is_later_era(line) and not names_later(line), line
+    for line in (court, "Lorewalker Cho sent us.", "The Lorewalkers keep the stories.",
+                 "Gate of the Setting Sun next.", "Siege of Niuzao Temple next.", "Mogu'shan Palace next."):
+        assert is_later_era(line) and names_later(line), line
+    (sec,) = wikitext_to_sections(f"== Runs ==\n{temple} {lore} {court}\n")
+    assert sec.paragraphs == [f"{temple} {lore}"]
+
+
+def test_stormstout_brewery_is_no_later_era_line():
+    """Stormstout Brewery (map 961) is being ported (#758), so no line is dropped for naming it."""
+    brewery = "Then we went to Stormstout Brewery."
+    assert (is_later_era(brewery), names_later(brewery)) == (False, False)
+
+
 def test_a_later_era_list_item_takes_its_sub_items_and_a_term_its_items():
     wt = ("== Pets ==\n;Northrend\n*Wolvar Pup\n*Oracle Hatchling\n;Kul Tiras / Zandalar\n"
           "*Saurolisk Scale\n*Crab Shell\n;Outland\n*Elekk Collar\n"

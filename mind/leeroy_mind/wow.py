@@ -106,16 +106,16 @@ RAID_MAPS = frozenset(m for m, _ in BOSS_NAMES)
 # whose zone id is the same in every copy of it.
 OPEN_WORLD = frozenset({0, 1, 530, 571, 609})
 
-# The 5-man dungeons, named as prose ("in the Nexus"): Wrath's, and the Cataclysm ones this server
-# added (mod-leeroy Dungeons/): Throne of the Tides, Blackrock Caverns, the Stonecore and the
-# Vortex Pinnacle.
+# The 5-man dungeons, named as prose ("in the Nexus"): Wrath's, and the ones this server added
+# (mod-leeroy Dungeons/): Cataclysm's Throne of the Tides, Blackrock Caverns, the Stonecore and the
+# Vortex Pinnacle, and Pandaria's Temple of the Jade Serpent.
 DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Stratholme",
             599: "the Halls of Stone", 600: "Drak'Tharon Keep", 601: "Azjol-Nerub",
             602: "the Halls of Lightning", 604: "Gundrak", 608: "the Violet Hold",
             619: "Ahn'kahet: The Old Kingdom", 632: "the Forge of Souls",
             650: "the Trial of the Champion", 668: "the Halls of Reflection",
             643: "Throne of the Tides", 645: "Blackrock Caverns", 725: "the Stonecore",
-            657: "the Vortex Pinnacle"}
+            657: "the Vortex Pinnacle", 960: "the Temple of the Jade Serpent"}
 
 # Their fights by (map, boss_id), the instance script's SetBossState index, as for raids.
 # Only fights are listed. Left out on purpose: the Nexus's sphere locks (576, 5-7) and its
@@ -125,8 +125,9 @@ DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Strathol
 # and the Pit of Saron set no boss count, so none of their bosses can arrive. Some listed
 # fights cannot arrive either (they only use SetData, or never pass IN_PROGRESS to DONE:
 # 574, 1-2; 599, 0-1; 619, 4; 650, 0) and are kept for completeness. Ozumat (643, 3) is set DONE
-# by his encounter's end, with nobody killing him. Corla goes without "Herald of Twilight", so a
-# card's comma-separated list of kills stays countable.
+# by his encounter's end, with nobody killing him, and so is Lorewalker Stonestep (960, 1) by his
+# story's. Corla goes without "Herald of Twilight", so a card's comma-separated list of kills stays
+# countable.
 DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
     **{(574, i): n for i, n in enumerate((
         "Prince Keleseth", "Skarvald and Dalronn", "Ingvar the Plunderer"))},
@@ -158,6 +159,8 @@ DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
     **{(725, i): n for i, n in enumerate((
         "Corborus", "Slabhide", "Ozruk", "High Priestess Azil"))},
     **{(657, i): n for i, n in enumerate(("Grand Vizier Ertan", "Altairus", "Asaad"))},
+    **{(960, i): n for i, n in enumerate((
+        "Wise Mari", "Lorewalker Stonestep", "Liu Flameheart", "the Sha of Doubt"))},
 }
 
 # The continents, and every map named: a card's or an episode's place, perception's yardstick

@@ -195,11 +195,12 @@ def test_a_question_carries_the_written_out_query_and_its_names():
     ("anyone up for throne of the tides?", "throne of the tides"),
     ("blackrock caverns again tonight", "blackrock caverns"),
     ("anyone up for the vortex pinnacle tonight?", "vortex pinnacle"),
+    ("did we clear the temple of the jade serpent last night", "temple of the jade serpent"),
 ])
-def test_the_installed_cataclysm_dungeons_are_dungeon_names(line, name):
-    """#732 review r1 M3 (and #685's gap): the Stonecore, Throne of the Tides, Blackrock Caverns
-    and the Vortex Pinnacle are in the game here, so a line about one names a dungeon, never a
-    place or a boss."""
+def test_the_dungeons_this_server_added_are_dungeon_names(line, name):
+    """#732 review r1 M3 (and #685's gap): the Stonecore, Throne of the Tides, Blackrock Caverns,
+    the Vortex Pinnacle and the Temple of the Jade Serpent are in the game here, so a line about one
+    names a dungeon, never a place or a boss."""
     assert (names_in(line), name_level(name)) == ((name,), 2)
 
 
