@@ -94,6 +94,9 @@ class Dungeon:
     names_ends: bool = False  # the judge also takes endings_of(), and names in a verdict how a stimulus ended
     live_guards: bool = False  # the live realm read again between stimuli, fg_game's now() through each: either stops
     #                            the run, named, and the stimulus it caught is void, never judged
+    log_tags: tuple = ()  # the words the judge reads lines by: a stimulus's lines are then its span of its own boot's
+    #                       kept Server.log, the instance's lines among its own (log_span); () reads the native's alone
+    carry: bool = False  # the prep's facts.carry, numbers between commas, follows the instance in the restart's command
 
 
 def sql_path(layout, slug: str) -> Path:
