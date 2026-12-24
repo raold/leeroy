@@ -1993,7 +1993,9 @@ Each boss pull ends in a `dojo_tjs_end` line right after its fight line (PM 2026
 `result` (`kill`; `wipe`, the whole party dead, even if it then left; `reset`, the boss gone with members alive; `lost`,
 the party gone alive; `unknown`), `ms`, the boss's last health (`boss_pct`) and distance from home (`home_yd`) while he
 fought, the living members (`alive`), and `evade`, the core's reason (`OnUnitEnterEvadeMode`) when he left the fight by
-one, with the distance read in that hook, before he walks home. A boss who fights on after an evade clears it.
+one, with the distance read in that hook, before he walks home. A boss who fights on after an evade clears it. On a
+`lost` line `alive` counts only who was still on the map as the last one left, so it can be lower than the number who
+lived.
 
 The run setup is the observer's only change to the world. `.dojo tjs force suns|trial|clear` (console) leaves a force
 for the next map 960 instance made, which takes it once, at its creation, as `DATA_LOREWALKER_FORCED_VARIANT`; the open
