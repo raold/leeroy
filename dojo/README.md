@@ -1750,6 +1750,94 @@ abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G
 ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`).
 Reports go under `<data>/runs/*-tott-stim-*/`.
 
+A creature the stimulus loads (`Map::LoadGrid`) runs its `JustRespawned`, hence its `Reset`, at its first `Update`:
+in the first full pass of its dungeon map after the load, near a player or not. A dungeon map gets a full pass only in
+`MapMgr::Update`'s step 2, every third world tick. Neptulon's `Reset` sets his encounter back to NOT_STARTED, so each of
+his gossips (S1's two, S3's Ozumat) waits 2 s and 3 world ticks from the tick he was loaded or seen back
+(`GossipSettled`). From his start to the stimulus's own wipe or kill (his beaten blow, for S3's Ozumat), an encounter
+out of IN_PROGRESS with the fixture alive fails at once as `neptulon_reset_after_start`, with
+`ozumat_state_after_start` naming the state it fell to, `start_undone_phase` the phase that saw it, and
+`start_undone_ms` the time since his start. On 2026-12-23 the wipe stimulus (S1), in the stim run on the S3 build,
+gossiped in the tick before that pass: started, set back 11 ms later, and no phase 2 (`phase2_not_reached` after
+110 s). It cannot happen live: a player's approach loads his grid and runs his first update long before any gossip.
+
+The other starts the stimuli make on a freshly loaded grid, and why each is safe without the wait:
+
+| Start | What a late first `Reset` does | Why it is safe |
+|---|---|---|
+| Naz'jar's pull (S3) | `BossAI::_Reset` returns at once for an engaged boss; her own `Reset` tail still runs | it sets no boss state back |
+| Naz'jar's kill in S2's prep and S3 Ulthok's prep | `BossAI::_Reset` returns at once for a dead boss | nothing of hers runs |
+| Erunak's pull and blow (S3 Ghur'sha) | his `Reset` sets no boss state, but clears the release his blow set (`_releasePending`) | the visibility notify delay puts his first full pass before a proximity pull, and the forced pull is at 3 s (5/5 runs released in 11-22 ms); with no release after 5 s and 3 world ticks, `erunak_release_lost` only when the tick shows that cause (Ghur'sha still unselectable, Erunak alive and not evading, the blow at his floor), else `ghursha_not_released`; a dead fixture fails at once as `fixture_died` |
+| Blackrock Caverns' bosses (`brc_stim`) | the same `BossAI::_Reset` guard; derived tails still run (Romogg's area index, Karsh's armor, Beauty's puppies and Obsidius's shadows at `JustRespawned`) | none sets a boss state back. `BOSS_RESET` is **not** in `brc_stim`'s core pins (its registration is untouched): a ToT run refusing on it is the canary, and BRC's own pins belong to its fight-from stimuli |
+
+`tott_stim.BOSS_RESET` pins `BossAI::_Reset`'s opening (ScriptedCreature.cpp:648-656 at 020e207d), so a core move
+that drops either guard refuses the ToT run. A text pin cannot say what `Creature::IsEngaged()` means; that stays a
+limit.
+
+### Throne of the Tides: the R8 capture (diagnostic, no gate)
+
+`realm --layout <layout> tott-diag ghursha` records why no bot attacked the member Ghur'sha holds under Enslave (R8,
+patch 0094) in the sets. It is diagnostic only: no gate and no verdict on the dungeon, and the registered stimuli
+and judge stay byte-identical (`test_tott_diag.py` pins their files). It runs through the stimuli's shared runner
+(`tott_diag.DUNGEON`: one boot, one case) with their refusals, under its own rules overlay `tott-r8-trace`:
+dungeon-gate's keys plus the playerbots engine trace, `Logger.playerbots = "5,Playerbots"` (every action each bot
+tries each tick, at debug, to Playerbots.log only) and `Playerbots.LogInGroupOnly = 0`. `realm/trace.py` holds the
+one refusal, and `world.start` applies it after preflight for every runner that boots a world: none boots with that
+overlay named or either key set unless its caller opts in (`trace_ok`), and only the capture's runner does, for its
+own boots and for the fixture checkpoint's boot when none is saved yet (`offline.prepare_fixture`). It refuses a
+traced `Dungeon` that carries a gate, and `tott_diag.DUNGEON` is the only traced one. The stimuli's shared runner,
+the sets (`tott.sh`, the BRC and TJS chains) and the foundation's stimuli also refuse it early, before they touch the
+world. The check fails closed: a missing `worldserver.conf` or `modules/playerbots.conf`,
+a logger level it cannot read, or a `LogInGroupOnly` that is not one of the core's true spellings (`1`, `y`, `on`,
+`yes`, `true`, any case) is refused. So a capture's configuration never reaches a gate's measurements. After a
+capture, name `dungeon-gate` again and `provision --configs-only` before the next gate run.
+
+The native `dojo tottdiag start ghursha <token>` puts four level-80 playerbots from RNDBOTDOJO (a prot paladin, a holy
+priest, a fire mage, a combat rogue) under the human fixture, S6's way, in a fresh normal instance. The fixture is a
+GM for the fight (SetGameMaster's flag on its player session: never an Enslave pick, never attacked; no faction,
+visibility or security change) and stands beside the party. The bots pull Erunak (forced on the tank after 3 s),
+S3's blow with the tank as attacker lets Ghur'sha go, and from then on:
+
+- each tick, first, the end of a hold is read: on the first tick the capture sees the member free (Ghur'sha freed it
+  in the map update that just ran), before the hold heals anyone, it writes one `dojo_tott_r8_release` line (the
+  hold's length by the capture's own per-tick clock, the member's health and maximum health then, and who last took
+  it from above half to half or less, with that one's role) and one `dojo_tott_r8_damage` line per source of damage
+  on it during the hold (a pet's or totem's hit counts as its owner's; a hit of 0 counts for none). A hold still open
+  at the end is written with `cut=1`. The
+  damage comes from a unit hook that is inert unless the capture is watching a member of its own party, in its own
+  instance, under 76207;
+- the hold keeps every living member not under Enslave whole each tick by setting its health (no spell, heal, threat
+  or combat event); the member under Enslave is never touched, so the bots' damage on it is the reading;
+- every 200 ms the sampler writes one `dojo_tott_r8_party` line and one `dojo_tott_r8` line per bot (its current
+  target, its victim, R8's `TottForcedTarget`, `TottEngaged` on Ghur'sha, whether the enslaved member is a valid
+  enemy for it, and R8's own reasons to refuse it: within 60 yd, in line of sight, selectable) through the playerbots
+  logger, in order with the engine's trace; a `dojo_tott_r8_roster` line maps each bot's guid to its role. Ids, roles
+  and codes only. The sampler only reads.
+
+It ends at Ghur'sha's death or reset, three closed Enslave windows (about 10, 40 and 70 s after his release) or 120 s,
+then cleans up as S6 does, removing 76213 beside 76207. The fixture stops being a GM once home on map 0, and a
+fixture still a GM when it logs in again fails the run (`fixture_gm_left`). `tott_diag.readings` reads the retained
+Playerbots.log and Server.log by the readings re-registered after review r1 and ruled after review r2, before any
+run. Each whole release line is checked against the next `tott_enslave_end` of mod-leeroy's for the same member,
+within 1 s, or the window reads `error: cross-check`; end lines nothing pairs (a resisted Enslave logs one at once)
+are listed as `unseen_holds`. A hold the capture cuts short (`cut=1`) lists its later end line there too: that is no
+resisted Enslave. A window is full when his clock reached 20 s, and it broke when it ended early with the
+member alive at 50% or less. Per window: `error: no release`, `inconclusive: unsampled` (a hold shorter than one
+sample: its release line and no samples), `inconclusive: cut` (cut by the capture's end, or ended early without a
+break), `inconclusive: died` (the member died before the hold ended), `inconclusive: party` (fewer than two free
+non-healers; these four are left out of the overall reading), `H1` (a full window in which every free non-healer
+alternates `tott attack forced target` and `drop target` at least three times), `R8 works` (a break after R8's
+attack, with the tank's and damage dealers' damage in the window at least half the member's maximum health; which hit
+crossed half decides nothing), `inconclusive: healer` or `inconclusive: other damage` (a break short of that, named by
+the largest other source of damage: the priest, or anyone else), `inconclusive: level` (R8 holds its
+target but the window runs full), `H4`/`H3`/`H2` (R8 never attacks: never engaged, never a valid enemy, or forced but
+never triggered), `R8 refuses the target` (forced stays 0 in every engaged and hostile sample, with the sampled
+reasons counted) or `unexplained`. Each window also keeps R8's failed results, the multipliers that made its attack
+useless, the healer's samples on the enslaved member and the damage by source. Overall: the first error, else the
+reading every decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Playerbots.log, no samples
+or a malformed line is an error and fails the run, never a reading. Reports and `readings.json` go under
+`<data>/runs/*-tottdiag-stim-*/`.
+
 ### Temple of the Jade Serpent gate: the judge
 
 `realm/tjs.py` judges the Temple of the Jade Serpent gate from its pre-registered bars, G1-G12 and the checklist C1-C8,
@@ -1879,6 +1967,47 @@ blow, as S7 (b) does. A Liu fight that never ends (`no_wipe`, a return that neve
 state in `liu_state`: her boss state, combat, engagement, evade, react state and root, each combat reference by the
 other's entry (0 for a player), her threat list's size and Yu'lon's combat. Reports go under
 `<data>/runs/*-tjs-stim-*/`.
+
+### Stonecore gate: the stimuli
+
+`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S8 (G8, G9, G11, C2b, C5b and C7)
+through the same runner (`stonecore_stim.DUNGEON`), with the rules above: the OfflineAcceptance build, mod-leeroy off
+(its `instance_stonecore` is registered whatever `Leeroy.Enable` says), the human fixture Dojomaster with its GM mode
+off (the wipe check counts every player but game masters), and three playerbots from RNDBOTDOJO for S6 only. Each boot
+reads the live realm twice, 5 min apart, before it starts. Three boots:
+
+- `first/`: `quickkill` for each boss (S3), `wipe` for `corborus` and `slabhide` (S1, S2), `azil-wipe` (S8),
+  `softlock` (S7), then `restart-prep corborus`, which leaves the fixture saved in 6076's box after Corborus's intro;
+- `corborus-restart/`: `restart <instance>` into that instance (S4), then `restart-prep slabhide`;
+- `slabhide-restart/`: `restart <instance>`, then `teleport` (S6).
+
+Each goes through the native `dojo sc start <stimulus> <token> [boss | point | instance]` and `dojo sc status` (one
+`dojo-sc {json}` line). The way in is the portal room's own area trigger 6196. A stimulus has 480 s, `azil-wipe` 600 s
+and `softlock`, a whole clear, 720 s. Each walks its plan (`DojoStonecoreStim.h`'s `PlanOf`): the intros by their
+triggers (6076, 6070) replayed as a client sends them, each boss reached by a near teleport with its answer kept and
+pulled only once 2 s and 3 world ticks have passed (its first Update after its load or return runs its Reset). Every
+step writes a `dojo_sc_step` line, `timeout` when it gave up, and every give-up waits on time and ticks both.
+
+- S1 and S2: the fixture dies to the boss 5 s into the pull (S2 once both her walls read shut, at most 6 s after her
+  engage, C3's bar: still open then is G8's FAIL). For 60 s the stimulus reads the boss's return against its respawn
+  spot, the copies alive at each of its summons (an add-to-world hook, R10) and at each 1 s sample, and S2's
+  two walls; then it kills the boss. A boss that never came back writes its line with the whole watch.
+- S3: 2 s into the pull, the boss's player auras go on the fixture, then the blow; the auras he holds 1 s later.
+- S4: the restart reads the boss's distance from its respawn spot, whether it is attackable, rock door 207343 and, at
+  the Corborus point, M5's path to Corborus and whether it passes within 20 yd of Millhouse (`na` with no path).
+- S7: into 6070's box before Corborus's intro, a 10 s hold, then the clear in order. An intro or a landing that gives
+  up after the hold writes the line with `cleared=0`.
+- S8: Azil is held from her engage on; 20 s into her phase 2 (Earth Fury's shield) the fixture dies, and the stimulus
+  reads her followers' going and her return before her kill.
+- S6: the fixture gets a socketed login's PlayerbotMgr, the three are grouped under him, and they stand 30 yd of
+  navmesh path from him toward Millhouse's first spot (the way in; a real path only, never a straight-line fallback),
+  outside 30002's box, facing him (no such spot: `party_behind_unreachable`). He takes teleporter 30002 as a client does
+  and they must come along. The line records their start's `path_yd` and `straight_yd`. Each member counts once seen
+  within 30 yd of its arrival. A fixture in the trigger's box that is
+  not moved within 5 s is the teleporter's fault, `teleport_not_taken` (its line, C7's FAIL); one that never reached
+  the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
+
+`stonecore.stimulus_gates` judges the lines. Reports go under `<data>/runs/*-sc-stim-*/`.
 
 ## Playerbots integration tests
 

@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTjsObserver.cpp")
+STONECORE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoStonecoreObserver.cpp")
 OBSERVER_H = RUNTIME / "DojoTjsObserver.h"
 RAID = RUNTIME / "DojoRaid.cpp"
 STIMULUS = RUNTIME / "DojoTjsStimulus.cpp"
@@ -49,6 +50,7 @@ def observer() -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+RATE_WRITE = re.compile(r"\brate\s*(?:[-+*/]?=(?!=)|\+\+|--)|(?:\+\+|--)\s*rate\b")
 DAMAGE_TESTS = re.compile(r"!\s*damage\b|\bdamage\s*(==|<=|<)\s*\d|\b0\s*==\s*damage\b")
 
 
@@ -98,10 +100,16 @@ def kill_rewarder_users():
 
 
 class KillRewarderTest(unittest.TestCase):
-    def test_the_observer_is_the_only_kill_rewarder_user(self):
+    def test_the_gate_observers_are_the_only_kill_rewarder_users(self):
         """G10's gained5 scales each kill by the rate OnPlayerRewardKillRewarder passes by reference: no other script
-        of the dojo build may register that hook, so the rate the observer reads is the core's own (N3-M3)."""
-        self.assertEqual(kill_rewarder_users(), {OBSERVER})
+        of the dojo build may register that hook, so the rate the observer reads is the core's own (N3-M3). The
+        Stonecore gate's observer reads it the same way (task 9); neither ever writes it."""
+        self.assertEqual(kill_rewarder_users(), {OBSERVER, STONECORE_OBSERVER})
+        for path in (OBSERVER, STONECORE_OBSERVER):
+            with self.subTest(path=path.name):
+                body = body_of((ROOT / path).read_text(encoding="utf-8"), "OnPlayerRewardKillRewarder")
+                self.assertTrue(body, "the hook's body")
+                self.assertIsNone(RATE_WRITE.search(body), "writes the rate")
 
 
 class ObserverSourceTest(unittest.TestCase):

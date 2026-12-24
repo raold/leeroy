@@ -322,6 +322,8 @@ class SetsTest(unittest.TestCase):
         self.root, self.runtime, self.logs = root, root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
+        # The trace check fails closed: the realm's configs exist, untraced.
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         for slug in ("test-dungeon", "test-dungeon-creatures"):
             (root / "data/sql" / f"{slug}.sql").write_text(SQL, encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",

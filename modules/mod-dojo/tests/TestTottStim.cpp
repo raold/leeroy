@@ -109,6 +109,84 @@ DOJO_TEST(TottStimNeedsAWipeInPhaseTwoBeforeItReadsTheGossip)
     CHECK(WipeFailure(true, true).empty());
 }
 
+// A creature a stimulus loads (Map::LoadGrid) runs JustRespawned, hence Reset, at its first Update, in the first full
+// pass of its dungeon map after the load (MapMgr::Update's step 2, every third world tick); Neptulon's Reset sets his
+// encounter back to NOT_STARTED. The wipe stimulus (S1) in the 2026-12-23 stim run on the S3 build gossiped in the tick
+// before that pass: started, then reset 11 ms later, with no phase 2. His gossip waits GossipSettleMs and
+// GossipSettleTicks world ticks from the tick he was loaded or seen back.
+DOJO_TEST(TottStimGossipsOnlyOnceNeptulonHasSettled)
+{
+    static_assert(GossipSettleMs >= 2000, "far past a full map pass at the dojo's 10 ms ticks");
+    static_assert(GossipSettleTicks >= 3, "a full pass of a dungeon map comes in every third world tick");
+    CHECK(!GossipSettled(0, 0));
+    CHECK(!GossipSettled(GossipSettleMs - 1, 1000));
+    CHECK(!GossipSettled(GossipSettleMs + 60000, GossipSettleTicks - 1));  // a stalled world: time alone is no pass
+    CHECK(GossipSettled(GossipSettleMs, GossipSettleTicks));
+    CHECK(GossipSettled(GossipSettleMs + 60000, 1000));
+}
+
+// S3's Ghur'sha: the release is given up only once both its time and its world ticks have passed since the blow: a
+// stalled world is no full pass of Erunak's map, the settle's lesson.
+DOJO_TEST(TottStimGivesUpTheReleaseOnlyAfterItsTimeAndTicks)
+{
+    static_assert(ReleaseWaitMs == 5000, "5 s: about 230 times the slowest release seen (22 ms)");
+    static_assert(ReleaseWaitTicks >= 3, "a full pass of a dungeon map comes in every third world tick");
+    CHECK(!ReleaseGivenUp(0, 0));
+    CHECK(!ReleaseGivenUp(ReleaseWaitMs - 1, 1000));
+    CHECK(!ReleaseGivenUp(ReleaseWaitMs + 60000, ReleaseWaitTicks - 1));  // a stalled world: time alone is no pass
+    CHECK(ReleaseGivenUp(ReleaseWaitMs, ReleaseWaitTicks));
+}
+
+// Erunak's late first Reset clears the release his blow set (his _releasePending). The tick names that cause only
+// when it shows it: Ghur'sha there and still unselectable (his release never ran), Erunak alive and not evading, and
+// the blow at his floor. Anything else is no release at all.
+DOJO_TEST(TottStimNamesALostReleaseOnlyWhenItsCauseHolds)
+{
+    ReleaseMoment lost;
+    lost.ghurshaPresent = true;
+    lost.ghurshaUnselectable = true;
+    lost.erunakAlive = true;
+    lost.erunakEvading = false;
+    lost.blowLanded = true;
+    CHECK_EQ(std::string(ReleaseFailure(lost)), std::string("erunak_release_lost"));
+    CHECK_EQ(std::string(ReleaseFailure(ReleaseMoment{})), std::string("ghursha_not_released"));
+    ReleaseMoment m = lost;
+    m.ghurshaPresent = false;  // ByData found nobody: unselectable can't be read off him
+    m.ghurshaUnselectable = false;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.ghurshaUnselectable = false;  // released, but not in his fight (evading or not engaged)
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.erunakAlive = false;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.erunakEvading = true;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.blowLanded = false;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+}
+
+DOJO_TEST(TottStimNamesAStartUndoneWhileTheFixtureLives)
+{
+    CHECK_EQ(std::string(StartHeldFailure(false, true)), std::string("neptulon_reset_after_start"));
+    CHECK(StartHeldFailure(true, true).empty());
+    CHECK(StartHeldFailure(true, false).empty());
+    CHECK(StartHeldFailure(false, false).empty());  // the fixture's death fails him its own way: not this fault
+}
+
+DOJO_TEST(TottStimNamesTheStateHisEncounterFellTo)
+{
+    CHECK_EQ(std::string(EncounterStateName(0)), std::string("not_started"));
+    CHECK_EQ(std::string(EncounterStateName(1)), std::string("in_progress"));
+    CHECK_EQ(std::string(EncounterStateName(2)), std::string("fail"));
+    CHECK_EQ(std::string(EncounterStateName(3)), std::string("done"));
+    CHECK_EQ(std::string(EncounterStateName(4)), std::string("special"));
+    CHECK_EQ(std::string(EncounterStateName(5)), std::string("to_be_decided"));
+    CHECK_EQ(std::string(EncounterStateName(6)), std::string("unknown"));
+}
+
 DOJO_TEST(TottStimTellsWhereATeleportLanded)
 {
     Point const target{ 100.0f, 100.0f, 50.0f };

@@ -10,7 +10,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
-from . import conf, fakemind, found, mysql, offline, provision, raids, world
+from . import conf, fakemind, found, mysql, offline, provision, raids, trace, world
 from .layout import LayoutError, read_conf
 from .ra import RaError
 
@@ -136,6 +136,8 @@ def run(layout, log=print):
     if getattr(layout, "rules_overlay", None) != OVERLAY:
         raise LayoutError(f"the foundation's stimuli run under the {OVERLAY} overlay: name it in the layout's "
                           "rules_overlay, then provision --configs-only")
+    if why := trace.refusal(layout):
+        raise LayoutError(why)
     if world.running(layout):
         raise world.WorldError("the foundation's stimuli require a stopped dedicated dojo realm")
     preflight = world.preflight(layout)
