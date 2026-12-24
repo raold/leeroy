@@ -231,11 +231,6 @@ struct Beam
 #include "BrcBeamLineOf.inc"
 #include "BrcBeamPostMembers.inc"
 #include "BrcBeamPostsNow.inc"
-// The posts as patch 0092 gave them, until the turns take over.
-float const BEAM_HALF_WIDTH = 1.5f;
-#include "BrcBeamAside.inc"
-#include "BrcBeamPostOf.inc"
-#include "BrcBeamPostPosition.inc"
 #include "BrcBeamEscape.inc"
 #include "BrcBeamLeavePlan.inc"
 

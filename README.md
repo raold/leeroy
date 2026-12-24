@@ -429,11 +429,12 @@ output in `patches/`:
 - **Ready check answers** (playerbots patch 0102): a bot now answers a ready check
   the way the game client does. Its answer used to carry a byte of the bot's own
   id where the "ready" belongs.
-- **Blackrock Caverns** (playerbots patches 0092 and 0104): a `cata-brc` strategy
+- **Blackrock Caverns** (playerbots patches 0092, 0104 and 0105): a `cata-brc` strategy
   for the Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts.
   Damage dealers break Rom'ogg's Chains of Woe, with their pets and held
   cooldowns since 0104, and run from The Skullcracker, bot
-  damage dealers hold Corla's beams and step out at 70 stacks of Evolution,
+  damage dealers hold Corla's beams in turns and hand them over before
+  Evolution turns them (since 0105),
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
   shadows ([details](patches/mod-playerbots/BRC.md)).

@@ -195,7 +195,7 @@ Fight Run(int dealers, int seconds, int reactMs, int castMs, std::vector<Death> 
                 fed->peak = std::max(fed->peak, fed->bot.stacks);
                 if (fed->bot.stacks == 50)
                     ++fight.postTurns;
-                Point const post = BeamPost(beams[z].source, beams[z].zealot);
+                Point const post = BeamSpot(beams[z], BEAM_POST_DISTANCE);
                 if (fed->bot.stacks >= 50 && Distance(fed->bot.at, post) > 3.0f)
                     ++fight.turnsAway;
             }
@@ -410,6 +410,29 @@ int main()
         turns.Update(both, { Bot(1, 30, east), Bot(2, 30, west), Bot(3, 0, { 573.0f, 1000.0f }) });
         check(at29 == BeamDuty::None && turns.Of(3).duty == BeamDuty::Relief && turns.Of(3).spot == 0,
               "the first post's first relief comes at 30 stacks");
+    }
+
+    // Heroic: a zealot on each of the three spots, named in any order. One that evolves empties its own post only.
+    {
+        BeamLine const middle = { 2, { 573.48f, 900.5f }, { 573.48f, 978.59f }, 0 };
+        std::vector<BeamLine> const shuffled = { middle, Beams()[1], Beams()[0] };
+        Point const away = { 573.0f, 1000.0f };
+        BeamTurns turns;
+        turns.Update(shuffled, { { 3, false, false, 0, away }, { 1, false, false, 0, away },
+                                 { 2, true, false, 0, away } });
+        check(turns.Of(2).spot == 0 && turns.Of(1).spot == 1 && turns.Of(3).spot == 2 &&
+                  turns.Of(3).duty == BeamDuty::Relief && same(turns.Of(3).stand.y, 973.59f),
+              "ranged first, then by guid, whatever order the beams and the party come in; the third takes the middle");
+        std::vector<BeamMember> const fed = { { 1, false, false, 1, { 561.96f, 978.0f } },
+                                              { 2, true, false, 1, { 585.03f, 977.9f } },
+                                              { 3, false, false, 1, { 573.48f, 973.59f } } };
+        turns.Update(shuffled, fed);
+        bool const held = turns.Of(2).duty == BeamDuty::Holder;
+        turns.Update({ middle, Beams()[1] }, fed);
+        check(held && turns.Of(2).duty == BeamDuty::None, "its zealot evolved: the holder has no post");
+        check(turns.Of(1).duty == BeamDuty::Holder && turns.Of(1).spot == 1 &&
+                  turns.Of(3).duty == BeamDuty::Holder && turns.Of(3).spot == 2,
+              "and the other two keep theirs");
     }
 
     if (failures)

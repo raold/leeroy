@@ -191,11 +191,6 @@ extract_method("${brc}/BRCTriggers.cpp" "BrcRules::BeamLine LineOf(Beam const& b
 extract_method("${brc}/BRCTriggers.cpp"
     "std::vector<BrcRules::BeamMember> PostMembers(Player* bot, Creature* corla)" BrcBeamPostMembers)
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::BeamTurns& PostsNow(Player* bot, Creature* corla," BrcBeamPostsNow)
-# The posts as patch 0092 gave them, until the turns take over.
-extract_method("${brc}/BRCTriggers.cpp" "float Aside(Player* bot, Beam const& beam)" BrcBeamAside)
-extract_method("${brc}/BRCTriggers.cpp" "bool PostOf(Player* bot, std::vector<Beam> const& beams, Beam& mine)"
-    BrcBeamPostOf)
-extract_method("${brc}/BRCTriggers.cpp" "Position PostPosition(Beam const& beam)" BrcBeamPostPosition)
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan BeamEscape(Player* bot," BrcBeamEscape)
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan BeamLeavePlan(" BrcBeamLeavePlan)
 foreach(method BeamMove HoldsBeamPost WaitsOutEvolution HoldsBeamCasts)
