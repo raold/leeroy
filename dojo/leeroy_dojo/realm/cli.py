@@ -341,7 +341,8 @@ def run(args: argparse.Namespace) -> int:
                 print(f"     mode: {report['mode']}")
             if report.get("limit"):
                 print(f"     limit: {report['limit']}")
-            if others := [a["folder"] for a in report.get("attempts", []) if a["folder"] != report["stimuli_report"]]:
+            used = report.get("stimuli_report")
+            if others := [a["folder"] for a in report.get("attempts", []) if a["folder"] != used]:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))

@@ -2252,12 +2252,12 @@ that finds none says so (`none found`) and keeps nothing, so `--judge` after the
 kept before the judge runs, so one that raises can't lead to another. Every judgment's report lists the build's
 `attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
 keys, and every other set folder with its runs, faults, stop and gates. A folder that can't be read is named as such.
-`--judge` refuses an unfinished run, and one whose last session has not kept its logs (its runner still holds it, or
-died: `--resume` it), and leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a
-rename), and keeps the runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates,
-the runs left, the crashed, manual, fault and not-booted counts, and the boots. The gates are judged even when the last
-stop failed, but the run passes only with its world confirmed down and every attempt settled (no `shutdown_error`,
-`settle_error` or `judge_error`).
+`--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
+yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
+or not at all (a temp file, then a rename), and keeps the runs' records. `report.json` keeps ids and counts only: the
+`--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts, and the boots.
+The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
+attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 
 ### Build with the harness
 

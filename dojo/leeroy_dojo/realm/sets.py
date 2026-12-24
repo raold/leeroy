@@ -791,9 +791,9 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     if report["left"]:
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
                           + " left); --resume it")
-    if state["sessions"] and "native_logs" not in state["sessions"][-1]:
-        raise LayoutError("the run's last session has not kept its logs: its runner still holds the run, or died; wait "
-                          "for it, or --resume it")
+    if "native_logs" not in state["sessions"][-1] or any("pending" in r for r in state["runs"]):
+        raise LayoutError("the run's last session has not kept its logs, or a run's record is not read yet: its runner "
+                          "still holds the run, or died; wait for it, or --resume it")
     judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report)
     _save(out, state)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
