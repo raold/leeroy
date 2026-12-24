@@ -71,6 +71,11 @@ def _merge(args, emit) -> dict:
     return {p.name: sha256(p) for p in (train, holdouts, args.local.with_name("manifest.json"))}
 
 
+def _check(args, emit) -> dict:
+    pairs.check(args.local, args.public_replies, args.contexts, seed=args.seed, emit=emit)
+    return {}
+
+
 def _train(args, emit) -> dict:
     base, manifest = fetch.checked_model(args.models), args.local.with_name("manifest.json")
     learned, held = pairs.merge_once(args.local, args.public_replies, args.contexts, seed=args.seed, out=args.out,
@@ -140,6 +145,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, help="a folder (default: that of --local)")
     p.add_argument("--his-share-max", type=float, default=0.25)
     p.add_argument("--twitch-share-max", type=float, default=0.20)
+    merged(command(groups, "check", _check, "whether `train` would take these files; writes nothing"))
 
     p = command(sub, "train", _train, "merge the pairs and train on them (on the GPU: needs a go)")
     merged(p)

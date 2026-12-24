@@ -17,7 +17,8 @@ from pathlib import Path
 from statistics import median
 
 from .files import Refused, jsonl, read_jsonl, sha256, write_new
-from .public import TWITCH, Context, Emit, asked, evenly, model_reply, read_contexts, warn_if_few, with_share
+from .public import (TWITCH, Context, Emit, asked, evenly, few_held_out, left_out_replies, model_reply, read_contexts,
+                     with_share)
 from .text import CHANNEL_TAGS, channel_tag, left_out, normalize
 
 HIS = ("slot", "draft")     # the sources whose human side is a line of his
@@ -51,12 +52,12 @@ def _side(ref: str, c: Context, text: str, speaker: str) -> dict:
             "text": text, "speaker": speaker, "explicit": None, "words": len(text.split())}
 
 
-def _public(contexts: list[Context], replies: list[dict], counts: Counter) -> dict[str, list[tuple[Context, dict]]]:
+def _public(contexts: list[Context], replied: dict[tuple[str, str], str],
+            counts: Counter) -> dict[str, list[tuple[Context, dict]]]:
     """The public pairs by split, each with its context."""
     people = {split: {c.speaker for c in contexts if c.split == split} for split in ("train", "holdout_speakers")}
     if people["train"] & people["holdout_speakers"]:
         raise Refused("speaker_on_both_sides")
-    replied = {(r["id"], r["context"]): r["reply"] for r in replies}
     out = defaultdict(list)
     for c in contexts:
         reply = replied.get((c.id, asked(c)))
@@ -74,17 +75,18 @@ def _public(contexts: list[Context], replies: list[dict], counts: Counter) -> di
     return out
 
 
-def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: float = 0.25,
-          twitch_share_max: float = 0.20, seed: str, out: Path | None = None, emit: Emit | None = None,
-          record: dict | None = None) -> tuple[Path, Path]:
-    """train.jsonl and holdouts.jsonl in the folder `out`, by default the export's own. `record` goes into
-    RECORD with the sha256 of both, before either is there."""
-    local, emit = Path(local), emit or (lambda event: None)
-    rows = _local(local)
+def _rows(local: Path, public_replies: Path, contexts: Path, *, his_share_max: float = 0.25,
+          twitch_share_max: float = 0.20, seed: str, emit: Emit | None, for_run: bool) -> tuple[list[dict], list[dict]]:
+    """The rows of train.jsonl and of holdouts.jsonl. `for_run`: a warning is a refusal, whose code has its
+    numbers, as nobody reads it between the phases of a run."""
+    emit = emit or (lambda event: None)
+    rows, asked_for = _local(local), read_contexts(contexts)
+    replied = {(r["id"], r["context"]): r["reply"] for r in read_jsonl(public_replies)}
+    _, warnings = left_out_replies(replied[key] for c in asked_for if (key := (c.id, asked(c))) in replied)
     counts = Counter(no_reply=0, human_nick=0, human_empty=0, model_nick=0, model_think=0, model_empty=0,
                      twitch_share=0, his_share=0)
     public = {}
-    for split, pairs in _public(read_contexts(contexts), read_jsonl(public_replies), counts).items():
+    for split, pairs in _public(asked_for, replied, counts).items():
         twitch = evenly((p for p in pairs if p[0].corpus == TWITCH), ident=lambda p: p[0].id,
                         of=lambda p: p[0].speaker, seed=seed)
         kept = with_share([p for p in pairs if p[0].corpus != TWITCH], twitch, twitch_share_max)
@@ -98,22 +100,39 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
     train = with_share([r for r in learned if r["source"] not in HIS] + public["train"], his, his_share_max)
     counts["his_share"] = len(learned) + len(public["train"]) - len(train)
     holdouts = [r for r in rows if r["split"] != "train"] + public.get("holdout_speakers", [])
-
-    folder = Path(out) if out else local.parent
-    paths = folder / "train.jsonl", folder / "holdouts.jsonl"
-    files = {path: jsonl(part) for path, part in zip(paths, (train, holdouts))}
-    if record is not None:
-        sums = {path.name: hashlib.sha256(raw).hexdigest() for path, raw in files.items()}
-        files = {folder / RECORD: json.dumps(record | sums, indent=1).encode() + b"\n", **files}
-    write_new(files)
     emit({"type": "eval", **{f"train_{k}": v for k, v in Counter(r["source"] for r in train).items()},
           **{f"holdouts_{k}": v for k, v in Counter(r["split"] for r in holdouts).items()},
           **{f"public_words_{who}": median(r[side]["words"] for rows in public.values() for r in rows)
              for who, side in (("human", "human"), ("model", "bot"))},
           "his_share": round(sum(r["source"] in HIS for r in train) / len(train), 4),
           **{f"left_out_{k}": v for k, v in counts.items()}})
-    warn_if_few(len(public.get("holdout_speakers", ())), emit)
-    return paths
+    warnings += few_held_out(len(public.get("holdout_speakers", ())))
+    for warning in warnings:
+        emit(warning)
+    if for_run and warnings:
+        _, (what, n), (_, of) = warnings[0].items()
+        raise Refused(f"{what}_{n}_of_{of}")
+    return train, holdouts
+
+
+def _files(folder: Path, rows: tuple[list[dict], list[dict]]) -> dict[Path, bytes]:
+    return {folder / name: jsonl(part) for name, part in zip(("train.jsonl", "holdouts.jsonl"), rows, strict=True)}
+
+
+def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: float = 0.25,
+          twitch_share_max: float = 0.20, seed: str, out: Path | None = None,
+          emit: Emit | None = None) -> tuple[Path, Path]:
+    """train.jsonl and holdouts.jsonl in the folder `out`, by default the export's own."""
+    files = _files(Path(out or Path(local).parent), _rows(
+        local, public_replies, contexts, his_share_max=his_share_max, twitch_share_max=twitch_share_max, seed=seed,
+        emit=emit, for_run=False))
+    write_new(files)
+    return tuple(files)
+
+
+def check(local: Path, public_replies: Path, contexts: Path, *, seed: str, emit: Emit | None = None) -> None:
+    """Refused as `merge_once` would refuse these files; writes nothing."""
+    _rows(local, public_replies, contexts, seed=seed, emit=emit, for_run=True)
 
 
 def merge_once(local: Path, public_replies: Path, contexts: Path, *, seed: str, out: Path,
@@ -121,7 +140,8 @@ def merge_once(local: Path, public_replies: Path, contexts: Path, *, seed: str, 
     """`merge` for a run. Every go of a run starts at its first phase, where Ollama may give a reply it did not
     give before: a set that is there is kept, and replies that came later do not count. Refused when it was
     merged from another export, other contexts or another seed, or is not what was written. A merge that was
-    stopped between its files is made again: nothing was trained on a half."""
+    stopped between its files is made again: nothing was trained on a half. A set no picker should come of
+    (few_held_out, left_out_replies) is refused before anything is written."""
     out, manifest = Path(out), Path(local).with_name("manifest.json")
     if not manifest.is_file():
         raise Refused("local_pairs_without_manifest")
@@ -144,4 +164,7 @@ def merge_once(local: Path, public_replies: Path, contexts: Path, *, seed: str, 
             return paths
     for p in (*there, out / RECORD):
         p.unlink(missing_ok=True)
-    return merge(local, public_replies, contexts, seed=seed, out=out, emit=emit, record=record)
+    files = _files(out, _rows(local, public_replies, contexts, seed=seed, emit=emit, for_run=True))
+    sums = {path.name: hashlib.sha256(raw).hexdigest() for path, raw in files.items()}
+    write_new({out / RECORD: json.dumps(record | sums, indent=1).encode() + b"\n", **files})
+    return tuple(files)

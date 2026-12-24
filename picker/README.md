@@ -113,7 +113,7 @@ could learn instead of tone.
 
 When more than a third of the model's replies would be left out, `public generate` ends with the warning
 `many_left_out`: look at the card (`card.py`) before anything is trained. The replies stay in the file as they
-came.
+came. In a run `train` follows at once, so `train` refuses them (see Training).
 
 ## The training set
 
@@ -127,7 +127,8 @@ have the shape of the mind's export.
   `manifest.json` is `trained_on`, and the file must stay as it is until the gate has read it.
 
 The gate takes at least 200 held-out public pairs; `public sample` and `pairs merge` print the count
-and warn below that.
+and warn below that (`few_holdout_pairs`). `pairs check` says whether `train` would take the same files, and writes
+nothing.
 
 ## Training
 
@@ -139,6 +140,9 @@ is cut at its front, so its end always stays, and a reply only when it would lea
 channel tag stays, and no mask is cut in two. `serve` shortens in the same way (`score.fit`), and the
 `loaded` event's `cut_share` says how many of the sides it trains on were shortened.
 
+- **It does not start when the gate could not pass or the replies are odd**: with fewer than 200 held-out public pairs, or
+  more than a third of the model's replies left out. The code has the numbers (`few_holdout_pairs_120_of_200`,
+  `many_left_out_4012_of_10000`), nothing is written, and the run's id can be prepared again.
 - **It trains on `train.jsonl` only.** A file named `holdouts.jsonl`, a row marked as held out or an id that is in
   `holdouts.jsonl` too, and it refuses (`training_on_holdouts`). After each epoch it scores the held-out rows for the
   log (`auc_<split>`); nothing is chosen by that, and the last weights are the ones kept.

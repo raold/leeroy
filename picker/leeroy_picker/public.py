@@ -101,9 +101,9 @@ def with_share(main: Sequence[T], extra: Sequence[T], share: float, size: int | 
     return kept + list(extra[:min(most, int(share * len(kept) / (1 - share) + 1e-9))])
 
 
-def warn_if_few(held_out: int, emit: Emit) -> None:
-    if held_out < PUBLIC_MIN:
-        emit({"type": "eval", "few_holdout_pairs": held_out, "gate_needs": PUBLIC_MIN})
+def few_held_out(pairs: int) -> list[dict]:
+    """The warning that the gate will find too few pairs of unseen people, if it is so."""
+    return [{"type": "eval", "few_holdout_pairs": pairs, "gate_needs": PUBLIC_MIN}] if pairs < PUBLIC_MIN else []
 
 
 def _shapes(which: str, of: Sequence[Shape]) -> dict:
@@ -153,7 +153,8 @@ def sample(corpora: Iterable[Talk], *, n: int = 10000, seed: str, speaker_holdou
               **_shapes("all", kept + nick), **_shapes("kept", kept)})
         if len(out) < n:
             emit({"type": "eval", "fewer_than_asked": len(out), "asked": n})
-        warn_if_few(len(held), emit)
+        for warning in few_held_out(len(held)):
+            emit(warning)
     return out
 
 
@@ -289,6 +290,14 @@ def model_reply(raw: str) -> tuple[str, str]:
     return said, "think" if not said and "<think>" in raw else left_out(said)
 
 
+def left_out_replies(raw: Iterable[str]) -> tuple[Counter, list[dict]]:
+    """How many of the model's stored replies no pair takes, by why, and the warning when that is over a third."""
+    raw, why = list(raw), Counter(nick=0, think=0, empty=0)
+    why.update(reason for reply in raw if (reason := model_reply(reply)[1]))
+    return why, [{"type": "eval", "many_left_out": why.total(), "model_replies": len(raw)}] if (
+        3 * why.total() > len(raw)) else []
+
+
 def _replies_file(out: Path, digest: str, preset: dict) -> Path:
     """<out>/<digest>/replies.jsonl, with what was sent along beside it in setup.json; refused when
     that is not what would be sent now."""
@@ -359,11 +368,9 @@ def generate(contexts: Sequence[Context], *, ollama: str, model: str, preset: di
                 f.flush()
                 done[c.id, asked(c)] = reply
                 emit({"type": "step", "step": written, "of": len(todo), "ms": ms, "failed": failed.total()})
-    there = [done[key] for c in contexts if (key := (c.id, asked(c))) in done]
-    out_for = Counter(nick=0, think=0, empty=0)
-    out_for.update(why for reply in there if (why := model_reply(reply)[1]))
+    out_for, warnings = left_out_replies(done[key] for c in contexts if (key := (c.id, asked(c))) in done)
     emit({"type": "eval", "written": written, "failed": failed.total(), **failed,
           **{f"left_out_model_{why}": k for why, k in out_for.items()}})
-    if 3 * out_for.total() > len(there):
-        emit({"type": "eval", "many_left_out": out_for.total(), "model_replies": len(there)})
+    for warning in warnings:
+        emit(warning)
     return path
