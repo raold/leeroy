@@ -112,6 +112,13 @@ def wave2(deaths, down_ms=None, mode="default", alive=2):
     return lines + tick(down_ms + 2000 if down_ms else 110000)
 
 
+def superseding(n, up, held):
+    """Shield `n` ended by her next raise: RaiseShield cancels its channel and casts the next in the one update, so the
+    raise of wave n+1 carries the down line's ms and comes first in the log (hook lines before shield lines)."""
+    lines = shield(n, up, held, mode="cancel")
+    return lines[:-1] + [ev(up + held, "shield_raise", wave=n + 1), lines[-1]]
+
+
 def death(ms, bot, hp=40.0):
     return [ev(ms, "death", bot=bot, nazjar_hp=f"{hp:.2f}")]
 
@@ -178,6 +185,14 @@ class ShieldReadingsTest(unittest.TestCase):
         last = fight(shield(1, 30000, 25000, mode="default", alive=()), end="wipe", end_ms=55300)
         self.assertEqual(one(last)["reading"], "inconclusive: cut")
 
+    def test_the_cut_s_time_half_alone_with_a_sample_of_hers_after_the_down(self):
+        """r2 N4: a sample of hers between the down line and the end rules out the structural half: only CUT_MS can
+        cut, 1000 ms after it yes, 1001 no."""
+        for gap, reading in ((1000, "inconclusive: cut"), (1001, "error: shield")):
+            with self.subTest(gap=gap):
+                lines = fight(shield(1, 30000, 30000, mode="default"), tick(60500), end="wipe", end_ms=60000 + gap)
+                self.assertEqual(one(lines)["reading"], reading)
+
     def test_a_shield_still_up_at_the_capture_s_end_is_cut(self):
         lines = fight([ev(28500, "shield_raise", wave=1), ev(30000, "shield_up", shield=1)]
                       + tick(31000, shield=1, adds=ADDS), end="deadline")
@@ -240,13 +255,28 @@ class ShieldReadingsTest(unittest.TestCase):
     def test_a_shield_her_next_one_cancelled_is_superseded_never_an_error(self):
         """PM's I1 ruling: melee can cross her next threshold while a shield holds, and RaiseShield's interrupt cancels
         the channel. Its own named inconclusive, apart from cut, even beside the fight's end."""
-        second = [ev(42000, "shield_raise", wave=2), ev(43500, "shield_up", shield=2)] + tick(45000, shield=1)
-        found = read(fight(shield(1, 30000, 12000, mode="cancel"), second))
+        second = [ev(43500, "shield_up", shield=2)] + tick(45000, shield=1)
+        found = read(fight(superseding(1, 30000, 12000), second))
         self.assertEqual([s["reading"] for s in found["shields"]], ["inconclusive: superseded", "inconclusive: cut"])
         self.assertIn("shield 1: inconclusive: superseded", found["holds"])
+        self.assertEqual((found["superseded"], found.get("moved")), (1, 0))
         self.assertFalse(found["reading"].startswith("error"), found["reading"])
-        last = fight(shield(1, 30000, 12000, mode="cancel"), end="wipe", end_ms=42100)
+        last = fight(superseding(1, 30000, 12000), end="wipe", end_ms=42100)
         self.assertEqual(one(last)["reading"], "inconclusive: superseded")
+
+    def test_a_cancel_with_no_raise_of_her_next_wave_in_its_update_reads_moved(self):
+        """r2 N1: her shield's channel breaks on any move of hers (ChannelInterruptFlags 8: a knockback, a script's
+        move). Without her next raise in the same update (its ms, before the down line) no next shield cancelled it."""
+        cancelled = shield(1, 30000, 12000, mode="cancel")
+        cases = dict(none=fight(cancelled), later=fight(cancelled, [ev(42040, "shield_raise", wave=2)]),
+                     after=fight(cancelled + [ev(42000, "shield_raise", wave=2)]))
+        for name, lines in cases.items():
+            with self.subTest(raise_=name):
+                found = read(lines)
+                self.assertEqual(found["shields"][0]["reading"], "inconclusive: moved")
+                self.assertEqual((found.get("moved"), found["superseded"]), (1, 0))
+                self.assertIn("shield 1: inconclusive: moved", found["holds"])
+                self.assertFalse(found["reading"].startswith("error"), found["reading"])
 
 
 class TargetingTest(unittest.TestCase):
@@ -367,6 +397,7 @@ class RunReadingsTest(unittest.TestCase):
         shock = found["shock"]
         self.assertEqual((shock["casts"], shock["kicked"], shock["completed"]), (5, 2, 2))
         self.assertEqual((shock["cut"], shock["failed"], shock["open_at_end"]), (1, 0, 0))
+        self.assertIsNone(shock.get("open_at_death", "absent"))  # no tank death: nothing read at it
         self.assertEqual(shock["kicked_by"], {"Dojodpsd": 1, "unnamed": 1})
         self.assertNotIn("kicks", found["holds"])
 
@@ -387,6 +418,38 @@ class RunReadingsTest(unittest.TestCase):
         self.assertNotIn("kicks", found["holds"])
         self.assertEqual(found["shock"]["run_before_tank_death"], 1)
         self.assertEqual(found["shock"]["on_tank_within_3s_of_its_death"], 0)  # 4.5 s before it
+        self.assertEqual(found["shock"].get("open_at_death"), 0)
+
+    def test_a_cast_still_open_at_the_tank_s_death_neither_adds_nor_breaks_the_run(self):
+        """PM's ruling on Codex's P2 (registered: two or more completed in a row on the tank before its death): each
+        cast is read by its state at the death. One still in flight then (failed after it, on its dead victim) neither
+        adds nor resets the run, and is counted apart with its cast ms."""
+        shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
+                  ev(30000, "shock_cast", victim=TANK), ev(33000, "shock_done", victim=TANK),
+                  ev(46000, "shock_cast", victim=TANK)]
+        found = read(fight(shocks, death(48000, TANK), [ev(49040, "shock_failed", victim=TANK)], end="wipe"))
+        shock = found["shock"]
+        self.assertEqual((shock["run_before_tank_death"], shock.get("open_at_death"),
+                          shock.get("open_at_death_cast_ms")), (2, 1, 46000))
+        self.assertIn("kicks", found["holds"])
+
+    def test_a_kick_after_the_tank_s_death_and_a_cast_begun_after_it_are_not_read_for_the_run(self):
+        shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
+                  ev(30000, "shock_cast", victim=TANK), ev(33000, "shock_done", victim=TANK),
+                  ev(46000, "shock_cast", victim=TANK)]
+        after = [ev(49000, "shock_cut", kick=1), ev(49000, "shock_kicked", by=ROGUE),
+                 ev(62000, "shock_cast", victim=MAGE), ev(65000, "shock_cut", kick=0)]
+        found = read(fight(shocks, death(48000, TANK), after, end="wipe"))
+        self.assertEqual((found["shock"]["run_before_tank_death"], found["shock"].get("open_at_death")), (2, 1))
+        self.assertIn("kicks", found["holds"])
+
+    def test_a_completion_on_another_victim_before_the_tank_s_death_resets_the_run(self):
+        shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
+                  ev(30000, "shock_cast", victim=MAGE), ev(33000, "shock_done", victim=MAGE),
+                  ev(44000, "shock_cast", victim=TANK), ev(47000, "shock_done", victim=TANK)]
+        found = read(fight(shocks, death(48000, TANK), end="wipe"))
+        self.assertEqual((found["shock"]["run_before_tank_death"], found["shock"].get("open_at_death")), (1, 0))
+        self.assertNotIn("kicks", found["holds"])
 
     def test_a_cast_her_own_shield_cut_off_breaks_the_run_too(self):
         shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
@@ -573,6 +636,28 @@ class NazjarRunTest(RunHarness):
         self.assertEqual(report["readings"]["ghursha"], tott_diag.readings(ghursha, ends_for(ghursha)))
         self.assertIn("shield 1: handled", report["readings"]["nazjar"]["holds"])
 
+    def test_the_capture_refuses_an_instance_where_mod_leeroy_may_be_on(self):
+        """r2 on (f): mod-leeroy's group rez releases dead bots where Leeroy.Enable is on (its default, compiled and in
+        the .dist), which would end a case on party_member_lost. Only an explicit false (the core's spellings) runs."""
+        conf = Path(self.layout.configs) / "modules/mod_leeroy.conf"
+        refused = ('Leeroy.Enable = "1"\n', "Leeroy.Enable = 1\nLeeroy.HumanGuid = 13\n", "Leeroy.Enable = 2\n",
+                   "Leeroy.HumanGuid = 0\n", "# Leeroy.Enable = 0\n", None)
+        for text in refused:
+            with self.subTest(text=text):
+                if text is None:
+                    conf.unlink()
+                else:
+                    conf.write_text(text, encoding="utf-8")
+                with patch.object(tott_diag, "run_dungeon", side_effect=AssertionError("the capture ran")) as ran, \
+                        self.assertRaises(LayoutError) as caught:
+                    tott_diag.run(self.layout, cases=("nazjar",), log=lambda _: None)
+                self.assertIn("Leeroy.Enable", str(caught.exception))
+                ran.assert_not_called()
+        conf.write_text("Leeroy.Enable = Off\n", encoding="utf-8")
+        self.trace_lines = [NZ_CASE] + fight(shield(1, 30000, 25000, mode="default", alive=()))
+        report = tott_diag.run(self.layout, cases=("nazjar",), log=lambda _: None)
+        self.assertTrue(report["ok"], report.get("error"))
+
     def test_the_held_rerun_sends_its_argument(self):
         self.trace_lines = [HELD_CASE] + fight(shield(1, 30000, 25000, mode="default", alive=()), case=HELD_CASE)
         report = tott_diag.run(self.layout, cases=("nazjar-held",), log=lambda _: None)
@@ -679,6 +764,8 @@ class NativeNazjarTest(unittest.TestCase):
         self.assertIn("S::NazjarEndOf(NazjarDone(map), nazjar && NazjarInFight(nazjar), wiped, since)", watch)
         self.assertLess(watch.index("S::NazjarEndOf("), watch.index("S::NazjarHolds("))
         self.assertIn("GetBossState(L::DATA_LADY_NAZJAR) == DONE", self.function("bool NazjarDone(Map* map)"))
+        self.assertIn('facts["shields_up"] = shields.Raised();', watch)  # r2's nit: applied shields, not raises
+        self.assertNotIn("shields_raised", self.native())
         events = self.method("Events")
         self.assertIn("map->GetCreature(ObjectGuid(add))", events)  # the adds already seen, by guid
         self.assertIn("if (nazjar)\n            for (Creature* add : HerAdds(nazjar))", events)  # new ones around her
@@ -699,6 +786,25 @@ class NativeNazjarTest(unittest.TestCase):
         self.assertIn("S::ShockLine(S::Shock::Failed", events)  # a cast whose bar emptied with no hook
         self.assertIn("CURRENT_GENERIC_SPELL", events)
 
+    def test_the_cast_bookkeeping_and_the_failed_derivation_are_exact(self):
+        """r2 N4: a cast opens at its prepare and closes at its done and at every cancel; a failure is read from her
+        generic slot alone, and only while it no longer holds Shock Blast."""
+        self.assertIn("shockOpen = victim;", self.method("OnShockPrepare"))
+        cast = self.method("OnShockCast")
+        branch = cast.index("if (info->Id == T::Id::ShockBlast)")  # her own cast's done, before its return
+        self.assertLess(branch, cast.index("shockOpen.reset();"))
+        self.assertLess(cast.index("shockOpen.reset();"), cast.index("return;", branch))
+        cancel = self.method("OnShockCancel")
+        self.assertLess(cancel.index("shockOpen.reset();"), cancel.index("if (!kick)"))  # every cancel
+        events = self.method("Events")
+        self.assertIn("Spell const* bar = nazjar ? nazjar->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;\n"
+                      "        if (nazjar && open && !(bar && bar->GetSpellInfo()->Id == T::Id::ShockBlast))\n"
+                      "        {\n"
+                      "            LOG_INFO(\"playerbots\", \"{}\", S::ShockLine(S::Shock::Failed, since, *open));\n"
+                      "            std::lock_guard<std::mutex> lock(nzMutex);\n"
+                      "            shockOpen.reset();\n", events)
+        self.assertNotIn("CURRENT_CHANNELED_SPELL", events)
+
     def test_her_raise_is_marked_from_her_shield_cast_s_prepare(self):
         raise_ = self.method("OnRaise")
         self.assertIn("T::Id::WaterspoutShield", raise_)
@@ -714,6 +820,8 @@ class NativeNazjarTest(unittest.TestCase):
         self.assertRegex(self.native(), r"void Phase\(std::string const& next\) \{[^}\n]*phaseTicks = 0;")
         self.assertIn("++phaseTicks;", self.method("Update"))
         self.assertIn("std::optional<float> nearest;", pull)  # M7: no living bot, no distance
+        # r2 N2: after a long tick her dungeon's next full update can come on the 4th world tick (MapMgr's cycle)
+        self.assertIn("constexpr uint32 ForceAfterTicks = 5;", self.native())
 
     def test_her_cast_bar_reads_her_channel_too_and_an_add_s_on_counts_its_victims(self):
         """M2 and M6: her shield is a self-channel; on= is the members whose victim the add is, as designed."""
