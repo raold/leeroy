@@ -2220,6 +2220,19 @@ runner holds the realm between runs:
   a loss. A failed setup is never a party mismatch, since its party is only as far as it got. The report's
   `failed_setups` lists every fault with its cause and every such lost run, with dungeon-clear's `setupStage` and
   `failReason`.
+- **An attempt the guard held is void** (PM, 2026-12-22 and 2026-12-24), whatever its result, a clear included. The
+  machine's guard suspends the world while a game runs, and names each attempt in flight in the run folder's
+  `guard-void.json` first; without that file nothing below applies.
+  - A void names an attempt by its plan's id, never a seed. A held run moves from the state's `runs` to its `voids`, so
+    no gate, count, xp line or proof stop reads it, and its seed runs again, on a resume too. A held fault stays a fault
+    but doesn't count for two in a row. A proof stop decided on a run since known to be void is decided again.
+  - Three voids of one seed stop the sets (`void_cap`); `--resume` tries the seed once more. The report lists every void
+    with the hold's reason (`voids`), and a held setup in `failed_setups` counts as `void`.
+  - The runner reads the file before each plan, at a fault, when the sets settle and at `--judge`, which refuses a run
+    with a void's seed left to run. If the file can't be read, isn't of the guard's format, or has an attempt the guard
+    couldn't name, nothing more starts and every gate is `no data`, never a pass or a fail (`void_error`).
+  - A held stimulus run is void as a whole: the newest sound one counts, and one kept by an earlier judgment is given
+    up. If its file leaves that open, there are no stimuli, and no older report stands in.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
@@ -2250,8 +2263,9 @@ Once no seed is left, the judge reads the run's directory alone, so `--judge <ru
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
 lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
-finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none). A
-report whose own gates failed still counts: its observations are the build's, and an older report never stands in. S5's
+finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`) and that the guard never held (none, with the
+reason, when there is none). A report whose own gates failed still counts: its observations are the build's, and an
+older report never stands in. S5's
 xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
 crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's
 `xp`. A run is called crashed only after its record is read once more past its END line or the world's end
@@ -2260,7 +2274,8 @@ report a judgment finds is kept in `state.json`, so judging again never reads a 
 that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. A report found is
 kept before the judge runs, so one that raises can't lead to another. Every judgment's report lists the build's
 `attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
-keys, and every other set folder with its runs, faults, stop and gates. A folder that can't be read is named as such.
+keys, and every other set folder with its runs, faults, stop and gates, each with its voids. A folder that can't be
+read is named as such.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process

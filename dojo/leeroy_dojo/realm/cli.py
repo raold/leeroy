@@ -346,6 +346,11 @@ def run(args: argparse.Namespace) -> int:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))
+            if report.get("voids"):
+                print("     void: " + ", ".join(f"{v['set']} {v['seed']} ({v['void']})" for v in report["voids"]))
+            for key in ("void_cap", "void_error"):
+                if report.get(key):
+                    print(f"     {report[key]}")
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1
