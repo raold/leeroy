@@ -457,10 +457,10 @@ class Stonecore(CommittedBatch, unittest.TestCase):
 
 
 class VortexPinnacle(CommittedBatch, unittest.TestCase):
-    """Normal mode: item level 316 at required level 81. Its trinket 55845 Heart of Thunder carries no main stat, which
-    these rules refuse, and 55852 Captured Lightning is no gear in the source (class 15): both are left out, and so are
-    the heroic copies (56356-56376, item level 346). Thundercall drops rarely from Asaad's normal table, but its heroic
-    copy 56376 is a full member of his heroic list, so it is batch loot here."""
+    """Normal mode: item level 316 at required level 81. The bosses' normal gear is 20 items; its trinket 55845 Heart of
+    Thunder carries no main stat, which these rules refuse, so it is left out, and so are the heroic copies
+    (56356-56376, item level 346). Thundercall drops rarely from Asaad's normal table, but its heroic copy 56376 is a
+    full member of his heroic list, so it is batch loot here."""
     STEM = "vortex_pinnacle"
     LEVEL, REQUIRED, CASTER_SPELL_POWER = 316, 81, 973
 
