@@ -99,8 +99,9 @@ same way: G7 and G12 need the fight lines, since every kill-pull reading is writ
 beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an
 every-run bar, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
 and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be read takes a pass
-away, and never hides a fail. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one
-fight line for each engage. Verdicts carry ids and counts only."""
+away and hides no fail that other lines show, but a run's Enslaves are read only up to its first bad Enslave line. A
+run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line for each engage. Verdicts
+carry ids and counts only."""
 
 from __future__ import annotations
 

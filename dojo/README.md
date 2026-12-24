@@ -1716,9 +1716,13 @@ a failing line in any stimulus run of a build stops that build's sets by hand. A
 unusable is unread
 the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
 a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
-no data fails the bar; the median bars (G4-G6) stay `no data`. The counts of casts, the members charmed as Ghur'sha
+no data fails the bar; the median bars (G4-G6) stay `no data`. In every dungeon's judge a pull whose end line is lost,
+or that was still open as the run closed, may hold one more wipe or kill of its boss than the lines tell. So G5 passes
+neither its deaths nor its wipes when such a run could still fail them, and names the count (`with a pull whose end is
+lost`); what the lines do tell still fails it. The counts of casts, the members charmed as Ghur'sha
 ended, the Enslave lines and the stimuli's `left_over`, `forced` and `missed` are read on their own: one that cannot be
-read takes a pass away, and never hides a fail. A run's `done_mask` must name exactly the bosses with
+read takes a pass away and hides no fail that other lines show, but a run's Enslaves are read only up to its first bad
+Enslave line. A run's `done_mask` must name exactly the bosses with
 done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
@@ -1731,9 +1735,10 @@ lets go of it at once), fewer than two living free non-healers at any point, and
 member died or left, he died, or the fight or the run ended. A Ghur'sha kill without one counted Enslave has no
 reading. An unbroken one is named with its cause, which changes no verdict: `level` when the free non-healers had the
 member as their target in at least 90% of the looks (one a second, from the third second on), `R8` under that, and
-`too short to tell` from fewer than three looks. An Enslave still open at Ghur'sha's wipe or done line lost its end
-line, which his script writes first: the run has no Enslave reading then, but an unbroken one its other lines show still
-fails.
+`too short to tell` from fewer than three looks. One that ended as `charm_gone` fails even without the observer's line,
+which may lack there, so the number of free non-healers is then unknown (the strict reading). An Enslave still open at
+Ghur'sha's wipe or done line lost its end line, which his script writes first: the run has no Enslave reading then, but
+an unbroken one before that line still fails, and what comes after it is not read.
 Ozumat's end readings come from the last second before his beaten blow, which strips Tidal Surge 3 s before his
 done. G12 reads no reach in a kill with no damage dealer left, but
 still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
@@ -1949,8 +1954,8 @@ line is an error and fails the run, never a reading. What became of the freed me
 capture's own verdict (`accepted`). A member who died within 15 s of its release with any damage by the party in that
 time, or was already dead as its release was read with any by the party in the hold (printed as its own case: it was not
 freed at all), means the capture is not accepted. There is no verdict while a whole release lacks its line, or when none
-was read for its 15 s or to a death. A capture that is not accepted, or lacks a line, does not run clean. Reports and
-`readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
+was read for its 15 s or to a death. A capture runs clean only when it is accepted: one without a verdict, because a
+line is missing, no release was read that far or it has none at all, does not. Reports and `readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 
