@@ -4,8 +4,10 @@
 # Prints one line per source it read (checks, threads, review, codex), then "ready" or the reasons why not.
 # Codex decides too, whoever else reviewed: not ready before it has finished on the last non-merge commit or a
 # later merge of main, while a review of it is requested or running, or when it failed, cannot be read or does not
-# say whether it has findings. A finding it stated needs a resolved thread on that commit or a clean receipt after
-# it. --codex-skip goes on without Codex and prints the reason; it never lifts a stated finding, nor anything else.
+# say whether it has findings. A finding it stated on any commit of the pull request needs a resolved thread or a
+# clean word of Codex's, on that commit or a later one. Its markers and `claude-local reviewed <sha>` count at the
+# top of a comment only, not in a quote or a code block. --codex-skip goes on without Codex, prints the reason and
+# the state it skipped, and lifts neither a stated finding nor a running review: wait for that.
 # Exit 0 ready, 1 not ready (reasons printed), 2 tool error.
 # GH=<cmd> overrides the gh binary (tests); PR_READY_SLEEP overrides the 10 s UNKNOWN retry wait.
 set -euo pipefail
@@ -121,14 +123,18 @@ def is_covered(sha, covered):
     return len(sha) >= 7 and any(c.startswith(sha) for c in covered)
 
 
+# Codex starts a comment with its marker, or with the summary's own and then the marker.
+TOP = r"(?:<!-- [\w-]+ -->\r?\n)?<!-- "
+
+
 def codex_comments(comments, marker):
-    return [c for c in comments if is_codex(c.get("user")) and f"<!-- {marker}:" in (c.get("body") or "")]
+    return [c for c in comments if is_codex(c.get("user")) and re.match(f"{TOP}{marker}:", c.get("body") or "")]
 
 
 def codex_state(c):
     """One state comment of Codex's as (its code review, why it cannot be read). Both are None in one that names
     no code review."""
-    m = re.search(r"<!-- codex-review-state:v1 (.*?) -->", c["body"])
+    m = re.match(TOP + "codex-review-state:v1 (.*?) -->", c["body"])
     try:
         st = json.loads(m[1])["code_review"]
         status, sha = st["status"], st["commit_sha"]
@@ -143,10 +149,27 @@ def codex_state(c):
     return st, None
 
 
-def receipt_commit(body):
-    """The commit a receipt of Codex's names, or nothing."""
-    m = re.search(r"<!-- codex-review-receipt:v1 -->[\s\S]*?Reviewed commit:\*\* `([0-9a-f]{7,40})`", body)
+def states_finding(body):
+    """Whether a state comment, readable or not, says that findings are open or leaves open whether they are."""
+    flag = r'"has_%s_findings"\s*:%s'
+    return bool(re.search(flag % ("unresolved", r"(?!\s*(?:false|null)\b)"), body)
+                or re.search(flag % ("any", r"(?!\s*(?:false|null)\b)"), body)
+                and not re.search(flag % ("unresolved", r"\s*false\b"), body))
+
+
+def stated_commit(body):
+    m = re.search(r'"commit_sha"\s*:\s*"([0-9a-f]{7,40})"', body)
     return m[1] if m else ""
+
+
+def short(sha):
+    return sha[:7] or "an unnamed commit"
+
+
+def receipt_commit(body):
+    """The commit a clean receipt of Codex's names, or nothing."""
+    m = re.match(TOP + r"codex-review-receipt:v1 -->[\s\S]*?Reviewed commit:\*\* `([0-9a-f]{7,40})`", body)
+    return m[1] if m and "find any major issues" in body else ""
 
 
 def codex_requested(comments):
@@ -155,73 +178,109 @@ def codex_requested(comments):
                 if is_maintainer(c) and re.search(r"(?mi)^\s*@codex\s+review\b", c.get("body") or "")), default="")
 
 
-def codex_findings(comments, states, covered):
-    """(what a finished review says of findings, why they block the merge or None, whether it says nothing of them).
-    A stated finding is settled by a resolved thread on a covered commit or by a clean receipt for one; a finding
-    posted as a plain comment has no thread, so only a later receipt settles it."""
-    clean = max((c.get("created_at") or "" for c in codex_comments(comments, "codex-review-receipt")
-                 if "find any major issues" in c["body"] and is_covered(receipt_commit(c["body"]), covered)), default="")
-    here = [st for st in states if st["commit_sha"] in covered and st["status"] != "running"]
-    at = here[-1]["commit_sha"][:7] if here else ""
-    for c in codex_comments(comments, "codex-code-review-finding"):
-        named = re.findall(r"/blob/([0-9a-f]{40})/", c["body"])
-        on = [sha[:7] for sha in named if sha in covered] or ([] if named else ["an unnamed commit"])
-        if on and clean <= (c.get("created_at") or ""):
-            return (f"finished with a finding on {on[0]}, posted as a comment",
-                    f"Codex posted a finding on {on[0]} as a comment, with no clean receipt after it", False)
-    # The flags cover the whole pull request, not only the commit the state names.
-    if any(st.get("has_unresolved_findings") is True for st in here):
-        if clean:
-            return f"finished on {at} with a clean receipt, the findings are on other commits", None, False
-        # The state is not updated when a thread is resolved, so the threads decide.
-        own = [(codex_thread(t), t["isResolved"]) for t in threads["nodes"] if codex_thread(t)]
-        left = sum(1 for _, resolved in own if not resolved)
-        count = f"{left} of its {len(own)} thread(s) open"
-        if left:
-            return f"finished with findings on {at}, {count}", f"Codex's findings on {at} have {left} open thread(s)", False
-        if any(sha in covered for sha, _ in own):
-            return f"finished with findings on {at}, {count}", None, False
-        return (f"finished on {at}, findings on the pull request, {count}",
-                f"Codex reports findings, and neither a thread of its own nor a clean receipt settles them on {at}", False)
-    if not all(st.get("has_unresolved_findings") is False for st in here):
-        return f"finished on {at} " + ("with a clean receipt" if clean else "without a word on findings"), None, not clean
-    if any(st.get("has_any_findings") for st in here):
-        return f"finished on {at}, the pull request's findings are resolved", None, False
-    return f"finished clean on {at}", None, False
+def codex_findings(comments, judged, order, covered):
+    """(what a finished review says of findings, why findings block the merge, whether it says nothing of them).
+    A finding on any commit of the pull request blocks until it is settled on that commit or a later one: one stated
+    in a state comment by a resolved thread, any by a clean receipt or a clean finish."""
+    receipts = [(receipt_commit(c["body"]), c.get("created_at") or "")
+                for c in codex_comments(comments, "codex-review-receipt")]
+    last = order.index(covered[0])
+
+    def place(sha):
+        return next((i for i, c in enumerate(order) if len(sha) >= 7 and c.startswith(sha)), -1)
+
+    def onward(sha):
+        """The first commit whose review speaks for this one; the last real one when it left the pull request."""
+        return last if place(sha) < 0 else min(place(sha), last)
+
+    def clean(sha):
+        """When Codex last gave a clean receipt for this commit or a later one, or nothing."""
+        return max((when for named, when in receipts if place(named) >= onward(sha)), default="")
+
+    def finished_clean(sha, when):
+        """Codex finished without open findings on a later commit; most clean reviews leave a receipt, not all."""
+        return bool(sha) and any(
+            st and st["status"] == "completed" and st.get("has_unresolved_findings") is False
+            and (c.get("updated_at") or "") > when
+            and place(st["commit_sha"]) >= (last if place(sha) < 0 else place(sha) + 1) for c, st, _ in judged)
+
+    here = [(c, st) for c, st, _ in judged if st and st["commit_sha"] in covered and st["status"] != "running"]
+    at = here[-1][1]["commit_sha"][:7] if here else ""
+    said, blocks = "", []
+    # A finding posted as a plain comment has no thread. Its marker counts wherever it stands: that only blocks.
+    for c in comments:
+        body = c.get("body") or ""
+        if is_codex(c.get("user")) and "<!-- codex-code-review-finding:" in body:
+            sha = max(re.findall(r"/blob/([0-9a-f]{40})/", body), key=place, default="")
+            when = c.get("created_at") or "9999"
+            if clean(sha) <= when and not finished_clean(sha, when):
+                said = said or f"finished with a finding on {short(sha)}, posted as a comment"
+                blocks.append(f"Codex posted a finding on {short(sha)} as a comment, with no clean receipt after it")
+    # The flags cover the whole pull request, not only the commit the state names. The state is not updated when a
+    # thread is resolved, so the threads decide.
+    own = [(codex_thread(t), t["isResolved"]) for t in threads["nodes"] if codex_thread(t)]
+    left = sum(1 for _, resolved in own if not resolved)
+    count = f"{left} of its {len(own)} thread(s) open"
+    for c, _, _ in judged:
+        if not states_finding(c["body"]):
+            continue
+        sha = stated_commit(c["body"])
+        on = short(sha)
+        if clean(sha):
+            said = said or f"finished on {on} with a clean receipt, the findings are on other commits"
+        elif left:
+            said = said or f"finished with findings on {on}, {count}"
+            blocks.append(f"Codex's findings on {on} have {left} open thread(s)")
+        elif any(place(named) >= onward(sha) for named, _ in own):
+            said = said or f"finished with findings on {on}, {count}"
+        elif not finished_clean(sha, c.get("updated_at") or "9999"):
+            said = said or f"finished on {on}, findings on the pull request, {count}"
+            blocks.append("Codex reports findings, and neither a thread of its own nor a clean receipt settles them "
+                          f"on {on}")
+    blocks = list(dict.fromkeys(blocks))
+    if any(not isinstance(st.get("has_unresolved_findings"), bool) for _, st in here):
+        word = "with a clean receipt" if clean("") else "without a word on findings"
+        return said or f"finished on {at} {word}", blocks, not clean("")
+    if any(st.get("has_any_findings") for _, st in here):
+        return said or f"finished on {at}, the pull request's findings are resolved", blocks, False
+    return said or f"finished clean on {at}", blocks, False
 
 
-def codex(comments, covered, reviewed):
-    """(what Codex's comments say, why its findings block the merge or None, why its state does or None).
-    `covered` are the last real commit and the merges of main after it, `reviewed` whether one of Codex's own
-    reviews names one of them. Every state comment is judged, whichever is newest."""
+def codex(comments, order, covered, reviewed):
+    """(what Codex's comments say, why they block the merge whatever is skipped, why its state does or None).
+    `order` are the pull request's commits, `covered` the last real one and the merges of main after it, `reviewed`
+    whether one of Codex's own reviews names one of them. Every state comment is judged, whichever is newest."""
     head = covered[0][:7]
-    found = codex_comments(comments, "codex-review-state")
-    judged = [codex_state(c) for c in found]
-    states = [st for st, _ in judged if st]
-    finished, findings, silent = codex_findings(comments, states, covered)
-    for _, broken in judged:
+    judged = [(c, *codex_state(c)) for c in codex_comments(comments, "codex-review-state")]
+    states = [st for _, st, _ in judged if st]
+    finished, blocks, silent = codex_findings(comments, judged, order, covered)
+    # Read from the text, so that a state we cannot read hides no running review.
+    texts = [c["body"] for c, _, _ in judged]
+    running = [short(stated_commit(text)) for text in texts if re.search(r'"status"\s*:\s*"running"', text)]
+    blocks += [f"Codex is still reviewing {at}" for at in dict.fromkeys(running)]
+    line = f"still running on {running[0]}" if running else ""
+    for _, _, broken in judged:
         if broken:
-            return f"unreadable, {broken}", findings, f"Codex's state cannot be read: {broken}"
-    for st in states:
-        if st["status"] == "running":
-            at = st["commit_sha"][:7]
-            return f"still running on {at}", findings, f"Codex is still reviewing {at}"
+            line += ("; " if line else "") + f"unreadable, {broken}"
+            return line, blocks, f"Codex's state cannot be read: {broken}"
+    if running:
+        return line, blocks, None
     asked = codex_requested(comments)
-    if asked and asked >= max((c.get("updated_at") or "" for c in found), default=""):
+    if asked and asked >= max((c.get("updated_at") or "" for c, _, _ in judged), default=""):
         # Codex answers a request within seconds by setting its state to running.
-        return (f"requested at {asked}, not started", findings,
+        return (f"requested at {asked}, not started", blocks,
                 f"a Codex review was requested at {asked} and has not started")
     here = [st for st in states if st["commit_sha"] in covered]
     for st in here:
         if st["status"] == "failed":
-            return f"failed on {st['commit_sha'][:7]}", findings, f"Codex's review of {st['commit_sha'][:7]} failed"
+            return f"failed on {st['commit_sha'][:7]}", blocks, f"Codex's review of {st['commit_sha'][:7]} failed"
     if here:
         at = here[-1]["commit_sha"][:7]
-        return finished, findings, f"Codex finished on {at} without saying whether it has findings" if silent else None
+        return finished, blocks, f"Codex finished on {at} without saying whether it has findings" if silent else None
     if reviewed:
-        return f"no state for {head}, only its review", findings, None
+        return f"no state for {head}, only its review", blocks, None
     latest = "".join(f" (its latest is {st['status']} on {st['commit_sha'][:7]})" for st in states[-1:])
-    return (f"nothing on {head}{latest}", findings,
+    return (f"nothing on {head}{latest}", blocks,
             f"Codex hasn't started or hasn't finished; wait (nothing from it on {head})")
 
 
@@ -313,22 +372,17 @@ else:
         # commented line is unchanged, so it would vouch for commits the bot never saw.
         if is_codex(c.get("user")) and c.get("original_commit_id"):
             seen.append(("Codex", c["original_commit_id"]))
+    for c in codex_comments(icomments, "codex-review-state"):
+        st, _ = codex_state(c)
+        if st and st["status"] == "completed":
+            seen.append(("Codex", st["commit_sha"]))
+    for c in codex_comments(icomments, "codex-review-receipt"):
+        if receipt_commit(c["body"]):
+            seen.append(("Codex", receipt_commit(c["body"])))
     for c in icomments:
-        body = c.get("body") or ""
-        if is_codex(c.get("user")):
-            m = re.search(r"<!-- codex-review-state:v1 (.*?) -->", body)
-            if m:
-                try:
-                    st = json.loads(m[1])["code_review"] or {}
-                except (ValueError, KeyError, TypeError):
-                    st = {}
-                if st.get("status") == "completed" and st.get("commit_sha"):
-                    seen.append(("Codex", st["commit_sha"]))
-            elif receipt_commit(body):
-                seen.append(("Codex", receipt_commit(body)))
-        if is_maintainer(c):
-            who = f"claude-local ({(c.get('user') or {}).get('login')})"
-            seen += [(who, sha) for sha in re.findall(r"claude-local reviewed ([0-9a-f]{7,40})", body)]
+        m = re.match(r"claude-local reviewed ([0-9a-f]{7,40})", c.get("body") or "")
+        if m and is_maintainer(c):
+            seen.append((f"claude-local ({(c.get('user') or {}).get('login')})", m[1]))
     # The last real commit, or a merge of main made after it, counts as reviewed.
     covered = [c["sha"] for c in commits[commits.index(last):]]
     on_head = [(who, s) for who, s in seen if is_covered(s, covered)]
@@ -339,24 +393,24 @@ else:
         older = [(i, who, c["sha"][:7]) for i, c in enumerate(commits) for who, s in seen if c["sha"].startswith(s)]
         latest = ", the latest is {1} on {2}".format(*max(older)) if older else ""
         sources["review"] = f"none on {sha[:7]}{latest}"
-    sources["codex"], findings, waiting = codex(icomments, covered, any(who == "Codex" for who, _ in on_head))
-    if findings:
-        reasons.append(findings)
+    sources["codex"], blocks, waiting = codex(icomments, [c["sha"] for c in commits], covered,
+                                              any(who == "Codex" for who, _ in on_head))
+    reasons += blocks
     if waiting and not skip:
         reasons.append(waiting)
 if skip:
-    sources["codex skip"] = " ".join(skip.split())  # a line break could print a "ready" of its own
+    sources["codex skip"] = " ".join(skip.split())
 
 ready = not reasons
 if as_json:
     print(json.dumps({"ready": ready, "reasons": reasons, "head": pr["headRefOid"],
                       **{name.replace(" ", "_"): line for name, line in sources.items()}}))
 else:
-    for name, line in sources.items():
-        print(f"{name}: {line}")
+    for name, line in sources.items():  # on one line each: a line break could print a "ready" of its own
+        print(f"{name}: {' '.join(line.split())}")
     print("ready" if ready else "not ready:")
     for r in reasons:
-        print(r)
+        print(" ".join(r.split()))
 sys.exit(0 if ready else 10)
 PY
 rc=$?

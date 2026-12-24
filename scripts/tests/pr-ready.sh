@@ -262,6 +262,15 @@ receipt_only; STATE=paused STATE_FINDINGS=true; run "skip does not lift findings
 receipt_only; STATE=completed STATE_SHA=bbbbbbbbbb STATE_FINDINGS=true; run "skip does not lift findings on a shortened commit" 1 "Codex reports findings" --codex-skip "new format"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"has_unresolved_findings\": true -->"'; run "skip does not lift findings of a broken state" 1 "Codex reports findings" --codex-skip "new format"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_any_findings\":true}} -->"'; run "skip does not lift findings that may be open" 1 "Codex reports findings" --codex-skip "new format"
+receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old RECEIPT=$old; run "a clean receipt settles findings on its own older commit" 0 "ready" --codex-skip silent
+receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old STATE2=completed STATE2_AT=10:30; run "a later clean finish settles findings on an older commit" 0 "ready"
+receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$old FINDING_AT=10:30; run "a finding posted after the clean finish blocks" 1 "Codex posted a finding on aaaaaaa"
+receipt_only; FINDING=dddddddddddddddddddddddddddddddddddddddd RECEIPT=$old; run "a finding on a commit that left the pull request blocks" 1 "Codex posted a finding on ddddddd" --codex-skip silent
+receipt_only; STATE=failed STATE_FINDINGS=false FINDING=$old; run "a failed review of a later commit does not settle a finding" 1 "Codex posted a finding on aaaaaaa" --codex-skip stuck
+receipt_only; STATE=completed FINDING=$old; run "a finish without a word on findings does not settle one" 1 "Codex posted a finding on aaaaaaa" --codex-skip stuck
+receipt_only; RECEIPT=$old ISSUE_BODY="\"<!-- codex-code-review-finding:v1 --> /blob/$old/x.sh /blob/$new/x.sh\""; run "a posted finding belongs to the newest commit it links to" 1 "Codex posted a finding on bbbbbbb" --codex-skip stuck
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_any_findings\":true,\"has_unresolved_findings\":false}} -->"'; run "findings Codex calls resolved pass" 0 "codex: finished on bbbbbbb, the pull request's findings are resolved"
+receipt_only; CODEX_THREAD=true ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_any_findings\":true}} -->"'; run "a resolved thread does not say that nothing else is open" 1 "without saying whether it has findings"
 
 # --codex-skip lifts a state that is missing, unanswered, failed or unreadable, never one that is running, and never
 # a finding.
