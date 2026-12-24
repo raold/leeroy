@@ -1346,7 +1346,7 @@ Registered 2026-12-24, before any set of round 3's build; no bar's number moved:
 - The plan counters (`flicker_max_10s`, `tank_released`, `beam_plans`, `karsh_plans`) read `na` once a second instance
   was open beside the run: playerbots' plan hook names no instance. `na` is `no data`, never 0.
 - G8 prints how many of a stimulus's pulls were forced (`forced`), G9 that Karsh has no listed aura to check, and G10
-  how many kills that paid XP each member was dead at (`dead_kills`). G10 judges every member all the same.
+  how many kills that paid XP gave each member nothing (`dead_kills`). G10 judges every member all the same.
 - G10 also reads each member's share as if all five were alive (`gained5`), and both numbers must be inside 30-36%. The
   core pays the living more while a member is dead, which could lift XP set too low into the window. Without that
   share G10 never passes.
@@ -1427,18 +1427,21 @@ run for each amount a FLAT spell's first stack on a player shows.
 Each leave of a beam in Corla's fight, from a post or at 70 stacks or more, also gets a `dojo_brc_beam` line: when the
 player left, how long it took to be back (`back_ms`, from its Evolution's end; -1 with `ended=over`, when the fight
 ended first), and whether it died or had her Dark Command's fear on it on the way. No gate reads it; C4 prints how many
-returns took over 20 s.
+returns took over 20 s. `feared=0` doesn't mean that fear had nothing to do with the leave: Dark Command lasts 3 s and
+Evolution runs out 15 s after its last stack, so a holder feared off its post is free again about 12 s before the way
+back starts to count.
 
 The observer also writes S5's xp line when a run closes: one `dojo_brc_stim name=xp` for each player who entered the
 instance at level 81 (`Dojo::Brc::XpStimLevel`, which `test_brc_ids.py` checks against the judge's `XP_LEVEL`) below
 the cap, with `needed` that level's XP and `gained` the kill XP the core then gave that player (`OnPlayerGiveXP` with
 a kill source, counting only what `Player::GiveXP` keeps: not dead, no XP-gain flag off, under the cap, a victim with
-a loot recipient; the rested bonus is added after the hook and is not counted). `dead_kills` counts the kills that
-paid the party while that player was dead. `gained5` is `Tjs::Gained5` of each kill, summed: `na` once a kill came
-without its rate (`OnPlayerRewardKillRewarder`). A player's first entry stands, and a tally past the largest count is
-capped there. At a cap of 81 or less no line is written, and `brc.xp_lines(runs, cap)`, which takes the xp lines from
-a set's runs for the judge's `stimuli["xp"]`, refuses below cap 82 with the reason, so G10 reads no data, never a
-fail.
+a loot recipient; the rested bonus is added after the hook and is not counted). `paying_kills` is the run's count of the
+kills that paid the party, and `dead_kills` how many of them gave that player nothing: it was dead, or not in the
+instance, which counts the kills before it first came in too. `member` numbers the players with a line from 1 in order
+of entry. `gained5` is `Tjs::Gained5` of each kill, summed: `na` once a kill came without its rate
+(`OnPlayerRewardKillRewarder`). A player's first entry stands, and a tally past the largest count is capped there. At
+a cap of 81 or less no line is written, and `brc.xp_lines(runs, cap)`, which takes the xp lines from a set's runs for
+the judge's `stimuli["xp"]`, refuses below cap 82 with the reason, so G10 reads no data, never a fail.
 
 Round 0 (registered 2026-12-22, after set A's seeds wiped at Rom'ogg on #700's build and before round 0's own run;
 review r1's additions, 2026-12-22, before its rebuild) adds Rom'ogg lines for choosing the first tuning change. No gate

@@ -813,7 +813,7 @@ public:
     void KillRate(uint64_t player, double xpRate);  // the core's rate for the kill whose XP comes next
     void XpGained(uint64_t player, uint32_t amount);
     // Rule D (PM, 2026-12-24): a kill that paid the party XP, once for each victim, with the members alive at it. Every
-    // other member who has entered got none of it.
+    // other member got none of it, one who enters later included.
     void PaidKill(uint64_t victim, std::set<uint64_t> const& alive);
     // The party has gone: each pull still open is lost and every beam clock stops. Their fight lines, then the mech
     // line; nothing once closed.
@@ -1034,10 +1034,14 @@ private:
         uint32_t cap;
         uint64_t gained;
         uint32_t deadKills;
+        uint32_t member;  // 0 for one without an xp line
         std::optional<double> gained5{ 0.0 };
         std::optional<double> rate{};
     };
+    static bool WritesXp(uint32_t level, uint32_t cap) { return level == XpStimLevel && level < cap; }
+    uint32_t Paid() const { return static_cast<uint32_t>(paidVictims.size()); }
     std::map<uint64_t, Entrant> entrants;
+    uint32_t xpMembers = 0;
     std::set<uint64_t> paidVictims;
 };
 }  // namespace Dojo::Brc

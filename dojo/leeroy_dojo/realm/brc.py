@@ -30,10 +30,15 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         forced: the pulls nobody was attacked in by walking up; printed, never judged
     dojo_brc_stim name=quickkill boss=<boss> auras_left=<count>
     dojo_brc_stim name=puppy beauty_out=<flag> pulls=<count>
-    dojo_brc_stim name=xp level=81 gained=<count> gained5=<count|na> needed=<count, >= 1> dead_kills=<count>
+    dojo_brc_stim name=xp member=<count|na> level=81 gained=<count> gained5=<count|na> needed=<count, >= 1>
+                  dead_kills=<count> paying_kills=<count|na>
         gained5: its share of each kill as if five members were alive, for the core pays the living more while one is
-        dead; na once a kill's rate was unread. A line from before 2026-12-24 has none and reads as na
-        dead_kills: the kills that paid the party while this member was dead; printed, never judged
+        dead; na once a kill's rate was unread
+        dead_kills: the kills that paid the party and gave this member nothing: it was dead, or not in the instance;
+        printed, never judged
+        member: its number, from 1 in order of entry; paying_kills: the run's kills that paid the party. Neither is
+        judged yet
+        a line from before 2026-12-24 has no member, gained5 or paying_kills; missing or unreadable, each reads as na
         every stimulus line names its own stimulus
 
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
@@ -57,6 +62,7 @@ only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from . import gates as g
@@ -98,7 +104,9 @@ STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "co
         "restart": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "quickkill": {"boss": "boss", "auras_left": "count"},
         "puppy": {"beauty_out": "flag", "pulls": "count"},
-        "xp": {"level": "count", "gained": "count", "gained5": "count|na", "needed": "count1", "dead_kills": "count"}}
+        "xp": {"member": "count|na", "level": "count", "gained": "count", "gained5": "count|na", "needed": "count1",
+               "dead_kills": "count", "paying_kills": "count|na"}}
+XP_LATER = ("member", "gained5", "paying_kills")  # the xp line's fields since 2026-12-24
 
 MAP_LINE = map_line(645)
 
@@ -285,11 +293,19 @@ def _quick_kill(stimuli: dict) -> Gate:
                 + "".join(f"; {b}: nothing to check" for b in NOTHING_TO_CHECK))
 
 
+def _xp_line(line: str) -> str:
+    """An xp line with na for each later field that is missing or unreadable, so that neither hides what main reads."""
+    for name in XP_LATER:
+        line, found = re.subn(rf"(\s{name}=)(\S*)", lambda m: m[0] if COUNT.fullmatch(m[2]) else f"{m[1]}na", line)
+        if not found:
+            line += f" {name}=na"
+    return line
+
+
 def _xp(stimuli: dict) -> Gate:
     """G10: every member inside 30-36% by what it was paid, and by its share as if five were alive as well (PM,
     2026-12-24). A line without that share is no data, unless another reading already fails."""
-    lines = [line if " gained5=" in line else f"{line} gained5=na" for line in stimuli.get("xp", ())]
-    rows, why = _stim({**stimuli, "xp": lines}, "xp")
+    rows, why = _stim({**stimuli, "xp": [_xp_line(line) for line in stimuli.get("xp", ())]}, "xp")
     if rows is None:
         return g.xp(None, why, "G10")
     paid = g.xp(rows, why, "G10")
