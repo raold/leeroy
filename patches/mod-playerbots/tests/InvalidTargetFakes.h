@@ -125,7 +125,7 @@ struct Unit
     bool HasAura(uint32 spell) const { return auras.count(spell); }
     bool IsPolymorphed() const { return polymorphed; }
     bool IsCharmed() const { return charmed; }
-    bool IsFriendlyTo(Unit const*) const { return friendly; }
+    bool IsFriendlyTo(Unit const* other) const { return friendly || other->friendly; }
     bool IsImmunedToDamage(SpellSchoolMask) const { return false; }
     bool IsInCombat() const { return true; }
     bool IsPvP() const { return pvp; }
