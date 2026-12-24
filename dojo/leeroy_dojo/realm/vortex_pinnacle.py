@@ -784,7 +784,9 @@ class _Parsed:
         self.gold = self._rows(GOLD_TAG, GOLD)
 
     def _xp(self):
-        self.xp = self._rows(XP_TAG, XP)
+        for fields in g.raw(self.run.lines, XP_TAG):
+            five = {} if g.COUNT.fullmatch(fields.get("gained5", "")) else {"gained5": "na"}
+            self.xp.append(g.typed(fields | five, XP | {"gained5": "count|na"}, XP_TAG, BOSSES))
         if len({r["member"] for r in self.xp}) != len(self.xp):
             raise Malformed("dojo_vp_xp: a member twice")
         if any(r["level"] != XP_LEVEL for r in self.xp):
@@ -1240,7 +1242,7 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
 def _xp(runs: list[_Parsed]) -> Gate:
     """G10, S6's clear at 83: each judged member's five-member share 30-36% of level 83's XP; a member dead at a paying
     kill is reported, not judged. A run that is not a clear, a clear missing a member's line, or one with no judged
-    member is no data unless a judged member already fails."""
+    member is no data unless a judged member already fails, and so is a share of five that cannot be read."""
     if len(runs) != 1:
         return Gate("G10", "no data", f"{len(runs)} S6 runs; the bar needs 1")
     p = runs[0]
@@ -1252,16 +1254,18 @@ def _xp(runs: list[_Parsed]) -> Gate:
     if "xp" in p.bad:
         return Gate("G10", "no data", f"S6: {p.bad['xp']}")
     lo, hi = XP_RANGE
-    judged = [r for r in p.xp if r["dead_kills"] == 0]
+    alive = [r for r in p.xp if r["dead_kills"] == 0]
+    judged = [r for r in alive if r["gained5"] is not None]
     members = {r["member"] for r in p.xp}
     inside = sum(1 for r in judged if lo <= r["gained5"] <= hi)
-    problems = []
+    unread = sum(1 for r in p.xp if r["gained5"] is None)
+    problems = [f"no share of five in {unread} of {len(p.xp)} lines"] if unread else []
     if members != XP_MEMBERS:
         problems.append(f"xp lines for {len(members & XP_MEMBERS)} of {len(XP_MEMBERS)} members"
                         + (f", {len(members - XP_MEMBERS)} for others" if members - XP_MEMBERS else ""))
     if not judged:
         problems.append("no judged member")
-    detail = (f"S6: {inside}/{len(judged)} judged members inside 30-36%, {len(p.xp) - len(judged)} skipped"
+    detail = (f"S6: {inside}/{len(judged)} judged members inside 30-36%, {len(p.xp) - len(alive)} skipped"
               + "".join(f"; {why}" for why in problems))
     if inside < len(judged):
         return Gate("G10", "fail", detail)

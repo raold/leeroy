@@ -32,7 +32,7 @@ A boss is corborus, slabhide, ozruk or azil, the instance's encounter numbers 0-
         one per elite trash kill, its gold and its corpse's loot ids (C8, #733 ruling 3); a summon's is marked, out of
         C8's gold population (elites placed in creature rows, the PM's ruling of 2026-12-23) but read for dropped ids
     dojo_sc_xp member=<count1> level=83 gained=<count> gained5=<count> dead_kills=<count> paying_kills=<count>
-        S5's clear only (G10)
+        S5's clear only (G10). A gained5 that cannot be read is na: no data, which never hides another member's fail
     dojo_sc_reentry boss=<boss> victim=<count1> role=<role> hazard=<hazard> out_ms=<count> move=<action>
         M4: a member back inside a keep-out within 2 s of leaving it, read from 200 ms samples (P2); move is the
         playerbots action that last moved it, or unknown (the watch report)
@@ -589,7 +589,9 @@ class _Parsed:
         self.gold = _rows(self.run.lines, GOLD_TAG, GOLD)
 
     def _xp(self):
-        self.xp = _rows(self.run.lines, XP_TAG, XP)
+        for fields in g.raw(self.run.lines, XP_TAG):
+            five = {} if g.COUNT.fullmatch(fields.get("gained5", "")) else {"gained5": "na"}
+            self.xp.append(g.typed(fields | five, XP | {"gained5": "count|na"}, XP_TAG, BOSSES))
         if len({r["member"] for r in self.xp}) != len(self.xp):
             raise Malformed("dojo_sc_xp: a member twice")
         if any(r["level"] != XP_LEVEL for r in self.xp):
@@ -977,7 +979,7 @@ def _phase_3(runs: list[_Parsed], unread: list[_Parsed]):
 def _xp(runs: list[_Parsed]) -> Gate:
     """G10, S5's clear at 83: each judged member's five-member share 30-36% of level 83's XP; a member dead at a paying
     kill is reported, not judged. A run that is not a clear, a clear missing a member's line, or one with no judged
-    member is no data unless a judged member already fails."""
+    member is no data unless a judged member already fails, and so is a share of five that cannot be read."""
     if len(runs) != 1:
         return Gate("G10", "no data", f"{len(runs)} S5 runs; the bar needs 1")
     p = runs[0]
@@ -989,16 +991,18 @@ def _xp(runs: list[_Parsed]) -> Gate:
     if "xp" in p.bad:
         return Gate("G10", "no data", f"S5: {p.bad['xp']}")
     lo, hi = XP_RANGE
-    judged = [r for r in p.xp if r["dead_kills"] == 0]
+    alive = [r for r in p.xp if r["dead_kills"] == 0]
+    judged = [r for r in alive if r["gained5"] is not None]
     members = {r["member"] for r in p.xp}
     inside = sum(1 for r in judged if lo <= r["gained5"] <= hi)
-    problems = []
+    unread = sum(1 for r in p.xp if r["gained5"] is None)
+    problems = [f"no share of five in {unread} of {len(p.xp)} lines"] if unread else []
     if members != XP_MEMBERS:
         problems.append(f"xp lines for {len(members & XP_MEMBERS)} of {len(XP_MEMBERS)} members"
                         + (f", {len(members - XP_MEMBERS)} for others" if members - XP_MEMBERS else ""))
     if not judged:
         problems.append("no judged member")
-    detail = (f"S5: {inside}/{len(judged)} judged members inside 30-36%, {len(p.xp) - len(judged)} skipped"
+    detail = (f"S5: {inside}/{len(judged)} judged members inside 30-36%, {len(p.xp) - len(alive)} skipped"
               + "".join(f"; {why}" for why in problems))
     if inside < len(judged):
         return Gate("G10", "fail", detail)

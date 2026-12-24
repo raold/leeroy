@@ -30,11 +30,16 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         forced: the pulls nobody was attacked in by walking up; printed, never judged
     dojo_brc_stim name=quickkill boss=<boss> auras_left=<count>
     dojo_brc_stim name=puppy beauty_out=<flag> pulls=<count>
-    dojo_brc_stim name=xp level=81 gained=<count> gained5=<count|na> needed=<count, >= 1> dead_kills=<count>
+    dojo_brc_stim name=xp member=<count|na> level=81 gained=<count> gained5=<count|na> needed=<count, >= 1>
+                  dead_kills=<count> paying_kills=<count|na>
         gained5: its share of each kill as if five members were alive, for the core pays the living more while one is
-        dead; na once a kill's rate was unread. A line from before 2026-12-24 has none and reads as na
-        dead_kills: the kills that paid the party while this member was dead. G10 judges gained5 of the members with
+        dead; na once a kill's rate was unread
+        dead_kills: the kills that paid the party and gave this member nothing. G10 judges gained5 of the members with
         none; what each member was paid is printed, never judged
+        member: its number, from 1 in order of entry, and G10 needs a line for each of 1-5; paying_kills: the run's
+        kills that paid the party
+        a line from before 2026-12-24 has no member, gained5 or paying_kills. Missing or unreadable, each reads as na;
+        lines that all lack member and paying_kills are judged as they came, with nobody to miss
         every stimulus line names its own stimulus
 
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
@@ -63,6 +68,7 @@ only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from . import gates as g
@@ -106,6 +112,8 @@ STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "co
         "quickkill": {"boss": "boss", "auras_left": "count"},
         "puppy": {"beauty_out": "flag", "pulls": "count"},
         "xp": {"level": "count", "gained": "count", "gained5": "count|na", "needed": "count1", "dead_kills": "count"}}
+XP_LATER = ("member", "gained5", "paying_kills")  # the xp line's fields since 2026-12-24
+XP_MEMBERS = frozenset(range(1, 6))
 
 MAP_LINE = map_line(645)
 
@@ -330,12 +338,26 @@ def _quick_kill(stimuli: dict) -> Gate:
                 + "".join(f"; {b}: nothing to check" for b in NOTHING_TO_CHECK))
 
 
+def _xp_line(line: str) -> str:
+    """An xp line with na for each later field that is missing or unreadable, so that neither hides another member's
+    fail."""
+    for name in XP_LATER:
+        line, found = re.subn(rf"(\s{name}=)(\S*)", lambda m: m[0] if COUNT.fullmatch(m[2]) else f"{m[1]}na", line)
+        if not found:
+            line += f" {name}=na"
+    return line
+
+
 def _xp(stimuli: dict) -> Gate:
-    """G10: the share as if five were alive inside 30-36%, for every member alive at every paid kill (the owner's
-    decision of 2026-12-24). What each was paid is printed, and so are those left out. A line without the share of five
-    is no data, unless a judged one already fails; with nobody to judge the bar is no data."""
-    lines = [line if " gained5=" in line else f"{line} gained5=na" for line in stimuli.get("xp", ())]
-    rows, why = _stim({**stimuli, "xp": lines}, "xp")
+    """G10: the share as if five were alive inside 30-36%, for every member there and alive at every paid kill (the
+    owner's decision of 2026-12-24). What each was paid is printed, and so are those left out. The lines name five
+    different members; a missing one's, and a field that cannot be read, is no data, unless a judged one already
+    fails, and with nobody to judge the bar is no data. Lines from before the member's number name nobody to miss."""
+    lines = stimuli.get("xp", ())
+    numbered = any(f" {name}=" in line for line in lines for name in ("member", "paying_kills"))
+    schema = STIM["xp"] | {"member": "count|na", "paying_kills": "count|na"}
+    rows, why = g.stim({"xp": [_xp_line(line) for line in lines]}, "xp", "dojo_brc_stim", {"xp": schema}, XP_LEVEL,
+                       BOSSES)
     if rows is None:
         return g.xp(None, why, "G10")
 
@@ -344,13 +366,21 @@ def _xp(stimuli: dict) -> Gate:
     alive = [s for s in rows if not s["dead_kills"]]
     read = [{**s, "gained": s["gained5"]} for s in alive if s["gained5"] is not None]
     five = g.xp(read or None, "no share of five to judge" if alive else "nobody was alive at every paid kill", "G10")
-    unread = sum(1 for s in rows if s["gained5"] is None)
-    detail = five.detail + (f"; paid {' '.join(map(share, alive))}" if alive else "")
-    if unread:
-        detail += f"; no share of five in {unread}/{len(rows)} lines"
-    dead = ", ".join(f"{share(s)} missed {s['dead_kills']}" for s in rows if s["dead_kills"])
-    return Gate("G10", "no data" if unread and five.verdict == "pass" else five.verdict,
-                detail + (f"; left out, dead at a paid kill: {dead}" if dead else ""))
+    problems = []
+    for name, key in (("share of five", "gained5"), ("paying kills", "paying_kills")):
+        unread = sum(1 for s in rows if s[key] is None)
+        if unread and (numbered or key == "gained5"):
+            problems.append(f"no {name} in {unread}/{len(rows)} lines")
+    members = [s["member"] for s in rows if s["member"] is not None]
+    if numbered and (len(rows) != len(XP_MEMBERS) or set(members) != XP_MEMBERS):
+        problems.append(f"xp lines for {len(XP_MEMBERS & set(members))} of {len(XP_MEMBERS)} members "
+                        f"({len(rows)} lines)")
+    dead = ", ".join(f"{share(s)} missed {s['dead_kills']}"
+                     + (f" of {s['paying_kills']}" if s["paying_kills"] is not None else "")
+                     for s in rows if s["dead_kills"])
+    return Gate("G10", "no data" if problems and five.verdict == "pass" else five.verdict, "; ".join(
+        [five.detail, *([f"paid {' '.join(map(share, alive))}"] if alive else []), *problems,
+         *([f"left out, dead or away at a paid kill: {dead}"] if dead else [])]))
 
 
 def _puppy(stimuli: dict) -> Gate:

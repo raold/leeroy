@@ -34,7 +34,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
     dojo_tjs_xp member=<count1> level=86 gained=<count> needed=1791300 lib_elites_killed=<count> variant=suns|trial
                 gained5=<count> dead_kills=<count> paying_kills=<count>
         one per member at the run's close (G10): gained5 is each kill's amount scaled to a five-member share
-        (amount x 0.28 / the core's xpRate), dead_kills the paying kills the member was dead for
+        (amount x 0.28 / the core's xpRate), and one that cannot be read is na: no data, which never hides another
+        member's fail; dead_kills the paying kills the member was dead for
     dojo_tjs_mech instance=<count> <every MECH field>
         exactly once per run, at its close. A field is the kill pull's (afresh at each engage, kept at the kill) unless
         it says "run". A time from an event to another that never came reads to the run's close (read long). A boss's
@@ -658,7 +659,9 @@ class _Parsed:
     def _xp(self):
         if "mech" in self.bad:
             raise Malformed("dojo_tjs_xp: dojo_tjs_mech unusable")
-        self.xp = _rows(self.run.lines, "dojo_tjs_xp", XP)
+        for fields in g.raw(self.run.lines, "dojo_tjs_xp"):
+            five = {} if g.COUNT.fullmatch(fields.get("gained5", "")) else {"gained5": "na"}
+            self.xp.append(g.typed(fields | five, XP | {"gained5": "count|na"}, "dojo_tjs_xp", BOSSES))
         if len({r["member"] for r in self.xp}) != len(self.xp):
             raise Malformed("dojo_tjs_xp: a member twice")
         for r in self.xp:
@@ -994,9 +997,9 @@ def _xp(runs: list[_Parsed]) -> Gate:
     """G10 per variant: every member alive at every paying kill of every clear, its five-member share inside 30-36%
     of level 86's XP. A run that is not a clear gives no reading (A7), and is named when it told another variant (M5).
     A clear needs a line for each of members 1-5 (A13): a present member out of band fails it whatever is missing; a
-    clear missing a line, holding another member's line (named), without a judged member, or with lines it cannot read,
-    is no data unless a judged member already fails. With set A's forces off five and five, a fail still fails and
-    anything else is no data, naming each run without its force (A22 N3)."""
+    clear missing a line, holding another member's line (named), without a judged member, or with lines or a share of
+    five it cannot read, is no data unless a judged member already fails. With set A's forces off five and five, a
+    fail still fails and anything else is no data, naming each run without its force (A22 N3)."""
     if len(runs) != SET_86:
         return Gate("G10", "no data", f"{len(runs)} runs; the bar needs {SET_86}")
     lo, hi = XP_RANGE
@@ -1020,8 +1023,10 @@ def _xp(runs: list[_Parsed]) -> Gate:
                 problems.append(f"run {p.number}: {why}")
                 continue
             mine = [r for r in p.xp if r["dead_kills"] == 0]
-            judged += mine
+            judged += [r for r in mine if r["gained5"] is not None]
             skipped += len(p.xp) - len(mine)
+            problems += [f"run {p.number}: no share of five for member {r['member']}" for r in p.xp
+                         if r["gained5"] is None]
             elites |= {r["lib_elites_killed"] for r in mine}
             members = {r["member"] for r in p.xp}
             if not XP_MEMBERS <= members:

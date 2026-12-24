@@ -574,7 +574,7 @@ class StimuliTest(unittest.TestCase):
         got = gates(stimuli=self.stim(xp=STIMULI["xp"] + [self.DEAD]))["G10"]
         self.assertEqual(got.verdict, "pass")
         self.assertIn("1/1 inside 30-36%: 32.856%", got.detail)
-        self.assertIn("left out, dead at a paid kill: 17.602% missed 2", got.detail)
+        self.assertIn("left out, dead or away at a paid kill: 17.602% missed 2", got.detail)
         self.assertNotIn("left out", gates()["G10"].detail)
 
     def test_g10_without_a_member_alive_at_every_paid_kill_is_no_data(self):
