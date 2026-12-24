@@ -109,6 +109,84 @@ DOJO_TEST(TottStimNeedsAWipeInPhaseTwoBeforeItReadsTheGossip)
     CHECK(WipeFailure(true, true).empty());
 }
 
+// A creature a stimulus loads (Map::LoadGrid) runs JustRespawned, hence Reset, at its first Update, in the first full
+// pass of its dungeon map after the load (MapMgr::Update's step 2, every third world tick); Neptulon's Reset sets his
+// encounter back to NOT_STARTED. The wipe stimulus (S1) in the 2026-12-23 stim run on the S3 build gossiped in the tick
+// before that pass: started, then reset 11 ms later, with no phase 2. His gossip waits GossipSettleMs and
+// GossipSettleTicks world ticks from the tick he was loaded or seen back.
+DOJO_TEST(TottStimGossipsOnlyOnceNeptulonHasSettled)
+{
+    static_assert(GossipSettleMs >= 2000, "far past a full map pass at the dojo's 10 ms ticks");
+    static_assert(GossipSettleTicks >= 3, "a full pass of a dungeon map comes in every third world tick");
+    CHECK(!GossipSettled(0, 0));
+    CHECK(!GossipSettled(GossipSettleMs - 1, 1000));
+    CHECK(!GossipSettled(GossipSettleMs + 60000, GossipSettleTicks - 1));  // a stalled world: time alone is no pass
+    CHECK(GossipSettled(GossipSettleMs, GossipSettleTicks));
+    CHECK(GossipSettled(GossipSettleMs + 60000, 1000));
+}
+
+// S3's Ghur'sha: the release is given up only once both its time and its world ticks have passed since the blow: a
+// stalled world is no full pass of Erunak's map, the settle's lesson.
+DOJO_TEST(TottStimGivesUpTheReleaseOnlyAfterItsTimeAndTicks)
+{
+    static_assert(ReleaseWaitMs == 5000, "5 s: about 230 times the slowest release seen (22 ms)");
+    static_assert(ReleaseWaitTicks >= 3, "a full pass of a dungeon map comes in every third world tick");
+    CHECK(!ReleaseGivenUp(0, 0));
+    CHECK(!ReleaseGivenUp(ReleaseWaitMs - 1, 1000));
+    CHECK(!ReleaseGivenUp(ReleaseWaitMs + 60000, ReleaseWaitTicks - 1));  // a stalled world: time alone is no pass
+    CHECK(ReleaseGivenUp(ReleaseWaitMs, ReleaseWaitTicks));
+}
+
+// Erunak's late first Reset clears the release his blow set (his _releasePending). The tick names that cause only
+// when it shows it: Ghur'sha there and still unselectable (his release never ran), Erunak alive and not evading, and
+// the blow at his floor. Anything else is no release at all.
+DOJO_TEST(TottStimNamesALostReleaseOnlyWhenItsCauseHolds)
+{
+    ReleaseMoment lost;
+    lost.ghurshaPresent = true;
+    lost.ghurshaUnselectable = true;
+    lost.erunakAlive = true;
+    lost.erunakEvading = false;
+    lost.blowLanded = true;
+    CHECK_EQ(std::string(ReleaseFailure(lost)), std::string("erunak_release_lost"));
+    CHECK_EQ(std::string(ReleaseFailure(ReleaseMoment{})), std::string("ghursha_not_released"));
+    ReleaseMoment m = lost;
+    m.ghurshaPresent = false;  // ByData found nobody: unselectable can't be read off him
+    m.ghurshaUnselectable = false;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.ghurshaUnselectable = false;  // released, but not in his fight (evading or not engaged)
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.erunakAlive = false;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.erunakEvading = true;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+    m = lost;
+    m.blowLanded = false;
+    CHECK_EQ(std::string(ReleaseFailure(m)), std::string("ghursha_not_released"));
+}
+
+DOJO_TEST(TottStimNamesAStartUndoneWhileTheFixtureLives)
+{
+    CHECK_EQ(std::string(StartHeldFailure(false, true)), std::string("neptulon_reset_after_start"));
+    CHECK(StartHeldFailure(true, true).empty());
+    CHECK(StartHeldFailure(true, false).empty());
+    CHECK(StartHeldFailure(false, false).empty());  // the fixture's death fails him its own way: not this fault
+}
+
+DOJO_TEST(TottStimNamesTheStateHisEncounterFellTo)
+{
+    CHECK_EQ(std::string(EncounterStateName(0)), std::string("not_started"));
+    CHECK_EQ(std::string(EncounterStateName(1)), std::string("in_progress"));
+    CHECK_EQ(std::string(EncounterStateName(2)), std::string("fail"));
+    CHECK_EQ(std::string(EncounterStateName(3)), std::string("done"));
+    CHECK_EQ(std::string(EncounterStateName(4)), std::string("special"));
+    CHECK_EQ(std::string(EncounterStateName(5)), std::string("to_be_decided"));
+    CHECK_EQ(std::string(EncounterStateName(6)), std::string("unknown"));
+}
+
 DOJO_TEST(TottStimTellsWhereATeleportLanded)
 {
     Point const target{ 100.0f, 100.0f, 50.0f };
@@ -341,4 +419,39 @@ DOJO_TEST(TottStimTellsTheTopFloorByR13sFloorGap)
     CHECK(Upstairs(Top - 60.0f, Top));  // R13 sends a member up only past the gap
     CHECK(!Upstairs(Top - 60.5f, Top));
     CHECK(!Upstairs(Top - 200.0f, Top));
+}
+
+DOJO_TEST(TottStimOpensTheDefenseSystemWithTheCastAClientSends)
+{
+    // HandleCastSpellOpcode reads the cast count, the spell, the cast flags, then SpellCastTargets: its mask and, for a
+    // gameobject, the packed guid (a byte of which bytes follow, then each non-zero byte, lowest first).
+    std::vector<uint8_t> const body = OpenLockCast(1, 6247, 0xF110031A9B0004D2ull);
+    std::vector<uint8_t> const expected = {
+        0x01,                                            // cast count
+        0x67, 0x18, 0x00, 0x00,                          // 6247 Opening
+        0x00,                                            // no cast flags: no trajectory or extra data follows
+        0x00, 0x08, 0x00, 0x00,                          // TARGET_FLAG_GAMEOBJECT
+        0xFB, 0xD2, 0x04, 0x9B, 0x1A, 0x03, 0x10, 0xF1,  // byte 2 is zero, so bit 2 of the mask is clear
+    };
+    CHECK(body == expected);
+    static_assert(TargetGameObject == 0x800, "TARGET_FLAG_GAMEOBJECT");
+    // Another cast count goes through as it is; an empty guid packs to its mask alone.
+    std::vector<uint8_t> const empty = OpenLockCast(7, 6247, 0);
+    CHECK_EQ(empty.size(), std::size_t(11));
+    CHECK_EQ(empty.front(), uint8_t(7));
+    CHECK_EQ(empty.back(), uint8_t(0));
+}
+
+DOJO_TEST(TottStimWaitsFiveSecondsForTheDefenseSystemToTakeTheCast)
+{
+    static_assert(DefenseWaitMs == 5000, "the PM's 5 s for the open spell to land (2026-12-22)");
+    using Dojo::Tott::Id::DefenseSystemUsed;
+    CHECK(DefenseWaitState(DefenseSystemUsed, 0) == DefenseWait::Used);
+    CHECK(DefenseWaitState(DefenseSystemUsed, DefenseWaitMs + 1000) == DefenseWait::Used);
+    CHECK(DefenseWaitState(0, 0) == DefenseWait::Wait);  // a queued or casting spell lands later
+    CHECK(DefenseWaitState(0, DefenseWaitMs - 1) == DefenseWait::Wait);
+    CHECK(DefenseWaitState(0, DefenseWaitMs) == DefenseWait::NotUsed);
+    // The prep wants the system used and Ulthok not yet summoned: any other progress is no use of it.
+    CHECK(DefenseWaitState(Dojo::Tott::Id::UlthokArrived, 0) == DefenseWait::Wait);
+    CHECK(DefenseWaitState(Dojo::Tott::Id::UlthokArrived, DefenseWaitMs) == DefenseWait::NotUsed);
 }

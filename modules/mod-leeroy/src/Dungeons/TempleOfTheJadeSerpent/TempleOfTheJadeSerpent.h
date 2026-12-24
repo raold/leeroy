@@ -72,7 +72,11 @@ enum DataId : uint32
     DATA_LOREWALKER_VARIANT,
     // GetGuidData only: the summons, which ObjectData must never hold.
     DATA_ZAO_GUID,
-    DATA_YU_LON_GUID
+    DATA_YU_LON_GUID,
+    // GetData: the Scroll's returns logged so far (tjs_scroll_back), and the last one's path in TjsPolicy::ScrollBack's
+    // numbers (0 before the first). Last, so no number another module copies moves.
+    DATA_SCROLL_BACKS,
+    DATA_SCROLL_BACK_PATH
 };
 
 enum CreatureId : uint32

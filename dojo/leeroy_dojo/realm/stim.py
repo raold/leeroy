@@ -1,5 +1,5 @@
 """The dungeon gates' in-world stimuli on a stopped dojo realm: one runner for each dungeon's table (brc_stim's
-Blackrock Caverns, tott_stim's Throne of the Tides).
+Blackrock Caverns, tott_stim's Throne of the Tides, tjs_stim's Temple of the Jade Serpent).
 
 A dungeon's native stimulus (`dojo <key>`, in modules/mod-dojo/src/Runtime/) runs each stimulus with the human fixture
 alone in a fresh normal instance of the dungeon's map, mod-leeroy off (the dungeons' scripts are registered whatever its
@@ -7,7 +7,8 @@ switch says). The table's sessions run in order, the worldserver restarted betwe
 PREPARED goes back into the instance the session before's last stimulus left the fixture saved in. Before each boot the
 live realm must read 0 players (presence.owner_offline), and each session's native logs are kept in their own directory
 before the next boot overwrites them. The gates are judged from the stimuli's lines, and the report is always
-written."""
+written. A dojo world without the dungeon's content (its install_cata.py --sql-out files' rows) is refused before the
+fixture or a boot, where it would otherwise fail at the first stimulus."""
 
 import hashlib
 import json
@@ -18,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import conf, mysql, offline, presence, raids, world
+from . import conf, fggame, ids, mysql, offline, presence, raids, trace, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -63,6 +64,16 @@ def core_pin_refusal(core, pin):
 
 
 @dataclass(frozen=True)
+class RowCount:
+    """Rows one --sql-out file must hold exactly as many of as a native stimulus counts on, refused at prepare."""
+    slug: str
+    table: str
+    where: tuple  # ((column, value), ...): the rows counted
+    count: int
+    why: str  # what counts on them, for the refusal
+
+
+@dataclass(frozen=True)
 class Dungeon:
     key: str  # the native command (`dojo <key>`), its status rows (`dojo-<key> `) and its tokens (`<key>-...`)
     label: str  # in messages: "the <label> stimuli"
@@ -74,6 +85,78 @@ class Dungeon:
     overlay: str  # the rules overlay that turns mod-leeroy on, which the stimuli refuse
     deadline_s: int  # one stimulus, start to cleanup proved: the native's own deadline, then the far teleport home
     core_pins: tuple = ()  # CorePin: the core spans its native stimulus copies, checked before anything else
+    deadlines: tuple = ()  # ((name, arg), seconds): a stimulus with its own deadline in place of deadline_s
+    slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
+    spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
+    counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
+    trace: bool = False  # the R8 capture's: runs under the engine trace's overlay, which every gate refuses
+    presence_gap_s: int = 0  # > 0: each boot's presence check reads the live realm twice, this many seconds apart
+    live_guards: bool = False  # the live realm read again between stimuli, fg_game's now() through each: either stops
+    #                            the run, named, and the stimulus it caught is void, never judged
+
+
+def sql_path(layout, slug: str) -> Path:
+    return Path(layout.data) / "sql" / f"{slug}.sql"
+
+
+def missing_rows(layout, sources) -> dict[str, int]:
+    """How many of G1's entries, guids and spells (ids.by_source: each table's own) the dojo world lacks, by kind
+    (SELECT only, on the dojo's own schema). Each source is counted in its own table: a creature's row never stands
+    in for a gameobject's of the same guid."""
+    client = mysql.Client(layout, layout.server.root_cnf)
+    out: dict[str, int] = {}
+    for (table, column), ids_ in sorted(sources.items()):
+        wanted = sorted(ids_)
+        found = 0
+        for i in range(0, len(wanted), 500):
+            chunk = ",".join(str(int(n)) for n in wanted[i:i + 500])
+            rows = client.query(f"SELECT COUNT(*) FROM `{table}` WHERE `{column}` IN ({chunk})",
+                                layout.schemas["world"])
+            found += int(rows[0][0])
+        if found != len(wanted):
+            kind = ids.NUMBERS[(table, column)]
+            out[kind] = out.get(kind, 0) + len(wanted) - found
+    return out
+
+
+def content_refusal(layout, d):
+    """Why the dojo world lacks the dungeon's content, or None: each of its slugs' --sql-out files, readable, and every
+    row they name in the dojo world; its spell layer's files, every spell_dbc row of them in the dojo world (#716 review
+    r1 I1); and each RowCount's rows, exactly as many (SELECT only)."""
+    folder = Path(layout.data) / "sql"
+    paths = [sql_path(layout, slug) for slug in d.slugs]
+    missing = [slug for slug, path in zip(d.slugs, paths) if not path.is_file()]
+    if missing:
+        return (f"no --sql-out file for {', '.join(missing)} under {folder}: the {d.label} stimuli "
+                "need the dungeon's world content (install_cata.py --sql-out, then sql-load)")
+    spell_paths = [sql_path(layout, slug) for slug in d.spell_slugs]
+    missing = [slug for slug, path in zip(d.spell_slugs, spell_paths) if not path.is_file()]
+    if missing:
+        return (f"no spell layer file for {', '.join(missing)} under {folder}: the {d.label} stimuli need the "
+                "dungeon's spell layer (its --sql-out file, then sql-load)")
+    try:
+        sources = ids.by_source(paths)
+        spells = ids.by_source(spell_paths, tables={"spell_dbc"}) if spell_paths else {}
+        counted = [(c, ids.count_rows(sql_path(layout, c.slug), c.table, dict(c.where))) for c in d.counts]
+    except ids.SqlOutError as error:
+        return str(error)
+    for c, n in counted:
+        if n != c.count:
+            where = ", ".join(f"{column}={value}" for column, value in c.where)
+            return (f"{c.slug}.sql holds {n} {c.table} rows with {where}, not the {c.count} {c.why}: install it "
+                    "again from the overlay")
+    if gaps := missing_rows(layout, sources):
+        return (f"the dojo world lacks rows of the {d.label} --sql-out files: "
+                + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
+    if gaps := missing_rows(layout, spells):
+        return (f"the dojo world lacks the {d.label} spell layer ({', '.join(d.spell_slugs)}): "
+                + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load it first")
+    return None
+
+
+def deadline_s(d, name, arg):
+    """One stimulus's deadline, by its name and its argument in the table: its own, else the table's."""
+    return dict(d.deadlines).get((name, arg), d.deadline_s)
 
 
 def parse_status(reply, d):
@@ -108,9 +191,11 @@ def abort_past_deadline(client, label, token, case, d):
     raise world.WorldError(f"{label}: the stimulus ran past its deadline")
 
 
-def run_stimulus(client, name, arg, out, cases, log, d):
-    """One `dojo <key>` stimulus to its end. A refused start, a lost token, a deadline or an unproved cleanup raise: the
-    fixture is then not known to be clean for the next one. A failure inside the stimulus (no line) does not."""
+def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None):
+    """One `dojo <key>` stimulus to its end, within `seconds` (the table's deadline when None). A refused start, a lost
+    token, a deadline or an unproved cleanup raise: the fixture is then not known to be clean for the next one. A
+    failure inside the stimulus (no line) does not. `guard`, read at each of its RA polls (design §2, r1 M-4), answers
+    why the run must stop: the stimulus is aborted, void."""
     label = name + (f"-{arg}" if arg is not None else "")
     token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
     case = dict(name=name, arg=arg, token=token, observation=None)
@@ -119,10 +204,11 @@ def run_stimulus(client, name, arg, out, cases, log, d):
     if f"dojo {d.key}: started" not in reply:
         case["refused"] = reply.strip()
         raise world.WorldError(f"{label}: the stimulus was refused: {reply.strip()}")
-    deadline = time.monotonic() + d.deadline_s
+    limit = d.deadline_s if seconds is None else seconds
+    deadline = time.monotonic() + limit
     observed = {}
     with (out / f"{label}.jsonl").open("w", encoding="utf-8") as trace:
-        for _ in range(polls(d.deadline_s)):
+        for _ in range(polls(limit)):
             observed = parse_status(client.command(f"dojo {d.key} status"), d)
             trace.write(json.dumps(observed | {"observed_at": time.time()}, sort_keys=True) + "\n")
             trace.flush()
@@ -131,6 +217,12 @@ def run_stimulus(client, name, arg, out, cases, log, d):
             case["observation"] = observed
             if observed.get("state") in ("done", "cleanup_failed"):
                 break
+            if guard is not None:
+                if why := guard():
+                    case["void"] = why
+                    client.command(f"dojo {d.key} abort")
+                    await_abort(client, token, case, d)
+                    raise world.WorldError(f"{label}: void, {why}")
             if time.monotonic() >= deadline:
                 abort_past_deadline(client, label, token, case, d)
             time.sleep(POLL_S)
@@ -158,6 +250,8 @@ def stimuli_of(cases):
     """Each stimulus's lines by name, as the judge reads them."""
     out = {}
     for c in cases:
+        if c.get("void"):
+            continue
         out.setdefault(c["name"], []).extend((c.get("observation") or {}).get("lines") or [])
     return out
 
@@ -166,7 +260,7 @@ def passed(report, d):
     cases = report["stimuli"]
     clean = len(cases) == sum(len(s) for s in d.sessions) and all(
         (c.get("observation") or {}).get("cleanup") is True and not (c.get("observation") or {}).get("failure")
-        for c in cases)
+        and not c.get("void") for c in cases)
     return (clean and [g["name"] for g in report["gates"]] == list(d.gates)
             and all(g["verdict"] == "pass" for g in report["gates"]) and report["stopped"]
             and not any(k in report for k in ("error", "verdict_error", "logs_error", "shutdown_error")))
@@ -184,14 +278,44 @@ def leeroy_refusal(layout, d):
 
 
 def owner_offline(layout, log, d):
-    """Each boot of the dojo's realm waits for a live realm with nobody on it, as the A/B wrappers' do."""
+    """Each boot of the dojo's realm waits for a live realm with nobody on it, as the A/B wrappers' do: read twice,
+    presence_gap_s apart, when the table sets it."""
+    for read in range(2 if d.presence_gap_s else 1):
+        if read:
+            log(f"{d.label} stimuli: the live realm is read again in {d.presence_gap_s} s")
+            time.sleep(d.presence_gap_s)
+        if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
+            raise world.WorldError(f"the live realm stops the {d.label} stimuli before a boot: {stopped}")
+
+
+def presence_again(layout, log, d):
+    """Right before a guarded boot, after world.start's fg_game hold (up to its FG_GAME_CAP_S): the live realm read once
+    more, so no boot follows a reading hours old (r1 M-4)."""
     if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
         raise world.WorldError(f"the live realm stops the {d.label} stimuli before a boot: {stopped}")
 
 
+def fg_game_busy():
+    """Why fg_game stops a guarded run now, or None."""
+    return fggame.now(fggame.script_path())
+
+
+def guards_stop(layout, log, d):
+    """Between two guarded stimuli: why the run stops, fg_game first, then the live realm read again; or None."""
+    if why := fg_game_busy():
+        return why
+    if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
+        return f"the live realm: {stopped}"
+    return None
+
+
 def run(layout, d, log=print):
+    if d.trace and d.gates:
+        raise LayoutError(f"the {d.label} run carries both the engine trace and a gate: a traced run is never a gate")
     why = leeroy_refusal(layout, d)
     if why:
+        raise LayoutError(why)
+    if not d.trace and (why := trace.refusal(layout)):
         raise LayoutError(why)
     for pin in d.core_pins:
         if why := core_pin_refusal(layout.roots["core"], pin):
@@ -204,6 +328,8 @@ def run(layout, d, log=print):
     owner_offline(layout, log, d)
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
+    if why := content_refusal(layout, d):
+        raise LayoutError(why)
     source = raids.provenance(layout)
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])
@@ -215,7 +341,10 @@ def run(layout, d, log=print):
 
     def boot(session):
         booted.append((session, time.time()))
-        world.start(layout, log=log)
+        if d.live_guards:
+            world.start(layout, log=log, trace_ok=d.trace, ready=lambda: presence_again(layout, log, d))
+        else:
+            world.start(layout, log=log, trace_ok=d.trace)
 
     def keep_logs():
         # A worldserver rewrites Server.log when it boots: each session's logs go to their own directory first.
@@ -225,7 +354,7 @@ def run(layout, d, log=print):
             report["native_logs"][session] = offline.retain_runtime_logs(layout, out / session, started_at)
 
     try:
-        prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log)
+        prepared, report["fixture_checkpoint_sha256"] = offline.prepare_fixture(layout, log, trace_ok=d.trace)
         report["fixture"] = prepared
         case = None
         for index, (session, stimuli) in enumerate(zip(d.session_names, d.sessions)):
@@ -239,7 +368,11 @@ def run(layout, d, log=print):
             with world.ra(layout) as client:
                 for name, arg in stimuli:
                     case = run_stimulus(client, name, instance if arg == PREPARED else arg, out, report["stimuli"],
-                                        log, d)
+                                        log, d, deadline_s(d, name, arg), guard=fg_game_busy if d.live_guards else None)
+                    if d.live_guards and (why := guards_stop(layout, log, d)):
+                        case["void"] = why
+                        label = case["name"] + (f"-{case['arg']}" if case["arg"] is not None else "")
+                        raise world.WorldError(f"{label}: void, {why}")
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:

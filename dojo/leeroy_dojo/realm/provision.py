@@ -21,6 +21,7 @@ RULES = "scripts/dojo/training-rules.json"
 DEFAULT_AFFINITY = 0x00FF0000
 ACCOUNT_RE = re.compile(r"^[A-Z0-9]{3,16}$")
 RA_ACCOUNT = "DOJOADMIN"
+DRIVER_ACCOUNT = "DOJODRIVER"  # dungeon-clear's test-run driver (DungeonClear.TestRun.DriverAccount)
 
 
 def sha256_file(path: Path) -> str:
@@ -207,7 +208,8 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
             # conf.render still refuses every other missing override.
             present = conf.parse(dist_text)
             for key in ("Appender.DungeonClear", "Logger.playerbots.dungeonclear",
-                        "Appender.WormRoute", "Logger.playerbots.toc_worm"):
+                        "Logger.playerbots.dungeonclear.pull", "Appender.WormRoute",
+                        "Logger.playerbots.toc_worm"):
                 if key not in present and key in file_rules.training:
                     dist_text = dist_text.rstrip() + f'\n{key} = ""\n'
         overrides = dict(file_rules.training)
@@ -242,9 +244,9 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
         extras = {
             "modules/mod_dungeon_clear.conf": {
                 "DungeonClear.TestRun.DriverCharacter": "Dojodriver",
-                "DungeonClear.TestRun.DriverAccount": "DOJODRIVER",
+                "DungeonClear.TestRun.DriverAccount": DRIVER_ACCOUNT,
                 "DungeonClear.OfflineValithria": "0",
-                "Appender.DungeonClear": "2,4,1,DungeonClear.log"},
+                "Appender.DungeonClear": rules["worldserver.conf"].training["Appender.DungeonClear"]},
             "modules/mod_leeroy.conf": {
                 "Leeroy.Enable": "0", "Leeroy.GuildId": "0", "Leeroy.HumanGuid": "0",
                 "Leeroy.Bridge.Host": "127.0.0.1", "Leeroy.Bridge.Port": str(port)}}

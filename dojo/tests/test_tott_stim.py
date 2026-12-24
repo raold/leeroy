@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import stim, tott, tott_stim
+from leeroy_dojo.realm import mysql, stim, tott, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 
 DEFENSE, SENTRIES = 41, 42
@@ -97,13 +97,50 @@ RUNTIME = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" /
 NATIVE = RUNTIME / "DojoTottStimulus.cpp"
 
 
-def write_core(root, loop=RECEIVE_LOOP):
-    """A core tree whose WorldSession.cpp holds `loop` inside WorldSession::Update."""
+SCRIPTED_CREATURE = "src/server/game/AI/ScriptedAI/ScriptedCreature.cpp"
+# BossAI::_Reset's opening in the dojo core (020e207d, ScriptedCreature.cpp:648-656): a dead or engaged boss is left
+# alone, so a pull that lands before a freshly loaded boss's first Update (its JustRespawned, hence Reset) is never set
+# back. Every BossAI start the ToT and BRC stimuli make on a loaded grid relies on it.
+BOSS_RESET = """void BossAI::_Reset()
+{
+    if (!me->IsAlive())
+        return;
+
+    if (me->IsEngaged())
+        return;
+
+    """
+
+
+def write_core(root, loop=RECEIVE_LOOP, boss_reset=BOSS_RESET):
+    """A core tree whose WorldSession.cpp holds `loop` inside WorldSession::Update, and whose ScriptedCreature.cpp
+    holds `boss_reset` as BossAI::_Reset's opening."""
     path = Path(root) / WORLD_SESSION
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("void WorldSession::Update(uint32 diff, PacketFilter& updater)\n{\n" + loop +
                     "                    break;\n    }\n}\n", encoding="utf-8")
+    scripted = Path(root) / SCRIPTED_CREATURE
+    scripted.parent.mkdir(parents=True, exist_ok=True)
+    scripted.write_text(boss_reset + "me->SetCombatPulseDelay(0);\n    me->ResetLootMode();\n}\n", encoding="utf-8")
     return path
+
+
+def held(sql, *args, **kwargs):
+    """A dojo world that holds every row a SELECT COUNT(*) ... IN (...) asks for."""
+    listed = re.search(r" IN \(([^)]*)\)", sql)
+    return [[str(len(listed.group(1).split(",")) if listed else 0)]]
+
+
+def stage_world(layout, slugs):
+    """A dungeon's world content as its stimuli need it loaded: one --sql-out file a slug, each with one creature row,
+    in the dojo's sql folder, and a dojo world (the patched mysql.Client) that holds every row they name."""
+    folder = Path(layout.data) / "sql"
+    folder.mkdir(parents=True, exist_ok=True)
+    for n, slug in enumerate(slugs, 1):
+        (folder / f"{slug}.sql").write_text(f"INSERT INTO `creature` (`guid`, `id`) VALUES ({9000 + n}, 1);\n",
+                                            encoding="utf-8")
+    layout.schemas = dict(world="dojo_world")
+    mysql.Client.return_value.query.side_effect = held
 
 
 class FakeNative:
@@ -146,6 +183,9 @@ class RunTest(unittest.TestCase):
         root = Path(self.temp.name)
         for name in ("build", "data", "logs", "configs/modules", "source"):
             (root / name).mkdir(parents=True)
+        # The trace check fails closed: the realm's configs exist, untraced.
+        (root / "configs/worldserver.conf").write_text("", encoding="utf-8")
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         self.world_session = write_core(root / "core")
         (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
         self.leeroy = root / "configs/modules/mod_leeroy.conf"
@@ -165,7 +205,7 @@ class RunTest(unittest.TestCase):
             client=patch.object(tott_stim.mysql, "Client"),
             prov=patch.object(tott_stim.raids, "provenance", return_value=dict(revisions={})),
             accounts=patch.object(tott_stim.offline, "_fixture_accounts"),
-            fixture=patch.object(tott_stim.offline, "prepare_fixture", return_value=(dict(guild=3), "d" * 64)),
+            fixture=patch.object(tott_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(tott_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
             presence=patch.object(tott_stim.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(tott_stim.world, "start", side_effect=self.start),
@@ -175,8 +215,14 @@ class RunTest(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
+        stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"))
 
-    def start(self, layout, log=print):
+    def prepare(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
+        return dict(guild=3), "d" * 64
+
+    def start(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never opt in to world.start's trace refusal")
         self.calls.append(("start",))
         self.running = True
 
@@ -349,6 +395,48 @@ class ReceiveLoopPinTest(unittest.TestCase):
         self.assertIsNotNone(self.refusal(RECEIVE_LOOP.replace("case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:", "", 1)))
 
 
+class BossResetPinTest(unittest.TestCase):
+    """Only Neptulon's start waits for his first Update (GossipSettled): every other start the stimuli make on a
+    freshly loaded grid is a BossAI pull, which a late Reset leaves alone because BossAI::_Reset returns at once for a
+    dead or engaged boss. The run reads the dojo realm's core and refuses an opening that changed since 020e207d, so a
+    core move that drops that guard stops the stim before a gate reads a pull it set back."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.core = Path(self.temp.name) / "core"
+
+    def refusal(self, opening):
+        write_core(self.core, boss_reset=opening)
+        return stim.core_pin_refusal(self.core, tott_stim.BOSS_RESET)
+
+    def test_the_pin_matches_the_core_it_was_taken_from(self):
+        self.assertIsNone(self.refusal(BOSS_RESET))
+        self.assertIn(tott_stim.BOSS_RESET, tott_stim.DUNGEON.core_pins)
+        self.assertEqual(tott_stim.BOSS_RESET.path, SCRIPTED_CREATURE)
+
+    def test_comments_and_spacing_change_nothing(self):
+        respaced = "/* reset */\n" + BOSS_RESET.replace("if (me->IsEngaged())", "if (me->IsEngaged())  // pulled", 1)
+        self.assertIsNone(self.refusal(respaced.replace("    ", "\t")))
+
+    def test_either_guard_dropped_or_changed_refuses(self):
+        cases = {
+            "dead guard dropped": BOSS_RESET.replace("    if (!me->IsAlive())\n        return;\n\n", "", 1),
+            "engaged guard dropped": BOSS_RESET.replace("    if (me->IsEngaged())\n        return;\n\n", "", 1),
+            "engaged guard narrowed": BOSS_RESET.replace("me->IsEngaged()", "me->IsInCombat()", 1),
+        }
+        for name, opening in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(opening, BOSS_RESET)
+                why = self.refusal(opening)
+                self.assertIsNotNone(why)
+                self.assertIn(SCRIPTED_CREATURE, why)
+
+    def test_a_missing_file_or_function_refuses(self):
+        self.assertIn(SCRIPTED_CREATURE, stim.core_pin_refusal(self.core, tott_stim.BOSS_RESET))
+        self.assertIsNotNone(self.refusal(BOSS_RESET.replace("BossAI::_Reset", "BossAI::Reset", 1)))
+
+
 
 class NativeStimulusTest(unittest.TestCase):
     """`dojo tott` itself (DojoTottStimulus.cpp), which CI compiles only in its disabled build: the replay makes the
@@ -384,6 +472,75 @@ class NativeStimulusTest(unittest.TestCase):
         found = re.search(rf"^    (?:void|bool) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
         self.assertIsNotNone(found, f"one {name} in DojoTottStimulus.cpp")
         return found.group(1)
+
+    def test_neptulon_s_gossip_waits_for_his_settle_from_his_load(self):
+        """His first Update after his load or return runs his Reset: the gossip comes only once 2 s and 3 world ticks
+        (a full pass of the dungeon map, MapMgr's step 2, every third tick) have passed since the tick he was loaded
+        or seen back, never before the teleport beside him."""
+        gossip = self.method("Gossip")
+        first = gossip.index("if (First())")
+        for reset in ("settleFrom = phaseMs;", "settleTicks = 0;"):  # both in First()'s block: each attempt's own
+            self.assertLess(first, gossip.index(reset))
+            self.assertLess(gossip.index(reset), gossip.index("return;", first))
+        self.assertLess(gossip.index("return;", first), gossip.index("++settleTicks;"))
+        settled = gossip.index("S::GossipSettled(phaseMs - settleFrom, settleTicks)")
+        self.assertLess(gossip.index("++settleTicks;"), settled)
+        self.assertLess(gossip.index("S::GossipSettled("), gossip.index("CMSG_GOSSIP_HELLO"))
+        self.assertLess(gossip.index("if (!started)"), gossip.index("startedMs = elapsed;"))
+
+    def test_an_undone_start_is_named_with_its_state_its_phase_and_one_clock(self):
+        held = self.method("StartHeld")
+        for word in ("S::StartHeldFailure(", "== IN_PROGRESS", "player->IsAlive()", 'facts["ozumat_state_after_start"]',
+                     "S::EncounterStateName(encounter)", 'facts["start_undone_phase"] = state;',
+                     'facts["start_undone_ms"] = elapsed - startedMs;', "uint32 const encounter"):
+            self.assertIn(word, held)
+        self.assertLess(held.index('facts["start_undone_phase"] = state;'), held.index("Fail(why);"))
+
+    def test_every_phase_from_his_start_to_the_kill_holds_it_first(self):
+        """From Neptulon's start to the stimulus's own wipe or kill, each tick checks his encounter before it acts or
+        times out; the wipe, his return and the cleanup never do."""
+        for name, act, timeout in (("PhaseTwo", "Unit::Kill(ozumat, player);", "phaseMs < PhaseTwoMs"),
+                                   ("Sappers", "Unit::Kill(player, sapper);", "phaseMs >= PhaseTwoMs"),
+                                   ("PhaseThree", "clock.Engaged(elapsed);", "phaseMs >= PhaseThreeMs")):
+            with self.subTest(name=name):
+                body = self.method(name)
+                self.assertEqual(body.count("StartHeld(player, map)"), 1)
+                self.assertLess(body.index("StartHeld(player, map)"), body.index(act))
+                self.assertLess(body.index("StartHeld(player, map)"), body.index(timeout))
+        kill = self.method("Kill")
+        self.assertRegex(kill, r"if \(start\.boss == Boss::Ozumat\)\n\s*\{\n\s*KeepWhole\(player, map\);\n"
+                               r"\s*if \(!StartHeld\(player, map\)\)")  # inside Ozumat's block: other kills never
+        self.assertEqual(kill.count("StartHeld(player, map)"), 1)
+        self.assertLess(kill.index("StartHeld(player, map)"), kill.index("clock.KillDue(elapsed)"))
+        self.assertLess(kill.index("StartHeld(player, map)"), kill.index("Unit::DealDamage(player, boss,"))
+        for name in ("Wipe", "GossipBack", "Cleanup"):
+            with self.subTest(name=name):
+                self.assertNotIn("StartHeld(", self.method(name))
+
+    def test_a_blow_that_landed_with_no_release_after_is_a_lost_release(self):
+        """Erunak's late first Reset clears the release his blow set: erunak_release_lost only when that is what the
+        tick shows (Ghur'sha there and still unselectable, Erunak alive and not evading, the blow at his floor), never
+        from time alone: the wait counts world ticks as well as ReleaseWaitMs, and a dead fixture fails at once."""
+        erunak = self.method("Erunak")
+        self.assertLess(erunak.index("if (First())"), erunak.index("blowLanded = false;"))  # each attempt's own blow
+        blow = erunak.index("Unit::DealDamage(player, erunak,")
+        self.assertIn("blowLanded = erunak->IsAlive() && L::ErunakReleased(", erunak[blow:])
+        let_go = self.method("LetGo")
+        self.assertTrue(let_go.startswith('        if (!player->IsAlive()) { Fail("fixture_died"); return; }\n'))
+        self.assertRegex(let_go, r"if \(First\(\)\)\n\s*releaseTicks = 0;\n\s*\+\+releaseTicks;")
+        wait = let_go.index("if (!S::ReleaseGivenUp(phaseMs, releaseTicks))")
+        self.assertLess(let_go.index("++releaseTicks;"), wait)
+        for field in ("moment.ghurshaPresent = ghursha != nullptr;",
+                      "moment.ghurshaUnselectable = ghursha && ghursha->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);",
+                      "moment.erunakAlive = erunak && erunak->IsAlive();",
+                      "moment.erunakEvading = erunak && erunak->IsInEvadeMode();",
+                      "moment.blowLanded = blowLanded;"):
+            with self.subTest(field=field):
+                self.assertLess(wait, let_go.index(field))
+                self.assertLess(let_go.index(field), let_go.index("Fail(S::ReleaseFailure(moment));"))
+        self.assertIn("Spawned(map, Table().erunak.front().first)", let_go)  # a look, never a grid load
+        for literal in ('Fail("ghursha_not_released")', 'Fail("erunak_release_lost")', "ReleaseMs"):
+            self.assertNotIn(literal, self.native().replace("ReleaseWaitMs", ""))
 
     def test_s6_s_cleanup_logs_out_every_member_online_each_tick_from_home(self):
         """A login still in flight when S6 aborts lands later: each tick sends home, unbinds and logs out whoever of
@@ -475,6 +632,14 @@ class CliTest(unittest.TestCase):
         with patch.object(tott_stim, "run", side_effect=LayoutError("mod-leeroy on")):
             self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tott-stim"]), 1)
 
+
+
+class DeadlineTest(unittest.TestCase):
+    def test_every_stimulus_keeps_the_table_s_one_deadline(self):
+        self.assertEqual(tott_stim.DUNGEON.deadlines, ())
+        for session in tott_stim.DUNGEON.sessions:
+            for name, arg in session:
+                self.assertEqual(stim.deadline_s(tott_stim.DUNGEON, name, arg), tott_stim.DUNGEON.deadline_s)
 
 if __name__ == "__main__":
     unittest.main()

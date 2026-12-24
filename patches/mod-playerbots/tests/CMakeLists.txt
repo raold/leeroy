@@ -101,11 +101,66 @@ target_include_directories(bot_petition_sign_test PRIVATE "${CMAKE_CURRENT_BINAR
 # Patch 0092: Blackrock Caverns' bot rules live in their own header.
 add_executable(brc_rules_test BrcRules.cpp)
 target_include_directories(brc_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+# Patch 0098: the healer guard's memory, healer by healer.
+add_executable(brc_healer_guard_test BrcHealerGuard.cpp)
+target_include_directories(brc_healer_guard_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
 # ... and the position multiplier holds stock moves on what its triggers say.
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
     "float BrcPositionMultiplier::GetValue(Action* action)" BrcPositionMultiplier)
+# Patch 0098: the chain multiplier also holds the tank's target pick, and the burst waits for a chain.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
+    "float BrcChainsOfWoeMultiplier::GetValue(Action* action)" BrcChainsOfWoeMultiplier)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC/BRCMultipliers.cpp"
+    "float BrcBurstMultiplier::GetValue(Action* action)" BrcBurstMultiplier)
 add_executable(brc_position_multiplier_test BrcPositionMultiplier.cpp)
-target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(brc_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+# ... and every playerbots action its Rom'ogg rules name exists in the applied module.
+add_executable(brc_action_names_test BrcActionNames.cpp)
+target_include_directories(brc_action_names_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+target_compile_definitions(brc_action_names_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
+# ... and the wiring around those rules, with fake game boundaries: who turns to a chain, who shoots it, when the burst
+# waits, which cast the chain's spell listener stops, both triggers and both actions.
+set(brc "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
+extract_method("${brc}/BRCTriggers.cpp" "Creature* BrcEngagedBoss(Player* bot, uint32 entry)" BrcEngagedBoss)
+extract_method("${brc}/BRCTriggers.cpp" "bool HealerHealing(Player* bot)" BrcHealerHealing)
+extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToKill(Player* bot)" BrcChainToKill)
+extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToShoot(Player* bot)" BrcChainToShoot)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsBurst(Player* bot)" BrcHoldsBurst)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcStopsCastForChain(Player* bot)" BrcStopsCastForChain)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainsOfWoeTrigger::IsActive()" BrcChainsOfWoeTrigger)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainRangedTrigger::IsActive()" BrcChainRangedTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcAttackChainsOfWoeAction::Execute(Event /*event*/)"
+    BrcAttackChainsOfWoeExecute)
+extract_method("${brc}/BRCActions.cpp" "bool BrcChainRangedAction::Execute(Event /*event*/)" BrcChainRangedExecute)
+extract_method("${brc}/BRCScripts.cpp" "class BrcChainsOfWoeSpellListenerScript : public AllSpellScript"
+    BrcChainsOfWoeListener)
+add_executable(brc_chain_wiring_test BrcChainWiring.cpp)
+target_include_directories(brc_chain_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0100: The Skullcracker's escape, searched once per bot per cast, and its priority over every other action.
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Caster CasterOf(Creature* romogg)" BrcCasterOf)
+extract_method("${brc}/BRCTriggers.cpp" "bool InLavaOrSlime(Player* bot, G3D::Vector3 const& point)" BrcInLavaOrSlime)
+extract_method("${brc}/BRCTriggers.cpp"
+    "BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)" BrcPathTo)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)"
+    BrcSearchEscape)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerComing(Player* bot)" BrcSkullcrackerComing)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerDanger(Player* bot)" BrcSkullcrackerDanger)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerCastStarts(Creature* romogg)" BrcSkullcrackerCastStarts)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)"
+    BrcSkullcrackerEscapeNow)
+extract_method("${brc}/BRCTriggers.cpp"
+    "BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to)" BrcSkullcrackerEscape)
+extract_method("${brc}/BRCActions.cpp" "bool BrcSkullcrackerRunAction::Execute(Event /*event*/)"
+    BrcSkullcrackerRunExecute)
+extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerSpellListenerScript : public AllSpellScript"
+    BrcSkullcrackerSpellListener)
+extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerRootListenerScript : public UnitScript"
+    BrcSkullcrackerRootListener)
+add_executable(brc_escape_wiring_test BrcEscapeWiring.cpp)
+target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+add_executable(brc_escape_priority_test BrcEscapePriority.cpp)
+target_compile_definitions(brc_escape_priority_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -541,6 +596,134 @@ foreach(source IN LISTS shadow_sources)
         message(SEND_ERROR "sota_no_shadow: ${source} registers a strand or sota name outside Sota/: ${shadows}")
     endif()
 endforeach()
+# Patch 0097: Temple of the Jade Serpent's bot rules, as Throne of the Tides' are.
+set(tjs "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TJS")
+set(tjs_triggers "${tjs}/TJSTriggers.cpp")
+add_executable(tjs_rules_test TjsRules.cpp)
+target_include_directories(tjs_rules_test PRIVATE "${tjs}")
+extract_method("${tjs}/TJSMultipliers.cpp" "float TjsPositionMultiplier::GetValue(Action* action)"
+    TjsPositionMultiplier)
+# ... with where it predicts a stock reach move ends (review r1, I3).
+extract_method("${tjs}/TJSMultipliers.cpp"
+    "bool ReachEnd(PlayerbotAI* botAI, Player* bot, Action* action, TjsRules::Point& end)" TjsReachEnd)
+add_executable(tjs_position_multiplier_test TjsPositionMultiplier.cpp)
+target_include_directories(tjs_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${tjs}")
+# ... and R4 reads Wash Away 106331 on Mari, never a channel.
+extract_method("${tjs}/TJSTriggers.cpp" "bool TjsWashAwayUp(Creature* mari)" TjsWashAwayUp)
+add_executable(tjs_wash_away_test TjsWashAway.cpp)
+target_include_directories(tjs_wash_away_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${tjs}")
+# ... and a step a wall cuts short must end clear (Codex P2 on #697).
+extract_method("${tjs}/TJSActions.cpp" "bool TjsLeaveHazardAction::Execute(Event /*event*/)" TjsLeaveHazardExecute)
+# ... and the least-bad step itself, with the tags and keys it logs by (review r1, I4).
+extract_method("${tjs}/TJSActions.cpp" "bool TjsLeaveHazardAction::StepLeastBad(" TjsStepLeastBad)
+extract_method("${tjs}/TJSTriggers.h" "struct TjsHazardTag" TjsHazardTag)
+extract_method("${tjs}/TJSTriggers.h" "struct TjsHazards" TjsHazardsStruct)
+extract_method("${tjs_triggers}" "TjsHazardTag TjsTagOf(TjsHazards const& hazards, int hazard)" TjsTagOf)
+extract_method("${tjs_triggers}" "uint64 TjsHazardKey(TjsHazards const& hazards, int hazard)" TjsHazardKey)
+add_executable(tjs_leave_hazard_test TjsLeaveHazard.cpp)
+target_include_directories(tjs_leave_hazard_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${tjs}")
+# ... and the scans, steps, climb out of the pool, targets, dispel, exclusions and forced-target multiplier in a fake
+# world (review r1, I4). The scan constants come with PointOf, the first function after them.
+extract_method("${tjs_triggers}" "float const HAZARD_SEARCH" TjsTriggerConstants)
+extract_method("${tjs_triggers}" "TjsRules::Point PointOf(Position const& position)" TjsPointOfPosition)
+extract_method("${tjs_triggers}" "float SpellRadius(uint32 spellId)" TjsSpellRadius)
+extract_method("${tjs_triggers}" "uint32 SummonerEntry(Creature* creature)" TjsSummonerEntry)
+extract_method("${tjs_triggers}" "bool Attackable(Player* bot, Unit* unit)" TjsAttackable)
+extract_method("${tjs_triggers}" "template <class Rank>" TjsRanked)
+extract_method("${tjs_triggers}" "struct SeenVolley" TjsSeenVolley)
+extract_method("${tjs_triggers}" "TjsRules::Volley CurrentVolley(Player* bot, Creature* mari)" TjsCurrentVolley)
+extract_method("${tjs_triggers}" "void VolleyHazards(Player* bot, TjsHazards& hazards)" TjsVolleyHazards)
+extract_method("${tjs_triggers}" "void ResidueHazards(Player* bot, TjsHazards& hazards)" TjsResidueHazards)
+extract_method("${tjs_triggers}" "void FireHazards(Player* bot, TjsHazards& hazards)" TjsFireHazards)
+extract_method("${tjs_triggers}" "Unit* TrialTarget(Player* bot)" TjsTrialTarget)
+extract_method("${tjs_triggers}" "TjsRules::Role RoleOf(Creature* figment)" TjsRoleOf)
+extract_method("${tjs_triggers}" "uint32 MagicDispel(PlayerbotAI* botAI, std::string& name)" TjsMagicDispel)
+extract_method("${tjs_triggers}" "Creature* TjsBoss(Player* bot, uint32 boss)" TjsBoss)
+extract_method("${tjs_triggers}" "bool TjsInHydrolance(Player* bot)" TjsInHydrolance)
+extract_method("${tjs_triggers}" "bool TjsInShaResidue(Player* bot)" TjsInShaResidue)
+extract_method("${tjs_triggers}" "TjsHazards TjsLiveHazards(Player* bot)" TjsLiveHazards)
+extract_method("${tjs_triggers}" "bool TjsClearOf(TjsHazards const& hazards, TjsRules::Point spot)" TjsClearOf)
+extract_method("${tjs_triggers}" "std::vector<Position> TjsStepSpots(Player* bot, TjsHazards const& hazards)"
+    TjsStepSpots)
+extract_method("${tjs_triggers}" "bool TjsPoolUnder(Player* bot, float x, float y, float& ground)" TjsPoolUnder)
+extract_method("${tjs_triggers}" "bool TjsWalkwaySpot(Player* bot, Position& to)" TjsWalkwaySpot)
+extract_method("${tjs_triggers}" "bool TjsWashAwayHolds(Player* bot)" TjsWashAwayHolds)
+extract_method("${tjs_triggers}" "Unit* TjsForcedTarget(Player* bot)" TjsForcedTarget)
+extract_method("${tjs_triggers}" "Player* TjsTouchToDispel(Player* bot, std::string& spell)" TjsTouchToDispel)
+extract_method("${tjs}/TJSActions.cpp" "bool TjsLeavePoolAction::Execute(Event /*event*/)" TjsLeavePoolExecute)
+extract_method("${tjs}/TJSMultipliers.cpp" "float TjsForcedTargetMultiplier::GetValue(Action* action)"
+    TjsForcedTargetMultiplier)
+extract_method("${tjs}/TJSStrategy.cpp" "void MopDungeonTjsStrategy::AppendTargetExclusions(" TjsTargetExclusions)
+add_executable(tjs_world_test TjsWorld.cpp)
+target_include_directories(tjs_world_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${tjs}")
+# Patch 0099: the Stonecore's strategy (cata-stonecore). Its pure rules, compiled from STONECORERules.h ...
+set(sc "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/STONECORE")
+add_executable(stonecore_rules_test StonecoreRules.cpp)
+target_include_directories(stonecore_rules_test PRIVATE "${sc}")
+# ... the position multiplier, with where it predicts a stock reach move ends ...
+extract_method("${sc}/STONECOREMultipliers.cpp" "float ScPositionMultiplier::GetValue(Action* action)"
+    ScPositionMultiplier)
+extract_method("${sc}/STONECOREMultipliers.cpp"
+    "bool ReachEnd(PlayerbotAI* botAI, Player* bot, Action* action, StonecoreRules::Point& end)" ScReachEnd)
+add_executable(stonecore_position_multiplier_test StonecorePositionMultiplier.cpp)
+target_include_directories(stonecore_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${sc}")
+# ... what Elementium Bulwark holds: the core's reflect rule, the spread of an area or a chain, the multiplier, a cast
+# already under way and the spell listener (review r1, I1, M1 and M6) ...
+set(sct "${sc}/STONECORETriggers.cpp")
+extract_method("${sct}" "StonecoreRules::Point PointOf(WorldObject const* object)" ScbPointOfObject)
+extract_method("${sct}" "StonecoreRules::Point PointOf(Position const& position)" ScbPointOfPosition)
+extract_method("${sct}" "bool MidCast(Player* player)" ScbMidCast)
+extract_method("${sct}" "bool ScReflectable(SpellInfo const* spellInfo)" ScReflectable)
+extract_method("${sct}" "bool ScUnderBulwark(Unit* unit)" ScUnderBulwark)
+extract_method("${sct}" "float ScSpread(SpellInfo const* spellInfo)" ScbSpread)
+extract_method("${sct}" "bool ScReachesOzruk(" ScbReachesOzruk)
+extract_method("${sct}" "bool ScCastReachesOzruk(Player* bot, Spell* spell, Unit* ozruk)" ScbCastReachesOzruk)
+extract_method("${sct}" "bool ScStopsForBulwark(Player* bot, Unit* ozruk)" ScbStopsForBulwark)
+extract_method("${sct}" "bool ScStopsReflectable(Player* bot, bool stop)" ScStopsReflectable)
+extract_method("${sc}/STONECOREMultipliers.cpp" "float ScBulwarkMultiplier::GetValue(Action* action)"
+    ScBulwarkMultiplier)
+extract_method("${sc}/STONECOREScripts.cpp" "class ScSpellListenerScript : public AllSpellScript" ScbListener)
+add_executable(stonecore_bulwark_test StonecoreBulwark.cpp)
+target_include_directories(stonecore_bulwark_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${sc}")
+# ... and the encounter wiring (review r1, I3): the hazard scans, the tank, the cache, the interrupter, the reach round a
+# keep-out, the stop for a keep-out that just came up, the untouchable targets, the exclusions and both moving actions.
+extract_method("${sct}" "StonecoreRules::Point PointOf(WorldObject const* object)" ScwPointOfObject)
+extract_method("${sct}" "StonecoreRules::Point PointOf(Position const& position)" ScwPointOfPosition)
+extract_method("${sct}" "float SpellRadius(uint32 spellId)" ScwSpellRadius)
+extract_method("${sct}" "float ConeArc(uint32 spellId)" ScwConeArc)
+extract_method("${sct}" "bool Casting(Unit* unit, uint32 spellId)" ScwCasting)
+extract_method("${sct}" "bool MidCast(Player* player)" ScwMidCast)
+extract_method("${sct}" "void AddCreatureZones(" ScwAddCreatureZones)
+extract_method("${sct}" "void AddDynamicZones(" ScwAddDynamicZones)
+extract_method("${sct}" "std::vector<StonecoreRules::Point> LastingDynamicObjects(" ScwLastingDynamicObjects)
+extract_method("${sct}" "void CorborusHazards(Player* bot, StonecoreRules::Hazards& hazards)" ScwCorborusHazards)
+extract_method("${sct}" "void SlabhideHazards(Player* bot, StonecoreRules::Hazards& hazards)" ScwSlabhideHazards)
+extract_method("${sct}" "void OzrukHazards(Player* bot, StonecoreRules::Hazards& hazards)" ScwOzrukHazards)
+extract_method("${sct}" "void AzilHazards(Player* bot, StonecoreRules::Hazards& hazards)" ScwAzilHazards)
+extract_method("${sct}" "std::string ReadyInterrupt(Player* member, Creature* azil)" ScwReadyInterrupt)
+extract_method("${sct}" "Creature* ScBoss(Player* bot, uint32 boss)" ScwBoss)
+extract_method("${sct}" "bool ScAirPhase(Creature* slabhide)" ScwAirPhase)
+extract_method("${sct}" "bool ScTank(Player* bot)" ScwTank)
+extract_method("${sct}" "StonecoreRules::Hazards ScLiveHazards(Player* bot)" ScwLiveHazards)
+extract_method("${sct}" "StonecoreRules::Hazards ScHazardsNow(Player* bot)" ScwHazardsNow)
+extract_method("${sct}" "bool ScWaitsUnderSlabhide(Player* bot)" ScwWaitsUnderSlabhide)
+extract_method("${sct}" "uint64 ScHazardKey(StonecoreRules::Hazards const& hazards, int hazard)" ScwHazardKey)
+extract_method("${sct}" "float ScMeleeRange(Player* bot, Unit* target)" ScwMeleeRange)
+extract_method("${sct}" "bool ScReachBlocked(Player* bot, Unit* target)" ScwReachBlocked)
+extract_method("${sct}" "bool ScStopsForHazard(Player* bot)" ScwStopsForHazard)
+extract_method("${sct}" "Creature* ScGripToInterrupt(Player* bot, std::string& spell)" ScwGripToInterrupt)
+extract_method("${sct}" "bool ScUntouchable(Unit* unit)" ScwUntouchable)
+set(sca "${sc}/STONECOREActions.cpp")
+extract_method("${sca}" "bool ScMovementAction::WalkEnd(StonecoreRules::Point const& to, StonecoreRules::Point& end)"
+    ScwWalkEnd)
+extract_method("${sca}" "bool ScMovementAction::MovePathed(StonecoreRules::Point const& to)" ScwMovePathed)
+extract_method("${sca}" "bool ScLeaveHazardAction::Execute(Event /*event*/)" ScwLeaveHazard)
+extract_method("${sca}" "bool ScLeaveHazardAction::StepLeastBad(" ScwStepLeastBad)
+extract_method("${sca}" "bool ScReachAroundAction::Execute(Event /*event*/)" ScwReachAround)
+extract_method("${sc}/STONECOREStrategy.cpp" "void CataDungeonStonecoreStrategy::AppendTargetExclusions("
+    ScwTargetExclusions)
+add_executable(stonecore_world_test StonecoreWorld.cpp)
+target_include_directories(stonecore_world_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${sc}")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -551,7 +734,12 @@ add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)
 add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
 add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
 add_test(NAME brc_rules_test COMMAND brc_rules_test)
+add_test(NAME brc_healer_guard_test COMMAND brc_healer_guard_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
+add_test(NAME brc_action_names_test COMMAND brc_action_names_test)
+add_test(NAME brc_chain_wiring_test COMMAND brc_chain_wiring_test)
+add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
+add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
@@ -560,3 +748,12 @@ add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
 add_test(NAME tott_steps_test COMMAND tott_steps_test)
 add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)
 add_test(NAME sota_plan_test COMMAND sota_plan_test)
+add_test(NAME tjs_rules_test COMMAND tjs_rules_test)
+add_test(NAME tjs_position_multiplier_test COMMAND tjs_position_multiplier_test)
+add_test(NAME tjs_wash_away_test COMMAND tjs_wash_away_test)
+add_test(NAME tjs_leave_hazard_test COMMAND tjs_leave_hazard_test)
+add_test(NAME tjs_world_test COMMAND tjs_world_test)
+add_test(NAME stonecore_rules_test COMMAND stonecore_rules_test)
+add_test(NAME stonecore_position_multiplier_test COMMAND stonecore_position_multiplier_test)
+add_test(NAME stonecore_bulwark_test COMMAND stonecore_bulwark_test)
+add_test(NAME stonecore_world_test COMMAND stonecore_world_test)

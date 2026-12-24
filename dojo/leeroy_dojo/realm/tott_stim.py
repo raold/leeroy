@@ -14,7 +14,19 @@ lines tott.xp_lines takes from the runs.
 
 S6 takes the elevator's up trigger as a client does. The fixture's session has no socket, so WorldSession::Update never
 reads its queue, and the native stimulus makes that loop's two in-world calls itself: CanPacketReceive, then the
-opcode's handler. RECEIVE_LOOP pins the loop it copies, so a step the core adds there refuses the run."""
+opcode's handler. RECEIVE_LOOP pins the loop it copies, so a step the core adds there refuses the run.
+
+A creature the native stimulus loads (Map::LoadGrid) runs its JustRespawned, hence its Reset, at its first Update, in
+the first full pass of its dungeon map after the load (MapMgr's step 2, every third world tick). Neptulon's Reset sets
+his encounter back, so his gossip waits 2 s and 3 world ticks from the tick he was loaded or seen back (GossipSettled
+in DojoTottStim.h), and a start undone later fails at once as neptulon_reset_after_start (2026-12-23: the wipe
+stimulus, S1, in the stim run on the S3 build gossiped in the tick before that pass, and his phase 2 never came). The
+BossAI starts the stimuli make on a freshly loaded grid (Naz'jar's pull, and his kill in S2's and S3 Ulthok's preps)
+are left alone by a late Reset because BossAI::_Reset returns at once for a dead or engaged boss; BOSS_RESET pins that
+opening, so a core move that drops it refuses the run before a gate reads a pull it set back. Erunak is no BossAI: his
+Reset sets no boss state but clears the release his blow set. With no release after 5 s and 3 world ticks, the run
+fails as erunak_release_lost only when the tick shows that cause (Ghur'sha still unselectable, Erunak alive and not
+evading, the blow at his floor), else as ghursha_not_released."""
 
 import time  # noqa: F401  (stim's clock: test_tott_stim patches it through this module)
 
@@ -34,6 +46,13 @@ RECEIVE_LOOP = CorePin(path="src/server/game/Server/WorldSession.cpp",
                        end="case STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT:",
                        sha256="965bf16de28ea6627393acd900400ca7ce4a4d8af1de8553c1d22c1ada9441b2",
                        why="the replay of its in-world calls in DojoTottStimulus.cpp")
+# BossAI::_Reset at core 020e207d (ScriptedCreature.cpp:648-656): its two early returns, for a dead or an engaged boss.
+BOSS_RESET = CorePin(path="src/server/game/AI/ScriptedAI/ScriptedCreature.cpp",
+                     start="void BossAI::_Reset()",
+                     end="me->SetCombatPulseDelay(0);",
+                     sha256="30ba2b83cdd56d0d9dc9183dea84b15c0cf05517acbe9e41eb622262d4d3d60d",
+                     why="the pulls the stimuli start on freshly loaded grids, which a boss's late first Reset must "
+                         "leave alone")
 
 DUNGEON = Dungeon(key="tott", label="ToT",
                   sessions=(FIRST_BOOT, (("restart", PREPARED), ("sentries-prep", None)),
@@ -41,7 +60,8 @@ DUNGEON = Dungeon(key="tott", label="ToT",
                   session_names=SESSIONS, gates=GATES, judge=tott.stimulus_gates,
                   scope="S1-S4 and S6: G8, G9, G11 and C3's S4 half; G10 comes from S5's clear at level 81 in the "
                         "sets (tott.xp_lines)",
-                  overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP,))
+                  overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP, BOSS_RESET),
+                  slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"))
 
 
 def run(layout, log=print):

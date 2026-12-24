@@ -13,7 +13,8 @@ from .observed import Observed
 
 # The continent each instance the card names (wow.MAP_NAMES, the awareness card's names for a map)
 # is entered from: "Icecrown Citadel, Northrend" is a stale continent, not a contradiction. Throne
-# of the Tides' entrance is its portal in Dalaran; Blackrock Caverns' is in Blackrock Mountain.
+# of the Tides', the Stonecore's and the Vortex Pinnacle's entrances are their portals in Dalaran;
+# Blackrock Caverns' is in Blackrock Mountain.
 INSTANCE_CONTINENT = {**{n: "Northrend" for n in (*RAID_INSTANCES.values(), *DUNGEONS.values())},
                       "Onyxia's Lair": "Kalimdor", "the Culling of Stratholme": "Kalimdor",
                       "Blackrock Caverns": "Eastern Kingdoms"}

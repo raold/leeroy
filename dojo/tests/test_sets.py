@@ -3,20 +3,32 @@
 is the registered plan's run s), which lets the runner check the owner, the hard cap and the world between runs."""
 
 import argparse
+import dataclasses
 import json
 import os
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, ids, sets, tott
+from leeroy_dojo.realm import brc, cli, gates, ids, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
+TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
+GEO_SQL = ("INSERT INTO `map_dbc` VALUES (960, 'TempleoftheJadeSerpent', 1);\n"
+           "INSERT INTO `instance_template` (`map`, `parent`, `script`, `allowMount`) VALUES (960, 0, '', 0);\n"
+           "UPDATE `instance_template` SET `parent` = 571, `script` = 'instance_temple_of_the_jade_serpent' "
+           "WHERE `map` = 960;\n")
+SPELLS_SQL = ("INSERT INTO `spellradius_dbc` VALUES (26, 8, 0, 8);\n"
+              "INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (106105, 'Hydrolance');\n"
+              "UPDATE `spell_dbc` SET `EffectBasePoints_1` = 9 WHERE `ID` = 106105;\n")
 
 
 class Clock:
@@ -44,7 +56,12 @@ class FakeDc:
     (`drain` polls later). Seeds in `crash` kill the world after the launch, seeds in `hang` never end. The fault
     modes take a count of plans per seed: `refuse` ends the plan with no launch (BadRoster), `die` kills the world
     before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed.
-    `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop."""
+    `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop.
+    `.dojo tjs force suns|trial|clear` answers as the TJS observer does (#719): a force still pending refuses the
+    next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
+    world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
+    other variant, `clear_garbled` answers a clear with something else, and `clear_kills` takes the world down at the
+    clear (RA drops)."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -55,9 +72,29 @@ class FakeDc:
         self.late, self.slow_stop = {}, set()
         self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
+        self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
+        self.clear_kills = False
 
     def command(self, text):
         self.sent.append(text)
+        if text.startswith(".dojo tjs force "):
+            word = text.split()[-1]
+            if word == "clear":
+                if self.clear_kills:
+                    self.test.running = False
+                    raise sets.RaError("RA connection closed")
+                if self.clear_garbled:
+                    return "There is no such command"
+                self.force = None
+                return "dojo tjs force: cleared"
+            if self.force_refuse:
+                return "dojo tjs force: refused bad_force"
+            if self.force is not None:
+                return "dojo tjs force: refused force_pending"
+            if self.force_other:
+                word = {"suns": "trial", "trial": "suns"}[word]
+            self.force = word
+            return f"dojo tjs force: {word}"
         if text.startswith(".dc test plan start "):
             if self.pending:
                 self.pending -= 1
@@ -79,6 +116,7 @@ class FakeDc:
                 self.end(plan, "aborted", 0)
             elif mode is None and not late:
                 self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
+                self.launch(plan)
             return f"Test plan started: {plan} brc total=1 concurrent=1 gear=ilvl{fields['ilvl']} seedBase={seed}"
         if text.startswith(".dc test plan stop "):
             plan = text.split()[-1]
@@ -106,6 +144,7 @@ class FakeDc:
                 p["late"] -= 1
                 if not p["late"]:
                     self.test.log("DungeonClear.log", f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
+                    self.launch(plan)
                 continue
             p["polls"] += 1
             if p["mode"] == "die" or (p["seed"] in self.crash and p["polls"] >= 1):
@@ -115,6 +154,10 @@ class FakeDc:
                 continue
             elif p["seed"] not in self.hang and p["polls"] >= self.slow.get(p["seed"], self.polls):
                 self.finish(plan)
+
+    def launch(self, plan):
+        """The run's instance is made: it takes the pending force, once."""
+        self.plans[plan]["forced"], self.force = self.force, None
 
     def finish(self, plan, stopped=False):
         p = self.plans[plan]
@@ -204,6 +247,67 @@ class PlanEventsTest(unittest.TestCase):
                 self.assertEqual(self.events(launched + tail, plan), ("tr-20261222-100007-1", ended))
 
 
+class OneSessionRa:
+    """The core's RA acceptor on loopback: it arms its next accept only once a session ends, so connections queue in the
+    backlog and are served one at a time, in order. Each session first waits out its telnet negotiation window
+    (RASession::Start), whether or not the client is still there, before its Username prompt. A port probe that
+    connected and left still costs that wait, ahead of whoever queued behind it. The port listens only from the world's
+    start (`listen`) to its stop (`close`). Commands go to dungeon-clear.
+
+    The accept polls, so `close` can end it: on Linux a socket closed under a thread blocked in accept() keeps
+    listening until that accept returns."""
+
+    def __init__(self, dc, negotiation_s=0.2):
+        self.dc, self.negotiation_s = dc, negotiation_s
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.closing = threading.Event()
+        self.thread = None
+
+    def listen(self):
+        if self.thread is not None:  # review M5 on #721: close() ends the socket for good
+            raise RuntimeError("OneSessionRa serves one boot: make another for the next")
+        self.sock.listen(128)
+        self.sock.settimeout(0.05)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.closing.set()
+        if self.thread is not None:
+            self.thread.join(10)
+        self.sock.close()
+
+    def _serve(self):
+        while not self.closing.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            conn.settimeout(None)
+            with conn:
+                time.sleep(self.negotiation_s)
+                try:
+                    self._session(conn)
+                except OSError:
+                    pass
+
+    def _session(self, conn):
+        f = conn.makefile("rb")
+        conn.sendall(b"Username: ")
+        if not f.readline():
+            return
+        conn.sendall(b"Password: ")
+        if not f.readline():
+            return
+        conn.sendall(b"motd\r\nAC>")
+        for line in f:
+            conn.sendall(f"{self.dc.command(line.strip().decode())}\r\nAC>".encode())
+
+
 class Killed(BaseException):
     """A hard kill of the runner: nothing after it is the runner's own doing."""
 
@@ -218,6 +322,8 @@ class SetsTest(unittest.TestCase):
         self.root, self.runtime, self.logs = root, root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
+        # The trace check fails closed: the realm's configs exist, untraced.
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         for slug in ("test-dungeon", "test-dungeon-creatures"):
             (root / "data/sql" / f"{slug}.sql").write_text(SQL, encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
@@ -232,9 +338,15 @@ class SetsTest(unittest.TestCase):
         self.dc = FakeDc(self)
         self.calls = []
         self.live = []  # the live realm's answers, in order; None (empty) once they run out
+        self.ra_calls, self.ra_refused = 0, set()  # RA connects counted; those in ra_refused find the world dead
+        self.ra_sessions = []  # each RA session's commands, in order
         self.pool = {c: 3 for c in sets.CLASSES}
         self.clock = Clock()
-        self.clock.on_sleep = lambda: self.dc.tick()
+        self.ra_open, self.ra_held_at_sleep = 0, []  # RA sessions open now; how many were open at each poll
+        # RaHeld is process-wide (review M6 on #721): each test starts with no session held and no probe counted.
+        sets.world.RaHeld.sessions = sets.world.RaHeld.probes = 0
+        self.addCleanup(setattr, sets.world.RaHeld, "probes", 0)
+        self.clock.on_sleep = lambda: (self.ra_held_at_sleep.append(self.ra_open), self.dc.tick())
         patches = dict(
             running=patch.object(sets.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(sets.world, "preflight", return_value={"ok": True}),
@@ -248,9 +360,11 @@ class SetsTest(unittest.TestCase):
             ra=patch.object(sets.world, "ra", side_effect=self.ra),
             pool=patch.object(sets, "pool_counts", side_effect=lambda layout: dict(self.pool)),
             loaded=patch.object(sets, "missing_rows", return_value={}),
+            accounts=patch.object(sets.provision, "ensure_accounts", side_effect=self.accounts),
             time=patch.object(sets, "time", self.clock))
         for p in patches.values():
             p.start()
+        self.patches = patches
         self.addCleanup(patch.stopall)
 
     def log(self, name, *lines):
@@ -271,7 +385,8 @@ class SetsTest(unittest.TestCase):
     def start(self, layout, log=print):
         self.calls.append(("start",))
         self.running = True
-        for p in self.dc.plans.values():  # a new world: no plan of the last one is still running
+        self.dc.force = None  # a new world: no force pending, and no plan of the last one is still running
+        for p in self.dc.plans.values():
             p["done"] = p["ended"] = True
         for name in ("Server.log", "Errors.log", "DungeonClear.log"):
             (self.logs / name).write_text("", encoding="utf-8")
@@ -281,6 +396,10 @@ class SetsTest(unittest.TestCase):
     def stop(self, layout, log=print):
         self.calls.append(("stop",))
         self.running = False
+
+    def accounts(self, layout, fixture_account, log=print):
+        self.calls.append(("accounts", fixture_account, self.running))
+        return {"DOJOADMIN": 1, fixture_account: 27}
 
     def presence(self, layout, log=print, label="A/B"):
         self.calls.append(("presence", self.running))
@@ -296,13 +415,28 @@ class SetsTest(unittest.TestCase):
         return kept
 
     def ra(self, layout):
-        dc = self.dc
+        self.ra_calls += 1
+        if self.ra_calls in self.ra_refused:  # the world died: its RA port refuses the connect
+            self.running = False
+            raise ConnectionRefusedError(10061, "No connection could be made")
+        dc, test = self.dc, self
+
+        class Session:  # one RA session: the commands sent in it, in order (ra_sessions)
+            def __init__(self_inner):
+                self_inner.sent = []
+                test.ra_sessions.append(self_inner.sent)
+
+            def command(self_inner, text):
+                self_inner.sent.append(text)
+                return dc.command(text)
 
         class Ctx:
             def __enter__(self_inner):
-                return dc
+                test.ra_open += 1
+                return Session()
 
             def __exit__(self_inner, *exc):
+                test.ra_open -= 1
                 return False
         return Ctx()
 
@@ -315,6 +449,215 @@ class SetsTest(unittest.TestCase):
     def starts(self):
         return [t for t in self.dc.sent if t.startswith(".dc test plan start ")]
 
+    def tjs(self, **kw):
+        """The runner over TJS's two sets and forces, with its four files staged: the two install_cata slugs (the
+        fixture's) and the two layers, positional DBC rows among them."""
+        for slug, sql in (("jade-serpent-960", GEO_SQL), ("jade-serpent-spells", SPELLS_SQL)):
+            (self.root / "data/sql" / f"{slug}.sql").write_text(sql, encoding="utf-8", newline="\n")
+        self.table = dataclasses.replace(self.table, key="tjs", label="TJS", specs=sets.TJS.specs, xp_lines=None,
+                                         variants=sets.TJS.variants, layers=sets.TJS.layers,
+                                         world_rows=sets.TJS.world_rows, **kw)
+        patch.object(sets, "missing_world_rows", return_value=[]).start()
+        return self.table
+
+    def forces_and_starts(self):
+        return [t for t in self.dc.sent if t.startswith((".dojo tjs force ", ".dc test plan start "))]
+
+    def test_tjs_forces_each_seed_s_variant_before_its_plan(self):
+        """D3 (PM 2026-12-23): set A forces the suns in seeds 1-5 and the trial in 6-10, set B alternates from the
+        suns; each force is sent, and answered exactly, before its seed's plan, and its run's instance takes it."""
+        self.tjs()
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        want = []
+        for spec in sets.TJS.specs:
+            for seed in spec.seeds():
+                want += [f".dojo tjs force {sets.TJS.variants(spec, seed)}", spec.command("tjs", seed)]
+        self.assertEqual(self.forces_and_starts(), want)
+        self.assertEqual([p["forced"] for p in self.dc.plans.values()], TJS_WORDS)
+
+    def test_a_force_not_answered_exactly_stops_the_sets_before_its_plan(self):
+        """D3: a refused force, or any other answer (an observer not built in), stops the sets with no plan sent."""
+        for setting, code in (("force_refuse", "refused bad_force"),
+                              ("force_garbled", "an unexpected answer (24 chars)"), ("force_other", "answered trial")):
+            with self.subTest(setting=setting):
+                self.setUp()
+                self.tjs()
+                if setting == "force_garbled":
+                    self.dc.command = lambda text, inner=self.dc.command: (
+                        "There is no such command" if text.startswith(".dojo tjs force ") else inner(text))
+                else:
+                    setattr(self.dc, setting, True)
+                report = self.run_sets()
+                self.assertFalse(report["ok"])
+                self.assertIn("TJS set A seed 1", report["error"])
+                self.assertIn("dojo tjs force: suns", report["error"])
+                self.assertIn(code, report["error"])
+                self.assertNotIn("no such command", report["error"])
+                self.assertEqual(self.starts(), [])
+
+    def test_a_plan_that_never_launched_clears_its_force_and_logs_it_before_the_seed_runs_again(self):
+        """D3 and Q-D3: a setup fault leaves its force pending in a living world; `.dojo tjs force clear` must answer
+        `cleared`, the clear is logged, and the seed's rerun forces again."""
+        self.tjs()
+        self.dc.refuse = {1: 1}
+        logged = []
+        report = sets.run(self.layout, self.table, log=logged.append)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.forces_and_starts()[:6], [
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1), ".dojo tjs force clear",
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1), ".dojo tjs force suns"])
+        self.assertEqual(sum("force clear" in t for t in self.dc.sent), 1)
+        self.assertTrue(any("TJS set A seed 1: cleared the pending force" in line for line in logged), logged)
+        self.assertEqual(report["faults"], 1)
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(f["seed"], f["variant"], f["force"]) for f in state["faults"]], [(1, "suns", "cleared")])
+
+    def test_a_clear_not_answered_cleared_stops_the_sets(self):
+        self.tjs()
+        self.dc.refuse = {1: 1}
+        self.dc.clear_garbled = True
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertIn("force clear", report["error"])
+        self.assertIn("an unexpected answer (24 chars)", report["error"])
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_a_world_that_dies_at_the_clear_boots_again_as_brc_and_tott_do(self):
+        """#723 r1 M6 and r2 M1: the world down between the running check and the clear holds no force, whether RA
+        drops mid-clear or the connect is refused: the session ends, the next boot runs the seed again, and the fault
+        says why no clear came."""
+        for how in ("RA drops mid-clear", "the connect is refused"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.tjs()
+                self.dc.refuse = {1: 1}
+                if how == "RA drops mid-clear":
+                    self.dc.clear_kills = True
+                else:
+                    self.ra_refused = {3}  # seed 1's force, plan and clear each open their own session (#721)
+                report = self.run_sets()
+                self.assertTrue(report["ok"], report)
+                self.assertEqual([c[0] for c in self.calls].count("start"), 2)
+                self.assertEqual(len(self.starts()), 16)
+                state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual([(f["seed"], f["force"]) for f in state["faults"]], [(1, "world down")])
+
+    def test_a_world_that_went_down_before_the_launch_needs_no_clear(self):
+        """A new world holds no force: the seed's rerun in it forces again, with no clear sent to either world."""
+        self.tjs()
+        self.dc.die = {1: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertFalse(any("force clear" in t for t in self.dc.sent))
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(f["seed"], f["force"]) for f in state["faults"]], [(1, "world down")])
+        self.assertEqual(self.forces_and_starts()[:4], [
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1),
+            ".dojo tjs force suns", sets.TJS.specs[0].command("tjs", 1)])
+
+    def test_tjs_s_two_sets_build_no_xp_stimuli(self):
+        """D2: with no S5 set and no xp_lines, the judge gets A and B and no `xp` stimuli; G10 is set A's own."""
+        self.tjs()
+        report = self.run_sets()
+        [judged] = self.judged
+        self.assertEqual((len(judged["a"]), len(judged["b"])), (10, 5))
+        self.assertNotIn("xp", judged["stimuli"])
+        self.assertEqual(report["xp"], "no S5: G10 reads set A's own dojo_tjs_xp lines")
+
+    def test_each_tjs_seed_keeps_its_planned_variant_in_state(self):
+        """#723 r1 M5 (design D4): the variant the runner forced, kept with each seed; BRC's runs carry none."""
+        self.tjs()
+        report = self.run_sets()
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(r["set"], r["seed"], r["variant"]) for r in state["runs"]],
+                         [(spec.name, seed, sets.TJS.variants(spec, seed)) for spec in sets.TJS.specs
+                          for seed in spec.seeds()])
+
+    def test_brc_s_state_is_as_before(self):
+        report = self.run_sets()
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertFalse(any("variant" in r for r in state["runs"]))
+        self.assertEqual((self.judged[0]["stimuli"]["xp"], report["xp"]), (["xp runs=1 cap=90"], ""))
+
+    def test_a_set_the_table_does_not_hold_is_refused(self):
+        self.tjs()
+        with self.assertRaises(LayoutError) as caught:
+            sets.run(self.layout, self.table, only=("S5",), log=lambda _: None)
+        self.assertIn("S5", str(caught.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_a_tjs_record_of_another_comp_seed_is_refused(self):
+        """M11 (forward, D): the record must be the seed's run."""
+        self.tjs()
+        self.dc.wrong = {3: 99}
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertIn("compSeed 99", report["error"])
+
+    def test_g1_reads_the_layers_through_its_id_tables_and_the_instance_script_of_their_update(self):
+        """Q-D2 and D8 (PM 2026-12-23): G1's ids come from all four files; the layers are fingerprinted with the slugs,
+        and the dojo world is checked for their rows too."""
+        self.tjs()
+        seen = []
+        with patch.object(sets, "missing_rows", side_effect=lambda layout, sources: seen.append(sources) or {}):
+            report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        [judged] = self.judged
+        self.assertIn(106105, judged["ids"].spells)
+        self.assertIn(1645001, judged["ids"].guids)
+        self.assertIn("instance_temple_of_the_jade_serpent", judged["ids"].scripts)
+        self.assertEqual(set(report["sql"]), {"test-dungeon.sql", "test-dungeon-creatures.sql", "jade-serpent-960.sql",
+                                              "jade-serpent-spells.sql"})
+        self.assertIn(106105, seen[0][("spell_dbc", "ID")])
+        self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["gates"], report["gates"])
+
+    def test_a_missing_layer_file_or_rows_are_refused_before_any_boot(self):
+        """D6: the spell layer (and the map layer) is refused when its file is gone or the dojo world lacks its rows."""
+        self.tjs()
+        with patch.object(sets, "missing_rows", return_value={"spells": 1}):
+            with self.assertRaises(LayoutError) as caught:
+                sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertIn("lacks rows", str(caught.exception))
+        (self.root / "data/sql/jade-serpent-spells.sql").unlink()
+        with self.assertRaises(LayoutError) as caught:
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertIn("no --sql-out file for jade-serpent-spells", str(caught.exception))
+        self.assertEqual([c for c in self.calls if c[0] == "start"], [])
+
+    def test_the_refusal_names_each_missing_layer_file(self):
+        """#723 r1 M2: D6's own path, for either layer."""
+        self.tjs()
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        for slug in ("jade-serpent-spells", "jade-serpent-960"):
+            with self.subTest(slug=slug):
+                path = self.root / "data/sql" / f"{slug}.sql"
+                saved = path.read_bytes()
+                path.unlink()
+                self.assertIn(f"no --sql-out file for {slug}", sets.refusal(self.layout, self.table))
+                path.write_bytes(saved)
+
+    def test_a_dojo_world_without_the_map_layer_s_rows_is_refused_before_any_boot(self):
+        """#723 r1 M1: jade-serpent-960 names no G1 number, so its rows are asked for by themselves: map_dbc 960 and
+        instance_template 960 with the instance script its UPDATE sets."""
+        self.tjs()
+        with patch.object(sets, "missing_world_rows", return_value=["map_dbc ID=960"]) as asked:
+            with self.assertRaises(LayoutError) as caught:
+                sets.run(self.layout, self.table, log=lambda _: None)
+        asked.assert_called_once_with(self.layout, sets.TJS.world_rows)
+        self.assertIn("map_dbc ID=960", str(caught.exception))
+        self.assertEqual([c for c in self.calls if c[0] == "start"], [])
+
+    def test_a_changed_layer_refuses_a_resume(self):
+        self.tjs()
+        self.live = [None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual(report["paused"], "owner online")
+        (self.root / "data/sql/jade-serpent-960.sql").write_text(GEO_SQL + GEO_SQL, encoding="utf-8")
+        with self.assertRaises(LayoutError) as caught:
+            sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
+        self.assertIn("changed", str(caught.exception))
+
     def test_runs_every_seed_as_its_own_one_run_plan_in_order(self):
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
@@ -325,7 +668,96 @@ class SetsTest(unittest.TestCase):
             ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=11",
             ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=12",
             ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 seed=16"])
-        self.assertEqual([c[0] for c in self.calls], ["presence", "start"] + ["presence"] * 6 + ["stop", "logs"])
+        self.assertEqual([c[0] for c in self.calls],
+                         ["presence", "accounts", "start"] + ["presence"] * 6 + ["stop", "logs"])
+
+    def test_no_ra_session_is_held_across_a_poll(self):
+        # The core serves RA one session at a time: a session held through the polls queues every other connection.
+        self.dc.slow = {1: 4}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(self.ra_held_at_sleep)
+        self.assertEqual(max(self.ra_held_at_sleep), 0)
+
+    def test_tjs_s_forces_and_clear_each_open_their_own_ra_session_and_none_is_held_across_a_poll(self):
+        """#723 on #721: the variant force, the plan and the clear of a force no instance took each go in an RA session
+        of their own, one command long, and no session is open at any poll."""
+        self.tjs()
+        self.dc.refuse = {1: 1}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(self.ra_held_at_sleep)
+        self.assertEqual(max(self.ra_held_at_sleep), 0)
+        self.assertEqual({len(sent) for sent in self.ra_sessions}, {1})
+        plan = sets.TJS.specs[0].command("tjs", 1)  # seed 1 again, on the same world
+        self.assertEqual([sent[0] for sent in self.ra_sessions[:5]],
+                         [".dojo tjs force suns", plan, ".dojo tjs force clear", ".dojo tjs force suns", plan])
+
+    def test_a_twenty_minute_run_leaves_the_next_seed_s_ra_greeting_under_5_s(self):
+        # Sets 20261223_040753: a 1059 s run's port probes queued behind its held RA session, and the next seed's
+        # connection timed out behind them. Here: the real world.running and world.ra against the one-session acceptor.
+        server = OneSessionRa(self.dc)
+        self.addCleanup(server.close)
+        self.patches["running"].stop()
+        self.patches["ra"].stop()
+        self.layout.ports = {"ra": server.port}
+        real_ra, greetings = sets.world.ra, []
+
+        def timed_ra(layout):
+            began = time.perf_counter()
+            client = real_ra(layout)
+            greetings.append(time.perf_counter() - began)
+            return client
+
+        def start(layout, log=print):
+            self.start(layout, log)
+            server.listen()
+
+        def stop(layout, log=print):
+            self.stop(layout, log)
+            server.close()
+
+        patch.object(sets.world, "ra", side_effect=timed_ra).start()
+        patch.object(sets.world, "start", side_effect=start).start()
+        patch.object(sets.world, "stop", side_effect=stop).start()
+        patch.object(sets.world, "ra_credentials", return_value=("DOJOADMIN", "PW")).start()
+        patch.object(sets.world, "pid", return_value=4242).start()
+        patch.object(sets.world.mysql, "pid_alive", side_effect=lambda pid: self.running and pid == 4242).start()
+        self.dc.slow = {1: int(20 * 60 / sets.POLL_S)}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(len(self.starts()), 6)
+        self.assertLess(max(greetings), 5.0)
+
+    def test_an_ra_timeout_after_probes_behind_a_held_session_is_named_ra_backlog(self):
+        self.addCleanup(setattr, sets.world.RaHeld, "probes", 0)
+        seen = []
+
+        def ra(layout):
+            seen.append(layout)
+            if len(seen) == 3:
+                sets.world.RaHeld.probes = 7
+                raise TimeoutError("timed out")
+            return self.ra(layout)
+        self.patches["ra"].stop()
+        patch.object(sets.world, "ra", side_effect=ra).start()
+        report = self.run_sets()
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["error"].startswith("RA backlog: timed out"), report["error"])
+        self.assertIn("7", report["error"])
+
+    def test_an_ra_timeout_with_no_probes_behind_a_held_session_keeps_its_own_words(self):
+        seen = []
+
+        def ra(layout):
+            seen.append(layout)
+            if len(seen) == 3:
+                raise TimeoutError("timed out")
+            return self.ra(layout)
+        self.patches["ra"].stop()
+        patch.object(sets.world, "ra", side_effect=ra).start()
+        report = self.run_sets()
+        self.assertEqual(report["error"], "timed out")
 
     def test_the_judge_gets_each_set_s_runs_with_their_own_lines_and_the_boot_up_to_the_first_run(self):
         self.run_sets()
@@ -381,6 +813,19 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([r.record["compSeed"] for r in j["a"]], [1, 2, 3])
         self.assertEqual(len(j["boots"]), 2)
 
+    def test_the_driver_account_is_ensured_with_the_world_stopped_before_each_boot_resumes_included(self):
+        # A stim's fixture restore puts back an auth schema without it, and the native driver's own account creation
+        # is an async write whose lookup can fail.
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual(report["paused"], "owner online")
+        self.run_sets(resume=Path(report["out"]))
+        ensured = [c for c in self.calls if c[0] == "accounts"]
+        self.assertEqual(ensured, [("accounts", "DOJODRIVER", False)] * 2)
+        for i, call in enumerate(self.calls):
+            if call == ("start",):
+                self.assertEqual(self.calls[i - 1], ("accounts", "DOJODRIVER", False), self.calls)
+
     def test_a_resume_under_another_build_is_refused(self):
         self.live = [None, None, "owner online"]
         report = self.run_sets()
@@ -424,6 +869,39 @@ class SetsTest(unittest.TestCase):
         boots = self.judged[0]["boots"]
         self.assertEqual(len(boots), 2)
         self.assertEqual(boots[0].lines, ("Using configuration file worldserver.conf",))
+
+    def test_a_dungeon_gate_table_runs_under_the_pulltrace_overlay_too(self):
+        """B's gate (PM 2026-12-24, Q-A): dungeon-gate-pulltrace is dungeon-gate plus two logging keys, so a table
+        pinned to dungeon-gate accepts it; every other overlay, and none, is still refused."""
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        for overlay in ("tott-r8-trace", "brc-foundation", "brc-foundation-stim", "sota-switch-off", None):
+            with self.subTest(overlay=overlay):
+                self.layout.rules_overlay = overlay
+                self.assertIn("overlay", sets.refusal(self.layout, self.table))
+        other = sets.Sets(key="brc", label="Other", overlay="brc-foundation", specs=SPECS, tags=self.table.tags,
+                          slugs=self.table.slugs, stim_kind="dojo-brc-stim", xp_lines=self.xp_lines,
+                          judge=self.judge, cleared=self.cleared)
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertIn("overlay", sets.refusal(self.layout, other))
+        self.layout.rules_overlay = "dungeon-gate"
+
+    def test_the_report_names_the_overlay_the_layout_ran_under(self):
+        """B's receipts read which overlay a gate's sets ran under: the layout's, never only the table's pin."""
+        self.layout.rules_overlay = sets.PULLTRACE
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["overlay"], sets.PULLTRACE)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["overlay"], sets.PULLTRACE)
+
+    def test_every_shipped_table_accepts_the_pulltrace_overlay(self):
+        for key, table in sets.TABLES.items():
+            with self.subTest(table=key):
+                self.assertEqual(table.overlay, "dungeon-gate")
+                self.assertIn(sets.PULLTRACE, sets.accepted_overlays(table))
+                self.assertEqual(sets.accepted_overlays(table), ("dungeon-gate", sets.PULLTRACE))
 
     def test_refused_before_any_change(self):
         cases = (("rules_overlay", "brc-foundation-stim"), ("rules_overlay", None))
@@ -496,6 +974,65 @@ class SetsTest(unittest.TestCase):
         self.assertTrue(report["ok"], report)
         self.assertEqual(len(self.starts()), 6)
 
+    PARTIAL = [dict(name="G1", verdict="partial", detail="partial run: no gate verdict")]
+
+    def state_of(self, report):
+        return json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+
+    def test_seeds_runs_each_named_set_s_first_seeds_and_no_gate_gives_a_verdict(self):
+        """PM 2026-12-22 (BRC round 0): a --seeds run is partial in its state and its report, and every gate says so,
+        not a quiet no data, even where the judge would have passed it."""
+        report = self.run_sets(seeds={"A": 2, "B": 1})
+        self.assertEqual([t.split()[-1] for t in self.starts()], ["seed=1", "seed=2", "seed=11"])
+        self.assertEqual(report["left"], {})
+        self.assertEqual(report["partial"], {"A": 2, "B": 1})
+        self.assertEqual(self.state_of(report)["partial"], {"A": 2, "B": 1})
+        self.assertEqual(report["gates"], self.PARTIAL)
+        self.assertFalse(report["ok"])
+        self.assertEqual([r.record["compSeed"] for r in self.judged[0]["a"]], [1, 2])
+
+    def test_a_partial_run_resumes_with_its_own_seeds_and_says_partial_while_paused(self):
+        self.live = [None, "owner online"]
+        report = self.run_sets(seeds={"A": 2, "B": 1})
+        self.assertEqual(report["paused"], "owner online")
+        self.assertEqual(report["left"], {"A": 1, "B": 1})
+        self.assertEqual(report["partial"], {"A": 2, "B": 1})
+        out = Path(report["out"])
+        for seeds in ({"A": 3}, {"A": 2}):
+            with self.subTest(seeds=seeds), self.assertRaises(LayoutError):
+                sets.run(self.layout, self.table, resume=out, seeds=seeds, log=lambda _: None)
+        with self.assertRaises(LayoutError):
+            sets.run(self.layout, self.table, resume=out, only=("A",), log=lambda _: None)
+        report = self.run_sets(resume=out)
+        self.assertEqual([t.split()[-1] for t in self.starts()], ["seed=1", "seed=2", "seed=11"])
+        self.assertEqual(report["gates"], self.PARTIAL)
+        self.assertEqual(report["partial"], {"A": 2, "B": 1})
+        self.assertEqual(self.run_sets(resume=out, seeds={"A": 2, "B": 1})["gates"], self.PARTIAL)
+
+    def test_a_full_run_never_resumes_as_a_partial_one(self):
+        self.live = [None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        with self.assertRaises(LayoutError):
+            sets.run(self.layout, self.table, resume=out, seeds={"A": 1}, log=lambda _: None)
+        self.assertNotIn("partial", self.state_of(dict(out=str(out))))
+
+    def test_a_partial_run_judged_again_is_still_partial(self):
+        report = self.run_sets(seeds={"S5": 1})
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["gates"], self.PARTIAL)
+        self.assertEqual(again["partial"], {"S5": 1})
+        self.assertFalse(again["ok"])
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["partial"], {"S5": 1})
+
+    def test_seeds_outside_a_set_s_count_or_beside_only_are_refused_before_any_change(self):
+        for kw in (dict(seeds={"C": 1}), dict(seeds={"A": 0}), dict(seeds={"A": 4}), dict(seeds={}),
+                   dict(seeds={"A": 1}, only=("A",))):
+            with self.subTest(**kw), self.assertRaises(LayoutError):
+                sets.run(self.layout, self.table, log=lambda _: None, **kw)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(list((self.root / "data/runs").iterdir()), [])
+
     def test_a_finished_run_is_judged_again_from_its_directory_alone(self):
         report = self.run_sets()
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
@@ -529,6 +1066,63 @@ class SetsTest(unittest.TestCase):
         (self.root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 80\n", encoding="utf-8")
         with self.assertRaises(LayoutError):
             sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
+
+    def paused_run(self, overlay) -> Path:
+        """A run begun under `overlay` and paused by the owner after two seeds."""
+        self.layout.rules_overlay = overlay
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual(report["paused"], "owner online")
+        return Path(report["out"])
+
+    def test_a_resume_under_another_overlay_is_refused(self):
+        """#752 r1 I-1: one run, one overlay, so no run mixes traced and untraced seeds: a run begun under dungeon-gate
+        never resumes under the pull trace's, nor the reverse; under its own it does, and says so."""
+        for began, other in (("dungeon-gate", sets.PULLTRACE), (sets.PULLTRACE, "dungeon-gate")):
+            with self.subTest(began=began):
+                out = self.paused_run(began)
+                state = (out / "state.json").read_text(encoding="utf-8")
+                self.layout.rules_overlay = other
+                with self.assertRaisesRegex(LayoutError, f"began under the {began} overlay"):
+                    sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+                self.assertEqual((out / "state.json").read_text(encoding="utf-8"), state)
+                self.layout.rules_overlay = began
+                report = self.run_sets(resume=out)
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(report["overlay"], began)
+        self.layout.rules_overlay = "dungeon-gate"
+
+    def test_a_run_from_before_the_overlay_was_kept_began_under_its_table_s(self):
+        """A state.json written before #752 names no overlay: its table's pin was the only one the sets accepted."""
+        out = self.paused_run("dungeon-gate")
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["overlay"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.layout.rules_overlay = sets.PULLTRACE
+        with self.assertRaisesRegex(LayoutError, "began under the dungeon-gate overlay"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.layout.rules_overlay = "dungeon-gate"
+        report = self.run_sets(resume=out)
+        self.assertEqual(report["overlay"], "dungeon-gate")
+        self.assertEqual(json.loads((out / "state.json").read_text(encoding="utf-8"))["overlay"], "dungeon-gate")
+        # #752 r2 M-6: judging such a run again names its table's overlay, whatever the layout names now.
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["overlay"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertEqual(sets.rejudge(self.layout, self.table, out)["overlay"], "dungeon-gate")
+        self.layout.rules_overlay = "dungeon-gate"
+
+    def test_judging_again_names_the_overlay_the_run_ran_under(self):
+        """#752 r1 I-1: the chain provisions dungeon-gate again after B's runs; a later rejudge still says pulltrace."""
+        self.layout.rules_overlay = sets.PULLTRACE
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.layout.rules_overlay = "dungeon-gate"
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["overlay"], sets.PULLTRACE)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["overlay"], sets.PULLTRACE)
 
     def test_a_start_that_fails_before_the_world_opens_its_logs_borrows_no_other_boot_s_log(self):
         """Codex P2 on #692: the logs a failed start finds are the preceding world's unless written since it began;
@@ -708,7 +1302,8 @@ class SetsTest(unittest.TestCase):
     def test_a_killed_session_keeps_its_logs_at_resume_before_the_next_boot(self):
         out = self.run_killed(lambda: "tp-3" in self.dc.plans)
         self.run_sets(resume=out)
-        self.assertEqual(self.calls[:3], [("logs", "s1"), ("presence", False), ("start",)])
+        self.assertEqual(self.calls[:4],
+                         [("logs", "s1"), ("presence", False), ("accounts", "DOJODRIVER", False), ("start",)])
         [j] = self.judged
         self.assertEqual([len(r.lines) for r in j["a"][:2]], [3, 3])
 
@@ -732,6 +1327,17 @@ class SetsTest(unittest.TestCase):
             report = self.run_sets()
         self.assertIn("did not exit", report["shutdown_error"])
         self.assertIn(("logs", "s1"), self.calls)
+
+    def test_a_shutdown_timeout_after_probes_behind_a_held_session_is_named_ra_backlog(self):
+        """Review M2 on #721: the stop's own RA timing out is named as the run's error is."""
+        def stop(layout, log=print):
+            self.calls.append(("stop",))
+            sets.world.RaHeld.probes = 4
+            raise TimeoutError("timed out")
+        with patch.object(sets.world, "stop", side_effect=stop):
+            report = self.run_sets()
+        self.assertEqual(report["shutdown_error"],
+                         "TimeoutError: RA backlog: timed out (4 RA-port probes queued behind a held RA session)")
 
     def test_a_run_whose_world_did_not_stop_is_never_a_pass(self):
         """Codex P2 on #692: the gates are still judged, but the run is not ok while its world may still be running."""
@@ -772,7 +1378,8 @@ class SetsTest(unittest.TestCase):
     def assert_presence_before_each_start(self):
         for i, call in enumerate(self.calls):
             if call == ("start",):
-                self.assertEqual(self.calls[i - 1], ("presence", False), self.calls)
+                self.assertEqual(self.calls[i - 2:i], [("presence", False), ("accounts", "DOJODRIVER", False)],
+                                 self.calls)
 
     def test_the_owner_online_at_the_first_boot_starts_nothing(self):
         for answer in ("owner online", "the live realm did not answer for 10 min"):
@@ -1095,6 +1702,95 @@ class TottTableTest(unittest.TestCase):
                 self.assertEqual(got["G1"], "no data")
 
 
+class TjsTableTest(unittest.TestCase):
+    """TJS's sets (jade-serpent-plan.md; task10d design D1, PM 2026-12-23): set A at 86/308 (seeds 1-10, five suns then
+    five trial), set B at 85/264 (seeds 11-15, from the suns, alternating), no S5; the observer's tags; two install_cata
+    slugs and two layers; G1 at the staged rows' counts."""
+
+    def test_tjs_s_table_is_registered_with_its_two_sets(self):
+        t = sets.TABLES["tjs"]
+        self.assertIs(t, sets.TJS)
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
+                         [("A", 86, 308, 1, 10), ("B", 85, 264, 11, 5)])
+        self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.layers, t.stim_kind),
+                         ("tjs", "dungeon-gate", ("dojo_tjs_open", "dojo_tjs_mech"),
+                          ("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures"),
+                          ("jade-serpent-960", "jade-serpent-spells"), "dojo-tjs-stim"))
+        self.assertIsNone(t.xp_lines)
+        self.assertIs(t.cleared, tjs.cleared)
+        self.assertEqual(t.specs[1].command(t.key, 15),
+                         ".dc test plan start tjs total=1 concurrent=1 level=85 ilvl=264 seed=15")
+
+    def test_tjs_forces_the_suns_then_the_trial_in_a_and_alternates_in_b(self):
+        t = sets.TJS
+        self.assertEqual([t.variants(spec, seed) for spec in t.specs for seed in spec.seeds()], TJS_WORDS)
+        self.assertEqual(sum(w == "suns" for w in TJS_WORDS[:10]), tjs.SUNS_RUNS)
+
+    def test_brc_and_tott_still_hold_three_sets_with_s5_s_xp_and_no_forces_or_layers(self):
+        """D2: S5 is optional for TJS only."""
+        for t in (sets.BRC, sets.TOTT):
+            with self.subTest(table=t.key):
+                self.assertEqual([s.name for s in t.specs], ["A", "B", "S5"])
+                self.assertIsNotNone(t.xp_lines)
+                self.assertIsNone(t.variants)
+                self.assertEqual((t.layers, t.world_rows), ((), ()))
+        self.assertEqual(brc.LOAD_COUNTS, {"entries": 33, "guids": 211, "spells": 103})
+        self.assertEqual(tott.LOAD_COUNTS, {"entries": 53, "guids": 177, "spells": 129})
+
+    def test_tjs_asks_the_dojo_world_for_its_map_layer_s_rows(self):
+        self.assertEqual(tjs.INSTANCE_SCRIPT, "instance_temple_of_the_jade_serpent")
+        self.assertEqual(sets.TJS.world_rows, (("map_dbc", (("ID", 960),)),
+                                               ("instance_template", (("map", 960), ("script", tjs.INSTANCE_SCRIPT)))))
+
+    def test_a_table_s_sets_match_its_xp(self):
+        """Three sets (A, B, S5) with xp_lines, or two (A, B) without: nothing else is a table."""
+        a, b, s5 = sets.BRC.specs
+        for specs, xp in (((a, b), sets.BRC.xp_lines), ((a, b, s5), None), ((a,), None), ((a, s5), None),
+                          ((b, a, s5), sets.BRC.xp_lines)):
+            with self.subTest(specs=[s.name for s in specs], xp=xp is not None):
+                with self.assertRaises(ValueError):
+                    dataclasses.replace(sets.BRC, specs=specs, xp_lines=xp)
+
+    def test_tjs_s_load_counts_are_the_staged_rows(self):
+        """The four files' rows as load_ids reads them: creature_template 46 + gameobject_template 9 entries; creature
+        150 + gameobject 9 guids, 151 numbers (8 are both); spell_dbc 147, all from the spell layer."""
+        self.assertEqual(tjs.LOAD_COUNTS, {"entries": 55, "guids": 151, "spells": 147})
+
+    @staticmethod
+    def ids(entries=55, guids=151, spells=147):
+        return tjs.LoadIds(entries=frozenset(range(56000, 56000 + entries)),
+                           guids=frozenset(range(9601000, 9601000 + guids)),
+                           spells=frozenset(range(106000, 106000 + spells)),
+                           scripts=frozenset({"instance_temple_of_the_jade_serpent"}))
+
+    def test_tjs_s_judge_is_tjs_judge_at_the_pinned_counts_over_every_boot(self):
+        boot = tjs.Boot(lines=(READY,), errors=())
+        hit = tjs.Boot(lines=(READY,), errors=("ERROR: Creature (GUID: 9601003) has a broken model",))
+        got = sets.TJS.judge([], [], {}, (boot, boot), self.ids())
+        self.assertEqual([g.name for g in got],
+                         [g.name for g in tjs.judge([], [], {}, (boot, boot), self.ids(), tjs.LOAD_COUNTS)])
+        self.assertEqual({g.name: g.verdict for g in got}["G1"], "pass")
+        self.assertEqual({g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot, hit), self.ids())}["G1"],
+                         "fail")
+
+    def test_ids_without_the_instance_script_are_no_data_for_tjs_s_g1(self):
+        """#723 r1 I1: the instance script comes only from jade-serpent-960's UPDATE; ids without it were read from the
+        wrong rows, and G1 is no data, never a pass."""
+        boot = tjs.Boot(lines=(READY,), errors=())
+        lacking = dataclasses.replace(self.ids(), scripts=frozenset({"boss_wise_mari"}))
+        got = {g.name: g for g in sets.TJS.judge([], [], {}, (boot,), lacking)}
+        self.assertEqual(got["G1"].verdict, "no data")
+        self.assertIn(tjs.INSTANCE_SCRIPT, got["G1"].detail)
+        self.assertEqual({g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot,), self.ids())}["G1"], "pass")
+
+    def test_ids_of_other_sizes_are_no_data_for_tjs_s_g1(self):
+        boot = tjs.Boot(lines=(READY,), errors=())
+        for wrong in (self.ids(entries=46), self.ids(guids=159), self.ids(spells=0)):
+            with self.subTest(sizes=(len(wrong.entries), len(wrong.guids), len(wrong.spells))):
+                got = {g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot,), wrong)}
+                self.assertEqual(got["G1"], "no data")
+
+
 class FakeClient:
     """The dojo's mysql.Client: answers by the first key its query contains, and keeps each query and schema."""
 
@@ -1172,6 +1868,27 @@ class SqlTest(unittest.TestCase):
         self.assertEqual(sets.pool_counts(self.layout), {c: 0 for c in sets.CLASSES})
         self.assertEqual(len(fake.asked), 1)
 
+class WorldRowsTest(unittest.TestCase):
+    """#723 r1 M1: rows of the dojo world that name no G1 number, each asked for exactly once (SELECT only)."""
+
+    layout = SqlTest.layout
+
+    def test_each_check_selects_exactly_one_row_of_the_dojo_world(self):
+        fake = FakeClient({"FROM `map_dbc`": [(1,)], "FROM `instance_template`": [(0,)]})
+        with patch.object(sets.mysql, "Client", return_value=fake):
+            self.assertEqual(sets.missing_world_rows(self.layout, sets.TJS.world_rows),
+                             ["instance_template map=960 script=instance_temple_of_the_jade_serpent"])
+        self.assertEqual(fake.asked, [
+            ("SELECT COUNT(*) FROM `map_dbc` WHERE `ID` = 960", "dojo_world"),
+            ("SELECT COUNT(*) FROM `instance_template` WHERE `map` = 960 AND "
+             "`script` = 'instance_temple_of_the_jade_serpent'", "dojo_world")])
+
+    def test_a_value_that_is_not_a_plain_name_or_number_is_refused(self):
+        for value in ("x'; DROP", "a b", 1.5, True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                sets.missing_world_rows(self.layout, (("map_dbc", (("ID", value),)),))
+
+
 class CliTest(unittest.TestCase):
     @staticmethod
     def parse(*argv):
@@ -1187,9 +1904,25 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "rejudge", return_value=left) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--only", "S5", "--only", "A", "--resume", "D")),
                              0)
-            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"))
+            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
             rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+
+    def test_sets_takes_each_set_s_seed_count(self):
+        partial = dict(ok=False, out="o", gates=[dict(name="G1", verdict="partial", detail="d")], left={},
+                       paused=None, partial={"A": 5, "B": 2})
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=partial) as run, \
+                patch("builtins.print") as printed:
+            self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--seeds", "A=5", "--seeds", "B=2")), 1)
+        run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds={"A": 5, "B": 2})
+        self.assertIn("partial run (A 5, B 2): no gate verdict", printed.call_args_list[0].args[0])
+
+    def test_malformed_or_repeated_seed_counts_are_refused_by_the_parser(self):
+        for argv in (("--seeds", "A"), ("--seeds", "A=x"), ("--seeds", "C=1"), ("--seeds", "A=1", "--seeds", "A=2"),
+                     ("--seeds", "A=1", "--judge", "D")):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit), patch("sys.stderr"):
+                self.parse("--dungeon", "brc", *argv)
 
     def test_sets_takes_tott_s_table(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None)
@@ -1197,9 +1930,16 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "run", return_value=done) as run, \
                 patch.object(sets, "rejudge", return_value=done) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--only", "S5")), 0)
-            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None)
+            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
             rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
+
+    def test_sets_takes_tjs_s_table(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None)
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=done) as run:
+            self.assertEqual(cli.run(self.parse("--dungeon", "tjs", "--only", "B")), 0)
+            run.assert_called_once_with("layout", sets.TJS, only=("B",), resume=None, seeds=None)
 
     def test_unknown_dungeons_and_sets_are_refused_by_the_parser(self):
         for argv in (("--dungeon", "nowhere"), ("--dungeon", "brc", "--only", "C"), ()):

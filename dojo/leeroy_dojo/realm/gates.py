@@ -8,6 +8,7 @@ Field types:
     count1  a count of at least 1                    int     a decimal integer, maybe negative
     rate    a non-negative decimal number (digits, optional fraction)
     ids     comma-separated counts, maybe empty      boss    one of the dungeon's boss names
+    <kind>|na   that kind, or na, read as None: a field nothing wrote (TJS's kill fields in a run without the kill)
 
 Fail closed: a set of the wrong size, a missing or malformed line or an empty population makes a gate "no data", never a
 pass. Verdicts carry ids and counts only, never a log line's text or a raw value."""
@@ -41,6 +42,8 @@ class Run:
     manual: bool = False
     crashed: bool = False
     no_lines: str | None = None  # why the runner could not assemble its lines, ids and counts only
+    dc_lines: tuple[str, ...] | None = None  # the run's DungeonClear.log span, for its hook lines (stonecore R11);
+    #                                          None when the runner did not collect it
 
 
 @dataclass(frozen=True)
@@ -60,7 +63,7 @@ class Boot:
 @dataclass
 class Gate:
     name: str
-    verdict: str  # pass, fail, no data, report
+    verdict: str  # pass, fail, no data, report; partial: every gate of a --seeds run (sets.py), never judged
     detail: str
 
 
@@ -86,6 +89,11 @@ def typed(fields: dict[str, str], schema: dict, tag: str, bosses: tuple[str, ...
         if name not in fields:
             raise Malformed(f"{tag}: no {name}")
         v = fields[name]
+        if isinstance(kind, str) and kind.endswith("|na"):
+            if v == "na":
+                out[name] = None
+                continue
+            kind = kind[:-3]
         if kind in ("count", "count1") and COUNT.fullmatch(v) and (kind == "count" or int(v) >= 1):
             out[name] = int(v)
         elif kind == "int" and INT.fullmatch(v):
@@ -341,6 +349,7 @@ def summary(gates: list[Gate]) -> str:
 
 
 def judge(dungeon: str, *args) -> list[Gate]:
-    """The dungeon's own judge (brc, tott) over its arguments; an unknown dungeon is a KeyError."""
-    from . import brc, tott
-    return {"brc": brc.judge, "tott": tott.judge}[dungeon](*args)
+    """The dungeon's own judge (brc, tott, tjs, stonecore) over its arguments; an unknown dungeon is a KeyError."""
+    from . import brc, stonecore, tjs, tott
+    judges = {"brc": brc.judge, "tott": tott.judge, "tjs": tjs.judge, "stonecore": stonecore.judge}
+    return judges[dungeon](*args)

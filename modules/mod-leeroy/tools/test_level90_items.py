@@ -429,5 +429,85 @@ class TempleOfTheJadeSerpent(CommittedBatch, unittest.TestCase):
         self.assertEqual(1253, items.stats_of(self.templates[80874])[45], "the staff's spell power")
 
 
+class Stonecore(CommittedBatch, unittest.TestCase):
+    """Normal mode: item level 316 at required level 81. Its trinkets 55795, 55810, 55814 and 55816 carry no main stat,
+    which these rules refuse, and 55800 and 55821 are no gear in the source (class 15): the six are left out. Tear of
+    Blood procs on heals in the source, so it gets a stock healer's proc."""
+    STEM = "stonecore"
+    LEVEL, REQUIRED = 316, 81
+
+    def test_the_sql_holds_exactly_the_batch(self):
+        want = [55792, 55793, 55794, 55796, 55797, 55798, 55799, 55801, 55802, 55803, 55804, 55811, 55812, 55813,
+                55815, 55817, 55818, 55819, 55820]
+        self.assertEqual(19, len(want))
+        self.holds_exactly(want)
+
+    def test_the_drop_list(self):
+        self.assertEqual([(43438, 1, 4), (43214, 1, 4), (42188, 1, 4), (42333, 2, 7)],
+                         [(b["entry"], b["drops"], len(b["items"])) for b in self.batch["bosses"]])
+
+    def test_the_trinket_has_its_spell(self):
+        spells = {i: (r["spellid_1"], r["spelltrigger_1"]) for i, r in self.templates.items() if r["spellid_1"]}
+        self.assertEqual({55819: (64738, 1)}, spells)
+
+    def test_the_weapons(self):
+        self.assertEqual({55796: 13, 55801: 13, 55811: 17, 55813: 13, 55815: 17},
+                         {i: r["InventoryType"] for i, r in self.templates.items() if r["class"] == 2})
+
+
+
+class VortexPinnacle(CommittedBatch, unittest.TestCase):
+    """Normal mode: item level 316 at required level 81. The bosses' normal gear is 20 items; its trinket 55845 Heart of
+    Thunder carries no main stat, which these rules refuse, so it is left out, and so are the heroic copies
+    (56356-56376, item level 346). Thundercall drops rarely from Asaad's normal table, but its heroic copy 56376 is a
+    full member of his heroic list, so it is batch loot here."""
+    STEM = "vortex_pinnacle"
+    LEVEL, REQUIRED, CASTER_SPELL_POWER = 316, 81, 973
+
+    def test_the_sql_holds_exactly_the_batch(self):
+        want = [55830, 55831, 55832, 55833, 55834, 55835, 55838, 55839, 55840, 55841, 55842, 55844, 55846, 55847,
+                55848, 55849, 55850, 55851, 55853]
+        self.assertEqual(19, len(want))
+        self.holds_exactly(want)
+
+    def test_the_drop_list(self):
+        self.assertEqual([(43878, 1, 5), (43873, 1, 5), (43875, 2, 9)],
+                         [(b["entry"], b["drops"], len(b["items"])) for b in self.batch["bosses"]])
+
+    def test_no_trinket_and_no_spell(self):
+        self.assertEqual({}, {i: r["spellid_1"] for i, r in self.templates.items() if r["spellid_1"]})
+        self.assertFalse([r["name"] for r in self.templates.values() if r["InventoryType"] == 12])
+
+    def test_the_weapons(self):
+        self.assertEqual({55834: 21, 55841: 13, 55846: 26, 55853: 26},
+                         {i: r["InventoryType"] for i, r in self.templates.items() if r["class"] == 2})
+        self.assertEqual(973, items.stats_of(self.templates[55834])[45], "the dagger's spell power")
+
+
+class StormstoutBrewery(CommittedBatch, unittest.TestCase):
+    """Normal mode, Mists of Pandaria: item level 410 at its own required level 85. The 463 heroic copies and the
+    heroic-only Inelava 87545 are left out, and so are two quest items that are no gear (71636 Monstrous Egg,
+    103651 Slosh of Brew). Yan-Zhu's two drops come from one list (the source's reference 80894)."""
+    STEM = "stormstout_brewery"
+    LEVEL, REQUIRED, CASTER_SPELL_POWER = 410, 85, 1253
+
+    def test_the_sql_holds_exactly_the_batch(self):
+        want = list(range(80892, 80904))
+        self.assertEqual(12, len(want))
+        self.holds_exactly(want)
+
+    def test_the_drop_list(self):
+        self.assertEqual([(56637, 1, 3), (56717, 1, 3), (59479, 2, 6)],
+                         [(b["entry"], b["drops"], len(b["items"])) for b in self.batch["bosses"]])
+
+    def test_no_trinket_and_no_spell(self):
+        self.assertEqual({}, {i: r["spellid_1"] for i, r in self.templates.items() if r["spellid_1"]})
+        self.assertFalse([r["name"] for r in self.templates.values() if r["InventoryType"] == 12])
+
+    def test_the_weapons(self):
+        self.assertEqual({80892: 13, 80894: 13, 80895: 26}, {i: r["InventoryType"] for i, r in self.templates.items()
+                                                             if r["class"] == 2})
+
+
 if __name__ == "__main__":
     unittest.main()

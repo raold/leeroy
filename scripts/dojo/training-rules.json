@@ -138,6 +138,44 @@
           "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (the dojo's Dojodriver, which dungeon-clear creates as a human warrior: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds of about 0.9998 (2 in 10,000 against), and the sets runner checks the pool before it starts"}
         }
       }
+    },
+    "dungeon-gate-pulltrace": {
+      "about": "B's gate's realm (dc-post-wipe-design, PM rulings 2026-12-24, Q-A): dungeon-gate's realm with dungeon-clear's pull trace on, so the gate's reader sees each pull's decisions beside the rez and self-res lines. Logging only: the playerbots engine trace stays off (realm/trace.py reads Logger.playerbots alone), the sets accept it as dungeon-gate, and the chain provisions dungeon-gate again after B's runs.",
+      "files": {
+        "worldserver.conf": {
+          "Appender.DungeonClear": {"value": "2,6,1,DungeonClear.log", "why": "the appender keeps trace (level 6): Appender::write drops every message above its own level, so the pull logger alone would reach nothing; Logger.playerbots.dungeonclear stays at info (4), so dungeon-clear's own lines are the training rule's"},
+          "Logger.playerbots.dungeonclear.pull": {"value": "6,DungeonClear", "why": "dungeon-clear's pull trace (DC_PULL_TRACE, LOG_TRACE on playerbots.dungeonclear.pull): pull advancing, idle, pull-back, scripted pulls, assist camps, sealed encounters and the rezzer's cast spot, to DungeonClear.log only"},
+          "MaxPlayerLevel": {"value": "90", "why": "live's cap since release 1221 (PM ruling 2026-12-22, brc-dojo-gate 2c); the party levels stay 82, 80 and 81, and G10's xp line needs a cap above 81"},
+          "Appender.Errors": {"value": "2,3,0,Errors.log,w", "why": "G1 reads the boot's error and warning lines, which the sets runner takes from Errors.log (Server.log carries no level): the appender keeps warnings (level 3), not errors only (PM ruling 2026-12-22, stricter than live)"},
+          "Logger.root": {"value": "3,Console Server Errors", "why": "maps, entities, spells and scripts have no rule of their own and fall to root: their warnings and errors reach Errors.log (live routes root's errors there too)"},
+          "Logger.server": {"value": "4,Console Server Errors", "why": "server.loading's warnings and errors about the dungeon's rows reach Errors.log (the appender keeps level 3 and below)"},
+          "Logger.mmaps": {"value": "4,Server Errors", "why": "the dungeon's navigation mesh tiles: their warnings and errors reach Errors.log"},
+          "Logger.module": {"value": "4,Console Server Errors", "why": "mod-leeroy's dungeon scripts: their warnings and errors reach Errors.log"},
+          "Logger.spells.scripts": {"value": "3,Console Errors", "why": "the dungeon's spell scripts: their warnings join their errors in Errors.log; sql.sql stays as live has it (errors only), so SQL warnings are invisible on both sides"}
+        },
+        "modules/playerbots.conf": {
+          "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (the dojo's Dojodriver, which dungeon-clear creates as a human warrior: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds of about 0.9998 (2 in 10,000 against), and the sets runner checks the pool before it starts"}
+        }
+      }
+    },
+    "tott-r8-trace": {
+      "about": "The R8 capture's realm (`realm tott-diag ghursha`, PM ruling 2026-12-23): dungeon-gate's realm with the playerbots engine trace on, for one diagnostic run that records what each bot's engine tries while Ghur'sha holds a member under Enslave. Never a gate run: the stimuli's shared runner, the sets and the foundation's stimuli refuse this overlay and either key (realm/trace.py), and the chain provisions dungeon-gate again after the capture.",
+      "files": {
+        "worldserver.conf": {
+          "Logger.playerbots": {"value": "5,Playerbots", "why": "the engine's per-action trace (Engine::LogAction writes at debug, level 5) and the capture's sampler lines, in order, to Playerbots.log only, so the worldserver's own output stays the gate's; the training rule's 4 keeps every gate run free of it"},
+          "MaxPlayerLevel": {"value": "90", "why": "live's cap since release 1221 (PM ruling 2026-12-22, brc-dojo-gate 2c); the party levels stay 82, 80 and 81, and G10's xp line needs a cap above 81"},
+          "Appender.Errors": {"value": "2,3,0,Errors.log,w", "why": "G1 reads the boot's error and warning lines, which the sets runner takes from Errors.log (Server.log carries no level): the appender keeps warnings (level 3), not errors only (PM ruling 2026-12-22, stricter than live)"},
+          "Logger.root": {"value": "3,Console Server Errors", "why": "maps, entities, spells and scripts have no rule of their own and fall to root: their warnings and errors reach Errors.log (live routes root's errors there too)"},
+          "Logger.server": {"value": "4,Console Server Errors", "why": "server.loading's warnings and errors about the dungeon's rows reach Errors.log (the appender keeps level 3 and below)"},
+          "Logger.mmaps": {"value": "4,Server Errors", "why": "the dungeon's navigation mesh tiles: their warnings and errors reach Errors.log"},
+          "Logger.module": {"value": "4,Console Server Errors", "why": "mod-leeroy's dungeon scripts: their warnings and errors reach Errors.log"},
+          "Logger.spells.scripts": {"value": "3,Console Errors", "why": "the dungeon's spell scripts: their warnings join their errors in Errors.log; sql.sql stays as live has it (errors only), so SQL warnings are invisible on both sides"}
+        },
+        "modules/playerbots.conf": {
+          "Playerbots.LogInGroupOnly": {"value": "0", "why": "every bot's engine logs, grouped with a client or not: the capture's master is the client-less human fixture, which playerbots already counts as a client, so this only rules out a silent trace"},
+          "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (the dojo's Dojodriver, which dungeon-clear creates as a human warrior: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds of about 0.9998 (2 in 10,000 against), and the sets runner checks the pool before it starts"}
+        }
+      }
     }
   }
 }

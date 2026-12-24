@@ -292,12 +292,13 @@ def _fixture_accounts(layout, log):
     # registers this one fixed account after startup, before ordinary pinning.
 
 
-def prepare_fixture(layout, log=print):
-    """Restore a proven synthetic checkpoint or prepare it through the native factory."""
+def prepare_fixture(layout, log=print, *, trace_ok=False):
+    """Restore a proven synthetic checkpoint or prepare it through the native factory. Its boot opts in to the engine
+    trace only for the R8 capture's own run (stim.run with its dungeon's trace)."""
     checkpoint = FixtureCheckpoint(layout)
     prepared = checkpoint.restore()
     if prepared is None:
-        world.start(layout, log=log)
+        world.start(layout, log=log, trace_ok=trace_ok)
         with world.ra(layout) as client:
             if "dojo offline: started" not in client.command("dojo offline prepare"):
                 raise world.WorldError("synthetic guild preparation refused")
@@ -354,7 +355,7 @@ def run(layout, *, target, toc_worm_support=False, profile=False, log=print):
         # The native driver creates its character, but account creation queues
         # an async write and its immediate lookup can fail. Provision the fixed
         # account while stopped, after restoring any older fixture checkpoint.
-        provision.ensure_accounts(layout, "DOJODRIVER", log=log)
+        provision.ensure_accounts(layout, provision.DRIVER_ACCOUNT, log=log)
         _set(layout, "modules/mod_leeroy.conf", {"Leeroy.Enable": "1", "Leeroy.GuildId": str(prepared["guild"]),
                                                 "Leeroy.HumanGuid": str(prepared["owner"]),
                                                 "Leeroy.Mechanics.Enable": "0" if target == "toc-slime-pools-control" else "1",

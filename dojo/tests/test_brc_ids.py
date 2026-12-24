@@ -28,13 +28,22 @@ SOURCES = {
     "EvolvedZealot": ("BlackrockCaverns.h", "NPC_EVOLVED_TWILIGHT_ZEALOT"),
     "Warden": ("BlackrockCaverns.h", "NPC_TWILIGHT_ELEMENT_WARDEN"),
     "Chain": ("0092", "NPC_CHAINS_OF_WOE"),
+    "ChainsChannel": ("Romogg.cpp", "SPELL_CHAINS_OF_WOE_CHANNELED"),
     "Skullcracker": ("Romogg.cpp", "SPELL_THE_SKULLCRACKER"),
+    "CallForHelp": ("Romogg.cpp", "SPELL_CALL_FOR_HELP"),
     "Evolution": ("Corla.cpp", "SPELL_EVOLUTION_STACKS"),
     "TwilightEvolution": ("Corla.cpp", "SPELL_TWILIGHT_EVOLUTION"),
     "DarkCommand": ("Corla.cpp", "SPELL_DARK_COMMAND"),
     "SuperheatedArmour": ("Karsh.cpp", "SPELL_SUPERHEATED_QUICKSILVER_ARMOR"),
     "Transformation": ("Obsidius.cpp", "SPELL_TRANSFORMATION"),
     "BeamLeaveStacks": ("0092", "BEAM_LEAVE_STACKS"),
+    "MagmaBlast": ("Beauty.cpp", "SPELL_MAGMA_BLAST"),
+    "TerrifyingRoar": ("Beauty.cpp", "SPELL_TERRIFYING_ROAR"),
+    "BerserkerCharge": ("Beauty.cpp", "SPELL_BERSERKER_CHARGE"),
+    "PupBreath": ("Beauty.cpp", "SPELL_LITTLE_BIG_FLAME_BREATH"),
+    "CrepuscularVeil": ("Obsidius.cpp", "SPELL_CREPUSCULAR_VEIL"),
+    "HeatWave": ("Karsh.cpp", "SPELL_HEAT_WAVE"),
+    "Shadow": ("BlackrockCaverns.h", "NPC_SHADOW_OF_OBSIDIUS"),
 }
 BOSS_DATA = ("DATA_ROMOGG_BONECRUSHER", "DATA_CORLA_HERALD_OF_TWILIGHT", "DATA_KARSH_STEELBENDER", "DATA_BEAUTY",
              "DATA_ASCENDANT_LORD_OBSIDIUS")
@@ -64,6 +73,19 @@ def source_text(where: str) -> str:
     return (SCRIPTS / where).read_text(encoding="utf-8")
 
 
+def latest_value(name: str) -> int:
+    """A playerbots constant as the series leaves it: the newest strategy patch whose added lines set it to a number."""
+    for patch in sorted(STRATEGY.glob("0*.patch"), reverse=True):
+        added = "\n".join(line[1:] for line in patch.read_text(encoding="utf-8").splitlines()
+                          if line.startswith("+") and not line.startswith("+++"))
+        found = re.findall(rf"\b{name}\s*=\s*(\d+)\b", added)
+        if found:
+            if len(set(found)) != 1:
+                raise AssertionError(f"{name}: {len(set(found))} values in {patch.name}")
+            return int(found[0])
+    raise AssertionError(f"{name}: no patch sets it")
+
+
 def source_value(text: str, name: str) -> int:
     found = re.findall(rf"\b{name}\s*=\s*(\d+)\b", text)
     if len(set(found)) != 1:
@@ -85,6 +107,11 @@ class BrcIdsTest(unittest.TestCase):
     def test_the_xp_level_is_the_judge_s(self):
         found = re.findall(r"inline constexpr uint32_t XpStimLevel = (\d+);", LIB.read_text(encoding="utf-8"))
         self.assertEqual([int(v) for v in found], [brc.XP_LEVEL])
+
+    def test_the_bots_danger_zone_is_the_strategy_s(self):
+        # 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs).
+        found = re.findall(r"inline constexpr float BotDangerYards = (\d+)\.0f;", LIB.read_text(encoding="utf-8"))
+        self.assertEqual([int(v) for v in found], [latest_value("SKULLCRACKER_SAFE")])
 
     def test_the_boss_order_is_the_judge_s_and_the_instance_s_encounter_numbers(self):
         self.assertEqual(lib_bosses(), brc.BOSSES)

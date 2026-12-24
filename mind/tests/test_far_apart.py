@@ -56,11 +56,16 @@ def test_a_later_expansion_named_is_a_soft_tell():
     assert [t.reason for t in find_tells("Three Hammers business, not mine")] == ["era"]
     assert find_tells("grab a mop, the floor is covered") == []
     assert find_tells("we cleared Throne of the Tides last night") == []  # installed (map 643)
-    assert [t.reason for t in find_tells("the Stonecore next week")] == ["era"]
+    assert find_tells("we cleared the Stonecore last night") == []  # installed (map 725)
+    assert [t.reason for t in find_tells("the Court of Stars next week")] == ["era"]
     assert find_tells("Lorewalker Stonestep took forever last night") == []  # installed (map 960)
     assert [t.reason for t in find_tells("Lorewalker Cho again")] == ["era"]
     assert [t.reason for t in find_tells("Stormstout Brewery next week")] == ["era"]
     assert "era" not in OWED_HARD_TELLS and "era" not in DROP_ON_RETRY
+
+
+def test_the_vortex_pinnacle_is_no_later_expansion():
+    assert find_tells("we cleared the Vortex Pinnacle last night") == []  # installed (map 657)
 
 
 # -- her note and intentions ------------------------------------------------------------------------

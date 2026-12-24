@@ -8,16 +8,25 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import mysql
+from . import fggame, mysql, trace
 from .layout import Layout, LayoutError, norm
 from .provision import link_exe_configs, ra_credentials
-from .ra import RaClient, RaError
+from .ra import RaClient, RaError, RaTimeout
 
 PREFLIGHT = "scripts/dojo/preflight.ps1"
 
 
+# R12 and the PM's Q4 ruling (2026-12-23): every boot holds on the foreground-game check, up to this cap, before it
+# starts anything; past it, or with no answer, the boot is refused.
+FG_GAME_CAP_S = 4 * 3600
+
+
 class WorldError(Exception):
     pass
+
+
+class FgGameBusy(WorldError):
+    """The foreground-game check refused a boot: busy at its cap or no answer; the message names fg_game."""
 
 
 def child_env() -> dict[str, str]:
@@ -133,8 +142,46 @@ def pid(layout: Layout) -> int:
         return 0
 
 
+class RaHeld:
+    """The RA sessions this process holds, and the RA-port probes it made to a listening port while one was held and no
+    live PID answered. The core serves RA one session at a time (its acceptor arms the next accept only once a session
+    ends), so each such probe waits in the backlog and costs about a second there, ahead of the next session: enough of
+    them time that session out. Probes from other processes are not counted."""
+    sessions = 0
+    probes = 0
+
+
+class _HeldRa(RaClient):
+    def __init__(self, *args, **kwargs):
+        self._held = False
+        super().__init__(*args, **kwargs)
+        RaHeld.probes = 0  # greeted: the backlog ahead of this session is drained
+        RaHeld.sessions += 1
+        self._held = True
+
+    def close(self) -> None:
+        if self._held:
+            self._held = False
+            RaHeld.sessions -= 1
+        super().close()
+
+
 def running(layout: Layout) -> bool:
-    return mysql.port_listening(layout.ports["ra"]) or mysql.pid_alive(pid(layout))
+    """A live PID answers without RA: a port probe while an RA session is held waits in the one-session backlog."""
+    if mysql.pid_alive(pid(layout)):
+        return True
+    listening = mysql.port_listening(layout.ports["ra"])
+    if listening and RaHeld.sessions:  # a port nothing listens on queues nothing
+        RaHeld.probes += 1
+    return listening
+
+
+def ra_error_text(error: BaseException) -> str:
+    """An error's words, named an RA backlog when it is a timeout after this process's probes queued behind its own
+    held RA session (RaHeld)."""
+    if isinstance(error, (TimeoutError, RaTimeout)) and RaHeld.probes:
+        return f"RA backlog: {error} ({RaHeld.probes} RA-port probes queued behind a held RA session)"
+    return str(error)
 
 
 def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
@@ -147,8 +194,23 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
     clean_tmp(layout)
 
 
-def start(layout: Layout, timeout: float = 900, log=print) -> int:
+def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = False, fg_watch=None,
+          ready=None) -> int:
+    """Boot the realm's worldserver and wait for RA. A realm whose configs carry the playerbots engine trace (or name
+    its overlay) never boots unless the caller opts in with trace_ok: only the R8 capture's runner does. After
+    preflight and that refusal, the boot holds on the foreground-game check (fg_watch, a reader the tests stub; by
+    default fggame.watch on its configured script); a busy or unknown hold refuses it before anything runs. `ready`,
+    the caller's last check, runs after the hold and right before the boot; its error refuses the boot (the guarded
+    stimuli read the live realm there again, r1 M-4)."""
     preflight(layout)
+    if not trace_ok and (why := trace.refusal(layout)):
+        raise LayoutError(why)
+    log(f"fg_game: holding the world start until the check reads free (up to {FG_GAME_CAP_S} s)")
+    hold = fg_watch or (lambda cap_s: fggame.watch(cap_s, fggame.script_path()))
+    if why := hold(FG_GAME_CAP_S):
+        raise FgGameBusy(why)
+    if ready is not None:
+        ready()
     _require_mysql(layout)
     _ports_free(layout)
     link_exe_configs(layout, log=log)
@@ -174,7 +236,7 @@ def start(layout: Layout, timeout: float = 900, log=print) -> int:
 
 def ra(layout: Layout) -> RaClient:
     user, password = ra_credentials(layout)
-    return RaClient(layout.ports["ra"], user, password)
+    return _HeldRa(layout.ports["ra"], user, password)
 
 
 def stop(layout: Layout, timeout: float = 180, log=print) -> None:

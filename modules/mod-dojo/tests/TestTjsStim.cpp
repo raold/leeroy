@@ -1,0 +1,495 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+// The Temple of the Jade Serpent stimuli's pure parts (DojoTjsStim.h): what `dojo tjs start` accepts, each stimulus's
+// clocks and the failure codes that make it no data.
+
+#include "DojoTjsStim.h"
+#include "TestHarness.h"
+
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+
+using namespace Dojo::TjsStim;
+using Dojo::Tjs::Boss;
+using Dojo::Tjs::LorewalkerCase;
+
+namespace
+{
+std::string TjsRefusal(std::string const& args) { return ParseStart(args).refusal; }
+
+constexpr float Degree = 3.14159265f / 180.0f;
+
+Point At(float angle, float yards) { return Point{ yards * std::cos(angle), yards * std::sin(angle), 0.0f }; }
+
+// A point, and a scene of Mari's room, turned about her (at the origin) by `angle`: every trigger, side spot and pulse
+// facing with it.
+Point Turn(Point p, float angle)
+{
+    return Point{ p.x * std::cos(angle) - p.y * std::sin(angle), p.x * std::sin(angle) + p.y * std::cos(angle), p.z };
+}
+
+Volleys Turned(Volleys v, float angle)
+{
+    for (Point& p : v.triggers)
+        p = Turn(p, angle);
+    for (Point& p : v.sideSpots)
+        p = Turn(p, angle);
+    for (float& facing : v.facings)
+        facing += angle;
+    return v;
+}
+
+bool Near(float a, float b) { return std::fabs(a - b) < 0.01f; }
+
+// Every candidate lands where it stands.
+std::optional<Point> Flat(Point flat) { return flat; }
+
+// The most clearance any landing of `land` has, over every candidate, by the Lib's own clearance.
+float BestClear(Volleys const& v, float facing, Land const& land)
+{
+    std::vector<Zone> const zones = HydroZones(v);
+    float best = -std::numeric_limits<float>::infinity();
+    for (StandSpot const& c : StandCandidates(v.reach))
+    {
+        float const angle = facing + float(c.offsetDegrees) * Degree;
+        Point const flat{ v.mari.x + c.distance * std::cos(angle), v.mari.y + c.distance * std::sin(angle), v.mari.z };
+        if (std::optional<Point> const landed = land(flat))
+            best = std::max(best, Clearance(*landed, zones));
+    }
+    return best;
+}
+}  // namespace
+
+DOJO_TEST(TjsStimParsesEachStimulus)
+{
+    Parsed const wipe = ParseStart("wipe tjs-wipe-1");
+    CHECK(wipe.refusal.empty());
+    CHECK(wipe.start && wipe.start->kind == Kind::Wipe && wipe.start->token == "tjs-wipe-1");
+    Parsed const kill = ParseStart("quickkill t sha");
+    CHECK(kill.start && kill.start->kind == Kind::QuickKill && kill.start->boss == Boss::Sha);
+    Parsed const lore = ParseStart("lorewalker-wipe t scroll-decay");
+    CHECK(lore.start && lore.start->kind == Kind::LorewalkerWipe &&
+          lore.start->lorewalkerCase == LorewalkerCase::ScrollDecay);
+    Parsed const part = ParseStart("s7 t b");
+    CHECK(part.start && part.start->kind == Kind::S7 && part.start->part == S7Part::B);
+    Parsed const restart = ParseStart("restart t 4294967295");
+    CHECK(restart.start && restart.start->kind == Kind::Restart && restart.start->instance == 4294967295u);
+    for (Kind kind : { Kind::RestartPrep, Kind::Figments, Kind::Entrance })
+    {
+        Parsed const back = ParseStart(std::string(KindName(kind)) + " t");
+        CHECK_MSG(back.start && back.start->kind == kind, KindName(kind));
+    }
+    CHECK_EQ(std::string(KindName(Kind::LorewalkerWipe)), std::string("lorewalker-wipe"));
+    CHECK_EQ(std::string(KindName(Kind::RestartPrep)), std::string("restart-prep"));
+}
+
+DOJO_TEST(TjsStimRefusesWhatItDoesNotKnow)
+{
+    CHECK_EQ(TjsRefusal(""), std::string("unknown_stimulus"));
+    CHECK_EQ(TjsRefusal("elevator t"), std::string("unknown_stimulus"));  // Throne of the Tides'
+    CHECK_EQ(TjsRefusal("lorewalker_wipe t suns2"), std::string("unknown_stimulus"));
+    CHECK_EQ(TjsRefusal("wipe"), std::string("invalid_token"));
+    CHECK_EQ(TjsRefusal("wipe T"), std::string("invalid_token"));
+    CHECK_EQ(TjsRefusal("wipe tjs_wipe"), std::string("invalid_token"));
+    CHECK_EQ(TjsRefusal("wipe t 1"), std::string("invalid_arguments"));
+    CHECK_EQ(TjsRefusal("entrance t x"), std::string("invalid_arguments"));
+    CHECK_EQ(TjsRefusal("quickkill t"), std::string("invalid_arguments"));
+    CHECK_EQ(TjsRefusal("quickkill t ozumat"), std::string("unknown_boss"));
+    CHECK_EQ(TjsRefusal("lorewalker-wipe t"), std::string("invalid_arguments"));
+    CHECK_EQ(TjsRefusal("lorewalker-wipe t peril_dead"), std::string("unknown_case"));
+    CHECK_EQ(TjsRefusal("s7 t c"), std::string("unknown_part"));
+    CHECK_EQ(TjsRefusal("s7 t a b"), std::string("invalid_arguments"));
+    CHECK_EQ(TjsRefusal("restart t"), std::string("invalid_arguments"));
+    CHECK_EQ(TjsRefusal("restart t 0"), std::string("invalid_instance"));
+    CHECK_EQ(TjsRefusal("restart t 4294967296"), std::string("invalid_instance"));
+}
+
+DOJO_TEST(TjsStimS1ReadsLiuSReturnLongNeverShort)
+{
+    CHECK_EQ(LiuBackMs(10000, std::optional<uint64_t>(31000), 40000), 21000u);
+    // Never back: the whole wait, past G8's 60 s.
+    CHECK_EQ(LiuBackMs(10000, std::nullopt, 10000 + LiuBackWaitMs), static_cast<uint32_t>(LiuBackWaitMs));
+    static_assert(LiuBackWaitMs > 60000, "a return later than G8's 60 s reads past the bar, never under it");
+    CHECK(!LiuBackWaitOver(10000, 10000 + LiuBackWaitMs - 1));
+    CHECK(LiuBackWaitOver(10000, 10000 + LiuBackWaitMs));
+    CHECK_EQ(std::string(WipeFailure(false, false)), std::string("phase3_not_reached"));
+    CHECK_EQ(std::string(WipeFailure(true, false)), std::string("no_wipe"));
+    CHECK(WipeFailure(true, true).empty());
+}
+
+DOJO_TEST(TjsStimS3NamesEachBossSMomentNeverSeen)
+{
+    CHECK_EQ(std::string(MomentFailure(Boss::Mari)), std::string("burst_not_seen"));
+    CHECK_EQ(std::string(MomentFailure(Boss::Lorewalker)), std::string("zao_not_corrupted"));
+    CHECK_EQ(std::string(MomentFailure(Boss::Liu)), std::string("yulon_not_summoned"));
+    CHECK_EQ(std::string(MomentFailure(Boss::Sha)), std::string("bounds_not_seen"));
+    static_assert(QuickKillLimitMs == 5000, "G9's registered 5 s");
+}
+
+DOJO_TEST(TjsStimS4WaitsPastTheScrollSDecay)
+{
+    CHECK(!DecayWaitOver(1000, 1000 + 310000));
+    CHECK(DecayWaitOver(1000, 1000 + 310001));
+    // Read in whole seconds, rounded up: 310.001 s reads 311, so "more than 310" holds exactly when it is true.
+    CHECK_EQ(DeadSeconds(310000), 310u);
+    CHECK_EQ(DeadSeconds(310001), 311u);
+    CHECK_EQ(ResetReadMs(5000, std::optional<uint64_t>(8000), 9000), 3000u);
+    CHECK_EQ(ResetReadMs(5000, std::nullopt, 5000 + ResetWaitMs), static_cast<uint32_t>(ResetWaitMs));
+    // A clock that went back reads long, past every bar, never 0 (#706 review r1 M8).
+    CHECK_EQ(ResetReadMs(5000, std::optional<uint64_t>(4000), 9000), std::numeric_limits<uint32_t>::max());
+    CHECK_EQ(ResetReadMs(5000, std::nullopt, 4000), std::numeric_limits<uint32_t>::max());
+    CHECK_EQ(LiuBackMs(10000, std::optional<uint64_t>(9000), 40000), std::numeric_limits<uint32_t>::max());
+    static_assert(ResetWaitMs > 10000, "a reset later than G8's 10 s reads past the bar, never under it");
+    static_assert(StrifeStacks == 6 && SunsKilled == 2 && SunTriggers == 5, "S4's registered cases");
+    static_assert(StoryAgainMs == 2000, "the story again within 2 s of the Scroll's next death");
+    CHECK_EQ(std::string(LorewalkerFailure(false, false, false)), std::string("story_not_started"));
+    CHECK_EQ(std::string(LorewalkerFailure(true, false, false)), std::string("state_not_reached"));
+    CHECK_EQ(std::string(LorewalkerFailure(true, true, true)), std::string("scroll_object_left"));
+    CHECK(LorewalkerFailure(true, true, false).empty());
+}
+
+DOJO_TEST(TjsStimS7ReadsTheTriggersLong)
+{
+    CHECK(!StacksStalled(1000, 1000 + StacksStalledMs - 1));
+    CHECK(StacksStalled(1000, 1000 + StacksStalledMs));
+    static_assert(StacksStalledMs == 10000, "no rise in 10 s");
+    CHECK_EQ(UltimateMs(20000, std::optional<uint64_t>(21500), 22000), 1500u);
+    CHECK_EQ(UltimateMs(20000, std::nullopt, 20000 + UltimateWaitMs), static_cast<uint32_t>(UltimateWaitMs));
+    static_assert(UltimateShortMs == std::numeric_limits<uint32_t>::max(), "a cast short of 10 stacks fails");
+    static_assert(UltimateWaitMs > 3000, "a cast later than G7's 3 s reads past the bar, never under it");
+    static_assert(ReleaseWatchMs == 45000, "design D5: read until 45 s after the Bounds");
+    static_assert(IntensityCap == 10, "Ultimate Power at the 10th stack");
+    CHECK_EQ(std::string(S7Failure(S7Part::A, false, false)), std::string("trial_not_started"));
+    CHECK_EQ(std::string(S7Failure(S7Part::A, true, true)), std::string("stacks_stalled"));
+    CHECK_EQ(std::string(S7Failure(S7Part::B, false, false)), std::string("bounds_not_seen"));
+    CHECK_EQ(std::string(S7Failure(S7Part::B, true, true)), std::string("no_figment"));
+    CHECK(S7Failure(S7Part::B, true, false).empty());
+}
+
+DOJO_TEST(TjsStimS2CountsTheCourtyard)
+{
+    static_assert(CourtyardPrepKills == 9 && CourtyardKills == 17, "9 of the courtyard's 17 before the restart");
+    CHECK_EQ(std::string(PrepFailure(8)), std::string("count_not_saved"));
+    CHECK(PrepFailure(9).empty());
+    CHECK_EQ(LiuMs(5000, std::optional<uint64_t>(9000), 9500), 4000u);
+    CHECK_EQ(LiuMs(5000, std::nullopt, 5000 + LiuWaitMs), static_cast<uint32_t>(LiuWaitMs));
+    // A restart short of its 17th kill: a count other than nine is the reading failing, written; nine found is the
+    // courtyard's own loss (#706 review r2 N1).
+    CHECK(CountLost(0));
+    CHECK(CountLost(8));
+    CHECK(CountLost(10));
+    CHECK(!CountLost(9));
+    static_assert(LiuWaitMs > 10000, "a summon later than C2's 10 s reads past the bar, never under it");
+}
+
+DOJO_TEST(TjsStimS5KillsBeforeTheSecondBoundsAndCountsTouchHolders)
+{
+    static_assert(KillAfterFirstBoundsMs == 55000, "about 5 s before the second Bounds, 60 s after the first");
+    CHECK_EQ(std::string(FigmentsFailure(false, true, false)), std::string("second_bounds_not_seen"));
+    CHECK_EQ(std::string(FigmentsFailure(true, false, false)), std::string("kill_late"));
+    CHECK_EQ(std::string(FigmentsFailure(true, true, true)), std::string("party_lost"));
+    CHECK(FigmentsFailure(true, true, false).empty());
+    TouchCount touch;
+    CHECK_EQ(touch.Applications(), 0u);
+    touch.Application(1);
+    touch.Sample(1);
+    touch.Application(2);
+    touch.Sample(0);
+    CHECK_EQ(touch.Applications(), 2u);
+    CHECK_EQ(touch.HoldersMax(), 2u);
+}
+
+DOJO_TEST(TjsStimS6UsesTheRegisteredPoints)
+{
+    static_assert(EntranceTrigger == 7854 && ExitTrigger == 7687, "retail's entrance on niche 7, its exit inside");
+    CHECK(Yards(EntranceArrival, Point{ 953.37f, -2487.5f, 180.43f }) < 0.001f);
+    CHECK(Yards(NicheLand, Point{ 5803.97f, 591.09f, 660.88f }) < 0.001f);
+    static_assert(BotsWatchMs == ElevatorWatchMs && BotsWatchMs > 30000, "an arrival past G11's 30 s reads long");
+    CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 1.5f, 1.5f, 1.0f }));
+    CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.0f, 1.0f, 1.0f }));  // 1 yd is within 1 yd
+    CHECK(!StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.5f, 1.0f, 1.0f }));
+    CHECK_EQ(std::string(EntranceFailure(false, 4, true)), std::string("trigger_missing"));
+    CHECK_EQ(std::string(EntranceFailure(true, 0, true)), std::string("no_party"));
+    CHECK_EQ(std::string(EntranceFailure(true, 4, false)), std::string("fixture_not_teleported"));
+    CHECK(EntranceFailure(true, 4, true).empty());
+}
+
+DOJO_TEST(TjsStimMariStandsOnEveryVolleysKeepOut)
+{
+    // stim-fix A: each volley's spots with their spells' radii (106267, 106105, 106104) and the fixture's 4 yd margin.
+    static_assert(StandMargin == 4.0f, "the fixture's 1.5 yd size and 2.5 yd more");
+    static_assert(BottomRadius == 8.0f && SideRadius == 5.0f && PulseRadius == 3.5f, "106267, 106105, 106104");
+    static_assert(BottomReach == 50.0f && PulseTicks == 7 && PulseStep == 2.0f, "WiseMari.cpp's");
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { 0.0f };
+    v.sideSpots = { Point{ 0.0f, -18.0f, 0.0f } };
+    // The triggers as her script finds them (the runtime's own search within BottomReach): each is kept out.
+    v.triggers = { Point{ 20.0f, 5.0f, 0.0f } };
+    std::vector<Zone> const zones = HydroZones(v);
+    CHECK_EQ(zones.size(), std::size_t(1 + 1 + PulseTicks));
+    std::size_t bottom = 0, side = 0, pulse = 0;
+    for (Zone const& z : zones)
+    {
+        if (z.radius == BottomRadius)
+        {
+            ++bottom;
+            CHECK(Near(z.at.x, 20.0f) && Near(z.at.y, 5.0f));
+        }
+        else if (z.radius == SideRadius)
+        {
+            ++side;
+            CHECK(Near(z.at.x, 0.0f) && Near(z.at.y, -18.0f));
+        }
+        else if (z.radius == PulseRadius)
+        {
+            // From her reach out along the facing, a tick every 2 yd: 16.5 to 28.5 yd.
+            CHECK_MSG(Near(z.at.y, 0.0f) && z.at.x >= 16.49f && z.at.x <= 28.51f, std::to_string(z.at.x));
+            CHECK(Near(std::fmod(z.at.x - 16.5f, 2.0f), 0.0f));
+            ++pulse;
+        }
+    }
+    CHECK_EQ(bottom, std::size_t(1));
+    CHECK_EQ(side, std::size_t(1));
+    CHECK_EQ(pulse, std::size_t(PulseTicks));
+    // Clearance: flat yards outside the nearest keep-out (radius and margin); none at all reads infinite.
+    CHECK(Near(Clearance(Point{ 20.0f, 25.0f, 9.0f }, { Zone{ Point{ 20.0f, 5.0f, 0.0f }, BottomRadius } }), 8.0f));
+    CHECK(Near(Clearance(Point{ 20.0f, 7.0f, 0.0f }, { Zone{ Point{ 20.0f, 5.0f, 0.0f }, BottomRadius } }), -10.0f));
+    CHECK(Clearance(Point{}, {}) == std::numeric_limits<float>::infinity());
+}
+
+DOJO_TEST(TjsStimMariStandCandidatesFillHerRoomNearestFirst)
+{
+    // Beside's distance (her reach and 5.5 yd) out to 30 yd every 2 yd, each every 15 degrees from her facing.
+    static_assert(StandStepDegrees == 15 && StandRingYards == 2.0f && StandFarYards == 30.0f, "her room");
+    static_assert(StandPastReach == 5.5f, "Beside's: the fixture's 1.5 yd size and NearYards' 4");
+    std::vector<StandSpot> const all = StandCandidates(16.5f);
+    CHECK_EQ(all.size(), std::size_t(5 * 24));
+    CHECK(all.front().offsetDegrees == 0 && Near(all.front().distance, 22.0f));
+    CHECK(all[1].offsetDegrees == 15 && all[2].offsetDegrees == -15);
+    CHECK(all[23].offsetDegrees == 180 && Near(all[23].distance, 22.0f));
+    CHECK(all[24].offsetDegrees == 0 && Near(all[24].distance, 24.0f));
+    CHECK(all.back().offsetDegrees == 180 && Near(all.back().distance, 30.0f));
+    // A wider reach starts farther out and still ends at the room's 30 yd.
+    std::vector<StandSpot> const wide = StandCandidates(20.5f);
+    CHECK(Near(wide.front().distance, 26.0f) && Near(wide.back().distance, 30.0f));
+    CHECK_EQ(wide.size(), std::size_t(3 * 24));
+}
+
+DOJO_TEST(TjsStimMariStandTakesTheMostClearanceNotTheFirstClear)
+{
+    // One trigger just off her right front: the first candidate in order that clears is +15 at 22 yd by half a yard,
+    // the most clearance is on the far side of the room.
+    Volleys v;
+    v.reach = 16.5f;
+    Point const plus15 = At(15.0f * Degree, 22.0f);
+    v.triggers = { Point{ plus15.x, plus15.y - 12.5f, 0.0f } };
+    std::vector<Zone> const zones = HydroZones(v);
+    CHECK(Clearance(At(0.0f, 22.0f), zones) < 0.0f);
+    CHECK(Near(Clearance(plus15, zones), 0.5f));
+    std::optional<Stand> const stand = MariStand(v, 0.0f, Flat);
+    CHECK(stand.has_value());
+    if (!stand)
+        return;
+    CHECK_EQ(stand->offsetDegrees, 165);
+    CHECK(Near(stand->distance, 30.0f));
+    CHECK(stand->clear > 30.0f);
+    CHECK(Near(stand->clear, BestClear(v, 0.0f, Flat)));
+    CHECK(Near(stand->at.x, At(165.0f * Degree, 30.0f).x) && Near(stand->at.y, At(165.0f * Degree, 30.0f).y));
+}
+
+DOJO_TEST(TjsStimMariStandOnAFrontSemicircleStaysOffEveryVolley)
+{
+    // Like her room: the Bottom triggers on a front semicircle 15-24 yd out, the side spots on a back arc at 18 yd,
+    // and the three pulse lines along her facing and about 130 degrees either side of it.
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { 0.0f, 132.0f * Degree, -130.0f * Degree };
+    v.triggers.push_back(At(0.0f, 15.0f));
+    for (int a = -81; a <= 81; a += 18)
+        v.triggers.push_back(At(float(a) * Degree, 24.0f));
+    for (int a = 120; a <= 240; a += 13)
+        v.sideSpots.push_back(At(float(a) * Degree, 18.0f));
+    std::optional<Stand> const stand = MariStand(v, 0.0f, Flat);
+    CHECK(stand.has_value());
+    if (!stand)
+        return;
+    CHECK(stand->clear >= 0.0f);
+    CHECK(Near(stand->clear, Clearance(stand->at, HydroZones(v))));
+    CHECK(Near(stand->clear, BestClear(v, 0.0f, Flat)));
+    CHECK_MSG(stand->offsetDegrees > 90 || stand->offsetDegrees < -90, std::to_string(stand->offsetDegrees));
+    CHECK(Near(std::hypot(stand->at.x, stand->at.y), stand->distance));
+}
+
+DOJO_TEST(TjsStimMariStandJudgesTheLandingAndKeepsTheEarlierOnATie)
+{
+    Volleys v;
+    v.reach = 16.5f;
+    v.triggers = { Point{ 5.0f, 0.0f, 0.0f } };
+    v.sideSpots = { Point{ -30.0f, 0.0f, 0.0f } };  // straight behind her, at the room's edge
+    // Symmetric about her facing: each +angle has a -angle twin with the same clearance, and the + comes first.
+    std::optional<Stand> const tie = MariStand(v, 0.0f, Flat);
+    CHECK(tie.has_value() && tie->offsetDegrees > 0 && tie->offsetDegrees < 180);
+    // A landing with no ground or no line of sight (here every 30 yd one) is skipped.
+    auto const noFar = [](Point flat) -> std::optional<Point>
+    {
+        if (std::hypot(flat.x, flat.y) > 29.0f)
+            return std::nullopt;
+        return flat;
+    };
+    std::optional<Stand> const inside = MariStand(v, 0.0f, noFar);
+    CHECK(inside.has_value() && inside->distance < 29.0f);
+    CHECK(inside.has_value() && Near(inside->clear, BestClear(v, 0.0f, noFar)));
+    // The landing is what is judged: the core moving every spot onto the trigger leaves no clear stand.
+    auto const ontoTrigger = [](Point) -> std::optional<Point> { return Point{ 5.0f, 0.0f, 0.0f }; };
+    CHECK(!MariStand(v, 0.0f, ontoTrigger).has_value());
+    // A landing moved off its candidate keeps the landing's own place and clearance.
+    auto const shifted = [](Point flat) -> std::optional<Point> { return Point{ flat.x, flat.y + 1.0f, 7.0f }; };
+    std::optional<Stand> const moved = MariStand(v, 0.0f, shifted);
+    CHECK(moved.has_value() && Near(moved->at.z, 7.0f));
+    CHECK(moved.has_value() && Near(moved->clear, Clearance(moved->at, HydroZones(v))));
+}
+
+DOJO_TEST(TjsStimMariStandNeedsATrigger)
+{
+    // No trigger seen proves no spot clear of the Bottom volley: no stand, however open the room.
+    Volleys v;
+    v.reach = 16.5f;
+    v.sideSpots = { Point{ 0.0f, -18.0f, 0.0f } };
+    v.facings = { 0.0f };
+    CHECK(!MariStand(v, 0.0f, Flat).has_value());
+    v.triggers = { Point{ 49.0f, 0.0f, 0.0f } };
+    CHECK(MariStand(v, 0.0f, Flat).has_value());
+}
+
+DOJO_TEST(TjsStimMariStandTurnsWithHerFacing)
+{
+    // #716 review r1 M2: her spawn faces 1.239 rad. The candidates are offsets from her facing and the zones stand
+    // where the world has them, so the room turned with her gives the same stand, turned. Read from facing 0, the
+    // turned room gives another (offset 135), which is what dropping her facing from the candidates would do.
+    constexpr float Facing = 1.239f;
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { 0.0f, 132.0f * Degree, -130.0f * Degree };
+    Point const plus15 = At(15.0f * Degree, 22.0f);
+    v.triggers = { Point{ plus15.x, plus15.y - 12.5f, 0.0f } };
+    v.sideSpots = { At(150.0f * Degree, 18.0f) };
+    std::optional<Stand> const base = MariStand(v, 0.0f, Flat);
+    std::optional<Stand> const turned = MariStand(Turned(v, Facing), Facing, Flat);
+    CHECK(base.has_value() && turned.has_value());
+    if (!base || !turned)
+        return;
+    CHECK_EQ(base->offsetDegrees, 60);
+    CHECK_EQ(turned->offsetDegrees, base->offsetDegrees);
+    CHECK(Near(turned->distance, base->distance));
+    CHECK(Near(turned->clear, base->clear));
+    Point const at = Turn(base->at, Facing);
+    CHECK(Near(turned->at.x, at.x) && Near(turned->at.y, at.y));
+    std::optional<Stand> const unfaced = MariStand(Turned(v, Facing), 0.0f, Flat);
+    CHECK(unfaced.has_value() && unfaced->offsetDegrees == 135);
+}
+
+DOJO_TEST(TjsStimMariStandReadsEachVolleysFacingAsTheWorldsAngle)
+{
+    // #716 review r1 M2: WiseMari turns her to HydroFacing(phase) before each pulse, an angle of the world, not one from
+    // her spawn facing. A pulse line 90 degrees off her facing of 1.239 keeps its place: the stand (straight behind
+    // her) clears it. Read as relative to her facing, the line would move and the stand with it (offset 60).
+    constexpr float Facing = 1.239f;
+    float const pulse = Facing + 90.0f * Degree;
+    Volleys v;
+    v.reach = 16.5f;
+    v.facings = { pulse };
+    v.triggers = { At(pulse + 205.0f * Degree, 15.0f) };
+    std::optional<Stand> const stand = MariStand(v, Facing, Flat);
+    CHECK(stand.has_value());
+    if (!stand)
+        return;
+    CHECK_EQ(stand->offsetDegrees, 180);
+    for (uint32_t tick = 0; tick < PulseTicks; ++tick)
+    {
+        Point const spot = At(pulse, 16.5f + PulseStep * float(tick));
+        CHECK_MSG(std::hypot(stand->at.x - spot.x, stand->at.y - spot.y) >= PulseRadius + StandMargin,
+                  std::to_string(tick));
+    }
+    Volleys relative = v;
+    relative.facings = { pulse + Facing };
+    std::optional<Stand> const moved = MariStand(relative, Facing, Flat);
+    CHECK(moved.has_value() && moved->offsetDegrees == 60);
+}
+
+DOJO_TEST(TjsStimArrivalIsSeenOnALaterTick)
+{
+    // #716 review r1 M5: a near teleport is accepted at once and done when it is acknowledged. The fixture has arrived
+    // once a later tick finds it within ArriveYards (2D) of where it was sent; by ArriveWaitMs, it never came.
+    static_assert(ArriveYards == 1.0f && ArriveWaitMs == 5000, "a yard, five seconds");
+    Point const target{ 10.0f, 20.0f, 5.0f };
+    Point const there{ 10.0f, 21.0f, 9.0f };  // 1 yd off, flat: z is not read
+    Point const off{ 10.0f, 21.01f, 5.0f };
+    CHECK(ArrivalOf(target, target, 1000, 1000) == Arrival::Waiting);  // the tick that sent it is never the arrival
+    CHECK(ArrivalOf(target, there, 1000, 1001) == Arrival::Arrived);
+    CHECK(ArrivalOf(target, off, 1000, 1001) == Arrival::Waiting);
+    CHECK(ArrivalOf(target, off, 1000, 5999) == Arrival::Waiting);
+    CHECK(ArrivalOf(target, there, 1000, 6000) == Arrival::Arrived);
+    CHECK(ArrivalOf(target, off, 1000, 6000) == Arrival::NotReached);
+    CHECK(ArrivalOf(target, there, 1000, 6001) == Arrival::NotReached);  // seen there only after the wait
+}
+
+DOJO_TEST(TjsStimMariLossIsNamedByWhatHappened)
+{
+    // Once her pull was seen, losing it is the fixture's death or her wipe; only before it is it mari_no_pull.
+    CHECK_EQ(std::string(MariLoss(true, false)), std::string("fixture_died"));
+    CHECK_EQ(std::string(MariLoss(true, true)), std::string("mari_wiped"));
+    CHECK_EQ(std::string(MariLoss(false, true)), std::string("mari_no_pull"));
+    CHECK_EQ(std::string(MariLoss(false, false)), std::string("mari_no_pull"));
+}
+
+DOJO_TEST(TjsStimTrialMeleeLandsInsideTheCoresRange)
+{
+    // stim-fix B: Unit::GetMeleeRange, both standing: max(the two combat reaches + 4/3, NOMINAL_MELEE_RANGE 5). The
+    // fixture lands MeleeInside short of it: GetNearPoint adds the foe's reach to what it is given. Both reaches are
+    // read live (#716 review r1 M7): a player's is scale x 1.5, so a scaled fixture moves the edge.
+    static_assert(MeleeInside == 1.0f && MeleeTries == 3, "a yard in, three placements");
+    for (float fixture : { 1.5f, 1.65f, 3.0f })
+        for (float reach : { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 2.17f, 2.5f, 3.0f, 4.0f, 5.0f, 8.0f, 16.5f, 30.0f })
+        {
+            std::string const at = std::to_string(fixture) + " " + std::to_string(reach);
+            float const core = std::max(fixture + reach + 4.0f / 3.0f, 5.0f);
+            CHECK_MSG(Near(MeleeRange(fixture, reach), core), at);
+            CHECK_MSG(MeleeNear(fixture, reach) > 0.0f, at);
+            CHECK_MSG(Near(reach + MeleeNear(fixture, reach), core - MeleeInside), at);
+            CHECK_MSG(reach + MeleeNear(fixture, reach) < MeleeRange(fixture, reach), at);
+            // Beside's landing (the foe's reach, the fixture's own and NearYards' 4) is never inside it.
+            CHECK_MSG(reach + fixture + 4.0f >= MeleeRange(fixture, reach), at);
+        }
+    // Above the 5 yd floor the fixture's own reach moves the landing: a fixed 1.5 would stand a scaled one short.
+    // On the floor it changes nothing.
+    CHECK(Near(MeleeNear(3.0f, 4.0f) - MeleeNear(1.5f, 4.0f), 1.5f));
+    CHECK(Near(MeleeNear(3.0f, 0.0f), MeleeNear(1.5f, 0.0f)));
+    // A placement left out of range, or never reached (#716 review r1 M5), is made again from the next angle round the
+    // foe, up to three in all; the last one names which.
+    CHECK(Near(MeleeAngle(1.0f, 0), 1.0f));
+    CHECK(!Near(MeleeAngle(1.0f, 1), MeleeAngle(1.0f, 0)) && !Near(MeleeAngle(1.0f, 2), MeleeAngle(1.0f, 1)));
+    CHECK(!Near(MeleeAngle(1.0f, 2), MeleeAngle(1.0f, 0)));
+    for (uint32_t placements : { 0u, 1u, 2u })
+        CHECK(MeleeFailure(placements, true).empty() && MeleeFailure(placements, false).empty());
+    CHECK_EQ(std::string(MeleeFailure(3, true)), std::string("strife_out_of_reach"));
+    CHECK_EQ(std::string(MeleeFailure(4, true)), std::string("strife_out_of_reach"));
+    CHECK_EQ(std::string(MeleeFailure(3, false)), std::string("melee_not_reached"));
+    CHECK_EQ(std::string(MeleeFailure(4, false)), std::string("melee_not_reached"));
+}
+
+DOJO_TEST(TjsStimLiuPhase3LeadsEachRunItsOwnWay)
+{
+    // stim-fix C: S3's Sha goes on through her beaten blow toward the Sha, as s7 b does; only Liu's own quick kill,
+    // whose moment is Yu'lon's summon, ends at the kill.
+    CHECK_EQ(std::string(AfterLiuPhase3(Kind::QuickKill, Boss::Liu)), std::string("kill"));
+    CHECK_EQ(std::string(AfterLiuPhase3(Kind::QuickKill, Boss::Sha)), std::string("liu_beaten"));
+    for (Boss boss : { Boss::Mari, Boss::Lorewalker, Boss::Liu, Boss::Sha })
+        CHECK_EQ(std::string(AfterLiuPhase3(Kind::Wipe, boss)), std::string("wipe"));
+    for (Kind kind : { Kind::S7, Kind::Figments, Kind::RestartPrep })
+        CHECK_EQ(std::string(AfterLiuPhase3(kind, Boss::Mari)), std::string("liu_beaten"));
+}

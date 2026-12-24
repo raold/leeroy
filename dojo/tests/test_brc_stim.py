@@ -9,8 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, brc_stim
+from leeroy_dojo.realm import brc, brc_stim, stim
 from leeroy_dojo.realm.layout import LayoutError
+from test_tott_stim import stage_world
 
 INSTANCE = 41
 LINES = {
@@ -92,6 +93,9 @@ class RunTest(unittest.TestCase):
         root = Path(self.temp.name)
         for name in ("build", "data", "logs", "configs/modules", "source"):
             (root / name).mkdir(parents=True)
+        # The trace check fails closed: the realm's configs exist, untraced.
+        (root / "configs/worldserver.conf").write_text("", encoding="utf-8")
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
         self.leeroy = root / "configs/modules/mod_leeroy.conf"
         self.leeroy.write_text("Leeroy.Enable = 0\nLeeroy.GuildId = 0\nLeeroy.HumanGuid = 0\n", encoding="utf-8")
@@ -118,12 +122,15 @@ class RunTest(unittest.TestCase):
             sleep=patch.object(brc_stim.time, "sleep"))
         self.mocks = {k: v.start() for k, v in patches.items()}
         self.addCleanup(patch.stopall)
+        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
 
-    def prepare(self, layout, log=print):
+    def prepare(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
         self.calls.append(("prepare", self.running))
         return dict(guild=3, owner=9), "d" * 64
 
-    def start(self, layout, log=print):
+    def start(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never opt in to world.start's trace refusal")
         self.calls.append(("start",))
         self.running = True
 
@@ -350,6 +357,14 @@ class CliTest(unittest.TestCase):
         with patch.object(brc_stim, "run", side_effect=LayoutError("mod-leeroy on")):
             self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "brc-stim"]), 1)
 
+
+
+class DeadlineTest(unittest.TestCase):
+    def test_every_stimulus_keeps_the_table_s_one_deadline(self):
+        self.assertEqual(brc_stim.DUNGEON.deadlines, ())
+        for session in brc_stim.DUNGEON.sessions:
+            for name, arg in session:
+                self.assertEqual(stim.deadline_s(brc_stim.DUNGEON, name, arg), brc_stim.DUNGEON.deadline_s)
 
 if __name__ == "__main__":
     unittest.main()

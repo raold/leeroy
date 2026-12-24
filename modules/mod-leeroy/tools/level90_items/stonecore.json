@@ -1,0 +1,33 @@
+{
+ "name": "The Stonecore",
+ "map": 725,
+ "bosses": [
+  {"entry": 43438, "name": "Corborus", "drops": 1, "items": [
+   {"id": 55792, "name": "Cinnabar Shoulders", "role": "caster", "look": 37376},
+   {"id": 55793, "name": "Dolomite Adorned Gloves", "role": "caster", "look": 37687},
+   {"id": 55794, "name": "Phosphorescent Ring", "role": "tank", "look": 37186},
+   {"id": 55796, "name": "Fist of Pained Senses", "role": "agility", "look": 37631}
+  ]},
+  {"entry": 43214, "name": "Slabhide", "drops": 1, "items": [
+   {"id": 55797, "name": "Hematite Plate Gloves", "role": "strength", "look": 37862},
+   {"id": 55798, "name": "Deep Delving Gloves", "role": "caster", "look": 37230},
+   {"id": 55799, "name": "Rose Quartz Band", "role": "caster", "look": 37651},
+   {"id": 55801, "name": "Quicksilver Blade", "role": "agility", "look": 44193}
+  ]},
+  {"entry": 42188, "name": "Ozruk", "drops": 1, "items": [
+   {"id": 55802, "name": "Elementium Scale Bracers", "role": "agility", "look": 37656},
+   {"id": 55803, "name": "Belt of the Ringworm", "role": "caster", "look": 37152},
+   {"id": 55804, "name": "Pendant of the Lightless Grotto", "role": "agility", "look": 37861},
+   {"id": 55811, "name": "Sword of the Bottomless Pit", "role": "strength", "look": 37653}
+  ]},
+  {"entry": 42333, "name": "High Priestess Azil", "drops": 2, "items": [
+   {"id": 55812, "name": "Helm of Numberless Shadows", "role": "agility", "look": 43403},
+   {"id": 55813, "name": "Elementium Fang", "role": "tank", "look": 37179},
+   {"id": 55815, "name": "Darkling Staff", "role": "agility", "look": 37190},
+   {"id": 55817, "name": "Slippers of the Twilight Prophet", "role": "caster", "look": 37218},
+   {"id": 55818, "name": "Cowl of the Unseen World", "role": "caster", "look": 37857},
+   {"id": 55819, "name": "Tear of Blood", "role": "caster", "look": 37166, "spell": 64738},
+   {"id": 55820, "name": "Prophet's Scepter", "role": "caster", "look": 37718}
+  ]}
+ ]
+}

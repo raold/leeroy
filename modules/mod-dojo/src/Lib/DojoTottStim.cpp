@@ -151,9 +151,64 @@ std::string_view WipeFailure(bool phase2Reached, bool wiped)
     return wiped ? std::string_view() : "no_wipe";
 }
 
+bool GossipSettled(uint64_t sinceLoadMs, uint32_t ticksSinceLoad)
+{
+    return sinceLoadMs >= GossipSettleMs && ticksSinceLoad >= GossipSettleTicks;
+}
+
+std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive)
+{
+    return !inProgress && fixtureAlive ? "neptulon_reset_after_start" : std::string_view();
+}
+
+char const* EncounterStateName(uint32_t state)
+{
+    static constexpr std::array<char const*, 6> Names = {
+        "not_started", "in_progress", "fail", "done", "special", "to_be_decided" };
+    return state < Names.size() ? Names[state] : "unknown";
+}
+
+bool ReleaseGivenUp(uint64_t sinceBlowMs, uint32_t ticksSinceBlow)
+{
+    return sinceBlowMs >= ReleaseWaitMs && ticksSinceBlow >= ReleaseWaitTicks;
+}
+
+std::string_view ReleaseFailure(ReleaseMoment const& moment)
+{
+    bool const lost = moment.ghurshaPresent && moment.ghurshaUnselectable && moment.erunakAlive &&
+        !moment.erunakEvading && moment.blowLanded;
+    return lost ? "erunak_release_lost" : "ghursha_not_released";
+}
+
 std::string_view UlthokTriggerFailure(bool inTrigger)
 {
     return inTrigger ? std::string_view() : "ulthok_trigger_not_entered";
+}
+
+std::vector<uint8_t> OpenLockCast(uint8_t castCount, uint32_t spell, uint64_t gameObjectGuid)
+{
+    std::vector<uint8_t> body{ castCount };
+    for (int shift = 0; shift < 32; shift += 8)
+        body.push_back(uint8_t(spell >> shift));
+    body.push_back(0);  // cast flags
+    for (int shift = 0; shift < 32; shift += 8)
+        body.push_back(uint8_t(TargetGameObject >> shift));
+    std::size_t const mask = body.size();
+    body.push_back(0);
+    for (int i = 0; i < 8; ++i)
+        if (uint8_t const part = uint8_t(gameObjectGuid >> (8 * i)))
+        {
+            body[mask] = uint8_t(body[mask] | (1u << i));
+            body.push_back(part);
+        }
+    return body;
+}
+
+DefenseWait DefenseWaitState(uint32_t progress, uint64_t sinceCastMs)
+{
+    if (progress == Tott::Id::DefenseSystemUsed)
+        return DefenseWait::Used;
+    return sinceCastMs < DefenseWaitMs ? DefenseWait::Wait : DefenseWait::NotUsed;
 }
 
 char const* DestinationName(Destination to)

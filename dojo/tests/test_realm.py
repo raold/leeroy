@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from leeroy_dojo.realm import acceptance, checks, conf, layout, mysql, provision, srp6, world
-from leeroy_dojo.realm.ra import RaClient, RaError
+from leeroy_dojo.realm.ra import RaClient, RaError, RaTimeout
 
 REPO = Path(__file__).resolve().parents[2]
 RULES = REPO / "scripts" / "dojo" / "training-rules.json"
@@ -471,6 +471,58 @@ class LogProvisionTest(unittest.TestCase):
         finally:
             synthetic.close()
 
+    def test_the_pulltrace_overlay_adds_the_pull_logger_and_routes_nothing_else_to_trace(self):
+        """B's gate (PM 2026-12-24, Q-A): under dungeon-gate-pulltrace the core template lacks the .pull logger, which
+        provision adds as a reviewed slot; DungeonClear's appender takes TRACE in both files that set it; and only
+        dungeon-clear's own logger (INFO) and its .pull child (TRACE) route to that appender."""
+        synthetic = Synthetic()
+        try:
+            lay = synthetic.load(ports__leeroy=13444, rules_overlay="dungeon-gate-pulltrace")
+            rules_file = Path(lay.roots["source"]) / provision.RULES
+            rules_file.parent.mkdir(parents=True)
+            rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
+            rules = conf.load_rules(rules_file, "dungeon-gate-pulltrace")["worldserver.conf"]
+            logging_keys = {"Appender.DungeonClear", "Logger.playerbots.dungeonclear", "Logger.playerbots.dungeonclear.pull",
+                            "Appender.WormRoute", "Logger.playerbots.toc_worm"}
+            values = {**dict.fromkeys(rules.isolation, ""), **rules.ordinary,
+                      **{k: v for k, v in rules.training.items() if k not in logging_keys}}
+            original = "".join(f'{key} = "{value}"\n' for key, value in values.items())
+            dist_dir = lay.build_bin / "configs"
+            (dist_dir / "modules").mkdir(parents=True)
+            (dist_dir / rules.dist).write_text(original, encoding="utf-8")
+            (dist_dir / "modules/mod_dungeon_clear.conf.dist").write_text(
+                'DungeonClear.TestRun.DriverCharacter = ""\nDungeonClear.TestRun.DriverAccount = ""\n'
+                'DungeonClear.OfflineValithria = "1"\nAppender.DungeonClear = "2,4,0,DungeonClear.log"\n'
+                'Logger.playerbots.dungeonclear = "4,DungeonClear"\n', encoding="utf-8")
+            (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
+                json.dumps({"raid_acceptance": False, "offline_acceptance": True}), encoding="utf-8")
+            # A full provision writes modules/playerbots.conf first, which makes the folder; this one writes two files.
+            (lay.configs / "modules").mkdir(parents=True, exist_ok=True)
+            only = {"worldserver.conf", "modules/mod_dungeon_clear.conf"}
+            with mock.patch.object(mysql, "read_client_cnf", return_value={"password": "fixture-only"}), \
+                    mock.patch.object(mysql, "restrict_to_owner", return_value="fixture ACL"):
+                provision.write_configs(lay, only=only, log=lambda _: None)
+            world_text = (lay.configs / "worldserver.conf").read_text(encoding="utf-8")
+            world = conf.parse(world_text)
+            dc = conf.parse((lay.configs / "modules/mod_dungeon_clear.conf").read_text(encoding="utf-8"))
+            # AzerothCore LogCommon.h: INFO=4, TRACE=6.
+            self.assertEqual(world["Logger.playerbots.dungeonclear.pull"], "6,DungeonClear")
+            self.assertEqual(world["Appender.DungeonClear"], "2,6,1,DungeonClear.log")
+            self.assertEqual(world["Logger.playerbots.dungeonclear"], "4,DungeonClear")
+            self.assertEqual(world["Logger.playerbots"], "4,Console Playerbots")
+            self.assertEqual(world_text.count("Logger.playerbots.dungeonclear.pull ="), 1)
+            self.assertEqual(conf.check(rules, world, conf.parse(original)), [])
+            self.assertEqual(dc["Appender.DungeonClear"], "2,6,1,DungeonClear.log")
+            routed = {}
+            for name, parsed in (("worldserver.conf", world), ("modules/mod_dungeon_clear.conf", dc)):
+                for key, value in parsed.items():
+                    appenders = value.split(",", 1)[1].split() if "," in value else []
+                    if key.startswith("Logger.") and "DungeonClear" in appenders:
+                        routed.setdefault(key[len("Logger."):], set()).add(value.split(",", 1)[0].strip())
+            self.assertEqual(routed, {"playerbots.dungeonclear": {"4"}, "playerbots.dungeonclear.pull": {"6"}})
+        finally:
+            synthetic.close()
+
 
 class OverlayProvisionTest(unittest.TestCase):
     def test_provision_writes_the_layout_s_overlay_and_refuses_an_unknown_one(self):
@@ -569,6 +621,11 @@ class RaTest(unittest.TestCase):
 
 
 class WorldTest(unittest.TestCase):
+    def setUp(self):
+        # RaHeld is process-wide (review M6 on #721): each test starts with no session held and no probe counted.
+        world.RaHeld.sessions = world.RaHeld.probes = 0
+        self.addCleanup(setattr, world.RaHeld, "probes", 0)
+
     def stopped_layout(self):
         synthetic = Synthetic()
         self.addCleanup(synthetic.close)
@@ -588,6 +645,79 @@ class WorldTest(unittest.TestCase):
         with mock.patch.object(mysql, "port_listening", return_value=False), \
                 mock.patch.object(mysql, "pid_alive", side_effect=lambda pid: pid == 4242):
             self.assertFalse(world.running(candidate))
+
+    def test_a_live_pid_answers_running_without_touching_ra(self):
+        # The core serves RA one session at a time: a port probe while a session is held waits in its backlog.
+        candidate, _ = self.stopped_layout()
+        no_socket = AssertionError("running() opened a socket while the PID was alive")
+        with mock.patch.object(mysql, "port_listening", return_value=True) as probe, \
+                mock.patch.object(mysql, "pid_alive", side_effect=lambda pid: pid == 4242), \
+                mock.patch("socket.socket", side_effect=no_socket), \
+                mock.patch("socket.create_connection", side_effect=no_socket):
+            self.assertTrue(world.running(candidate))
+        probe.assert_not_called()
+
+    def test_a_probe_of_a_closed_port_is_not_counted(self):
+        """Review M9 on #721: a port nothing listens on queues nothing behind the held session."""
+        candidate, record = self.stopped_layout()
+        record.unlink()
+        server = FakeRa()
+        candidate.ports["ra"] = server.port
+        with mock.patch.object(world, "ra_credentials", return_value=("DOJOADMIN", "PW")):
+            with world.ra(candidate):
+                with mock.patch.object(mysql, "port_listening", return_value=False):
+                    self.assertFalse(world.running(candidate))
+        self.assertEqual(world.RaHeld.probes, 0)
+
+    def test_an_ra_read_timeout_is_an_ra_timeout_and_named_by_its_kind(self):
+        """Review M3 on #721: the client's own read timeout is a RaTimeout, so the naming never rests on its words."""
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        self.addCleanup(server.close)
+
+        def trickle():  # bytes, but never the prompt: the client's deadline passes between them
+            conn, _ = server.accept()
+            with conn:
+                for _ in range(40):
+                    try:
+                        conn.sendall(b"x")
+                    except OSError:
+                        return
+                    threading.Event().wait(0.05)
+        threading.Thread(target=trickle, daemon=True).start()
+        with self.assertRaises(RaTimeout):
+            RaClient(server.getsockname()[1], "DOJOADMIN", "PW", timeout=0.3)
+        self.assertTrue(issubclass(RaTimeout, RaError))
+        world.RaHeld.probes = 2
+        self.assertEqual(world.ra_error_text(RaTimeout("no prompt in time")),
+                         "RA backlog: no prompt in time (2 RA-port probes queued behind a held RA session)")
+        self.assertEqual(world.ra_error_text(RaError("RA closed the connection")), "RA closed the connection")
+
+    def test_port_probes_while_an_ra_session_is_held_name_the_next_timeout_ra_backlog(self):
+        candidate, record = self.stopped_layout()
+        record.unlink()  # no PID record: running() has only the port to ask
+        server = FakeRa()
+        candidate.ports["ra"] = server.port
+        self.addCleanup(setattr, world.RaHeld, "probes", 0)
+        with mock.patch.object(world, "ra_credentials", return_value=("DOJOADMIN", "PW")):
+            with world.ra(candidate):
+                with mock.patch.object(mysql, "port_listening", return_value=True):
+                    for _ in range(3):
+                        self.assertTrue(world.running(candidate))
+        self.assertEqual(world.RaHeld.sessions, 0)
+        self.assertEqual(world.ra_error_text(TimeoutError("timed out")),
+                         "RA backlog: timed out (3 RA-port probes queued behind a held RA session)")
+        self.assertEqual(world.ra_error_text(world.WorldError("plan never started")), "plan never started")
+
+    def test_port_probes_with_no_ra_session_held_are_not_counted(self):
+        candidate, record = self.stopped_layout()
+        record.unlink()
+        self.addCleanup(setattr, world.RaHeld, "probes", 0)
+        with mock.patch.object(mysql, "port_listening", return_value=True):
+            self.assertTrue(world.running(candidate))
+        self.assertEqual(world.RaHeld.probes, 0)
+        self.assertEqual(world.ra_error_text(TimeoutError("timed out")), "timed out")
 
     def test_ra_shutdown_retires_its_pid_only_after_exit(self):
         candidate, record = self.stopped_layout()
@@ -773,6 +903,7 @@ class ExeConfigsTest(unittest.TestCase):
             seen.append((Path(cwd), (self.lay.bin / "configs" / "modules" / "playerbots.conf").is_file()))
             return 4242
         with mock.patch.object(world, "preflight", return_value={"ok": True}), \
+                mock.patch.object(world.fggame, "watch", return_value=None), \
                 mock.patch.object(world, "_require_mysql"), mock.patch.object(world, "_ports_free"), \
                 mock.patch.object(mysql, "spawn_detached", side_effect=spawned), \
                 mock.patch.object(mysql, "port_listening", return_value=True), \

@@ -361,6 +361,34 @@ def test_blackrock_caverns_bosses_are_named():
     assert boss_name(645, 5) == boss_name(645, 6) == "the boss"
 
 
+def test_the_stonecore_bosses_are_named():
+    """Map 725, the port's Stonecore: its instance script's four boss ids (mod-leeroy Stonecore.h
+    DATA_*) by name, Corborus 43438, Slabhide 43214, Ozruk 42188 and High Priestess Azil 42333; the
+    map as prose, "in the Stonecore". Millhouse Manastorm's id (4) is the script's data, not a boss
+    id: he cannot die."""
+    assert [boss_name(725, i) for i in range(4)] == [
+        "Corborus", "Slabhide", "Ozruk", "High Priestess Azil"]
+    assert DUNGEONS[725] == MAP_NAMES[725] == "the Stonecore"
+    assert boss_name(725, 4) == "the boss"
+
+
+def test_the_vortex_pinnacle_bosses_are_named():
+    """Map 657, the port's Vortex Pinnacle: its instance script's three boss ids (mod-leeroy
+    VortexPinnacle.h DATA_*) by name, Grand Vizier Ertan 43878, Altairus 43873 and Asaad 43875."""
+    assert [boss_name(657, i) for i in range(3)] == ["Grand Vizier Ertan", "Altairus", "Asaad"]
+
+
+def test_the_vortex_pinnacle_is_named_as_prose():
+    """The map as prose, "in the Vortex Pinnacle", as a dungeon and as a place."""
+    assert DUNGEONS.get(657) == MAP_NAMES.get(657) == "the Vortex Pinnacle"
+
+
+def test_the_vortex_pinnacle_has_three_boss_ids():
+    """The script's ENCOUNTER_COUNT is 3: a gale's quiet is the instance's data under its spawn id,
+    not a boss id, so an id past Asaad's is no boss."""
+    assert boss_name(657, 3) == "the boss"
+
+
 TJS_HEADER = (Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
               / "TempleOfTheJadeSerpent" / "TempleOfTheJadeSerpent.h")
 
