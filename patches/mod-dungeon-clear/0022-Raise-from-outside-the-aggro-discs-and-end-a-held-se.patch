@@ -1,4 +1,4 @@
-From 9206fc85cc6c5af7c9e97c5cfa5feec0ed76a2e8 Mon Sep 17 00:00:00 2001
+From c5f0e9cca854016a238f2ece0842333b4158bde6 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 03:03:48 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
@@ -76,7 +76,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   23 +
  src/Ai/Dungeon/DungeonClear/DcValueKeys.h     |    1 +
  .../DungeonClear/DungeonClearActionContext.h  |    9 +-
- .../Multiplier/DungeonClearMultiplier.cpp     |   14 +
+ .../Multiplier/DungeonClearMultiplier.cpp     |   12 +
  .../DungeonClear/Settings/DcSettings.cpp      |   26 +
  .../DungeonClear/Settings/DcSettings.h        |   10 +
  .../Settings/DcSettingsRegistry.h             |   15 +-
@@ -93,7 +93,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  t/TestAggroDisc.cpp                           |  410 ++-
  t/TestPostCombatRez.cpp                       |   29 +
  t/TestRezPlan.cpp                             | 2232 +++++++++++++++++
- 25 files changed, 4910 insertions(+), 88 deletions(-)
+ 25 files changed, 4908 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -778,7 +778,7 @@ index e02fb77..7e27ac2 100755
  
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
-index 088b5ee..8abf228 100755
+index 088b5ee..b1bcf60 100755
 --- a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
 @@ -4,6 +4,7 @@
@@ -789,33 +789,31 @@ index 088b5ee..8abf228 100755
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  
  #include "Action.h"
-@@ -308,6 +309,12 @@ float DungeonClearMultiplier::GetValue(Action* action)
+@@ -307,6 +308,11 @@ float DungeonClearMultiplier::GetValue(Action* action)
+ {
      if (!action || !botAI || !bot)
          return 1.0f;
- 
 +    // The stock class rez does not cast from inside an aggro disc in an active dc
 +    // run (DcRezGuard::StockRezVetoed): the member would rise at the caster's feet,
 +    // inside it. First, so no clamp or hold below can let it through.
 +    if (DcRezGuard::StockRezVetoed(bot, action->getName()))
 +        return 0.0f;
-+
+ 
      std::string const& name = action->getName();
  
-     if (float const clamp = RazorgorePossessionClamp(bot, name); clamp != 1.0f)
-@@ -520,6 +527,13 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
+@@ -519,6 +525,12 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
+ {
      if (!action || !botAI || !bot)
          return 1.0f;
- 
 +    // The class-rez veto, combat engine: Rebirth is pushed here ("combat party
 +    // member dead", GenericDruidStrategy), and the combat flag sticks in dungeons.
 +    // ABOVE the isDcAction fast path below, which returns 1.0 for every stock
 +    // action. See DcRezGuard::StockRezVetoed.
 +    if (DcRezGuard::StockRezVetoed(bot, action->getName()))
 +        return 0.0f;
-+
+ 
      std::string const& name = action->getName();
  
-     // Threat lead, combat engine. The non-combat multiplier can only hold the
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
 index fe9b89c..7ec2cfe 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
