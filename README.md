@@ -426,6 +426,9 @@ output in `patches/`:
   a bot's charter signature now goes past the server's packet scripts, as a
   client's does. mod-leeroy uses them to let level 80 sign up for arena teams
   while `MaxPlayerLevel` is above 80 ([details](modules/mod-leeroy/README.md)).
+- **Ready check answers** (playerbots patch 0102): a bot now answers a ready check
+  the way the game client does. Its answer used to carry a byte of the bot's own
+  id where the "ready" belongs.
 - **Blackrock Caverns** (playerbots patch 0092): a `cata-brc` strategy for the
   Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts. Damage
   dealers break Rom'ogg's Chains of Woe and run from The Skullcracker, bot
