@@ -54,10 +54,13 @@ std::map<std::string, std::string> const Ported = {
 // Each file in the dungeon's folder and the pandaria files it comes from; an empty one is ours alone.
 std::map<std::string, std::string> const Folder = {
     { "Boss.h", "" },
+    { "Hoptallus.cpp", "boss_hoptallus.cpp" },
     { "Instance.cpp", "instance_stormstout_brewery.cpp, and Uncle Gao's waves of boss_yanzhu_the_uncasked.cpp" },
+    { "OokOok.cpp", "boss_ook_ook.cpp" },
     { "StormstoutBrewery.h", "stormstout_brewery.h" },
     { "Trash.cpp", "stormstout_brewery.cpp, the hollerers of boss_ook_ook.cpp, and Uncle Gao and the alementals of "
         "boss_yanzhu_the_uncasked.cpp" },
+    { "YanZhu.cpp", "boss_yanzhu_the_uncasked.cpp" },
 };
 
 std::string const FolderPath = LEEROY_SOURCE "/Dungeons/StormstoutBrewery/";
@@ -99,8 +102,8 @@ LEEROY_TEST(SbLicence_OursCarryNoUpstreamNotice)
         }
 }
 
-// The map names every file in the folder, and between them Task 5's files come from pandaria's instance, header and
-// trash files and the trash parts of two boss files. Task 6 adds the bosses' files and boss_hoptallus.cpp.
+// The map names every file in the folder, and between them they come from pandaria's instance, header, trash and three
+// boss files.
 LEEROY_TEST(SbLicence_FileMapNamesEverySource)
 {
     std::set<std::string> files;
@@ -118,6 +121,6 @@ LEEROY_TEST(SbLicence_FileMapNamesEverySource)
     CHECK(files == mapped);
 
     for (char const* source : { "instance_stormstout_brewery.cpp", "stormstout_brewery.h", "stormstout_brewery.cpp",
-        "boss_ook_ook.cpp", "boss_yanzhu_the_uncasked.cpp" })
+        "boss_ook_ook.cpp", "boss_hoptallus.cpp", "boss_yanzhu_the_uncasked.cpp" })
         CHECK(sources.find(source) != std::string::npos);
 }

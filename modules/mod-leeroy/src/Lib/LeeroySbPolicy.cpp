@@ -197,4 +197,41 @@ bool CarrotDoorOpen(Encounter hoptallus)
 {
     return hoptallus == Encounter::Done;
 }
+
+// Red C: stubs that answer wrong. Green C replaces them.
+std::vector<std::uint32_t> const& FightAuras(std::uint32_t /*boss*/)
+{
+    static std::vector<std::uint32_t> const auras = { 1 };
+    return auras;
+}
+
+bool BananasDue(float healthPct, std::uint32_t /*stacks*/)
+{
+    return healthPct >= 90.0f;
+}
+
+Spot CarrotSpot(Spot const& boss, std::uint32_t /*step*/, bool /*clockwise*/)
+{
+    return boss;
+}
+
+Spot ShieldSpot(Spot const& boss, std::uint8_t /*shield*/)
+{
+    return boss;
+}
+
+float StalkerFacing(float host, std::uint8_t /*stalker*/)
+{
+    return host - 1.0f;
+}
+
+Spot MeleeBubble(Spot const& /*boss*/, Spot const& victim)
+{
+    return victim;
+}
+
+bool Sheltered(Spot const& /*member*/, std::span<Spot const> bubbles)
+{
+    return bubbles.empty();
+}
 }

@@ -27,6 +27,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 // Stormstout Brewery (map 961): the decisions of its scripts that need no game objects.
 namespace Leeroy::Sb
@@ -259,6 +260,40 @@ bool BlackoutMoving(bool flagMoving, bool falling, float movedYd);
 
 // The Carrot Door's aura comes off once Hoptallus is done.
 bool CarrotDoorOpen(Encounter hoptallus);
+
+// The auras a boss's fight leaves on a member, his creatures' among them. The instance takes them off as it ends.
+std::vector<std::uint32_t> const& FightAuras(std::uint32_t boss);
+
+// A spot on the floor: the fights measure in 2D.
+struct Spot
+{
+    float x = 0;
+    float y = 0;
+};
+
+// Ook-Ook goes bananas under 90, 60 and 30% health, a stack each time.
+bool BananasDue(float healthPct, std::uint32_t stacks);
+
+// Hoptallus's Tracking Carrot circles him at 10 yd, a sixteenth of a half turn a step, either way round.
+inline constexpr float kCarrotYd = 10.0f;
+Spot CarrotSpot(Spot const& boss, std::uint32_t step, bool clockwise);
+
+// Yan-Zhu's eight bubble shields stand 3 yd round him, an eighth of a turn apart.
+inline constexpr std::uint8_t kBubbleShields = 8;
+inline constexpr float kShieldYd = 3.0f;
+Spot ShieldSpot(Spot const& boss, std::uint8_t shield);
+
+// Bloat's two stalkers spray in front of their host and behind: the first faces as the host does, the second away.
+inline constexpr std::uint8_t kBloatStalkers = 2;
+float StalkerFacing(float host, std::uint8_t stalker);
+
+// Carbonation spares whoever stands within 3 yd of a living bubble. The first of the six is the melee bubble, 8 yd from
+// Yan-Zhu toward his victim, so whoever it shelters is still in his melee reach.
+inline constexpr std::uint8_t kFizzyBubbles = 6;
+inline constexpr float kShelterYd = 3.0f;
+inline constexpr float kMeleeBubbleYd = 8.0f;
+Spot MeleeBubble(Spot const& boss, Spot const& victim);
+bool Sheltered(Spot const& member, std::span<Spot const> bubbles);
 }
 
 #endif

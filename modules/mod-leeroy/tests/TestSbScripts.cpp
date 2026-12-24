@@ -206,7 +206,7 @@ LEEROY_TEST(SbSource_NoSaveStringPair)
 LEEROY_TEST(SbSource_NoWindowsMacroNames)
 {
     std::vector<std::filesystem::path> files = FolderFiles();
-    CHECK_EQ(files.size(), std::size_t(4));
+    CHECK_EQ(files.size(), std::size_t(7));
     files.push_back(LEEROY_SOURCE "/Lib/LeeroySbPolicy.h");
     files.push_back(LEEROY_SOURCE "/Lib/LeeroySbPolicy.cpp");
 
@@ -394,20 +394,25 @@ LEEROY_TEST(SbScripts_DoorsAndSpawnIdsComeFromTheHeader)
         }
 }
 
-// The script names Stormstout Brewery's rows give the creatures, spells and instance of Task 5's files: pandaria's
-// registered names, and our spell_sb_blazing_spark for 107135's hit line. Task 6 adds the bosses'. Our sources
+// The script names Stormstout Brewery's rows give its creatures, spells and instance: pandaria's registered names, and
+// four of ours: npc_bloated_stalker, spell_sb_blazing_spark, spell_sb_gushing_brew and spell_sb_hit. Our sources
 // register each of them, and nothing else; the local test_sb_scripts_match_cpp.py checks them against the built rows.
 LEEROY_TEST(SbScripts_RegisterEveryNameTheRowsUse)
 {
     std::set<std::string> const rows = {
+        "boss_hoptallus", "boss_ook_ook", "boss_yanzhu",
         "instance_stormstout_brewery",
-        "npc_aqua_dancer", "npc_auntie_stormstout", "npc_bloated_alemental", "npc_bubbling_alemental",
-        "npc_chen_stormstout", "npc_chen_yanzhu", "npc_controlled_hozen", "npc_fiery_trickster",
-        "npc_fizzy_alemental", "npc_habanero_brew", "npc_hozen_bouncer", "npc_hozen_hollerer",
-        "npc_hozen_party_animal", "npc_stout_alemental", "npc_uncle_gao",
-        "spell_sb_blazing_spark", "spell_spicy_explosion",
+        "npc_aqua_dancer", "npc_auntie_stormstout", "npc_barrel", "npc_bloated_alemental", "npc_bloated_stalker",
+        "npc_bubble_shield", "npc_bubbling_alemental", "npc_carbonate_trigger", "npc_carrot_breath_stalker",
+        "npc_chen_stormstout", "npc_chen_yanzhu", "npc_controlled_hozen", "npc_explosive_hopper",
+        "npc_fiery_trickster", "npc_fizzy_alemental", "npc_fizzy_bubble", "npc_habanero_brew", "npc_hammer_bopper",
+        "npc_hozen_bouncer", "npc_hozen_hollerer", "npc_hozen_party_animal", "npc_sb_hopling", "npc_stout_alemental",
+        "npc_uncle_gao",
+        "spell_blackout_brew", "spell_bloat_aura", "spell_carbonation", "spell_carrot_breath", "spell_furlwind",
+        "spell_ground_pound", "spell_sb_blazing_spark", "spell_sb_gushing_brew", "spell_sb_hit",
+        "spell_spicy_explosion",
     };
-    CHECK_EQ(rows.size(), std::size_t(18));
+    CHECK_EQ(rows.size(), std::size_t(38));
 
     // A registration names its script either as the type it registers or as a string handed to its base. Macro
     // definitions only name their parameters.
@@ -465,12 +470,13 @@ LEEROY_TEST(SbScripts_TheLoaderReachesEveryFile)
                 calls.insert(match[1].str());
         }
     }
-    CHECK(definitions == std::set<std::string>({ "RegisterInstance", "RegisterTrash" }));
+    CHECK(definitions == std::set<std::string>({ "RegisterHoptallus", "RegisterInstance", "RegisterOokOok",
+        "RegisterTrash", "RegisterYanZhu" }));
     CHECK(calls == definitions);
 }
 
 // Review r2: m1: a Fiery Trickster's Blazing Spark patch (107135, an area aura) logs one `sb_hit` line per landing on a
-// member, from its aura's apply hook, with ids and its cast number only. Task 6 adds the bosses' eight spells.
+// member, from its aura's apply hook, with ids and its cast number only. The bosses' eight are in TestSbBosses.cpp.
 LEEROY_TEST(SbScripts_TrashHitsAreLogged)
 {
     std::map<std::string, std::uint32_t> ids = Constants(ReadSb("StormstoutBrewery.h"));
