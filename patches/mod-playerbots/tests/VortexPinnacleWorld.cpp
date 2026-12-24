@@ -841,9 +841,11 @@ int main()
     ertan->auras.insert(SPELL_VP_STORMS_EDGE_VISUAL);
     Fresh(&bot);
     ertan->auras.clear();
-    now += 1500;
+    now += 1450;
     hazards = Fresh(&bot);
-    check(!HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: a 86310 that never came frees the ring 2.5 s on");
+    check(HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: 2.45 s on, behind a slowed Lightning Bolt, still to come");
+    hazards = Fresh(&bot);
+    check(!HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: a 86310 that never came frees the ring 3.45 s on");
 
     // R2 (entry 7): Safe Area round the stalker that owns the aura, 3D, the member's size counted.
     Clear();

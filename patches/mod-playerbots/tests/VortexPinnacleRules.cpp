@@ -147,7 +147,9 @@ int main()
     check(StormsEdgeHolds(edge, false, true, 3950), "R1: and while 86310 is on him");
     check(!StormsEdgeHolds(edge, false, false, 4000), "R1: and gone once 86310 has come and gone");
     StormsEdgeHolds(edge, true, false, 10000);
-    check(!StormsEdgeHolds(edge, false, false, 12000), "R1: a 86310 that never comes frees the ring 2 s after 86329");
+    // A 30% cast slow makes his Lightning Bolt 1.95 s, and the last scan that saw 86329 can be half a second old.
+    check(StormsEdgeHolds(edge, false, false, 12450), "R1: and on behind a slowed Lightning Bolt, 2.45 s after 86329");
+    check(!StormsEdgeHolds(edge, false, false, 13000), "R1: a 86310 that never comes frees the ring 3 s after 86329");
 
     // R1ContractedRegionIsNotEmpty (entry 2): with the vortices at their middle points, a spot clear of all of them,
     // outside the knockback ring and inside 25 yd exists, and a bot on Ertan finds a step to it.
