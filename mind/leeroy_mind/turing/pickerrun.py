@@ -38,7 +38,7 @@ TRAIN_ROOT = Path("F:/leeroy-train")    # where picker/ keeps its corpora, repli
 REPLIES_MIN = 0.95      # of the contexts: a reply that failed is not worth another half hour
 TORCH_BUILD = "cu128"   # the index picker/README.md names; torch from PyPI has no CUDA on Windows
 ANSWER_S = 300.0        # what a question to picker/'s Python may take
-CHECKS = ("B1 three drafts cost at most 1 s more", *(f"P0 {name}" for name in (
+CHECKS = ("B1 three drafts cost at most 1 s more at p50 and, with the wait capped, 1.5 s more at p90", *(f"P0 {name}" for name in (
     *pickergate.BLOCKING, "flags_auc", "baseline_margin")))
 
 
@@ -255,7 +255,7 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
         phase("export", "none", 10, 0, "finish", "--run", out, "--manifest", d / "manifest.json", "--judged",
               out / "judged.jsonl"),
         Phase("gate", "none", 5.0, 0.0, (str(venv_python(repo)), "-m", "leeroy_mind", "turing", "picker", "gate",
-                                         "--dataset", str(d), "--run", str(out), "--data-dir", str(data_dir)),
+                                         "--dataset", str(d), "--run", str(out), "--seed", seed, "--data-dir", str(data_dir)),
               cwd=str(repo / "mind"))]
     _put(out / "judged.jsonl", "".join(
         json.dumps(r, ensure_ascii=False) + "\n" for r in _judged_rows(judged)).encode("utf-8"))

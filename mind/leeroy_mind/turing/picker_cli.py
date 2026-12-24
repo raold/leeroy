@@ -66,6 +66,7 @@ def main(argv, data_dir: str | None = None) -> int:
     p.add_argument("--out", type=Path, help="the gate file, a new one")
     p.add_argument("--run", type=Path, metavar="DIR", help="instead of those three, as the last phase of the GPU "
                    "run whose folder this is: trains and scores the baseline first and prints the run's events")
+    p.add_argument("--seed", default="picker", help="with --run: the baseline's, as the run's plan has it")
     p = command("install", "put the picker a gate let through in picker-data/current.json, beside the data dir")
     p.add_argument("--gate", required=True, type=Path)
     command("status", "the installed picker")
@@ -272,7 +273,8 @@ def _gate_phase(args) -> int:
             data, judged = pickergate.read_dataset(args.dataset), pickerrun.load_judged(run / "judged.jsonl")
             emit("loaded", pairs=len(_train_pairs(data)))
             # a baseline an earlier start left has no gate, so nothing names it: it is made again
-            head = _score_baseline(data, run / "holdouts.jsonl", judged, out=base, scores=base_scores, seed="picker")
+            head = _score_baseline(data, run / "holdouts.jsonl", judged, out=base, scores=base_scores,
+                                   seed=args.seed)
             emit("eval", **{f"baseline_{k}_rows": n for k, n in head["rows"].items()})
             gate = pickergate.run(args.dataset, run / "scores.jsonl", base_scores, out)
     except (pickerdata.Refused, pickergate.Refused) as exc:

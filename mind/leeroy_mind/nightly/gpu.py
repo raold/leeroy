@@ -42,8 +42,8 @@ import asyncio
 import contextlib
 import http.client
 import json
-import re
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
