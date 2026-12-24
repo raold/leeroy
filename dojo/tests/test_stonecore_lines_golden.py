@@ -32,9 +32,9 @@ def read(case):
     if kind == "step":
         raw, = gates.raw([case["line"]], stonecore.STEP_TAG)
         if not stonecore.STEP.fullmatch(raw["step"]) or raw["result"] not in ("ok", "timeout") or \
-                raw["name"] not in stonecore.STIM:
+                raw["name"] not in stonecore.STIM or raw["forced"] not in ("0", "1"):
             raise AssertionError("a bad step line")
-        return raw, dict(raw), {"name": 0, "step": 0, "result": 0}
+        return raw, {**raw, "forced": int(raw["forced"])}, {"name": 0, "step": 0, "result": 0, "forced": 0}
     if kind in stonecore.STIM:
         raw, = gates.raw([case["line"]], stonecore.STIM_TAG)
         if raw.pop("name") != kind:
@@ -76,11 +76,16 @@ class StonecoreLinesGoldenTest(unittest.TestCase):
         self.assertEqual({c["fields"]["boss"] for c in cases if c["kind"] == "wipe"}, {"corborus", "slabhide"})
         self.assertEqual({c["fields"]["point"] for c in cases if c["kind"] == "restart"}, {"corborus", "slabhide"})
         self.assertEqual({c["fields"]["result"] for c in cases if c["kind"] == "step"}, {"ok", "timeout"})
+        self.assertEqual({c["fields"]["forced"] for c in cases if c["kind"] == "step"}, {0, 1})
+        self.assertEqual({c["fields"]["attackable"] for c in cases if c["kind"] == "restart"}, {0, 1})
+        self.assertEqual({c["fields"]["fixture_died"] for c in cases if c["kind"] == "azil-wipe"}, {0, 1})
         self.assertIn(-1, {(c["fields"]["ms"] > 0) - (c["fields"]["ms"] < 0) for c in cases if c["kind"] == "gone"})
         mechs = [c["fields"] for c in cases if c["kind"] == "mech"]
         self.assertTrue(any(all(v is not None for v in m.values()) for m in mechs), "a mech line with every field")
         self.assertTrue(any(m["fol_deaths"] is None and m["intro_order_ok"] is None and m["azil_land_ms"] is None
                             for m in mechs), "a mech line with its na fields")
+        self.assertTrue(any(m["azil_evades"] == 1 and m["azil_land_ms"] is None for m in mechs),
+                        "an Azil evade in a run without her kill")
 
     def test_every_line_is_its_kind_s_whole_schema(self):
         for case in load_cases():
