@@ -1,6 +1,6 @@
 """The scorer and its file. The ONNX model itself is tried with `-m model`, where onnxruntime is there."""
 import json
-from collections import Counter
+import re
 from pathlib import Path
 
 import pytest
@@ -158,6 +158,87 @@ def test_a_model_that_is_not_the_one_its_version_names_is_not_loaded(tmp_path):
 def test_what_is_read_before_the_reply():
     assert score.first_text(["hello there", "ready?"], "dm") == "[dm] hello there | ready?"
     assert score.first_text([], "guild") == "[guild] "
+
+
+# -- what is left of a context that is too long --------------------------------------------------------
+
+def words(text: str) -> list[tuple[int, int]]:
+    """A tokenizer: every word is a token, but a mask is three."""
+    out = []
+    for m in re.finditer(r"\S+", text):
+        at = m.start()
+        for part in re.split(r"(\[|\])", m[0]) if score.MASK.search(m[0]) else [m[0]]:
+            if part:
+                out.append((at, at + len(part)))
+                at += len(part)
+    return out
+
+
+def said_in(word: str, n: int) -> str:
+    return " ".join(f"{word}{i}" for i in range(n))
+
+
+def fitted(context, reply, channel="dm"):
+    first, reply = score.fit(context, channel, reply, words)
+    assert len(words(first)) + len(words(reply)) <= 192 - 3 and first.startswith(f"[{channel}] ")
+    return first.removeprefix(f"[{channel}] "), reply
+
+
+def test_what_fits_is_left_alone():
+    old, new = said_in("old", 90), said_in("new", 90)
+    assert fitted([old, new], said_in("r", 7)) == (f"{old} | {new}", said_in("r", 7))       # 189 with the tag and the bar
+    assert fitted([], said_in("r", 188)) == ("", said_in("r", 188))
+
+
+def test_the_older_lines_go_first_and_whole():
+    """The newest line is the one that is answered."""
+    old, new = said_in("old", 110), said_in("new", 110)
+    assert fitted([old, new], "sure") == (new, "sure")
+    a, b, c, d = (said_in(x, 60) for x in "abcd")
+    assert fitted([a, b, c, d], "sure") == (f"{b} | {c} | {d}", "sure")
+    a, b, c = (said_in(x, 62) for x in "abc")
+    assert fitted(["short", a, b, c], "sure") == (f"{b} | {c}", "sure")     # no short one from before a gap
+
+
+def test_a_newest_line_that_is_too_long_itself_keeps_its_end():
+    new = said_in("new", 300)
+    kept, reply = fitted(["an older one", new], "sure thing")
+    assert reply == "sure thing" and new.endswith(" " + kept) and len(kept.split()) == 186
+
+
+def test_a_reply_that_leaves_no_room_is_cut_and_the_end_of_the_newest_line_stays():
+    new = said_in("new", 40)
+    for n in (150, 172, 180, 188, 189, 400):
+        reply = said_in("r", n)
+        kept, left = fitted(["an older one", new], reply)
+        assert new.endswith(kept) and len(kept.split()) >= score.CONTEXT_MIN and reply.startswith(left)
+        assert len(kept.split()) + len(left.split()) == 188
+    assert fitted(["an older one", "ok"], said_in("r", 400)) == ("ok", said_in("r", 187))   # a short one takes no more
+    assert fitted([], said_in("r", 400)) == ("", said_in("r", 188))
+
+
+def test_no_mask_is_cut_in_two():
+    for shift in range(6):
+        filler = " ".join(["ok"] * shift)
+        kept, reply = fitted([f"{'[NAME] at [PLACE] ' * 60}{filler}".strip()], "sure")
+        assert set(kept.split()) <= {"[NAME]", "at", "[PLACE]", "ok"} and len(words(kept)) >= 180
+        kept, reply = fitted(["hello there"], f"{filler} {'[GUILD] ' * 100}".strip())
+        assert kept == "hello there" and set(reply.split()) <= {"[GUILD]", "ok"} and len(words(reply)) >= 180
+
+
+def test_a_word_that_is_more_tokens_once_cut_still_fits():
+    """A piece of a word is read as a word of its own: "abcd" is two tokens here, and so is its "cd"."""
+    def spelled(text):
+        return [span for a, b in words(text) for span in (
+            [(a, a + 2), (a + 2, b)] if text[a:b] == "abcd" else [(i, i + 1) for i in range(a, b)])]
+    line = " ".join(["abcd"] * 100)
+    for reply in ("sure", "surely"):
+        first, left = score.fit([line], "dm", reply, spelled)
+        kept = first.removeprefix("[dm] ")
+        assert left == reply and line.endswith(kept) and 187 <= len(spelled(first)) + len(spelled(left)) <= 189
+    for tag in ("dm", "raid", "guild"):
+        first, left = score.fit([], tag, line, spelled)
+        assert first == f"[{tag}] " and line.startswith(left) and 187 <= len(spelled(first)) + len(spelled(left)) <= 189
 
 
 # -- the export ---------------------------------------------------------------------------------------

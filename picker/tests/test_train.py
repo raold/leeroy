@@ -284,29 +284,46 @@ def tokenizers(tiny, tmp_path):
 
 LINES = [(["hello there", "ready lol"], "dm", "sure [NAME] nice"), ([], "guild", "ok"), (["hello"], "dm", "?"),
          (["caf\u00e9 \u2028 again", "\u2665  lol"], "guild", "na\u00efve \u2026 ok"),
-         (["mana heal tank food " * 20] * 4, "guild", "later nice"), (["mana heal " * 100], "dm", "ok sure " * 20)]
+         (["mana heal tank food " * 20, "mana heal " * 10], "guild", "later nice"),
+         (["mana heal " * 100], "dm", "ok sure " * 20), (["hello there " * 30], "dm", "ok sure " * 900)]
 
 
 @pytest.mark.model
 def test_the_server_reads_the_ids_the_tokenizer_of_the_trainer_gives(tokenizers):
+    """Those of transformers for what `fit` leaves, which is all of it but for the last three."""
     ours, theirs, pieces = tokenizers
-    ids = ours(LINES)
-    for (context, channel, reply), got in zip(LINES, ids):
-        assert list(got) == theirs(f"[{channel}] " + " | ".join(context), reply, truncation="only_first",
-                                   max_length=192)["input_ids"]
-    assert [len(i) for i in ids][-2:] == [192, 192]
+    ids, cut = ours.encode(LINES)
+    for line, got in zip(LINES, ids):
+        assert list(got) == theirs(*ours.fit(*line))["input_ids"] and len(got) <= 192
+    for (context, channel, reply), got in zip(LINES[:4], ids):
+        assert list(got) == theirs(score.first_text(context, channel), reply)["input_ids"]
+    assert cut == 3 and ours.encode(LINES[:4])[1] == 0 and ours(LINES) == ids
     assert list(ids[0]) == [1, *pieces.encode("[dm] hello there | ready lol"), 2, *pieces.encode("sure [NAME] nice"), 2]
     assert ours(LINES[1:2]) == ids[1:2]
 
 
 @pytest.mark.model
-def test_a_very_long_reply_is_cut_and_leaves_some_of_its_context(tokenizers):
-    ours, _, _ = tokenizers
-    context = ["hello there " * 30]
-    whole, longer, longest = ours([(context, "dm", "ok sure " * n) for n in (86, 90, 900)])
-    for ids in (whole, longer, longest):
-        first, reply = list(ids)[1:].index(2), 192 - 3 - list(ids)[1:].index(2)
-        assert len(ids) == 192 and first >= 16 and reply >= 172
-    assert longer == longest
-    [alone] = ours([([], "dm", "ok sure " * 900)])       # nothing before it to cut instead
-    assert len(alone) <= 192
+def test_the_end_of_the_newest_line_is_always_read(tokenizers):
+    ours, _, pieces = tokenizers
+    new = "tank heal mana food " * 8 + "honestly"
+    assert len(pieces.encode(new)) in range(100, 189)
+    newest, tag = pieces.encode(new), pieces.encode("[dm]")
+    for context in (["food later again nice " * 27, new], [new], ["ok", "food later " * 60, new]):
+        [ids] = ours([(context, "dm", "ok sure")])
+        assert list(ids)[1:] == [*tag, *newest, 2, *pieces.encode("ok sure"), 2]        # the older ones are gone, whole
+    for context, reply in ((["ok", new * 5], "ok sure"), ([new], "ok sure " * 900), (["ok", new], "lol " * 185)):
+        [ids] = ours([(context, "dm", reply)])
+        at = list(ids).index(2)
+        first = list(ids)[1:at]
+        assert first[:len(tag)] == tag and first[-score.CONTEXT_MIN:] == newest[-score.CONTEXT_MIN:] and len(ids) > 180
+
+
+@pytest.mark.model
+def test_every_shortened_side_is_counted(tiny, pairs_set, events):  # noqa: F811
+    """One that lost a whole line is far from 192 tokens."""
+    rows = [pair(i) for i in range(16)]
+    for r in rows[:4]:
+        r["human"]["context"] = ["mana heal tank food " * 30, "hello"]
+    pairs_set.write(rows, [pair(1000, "after_cut")])
+    run(pairs_set, tiny, events.emit, Config(epochs=1, batch=16))
+    assert events[0]["cut_share"] == round(4 / 32, 4)
