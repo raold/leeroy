@@ -345,12 +345,13 @@ jobs:
           PY
 
   # The full run on main is what proves a state of main, since a pull request may skip suites. Its failure opens an issue,
-  # as the nightly patches failure does.
+  # as the nightly patches failure does. A run that a person cancels opens none: a newer one covers it. A job that reaches
+  # its timeout-minutes ends as cancelled too, but in a run nobody cancelled, so cancelled() is false and it counts.
   main-red:
     needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, dojo-tests, dojo, dojo-microsim,
             voice-rehearsal]
     if: >-
-      ${{ always() && github.event_name == 'push' && (contains(needs.*.result, 'failure')
+      ${{ !cancelled() && github.event_name == 'push' && (contains(needs.*.result, 'failure')
       || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
