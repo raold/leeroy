@@ -1,4 +1,4 @@
-From e14fe74530d244ded7472c864e33e35123895b71 Mon Sep 17 00:00:00 2001
+From 0a5e4bd9fc4d8525d339246a98c02dc36c77bba6 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 14:53:01 -0500
 Subject: [PATCH] fix(AI/Movement): Refuse an order that ends below a dungeon's
@@ -15,28 +15,39 @@ and stands on the navmesh, and the line would end more than 30 yd below it, on
 bare terrain, along a path that does not use the navmesh.
 
 An exact order up to 3 yd past a floor's edge stays allowed when the core's own
-path, planned to the asked height, stops at the edge.
+path, planned to the asked height, stops at the edge, however deep that floor is.
 
 SearchForBestPath takes the shortest path it finds, and a straight line down to
 the terrain can be shorter than the walk. It hands back the type of the path it
 chose and the shortest one on the navmesh: when the choice is refused, MoveTo
-takes that one instead. The search's choice stands for every other move.
+takes that one instead. The search's choice stands for every other move. MoveAway
+takes such a walk only when none of its directions is left.
 
 The check never builds a path to a searched spot again. MoveTo builds none for an
 exact order; the check builds its own only when the line would end that deep on
 bare terrain. Whether the bot itself stands on the navmesh is looked up last, for
 an order that is otherwise refused.
 ---
- src/Ai/Base/Actions/MovementActions.cpp | 94 ++++++++++++++++++++++++-
- src/Ai/Base/Actions/MovementActions.h   |  5 +-
- src/Ai/Base/Value/LastMovementValue.h   |  2 +
- 3 files changed, 98 insertions(+), 3 deletions(-)
+ src/Ai/Base/Actions/MovementActions.cpp | 110 ++++++++++++++++++++++--
+ src/Ai/Base/Actions/MovementActions.h   |   9 +-
+ src/Ai/Base/Value/LastMovementValue.h   |   2 +
+ 3 files changed, 113 insertions(+), 8 deletions(-)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 1517c9e5..3be2b53b 100644
+index 1517c9e5..cff5ed0b 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -242,6 +242,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+@@ -184,7 +184,8 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
+ }
+ 
+ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/, bool normal_only,
+-                            bool exact_waypoint, MovementPriority priority, bool lessDelay, bool backwards)
++                            bool exact_waypoint, MovementPriority priority, bool lessDelay, bool backwards,
++                            Position* longWalk)
+ {
+     // A module keeps the bot out of a boss mechanic in force: no ordinary move takes it back in. Forced moves (a raid
+     // strategy's own, or the mechanic move itself) are never refused.
+@@ -242,6 +243,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
          float distance = bot->GetExactDist(x, y, z);
          if (distance > 0.01f)
          {
@@ -47,7 +58,7 @@ index 1517c9e5..3be2b53b 100644
              if (bot->IsSitState())
                  bot->SetStandState(UNIT_STAND_STATE_STAND);
  
-@@ -262,10 +266,20 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+@@ -262,10 +267,22 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
      else
      {
          float modifiedZ;
@@ -61,16 +72,53 @@ index 1517c9e5..3be2b53b 100644
          if (modifiedZ == INVALID_HEIGHT)
              return false;
 +        if (priority != MovementPriority::MOVEMENT_FORCED &&
-+            EndsBelowFloor(x, y, z, modifiedZ, pathType, onMesh.second == INVALID_HEIGHT))
++            EndsBelowFloor(x, y, z, modifiedZ, pathType, longWalk || onMesh.second == INVALID_HEIGHT))
 +        {
-+            if (onMesh.second == INVALID_HEIGHT)
++            if (longWalk && onMesh.second != INVALID_HEIGHT && *longWalk == Position())
++                longWalk->Relocate(x, y, onMesh.second);
++            if (longWalk || onMesh.second == INVALID_HEIGHT)
 +                return false;
 +            modifiedZ = onMesh.second;
 +        }
          float distance = bot->GetExactDist(x, y, modifiedZ);
          if (distance > 0.01f)
          {
-@@ -1763,6 +1777,7 @@ bool MovementAction::MoveInside(uint32 mapId, float x, float y, float z, float d
+@@ -1542,6 +1559,7 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+         return false;
+     }
+     float init_angle = target->GetAngle(bot);
++    Position longWalk;
+     for (float delta = 0; delta <= M_PI / 2; delta += M_PI / 8)
+     {
+         float angle = init_angle + delta;
+@@ -1559,7 +1577,7 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+             exact = false;
+         }
+         if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
+-                   backwards))
++                   backwards, &longWalk))
+         {
+             return true;
+         }
+@@ -1582,12 +1600,15 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+             exact = false;
+         }
+         if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
+-                   backwards))
++                   backwards, &longWalk))
+         {
+             return true;
+         }
+     }
+-    return false;
++    // No other direction: rather the first long walk than standing in what the bot flees from.
++    return longWalk != Position() &&
++           MoveTo(target->GetMapId(), longWalk.GetPositionX(), longWalk.GetPositionY(), longWalk.GetPositionZ(), false,
++                  false, true, false, MovementPriority::MOVEMENT_COMBAT, false, backwards);
+ }
+ 
+ // just calculates average position of group and runs away from that position
+@@ -1763,6 +1784,7 @@ bool MovementAction::MoveInside(uint32 mapId, float x, float y, float z, float d
  // }
  
  const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y, float z, float& modified_z,
@@ -78,7 +126,7 @@ index 1517c9e5..3be2b53b 100644
                                                                int maxSearchCount, bool normal_only, float step)
  {
      bool found = false;
-@@ -1772,7 +1787,10 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1772,7 +1794,10 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      gen.CalculatePath(x, y, tempZ);
      Movement::PointsArray result = gen.GetPath();
      float min_length = gen.getPathLength();
@@ -89,7 +137,7 @@ index 1517c9e5..3be2b53b 100644
      if ((gen.GetPathType() & typeOk) && abs(tempZ - z) < 0.5f)
      {
          modified_z = tempZ;
-@@ -1794,12 +1812,15 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1794,12 +1819,15 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
          }
          PathGenerator gen(bot);
          gen.CalculatePath(x, y, tempZ);
@@ -105,7 +153,7 @@ index 1517c9e5..3be2b53b 100644
          }
      }
      for (float delta = -step; count < maxSearchCount; count++, delta -= step)
-@@ -1811,12 +1832,15 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1811,12 +1839,15 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
          }
          PathGenerator gen(bot);
          gen.CalculatePath(x, y, tempZ);
@@ -121,7 +169,7 @@ index 1517c9e5..3be2b53b 100644
          }
      }
      if (!found && normal_only)
-@@ -1831,6 +1855,72 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1831,6 +1862,73 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      return result;
  }
  
@@ -164,10 +212,11 @@ index 1517c9e5..3be2b53b 100644
 +        if (!(pathType & PATHFIND_NOT_USING_PATH))
 +            return false;
 +
-+        // The core aims at the asked height, from which it still finds a floor up to 3 yd aside and stops at its edge.
++        // The core aims at the asked height, from which it still finds a floor up to 3 yd aside and stops at its edge,
++        // however deep that floor is. Only within one polygon does the end drop to the terrain (z).
 +        PathGenerator asked(bot);
 +        if (askedZ > z && asked.CalculatePath(x, y, askedZ) && !(asked.GetPathType() & PATHFIND_NOT_USING_PATH) &&
-+            from - asked.GetPath().back().z <= maxDrop)
++            std::fabs(asked.GetPath().back().z - z) > terrainTolerance)
 +            return false;
 +    }
 +
@@ -195,7 +244,7 @@ index 1517c9e5..3be2b53b 100644
  {
      if (!unit)
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index fdf26d5b..138d308b 100644
+index fdf26d5b..8e13afc7 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
 @@ -11,6 +11,7 @@
@@ -206,7 +255,21 @@ index fdf26d5b..138d308b 100644
  #include <vector>
  
  class Player;
-@@ -84,8 +85,10 @@ protected:
+@@ -34,10 +35,12 @@ protected:
+     bool MoveNear(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.ContactDistance,
+                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+     bool MoveToLOS(WorldObject* target, bool ranged = false);
++    // longWalk: for a caller with other spots to try. MoveTo then refuses a walk it would only take because its own
++    // choice ends below the floor (EndsBelowFloor), and puts the first such walk there.
+     bool MoveTo(uint32 mapId, float x, float y, float z, bool idle = false, bool react = false,
+                 bool normal_only = false, bool exact_waypoint = false,
+                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
+-                bool backwards = false);
++                bool backwards = false, Position* longWalk = nullptr);
+     bool MoveTo(WorldObject* target, float distance = 0.0f,
+                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+     bool MoveNear(WorldObject* target, float distance = sPlayerbotAIConfig.ContactDistance,
+@@ -84,8 +87,10 @@ protected:
  private:
      // float SearchBestGroundZForPath(float x, float y, float z, bool generatePath, float range = 20.0f, bool
      // normal_only = false, float step = 8.0f);

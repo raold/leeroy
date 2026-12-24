@@ -1259,13 +1259,14 @@ patch `0106` makes `MovementAction::MoveTo` refuse the order (`EndsBelowFloor`).
   stands on the navmesh. A path on the navmesh stays allowed however deep it goes, and so does a drop onto a built
   floor.
 - **At a floor's edge**: an exact order (one sent to the very point asked for) to a spot up to 3 yards past the edge is
-  allowed when the core's own path stops at the edge.
+  allowed when the core's own path stops at the edge, however deep that floor lies.
 - **The long way round**: the height search takes the shortest path it finds, and a straight line down to the terrain
   can be shorter than the walk. When that line is refused, the bot takes the shortest walk on the navmesh the search
-  found.
+  found. `MoveAway` tries its other directions first, since such a walk can lead back past the boss, and takes the first
+  one it found only when no direction is left.
 - **30 yards**: the shallowest recorded fall was 40, the deepest ordinary step down in a raid strategy is 23.
 - **After a refusal** `MoveTo` returns false and records no move, so `MoveAway` and its like try their next direction.
-  With none left the bot stays where it is and decides anew on its next tick.
+  With none left, and no walk either, the bot stays where it is and decides anew on its next tick.
 - **Log**, at most one line per bot in 10 seconds, in `Playerbots.log` at the info level: `Bot <guid> order below the
   floor refused: action, map, from, to, asked z, chosen z, path type`. Ids and numbers only.
 

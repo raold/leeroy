@@ -387,6 +387,24 @@ private:
 };
 
 // ---- The bot and its AI.
+struct Position
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+
+    bool operator==(Position const& other) const { return x == other.x && y == other.y && z == other.z; }
+    bool operator!=(Position const& other) const { return !(*this == other); }
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
+    float GetPositionZ() const { return z; }
+    void Relocate(float toX, float toY, float toZ)
+    {
+        x = toX;
+        y = toY;
+        z = toZ;
+    }
+};
 struct WorldPosition
 {
     WorldPosition() = default;
@@ -505,7 +523,7 @@ public:
     bool MoveTo(uint32 mapId, float x, float y, float z, bool idle = false, bool react = false,
                 bool normal_only = false, bool exact_waypoint = false,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
-                bool backwards = false);
+                bool backwards = false, Position* longWalk = nullptr);
     bool MoveAway(Unit* target, float distance, bool backwards = false);
 
 private:
@@ -698,6 +716,13 @@ void TheWalkIfNothingElse()
     check(same(bot.orders[0].end.x, 150.41f) && same(bot.orders[0].end.y, 933.77f) &&
               same(bot.orders[0].end.z, ROOM_Z + 8.0f),
           "the walk of the first direction, straight away from the boss");
+    // A balcony from y 938 on: the third direction, 22.5 degrees to the other side, is the first with a walk.
+    world.floors.back().minY = 938.0f;
+    Player next(BOT_X, BOT_Y, ROOM_Z);
+    MovementAction run(next, "brc skullcracker run");
+    check(run.MoveAway(&boss, 17.0f) && next.orders.size() == 1 && same(next.orders[0].end.x, 151.43f) &&
+              same(next.orders[0].end.y, 940.33f) && same(next.orders[0].end.z, ROOM_Z + 8.0f),
+          "a direction with no walk leaves room for a later one's");
 }
 void AwayOnOpenFloor()
 {
