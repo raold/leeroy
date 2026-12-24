@@ -2231,8 +2231,20 @@ runner holds the realm between runs:
   - The runner reads the file before each plan, at a fault, when the sets settle and at `--judge`, which refuses a run
     with a void's seed left to run. If the file can't be read, isn't of the guard's format, or has an attempt the guard
     couldn't name, nothing more starts and every gate is `no data`, never a pass or a fail (`void_error`).
-  - A held stimulus run is void as a whole: the newest sound one counts, and one kept by an earlier judgment is given
-    up. If its file leaves that open, there are no stimuli, and no older report stands in.
+  - Only the PM puts such a file right: a copy of the original stays beside it as `guard-void.original.json`, the
+    attempt is named by its plan (or its try taken out), `unreadable` and `lost` are taken out, and the PM log gets a
+    line. There is no switch.
+  - A held stimulus run is void as a whole, whatever it left, and no older one stands in for it. Until the stimuli have
+    run again, no set starts (a resume keeps the last session's logs, settles, and pauses), and a judgment has none: its
+    gates over them are `no data`, and `stimuli_report` names the void run. The same holds if its file leaves open
+    whether it was held. One that an earlier judgment kept is given up when it is void; a sound one kept stays the
+    run's.
+  - **A release step** reads `voids` and `void_error` from the report, and also calls `sets.voids(run_dir)`, since a
+    hold can be named after the report was written. A void that the report doesn't list means the report is out of date,
+    and the release refuses; so it does if the call raises `VoidsUnread`. `--judge` never overwrites the report of a run
+    it refuses, but its message says when that report is out of date, and names the void attempts.
+  - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
+    rare and never a wrong pass.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
@@ -2263,8 +2275,8 @@ Once no seed is left, the judge reads the run's directory alone, so `--judge <ru
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
 lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
-finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`) and that the guard never held (none, with the
-reason, when there is none). A report whose own gates failed still counts: its observations are the build's, and an
+finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
+when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
 older report never stands in. S5's
 xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
 crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's

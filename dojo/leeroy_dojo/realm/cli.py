@@ -342,7 +342,10 @@ def run(args: argparse.Namespace) -> int:
             if report.get("limit"):
                 print(f"     limit: {report['limit']}")
             used = report.get("stimuli_report")
-            if others := [a["folder"] for a in report.get("attempts", []) if a["folder"] != used]:
+            folders = [a["folder"] for a in report.get("attempts", [])]
+            if used and used not in folders:  # none was found, and why
+                print(f"     stimuli: {used}")
+            if others := [name for name in folders if name != used]:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))

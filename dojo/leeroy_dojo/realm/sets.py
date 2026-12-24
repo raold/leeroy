@@ -21,7 +21,8 @@ The machine's guard holds the world while a game runs, and first names each atte
 guard-void.json (`voids`). Such an attempt is void whatever its result: a run moves from the state's `runs` to its
 `voids`, a fault stays one but not for the row, and the seed runs again; VOIDS_PER_SEED voids of one seed stop the sets.
 The file is read before each plan (so before proof decides), at a fault, when the sets settle and before `--judge`
-judges. One that leaves open what was held starts nothing more, and every gate is no data.
+judges. One that leaves open what was held starts nothing more, and every gate is no data. A void stimulus run is never
+replaced by an older one: no set starts, and a judgment has no stimuli, until they have run again.
 
 Before each boot the live realm must read 0 players (presence.owner_offline), and again after each run: the owner
 coming online stops the world and pauses the sets, and `--resume DIR` goes on with what is left. Then, the world still
@@ -323,6 +324,11 @@ class PreLaunch(world.WorldError):
 
 class VoidsUnread(world.WorldError):
     """A guard-void.json that leaves open which attempts were held: any of the run's results may be void."""
+
+
+class StimHeld(world.WorldError):
+    """The build's last stimulus run is void: no older one stands in, so there are none until the stimuli have run
+    again."""
 
 
 def voids(run_dir: Path) -> dict[str, dict]:
@@ -662,23 +668,43 @@ def _no_stim(table: Sets) -> str:
     return f"no {table.stim_kind} report of this build that did not abort"
 
 
-def stim_report(layout, table: Sets, source) -> tuple[dict | None, list[str]]:
-    """The newest stim report of the table's kind and this build that did not abort and that the guard never held, and
-    its stimuli (None when there is none); and the void ones passed over."""
-    void = []
-    found = sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*/report.json"),
-                   key=lambda p: p.parent.name, reverse=True)
-    for path in found:
+def stim_report(layout, table: Sets, source) -> dict | None:
+    """The newest stim report of the table's kind and this build that did not abort, and its stimuli, or None. A void
+    stimulus run after it is StimHeld, whatever it left (brc-dojo-gate.md, "Void runs"); one whose report does not name
+    its build may be this one's."""
+    for folder in sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*"), key=lambda p: p.name,
+                         reverse=True):
         try:
-            report = json.loads(path.read_text(encoding="utf-8"))
+            report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            report = None
+        named = isinstance(report, dict)
+        if named and (report.get("kind") != table.stim_kind or report.get("source") != source):
             continue
-        if (isinstance(report, dict) and report.get("kind") == table.stim_kind and report.get("source") == source
-                and not any(k in report for k in STIM_ABORTS)):
-            if not voids(path.parent):
-                return dict(stimuli_report=path.parent.name, stimuli=stimuli_of(report.get("stimuli") or [])), void
-            void.append(path.parent.name)
-    return None, void
+        if held := voids(folder):
+            raise StimHeld(f"the last stimulus run, {folder.name}, is void ({next(iter(held.values()))['void']})")
+        if named and not any(k in report for k in STIM_ABORTS):
+            return dict(stimuli_report=folder.name, stimuli=stimuli_of(report.get("stimuli") or []))
+    return None
+
+
+def _stimuli(layout, table: Sets, state: dict) -> dict | None:
+    """The stim report the run is judged with: the one an earlier judgment kept, unless it is void, else the newest.
+    None is never kept, though a runner before 2026-12-24 kept its reason."""
+    kept = state.get("judged_with")
+    if kept and kept["stimuli_report"] != _no_stim(table) and (
+            not voids(Path(layout.data) / "runs" / kept["stimuli_report"])):
+        return kept
+    return stim_report(layout, table, state["source"])
+
+
+def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
+    """Why no set may start: the run's stimuli are void, or may be."""
+    try:
+        _stimuli(layout, table, state)
+    except (StimHeld, VoidsUnread) as error:
+        return f"{error}; the {table.label} sets start once the stimuli have run again"
+    return None
 
 
 def _said(folder: Path, file: str, take) -> dict | None:
@@ -820,21 +846,20 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     report["attempts"] = attempts(layout, table, out, state["source"])
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
-    # The first report a judgment finds is the run's for good, saved before the judge can raise, unless it was void;
-    # none is never kept, though a runner before 2026-12-24 kept its reason, so a judgment after the stimuli finds them.
-    kept, none = state.get("judged_with", {}).get("stimuli_report"), f"none found: {_no_stim(table)}"
+    # The first report a judgment finds is the run's for good, saved before the judge can raise, unless it is void.
+    found, none = None, _no_stim(table)
     try:
-        if kept in (None, _no_stim(table)) or voids(Path(layout.data) / "runs" / kept):
+        if (found := _stimuli(layout, table, state)) is None:
             state.pop("judged_with", None)
-            found, void = stim_report(layout, table, state["source"])
-            if found:
-                state["judged_with"] = found
-                _save(out, state)
-            elif void:
-                none += f"; void: {', '.join(void)}"
-        used = state.get("judged_with") or dict(stimuli_report=none, stimuli={})
-    except VoidsUnread as error:  # it may be void or not, and no older one stands in for it
-        used = dict(stimuli_report=f"none found: {error}", stimuli={})
+        elif found != state.get("judged_with"):
+            state["judged_with"] = found
+            _save(out, state)
+    except StimHeld as error:
+        none = str(error)
+        state.pop("judged_with", None)
+    except VoidsUnread as error:  # it may be void or not: one kept before stays the run's
+        none = str(error)
+    used = found or dict(stimuli_report=f"none found: {none}", stimuli={})
     stimuli = dict(used["stimuli"])
     report["stimuli_report"] = used["stimuli_report"]
     if table.xp_lines is not None:
@@ -950,9 +975,32 @@ def _left(table: Sets, state: dict) -> dict[str, int]:
     return {k: v for k, v in left.items() if v}
 
 
+def _out_of_date(out: Path) -> str:
+    """What a refused judgment says of the report.json it leaves: that it is out of date, if the guard's file has a void
+    it does not list, or leaves that open and the report does not say so."""
+    said = _said(out, "report.json", lambda r: dict(plans=[v["plan"] for v in r.get("voids", [])],
+                                                    error=r.get("void_error")))
+    if "unread" in said:
+        return ""
+    try:
+        new = [f"{plan} (set {void['set']} seed {void['seed']}: {void['void']})"
+               for plan, void in voids(out).items() if plan not in said["plans"]]
+        why = f"void and not in it: {', '.join(new)}" if new else ""
+    except VoidsUnread as error:
+        why = "" if said["error"] else str(error)
+    return f". The report.json on disk is out of date; {why}" if why else ""
+
+
 def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
-    """Judge a finished run again from its directory alone; the report is written beside it."""
-    out = Path(out)
+    """Judge a finished run again from its directory alone; the report is written beside it. A refusal leaves the old
+    report as it was, and says so when it is out of date."""
+    try:
+        return _rejudge(layout, table, Path(out))
+    except LayoutError as error:
+        raise LayoutError(f"{error}{_out_of_date(Path(out))}") from None
+
+
+def _rejudge(layout, table: Sets, out: Path) -> dict:
     state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     _refuse_other_seeds(table, state)
     paths, layers = _paths(layout, table)
@@ -1042,6 +1090,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         _settle(layout, out, state, table)
         _save(out, state)
     else:
+        if why := _wait_for_stimuli(layout, table, dict(source=source)):
+            raise LayoutError(why)
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{table.key}-sets-"
                                              + uuid.uuid4().hex[:8])
         out.mkdir(parents=True, exist_ok=False)
@@ -1094,7 +1144,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
 
     def boot():
         nonlocal session
-        if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
+        # A resume has kept the last session's logs by now, before the new stimulus run overwrites them.
+        if stopped := (_wait_for_stimuli(layout, table, state)
+                       or presence.owner_offline(layout, log, label=f"{table.label} sets")):
             return stopped
         provision.ensure_accounts(layout, provision.DRIVER_ACCOUNT, log=log)
         session = dict(name=f"s{len(state['sessions']) + 1}", started_at=time.time())
