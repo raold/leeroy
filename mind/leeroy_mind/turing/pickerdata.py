@@ -21,8 +21,9 @@ in two splits.
 
 Left out: every conversation and turn of the talk bank's test split, machine text, and a member's
 oldest `train` pairs over the cap (`capped`); the other splits measure and are never trimmed. The
-manifest counts it all. Read only on mind.db; the files hold private text, so `check_out` keeps
-them out of the data dir and of any git checkout but its ignored picker-data/."""
+manifest counts it all, and what the mask left (`unmasked`). Read only on mind.db; the files hold
+private text, so `check_out` keeps them out of the data dir and of any git checkout but its ignored
+picker-data/."""
 import hashlib
 import json
 import math
@@ -362,6 +363,18 @@ def capped(picks: list[_Pick]) -> tuple[list[_Pick], dict]:
                   "removed": len(picks) - len(kept), "largest_share": shares}
 
 
+def unmasked(rows: list[PairRow], masker) -> dict:
+    """How many finished texts and contexts (one each per side) still hold a listed word."""
+    parts = [part for r in rows for s in (r.human, r.bot) for part in ((s.text,), s.context)]
+    out = {}
+    for kind, words in (("name", masker.names), ("guild", masker.guilds), ("place", masker.places)):
+        left = {text: blind.leftover(text, words) for text in {t for part in parts for t in part}}
+        found = [{left[t] for t in part} for part in parts]
+        out[kind] = {"whole": sum("whole" in x for x in found),
+                     "glued": sum("glued" in x and "whole" not in x for x in found)}
+    return out
+
+
 def _jsonl(rows) -> bytes:
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode("utf-8")
 
@@ -400,7 +413,7 @@ def export(conn, *, human: int, cut: float, bank: Path, out: Path, seed: str, ma
                              "conversations": len({r.bot.conv for r in timed})},
             "his_lines": len({r.human.ref for r in rows if r.source != "flag"}),
             "members": len({r.bot.speaker for r in rows}), "flags": len(talk.flagged),
-            "member_cap": cap,
+            "member_cap": cap, "unmasked": unmasked(rows, masker),
             "excluded": dict(talk.excluded),
             "files": {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}}
     out.mkdir(parents=True, exist_ok=True)

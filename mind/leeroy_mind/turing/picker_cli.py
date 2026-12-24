@@ -49,6 +49,12 @@ def main(argv, data_dir: str | None = None) -> int:
         print(f"turing picker export failed: {type(exc).__name__}", file=sys.stderr)
         return 1
     _report(data)
+    left = data["unmasked"]
+    if any(n for by in left.values() for n in by.values()):
+        print("warning: some masked texts or contexts still hold a listed name, guild or place, whole or as "
+              "the start of a longer word: "
+              + "; ".join(f"{k} {by['whole']} whole, {by['glued']} glued" for k, by in left.items()),
+              file=sys.stderr)
     if not blind.load_local(root).places:
         print("warning: turing/blind.toml lists no places: only the members' home towns in mind.db are "
               "masked as places", file=sys.stderr)

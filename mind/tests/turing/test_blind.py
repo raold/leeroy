@@ -148,6 +148,15 @@ def test_a_listed_word_of_marks_alone_masks_nothing():
     assert mask("it's a line -- ok", ["''", " ", "--"], ["'"], [""]) == "it's a line -- ok"
 
 
+@pytest.mark.parametrize("text, left", [
+    ("belra hi", "whole"), ("_belra_ hi", "whole"), ("belras", "whole"), ("zoe", "whole"),
+    ("nights fall", "whole"), ("zul`gurub", "whole"), ("belrabot and belra", "whole"),
+    ("belrabot", "glued"), ("hi belra2", "glued"), ("nights fallen", "glued"), ("zulgurub anabel", None), ("mybelra", None), ("[NAME] hi", None), ("", None)])
+def test_what_is_left_of_a_listed_word_is_found(text, left):
+    """`zulgurub`: only a word of four letters or more counts where it begins a longer one."""
+    assert blind.leftover(text, [*CAST, *GUILDS, "Name"]) == left
+
+
 def test_judge_files_hold_no_truth_or_refs(db, tmp_path):
     write(tmp_path / "a", make(db))
     lines_md = (tmp_path / "a" / "blind-lines.md").read_text()
