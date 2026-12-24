@@ -50,7 +50,7 @@ def test_spoken_is_a_reply_without_its_thinking_and_nothing_when_that_never_ends
 
 
 @pytest.mark.parametrize("line, why", [
-    ("[NAME] yes", "nick"), ("[NAME], yes", "nick"), (" [name]: yes", "nick"), ("@[NAME] yes", "nick"),
+    ("[NAME] yes", "nick"), ("[NAME], yes", "nick"), (" [name]: yes", "nick"), ("[name] yes", "nick"), ("@[NAME] yes", "nick"),
     ("<[NAME]> yes", "nick"), ("bob: yes", "nick"), (" ?! ", "empty"), ("", "empty"),
     ("hey [NAME], yes", ""), ("it is 10:30", ""), ("http://a.example/b", ""), (":) yes", ""), ("yes", ""),
 ])

@@ -151,10 +151,10 @@ def test_replies_left_out_for_an_opening_nick_are_counted(session, events):
 
 def test_irc_a_person_who_changes_nick_stays_one_person(tmp_path):
     talk = irc_talk(tmp_path, {
-        "a": ("[10:00] <marmot> hi you\n[10:01] <quillan> new nick, who dis\n", "0 1 -\n"),
+        "a": ("[10:00] <marmot> hi you\n[10:01] <abelard> new nick, who dis\n", "0 1 -\n"),
         "b": ("[10:00] <wrenling> anyone here\n=== wrenling is now known as Ottoline_\n[10:01] <ottoline> hello again\n"
               "[10:02] <marmot> hi you\n", "0 2 -\n2 3 -\n"),
-        "c": ("=== Ottoline is now known as quillan\n[10:00] <marmot> any news\n[10:01] <wrenling> none yet\n", "1 2 -\n")})
+        "c": ("=== Ottoline is now known as abelard\n[10:00] <marmot> any news\n[10:01] <wrenling> none yet\n", "1 2 -\n")})
     by = {r.id.partition(":")[2]: r for r in talk.replies}
     assert sorted(by) == ["a:1", "b:3", "c:2"]          # b:2 goes on under a new nick: no reply to another
     assert by["a:1"].speaker == by["c:2"].speaker == by["b:3"].others[-1] != by["b:3"].speaker

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from leeroy_picker import __main__ as cli
-from leeroy_picker import corpora, fetch, public
+from leeroy_picker import bench, corpora, fetch, public
 from leeroy_picker.corpora import Corpus
 
 from conftest import DIGEST, check_event
@@ -79,16 +79,22 @@ def test_pairs_merge(tmp_path, capfd):
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["holdouts.jsonl", "train.jsonl"]
 
 
-def test_a_bench_that_measured_nothing_is_an_error(tmp_path, capfd, fake_ollama):
+def test_a_bench_that_measured_nothing_is_an_error_and_one_that_missed_the_bar_is_none(
+        tmp_path, capfd, fake_ollama, monkeypatch):
     fake_ollama.broken = lambda body: body["options"].get("seed") == 2
     (tmp_path / "preset.json").write_text(json.dumps(PRESET), encoding="utf-8")
     prompt = {"id": "b:1", "messages": [{"role": "user", "content": "an invented line"}], "options": {}}
     (tmp_path / "bench_prompts.jsonl").write_text(json.dumps(prompt) + "\n", encoding="utf-8")
-    code, events = run(capfd, "bench", "--prompts", tmp_path / "bench_prompts.jsonl", "--out", tmp_path / "bench.json",
-                       "--ollama", fake_ollama.url)
+    command = ("bench", "--prompts", tmp_path / "bench_prompts.jsonl", "--out", tmp_path / "bench.json",
+               "--ollama", fake_ollama.url)
+    code, events = run(capfd, *command)
     assert code == 1 and events[-2:] == [{"type": "eval", "prompts": 1, "failed": 1},
                                          {"type": "error", "code": "bench_not_measured"}]
     assert json.loads((tmp_path / "bench.json").read_text(encoding="utf-8"))["passed"] is None
+    fake_ollama.broken = lambda body: False
+    monkeypatch.setattr(bench, "BENCH_P50_DELTA_MS", -10**6)
+    code, events = run(capfd, *command)
+    assert code == 0 and events[-1]["type"] == "done" and events[-1]["metrics"]["passed"] == 0
 
 
 def test_the_readmes_commands_are_commands_and_write_outside_a_checkout():

@@ -39,8 +39,8 @@ def judge(one: Sequence[float], many: Sequence[float], capped: Sequence[float], 
 def run(prompts: Path, *, ollama: str, model: str, n: int = 3, tail_ms: int = 1500, out: Path,
         emit: Callable[[dict], object], think: bool | None = False) -> dict:
     """The bench's result, also written to `out`; `passed` and the times are None when a request failed, and
-    `failed` counts those. OllamaError when not even the first gets an answer. `think` goes along as the export's preset.json has
-    it: a model that thinks by default would otherwise be timed thinking."""
+    `failed` counts those. OllamaError when not even the first gets an answer. `think` goes along as the
+    export's preset.json has it: a model that thinks by default would otherwise be timed thinking."""
     rows, target = read_jsonl(prompts), check_out(out)
     if not rows:
         raise Refused("no_prompts")
