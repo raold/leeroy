@@ -1,0 +1,436 @@
+From d0487e939451f2e53c58fd22efb7da2a038c693e Mon Sep 17 00:00:00 2001
+From: "agent-anthropic-claude-code[bot]"
+ <agent-anthropic-claude-code[bot]@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 11:31:24 -0500
+Subject: [PATCH 13/13] Log the group's bars when the objective boss touches it
+
+The first-contact line says which member a boss touched and from how
+far, but not the shape the group was in: a pull with the healers at
+half mana, a member already dead to the trash, or the tank still on an
+add reads the same as a clean one, so a boss wipe could not be traced
+back to the pull that caused it.
+
+When the run's objective boss puts a member into combat,
+DcFirstContact now writes one more line on the pull logger:
+
+  dc_boss_contact entry=<boss entry> boss="<name>" contact=<member>
+  dist=<yd> tank=<owner> target=<entry>@<yd>|none room_trash=<n>
+  pull_phase=<n> members=<n> dead=<n> fighting=<n> | <name>
+  <hp%>/<mana%|-> f|i <yd>; ...
+
+one token per same-instance group member (a corpse is "<name> dead").
+A raid boss's combat pulse flags every member at once, and each of
+them reaches the hook, so DcBossContactSnapshot::Due keeps it to at
+most one line per 120 s per boss: a new boss logs at once, the same
+boss again only 120 s after its last line (a re-pull after a wipe or a
+reset, or a member re-entering combat late in a long fight, whose line
+is the group's shape at that moment, not a new pull). The run state
+carries the last boss and time, Reset clears them, and so does the
+wipe regroup so the re-pull logs its own. Observability only: nothing about pulls,
+rests or gates changes. Ids, counts and character and creature names,
+never chat text; about 30 characters a member.
+
+Pure formatter and gate in Util/DcBossContactSnapshot.h with gtest
+cases in t/TestBossContactSnapshot.cpp (every field, no mana bar, a
+corpse, no tank target, contact apart from the tank, 40 members, the
+120 s per-boss gate across the getMSTime() wrap).
+
+Ported from quadseven/mod-dungeon-clear@7e1c3f75d38c59674d69b582c0694baa1d495ce6
+(quadseven/mod-dungeon-clear#131, with 0037e1f6045446753b3150a4cfabcdded605f80f,
+"a boss's first contact logs the target, room-clear state, last gate
+and every member's bars"), adapted: one compact key=value line, at
+most one per 120 s per boss, led by its code like this series' other
+log lines, instead of one prose line per contact; the tank's target
+and pull phase read from the run owner; and without the last at-boss
+gate verdict and the room-clear give-up, which this base does not
+track.
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
+ .../DungeonClear/Util/DcBossContactSnapshot.h | 126 ++++++++++++++++++
+ .../DungeonClear/Util/DcFirstContact.cpp      |  61 ++++++++-
+ .../DungeonClear/Util/DcRezRecovery.cpp       |   3 +
+ t/TestBossContactSnapshot.cpp                 | 104 +++++++++++++++
+ 6 files changed, 301 insertions(+), 1 deletion(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h
+ create mode 100644 t/TestBossContactSnapshot.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 1b54cf5..41fd435 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -107,6 +107,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestDifficultyGate.cpp"
+             "${MOD_PATH}/t/TestRaidCore.cpp"
+             "${MOD_PATH}/t/TestRaidScale.cpp"
++            "${MOD_PATH}/t/TestBossContactSnapshot.cpp"
+             "${MOD_PATH}/t/TestRaidMuster.cpp"
+             "${MOD_PATH}/t/TestMoltenCore.cpp"
+             "${MOD_PATH}/t/TestKarazhan.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index ba11d4a..002ae4e 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -192,6 +192,13 @@ struct DcRunState
+     // lifts, so a boss mid-reset gets a fresh wait rather than a stale verdict.
+     uint32 rezBlockedSinceMs    = 0;
+ 
++    // === boss contact snapshot (written cross-bot by DcFirstContact) =============
++    // The last objective boss a member's first contact logged a snapshot for (raw
++    // GUID, 0 = none) and when: DcBossContactSnapshot::Due keeps it to at most one
++    // line per 120 s per boss. The wipe regroup clears it so the re-pull logs again.
++    uint64 bossContactRaw = 0;
++    uint32 bossContactMs  = 0;
++
+     // === raid boss stand-down (leader-owned, read cross-bot) ======================
+     // The hysteresis state + per-tick memo behind DcBossStandDown::IsActive: while
+     // a raid encounter is live every DC combat behavior and recovery ladder goes
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h
+new file mode 100644
+index 0000000..5884188
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h
+@@ -0,0 +1,126 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCBOSSCONTACTSNAPSHOT_H
++#define _PLAYERBOT_DCBOSSCONTACTSNAPSHOT_H
++
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <vector>
++
++// Pure formatter and rate gate for the one line written when the run's
++// OBJECTIVE boss first touches a member (DcFirstContact::OnEnterCombat).
++//
++// Why it exists: the first-contact line says who the boss touched and from how
++// far, but not what shape the group was in. A pull with the healers at half mana,
++// a member dead from the trash before it, or the tank still on an add reads the
++// same as a clean one. This line is that record: the tank's target, the trash
++// left in the room, the pull phase, and every member's health, mana, combat flag
++// and distance to the boss.
++//
++// Compact and bounded, because a raid boss's combat pulse flags every member at
++// once and each of them reaches OnEnterCombat: at most one line per 120 s per boss
++// (Due), one short token per member, ids and counts plus character and creature
++// names, never chat text. A fight longer than that can log again when a member
++// re-enters combat (a Feign Death, a battle rez); that line is the group's shape
++// at that moment, not a new pull.
++//
++// Engine-free so the fields and the gate are pinned by t/TestBossContactSnapshot.
++//
++// Adapted from quadseven/mod-dungeon-clear#131 (DcBossContactSnapshot), which
++// writes one line per contact in prose and also names the last at-boss gate
++// verdict and the room-clear give-up, which this base does not track.
++namespace DcBossContactSnapshot
++{
++    // The same boss logs again only this long after its last line: a re-pull
++    // after a wipe or a reset, or a member re-entering combat late in a long
++    // fight. Inside it, members flagged by the boss's combat pulse, and members
++    // raised early, add no line.
++    constexpr std::uint32_t REPEAT_GAP_MS = 120000;
++
++    // Is a snapshot due for a contact with `boss` (its raw GUID; 0 = unknown)?
++    // lastBoss/lastMs are the run's last snapshot (0 = none since the run began or
++    // the raid regrouped). Wrap-safe on getMSTime().
++    inline bool Due(std::uint64_t lastBoss, std::uint32_t lastMs, std::uint64_t boss,
++                    std::uint32_t nowMs)
++    {
++        if (!boss)
++            return false;
++        if (boss != lastBoss)
++            return true;
++        return static_cast<std::uint32_t>(nowMs - lastMs) >= REPEAT_GAP_MS;
++    }
++
++    struct Member
++    {
++        std::string name;
++        std::uint32_t hpPct = 0;
++        int manaPct = -1;       // -1: no mana bar
++        bool alive = true;
++        bool inCombat = false;
++        float distToBoss = 0.0f;
++    };
++
++    struct Inputs
++    {
++        std::string contactName;      // the member the boss touched first
++        std::uint32_t bossEntry = 0;
++        std::string bossName;
++        float contactDist = 0.0f;
++        std::string tankName;         // the run owner, who may not be the contact
++        std::uint32_t targetEntry = 0; // what the tank is attacking; 0 = nothing
++        float targetDist = 0.0f;
++        std::uint32_t roomTrashLeft = 0;
++        std::uint32_t pullPhase = 0;
++        std::vector<Member> members;
++    };
++
++    inline std::string Yards(float v)
++    {
++        char buf[32];
++        std::snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(v));
++        return buf;
++    }
++
++    inline std::string Format(Inputs const& in)
++    {
++        std::uint32_t dead = 0, fighting = 0;
++        for (Member const& m : in.members)
++        {
++            dead += m.alive ? 0 : 1;
++            fighting += (m.alive && m.inCombat) ? 1 : 0;
++        }
++        std::string out = "dc_boss_contact entry=" + std::to_string(in.bossEntry) +
++                          " boss=\"" + in.bossName + "\" contact=" + in.contactName +
++                          " dist=" + Yards(in.contactDist) + " tank=" + in.tankName +
++                          " target=";
++        out += in.targetEntry ? std::to_string(in.targetEntry) + "@" + Yards(in.targetDist)
++                              : std::string("none");
++        out += " room_trash=" + std::to_string(in.roomTrashLeft) +
++               " pull_phase=" + std::to_string(in.pullPhase) +
++               " members=" + std::to_string(in.members.size()) +
++               " dead=" + std::to_string(dead) + " fighting=" + std::to_string(fighting) +
++               " |";
++        // One token per member: name hp%/mana% (- without a mana bar), f(ighting)
++        // or i(dle), whole yards to the boss; a corpse is just "name dead".
++        for (Member const& m : in.members)
++        {
++            out += " " + m.name;
++            if (!m.alive)
++            {
++                out += " dead;";
++                continue;
++            }
++            out += " " + std::to_string(m.hpPct) + "/" +
++                   (m.manaPct < 0 ? std::string("-") : std::to_string(m.manaPct)) +
++                   (m.inCombat ? " f " : " i ") +
++                   std::to_string(static_cast<long>(m.distToBoss + 0.5f)) + ";";
++        }
++        return out;
++    }
++}
++
++#endif  // _PLAYERBOT_DCBOSSCONTACTSNAPSHOT_H
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
+index ecbc4d7..2d36e6d 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
+@@ -9,6 +9,7 @@
+ #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+ #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBossContactSnapshot.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
+@@ -47,6 +48,59 @@ namespace
+         }
+         return count;
+     }
++
++    // One line with the tank's target, the trash left in the room, the pull phase
++    // and every same-instance member's bars, when the objective boss touches a
++    // member: at most once per 120 s per boss, per run (DcBossContactSnapshot::Due);
++    // the line itself is DcBossContactSnapshot::Format.
++    void LogBossContactSnapshot(Player* bot, Unit* boss, Player* owner, PlayerbotAI* ownerAI,
++                                DcRunState& run)
++    {
++        uint64 const bossRaw = boss->GetGUID().GetRawValue();
++        uint32 const now = getMSTime();
++        if (!DcBossContactSnapshot::Due(run.bossContactRaw, run.bossContactMs, bossRaw, now))
++            return;
++        run.bossContactRaw = bossRaw;
++        run.bossContactMs = now;
++
++        DcBossContactSnapshot::Inputs snap;
++        snap.contactName = bot->GetName();
++        snap.bossEntry = boss->GetEntry();
++        snap.bossName = boss->GetName();
++        snap.contactDist = bot->GetExactDist(boss);
++        snap.tankName = owner->GetName();
++        if (Unit* const victim = owner->GetVictim())
++        {
++            snap.targetEntry = victim->GetEntry();
++            snap.targetDist = owner->GetExactDist(victim);
++        }
++        if (AiObjectContext* ownerCtx = ownerAI->GetAiObjectContext())
++        {
++            snap.roomTrashLeft = static_cast<uint32>(
++                ownerCtx->GetValue<GuidVector>(DcKey::RoomTrashRemaining)->Get().size());
++            snap.pullPhase = static_cast<uint32>(
++                ownerCtx->GetValue<DcPullContext&>(DcKey::PullContext)->Get().phase);
++        }
++        if (Group* group = bot->GetGroup())
++            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++            {
++                Player* member = ref->GetSource();
++                if (!member || member->GetMapId() != bot->GetMapId() ||
++                    member->GetInstanceId() != bot->GetInstanceId())
++                    continue;
++                DcBossContactSnapshot::Member m;
++                m.name = member->GetName();
++                m.alive = member->IsAlive();
++                m.hpPct = static_cast<uint32>(member->GetHealthPct());
++                m.manaPct = member->GetMaxPower(POWER_MANA) > 0
++                                ? static_cast<int>(member->GetPowerPct(POWER_MANA))
++                                : -1;
++                m.inCombat = member->IsInCombat();
++                m.distToBoss = member->GetExactDist(boss);
++                snap.members.push_back(m);
++            }
++        DC_PULL_INFO("{}", DcBossContactSnapshot::Format(snap));
++    }
+ }
+ 
+ void DcFirstContact::OnEnterCombat(Player* bot, Unit* enemy)
+@@ -70,7 +124,7 @@ void DcFirstContact::OnEnterCombat(Player* bot, Unit* enemy)
+     PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
+     if (!ownerAI)
+         return;
+-    DcRunState const& run = DcRun::Of(ownerAI);
++    DcRunState& run = DcRun::Of(ownerAI);
+     if (!run.enabled || run.paused)
+         return;
+ 
+@@ -115,6 +169,11 @@ void DcFirstContact::OnEnterCombat(Player* bot, Unit* enemy)
+                  static_cast<uint32>(pull.phase), pull.HasCamp() ? "set" : "none",
+                  pull.scriptedStage);
+ 
++    // The objective boss touching a member: record the shape the group is in, at
++    // most once per 120 s per boss (see DcBossContactSnapshot).
++    if (isObjective)
++        LogBossContactSnapshot(bot, enemy, owner, ownerAI, run);
++
+     // An OBJECTIVE arriving with the party already fighting is the shape that has
+     // no other record anywhere, so it gets its own greppable line at WARN. This is
+     // the one that answers the Delrissa question: it fires, or it does not, and
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
+index 0ab17a2..66b9132 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
+@@ -1119,6 +1119,9 @@ namespace DcRezRecovery
+         run.noRezzerSinceMs = 0;
+         run.noRezzerQuietSinceMs = 0;
+         run.progress.stampMs = 0;  // stranded clock re-arms on the next evaluation
++        // The re-pull is a new engagement: its first contact logs its own snapshot.
++        run.bossContactRaw = 0;
++        run.bossContactMs = 0;
+         // Trial of the Crusader: Anub'arak's surface pull belongs to his intro
+         // only; the respawn after this wipe takes the ordinary rest and muster.
+         run.ClearTocSurface();
+diff --git a/t/TestBossContactSnapshot.cpp b/t/TestBossContactSnapshot.cpp
+new file mode 100644
+index 0000000..a529901
+--- /dev/null
++++ b/t/TestBossContactSnapshot.cpp
+@@ -0,0 +1,104 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include "DcBossContactSnapshot.h"
++
++#include <string>
++
++// Adapted from quadseven/mod-dungeon-clear#131's t/TestBossContactSnapshot.cpp.
++
++using namespace DcBossContactSnapshot;
++
++namespace
++{
++    // A Deathwhisper pull: the tank 14.6 yd from her and still on an adherent,
++    // two pack mobs left in the room, a healer at half mana, a hunter (no mana
++    // bar) and a dead rogue.
++    Inputs DeathwhisperContact()
++    {
++        Inputs in;
++        in.contactName = "Gawga";
++        in.tankName = "Gawga";
++        in.bossEntry = 36855;
++        in.bossName = "Lady Deathwhisper";
++        in.contactDist = 14.6f;
++        in.targetEntry = 37949;
++        in.targetDist = 3.24f;
++        in.roomTrashLeft = 2;
++        in.pullPhase = 0;
++        in.members.push_back({"Gawga", 80, 31, true, true, 14.6f});
++        in.members.push_back({"Uzza", 100, 53, true, false, 25.4f});
++        in.members.push_back({"Dolu", 92, -1, true, true, 30.5f});
++        in.members.push_back({"Qanyu", 0, -1, false, false, 40.0f});
++        return in;
++    }
++}
++
++TEST(BossContactSnapshot, NamesTheBossTheTankAndTheRoom)
++{
++    std::string const line = Format(DeathwhisperContact());
++    EXPECT_EQ(line.find("dc_boss_contact entry=36855 boss=\"Lady Deathwhisper\" contact=Gawga dist=14.6 "),
++              0u)
++        << line;
++    EXPECT_NE(line.find(" tank=Gawga target=37949@3.2 "), std::string::npos) << line;
++    EXPECT_NE(line.find(" room_trash=2 pull_phase=0 "), std::string::npos) << line;
++}
++
++TEST(BossContactSnapshot, CountsTheGroupAndGivesEveryMemberOneToken)
++{
++    std::string const line = Format(DeathwhisperContact());
++    EXPECT_NE(line.find(" members=4 dead=1 fighting=2 |"), std::string::npos) << line;
++    EXPECT_NE(line.find(" Gawga 80/31 f 15;"), std::string::npos) << line;
++    EXPECT_NE(line.find(" Uzza 100/53 i 25;"), std::string::npos) << line;
++    EXPECT_NE(line.find(" Dolu 92/- f 31;"), std::string::npos) << line;  // no mana bar
++    EXPECT_NE(line.find(" Qanyu dead;"), std::string::npos) << line;
++    EXPECT_EQ(line.find("Qanyu 0/"), std::string::npos) << line;           // a corpse has no bars
++}
++
++TEST(BossContactSnapshot, NoTankTargetReadsNone)
++{
++    Inputs in = DeathwhisperContact();
++    in.targetEntry = 0;
++    EXPECT_NE(Format(in).find(" tank=Gawga target=none "), std::string::npos);
++}
++
++TEST(BossContactSnapshot, TheContactIsNamedApartFromTheTank)
++{
++    Inputs in = DeathwhisperContact();
++    in.contactName = "Uzza";
++    std::string const line = Format(in);
++    EXPECT_NE(line.find(" contact=Uzza dist="), std::string::npos) << line;
++    EXPECT_NE(line.find(" tank=Gawga "), std::string::npos) << line;
++}
++
++TEST(BossContactSnapshot, StaysCompactAtFortyMembers)
++{
++    Inputs in = DeathwhisperContact();
++    in.members.assign(40, Member{"Abcdefghijkl", 100, 100, true, true, 100.0f});
++    // About 30 characters a member at the longest name: one line, never a paragraph each.
++    EXPECT_LT(Format(in).size(), 1400u);
++}
++
++TEST(BossContactSnapshot, AtMostOneLinePer120SecondsPerBoss)
++{
++    std::uint64_t const boss = 0xF150008FF7000123ull;
++    // The first contact of the run, and a different boss, log.
++    EXPECT_TRUE(Due(0, 0, boss, 1000));
++    EXPECT_TRUE(Due(boss + 1, 1000, boss, 1500));
++    // The rest of the raid flagged by the same boss, and a member raised
++    // mid-fight, do not.
++    EXPECT_FALSE(Due(boss, 1000, boss, 1000));
++    EXPECT_FALSE(Due(boss, 1000, boss, 1000 + REPEAT_GAP_MS - 1));
++    // The same boss after the gap (a re-pull after a wipe or a reset, or a late
++    // re-entry in a long fight) logs again.
++    EXPECT_TRUE(Due(boss, 1000, boss, 1000 + REPEAT_GAP_MS));
++    // Across the getMSTime() wrap.
++    EXPECT_FALSE(Due(boss, 0xFFFFFF00u, boss, 0x00000100u));
++    EXPECT_TRUE(Due(boss, 0xFFFFFF00u, boss, 0xFFFFFF00u + REPEAT_GAP_MS));
++    // An unknown boss never logs.
++    EXPECT_FALSE(Due(0, 0, 0, 1000));
++}
