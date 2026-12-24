@@ -489,6 +489,22 @@ def test_a_baseline_whose_file_names_another_training_set_is_refused(tmp_path, t
         files.run()
 
 
+@pytest.mark.parametrize("says, why", [
+    ({"trained_on": "0" * 64}, "another training set"), ({"trained_on": None}, "another training set"),
+    ({"public": "cd" * 32}, "another public split"), ({"public": None}, "another public split"),
+    ({"version": "onnx-2"}, "another version"), (None, "version.json"), ("{", "version.json"), ("[]", "version.json"),
+    ("{}", "version.json")],
+    ids=["another dataset", "no dataset", "another public split", "no public split", "another version", "no file",
+         "half a file", "a list", "names nothing"])
+def test_an_onnx_folder_must_name_what_it_was_trained_on(tmp_path, says, why):
+    """Its scores file says all is well; version.json is what was written at training time."""
+    files = Files(tmp_path, onnx=BETTER, base=GOOD)
+    files.scores("onnx", BETTER, says=says)
+    with pytest.raises(pg.Refused, match=why):
+        files.run()
+    assert not files.gate.exists()
+
+
 @pytest.mark.parametrize("kind", ["onnx", "baseline"])
 def test_a_picker_in_the_wrong_shape_is_refused(tmp_path, kind):
     """An ONNX picker is its whole folder, tokenizer included, never the one file in it."""

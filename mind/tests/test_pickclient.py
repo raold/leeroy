@@ -193,15 +193,58 @@ def test_a_late_answer_is_never_the_next_requests(client):
     assert first is None and second == [0.0, 1.0] and len(client.starts()) == 1
 
 
-def test_a_request_takes_no_longer_than_its_time_and_a_process_that_hangs_is_ended(client):
+@pytest.mark.parametrize("apart", [None, 0.05], ids=["one by one", "overlapping"])
+def test_a_process_that_hangs_is_ended(client, caplog, apart):
+    """Overlapping: only the first request is ever sent, all the others wait for its answer."""
     async def go(c):
         assert await c.ready()
-        began = time.perf_counter()
-        for _ in range(pc.LATE_MAX):
+        asked = []
+        for _ in range(12):
+            asked.append(asyncio.create_task(ask(c)))
+            await (asyncio.sleep(apart) if apart else asked[-1])
+        assert await asyncio.gather(*asked) == [None] * 12
+        return await c.ready()
+    assert with_client(client("hangs", timeout_s=0.1), go) is False
+    assert "reason=hung" in caplog.text and not pid_alive(int(client.starts()[0][0]))
+
+
+def test_waiting_for_a_turn_is_no_fault_of_the_process(client, caplog):
+    """Four at once, twice, on a process that takes over half the time of each: the first gets its
+    scores, the others go without, and the process stays."""
+    async def go(c):
+        assert await c.ready()
+        got = []
+        for _ in range(2):
+            got.append(await asyncio.gather(*(ask(c) for _ in range(4))))
+            got.append([await ask(c)])
+        return [[x is not None for x in some] for some in got]
+    assert with_client(client("takes 0.55", timeout_s=1.0), go) == [[True, False, False, False], [True]] * 2
+    assert "picker_client_down" not in caplog.text and len(client.starts()) == 1
+
+
+@pytest.mark.parametrize("how", ["hangs", "dies", ""], ids=["hung", "dies when asked", "gone before"])
+def test_no_request_waits_for_a_process_that_is_slow_to_end(client, monkeypatch, how):
+    real, seen = pc.ProcessTree.left, []
+
+    def left(tree):  # still there for two seconds after it was told to end
+        seen.append(time.monotonic())
+        return 1 if seen[-1] - seen[0] < 2.0 else real(tree)
+    monkeypatch.setattr(pc.ProcessTree, "left", left)
+
+    async def go(c):
+        assert await c.ready()
+        if not how:
+            os.kill(int(client.starts()[0][0]), 9)
+            await c._tree.process.wait()
+        took = []
+        for _ in range(6):
+            began = time.perf_counter()
             assert await ask(c) is None
-        return time.perf_counter() - began, await c.ready()
-    took, up = with_client(client("hangs", timeout_s=0.1), go)
-    assert took < 5.0 and not up and not pid_alive(int(client.starts()[0][0]))
+            took.append(time.perf_counter() - began)
+        return max(took)
+    assert with_client(client(how, timeout_s=0.2), go) < 0.4
+    assert seen[-1] - seen[0] >= 2.0  # and close() did wait for it
+    assert not pid_alive(int(client.starts()[0][0]))
 
 
 def test_the_time_of_a_request_is_a_quarter_second():
@@ -237,11 +280,24 @@ def test_closing_while_it_starts_leaves_no_process(client):
     async def go():
         c = client()
         assert await ask(c) is None
-        while not client.starts():
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(20):
+            while not client.starts():
+                await asyncio.sleep(0.01)
         await c.close()
         return pid_alive(int(client.starts()[0][0]))  # at once: a loop that ends would close its pipes too
     assert asyncio.run(go()) is False
+
+
+def test_a_loop_that_ends_without_a_close_leaves_no_process(client):
+    """The start is cancelled while the model loads: nobody else knows that process."""
+    async def go():
+        c = client("loads")
+        assert await ask(c) is None
+        async with asyncio.timeout(20):
+            while not client.starts():
+                await asyncio.sleep(0.01)
+    asyncio.run(go())
+    assert not pid_alive(int(client.starts()[0][0]))
 
 
 def test_the_log_holds_no_text(client, caplog):

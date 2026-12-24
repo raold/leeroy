@@ -7,20 +7,27 @@ when an ONNX picker's process is missing or fails (log `turing_picker_no_client`
   one of two of his;
 - picker.blind_auc: the latest blind set (blind.py), when there is one, each line without its context
   as its judges read it. A malformed set is skipped and counted (log `turing_picker_blind_skipped`);
-- picker.sent_score_median: the members' lines in the window. A diagnostic only: best-of-n selects on
-  the picker, so this rises with it whether or not the lines got better.
+- picker.sent_score_median: the members' lines in the window, a seeded sample of SENT_MAX when there
+  are more. A diagnostic only: best-of-n selects on the picker, so this rises with it whether or not
+  the lines got better.
+
+It writes nothing and leaves no process behind when its stage is cancelled (his login, the mind
+stopping) or it has taken UNIT_S (log `turing_picker_stopped`).
 
 Only lines said after the training cut count in the first two, on either side. `Reader` gives a line
 the way the dataset does, for the baseline's scores file too (picker_cli.py). Read only on mind.db;
 nothing here logs or prints text."""
 import asyncio
 import json
+import random
 import re
 import statistics
+import threading
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from leeroy_mind.logs import log
 
@@ -32,8 +39,15 @@ from .pickertext import CONTEXT_LINES, Masker, channel_tag, prepared
 
 EVER = float("inf")
 SCORE_S = 5.0       # for one line: nobody waits for an answer at night
+UNIT_S = 180.0      # for the whole unit, the picker's loading included
+TICK_S = 0.1        # how often it looks whether it must end
+SENT_MAX = 400      # members' lines scored a night; the judge's pairs and the blind set are small
 _LINE = re.compile(r"^L(\d+) \(\w+\): (.*)$", re.M)
 _KEY = re.compile(r"^\| (\d+) \| (HUMAN|AI) \| (\w+) \| (\S+) \|$", re.M)
+
+
+class Stopped(Exception):
+    """The unit has to end now; its text is the reason's code only."""
 
 
 @dataclass(frozen=True)
@@ -55,8 +69,9 @@ class Control:
 class Reader:
     """The corpus read once, and its lines as a picker reads them."""
 
-    def __init__(self, conn, *, human: int, cut: float, data_dir: Path):
-        self.conn, self.cut, self.data_dir = conn, cut, Path(data_dir)
+    def __init__(self, conn, *, human: int, cut: float, data_dir: Path,
+                 ended: Callable[[], str | None] = lambda: None):
+        self.conn, self.cut, self.data_dir, self.ended = conn, cut, Path(data_dir), ended
         self.masker = Masker(conn, human=human, data_dir=data_dir)
         self.convs: dict[str, list[corpus.Line]] = defaultdict(list)
         self.place: dict[str, tuple[corpus.Line, int]] = {}
@@ -67,6 +82,8 @@ class Reader:
 
     def clean(self, text: str) -> str:
         if text not in self._clean:
+            if reason := self.ended():
+                raise Stopped(reason)
             self._clean[text], = prepared([text], self.masker)
         return self._clean[text]
 
@@ -133,43 +150,71 @@ class Reader:
                 if self.late(ref) and (said := self.clean(text))], skipped
 
     def sent(self, *, start: float, end: float) -> list[Said]:
-        """The members' lines from `start` to `end`."""
-        return [said for ref, (x, _) in self.place.items()
-                if not x.human and start <= x.ts < end and (said := self.said(ref))]
+        """The members' lines from `start` to `end`, SENT_MAX of them at most: a sample, seeded by the
+        window's end so a night repeats itself."""
+        refs = [ref for ref, (x, _) in self.place.items() if not x.human and start <= x.ts < end]
+        if len(refs) > SENT_MAX:
+            refs = random.Random(str(int(end))).sample(refs, SENT_MAX)
+        return [said for ref in refs if (said := self.said(ref))]
 
 
-def scores(scorer: pickclient.PickClient | pickclient.BaselineScorer,
-           lines: Iterable[Said]) -> dict[Said, float] | None:
+def scores(scorer: pickclient.PickClient | pickclient.BaselineScorer, lines: Iterable[Said],
+           ended: Callable[[], str | None]) -> dict[Said, float] | None:
     """Each line's score, higher for more human. None when the picker process is missing or goes: a
-    metric is of all its lines or none."""
-    async def go():
-        try:
-            if not await scorer.ready():
+    metric is of all its lines or none. Stopped, its process gone, soon after `ended` gives a reason."""
+    async def each():
+        if not await scorer.ready():
+            return None
+        out = {}
+        for s in dict.fromkeys(lines):
+            got = await scorer.score(s.context, s.channel, [s.text])
+            if got is None:
                 return None
-            out = {}
-            for s in dict.fromkeys(lines):
-                got = await scorer.score(s.context, s.channel, [s.text])
-                if got is None:
-                    return None
-                out[s], = got
-            return out
+            out[s], = got
+            await asyncio.sleep(0)  # the baseline waits for nothing, and the loop below must run
+        return out
+
+    async def go():
+        work = asyncio.create_task(each())
+        try:
+            while not (await asyncio.wait([work], timeout=TICK_S))[0]:
+                if reason := ended():
+                    raise Stopped(reason)
+            return work.result()
         finally:
+            work.cancel()
             await scorer.close()
     return asyncio.run(go())
 
 
-def picker_panel(conn, *, human: int, start: float, end: float, data_dir: Path) -> dict[str, Metric]:
+def picker_panel(conn, *, human: int, start: float, end: float, data_dir: Path,
+                 stop: threading.Event | None = None) -> dict[str, Metric]:
+    """The metrics; {} without a picker, and when it was stopped or out of time. `stop` may be set from
+    another thread."""
     root = Path(data_dir).parent
     current = pickclient.installed(root)
     if current is None:
         return {}
-    scorer = pickclient.make_scorer(root, timeout_s=SCORE_S)
-    reader = Reader(conn, human=human, cut=float(current["gate"]["cut"]), data_dir=data_dir)
+    until = time.monotonic() + UNIT_S
+
+    def ended():
+        return "stop" if stop and stop.is_set() else "time" if time.monotonic() >= until else None
+    try:
+        return _metrics(conn, current, pickclient.make_scorer(root, timeout_s=SCORE_S), ended, human=human,
+                        start=start, end=end, data_dir=data_dir)
+    except Stopped as exc:
+        log("turing_picker_stopped", reason=str(exc))
+        return {}
+
+
+def _metrics(conn, current: dict, scorer, ended, *, human: int, start: float, end: float,
+             data_dir: Path) -> dict[str, Metric]:
+    reader = Reader(conn, human=human, cut=float(current["gate"]["cut"]), data_dir=data_dir, ended=ended)
     controls, sent = reader.controls(start=start, end=end), reader.sent(start=start, end=end)
     marked, skipped = reader.blind_set()
     if skipped:
         log("turing_picker_blind_skipped", n=skipped)
-    of = scores(scorer, [s for c in controls for s in (c.his, c.other)] + [s for *_, s in marked or ()] + sent)
+    of = scores(scorer, [s for c in controls for s in (c.his, c.other)] + [s for *_, s in marked or ()] + sent, ended)
     if of is None:
         log("turing_picker_no_client", kind=scorer.kind)
         return {}

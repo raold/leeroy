@@ -10,7 +10,7 @@ picker process for an ONNX model). The first is the header:
      "sha256": <pickclient.digest of that>,
      "dataset": <sha256 of the manifest.json of the dataset scored here>,
      "trained_on": <the same of the dataset it was trained on, copied from the model>,
-     "public": <sha256 of the public pairs' file, null without one>,
+     "public": <sha256 of the public pairs' file scored here, null without one>,
      "rows": {"local": N, "public": N, "j1": N, "j2": N},
      "latency": {"p50_ms", "p99_ms", "drafts": 3, "runs"}}
 
@@ -23,6 +23,16 @@ then one row per pair, {"id", "source", "s_human", "s_bot"}, a higher score mean
 - "j1": the night judge's controls said after the cut, with "kind": "negative" (his line, s_human,
   against a raw draft) or "positive" (his line against another of his, the designated one, s_bot);
 - "j2": one line of the blind set, with s_human or s_bot alone.
+
+**version.json**, in the folder of an ONNX model, is written when it is trained, before anything is
+scored, and must say what the header says:
+
+    {"version": V,
+     "trained_on": <sha256 of the manifest.json of the dataset its local pairs came from>,
+     "public": <sha256 of the public pairs' file (the held-out speakers) written with the public pairs it
+                was trained on, so that both are of one split of the speakers>}
+
+It may hold more. The baseline's file holds its own `trained_on`; it learns from no public pair.
 
 Refused, not measured: scores of another dataset, a model trained on another one (it may have seen
 this one's holdouts), rows that are not those the header counts, and two candidates that were not
@@ -392,6 +402,12 @@ def _candidate(data: Dataset, path: Path, kind: str) -> tuple[Scores, dict, list
             raise Refused("an ONNX picker is named by its folder, a baseline by its file")
         if kind == "baseline" and pickerbase.load(model).trained_on != sc.head["trained_on"]:
             raise Refused("the model names another training set than its scores do")
+    if kind == "onnx":
+        with reading("the ONNX picker's version.json"):
+            says = json.loads((model / "version.json").read_text(encoding="utf-8"))
+            for key, what in (("version", "version"), ("trained_on", "training set"), ("public", "public split")):
+                if says[key] is None or says[key] != sc.head.get(key):
+                    raise Refused(f"the ONNX picker's version.json names another {what} than its scores do")
     measured = _measure(data, sc, j1=j1_reading(sc.controls.values()), j2=j2_reading(sc.blind),
                         latency=sc.head.get("latency"))
     return sc, {"version": sc.head["version"], "model": str(model.resolve()), "sha256": sc.head["sha256"],

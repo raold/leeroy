@@ -143,6 +143,8 @@ if how == "no model":
     sys.exit(1)
 if how == "noise":
     print("loading...", flush=True)
+if how == "loads":
+    time.sleep(60)
 say(ready=True, version=version, sha256="")
 for n, line in enumerate(sys.stdin):
     got = json.loads(line)
@@ -152,6 +154,8 @@ for n, line in enumerate(sys.stdin):
         time.sleep(0.6)
     if how == "hangs":
         time.sleep(60)
+    if how.startswith("takes "):
+        time.sleep(float(how[6:]))
     scores = [("lol" in d) - ("honestly" in d) + 0.01 * len(got["context"]) for d in got["drafts"]]
     if how == "one short":
         scores = scores[1:]
@@ -172,9 +176,12 @@ def serve_command(folder: Path, version: str, how: str = "") -> list[str]:
     return [sys.executable, str(script), str(folder), version, how]
 
 
-def onnx_model(folder: Path) -> Path:
-    """What an ONNX picker's folder holds, in invented bytes."""
-    (folder / "tokenizer").mkdir(parents=True)
+def onnx_model(folder: Path, says: "dict | str | None" = None) -> Path:
+    """What an ONNX picker's folder holds, in invented bytes; `says`: its version.json, none without."""
+    (folder / "tokenizer").mkdir(parents=True, exist_ok=True)
+    (folder / "version.json").unlink(missing_ok=True)
+    if says is not None:
+        (folder / "version.json").write_text(says if isinstance(says, str) else json.dumps(says), encoding="utf-8")
     (folder / "model.int8.onnx").write_bytes(b"an onnx model")
     (folder / "tokenizer" / "tokenizer.json").write_bytes(b"its tokenizer")
     return folder
@@ -197,12 +204,14 @@ class Files:
 
     def scores(self, kind, kw, **head):
         """`kw`: `public` and `neg`, the shares won there, and what gate_rows takes; `head`: write_scores'
-        own, header fields among them."""
-        model, kw = self.model(kind), dict(kw)
-        if kind == "onnx" and not model.exists():
-            onnx_model(model)
-        elif kind == "baseline":
-            digest = sha(self.dataset / "manifest.json")
+        own, header fields among them, and `says`, what differs in the ONNX folder's version.json (or its
+        whole text)."""
+        model, kw, says = self.model(kind), dict(kw), head.pop("says", {})
+        digest = sha(self.dataset / "manifest.json")
+        if kind == "onnx":
+            onnx_model(model, {"version": "onnx-1", "trained_on": digest, "public": head.get("public_sha", PUBLIC),
+                               **says} if isinstance(says, dict) else says)
+        else:
             pickerbase.save(pickerbase.train(planted_pairs(n=100), seed="s", trained_on=digest), model)
         public, neg = wins(200, kw.pop("public", 0.87)), kw.pop("neg", 0.80)
         head = {"kind": kind, "model": model, "version": f"{kind}-1", "sha256": pickclient.digest(model),

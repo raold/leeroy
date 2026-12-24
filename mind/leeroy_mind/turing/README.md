@@ -226,10 +226,11 @@ both lines said after the picker's training cut: `picker.pair_auc` (his line abo
 `picker.neg_caught` (his line above a raw draft) and `picker.pos_rate` (the designated one of two of
 his, 50% in expectation); `picker.blind_auc` on the latest blind set, when there is one (a malformed
 set is skipped: log `turing_picker_blind_skipped`); and `picker.sent_score_median` over the members'
-lines, a diagnostic only: best-of-n selects on the picker, so it never measures progress. It scores
-through `talk/pickclient.py`: the baseline in this process, an ONNX picker in the picker process
-(`<repo>/picker/.venv`, CPU only). When that is missing or fails, nothing is written (log
-`turing_picker_no_client`).
+lines, a seeded sample of 400 at most, a diagnostic only: best-of-n selects on the picker, so it never
+measures progress. It scores through `talk/pickclient.py`: the baseline in this process, an ONNX picker
+in the picker process (`<repo>/picker/.venv`, CPU only). When that is missing or fails, nothing is
+written (log `turing_picker_no_client`), nor when the unit takes over 3 minutes or its stage is
+cancelled, as by his login (log `turing_picker_stopped`); its process ends with it.
 
 ## Reading it
 
@@ -272,12 +273,13 @@ through `talk/pickclient.py`: the baseline in this process, an ONNX picker in th
   latest blind set, lines said after the cut only. `turing picker gate --dataset DIR [--scores FILE]
   --baseline-scores FILE --out FILE` (`pickergate.py`, whose docstring gives the scores file's format)
   prints gate P0's checks and decides `onnx`, `baseline` or `none`: a check without enough data is not
-  passed, and scores of a model trained on another dataset, or two pickers not scored on the same
-  public and judged pairs, are refused. It is `onnx` when that picker passes every check, the margin
-  over the baseline among them, else `baseline` when that passes its own. `turing picker install --gate
-  FILE --data-dir D` runs that gate again over the files it names and, when nothing has changed, points
-  `picker-data/current.json` beside the data dir at the model; `turing picker status` shows it. Models
-  and scores go to `picker-data/` too, each in a new file.
+  passed, and scores of a model trained on another dataset (an ONNX picker says so in its folder's
+  `version.json`), or two pickers not scored on the same public and judged pairs, are refused. It is
+  `onnx` when that picker passes every check, the margin over the baseline among them, else `baseline`
+  when that passes its own. `turing picker install --gate FILE --data-dir D` runs that gate again over
+  the files it names and, when nothing has changed, points `picker-data/current.json` beside the data
+  dir at the model; `turing picker status` shows it. Models and scores go to `picker-data/` too, each
+  in a new file.
 - The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
   (`labmodel.pairsView`): the valid nights pooled, the baseline and the change from it (or why it
   does not count), and by night its status and reason, the member rate only when the night

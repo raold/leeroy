@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import statistics
+import threading
+import time
 
 import pytest
 
@@ -16,7 +18,7 @@ from leeroy_mind.protocol import Member
 from leeroy_mind.selfies.job import pid_alive
 from leeroy_mind.storage.store import Store
 from leeroy_mind.talk import pickclient
-from leeroy_mind.turing import blind, night, pairs, panel, pickerbase, pickergate, store as tstore
+from leeroy_mind.turing import blind, night, pairs, panel, pickerbase, pickergate, pickerpanel, store as tstore
 from nightly.conftest import START, NightHarness, StepClock
 from conftest import seed_test_cast
 from turing.pickerkit import BETTER, GOOD, Files, planted_pairs, serve_command
@@ -310,6 +312,95 @@ def test_a_picker_process_that_fails_writes_nothing_and_says_so(rig, onnx, caplo
     with caplog.at_level(logging.INFO):
         assert run_night(rig) == {}
     assert no_client(caplog) and panel.STAGE_PANEL not in rig.ctx.failures
+
+
+def lines_in_the_window(rig, n):
+    for i in range(n):
+        rig.say(T0 - 5000 + 10 * i, 102, f"lol number {i}", channel="guild")
+
+
+@pytest.mark.parametrize("how", ["takes 0.1", "hangs", "loads"])
+def test_a_cancelled_night_ends_the_scoring_and_its_process(rig, onnx, how):
+    """His login, or the mind stopping: between two lines, within one, and while the model loads."""
+    files = onnx(how)
+    lines_in_the_window(rig, 60)
+
+    async def go():
+        night_task = asyncio.create_task(rig.night())
+        async with asyncio.timeout(20):
+            while not (files.models / "starts").exists():
+                await asyncio.sleep(0.02)
+        await asyncio.sleep(0.3)
+        night_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await night_task
+        return time.monotonic()
+    cancelled = asyncio.run(go())  # which waits for the unit's thread
+    assert time.monotonic() - cancelled < 1.5
+    assert not pid_alive(int((files.models / "starts").read_text().split("|")[0])) and rig.rows() == {}
+
+
+def unit(rig, **kw):
+    return pickerpanel.picker_panel(rig.store.conn, human=1, start=WINDOW[0], end=WINDOW[1], data_dir=rig.data, **kw)
+
+
+def test_a_stop_ends_the_unit_between_two_lines(rig, monkeypatch):
+    """The baseline too, which never waits for anything."""
+    rig.install()
+    lines_in_the_window(rig, 200)
+    stop, scored = threading.Event(), []
+
+    def slow(*args):
+        scored.append(1)
+        if len(scored) == 3:
+            stop.set()
+        time.sleep(0.02)
+        return 1.0
+    monkeypatch.setattr(pickerbase, "score", slow)
+    assert unit(rig, stop=stop) == {} and len(scored) < 40
+
+
+def test_a_stop_while_the_lines_are_read_starts_no_process(rig, onnx, monkeypatch):
+    files = onnx()
+    lines_in_the_window(rig, 50)
+    stop, read = threading.Event(), []
+    real = pickerpanel.prepared
+
+    def prepared(texts, masker):
+        read.append(1)
+        stop.set()
+        return real(texts, masker)
+    monkeypatch.setattr(pickerpanel, "prepared", prepared)
+    assert unit(rig, stop=stop) == {} and len(read) == 1 and not (files.models / "starts").exists()
+
+
+def test_the_unit_has_a_time_limit(rig, onnx, monkeypatch, caplog):
+    files = onnx("takes 0.1")
+    lines_in_the_window(rig, 60)
+    monkeypatch.setattr(pickerpanel, "UNIT_S", 1.0)
+    began = time.monotonic()
+    with caplog.at_level(logging.INFO):
+        assert unit(rig) == {}
+    assert time.monotonic() - began < 2.5 and "turing_picker_stopped: reason=time" in caplog.text
+    assert not pid_alive(int((files.models / "starts").read_text().split("|")[0])) and not no_client(caplog)
+
+
+def test_the_members_lines_are_sampled_over_the_cap(rig, monkeypatch):
+    """The same ones each time, from the whole window and not its beginning."""
+    rig.install()
+    lines_in_the_window(rig, 40)
+    monkeypatch.setattr(pickerpanel, "SENT_MAX", 7)
+    seen, real = [], pickerbase.score
+    monkeypatch.setattr(pickerbase, "score", lambda *args: seen.append((args[-1], real(*args))) or seen[-1][1])
+    got = unit(rig)["picker.sent_score_median"]
+    first, seen[:] = list(seen), []
+    assert got.n == 7 == len(first) and unit(rig)["picker.sent_score_median"] == got and seen == first
+    assert not {text for text, _ in first} <= {f"lol number {i}" for i in range(20)}
+    assert got.value == statistics.median(score for _, score in first)
+
+
+def test_the_limits():
+    assert (pickerpanel.UNIT_S, pickerpanel.SENT_MAX) == (180.0, 400)
 
 
 def test_a_missing_picker_process_writes_nothing_and_says_so(rig, caplog):
