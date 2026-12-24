@@ -341,17 +341,20 @@ def _done(path: Path) -> dict[tuple[str, str], str]:
 
 
 def generate(contexts: Sequence[Context], *, ollama: str, model: str, preset: dict, out: Path, slots: int = 4,
-             emit: Emit) -> Path:
+             digest: str | None = None, emit: Emit) -> Path:
     """The live model's reply to each context, one JSON line each in <out>/<the model's digest>/, `slots`
     at a time. `preset` is an export's preset.json, sent as it is. What is there already is not asked
     again, so a run that was stopped goes on, and a later one with the same model reuses it all. A
     reply that fails is left for the next run; OllamaError after FAILED_IN_ROW of them. It ends with how
     many replies to these contexts no pair will take, and a warning when that is over a third: look at
-    the card before anything is trained. Returns the replies' file."""
+    the card before anything is trained. With `digest`, refused when the tag has other weights by now: a
+    run's `train` reads the folder of those. Returns the replies' file."""
     _setup(preset)
     server = Ollama(ollama)
-    digest = server.digest(model)
-    path = _replies_file(out, digest, preset)
+    live = server.digest(model)
+    if digest is not None and live != digest:
+        raise Refused("live_model_changed")
+    path = _replies_file(out, live, preset)
     done = _done(path)
     todo = [c for c in contexts if (c.id, asked(c)) not in done]
     emit({"type": "loaded", "contexts": len(contexts), "cached": len(contexts) - len(todo)})

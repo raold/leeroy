@@ -130,6 +130,9 @@ other than now, or the file is gone, nothing is added to those replies and no ru
 `public check --replies FOLDER --preset DATASET/preset.json` says whether they are still good; the mind's
 `turing picker prepare` asks it.
 
+With `--digest`, as a run's plan has it, `public generate` refuses to ask when the live model's tag has other weights by
+now (`live_model_changed`): `train` reads the replies of the ones the plan was made with. Prepare the run again then.
+
 ## The training set
 
 `pairs merge` writes `train.jsonl` and `holdouts.jsonl` together, once, and never over a file. The rows

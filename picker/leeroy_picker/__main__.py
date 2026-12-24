@@ -52,7 +52,7 @@ def _sample(args, emit) -> dict:
 def _generate(args, emit) -> dict:
     contexts, preset = public.read_contexts(args.contexts), _read_preset(args.preset)
     replies = public.generate(contexts, ollama=args.ollama, model=preset["model"], preset=preset, out=args.out,
-                              slots=args.slots, emit=emit)
+                              slots=args.slots, digest=args.digest, emit=emit)
     return {"model": replies.parent.name, "replies.jsonl": sha256(replies)}
 
 
@@ -129,6 +129,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, required=True, help="a folder; replies go below it by the model's digest")
     p.add_argument("--ollama", default=URL)
     p.add_argument("--slots", type=int, default=4)
+    p.add_argument("--digest", metavar="HEX", help="refuse when the preset's model has other weights than these")
     p = command(groups, "check", _check_replies,
                 "whether replies were asked for as `generate` would ask now; asks no model, writes nothing")
     p.add_argument("--replies", type=Path, required=True, help="one model's folder below the --out of `generate`")

@@ -224,8 +224,8 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
     base = sorted((models / "deberta-v3-base").glob("*.json"))
     if len(base) != 1:
         raise Refused("no base model, or more than one: `leeroy_picker fetch --model` first")
-    all_replies = Path(train_root) / "picker" / "replies"
-    replies = all_replies / _live_digest(ollama, live) / "replies.jsonl"
+    all_replies, digest = Path(train_root) / "picker" / "replies", _live_digest(ollama, live)
+    replies = all_replies / digest / "replies.jsonl"
     of_contexts, asked = _contexts(contexts)
     # complete or not: `train` would learn from old ones, and `public-replies` adds none to them
     _check(picker, repo / "picker", f"no run can use the replies in {replies.parent}, see picker/README.md",
@@ -248,7 +248,7 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
         phase("bench", on_live, 10, 19, "bench", "--prompts", d / "bench_prompts.jsonl", "--preset", preset,
               "--out", out / "bench.json"),
         phase("public-replies", on_live, 30, 19, "public", "generate", "--contexts", contexts, "--preset", preset,
-              "--out", all_replies),
+              "--out", all_replies, "--digest", digest),
         phase("train", "free", 25, 6, "train", "--local", d / "pairs_local.jsonl", "--public-replies", replies,
               "--contexts", contexts, "--seed", seed, "--models", models, "--out", out, checkpoint_every_min=10.0),
         phase("export", "none", 10, 0, "finish", "--run", out, "--manifest", d / "manifest.json", "--judged",
