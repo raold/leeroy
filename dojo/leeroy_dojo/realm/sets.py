@@ -29,9 +29,9 @@ boot, the add-class pool must hold POOL_NEED characters of every class on the dr
 
 The judge runs once every set is done, from the run's directory alone (`rejudge`): each session's Server.log cut into
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
-of the same build that did not abort (none, with the reason, when there is none) and S5's xp lines, from a clear only,
-at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the run's
-records (written whole or not at all); report.json keeps ids and counts only.
+of the same build that did not abort (the first one a judgment finds is kept; none is not) and S5's xp lines, from a
+clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the
+run's records (written whole or not at all); report.json keeps ids and counts only.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -508,9 +508,13 @@ def _save(out: Path, state: dict) -> None:
     os.replace(temp, out / "state.json")
 
 
-def stim_report(layout, table: Sets, source) -> tuple[dict, str]:
-    """The stimuli of the newest stim report of the table's kind and this build that did not abort; none, with the
-    reason, otherwise."""
+def _no_stim(table: Sets) -> str:
+    return f"no {table.stim_kind} report of this build that did not abort"
+
+
+def stim_report(layout, table: Sets, source) -> dict | None:
+    """The newest stim report of the table's kind and this build that did not abort, and its stimuli; None when there is
+    none."""
     found = sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*/report.json"),
                    key=lambda p: p.parent.name, reverse=True)
     for path in found:
@@ -520,8 +524,8 @@ def stim_report(layout, table: Sets, source) -> tuple[dict, str]:
             continue
         if (isinstance(report, dict) and report.get("kind") == table.stim_kind and report.get("source") == source
                 and not any(k in report for k in STIM_ABORTS)):
-            return stimuli_of(report.get("stimuli") or []), path.parent.name
-    return {}, f"no {table.stim_kind} report of this build that did not abort"
+            return dict(stimuli_report=path.parent.name, stimuli=stimuli_of(report.get("stimuli") or []))
+    return None
 
 
 def assemble(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> tuple[dict, tuple]:
@@ -598,11 +602,15 @@ def _stopped_gate(table: Sets, state: dict, sets_runs: dict, gate: gates.Gate) -
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
-    if "judged_with" not in state:  # the first judgment's stimuli are the run's; judging again reuses them
-        stimuli, chosen = stim_report(layout, table, state["source"])
-        state["judged_with"] = dict(stimuli_report=chosen, stimuli=stimuli)
-    stimuli = dict(state["judged_with"]["stimuli"])
-    report["stimuli_report"] = state["judged_with"]["stimuli_report"]
+    # The first report a judgment finds is the run's for good; none is never kept, though a runner before 2026-12-24
+    # kept its reason, so a judgment after the stimuli finds them.
+    if state.get("judged_with", {}).get("stimuli_report") in (None, _no_stim(table)):
+        state.pop("judged_with", None)
+        if found := stim_report(layout, table, state["source"]):
+            state["judged_with"] = found
+    used = state.get("judged_with") or dict(stimuli_report=f"none found: {_no_stim(table)}", stimuli={})
+    stimuli = dict(used["stimuli"])
+    report["stimuli_report"] = used["stimuli_report"]
     if table.xp_lines is not None:
         s5 = sets_runs[table.specs[2].name]
         clears = [r for r in s5 if table.cleared(r) is True]

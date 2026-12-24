@@ -1274,7 +1274,8 @@ class SetsTest(unittest.TestCase):
         """A state.json already judged with none, as the runner wrote it until now, needs no edit by hand."""
         out = Path(self.run_sets()["out"])
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
-        state["judged_with"] = dict(stimuli_report="no dojo-brc-stim report of this build that did not abort", stimuli={})
+        state["judged_with"] = dict(stimuli={},
+                                    stimuli_report="no dojo-brc-stim report of this build that did not abort")
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         self.stim("20261222_150000", "since")
         again = sets.rejudge(self.layout, self.table, out)
@@ -2081,7 +2082,7 @@ class SetsTest(unittest.TestCase):
         out = Path(report["out"])
         state = self.state_of(report)
         for key in ("stopped_early", "judged_with"):
-            state.pop(key)
+            state.pop(key, None)
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         with self.assertRaisesRegex(LayoutError, "not finished"):
             sets.rejudge(self.layout, self.table, out)

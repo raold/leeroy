@@ -2244,13 +2244,14 @@ report whose own gates failed still counts: its observations are the build's, an
 xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
 crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's
 `xp`. A run is called crashed only after its record is read once more past its END line or the world's end
-(dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first judgment's stimuli are kept
-in `state.json`, so judging again never reads a newer report or another cap. `--judge` refuses an unfinished run and
-leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a rename), and keeps the
-runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates, the runs left, the
-crashed, manual, fault and not-booted counts, and the boots. The gates are judged even when the last stop failed, but
-the run passes only with its world confirmed down and every attempt settled (no `shutdown_error`, `settle_error` or
-`judge_error`).
+(dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first stimuli
+report a judgment finds is kept in `state.json`, so judging again never reads a newer one, or another cap. A judgment
+that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. `--judge` refuses
+an unfinished run and leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a
+rename), and keeps the runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates,
+the runs left, the crashed, manual, fault and not-booted counts, and the boots. The gates are judged even when the last
+stop failed, but the run passes only with its world confirmed down and every attempt settled (no `shutdown_error`,
+`settle_error` or `judge_error`).
 
 ### Build with the harness
 
