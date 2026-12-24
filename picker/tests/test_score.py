@@ -1,0 +1,198 @@
+"""The scorer and its file. The ONNX model itself is tried with `-m model`, where onnxruntime is there."""
+import json
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from leeroy_picker import onnx_export, score
+from leeroy_picker.files import Refused, jsonl, sha256
+
+from test_pairs import side
+from test_train import LINES, FAST, Set, pairs_set, run, tiny  # noqa: F401 (fixtures)
+
+GOLDEN = Path(__file__).with_name("fixtures") / "scores_golden.jsonl"
+# what tests/turing/test_picker_prepare.py expects of the mind's digest of the same folder
+FOLDER = {"model.int8.onnx": b"an onnx model", "tokenizer.json": b"its tokenizer", "more/a.txt": b""}
+DIGEST = "dded8c1517b4b35567aa549cf3b504d4902022b4c08effb4e3e95c57552e3118"
+
+
+class FakeScorer:
+    """Higher for more words, in order; keeps what it was asked."""
+    version, sha256 = "deberta-v3-base-0123456789ab", "ab" * 32
+
+    def __init__(self, folder):
+        self.folder, self.asked = Path(folder).resolve(), []
+
+    def score(self, context, channel, drafts):
+        assert channel in ("dm", "discord", "whisper") and all(type(x) is str for x in (*context, *drafts))
+        self.asked.append(list(drafts))
+        return [len(d.split()) + 0.25 * len(context) for d in drafts]
+
+
+def held(ident, source, split, human, bot, channel="dm"):
+    return {"id": ident, "source": source, "human": side("h", human, channel), "bot": side("b", bot, channel),
+            "weight": 1.0, "split": split, "context_crosses_cut": False}
+
+
+def said(text, channel="whisper"):
+    return {"context": ["hello there"], "channel": channel, "text": text}
+
+
+ROWS = [held("slot:c:1", "slot", "after_cut", "one two", "one"), held("draft:b:2", "draft", "gate_only", "one", "one two three"),
+        held("flag:3", "flag", "holdout_flags", "one", "two"),
+        held("public:irc:1:2", "public", "holdout_speakers", "one two", "one two three", "discord")]
+JUDGED = [{"id": "j1:2026-12-20:n1", "source": "j1", "kind": "negative", "human": said("one"), "bot": said("one two")},
+          {"id": "j1:2026-12-20:p1", "source": "j1", "kind": "positive", "human": said("one two"), "bot": said("one")},
+          {"id": "j2:20261201:1", "source": "j2", "human": said("one two three")},
+          {"id": "j2:20261201:2", "source": "j2", "bot": said("one")}]
+
+
+class Files:
+    def __init__(self, folder):
+        self.model, self.rows, self.judged, self.manifest, self.out = (folder / n for n in (
+            "onnx", "holdouts.jsonl", "judged.jsonl", "manifest.json", "scores.jsonl"))
+        self.model.mkdir()
+        self.rows.write_bytes(jsonl(ROWS))
+        self.judged.write_bytes(jsonl(JUDGED))
+        self.manifest.write_text("{}", encoding="utf-8")
+        self.says(trained_on=sha256(self.manifest), public=sha256(self.rows))
+
+    def says(self, **what):
+        (self.model / "version.json").write_text(json.dumps({"version": FakeScorer.version, **what}), encoding="utf-8")
+
+    def score(self, **over):
+        return score.score_file(self.model, self.rows, self.out, **{"judged": self.judged, "manifest": self.manifest, **over})
+
+    def lines(self):
+        return [json.loads(line) for line in self.out.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    f = Files(tmp_path)
+    f.scorers = []
+
+    def load(model, *, threads):
+        f.scorers.append(FakeScorer(model))
+        return f.scorers[-1]
+    monkeypatch.setattr(score, "Scorer", load)
+    return f
+
+
+def test_the_scores_file_is_the_one_the_gate_reads(files):
+    """The golden file is read by the mind's pickergate.read_scores in its own tests."""
+    assert files.score() == files.out
+    head, *rows = files.lines()
+    golden, *golden_rows = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines()]
+    assert rows == golden_rows
+    assert head["model"] == str(files.model.resolve()) and head["sha256"] == FakeScorer.sha256
+    assert (head["dataset"], head["trained_on"], head["public"]) == (sha256(files.manifest),) * 2 + (sha256(files.rows),)
+    assert head["rows"] == {"local": 3, "public": 1, "j1": 2, "j2": 2}
+    assert (head["latency"]["runs"], head["latency"]["drafts"]) == (300, 3)
+    assert 0 <= head["latency"]["p50_ms"] <= head["latency"]["p99_ms"]
+    same = ("model", "latency", "dataset", "trained_on", "public")
+    assert {k: v for k, v in head.items() if k not in same} == {k: v for k, v in golden.items() if k not in same}
+    assert head.keys() == golden.keys() and head["latency"].keys() == golden["latency"].keys()
+
+
+def test_the_wait_is_measured_on_three_drafts_of_held_out_pairs(files):
+    files.score(judged=None)
+    threes = [d for d in files.scorers[0].asked if len(d) == 3]
+    assert len(threes) == 301 and set(sum(threes, [])) == {"one", "two", "one two three"}       # one to warm up
+    assert files.lines()[0]["rows"] == {"local": 3, "public": 1, "j1": 0, "j2": 0}
+
+
+def test_percentiles_are_the_minds():
+    assert score.percentile(list(range(1, 301)), 0.99) == 297 and score.percentile([5.0], 0.5) == 5.0
+
+
+def test_a_model_is_scored_on_its_own_holdouts_only(files):
+    """The gate would refuse them too, ten minutes later."""
+    for says, why in (({"trained_on": "0" * 64, "public": sha256(files.rows)}, "trained_on_another_dataset"),
+                      ({"trained_on": sha256(files.manifest), "public": "0" * 64}, "holdouts_of_another_model")):
+        files.says(**says)
+        with pytest.raises(Refused, match=why):
+            files.score()
+    files.rows.write_bytes(jsonl([*ROWS, held("slot:c:9", "slot", "train", "one", "two")]))
+    files.says(trained_on=sha256(files.manifest), public=sha256(files.rows))
+    with pytest.raises(Refused, match="not_holdouts"):
+        files.score()
+    assert not files.out.exists() and files.scorers == []
+
+
+def test_scores_that_are_there_are_kept_and_never_another_models(files, monkeypatch):
+    first = files.score().read_bytes()
+    assert files.score().read_bytes() == first and files.scorers[-1].asked == []
+    files.judged.write_bytes(jsonl(JUDGED[:1]))
+    with pytest.raises(Refused, match="output_exists"):
+        files.score()
+    files.judged.write_bytes(jsonl(JUDGED))
+    monkeypatch.setattr(FakeScorer, "sha256", "cd" * 32)
+    with pytest.raises(Refused, match="output_exists"):
+        files.score()
+    assert files.out.read_bytes() == first
+
+
+def folder_with(path, files):
+    for name, raw in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_bytes(raw)
+    return path
+
+
+def test_a_folders_digest_is_the_minds(tmp_path):
+    assert score.digest(folder_with(tmp_path / "m", FOLDER)) == DIGEST
+
+
+def test_a_model_that_is_not_the_one_its_version_names_is_not_loaded(tmp_path):
+    folder = folder_with(tmp_path / "m", FOLDER)
+    for about in ({"version": "v", "sha256": "0" * 64}, {"version": "v"}):
+        (folder / "version.json").write_text(json.dumps(about), encoding="utf-8")
+        with pytest.raises(Refused, match="model_changed"):
+            score.Scorer(folder)
+
+
+def test_what_is_read_before_the_reply():
+    assert score.first_text(["hello there", "ready?"], "dm") == "[dm] hello there | ready?"
+    assert score.first_text([], "guild") == "[guild] "
+
+
+# -- the export ---------------------------------------------------------------------------------------
+
+def test_an_export_that_is_there_is_kept_and_never_another_models(tmp_path):
+    trained, out = tmp_path / "trained", tmp_path / "onnx"
+    folder_with(trained, {"model.safetensors": b"w", "version.json": b'{"version": "v1", "trained_on": "t"}'})
+    folder_with(out, {"model.int8.onnx": b"m", "version.json": json.dumps(
+        {"version": "v1", "trained_on": "t", "sha256": sha256(folder_with(tmp_path / "x", {"m": b"m"}) / "m")}).encode()})
+    assert onnx_export.export(trained, out) == out
+    (out / "model.int8.onnx").write_bytes(b"other")
+    with pytest.raises(Refused, match="output_exists"):
+        onnx_export.export(trained, out)
+    folder_with(trained, {"version.json": b'{"version": "v2", "trained_on": "t"}'})
+    with pytest.raises(Refused, match="output_exists"):
+        onnx_export.export(trained, out)
+
+
+@pytest.mark.model
+def test_tiny_train_step_and_onnx_export(tiny, pairs_set, tmp_path, events):  # noqa: F811
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    from leeroy_picker.train import encoded_scores
+    trained = run(pairs_set, tiny, cfg=FAST)
+    out = onnx_export.export(trained, tmp_path / "onnx", emit=events.emit)
+    assert {p.name for p in out.iterdir()} == {"model.int8.onnx", "tokenizer.json", "version.json"}
+    about = json.loads((out / "version.json").read_text(encoding="utf-8"))
+    assert about["sha256"] == sha256(out / "model.int8.onnx") and about["public"] == sha256(pairs_set.holdouts)
+    scorer = score.Scorer(out)
+    assert scorer.version == about["version"] and scorer.sha256 == score.digest(out)
+    [context, channel, reply] = LINES[0]
+    alone, first = scorer.score(context, channel, [reply]), scorer.score(context, channel, [reply, "ok " * 80])
+    assert alone[0] == first[0]         # whatever else is asked with it
+    exact = encoded_scores(trained, LINES)
+    got = [scorer.score(c, ch, [r])[0] for c, ch, r in LINES]
+    assert max(abs(a - b) for a, b in zip(exact, got)) < 0.5
+    score.score_file(out, pairs_set.holdouts, tmp_path / "scores.jsonl", manifest=pairs_set.manifest)
+    head, *rows = [json.loads(line) for line in (tmp_path / "scores.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert head["rows"] == {"local": 20, "public": 20, "j1": 0, "j2": 0}
+    assert sum(r["s_human"] > r["s_bot"] for r in rows) >= 38

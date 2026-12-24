@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 
 from leeroy_picker import __main__ as cli
-from leeroy_picker import bench, corpora, fetch, public
+from leeroy_picker import bench, corpora, fetch, onnx_export, public, score, serve
+from leeroy_picker import train as trainer
 from leeroy_picker.corpora import Corpus
+from leeroy_picker.files import Failed, Refused
 
 from conftest import DIGEST, check_event
 from test_pairs import CONTEXTS, ROWS, Inputs
@@ -112,10 +114,104 @@ def test_an_earlier_pass_does_not_outlive_a_bench_without_its_preset(tmp_path, c
     assert code and events[-1]["type"] == "error" and not (tmp_path / "bench.json").exists()
 
 
+def written(path, raw=b"x"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    return path
+
+
+def test_train_merges_and_trains_on_the_pinned_model(tmp_path, capfd, monkeypatch):
+    """Twice over: a run that was stopped is started again from its first phase."""
+    inputs, calls = Inputs(tmp_path), []
+    inputs.write(ROWS, CONTEXTS)
+    monkeypatch.setattr(fetch, "checked_model", lambda root: calls.append(root) or root / "checked")
+
+    def fake(cfg, *, base, train, holdouts, out, emit, manifest):
+        calls.append((cfg, base, train, holdouts, out, manifest))
+        print("a library says hello")
+        emit({"type": "eval", "auc_after_cut": 0.9})
+        for name in ("model.safetensors", "version.json"):
+            written(out / name)
+        return out
+    monkeypatch.setattr(trainer, "train", fake)
+    command = ("train", "--local", inputs.local, "--public-replies", inputs.replies, "--contexts", inputs.contexts,
+               "--seed", "s", "--models", tmp_path / "models", "--out", tmp_path / "run")
+    for _ in range(2):
+        code = cli.main([str(a) for a in command])
+        out, err = capfd.readouterr()
+        events = [check_event(json.loads(line)) for line in out.splitlines()]
+        assert code == 0 and err == "a library says hello\n"        # on stdout it would end the run
+        assert events[-1]["metrics"]["auc_after_cut"] == 0.9 and events[-1]["metrics"]["train_public"] == 56
+        assert events[-1]["outputs"] == {name: sha256(tmp_path / "run" / at) for name, at in (
+            ("train.jsonl",) * 2, ("holdouts.jsonl",) * 2, ("model.safetensors", "trained/model.safetensors"),
+            ("version.json", "trained/version.json"))}
+    here = tmp_path / "run"
+    assert calls[0] == tmp_path / "models" and calls[1] == calls[3] == (
+        trainer.Config(), tmp_path / "models" / "checked", here / "train.jsonl", here / "holdouts.jsonl", here / "trained",
+        inputs.folder / "manifest.json")
+
+
+def test_a_training_without_its_model_merges_nothing(tmp_path, capfd):
+    inputs = Inputs(tmp_path)
+    inputs.write(ROWS, CONTEXTS)
+    code, events = run(capfd, "train", "--local", inputs.local, "--public-replies", inputs.replies, "--contexts",
+                       inputs.contexts, "--models", tmp_path / "models", "--out", tmp_path / "run")
+    assert code == 2 and events == [{"type": "error", "code": "model_not_fetched"}] and not (tmp_path / "run").exists()
+
+
+def test_finish_exports_and_scores(tmp_path, capfd, monkeypatch):
+    calls = []
+
+    def export(trained, out, *, emit):
+        calls.append((trained, out))
+        written(out / "model.int8.onnx"), written(out / "version.json", b"v")
+        return out
+
+    def score_file(model, rows, out, *, threads, judged, manifest, emit):
+        calls.append((model, rows, threads, judged, manifest))
+        return written(out)
+    monkeypatch.setattr(onnx_export, "export", export)
+    monkeypatch.setattr(score, "score_file", score_file)
+    here = tmp_path / "run"
+    command = ("finish", "--run", here, "--manifest", tmp_path / "manifest.json")
+    code, events = run(capfd, *command, "--judged", here / "judged.jsonl")
+    assert code == 0 and events[-1]["outputs"] == {
+        "model.int8.onnx": sha256(here / "onnx" / "model.int8.onnx"), "version.json": sha256(here / "onnx" / "version.json"),
+        "scores.jsonl": sha256(here / "scores.jsonl")}
+    assert calls == [(here / "trained", here / "onnx"),
+                     (here / "onnx", here / "holdouts.jsonl", 2, here / "judged.jsonl", tmp_path / "manifest.json")]
+    assert run(capfd, *command)[0] == 0 and calls[-1][3] is None
+
+
+def test_serve_prints_its_answers_and_no_event(tmp_path, capfd, monkeypatch):
+    seen = []
+    monkeypatch.setattr(serve, "main", lambda model, threads: seen.append((model, threads)))
+    assert cli.main(["serve", "--model", str(tmp_path)]) == 0 and seen == [(tmp_path, 2)]
+    assert capfd.readouterr() == ("", "")
+
+    def broken(model, threads):
+        raise Refused("model_changed")
+    monkeypatch.setattr(serve, "main", broken)
+    assert run(capfd, "serve", "--model", tmp_path, "--threads", "4") == (2, [{"type": "error", "code": "model_changed"}])
+
+
+def test_a_training_that_failed_says_how(tmp_path, capfd, monkeypatch):
+    inputs = Inputs(tmp_path)
+    inputs.write(ROWS, CONTEXTS)
+    monkeypatch.setattr(fetch, "checked_model", lambda root: root)
+
+    def full(cfg, **kw):
+        raise Failed("oom")
+    monkeypatch.setattr(trainer, "train", full)
+    code, events = run(capfd, "train", "--local", inputs.local, "--public-replies", inputs.replies, "--contexts",
+                       inputs.contexts, "--out", tmp_path / "run")
+    assert code == 1 and events[-1] == {"type": "error", "code": "oom"}
+
+
 def test_the_readmes_commands_are_commands_and_write_outside_a_checkout():
     readme = Path(__file__).parents[1].joinpath("README.md").read_text(encoding="utf-8").replace("\\\n", " ")
     commands = re.findall(r"^\$P -m leeroy_picker (.*)$", readme, re.M)
-    assert len(commands) == 5
+    assert len(commands) == 8
     for command in commands:
         args = cli.parser().parse_args(shlex.split(command, comments=True))
         assert getattr(args, "out", None) is None or args.out.as_posix().startswith("F:/leeroy-train/")

@@ -137,6 +137,20 @@ def test_merge_never_writes_over_a_file(inputs, name):
     assert sorted(p.name for p in inputs.folder.iterdir()) == sorted(["manifest.json", "pairs_local.jsonl", name])
 
 
+def test_merge_may_find_the_files_it_would_write(inputs):
+    """A training that is started again merges again; files of other inputs are still another set's."""
+    inputs.write(ROWS, CONTEXTS)
+    first = inputs.merge()
+    with pytest.raises(Refused, match="output_exists"):
+        inputs.merge()
+    assert inputs.merge(again=True) == first
+    (inputs.folder / "holdouts.jsonl").unlink()
+    assert inputs.merge(again=True) == first
+    with pytest.raises(Refused, match="output_exists"):
+        inputs.merge(again=True, seed="t")
+    assert inputs.merge(again=True) == first
+
+
 def test_merge_writes_both_files_or_none(inputs, monkeypatch):
     from leeroy_picker import files
     inputs.write(ROWS, CONTEXTS)

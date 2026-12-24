@@ -1,4 +1,5 @@
 import hashlib
+import json
 import urllib.error
 
 import pytest
@@ -88,6 +89,12 @@ def test_fetch_model_checks_large_files_by_sha256_and_small_ones_by_git_blob(tmp
     folder = fetch.fetch_model(tmp_path)
     assert folder == tmp_path / "deberta-v3-base" / fetch.MODEL_REVISION
     assert sorted(p.name for p in folder.iterdir()) == ["config.json", "weights.bin"]
+    manifest = folder.with_name(folder.name + ".json")      # beside the folder: nothing else may be in it
+    assert json.loads(manifest.read_bytes()) == {
+        "model": "deberta-v3-base", "revision": fetch.MODEL_REVISION, "files": {"config.json": SHA, "weights.bin": SHA}}
+    was = manifest.read_bytes()
+    fetch.fetch_model(tmp_path)
+    assert manifest.read_bytes() == was and fetch.checked_model(tmp_path) == folder
     monkeypatch.setattr(fetch, "MODEL_FILES", {"config.json": "0" * 40})
     with pytest.raises(Refused):
         fetch.fetch_model(tmp_path / "again")
