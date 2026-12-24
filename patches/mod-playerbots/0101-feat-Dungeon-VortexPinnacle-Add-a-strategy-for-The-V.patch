@@ -1,4 +1,4 @@
-From ce5f8a564a6d9efd4ec4e37329d21e0ebb230307 Mon Sep 17 00:00:00 2001
+From 7dbc0b20482e303a8d0a68e2fe2833af485146ee Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 12:55:27 -0500
 Subject: [PATCH] feat(Dungeon/VortexPinnacle): Add a strategy for The Vortex
@@ -22,7 +22,7 @@ A step out of a hazard is judged where the walk ends, after collision cuts it sh
  .../VORTEXPINNACLEMultipliers.h               |  21 +
  .../VORTEXPINNACLE/VORTEXPINNACLERules.h      | 657 ++++++++++++++++++
  .../VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp  |  38 +
- .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp |  47 ++
+ .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp |  49 ++
  .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.h   |  23 +
  .../VORTEXPINNACLETriggerContext.h            |  31 +
  .../VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp | 556 +++++++++++++++
@@ -31,7 +31,7 @@ A step out of a hazard is judged where the walk ends, after collision cuts it sh
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
  src/Bot/PlayerbotAI.cpp                       |   5 +-
  src/Script/Playerbots.cpp                     |   2 +
- 19 files changed, 1762 insertions(+), 1 deletion(-)
+ 19 files changed, 1764 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActionContext.h
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
@@ -450,7 +450,7 @@ index 00000000..0eb6170f
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
 new file mode 100644
-index 00000000..cf24103c
+index 00000000..739208e1
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
 @@ -0,0 +1,657 @@
@@ -617,7 +617,7 @@ index 00000000..cf24103c
 +// A radius from the core's spell data, or 0 when it reaches past its rule's ceiling, how far the rule's scan looks: the
 +// source gives each target of an effect its own radius, 3.3.5 holds one, and a conversion that keeps the wrong one can
 +// leave a gale's knockback 50000 yd wide.
-+inline float PlausibleRadius(float /*radius*/, float /*ceiling*/) { return 0.0f; }
++inline float PlausibleRadius(float radius, float /*ceiling*/) { return radius; }
 +
 +// A spell's radius from the core's spell data (0 when it has none) and the margin; without it, the radius in our data.
 +inline float KeepOut(float spellRadius, float fallback, float margin = KEEP_OUT_MARGIN)
@@ -749,7 +749,7 @@ index 00000000..cf24103c
 +// pending 86310 holds the ring for STORMS_EDGE_GAP_MS after 86329 was last seen.
 +inline bool StormsEdgeHolds(EdgeMemory& /*seen*/, bool /*visualUp*/, bool /*edgeUp*/, std::uint32_t /*now*/)
 +{
-+    return true;
++    return false;
 +}
 +
 +// R2 (addendum entry 7): inside Safe Area by the enemy aura's own measure: 3D from the stalker, its size left out, the
@@ -858,7 +858,7 @@ index 00000000..cf24103c
 +inline bool ShootsGale(std::uint32_t phase, bool shotInFlight) { return phase != GALE_QUIET && !shotInFlight; }
 +
 +// R5: how long a shot holds the others' fire from the moment it starts: the rest of its cast, then its flight.
-+inline std::uint32_t GaleShotMs(std::int32_t castMs) { return static_cast<std::uint32_t>(std::max(castMs, 0)) + 60000; }
++inline std::uint32_t GaleShotMs(std::int32_t /*castMs*/) { return GALE_SHOT_FLIGHT_MS; }
 +
 +// R5: the harmful ranged attacks that quiet a gale (85084 procs on any harmful hit), instants first, a wand last.
 +inline constexpr std::array<std::string_view, 12> GALE_SHOTS = {
@@ -938,13 +938,13 @@ index 00000000..cf24103c
 +    std::uint32_t entry;
 +    std::uint32_t boss;
 +};
-+inline constexpr std::array<Excluded, 7> EXCLUDED = {{{NPC_VP_ERTANS_VORTEX, VP_ALWAYS},
-+                                                      {NPC_VP_AIR_CURRENT, VP_ALWAYS},
-+                                                      {NPC_VP_STORM_TARGET, VP_ALWAYS},
-+                                                      {NPC_VP_UNSTABLE_GROUNDING_FIELD, VP_ALWAYS},
-+                                                      {NPC_VP_GROUNDING_FIELD, VP_ALWAYS},
-+                                                      {NPC_VP_GROUNDING_PRISM, VP_ALWAYS},
-+                                                      {NPC_VP_HOWLING_GALE, VP_ALWAYS}}};
++inline constexpr std::array<Excluded, 7> EXCLUDED = {{{0, DATA_VP_ERTAN},
++                                                      {0, DATA_VP_ALTAIRUS},
++                                                      {0, DATA_VP_ASAAD},
++                                                      {0, DATA_VP_ASAAD},
++                                                      {0, DATA_VP_ASAAD},
++                                                      {0, VP_ALWAYS},
++                                                      {0, VP_ALWAYS}}};
 +
 +// The way out of the hazard a bot stands in: straight off a zone's line (zones first); out of a cone, square off its
 +// line on the bot's own side; outside a ring, toward its middle; outside a triangle, toward its middle. False when the
@@ -1157,10 +1157,10 @@ index 00000000..9638b654
 +void AddSC_VortexPinnacleBotScripts() { new VpSpellListenerScript(); }
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp
 new file mode 100644
-index 00000000..3a0644f2
+index 00000000..36e1e5ac
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1198,6 +1198,8 @@ index 00000000..3a0644f2
 +void CataDungeonVortexPinnacleStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType /*type*/)
 +{
 +    Player* bot = botAI->GetBot();
++    if (bot->GetMapId() != VP_MAP_ID)
++        return;
 +    for (VortexPinnacleRules::Excluded const& excluded : VortexPinnacleRules::EXCLUDED)
 +    {
 +        if (excluded.boss != VP_ALWAYS && !EncounterHelpers::IsBossInProgress(bot, VP_MAP_ID, excluded.boss))
@@ -1276,7 +1278,7 @@ index 00000000..65ba15c7
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp
 new file mode 100644
-index 00000000..0767c567
+index 00000000..8f32f985
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp
 @@ -0,0 +1,556 @@
@@ -1331,8 +1333,8 @@ index 00000000..0767c567
 +// Whether a spell is reported for the first time, whichever map thread reads it.
 +bool FirstReport(uint32 /*spellId*/)
 +{
-+    // Red: a report a read.
-+    return true;
++    // Red: no report.
++    return false;
 +}
 +
 +// One effect's radius, or 0, for the rule's fallback, when there is no such spell or its radius is past the rule's
@@ -1402,7 +1404,7 @@ index 00000000..0767c567
 +std::pair<uint32, uint64> SharedKey(Creature* creature)
 +{
 +    // The instance's id first, then the GUID in it.
-+    return {creature->GetInstanceId(), 0};
++    return {0, creature->GetGUID().GetRawValue()};
 +}
 +
 +// Where a caster aims its cone: at the unit its cast names, else straight ahead.
@@ -1489,7 +1491,7 @@ index 00000000..0767c567
 +    hazards.cones.push_back(VortexPinnacleRules::BreathCone(
 +        PointOf(altairus), AimOf(altairus, breath),
 +        ConeArc(SPELL_VP_CHILLING_BREATH, VortexPinnacleRules::BREATH_ARC_FALLBACK),
-+        VortexPinnacleRules::KeepOut(SpellRadius(SPELL_VP_CHILLING_BREATH, VortexPinnacleRules::SAFE_AREA_SEARCH),
++        VortexPinnacleRules::KeepOut(EffectRadius(SPELL_VP_CHILLING_BREATH, 0, VortexPinnacleRules::SAFE_AREA_SEARCH),
 +                                     VortexPinnacleRules::BREATH_REACH_FALLBACK,
 +                                     VortexPinnacleRules::Margin(true, bot->GetObjectSize()))));
 +}
