@@ -737,7 +737,7 @@ LEEROY_TEST(SbPolicy_ABrewEndsWithItsCaster)
 
 // A wipe with a brew in the air (PM, 2026-12-24). The core lets an evaded boss wait for his respawn as a dead body the
 // map still finds, or takes him off the map (Creature::ForcedDespawn, RemoveCorpse); his brews end either way. Back at
-// his post he brews again.
+// his post he fights nobody, so a late one still ends; pulled again, he brews again.
 LEEROY_TEST(SbPolicy_AWipeEndsTheBrewsInTheAir)
 {
     CoreUnit boss{ { 1 } };
@@ -745,6 +745,9 @@ LEEROY_TEST(SbPolicy_AWipeEndsTheBrewsInTheAir)
     CHECK(!BrewHolds(&boss));
     CHECK(!BrewHolds(static_cast<CoreUnit const*>(nullptr)));
     boss.alive = true;
+    boss.fighting = false;
+    CHECK(!BrewHolds(&boss));
+    boss.fighting = true;
     CHECK(BrewHolds(&boss));
 }
 

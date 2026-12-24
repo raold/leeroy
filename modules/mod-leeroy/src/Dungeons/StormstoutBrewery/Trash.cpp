@@ -23,7 +23,8 @@
 // Not pandaria's: no pack zone-pulls (decision 9), its creatures turn on whoever struck the first; the hollerers toss
 // only in Ook-Ook's fight (decision 7); the party animals leave as scenery (decision 8); each dancer and trickster
 // takes a brawler who has no illusion yet, and a brawler keeps the illusion through an evade; a Bubbling Alemental out
-// of its target's sight closes in; a brew that is shot goes off once.
+// of its target's sight closes in; a brew that is shot goes off once, and a spent brew stays gone (there it comes back
+// after its respawn time).
 
 #include "../CppCompat.h"
 #include "Containers.h"
