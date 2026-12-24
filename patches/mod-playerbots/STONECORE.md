@@ -117,7 +117,8 @@ step then takes it out again. A refusal at `MoveTo`, as the mechanic guard does,
 a second guard slot, or a chain, in shared code (the one slot is mod-leeroy's); stock moves that
 expose their destinations; or mod-leeroy's own guard taking on map 725, since mod-leeroy already
 scripts the Stonecore, at the cost of a second copy of the keep-outs. The dojo shows which of these
-moves do it, and Task 7 decides (review r1, M4; r2).
+moves do it (review r1, M4; r2), and the refusal is chosen from that. It is not dungeon-clear's: its
+patch for the Stonecore (dc 0017) does not know the keep-outs and cannot refuse a stock move.
 
 The scans follow Throne of the Tides' and the Temple of the Jade Serpent's and run only while their
 encounter's boss state is `IN_PROGRESS`: dynamic objects, fissures and wells within 30 yd, charge

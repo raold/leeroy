@@ -851,6 +851,7 @@ class ExeConfigsTest(unittest.TestCase):
             seen.append((Path(cwd), (self.lay.bin / "configs" / "modules" / "playerbots.conf").is_file()))
             return 4242
         with mock.patch.object(world, "preflight", return_value={"ok": True}), \
+                mock.patch.object(world.fggame, "watch", return_value=None), \
                 mock.patch.object(world, "_require_mysql"), mock.patch.object(world, "_ports_free"), \
                 mock.patch.object(mysql, "spawn_detached", side_effect=spawned), \
                 mock.patch.object(mysql, "port_listening", return_value=True), \

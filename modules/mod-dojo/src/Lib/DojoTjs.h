@@ -10,6 +10,7 @@
 #include "DojoDungeon.h"
 
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -223,10 +224,39 @@ constexpr bool IsRate(MechId id)
     return id == MechId::EssencePct || id == MechId::YulonPct || id == MechId::MariReach;
 }
 
+// The fields a boss's kill pull writes (PM 2026-12-23): FormatMech prints one that nothing wrote as na, so a run
+// without that kill never reads as a measured 0. Run::Close writes seven of them from the last pull without a kill
+// (Mari's waters, burst and her two chain times, A12 and A20; Liu's chain and lethal_seen, A10 and Q17), so those are
+// na only for a boss never pulled.
+constexpr bool KillOnly(MechId id)
+{
+    switch (id)
+    {
+        case MechId::Waters: case MechId::Burst: case MechId::BubbleDmg: case MechId::Phase1Ms:
+        case MechId::HydroVolleys: case MechId::HydroPairs: case MechId::HydroMembersMax: case MechId::WashSeen:
+        case MechId::WashTicks: case MechId::WashHitsMax: case MechId::MariReach: case MechId::MariLoot:
+        case MechId::MariCredit: case MechId::Water4ToBurstMs: case MechId::BurstEndToBubbleGoneMs:
+        case MechId::SunsDead: case MechId::ZaoCorrupted: case MechId::IntensityMax59051:
+        case MechId::IntensityMax59726: case MechId::UltimateCasts: case MechId::SunsSelectable: case MechId::SunMsMax:
+        case MechId::ShasReleased: case MechId::ShaMsMax: case MechId::ShasMeleeHit: case MechId::LoreCredit:
+        case MechId::LoreHolder: case MechId::LoreLoot: case MechId::FirstLootEmpty:
+        case MechId::EssencePct: case MechId::YulonPct: case MechId::JadeFirePuddles: case MechId::JadeFireStreakSMax:
+        case MechId::LiuLoot: case MechId::LiuCredit: case MechId::LethalToBreathMs: case MechId::LethalSeen:
+        case MechId::BreathToDoneMs:
+        case MechId::BoundsCasts: case MechId::BoundsByFigments: case MechId::BoundsExpired:
+        case MechId::GatheringDoubtSeen: case MechId::ReleaseHeals: case MechId::TouchDispels:
+        case MechId::FigmentsExpected: case MechId::FigmentsMade: case MechId::FigmentsWrong:
+            return true;
+        default:
+            return false;
+    }
+}
+
 struct Mech
 {
     std::array<uint32_t, std::size_t(MechId::Count)> values{};  // a rate's slot and the variant's stay 0
     std::array<double, std::size_t(MechId::Count)> rates{};
+    std::bitset<std::size_t(MechId::Count)> written;  // every accepted write marks its field (KillOnly's na)
     Variant variant = Variant::None;
 
     // FormatMech reads a rate field's rate slot and every other field's count slot: a value for the wrong slot, or a
@@ -238,6 +268,7 @@ struct Mech
         if (!CountSlot(id))
             return false;
         values[std::size_t(id)] += n;
+        written.set(std::size_t(id));
         return true;
     }
     bool Raise(MechId id, uint32_t value)
@@ -246,6 +277,7 @@ struct Mech
             return false;
         if (value > values[std::size_t(id)])
             values[std::size_t(id)] = value;
+        written.set(std::size_t(id));
         return true;
     }
     bool Set(MechId id, uint32_t value)
@@ -253,6 +285,7 @@ struct Mech
         if (!CountSlot(id))
             return false;
         values[std::size_t(id)] = value;
+        written.set(std::size_t(id));
         return true;
     }
     bool Flag(MechId id, bool on)
@@ -260,6 +293,7 @@ struct Mech
         if (!CountSlot(id))
             return false;
         values[std::size_t(id)] = on ? 1 : 0;
+        written.set(std::size_t(id));
         return true;
     }
     bool SetRate(MechId id, double value)
@@ -267,6 +301,7 @@ struct Mech
         if (!IsRate(id))
             return false;
         rates[std::size_t(id)] = value;
+        written.set(std::size_t(id));
         return true;
     }
     void SetVariant(Variant value) { variant = value; }

@@ -237,6 +237,14 @@ def test_the_ported_dungeons_lie_where_their_entrances_are():
     assert location_contradiction("Location: Blackrock Caverns, Northrend", maps)
 
 
+def test_the_stonecore_lies_where_its_portal_is():
+    """The Stonecore's own entrance is in Deepholm, which this game lacks: it is entered by its
+    portal in Dalaran, so a stale continent is Northrend."""
+    maps = {"the Stonecore": "the Stonecore"}
+    assert not location_contradiction("Location: the Stonecore, Northrend", maps)
+    assert location_contradiction("Location: the Stonecore, Eastern Kingdoms", maps)
+
+
 def test_zone_maps_take_the_bridges_pairs_over_the_minds_stale_map(db):
     maps = zone_maps(db)
     assert maps["Orgrimmar"] == "Kalimdor"  # one game line against three stale mind lines

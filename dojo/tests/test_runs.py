@@ -3,7 +3,7 @@ open at `dojo_brc_pool` and Throne of the Tides' at `dojo_tott_open`, and both c
 
 import unittest
 
-from leeroy_dojo.realm import brc, brc_runs, gates, runs, tjs, tott
+from leeroy_dojo.realm import brc, brc_runs, gates, runs, stonecore, tjs, tott
 
 BRC = ("dojo_brc_pool", "dojo_brc_mech")
 TOTT = ("dojo_tott_open", "dojo_tott_mech")
@@ -44,6 +44,40 @@ class TagsTest(unittest.TestCase):
 
 
 SPLIT = "split: the party left the map and came back"
+
+
+def sc_span(instance, body=("sc_encounter boss=corborus event=engage ms=0 alive=5 deaths=0",)):
+    return [f"dojo_sc_open instance={instance}", *body, f"dojo_sc_mech instance={instance} done_mask=15"]
+
+
+class StonecorePairTest(unittest.TestCase):
+    """PM 2026-12-23 (#733): the Stonecore's open line names its instance only (no seed), and a span joins the dc
+    record that names the same instance, never its neighbour by order. Spans and records that do not match one to one
+    leave the affected runs with no lines and a named reason (fail closed)."""
+
+    SC = (stonecore.OPEN_TAG, stonecore.MECH_TAG)
+
+    def paired(self, log, instances):
+        return [(r.record["instanceId"], r.lines, r.no_lines)
+                for r in runs.pair(runs.spans(log, self.SC), [record(i, f"r{n}") for n, i in enumerate(instances)])]
+
+    def test_each_record_takes_its_own_instance_s_span_whatever_the_order(self):
+        log = sc_span(21, ("a",)) + sc_span(22, ("b",)) + sc_span(23, ("c",))
+        self.assertEqual(self.paired(log, [23, 21]), [(23, sc_span(23, ("c",)), None), (21, sc_span(21, ("a",)), None)])
+
+    def test_a_record_without_its_span_gets_no_lines_never_a_neighbour_s(self):
+        log = sc_span(21, ("a",)) + sc_span(24, ("d",))
+        self.assertEqual(self.paired(log, [21, 22, 23]), [(21, sc_span(21, ("a",)), None),
+                                                          (22, [], "instance 22: no span"),
+                                                          (23, [], "instance 23: no span")])
+
+    def test_an_instance_seen_twice_or_named_by_two_records_is_never_paired(self):
+        self.assertEqual(self.paired(sc_span(21) + sc_span(21), [21]), [(21, [], f"instance 21: {SPLIT} (2 spans)")])
+        self.assertEqual(self.paired(sc_span(21), [21, 21]), [(21, [], "instance 21: 2 records")] * 2)
+        inside = ["dojo_sc_open instance=21", *sc_span(22), "dojo_sc_mech instance=21 done_mask=15"]
+        self.assertEqual(self.paired(inside, [21, 22]),
+                         [(21, [], "instance 21: instance 22's open line inside its span"),
+                          (22, [], "instance 22: opened inside instance 21's span")])
 
 
 class ReentryTest(unittest.TestCase):

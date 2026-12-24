@@ -124,6 +124,18 @@ def _kind(line: str) -> str | None:
     return {ROSTER: "roster", PARTY: "party", BOT: "bot", RELEASE: "release", DAMAGE: "damage"}.get(head)
 
 
+def trace_event(line: str) -> tuple[str, tuple] | None:
+    """An engine trace line as the window list it goes to and its entry: an action and its result, a trigger fired, a
+    multiplier that made an action useless."""
+    if m := ACTION.match(line):
+        return "actions", (m.group(1), m.group(2), m.group(3))
+    if m := FIRED.match(line):
+        return "fired", (m.group(1), m.group(2))
+    if m := USELESS.match(line):
+        return "useless", (m.group(1), m.group(2), m.group(3))
+    return None
+
+
 def alternations(events) -> int:
     """How often a bot's R8 attack was followed by a drop before its next attack: H1's flicker."""
     count, attacked = 0, False
@@ -235,12 +247,16 @@ def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
 
 def readings(lines, server_lines=()) -> dict:
     """The registered readings over a Playerbots.log and the same run's Server.log: each Enslave window (consecutive
-    samples holding the same member, with the trace lines logged between them and the capture's release and damage
-    lines for it; a release no sample saw is a window of its own), each whole release checked against the next
-    tott_enslave_end of its own member within the slack (end lines nothing pairs are listed as unseen holds), then the
-    reading every decisive window agrees on."""
+    samples holding the same member, with the trace lines logged between them and since the free sample before its
+    first, and the capture's release and damage lines for it; a release no sample saw is a window of its own), each
+    whole release checked against the next tott_enslave_end of its own member within the slack (end lines nothing
+    pairs are listed as unseen holds), then the reading every decisive window agrees on."""
     roster: dict[int, tuple[str, str]] = {}
     windows, current, last, samples = [], None, None, 0
+    # The native samples after the map update, so R8 can fire and attack before a hold's first sample: the trace lines
+    # since the last free sample go to the window the next held sample opens, and to none if a free sample or a
+    # release comes first (Codex on #728).
+    pending: list[tuple[str, tuple]] = []
     for line in lines:
         line = STAMP.sub("", line, count=1)
         kind = _kind(line)
@@ -257,7 +273,10 @@ def readings(lines, server_lines=()) -> dict:
             else:
                 current = dict(enslaved=p["enslaved"], party=[p], bots=[], actions=[], fired=[], useless=[],
                                release=None, damage=[])
+                for name, entry in pending:
+                    current[name].append(entry)
                 windows.append(current)
+            pending = []
         elif kind == "release":
             r = parse(kind, line)
             last = windows[-1] if windows else None
@@ -266,21 +285,20 @@ def readings(lines, server_lines=()) -> dict:
                             damage=[])
                 windows.append(last)
             last["release"], current = r, None  # the hold is over: a member held again opens a new window
+            pending = []
         elif kind == "damage":
             r = parse(kind, line)
             if last is None or last["enslaved"] != r["enslaved"]:
                 raise gates.Malformed(f"{DAMAGE}: no release just before it for {r['enslaved']}")
             last["damage"].append(r)
-        elif current is None:
-            continue
         elif kind == "bot":
-            current["bots"].append(parse(kind, line))
-        elif m := ACTION.match(line):
-            current["actions"].append((m.group(1), m.group(2), m.group(3)))
-        elif m := FIRED.match(line):
-            current["fired"].append((m.group(1), m.group(2)))
-        elif m := USELESS.match(line):
-            current["useless"].append((m.group(1), m.group(2), m.group(3)))
+            if current is not None:
+                current["bots"].append(parse(kind, line))
+        elif (event := trace_event(line)) is not None:
+            if current is not None:
+                current[event[0]].append(event[1])
+            else:
+                pending.append(event)
     ends = [(int(m.group(1)), int(m.group(2))) for line in server_lines if (m := END.search(line))]
     judged, at, paired = [], 0, set()
     for w in windows:
@@ -724,4 +742,6 @@ def run(layout, cases=(SESSION,), log=print):
     if failed:  # the instrument failed: no reading, and no re-run would read it (M2)
         report["ok"] = False
         report["error"] = report.get("error") or f"the capture's readings: {'; '.join(failed)}"
+    # run_dungeon saved its report before the readings: the saved one is the one returned (Codex on #728)
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

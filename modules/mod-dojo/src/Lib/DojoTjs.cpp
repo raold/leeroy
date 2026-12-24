@@ -102,6 +102,8 @@ std::string FormatMech(uint32_t instance, Mech const& mech)
         line += std::string(" ") + MechNames[i] + "=";
         if (id == MechId::Variant)
             line += VariantName(mech.variant);
+        else if (KillOnly(id) && !mech.written[i])
+            line += "na";
         else
             line += IsRate(id) ? Rate(mech.rates[i]) : N(mech.values[i]);
     }
