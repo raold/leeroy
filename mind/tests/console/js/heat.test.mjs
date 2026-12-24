@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { changeText, memberHeat, overlayText, photoText, rowText, sessionArgs, sessionText, worldText } from "../../../leeroy_mind/console/static/js/heatmodel.mjs";
+import { heatCard, heatControl, heatPanel } from "../../../leeroy_mind/console/static/js/heat.mjs";
 
 const view = {
   enabled: true, lo: 0, hi: 10, world: 9, set: false, follows: 9,
@@ -55,6 +56,30 @@ test("an overlay is listed by name, variants and size, or by what is read withou
   assert.equal(overlayText({ file: "heat/frank.txt", present: true, variants: 2, tokens: 180 }), "heat/frank.txt: 2 variants, about 180 tokens");
   assert.equal(overlayText({ file: "heat/voice.txt", present: true, variants: 1, tokens: 12 }), "heat/voice.txt: 1 variant, about 12 tokens");
   assert.equal(overlayText({ file: "heat/explicit.txt", present: false, reads: "romance_explicit.txt" }), "heat/explicit.txt: not there; reads romance_explicit.txt");
+});
+// Just enough of a page for heat.mjs to build its controls in
+class Node {
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {}; }
+  appendChild(c) { this.children.push(c); return c; }
+  get firstChild() { return this.children[0] || null; }
+  removeChild(c) { this.children.splice(this.children.indexOf(c), 1); return c; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener() {}
+}
+// Each slider under node, with the nearest control key (data-preview-key) at or above it
+function keyedSliders(node, key = undefined, found = []) {
+  const k = node.dataset.previewKey ?? key;
+  if (node.tag === "input" && node.type === "range") { found.push([k, node.attrs["aria-label"]]); }
+  node.children.forEach(c => keyedSliders(c, k, found));
+  return found;
+}
+test("each heat slider sits under its control's key, where a redraw finds it again and its preview draws", () => {
+  globalThis.document = { createElement: tag => new Node(tag) };
+  const world = new Node("div"), card = new Node("div");
+  heatPanel(world, { ...view, set: true }, true, "", () => {});
+  heatCard(card, { ...view, offset_lo: -3, offset_hi: 3 }, 102, "Mira", true, "", () => {});
+  assert.deepEqual(keyedSliders(world), [[heatControl("world", "").key, "World heat"]]);
+  assert.deepEqual(keyedSliders(card), [[heatControl("member", 102).key, "Mira heat offset"]]);
 });
 test("the photo side previews as lists of the vetted strings", () => {
   assert.equal(photoText({ outfits: ["satin midi dress"], settings: ["a cafe terrace"], views: ["front", "side"] }),

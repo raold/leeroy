@@ -193,27 +193,36 @@ def test_tuning_set_preview_refused_and_undo(rehearsal):
 
 
 class TuningReads:
-    """The page's /api/tuning reads through a route. hold() arms the next read to reach the console at once, so its
-    reply holds mind.db as it was then, and to be answered only on release, as a slow read on a busy runner is. It asks
-    for one through showTab(view), as opening a member does (every showTab runs the tab's show, which reads
-    /api/tuning): "personas/101" opens Arkon's page; "personas" keeps the list, where the Tuning panels are."""
+    """The page's /api/tuning reads (PATH) through a route. hold() arms the next read to reach the console at once, so
+    its reply holds mind.db as it was then, and to be answered only on release, as a slow read on a busy runner is. It
+    asks for one through showTab(view), as opening a member does (every showTab runs the tab's show, which reads
+    /api/tuning and the roster): "personas/101" opens Arkon's page; "personas" keeps the list, where the Tuning panels
+    are."""
+
+    PATH = re.compile(r"/api/tuning$")
 
     def __init__(self, page):
         self.page, self.armed = page, False
         self.fetched, self.release = asyncio.Event(), asyncio.Event()
 
     async def start(self):
-        await self.page.route(re.compile(r"/api/tuning$"), self._route)
+        await self.page.route(self.PATH, self._route)
+
+    async def answer(self, response):
+        """What a read answers, fixed as it reaches the console."""
+        return {"response": response}
 
     async def _route(self, route):
         response = await route.fetch()
+        reply = {"response": response}
         try:
+            reply = await self.answer(response)
             if self.armed and route.request.method == "GET":
                 self.armed = False
                 self.fetched.set()
                 await self.release.wait()  # every test releases in its finally
         finally:
-            await route.fulfill(response=response)  # a held read is always answered
+            await route.fulfill(**reply)  # a held read is always answered
 
     async def hold(self, view):
         self.armed = True
@@ -224,7 +233,23 @@ class TuningReads:
                 return
             except TimeoutError:
                 continue
-        raise AssertionError("no /api/tuning read was held")
+        raise AssertionError(f"no {self.PATH.pattern} read was held")
+
+
+class RosterReads(TuningReads):
+    """The same hold on the roster's reads. A read that reaches the console once changed is set answers with recent_days
+    8, a roster change the page sees only by reading again; the held read reached it before, so it keeps the old
+    roster."""
+
+    PATH = re.compile(r"/api/personas\?offset=\d+$")
+    changed = False
+
+    async def answer(self, response):
+        if not self.changed:
+            return await super().answer(response)
+        body = await response.json()
+        body["recent_days"] = 8
+        return {"response": response, "json": body}
 
 
 async def open_arkon_talkative(r):
@@ -337,6 +362,114 @@ def test_a_slider_moved_back_to_its_stored_value_gives_way_to_a_newer_one(rehear
             await submit(r, change.get_by_role("button", name="Undo", exact=True), "/api/tune")
             await expect(dial).to_contain_text("your value 6")
             await expect(slider).to_have_value("6")
+            assert not r.errors, r.errors
+    asyncio.run(run())
+
+
+def test_a_roster_refresh_asked_while_a_roster_read_is_out_reads_once_more(rehearsal):
+    """#731 item 1, #730's race on the roster: a selfie event (or a member change) asked for a roster refresh while a
+    roster read was out, and pollPersonas dropped the ask, so the roster kept the old photo or state until the next
+    poll, 30 s on. An ask made meanwhile now reads once more when that read ends."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal() as r:
+            reads = RosterReads(r.page)
+            await reads.start()
+            try:
+                await open_console(r)
+                await visit(r.page, "personas")
+                await expect(r.page.get_by_role("button", name="Profile of Arkon", exact=True)).to_be_visible()
+                memhead = r.page.locator("#p-memhead")
+                await expect(memhead).not_to_contain_text("8 d")
+                await reads.hold("personas")
+                reads.changed = True  # the roster changes after the held read reached the console
+                await r.page.evaluate("async () => (await import('/static/js/core.mjs')).emit('selfie', {guid: 101})")
+                reads.release.set()
+                await expect(memhead).to_contain_text("8 d")
+                assert not r.errors, r.errors
+            finally:
+                reads.release.set()
+                await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
+def test_a_redraw_of_the_dials_keeps_the_focus_on_the_slider_being_stepped(rehearsal):
+    """#731 item 2: a keyboard user steps a dial's slider with the arrow keys and a read's reply redraws the dials. The
+    row was rebuilt, so focus fell to <body> and the next arrow key scrolled the page. Focus now comes back to the
+    slider in the row with the same key, and the next arrow key moves it on."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal() as r:
+            reads = TuningReads(r.page)
+            await reads.start()
+            try:
+                dial = await open_arkon_talkative(r)
+                slider = dial.get_by_role("slider")
+                await slider.focus()
+                await r.page.keyboard.press("ArrowRight")
+                await expect(slider).to_have_value("7")
+                await reads.hold("personas/101")
+                row = await dial.element_handle()
+                reads.release.set()
+                await r.page.wait_for_function("(row) => !row.isConnected", arg=row)  # the reply redrew the dials
+                await expect(slider).to_be_focused()
+                await r.page.keyboard.press("ArrowRight")
+                await expect(slider).to_have_value("8")
+                assert not r.errors, r.errors
+            finally:
+                reads.release.set()
+                await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
+def test_a_redraw_of_the_heat_panel_keeps_the_focus_on_the_world_heat_slider(rehearsal):
+    """#731 item 2 for the Heat panel's slider, which had no key to be found again by: it now sits in a row keyed by its
+    control (world||heat), as a dial's does, so a redraw gives the focus back to it."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal(heat=True) as r:
+            reads = TuningReads(r.page)
+            await reads.start()
+            try:
+                await open_console(r)
+                await visit(r.page, "personas")
+                heat = r.page.locator("#t-heat").get_by_role("slider", name="World heat", exact=True)
+                await expect(heat).to_be_visible()
+                stored, lo = int(await heat.input_value()), int(await heat.get_attribute("min"))
+                step, moved = ("ArrowLeft", stored - 1) if stored > lo else ("ArrowRight", stored + 1)
+                await heat.focus()
+                await r.page.keyboard.press(step)
+                await expect(heat).to_have_value(str(moved))
+                before = await heat.element_handle()
+                await reads.hold("personas")  # the Heat panel is on the list; a member's page hides it
+                reads.release.set()
+                await r.page.wait_for_function("(e) => !e.isConnected", arg=before)  # the reply redrew the panel
+                await expect(heat).to_be_focused()
+                await expect(heat).to_have_value(str(moved))
+                assert not r.errors, r.errors
+            finally:
+                reads.release.set()
+                await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
+def test_a_world_heat_preview_draws_under_its_slider(rehearsal):
+    """Previews moved inline under their control's row (data-preview-key) the day heat came in, and the heat rows never
+    got a key, so the Heat panel's Preview drew nothing. With the key item 2 gives them, a heat preview draws under its
+    slider as a dial's does."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal(heat=True) as r:
+            await open_console(r)
+            await visit(r.page, "personas")
+            panel = r.page.locator("#t-heat")
+            heat = panel.get_by_role("slider", name="World heat", exact=True)
+            await expect(heat).to_be_visible()
+            value = await heat.input_value()
+            await submit(r, panel.get_by_role("button", name="Preview", exact=True), "/api/tune")
+            card = panel.get_by_role("group", name=f"Preview: heat {value}", exact=True)
+            await expect(card).to_be_visible()
+            await expect(card.get_by_role("status")).not_to_be_empty()
             assert not r.errors, r.errors
     asyncio.run(run())
 
