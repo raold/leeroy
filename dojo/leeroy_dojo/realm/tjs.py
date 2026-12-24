@@ -739,9 +739,11 @@ def _reached(runs: list[_Parsed], *bosses: str):
 
 
 def _fought(p: _Parsed, *bosses: str) -> bool:
-    """Whether the run may have fought one of these bosses: its lines or its mask say so, or its encounter lines can't
-    be read."""
-    return "encounter" in p.bad or any(b in p.engaged or _m(p, "done_mask") >> BOSSES.index(b) & 1 for b in bosses)
+    """Whether the run may have fought one of these bosses: an encounter or fight line or its mask says so, or its
+    encounter lines can't be read."""
+    return "encounter" in p.bad or any(b in p.engaged or _m(p, "done_mask") >> BOSSES.index(b) & 1
+                                       or any("dojo_tjs_fight " in x and f" boss={b} " in x for x in p.run.lines)
+                                       for b in bosses)
 
 
 def _told_apart(runs: list[_Parsed]) -> tuple[list[_Parsed], list[_Parsed]]:
@@ -1277,13 +1279,16 @@ def _amounts(runs: list[_Parsed]) -> Gate:
 def _touch(stim: dict[str, Gate]):
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
         pulls = [p for p in runs if "sha" in p.engaged]
+        lost = [p for p in runs if "sha" not in p.engaged and _fought(p, "sha")]
+        shown = [p for p in lost if _m(p, "touch_holders_max") > 1]
         pulses = sum(_m(p, "nothingness_pulses") for p in pulls)
         hits = sum(_m(p, "nothingness_hits") for p in pulls)
         # Below the floor the bound is at most one holder; at it, exactly one (A14).
-        verdict, detail = _floored_every(pulls, len(unread), lambda p: _m(p, "touch_applications") >= 1,
+        verdict, detail = _floored_every(pulls + shown, len(unread) + len(lost), lambda p: _m(p, "touch_applications") >= 1,
                                          lambda p: _m(p, "touch_holders_max") <= 1
                                          and (_m(p, "touch_applications") == 0 or _m(p, "touch_holders_max") == 1),
                                          "one Touch of Nothingness holder at a time, in every run's Sha pulls")
+        detail += "".join(f"; run {p.number}: the Sha's encounter lines are lost" for p in lost)
         detail += f"; Nothingness {hits / pulses:.2f} hits a pulse" if pulses else "; no Nothingness pulse"
         return [(verdict, detail), (True if len(pulls) >= REACHED_NEED else None,
                                     f"the Sha pulled in {len(pulls)} of {SET_86} (needs {REACHED_NEED})"),

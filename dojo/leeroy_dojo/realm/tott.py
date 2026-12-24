@@ -551,9 +551,11 @@ def _reach(runs: list[_Parsed], unread: int):
 
 
 def _fought(p: _Parsed, boss: str) -> bool:
-    """Whether the run may have fought a boss: its lines or its mask say so, or its encounter lines can't be read."""
-    return "encounter" in p.bad or boss in p.engaged | set(p.done) or bool(
-        _m(p, "done_mask") >> BOSSES.index(boss) & 1)
+    """Whether the run may have fought a boss: any encounter or fight line of its or its mask say so, or its encounter
+    lines can't be read."""
+    return ("encounter" in p.bad or boss in p.engaged | p.wiped | set(p.done)
+            or bool(_m(p, "done_mask") >> BOSSES.index(boss) & 1)
+            or any("dojo_tott_fight " in x and f" boss={boss} " in x for x in p.run.lines))
 
 
 def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str, str], ok, label: str, torn=()):

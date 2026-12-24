@@ -1113,6 +1113,8 @@ class LateFightTest(unittest.TestCase):
                 gate = judged(a=set_a({3: {"log": torn}}))[name]
                 self.assertEqual(gate.verdict, "no data", gate.detail)
                 self.assertNotIn("dojo_tjs_mech", gate.detail)
+        torn = [x.replace("touch_holders_max=0", "touch_holders_max=2") for x in torn]
+        self.assertEqual(verdict_of("C8", a=set_a({3: {"log": torn}})), "fail")
 
     def test_a_run_whose_encounters_cannot_be_read_never_counts_as_not_there(self):
         """C2 and C6 read the mech line alone, which cannot say whether a later boss was fought."""
