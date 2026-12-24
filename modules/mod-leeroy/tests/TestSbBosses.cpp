@@ -190,9 +190,9 @@ std::string UnfoughtSummons(std::string const& file, std::string text)
 }
 }
 
-// G9: the end of a fight takes its auras off every member. The list comes from the scripts: each spell a boss's file
-// names is in the table below with what it leaves on a member, itself or through what it triggers (the 5.5.4 rows). A
-// spell a script names later fails here until it is in the table, and its aura until the policy takes it off.
+// G9: a fight's end takes its auras off every member. The scripts give the list: each spell a boss's file names is in
+// the table below with what it leaves on a member, itself or by a trigger. The table is written by hand from the 5.5.4
+// rows. A spell named later fails here until it is in the table, and its aura until the policy takes it off.
 LEEROY_TEST(SbBosses_FightAurasComeFromTheScripts)
 {
     std::map<std::uint32_t, std::set<std::uint32_t>> const leaves = {

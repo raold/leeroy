@@ -198,16 +198,16 @@ bool CarrotDoorOpen(Encounter hoptallus)
     return hoptallus == Encounter::Done;
 }
 
-// Red C: stubs that answer wrong. Green C replaces them.
+// Red C: stubs that answer wrong; the two yes-or-no ones say the opposite of the rule. Green C replaces them.
 std::vector<std::uint32_t> const& FightAuras(std::uint32_t /*boss*/)
 {
     static std::vector<std::uint32_t> const auras = { 1 };
     return auras;
 }
 
-bool BananasDue(float healthPct, std::uint32_t /*stacks*/)
+bool BananasDue(float healthPct, std::uint32_t stacks)
 {
-    return healthPct >= 90.0f;
+    return healthPct >= 90.0f - 30.0f * float(stacks);
 }
 
 Spot CarrotSpot(Spot const& boss, std::uint32_t /*step*/, bool /*clockwise*/)
@@ -230,8 +230,11 @@ Spot MeleeBubble(Spot const& /*boss*/, Spot const& victim)
     return victim;
 }
 
-bool Sheltered(Spot const& /*member*/, std::span<Spot const> bubbles)
+bool Sheltered(Spot const& member, std::span<Spot const> bubbles)
 {
-    return bubbles.empty();
+    for (Spot const& bubble : bubbles)
+        if (std::hypot(member.x - bubble.x, member.y - bubble.y) <= kShelterYd)
+            return false;
+    return true;
 }
 }
