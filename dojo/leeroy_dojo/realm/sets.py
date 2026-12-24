@@ -30,8 +30,10 @@ boot, the add-class pool must hold POOL_NEED characters of every class on the dr
 The judge runs once every set is done, from the run's directory alone (`rejudge`): each session's Server.log cut into
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
 of the same build that did not abort (none, with the reason, when there is none) and S5's xp lines, from a clear only,
-at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the run's
-records (written whole or not at all); report.json keeps ids and counts only.
+at the cap the run began under (a table without S5 reads its xp in set A's own lines). The stimuli may run after the
+sets: a judgment that found no report of them keeps nothing, so judging again looks once more, while one that did keeps
+it. The report's `void` states the runs the owner's guard suspended, from guard-notes.json; no gate reads it. state.json
+keeps the run's records (written whole or not at all); report.json keeps ids and counts only.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -493,14 +495,35 @@ def assemble(out: Path, state: dict, table: Sets) -> tuple[dict, tuple]:
     return sets_runs, boots
 
 
+def _void(out: Path) -> str:
+    """The runs the owner's guard suspended, as guard-notes.json beside the report has them."""
+    path = out / "guard-notes.json"
+    if not path.is_file():
+        return "not stated: no guard-notes.json"
+    try:
+        notes = json.loads(path.read_text(encoding="utf-8"))
+        void, unread = notes["void"], len(notes.get("unreadable", []))
+        if void is True:
+            return "the whole run"
+        named = ", ".join(f"{v['set']} seed {v['seed']}" for v in void) if void else "none"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "not stated: guard-notes.json unreadable"
+    return named + (f"; {unread} suspend{'s' if unread > 1 else ''} to check by hand" if unread else "")
+
+
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
-    if "judged_with" not in state:  # the first judgment's stimuli are the run's; judging again reuses them
+    # The first stimuli a judgment finds are the run's, and judging again reuses them; none found is not kept.
+    kept = state.get("judged_with")
+    if not kept or not kept["stimuli"]:
         stimuli, chosen = stim_report(layout, table, state["source"])
-        state["judged_with"] = dict(stimuli_report=chosen, stimuli=stimuli)
-    stimuli = dict(state["judged_with"]["stimuli"])
-    report["stimuli_report"] = state["judged_with"]["stimuli_report"]
+        kept = dict(stimuli_report=chosen, stimuli=stimuli)
+        if stimuli:
+            state["judged_with"] = kept
+    stimuli = dict(kept["stimuli"])
+    report["stimuli_report"] = kept["stimuli_report"]
+    report["void"] = _void(out)
     if table.xp_lines is not None:
         s5 = sets_runs[table.specs[2].name]
         clears = [r for r in s5 if table.cleared(r) is True]

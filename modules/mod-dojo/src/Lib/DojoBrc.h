@@ -753,9 +753,15 @@ private:
                        std::optional<uint32_t> dpsAlive);  // known, else new
     void StopClock(uint64_t player, uint64_t nowMs);
     void StopClocks(uint64_t nowMs);
+    uint64_t PullMs(Boss boss, uint64_t nowMs) const;  // from an open pull's engage, by the clock its own lines use
+    // A pull's last two lines: the fight as last read (when it was), then its end.
+    std::vector<std::string> EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs);
+    std::vector<std::string> TrashLines();  // what the trash did since the last tick, in the pull engaged last
+    void CountPostTurns(uint64_t nowMs);
 
     uint32_t instance;
     bool closed = false;
+    bool arrived = false;  // somebody has: whether the run is staged is decided
     std::optional<Stage> stage;
     bool plansShared = false;
     BossWatch watch;
@@ -790,6 +796,9 @@ private:
         uint32_t healBreaks = 0;
         std::set<uint64_t> shooters;
         std::set<uint64_t> bursters;
+        uint64_t dmgPets = 0;
+        CutBy cutBy = CutBy::None;
+        uint32_t cutSpell = 0;
         bool Up() const { return !diedMs && !channelEndMs; }
     };
     struct Victim
@@ -835,6 +844,38 @@ private:
     std::array<uint32_t, BossCount> pullsSeen{};
     bool Open(Boss boss) const { return openSince[static_cast<std::size_t>(boss)].has_value(); }
     std::optional<Boss> LastOpen() const;  // the open pull engaged last
+    // Round 3's diagnosis: what each boss's open pull was last read as.
+    struct Reading
+    {
+        std::optional<uint64_t> fought;  // its entering combat, by the hook: at or before the tick's engage
+        uint32_t razArea = 0;            // as the pull began
+        std::optional<PullNow> last;
+        std::optional<double> bossPct;   // the last while he fought
+        std::optional<uint64_t> linedMs;
+    };
+    std::array<Reading, BossCount> readings{};
+    // The trash in combat, its deaths since the last tick among it.
+    struct Trash
+    {
+        uint64_t spawn;
+        uint32_t entry;
+        uint64_t joinedMs;
+        bool hit;     // a member's damage came in the ms it joined
+        bool lined;   // its join is written in the open pull
+        JoinReason reason;
+        std::optional<uint64_t> diedMs;
+    };
+    std::map<uint64_t, Trash> trash;
+    std::map<uint64_t, uint64_t> trashHits;  // damage on trash not in combat yet: its join can come after it
+    // Corla's beams (C4): each member's turn in one, and whether its last stack came at a post.
+    struct BeamTurn
+    {
+        uint32_t stacks;
+        uint64_t lastMs;
+        bool atPost;
+        bool over;  // counted, or ended in a way that never counts
+    };
+    std::map<uint64_t, BeamTurn> beamTurns;
     struct Landed
     {
         uint64_t ms;
@@ -873,6 +914,7 @@ private:
         std::vector<std::optional<std::string>> shadowReads;  // the engage's, then each Transformation's
         uint32_t heatWaveHits = 0;
         uint32_t heatWaveNonTank = 0;
+        uint32_t cleaveNonTank = 0;
         std::vector<uint32_t> reheats;  // each reheat's last stack
         std::optional<uint64_t> lastHeatMs;
     };
@@ -883,7 +925,12 @@ private:
     std::set<uint64_t> wardensDead;
     std::set<uint64_t> evolved;
     std::set<uint64_t> controlled;
-    std::map<uint64_t, uint64_t> clocks;     // a player who left its beam at 70 stacks: when its Evolution ran out
+    struct Clock
+    {
+        uint64_t since;
+        bool held;  // it held a post: the bar's clock, else the one beside it
+    };
+    std::map<uint64_t, Clock> clocks;        // a player who left its beam at 70 stacks: when its Evolution ran out
     std::map<uint64_t, Stretch> stretches;   // a zealot feeding itself, nobody in its beam
     std::set<std::pair<uint32_t, int32_t>> flats;
     struct Entrant
@@ -892,8 +939,10 @@ private:
         uint32_t needed;
         uint32_t cap;
         uint64_t gained;
+        uint32_t deadKills;
     };
     std::map<uint64_t, Entrant> entrants;
+    std::set<uint64_t> paidVictims;
 };
 }  // namespace Dojo::Brc
 
