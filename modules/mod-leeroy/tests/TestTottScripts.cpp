@@ -42,6 +42,14 @@ std::string Case(std::string const& text, std::string const& label)
     return at == std::string::npos ? std::string() : text.substr(at, text.find("break;", at) - at);
 }
 
+std::size_t Count(std::string const& text, std::string const& what)
+{
+    std::size_t count = 0;
+    for (std::size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + what.size()))
+        ++count;
+    return count;
+}
+
 // Whether `first` comes before `then` in `text`, both being there.
 bool Before(std::string const& text, std::string const& first, std::string const& then)
 {
@@ -192,6 +200,32 @@ LEEROY_TEST(TottScripts_TidalSurgeReachesWhoeverLacksIt)
     CHECK(Case(Block(neptulon, "void DoAction(int32 action) override"), "ACTION_COMPLETE_ENCOUNTER")
         .find("_events.Reset();") != std::string::npos);
     CHECK(Block(neptulon, "void Fail()").find("_events.Reset();") != std::string::npos);
+}
+
+// A member who has Tidal Surge is not given it again: beside its declaration, the file names it in the one cast on the
+// whole party, in the check for who lacks it and in the cast behind that check.
+LEEROY_TEST(TottScripts_TidalSurgeIsNotGivenTwice)
+{
+    std::string const text = ReadTott("Ozumat.cpp");
+    CHECK_EQ(Count(text, "SPELL_TIDAL_SURGE_2"), std::size_t(4));
+    CHECK_EQ(Count(text, "DoCastSpellOnPlayers(SPELL_TIDAL_SURGE_2);"), std::size_t(1));
+    std::string const renew = Block(Block(text, "struct npc_ozumat_neptulonAI"), "void RenewTidalSurge()");
+    CHECK_EQ(Count(renew, "!player->HasAura(SPELL_TIDAL_SURGE_2)"), std::size_t(1));
+    CHECK_EQ(Count(renew, "CastSpell("), std::size_t(1));
+}
+
+// Nor is anyone given it before Neptulon has cast it on the party: only that cast starts the renewal, and nothing else
+// runs it.
+LEEROY_TEST(TottScripts_TidalSurgeIsRenewedOnlyOnceCast)
+{
+    std::string const text = ReadTott("Ozumat.cpp");
+    std::string const neptulon = Block(text, "struct npc_ozumat_neptulonAI");
+    std::string const update = Block(neptulon, "void UpdateAI(uint32 diff) override");
+    CHECK(Before(Case(update, "EVENT_TIDAL_SURGE_2"), "DoCastSpellOnPlayers(SPELL_TIDAL_SURGE_2);",
+        "ScheduleEvent(EVENT_RENEW_TIDAL_SURGE,"));
+    CHECK_EQ(Count(text, "ScheduleEvent(EVENT_RENEW_TIDAL_SURGE,"), std::size_t(1));
+    CHECK_EQ(Count(text, "RenewTidalSurge();"), std::size_t(1));
+    CHECK(Case(update, "EVENT_RENEW_TIDAL_SURGE").find("RenewTidalSurge();") != std::string::npos);
 }
 
 // The blow that beats Ozumat frees the players at once, not at DONE three seconds on.
