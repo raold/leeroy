@@ -12,4 +12,5 @@
 {"kind": "restart", "fields": {"obsidius_attackable": 0, "engaged": 1, "forced": 0}, "line": "dojo_brc_stim name=restart obsidius_attackable=0 engaged=1 forced=0"}
 {"kind": "quickkill", "fields": {"boss": "beauty", "auras_left": 0}, "line": "dojo_brc_stim name=quickkill boss=beauty auras_left=0"}
 {"kind": "puppy", "fields": {"beauty_out": 1, "pulls": 2}, "line": "dojo_brc_stim name=puppy beauty_out=1 pulls=2"}
-{"kind": "xp", "fields": {"level": 81, "gained": 560000, "needed": 1704400, "dead_kills": 3}, "line": "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=3"}
+{"kind": "xp", "fields": {"level": 81, "gained": 560000, "gained5": 531245, "needed": 1704400, "dead_kills": 3}, "line": "dojo_brc_stim name=xp level=81 gained=560000 gained5=531245 needed=1704400 dead_kills=3"}
+{"kind": "xp", "fields": {"level": 81, "gained": 560000, "gained5": null, "needed": 1704400, "dead_kills": 0}, "line": "dojo_brc_stim name=xp level=81 gained=560000 gained5=na needed=1704400 dead_kills=0"}
