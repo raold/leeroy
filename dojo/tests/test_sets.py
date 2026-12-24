@@ -4011,9 +4011,10 @@ class TjsTableTest(unittest.TestCase):
             self.assertIsNone(sets.mismatch(dict(record, level=82), table, spec, 1))
 
     def test_brc_s_and_tott_s_seeds_and_commands(self):
-        """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's."""
+        """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's, and ToT's set A
+        has left the seeds its fixes came from."""
         for table, key, a, b in ((sets.BRC, "brc", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (27, 28, 29, 30, 31)),
-                                 (sets.TOTT, "tott", (1, 2, 3, 4, 5, 6, 7, 8, 9, 10), (11, 12, 13, 14, 15))):
+                                 (sets.TOTT, "tott", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (11, 12, 13, 14, 15))):
             want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}" for s in a]
                     + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}" for s in b]
                     + [f".dc test plan start {key} total=1 concurrent=1 level=81 ilvl=245 seed=16"])
