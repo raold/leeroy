@@ -19,10 +19,12 @@ KICK = "tott_agony_interrupted spell=1766"
 FLATS = ["dojo_tott_flat spell=76155 amount=2000", "dojo_tott_flat spell=76155 amount=500"]
 
 
-def window(player=4103, ms=12000, hp="48.20", why="half", free=3, looks=10, on=30, of=30, seen=True, end=True):
-    """One Enslave as the log has it: the script's start, the observer's line as the member goes free (none when the
-    aura outlived the charm: `seen`), then the script's end (none when the run closed first: `end`)."""
-    out = [f"tott_enslave player={player}"]
+def window(player=4103, ms=12000, hp="48.20", why="half", free=3, looks=10, on=30, of=30, seen=True, end=True,
+           taken="100.00"):
+    """One Enslave as the log has it: the script's start with the member's health as it was taken, the observer's line
+    as the member goes free (none when the aura outlived the charm: `seen`), then the script's end (none when the run
+    closed first: `end`)."""
+    out = [f"tott_enslave player={player} hp={taken}"]
     if seen:
         out.append(f"dojo_tott_enslave player={player} free_min={free} looks={looks} on={on} of={of}")
     if end:
@@ -83,10 +85,15 @@ def mixed(bad: dict, count: int, **good):
     return [run(**bad) for _ in range(count)] + [run(**good) for _ in range(10 - count)]
 
 
+def regen(unit, health=1000, half=500, after=500, ms=3000):
+    return f"dojo_tott_regen unit={unit} max={health} half={half} after={after} ms={ms}"
+
+
+REGEN = [regen("sapper"), regen("ozumat")]  # S3's Ozumat kill writes them before its own line
 STIMULI = {
     "wipe": ["dojo_tott_stim name=wipe gossip_back_ms=31000 phase2=1 left_over=0"],
     "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1 forced=0"],
-    "quickkill": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=2000 auras_left=0" for b in tott.BOSSES],
+    "quickkill": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=2000 auras_left=0" for b in tott.BOSSES] + REGEN,
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
     "xp": ["dojo_tott_stim name=xp level=81 gained=560000 needed=1704400 missed=0"],
     "elevator": ["dojo_tott_stim name=elevator members=5 reached=5 slowest_ms=12000"],
@@ -566,6 +573,20 @@ class EnslaveTest(unittest.TestCase):
                 hp = "-" if why == "left" else "70.00"
                 self.assertEqual(self.judged(good, window(ms=9000, hp=hp, why=why, seen=False)).verdict, "pass")
 
+    def test_a_member_taken_at_half_health_or_less_was_not_freed_by_the_party(self):
+        """PM 2026-12-24: Ghur'sha lets go of a member at half health at once, so one taken there breaks by itself. It
+        is listed and not counted, however it ended."""
+        at_once = dict(ms=200, looks=0, on=0, of=0)
+        for taken, hp, counted in (("50.00", "50.00", False), ("12.00", "9.50", False), ("50.01", "49.00", True)):
+            with self.subTest(taken=taken):
+                low = window(taken=taken, hp=hp, **at_once)
+                g = self.judged(window(), low)
+                self.assertEqual(g.verdict, "pass", g.detail)
+                self.assertEqual("not counted: run 1 taken under half" in g.detail, not counted, g.detail)
+                self.assertEqual(self.judged(low).verdict, "pass" if counted else "no data")
+        healed = window(taken="40.00", ms=20012, hp="96.30", why="timer")  # nor does it count against them
+        self.assertEqual(self.judged(window(), healed).verdict, "pass")
+
     def test_two_free_non_healers_are_enough_to_count(self):
         self.assertEqual(self.judged(window(ms=20012, hp="96.30", why="timer", free=2)).verdict, "fail")
 
@@ -591,6 +612,7 @@ class EnslaveTest(unittest.TestCase):
                           "a line with no Enslave": [seen], "the observer's line twice": [start, seen, seen, end],
                           "another member's end": [start, seen, end.replace("4103", "4104")],
                           "health only a member gone lacks": [start, seen, end.replace("48.20", "-")],
+                          "a start without the member's health": [start.split(" hp=")[0], seen, end],
                           "a reason nobody knows": [start, seen, end.replace("half", "tired")]}.items():
             with self.subTest(name=name):
                 g = self.judged(window(), bad)
@@ -668,7 +690,7 @@ class StimulusTest(unittest.TestCase):
     def test_quick_kills_leave_no_aura(self):
         self.assertEqual(verdict("G9", stimuli={**STIMULI, "quickkill": STIMULI["quickkill"][:3]}), "no data")
         bad = STIMULI["quickkill"][:2] + ["dojo_tott_stim name=quickkill boss=ghursha kill_ms=2000 auras_left=1",
-                                          STIMULI["quickkill"][3]]
+                                          STIMULI["quickkill"][3], *REGEN]
         self.assertEqual(verdict("G9", stimuli={**STIMULI, "quickkill": bad}), "fail")
 
     def test_s3_is_one_quick_kill_of_each_boss_within_5_seconds(self):
@@ -676,7 +698,7 @@ class StimulusTest(unittest.TestCase):
         phase 3) is no quick kill, so it reads nothing."""
         def stim(*extra, ozumat="kill_ms=2000 auras_left=0"):
             return {**STIMULI, "quickkill": STIMULI["quickkill"][:3] + [
-                f"dojo_tott_stim name=quickkill boss=ozumat {ozumat}", *extra]}
+                f"dojo_tott_stim name=quickkill boss=ozumat {ozumat}", *REGEN, *extra]}
         self.assertEqual(verdict("G9", stimuli=stim(ozumat="kill_ms=5000 auras_left=0")), "pass")
         self.assertEqual(verdict("G9", stimuli=stim(ozumat="kill_ms=5001 auras_left=0")), "no data")
         self.assertEqual(verdict("G9", stimuli=stim(ozumat="auras_left=0")), "no data")
@@ -684,6 +706,32 @@ class StimulusTest(unittest.TestCase):
         g = gates(stimuli=stim(again))["G9"]
         self.assertEqual(g.verdict, "no data")
         self.assertIn("4 in all", g.detail)
+
+    def test_s3_proves_a_sapper_and_ozumat_do_not_heal_themselves(self):
+        """PM 2026-12-24: one blow kills either way, so S3 halves a sapper's health and Ozumat's and reads each 3 s
+        later. A creature out of combat gives itself a third of its health every 2 s: health that went up fails."""
+        def judged(*lines):
+            return gates(stimuli={**STIMULI, "quickkill": STIMULI["quickkill"][:4] + list(lines)})["G9"]
+        for unit in ("sapper", "ozumat"):
+            other, = (line for line in REGEN if f"unit={unit} " not in line)
+            for after, want in ((500, "pass"), (499, "pass"), (1, "pass"), (501, "fail"), (833, "fail")):
+                with self.subTest(unit=unit, after=after):
+                    g = judged(other, regen(unit, after=after))
+                    self.assertEqual(g.verdict, want, g.detail)
+                    if want == "fail":
+                        self.assertIn(f"{unit} healed itself: 500 to {after} of 1000 in 3000 ms", g.detail)
+            for name, bad in {"no reading": [], "too soon": [regen(unit, ms=2999)],
+                              "never halved": [regen(unit, half=900, after=900)], "dead": [regen(unit, after=0)],
+                              "no health at all": [regen(unit, health=0, half=0, after=0)],
+                              "malformed": [f"dojo_tott_regen unit={unit} max=1000 half=500 after=500"],
+                              "another unit": [regen("neptulon")]}.items():
+                with self.subTest(unit=unit, name=name):
+                    g = judged(other, *bad)
+                    self.assertEqual(g.verdict, "no data", g.detail)
+        self.assertEqual(judged(regen("sapper", health=77491, half=38745, after=38745), REGEN[1]).verdict, "pass")
+        # A unit that healed fails the bar whatever else is missing, and one clean reading hides no other.
+        self.assertEqual(judged(regen("sapper", after=833)).verdict, "fail")
+        self.assertEqual(judged(*REGEN, regen("sapper", after=833)).verdict, "fail")
 
     def test_the_quick_kill_auras_are_the_plan_s(self):
         """The plan's G9 row, as re-registered 2026-12-21."""

@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import found_run, stim, tott_diag, tott_stim, trace
+from leeroy_dojo.realm import found_run, gates, stim, tott_diag, tott_stim, trace
 from leeroy_dojo.realm.layout import LayoutError
 from test_tott_stim import stage_world
 from test_trace import configs
@@ -87,6 +87,12 @@ def damage(enslaved, by, role, amount, hits=1):
     return f"dojo_tott_r8_damage ms=30000 enslaved={enslaved} by={by} role={role} amount={amount} hits={hits}"
 
 
+def aftermath(enslaved, ms=15000, alive=1, low=45.0, lost=1000, party=200):
+    """What became of a member `ms` after its release: by default 15 s on, alive."""
+    return (f"dojo_tott_r8_after ms={40000 + ms} enslaved={enslaved} after_ms={ms} alive={alive} low_hp={low:.2f} "
+            f"lost={lost} party={party}")
+
+
 def ends_for(lines):
     """mod-leeroy's own Server.log line for each release the capture wrote whole (cut=0): its ms is the hold's."""
     out = []
@@ -112,10 +118,11 @@ def flicker(bots, times):
 
 
 def window(enslaved, hps, between, held=20050, at=None, by=0, by_role="-", cut=0, damages=(), released=True, alive=1,
-           max_hp=MAX, **kw):
+           max_hp=MAX, after=True, **kw):
     """A window: one sample per hp, `between` lines after the first, then the capture's release line (held `held` ms,
     the member at `at`, by default its last sampled hp) with its damage lines, then the free sample. By default the
-    hold ran its full 20 s."""
+    hold ran its full 20 s. A whole release has its reading 15 s later, here at once (the readings pair the two by
+    member): none with `after` False, `after` itself if it is a line."""
     lines = []
     for i, hp in enumerate(hps):
         lines += sample(10000 + 200 * i, enslaved, hp, **kw)
@@ -124,6 +131,10 @@ def window(enslaved, hps, between, held=20050, at=None, by=0, by_role="-", cut=0
     if released:
         lines.append(release(enslaved, held, hps[-1] if at is None else at, by, by_role, cut, alive, max_hp))
         lines += list(damages)
+        if after is True and not cut:
+            lines.append(aftermath(enslaved) if alive else aftermath(enslaved, ms=0, alive=0, low=0.0, lost=0, party=0))
+        elif isinstance(after, str):
+            lines.append(after)
     return lines + sample(10000 + 200 * len(hps))
 
 
@@ -396,15 +407,89 @@ class ReadingsTest(unittest.TestCase):
         self.assertEqual(w["damage"], {"Dojodpsd": 3000, "Dojohealb": 800, "77": 40})
 
 
+class AfterReleaseTest(unittest.TestCase):
+    """PM 2026-12-24, registered before the repeat capture: for every release, whether the member is alive 15 s later,
+    its lowest health in that time and how much of what it lost was the party's doing. A member who dies in that time
+    with any party damage in it: the capture is not accepted. Otherwise the numbers are only printed."""
+
+    def result(self, *windows):
+        lines = [line for w in windows for line in w]
+        return tott_diag.readings(ROSTER + lines, ends_for(lines))
+
+    def one(self, after, **kw):
+        return window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3), after=after, **kw)
+
+    def test_each_release_s_numbers_stand_beside_its_window(self):
+        result = self.result(self.one(aftermath(MAGE, low=31.25, lost=4200, party=1800)))
+        self.assertEqual(result["reading"], "H1")  # the registered readings do not change
+        self.assertIs(result["accepted"], True)
+        self.assertEqual(result["windows"][0]["after"], dict(ms=15000, alive=True, low_hp=31.25, lost=4200, party=1800))
+        self.assertIn("1 of 1 releases read", result["after"])
+
+    def test_a_death_with_party_damage_is_not_accepted(self):
+        for party, accepted in ((9000, False), (1, False), (0, True)):
+            with self.subTest(party=party):
+                result = self.result(self.one(aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=party)))
+                self.assertIs(result["accepted"], accepted)
+                self.assertIn(f"Dojodpsa died 3000 ms after a release, {party} of the 9000 it lost by the party",
+                              result["after"])
+        fine = self.one(True)
+        later = window(ROGUE, [96.0, 90.0], [], after=aftermath(ROGUE, ms=14999, alive=0, low=0.0, lost=5, party=5))
+        self.assertIs(self.result(fine, later)["accepted"], False)
+
+    def test_a_member_dead_as_its_release_is_read_died_of_the_hold_s_damage_too(self):
+        """Its killing blow may have landed under the Enslave: the hold's own damage lines tell whose it was."""
+        dead = aftermath(MAGE, ms=0, alive=0, low=0.0, lost=0, party=0)
+        for role, by, accepted in (("d", ROGUE, False), ("h", HEALER, False), ("x", 77, True)):
+            with self.subTest(role=role):
+                hold = window(MAGE, [90.0, 70.0], [], held=9000, at=0.0, alive=0, after=dead,
+                              damages=[damage(MAGE, by, role, 14000)])
+                self.assertIs(self.result(hold)["accepted"], accepted)
+
+    def test_a_short_reading_is_listed_and_a_missing_one_never_accepted(self):
+        short = self.one(aftermath(MAGE, ms=4000))  # Ghur'sha died, or took the same member again
+        result = self.result(short)
+        self.assertIs(result["accepted"], None)  # no release was read to its 15 s, or to a death
+        self.assertIn("0 of 1 releases read", result["after"])
+        self.assertIs(self.result(short, window(ROGUE, [96.0, 90.0], []))["accepted"], True)
+        missing = self.result(self.one(True), window(ROGUE, [96.0, 90.0], [], after=False))
+        self.assertIs(missing["accepted"], None)
+        self.assertEqual(missing["after_missing"], 1)
+        self.assertIsNone(missing["windows"][1]["after"])
+        cut = self.result(self.one(True), window(ROGUE, [96.0, 90.0], [], cut=1))  # the capture's own end: none due
+        self.assertEqual((cut["accepted"], cut["after_missing"]), (True, 0))
+        self.assertEqual((self.result(sample(0))["accepted"], self.result(sample(0))["after_missing"]), (None, 0))
+
+    def test_each_reading_goes_to_its_own_member_s_release(self):
+        """The next Enslave can come before the 15 s are over: the lines cross."""
+        first = window(MAGE, [96.0, 90.0], [], after=False)
+        second = window(ROGUE, [96.0, 90.0], [], after=False)
+        late = [aftermath(MAGE, low=11.0), aftermath(ROGUE, low=22.0)]
+        result = self.result(first, second, late)
+        self.assertEqual([w["after"]["low_hp"] for w in result["windows"]], [11.0, 22.0])
+        again = self.result(first, [aftermath(MAGE, ms=9000, low=33.0)], first, [aftermath(MAGE, low=44.0)])
+        self.assertEqual([w["after"]["low_hp"] for w in again["windows"]], [33.0, 44.0])
+
+    def test_a_reading_with_no_release_or_with_impossible_numbers_is_malformed(self):
+        for name, lines in {"no release": sample(0) + [aftermath(MAGE)],
+                            "another member's": window(MAGE, [96.0, 90.0], [], after=aftermath(ROGUE)),
+                            "a second one": window(MAGE, [96.0, 90.0], []) + [aftermath(MAGE)],
+                            "more by the party than was lost":
+                                window(MAGE, [96.0, 90.0], [], after=aftermath(MAGE, lost=10, party=11))}.items():
+            with self.subTest(name=name), self.assertRaises(gates.Malformed):
+                self.result(lines)
+
+
 class LinesGoldenTest(unittest.TestCase):
     """modules/mod-dojo/tests/fixtures/tott_diag_lines.jsonl: the C++ tests format each line byte for byte
     (TestTottDiag.cpp); the readings parse them back into the same fields."""
 
     def test_every_line_reads_back_as_its_fields(self):
         cases = [json.loads(line) for line in FIXTURE.read_bytes().decode("utf-8").split("\n") if line.strip()]
-        self.assertGreaterEqual(len(cases), 31)
+        self.assertGreaterEqual(len(cases), 33)
         self.assertEqual({case["kind"] for case in cases},
-                         {"roster", "party", "bot", "release", "damage", "case", "nz_boss", "nz_party", "nz_add",
+                         {"roster", "party", "bot", "release", "damage", "after", "case"} |
+                         {"nz_boss", "nz_party", "nz_add",
                           "nz_pull", "nz_shield_raise", "nz_shield_up", "nz_shield_down", "nz_add_died",
                           "nz_add_despawned", "nz_shock_cast", "nz_shock_kicked", "nz_shock_done", "nz_shock_cut",
                           "nz_shock_failed", "nz_death", "nz_end"})
@@ -548,6 +633,20 @@ class RunTest(RunHarness):
                 self.assertFalse(report["ok"])
                 self.assertIn("ghursha", report["error"])
 
+    def test_a_capture_that_is_not_accepted_does_not_run_clean(self):
+        """PM 2026-12-24: it comes back to the PM, so neither the exit code nor the saved report may say it passed."""
+        dead = aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=9000)
+        for after, why in ((dead, "not accepted"), (False, "without its reading")):
+            with self.subTest(why=why):
+                self.trace_lines = [CASE] + ROSTER + window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3),
+                                                            after=after)
+                report = tott_diag.run(self.layout, log=lambda _: None)
+                self.assertEqual(report["readings"]["ghursha"]["reading"], "H1")
+                self.assertFalse(report["ok"])
+                self.assertIn(why, report["error"])
+                on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+                self.assertFalse(on_disk["ok"])
+
     def test_it_refuses_a_realm_without_its_overlay_or_its_keys(self):
         for overlay, traced in (("dungeon-gate", True), (trace.OVERLAY, False), (None, False)):
             with self.subTest(overlay=overlay, traced=traced), self.assertRaises(LayoutError):
@@ -614,7 +713,8 @@ class NativeDiagTest(unittest.TestCase):
         """C1: Ghur'sha frees the member in the map update before the world script runs, and the hold would heal it
         whole before the sampler saw it: the release line reads its health first."""
         watch = self.method("Watch")
-        self.assertLess(watch.index("Released(map, since);"), watch.index("Hold(map);"))
+        self.assertLess(watch.index("Released(map, since);"), watch.index("After(map, since);"))
+        self.assertLess(watch.index("After(map, since);"), watch.index("Hold(map);"))
         self.assertIn("Cut(since);", watch)
         released, write = self.method("Released"), self.method("WriteRelease")
         self.assertIn("clock.Tick(", released)
@@ -624,6 +724,32 @@ class NativeDiagTest(unittest.TestCase):
         for body in (released, write):
             for word in ("SetHealth", "CastSpell", "ModifyHealth"):
                 self.assertNotIn(word, body)
+
+    def test_a_freed_member_is_left_alone_and_read_for_its_15_s(self):
+        """The hold would heal it whole on the tick it goes free, and nobody could die of what a real party still does
+        to it. The capture's end waits for the reading."""
+        self.assertIn("after.Watches(RawOf(bot))", self.method("Hold"))
+        self.assertIn("after.Open()", self.method("Watch"))
+        released = self.method("Released")
+        self.assertLess(released.index("WriteRelease("), released.index("after.Freed("))
+        self.assertLess(released.index("after.Freed("), released.index("after.Held("))
+        self.assertIn("after.Cut(since)", self.method("Cut"))
+        body = self.method("After")
+        for word in ("after.See(", "IsAlive()", "GetHealthPct()"):
+            self.assertIn(word, body)
+        for word in ("SetHealth", "CastSpell", "ModifyHealth", "RemoveAura"):
+            self.assertNotIn(word, body)
+        for name in ("Released", "Cut", "After", "Hold", "Watch", "OnDamage"):  # the hook may run on another thread
+            with self.subTest(name=name):
+                self.assertIn("std::lock_guard<std::mutex>", self.method(name))
+        self.assertIn("after = S::AfterWatch();", self.native())  # each start its own
+
+    def test_the_damage_hook_counts_a_freed_member_s_hits_apart(self):
+        body = self.method("OnDamage")
+        self.assertLess(body.index("if (!active)"), body.index("after.Hit("))
+        self.assertRegex(body, r"S::Counts\(watching, sameInstance, ours, !enslaved\)")
+        self.assertRegex(body, r"after\.Hit\(RawOf\(member\), fromParty, damage, member->GetHealth\(\), "
+                               r"member->GetMaxHealth\(\)\);")
 
     def test_the_damage_hook_counts_only_the_capture_s_held_member(self):
         """I3: the hook is inert unless the capture watches, in its own instance, a party member under 76207: the pure
@@ -710,6 +836,7 @@ class CliTest(unittest.TestCase):
             "inconclusive: died": window(MAGE, [96.0, 90.0], [], held=12000, at=0.0, alive=0),
             "inconclusive: unsampled": sample(9800) + [release(MAGE, 150, 49.0)] + sample(10000),
             "error: no release": window(MAGE, [96.0, 90.0], [], released=False),
+            "not accepted": h1[:-6] + [aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=9000)] + sample(9),
             "inconclusive": sample(0) + sample(200),  # the run's own: no window
             "mixed": h1 + window(ROGUE, [99.0, 98.0], [act(TANK, "dps assist")], engaged=0),
         }
@@ -723,7 +850,8 @@ class CliTest(unittest.TestCase):
         shapes["error: no samples"] = dict(tott_diag.readings(ROSTER, []), reading="error: no samples")
         for name, found in shapes.items():
             with self.subTest(shape=name):
-                self.assertIn(name, [found["reading"]] + [w["reading"] for w in found["windows"]])
+                named = [found["reading"]] + [w["reading"] for w in found["windows"]]
+                self.assertIn(name, named + ["not accepted"] * (found.get("accepted") is False))
                 ok = not found["reading"].startswith("error")
                 report = {"ok": ok, "out": "x", "readings": {"ghursha": found}}
                 printed = io.StringIO()
@@ -731,9 +859,14 @@ class CliTest(unittest.TestCase):
                     code = entry.main(["realm", "--layout", layout_path, "tott-diag", "ghursha"])
                 self.assertEqual(code, 0 if ok else 1)
                 self.assertIn(f"reading: {found['reading']}", printed.getvalue())
+                if "after" in found:
+                    self.assertIn(f"after a release: {found['after']}", printed.getvalue())
                 for w in found["windows"]:
                     self.assertIn(f"enslaved {w['enslaved']}: {w['reading']}", printed.getvalue())
-
+                    if a := w.get("after"):
+                        state = "alive" if a["alive"] else "dead"
+                        self.assertIn(f"{a['ms']} ms on: {state}, lowest {a['low_hp']:.2f}%, lost {a['lost']}, "
+                                      f"{a['party']} of it by the party", printed.getvalue())
 
 
 if __name__ == "__main__":

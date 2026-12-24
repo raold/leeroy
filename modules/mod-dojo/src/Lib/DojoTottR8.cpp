@@ -99,6 +99,8 @@ std::string DamageLine(DamageSource const& hit)
            " amount=" + std::to_string(hit.amount) + " hits=" + std::to_string(hit.hits);
 }
 
+std::string AfterLine(Aftermath const& /*after*/) { return {}; }
+
 char RoleOf(bool tank, bool healer)
 {
     return healer ? 'h' : tank ? 't' : 'd';
@@ -116,7 +118,7 @@ char EngineOf(uint8_t state)
     }
 }
 
-bool HoldsWhole(bool alive, bool enslaved)
+bool HoldsWhole(bool alive, bool enslaved, bool /*freed*/)
 {
     return alive && !enslaved;
 }
@@ -185,6 +187,26 @@ void Tally::Reset()
     crossedRole = '-';
 }
 
+std::optional<Aftermath> AfterWatch::Held(uint64_t /*member*/, uint64_t /*ms*/) { return std::nullopt; }
+
+void AfterWatch::Hit(uint64_t /*member*/, bool /*fromParty*/, uint64_t /*damage*/, uint64_t /*healthBefore*/,
+                     uint64_t /*maxHealth*/)
+{
+}
+
+void AfterWatch::Freed(uint64_t /*member*/, uint64_t /*ms*/) {}
+
+std::optional<Aftermath> AfterWatch::See(uint64_t /*member*/, uint64_t /*ms*/, bool /*alive*/, double /*pct*/)
+{
+    return std::nullopt;
+}
+
+std::vector<Aftermath> AfterWatch::Cut(uint64_t /*ms*/) { return {}; }
+
+bool AfterWatch::Watches(uint64_t /*member*/) const { return false; }
+
+bool AfterWatch::Open() const { return false; }
+
 bool Counts(bool watching, bool sameInstance, bool partyMember, bool enslaved)
 {
     return watching && sameInstance && partyMember && enslaved;
@@ -204,7 +226,8 @@ char const* EndingName(Ending ending)
     return "";
 }
 
-Ending EndOf(bool ghurshaDead, bool ghurshaInFight, uint32_t closedWindows, uint64_t sinceReleaseMs)
+Ending EndOf(bool ghurshaDead, bool ghurshaInFight, uint32_t closedWindows, uint64_t sinceReleaseMs,
+             bool /*afterOpen*/)
 {
     if (ghurshaDead)
         return Ending::Killed;

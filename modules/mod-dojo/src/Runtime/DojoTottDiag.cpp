@@ -592,7 +592,8 @@ struct Trial
             lastSampleMs = since;
         }
         Creature* ghursha = GhurshaIn(map);
-        S::Ending const ending = S::EndOf(ghursha && !ghursha->IsAlive(), InFight(ghursha), windows.Closed(), since);
+        S::Ending const ending = S::EndOf(ghursha && !ghursha->IsAlive(), InFight(ghursha), windows.Closed(), since,
+            false);
         if (ending == S::Ending::None)
             return;
         facts["hold_cut"] = clock.Open();
@@ -675,7 +676,7 @@ struct Trial
             if (!bot || bot->GetMap() != map)
                 continue;
             bool const enslaved = bot->HasAura(T::Id::Enslave) || bot->IsCharmed();
-            if (S::HoldsWhole(bot->IsAlive(), enslaved) && bot->GetHealth() < bot->GetMaxHealth())
+            if (S::HoldsWhole(bot->IsAlive(), enslaved, false) && bot->GetHealth() < bot->GetMaxHealth())
                 bot->SetHealth(bot->GetMaxHealth());
         }
     }

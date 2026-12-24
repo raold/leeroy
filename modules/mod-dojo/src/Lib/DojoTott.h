@@ -78,6 +78,26 @@ std::optional<Boss> BossFromName(std::string_view name);
 
 using FightLine = Dungeon::FightLine<Boss>;
 std::string FormatFight(FightLine const& line);
+// How a pull ended, after its other lines: for reading a lost pull, no gate reads it.
+enum class PullResult : uint8_t
+{
+    Kill,
+    Wipe,    // nobody was left alive
+    Reset,   // the boss left the fight with members alive
+    Lost,    // the party left
+    Unknown  // not a kill, and nobody read who was alive
+};
+struct EndLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    Boss boss;
+    PullResult result;
+    uint64_t ms;
+    std::optional<double> bossPct;  // the last reading while it fought: a boss that evades is whole again at once
+    std::optional<uint32_t> alive;
+};
+std::string FormatEnd(EndLine const& line);
 // One Ozumat pull: Neptulon's lowest health in it, in percent.
 std::string FormatNeptulon(uint32_t pull, bool kill, uint32_t minPct);
 
@@ -185,6 +205,15 @@ std::string FormatRestartStim(bool ulthokSummoned, bool engaged, bool forced);
 std::string FormatQuickKillStim(Boss boss, uint32_t killMs, uint32_t aurasLeft);
 std::string FormatSentriesStim(bool door4Open, uint32_t corruptions);
 std::string FormatElevatorStim(uint32_t members, uint32_t reached, uint32_t slowestMs);
+// S3's proof that the two units that never fight don't heal either: a creature out of combat gives itself a third of
+// its health every two seconds, unless its script stops it. The unit's health is halved, then read RegenReadMs later
+// (DojoTottStim.h). A line of its own, written at the reading, so nothing that goes wrong after it can lose it.
+enum class RegenUnit : uint8_t
+{
+    Sapper,
+    Ozumat
+};
+std::string FormatRegen(RegenUnit unit, uint64_t maxHealth, uint64_t half, uint64_t after, uint64_t ms);
 
 using Dungeon::BossEvent;
 using Dungeon::Who;
@@ -210,6 +239,8 @@ struct Sample
     std::set<uint64_t> charmed;      // the players charmed
     std::set<uint64_t> dealers;      // the damage dealers alive
     std::map<uint64_t, uint64_t> nonHealers;  // the living, free (not charmed) non-healers: each one's attack target
+    std::array<std::optional<double>, BossCount> bossPct{};  // each boss's health; none: not there, or dead
+    std::optional<uint32_t> alive;                           // the members alive; none: nobody is there
 };
 
 // One map 643 instance's run, from its first player in to its last player out: its lines, ids and counts only. A
@@ -221,11 +252,11 @@ public:
     uint32_t Instance() const { return instance; }
 
     // Each second: the bosses' encounter states and the sample. Each pull that ends gives its fight line, an Ozumat
-    // pull then its Neptulon line. The bosses' events come first, then the sample is read: the second of a boss's done
-    // is not one of its pull's samples, since his done can despawn what the pull is judged by. Ozumat's end readings
-    // (Neptulon, the surge, the damage dealers) stop at the last second before his beaten blow, which strips the surge
-    // from every player three seconds before his done. The first reading is the run's start: event progress already
-    // past the defense system or Ulthok's arrival then is not this run's.
+    // pull then its Neptulon line, and its end line last. The bosses' events come first, then the sample is read: the
+    // second of a boss's done is not one of its pull's samples, since his done can despawn what the pull is judged by.
+    // Ozumat's end readings (Neptulon, the surge, the damage dealers) stop at the last second before his beaten blow,
+    // which strips the surge from every player three seconds before his done. The first reading is the run's start:
+    // event progress already past the defense system or Ulthok's arrival then is not this run's.
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
     // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);

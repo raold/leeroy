@@ -24,6 +24,9 @@ LINES = {
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
     **{f"quickkill {b}": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=4000 auras_left=0"] for b in tott.BOSSES},
 }
+LINES["quickkill ozumat"] = ["dojo_tott_regen unit=sapper max=1000 half=500 after=500 ms=3050",
+                             "dojo_tott_regen unit=ozumat max=9000 half=4500 after=4500 ms=3000",
+                             *LINES["quickkill ozumat"]]
 FACTS = {"restart-prep": {"instance": DEFENSE}, "sentries-prep": {"instance": SENTRIES}}
 ORDER = ([["wipe"]] + [["quickkill", b] for b in tott.BOSSES] + [["restart-prep"]] +
          [["restart", str(DEFENSE)], ["sentries-prep"], ["sentries", str(SENTRIES)], ["elevator"]])
@@ -624,6 +627,22 @@ class NativeStimulusTest(unittest.TestCase):
         kill = self.method("Kill")
         self.assertLess(kill.index('facts["blights_at_kill"]'), kill.index("Unit::DealDamage("))
         self.assertIn('facts["blights_at_count"]', self.method("Sample"))
+
+    def test_s3_halves_a_sapper_s_health_and_ozumat_s_and_reads_each_before_it_dies(self):
+        """The reading is written as it is made, so a kill that comes late or a setup fault after it cannot lose it. A
+        unit gone before its reading is a setup fault: nothing was read."""
+        read = self.method("ReadRegen")
+        self.assertLess(read.index("unit->SetHealth("), read.index("S::RegenReadMs"))
+        self.assertLess(read.index("S::RegenReadMs"), read.index("Line(Dojo::Tott::FormatRegen("))
+        for word in ("DealDamage", "Unit::Kill", "SetInCombatWith", "SetRegeneratingHealth", "AddAura", "CastSpell"):
+            self.assertNotIn(word, read)  # the unit is left as the script made it
+        sappers = self.method("Sappers")
+        self.assertIn('Fail("regen_unit_lost")', sappers)
+        self.assertLess(sappers.index("ReadRegen("), sappers.index("Unit::Kill(player, sapper);"))
+        self.assertIn("RegenUnit::Sapper", sappers)
+        kill = self.method("Kill")
+        self.assertLess(kill.index("ReadRegen("), kill.index("clock.KillDue(elapsed)"))
+        self.assertIn("RegenUnit::Ozumat", kill)
 
     def test_s3_s_exit_leaves_a_room_wide_pulse_to_the_count(self):
         """Nothing can be left from a pulse that covers the room (44834's 83608): the exit leaves it out and still

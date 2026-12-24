@@ -65,6 +65,8 @@ std::string FormatFight(FightLine const& line)
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond);
 }
 
+std::string FormatEnd(EndLine const& /*line*/) { return {}; }
+
 std::string FormatNeptulon(uint32_t pull, bool kill, uint32_t minPct)
 {
     return "dojo_tott_neptulon pull=" + std::to_string(pull) + " result=" + (kill ? "kill" : "wipe") +
@@ -123,6 +125,12 @@ std::string FormatElevatorStim(uint32_t members, uint32_t reached, uint32_t slow
 {
     return "dojo_tott_stim name=elevator members=" + std::to_string(members) + " reached=" + std::to_string(reached) +
            " slowest_ms=" + std::to_string(slowestMs);
+}
+
+std::string FormatRegen(RegenUnit /*unit*/, uint64_t /*maxHealth*/, uint64_t /*half*/, uint64_t /*after*/,
+                        uint64_t /*ms*/)
+{
+    return {};
 }
 
 void Run::Engage(Boss boss, uint64_t nowMs)

@@ -38,6 +38,12 @@ Boss TottBossOf(nlohmann::json const& value)
     return boss.value_or(Boss::Nazjar);
 }
 
+PullResult PullResultOf(std::string const& name)
+{
+    return name == "kill" ? PullResult::Kill : name == "wipe" ? PullResult::Wipe : name == "reset" ? PullResult::Reset
+         : name == "lost" ? PullResult::Lost : PullResult::Unknown;
+}
+
 std::string TottFormat(nlohmann::json const& c)
 {
     std::string const kind = c.at("kind").get<std::string>();
@@ -47,6 +53,13 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "fight")
         return FormatFight({ TottBossOf(f.at("boss")), f.at("pull").get<uint32_t>(), f.at("result") == "kill",
                              f.at("ms").get<uint64_t>(), f.at("tank_loss_pct_s").get<double>() });
+    if (kind == "end")
+        return FormatEnd({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), TottBossOf(f.at("boss")),
+                           PullResultOf(f.at("result")), f.at("ms").get<uint64_t>(),
+                           f.at("boss_pct").is_null() ? std::nullopt
+                                                      : std::optional<double>(f.at("boss_pct").get<double>()),
+                           f.at("alive").is_null() ? std::nullopt
+                                                   : std::optional<uint32_t>(f.at("alive").get<uint32_t>()) });
     if (kind == "neptulon")
         return FormatNeptulon(f.at("pull").get<uint32_t>(), f.at("result") == "kill", f.at("min_pct").get<uint32_t>());
     if (kind == "mech")
@@ -78,6 +91,10 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "quickkill")
         return FormatQuickKillStim(TottBossOf(f.at("boss")), f.at("kill_ms").get<uint32_t>(),
                                    f.at("auras_left").get<uint32_t>());
+    if (kind == "regen")
+        return FormatRegen(f.at("unit") == "sapper" ? RegenUnit::Sapper : RegenUnit::Ozumat,
+                           f.at("max").get<uint64_t>(), f.at("half").get<uint64_t>(), f.at("after").get<uint64_t>(),
+                           f.at("ms").get<uint64_t>());
     if (kind == "sentries")
         return FormatSentriesStim(f.at("door4_open") == 1, f.at("corruptions").get<uint32_t>());
     if (kind == "elevator")
@@ -90,7 +107,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(18));
+    CHECK_EQ(cases.size(), std::size_t(25));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }
@@ -173,7 +190,7 @@ DOJO_TEST(TottRunWritesAFightLinePerPullAndTheMechLineAtClose)
     CHECK(run.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000).empty());
     run.TankDamage(50, 1000, 1000);  // 5% of the tank's health
     std::vector<std::string> const lines = run.Tick(Only(Boss::Ulthok, Enc::Done), {}, 11000);
-    CHECK_EQ(lines.size(), std::size_t(1));
+    CHECK_EQ(lines.size(), std::size_t(2));  // the end line after it
     CHECK(!lines.empty() &&
           lines[0] == "dojo_tott_fight boss=ulthok pull=1 result=kill ms=10000 tank_loss_pct_s=0.50");
     std::map<std::string, std::string> const mech = MechOf(run, 12000);
@@ -187,7 +204,7 @@ DOJO_TEST(TottRunReadsTheBossesOnceMoreAsThePartyLeaves)
     run.Tick(Calm(), {}, 0);
     run.Tick(Only(Boss::Ghursha, Enc::InProgress), {}, 1000);
     std::vector<std::string> const lines = run.Close(Only(Boss::Ghursha, Enc::Done), {}, 30500);
-    CHECK_EQ(lines.size(), std::size_t(2));
+    CHECK_EQ(lines.size(), std::size_t(3));
     CHECK(!lines.empty() && TottFields(lines[0]).at("result") == "kill");
     CHECK(!lines.empty() && TottFields(lines.back()).at("done_mask") == "4");
 
@@ -195,7 +212,7 @@ DOJO_TEST(TottRunReadsTheBossesOnceMoreAsThePartyLeaves)
     lost.Tick(Calm(), {}, 0);
     lost.Tick(Only(Boss::Nazjar, Enc::InProgress), {}, 1000);
     std::vector<std::string> const left = lost.Close(4000);
-    CHECK_EQ(left.size(), std::size_t(2));
+    CHECK_EQ(left.size(), std::size_t(3));
     CHECK(!left.empty() && left[0] == "dojo_tott_fight boss=nazjar pull=1 result=wipe ms=3000 tank_loss_pct_s=0.00");
     CHECK(!left.empty() && TottFields(left.back()).at("done_mask") == "0");
 }
@@ -214,15 +231,16 @@ DOJO_TEST(TottRunWritesANeptulonLineAfterEachOzumatFightLine)
     run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 2000);
     sample.neptulonHealth = 10000;
     std::vector<std::string> lines = run.Tick(Only(Boss::Ozumat, Enc::Fail), sample, 3000);
-    CHECK_EQ(lines.size(), std::size_t(2));
-    CHECK(lines.size() == 2 && lines[0].rfind("dojo_tott_fight boss=ozumat pull=1 result=wipe ", 0) == 0);
-    CHECK(lines.size() == 2 && lines[1] == "dojo_tott_neptulon pull=1 result=wipe min_pct=29");
+    CHECK_EQ(lines.size(), std::size_t(3));
+    CHECK(lines.size() == 3 && lines[0].rfind("dojo_tott_fight boss=ozumat pull=1 result=wipe ", 0) == 0);
+    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_neptulon pull=1 result=wipe min_pct=29");
+    CHECK(lines.size() == 3 && lines[2].rfind("dojo_tott_end instance=643000 pull=1 boss=ozumat ", 0) == 0);
 
     run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 10000);  // a pull starts from his health then
     sample.neptulonAlive = false;  // dead, whatever health the unit still shows
     run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 11000);
     lines = run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 12000);
-    CHECK(lines.size() == 2 && lines[1] == "dojo_tott_neptulon pull=2 result=kill min_pct=0");
+    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_neptulon pull=2 result=kill min_pct=0");
 
     Run dies(TottInstance);  // his death fails the attempt before a sample can read it: 0
     sample.neptulonAlive = true;
@@ -231,7 +249,7 @@ DOJO_TEST(TottRunWritesANeptulonLineAfterEachOzumatFightLine)
     dies.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 1000);
     dies.Died(Mob(Mob1, Id::Neptulon), 1500);
     lines = dies.Tick(Only(Boss::Ozumat, Enc::Fail), sample, 2000);
-    CHECK(lines.size() == 2 && lines[1] == "dojo_tott_neptulon pull=1 result=wipe min_pct=0");
+    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_neptulon pull=1 result=wipe min_pct=0");
 
     Run lost(TottInstance);
     sample.neptulonAlive = true;
@@ -239,8 +257,48 @@ DOJO_TEST(TottRunWritesANeptulonLineAfterEachOzumatFightLine)
     lost.Tick(Calm(), sample, 0);
     lost.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 1000);
     lines = lost.Close(5000);
-    CHECK_EQ(lines.size(), std::size_t(3));
-    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_neptulon pull=1 result=wipe min_pct=50");
+    CHECK_EQ(lines.size(), std::size_t(4));
+    CHECK(lines.size() == 4 && lines[1] == "dojo_tott_neptulon pull=1 result=wipe min_pct=50");
+}
+
+DOJO_TEST(TottRunWritesHowEachPullEnded)
+{
+    Run run(TottInstance);
+    Sample sample;
+    auto see = [&sample](std::optional<double> pct, std::optional<uint32_t> alive) -> Sample const& {
+        sample.bossPct[std::size_t(Boss::Ulthok)] = pct;
+        sample.alive = alive;
+        return sample;
+    };
+    auto last = [](std::vector<std::string> const& lines) { return lines.empty() ? std::string() : lines.back(); };
+    run.Tick(Calm(), see(100.0, 5), 0);
+    run.Tick(Only(Boss::Ulthok, Enc::InProgress), see(100.0, 5), 1000);
+    run.Tick(Only(Boss::Ulthok, Enc::InProgress), see(41.5, 1), 9000);
+    // He evades and is whole again in the second his wipe is seen.
+    CHECK_EQ(last(run.Tick(Only(Boss::Ulthok, Enc::Fail), see(100.0, 0), 10000)),
+             std::string("dojo_tott_end instance=643000 pull=1 boss=ulthok result=wipe ms=9000 "
+                         "boss_pct=41.50 alive=0"));
+    run.Tick(Only(Boss::Ulthok, Enc::InProgress), see(77.0, 5), 20000);
+    CHECK_EQ(last(run.Tick(Only(Boss::Ulthok, Enc::Fail), see(100.0, 2), 21000)),
+             std::string("dojo_tott_end instance=643000 pull=2 boss=ulthok result=reset ms=1000 "
+                         "boss_pct=77.00 alive=2"));
+    run.Tick(Only(Boss::Ulthok, Enc::InProgress), see(1.5, 5), 30000);
+    CHECK_EQ(last(run.Tick(Only(Boss::Ulthok, Enc::Done), see(std::nullopt, 4), 31000)),
+             std::string("dojo_tott_end instance=643000 pull=3 boss=ulthok result=kill ms=1000 boss_pct=1.50 alive=4"));
+
+    Run lost(TottInstance);  // the party left mid-fight: what the last second with it showed
+    lost.Tick(Calm(), see(100.0, 5), 0);
+    lost.Tick(Only(Boss::Ulthok, Enc::InProgress), see(88.0, 3), 1000);
+    std::vector<std::string> const left =
+        lost.Close(Only(Boss::Ulthok, Enc::InProgress), see(88.0, std::nullopt), 3000);
+    CHECK(left.size() == 3 && left[1] == "dojo_tott_end instance=643000 pull=1 boss=ulthok result=lost ms=2000 "
+                                         "boss_pct=88.00 alive=3");
+
+    Run blind(TottInstance);  // nothing read: never a wipe by default
+    blind.Tick(Calm(), {}, 0);
+    CHECK_EQ(last(TottPull(blind, Boss::Nazjar, 1000, 5000, Enc::Fail)),
+             std::string("dojo_tott_end instance=643000 pull=1 boss=nazjar result=unknown ms=4000 "
+                         "boss_pct=na alive=na"));
 }
 
 DOJO_TEST(TottRunKeepsNazjarsCountsFromHerKillPull)
@@ -534,7 +592,7 @@ DOJO_TEST(TottRunReadsOzumatsEndFromTheSecondBeforeHisBeatenBlow)
     run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 63000);
     sample.neptulonAlive = false;  // despawned at his done
     std::vector<std::string> const lines = run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 64000);
-    CHECK(lines.size() == 2 && lines[1] == "dojo_tott_neptulon pull=2 result=kill min_pct=80");
+    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_neptulon pull=2 result=kill min_pct=80");
     std::map<std::string, std::string> mech = MechOf(run);
     CHECK_EQ(mech.at("neptulon_alive"), std::string("1"));
     CHECK_EQ(mech.at("surge_all"), std::string("1"));

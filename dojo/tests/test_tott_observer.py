@@ -49,6 +49,14 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertRegex(sample, r"if \(!player->IsCharmed\(\) && !PlayerbotAI::IsHeal\(player\)\)\n"
                                  r"\s*sample\.nonHealers\[guid\] = [^;]*GetVictim\(\)[^;]*;")
 
+    def test_a_sample_has_each_boss_s_health_and_the_members_alive(self):
+        """For the end line: a dead or absent boss has no health to read, and nobody there is not nobody alive."""
+        sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
+        self.assertRegex(sample, r"for \(uint32 i = 0; i < BossCount; \+\+i\)\n"
+                                 r"\s*if \(Creature\* boss = script->GetCreature\(i\); boss && boss->IsAlive\(\)\)\n"
+                                 r"\s*sample\.bossPct\[i\] = boss->GetHealthPct\(\);")
+        self.assertRegex(sample, r"sample\.alive = sample\.alive\.value_or\(0\) \+ \(player->IsAlive\(\) \? 1 : 0\);")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,6 +89,10 @@ enum class SappersCall : uint8_t
 };
 char const* SappersCallName(SappersCall call);  // wait, blight, fallback
 SappersCall SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs);
+// How long after a sapper's, then Ozumat's, health is halved it is read again (FormatRegen): past the two seconds
+// between two heals of a creature out of combat, and early enough for Ozumat's kill to come in time.
+inline constexpr uint64_t RegenReadMs = 3000;
+static_assert(RegenReadMs + QuickSampleMs < QuickKillLimitMs, "Ozumat is read before his quick kill is late");
 
 // S1: from the wipe to Neptulon offering his gossip again. The wait runs past G8's 60 s, so a gossip that never comes
 // reads the whole wait (long, a fail), never under the bar.
