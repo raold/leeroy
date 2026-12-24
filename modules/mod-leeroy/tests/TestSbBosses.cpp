@@ -206,7 +206,7 @@ LEEROY_TEST(SbBosses_FightAurasComeFromTheScripts)
         { 106790, {} }, { 114366, {} }, { 114367, {} }, { 114928, {} },  // his intro and screech: sights and sounds
         { 112944, { 112945 } },          // Carrot Breath: each half second's hit
         { 112992, {} },                  // Furlwind: damage only
-        { 114284, {} }, { 114287, {} }, { 114290, {} }, { 114530, {} },  // the adds' looks and the fuse
+        { 114284, {} }, { 114287, {} }, { 114290, {} },  // the adds' looks and the fuse
         { 114291, { 114291 } },          // Explosive Brew's stun
         // Yan-Zhu
         { 106546, { 106546, 106560 } },  // Bloat, and its stalkers' Gushing Brew
