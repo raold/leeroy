@@ -2249,10 +2249,25 @@ def test_the_member_screen_through_the_engine(store, clock, tmp_path, kind, line
     run(main())
 
 
-@pytest.mark.parametrize("aware", [False, True])
-def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path, aware):
+@pytest.mark.parametrize("aware", [False, True, "slow"])
+def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path, aware, monkeypatch):
     """Fix round 2 (re-review NB4): the other answers to his line backed a bystander's
-    invented span, the rehearsal's own "has been raging for 2 years"."""
+    invented span, the rehearsal's own "has been raging for 2 years". "slow" (#749): the
+    bystander's mind.db reads finish only once the fake clock is 45 s past its start, as a
+    loaded CI runner's worker thread can, so a fixed advance was not enough to read its result."""
+    import time
+    from leeroy_mind.talk import awareness
+    held = {}
+    real = awareness.read_only
+
+    def slow(*args):
+        stop = time.monotonic() + 5.0  # a red never leaves the worker blocked
+        while "until" in held and held["clock"].now() < held["until"] and time.monotonic() < stop:
+            time.sleep(0.005)
+        return real(*args)
+    if aware == "slow":
+        monkeypatch.setattr(awareness, "read_only", slow)
+
     async def main():
         seed_test_cast(store)
         for g in (101, 103):
@@ -2263,7 +2278,7 @@ def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path,
         r = make_rig(store, clock, tmp_path,
                      script=lambda m, msgs: answer if "You play Arkon" in msgs[0]["content"]
                      else span)
-        r.engine.cfg = replace(r.cfg, talk=replace(r.cfg.talk, aware=aware))
+        r.engine.cfg = replace(r.cfg, talk=replace(r.cfg.talk, aware=bool(aware)))
         if aware:
             r.clock._yields = 0  # let the real SQLite worker finish between fake-clock ticks
         his = his_line(r, store, "arkon did belra ever pay you back for that epic gem?")
@@ -2274,6 +2289,7 @@ def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path,
         assert task.result() == [answer]
         bystander = Turn(kind=TurnKind.REPLY_HUMAN, speaker=103, channel="guild",
                          addressee=HUMAN, trigger_line=his.id)
+        held["clock"], held["until"] = r.clock, r.clock.now() + 45
         task = asyncio.create_task(r.engine._speak(bystander, TurnMeta("t2", answers_human=True)))
         await r.advance(40)
         assert task.result() == [] and r.utterances()[-1]["dropped"] == "tells"
