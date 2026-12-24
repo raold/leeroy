@@ -81,8 +81,11 @@ is Neptulon's gossip).
     dojo_tott_regen unit=sapper|ozumat max=<count> half=<count> after=<count> ms=<count>   S3's Ozumat kill, before its
                                   own line: the unit's health halved, and read `ms` later
     dojo_tott_stim name=sentries door4_open=<flag> corruptions=<count>       S4, and its prep when door 4 stays shut
-    dojo_tott_stim name=xp level=81 gained=<count> needed=<count1> missed=<count>   S5, from the runs' spans; missed:
-                                  the paid kills the member was not there alive for
+    dojo_tott_stim name=xp level=81 gained=<count> gained5=<count|na> needed=<count1> missed=<count>
+                                  paying_kills=<count>   S5, from the runs' spans. gained5: its share of each kill as if
+                                  five members were alive, for the core pays the living more while one is dead; na once
+                                  a payment's rate was unread. missed: the paid kills the member was not there alive
+                                  for, of the run's paying_kills
     dojo_tott_stim name=elevator members=<count1> reached=<count> slowest_ms=<count>   S6
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count). A clear is
@@ -170,11 +173,13 @@ STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag
         "restart": {"ulthok_summoned": "flag", "engaged": "flag", "forced": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "count"},
         "sentries": {"door4_open": "flag", "corruptions": "count"},
-        "xp": {"level": "count", "gained": "count", "needed": "count1", "missed": "count"},
+        "xp": {"level": "count", "gained": "count", "gained5": "count|na", "needed": "count1", "missed": "count",
+               "paying_kills": "count"},
         "elevator": {"members": "count1", "reached": "count", "slowest_ms": "count"}}
 # Read each on its own (_apart): one that cannot be read takes a pass away, and never hides what the line's other
 # fields fail.
-APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed")
+APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed", "gained5",
+         "paying_kills")
 REGEN_TAG = "dojo_tott_regen"
 REGEN_UNITS = ("sapper", "ozumat")
 REGEN = {"unit": REGEN_UNITS, "max": "count", "half": "count", "after": "count", "ms": "count"}
@@ -720,17 +725,26 @@ def _quick_kills(stimuli: dict):
 
 
 def _xp(stimuli: dict) -> Gate:
-    """Every member's share of the clear. A kill pays only the living, so missed kills are printed beside it."""
+    """Every member's share of the clear, by what it was paid and by its share as if five were alive as well: the core
+    pays the living more while a member is dead (PM, 2026-12-24). Either outside the window fails; a line without the
+    second is no data. A kill pays only the living, so missed kills are printed beside it."""
     rows, why = _stim(stimuli, "xp")
-    gate = g.xp(rows, why, "G10")
-    missed = [r["missed"] for r in rows or ()]
-    if None in missed:
-        return Gate("G10", "fail" if gate.verdict == "fail" else "no data",
-                    f"{gate.detail}; missed not read for {missed.count(None)} of {len(missed)} members")
-    if not any(missed):
-        return gate
-    return Gate("G10", gate.verdict, f"{gate.detail}; {sum(1 for m in missed if m)} of {len(missed)} members missed "
-                                     f"paid kills ({', '.join(str(m) for m in missed)})")
+    if rows is None:
+        return g.xp(None, why, "G10")
+    paid = g.xp(rows, why, "G10")
+    read = [r for r in rows if r["gained5"] is not None]
+    five = g.xp([{**r, "gained": r["gained5"]} for r in read], why, "G10")
+    parts = [paid.detail] + ([f"as if five were alive {five.detail}"] if read else [])
+    unread = {"share of five": len(rows) - len(read), "missed kills": sum(1 for r in rows if r["missed"] is None),
+              "paying kills": sum(1 for r in rows if r["paying_kills"] is None)}
+    parts += [f"no {name} in {n} of {len(rows)} lines" for name, n in unread.items() if n]
+    missed = [r["missed"] for r in rows]
+    if None not in missed and any(missed):
+        of = sorted({r["paying_kills"] for r in rows if r["paying_kills"] is not None})
+        parts.append(f"{sum(1 for m in missed if m)} of {len(missed)} members missed paid kills "
+                     f"({', '.join(str(m) for m in missed)})" + (f" of {'/'.join(map(str, of))}" if of else ""))
+    verdict = ("fail" if "fail" in (paid.verdict, five.verdict) else "no data" if any(unread.values()) else "pass")
+    return Gate("G10", verdict, "; ".join(parts))
 
 
 def _elevator(stimuli: dict) -> Gate:
