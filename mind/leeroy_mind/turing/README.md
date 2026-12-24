@@ -248,6 +248,12 @@ compares with the baseline.
   baseline and target from the measurement map (or "report only"). Both compute from the source
   tables on mind.db opened read-only and never need `turing_panel`, so they run on a database
   that has not migrated yet. Counts and rates only, never text.
+- `python -m leeroy_mind turing picker export --out <repo>/picker-data/datasets/<YYYYMMDD> --cut
+  YYYY-MM-DD --bank-version V [--seed S] --data-dir D` (`pickerdata.py`): the reply picker's masked
+  training pairs and holdouts, with a manifest of counts. It prints counts only, but the files hold
+  private text: they stay in the ignored `picker-data/`. **The manifest stays with the data and
+  never goes to an outside judge**: it holds the seed, and with it the opaque speaker and
+  conversation ids can be worked back to the members' guids.
 - The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
   (`labmodel.pairsView`): the valid nights pooled, the baseline and the change from it (or why it
   does not count), and by night its status and reason, the member rate only when the night
@@ -312,7 +318,8 @@ lists for `owner_life`, `explicit`, `places` and `guild_names` come from the loc
 lists could carry unscreened lines to an outside judge; `--allow-empty-lists` overrides. `explicit` only keeps such lines out of a set shown to outside judges; it never touches
 what the guild says. Names (cast, real names, his, persona relationships) become `[NAME]`, home
 states and `places` `[PLACE]`, guilds `[GUILD]`, however they are typed: any case, with or without
-their accents and apostrophes, between underscores, possessive. A name inside a longer word stays
+their accents and apostrophes, their words apart, hyphenated or joined ("new-ashford",
+"nightsfall"), between underscores, possessive. A name inside a longer word stays
 ("belrabot", "Zul'Gurub"). **Pet and family names are NOT masked**
 (persona facts hold them only as free text), and no regex catches every leak.
 

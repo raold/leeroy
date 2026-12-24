@@ -25,7 +25,8 @@ Left out: every conversation and turn of the talk bank's test split, machine tex
 oldest `train` pairs over the cap (`capped`); the other splits measure and are never trimmed. The
 manifest counts it all, and what the mask left (`unmasked`). Read only on mind.db; the files hold
 private text, so `check_out` keeps them out of the data dir and of any git checkout but its ignored
-picker-data/."""
+picker-data/. The manifest stays with the data and never goes to an outside judge: it holds the
+seed, and with it the opaque ids can be worked back to the members' guids."""
 import hashlib
 import json
 import math
