@@ -209,6 +209,24 @@ DOJO_TEST(VortexPinnacleWalkGivesUpOnALandingAfterFiveSeconds)
                                                                    "dojo_vp_land guid=102 spot=l2 dist=na ms=6000\n"));
 }
 
+DOJO_TEST(VortexPinnacleWalkTakesNoLandingFirstSeenAfterFiveSeconds)
+{
+    // A port at 1000, still under way at 5999: the line of the next sample, which finds the member on its spot.
+    auto landed = [](uint64_t ms)
+    {
+        Walk walk;
+        MemberSample member = On(101, Island::A);
+        walk.Sample({ member }, Shut, 800);
+        walk.Port({ 101, std::nullopt, Place::CatchA, Island::A, {} }, 1000);
+        member.teleporting = true;
+        walk.Sample({ member }, Shut, 5999);
+        member.teleporting = false;
+        return Text(walk.Sample({ member }, Shut, ms));
+    };
+    CHECK_EQ(landed(6000), std::string("dojo_vp_land guid=101 spot=a dist=0.00 ms=6000\n"));
+    CHECK_EQ(landed(6001), std::string("dojo_vp_land guid=101 spot=a dist=na ms=6001\n"));
+}
+
 DOJO_TEST(VortexPinnacleWalkTimesAFallFromTheLastFloor)
 {
     Walk walk;
@@ -544,6 +562,63 @@ DOJO_TEST(VortexPinnacleRunCountsWhatAKillLeavesFiveSecondsLater)
     CHECK_EQ(rig.Mech({ "summons_alive_5s_ertan", "summons_alive_5s_asaad", "summons_alive_5s_altairus" }),
              std::string("1 4 na"));
     CHECK_EQ(rig.Mech({ "trash_due_ertan", "trash_due_altairus", "trash_dead_altairus" }), std::string("0 na 0"));
+}
+
+DOJO_TEST(VortexPinnacleRunReadsWhatAKillLeavesAtItsClose)
+{
+    // Asaad dies at 61000, the last sample comes at 65900, and the last player leaves at `close`.
+    auto left = [](uint64_t close)
+    {
+        Rig rig;
+        rig.world.trash = { { Boss::Asaad, 1, true, 604800 } };
+        rig.Pull(Boss::Asaad, 1000, 61000);
+        rig.world.summons = { StormTarget };
+        rig.Tick(65900);
+        rig.world.summons = { StormTarget, SkyfallStar };
+        rig.world.trash[0].dueInS = 7200;
+        rig.world.members.clear();
+        rig.Close(close);
+        return rig.Mech({ "summons_alive_5s_asaad", "trash_due_asaad" });
+    };
+    CHECK_EQ(left(66000), std::string("2 1"));
+    CHECK_EQ(left(65999), std::string("na na"));  // nobody can read five seconds after him any more
+}
+
+DOJO_TEST(VortexPinnacleRunWritesTheLinesDueAtItsClose)
+{
+    // A pull of Altairus wiped at 60000, a port at 65000 that never lands and a hit on gale 7 at 69950, with the last
+    // sample at 69900: the close's lines and the gales that the hits quieted.
+    auto due = [](uint64_t close)
+    {
+        Rig rig;
+        rig.world.gales = { { 7, false } };
+        rig.Pull(Boss::Altairus, 1000, 60000, Enc::NotStarted);
+        rig.run.Port({ 101, std::nullopt, Place::CatchA, Island::A, {} }, Open + 65000);
+        rig.world.members[0].teleporting = true;
+        rig.Tick(69900);
+        rig.run.GaleHit(7, Open + 69950);
+        rig.world.gales = { { 7, true } };
+        rig.world.currents[0].carrying = true;
+        rig.world.members.clear();
+        rig.Close(close);
+        return rig.closing + rig.Mech({ "gale_quiets" });
+    };
+    CHECK_EQ(due(70000), std::string("dojo_vp_land guid=101 spot=a dist=na ms=70000\n"
+                                     "dojo_vp_currents pull=1 result=wipe carrying=1 changed=0\n1"));
+    CHECK_EQ(due(69999), std::string("1"));  // neither line is due yet
+}
+
+DOJO_TEST(VortexPinnacleRunEndsALostPullAsLastSampled)
+{
+    Rig rig;
+    rig.Set(Boss::Asaad, Enc::InProgress, 1000);
+    rig.world.bossHp[2] = 41.25;
+    rig.Tick(1200);
+    rig.world.bossHp[2] = std::nullopt;
+    rig.world.members.clear();  // the last player has left, and says nothing about the pull
+    rig.Close(2000);
+    CHECK_EQ(rig.closing, std::string("dojo_vp_fight boss=asaad pull=1 result=wipe ms=1000 tank_loss_pct_s=0.00\n"
+                                      "dojo_vp_end boss=asaad pull=1 result=lost ms=1000 hp_pct=41.25 alive=5\n"));
 }
 
 DOJO_TEST(VortexPinnacleRunFindsTheTrashThatWillComeBack)
