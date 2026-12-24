@@ -1,6 +1,6 @@
-From 1c1c08359bec7ea7147c64f223180af51d7bf377 Mon Sep 17 00:00:00 2001
+From 20b1a3099c3485d747f94694754682a74143a532 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 02:28:45 -0500
+Date: Thu, 24 Dec 2026 02:44:37 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
  safely
 
@@ -40,7 +40,8 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
   the elected rezzer and plans, never falling back, for the run's
   other rezzers; one standing in a disc asks its plan before stock's
   in-range test, so it steps out, and it stops the walk it launched
-  (told by where it ends) once its plan casts from there or must wait.
+  in the recovery episode (told by where it ends, whatever the body)
+  once its plan casts from there or must wait.
   Both engines' multipliers veto the stock class rezzes while the
   caster stands in a disc, first, above the action-name binding and the
   combat fast path.
@@ -83,7 +84,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  .../DungeonClear/Util/DcAggroDiscs.cpp        |  313 ++-
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  123 +-
  .../Dungeon/DungeonClear/Util/DcRezDecision.h |    7 +-
- src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1048 ++++++++
+ src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1061 ++++++++
  .../DungeonClear/Util/DcRezRecovery.cpp       |   69 +-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |   12 +
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |    2 +
@@ -91,8 +92,8 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  src/DungeonClearModule.cpp                    |   21 +
  t/TestAggroDisc.cpp                           |  410 ++-
  t/TestPostCombatRez.cpp                       |   29 +
- t/TestRezPlan.cpp                             | 2193 +++++++++++++++++
- 25 files changed, 4863 insertions(+), 88 deletions(-)
+ t/TestRezPlan.cpp                             | 2232 +++++++++++++++++
+ 25 files changed, 4915 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -1609,10 +1610,10 @@ index e6c481f..9541251 100644
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
-index 0000000..52e7946
+index 0000000..ddac983
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-@@ -0,0 +1,1048 @@
+@@ -0,0 +1,1061 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -2008,6 +2009,7 @@ index 0000000..52e7946
 +    {
 +        bool set = false;
 +        Point to;
++        std::uint32_t key = 0;  // red stub: never asked
 +    };
 +
 +    // A bot seen stopped has ended the walk its mark names: a later point move to the same spot is another's (#746 r3,
@@ -2606,6 +2608,18 @@ index 0000000..52e7946
 +    inline bool OwnWalk(WalkMark const& w, bool moving, bool finalized, bool pointMove, Point end)
 +    {
 +        return w.set && moving && !finalized && pointMove && Dist2D(end, w.to) <= DC_REZ_OWN_WALK_YD;
++    }
++
++    // Red stubs (PM on #746 04e4ad44): the episode key is not asked yet.
++    inline void NoteLaunch(WalkMark& w, std::uint32_t, std::uint32_t idBefore, std::uint32_t idAfter, bool moving,
++                           Point end)
++    {
++        NoteLaunch(w, idBefore, idAfter, moving, end);
++    }
++
++    inline bool OwnWalk(WalkMark const& w, std::uint32_t, bool moving, bool finalized, bool pointMove, Point end)
++    {
++        return OwnWalk(w, moving, finalized, pointMove, end);
 +    }
 +
 +    // A plan that casts from here or must wait stops the reach's own walk, as the rung stops its own: it does not run
@@ -3415,10 +3429,10 @@ index a8e6ed9..b3107d0 100644
  {
 diff --git a/t/TestRezPlan.cpp b/t/TestRezPlan.cpp
 new file mode 100644
-index 0000000..6018301
+index 0000000..8965d63
 --- /dev/null
 +++ b/t/TestRezPlan.cpp
-@@ -0,0 +1,2193 @@
+@@ -0,0 +1,2232 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -4043,27 +4057,27 @@ index 0000000..6018301
 +{
 +    // #746 r2, M-r2-3: identified by where it ends, not by its spline id.
 +    DcRezPlan::WalkMark w;
-+    DcRezPlan::NoteLaunch(w, 5, 6, true, {10, 0, 0});
++    DcRezPlan::NoteLaunch(w, 7, 5, 6, true, {10, 0, 0});
 +    ASSERT_TRUE(w.set);
-+    EXPECT_TRUE(DcRezPlan::OwnWalk(w, true, false, true, {10, 0, 0}));
-+    EXPECT_TRUE(DcRezPlan::OwnWalk(w, true, false, true, {10.3f, 0.3f, 0.4f}));  // a relaunch's end, snapped
-+    EXPECT_FALSE(DcRezPlan::OwnWalk(w, true, false, true, {11, 0, 0}));          // another walk's end
-+    EXPECT_FALSE(DcRezPlan::OwnWalk(w, true, false, false, {10, 0, 0}));         // a follow, not a point move
-+    EXPECT_FALSE(DcRezPlan::OwnWalk(w, true, true, true, {10, 0, 0}));           // its spline has ended
-+    EXPECT_FALSE(DcRezPlan::OwnWalk(w, false, false, true, {10, 0, 0}));         // standing
-+    EXPECT_FALSE(DcRezPlan::OwnWalk(DcRezPlan::WalkMark{}, true, false, true, {10, 0, 0}));  // none launched
++    EXPECT_TRUE(DcRezPlan::OwnWalk(w, 7, true, false, true, {10, 0, 0}));
++    EXPECT_TRUE(DcRezPlan::OwnWalk(w, 7, true, false, true, {10.3f, 0.3f, 0.4f}));  // a relaunch's end, snapped
++    EXPECT_FALSE(DcRezPlan::OwnWalk(w, 7, true, false, true, {11, 0, 0}));          // another walk's end
++    EXPECT_FALSE(DcRezPlan::OwnWalk(w, 7, true, false, false, {10, 0, 0}));         // a follow, not a point move
++    EXPECT_FALSE(DcRezPlan::OwnWalk(w, 7, true, true, true, {10, 0, 0}));           // its spline has ended
++    EXPECT_FALSE(DcRezPlan::OwnWalk(w, 7, false, false, true, {10, 0, 0}));         // standing
++    EXPECT_FALSE(DcRezPlan::OwnWalk(DcRezPlan::WalkMark{}, 7, true, false, true, {10, 0, 0}));  // none launched
 +}
 +
 +TEST(DcRezPlanTest, AWalkMarkIsForgottenOnceTheBotIsSeenStopped)
 +{
 +    // #746 r3, M-r3-2: the walk has ended; a later point move another action makes to the same spot is not the reach's.
 +    DcRezPlan::WalkMark w;
-+    DcRezPlan::NoteLaunch(w, 5, 6, true, {10, 0, 0});
++    DcRezPlan::NoteLaunch(w, 7, 5, 6, true, {10, 0, 0});
 +    DcRezPlan::ForgetIfStopped(w, true);
 +    EXPECT_TRUE(w.set);
 +    DcRezPlan::ForgetIfStopped(w, false);
 +    EXPECT_FALSE(w.set);
-+    EXPECT_FALSE(DcRezPlan::OwnWalk(w, true, false, true, {10, 0, 0}));
++    EXPECT_FALSE(DcRezPlan::OwnWalk(w, 7, true, false, true, {10, 0, 0}));
 +}
 +
 +TEST(DcRezPlanTest, AFollowersWalkMarkDoesNotSurviveIntoTheNextEpisode)
@@ -4078,13 +4092,50 @@ index 0000000..6018301
 +    PlanInputs in = Planning(fw.rezzer, {0, 0, 0}, 1000, false);
 +    in.planKey = 7;
 +    ASSERT_EQ(r.Reach(in, discs, world).kind, Approach::WalkToSpot);
-+    DcRezPlan::NoteLaunch(r.reach.walkMark, 1, 2, true, {-25, 0, 0});
++    DcRezPlan::NoteLaunch(r.reach.walkMark, 7, 1, 2, true, {-25, 0, 0});
 +    r.Reach(in, discs, world);
 +    EXPECT_TRUE(r.reach.walkMark.set);  // the same body and episode keep it
 +    in.nowMs = 5000;
 +    in.planKey = 9;
 +    r.Reach(in, discs, world);
 +    EXPECT_FALSE(r.reach.walkMark.set);
++}
++
++TEST(DcRezPlanTest, AMarkUnderThePreviousEpisodesKeyIsNotTheReachsOwn)
++{
++    // The mark is keyed on the recovery episode it was launched under (the run owner's rezAnnounceMs), whatever the
++    // body (PM on #746 04e4ad44).
++    DcRezPlan::WalkMark w;
++    DcRezPlan::NoteLaunch(w, 7, 1, 2, true, {10, 0, 0});
++    EXPECT_TRUE(DcRezPlan::OwnWalk(w, 7, true, false, true, {10, 0, 0}));
++    EXPECT_FALSE(DcRezPlan::OwnWalk(w, 9, true, false, true, {10, 0, 0}));
++}
++
++TEST(DcRezPlanTest, ABodyChangeInTheSameEpisodeKeepsTheReachsWalkItsOwn)
++{
++    // Another member falls while the reach walks to a spot for the first: its plan starts afresh for the new body, but
++    // the walk under way is still its own, and a Hold stops it. That spot was checked only against the discs of its
++    // planning time; a patrol or an evader since may stand on it (PM on #746 04e4ad44, B gate criterion 1).
++    std::vector<Disc> const discs{DiscAt(0, 0, 22)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    DcRezPlan::World const world = fw.Make();
++    Rezzer r;
++    PlanInputs in = Planning(fw.rezzer, {0, 0, 0}, 1000, false);
++    in.planKey = 7;
++    Plan const p = r.Reach(in, discs, world);
++    ASSERT_EQ(p.kind, Approach::WalkToSpot);
++    DcRezPlan::NoteLaunch(r.reach.walkMark, 7, 1, 2, true, p.to);
++    fw.rezzer = {-57, 0, 0};
++    PlanInputs next = Planning(fw.rezzer, {40, 0, 0}, 1200, false);
++    next.planKey = 7;
++    next.bodyId = 2;
++    next.moving = true;
++    r.Reach(next, discs, world);
++    ASSERT_EQ(r.reach.bodyId, 2u);
++    bool const own = DcRezPlan::OwnWalk(r.reach.walkMark, 7, true, false, true, p.to);
++    EXPECT_TRUE(own);
++    EXPECT_TRUE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Planner, Approach::Hold, own, false));
 +}
 +
 +TEST(DcRezPlanTest, TheReachReadsItsOwnWalkAgainAfterItsPlanStartsAfresh)
@@ -4116,9 +4167,9 @@ index 0000000..6018301
 +    auto const before = static_cast<std::uint32_t>(m.splines);
 +    ASSERT_EQ(Issue(m, {-25, 0, 0}, false), MoveVerdict::Walking);
 +    DcRezPlan::WalkMark w;
-+    DcRezPlan::NoteLaunch(w, before, static_cast<std::uint32_t>(m.splines), m.Moving(), m.end);
++    DcRezPlan::NoteLaunch(w, 7, before, static_cast<std::uint32_t>(m.splines), m.Moving(), m.end);
 +    EXPECT_FALSE(w.set);
-+    bool const own = DcRezPlan::OwnWalk(w, m.Moving(), false, true, m.end);
++    bool const own = DcRezPlan::OwnWalk(w, 7, m.Moving(), false, true, m.end);
 +    EXPECT_FALSE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Planner, Approach::Hold, own, false));
 +}
 +
@@ -4128,8 +4179,8 @@ index 0000000..6018301
 +    // end.
 +    DcRezPlan::WalkMark w;
 +    Point const end{-25, 0, 0};
-+    DcRezPlan::NoteLaunch(w, 41, 42, true, end);
-+    bool const own = DcRezPlan::OwnWalk(w, true, false, true, {end.x, end.y, end.z + 0.2f});
++    DcRezPlan::NoteLaunch(w, 7, 41, 42, true, end);
++    bool const own = DcRezPlan::OwnWalk(w, 7, true, false, true, {end.x, end.y, end.z + 0.2f});
 +    EXPECT_TRUE(DcRezPlan::ReachStopsItsWalk(ReachGuard::Planner, Approach::Hold, own, false));
 +}
 +
@@ -4202,7 +4253,9 @@ index 0000000..6018301
 +    std::string const under = Body(guard, "bool ReachWalkUnderWay(Player* bot, PlayerbotAI* botAI)");
 +    EXPECT_NE(under.find("mm->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE"), std::string::npos);
 +    EXPECT_NE(under.find("DcRezPlan::ForgetIfStopped(mark, bot->isMoving());"), std::string::npos);
-+    EXPECT_NE(under.find("DcRezPlan::OwnWalk(mark, bot->isMoving(),"), std::string::npos);
++    EXPECT_NE(under.find("uint32 const key = DcRezRecovery::ReadClock(bot).announceMs;"), std::string::npos);
++    EXPECT_NE(under.find("DcRezPlan::OwnWalk(mark, key, bot->isMoving(),"), std::string::npos);
++    EXPECT_NE(Body(guard, "void NoteReachWalk(").find("DcRezRecovery::ReadClock(bot).announceMs"), std::string::npos);
 +    EXPECT_EQ(guard.find("GetId() == "), std::string::npos);
 +}
 +
