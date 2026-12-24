@@ -243,6 +243,18 @@ struct instance_temple_of_the_jade_serpent : public JadeInstance
             case NPC_LIU_FLAMEHEART:
                 liuGUID = creature->GetGUID();
                 break;
+            case NPC_SERPENT_WARRIOR:
+                warriors.push_back(creature->GetGUID());
+                // Back after a restart or its respawn, while Liu may be there: out of her reach at once, then off.
+                if (SavedLiuSummoned(*this))
+                {
+                    creature->SetImmuneToNPC(true);
+                    scheduler.Schedule(1s, [this](TaskContext)
+                    {
+                        SendWarriorsOff();
+                    });
+                }
+                break;
             case NPC_SHA_OF_DOUBT:
                 shaGUID = creature->GetGUID();
                 break;
@@ -463,6 +475,15 @@ struct instance_temple_of_the_jade_serpent : public JadeInstance
             instance->GetPlayersCountExceptGMs(true), pull.deaths, reason));
     }
 
+    void Engaged(uint32 boss, Unit const* who) override
+    {
+        if (boss >= ENCOUNTER_COUNT || !who)
+            return;
+
+        LOG_INFO("module.leeroy", "{}", TjsPolicy::EngagedLine(BossNames[boss], who->IsPlayer(),
+            who->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr, who->GetEntry()));
+    }
+
 private:
     struct Pull
     {
@@ -488,7 +509,18 @@ private:
         if (instance->GetCreature(liuGUID))
             return;
 
+        // Before her: they would hold each other in a fight that no wipe ends.
+        SendWarriorsOff();
         instance->SummonCreature(NPC_LIU_FLAMEHEART, LiuSpawnPosition);
+    }
+
+    // Each warrior's own evade, which it takes once and only alive.
+    void SendWarriorsOff()
+    {
+        for (ObjectGuid const& guid : warriors)
+            if (Creature* warrior = instance->GetCreature(guid))
+                if (warrior->IsAIEnabled)
+                    warrior->AI()->EnterEvadeMode();
     }
 
     void Corrupt(Creature* creature, uint32 corruption, uint32 show)
@@ -788,6 +820,7 @@ private:
     std::vector<ObjectGuid> suns;
     std::vector<ObjectGuid> sunTriggers;
     std::vector<ObjectGuid> shaSummoned;
+    std::vector<ObjectGuid> warriors;
     uint32 forcedVariant = 0;
     // M6: the story told last (TjsPolicy::ToldVariant), kept through a wipe; 0 before the first.
     uint32 toldVariant = 0;
