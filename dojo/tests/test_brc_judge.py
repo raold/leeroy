@@ -444,10 +444,12 @@ class LateFightTest(unittest.TestCase):
                 self.assertEqual(verdict("C3", set_82=[early] + [run() for _ in range(9)]), "fail")
 
     def test_a_fight_line_alone_still_names_a_kill(self):
-        for boss, name in (("corla", "C9"),):
+        """Also when the record counts no more kills than the torn lines do."""
+        for boss, name in (("corla", "C9"), ("karsh", "G7")):
             log = [line for line in lines() if not ("brc_encounter" in line and f"boss={boss}" in line)]
-            got = gates(set_82=[run(record=None, log=log)] + [run() for _ in range(9)])[name]
-            self.assertEqual(got.verdict, "no data", got.detail)
+            for record in (dict(killed=4), dict(record=None)):
+                got = gates(set_82=[run(log=log, **record)] + [run() for _ in range(9)])[name]
+                self.assertEqual(got.verdict, "no data", (record, got.detail))
 
     def test_without_its_record_a_run_may_have_lost_a_boss_s_lines(self):
         """The record's kill count tells a loss from a fight never reached. Without a usable one the run is unread for
