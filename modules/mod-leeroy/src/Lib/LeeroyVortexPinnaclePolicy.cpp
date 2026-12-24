@@ -84,25 +84,6 @@ std::string EncounterLine(std::string_view boss, std::string_view event, std::ui
     return line;
 }
 
-char IslandLetter(Island island)
-{
-    switch (island)
-    {
-        case Island::Altairus:
-            return 'B';
-        case Island::Asaad:
-            return 'C';
-        default:
-            return 'A';
-    }
-}
-
-BossStates DoneOf(Encounters const& states)
-{
-    return { states[DATA_GRAND_VIZIER_ERTAN] == Encounter::Done, states[DATA_ALTAIRUS] == Encounter::Done,
-        states[DATA_ASAAD] == Encounter::Done };
-}
-
 std::optional<Island> IslandOfCatchTrigger(std::uint32_t trigger)
 {
     for (CatchBox const& box : CatchBoxes)

@@ -28,9 +28,6 @@ enum class Island : std::uint8_t
     Asaad
 };
 
-// "A", "B" or "C", for the logs.
-char IslandLetter(Island island);
-
 struct Point
 {
     float x = 0.0f;
@@ -67,8 +64,6 @@ struct BossStates
 
 inline constexpr std::size_t BossCount = 3;
 using Encounters = std::array<Encounter, BossCount>;
-
-BossStates DoneOf(Encounters const& states);
 
 // The island a catch box lies under, by its trigger id; nothing for any other trigger.
 std::optional<Island> IslandOfCatchTrigger(std::uint32_t trigger);

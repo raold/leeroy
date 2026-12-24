@@ -238,12 +238,13 @@ struct instance_vortex_pinnacle : public VortexPinnacleInstance
         if (!box && !member.lastGrounded)
             LOG_INFO("module.leeroy", "vp_catch_noisland guid={}", player->GetGUID().GetCounter());
 
-        Island const landed = LandingIsland(CatchIsland(box, member.lastGrounded), StatesOf(*this));
-        Point const spot = CatchSpot(landed);
+        Island const caught = CatchIsland(box, member.lastGrounded);
+        BossStates const states = StatesOf(*this);
+        Point const spot = CatchLanding(caught, states);
         player->NearTeleportTo(spot.x, spot.y, spot.z, spot.o);
         member.caughtMs = NowMs();
-        LOG_INFO("module.leeroy", "vp_catch island={} via={} guid={}", uint32(landed), box ? "box" : "hang",
-            player->GetGUID().GetCounter());
+        LOG_INFO("module.leeroy", "vp_catch island={} via={} guid={}", uint32(LandingIsland(caught, states)),
+            box ? "box" : "hang", player->GetGUID().GetCounter());
     }
 
     uint32 MsSinceCaught(ObjectGuid player) const override
