@@ -20,8 +20,14 @@ rewards decided by the dojo, small controlled baseline policies, the native
 stock playerbots system baseline, recorded episodes that replay without a game
 client and the G1 evidence run (plan Task 8). The endpoint is the realtime
 diagnostic controller's of milestone M1: the world does not pause between
-steps, and nothing advertises a pauseable environment. There is no learner and
-no Torch or Gymnasium dependency, and no learned policy is claimed.
+steps, and nothing advertises a pauseable environment. The realm has no learner,
+and no learned policy drives a bot. The offline micro-sim (below, "Micro-sim:
+Death and Decay") trains small PPO policies with Torch, an optional install;
+the package itself depends on nothing outside the standard library.
+
+"The PM" in this file is whoever coordinates the dojo's work, not the owner: the
+PM registers a gate's bars before its runs and rules on a disputed reading, and a
+"PM ruling" is such a decision, with its date.
 
 ## Running-world raid acceptance
 
@@ -1006,7 +1012,8 @@ Lady Deathwhisper (ICC) or Lord Jaraxxus (ToC) any member on the map sees, once 
 instance, health and mana and the slot that saw it (`seen_from`), so a dead or released leader does not lose her.
 
 `realm --layout <layout> deathwhisper-ab --pairs N` is #606's receipt (Deathwhisper spacing and Death and Decay
-stop-casts). It runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
+stop-casts). It needs a build of that pull request: mod-leeroy on main has neither switch yet. It
+runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
 writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for the control, 1 for the treatment) into the
 realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards. Before each boot it
 reads the live realm's players (`realm/presence.py`, the layout's `production.install_root`). While no process runs
@@ -2443,7 +2450,7 @@ while the owner is offline. The live build (`scripts/ac-build.sh`) and the CI `b
 ### Run it
 
 Run it only while the owner is offline, like every dojo build and run: a run can hold up to ten concurrent bench raids
-plus the first boot's pool build on the machine that serves the live realm (memory `dojo-not-while-owner-online`: the
+plus the first boot's pool build on the machine that serves the live realm (the
 live world tick went from 100 to 700 ms under dojo load). No dojo job enforces this; it is the operator's rule.
 
 On a realm already set up (`db-init`, `db-start`, `schema-build`; see *Training realm*), with the dojo world stopped
@@ -2542,8 +2549,9 @@ names each root by absolute path (see
 | `runtime` | binaries, private configuration, ports, process receipts and logs |
 | `data` | manifests, trajectories, checkpoints and evaluation output |
 
-The core's `modules/` holds only `mod-playerbots` and `mod-dojo`, each a
-junction into the isolated checkouts. The training realm has its own MySQL
+The core's `modules/` holds `mod-playerbots` and `mod-dojo`, each a junction
+into the isolated checkouts; an acceptance build adds mod-leeroy and, for
+offline jobs, an isolated mod-dungeon-clear. The training realm has its own MySQL
 instance (its own data folder and loopback port, `database.server`), schemas
 and restricted database user, built from the dojo core's own SQL; it never
 connects to the live database server. `runtime/dojo.marker` marks a training
