@@ -1,0 +1,109 @@
+From cfa7ca65d8c24e564fb69ca88c03f2aa2886d1ea Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:25:18 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Send pets and held boosts at Rom'ogg's
+ chain
+
+The tests' stub: the trigger and the action "brc chain burst" and
+BrcChainToBurst exist and do nothing yet, and no context or strategy
+names them. The pets still stay on Rom'ogg.
+---
+ src/Ai/Dungeon/BRC/BRCActions.cpp  |  5 +++++
+ src/Ai/Dungeon/BRC/BRCActions.h    |  9 +++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 10 ++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h   | 10 ++++++++++
+ 4 files changed, 34 insertions(+)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index bd5e16c1..88ed38c5 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -104,6 +104,11 @@ bool BrcChainRangedAction::Execute(Event /*event*/)
+     return false;
+ }
+ 
++bool BrcChainBurstAction::Execute(Event /*event*/)
++{
++    return false;
++}
++
+ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
+ {
+     Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
+index ae6b1618..5d2dbfc6 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.h
++++ b/src/Ai/Dungeon/BRC/BRCActions.h
+@@ -37,6 +37,15 @@ public:
+     bool Execute(Event event) override;
+ };
+ 
++// Rom'ogg: a damage dealer that has just hit its chain fires its held boosts: every one without a global cooldown and
++// one with it. It uses up the turn only for that one, so the next hit goes in the same turn otherwise.
++class BrcChainBurstAction : public Action
++{
++public:
++    BrcChainBurstAction(PlayerbotAI* botAI) : Action(botAI, "brc chain burst") {}
++    bool Execute(Event event) override;
++};
++
+ class BrcSkullcrackerRunAction : public BrcMovementAction
+ {
+ public:
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index fdb52e5a..3339068d 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -276,6 +276,11 @@ bool BrcHoldsBurst(Player* bot)
+                                 romogg && romogg->FindNearestCreature(NPC_CHAINS_OF_WOE, CHAIN_NEAR_ROMOGG) != nullptr);
+ }
+ 
++Unit* BrcChainToBurst(PlayerbotAI* /*botAI*/)
++{
++    return nullptr;
++}
++
+ bool BrcStopsCastForChain(Player* bot)
+ {
+     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+@@ -436,6 +441,11 @@ bool BrcChainRangedTrigger::IsActive()
+     return chain && AI_VALUE(Unit*, "current target") == chain;
+ }
+ 
++bool BrcChainBurstTrigger::IsActive()
++{
++    return false;
++}
++
+ // Patch 0100: The Skullcracker's escape. A free bot in its reach gets a path-checked way out, searched once for the
+ // cast, as the cast starts or as its root drops, and kept for the cast: never per tick.
+ namespace
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 5ca27bb0..dcf125a1 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -55,6 +55,9 @@ Unit* BrcChainToKill(Player* bot);
+ Unit* BrcChainToShoot(Player* bot);
+ // Rom'ogg: the boosts and trinkets wait while he is engaged and no chain is up near him.
+ bool BrcHoldsBurst(Player* bot);
++// Patch 0104. Rom'ogg: the chain a damage dealer is on, in its own reach, when its last cast was a hit on that chain:
++// its held boosts fire now, whatever the fight's balance says.
++Unit* BrcChainToBurst(PlayerbotAI* botAI);
+ // Rom'ogg: as a chain comes up, whether the bot stops its cast: a damage cast at him, being cast or channelled, by a bot
+ // that turns to the chain. The engine does not run while a cast is being cast, so the chain's spell listener asks.
+ bool BrcStopsCastForChain(Player* bot);
+@@ -146,4 +149,11 @@ public:
+     bool IsActive() override;
+ };
+ 
++class BrcChainBurstTrigger : public Trigger
++{
++public:
++    BrcChainBurstTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc chain burst") {}
++    bool IsActive() override;
++};
++
+ #endif
+-- 
+2.56.0.windows.2
+
