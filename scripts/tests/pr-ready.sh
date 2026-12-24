@@ -25,7 +25,7 @@ chmod +x "$tmp/gh"
 # Scenario knobs, reset by reset().
 reset() {
     BASE=main DRAFT=false MERGE=CLEAN
-    LEAVE_OUT="" FAIL_CHECK="" THREAD=true
+    LEAVE_OUT="" FAIL_CHECK="" THREAD=true SKIPPED="" PLAN=""
     REVIEW_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb REVIEWER="chatgpt-codex-connector[bot]" LOCAL_BODY="" TOP_MERGE=false
     ISSUE_BODY="" INLINE_SHA="" INLINE_NOW="" REVIEWER_TYPE=Bot LOCAL_ASSOC=OWNER LOCAL_USER=raold NO_REVIEW=false
     PENDING_CHECK="" CODEX_THREAD=""
@@ -48,11 +48,19 @@ write() {
         [ "$ctx" = "$LEAVE_OUT" ] && continue
         local concl=SUCCESS
         [ "$ctx" = "$FAIL_CHECK" ] && concl=FAILURE
+        [ "$ctx" = "$SKIPPED" ] && concl=SKIPPED
         if [ "$ctx" = "$PENDING_CHECK" ]; then
             rollup+="{\"__typename\":\"CheckRun\",\"name\":\"$ctx\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"},"
             continue
         fi
         rollup+="{\"__typename\":\"CheckRun\",\"name\":\"$ctx\",\"status\":\"COMPLETED\",\"conclusion\":\"$concl\"},"
+    done
+    for ctx in $PLAN; do  # one check named plan for each conclusion; PENDING has none yet
+        if [ "$ctx" = PENDING ]; then
+            rollup+='{"__typename":"CheckRun","name":"plan","status":"IN_PROGRESS","conclusion":""},'
+        else
+            rollup+="{\"__typename\":\"CheckRun\",\"name\":\"plan\",\"status\":\"COMPLETED\",\"conclusion\":\"$ctx\"},"
+        fi
     done
     rollup+='{"__typename":"StatusContext","context":"unrelated","state":"FAILURE"}'
     local head=$HEAD
@@ -148,6 +156,15 @@ reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ISSUE_BODY='"<!-- cod
 reset; run "json ready shape" 0 '"ready": true' --json
 reset; DRAFT=true; run "json not-ready shape" 1 '"reasons": ["PR is a draft"]' --json
 reset; TOP_MERGE=true; run "json head" 0 '"head": "cccccccccccccccccccccccccccccccccccccccc"' --json
+
+# A required check that is skipped counts only when the check that plans the suites succeeded on this head.
+reset; SKIPPED=mind PLAN=SUCCESS; run "a check skipped by a successful plan passes" 0 "checks: 8 passed, 0 pending, 1 failed (unrelated), 1 skipped"
+reset; SKIPPED=mind; run "a skipped check without a plan blocks" 1 "required check mind is SKIPPED"
+reset; SKIPPED=mind PLAN=FAILURE; run "a skipped check with a failed plan blocks" 1 "required check mind is SKIPPED"
+reset; SKIPPED=mind PLAN=PENDING; run "a skipped check with a running plan blocks" 1 "required check mind is SKIPPED"
+reset; SKIPPED=mind PLAN="SUCCESS CANCELLED"; run "a skipped check with one of two plans cancelled blocks" 1 "required check mind is SKIPPED"
+reset; FAIL_CHECK=mind PLAN=SUCCESS; run "a plan does not lift a failed check" 1 "required check mind is FAILURE"
+reset; LEAVE_OUT=mind PLAN=SUCCESS; run "a plan does not lift a missing check" 1 "required check mind is missing"
 
 # One line per source, also when it passes.
 reset; STATE=completed STATE_FINDINGS=false; run "a pass says what it read" 0 "checks: 8 passed, 0 pending, 1 failed (unrelated)

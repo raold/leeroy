@@ -269,6 +269,10 @@ for rule in ruleset.get("rules", []):
         required += [c["context"] for c in rule["parameters"]["required_status_checks"]]
 if not required:
     reasons.append("ruleset lists no required status checks")
+# ci's plan job skips the suites a change cannot affect: its word counts only when every check of that name on
+# this head succeeded.
+plans = [r.get("conclusion") for r in pr["statusCheckRollup"] or [] if r.get("name") == "plan"]
+planned = bool(plans) and all(c == "SUCCESS" for c in plans)
 for ctx in required:
     runs = [r for r in pr["statusCheckRollup"] or []
             if r.get("name") == ctx or r.get("context") == ctx]
@@ -277,7 +281,7 @@ for ctx in required:
         continue
     for r in runs:
         res = r.get("conclusion") or r.get("state") or r.get("status") or "PENDING"
-        if res != "SUCCESS":
+        if res != "SUCCESS" and not (res == "SKIPPED" and planned):
             reasons.append(f"required check {ctx} is {res}")
             break
 
