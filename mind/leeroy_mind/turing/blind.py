@@ -135,10 +135,13 @@ def excluded(text: str, cfg: BlindCfg) -> str | None:
     return next((name for name in RULES if rule(text, name, cfg)), None)
 
 
-# Letters and apostrophes that casefold and NFD leave apart from the plain one.
+# Letters, apostrophes and hyphens that casefold and NFD leave apart from the plain one.
 _PLAIN = {**dict.fromkeys("’‘‛ʼʻʹ′`´＇", "'"), "æ": "ae", "œ": "oe", "ø": "o", "ð": "d", "đ": "d",
-          "ł": "l", "þ": "th", "ı": "i"}
+          "ł": "l", "þ": "th", "ı": "i", "\u2010": "-", "\u2011": "-"}
 _TOKENS = re.compile(r"(\[(?:NAME|PLACE|GUILD)\])")
+# Between the words of a listed name: spaces, one hyphen or underscore, or nothing ("new-ashford",
+# "nightsfall"); never a full stop or a dash between spaces, which part two sentences.
+_JOIN = r"(?:\s+|[-_])?"
 # Around a name, in folded text. "_" is no letter ("_Belra_"). A name joined by an apostrophe to a
 # longer word is part of that word (Zul'Gurub, Anub'arak); "belra'll" and "belra'd" are not.
 _BEFORE = r"(?<![^\W_])(?<![^\W_]{2}')"
@@ -161,11 +164,12 @@ def _fold(text: str) -> tuple[str, Sequence[int]]:
 
 
 def _listed(words: Iterable[str], *, letters: int = 1) -> list[str]:
-    """Each listed word of two characters or more (and `letters` letters) as a pattern for folded
-    text, longest first: its apostrophes may be left out, its spaces may be several."""
-    folded = {_fold(" ".join(w.split()))[0] for w in words if w and len(w.strip()) >= 2}
-    return ["".join("'?" if c == "'" else r"\s+" if c == " " else re.escape(c) for c in w)
-            for w in sorted(folded, key=lambda w: (-len(w), w)) if sum(map(str.isalnum, w)) >= letters]
+    """Each listed name of two characters or more (and `letters` letters) as a pattern for folded
+    text, longest first: its apostrophes may be left out, its words joined in any way (_JOIN)."""
+    names = {" ".join(re.split(r"[\s_-]+", _fold(w)[0].strip(" _-"))) for w in words if w}
+    return ["".join("'?" if c == "'" else _JOIN if c == " " else re.escape(c) for c in w)
+            for w in sorted(names, key=lambda w: (-len(w), w))
+            if len(w) >= 2 and sum(map(str.isalnum, w)) >= letters]
 
 
 @lru_cache(maxsize=16)
@@ -192,8 +196,9 @@ def _swap(text: str, words: Sequence[str], token: str) -> str:
 
 def mask(text: str, names: Sequence[str], places: Sequence[str], guilds: Sequence[str]) -> str:
     """Guild names as [GUILD], places as [PLACE], then every name (cast, real names, his) as
-    [NAME], however typed: any case, with or without its accents and apostrophes, between
-    underscores, possessive. Longer words that hold one, and WoW zones and bosses, are left alone."""
+    [NAME], however typed: any case, with or without its accents and apostrophes, its words joined
+    or hyphenated, between underscores, possessive. Longer words that hold one, and WoW zones and
+    bosses, are left alone."""
     text = _swap(text, guilds, "[GUILD]")
     text = _swap(text, places, "[PLACE]")
     return _swap(text, names, "[NAME]")
