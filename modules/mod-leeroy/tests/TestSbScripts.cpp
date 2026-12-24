@@ -502,6 +502,38 @@ LEEROY_TEST(SbScripts_TheLoaderReachesEveryFile)
     CHECK(calls == definitions);
 }
 
+// PM, 2026-12-24: a placed spawn that a script removes comes back after its own respawn time, 7200 s here, while a party
+// may still be inside. So every removal carries a year, but for those of summons, which have no spawn to come back to.
+LEEROY_TEST(SbSource_WhatIsRemovedStaysGone)
+{
+    std::set<std::string> const summoned = { "struct npc_barrel ", "struct ScreechAddAI ", "struct npc_carbonate_trigger ",
+        "struct npc_bubble_shield ", "struct npc_bloated_stalker " };
+    std::set<std::string> const summons = { "barrel", "carrot" };
+    std::regex const removal(R"re((\w+)->DespawnOrUnsummon\(([^;]*)\);)re");
+    std::set<std::string> found;
+    std::size_t kept = 0;
+    for (std::filesystem::path const& path : FolderFiles())
+    {
+        std::string text = ReadPath(path);
+        for (std::string const& head : summoned)
+            if (std::string const body = Block(text, head); !body.empty())
+            {
+                found.insert(head);
+                text.erase(text.find(body, text.find(head)), body.size());
+            }
+
+        std::string const code = Code(text);
+        for (std::sregex_iterator it(code.begin(), code.end(), removal), last; it != last; ++it)
+        {
+            bool const stays = Has((*it)[2].str(), "Seconds(YEAR)");
+            kept += stays;
+            CHECK(stays || summons.count((*it)[1].str()));
+        }
+    }
+    CHECK(found == summoned);
+    CHECK_EQ(kept, std::size_t(4)); // the instance's, a party animal's, a brew's death and its blast
+}
+
 // Review r2: m1: a Fiery Trickster's Blazing Spark patch (107135, an area aura) logs one `sb_hit` line per landing on a
 // member, from its aura's apply hook, with ids and its cast number only. The bosses' eight are in TestSbBosses.cpp.
 LEEROY_TEST(SbScripts_TrashHitsAreLogged)
