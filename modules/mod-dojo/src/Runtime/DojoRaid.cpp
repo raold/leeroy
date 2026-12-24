@@ -8,12 +8,16 @@
 #include "DojoYogg.h"
 #include "DojoPoison.h"
 #include "DojoFoundStimulus.h"
+#include "DojoBrcFollow.h"
 #include "DojoBrcObserver.h"
 #include "DojoBrcStimulus.h"
+#include "DojoTottDiag.h"
 #include "DojoTottObserver.h"
 #include "DojoTottStimulus.h"
 #include "DojoTjsObserver.h"
 #include "DojoTjsStimulus.h"
+#include "DojoStonecoreObserver.h"
+#include "DojoStonecoreStimulus.h"
 
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
@@ -2059,10 +2063,14 @@ void AddSC_dojo_raid()
     AddSC_dojo_found_stimulus();
     AddSC_dojo_brc();
     AddSC_dojo_brc_stimulus();
+    AddSC_dojo_brc_follow();
     AddSC_dojo_tott();
     AddSC_dojo_tott_stimulus();
+    AddSC_dojo_tott_diag();
     AddSC_dojo_tjs_stimulus();
     AddSC_dojo_tjs();
+    AddSC_dojo_stonecore();
+    AddSC_dojo_sc_stimulus();
 }
 #else
 void AddSC_dojo_raid() { }

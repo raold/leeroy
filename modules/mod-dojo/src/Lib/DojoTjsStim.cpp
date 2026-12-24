@@ -127,11 +127,12 @@ uint32_t LiuBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t no
 
 bool LiuBackWaitOver(uint64_t wipedMs, uint64_t nowMs) { return Over(wipedMs, nowMs, LiuBackWaitMs); }
 
-std::string_view WipeFailure(bool phase3Reached, bool wiped)
+std::string_view WipeFailure(bool phase3Reached) { return phase3Reached ? "" : "phase3_not_reached"; }
+
+bool LiuIsBack(LiuHome const& liu)
 {
-    if (!phase3Reached)
-        return "phase3_not_reached";
-    return wiped ? "" : "no_wipe";
+    return liu.alive && !liu.evading && !liu.notSelectable && !liu.nonAttackable && liu.homeYards <= LiuHomeYards &&
+           liu.notStarted;
 }
 
 std::string_view AfterLiuPhase3(Kind kind, Tjs::Boss boss)
@@ -224,6 +225,28 @@ std::string_view MomentFailure(Tjs::Boss boss)
     return "";
 }
 
+std::optional<std::size_t> NearestPool(Point at, std::vector<Pool> const& pools)
+{
+    std::optional<std::size_t> nearest;
+    float best = 0.0f;
+    for (std::size_t i = 0; i < pools.size(); ++i)
+    {
+        float const flat = std::hypot(pools[i].at.x - at.x, pools[i].at.y - at.y);
+        if (nearest && flat >= best)
+            continue;
+        nearest = i;
+        best = flat;
+    }
+    return nearest;
+}
+
+std::string_view PoolFailure(bool poolSeen, bool auraOn, uint64_t waitedMs)
+{
+    if (auraOn || waitedMs < QuickKillLimitMs)
+        return "";
+    return poolSeen ? "aura_not_landed" : "residue_pool_missing";
+}
+
 uint32_t ResetReadMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs)
 {
     return Read(wipedMs, backMs, nowMs);
@@ -247,6 +270,40 @@ bool StacksStalled(uint64_t lastRiseMs, uint64_t nowMs) { return Over(lastRiseMs
 uint32_t UltimateMs(uint64_t stack10Ms, std::optional<uint64_t> castMs, uint64_t nowMs)
 {
     return Read(stack10Ms, castMs, nowMs);
+}
+
+bool IntensityDue(std::optional<uint64_t> firstBlowMs, uint64_t nowMs)
+{
+    return firstBlowMs && Over(*firstBlowMs, nowMs, IntensityReadMs);
+}
+
+void IntensityWatch::Blow(bool landed, bool inFight, uint64_t nowMs)
+{
+    if (!landed || !inFight)
+        return;
+    ++blows;
+    if (!firstMs)
+        firstMs = nowMs;
+}
+
+void IntensityWatch::Sample(bool on, bool inFight)
+{
+    seen = seen || on;
+    left = left || (firstMs && !inFight);
+}
+
+std::optional<uint32_t> IntensityWatch::SinceFirstMs(uint64_t nowMs) const
+{
+    return firstMs ? std::optional<uint32_t>(Read(*firstMs, nowMs, nowMs)) : std::nullopt;
+}
+
+std::string_view IntensityWatch::StallFailure() const
+{
+    if (!blows)
+        return "no_blow_landed";
+    if (left)
+        return "strife_left";
+    return seen ? S7Failure(S7Part::A, true, true) : "";
 }
 
 std::string_view S7Failure(S7Part part, bool started, bool missing)
@@ -305,6 +362,23 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
+bool InsideRoom(Point at, Point door, Point home)
+{
+    float const dx = home.x - door.x, dy = home.y - door.y;
+    float const length = std::hypot(dx, dy);
+    if (length <= 0.0f)
+        return false;
+    float const past = ((at.x - door.x) * dx + (at.y - door.y) * dy) / length;
+    return past >= DoorInsideYards && Yards(at, home) <= ShaLeashYards;
+}
+
+std::string_view RoomFailure(uint32_t outside, bool doorShut)
+{
+    if (outside > 0)
+        return "party_outside_room";
+    return doorShut ? "" : "sha_door_open";
+}
+
 void TouchCount::Application(uint32_t holders)
 {
     ++applications;
@@ -315,12 +389,36 @@ void TouchCount::Sample(uint32_t holders) { holdersMax = std::max(holdersMax, ho
 
 bool StayedPut(Point from, Point now) { return Yards(from, now) <= StayYards; }
 
-std::string_view EntranceFailure(bool triggersFound, uint32_t members, bool fixtureTeleported)
+std::optional<PathSpot> AlongPath(std::vector<Point> const& path, float yards)
+{
+    if (path.size() < 2)
+        return std::nullopt;
+    PathSpot spot;
+    spot.at = path.back();
+    for (std::size_t i = 1; i < path.size(); ++i)
+    {
+        Point const& a = path[i - 1];
+        Point const& b = path[i];
+        float const leg = Yards(a, b);
+        if (leg <= 0.0f)
+            continue;
+        if (spot.walked + leg >= yards)
+        {
+            float const t = (yards - spot.walked) / leg;
+            spot.at = Point{ a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t };
+            spot.walked = yards;
+            break;
+        }
+        spot.walked += leg;
+    }
+    spot.straight = Yards(path.front(), spot.at);
+    return spot;
+}
+
+std::string_view EntranceFailure(bool triggersFound, uint32_t members)
 {
     if (!triggersFound)
         return "trigger_missing";
-    if (members == 0)
-        return "no_party";
-    return fixtureTeleported ? "" : "fixture_not_teleported";
+    return members == 0 ? "no_party" : "";
 }
 }  // namespace Dojo::TjsStim

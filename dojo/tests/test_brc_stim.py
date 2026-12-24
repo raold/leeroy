@@ -15,8 +15,8 @@ from test_tott_stim import stage_world
 
 INSTANCE = 41
 LINES = {
-    "wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1"],
-    "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1"],
+    "wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=1"],
+    "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"],
     "puppy": ["dojo_brc_stim name=puppy beauty_out=1 pulls=2"],
     "restart-prep": [],
     **{f"quickkill {b}": [f"dojo_brc_stim name=quickkill boss={b} auras_left=0"] for b in brc.BOSSES},
@@ -27,9 +27,10 @@ class FakeNative:
     """`dojo brc` as the native stimulus answers it: each logs in, then ends done with its lines and facts."""
 
     def __init__(self, lines=None, refuse=(), fail=(), never_done=(), cleanup_failed=(), facts=None, abort_polls=0,
-                 abort_end="done", notes=()):
+                 abort_end="done", notes=(), fail_lines=()):
         self.lines = LINES if lines is None else lines
         self.notes = dict(notes)
+        self.fail_lines = dict(fail_lines)  # the line a stimulus writes beside its failure
         self.refuse, self.fail = dict(refuse), dict(fail)
         self.never_done, self.cleanup_failed = set(never_done), set(cleanup_failed)
         self.facts = {"restart-prep": {"instance": INSTANCE}} if facts is None else facts
@@ -74,7 +75,8 @@ class FakeNative:
         if key in self.cleanup_failed:
             return out | dict(state="cleanup_failed", failure="x; human_cleanup_failed")
         return out | dict(state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
-                          notes=self.notes.get(key, []), lines=[] if key in self.fail else self.lines[key])
+                          notes=self.notes.get(key, []),
+                          lines=self.fail_lines.get(key, []) if key in self.fail else self.lines[key])
 
 
 def ticking(step):
@@ -93,6 +95,9 @@ class RunTest(unittest.TestCase):
         root = Path(self.temp.name)
         for name in ("build", "data", "logs", "configs/modules", "source"):
             (root / name).mkdir(parents=True)
+        # The trace check fails closed: the realm's configs exist, untraced.
+        (root / "configs/worldserver.conf").write_text("", encoding="utf-8")
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         (root / "build/dojo-configure.json").write_text(json.dumps(dict(offline_acceptance=True)), encoding="utf-8")
         self.leeroy = root / "configs/modules/mod_leeroy.conf"
         self.leeroy.write_text("Leeroy.Enable = 0\nLeeroy.GuildId = 0\nLeeroy.HumanGuid = 0\n", encoding="utf-8")
@@ -121,11 +126,13 @@ class RunTest(unittest.TestCase):
         self.addCleanup(patch.stopall)
         stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
 
-    def prepare(self, layout, log=print):
+    def prepare(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
         self.calls.append(("prepare", self.running))
         return dict(guild=3, owner=9), "d" * 64
 
-    def start(self, layout, log=print):
+    def start(self, layout, log=print, trace_ok=False):
+        self.assertFalse(trace_ok, "a gate's stimuli never opt in to world.start's trace refusal")
         self.calls.append(("start",))
         self.running = True
 
@@ -215,7 +222,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_a_gate_that_fails_fails_the_run(self):
-        self.native = FakeNative(lines=LINES | {"wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=0"]})
+        wipe = "dojo_brc_stim name=wipe obsidius_attackable=1 engaged=0 forced=1"
+        self.native = FakeNative(lines=LINES | {"wipe": [wipe]})
         report = self.report()
         self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}, {"G8": "fail", "G9": "pass", "C8": "pass"})
         self.assertFalse(report["ok"])
@@ -264,6 +272,16 @@ class RunTest(unittest.TestCase):
         self.assertEqual(len(report["stimuli"]), 9)
         self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G9"], "no data")
         self.assertNotIn("error", report)
+
+    def test_the_line_a_failed_stimulus_wrote_is_judged(self):
+        """Rule B (PM, 2026-12-24): Obsidius never coming back after his wipe is G8's fail, not a missing reading."""
+        self.native = FakeNative(fail={"wipe": "obsidius_not_back"}, fail_lines={
+            "wipe": ["dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=0"]})
+        report = self.report()
+        self.assertFalse(report["ok"])
+        g8 = next(g for g in report["gates"] if g["name"] == "G8")
+        self.assertEqual(g8["verdict"], "fail")
+        self.assertIn("wipe: attackable and engaged in 0/1", g8["detail"])
 
     def test_a_restart_prep_that_failed_is_never_restarted_into(self):
         self.native = FakeNative(fail={"restart-prep": "prep_unclean"})  # its facts still name instance 41
