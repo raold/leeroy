@@ -40,7 +40,9 @@ CASES = ("ghursha", "nazjar", "nazjar-held")  # nazjar-held: the ruled re-run, t
 STIMULI = {"ghursha": ("ghursha", None), "nazjar": ("nazjar", None), "nazjar-held": ("nazjar", "held")}
 NAZJAR_DEADLINE_S = 720  # the native's own 600 s (logins, entry, the pull, 420 s of watch), cleanup, home and logouts
 TIMER_MS = 59000  # the cross-check: a shield that ran its 60 s aura out held at least this long
-CUT_MS = 1000  # a shield removed some other way this close before the case's end was cut by the fight's end
+CUT_MS = 1000  # a shield removed some other way this close before the wipe or her reset was cut by the fight's end
+SHIELD_ADDS = 3  # her script drops the shield on the third death of any add since RaiseShield (Nazjar.cpp)
+SHOCK_BLAST = 76008
 KICK_RUN = 2  # Shock Blasts completed in a row on the tank before its death that read as kicks
 SHOCK_BEFORE_DEATH_MS = 3000
 LOW_MANA = 10.0  # the healer's mana at the first death, at or below which the run reads mana
@@ -52,12 +54,17 @@ NZ_ADD, NZ_EVENT = "dojo_tott_nz_add", "dojo_tott_nz_event"
 MODES = ("none", "default", "cancel", "enemy_spell", "expire", "death")  # the core's AuraRemoveMode, by name
 EVENTS = {
     "pull": {"early": "flag", "yd": "rate"},
+    "shield_raise": {"wave": "count"},
     "shield_up": {"shield": "count"},
-    "shield_down": {"shield": "count", "adds_alive": "count", "held_ms": "count", "mode": MODES},
-    "add_died": {"add": "count", "entry": "count", "shield": "count", "since_shield_ms": "count"},
+    "shield_down": {"shield": "count", "adds_alive": "count", "wave_alive": "count", "held_ms": "count",
+                    "mode": MODES},
+    "add_died": {"add": "count", "entry": "count", "wave": "count", "since_shield_ms": "count"},
+    "add_despawned": {"add": "count", "entry": "count", "wave": "count"},
     "shock_cast": {"victim": "count"},
     "shock_kicked": {"by": "count"},
     "shock_done": {"victim": "count"},
+    "shock_cut": {"kick": "flag"},
+    "shock_failed": {"victim": "count"},
     "death": {"bot": "count", "nazjar_hp": "rate"},
     "end": {"ending": ("killed", "wipe", "reset", "deadline")},
 }
@@ -80,6 +87,7 @@ SCHEMAS = {
     "damage": (DAMAGE, {"ms": "count", "enslaved": "count", "by": "count", "role": ("t", "h", "d", "x"),
                         "amount": "count", "hits": "count"}),
 }
+NULLABLE = {"nz_pull": ("yd",)}  # fields that may read na: no value (yd: no living bot at the pull)
 NAME = re.compile(r"[A-Za-z]{2,12}")
 ACTION = re.compile(r"^(\S+) A:(.+) - (OK|FAILED|IMPOSSIBLE|USELESS|PREREQ|UNKNOWN)$")
 FIRED = re.compile(r"^(\S+) T:(.+)$")
@@ -101,7 +109,9 @@ def parse(kind: str, line: str) -> dict:
     name = fields.get("name")
     if name is not None and not NAME.fullmatch(name):
         raise gates.Malformed(f"{tag}: bad name")
-    typed = gates.typed(fields, {k: v for k, v in schema.items() if v != "name"}, tag)
+    nulls = {k for k in NULLABLE.get(kind, ()) if fields.get(k) == "na"}
+    typed = gates.typed(fields, {k: v for k, v in schema.items() if v != "name" and k not in nulls}, tag)
+    typed |= dict.fromkeys(nulls)
     if name is not None:
         typed["name"] = name
     return {k: typed[k] for k in schema}
@@ -341,10 +351,26 @@ def _before(ticks, ms, bot):
     return found
 
 
-def _shield_reading(s, ticks, actions, roster, end_ms):
-    """One shield by the registered readings 1-3, as corrected before any data: its removal mode names the timer, the
-    adds or the fight's end; held_ms cross-checks it; a timer's samples and trace name targeting or damage."""
+def _alive_before(ticks, ms, bot):
+    """The member's line in the last sample strictly before `ms` with the member alive in it, or None: a death's line
+    and its tick's sample share one ms, and the core zeroes a dead member's power."""
+    found = None
+    for t in ticks:
+        if t["ms"] >= ms:
+            break
+        p = t["party"].get(bot)
+        if p is not None and p["alive"]:
+            found = p
+    return found
+
+
+def _shield_reading(s, ticks, actions, roster, end):
+    """One shield by the registered readings 1-3, as corrected before any data and as ruled at review: its removal
+    mode names the timer (expire), her next shield (cancel: superseded), the fight's end (cut) or her adds (default,
+    after three add deaths since her raise, any wave, as her script counts them); held_ms cross-checks it; a timer's
+    samples and trace name targeting or damage."""
     down = s["down"]
+    end_ms = end["ms"] if end else None
     # still up at the end; with no end line either (a native failure, a truncated log), to the log's last sample
     stop = down["ms"] if down else end_ms if end_ms is not None else float("inf")
     names = {bot: name for bot, (name, _) in roster.items()}
@@ -370,52 +396,93 @@ def _shield_reading(s, ticks, actions, roster, end_ms):
                 else:  # R8 named no add: nothing, or a unit that is not one of her adds
                     d["forced_empty"] += 1
     oks = {name: [a for who, a, result in actions if who == name and result == "OK"] for name in dps}
+    deaths = len(s["add_deaths"])
     out = dict(shield=s["shield"], up_ms=s["up_ms"], down_ms=down["ms"] if down else None,
                held_ms=down["held_ms"] if down else None, adds_alive=down["adds_alive"] if down else None,
-               mode=down["mode"] if down else None, tie=0, add_deaths=s["add_deaths"], pairs=pairs,
+               wave_alive=down["wave_alive"] if down else None, mode=down["mode"] if down else None, tie=0,
+               deaths_since_raise=deaths, add_deaths=s["add_deaths"], pairs=pairs,
                share=round(on_add / pairs, 4) if pairs else None, dps=dps,
                alternations={name: alternations(a) for name, a in oks.items()},
                actions={name: dict(Counter(a for a in acts if a != ATTACK)) for name, acts in oks.items()})
     if down is None:  # still up at the capture's end
         return out | dict(reading="inconclusive: cut")
+    # her evade (the wipe, or her reset) takes the shield off by default and despawns her adds in the case's last
+    # tick: removed this close before the end, or with no sample of hers after it. A deadline is not the fight's end.
+    ended = end is not None and end["ending"] in ("wipe", "reset") and (
+        0 <= end_ms - down["ms"] <= CUT_MS or not any(t["pos"] > s["down_at"] for t in ticks))
     if down["mode"] == "expire":
         out["tie"] = int(down["adds_alive"] == 0)  # the last add died on the tick it lapsed: the timer still won
         if down["held_ms"] < TIMER_MS:
             return out | dict(reading="error: shield", error="removed by expire before the timer")
-    elif down["adds_alive"] == 0:
-        if down["held_ms"] >= TIMER_MS:
-            return out | dict(reading="error: shield", error="its adds dead only after the timer")
-        return out | dict(reading="handled")
-    elif end_ms is not None and 0 <= end_ms - down["ms"] <= CUT_MS:
+    elif down["mode"] == "cancel":  # her next shield's RaiseShield interrupted this one's channel
+        return out | dict(reading="inconclusive: superseded")
+    elif ended:
         return out | dict(reading="inconclusive: cut")
+    elif down["mode"] == "default" and deaths >= SHIELD_ADDS:
+        if down["held_ms"] >= TIMER_MS:
+            return out | dict(reading="error: shield", error="its third add death only after the timer")
+        return out | dict(reading="handled")
     else:
-        return out | dict(reading="error: shield", error=f"removed by {down['mode']} while the fight went on")
+        return out | dict(reading="error: shield", error=f"removed by {down['mode']} after {deaths} add deaths "
+                                                         "since her raise while the fight went on")
     if not pairs:
         return out | dict(reading="inconclusive: party")
+    samples = sum(d["samples"] for d in dps.values())
+    if not samples:  # the share would be the tank's alone and the sub-readings would read nothing
+        return out | dict(reading="inconclusive: no dps samples")
     if 2 * on_add >= pairs:
         return out | dict(reading="inconclusive: level", cause="damage")
-    samples = sum(d["samples"] for d in dps.values())
     if any(n >= FLICKERS for n in out["alternations"].values()):
         reading = "targeting: drop target"
-    elif samples and 2 * sum(d["forced_empty"] for d in dps.values()) >= samples:
+    elif 2 * sum(d["forced_empty"] for d in dps.values()) >= samples:
         reading = "targeting: R8 named no add"
     else:
         reading = "targeting: R8 lost to another action"
     return out | dict(reading=reading, cause="targeting")
 
 
+def _cast_events(seq) -> str | None:
+    """I4: each Shock Blast has one outcome (done, cut, or failed at completion) before her next; each kick's cut has
+    its kicker line and each kicker line a kick's cut; her cast bar shows Shock Blast exactly while a cast is open. What
+    breaks one of these, or None. A cast still open at the end is allowed."""
+    open_, kicks = False, 0
+    for item in seq:
+        if item[0] == "tick":
+            if (item[1]["boss"]["casting"] == SHOCK_BLAST) != open_:
+                return f"her cast bar at {item[1]['ms']} against the cast lines"
+            continue
+        _, kind, f = item
+        if kind == "nz_shock_cast":
+            if open_ or kicks:
+                return f"a cast at {f['ms']} before the last one's outcome"
+            open_ = True
+        elif kind in ("nz_shock_done", "nz_shock_cut", "nz_shock_failed"):
+            if not open_:
+                return f"{kind[3:]} at {f['ms']} with no cast open"
+            open_ = False
+            kicks += kind == "nz_shock_cut" and f["kick"]
+        elif kind == "nz_shock_kicked":
+            if not kicks:
+                return f"a kicker at {f['ms']} with no kick's cut"
+            kicks -= 1
+    return "a kick's cut with no kicker line" if kicks else None
+
+
 def _shock(events, roster, deaths):
-    """Reading 4: Shock Blast's casts, kicks by whom, completions, and the completions on the tank in a row before
-    its death (a kick, another victim or a cast left unfinished breaks the run)."""
+    """Reading 4: Shock Blast's casts, kicks by whom, completions, other cuts, failures at completion, and the
+    completions on the tank in a row before its death (a kick, any other cut or failure, another victim or a cast left
+    unfinished breaks the run)."""
     tank = next((bot for bot, (_, role) in sorted(roster.items()) if role == "t"), None)
     death = next((d["ms"] for d in deaths if d["bot"] == tank), None)
-    kinds = [(kind, f) for kind, f in events if kind in ("nz_shock_cast", "nz_shock_kicked", "nz_shock_done")]
+    kinds = [(kind, f) for kind, f in events
+             if kind in ("nz_shock_cast", "nz_shock_kicked", "nz_shock_done", "nz_shock_cut", "nz_shock_failed")]
     outcomes = []  # each cast's outcome in order: (ms, done on the tank)
     for kind, f in kinds:
         if kind == "nz_shock_cast":
             outcomes.append([f["ms"], False])
-        elif outcomes and kind == "nz_shock_done":
-            outcomes[-1] = [f["ms"], f["victim"] == tank]
+        elif outcomes and kind in ("nz_shock_done", "nz_shock_cut", "nz_shock_failed"):
+            outcomes[-1] = [f["ms"], kind == "nz_shock_done" and f["victim"] == tank]
+    last = next((k for k, _ in reversed(kinds) if k != "nz_shock_kicked"), None)
     run = None
     if death is not None:
         run = 0
@@ -426,6 +493,8 @@ def _shock(events, roster, deaths):
     return dict(casts=sum(k == "nz_shock_cast" for k, _ in kinds),
                 kicked=sum(k == "nz_shock_kicked" for k, _ in kinds),
                 completed=sum(k == "nz_shock_done" for k, _ in kinds),
+                cut=sum(k == "nz_shock_cut" and not f["kick"] for k, f in kinds),
+                failed=sum(k == "nz_shock_failed" for k, _ in kinds), open_at_end=int(last == "nz_shock_cast"),
                 kicked_by=dict(Counter(names.get(f["by"], str(f["by"])) if f["by"] else "unnamed"
                                        for k, f in kinds if k == "nz_shock_kicked")),
                 run_before_tank_death=run,
@@ -438,7 +507,7 @@ def nazjar_readings(lines, held=False) -> dict:
     """The registered readings over one Naz'jar case's slice of Playerbots.log: per shield 1-3 (the held re-run reads
     only these), then Shock Blast, the healer's mana and the outcome; each that holds is listed."""
     roster: dict[int, tuple[str, str]] = {}
-    ticks, events, open_shield = [], [], None
+    ticks, events, seq, open_shield, roster_lines = [], [], [], None, 0
     actions: dict[int, list] = {}
     for line in lines:
         line = STAMP.sub("", line, count=1)
@@ -446,9 +515,11 @@ def nazjar_readings(lines, held=False) -> dict:
         if kind == "roster":
             r = parse(kind, line)
             roster[r["bot"]] = (r["name"], r["role"])
+            roster_lines += 1
         elif kind == "nz_boss":
             b = parse(kind, line)
-            ticks.append(dict(ms=b["ms"], boss=b, party={}, adds={}, bots={}))
+            ticks.append(dict(ms=b["ms"], pos=len(events), boss=b, party={}, adds={}, bots={}))
+            seq.append(("tick", ticks[-1]))
         elif kind in ("nz_party", "nz_add", "bot"):
             if not ticks:
                 raise gates.Malformed(f"{line.split(' ', 1)[0]}: no boss line before it")
@@ -458,6 +529,7 @@ def nazjar_readings(lines, held=False) -> dict:
         elif kind is not None:
             f = parse(kind, line)
             events.append((kind, f))
+            seq.append(("event", kind, f))
             if kind == "nz_shield_up":
                 open_shield = f["shield"]
             elif kind == "nz_shield_down":
@@ -467,17 +539,30 @@ def nazjar_readings(lines, held=False) -> dict:
     pull = next((f for k, f in events if k == "nz_pull"), None)
     end = next((f for k, f in reversed(events) if k == "nz_end"), None)
     deaths = [f for k, f in events if k == "nz_death"]
+    # each shield from her raise (where her add counter restarts) to its down line, in log order: the hook lines carry
+    # the tick before the adds', and are written first
     shields: dict[int, dict] = {}
-    for k, f in events:
-        if k == "nz_shield_up":
-            shields.setdefault(f["shield"], dict(shield=f["shield"], up_ms=f["ms"], down=None, add_deaths=[]))
-        elif k == "nz_shield_down" and f["shield"] in shields:
-            shields[f["shield"]]["down"] = f
-        elif k == "nz_add_died" and f["shield"] in shields:
-            shields[f["shield"]]["add_deaths"].append(dict(add=f["add"], entry=f["entry"], ms=f["ms"]))
-    stray = any(k == "nz_shield_down" and f["shield"] not in shields for k, f in events)
-    end_ms = end["ms"] if end else None
-    judged = [_shield_reading(s, ticks, actions.get(n, []), roster, end_ms) for n, s in sorted(shields.items())]
+    raises: list[int] = []  # each raise's place in the events, wave 1 first
+    stray = False
+    for i, (k, f) in enumerate(events):
+        if k == "nz_shield_raise":
+            stray = stray or f["wave"] != len(raises) + 1
+            raises.append(i)
+        elif k == "nz_shield_up":
+            n = f["shield"]
+            if n in shields or n != len(raises):  # the latest raise is its own
+                stray = True
+            else:
+                shields[n] = dict(shield=n, up_ms=f["ms"], raise_at=raises[-1], down=None, down_at=None)
+        elif k == "nz_shield_down" and f["shield"] in shields and shields[f["shield"]]["down"] is None:
+            shields[f["shield"]] |= dict(down=f, down_at=i)
+        elif k in ("nz_shield_down", "nz_add_died", "nz_add_despawned"):
+            stray = stray or k == "nz_shield_down" or f["wave"] == 0
+    for s in shields.values():
+        stop = s["down_at"] if s["down_at"] is not None else len(events)
+        s["add_deaths"] = [dict(add=f["add"], entry=f["entry"], wave=f["wave"], ms=f["ms"])
+                           for i, (k, f) in enumerate(events) if k == "nz_add_died" and s["raise_at"] < i < stop]
+    judged = [_shield_reading(s, ticks, actions.get(n, []), roster, end) for n, s in sorted(shields.items())]
 
     def covered(ms):
         return any(s["up_ms"] <= ms and (s["down"] is None or ms <= s["down"]["ms"]) for s in shields.values())
@@ -495,10 +580,11 @@ def nazjar_readings(lines, held=False) -> dict:
             p = _before(ticks, ms, healer)
             return p["power"] if p else None
         first = deaths[0] if deaths else None
+        before = _alive_before(ticks, first["ms"], healer) if first else None
         mana = dict(shields=[dict(shield=s["shield"], up=power(s["up_ms"]),
                                   down=power(s["down"]["ms"]) if s["down"] else None)
                              for _, s in sorted(shields.items())],
-                    first_death=power(first["ms"]) if first else None)
+                    first_death=before["power"] if before else None)
         if mana["first_death"] is not None and mana["first_death"] <= LOW_MANA:
             holds.append("mana")
         second = shields.get(2, {}).get("down")
@@ -509,13 +595,21 @@ def nazjar_readings(lines, held=False) -> dict:
             holds.append(f"outcome: {'kill' if end['ending'] == 'killed' else end['ending']}")
     errors = [s["reading"] for s in judged if s["reading"].startswith("error")]
     second_done = shields.get(2, {}).get("down") is not None
+    roles = sorted(role for _, role in roster.values())
+    cast_error = _cast_events(seq)
     rerun = False
     if pull is None:
         reading = "error: no pull"
     elif end is None:
         reading = "error: no end"
+    elif roster_lines != 4 or roles != ["d", "d", "h", "t"]:
+        reading = "error: roster"
     elif silent:
         reading = "error: shield events"
+    elif cast_error:
+        reading = "error: cast events"
+    elif end["ending"] == "killed" and sum(s["down"] is not None for s in shields.values()) < 2:
+        reading = "error: end"  # NazjarMayDie: she dies only once her second shield ended
     elif errors:
         reading = errors[0]
     elif not shields:
@@ -529,6 +623,8 @@ def nazjar_readings(lines, held=False) -> dict:
                 notes=["pulled early"] if pull and pull["early"] else [], rerun_allowed=rerun, samples=len(ticks),
                 roster={str(k): list(v) for k, v in sorted(roster.items())},
                 pull=dict(early=pull["early"], yd=pull["yd"]) if pull else None, shields=judged,
+                superseded=sum(s["reading"] == "inconclusive: superseded" for s in judged),
+                despawned=sum(k == "nz_add_despawned" for k, _ in events), cast_error=cast_error,
                 deaths=[dict(bot=names.get(d["bot"], str(d["bot"])), ms=d["ms"], nazjar_hp=d["nazjar_hp"])
                         for d in deaths],
                 shock=shock, mana=mana, outcome=outcome)
