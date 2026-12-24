@@ -35,14 +35,15 @@ class TottObserverWiringTest(unittest.TestCase):
             self.assertIn(f"Id::{spell}", body)
 
     def test_a_kill_s_xp_brings_the_victim_and_the_living(self):
-        """tott-4: the players alive in the instance as the core pays a kill; the rest missed it."""
+        """tott-4: the players alive in the instance as the core pays a kill; the rest missed it. One teleporting out
+        alive is still in the map's list but out of the world, and the core pays them nothing."""
         body = self.method("OnPlayerGiveXP")
         self.assertRegex(body, r"run->XpGained\(player->GetGUID\(\)\.GetRawValue\(\), amount, victim->GetGUID\(\)"
                                r"\.GetRawValue\(\),\s*Living\(player->FindMap\(\)\), Now\(\)\);")
         self.assertIn("!victim", body)
         living = re.search(r"^std::set<uint64_t> Living\(Map\* map\)\n\{\n(.*?)^\}$", self.text, re.M | re.S)
         self.assertIsNotNone(living, "one Living(map)")
-        self.assertIn("player->IsAlive()", living.group(1))
+        self.assertIn("if (player->IsAlive() && player->IsInWorld())\n", living.group(1))
 
     def test_a_kill_s_rate_reaches_the_run_before_its_xp(self):
         """G10's gained5: the core shows a kill's rate in its own hook, just before that kill's XP."""

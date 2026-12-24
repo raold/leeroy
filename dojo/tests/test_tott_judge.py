@@ -856,7 +856,7 @@ class StimulusTest(unittest.TestCase):
             self.assertEqual(self.g10(unread, "gained=299 gained5=330").verdict, "fail", unread)
         for unread in (f"gained=299{share}" for share in damaged):
             self.assertEqual(self.g10(unread).verdict, "fail", "main fails it")
-        for rest in ("missed=0", "missed=0 paying_kills=?"):
+        for rest in ("missed=0", "missed=0 paying_kills=?", "missed=? paying_kills=57"):
             self.assertEqual(self.g10("gained=330 gained5=330", rest=rest).verdict, "no data", rest)
             self.assertEqual(self.g10("gained=330 gained5=299", rest=rest).verdict, "fail", rest)
 
