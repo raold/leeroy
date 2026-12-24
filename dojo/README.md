@@ -2044,8 +2044,8 @@ stimuli, boot, ids, counts)` reads mod-leeroy's `tjs_encounter` lines and the ob
 0.28 over the rate the core paid it at (`Gained5`), the share of five living members. Set A's runs 1-5 force the suns
 and 6-10 the trial, and Lorewalker's bars are read per forced variant (R7): a run that told the other variant is unread
 for them and named. A bar on a fight that a run may not reach reads the runs that got there (rule E, see Blackrock
-Caverns' judge): G7's, C3's, C4's and C5's bars over every kill, G12, C1's three doors, C2, C6 and C8 each need nine of set A's
-ten. Each upper bound reads a kill pull only at or above its floor (R8), and below it that run has no
+Caverns' judge): G7's, C3's, C4's and C5's bars over every kill, G12, C1's three doors, C2, C6 and C8 each need nine
+of set A's ten. Each upper bound reads a kill pull only at or above its floor (R8), and below it that run has no
 reading. G7 also needs S7, C1 is the AND of its set clauses and the stimuli's `C1-S2` and `C1-S4`, and C2, C4 and C8
 take their stimulus clauses the same way; G8, G9 and G11 are `stimulus_gates`' own verdicts. The Sha's kill pull needs
 as many of his script's `bounds_end` lines, by reason, as the mech line's counts, or that run has no G7 reading and is
