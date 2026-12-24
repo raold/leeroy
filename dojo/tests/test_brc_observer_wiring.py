@@ -109,5 +109,28 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertIn("FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged, forcedPulls)", STIMULUS)
 
 
+class BrcFollowWiringTest(unittest.TestCase):
+    """The follower check's command (DojoBrcFollow.cpp): one member set down above the landing once, then only watched."""
+
+    def source(self) -> str:
+        return re.sub(r"//[^\n]*", "", (RUNTIME / "DojoBrcFollow.cpp").read_text(encoding="utf-8"))
+
+    def test_it_is_registered(self):
+        self.assertIn("AddSC_dojo_brc_follow();", (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8"))
+
+    def test_it_moves_the_member_once_and_the_lib_judges_the_walk(self):
+        source = self.source()
+        self.assertEqual(len(re.findall(r"\b(?:NearTeleportTo|TeleportTo)\(", source)), 1)
+        self.assertIn("watch.See(", source)
+        self.assertIn("FormatFollow(", source)
+
+    def test_the_clock_starts_once_the_member_stands_there(self):
+        """A bot answers a near teleport on its own next update. Read before that, its jump to the spot would pass for a
+        teleport of its own."""
+        source = self.source()
+        self.assertRegex(source, r"IsBeingTeleported\(\)")
+        self.assertLess(source.index("SetDownYards"), source.index("watch.See("))
+
+
 if __name__ == "__main__":
     unittest.main()
