@@ -476,6 +476,14 @@ class MechanicsTest(unittest.TestCase):
         lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "enslave_ms_max": 25000}}
         self.assertEqual(verdict("G7", set_82=mixed(lost, 1)), "fail")
 
+    def test_c5_needs_a_run_that_reached_ghursha(self):
+        """#686 review r1 (d): with no Ghur'sha pull in any run there was nothing to stay charmed after. A member
+        read as charmed when he ended does not stand in for the pull no line tells of (review of #774, I1)."""
+        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 1}}
+        g = gates(mixed(lost, 10))["C5"]
+        self.assertEqual((g.verdict, g.detail), ("no data", "no run reached Ghur'sha"))
+        self.assertEqual(verdict("C5", set_82=mixed(lost, 9)), "pass")
+
     def test_c5_needs_a_member_charmed_as_ghursha_ended(self):
         """#686 review r1 (d) and the PM's rule A, 2026-12-24: with nobody charmed at any of his ends, nobody could
         have stayed charmed after."""
@@ -580,7 +588,7 @@ class EnslaveTest(unittest.TestCase):
         cases = {"fewer than two free": window(ms=20012, hp="96.30", why="timer", free=1),
                  "died": window(ms=9000, hp="0.00", why="died"), "left": window(ms=9000, hp="-", why="left"),
                  "ghursha_dead": window(ms=9000, hp="70.00", why="ghursha_dead"),
-                 "reset": window(ms=9000, hp="70.00", why="reset"), "run closed": window(end=False)}
+                 "reset": window(ms=9000, hp="70.00", why="reset")}
         for reason, cut in cases.items():
             with self.subTest(reason=reason):
                 g = self.judged(good, cut)
@@ -591,6 +599,36 @@ class EnslaveTest(unittest.TestCase):
             with self.subTest(unseen=why):
                 hp = "-" if why == "left" else "70.00"
                 self.assertEqual(self.judged(good, window(ms=9000, hp=hp, why=why, seen=False)).verdict, "pass")
+
+    def test_an_enslave_open_as_the_run_closed_is_listed_and_not_counted(self):
+        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave."""
+        engage = "tott_encounter boss=ghursha event=engage ms=0 alive=5 deaths=0"
+        for seen in (True, False):
+            with self.subTest(seen=seen):
+                closed = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3},
+                          "extra": [engage, *window(), *window(end=False, seen=seen)]}
+                g = gates(mixed(closed, 1))["G7"]
+                self.assertEqual(g.verdict, "pass", g.detail)
+                self.assertIn("not counted: run 1 run closed", g.detail)
+
+    def test_an_enslave_open_at_ghursha_s_end_lost_a_line_and_is_no_data(self):
+        """Review of #774, I2: the script lets go of a member before it writes Ghur'sha's wipe or done line, so an
+        Enslave still open there lost its end line, and nobody can say whether it was broken."""
+        for name, bad in {"done": {"enslaves": (window(), HELD[:-1])},
+                          "done, never seen": {"enslaves": (window(), HELD[:1])},
+                          "wipe": {"wipes": ("ghursha",), "enslaves_wiped": (HELD[:-1],)}}.items():
+            for count in (1, 10):
+                with self.subTest(name=name, count=count):
+                    g = gates(mixed(bad, count))["G7"]
+                    self.assertEqual(g.verdict, "no data", g.detail)
+                    self.assertIn("run 1: tott_enslave: no end before Ghur'sha's", g.detail)
+        self.assertEqual(verdict("G2", set_82=mixed({"enslaves": (window(), HELD[:-1])}, 1)), "pass")
+
+    def test_a_lost_line_never_hides_an_unbroken_enslave_of_the_same_run(self):
+        g = self.judged(HELD, HELD[:-1])
+        self.assertEqual(g.verdict, "fail", g.detail)
+        self.assertIn("run 1: timer at 96.30%", g.detail)
+        self.assertEqual(self.judged(HELD, [HELD[1]]).verdict, "fail")
 
     def test_a_member_taken_at_half_health_or_less_was_not_freed_by_the_party(self):
         """PM 2026-12-24: Ghur'sha lets go of a member at half health at once, so one taken there breaks by itself. It
@@ -790,7 +828,9 @@ class StimulusTest(unittest.TestCase):
         cases = (("G8", {"wipe": [stim("wipe gossip_back_ms=60001 phase2=1 left_over=?")]}, "fail"),
                  ("G8", {"wipe": [stim("wipe gossip_back_ms=1000 phase2=1 left_over=?")]}, "no data"),
                  ("G8", {"restart": [stim("restart ulthok_summoned=1 engaged=0 forced=?")]}, "fail"),
+                 ("G8", {"restart": [stim("restart ulthok_summoned=1 engaged=1 forced=?")]}, "no data"),
                  ("G10", {"xp": [stim("xp level=81 gained=299 needed=1000 missed=?")]}, "fail"),
+                 ("G10", {"xp": [stim("xp level=81 gained=330 needed=1000 missed=?")]}, "no data"),
                  ("C3", {"sentries": [stim("sentries door4_open=0 corruptions=0")],
                          "sentries-prep": [stim("sentries door4_open=0 corruptions=?")]}, "fail"),
                  ("C3", {"sentries-prep": [stim("sentries door4_open=0 corruptions=?")]}, "no data"))

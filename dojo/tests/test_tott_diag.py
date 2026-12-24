@@ -655,7 +655,8 @@ class RunTest(RunHarness):
     def test_a_capture_that_is_not_accepted_does_not_run_clean(self):
         """PM 2026-12-24: it comes back to the PM, so neither the exit code nor the saved report may say it passed."""
         dead = aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=9000)
-        for after, why in ((dead, "not accepted"), (False, "without its reading")):
+        short = aftermath(MAGE, ms=4000)  # Ghur'sha died, or took the same member again: nothing says it lived
+        for after, why in ((dead, "not accepted"), (False, "without its reading"), (short, "read for less than 15 s")):
             with self.subTest(why=why):
                 self.trace_lines = [CASE] + ROSTER + window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3),
                                                             after=after)
