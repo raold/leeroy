@@ -1,9 +1,11 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
-// The R8 capture's pure parts (DojoTottR8.h): its start command, its five lines (the shared fixture
-// tests/fixtures/tott_diag_lines.jsonl, which dojo/tests/test_tott_diag.py parses back), the hold's rule, the
-// Enslave windows, each hold's clock and damage tally, the damage hook's gate and the capture's end.
+// The R8 capture's pure parts (DojoTottR8.h): its start command, its lines (the shared fixture
+// tests/fixtures/tott_diag_lines.jsonl, which dojo/tests/test_tott_diag.py parses back, Naz'jar's case's lines from
+// DojoTottNazjar.h among them), the hold's rule, the Enslave windows, each hold's clock and damage tally, the damage
+// hook's gate and the capture's end. Naz'jar's own parts are TestTottNazjar.cpp's.
 
+#include "DojoTottNazjar.h"
 #include "DojoTottR8.h"
 #include "TestHarness.h"
 
@@ -35,10 +37,72 @@ char CharOf(nlohmann::json const& value)
     return text.empty() ? '?' : text.front();
 }
 
+Ending EndingFrom(std::string const& name)
+{
+    for (Ending e : { Ending::Killed, Ending::Reset, Ending::Windows, Ending::Deadline, Ending::Wipe })
+        if (name == EndingName(e))
+            return e;
+    return Ending::None;
+}
+
+// Naz'jar's case's lines: its opening line, the sampler's three and its events.
+std::string NazjarFormat(std::string const& kind, nlohmann::json const& f)
+{
+    if (kind == "case")
+        return CaseLine(f.at("case").get<std::string>() == "nazjar" ? Case::Nazjar : Case::Ghursha,
+            f.at("held").get<int>() != 0);
+    uint64_t const ms = f.at("ms").get<uint64_t>();
+    if (kind == "nz_boss")
+        return BossLine({ ms, f.at("hp").get<double>(), f.at("shield").get<int>() != 0,
+            f.at("casting").get<uint32_t>() });
+    if (kind == "nz_party")
+        return MemberLine({ ms, f.at("bot").get<uint64_t>(), CharOf(f.at("role")), f.at("hp").get<double>(),
+            f.at("power").get<double>(), f.at("alive").get<int>() != 0 });
+    if (kind == "nz_add")
+        return AddLine({ ms, f.at("add").get<uint64_t>(), f.at("entry").get<uint32_t>(), f.at("hp").get<double>(),
+            f.at("victim").get<uint64_t>(), f.at("on").get<uint32_t>() });
+    if (kind == "nz_pull")
+    {
+        nlohmann::json const& yd = f.at("yd");
+        return PullLine(ms, f.at("early").get<int>() != 0,
+            yd.is_null() ? std::optional<double>() : std::optional<double>(yd.get<double>()));
+    }
+    if (kind == "nz_shield_raise")
+        return ShieldRaiseLine(ms, f.at("wave").get<uint32_t>());
+    if (kind == "nz_shield_up")
+        return ShieldUpLine(ms, f.at("shield").get<uint32_t>());
+    if (kind == "nz_shield_down")
+        return ShieldDownLine(ms, f.at("shield").get<uint32_t>(), f.at("adds_alive").get<uint32_t>(),
+            f.at("wave_alive").get<uint32_t>(), f.at("held_ms").get<uint64_t>(), f.at("mode").get<std::string>());
+    if (kind == "nz_add_died")
+        return AddDiedLine(ms, f.at("add").get<uint64_t>(), f.at("entry").get<uint32_t>(),
+            f.at("wave").get<uint32_t>(), f.at("since_shield_ms").get<uint64_t>());
+    if (kind == "nz_add_despawned")
+        return AddDespawnedLine(ms, f.at("add").get<uint64_t>(), f.at("entry").get<uint32_t>(),
+            f.at("wave").get<uint32_t>());
+    if (kind == "nz_shock_cast")
+        return ShockLine(Shock::Cast, ms, f.at("victim").get<uint64_t>());
+    if (kind == "nz_shock_kicked")
+        return ShockLine(Shock::Kicked, ms, f.at("by").get<uint64_t>());
+    if (kind == "nz_shock_done")
+        return ShockLine(Shock::Done, ms, f.at("victim").get<uint64_t>());
+    if (kind == "nz_shock_cut")
+        return ShockCutLine(ms, f.at("kick").get<int>() != 0);
+    if (kind == "nz_shock_failed")
+        return ShockLine(Shock::Failed, ms, f.at("victim").get<uint64_t>());
+    if (kind == "nz_death")
+        return DeathLine(ms, f.at("bot").get<uint64_t>(), f.at("nazjar_hp").get<double>());
+    if (kind == "nz_end")
+        return EndLine(ms, EndingFrom(f.at("ending").get<std::string>()));
+    return {};
+}
+
 std::string DiagFormat(nlohmann::json const& c)
 {
     std::string const kind = c.at("kind").get<std::string>();
     nlohmann::json const& f = c.at("fields");
+    if (kind == "case" || kind.rfind("nz_", 0) == 0)
+        return NazjarFormat(kind, f);
     if (kind == "roster")
         return RosterLine({ f.at("bot").get<uint64_t>(), f.at("name").get<std::string>(), CharOf(f.at("role")) });
     if (kind == "party")
@@ -73,7 +137,7 @@ std::string DiagFormat(nlohmann::json const& c)
 DOJO_TEST(TottDiagLinesMatchTheGoldenFixture)
 {
     std::vector<nlohmann::json> const cases = LoadDiagCases();
-    CHECK(cases.size() >= 11u);
+    CHECK(cases.size() >= 31u);
     for (nlohmann::json const& c : cases)
         CHECK_EQ(DiagFormat(c), c.at("line").get<std::string>());
 }
@@ -91,6 +155,21 @@ DOJO_TEST(TottDiagStartTakesTheCaseAndAToken)
     CHECK_EQ(ParseStart("ghursha Bad_Token").refusal, std::string("invalid_token"));
     CHECK_EQ(ParseStart("ghursha tok 4").refusal, std::string("invalid_arguments"));
     CHECK(!ParseStart("ghursha tok 4").start.has_value());
+    CHECK(ok.start && !ok.start->held);
+}
+
+DOJO_TEST(TottDiagStartTakesNazjarAndOnlyItsRulingsHeldRerun)
+{
+    Parsed const plain = ParseStart("nazjar tottdiag-nazjar-0123abcd");
+    CHECK(plain.start && plain.start->kind == Case::Nazjar && !plain.start->held);
+    Parsed const held = ParseStart("nazjar tottdiag-nazjar-held-0123abcd held");
+    CHECK(held.start && held.start->kind == Case::Nazjar && held.start->held);
+    CHECK_EQ(held.start ? held.start->token : std::string(), std::string("tottdiag-nazjar-held-0123abcd"));
+    CHECK_EQ(std::string(CaseName(Case::Nazjar)), std::string("nazjar"));
+    CHECK_EQ(ParseStart("nazjar").refusal, std::string("invalid_token"));
+    CHECK_EQ(ParseStart("nazjar tok kept").refusal, std::string("invalid_arguments"));
+    CHECK_EQ(ParseStart("nazjar tok held 4").refusal, std::string("invalid_arguments"));
+    CHECK_EQ(ParseStart("ghursha tok held").refusal, std::string("invalid_arguments"));  // only Naz'jar's re-run holds
 }
 
 DOJO_TEST(TottDiagRolesAndEngineStates)

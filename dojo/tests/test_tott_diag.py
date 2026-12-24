@@ -52,6 +52,7 @@ ROSTER = [f"dojo_tott_r8_roster bot={TANK} name=Dojotank role=t",
 NAMES = {TANK: "Dojotank", HEALER: "Dojohealb", MAGE: "Dojodpsa", ROGUE: "Dojodpsd"}
 ROLES = {TANK: "t", HEALER: "h", MAGE: "d", ROGUE: "d"}
 MAX = 20000  # the held member's maximum health on the release line
+CASE = "dojo_tott_diag_case case=ghursha held=0"  # the native's first line for the case, before its roster
 
 
 def sample(ms, enslaved=0, hp=0.0, ctarget=0, victim=0, engaged=1, hostile=1, dead=(), forced=True, reasons=None,
@@ -155,6 +156,10 @@ class SpecTest(unittest.TestCase):
             stim.run(SimpleNamespace(), gated, log=lambda _: None)
         self.assertIn("gate", str(caught.exception))
         first.assert_not_called()
+
+    def test_a_run_of_ghursha_alone_is_the_capture_s_own_dungeon(self):
+        self.assertEqual(tott_diag.dungeon(("ghursha",)), tott_diag.DUNGEON)
+        self.assertEqual(tott_diag.dungeon(), tott_diag.DUNGEON)
 
     def test_the_capture_is_the_only_traced_dungeon(self):
         realm = importlib.import_module("leeroy_dojo.realm")
@@ -397,8 +402,12 @@ class LinesGoldenTest(unittest.TestCase):
 
     def test_every_line_reads_back_as_its_fields(self):
         cases = [json.loads(line) for line in FIXTURE.read_bytes().decode("utf-8").split("\n") if line.strip()]
-        self.assertGreaterEqual(len(cases), 11)
-        self.assertEqual({case["kind"] for case in cases}, {"roster", "party", "bot", "release", "damage"})
+        self.assertGreaterEqual(len(cases), 31)
+        self.assertEqual({case["kind"] for case in cases},
+                         {"roster", "party", "bot", "release", "damage", "case", "nz_boss", "nz_party", "nz_add",
+                          "nz_pull", "nz_shield_raise", "nz_shield_up", "nz_shield_down", "nz_add_died",
+                          "nz_add_despawned", "nz_shock_cast", "nz_shock_kicked", "nz_shock_done", "nz_shock_cut",
+                          "nz_shock_failed", "nz_death", "nz_end"})
         for case in cases:
             with self.subTest(line=case["line"]):
                 self.assertEqual(tott_diag.parse(case["kind"], case["line"]), case["fields"])
@@ -430,7 +439,9 @@ class FakeNative:
         return ""
 
 
-class RunTest(unittest.TestCase):
+class RunHarness(unittest.TestCase):
+    """stim.run's world, MySQL and RA faked; the native answered by FakeNative and its logs by `trace_lines`."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -443,7 +454,7 @@ class RunTest(unittest.TestCase):
         self.running = False
         self.native = FakeNative()
         self.calls = []
-        self.trace_lines = ROSTER + window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
+        self.trace_lines = [CASE] + ROSTER + window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3))
         patches = dict(
             running=patch.object(stim.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(stim.world, "preflight", return_value={"ok": True}),
@@ -500,6 +511,8 @@ class RunTest(unittest.TestCase):
                 return False
         return Ctx()
 
+
+class RunTest(RunHarness):
     def test_the_capture_runs_once_and_reads_its_trace(self):
         report = tott_diag.run(self.layout, log=lambda _: None)
         self.assertTrue(report["ok"], report.get("error"))
@@ -507,7 +520,8 @@ class RunTest(unittest.TestCase):
                          [["dojo", "tottdiag", "start", "ghursha"]])
         self.assertEqual(self.calls[0], ("checkpoint", True))  # its saved state first; a boot there may opt in too
         self.assertIn(("start", True), self.calls)  # the one runner that opts in to world.start's trace refusal
-        self.assertEqual(report["readings"]["reading"], "H1")
+        self.assertEqual(list(report["readings"]), ["ghursha"])  # one reading per case, keyed by its name
+        self.assertEqual(report["readings"]["ghursha"]["reading"], "H1")
         on_disk = json.loads((Path(report["out"]) / "readings.json").read_text(encoding="utf-8"))
         self.assertEqual(on_disk, report["readings"])
 
@@ -524,13 +538,15 @@ class RunTest(unittest.TestCase):
 
     def test_a_missing_trace_no_samples_or_a_bad_line_is_an_error_not_a_reading(self):
         """M2: the instrument failed; a re-run for "inconclusive" would hide it."""
-        for lines, why in ((None, "error: no log"), (ROSTER, "error: no samples"),
-                           (ROSTER + ["dojo_tott_r8_party ms=x"], "error: malformed")):
+        for lines, why in ((None, "error: no log"), ([CASE] + ROSTER, "error: no samples"),
+                           ([CASE] + ROSTER + ["dojo_tott_r8_party ms=x"], "error: malformed"),
+                           (ROSTER + window(MAGE, [96.0, 90.0], []), "error: no case line")):
             with self.subTest(why=why):
                 self.trace_lines = lines
                 report = tott_diag.run(self.layout, log=lambda _: None)
-                self.assertEqual(report["readings"]["reading"], why)
+                self.assertEqual(report["readings"]["ghursha"]["reading"], why)
                 self.assertFalse(report["ok"])
+                self.assertIn("ghursha", report["error"])
 
     def test_it_refuses_a_realm_without_its_overlay_or_its_keys(self):
         for overlay, traced in (("dungeon-gate", True), (trace.OVERLAY, False), (None, False)):
@@ -573,6 +589,12 @@ class NativeDiagTest(unittest.TestCase):
                      "EngageWithTarget", "SetInCombatWith", "AttackStart", "DealDamage", "SetFullHealth", "Energize"):
             self.assertNotIn(word, hold)
         self.assertIn("Hold(map);", self.method("Watch"))
+
+    def test_each_case_opens_with_its_line_before_its_roster(self):
+        """Both cases may share one boot and one Playerbots.log: the readings split it at each case's first line."""
+        party = self.method("Party")
+        self.assertIn('LOG_INFO("playerbots", "{}", S::CaseLine(start.kind, start.held));', party)
+        self.assertLess(party.index("S::CaseLine("), party.index("S::RosterLine("))
 
     def test_the_fixture_is_a_gm_only_for_the_fight(self):
         """M4: GM comes off on map 0, after the fight; Cleanup runs while Ghur'sha still fights."""
@@ -648,7 +670,7 @@ class CliTest(unittest.TestCase):
         self.addCleanup(synthetic.close)
         layout_path = synthetic.write()
         for ok, code in ((True, 0), (False, 1)):
-            report = {"ok": ok, "out": "x", "readings": {"reading": "H1", "windows": []}}
+            report = {"ok": ok, "out": "x", "readings": {"ghursha": {"reading": "H1", "windows": []}}}
             with self.subTest(ok=ok), patch.object(tott_diag, "run", return_value=report) as run:
                 self.assertEqual(entry.main(["realm", "--layout", str(layout_path), "tott-diag", "ghursha"]), code)
                 self.assertEqual(run.call_count, 1)
@@ -703,7 +725,7 @@ class CliTest(unittest.TestCase):
             with self.subTest(shape=name):
                 self.assertIn(name, [found["reading"]] + [w["reading"] for w in found["windows"]])
                 ok = not found["reading"].startswith("error")
-                report = {"ok": ok, "out": "x", "readings": found}
+                report = {"ok": ok, "out": "x", "readings": {"ghursha": found}}
                 printed = io.StringIO()
                 with patch.object(tott_diag, "run", return_value=report), contextlib.redirect_stdout(printed):
                     code = entry.main(["realm", "--layout", layout_path, "tott-diag", "ghursha"])
@@ -711,6 +733,7 @@ class CliTest(unittest.TestCase):
                 self.assertIn(f"reading: {found['reading']}", printed.getvalue())
                 for w in found["windows"]:
                     self.assertIn(f"enslaved {w['enslaved']}: {w['reading']}", printed.getvalue())
+
 
 
 if __name__ == "__main__":

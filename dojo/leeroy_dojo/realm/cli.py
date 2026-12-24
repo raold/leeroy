@@ -52,8 +52,9 @@ def add_parser(sub) -> None:
     cmds.add_parser("tott-stim",
                     help="the Throne of the Tides gate's stimuli (S1-S4, S6: G8, G9, G11, C3-S4), mod-leeroy off")
     tott_diag = cmds.add_parser("tott-diag", help="the R8 capture under the tott-r8-trace overlay: diagnostic only, "
-                                "no gate (each bot's targeting while Ghur'sha holds a member)")
-    tott_diag.add_argument("case", choices=("ghursha",))
+                                "no gate (each bot's targeting while Ghur'sha holds a member; Naz'jar's fight)")
+    tott_diag.add_argument("cases", nargs="+", choices=("ghursha", "nazjar", "nazjar-held"),
+                           help="run in one boot, in order; nazjar-held is the ruled re-run of nazjar")
     cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G8, G9, G11, "
                     "C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
     cmds.add_parser("sc-stim", help="the Stonecore gate's stimuli (S1-S4, S6-S8: G8, G9, G11, C2b, C5b, C7), "
@@ -292,14 +293,20 @@ def run(args: argparse.Namespace) -> int:
             return 0 if report["ok"] else 1
         elif command == "tott-diag":
             from . import tott_diag
-            report = tott_diag.run(layout)
-            found = report.get("readings") or {}
-            print(f"ToT R8 capture: {'ran clean' if report['ok'] else 'NOT clean'} ({report['out']}); "
-                  f"reading: {found.get('reading', 'none')}")
-            for w in found.get("windows", []):
-                # A hold too short to sample has no sampled span, only its own length (review r2's N2).
-                span = f"{w['from_ms']}-{w['to_ms']} ms" if "from_ms" in w else f"held {w['held_ms']} ms, unsampled"
-                print(f"     {span}, enslaved {w['enslaved']}: {w['reading']}")
+            report = tott_diag.run(layout, cases=tuple(args.cases))
+            print(f"ToT R8 capture: {'ran clean' if report['ok'] else 'NOT clean'} ({report['out']})")
+            for case, found in (report.get("readings") or {}).items():
+                print(f"  {case} reading: {found.get('reading', 'none')}")
+                for w in found.get("windows", []):
+                    # A hold too short to sample has no sampled span, only its own length (review r2's N2).
+                    span = f"{w['from_ms']}-{w['to_ms']} ms" if "from_ms" in w else f"held {w['held_ms']} ms, unsampled"
+                    print(f"     {span}, enslaved {w['enslaved']}: {w['reading']}")
+                for s in found.get("shields", []):
+                    print(f"     shield {s['shield']}: {s['reading']}")
+                for note in found.get("notes", []):
+                    print(f"     note: {note}")
+                if found.get("rerun_allowed"):
+                    print("     one re-run allowed (realm tott-diag nazjar-held)")
             return 0 if report["ok"] else 1
         elif command == "tjs-stim":
             from . import tjs_stim

@@ -1778,19 +1778,25 @@ limit.
 
 `realm --layout <layout> tott-diag ghursha` records why no bot attacked the member Ghur'sha holds under Enslave (R8,
 patch 0094) in the sets. It is diagnostic only: no gate and no verdict on the dungeon, and the registered stimuli
-and judge stay byte-identical (`test_tott_diag.py` pins their files). It runs through the stimuli's shared runner
-(`tott_diag.DUNGEON`: one boot, one case) with their refusals, under its own rules overlay `tott-r8-trace`:
+and judge stay byte-identical (`test_tott_diag.py` pins their files). `tott-diag ghursha nazjar` also records Lady
+Naz'jar's fight (below), both cases in one boot. It runs through the stimuli's shared runner (`tott_diag.dungeon`:
+one boot, one session per case; `tott_diag.DUNGEON` is Ghur'sha's alone) with their refusals, under its own rules
+overlay `tott-r8-trace`:
 dungeon-gate's keys plus the playerbots engine trace, `Logger.playerbots = "5,Playerbots"` (every action each bot
 tries each tick, at debug, to Playerbots.log only) and `Playerbots.LogInGroupOnly = 0`. `realm/trace.py` holds the
 one refusal, and `world.start` applies it after preflight for every runner that boots a world: none boots with that
 overlay named or either key set unless its caller opts in (`trace_ok`), and only the capture's runner does, for its
 own boots and for the fixture checkpoint's boot when none is saved yet (`offline.prepare_fixture`). It refuses a
-traced `Dungeon` that carries a gate, and `tott_diag.DUNGEON` is the only traced one. The stimuli's shared runner,
+traced `Dungeon` that carries a gate, and `tott_diag.dungeon` builds the only traced ones. The stimuli's shared runner,
 the sets (`tott.sh`, the BRC and TJS chains) and the foundation's stimuli also refuse it early, before they touch the
 world. The check fails closed: a missing `worldserver.conf` or `modules/playerbots.conf`,
 a logger level it cannot read, or a `LogInGroupOnly` that is not one of the core's true spellings (`1`, `y`, `on`,
 `yes`, `true`, any case) is refused. So a capture's configuration never reaches a gate's measurements. After a
 capture, name `dungeon-gate` again and `provision --configs-only` before the next gate run.
+The capture's runner also refuses, before the world, a realm where mod-leeroy may be on (`tott_diag.leeroy_refusal`):
+a missing `modules/mod_leeroy.conf`, or a `Leeroy.Enable` other than one of the core's false spellings (`0`, `n`, `off`,
+`no`, `false`, any case). It defaults to on, and its group rez (GroupRezJob) releases dead bots, which would end a case.
+A `Leeroy.Enable` set twice is refused too: the core keeps a key's first value in a file, the check's parser its last.
 
 The native `dojo tottdiag start ghursha <token>` puts four level-80 playerbots from RNDBOTDOJO (a prot paladin, a holy
 priest, a fire mage, a combat rogue) under the human fixture, S6's way, in a fresh normal instance. The fixture is a
@@ -1837,6 +1843,81 @@ useless, the healer's samples on the enslaved member and the damage by source. O
 reading every decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Playerbots.log, no samples
 or a malformed line is an error and fails the run, never a reading. Reports and `readings.json` go under
 `<data>/runs/*-tottdiag-stim-*/`.
+
+#### Lady Naz'jar's case
+
+`dojo tottdiag start nazjar <token>` (its readings registered before any run, corrected before any data) puts the
+same four, at level 80, 25 yd from her spawn along its facing, just outside her aggro of about 22 yd. If she has
+not engaged after 3 s and 5 world ticks the capture forces her onto the tank, and it gives up after 10 s and 10 ticks
+(after a long tick her dungeon's next full update can come on the 4th world tick: the 5th is one spare).
+When she is first seen engaged, every bot's health and power are set full once, directly. The `nz_pull` line records
+whether she engaged first (`early=1`, which the report names as "pulled early") and the nearest living bot's distance
+(`yd=na` with none alive). The capture holds no one: it records the fight as the bots play it, through two Waterspout
+shields (75683, at 60% and 30%), each with its three adds. Every tick, in order, it writes:
+
+- the spell hooks' lines, in their order: her raises (`shield_raise wave=`, her shield cast begun, where her script
+  restarts its add counter), and Shock Blast's (76008): cast, completed (each with its victim), every cancel
+  (`shock_cut kick=1` when the cast's own school is locked, a kick; else `kick=0`), and kicked, naming the party member
+  whose interrupt landed on her (`by=0` when nothing names one);
+- `shock_failed` for a cast whose bar emptied with neither its cast nor its cancel hook: its check failed at completion
+  (its victim dead or out of range), which fires no hook;
+- her adds, tracked by guid once seen: each death (`add_died`) or despawn (`add_despawned`, an add gone while alive, as
+  her evade leaves them), with its own wave;
+- each shield's `shield_up` and `shield_down`. The down line carries the core's removal mode (`expire`, `default`,
+  `cancel`, `death` and so on, from an aura-remove hook), the adds still alive after this tick's, and those of the
+  shield's own wave (`wave_alive`, report-only);
+- each party member's death, with her health as last seen.
+
+The aura and spell hooks are inert outside the capture's open Naz'jar watch in its own instance. Every 200 ms the
+sampler writes one `nz_boss` line (her cast bar: her generic slot, else her channel), one `nz_party` line per member
+(health, power, alive), one `nz_add` line per add of hers still alive (its health, its victim, how many living members
+have it as their victim) and #728's bot line per bot. It ends at the wipe, her kill (her boss state DONE), her reset or
+420 s after the pull (the whole trial is capped at 600 s; the runner allows 720 s). Her evade despawns her (dynamic
+respawn: her one spawn is in the default spawn group), so her absence after the pull is her reset, never a missing
+boss. A dead bot never releases mid-fight: its master, the fixture, is a real player in the same dungeon.
+
+`tott_diag.nazjar_readings` reads each shield from her raise to its down line, in log order, by its removal mode:
+
+- `timer`: removed by `expire` with adds alive. `expire` with no adds alive is still `timer`, marked `tie=1` (the last
+  add died on the tick the shield lapsed);
+- `inconclusive: superseded`: removed by `cancel` with her next wave's raise in the same update (its ms, before the down
+  line): her next shield's raise interrupting this one's channel (a health threshold crossed while it held). Counted
+  apart, never an error;
+- `inconclusive: moved`: removed by `cancel` with no such raise. The shield's channel breaks on any move of hers
+  (ChannelInterruptFlags 8: a knockback, a script's move). Counted apart (`moved`), never an error;
+- `inconclusive: cut`: still up at the end, or removed otherwise at the wipe or her reset, within 1 s of the end or
+  with no sample of hers after it (her evade's default removal, its adds despawned). A deadline is not the fight's end;
+- `handled`: removed by `default` after three add deaths since her raise, of any wave, as her script counts them; each
+  death's wave is reported. Deaths are counted by log position, so an old wave's add that died in the update that
+  raised her shield (logged after the raise line) counts toward the new shield. That only loosens the error guard:
+  `default` itself still needs her script's third death;
+- `error: shield`: any other removal. A held time of 59 s or more cross-checks the mode, and a disagreement is this
+  error, with its cause named.
+
+A timer shield is read further: `inconclusive: party` with no living non-healer in its samples, `inconclusive: no dps
+samples` with no damage dealer in them, `inconclusive: level` when the living non-healers had an add as their current
+target in at least half the samples, else a targeting reading, from the damage dealers:
+
+- `drop target` when one alternates three times or more;
+- `R8 named no add` when R8 named no add in at least half their samples;
+- else `R8 lost to another action`, with their competing actions counted.
+
+Then Shock Blast: casts, kicks by whom, completions, other cuts, failures, and `kicks` when at least two completed on
+the tank in a row before its death. Each cast is read by its state at the death: completed on the tank by then adds to
+the run; resolved by then any other way (a kick, a cut, a failure, a completion on another victim) resets it; still in
+flight then neither, and is reported as `open_at_death` with its cast ms; one begun after the death is not read. Then
+the healer's mana at each shield and at the first death (from the last sample strictly before it with the healer
+alive; `mana` at 10% or less), and the outcome.
+
+These are errors, in this order, before the shields' own: a missing pull or end line; a roster other than one tank, one
+healer and two damage dealers; a shield sample no shield line covers, or a raise, shield or add line out of order (a
+silent hook); cast lines that disagree (an outcome with no cast open, a cast before the last one's outcome, a kick's
+cut without its kicker or the reverse, or her cast bar showing Shock Blast outside a cast's span; a cast still open at
+the end is allowed); a kill before her second shield ended. A case that ends at a wipe or the deadline with no shield,
+or at the deadline before the second shield ends, allows one re-run: `tott-diag nazjar-held` (`start nazjar <token>
+held`). The re-run holds the party whole as Ghur'sha's case does, until her second shield ends, and is read for the
+shields alone. Each case writes its own `dojo_tott_diag_case` line before its roster, so the readings split one
+Playerbots.log by case. A case with no line reads `error: no case line`.
 
 ### Temple of the Jade Serpent gate: the judge
 

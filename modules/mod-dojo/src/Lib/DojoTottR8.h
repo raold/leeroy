@@ -2,8 +2,9 @@
 
 // The R8 capture's pure parts (`dojo tottdiag`, diagnostic only, no gate): what its start accepts, the five lines it
 // writes beside the playerbots engine trace, which members the hold keeps whole, the Enslave windows, each hold's
-// clock and damage tally, the damage hook's gate and the capture's end. Training builds drive them from the world
-// (src/Runtime/DojoTottDiag.cpp); the readings registered for them are dojo/leeroy_dojo/realm/tott_diag.py's.
+// clock and damage tally, the damage hook's gate and the capture's end. Naz'jar's case adds its own (DojoTottNazjar.h).
+// Training builds drive them from the world (src/Runtime/DojoTottDiag.cpp); the readings registered for them are
+// dojo/leeroy_dojo/realm/tott_diag.py's.
 
 #ifndef MOD_DOJO_TOTT_R8_H
 #define MOD_DOJO_TOTT_R8_H
@@ -18,17 +19,20 @@ namespace Dojo::TottR8
 {
 enum class Case : uint8_t
 {
-    Ghursha
+    Ghursha,
+    Nazjar
 };
-char const* CaseName(Case kind);  // ghursha
+char const* CaseName(Case kind);  // ghursha, nazjar
 
 struct Start
 {
     Case kind = Case::Ghursha;
     std::string token;
+    bool held = false;  // Naz'jar's ruled re-run: the party kept whole until her second shield ends
 };
 
-// `dojo tottdiag start <case> <token>`; the refusals unknown_case, invalid_token, invalid_arguments.
+// `dojo tottdiag start <case> <token>`, or `nazjar <token> held` for the re-run; the refusals unknown_case,
+// invalid_token, invalid_arguments.
 struct Parsed
 {
     std::optional<Start> start;
@@ -171,9 +175,10 @@ enum class Ending : uint8_t
     Killed,
     Reset,
     Windows,
-    Deadline
+    Deadline,
+    Wipe  // Naz'jar's case: the party dead
 };
-char const* EndingName(Ending ending);  // none, killed, reset, windows, deadline
+char const* EndingName(Ending ending);  // none, killed, reset, windows, deadline, wipe
 Ending EndOf(bool ghurshaDead, bool ghurshaInFight, uint32_t closedWindows, uint64_t sinceReleaseMs);
 }  // namespace Dojo::TottR8
 
