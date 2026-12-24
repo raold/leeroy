@@ -293,6 +293,7 @@ def test_the_picker_takes_the_commands_of_its_phases(ready):
         str(data / "bench_prompts.jsonl"), str(run / "bench.json"), str(data / "preset.json"))
     assert (replies["contexts"], replies["preset"], replies["out"]) == (
         str(run / "contexts.jsonl"), str(data / "preset.json"), str(ready.train / "picker" / "replies"))
+    assert replies["digest"] == ready.replies.parent.name       # `train` reads those of these weights
     assert (train["local"], train["contexts"], train["public_replies"], train["out"], train["models"]) == (
         str(data / "pairs_local.jsonl"), str(run / "contexts.jsonl"), str(ready.replies), str(run),
         str(ready.train / "models"))

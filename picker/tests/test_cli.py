@@ -67,6 +67,9 @@ def test_generate_and_bench_take_model_think_and_options_from_the_preset(tmp_pat
                                     "left_out_model_empty": 0},
         "outputs": {"model": DIGEST, "replies.jsonl": sha256(tmp_path / "replies" / DIGEST / "replies.jsonl")}}
     assert fake_ollama.requests[0]["options"] == PRESET["options"] and fake_ollama.requests[0]["think"] is False
+    assert run(capfd, "public", "generate", "--contexts", tmp_path / "contexts.jsonl", "--preset",
+               tmp_path / "preset.json", "--out", tmp_path / "replies", "--ollama", fake_ollama.url, "--digest",
+               "cd" * 32) == (2, [{"type": "error", "code": "live_model_changed"}])
     code, events = run(capfd, "bench", "--prompts", tmp_path / "bench_prompts.jsonl", "--preset",
                        tmp_path / "preset.json", "--out", tmp_path / "bench.json", "--ollama", fake_ollama.url)
     assert code == 0 and events[-1]["outputs"] == {"bench.json": sha256(tmp_path / "bench.json")}

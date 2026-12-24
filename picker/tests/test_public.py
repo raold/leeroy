@@ -211,7 +211,7 @@ class Stopped(Exception):
     pass
 
 
-def run_generate(server, tmp_path, *, stop_after=None, preset=PRESET, ctx=None, slots=1, emit=print):
+def run_generate(server, tmp_path, *, stop_after=None, preset=PRESET, ctx=None, slots=1, emit=print, **more):
     """`stop_after`: the run ends as if its process was killed, that many replies in."""
     seen = []
 
@@ -222,7 +222,7 @@ def run_generate(server, tmp_path, *, stop_after=None, preset=PRESET, ctx=None, 
             raise Stopped
     try:
         public.generate(ctx or contexts(), ollama=server.url, model="live", preset=preset, out=tmp_path / "replies",
-                        slots=slots, emit=watch)
+                        slots=slots, emit=watch, **more)
     except Stopped:
         pass
     return seen
@@ -275,6 +275,15 @@ def test_replies_belong_to_the_live_models_digest(fake_ollama, tmp_path):
     run_generate(fake_ollama, tmp_path)
     assert len(fake_ollama.requests) == 12
     assert {p.name for p in (tmp_path / "replies").iterdir()} == {"ab" * 32, "cd" * 32}
+
+
+def test_generate_asks_only_the_weights_it_was_told(fake_ollama, tmp_path):
+    """`train` reads the folder of the ones its plan was made with, where older replies may be."""
+    run_generate(fake_ollama, tmp_path, stop_after=3, digest=DIGEST)
+    fake_ollama.digest = "cd" * 32
+    with pytest.raises(Refused, match="live_model_changed"):
+        run_generate(fake_ollama, tmp_path, digest=DIGEST)
+    assert len(fake_ollama.requests) == 3 and [p.name for p in (tmp_path / "replies").iterdir()] == [DIGEST]
 
 
 def test_a_digest_that_is_none_names_no_folder(fake_ollama, tmp_path):
