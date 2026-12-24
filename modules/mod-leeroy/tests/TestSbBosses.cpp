@@ -310,6 +310,22 @@ LEEROY_TEST(SbBosses_ALateBarrelNeverBursts)
     CHECK(Before(update, over, "Burst();"));
 }
 
+// r2: N3: faction_of makes the barrel and the stalker hostile, so their blasts and sprays reach players. A bot may then
+// attack them too, and a barrel has 1% health: both can't be fought, from before their summoner hears of them. Immune to
+// players would be wrong, since a caster with it can't hit one.
+LEEROY_TEST(SbBosses_HostileHazardsCantBeFought)
+{
+    for (auto const& [file, head] : { std::pair{ "OokOok.cpp", "struct npc_barrel " },
+        std::pair{ "YanZhu.cpp", "struct npc_bloated_stalker " } })
+    {
+        std::string const hazard = Block(ReadSb(file), head);
+        std::string const begin = Code(Block(hazard, "void InitializeAI("));
+        CHECK(Has(begin, "me->SetReactState(REACT_PASSIVE);"));
+        CHECK(Has(begin, "me->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE|UNIT_FLAG_NOT_SELECTABLE);"));
+        CHECK(!hazard.empty() && !Has(hazard, "SetImmuneToPC(") && !Has(hazard, "SetImmuneToAll("));
+    }
+}
+
 // Decision 4: his home is his DB spawn, the floor below the balcony, so the jump lands there and an evade stands him
 // there. Hoptallus's is his landing. No script moves a home.
 LEEROY_TEST(SbBosses_OokHomeIsHisSpawn)
