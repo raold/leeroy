@@ -350,7 +350,8 @@ class spell_altairus_safe_area : public AuraScript
         Unit* stalker = GetCaster();
         float const radius = GetSpellInfo()->Effects[aurEff->GetEffIndex()].CalcRadius(stalker);
         BlastRead read;
-        read.targetWithinSafeArea = stalker && target->IsWithinDistInMap(stalker, radius);
+        // The enemy aura's own measure (GridNotifiers.h:1132): from the stalker, its size out, the member's counted.
+        read.targetWithinSafeArea = stalker && stalker->IsWithinDistInMap(target, radius, true, false, true);
         read.removeModeDefault = GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_DEFAULT;
         read.altairusInCombat = altairus->IsAlive() && altairus->IsInCombat();
         read.altairusEvading = altairus->IsInEvadeMode();

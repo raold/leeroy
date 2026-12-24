@@ -263,7 +263,8 @@ LEEROY_TEST(VortexPinnacleBosses_ResetRunsBossAIs)
     CHECK(!Has(ReadVortexPinnacle("Boss.h"), "void Reset("));
 }
 
-// Asaad falls when he dies in the air: gravity back and no hover before BossAI's death runs.
+// Asaad falls when he dies in the air: gravity back and no hover before BossAI's death runs. AC's core already does
+// the death fall (Creature::setDeathState, before JustDied); the FallDown that matters is the mid-fight one.
 LEEROY_TEST(VortexPinnacleBosses_AsaadFallsAtDeath)
 {
     std::string const asaad = ReadVortexPinnacle("Asaad.cpp");
@@ -299,8 +300,18 @@ std::string UnfoughtSummons(std::string const& file, std::string text)
 {
     char const* const summons[] = { "SummonCreature(", "DoSummon(", "SummonGameObject(", "DoSpawnCreature(",
         "SummonCreatureGroup(" };
-    for (char const* head : { "void JustEngagedWith(", "void UpdateAI(", "class spell_" })
-        text = Without(text, head);
+    for (std::size_t at = text.find("struct boss_"); at != std::string::npos; at = text.find("struct boss_", at + 1))
+    {
+        std::string const boss = Block(text, "struct boss_", at);
+        std::size_t const from = boss.empty() ? std::string::npos : text.find(boss, at);
+        if (from == std::string::npos)
+            break;
+        std::string fought = boss;
+        for (char const* head : { "void JustEngagedWith(", "void UpdateAI(" })
+            fought = Without(fought, head);
+        text.replace(from, boss.size(), fought);
+    }
+    text = Without(text, "class spell_");
     std::string found;
     for (char const* call : summons)
         for (std::size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1))

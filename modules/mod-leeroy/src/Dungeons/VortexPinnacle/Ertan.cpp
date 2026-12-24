@@ -248,7 +248,7 @@ class spell_ertan_storms_edge : public SpellScript
     }
 };
 
-// 86299 - Storm's Edge: the member hit casts the damage at Ertan.
+// 86299 - Storm's Edge: the member hit casts this at its nearest vortex, which casts the damage back at the member.
 class spell_ertan_storms_edge_script : public SpellScript
 {
     PrepareSpellScript(spell_ertan_storms_edge_script);

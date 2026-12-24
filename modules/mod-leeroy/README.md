@@ -2326,8 +2326,8 @@ event=engage|wipe|done ms= alive= deaths=`, with ids and counts only.
   leave every player then too (`Leeroy::VortexPinnacle::PlayerAuras`).
 - Altairus: a member facing within a quarter turn of the wind is downwind, the facings compared on the circle (CPP's
   raw difference reads 0.1 and 6.2 as opposite). Lightning Blast hits only a living member who walks out of Safe Area
-  while he fights: not one the instance caught in the last 2 seconds or is teleporting, and not when the fight's end
-  takes the aura.
+  (by the aura's own measure: the member's size counted, the stalker's not) while he fights: not one the instance
+  caught in the last 2 seconds or is teleporting, and not when the fight's end takes the aura.
 - Asaad's Unstable Grounding Field names no previous Storm Target before its first corner (CPP reads before its list).
 - The prisms are scenery, summoned once in each instance's life with no script: CPP's prism script never loads. The
   Howling Gales publish their phases as the instance's data under their spawn ids.
