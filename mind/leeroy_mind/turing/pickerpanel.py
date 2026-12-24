@@ -38,7 +38,7 @@ from .panel import Metric
 from .pickertext import CONTEXT_LINES, Masker, channel_tag, prepared
 
 EVER = float("inf")
-SCORE_S = 5.0       # for one line: nobody waits for an answer at night
+SCORE_S = 5.0       # for one request: nobody waits for an answer at night
 UNIT_S = 180.0      # for the whole unit, the picker's loading included
 TICK_S = 0.1        # how often it looks whether it must end
 SENT_MAX = 400      # members' lines scored a night; the judge's pairs and the blind set are small
@@ -158,19 +158,27 @@ class Reader:
         return [said for ref in refs if (said := self.said(ref))]
 
 
-def scores(scorer: pickclient.PickClient | pickclient.BaselineScorer, lines: Iterable[Said],
-           ended: Callable[[], str | None]) -> dict[Said, float] | None:
-    """Each line's score, higher for more human. None when the picker process is missing or goes: a
-    metric is of all its lines or none. Stopped, its process gone, soon after `ended` gives a reason."""
+def compared(his: Said, other: Said) -> list[tuple[Said, ...]]:
+    """What to ask for a pair: both in one request when they answer the same lines, so that they are read
+    with as many of them, else each alone. The gate's scores are made so too (score.compared in picker/)."""
+    if (his.context, his.channel) == (other.context, other.channel):
+        return [(his, other)]
+    return [(his,), (other,)]
+
+
+def scores(scorer: pickclient.PickClient | pickclient.BaselineScorer, asked: Iterable[tuple[Said, ...]],
+           ended: Callable[[], str | None]) -> dict[tuple[Said, ...], list[float]] | None:
+    """The scores of each request's lines, which have one context and channel; higher for more human. None
+    when the picker process is missing or goes: a metric is of all its lines or none. Stopped, its process
+    gone, soon after `ended` gives a reason."""
     async def each():
         if not await scorer.ready():
             return None
         out = {}
-        for s in dict.fromkeys(lines):
-            got = await scorer.score(s.context, s.channel, [s.text])
-            if got is None:
+        for some in dict.fromkeys(asked):
+            out[some] = await scorer.score(some[0].context, some[0].channel, [s.text for s in some])
+            if out[some] is None:
                 return None
-            out[s], = got
             await asyncio.sleep(0)  # the baseline waits for nothing, and the loop below must run
         return out
 
@@ -214,15 +222,18 @@ def _metrics(conn, current: dict, scorer, ended, *, human: int, start: float, en
     marked, skipped = reader.blind_set()
     if skipped:
         log("turing_picker_blind_skipped", n=skipped)
-    of = scores(scorer, [s for c in controls for s in (c.his, c.other)] + [s for *_, s in marked or ()] + sent, ended)
+    judged = [compared(c.his, c.other) for c in controls]
+    of = scores(scorer, [some for pair in judged for some in pair] + [(s,) for *_, s in marked or ()]
+                + [(s,) for s in sent], ended)
     if of is None:
         log("turing_picker_no_client", kind=scorer.kind)
         return {}
-    j1 = pickergate.j1_reading((c.kind, (of[c.his], of[c.other])) for c in controls)
+    j1 = pickergate.j1_reading((c.kind, tuple(x for some in pair for x in of[some]))
+                               for c, pair in zip(controls, judged))
     out = {f"picker.{k}": Metric(j1[k], j1[n]) for k, n in (
         ("pair_auc", "pair_n"), ("neg_caught", "neg_n"), ("pos_rate", "pos_n"))}
     if marked:
-        his, hers = ([of[s] for _, human_line, s in marked if human_line is side] for side in (True, False))
+        his, hers = ([of[s,][0] for _, human_line, s in marked if human_line is side] for side in (True, False))
         out["picker.blind_auc"] = Metric(pickergate.auc(his, hers) if his and hers else None, len(marked))
-    out["picker.sent_score_median"] = Metric(statistics.median(of[s] for s in sent) if sent else None, len(sent))
+    out["picker.sent_score_median"] = Metric(statistics.median(of[s,][0] for s in sent) if sent else None, len(sent))
     return out
