@@ -160,6 +160,18 @@ class ForcedPullTest(unittest.TestCase):
         self.assertIn("azil-wipe step azil-wipe: timeout", got["C5b"].detail)
         self.assertIn("azil-wipe step azil-wipe: forced pull", got["C5b"].detail)
 
+    def test_a_boss_that_never_came_back_from_a_forced_wipe_fails_and_the_pull_is_named(self):
+        """The review's M1 (#777): the wipe's line and its step given up. The missing return fails; the step moves
+        nothing."""
+        got = self.gates(clean() | {
+            "wipe": [step("wipe", "wipe-corborus", "timeout", forced=1), wipe("corborus", back_ms=60000, killed=0),
+                     wipe("slabhide")],
+            "azil-wipe": [step("azil-wipe", "azil-wipe", "timeout", forced=1), azil_wipe(back_ms=60000, killed=0)]})
+        for name, pull in (("G8", "wipe step wipe-corborus"), ("C5b", "azil-wipe step azil-wipe")):
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "fail")
+                self.assertIn(f"{pull}: forced pull", got[name].detail)
+
     def test_a_step_line_without_its_flag_is_malformed(self):
         line = step("wipe", "wipe-corborus")
         for bad in (line.replace(" forced=0", ""), line.replace("forced=0", "forced=2")):

@@ -596,7 +596,8 @@ class NativeStimulusTest(unittest.TestCase):
                      "UNIT_STATE_CASTING", 'facts["start_undone_phase"] = state;',
                      'facts["start_undone_ms"] = elapsed - engagedMs;'):
             self.assertIn(word, held)
-        self.assertLess(held.index('facts["start_undone_phase"] = state;'), held.index("Fail(why);"))
+        self.assertIn("Lost(why);", held)
+        self.assertLess(held.index('facts["start_undone_phase"] = state;'), held.index("Lost(why);"))
         for name, act in (("Kill", "Unit::Kill(player, boss);"), ("Blow", "Unit::Kill(player, boss);"),
                           ("Phase2", "furyMs = elapsed;"), ("IntoPhase2", "Unit::Kill(azil, player);")):
             with self.subTest(name=name):
@@ -852,6 +853,34 @@ class NativeStimulusTest(unittest.TestCase):
         phase = re.search(r"void Phase\(std::string const& next\) \{[^\n]*\}", text).group(0)
         self.assertIn("forced = false;", phase)
         self.assertNotIn("stepForced", phase)
+
+    def test_a_boss_that_never_came_back_from_its_wipe_gives_its_step_up_before_its_line(self):
+        """The review's M1 (#777): without its step's line, a pull that was forced is named nowhere."""
+        for name, note in (("WipeBack", "boss_never_back"), ("AzilBack", "azil_never_back")):
+            with self.subTest(name=name):
+                self.assertRegex(self.method(name), rf'Note\("{note}"\);\n\s+Step\(false\);\n\s+WipeLine\(false\);\n'
+                                                    r'\s+Phase\("cleanup"\);')
+
+    def test_a_wipe_lost_after_its_reading_gives_its_step_up_once(self):
+        """The review's M1 (#777): Lost writes the step's line with the wipe's, unless its caller already gave it up
+        (a boss not attackable or never engaged). One line a step: written marks it, the next step clears it."""
+        self.assertRegex(self.method("Lost"), r"if \(!stepWritten\)\n\s+Step\(false\);\n\s+WipeLine\(false\);")
+        step = self.method("Step")
+        self.assertIn("stepWritten = true;", step)
+        self.assertIn("C::FormatStep(", step)
+        begin = self.method("Begin")
+        self.assertIn("stepWritten = false;", begin)
+        self.assertLess(begin.index("stepWritten = false;"), begin.index("switch (Current().step)"))
+
+    def test_azil_s_start_undone_after_s8_s_wipe_keeps_its_reading(self):
+        """The review's M2 (#777): what goes wrong once the wipe's watch was read is its own result, so AzilHeld leaves
+        by Lost: S8's line with no kill. Before the wipe Lost is the named failure it was."""
+        held = self.method("AzilHeld")
+        self.assertNotIn("Fail(", held)
+        self.assertIn("Lost(why);", held)
+        lost = self.method("Lost")
+        self.assertIn("wiped && (Current().step == S::Step::Wipe || Current().step == S::Step::AzilWipe)", lost)
+        self.assertLess(lost.index("Fail(why);"), lost.index("WipeLine(false);"))
 
     def test_cleanup_resurrects_and_heals_every_member_and_restores_the_level(self):
         cleanup = self.method("Cleanup")
