@@ -455,9 +455,9 @@ def _save(out: Path, state: dict) -> None:
     os.replace(temp, out / "state.json")
 
 
-def stim_report(layout, table: Sets, source) -> tuple[dict, str, bool]:
-    """The stimuli of the newest stim report of the table's kind and this build that did not abort, with its name; none,
-    with the reason, otherwise."""
+def stim_report(layout, table: Sets, source) -> tuple[dict, str]:
+    """The stimuli of the newest stim report of the table's kind and this build that did not abort; none, with the
+    reason, otherwise."""
     found = sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*/report.json"),
                    key=lambda p: p.parent.name, reverse=True)
     for path in found:
@@ -467,8 +467,8 @@ def stim_report(layout, table: Sets, source) -> tuple[dict, str, bool]:
             continue
         if (isinstance(report, dict) and report.get("kind") == table.stim_kind and report.get("source") == source
                 and not any(k in report for k in STIM_ABORTS)):
-            return stimuli_of(report.get("stimuli") or []), path.parent.name, True
-    return {}, f"no {table.stim_kind} report of this build that did not abort", False
+            return stimuli_of(report.get("stimuli") or []), path.parent.name
+    return {}, f"no {table.stim_kind} report of this build that did not abort"
 
 
 def assemble(out: Path, state: dict, table: Sets) -> tuple[dict, tuple]:
@@ -496,13 +496,11 @@ def assemble(out: Path, state: dict, table: Sets) -> tuple[dict, tuple]:
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
-    if "judged_with" in state:  # the first stimuli a judgment finds are the run's; judging again reuses them
-        stimuli, chosen = dict(state["judged_with"]["stimuli"]), state["judged_with"]["stimuli_report"]
-    else:
-        stimuli, chosen, found = stim_report(layout, table, state["source"])
-        if found:
-            state["judged_with"] = dict(stimuli_report=chosen, stimuli=dict(stimuli))
-    report["stimuli_report"] = chosen
+    if "judged_with" not in state:  # the first judgment's stimuli are the run's; judging again reuses them
+        stimuli, chosen = stim_report(layout, table, state["source"])
+        state["judged_with"] = dict(stimuli_report=chosen, stimuli=stimuli)
+    stimuli = dict(state["judged_with"]["stimuli"])
+    report["stimuli_report"] = state["judged_with"]["stimuli_report"]
     if table.xp_lines is not None:
         s5 = sets_runs[table.specs[2].name]
         clears = [r for r in s5 if table.cleared(r) is True]

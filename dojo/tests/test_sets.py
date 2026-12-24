@@ -1060,20 +1060,6 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-first")
         self.assertEqual(again["gates"], report["gates"])
 
-    def test_a_run_judged_before_its_stimuli_takes_the_first_it_finds(self):
-        """No stim report yet is no reading to keep: the first one of this build is the run's, and stays it."""
-        report = self.run_sets()
-        self.assertTrue(report["stimuli_report"].startswith("no "), report["stimuli_report"])
-        self.assertNotIn("judged_with", json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8")))
-        self.assertNotIn("wipe", self.judged[0]["stimuli"])
-        self.stim("20261222_100000", "first")
-        self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["stimuli_report"],
-                         "20261222_100000-brc-stim-first")
-        self.stim("20261222_130000", "later")
-        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
-        self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-first")
-        self.assertEqual(self.judged[2]["stimuli"]["wipe"], ["wipe from first"])
-
     def test_a_resume_under_another_cap_is_refused(self):
         self.live = [None, None, "owner online"]
         report = self.run_sets()
