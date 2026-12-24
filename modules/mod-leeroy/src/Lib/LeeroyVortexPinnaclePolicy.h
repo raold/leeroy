@@ -45,20 +45,6 @@ struct IslandHull
     float y = 0.0f;
 };
 
-// A fall catch's box as AreaTrigger.dbc gives it, and the island it lies under.
-struct CatchBox
-{
-    std::uint32_t trigger = 0;
-    Island island = Island::Entrance;
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float length = 0.0f;
-    float width = 0.0f;
-    float height = 0.0f;
-    float orientation = 0.0f;
-};
-
 // The core's EncounterState, value for value (the instance asserts it).
 enum class Encounter : std::uint8_t
 {

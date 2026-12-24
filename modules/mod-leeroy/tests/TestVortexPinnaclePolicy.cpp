@@ -373,7 +373,7 @@ LEEROY_TEST(VortexPinnaclePolicy_GaleCycle)
     GaleHit(gale, 11000);  // 10 s after the last hit taken
     for (int i = 0; i < 20; ++i)
         CHECK(GaleTick(gale) == GalePhase::Quiet);
-    GaleHit(gale, 30000);  // mid-weak: starts over
+    GaleHit(gale, 30000);  // as the weak ticks begin: starts over
     for (int i = 0; i < 20; ++i)
         CHECK(GaleTick(gale) == GalePhase::Quiet);
     for (int i = 0; i < 10; ++i)
@@ -408,8 +408,9 @@ LEEROY_TEST(VortexPinnaclePolicy_SaveDataRoundTrips)
     CHECK(midFight && *midFight == Encounters({ Encounter::Done, Encounter::NotStarted, Encounter::NotStarted }));
     std::optional<Encounters> const special = LoadString("V P 4 3 9 ");
     CHECK(special && *special == Encounters({ Encounter::NotStarted, Encounter::Done, Encounter::ToBeDecided }));
-    std::optional<Encounters> const shortSave = LoadString("V P 3 ");
-    CHECK(shortSave && *shortSave == Encounters({ Encounter::Done, Encounter::NotStarted, Encounter::NotStarted }));
+    // A save we never write: the core would read an uninitialised number past its end.
+    CHECK(!LoadString("V P 3 "));
+    CHECK(LoadString("VP 3 0 0") == ertanDead);  // the core skips spaces before each header character
     CHECK(!LoadString("S C 3 3 3 "));
     CHECK(!LoadString(""));
 }
