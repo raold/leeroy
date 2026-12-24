@@ -210,6 +210,7 @@ receipt_only; STATE=completed STATE_FINDINGS=true FINDING=$new RECEIPT=$new; run
 receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$old; run "a finding posted on an older commit does not block" 0 "codex: finished clean on bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=false ISSUE_BODY='"<!-- codex-code-review-finding:v1 --> no link"'; run "a posted finding without its commit blocks" 1 "Codex posted a finding on an unnamed commit"
 receipt_only; STATE=completed RECEIPT=$new; run "a clean receipt stands in for unstated findings" 0 "codex: finished on bbbbbbb with a clean receipt"
+receipt_only; STATE=completed ISSUE_BODY='"<!-- codex-review-receipt:v1 --> Codex Review: 2 issues. **Reviewed commit:** `bbbbbbbbbb`"'; run "a receipt that is not clean does not" 1 "without saying whether it has findings"
 receipt_only; STATE=completed RECEIPT=$old; run "a receipt for an older commit does not" 1 "without saying whether it has findings"
 
 # The head the checks belong to is the head the reviews are held against.
