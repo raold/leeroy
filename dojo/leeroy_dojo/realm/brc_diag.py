@@ -557,33 +557,31 @@ def missing_mechanics(lines, boss: str, end: dict) -> list[str]:
 
 
 def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine: list[str]) -> tuple[list[str], bool]:
-    """The harness faults that need no pull to be seen, and whether the record or a line shows them. One that is only a
-    missing or a doubtful line may hide a pull, so it is not known what the run was. A server that went down explains a
-    missing line or record, and is the finding; a pull whose end line is there stands without a record."""
+    """The harness faults that need no pull to be seen, and whether the run's own record or a line shows what it was.
+    Where that is missing or in doubt, the run may hide a pull or a fault 1. A server that went down explains a missing
+    line or record, and is the finding; a pull whose end line is there stands without a record."""
     record = entry["record"] or {}
     if entry.get("mismatch"):
-        return [f"its record is not the seed's run: {entry['mismatch']}"], True
+        return [f"its record is not the seed's run: {entry['mismatch']}"], False
     if entry.get("gone"):
         return [], True
     if record.get("result") == sets.SETUP_FAILED:  # at any stage: nobody pulled, whoever died there
         stage, reason = _say(record.get("setupStage")), _say(record.get("failReason"))
         return [f"the run's setup failed (stage {stage}: {reason})"], True
-    stages = [f.get("from") for f in gates.raw(mine, "dojo_brc_stage")]
     if not record and not any(f.get("boss") == part.boss for f in gates.raw(mine, "dojo_brc_end")):
-        began = bool(_of_his_pulls(mine, part.boss))
-        # its log is whole up to the world's end, so a run that was cut off before his pull is known
         return [("cut off before its result" if entry.get("cut") else "its plan ended without a record")
-                + (", and his pull has no end line" if began else "")], (
-            bool(entry.get("cut")) and not began and instance is not None and (stages == [part.key] or not part.later))
+                + (", and his pull has no end line" if _of_his_pulls(mine, part.boss) else "")], False
     if len(named) > 1:
         return ["its record and dungeon-clear's log name two instances"], False
     if instance is None:
         return ["no instance id"], False
     if not mine:
         return ["none of its lines is in the log"], False
+    stages = [f.get("from") for f in gates.raw(mine, "dojo_brc_stage")]
     if part.later and stages != [part.key]:
+        others = {other.key for other in PARTS if other.later} - {part.key}
         return (["no stage line" if not stages else f"its stage lines name {', '.join(map(str, stages))}"],
-                bool(set(stages) - {part.key}))
+                bool(stages) and set(stages) <= others)
     if stages and not part.later:
         return ["a stage line in a run from the entrance"], True
     return [], True
@@ -669,8 +667,9 @@ def _fought(part: Part, entry: dict, found: Try, mine: list[str], ends: list[dic
         found.look.append(f"the party left the fight with {_say(end['alive'])} alive")
     elif end["result"] == "unknown":
         found.look.append("nobody read who was alive as the pull ended")
-    if end["result"] == "kill" and end["alive"] == 0:
-        found.look.append("he died with nobody left alive, so a full run would be lost here")
+    if end["result"] == "kill" and not end["alive"]:
+        found.look.append("he died, and nobody read who was alive" if end["alive"] is None
+                          else "he died with nobody left alive, so a full run would be lost here")
     # Rom'ogg's run is stopped at his end line, before dungeon-clear need have counted him
     if end["result"] == "kill" and part.later and record.get("bossesKilled") == 0:
         found.look.append("he died, and dungeon-clear's record counts no boss killed")
@@ -940,7 +939,8 @@ def _cells(row: dict, boss: str) -> list[str]:
     cells = [str(row["seed"]), row["result"] or ("no data" if row["began"] else "no pull"),
              _say(row["ms"] / 1000, "{:.1f} s") if fought else blank,
              _say(row["boss_pct"], "{:.1f}%") if fought else blank, _say(row["alive"]) if fought else blank, died,
-             ", ".join(f"{k} {_say(v)}" for k, v in {**row["avoidable"], **row["counted"]}.items()) or blank]
+             ", ".join(f"{k} {_say(v)}" for k, v in {**row["avoidable"], **row["counted"]}.items())
+             or (blank if boss in COUNTERS else "-")]
     if boss == "karsh":
         cells.append(_yes(row.get("near_30s")) if fought else blank)
     return cells + [row["verdict"]]

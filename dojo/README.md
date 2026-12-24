@@ -2288,14 +2288,15 @@ parties in a row die on their way by the same cause: then the start point may be
 
 The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server
 went down, or a script logged an error). What only a person can judge it marks "to look at", with the evidence: a boss
-who left the fight with members alive, a kill with nobody left alive or one dungeon-clear did not count, a mechanic
-that never came, more than 15 s without a state line. A lost fight alone is never a fault. A harness fault says
-nothing about the dungeon: no stage line at a later start, a pull at Obsidius without Raz, a run that was cut off or
-never set up. Where one is only a missing or unreadable line, he may have wiped the party in it, so it is "to look at"
-as well: his pull has no end line, his end line can't be read, his first end line is not pull 1's, there is no stage
-line, no record or no instance, or dungeon-clear tells of a fight that no line shows. A stage line in a run from the
-entrance stops the whole session. A mob that fought already as a pull began is named by entry and spawn, and changes
-nothing in what the try counts as; a group that was dead by then leaves no line.
+who left the fight with members alive, a kill with nobody left alive or where nobody read who was, a kill
+dungeon-clear did not count, a mechanic that never came, more than 15 s without a state line. A lost fight alone is
+never a fault. A harness fault says nothing about the dungeon: no stage line at a later start, a pull at Obsidius
+without Raz, a run that was cut off or never set up. Where the run's own lines or record don't show what it was, he
+may have wiped the party in it, so it is "to look at" as well: it was cut off, his pull has no end line, his end line
+can't be read, his first end line is not pull 1's, there is no stage line, no record of its own or no instance, or
+dungeon-clear tells of a fight that no line shows. A stage line in a run from the entrance stops the whole session. A
+mob that fought already as a pull began is named by entry and spawn, and changes nothing in what the try counts as; a
+group that was dead by then leaves no line.
 
 The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: yes" is printed as soon as the
 lost pulls alone decide it, with whatever is still open beside it. "The sets wait: no" needs everything to be there:
