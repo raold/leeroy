@@ -53,6 +53,11 @@ BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fe
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
 KARSH = "dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 reheat_stacks=3,5 cleave_nontank=0"
+# From the fixtures of the mod-dojo change that adds the line, at 1441934f.
+BEAM = ("dojo_brc_beam instance=7 pull=1 member=12 post=1 stacks=83 left_ms=36400 back_ms=21300 ended=back died=0 "
+        "feared=1")
+OVER = ("dojo_brc_beam instance=7 pull=2 member=13 post=0 stacks=70 left_ms=51000 back_ms=-1 ended=over died=1 "
+        "feared=0")
 # From a recorded set run's Server.log (round 2).
 DEATH = ("dojo_brc_death instance=1 pull=1 boss=romogg at_ms=38356 player=103 role=t killer=39980 blow=melee "
          "blow_dmg=526 overkill=287 taken5=39982/melee=6220,39980/melee=5543,39978/melee=2877,39980/dot:76497=1796,other=4703 "
@@ -130,12 +135,13 @@ def entry(part="karsh", rec=None, seed=1, **fields):
 KILLED = record(bossesKilled=1, result="success", failReason="")
 
 
-def read(boss="karsh", lines=None, rec=KILLED, errors=(), stage=None, **fields):
+def read(boss="karsh", lines=None, rec=KILLED, errors=(), stage=None, mech=None, **fields):
     """read_try on one run in instance 77: a kill unless told otherwise, its stage line first at a later start."""
     part = PARTS[boss]
     if stage is None:
         stage = [made(STAGE, **{"from": part.key})] if boss != "romogg" else []
-    server = [*stage, *(pull_lines(boss, 77) if lines is None else lines), made(MECH, instance=77)]
+    server = [*stage, *(pull_lines(boss, 77) if lines is None else lines),
+              *([made(MECH, instance=77)] if mech is None else mech)]
     dc = ["2026-12-24 12:00:00 TESTRUN tr-tp-1 running: instance 77 with 1 bosses/objectives"]
     return brc_diag.read_try(part, entry(boss, rec, **fields), server, dc, errors)
 
@@ -491,6 +497,107 @@ class ReadTest(unittest.TestCase):
 
     def test_a_pull_that_ended_before_the_runner_s_limit_still_counts(self):
         self.assertTrue(read("karsh", rec=record(result="aborted", bossesKilled=1), manual=True).real)
+
+
+class BeamTest(unittest.TestCase):
+    """The leaves of Corla's beams, and the question registered for them (round 3's plan, fifth pre-data entry). The
+    runner prints the answers and decides nothing from them."""
+    LEAVE = dict(member=12, post=1, stacks=83, left_ms=36400, back_ms=21300, ended="back", died=0, feared=1)
+
+    @staticmethod
+    def corla(*lines, ms=90000, seed=1, mech=None, **kw):
+        """A Corla try; its mech line reads as a fight whose hand-offs worked, but for `mech`."""
+        clean = dict(zealots_evolved=0, mind_controlled=0, zealot_unbeamed_s_max=15)
+        return read("corla", [*pull_lines("corla", 77, ms=ms), *(made(line, instance=77) for line in lines)],
+                    mech=[made(MECH, instance=77, **(clean | (mech or {})))], seed=seed, **kw)
+
+    @staticmethod
+    def told(*found):
+        """Corla's part of the report's text."""
+        boss = brc_diag.boss_report(PARTS["corla"], list(found))
+        report = dict(diagnosis="d", out="o", finished=True, left=[], sets_wait="no", waits_for=[], open=[], voids=[],
+                      faults_first=[], follower=None, bosses=[boss])
+        return brc_diag.text(report)
+
+    def test_the_leaves_of_the_pull_come_in_the_order_they_left(self):
+        t = self.corla(made(BEAM, left_ms=60000), made(OVER, pull=1), BEAM, OVER, made(BEAM, pull=3))
+        found = t.shown.get("beams") or {}
+        self.assertEqual(found.get("leaves"), [
+            self.LEAVE, dict(member=13, post=0, stacks=70, left_ms=51000, back_ms=-1, ended="over", died=1, feared=0),
+            dict(self.LEAVE, left_ms=60000)])
+        self.assertEqual(found.get("unreadable"), [])
+
+    def test_a_line_that_cannot_be_read_is_named_and_changes_nothing_in_the_try(self):
+        for line, why in ((made(BEAM, stacks="EVIL"), "bad stacks"), (made(BEAM, pull="x"), "bad pull"),
+                          (BEAM.replace(" feared=1", ""), "no feared"), (BEAM + " post=0", "a field twice"),
+                          (made(BEAM, back_ms=-1), "ended and back_ms disagree"),
+                          (made(BEAM, ended="over"), "ended and back_ms disagree")):
+            with self.subTest(line=line):
+                t = self.corla(BEAM, line)
+                found = t.shown.get("beams") or {}
+                self.assertEqual((found.get("leaves"), found.get("unreadable")),
+                                 ([self.LEAVE], [f"line 2 of the run's: dojo_brc_beam: {why}"]))
+                self.assertEqual((t.counted, t.harness, t.look), ("kill", [], []))
+                self.assertIn(f"can't be read: line 2 of the run's: dojo_brc_beam: {why}", self.told(t))
+                self.assertNotIn("EVIL", self.told(t))
+
+    def test_the_hand_offs_worked_when_no_zealot_and_no_member_was_lost_to_a_beam(self):
+        for mech, answer in (
+                ({}, "yes (no zealot unbeamed over 15 s, none evolved, no member charmed)"),
+                (dict(zealot_unbeamed_s_max=16), "no (a zealot unbeamed for 16 s)"),
+                (dict(zealots_evolved=1, mind_controlled=2), "no (1 evolved, 2 charmed)"),
+                (dict(zealot_unbeamed_s_max="na"), "no data (no reading of zealot_unbeamed_s_max)"),
+                (dict(zealot_unbeamed_s_max="na", zealots_evolved=1), "no (1 evolved)")):
+            with self.subTest(mech=mech):
+                self.assertIn(f"hand-offs worked: {answer}; a post holder", self.told(self.corla(BEAM, mech=mech)))
+        for mech in ([], [made(MECH, instance=77) + " chain_up=1"]):  # no such line, and one that can't be read
+            with self.subTest(mech=len(mech)):
+                t = read("corla", pull_lines("corla", 77, ms=20000), mech=mech)
+                self.assertEqual((t.harness, "hand-offs worked: no data" in self.told(t)), ([], True))
+
+    def test_a_post_holder_s_leave_at_70_or_more_is_told(self):
+        for lines, answer in (([made(BEAM, stacks=70)], "yes"), ([made(BEAM, stacks=69)], "no"),
+                              ([made(BEAM, post=0)], "no"), ([made(BEAM, stacks=57), made(BEAM, died=1)], "yes"),
+                              ([made(BEAM, stacks=57), made(BEAM, stacks="x")], "not known"),
+                              ([BEAM, made(BEAM, stacks="x")], "yes")):
+            with self.subTest(lines=lines):
+                self.assertIn(f"a post holder left at 70 or more: {answer}\n", self.told(self.corla(*lines)))
+
+    def test_a_build_without_the_line_reads_not_reported(self):
+        told = self.told(self.corla(), self.corla(seed=2))
+        self.assertIn("seed 1, the fight lasted 90.0 s. The leaves of her beams: not reported\n", told)
+        self.assertIn("a post holder left at 70 or more: not reported\n", told)
+        self.assertNotRegex(told, "none in this try|no leave")
+        told = self.told(self.corla(), self.corla(BEAM, seed=2))  # this build writes it: seed 1 has none
+        self.assertRegex(told, r"seed 1, the fight lasted 90\.0 s\. The leaves of her beams: none in this try, though "
+                               r"other tries have some\n.*a post holder left at 70 or more: no\n")
+
+    def test_the_text_shows_each_fight_and_one_line_over_all(self):
+        told = self.told(self.corla(BEAM, made(OVER, pull=1)), self.corla(made(BEAM, stacks=38), ms=79000, seed=2),
+                         self.corla(made(BEAM, stacks=57), ms=80000, seed=3),
+                         self.corla(BEAM, seed=4, mech=dict(zealots_evolved=1)),
+                         self.corla(BEAM, seed=5, stage=[]),
+                         read("corla", [], record(result="wipe", failReason=""), seed=6))
+        self.assertRegex(told, r"(?m)^  seed 1, the fight lasted 90\.0 s\. The leaves of her beams:\n"
+                               r"    member \| held a post \| stacks \| left at \| back after +\| died \| feared\n"
+                               r"    12 +\| yes +\| 83 +\| 36\.4 s +\| 21\.3 s +\| no +\| yes\n"
+                               r"    13 +\| no +\| 70 +\| 51\.0 s +\| the fight ended \| yes +\| no\n"
+                               r"    hand-offs worked: yes .*; a post holder left at 70 or more: yes$")
+        self.assertIn("  All fights without a fault, 4 (seeds 1, 2, 3, 4): hand-offs worked in 3 (seeds 1, 2, 3), no "
+                      "data in 0; a post holder left at 70 or more in 2 (seeds 1, 4), not known in 0. Of these, 80 s "
+                      "or more with working hand-offs: 2 (seeds 1, 3); a post holder left at 70 or more in 1 (seed 1), "
+                      "not known in 0. The runner decides nothing from this.\n", told)
+        self.assertNotIn("seed 6, the fight", told)
+
+    def test_a_later_pull_of_the_run_is_said_to_be_in_the_counts(self):
+        t = read("corla", [*pull_lines("corla", 77, "wipe"), made(BEAM, instance=77),
+                           *pull_lines("corla", 77, number=2)])
+        self.assertIn("hand-offs worked: no (2 evolved; counted over the run's 2 pulls)", self.told(t))
+
+    def test_no_other_boss_s_try_has_them(self):
+        t = read("karsh", [*pull_lines("karsh", 77), made(BEAM, instance=77)])
+        self.assertNotIn("beams", t.shown)
+        self.assertNotIn("beams", brc_diag.boss_report(PARTS["karsh"], [t]))
 
 
 class VoidsTest(unittest.TestCase):

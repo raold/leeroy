@@ -436,6 +436,10 @@ def chains(lines, pull: int) -> list[dict]:
     return out
 
 
+def beams(lines, pull: int) -> dict:
+    return {}
+
+
 def missing_mechanics(lines, boss: str, end: dict) -> list[str]:
     """What should have shown in a pull this long and did not. No reading is no evidence."""
     asked = [(tag, names, f"{what} in {end['ms'] / 1000:.0f} s") for who, after, tag, names, what in EXPECTED
