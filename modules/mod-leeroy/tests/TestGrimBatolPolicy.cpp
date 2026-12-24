@@ -490,6 +490,23 @@ LEEROY_TEST(GrimBatolPolicy_SaveDataRoundTrips)
 }
 
 // A Faceless Corruptor is summoned only while Erudax is engaged.
+LEEROY_TEST(GrimBatolPolicy_ShortSaveIsRefused)
+{
+    // PM ruling 2026-12-24, as VP's: a save with fewer than four boss states, or a state that is no number, is refused
+    // like a wrong header, so a corrupt row is logged, never half reset.
+    CHECK(!LoadBossStates("G B 3 3 3 "));
+    CHECK(!LoadBossStates("G B 3 "));
+    CHECK(!LoadBossStates("G B "));
+    CHECK(!LoadBossStates("G B"));
+    CHECK(!LoadBossStates("G B 3 3 x 3 "));
+
+    // Four states load, with or without the core's trailing space; what follows them is the core's to read.
+    CHECK(LoadBossStates("G B 3 3 3 3 ").has_value());
+    CHECK(LoadBossStates("G B 3 3 3 3").has_value());
+    CHECK(LoadBossStates("G B 3 3 3 3 7 ").has_value());
+    CHECK(LoadBossStates(SaveString(BossStates{})).has_value());
+}
+
 LEEROY_TEST(GrimBatolPolicy_CorruptorOnlyWhileErudaxEngaged)
 {
     CHECK(SummonCorruptor(EncounterState::InProgress));
