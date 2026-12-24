@@ -634,13 +634,17 @@ class _Parsed:
         value = raws[0].get("done_mask", "") if len(raws) == 1 else ""
         return int(value) if g.COUNT.fullmatch(value) else None
 
-    def lost_kills(self) -> list[str]:
-        """The bosses whose kill the done mask names and no done line does: the run did get there, its lines are lost
-        (rule E)."""
+    def lost_kills(self) -> dict[str, str]:
+        """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
+        there, its lines are lost (rule E). Without a readable mask that is any boss without a done line, unless the
+        run crashed: it ended there."""
         mask = self._raw_mask()
-        if mask is None or "encounter" in self.bad:
-            return []
-        return [b for i, b in enumerate(BOSSES) if mask >> i & 1 and b not in self.done]
+        if "encounter" in self.bad or mask is None and self.run.crashed:
+            return {}
+        why = ("no done mask tells whether {} was killed" if mask is None else
+               "the mask names {}'s kill, its lines are lost")
+        return {b: why.format(b) for i, b in enumerate(BOSSES)
+                if (mask is None or mask >> i & 1) and b not in self.done}
 
     def clear_problem(self) -> str:
         return self.bad.get("record") or self.bad["mech"]
@@ -860,12 +864,12 @@ def _intro_order(runs: list[_Parsed]) -> Gate:
 
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
     """C3 from the walls' door lines (PM, #733), never the mech fields, which are only their cross-check. A run whose
-    mask names her kill without its lines is unread."""
+    mask names her kill without its lines, or that has neither, is unread."""
     lost = [p for p in runs if "slabhide" in p.lost_kills()]
     return _every_kill(runs, "slabhide", lambda p: all(p.walls()),
                        f"both walls 204381 closed within {WALLS_CLOSED_MS // 1000} s of engage and open within "
                        f"{WALLS_OPEN_MS // 1000} s of done, every Slabhide kill", len(unread) + len(lost)) + [
-        (None, f"run {p.number}: the mask names slabhide's kill, its lines are lost") for p in lost]
+        (None, f"run {p.number}: {p.lost_kills()['slabhide']}") for p in lost]
 
 
 def _followers(runs: list[_Parsed]) -> Gate:
@@ -918,8 +922,8 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
     """C8 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
     ever (boss or elite trash corpse, summons' included), elite gold in its band over the elites placed in creature
     rows, the summons set aside and counted (r1 I-6). Set A needs each boss's kill in LATE_NEED runs (_reached); set B
-    has no such floor (PM, 2026-12-24). A run whose mask names a kill without its lines is unread for it. A known fail
-    beats an unread run and a missing item table."""
+    has no such floor (PM, 2026-12-24). A run whose mask names a kill without its lines, or that has neither, is unread
+    for it. A known fail beats an unread run and a missing item table."""
     if len(a) != SET_84 or len(b) != SET_82:
         return Gate("C8", "no data", f"{len(a)} and {len(b)} runs; the bar needs {SET_84} and {SET_82}")
     runs = [(f"A{p.number}", p) for p in a] + [(f"B{p.number}", p) for p in b]
@@ -933,7 +937,7 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
         if "loot" in p.bad:
             unread.append(f"run {label}: {p.bad['loot']}")
             continue
-        unread += [f"run {label}: the mask names {boss}'s kill, its lines are lost" for boss in p.lost_kills()]
+        unread += [f"run {label}: {why}" for why in p.lost_kills().values()]
         for boss, r in p.loot.items():
             kills += 1
             got = r["items"]

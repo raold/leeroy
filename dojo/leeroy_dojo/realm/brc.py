@@ -220,8 +220,8 @@ class _Parsed:
 
     def lost(self, boss: str, seen: bool) -> bool:
         """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do, or
-        a fight line still names its kill."""
-        return not seen and ((self.killed or 0) > len(self.done)
+        can't be read, or a fight line still names its kill. A crashed run without a record ended there."""
+        return not seen and ("record" in self.bad or (self.killed or 0) > len(self.done)
                              or any(f" boss={boss} " in x and " result=kill " in x for x in self.run.lines))
 
     def traced(self, boss: str) -> bool:
@@ -460,14 +460,16 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
             if "obsidius" in p.engaged:
                 read.append(dead)
             elif traced or dead or p.lost("obsidius", False):  # there without an engage line: only a breach counts
-                torn.append(number[id(p)])
+                torn.append(f"run {number[id(p)]}: " + (
+                    "Obsidius's engage line is lost" if traced or dead or "record" not in p.bad else
+                    "no usable record tells whether it reached Obsidius"))
                 shown += [dead] if dead < 7 and (traced or dead) else []
             else:
                 missing.append(number[id(p)])
         return [_reached(len(read), "Obsidius reached in {}", missing),
                 _every(read + shown, lambda dead: dead >= 7, "seven wardens dead before Obsidius",
                        unread + len(torn) - len(shown)),
-                *((None, f"run {n}: Obsidius's engage line is lost") for n in torn)]
+                *((None, why) for why in torn)]
     gates["C3"] = _late_gate("C3", runs, ("encounter", "mech"), wardens)
 
     def beams(rs, unread):
