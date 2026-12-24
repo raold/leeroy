@@ -73,6 +73,14 @@ def add_parser(sub) -> None:
     once.add_argument("--mode", choices=MODES,
                       help="read (the default) runs everything; proof starts no run once a set's clear bar is out of "
                            "reach. A resume keeps the run's mode")
+    from .brc_diag import NAMES as DIAG_PARTS
+    diag = cmds.add_parser("diag", help="the Blackrock Caverns diagnosis: a few tries at each boss, some from later "
+                           "starts, and the follower check; never a gate")
+    diag.add_argument("--only", action="append", choices=DIAG_PARTS, help="run only these parts now")
+    diag.add_argument("--resume", type=Path, help="go on with the diagnosis in this directory")
+    diag.add_argument("--follow", nargs=4, type=float, metavar=("X", "Y", "Z", "PAST_X"),
+                      help="the follower check's spot above the landing, and the x the way to Karsh goes below past it")
+    diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
@@ -348,6 +356,8 @@ def run(args: argparse.Namespace) -> int:
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1
+        elif command == "diag":
+            return 1  # not built yet
         elif command == "vehicle-acceptance":
             from .vehicles import run as run_vehicles
             report = run_vehicles(layout, scenarios=tuple(args.scenario) if args.scenario else ("leviathan", "malygos"))
