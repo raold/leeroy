@@ -132,14 +132,14 @@ def _can_train(python: Path, picker: Path) -> None:
         raise Refused(f"picker/'s venv cannot train: {', '.join(wrong)}. Its README has the command")
 
 
-def _would_train(python: Path, picker: Path, *files) -> None:
-    """Refused with the code `train` would end with for these files. picker/ is asked, as it alone knows which
-    replies no pair takes."""
-    said = _ask(python, "-m", "leeroy_picker", "pairs", "check", *files, cwd=picker)
+def _check(python: Path, picker: Path, refused: str, *command) -> None:
+    """Refused, as `refused` and the code, when this check of picker/'s ends with one: it alone knows its card
+    and which replies no pair takes."""
+    said = _ask(python, "-m", "leeroy_picker", *command, cwd=picker)
     with pickergate.reading("the answer of picker/'s Python"):
         last = json.loads(said.splitlines()[-1])
         if last["type"] != "done":
-            raise Refused(f"`train` would refuse the pairs and the replies that are there: {last['code']}")
+            raise Refused(f"{refused}: {last['code']}")
 
 
 # -- the plan --------------------------------------------------------------------------------------------
@@ -173,13 +173,9 @@ def _contexts(path: Path) -> tuple[bytes, set[tuple[str, str]]]:
     return raw, asked
 
 
-def _replied(replies: Path, asked: set[tuple[str, str]], preset: dict) -> bytes | None:
-    """The live model's replies, when they are there for these contexts and were asked for as the export's
-    preset says."""
+def _replied(replies: Path, asked: set[tuple[str, str]]) -> bytes | None:
+    """The live model's replies, when they are there for these contexts."""
     try:
-        setup = json.loads(replies.with_name("setup.json").read_text(encoding="utf-8"))
-        if any(setup[k] != preset[k] for k in ("think", "options")):
-            return None
         raw = replies.read_bytes()
         there = {(r["id"], r["context"]) for r in _rows(raw)}
     except (OSError, ValueError, KeyError, TypeError):
@@ -217,11 +213,10 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
     if not picker.is_file():
         raise Refused("picker/ has no venv yet: see its README")
     _can_train(picker, repo / "picker")
+    preset = data.path / "preset.json"
     with pickergate.reading("the dataset's preset.json"):
-        preset = json.loads((data.path / "preset.json").read_text(encoding="utf-8"))
-        if preset["model"] != live:
+        if json.loads(preset.read_text(encoding="utf-8"))["model"] != live:
             raise Refused("the dataset was exported with another live model: export a new one")
-        preset = {k: preset[k] for k in ("think", "options")}
     contexts = Path(train_root) / "picker" / "contexts.jsonl"
     if not contexts.is_file():
         raise Refused(f"no public contexts: `leeroy_picker public sample --out {contexts}` first")
@@ -232,10 +227,14 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
     all_replies = Path(train_root) / "picker" / "replies"
     replies = all_replies / _live_digest(ollama, live) / "replies.jsonl"
     of_contexts, asked = _contexts(contexts)
-    of_replies = _replied(replies, asked, preset)
+    # complete or not: `train` would learn from old ones, and `public-replies` adds none to them
+    _check(picker, repo / "picker", f"no run can use the replies in {replies.parent}, see picker/README.md",
+           "public", "check", "--replies", replies.parent, "--preset", preset)
+    of_replies = _replied(replies, asked)
     if of_replies is not None:
-        _would_train(picker, repo / "picker", "--local", data.path / "pairs_local.jsonl", "--public-replies", replies,
-                     "--contexts", contexts, "--seed", seed)
+        _check(picker, repo / "picker", "`train` would refuse the pairs and the replies that are there",
+               "pairs", "check", "--local", data.path / "pairs_local.jsonl", "--public-replies", replies,
+               "--contexts", contexts, "--seed", seed)
     # the run's own, as those are everybody's: another run's go adds to the replies
     contexts = out / "contexts.jsonl"
     if of_replies is not None:
@@ -246,10 +245,10 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
                      cwd=str(repo / "picker"), **more)
     d, on_live = data.path, f"ollama:{LIVE_MODEL}"
     phases = [
-        phase("bench", on_live, 10, 19, "bench", "--prompts", d / "bench_prompts.jsonl", "--preset", d / "preset.json",
+        phase("bench", on_live, 10, 19, "bench", "--prompts", d / "bench_prompts.jsonl", "--preset", preset,
               "--out", out / "bench.json"),
-        phase("public-replies", on_live, 30, 19, "public", "generate", "--contexts", contexts, "--preset",
-              d / "preset.json", "--out", all_replies),
+        phase("public-replies", on_live, 30, 19, "public", "generate", "--contexts", contexts, "--preset", preset,
+              "--out", all_replies),
         phase("train", "free", 25, 6, "train", "--local", d / "pairs_local.jsonl", "--public-replies", replies,
               "--contexts", contexts, "--seed", seed, "--models", models, "--out", out, checkpoint_every_min=10.0),
         phase("export", "none", 10, 0, "finish", "--run", out, "--manifest", d / "manifest.json", "--judged",

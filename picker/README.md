@@ -122,8 +122,13 @@ could learn instead of tone.
 
 When more than a third of the model's replies would be left out, `public generate` ends with the warning
 `many_left_out`: look at the card (`card.py`) before anything is trained. The replies stay in the file as they
-came. In a run `train` follows at once, so `train` refuses them (see Training). Replies to another card are not added to
-them (`replies_of_another_preset`): once the card is changed, move the folder with the model's digest away.
+came. In a run `train` follows at once, so `train` refuses them (see Training).
+
+Beside the replies, `setup.json` holds the card, `think` and the options they were asked for with. Once one of them is
+other than now, or the file is gone, nothing is added to those replies and no run trains on them
+(`replies_of_another_preset`): **after a change of the card, move the folder with the model's digest away.**
+`public check --replies FOLDER --preset DATASET/preset.json` says whether they are still good; the mind's
+`turing picker prepare` asks it.
 
 ## The training set
 

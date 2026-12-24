@@ -298,16 +298,34 @@ def left_out_replies(raw: Iterable[str]) -> tuple[Counter, list[dict]]:
         3 * why.total() > len(raw)) else []
 
 
-def _replies_file(out: Path, digest: str, preset: dict) -> Path:
-    """<out>/<digest>/replies.jsonl, with what was sent along beside it in setup.json; refused when
-    that is not what would be sent now."""
-    folder = check_out(out) / digest
-    folder.mkdir(parents=True, exist_ok=True)
-    setup, path = {"card": CHATTER_CARD, "think": preset["think"], "options": preset["options"]}, folder / "setup.json"
-    if not path.exists():
-        path.write_text(json.dumps(setup, indent=1) + "\n", encoding="utf-8")
-    if json.loads(path.read_text(encoding="utf-8")) != setup:
+def _setup(preset: dict) -> dict:
+    """What is sent along with every context."""
+    if not isinstance(preset.get("options"), dict) or not preset["options"] or "think" not in preset:
+        raise Refused("preset_incomplete")
+    return {"card": CHATTER_CARD, "think": preset["think"], "options": preset["options"]}
+
+
+def check_replies(folder: Path, preset: dict) -> None:
+    """Refused when the replies in `folder` (one model's) were not asked for as they would be now, with this
+    card and `preset`, or when its setup.json does not say how. Writes nothing; no folder is fine."""
+    setup, path = _setup(preset), folder / "setup.json"
+    if not path.exists() and not (folder / "replies.jsonl").exists():
+        return
+    try:
+        there = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        there = None
+    if there != setup:
         raise Refused("replies_of_another_preset")
+
+
+def _replies_file(out: Path, digest: str, preset: dict) -> Path:
+    """<out>/<digest>/replies.jsonl, with what is sent along beside it in setup.json."""
+    folder = check_out(out) / digest
+    check_replies(folder, preset)
+    folder.mkdir(parents=True, exist_ok=True)
+    if not (folder / "setup.json").exists():
+        (folder / "setup.json").write_text(json.dumps(_setup(preset), indent=1) + "\n", encoding="utf-8")
     return folder / "replies.jsonl"
 
 
@@ -330,8 +348,7 @@ def generate(contexts: Sequence[Context], *, ollama: str, model: str, preset: di
     reply that fails is left for the next run; OllamaError after FAILED_IN_ROW of them. It ends with how
     many replies to these contexts no pair will take, and a warning when that is over a third: look at
     the card before anything is trained. Returns the replies' file."""
-    if not isinstance(preset.get("options"), dict) or not preset["options"] or "think" not in preset:
-        raise Refused("preset_incomplete")
+    _setup(preset)
     server = Ollama(ollama)
     digest = server.digest(model)
     path = _replies_file(out, digest, preset)

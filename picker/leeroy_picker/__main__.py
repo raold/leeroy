@@ -56,6 +56,11 @@ def _generate(args, emit) -> dict:
     return {"model": replies.parent.name, "replies.jsonl": sha256(replies)}
 
 
+def _check_replies(args, emit) -> dict:
+    public.check_replies(args.replies, _read_preset(args.preset))
+    return {}
+
+
 def _bench(args, emit) -> dict:
     bench.forget(args.out)
     preset = _read_preset(args.preset or args.prompts.with_name("preset.json"))
@@ -124,6 +129,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, required=True, help="a folder; replies go below it by the model's digest")
     p.add_argument("--ollama", default=URL)
     p.add_argument("--slots", type=int, default=4)
+    p = command(groups, "check", _check_replies,
+                "whether replies were asked for as `generate` would ask now; asks no model, writes nothing")
+    p.add_argument("--replies", type=Path, required=True, help="one model's folder below the --out of `generate`")
+    p.add_argument("--preset", type=Path, required=True, help="an export's preset.json")
 
     p = command(sub, "bench", _bench, "time one draft against several on the live model (needs a go)")
     p.add_argument("--prompts", type=Path, required=True, help="an export's bench_prompts.jsonl")

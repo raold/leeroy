@@ -292,7 +292,8 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   so the judged pairs of later nights do not count. The contexts and the replies that were there are copied into that
   folder too, and the plan's inputs are the copies: another run's go adds to `replies.jsonl` in the train root. It
   refuses when the dataset, the contexts or the base model is missing, when a package of picker/'s `train` extra is
-  missing in its venv or not the pinned one, when the export was made with another live model, and when `train` would
+  missing in its venv or not the pinned one, when the export was made with another live model, when replies are there,
+  few or all, that were asked for with another card or preset (`leeroy_picker public check`), and when `train` would
   refuse what is there: fewer than 200 contexts of people held out or, with the replies there, whatever
   `leeroy_picker pairs check` ends with. It warns when the night judge has fewer pairs from after the cut than the
   gate takes. A run that was stopped goes on with the
