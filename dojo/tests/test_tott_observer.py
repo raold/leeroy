@@ -44,6 +44,13 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertIsNotNone(living, "one Living(map)")
         self.assertIn("player->IsAlive()", living.group(1))
 
+    def test_a_kill_s_rate_reaches_the_run_before_its_xp(self):
+        """G10's gained5: the core shows a kill's rate in its own hook, just before that kill's XP."""
+        self.assertRegex(self.text, r"PlayerScript\(\"DojoTottXp\",\s*\{[^}]*PLAYERHOOK_ON_REWARD_KILL_REWARDER[^}]*\}")
+        body = self.method("OnPlayerRewardKillRewarder")
+        self.assertIn("Tott(player->FindMap())", body)
+        self.assertIn("run->KillRate(player->GetGUID().GetRawValue(), rate);", body)
+
     def test_a_sample_has_the_living_free_non_healers_and_their_targets(self):
         sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
         self.assertRegex(sample, r"if \(!player->IsCharmed\(\) && !PlayerbotAI::IsHeal\(player\)\)\n"
