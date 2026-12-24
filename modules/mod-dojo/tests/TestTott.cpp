@@ -9,8 +9,10 @@
 #include <nlohmann/json.hpp>
 
 #include <array>
+#include <cmath>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -78,8 +80,12 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "flat")
         return FormatFlat(f.at("spell").get<uint32_t>(), f.at("amount").get<int32_t>());
     if (kind == "xp")
-        return FormatXpStim(f.at("level").get<uint32_t>(), f.at("gained").get<uint32_t>(),
-                            f.at("needed").get<uint32_t>(), f.at("missed").get<uint32_t>());
+        return FormatXpStim(f.at("member").get<uint32_t>(), f.at("level").get<uint32_t>(),
+                            f.at("gained").get<uint32_t>(),
+                            f.at("gained5").is_null() ? std::nullopt
+                                                      : std::optional<uint32_t>(f.at("gained5").get<uint32_t>()),
+                            f.at("needed").get<uint32_t>(), f.at("missed").get<uint32_t>(),
+                            f.at("paying_kills").get<uint32_t>());
     if (kind == "enslave")
         return FormatEnslave({ f.at("player").get<uint64_t>(), f.at("free_min").get<uint32_t>(),
                                f.at("looks").get<uint32_t>(), f.at("on").get<uint32_t>(),
@@ -841,13 +847,51 @@ DOJO_TEST(TottRunWritesAnXpLineForEachPlayerWhoEnteredAtTheXpLevel)
     run.Entered(C, XpStimLevel, 1000, XpStimLevel);  // at the cap: no XP can come
     run.Entered(D, XpStimLevel, 1000, 85);           // gained nothing: still a line
     std::set<uint64_t> const all = { A, B, C, D };
+    run.KillRate(A, 0.28);
     run.XpGained(A, 300, Mob1, all, 1000);
+    run.KillRate(A, 0.35);
     run.XpGained(A, 200, Mob2, all, 2000);
     run.XpGained(B, 50, Mob2, all, 2000);
     std::vector<std::string> const lines = run.Close(5000);
     CHECK_EQ(lines.size(), std::size_t(3));
-    CHECK(lines.size() == 3 && lines[0] == "dojo_tott_stim name=xp level=81 gained=500 needed=1000 missed=0");
-    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_stim name=xp level=81 gained=0 needed=1000 missed=0");
+    CHECK(lines.size() == 3 && lines[0] == "dojo_tott_stim name=xp member=1 level=81 gained=500 gained5=460 "
+                                        "needed=1000 missed=0 paying_kills=2");
+    CHECK(lines.size() == 3 && lines[1] == "dojo_tott_stim name=xp member=4 level=81 gained=0 gained5=0 needed=1000 "
+                                        "missed=0 paying_kills=2");
+}
+
+// The core pays the living more while a member is dead. gained5 is each payment as if five were alive, by the rate the
+// core gives just before it: one rate pays one amount, the sum is rounded once, and a payment without a rate that can
+// scale it leaves the whole line without gained5, never with a sum that is too low.
+DOJO_TEST(TottRunGivesTheShareOfFiveLivingMembers)
+{
+    auto const line = [](std::vector<std::pair<std::optional<double>, uint32_t>> const& payments)
+    {
+        Run run(TottInstance);
+        run.Entered(A, XpStimLevel, 1000, 85);
+        uint64_t at = 1000;
+        for (auto const& [rate, amount] : payments)
+        {
+            if (rate)
+                run.KillRate(A, *rate);
+            run.KillRate(B, 0.5);  // another's, and one who never entered
+            run.XpGained(A, amount, Mob1, { A }, at += 1000);
+        }
+        std::vector<std::string> const lines = run.Close(at + 1000);
+        std::string const text = lines.empty() ? std::string() : lines[0];
+        std::size_t const from = text.find("gained5=");
+        return from == std::string::npos ? text : text.substr(from, text.find(' ', from) - from);
+    };
+    CHECK_EQ(line({ { 0.28, 300 } }), std::string("gained5=300"));
+    CHECK_EQ(line({ { 0.35, 300 }, { 0.28, 100 } }), std::string("gained5=340"));  // one dead, then none
+    CHECK_EQ(line({ { 0.56, 1 }, { 0.56, 1 } }), std::string("gained5=1"));        // two halves, rounded once
+    CHECK_EQ(line({ { 0.35, 2 } }), std::string("gained5=2"));                     // 1.6, to the nearest
+    CHECK_EQ(line({ { 0.28, 300 }, { std::nullopt, 300 } }), std::string("gained5=na"));  // the first rate is spent
+    CHECK_EQ(line({ { std::nullopt, 300 }, { 0.28, 300 } }), std::string("gained5=na"));
+    CHECK_EQ(line({ { 0.0, 300 }, { 0.28, 300 } }), std::string("gained5=na"));
+    CHECK_EQ(line({ { std::nan(""), 300 } }), std::string("gained5=na"));
+    CHECK_EQ(line({ { 0.28, 4000000000u }, { 0.28, 4000000000u } }), std::string("gained5=4294967295"));
+    CHECK_EQ(line({}), std::string("gained5=0"));
 }
 
 // The core pays a kill to the living only, so G10 reads the members alive at every paid kill: a member dead, gone or
@@ -871,10 +915,14 @@ DOJO_TEST(TottRunCountsThePaidKillsAPlayerMissed)
     CHECK_EQ(lines.size(), std::size_t(5));
     if (lines.size() != 5)
         return;
-    CHECK_EQ(lines[0], std::string("dojo_tott_stim name=xp level=81 gained=50 needed=1000 missed=0"));
-    CHECK_EQ(lines[1], std::string("dojo_tott_stim name=xp level=81 gained=10 needed=1000 missed=2"));
-    CHECK_EQ(lines[2], std::string("dojo_tott_stim name=xp level=81 gained=20 needed=1000 missed=1"));
-    CHECK_EQ(lines[3], std::string("dojo_tott_stim name=xp level=81 gained=0 needed=1000 missed=4"));
+    CHECK_EQ(lines[0], std::string("dojo_tott_stim name=xp member=1 level=81 gained=50 gained5=na needed=1000 missed=0 "
+                                   "paying_kills=5"));
+    CHECK_EQ(lines[1], std::string("dojo_tott_stim name=xp member=2 level=81 gained=10 gained5=na needed=1000 missed=2 "
+                                   "paying_kills=5"));
+    CHECK_EQ(lines[2], std::string("dojo_tott_stim name=xp member=3 level=81 gained=20 gained5=na needed=1000 missed=1 "
+                                   "paying_kills=5"));
+    CHECK_EQ(lines[3], std::string("dojo_tott_stim name=xp member=4 level=81 gained=0 gained5=0 needed=1000 missed=4 "
+                                   "paying_kills=5"));
 }
 
 // A bar that passes on zero needs to know that it could have been more: the casts begun in the kill pull.
