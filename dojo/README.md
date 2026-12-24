@@ -2735,7 +2735,8 @@ guard check does. The nightly `patches` workflow applies the series on top of
 plan (Stay, Go or Stuck) that its public queries reduce to yes or no. 0005 adds `BrcPlanHook::Plans()`
 (`src/Ai/Dungeon/BRC/BRCPlanHook.h`), which remembers each bot's last plan of each kind and calls the observer a caller
 sets with the plan before and after whenever one changes; `BRCTriggers.cpp` notes the plan at all four places it reads
-one. The first plan after an observer is set, or after `Clear()`, is no change, and with no observer nothing is
+one. Since 0105 the beam plan is Stay while a bot holds a post or walks to one, so its leaving is heard as a change too.
+The first plan after an observer is set, or after `Clear()`, is no change, and with no observer nothing is
 remembered or called. The gate's C5 counts Go/Stuck changes from it. Its tests are in
 `patches/dojo/mod-playerbots/tests` (the tracker, and a check that all four reads are noted), built against a checkout
 with both series applied.
