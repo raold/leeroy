@@ -16,6 +16,7 @@ from unittest import mock
 from leeroy_dojo.realm import gates
 
 REALM = Path(gates.__file__).parent
+DUNGEONS = Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
 
 # Bars on the clear itself, which an emptied clear keeps (its record, engage, wipe, done and fight lines), or on the
 # boot log. A bar of that name is one of them only while its detail reads like it.
@@ -355,3 +356,200 @@ class FinderTest(unittest.TestCase):
             self.assertEqual(args[0][0].lines, ["x_encounter boss=a event=done ms=60000 alive=5 deaths=0",
                                                 "x_mech casts=0 hits=0 doors=0"])
         self.assertEqual(set(passes_on_nothing(judge)), {"C1", "C3"})
+
+
+# Event loops with several casts and no look at the cast in progress between two events, each with why no two of its
+# casts can fall due together, or why the second one isn't refused.
+LOOPS_ALLOWED = {
+    "BlackrockCaverns/Corla.cpp boss_corla_herald_of_twilight":
+        "Drain Essence and Evolution belong to the phase before the fight, 17 s apart; in it she has only Dark Command",
+    "Stonecore/Azil.cpp npc_azil_gravity_well": "both auras of the well are instant casts",
+    "TempleOfTheJadeSerpent/Liu.cpp boss_yu_lon_tjs":
+        "Beaten stops her cast and empties her events, Jade Fire's too, before her breath is scheduled",
+    "TempleOfTheJadeSerpent/Lorewalker.cpp boss_lorewalker_stonestep":
+        "one Meditation ends each story, and one pull tells one story",
+    "TempleOfTheJadeSerpent/ShaOfDoubt.cpp npc_figment_of_doubt": "every spell of FigmentSpells is an instant cast",
+    "TempleOfTheJadeSerpent/WiseMari.cpp boss_wise_mari":
+        "Call Water waits until the Hydrolance volley is over (hydroVolley)",
+    "ThroneOfTheTides/Ozumat.cpp boss_ozumat": "the globe's impact and his blight are instant casts",
+    "ThroneOfTheTides/Ozumat.cpp npc_ozumat_neptulonAI":
+        "each of his casts is scheduled by the event before it, for after that event's own cast",
+    "ThroneOfTheTides/Ozumat.cpp npc_ozumat_unyielding_behemoth":
+        "one Shadow Blast, and Blight Spray only after he has landed from it",
+}
+# Loops that do lose casts on main, by file and creature, with the date they were found and what is lost. This is no
+# allow-list: an entry goes with the fix of its loop, and the test fails until it does.
+OPEN_FAULTS = {
+    "BlackrockCaverns/Beauty.cpp npc_beauty_puppy": "2026-12-24: Lava Drool",
+    "BlackrockCaverns/Corla.cpp npc_corla_twilight_zealot":
+        "2026-12-24: Force Blast, Gravity Strike and Grievous Whirl, whatever is due during Shadow Strike's 3 s",
+    "Stonecore/Trash.cpp npc_sc_millhouse_manastorm": "2026-12-24: Shadow Bolt",
+    "ThroneOfTheTides/ErunakGhursha.cpp npc_tott_erunak_stonespeaker": "2026-12-24: Emberstrike and Magma Splash",
+    "ThroneOfTheTides/Nazjar.cpp boss_lady_nazjar": "2026-12-24: Summon Geyser and Fungal Spores",
+    "ThroneOfTheTides/Nazjar.cpp npc_nazjar_nazjar_tempest_witch": "2026-12-24: Lightning Surge",
+    "ThroneOfTheTides/Ozumat.cpp npc_ozumat_vicious_mindlasher":
+        "2026-12-24: Brain Spike, which has no repeat: lost for the whole fight",
+    "ThroneOfTheTides/Ulthok.cpp boss_commander_ulthok": "2026-12-24: Curse of Fatigue",
+}
+CASTING = r"me->(?:HasUnitState\(UNIT_STATE_CASTING\)|IsActionPreventedByCasting\(\))"
+CAST = re.compile(r"(?<![\w>.])(?:DoCast(?:Self|Victim|AOE)?|me->Cast(?:Custom)?Spell)\s*\(")
+FUNCTION = re.compile(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:override\s*)?(?:final\s*)?\{")
+
+
+def code(text: str) -> str:
+    """C++ without its comments and strings, on the same lines."""
+    return re.sub(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"", lambda m: re.sub(r"[^\n]", " ", m.group()), text,
+                  flags=re.S)
+
+
+def closed(text: str, at: int) -> int:
+    """Just past the bracket that closes the one at `at`."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += (text[i] in "({[") - (text[i] in ")}]")
+        if not depth:
+            return i + 1
+    raise ValueError(f"no end for {text[at:at + 60]!r}")
+
+
+def statement(text: str, at: int) -> str:
+    """The block or the one statement that starts at `at`, or after the spaces there."""
+    at += len(text[at:]) - len(text[at:].lstrip())
+    return text[at:closed(text, at) if text[at] == "{" else text.index(";", at) + 1]
+
+
+def cast_calls(text: str) -> int:
+    """How many calls cast by the creature itself, untriggered: during another cast the core refuses a DoCast, and lets
+    a CastSpell cut the other one short."""
+    found = 0
+    for m in CAST.finditer(text):
+        call, depth, last = text[m.end():closed(text, m.end() - 1) - 1], 0, 0
+        for i, c in enumerate(call):
+            depth += (c in "({[") - (c in ")}]")
+            if c == "," and not depth:
+                last = i + 1
+        found += not re.search(r"\btrue\b|TRIGGERED_", call[last:])
+    return found
+
+
+def functions(text: str) -> dict[str, str]:
+    """The bodies of the functions defined in `text`, those of one name together."""
+    out: dict[str, str] = {}
+    for m in FUNCTION.finditer(text):
+        if m.group(1) not in ("if", "while", "for", "switch", "catch"):
+            out[m.group(1)] = out.get(m.group(1), "") + text[m.end() - 1:closed(text, m.end() - 1)]
+    return out
+
+
+def casting_events(body: str, own: dict[str, str]) -> int:
+    """How many of a loop's events cast. An event handed on to a function of the file is followed there; a cast that
+    stands under no event of its own is any event's, so it counts as two."""
+    if (on := re.search(r"\b(\w+)\s*\(\s*eventId\s*\)", body)) and on.group(1) in own:
+        body = own[on.group(1)]
+
+    def casts(text):
+        return cast_calls(text) or any(cast_calls(own[n]) for n in re.findall(r"\b(\w+)\s*\(", text) if n in own)
+    events = []
+    while alone := re.search(r"\bif\s*\(\s*eventId\s*==\s*\w+\s*\)", body):
+        events.append(statement(body, alone.end()))
+        body = body[:alone.start()] + body[alone.end():].replace(events[-1], "", 1)
+    head, *cases = re.split(r"(?=\bcase\s+\w+\s*:)", body)
+    return sum(1 for event in events + cases if casts(event)) + 2 * bool(casts(head))
+
+
+LOOK = rf"if\({CASTING}(?:&&[^;{{}}]*)?\)(?:return;|{{return;}}|break;)"
+
+
+def squeezed(text: str) -> str:
+    return re.sub(r"\s", "", text)
+
+
+def run_on(source: str) -> list[str]:
+    """The creatures with an event loop that can start a cast during another: one of the two casts is lost, and its
+    event is spent all the same. Such a loop needs a look at the cast in progress twice: ahead of it, for one begun in
+    an earlier update, and after each event. The core's own loop (BossAI) has both."""
+    text, out = code(source), []
+    own = functions(text)
+    for m in re.finditer(r"\bwhile\s*\(", text):
+        end = closed(text, m.end() - 1)
+        body = statement(text, end)
+        if "ExecuteEvent()" not in text[m.start():end] + body or re.search(CASTING, text[m.start():end]):
+            continue
+        around = [f.end() for f in FUNCTION.finditer(text, 0, m.start()) if closed(text, f.end() - 1) > m.start()]
+        ahead = re.search(LOOK, squeezed(text[around[-1]:m.start()]))
+        if not (ahead and re.search(LOOK + "}$", squeezed(body))) and casting_events(body, own) > 1:
+            out.append(re.findall(r"\b(?:struct|class)\s+(\w+)[^;{}]*\{", text[:m.start()])[-1])
+    return out
+
+
+class EventLoopTest(unittest.TestCase):
+    """The Stonecore's EventsWaitForACast, over every dungeon."""
+
+    def test_no_event_is_spent_while_a_cast_is_in_progress(self):
+        found = [f"{path.parent.name}/{path.name} {creature}" for path in sorted(DUNGEONS.glob("*/*"))
+                 for creature in run_on(path.read_text(encoding="utf-8"))]
+        self.assertEqual([name for name in found if name not in LOOPS_ALLOWED and name not in OPEN_FAULTS], [])
+        self.assertEqual(sorted(found), sorted(set(found)), "one entry can't speak for two loops")
+        self.assertEqual(set(LOOPS_ALLOWED) - set(found), set(), "needs no entry here")
+        self.assertEqual(set(OPEN_FAULTS) - set(found), set(), "fixed, or gone: take the entry out")
+        self.assertEqual(set(OPEN_FAULTS) & set(LOOPS_ALLOWED), set())
+        for lost in OPEN_FAULTS.values():
+            self.assertRegex(lost, r"^20\d\d-\d\d-\d\d: \w")
+
+    def test_every_dungeon_has_event_loops_to_read(self):
+        folders = [path for path in DUNGEONS.iterdir() if path.is_dir()]
+        self.assertGreaterEqual(len(folders), 4)
+        for folder in folders:
+            self.assertTrue(any("ExecuteEvent()" in code(f.read_text(encoding="utf-8")) for f in folder.glob("*.cpp")),
+                            folder.name)
+
+
+class LoopReaderTest(unittest.TestCase):
+    TWO = """case EVENT_A: DoCastVictim(SPELL_A); break;
+             case EVENT_B: DoCast(target, SPELL_B); events.Repeat(2s); break;"""
+
+    LOOKS = ("if (me->HasUnitState(UNIT_STATE_CASTING)) return;",
+             "if (me->HasUnitState(UNIT_STATE_CASTING) && !me->FindCurrentSpellBySpellId(SPELL_C)) return;",
+             "if (me->IsActionPreventedByCasting()) { return; }")
+
+    def loop(self, events, ahead="", last="", head="uint32 eventId = events.ExecuteEvent()", more=""):
+        return (f"struct npc_one : public ScriptedAI {{ void UpdateAI(uint32 diff) override {{ {ahead} while ({head}) "
+                f"{{ switch (eventId) {{ {events} }} {last} }} }} {more} }};")
+
+    def test_two_events_that_cast_need_a_look_ahead_of_the_loop_and_after_each_event(self):
+        for look in self.LOOKS:
+            self.assertEqual(run_on(self.loop(self.TWO, look, look)), [])
+            self.assertEqual(run_on(self.loop(self.TWO, ahead=look)), ["npc_one"])
+            self.assertEqual(run_on(self.loop(self.TWO, last=look)), ["npc_one"])
+        self.assertEqual(run_on(self.loop(self.TWO)), ["npc_one"])
+        condition = "!me->HasUnitState(UNIT_STATE_CASTING) && (eventId = events.ExecuteEvent())"
+        self.assertEqual(run_on(self.loop(self.TWO, head=condition)), [])
+
+    def test_a_look_in_a_comment_inside_one_event_or_in_another_function_is_none(self):
+        look = self.LOOKS[0]
+        self.assertEqual(run_on(self.loop(self.TWO, look, f"// {look}\n")), ["npc_one"])
+        self.assertEqual(run_on(self.loop("case EVENT_C: " + look + self.TWO, look)), ["npc_one"])
+        elsewhere = self.loop(self.TWO, last=look).replace("void UpdateAI", f"void Reset() {{ {look} }} void UpdateAI")
+        self.assertEqual(run_on(elsewhere), ["npc_one"])
+
+    def test_one_cast_or_triggered_ones_need_none(self):
+        self.assertEqual(run_on(self.loop("case EVENT_A: DoCastSelf(SPELL_A); break; case EVENT_B: Talk(1);")), [])
+        self.assertEqual(run_on(self.loop(self.TWO.replace("SPELL_A)", "SPELL_A, true)"))), [])
+        self.assertEqual(run_on(self.loop(self.TWO.replace("DoCast(target", "other->CastSpell(target"))), [])
+
+    def test_casts_in_the_files_own_functions_count(self):
+        events = "case EVENT_A: DoCastSelf(SPELL_A); break; case EVENT_B: Strike(); break;"
+        for triggered, found in (("false", ["npc_one"]), ("true", [])):
+            strike = f"void Strike() {{ me->CastSpell(me, SPELL_B, {triggered}); }}"
+            self.assertEqual(run_on(self.loop(events, more=strike)), found)
+        handed = self.loop("", more=f"void OnTimer(uint32 eventId) {{ switch (eventId) {{ {self.TWO} }} }}")
+        self.assertEqual(run_on(handed.replace("switch (eventId) {  }", "OnTimer(eventId);", 1)), ["npc_one"])
+
+    def test_a_cast_under_no_event_of_its_own_is_every_events(self):
+        source = """struct npc_two { void UpdateAI(uint32) { while (uint32 eventId = events.ExecuteEvent())
+                    me->CastSpell(me, spells[eventId], false); } };"""
+        self.assertEqual(run_on(source), ["npc_two"])
+        one = "if (eventId == EVENT_A) { DoCastSelf(SPELL_A); continue; } "
+        self.assertEqual(run_on(self.loop("").replace("switch (eventId) {  }", one)), [])
+        self.assertEqual(run_on(self.loop("").replace("switch (eventId) {  }", one + "DoCastSelf(spells[eventId]);")),
+                         ["npc_one"])
