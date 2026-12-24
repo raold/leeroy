@@ -778,7 +778,7 @@ def _hook_watch(runs: list[_Parsed]) -> str:
     for p in runs:
         got = stalls(p.run)
         if got is None:
-            hooks.append(f"run {p.number}: no dc lines")
+            hooks.append(f"run {p.number}: no dc lines" + (f" ({p.run.no_dc_lines})" if p.run.no_dc_lines else ""))
         hooks += [f"run {p.number}: stall=hook{h}" for h in got or ()]
     return "hooks 76 and 77: " + ("every fired hook done" if not hooks else "; ".join(hooks))
 

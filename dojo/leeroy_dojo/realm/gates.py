@@ -44,7 +44,7 @@ class Run:
     no_lines: str | None = None  # why the runner could not assemble its lines, ids and counts only
     dc_lines: tuple[str, ...] | None = None  # the run's DungeonClear.log span, for its hook lines (stonecore R11);
     #                                          None when the runner did not collect it
-    no_dc_lines: str | None = None  # why dc_lines is None, a code only (sets.dc_span), for W
+    no_dc_lines: str | None = None  # why dc_lines is None, a code only (sets.dc_span), which W prints
 
 
 @dataclass(frozen=True)

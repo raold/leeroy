@@ -40,7 +40,8 @@ whole, consistent with itself and with the table's loot ids now; anything else r
 its own realm. A table's
 `refuse` (the Stonecore's, until the 80511 re-stage defines its G1 counts) stops both a run and a
 judgment before anything changes. state.json keeps the run's records (written whole or not at all); report.json keeps
-ids and counts only.
+ids and counts only. Each run takes its DungeonClear.log span, from its plan's launch line to its END line (R11's hook
+pairs), or none, with the code of the line missing.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -301,10 +302,15 @@ class PreLaunch(world.WorldError):
     run; the seed runs again."""
 
 
+def _plan_lines(plan: str) -> tuple[re.Pattern, re.Pattern]:
+    """The plan's launch line and its END line in DungeonClear.log: a plan id that is another's prefix never matches."""
+    return (re.compile(rf"TESTPLAN {re.escape(plan)} launched (\S+)"),
+            re.compile(rf"TESTPLAN END {re.escape(plan)} "))
+
+
 def plan_events(paths, plan: str) -> tuple[str | None, bool]:
     """The run dungeon-clear launched for the plan, and whether the plan has ended, from DungeonClear.log lines."""
-    launch = re.compile(rf"TESTPLAN {re.escape(plan)} launched (\S+)")
-    end = re.compile(rf"TESTPLAN END {re.escape(plan)} ")
+    launch, end = _plan_lines(plan)
     launched, ended = None, False
     for path in paths:
         if not Path(path).is_file():
@@ -321,8 +327,17 @@ def plan_events(paths, plan: str) -> tuple[str | None, bool]:
 
 
 def dc_span(lines: list[str], plan: str) -> tuple[tuple[str, ...] | None, str | None]:
-    """The run's DungeonClear.log span, for R11's hook pairs: not collected yet (#735 Codex P2)."""
-    return None, "not collected"
+    """The run's DungeonClear.log span, for R11's hook pairs (#735 Codex P2): its plan's first launch line through the
+    first END line after it, the lines plan_events matches. None, with the code of the missing line, when either is
+    not there: a crashed run's world wrote no END line."""
+    launch, end = _plan_lines(plan)
+    start = next((i for i, line in enumerate(lines) if launch.search(line)), None)
+    if start is None:
+        return None, "no launch line"
+    stop = next((i for i in range(start + 1, len(lines)) if end.search(lines[i])), None)
+    if stop is None:
+        return None, "no END line"
+    return tuple(lines[start:stop + 1]), None
 
 
 def _dc_log(layout) -> tuple[Path, ...]:
@@ -534,19 +549,28 @@ def stim_report(layout, table: Sets, source) -> tuple[dict, str]:
 
 
 def assemble(out: Path, state: dict, table: Sets) -> tuple[dict, tuple]:
-    """Each set's runs in seed order, and every session's boot, from the run's directory."""
+    """Each set's runs in seed order, each with its DungeonClear.log span (dc_span), and every session's boot, from the
+    run's directory."""
     by_seed = {}
     for session in state["sessions"]:
         name = session["name"]
         mine = [r for r in state["runs"] if r["session"] == name]
         recorded = [r for r in mine if r["record"] is not None]
         paired = runs.pair(runs.spans(_lines(out / name / "Server.log"), table.tags), [r["record"] for r in recorded])
+        dc_log = out / name / "DungeonClear.log"
+        dc = _lines(dc_log) if dc_log.is_file() else None
+
+        def span(r, dc=dc):
+            return (None, "no DungeonClear.log") if dc is None else dc_span(dc, r["plan"])
         for r, run in zip(recorded, paired):
             run.manual = r["manual"]
+            run.dc_lines, run.no_dc_lines = span(r)
             by_seed[(r["set"], r["seed"])] = run
         for r in mine:
             if r["record"] is None:
-                by_seed[(r["set"], r["seed"])] = gates.Run(record=None, lines=[], manual=r["manual"], crashed=True)
+                dc_lines, no_dc_lines = span(r)
+                by_seed[(r["set"], r["seed"])] = gates.Run(record=None, lines=[], manual=r["manual"], crashed=True,
+                                                           dc_lines=dc_lines, no_dc_lines=no_dc_lines)
     sets_runs = {spec.name: [by_seed[(spec.name, s)] for s in spec.seeds() if (spec.name, s) in by_seed]
                  for spec in table.specs}
     boots = tuple(gates.Boot(lines=tuple(_lines(out / s["name"] / "boot-Server.log")),
