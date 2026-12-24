@@ -1,0 +1,256 @@
+import hashlib
+import json
+import random
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from leeroy_picker import public
+from leeroy_picker.card import CHATTER_CARD
+from leeroy_picker.corpora import Corpus
+from leeroy_picker.files import Refused
+from leeroy_picker.public import Context, Reply, Talk
+
+SAMPLE = Path(__file__).with_name("fixtures") / "irc_sample.txt"
+PRESET = {"model": "live", "think": False, "options": {"temperature": 0.9, "min_p": 0.05, "top_p": 1.0,
+                                                       "num_predict": 80, "num_ctx": 4096, "stop": ["\n\n"]}}
+
+
+def talk(corpus: str, people: int, each: int) -> Talk:
+    """An invented corpus: every person answers `each` times, one to three lines of other people."""
+    rng = random.Random(corpus)
+    out = []
+    for p in range(people):
+        for k in range(each):
+            others = tuple(f"{corpus}-{rng.choice([x for x in range(people) if x != p])}" for _ in range(rng.randint(1, 3)))
+            out.append(Reply(f"{corpus}:{p}:{k}", f"{corpus}-{p}", tuple(f"line {i} to {p} {k}" for i in range(len(others))),
+                             others, f"answer {p} {k}"))
+    return Talk(corpus, tuple(out))
+
+
+FIXTURE_CORPORA = (talk("irc_disentanglement", 700, 4), talk("twitchchat", 500, 5))
+
+
+def held_out_speaker_share(contexts) -> float:
+    held = {c.speaker for c in contexts if c.split == "holdout_speakers"}
+    return len(held) / len({c.speaker for c in contexts})
+
+
+def twitch_share(contexts) -> float:
+    return sum(c.corpus == "twitchchat" for c in contexts) / len(contexts)
+
+
+def test_sample_holds_out_ten_percent_of_speakers_and_caps_twitch():
+    ctx = public.sample(FIXTURE_CORPORA, n=500, seed="s")
+    assert len(ctx) == 500
+    assert 0.08 <= held_out_speaker_share(ctx) <= 0.12 and 0.15 < twitch_share(ctx) <= 0.20
+    for split in ("train", "holdout_speakers"):
+        assert twitch_share([c for c in ctx if c.split == split]) <= 0.20
+    assert not {c.speaker for c in ctx if c.split == "train"} & {c.speaker for c in ctx if c.split != "train"}
+
+
+def test_twitch_stays_under_its_share_when_the_other_corpus_runs_short():
+    ctx = public.sample((talk("irc_disentanglement", 60, 1), FIXTURE_CORPORA[1]), n=2000, seed="s")
+    assert 0 < len(ctx) < 100 and 0 < twitch_share(ctx) <= 0.20
+
+
+def test_a_held_out_speaker_is_not_even_in_a_training_context():
+    said_by = {r.id: r for t in FIXTURE_CORPORA for r in t.replies}
+    ctx = public.sample(FIXTURE_CORPORA[:1], n=2800, seed="s")
+    held = {c.speaker for c in ctx if c.split == "holdout_speakers"}
+    train = [c for c in ctx if c.split == "train"]
+    assert held and train and not any(held.intersection(said_by[c.id].others) for c in train)
+
+
+def test_sample_depends_on_the_seed_only():
+    flipped = tuple(Talk(t.corpus, t.replies[::-1]) for t in FIXTURE_CORPORA[::-1])
+    first = public.sample(FIXTURE_CORPORA, n=300, seed="s")
+    assert first == public.sample(flipped, n=300, seed="s")
+    assert first != public.sample(FIXTURE_CORPORA, n=300, seed="t")
+
+
+def test_sample_takes_one_reply_of_everybody_before_a_second_of_anybody():
+    loud = Talk("irc_disentanglement", tuple(Reply(f"loud:{k}", "loud", ("hi",), ("quiet",), "yo") for k in range(5000)))
+    both = Talk("irc_disentanglement", FIXTURE_CORPORA[0].replies + loud.replies)
+    assert max(Counter(c.speaker for c in public.sample([both], n=400, seed="s")).values()) == 1
+
+
+def test_twitch_contexts_are_the_last_line_alone():
+    ctx = public.sample(FIXTURE_CORPORA, n=500, seed="s")
+    assert {len(c.lines) for c in ctx if c.corpus == "twitchchat"} == {1}
+    assert max(len(c.lines) for c in ctx if c.corpus != "twitchchat") == 3
+
+
+def test_sample_counts_and_warns_about_too_few_held_out(events):
+    public.sample(FIXTURE_CORPORA, n=2000, seed="s", emit=events.emit)
+    assert events[0]["contexts"] == 2000 and events[0]["holdout_speakers"] == 200 and events.codes() == []
+    del events[:]
+    public.sample(FIXTURE_CORPORA, n=1990, seed="s", emit=events.emit)
+    assert events.codes() == ["few_holdout_pairs"]
+    del events[:]
+    public.sample(FIXTURE_CORPORA[:1], n=9000, seed="s", emit=events.emit)
+    assert events.codes() == ["fewer_than_asked"]
+
+
+# -- the IRC reader --------------------------------------------------------------------------------
+
+LINKS = "1 1 -\n1 2 -\n2 3 -\n3 4 -\n4 5 -\n1 6 -\n5 8 -\n8 9 -\n8 11 -\n6 12 -\n8 13 -\n13 14 -\n13 15 -\n11 16 -\n13 16 -\n"
+ELSEWHERE = "[09:00] <tib> a printer is a printer\n" + "[09:01] <oona> my printer agrees\n" * 3
+
+
+@pytest.fixture
+def irc(tmp_path):
+    """The invented session of irc_sample.txt, and one whose people use a nick of it as a word."""
+    texts = {"data/one.ascii.txt": SAMPLE.read_text(encoding="utf-8"), "data/one.annotation.txt": LINKS,
+             "data/two.ascii.txt": ELSEWHERE, "data/two.annotation.txt": "0 0 -\n0 1 -\n"}
+    folder = tmp_path / "invented" / "r1"
+    (folder / "data").mkdir(parents=True)
+    for name, text in texts.items():
+        (folder / name).write_bytes(text.encode())
+    files = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
+    corpus = Corpus(name="invented", enabled=True, format="irc", revision="r1", files=files, bots=("HelpBot",))
+    return {r.id.partition("one:")[2]: r for r in public.read_talk(corpus, tmp_path).replies if "one:" in r.id}
+
+
+def test_irc_replies_come_with_the_lines_they_answer(irc):
+    assert irc["2"].lines == ("Hi all, my printer makes a grinding sound",)
+    assert irc["2"].text == "did you turn it off and on?"
+    assert irc["8"].lines == ("did you turn it off and on?", "[NAME] yes twice!",
+                              "then open the lid and look for paper", "is that [NAME]'s printer again? lol")
+    assert irc["16"].lines[-1] == "ok found it, there was a pen inside"    # the newest line it answers
+
+
+def test_irc_leaves_out_what_is_no_reply_typed_to_a_person(irc):
+    # 3 opens with a name, 6 is a bot's, 9 goes on with its own line, 12 answers the bot, 14 is
+    # empty once normalized, 15 lost a character in the corpus's ASCII copy
+    assert sorted(irc, key=int) == ["2", "4", "5", "8", "11", "13", "16"]
+
+
+def test_irc_masks_nicks_but_no_ordinary_word_that_is_one(irc):
+    assert irc["5"].text == "is that [NAME]'s printer again? lol"
+    assert irc["8"].text == "it is always the damn tray, [NAME]"           # marmot, for marmot_
+    assert irc["11"].text == "the printer here does the same"
+
+
+def test_irc_speakers_are_opaque_and_a_nick_in_another_spelling_is_one_person(irc):
+    everything = json.dumps([[r.id, r.speaker, *r.others, *r.lines, r.text] for r in irc.values()]).lower()
+    assert not any(nick in everything for nick in ("wrenling", "ottoline", "marmot"))
+    assert irc["2"].speaker == irc["4"].speaker != irc["5"].speaker
+    assert public.person("invented", "Marmot_") == public.person("invented", "marmot|away") == irc["5"].speaker
+
+
+# -- the live model's replies ----------------------------------------------------------------------
+
+def contexts(n=6) -> list[Context]:
+    return [Context(f"ctx-{i}", "irc_disentanglement", f"p{i}", ("anyone awake", f"my cat ate my homework (ctx-{i})"),
+                    "same lol", "train") for i in range(1, n + 1)]
+
+
+class Stopped(Exception):
+    pass
+
+
+def run_generate(server, tmp_path, *, stop_after=None, preset=PRESET, ctx=None, slots=1, emit=print):
+    """`stop_after`: the run ends as if its process was killed, that many replies in."""
+    seen = []
+
+    def watch(event):
+        emit(event)
+        seen.append(event)
+        if stop_after and sum(e["event"] == "reply" for e in seen) == stop_after:
+            raise Stopped
+    try:
+        public.generate(ctx or contexts(), ollama=server.url, model="live", preset=preset, out=tmp_path / "replies",
+                        slots=slots, emit=watch)
+    except Stopped:
+        pass
+    return seen
+
+
+def replies(tmp_path) -> list[dict]:
+    [path] = (tmp_path / "replies").glob("*/replies.jsonl")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_generate_sends_the_live_preset_and_the_neutral_card(fake_ollama, tmp_path):
+    run_generate(fake_ollama, tmp_path)
+    first = fake_ollama.requests[0]
+    assert first["options"] == PRESET["options"] and first["messages"][0] == {"role": "system", "content": CHATTER_CARD}
+    assert first["think"] is False and first["messages"][1:] == [
+        {"role": "user", "content": "anyone awake\nmy cat ate my homework (ctx-1)"}]
+
+
+def test_generate_leaves_think_out_only_when_the_preset_does(fake_ollama, tmp_path):
+    run_generate(fake_ollama, tmp_path, preset={**PRESET, "think": None})
+    assert "think" not in fake_ollama.requests[0]
+    with pytest.raises(Refused):
+        run_generate(fake_ollama, tmp_path / "2", preset={"model": "live", "options": {}})
+
+
+def test_generate_resumes_by_context_id(fake_ollama, tmp_path):
+    run_generate(fake_ollama, tmp_path, stop_after=3)
+    assert len(replies(tmp_path)) == 3
+    run_generate(fake_ollama, tmp_path)
+    assert fake_ollama.context_ids_requested.count("ctx-1") == 1
+    assert sorted(r["id"] for r in replies(tmp_path)) == [c.id for c in contexts()]
+    assert {r["reply"] for r in replies(tmp_path)} == {"Haha yeah, same here!"}
+
+
+def test_generate_asks_again_for_a_half_written_reply_and_a_changed_context(fake_ollama, tmp_path):
+    run_generate(fake_ollama, tmp_path)
+    [path] = (tmp_path / "replies").glob("*/replies.jsonl")
+    path.write_bytes(path.read_bytes()[:-9])
+    run_generate(fake_ollama, tmp_path)
+    assert fake_ollama.context_ids_requested.count("ctx-6") == 2 and len(replies(tmp_path)) == 6
+    other = [Context("ctx-1", "irc_disentanglement", "p1", ("a new line (ctx-1)",), "same lol", "train")]
+    run_generate(fake_ollama, tmp_path, ctx=other)
+    assert fake_ollama.context_ids_requested.count("ctx-1") == 2
+
+
+def test_replies_belong_to_the_live_models_digest(fake_ollama, tmp_path):
+    run_generate(fake_ollama, tmp_path)
+    fake_ollama.digest = "cd" * 32
+    run_generate(fake_ollama, tmp_path)
+    assert len(fake_ollama.requests) == 12
+    assert {p.name for p in (tmp_path / "replies").iterdir()} == {"ab" * 32, "cd" * 32}
+
+
+def test_generate_refuses_to_add_to_replies_of_another_preset(fake_ollama, tmp_path):
+    run_generate(fake_ollama, tmp_path, stop_after=1)
+    with pytest.raises(Refused):
+        run_generate(fake_ollama, tmp_path, preset={**PRESET, "options": {**PRESET["options"], "temperature": 0.2}})
+
+
+def test_generate_keeps_its_slots_busy_and_asks_each_context_once(fake_ollama, tmp_path):
+    fake_ollama.delay = lambda body: 0.05
+    run_generate(fake_ollama, tmp_path, ctx=contexts(25), slots=4)
+    assert fake_ollama.most == 4
+    assert Counter(fake_ollama.context_ids_requested) == Counter(c.id for c in contexts(25))
+
+
+def test_generate_skips_a_failed_reply_and_stops_when_the_model_keeps_failing(fake_ollama, tmp_path):
+    fake_ollama.broken = lambda body: "(ctx-2)" in body["messages"][-1]["content"]
+    seen = run_generate(fake_ollama, tmp_path)
+    assert seen[-1]["written"] == 5 and seen[-1]["failed"] == 1
+    fake_ollama.broken = lambda body: True
+    before = len(fake_ollama.requests)
+    with pytest.raises(public.OllamaError):
+        run_generate(fake_ollama, tmp_path / "2", ctx=contexts(60), slots=2)
+    assert len(fake_ollama.requests) - before < 60
+
+
+@pytest.mark.parametrize("url", ["http://192.0.2.1:11434", "https://127.0.0.1:11434", "http://example.invalid"])
+def test_only_this_machines_ollama_is_asked(url, tmp_path):
+    with pytest.raises(Refused):
+        public.generate(contexts(), ollama=url, model="live", preset=PRESET, out=tmp_path, emit=print)
+
+
+def test_events_and_logs_carry_no_text(fake_ollama, tmp_path, capfd):
+    run_generate(fake_ollama, tmp_path)
+    fake_ollama.broken = lambda body: True
+    with pytest.raises(public.OllamaError):
+        run_generate(fake_ollama, tmp_path / "2", ctx=contexts(60))
+    said = "".join(capfd.readouterr())
+    assert "replies_done" in said and "ctx-1" in said
+    assert not any(text in said for text in ("regular person", "homework", "awake", "same lol", "Haha"))
