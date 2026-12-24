@@ -1329,17 +1329,17 @@ reported, not judged. Verdicts carry ids and counts only, never a log line's tex
 raw value.
 
 Registered 2026-12-24, before any set of round 3's build; no bar's number moved:
-- C3 reads the runs that engaged Obsidius, C4 those with a post turn (`post_turns`: a member's turn at a beam post that
-  reached 50 Evolution stacks and that it left alive, Corla still fighting), and C5 needs runs that fought both Corla and
-  Karsh with plans heard from both (`beam_plans`, `karsh_plans`). Each needs 9 of set A's 10, else `no data`. C5's bar
-  itself still reads every run.
-- C4's 20 s part is read only for a member who held a post. Whoever else left a beam at 70 stacks (`beam_left_other`,
-  `beam_return_other_s_max`) is printed, never judged. With nobody leaving a post at 70, its 15 s part decides alone.
+- C3 needs every run to have engaged Obsidius and names those that didn't. C5 is `no data` unless 9 of set A's 10 fought
+  both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
+- C4 needs somebody to have left a beam at 70 stacks in every run, and judges everyone who did. The lines now tell who
+  held a post (`beam_left`, `beam_return_s_max`) from who didn't (`beam_left_other`, `beam_return_other_s_max`); C4 reads
+  both together and prints them apart. It also prints each run's post turns (`post_turns`: a member's turn at a beam post
+  that reached 50 Evolution stacks and that it left alive, Corla still fighting), never judged.
 - C7 needs exactly the installed rows' 18 pools in every run.
 - The plan counters (`flicker_max_10s`, `tank_released`, `beam_plans`, `karsh_plans`) read `na` once a second instance
   was open beside the run: playerbots' plan hook names no instance. `na` is `no data`, never 0.
 - G8 prints how many of a stimulus's pulls were forced (`forced`), G9 that Karsh has no listed aura to check, and G10
-  judges only the members alive at every kill that paid XP (`dead_kills=0`) and prints the others' shares.
+  how many kills that paid XP each member was dead at (`dead_kills`). G10 judges every member all the same.
 
 mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
 formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or

@@ -15,9 +15,10 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
     dojo_brc_mech instance=<count> <every MECH_COUNTERS field>
         exactly once per run; FLAGS are flags, the rest counts (the *_s_max fields in whole seconds). PLAN_COUNTERS come
         from the bots' plans, which name no instance: with a second one open they read na, which is no data, never 0.
-        post_turns counts the turns at a beam post that reached 50 stacks and were left alive; a run without one never
-        tested Corla's beams, so C4 does not read it. beam_left_other and beam_return_other_s_max are for whoever left a
-        beam at 70 stacks holding no post: printed, never judged
+        beam_left and beam_return_s_max are for whoever left a beam at 70 stacks from a post, beam_left_other and
+        beam_return_other_s_max for the others: C4 judges both together, and a run in which nobody left never tested
+        Corla's beams, so it reads no data. post_turns counts the turns at a post that reached 50 stacks and were left
+        alive: printed, never judged
     dojo_brc_pool instance=<count> pool=<count> spawned=<count> limit=<count, >= 1> entries=<ids, one per spawned>
         at least one per run, one per pool, at instance creation; every run reports the same pools
         instance (pool and mech lines only) names the map 645 instance. A run's span is its first pool line through its
@@ -30,8 +31,7 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
     dojo_brc_stim name=quickkill boss=<boss> auras_left=<count>
     dojo_brc_stim name=puppy beauty_out=<flag> pulls=<count>
     dojo_brc_stim name=xp level=81 gained=<count> needed=<count, >= 1> dead_kills=<count>
-        dead_kills: the kills that paid the party while this member was dead. Only a member with none is judged; the
-        others' shares are printed
+        dead_kills: the kills that paid the party while this member was dead; printed, never judged
         every stimulus line names its own stimulus
 
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
@@ -44,9 +44,9 @@ integer). A crashed run without a record is evidence of a failed run, not missin
 assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason,
 while its record still counts.
 
-Three bars read only the runs that reached what they test, and need READ_82 of them (registered 2026-12-24, before any
-such reading): C3 the runs that engaged Obsidius, C4 those with a post turn, C5 those that fought both Corla and Karsh
-with plans heard from both. Fewer is no data.
+C3 needs all ten runs to have engaged Obsidius, C4 all ten to have had somebody leave a beam at 70 stacks. C5's bar reads
+every run too, and counts for something only when READ_82 of them fought both Corla and Karsh with plans heard from both
+(registered 2026-12-24, before any such reading). Else each is no data.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
 empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
@@ -283,10 +283,9 @@ def _xp(stimuli: dict) -> Gate:
     rows, why = _stim(stimuli, "xp")
     if rows is None:
         return g.xp(None, why, "G10")
-    alive = [s for s in rows if s["dead_kills"] == 0]
-    dead = " ".join(f"{100 * s['gained'] / s['needed']:.3f}% ({s['dead_kills']})" for s in rows if s["dead_kills"])
-    got = g.xp(alive or None, "nobody was alive at every paid kill", "G10")
-    return Gate("G10", got.verdict, got.detail + (f"; left out, dead at a paid kill: {dead}" if dead else ""))
+    got = g.xp(rows, why, "G10")
+    dead = ", ".join(f"{100 * s['gained'] / s['needed']:.3f}% missed {s['dead_kills']}" for s in rows if s["dead_kills"])
+    return Gate("G10", got.verdict, got.detail + (f"; dead at a paid kill: {dead}" if dead else ""))
 
 
 def _puppy(stimuli: dict) -> Gate:
@@ -333,28 +332,28 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         _ratio(rs, lambda p: "karsh" in p.done and m(p, "karsh_stacks_max") >= 5, 8, "5 stacks of 75846"),
         released(rs)])
 
-    def exposed(read, rs, label):
-        """Whether enough runs tested what the bar is about: known, or no data."""
-        return (True if len(read) >= READ_82 else None), f"{len(read)}/{len(rs)} runs {label} (needs {READ_82})"
-
     def wardens(rs):
-        read = [p for p in rs if "obsidius" in p.engaged]
-        return [exposed(read, rs, "reached Obsidius"),
-                _every(read, lambda p: m(p, "wardens_dead_at_engage") >= 7, "seven wardens dead before Obsidius")]
+        missing = [i for i, p in enumerate(rs, 1) if "obsidius" not in p.engaged]
+        if missing:
+            return [(None, f"{len(rs) - len(missing)}/{len(rs)} runs reached Obsidius, not run "
+                           + " ".join(map(str, missing)))]
+        return [_every(rs, lambda p: m(p, "wardens_dead_at_engage") >= 7, "seven wardens dead before Obsidius")]
     gates["C3"] = _set_gate("C3", runs, ("encounter", "mech"), wardens)
 
     def beams(rs):
-        read = [p for p in rs if m(p, "post_turns") >= 1]
-        slow = sum(1 for p in read if m(p, "zealot_unbeamed_s_max") > 15)
-        back = (_every(read, lambda p: m(p, "beam_return_s_max") <= 20, "back at the post within 20 s")
-                if any(m(p, "beam_left") for p in read) else (True, "nobody left at 70 stacks from a post"))
-        return [exposed(read, rs, "with a post turn"), back,
-                (slow <= 2, f"a zealot unbeamed over 15 s in {slow}/{len(read)} runs (max 2)"),
-                (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs)),
-                *[(True, f"not read, no post turn: run {i}, a zealot unbeamed {m(p, 'zealot_unbeamed_s_max')} s")
-                  for i, p in enumerate(rs, 1) if p not in read],
-                (True, f"others who left: {sum(m(p, 'beam_left_other') for p in rs)}, longest "
-                       f"{max(m(p, 'beam_return_other_s_max') for p in rs)} s")]
+        def longest(field):
+            return max(m(p, field) for p in rs)
+        beside = [(True, f"left at 70 from a post {sum(m(p, 'beam_left') for p in rs)}, longest "
+                         f"{longest('beam_return_s_max')} s; others {sum(m(p, 'beam_left_other') for p in rs)}, longest "
+                         f"{longest('beam_return_other_s_max')} s"),
+                  (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs))]
+        unbeamed = [i for i, p in enumerate(rs, 1) if m(p, "beam_left") + m(p, "beam_left_other") == 0]
+        if unbeamed:
+            return [(None, f"run {' '.join(map(str, unbeamed))}: nobody left a beam at 70 stacks"), *beside]
+        slow = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") > 15)
+        return [_every(rs, lambda p: max(m(p, "beam_return_s_max"), m(p, "beam_return_other_s_max")) <= 20,
+                       "back in a beam within 20 s"),
+                (slow <= 2, f"a zealot unbeamed over 15 s in {slow}/{len(rs)} runs (max 2)"), *beside]
     gates["C4"] = _set_gate("C4", runs, ("mech",), beams)
 
     def flicker(rs):
@@ -362,7 +361,8 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
             if any(m(p, k) is None for k in ("flicker_max_10s", "beam_plans", "karsh_plans")):
                 return [(None, f"run {i}: a second instance was open, so its plans are nobody's")]
         heard = [p for p in rs if {"corla", "karsh"} <= p.engaged and m(p, "beam_plans") and m(p, "karsh_plans")]
-        return [exposed(heard, rs, "fought Corla and Karsh with plans heard from both"),
+        return [(True if len(heard) >= READ_82 else None,
+                 f"{len(heard)}/{len(rs)} runs fought Corla and Karsh with plans heard from both (needs {READ_82})"),
                 _every(rs, lambda p: m(p, "flicker_max_10s") <= 3, "at most 3 Go/Stuck changes in 10 s")]
     gates["C5"] = _set_gate("C5", runs, ("encounter", "mech"), flicker)
 
