@@ -253,7 +253,7 @@ jobs:
           else
             gh issue create --label patch-drift \
               --title "Upstream tip check: the patch series no longer applies to the newest upstream" \
-              --body "The nightly \`upstream-tip\` job (\`scripts/verify/run.sh --ci --only patches\` with no pinned base) failed: a series does not apply to its upstream tip, or the pin guard is missing after it: $RUN_URL
+              --body "The nightly \`upstream-tip\` job (\`scripts/verify/run.sh --ci --only patches\` with no pinned base) failed: a series does not apply to its upstream tip, the pin guard is missing after it, or a dungeon-clear test file is in no test target. The run names which: $RUN_URL
 
-          Rebase the local commits in the failing module (\`ac-update.sh\` stops on the same conflict), then run \`scripts/ac-snapshot.sh\` and commit. This check does not gate pull requests; it is acted on before the next \`ac-update.sh\` or core move."
+          For a test file, add it to \`dungeon_clear_tests\` in \`mod-dungeon-clear.cmake\`. Otherwise rebase the local commits in the failing module (\`ac-update.sh\` stops on the same conflict), then run \`scripts/ac-snapshot.sh\` and commit. This check does not gate pull requests; it is acted on before the next \`ac-update.sh\` or core move."
           fi
