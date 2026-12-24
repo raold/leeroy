@@ -498,6 +498,21 @@ int main()
         Read(turns, both, { Bot(1, 81, east), Bot(3, 0, away), Bot(HEALER, 35, west, true) });
         check(held && turns.Of(3).duty == BeamDuty::Relief && turns.Of(3).spot == 0,
               "the one relief goes to the dealer at 81, not to the healer at 35");
+
+        // Fewest left, not most stacks: the healer at 50 has 7 to go, the dealer at 60 has 22.
+        BeamTurns again;
+        both[1].zealotStacks = 0;
+        Read(again, both, { Bot(1, 0, east), Bot(3, 9, away), Bot(HEALER, 0, west, true) });
+        Read(again, both, { Bot(1, 1, east), Bot(3, 9, away), Bot(HEALER, 1, west, true) });
+        Read(again, both, { Bot(1, 60, east), Bot(3, 0, away), Bot(HEALER, 50, west, true) });
+        check(held && again.Of(3).duty == BeamDuty::Relief && again.Of(3).spot == 1,
+              "and to the healer at 50, not to the dealer at 60");
+
+        // Two empty posts: the zealot that was fed longer comes first.
+        BeamTurns none;
+        both[1].zealotStacks = 10;
+        Read(none, both, { Bot(1, 9, away), Bot(3, 0, away) });
+        check(none.Of(3).duty == BeamDuty::Relief && none.Of(3).spot == 1, "the more fed zealot's post is filled first");
     }
 
     // A relief that isn't there 10 s after its call can't get there. The next is called, and it casts where it stands.
