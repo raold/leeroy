@@ -114,8 +114,7 @@ struct boss_hoptallus : public Cpp::Appearing<SbBossAI>
 
     void OnAppear() override
     {
-        bool const waits = HoptallusOnAppear(SavedHoptallusIntro(*instance),
-            BossEncounter(instance, DATA_HOPTALLUS)) == HoptallusPlace::Keg;
+        bool const waits = HoptallusOnAppear(SavedHoptallusIntro(*instance)) == HoptallusPlace::Keg;
         HoldFight(me, waits);
         if (waits)
             me->NearTeleportTo(Keg.GetPositionX(), Keg.GetPositionY(), Keg.GetPositionZ(), Keg.GetOrientation());

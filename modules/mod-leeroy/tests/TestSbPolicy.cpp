@@ -276,29 +276,23 @@ LEEROY_TEST(SbPolicy_HozenGateAtForty)
 
 LEEROY_TEST(SbPolicy_OokOnAppear)
 {
-    CHECK(OokOnAppear(0, Encounter::NotStarted) == OokPlace::Balcony);
-    CHECK(OokOnAppear(39, Encounter::NotStarted) == OokPlace::Balcony);
-    CHECK(OokOnAppear(40, Encounter::NotStarted) == OokPlace::Floor);
-    CHECK(OokOnAppear(52, Encounter::NotStarted) == OokPlace::Floor);
-    CHECK(OokOnAppear(0, Encounter::Done) == OokPlace::Dead);
-    CHECK(OokOnAppear(52, Encounter::Done) == OokPlace::Dead);
+    CHECK(OokOnAppear(0) == OokPlace::Balcony);
+    CHECK(OokOnAppear(39) == OokPlace::Balcony);
+    CHECK(OokOnAppear(40) == OokPlace::Floor);
+    CHECK(OokOnAppear(52) == OokPlace::Floor);
 }
 
 LEEROY_TEST(SbPolicy_HoptallusOnAppear)
 {
-    CHECK(HoptallusOnAppear(false, Encounter::NotStarted) == HoptallusPlace::Keg);
-    CHECK(HoptallusOnAppear(true, Encounter::NotStarted) == HoptallusPlace::Landing);
-    CHECK(HoptallusOnAppear(false, Encounter::Done) == HoptallusPlace::Dead);
-    CHECK(HoptallusOnAppear(true, Encounter::Done) == HoptallusPlace::Dead);
+    CHECK(HoptallusOnAppear(false) == HoptallusPlace::Keg);
+    CHECK(HoptallusOnAppear(true) == HoptallusPlace::Landing);
 }
 
 LEEROY_TEST(SbPolicy_YanZhuOnAppear)
 {
     for (std::uint8_t waves = 0; waves < 3; ++waves)
-        CHECK(YanZhuOnAppear(waves, Encounter::NotStarted) == YanZhuState::Inert);
-    CHECK(YanZhuOnAppear(3, Encounter::NotStarted) == YanZhuState::Attackable);
-    CHECK(YanZhuOnAppear(0, Encounter::Done) == YanZhuState::Dead);
-    CHECK(YanZhuOnAppear(3, Encounter::Done) == YanZhuState::Dead);
+        CHECK(YanZhuOnAppear(waves) == YanZhuState::Inert);
+    CHECK(YanZhuOnAppear(3) == YanZhuState::Attackable);
 }
 
 // r1 C1: placement reads the save as the core loads it and as BossAI then resets it, never a boss state the reset
@@ -311,16 +305,16 @@ LEEROY_TEST(SbPolicy_PlacementSurvivesTheCoreOrder)
         CHECK(next.Read(Written(restart)));
         next.ResetBosses();
 
-        OokPlace const ook = OokOnAppear(SavedHozenSlain(next), next.State(DATA_OOK_OOK));
-        HoptallusPlace const hoptallus = HoptallusOnAppear(SavedHoptallusIntro(next), next.State(DATA_HOPTALLUS));
-        YanZhuState const yanZhu = YanZhuOnAppear(SavedGaoWaves(next), next.State(DATA_YAN_ZHU));
+        OokPlace const ook = OokOnAppear(SavedHozenSlain(next));
+        HoptallusPlace const hoptallus = HoptallusOnAppear(SavedHoptallusIntro(next));
+        YanZhuState const yanZhu = YanZhuOnAppear(SavedGaoWaves(next));
 
         std::string const name = restart.name;
         if (name[0] == 'a')
             CHECK(ook == OokPlace::Balcony && hoptallus == HoptallusPlace::Keg && yanZhu == YanZhuState::Inert);
         if (name[0] == 'b')
-            CHECK(ook == OokPlace::Dead && hoptallus == HoptallusPlace::Dead && yanZhu == YanZhuState::Inert
-                && CarrotDoorOpen(next.State(DATA_HOPTALLUS)));
+            CHECK(next.State(DATA_OOK_OOK) == Encounter::Done && next.State(DATA_HOPTALLUS) == Encounter::Done
+                && yanZhu == YanZhuState::Inert && CarrotDoorOpen(next.State(DATA_HOPTALLUS)));
         if (name[0] == 'c')
             CHECK(yanZhu == YanZhuState::Inert && GaoNext(SavedGaoWaves(next), 0, true) == GaoStep::Summon
                 && GaoWave(SavedGaoWaves(next)) == Wave({ 59518, 2 }));
@@ -329,7 +323,7 @@ LEEROY_TEST(SbPolicy_PlacementSurvivesTheCoreOrder)
         if (name[0] == 'e')
             CHECK(ook == OokPlace::Floor);
         if (name[0] == 'f')
-            CHECK(ook == OokPlace::Dead && hoptallus == HoptallusPlace::Landing);
+            CHECK(next.State(DATA_OOK_OOK) == Encounter::Done && hoptallus == HoptallusPlace::Landing);
     }
 }
 

@@ -90,24 +90,18 @@ bool HozenGateOpen(std::uint32_t slain)
     return slain >= kHozenGate;
 }
 
-OokPlace OokOnAppear(std::uint32_t slain, Encounter ook)
+OokPlace OokOnAppear(std::uint32_t slain)
 {
-    if (ook == Encounter::Done)
-        return OokPlace::Dead;
     return HozenGateOpen(slain) ? OokPlace::Floor : OokPlace::Balcony;
 }
 
-HoptallusPlace HoptallusOnAppear(bool introDone, Encounter hoptallus)
+HoptallusPlace HoptallusOnAppear(bool introDone)
 {
-    if (hoptallus == Encounter::Done)
-        return HoptallusPlace::Dead;
     return introDone ? HoptallusPlace::Landing : HoptallusPlace::Keg;
 }
 
-YanZhuState YanZhuOnAppear(std::uint8_t wavesDone, Encounter yanZhu)
+YanZhuState YanZhuOnAppear(std::uint8_t wavesDone)
 {
-    if (yanZhu == Encounter::Done)
-        return YanZhuState::Dead;
     return wavesDone >= kGaoWaves ? YanZhuState::Attackable : YanZhuState::Inert;
 }
 

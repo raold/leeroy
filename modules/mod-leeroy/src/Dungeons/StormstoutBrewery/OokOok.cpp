@@ -93,8 +93,7 @@ struct boss_ook_ook : public Cpp::Appearing<SbBossAI>
     void OnAppear() override
     {
         me->setActive(true);
-        bool const waits =
-            OokOnAppear(SavedHozenSlain(*instance), BossEncounter(instance, DATA_OOK_OOK)) == OokPlace::Balcony;
+        bool const waits = OokOnAppear(SavedHozenSlain(*instance)) == OokPlace::Balcony;
         HoldFight(me, waits);
         if (waits)
             me->NearTeleportTo(Balcony.GetPositionX(), Balcony.GetPositionY(), Balcony.GetPositionZ(),

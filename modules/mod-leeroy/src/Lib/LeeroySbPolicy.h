@@ -148,31 +148,28 @@ inline constexpr std::uint32_t kHozenGate = 40;
 bool IsCountedHozen(std::uint32_t entry);
 bool HozenGateOpen(std::uint32_t slain);
 
-// Where each boss stands when he appears (decision 4), from persistent data only. They take the states OnAppear can
-// see, after BossAI's reset: not started or done.
+// Where each boss stands when he appears (decision 4), from persistent data only. One who is done never appears: the
+// core keeps him down.
 enum class OokPlace : std::uint8_t
 {
     Balcony,
-    Floor,
-    Dead
+    Floor
 };
-OokPlace OokOnAppear(std::uint32_t slain, Encounter ook);
+OokPlace OokOnAppear(std::uint32_t slain);
 
 enum class HoptallusPlace : std::uint8_t
 {
     Keg,
-    Landing,
-    Dead
+    Landing
 };
-HoptallusPlace HoptallusOnAppear(bool introDone, Encounter hoptallus);
+HoptallusPlace HoptallusOnAppear(bool introDone);
 
 enum class YanZhuState : std::uint8_t
 {
     Inert,
-    Attackable,
-    Dead
+    Attackable
 };
-YanZhuState YanZhuOnAppear(std::uint8_t wavesDone, Encounter yanZhu);
+YanZhuState YanZhuOnAppear(std::uint8_t wavesDone);
 
 // Uncle Gao's three waves, the instance's: wave 0, 1 and 2; past them, no wave.
 struct Wave

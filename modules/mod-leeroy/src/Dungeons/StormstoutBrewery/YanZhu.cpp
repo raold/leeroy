@@ -82,7 +82,7 @@ struct boss_yanzhu : public Cpp::Appearing<SbBossAI>
     void OnAppear() override
     {
         me->SetCombatMovement(false);
-        Show(YanZhuOnAppear(SavedGaoWaves(*instance), BossEncounter(instance, DATA_YAN_ZHU)) != YanZhuState::Inert);
+        Show(YanZhuOnAppear(SavedGaoWaves(*instance)) == YanZhuState::Attackable);
     }
 
     void DoAction(int32 action) override

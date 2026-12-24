@@ -326,8 +326,8 @@ LEEROY_TEST(SbBosses_OokHomeIsHisSpawn)
 // Decision 4: each boss's place comes from the save as he appears, after a respawn and a restart alike.
 LEEROY_TEST(SbBosses_AppearFromTheSave)
 {
-    std::string const appear[] = { "OokOnAppear(SavedHozenSlain(*instance),",
-        "HoptallusOnAppear(SavedHoptallusIntro(*instance),", "YanZhuOnAppear(SavedGaoWaves(*instance)," };
+    std::string const appear[] = { "OokOnAppear(SavedHozenSlain(*instance))",
+        "HoptallusOnAppear(SavedHoptallusIntro(*instance))", "YanZhuOnAppear(SavedGaoWaves(*instance))" };
     for (std::size_t i = 0; i < std::size(Bosses); ++i)
         CHECK(Has(Code(Block(BossCode(Bosses[i]), "void OnAppear() override")), appear[i]));
 }
