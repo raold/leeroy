@@ -373,6 +373,7 @@ struct Trial
     json facts = json::object();
     uint32 elapsed = 0, phaseMs = 0, instance = 0;
     bool active = false, cleanup = false, entered = false, forced = false;
+    bool stepForced = false;  // a pull of the step under way was forced, in any of its phases (the audit's rule G)
     S::PhaseClock clock;  // the phase's settle or give-up, begun on its first tick
     uint64 sentMs = 0, engagedMs = 0;
     bool placing = false;  // a near teleport sent and not yet acknowledged
@@ -387,6 +388,7 @@ struct Trial
     float backDist = 0.0f;
     uint32 aliveMax = 0, intoP2Ms = 0, followersAtWipe = 0;
     bool wallsClosedAtWipe = false, furyBegan = false;
+    S::FixtureWatch fixture;  // S8
     // S7
     S::SoftlockWatch softlock;
     bool holdDone = false, boxInBox = false;
@@ -425,7 +427,7 @@ struct Trial
         LOG_INFO("module.dojo", "{}", line);
     }
     // R11: the plan's step under way, done or given up.
-    void Step(bool ok) { Line(C::FormatStep(S::KindName(start.kind), S::StepWord(Current()), ok)); }
+    void Step(bool ok) { Line(C::FormatStep(S::KindName(start.kind), S::StepWord(Current()), ok, stepForced)); }
     // A fact's key, kept apart for a wipe's second attempt.
     std::string Tag(std::string const& key) const { return (wiped ? "again_" : "") + key; }
 
@@ -488,6 +490,7 @@ struct Trial
         backDist = 0.0f;
         aliveMax = intoP2Ms = followersAtWipe = 0;
         wallsClosedAtWipe = furyBegan = false;
+        fixture = S::FixtureWatch();
         softlock = S::SoftlockWatch();
         holdDone = boxInBox = false;
         Disarm();
@@ -645,6 +648,7 @@ struct Trial
             Finished();
             return;
         }
+        stepForced = false;
         switch (Current().step)
         {
             case S::Step::CorborusIntro: Phase("corborus_intro"); break;
@@ -714,6 +718,25 @@ struct Trial
             Line(C::FormatSoftlockStim(boxInBox, softlock.SlabMovedBefore(), softlock.ProgressMax(), false,
                 softlock.OrderOk()));
         Phase("cleanup");
+    }
+
+    // S8: the fixture's health as this tick left him, before the phase refills it.
+    void Health(Player* player)
+    {
+        if (Current().step == S::Step::AzilWipe)
+            fixture.Sample(player->IsAlive() ? player->GetHealth() : 0, player->GetMaxHealth());
+    }
+
+    // The fixture dead in a phase S8 shares. Before S8's own wipe that is the stimulus's own fault: its line says so,
+    // with the whole watch for what it never saw, and the stimulus still fails.
+    void Died(std::string_view why)
+    {
+        if (Current().step == S::Step::AzilWipe && !wiped)
+        {
+            intoP2Ms = furyMs ? uint32(elapsed - *furyMs) : 0;
+            WipeLine(false);
+        }
+        Fail(why);
     }
 
     // A player's Unit::NearTeleportTo (Unit.cpp:15841-15845 in 020e207d, every flag at its default; stonecore_stim.py
@@ -892,7 +915,8 @@ struct Trial
     // is skipped, the SUMMON_SKIP pin), which would undo a start before it. Each attempt has its own clock.
     void Settle(Player* player, Map* map)
     {
-        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Fail(why); return; }
+        Health(player);
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
         player->SetFullHealth();
         Creature* boss = BossOf(map, Current().boss);
         if (!boss || !boss->IsAlive()) { Lost("boss_missing"); return; }
@@ -927,6 +951,7 @@ struct Trial
         if (!engaged && !forced && clock.Ms() >= ForceAfterMs)
         {
             forced = true;
+            stepForced = true;
             facts[Tag("forced_pull")] = true;
             if (boss->IsAIEnabled)
                 boss->AI()->AttackStart(player);
@@ -937,7 +962,8 @@ struct Trial
     // The pull, given up after EngageWaitMs on time and ticks both; then the step's own fight.
     void Engage(Player* player, Map* map)
     {
-        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Fail(why); return; }
+        Health(player);
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
         player->SetFullHealth();
         Creature* boss = BossOf(map, Current().boss);
         if (!boss || !boss->IsAlive()) { Lost("boss_missing"); return; }
@@ -1218,7 +1244,8 @@ struct Trial
     // time and ticks both, named on its cause.
     void Phase2(Player* player, Map* map)
     {
-        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Fail(why); return; }
+        Health(player);
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
         if (!AzilHeld(player, map))
             return;
         player->SetFullHealth();
@@ -1255,7 +1282,8 @@ struct Trial
     // S8: IntoPhase2Ms into her phase 2 the fixture is killed by her: the wipe, its time into phase 2 recorded.
     void IntoPhase2(Player* player, Map* map)
     {
-        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Fail(why); return; }
+        Health(player);
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
         if (!AzilHeld(player, map))
             return;
         player->SetFullHealth();
@@ -1266,6 +1294,7 @@ struct Trial
         intoP2Ms = uint32(elapsed - *furyMs);
         followersAtWipe = Copies(map, L::NPC_DEVOUT_FOLLOWER, true);  // her waves on the wipe's tick (r1 I-5)
         Unit::Kill(azil, player);
+        fixture.Wiped();
         wipedMs = elapsed;
         wiped = true;
         Phase("azil_back");
@@ -1312,6 +1341,9 @@ struct Trial
             w.backDist = backDist;
             w.attackable = backAttackable;
             w.killed = killed;
+            w.fixtureMaxHp = fixture.MaxHp();
+            w.fixtureMinHp = fixture.MinHp();
+            w.fixtureDied = fixture.Died();
             Line(C::FormatAzilWipeStim(w));
             return;
         }
@@ -1425,8 +1457,11 @@ struct Trial
         {
             if (!clock.GivenUp(ReadWaitMs))
                 return;
+            // What S4 tests went wrong, so its line is written, past G11's bar (the audit's rule B).
             Step(false);
-            Fail("boss_not_back");
+            Note("boss_not_back");
+            Line(C::FormatRestartStim(S::NotBack(*point, Open(Door(map, Table().door.front())))));
+            Phase("cleanup");
             return;
         }
         C::RestartStim r;

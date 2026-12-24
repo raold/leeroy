@@ -281,27 +281,38 @@ bool SoftlockWatch::OrderOk() const
     return _corborusMs && _slabhideMs && *_corborusMs < *_slabhideMs;
 }
 
-Stonecore::RestartStim NotBack(Stonecore::Intro, bool)
+Stonecore::RestartStim NotBack(Stonecore::Intro point, bool doorOpen)
 {
-    return {};
+    Stonecore::RestartStim restart;
+    restart.point = point;
+    restart.bossDist = NotBackYards;
+    restart.doorOpen = doorOpen;
+    return restart;
 }
 
-void FixtureWatch::Sample(uint32_t, uint32_t) { }
-
-void FixtureWatch::Wiped() { }
-
-uint32_t FixtureWatch::MaxHp() const
+void FixtureWatch::Sample(uint32_t health, uint32_t maxHealth)
 {
-    return 0;
+    if (_wiped)
+        return;
+    if (!_sampled)
+    {
+        _sampled = true;
+        _maxHp = _minHp = maxHealth;
+    }
+    else
+        _minHp = std::min(_minHp, health);
+    if (health == 0)
+    {
+        _died = true;
+        _minHp = 0;
+    }
 }
 
-uint32_t FixtureWatch::MinHp() const
-{
-    return 0;
-}
+void FixtureWatch::Wiped() { _wiped = true; }
 
-bool FixtureWatch::Died() const
-{
-    return false;
-}
+uint32_t FixtureWatch::MaxHp() const { return _maxHp; }
+
+uint32_t FixtureWatch::MinHp() const { return _minHp; }
+
+bool FixtureWatch::Died() const { return _died; }
 }

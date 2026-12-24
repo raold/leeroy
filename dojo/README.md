@@ -2068,6 +2068,8 @@ and `softlock`, a whole clear, 720 s. Each walks its plan (`DojoStonecoreStim.h`
 triggers (6076, 6070) replayed as a client sends them, each boss reached by a near teleport with its answer kept and
 pulled only once 2 s and 3 world ticks have passed (its first Update after its load or return runs its Reset). Every
 step writes a `dojo_sc_step` line, `timeout` when it gave up, and every give-up waits on time and ticks both.
+`forced=1` on it says a pull of that step was not answered by proximity and was forced: the gate's detail names it, and
+no verdict moves on it (G11 names `restart-prep`'s too).
 
 - S1 and S2: the fixture dies to the boss 5 s into the pull (S2 once both her walls read shut, at most 6 s after her
   engage, C3's bar: still open then is G8's FAIL). For 60 s the stimulus reads the boss's return against its respawn
@@ -2075,11 +2077,16 @@ step writes a `dojo_sc_step` line, `timeout` when it gave up, and every give-up 
   two walls; then it kills the boss. A boss that never came back writes its line with the whole watch.
 - S3: 2 s into the pull, the boss's player auras go on the fixture, then the blow; the auras he holds 1 s later.
 - S4: the restart reads the boss's distance from its respawn spot, whether it is attackable, rock door 207343 and, at
-  the Corborus point, M5's path to Corborus and whether it passes within 20 yd of Millhouse (`na` with no path).
+  the Corborus point, M5's path to Corborus and whether it passes within 20 yd of Millhouse (`na` with no path). A boss
+  still not there 20 s later is what S4 looks for, so it writes its line too (`boss_dist=9999.00 attackable=0`, note
+  `boss_not_back`) and G11 fails.
 - S7: into 6070's box before Corborus's intro, a 10 s hold, then the clear in order. An intro or a landing that gives
   up after the hold writes the line with `cleared=0`.
 - S8: Azil is held from her engage on; 20 s into her phase 2 (Earth Fury's shield) the fixture dies, and the stimulus
-  reads her followers' going and her return before her kill.
+  reads her followers' going and her return before her kill. The stimulus refills the fixture every tick, so the line
+  says what a tick took from him: `fixture_max_hp` at the start, `fixture_min_hp`, his lowest before the wipe, and
+  `fixture_died=1` if he died before it. That is the stimulus's own fault: the line reads nothing, C5b is no data, and
+  the stimulus fails as `fixture_died`.
 - S6: the fixture gets a socketed login's PlayerbotMgr, the three are grouped under him, and they stand 30 yd of
   navmesh path from him toward Millhouse's first spot (the way in; a real path only, never a straight-line fallback),
   outside 30002's box, facing him (no such spot: `party_behind_unreachable`). He takes teleporter 30002 as a client does
