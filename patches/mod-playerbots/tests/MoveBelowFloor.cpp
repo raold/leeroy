@@ -239,6 +239,14 @@ struct Map
 };
 Map instanceMap;
 
+// The paths built and the heights looked up so far, without those of the core once a bot sets out.
+struct Work
+{
+    int paths = 0;
+    int heights = 0;
+};
+Work work;
+
 struct ObjectGuid
 {
     uint64 raw = 0;
@@ -274,11 +282,20 @@ struct Unit
     bool IsFalling() const { return falling; }
     LiquidData GetLiquidData() const { return { world.StatusAt(x, z) }; }
     bool IsInWater() const { return (GetLiquidData().Status & MAP_LIQUID_STATUS_SWIMMING) != 0; }
-    float GetMapHeight(float atX, float atY, float fromZ) const { return world.Height(atX, atY, fromZ + 2.0f); }
-    // WorldObject::UpdateAllowedPositionZ: a walker's point drops to the floor under it, or to the water's surface.
+    float GetMapHeight(float atX, float atY, float fromZ) const
+    {
+        ++work.heights;
+        return world.Height(atX, atY, fromZ + 2.0f);
+    }
     void UpdateAllowedPositionZ(float atX, float atY, float& atZ, float* groundZ = nullptr) const
     {
-        float const ground = GetMapHeight(atX, atY, atZ);
+        ++work.heights;
+        Settle(atX, atY, atZ, groundZ);
+    }
+    // WorldObject::UpdateAllowedPositionZ: a walker's point drops to the floor under it, or to the water's surface.
+    void Settle(float atX, float atY, float& atZ, float* groundZ = nullptr) const
+    {
+        float const ground = world.Height(atX, atY, atZ + 2.0f);
         if (groundZ)
             *groundZ = ground;
         if (ground <= INVALID_HEIGHT)
@@ -302,6 +319,7 @@ public:
     }
     bool CalculatePath(float x, float y, float z, float destX, float destY, float destZ, bool /*forceDest*/)
     {
+        ++work.paths;
         G3D::Vector3 const start{ x, y, z };
         G3D::Vector3 const dest{ destX, destY, destZ };
         float startOff = 0.0f;
@@ -346,7 +364,7 @@ public:
 private:
     bool Shortcut(G3D::Vector3 const& start, G3D::Vector3 dest, uint32 kind)
     {
-        owner->UpdateAllowedPositionZ(dest.x, dest.y, dest.z);
+        owner->Settle(dest.x, dest.y, dest.z);
         points = { start, dest };
         type = kind;
         return true;
@@ -485,9 +503,9 @@ private:
     bool IsMovingAllowed() { return botAI->CanMove(); }
     void UpdateMovementState() {}
     float MoveDelay(float distance, bool /*backwards*/) { return distance / 7.0f; }
-    const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
-                                                  bool normal_only = false, float step = 8.0f);
-    bool EndsBelowFloor(float x, float y, float askedZ, float z);
+    const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, uint32& pathType,
+                                                  int maxSearchCount = 5, bool normal_only = false, float step = 8.0f);
+    bool EndsBelowFloor(float x, float y, float askedZ, float z, uint32 pathType);
     // DoMovePoint's point move, up to where PointMovementGenerator's own path ends.
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool /*backwards*/)
     {
@@ -495,9 +513,11 @@ private:
         G3D::Vector3 end = to;
         if (generatePath)
         {
+            Work const before = work;
             PathGenerator path(unit);
             path.CalculatePath(x, y, z);
             end = path.GetPath().back();
+            work = before;
         }
         bot->orders.push_back({ unit, to, end });
     }
@@ -656,6 +676,17 @@ void DeepOnTheNavmesh()
             Allowed(Send(walk, PAST_X, PAST_Y, 90.9f, way), walker, PAST_X, PAST_Y, 90.9f, "ground 100 yd down");
         }
 }
+void SecondLookOnTheNavmesh()
+{
+    // The search finds a ledge the navmesh lacks, then open ground 70 yd down on it, by a shorter path, and takes that.
+    world.terrain = 120.9f;
+    world.floors.push_back({ 100.0f, 165.0f, 800.0f, 1100.0f, 180.9f, true, false, 0 });
+    world.floors.push_back(OpenGround(120.9f));
+    Player bot(BOT_X, BOT_Y, ROOM_Z);
+    MovementAction action(bot);
+    Allowed(Send(action, PAST_X, PAST_Y, 184.9f, Way::Search), bot, PAST_X, PAST_Y, 120.9f,
+            "the type of the path the search took counts, not of the first it built");
+}
 void ForcedMove()
 {
     for (Way way : { Way::Search, Way::Exact })
@@ -809,12 +840,53 @@ void OneLineInTenSeconds()
     check(!Send(flee, PAST_X, PAST_Y, ROOM_Z, Way::Exact) && logged.size() == 3, "after 10 s it is logged again");
 }
 
+// -- The cost.
+void Costs(int paths, int heights, char const* what)
+{
+    check(work.paths <= paths && work.heights <= heights, what);
+    work = Work();
+}
+void WhatAnOrderCosts()
+{
+    float const TO_X = 290.0f;
+    Player searching(280.0f, BOT_Y, ROOM_Z);
+    MovementAction search(searching);
+    check(Send(search, TO_X, BOT_Y, ROOM_Z, Way::Search), "a searched step along the floor");
+    Costs(1, 1, "a searched order on the navmesh costs no more than its search");
+    Player walking(280.0f, BOT_Y, ROOM_Z);
+    MovementAction walk(walking);
+    check(Send(walk, TO_X, BOT_Y, ROOM_Z, Way::Exact), "an exact step along the floor");
+    Costs(0, 1, "an exact order over deep terrain costs one height and no path");
+    Player pushed(280.0f, BOT_Y, ROOM_Z);
+    MovementAction push(pushed);
+    check(Send(push, TO_X, BOT_Y, ROOM_Z, Way::Exact, MovementPriority::MOVEMENT_FORCED), "a forced step");
+    Costs(0, 0, "a forced order costs nothing");
+    Player stopped(BOT_X, BOT_Y, ROOM_Z);
+    MovementAction stop(stopped);
+    check(!Send(stop, PAST_X, PAST_Y, ROOM_Z, Way::Search), "a refused searched order");
+    Costs(4, 3, "a refused searched order adds one path to its search's three: the bot's own spot");
+    check(!Send(stop, PAST_X, PAST_Y, ROOM_Z, Way::Exact), "a refused exact order");
+    Costs(2, 1, "a refused exact order costs one height and two paths: the spot and the bot's own");
+    world.terrain = ROOM_Z - 20.0f;
+    Player level(280.0f, BOT_Y, ROOM_Z);
+    MovementAction stroll(level);
+    check(Send(stroll, TO_X, BOT_Y, ROOM_Z, Way::Exact), "an exact step with the terrain 20 yd below");
+    Costs(0, 0, "with no deep terrain below, an exact order costs nothing");
+    world = World();
+    world.dungeon = false;
+    Player outside(280.0f, BOT_Y, ROOM_Z);
+    MovementAction roam(outside);
+    check(Send(roam, TO_X, BOT_Y, ROOM_Z, Way::Exact), "an exact step outdoors");
+    Costs(0, 0, "outside dungeons and raids an exact order costs nothing");
+}
+
 int failures = 0;
 void Case(char const* name, void (*body)())
 {
     world = World();
     sPlayerbotAIConfig = PlayerbotAIConfig();
     logged.clear();
+    work = Work();
     clockMs = 100000;
     try
     {
@@ -841,6 +913,7 @@ int main()
     Case("free_on_the_next_tick", FreeOnTheNextTick);
     Case("away_on_open_floor", AwayOnOpenFloor);
     Case("deep_on_the_navmesh", DeepOnTheNavmesh);
+    Case("second_look_on_the_navmesh", SecondLookOnTheNavmesh);
     Case("forced_move", ForcedMove);
     Case("small_step_down", SmallStepDown);
     Case("ledge_the_navmesh_lacks", LedgeTheNavmeshLacks);
@@ -853,6 +926,7 @@ int main()
     Case("bot_off_the_navmesh", BotOffTheNavmesh);
     Case("bot_in_the_air", BotInTheAir);
     Case("one_line_in_ten_seconds", OneLineInTenSeconds);
+    Case("what_an_order_costs", WhatAnOrderCosts);
     std::cout << (failures ? "move below floor: failures above\n" : "move below floor regressions passed\n");
     return failures ? 1 : 0;
 }

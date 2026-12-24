@@ -1246,6 +1246,36 @@ the owner himself sets off still catches the bots within 5 yards of it, and a mo
 (500 ms) old plus its one-second lead. Logs carry
 guids, counts and reason codes only. **Native rebuild required, with the playerbots patch applied first.**
 
+# Orders that end below a dungeon's floor
+
+A spot with no floor within 50 yards under it gets the height of the bare terrain below the building. The core's path
+generator finds no navmesh there and gives a player a straight line, typed as a normal path, so a bot sent there walked
+through the floor (82 such orders in 27 recorded Icecrown runs, more in Ulduar and Naxxramas). The local playerbots
+patch `0106` makes `MovementAction::MoveTo` refuse the order (`EndsBelowFloor`). It has no switch.
+
+- **Refused** only when all of this holds: the move is not forced; the bot walks (it can't fly, touches no water and
+  rides no vehicle); the map is a dungeon or raid; the line would end more than 30 yards below the bot, on bare
+  terrain (within 2 yards of the terrain's own height); the path there does not use the navmesh; and the bot itself
+  stands on the navmesh. A path on the navmesh stays allowed however deep it goes, and so does a drop onto a built
+  floor.
+- **30 yards**: the shallowest recorded fall was 40, the deepest ordinary step down in a raid strategy is 23.
+- **After a refusal** `MoveTo` returns false and records no move, so `MoveAway` and its like try their next direction.
+  With none left the bot stays where it is and decides anew on its next tick.
+- **Log**, at most one line per bot in 10 seconds, in `Playerbots.log` at the info level: `Bot <guid> order below the
+  floor refused: action, map, from, to, asked z, chosen z, path type`. Ids and numbers only.
+
+Not covered:
+
+- following and chasing (`MoveFollow`, `MoveChase`): the core's follow and chase generators plan those;
+- a bad point in the middle of a path: the core's `PathGenerator::NormalizePath`;
+- point moves and spline paths sent without `MoveTo` (chat follow's own, area triggers, raid vehicles, parts of the
+  AQ40, Serpentshrine and Trial of the Crusader strategies, mod-dungeon-clear, this module);
+- jumps and forced moves, which raid strategies use for their real drops;
+- the open world and battlegrounds, buildings there included;
+- falls of 30 yards or less, and falls onto a built surface the navmesh lacks.
+
+Tests: `patches/mod-playerbots/tests/MoveBelowFloor.cpp`. **Native rebuild required.**
+
 # Boss mechanics at cast start (the mechanic responder)
 
 Stock playerbots meets most boss mechanics only after standing in them: `avoid aoe` steps out once an effect has
