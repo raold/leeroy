@@ -320,6 +320,11 @@ def plan_events(paths, plan: str) -> tuple[str | None, bool]:
     return launched, ended
 
 
+def dc_span(lines: list[str], plan: str) -> tuple[tuple[str, ...] | None, str | None]:
+    """The run's DungeonClear.log span, for R11's hook pairs: not collected yet (#735 Codex P2)."""
+    return None, "not collected"
+
+
 def _dc_log(layout) -> tuple[Path, ...]:
     return (Path(layout.logs) / "DungeonClear.log",)
 

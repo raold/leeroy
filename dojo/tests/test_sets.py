@@ -64,7 +64,7 @@ class FakeDc:
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
     other variant, `clear_garbled` answers a clear with something else, and `clear_kills` takes the world down at the
-    clear (RA drops)."""
+    clear (RA drops). `dc_extra` maps a seed to the lines its run writes to DungeonClear.log before its record."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -77,6 +77,7 @@ class FakeDc:
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
         self.clear_kills = False
+        self.dc_extra = {}
 
     def command(self, text):
         self.sent.append(text)
@@ -168,6 +169,8 @@ class FakeDc:
             return
         p["done"] = True
         i = p["instance"]
+        if lines := self.dc_extra.get(p["seed"]):
+            self.test.log("DungeonClear.log", *lines)
         self.test.log("Server.log", f"dojo_brc_pool instance={i} pool=900", f"brc_encounter seed={p['seed']}",
                       f"dojo_brc_mech instance={i}")
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
@@ -231,6 +234,19 @@ class PlanEventsTest(unittest.TestCase):
     def test_a_refused_launch_is_not_a_launch(self):
         refused = self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0]
         self.assertEqual(self.events(refused, "tp-20261222-100000"), (None, False))
+
+    def test_a_run_s_dc_span_is_its_plan_s_launch_line_through_its_end_line(self):
+        """#735 Codex P2 (PM 2026-12-23): plan_events' two lines bound the run's DungeonClear.log span (R11's hook
+        pairs), other components' lines between included; a plan id that is another's prefix never takes the other's
+        lines; a missing line is named by its code."""
+        lines = (self.WORLD_1 + self.WORLD_2).splitlines()
+        self.assertEqual(sets.dc_span(lines, "tp-20261222-090000"), (tuple(lines[2:5]), None))
+        self.assertEqual(sets.dc_span(lines, "tp-10"), (tuple(lines[5:7]), None))
+        self.assertEqual(sets.dc_span(lines, "tp-1"), (None, "no END line"))
+        self.assertEqual(sets.dc_span(lines, "tp-20261222-100000"), (None, "no END line"))
+        self.assertEqual(sets.dc_span(lines, "tp-20261222-110000"), (None, "no launch line"))
+        refused = self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0].splitlines()
+        self.assertEqual(sets.dc_span(refused, "tp-20261222-100000"), (None, "no launch line"))
 
     def test_a_last_line_still_being_written_counts_once_its_marker_is_whole(self):
         """The launch line is written after the launch and END after the plan ended, so a line cut after its marker is
@@ -1635,6 +1651,83 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(len(self.starts()), 6)
         self.assertTrue(all(t.startswith(".dc test plan start stonecore total=1 ") for t in self.starts()),
                         self.starts())
+
+    # R11 (#735 Codex P2, PM 2026-12-23): each run's DungeonClear.log span, from its plan's launch line to its END
+    # line (plan_events' lines), reaches the judge in Run.dc_lines, so a stall names itself.
+
+    HOOK76 = "[DC:Tank] Stonecore \u2014 hook 76 fired: areatrigger 6076 from (1.0,2.0,3.0), progress 0 -> 1"
+
+    def parsed(self, set_runs):
+        return [stonecore._Parsed(run=r, number=n) for n, r in enumerate(set_runs, 1)]
+
+    def session_dc_log(self, report) -> Path:
+        [session] = self.state(report)["sessions"]
+        return Path(report["out"]) / session["name"] / "DungeonClear.log"
+
+    def test_each_run_takes_its_own_dungeon_clear_span_so_c1_names_its_stall(self):
+        """A hook 76 fired with no done in seed 2's run: C1's note names run 2's stall, and W says no run lacks its
+        dc lines."""
+        self.stonecore()
+        self.dc.dc_extra = {2: [self.HOOK76]}
+        self.run_sets()
+        [j] = self.judged
+        every = j["a"] + j["b"] + j["s5"]
+        for run in every:
+            plan = run.record["planId"]
+            with self.subTest(plan=plan):
+                self.assertIsNotNone(run.dc_lines)
+                self.assertRegex(run.dc_lines[0], rf"^TESTPLAN {plan} launched tr-{plan} ")
+                self.assertRegex(run.dc_lines[-1], rf"^TESTPLAN END {plan} ")
+                self.assertIsNone(run.no_dc_lines)
+        self.assertEqual(j["a"][1].record["compSeed"], 2)
+        self.assertEqual([stonecore.stalls(r) for r in every], [[], [76], [], [], [], []])
+        self.assertEqual(stonecore._stall_note(self.parsed(j["a"]), 76), "; run 2: stall=hook76")
+        watch = stonecore._hook_watch(self.parsed(j["a"]))
+        self.assertIn("run 2: stall=hook76", watch)
+        self.assertNotIn("no dc lines", watch)
+
+    def test_a_run_without_its_launch_or_end_line_has_no_dc_lines_and_w_says_which(self):
+        """The span needs both of its plan's lines: a run whose launch line or END line is not in its session's
+        DungeonClear.log keeps None, with the code W prints; the other runs keep theirs."""
+        self.stonecore()
+        report = self.run_sets()
+        [j] = self.judged
+        first, second = (r.record["planId"] for r in j["a"][:2])
+        path = self.session_dc_log(report)
+        gone = (f"TESTPLAN {first} launched ", f"TESTPLAN END {second} ")
+        kept = [x for x in path.read_text(encoding="utf-8").splitlines() if not x.startswith(gone)]
+        path.write_text("".join(f"{x}\n" for x in kept), encoding="utf-8")
+        sets.rejudge(self.layout, self.table, Path(report["out"]))
+        a = self.judged[-1]["a"]
+        self.assertEqual([(r.dc_lines, r.no_dc_lines) for r in a[:2]],
+                         [(None, "no launch line"), (None, "no END line")])
+        self.assertIsNotNone(a[2].dc_lines)
+        watch = stonecore._hook_watch(self.parsed(a))
+        self.assertIn("run 1: no dc lines (no launch line)", watch)
+        self.assertIn("run 2: no dc lines (no END line)", watch)
+        self.assertNotIn("run 3: no dc lines", watch)
+
+    def test_a_session_without_its_dungeon_clear_log_gives_no_run_dc_lines_and_w_says_so(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.session_dc_log(report).unlink()
+        sets.rejudge(self.layout, self.table, Path(report["out"]))
+        j = self.judged[-1]
+        self.assertEqual({(r.dc_lines, r.no_dc_lines) for r in j["a"] + j["b"] + j["s5"]},
+                         {(None, "no DungeonClear.log")})
+        self.assertIn("run 1: no dc lines (no DungeonClear.log)", stonecore._hook_watch(self.parsed(j["a"])))
+
+    def test_a_crashed_run_is_sliced_too_and_named_by_its_missing_end_line(self):
+        """A world that died under seed 2's run wrote its launch line and never its END line."""
+        self.stonecore()
+        self.dc.crash = {2}
+        self.run_sets()
+        [j] = self.judged
+        crashed = j["a"][1]
+        self.assertTrue(crashed.crashed)
+        self.assertEqual((crashed.dc_lines, crashed.no_dc_lines), (None, "no END line"))
+        self.assertIsNotNone(j["a"][0].dc_lines)
+        self.assertIsNotNone(j["a"][2].dc_lines)
 
     def test_an_s5_run_that_is_not_a_clear_still_goes_to_the_judge_whose_g10_reads_it(self):
         self.stonecore()
