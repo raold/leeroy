@@ -648,10 +648,12 @@ def test_what_rests_on_a_memory_is_read_through_the_index(cast):
 
 
 @pytest.mark.parametrize("wall", ["real", "loaded"])
-def test_a_hub_with_2500_dependants_costs_a_write_milliseconds(cast, monkeypatch, wall):
+def test_a_hub_with_2500_dependants_costs_a_write_few_sqlite_steps(cast, monkeypatch, wall):
     """An insert on it, a raise of it and an ask for secrecy under it, each inside the mind's own
     transaction (review-372 P1: 6.5 s, 42 s and 17 s on the live copy with the planner's order).
-    "loaded" is a runner whose wall clock shows each write taking 0.67 s, as CI's did on #735 (#744)."""
+    Counted in SQLite's virtual-machine steps on the mind's connection, not in wall time, which a
+    loaded runner stretches (#744): "loaded" is a runner whose wall clock shows each write taking
+    0.67 s, as CI's did on #735."""
     import time
     if wall == "loaded":
         monkeypatch.setattr(time, "perf_counter", itertools.count(0, 0.6715).__next__)
@@ -660,28 +662,39 @@ def test_a_hub_with_2500_dependants_costs_a_write_milliseconds(cast, monkeypatch
     cast.set_thread([whisper], thread)
     hub, rest = checked_hub(cast, 2500, f"chat:{whisper}")
     assert stored(cast, rest[0]) == ("private", HUMAN)
+    n, step, per_dependant = len(rest), 100, 1000
 
-    def timed(step):
-        started = time.perf_counter()
-        step()
-        return time.perf_counter() - started
-    took = timed(lambda: cast.insert_memory(make_mem(owner=101, evidence=(ref(hub),))))
-    assert took < 0.25, took
-    took = timed(lambda: cast.conn.execute(
+    def steps(write):
+        """The virtual-machine steps `write` runs on the mind's connection, to within `step`."""
+        count = [0]
+        def tick():
+            count[0] += step
+            return 0
+        cast.conn.set_progress_handler(tick, step)
+        try:
+            write()
+        finally:
+            cast.conn.set_progress_handler(None, step)
+        return count[0]
+    # A write that walks nothing under the hub runs fewer steps than the hub has dependants. One that
+    # unchecks each of them runs about 90 (the raise) to 160 (the ask) a dependant here. The planner's
+    # order of review-372, a pass over the 52,501-row cite index for each dependant, runs over 250,000.
+    took = steps(lambda: cast.insert_memory(make_mem(owner=101, evidence=(ref(hub),))))
+    assert took < n, took
+    took = steps(lambda: cast.conn.execute(
         "UPDATE memory SET scope_with = 0 WHERE id = ?", (hub,)))
-    assert took < 0.25, took
+    assert took < n * per_dependant, took
     assert scopes.pending_count(cast.conn) == 2501
     scopes.night(cast.conn, now=cast.clock.now())
     cast.conn.commit()
     ask = line(cast, "whisper", HUMAN, 101, ASK)
-    took = timed(lambda: cast.set_thread([ask], thread))
-    assert took < 0.25, took
+    took = steps(lambda: cast.set_thread([ask], thread))
+    assert took < n * per_dependant, took
     # the write settled its bounded share; the rest waits, unchecked, and reads strict
     assert stored(cast, hub) == ("secret", 0) and 0 < scopes.pending_count(cast.conn) <= 2500
     assert effective(cast, rest[-1]) == ("secret", 0)
-    took = timed(lambda: line(cast, "whisper", HUMAN, 101))
-    assert took < 0.25, took
-
+    took = steps(lambda: line(cast, "whisper", HUMAN, 101))
+    assert took < n, took
 
 def test_a_budget_is_never_stored_as_a_scope(cast):
     """More unchecked memories under a new one than a read works through: the writer stores
