@@ -260,7 +260,7 @@ def _let_go(w: dict, s: dict) -> None:
         w["seen"].pop(s["bot"], None)  # nothing is due of it unless it was read before
         return
     after = w["ticks"].get(s["bot"], 0) >= LET_GO
-    w["seen"][s["bot"]] = w["seen"].get(s["bot"], False) or after
+    w["seen"][s["bot"]] = after
     if after:
         w["read"].add(s["bot"])
         if w["enslaved"] in (s["ctarget"], s["victim"]):

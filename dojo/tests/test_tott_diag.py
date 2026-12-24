@@ -525,6 +525,8 @@ class AfterReleaseTest(unittest.TestCase):
         self.assertIs(self.freed(held)["accepted"], True)
         self.assertIs(self.freed(ticks(*NAMES) + look() + look(bot=MAGE, ctarget=MAGE))["accepted"], True)
         self.assertIs(self.result(self.one(True), look(bot=ROGUE, ctarget=MAGE))["accepted"], True)
+        again = self.result(self.one(False), window(MAGE, [96.0, 90.0], [], ctarget=MAGE, victim=MAGE))
+        self.assertEqual((again["accepted"], again["after_missing"]), (None, 1))  # held again: R8's target, not freed
 
     def test_a_living_bot_never_read_after_a_release_leaves_no_verdict(self):
         short = ticks(TANK, HEALER) + ticks(ROGUE, times=1)
