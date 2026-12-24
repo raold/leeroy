@@ -1,0 +1,24 @@
+{
+ "name": "Stormstout Brewery",
+ "map": 961,
+ "bosses": [
+  {"entry": 56637, "name": "Ook-Ook", "drops": 1, "items": [
+   {"id": 80892, "name": "Ook's Hozen Slicer", "role": "strength", "look": 37255},
+   {"id": 80896, "name": "Nimbletoe Chestguard", "role": "agility", "look": 37165},
+   {"id": 80897, "name": "Bracers of Displaced Air", "role": "caster", "look": 37613}
+  ]},
+  {"entry": 56717, "name": "Hoptallus", "drops": 1, "items": [
+   {"id": 80893, "name": "Bottle of Potent Potables", "role": "caster", "look": 37134},
+   {"id": 80898, "name": "Hopping Mad Leggings", "role": "agility", "look": 37262},
+   {"id": 80899, "name": "Bubble-Breaker Bracers", "role": "tank", "look": 37590}
+  ]},
+  {"entry": 59479, "name": "Yan-Zhu the Uncasked", "drops": 2, "items": [
+   {"id": 80894, "name": "Gao's Keg Tapper", "role": "agility", "look": 43407},
+   {"id": 80895, "name": "Yan-Zhu's Pressure Valve", "role": "agility", "look": 36994},
+   {"id": 80900, "name": "Fizzy Spaulders", "role": "agility", "look": 37652},
+   {"id": 80901, "name": "Sudsy Legplates", "role": "caster", "look": 37717},
+   {"id": 80902, "name": "Uncasked Chestguard", "role": "caster", "look": 37144},
+   {"id": 80903, "name": "Fermenting Belt", "role": "caster", "look": 37637}
+  ]}
+ ]
+}
