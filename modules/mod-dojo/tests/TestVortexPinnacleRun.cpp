@@ -3,6 +3,7 @@
 // The Vortex Pinnacle observer's run: where the members stand, each pull's counts, and what is read some seconds after
 // a pull, each as task9-prereg.md sets it.
 
+#include "DojoTjs.h"
 #include "DojoVortexPinnacleRun.h"
 #include "TestHarness.h"
 
@@ -50,7 +51,7 @@ MemberSample Falling(uint32_t guid)
 
 MemberSample Fallen(uint32_t guid)
 {
-    MemberSample m = On(guid, std::nullopt);
+    MemberSample m = Falling(guid);
     m.alive = false;
     return m;
 }
@@ -181,14 +182,17 @@ DOJO_TEST(VortexPinnacleWalkLandsAPortAtTheFirstSampleAfterIt)
     underWay.teleporting = true;
     CHECK_EQ(Text(walk.Sample({ underWay }, Shut, 200)), std::string(""));
     MemberSample there = On(101, Island::B);
-    there.at = { 13.0f, 24.0f, 30.0f };
+    there.at = { 13.0f, 24.0f, 42.0f };  // 12 yd over it
     // The landing comes before the island it explains.
-    CHECK_EQ(Text(walk.Sample({ there }, Shut, 400)), std::string("dojo_vp_land guid=101 spot=l1 dist=5.00 ms=400\n"
+    CHECK_EQ(Text(walk.Sample({ there }, Shut, 400)), std::string("dojo_vp_land guid=101 spot=l1 dist=13.00 ms=400\n"
                                                                   "dojo_vp_island guid=101 island=b live=0 ms=400\n"));
     CHECK_EQ(Text(walk.Sample({ there }, Shut, 600)), std::string(""));
     // Landed, the same spot is a new port.
     CHECK_EQ(Txt(walk.Port({ 101, Island::B, Place::LandingB, Island::B, {} }, 700)),
              std::string("dojo_vp_port guid=101 from=b box=b spot=l1 ms=700"));
+    // A port to another spot takes the waiting one's place: one landing, there.
+    walk.Port({ 101, Island::B, Place::CatchA, Island::A, { 13.0f, 24.0f, 41.0f } }, 800);
+    CHECK_EQ(Text(walk.Sample({ there }, Shut, 1000)), std::string("dojo_vp_land guid=101 spot=a dist=1.00 ms=1000\n"));
 }
 
 DOJO_TEST(VortexPinnacleWalkGivesUpOnALandingAfterFiveSeconds)
@@ -199,6 +203,7 @@ DOJO_TEST(VortexPinnacleWalkGivesUpOnALandingAfterFiveSeconds)
     walk.Port({ 101, std::nullopt, Place::LandingB, Island::B, {} }, 1000);
     walk.Port({ 102, std::nullopt, Place::LandingC, Island::C, {} }, 1000);  // it is in no sample after this
     walk.Sample({ stuck }, Shut, 1200);
+    walk.Port({ 101, std::nullopt, Place::LandingB, Island::B, {} }, 3000);  // the core's second call
     CHECK_EQ(Text(walk.Sample({ stuck }, Shut, 5999)), std::string(""));
     CHECK_EQ(Text(walk.Sample({ stuck }, Shut, 6000)), std::string("dojo_vp_land guid=101 spot=l1 dist=na ms=6000\n"
                                                                    "dojo_vp_land guid=102 spot=l2 dist=na ms=6000\n"));
@@ -217,14 +222,46 @@ DOJO_TEST(VortexPinnacleWalkTimesAFallFromTheLastFloor)
     walk.Sample({ Falling(101) }, Shut, 1800);
     walk.Sample({ On(101, Island::A) }, Shut, 2000);
     CHECK_EQ(walk.VoidMsMax(), uint64_t(600));
-    // The dead fall free of charge, and one who left the instance fell nowhere.
+    // The dead fall free of charge, and one who left the instance fell nowhere meanwhile.
     walk.Sample({ Fallen(101) }, Shut, 2200);
     walk.Sample({ Fallen(101) }, Shut, 9000);
     walk.Sample({}, Shut, 9200);
-    walk.Sample({ Falling(101) }, Shut, 60000);
+    walk.Sample({}, Shut, 60000);
     CHECK_EQ(walk.VoidMsMax(), uint64_t(600));
+    // It came in at some moment after the sample without it: back over the void, it falls from there.
+    walk.Sample({ Falling(101) }, Shut, 60200);
     walk.Sample({ Falling(101) }, Shut, 61000);
     CHECK_EQ(walk.VoidMsMax(), uint64_t(1000));
+}
+
+DOJO_TEST(VortexPinnacleWalkTimesAFallFromTheRunsOpen)
+{
+    Walk walk;
+    walk.Sample({ Falling(101), On(102, Island::A) }, Shut, 200);  // the run's first sample
+    walk.Sample({ Falling(101), On(102, Island::A) }, Shut, 5100);
+    walk.Sample({ On(101, Island::A), On(102, Island::A) }, Shut, 5150);
+    CHECK_EQ(walk.VoidMsMax(), uint64_t(5150));
+}
+
+DOJO_TEST(VortexPinnacleRunTimesAFallToItsClose)
+{
+    // The longest fall on the mech line, with 101 falling from its sample at 1000 and landed at `lands`, if ever.
+    auto longest = [](std::optional<uint64_t> lands, uint64_t close)
+    {
+        Rig rig;
+        rig.Tick(1000);
+        rig.world.members[0] = Falling(101);
+        rig.Tick(1200);
+        if (lands)
+        {
+            rig.world.members[0] = On(101, Island::A);
+            rig.Tick(*lands);
+        }
+        rig.Close(close);
+        return rig.Mech({ "void_ms_max" });
+    };
+    CHECK_EQ(longest(2400, 90000), std::string("1400"));
+    CHECK_EQ(longest(std::nullopt, 6100), std::string("5100"));  // nobody saw it end: it lasts to the close
 }
 
 DOJO_TEST(VortexPinnacleRunWritesHowEachPullEnded)
@@ -269,20 +306,27 @@ DOJO_TEST(VortexPinnacleRunCountsAKillPullsCastsOnly)
     Rig rig;
     auto fight = [&rig]
     {
-        for (uint32_t const spell : { EdgeVisual, EdgeCheck, EdgeCheck, Breath, BreathDamage, Supremacy })
-            rig.run.CastDone(spell);
+        auto times = [](int n, auto&& call)
+        {
+            for (int i = 0; i < n; ++i)
+                call();
+        };
+        times(3, [&rig] { rig.run.CastDone(EdgeVisual); });
+        times(2, [&rig] { rig.run.CastDone(EdgeCheck); });
+        times(3, [&rig] { rig.run.CastDone(Breath); });
+        rig.run.CastDone(BreathDamage);
+        times(4, [&rig] { rig.run.CastDone(Supremacy); });
         rig.run.CastStarted(BreathDamage);
         rig.run.CastStarted(BreathDamage);
         rig.run.CastStarted(Breath);
-        rig.run.EdgeCast(true);
-        rig.run.EdgeCast(true);
-        rig.run.EdgeCast(false);
+        times(5, [&rig] { rig.run.EdgeCast(true); });
+        times(4, [&rig] { rig.run.EdgeCast(false); });
         rig.run.AuraApplied(EdgeAura, ErtanEntry);
         rig.run.AuraApplied(EdgeAura, ErtansVortex);
-        rig.run.AuraApplied(CallTheWind, AirCurrent);
+        times(4, [&rig] { rig.run.AuraApplied(CallTheWind, AirCurrent); });
         rig.run.AuraApplied(CallTheWind, AltairusEntry);
         for (uint32_t const entry : { ErtansVortex, ErtansVortex, InvisibleStalker, StormTarget, UnstableField,
-                                      GroundingField, SkyfallStar, AirCurrent })
+                                      GroundingField, SkyfallStar, SkyfallStar, SkyfallStar, AirCurrent })
             rig.run.Summoned(entry);
     };
     fight();  // nobody engaged: nothing
@@ -301,10 +345,10 @@ DOJO_TEST(VortexPinnacleRunCountsAKillPullsCastsOnly)
     rig.Set(Boss::Asaad, Enc::Done, 8000);
     rig.Close(20000);
     CHECK_EQ(rig.Mech({ "ert_visuals", "ert_auras", "ert_checks", "ert_edge_avoidable", "ert_edge_held" }),
-             std::string("1 1 2 1 2"));
-    CHECK_EQ(rig.Mech({ "alt_breaths", "alt_breath_casts", "alt_breath_done", "alt_winds" }), std::string("1 2 1 1"));
-    CHECK_EQ(rig.Mech({ "asa_supremacies", "asa_fields", "asa_stars" }), std::string("1 1 1"));
-    CHECK_EQ(rig.Mech({ "summoned_ertan", "summoned_altairus", "summoned_asaad" }), std::string("2 1 4"));
+             std::string("3 1 2 4 5"));
+    CHECK_EQ(rig.Mech({ "alt_breaths", "alt_breath_casts", "alt_breath_done", "alt_winds" }), std::string("3 2 1 4"));
+    CHECK_EQ(rig.Mech({ "asa_supremacies", "asa_fields", "asa_stars" }), std::string("4 1 3"));
+    CHECK_EQ(rig.Mech({ "summoned_ertan", "summoned_altairus", "summoned_asaad" }), std::string("2 1 6"));
     CHECK_EQ(rig.Mech({ "done_mask" }), std::string("7"));
 }
 
@@ -354,19 +398,20 @@ DOJO_TEST(VortexPinnacleRunCountsHitsInTheirBosssPull)
 
 DOJO_TEST(VortexPinnacleRunReadsTheSafeAreaTenSecondsIn)
 {
-    // The flag of a kill in which these members got 88350, with the party's state and the sample's time as given.
+    // The flag of a kill in which these members got 88350, with the party's state and the sample's time as given, the
+    // later ones after that sample and before the next.
     auto safe = [](std::vector<uint32_t> const& reached, std::vector<MemberSample> const& party, uint64_t sample,
-                   std::vector<uint32_t> const& later = {})
+                   std::vector<uint32_t> const& later = {}, uint64_t after = 100)
     {
         Rig rig;
         rig.Set(Boss::Altairus, Enc::InProgress, 1000);
         for (uint32_t const guid : reached)
-            rig.run.SafeAreaOn(guid);
+            rig.run.SafeAreaOn(guid, Open + 2000);
         rig.world.members = party;
         rig.Tick(sample);
         for (uint32_t const guid : later)
-            rig.run.SafeAreaOn(guid);
-        rig.Tick(sample + 200);
+            rig.run.SafeAreaOn(guid, Open + sample + after);
+        rig.Tick(sample + after + 100);
         rig.Set(Boss::Altairus, Enc::Done, 60000);
         rig.Close(70000);
         return rig.Mech({ "alt_safe_10s" });
@@ -375,7 +420,10 @@ DOJO_TEST(VortexPinnacleRunReadsTheSafeAreaTenSecondsIn)
     CHECK_EQ(safe({ 101, 102 }, two, 11000), std::string("1"));
     CHECK_EQ(safe({ 101 }, two, 11000), std::string("0"));
     CHECK_EQ(safe({ 101 }, two, 11000, { 102 }), std::string("0"));  // it came after the ten seconds
-    CHECK_EQ(safe({ 101 }, two, 10900, { 102 }), std::string("1"));  // and here within them
+    CHECK_EQ(safe({ 101 }, two, 10900, { 102 }), std::string("1"));  // and here with their last ms
+    // A map that stalls has no sample between: what came after the ten seconds still came too late.
+    CHECK_EQ(safe({ 101 }, two, 10900, { 102 }, 101), std::string("0"));
+    CHECK_EQ(safe({}, two, 10800, { 101, 102 }, 2200), std::string("0"));
     CHECK_EQ(safe({ 101 }, { On(101, Island::B), Fallen(102) }, 11000), std::string("1"));  // the dead need none
     CHECK_EQ(safe({}, { Fallen(101), Fallen(102) }, 11000), std::string("0"));              // nobody left to have it
 }
@@ -385,7 +433,7 @@ DOJO_TEST(VortexPinnacleRunReadsTheSafeAreaAtAnEarlierKill)
     Rig rig;
     rig.Set(Boss::Altairus, Enc::InProgress, 1000);
     for (uint32_t guid = 101; guid <= 105; ++guid)
-        rig.run.SafeAreaOn(guid);
+        rig.run.SafeAreaOn(guid, Open + 2000);
     rig.Tick(3000);
     rig.Set(Boss::Altairus, Enc::Done, 4000);
     rig.Close(20000);
@@ -406,8 +454,9 @@ DOJO_TEST(VortexPinnacleRunReadsTheAirCurrentsTenSecondsAfterAPull)
     rig.Pull(Boss::Altairus, 100000, 110000, Enc::NotStarted);
     CHECK_EQ(rig.Set(Boss::Altairus, Enc::InProgress, 115000),
              std::string("dojo_vp_currents pull=2 result=wipe carrying=0 changed=0\n"));
+    rig.world.currents[2].guid = 3;  // one of the first pull's in place of the third's 9
     rig.Set(Boss::Altairus, Enc::Done, 200000);
-    CHECK_EQ(rig.Tick(210000), std::string("dojo_vp_currents pull=3 result=kill carrying=0 changed=0\n"));
+    CHECK_EQ(rig.Tick(210000), std::string("dojo_vp_currents pull=3 result=kill carrying=0 changed=1\n"));
     // Another boss's pull has none, and a run that closes sooner writes none.
     rig.Pull(Boss::Asaad, 300000, 400000);
     CHECK_EQ(rig.Tick(420000), std::string(""));
@@ -499,12 +548,30 @@ DOJO_TEST(VortexPinnacleRunFindsTheTrashThatWillComeBack)
     rig.world.trash[5] = rig.world.trash[7];    // 6 is not among the group any more
     rig.world.trash[6].dead = true;             // 7 died after him: not of his done's dead
     rig.Tick(65000);
-    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 7, true, 100 },
-                        { Boss::Ertan, 9, false, std::nullopt }, { Boss::Altairus, 8, true, std::nullopt } };
+    rig.world.trash = { { Boss::Ertan, 7, true, 100 }, { Boss::Ertan, 9, false, std::nullopt },
+                        { Boss::Altairus, 8, true, std::nullopt } };
+    for (uint32_t guid = 1; guid <= 6; ++guid)
+        rig.world.trash.push_back({ Boss::Ertan, guid, true, never });
     rig.Close(90000);
     CHECK_EQ(rig.Mech({ "trash_dead_ertan", "trash_due_ertan" }), std::string("6 4"));  // 3, 4, 5 and 6
     // At the close: the groups of dead bosses only, a living boss's trash may come back.
-    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 1"));
+    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("7 1"));
+}
+
+DOJO_TEST(VortexPinnacleRunFindsTheTrashThatCameBackByTheClose)
+{
+    uint64_t const never = 604800;
+    Rig rig;
+    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, true, never },
+                        { Boss::Ertan, 3, true, never }, { Boss::Ertan, 4, false, std::nullopt } };
+    rig.Pull(Boss::Ertan, 1000, 60000);
+    rig.Tick(65000);
+    // 2 stands again, 3 is gone from the group, and 4 died after him: that death hides neither.
+    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, false, std::nullopt },
+                        { Boss::Ertan, 4, true, never } };
+    rig.Close(90000);
+    CHECK_EQ(rig.Mech({ "trash_dead_ertan", "trash_due_ertan" }), std::string("3 0"));
+    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 2"));
 }
 
 DOJO_TEST(VortexPinnacleRunLeavesOutADeathTooFreshForItsLongRespawn)
@@ -559,6 +626,49 @@ DOJO_TEST(VortexPinnacleRunWritesLootGoldAndXp)
     CHECK_EQ(rig.closing, std::string("dojo_vp_loot boss=ertan items=55830 credit=5\n"
                                       "dojo_vp_xp member=1 level=83 gained=700 gained5=0 dead_kills=0 paying_kills=3\n"
                                       "dojo_vp_xp member=2 level=84 gained=0 gained5=0 dead_kills=1 paying_kills=3\n"));
+}
+
+DOJO_TEST(VortexPinnacleRunAddsUpFiveMembersXp)
+{
+    double const five = Dojo::Tjs::FiveMemberRate;  // the core's rate for a party of five, and at half of it 50 is 100
+    Rig rig;
+    rig.run.Entered(9001, 83);
+    rig.run.KillRate(9001, five);
+    rig.run.XpGained(9001, 700);
+    rig.run.KillRate(9001, five / 2);
+    rig.run.XpGained(9001, 50);
+    rig.run.XpGained(9001, 9);  // a kill's rate pays its one amount: a quest's has none
+    rig.Close(90000);
+    CHECK_EQ(rig.closing,
+             std::string("dojo_vp_xp member=1 level=83 gained=759 gained5=800 dead_kills=0 paying_kills=0\n"));
+}
+
+DOJO_TEST(VortexPinnacleRunCountsTheKillsThatPayTheDead)
+{
+    Rig rig;
+    auto kill = [&rig](bool xp) { rig.run.Died({ 45912, true, xp, false, {}, 0, false }); };
+    rig.run.Entered(9001, 83);
+    rig.run.Entered(9002, 83, false);  // it comes in dead
+    kill(true);
+    kill(false);  // it gives no XP: it pays nobody
+    rig.run.MemberDown(9001);
+    kill(true);
+    rig.run.Entered(9001, 83);  // back in alive
+    kill(true);
+    rig.Close(90000);
+    CHECK_EQ(rig.closing, std::string("dojo_vp_xp member=1 level=83 gained=0 gained5=0 dead_kills=1 paying_kills=3\n"
+                                      "dojo_vp_xp member=2 level=83 gained=0 gained5=0 dead_kills=3 paying_kills=3\n"));
+}
+
+DOJO_TEST(VortexPinnacleRunNamesASummonsGoldAndABosssFirstLoot)
+{
+    Rig rig;
+    CHECK_EQ(Txt(rig.run.Died({ 45704, true, false, true, {}, 5, true })),
+             std::string("dojo_vp_gold entry=45704 summon=1 copper=5 items=none"));
+    rig.run.Died({ ErtanEntry, true, true, true, { 55830 }, 0, false });
+    rig.run.Died({ ErtanEntry, true, true, true, { 55834 }, 0, false });
+    rig.Close(90000);
+    CHECK_EQ(rig.closing, std::string("dojo_vp_loot boss=ertan items=55830 credit=0\n"));
 }
 
 DOJO_TEST(VortexPinnacleRunIsOverAtItsClose)

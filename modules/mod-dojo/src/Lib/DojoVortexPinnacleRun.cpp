@@ -425,7 +425,7 @@ void Run::AuraApplied(uint32_t spell, uint32_t entry)
         Count(MechId::AltWinds);
 }
 
-void Run::SafeAreaOn(uint32_t member)
+void Run::SafeAreaOn(uint32_t member, uint64_t /*nowMs*/)
 {
     if (!closed && open[Index(Boss::Altairus)])
         counts[Index(Boss::Altairus)].safe.insert(member);

@@ -169,7 +169,7 @@ public:
     void CastDone(uint32_t spell);
     void EdgeCast(bool held);  // a member's 86299, and whether Ertan holds 86310
     void AuraApplied(uint32_t spell, uint32_t entry);  // on a creature
-    void SafeAreaOn(uint32_t member);                  // 88350 on a member, by its low GUID
+    void SafeAreaOn(uint32_t member, uint64_t nowMs);  // 88350 on a member, by its low GUID
     void Summoned(uint32_t entry);
     void GaleHit(uint64_t gale, uint64_t nowMs);  // the party's harmful hit on a Howling Gale
     // A hit on a member of a spell the judge names, its damage with what was absorbed. aimed: this Chilling Breath was
