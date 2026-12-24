@@ -180,6 +180,14 @@ class StimFailsTest(Fixture):
                 self.assertEqual(self.rejudged(fresh)["stimuli_report"], later)
                 self.assertTrue(self.run_sets()["ok"])
 
+    def test_a_killed_run_written_after_the_one_named_last_leaves_the_last_unknown(self):
+        """The clock was set back between them. What it kept as it went says when it ran."""
+        out = self.run_sets()["out"]
+        killed = self.put(10, "killed", "killed")
+        last = self.put(11, "last")
+        os.utime(self.root / "data/runs" / killed / "progress.json", (1.7e9 + 12, 1.7e9 + 12))
+        self.assertRegex(self.rejudged(out)["stimuli_report"], f"^none found: .*{killed} was written after {last}")
+
     def test_a_run_that_only_lacks_a_line_is_read_as_it_is_and_cleared_by_a_later_one(self):
         self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
         out = self.run_sets()["out"]
