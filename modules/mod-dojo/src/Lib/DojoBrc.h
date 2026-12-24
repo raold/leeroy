@@ -554,6 +554,22 @@ struct EndLine
 };
 std::string FormatEnd(EndLine const& line);
 
+// A leave of a beam in Corla's fight and the way back (PM and two, 2026-12-24; no gate reads it): a player's Evolution
+// ran out after it held a post, or at BeamLeaveStacks or more.
+struct BeamLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint64_t member;
+    bool post;
+    uint32_t stacks;
+    uint64_t leftMs;                 // from her engage to its last stack
+    std::optional<uint64_t> backMs;  // from its Evolution's end to its next stack; none when the fight ended first
+    bool died;                       // these two at any moment of that way
+    bool feared;                     // by her Dark Command
+};
+std::string FormatBeam(BeamLine const& line);
+
 // A trash mob's way into a pull, the first of these that holds.
 enum class JoinReason : uint8_t
 {
@@ -819,6 +835,7 @@ private:
     std::vector<std::string> EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs);
     std::vector<std::string> TrashLines();  // what the trash did since the last tick, in the pull engaged last
     void CountPostTurns(uint64_t nowMs);
+    std::vector<std::string> OpenLeaves();  // each way back her fight's end cut short
 
     uint32_t instance;
     bool closed = false;
@@ -991,6 +1008,13 @@ private:
         uint64_t since;
         bool held;  // it held a post: the bar's clock, else the one beside it
     };
+    struct Leave
+    {
+        uint64_t sinceMs;  // its Evolution's end
+        BeamLine line;
+    };
+    std::map<uint64_t, Leave> leaves;  // who is on the way back to a beam in Corla's open pull
+    std::set<uint64_t> feared;         // players with Dark Command's fear on them
     std::map<uint64_t, Clock> clocks;        // a player who left its beam at 70 stacks: when its Evolution ran out
     std::map<uint64_t, Stretch> stretches;   // a zealot feeding itself, nobody in its beam
     std::set<std::pair<uint32_t, int32_t>> flats;

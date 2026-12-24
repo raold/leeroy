@@ -39,7 +39,8 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
 `dojo_brc_skull_landed`, registered 2026-12-22 before their run) are diagnostics for choosing a tuning change: no gate
 reads them, and a span carries them like any other line. So are round 3's (`dojo_brc_stage`, `dojo_brc_state`,
-`dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, registered 2026-12-24 before theirs).
+`dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, `dojo_brc_beam`, registered 2026-12-24 before theirs); C4 prints
+the late returns of the last.
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer). A crashed run without a record is evidence of a failed run, not missing data. A run the runner could not
@@ -90,6 +91,9 @@ FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "co
 MECH = {name: "flag" if name in FLAGS else "count|na" if name in PLAN_COUNTERS else "count" for name in MECH_COUNTERS}
 POOL = {"pool": "count", "spawned": "count", "limit": "count", "entries": "ids"}
 FLAT = {"spell": "count", "amount": "int"}
+BEAM = {"instance": "count", "pull": "count1", "member": "count", "post": "flag", "stacks": "count", "left_ms": "count",
+        "back_ms": "int", "ended": ("back", "over"), "died": "flag", "feared": "flag"}
+BEAM_LEAVE_STACKS, BEAM_AURA_MS, BEAM_BACK_MS = 70, 15000, 20000
 STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "restart": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "quickkill": {"boss": "boss", "auras_left": "count"},
@@ -327,6 +331,27 @@ def cleared(run: Run) -> bool | None:
     return _Parsed.of(run).cleared()
 
 
+def _late_returns(runs: list[_Parsed]) -> str:
+    """How many returns to a beam from 70 stacks took over 20 s, and how many of those were feared or dead on the way:
+    printed beside C4, never judged. A return her fight's end cut short lasted from the aura's end to that."""
+    late, reported, unread = [], 0, []
+    for number, p in enumerate(runs, 1):
+        try:
+            leaves = [x for x in _rows(p.run.lines, "dojo_brc_beam", BEAM) if x["stacks"] >= BEAM_LEAVE_STACKS]
+            fights = {x["pull"]: x["ms"] for x in _rows(p.run.lines, "dojo_brc_fight", FIGHT) if x["boss"] == "corla"}
+            took = [x["back_ms"] if x["ended"] == "back" else fights[x["pull"]] - x["left_ms"] - BEAM_AURA_MS
+                    for x in leaves]
+        except (Malformed, KeyError):
+            unread.append(str(number))
+            continue
+        reported += len(leaves)
+        late += [x for x, ms in zip(leaves, took) if ms > BEAM_BACK_MS]
+    if unread:
+        return f"returns over 20 s: unreadable in run {' '.join(unread)}"
+    causes = f" ({sum(x['feared'] for x in late)} feared, {sum(x['died'] for x in late)} died)" if late else ""
+    return f"returns over 20 s: {len(late)} of {reported} reported{causes}"
+
+
 def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     m = lambda p, k: p.mech[k]  # noqa: E731
     gates = {}
@@ -358,7 +383,7 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         beside = [(True, f"left at 70 from a post {sum(m(p, 'beam_left') for p in rs)}, longest "
                          f"{longest('beam_return_s_max')} s; others {sum(m(p, 'beam_left_other') for p in rs)}, longest "
                          f"{longest('beam_return_other_s_max')} s"),
-                  (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs))]
+                  (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs)), (True, _late_returns(rs))]
         unbeamed = [i for i, p in enumerate(rs, 1) if m(p, "beam_left") + m(p, "beam_left_other") == 0]
         if unbeamed:
             return [(None, f"run {' '.join(map(str, unbeamed))}: nobody left a beam at 70 stacks"), *beside]

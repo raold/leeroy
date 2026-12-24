@@ -1381,42 +1381,46 @@ them. Its ids are in `Dojo::Brc::Id` in the Lib, which the native tests build wi
 `BlackrockCaverns.h` pulls in core headers); `dojo/tests/test_brc_ids.py` checks the copy against mod-leeroy's scripts,
 patch 0092 and the judge.
 
-The counters whose bars read "in every X kill" (or "in X kills") come from that boss's kill pull: each starts afresh
-at the boss's engage and is kept at its kill, so a wiped pull, or one the party leaves, adds nothing. They are
-`chain_up` and `chain_first` (Rom'ogg: a chain (40447) seen alive or dying in the pull, sampled each second while he
-fights and once more as he dies, and every such chain dead before him), `karsh_armour` (each fresh 75846 on Karsh) and
+The counters whose bars read "in every X kill" (or "in X kills") come from that boss's kill pull: each starts afresh at
+the boss's engage and is kept at its kill, so a wiped pull, or one the party leaves, adds nothing. They are `chain_up`
+and `chain_first` (Rom'ogg: a chain (40447) seen alive or dying in the pull, sampled each second while he fights and
+once more as he dies, and every such chain dead before him), `karsh_armour` (each fresh 75846 on Karsh) and
 `karsh_stacks_max` (his most stacks), `obsidius_69` and `obsidius_34` (the pull's first and second Transformation
 casts), and `dark_command_interrupts` and `beam_on_player` (Corla). Every other counter covers the whole run.
 `skull_casts` counts Rom'ogg's Skullcracker casts that went off, `skull_hits` the hits on players with damage by it or
-the spell it triggers. `zealots_evolved` counts zealots that evolved: each one whose Evolution reaches the spell's
-stack cap (Corla's evolution script turns it into 39987 on that hit), with the second's scan for 39987 near Corla as a
+the spell it triggers. `zealots_evolved` counts zealots that evolved: each one whose Evolution reaches the spell's stack
+cap (Corla's evolution script turns it into 39987 on that hit), with the second's scan for 39987 near Corla as a
 backstop, so an evolution counts even if Corla's evade despawns the zealot first. The scan counts only Corla's own
 summons (summoner her guid), seen during her encounter: map 645 keeps evolved zealots on patrol of its own, which the
 scan used to count, so every `zealots_evolved` reading before 2026-12-23 is invalid (PM ruling; no Corla kill was ever
-judged on one). Its bar reads "no zealot evolved in
->= 8/10", not per kill, so it covers the whole run and a wiped pull's evolution counts against the run.
-`mind_controlled` counts each Twilight Evolution on a player (a refresh is the same control).
-`dark_command_interrupts` counts Dark Command (school mask 32, shadow) cancelled while Corla's shadow school is locked
-out: an interrupt locks the cast's school before it cancels the cast (`Spell::EffectInterruptCast`), so only a kick
-counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a respawned warden
-dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds dungeon-clear's
-leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not read).
-`beam_on_player` counts Evolution stacks landing on players. `beam_left` counts the Evolution of a member who held a
-post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its last
-stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops at the player's next stack, Corla's end or
-the party leaving, never at a death (dying is not back), and `beam_return_s_max` is the longest. A zealot's own stacks
-come every 0.4 s while nobody stands in its beam; a gap of 1 s or more ends a stretch, and a stack timed before the
-last one starts a fresh one; `zealot_unbeamed_s_max` is the longest stretch. Both are whole seconds rounded up, so a
-bar on them never passes a time over it. A tank's loss counts each hit only up to the health it had, so a killing
-blow's overkill is no loss. Two of these are looser than their bars and fail closed: `tank_released` counts every turn
-of a Karsh tank plan into Stuck, so one release with flicker counts more than once (it is report-only), and
-`beam_left` runs its clock to Corla's end for a holder who never returns. The tick throws away what runs over each second, so under load ticks drift longer
-than 1 s (only `raz_stall_near`'s zero or not matters), and a server hitch over 1 s between a zealot's own stacks ends
-its stretch early, which can only make C4 more lenient. `flicker_max_10s` comes from the plan hook, credited to the
-one open run (with none or two open, a plan is nobody's, and a run that ever had another beside it writes its plan
-counters `na`), and `tank_released` counts Karsh tank plans turning Stuck
-(the first plan a bot has is no change, as the hook defines it). A flat line is written once a run for each amount a
-FLAT spell's first stack on a player shows.
+judged on one). Its bar reads "no zealot evolved in >= 8/10", not per kill, so it covers the whole run and a wiped
+pull's evolution counts against the run. `mind_controlled` counts each Twilight Evolution on a player (a refresh is the
+same control). `dark_command_interrupts` counts Dark Command (school mask 32, shadow) cancelled while Corla's shadow
+school is locked out: an interrupt locks the cast's school before it cancels the cast (`Spell::EffectInterruptCast`), so
+only a kick counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a
+respawned warden dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds
+dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
+read). `beam_on_player` counts Evolution stacks landing on players. `beam_left` counts the Evolution of a member who
+held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
+last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
+at the player's next stack, Corla's end or the party leaving, never at a death (dying is not back), and
+`beam_return_s_max` is the longest. A zealot's own stacks come every 0.4 s while nobody stands in its beam; a gap of 1 s
+or more ends a stretch, and a stack timed before the last one starts a fresh one; `zealot_unbeamed_s_max` is the longest
+stretch. Both are whole seconds rounded up, so a bar on them never passes a time over it. A tank's loss counts each hit
+only up to the health it had, so a killing blow's overkill is no loss. Two of these are looser than their bars and fail
+closed: `tank_released` counts every turn of a Karsh tank plan into Stuck, so one release with flicker counts more than
+once (it is report-only), and `beam_left` runs its clock to Corla's end for a holder who never returns. The tick throws
+away what runs over each second, so under load ticks drift longer than 1 s (only `raz_stall_near`'s zero or not
+matters), and a server hitch over 1 s between a zealot's own stacks ends its stretch early, which can only make C4 more
+lenient. `flicker_max_10s` comes from the plan hook, credited to the one open run (with none or two open, a plan is
+nobody's, and a run that ever had another beside it writes its plan counters `na`), and `tank_released` counts Karsh
+tank plans turning Stuck (the first plan a bot has is no change, as the hook defines it). A flat line is written once a
+run for each amount a FLAT spell's first stack on a player shows.
+
+Each leave of a beam in Corla's fight, from a post or at 70 stacks or more, also gets a `dojo_brc_beam` line: when the
+player left, how long it took to be back (`back_ms`, from its Evolution's end; -1 with `ended=over`, when the fight
+ended first), and whether it died or had her Dark Command's fear on it on the way. No gate reads it; C4 prints how many
+returns took over 20 s.
 
 The observer also writes S5's xp line when a run closes: one `dojo_brc_stim name=xp` for each player who entered the
 instance at level 81 (`Dojo::Brc::XpStimLevel`, which `test_brc_ids.py` checks against the judge's `XP_LEVEL`) below
