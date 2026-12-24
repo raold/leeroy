@@ -292,26 +292,50 @@ LEEROY_TEST(VortexPinnacleSource_BossesLeaveByDespawnAtEvade)
     CHECK(!Has(base, "DespawnOrUnsummon"));
 }
 
+namespace
+{
+// The summon calls in `file`'s `text` outside the bosses' JustEngagedWith, their event handlers and the spell scripts.
+std::string UnfoughtSummons(std::string const& file, std::string text)
+{
+    char const* const summons[] = { "SummonCreature(", "DoSummon(", "SummonGameObject(", "DoSpawnCreature(",
+        "SummonCreatureGroup(" };
+    for (char const* head : { "void JustEngagedWith(", "void UpdateAI(", "class spell_" })
+        text = Without(text, head);
+    std::string found;
+    for (char const* call : summons)
+        for (std::size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1))
+            found += file + ":" + text.substr(at, text.find(';', at) - at) + "; ";
+    return found;
+}
+}
+
 // r1 M6: nothing that can pull is summoned outside a fight. Outside the bosses' JustEngagedWith, their event handlers
 // and the spell scripts, the folder's only summon is the instance's prism corner, entry 47085, which has no script.
 LEEROY_TEST(VortexPinnacleSource_NoPullingCreatureSummonedOutsideAFight)
 {
-    char const* const summons[] = { "SummonCreature(", "DoSummon(", "SummonGameObject(", "DoSpawnCreature(",
-        "SummonCreatureGroup(" };
     std::string found;
     for (std::filesystem::path const& path : FolderFiles())
     {
         std::ifstream in(path);
-        std::string text{std::istreambuf_iterator<char>(in), {}};
-        for (char const* head : { "void JustEngagedWith(", "void UpdateAI(", "class spell_" })
-            text = Without(text, head);
-        for (char const* call : summons)
-            for (std::size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1))
-                found += path.filename().string() + ":" + text.substr(at, text.find(';', at) - at) + "; ";
+        found += UnfoughtSummons(path.filename().string(), std::string{std::istreambuf_iterator<char>(in), {}});
     }
 
     CHECK_EQ(found, std::string("Instance.cpp:SummonCreature(NPC_GROUNDING_FIELD, spot); "));
     CHECK(Has(ReadVortexPinnacle("VortexPinnacle.h"), "NPC_GROUNDING_FIELD = 47085"));
+}
+
+// Task 5 review M3: the exemption is the bosses' own. A summon in a trash creature's UpdateAI is seen; one in a boss's
+// UpdateAI or a spell script is not.
+LEEROY_TEST(VortexPinnacleSource_TrashUpdateAISummonIsSeen)
+{
+    std::string const trash = "struct npc_trash : public ScriptedAI\n{\n    void UpdateAI(uint32 diff) override\n"
+                              "    {\n        me->SummonCreature(NPC_SKYFALL, pos);\n    }\n};\n";
+    CHECK_EQ(UnfoughtSummons("Trash.cpp", trash), std::string("Trash.cpp:SummonCreature(NPC_SKYFALL, pos); "));
+    std::string const boss = "struct boss_one : public BossAI\n{\n    void UpdateAI(uint32 diff) override\n"
+                             "    {\n        DoSummon(NPC_SKYFALL, pos);\n    }\n};\n"
+                             "class spell_one : public SpellScript\n{\n"
+                             "    void Hit() { DoSummon(NPC_SKYFALL, pos); }\n};\n";
+    CHECK_EQ(UnfoughtSummons("Boss.cpp", boss), std::string());
 }
 
 // r1 M4: the Upwind/Downwind split compares facings on the circle.

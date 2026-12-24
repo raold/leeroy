@@ -248,14 +248,16 @@ LEEROY_TEST(VortexPinnaclePolicy_LightningBlastOnlyOnWalkingOut)
     CHECK(without([](BlastRead& r) { r.msSinceCaught = 2000; }));
 }
 
-// r2 M-N3: Altairus's script measures the walk-out as the aura does, never in 2D.
+// r2 M-N3, Task 5 review I1: Altairus's script measures the walk-out exactly as Safe Area's enemy aura does
+// (GridNotifiers.h:1132): from the stalker, 3D, the stalker's own size left out and the member's counted. Never in 2D.
 LEEROY_TEST(VortexPinnacleSource_BlastRangeUsesTheAurasMeasure)
 {
     std::string const altairus = ReadVortexPinnacle("Altairus.cpp");
     std::size_t const at = altairus.find("targetWithinSafeArea");
     CHECK(at != std::string::npos);
     std::string const fill = at == std::string::npos ? std::string() : altairus.substr(at, 200);
-    CHECK(Has(fill, "IsWithinDistInMap("));
+    CHECK(Has(fill, "stalker->IsWithinDistInMap(target, radius, true, false, true)"));
+    CHECK(!Has(fill, "IsWithinDistInMap(stalker, radius)"));
     CHECK(!Has(altairus, "Dist2d"));
     CHECK(!Has(altairus, "GetDistance2d"));
     CHECK(!Has(altairus, "IsInDist2d"));
