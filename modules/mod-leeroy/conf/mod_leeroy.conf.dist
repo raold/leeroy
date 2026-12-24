@@ -4,7 +4,8 @@
 
 # mod-leeroy configuration.
 # Leeroy.Bridge.Host, Leeroy.Bridge.Port and Leeroy.WaterElemental.Range need a worldserver restart;
-# every other key applies on `.reload config`.
+# every other key applies on `.reload config`, except turning Leeroy.PvpStanding.Enable on after a start
+# with it off, which needs a restart too.
 
 # Master switch for the module (1 = on, 0 = off).
 Leeroy.Enable = 1

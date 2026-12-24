@@ -16,8 +16,8 @@
 #   numbering    new mind migrations against the merge target: no number taken, no hole
 #   patches      patches/mod-playerbots, mod-dungeon-clear or mod-individual-progression: the series entries the live module
 #                checkouts lack, `git am` in temporary --shared clones (scripts/ac-release-patches.py
-#                prepare, as the release does), then the pin guard on the result (CLAUDE.md's awk
-#                and the release helper's comment-aware check)
+#                prepare, as the release does), then the pin guard on the result (an awk for the
+#                order AGENTS.md asks for, and the release helper's comment-aware check)
 #   contract     guild/bridge command code: the mind's bridge, protocol, wire and contract test files
 #   msvc         modules/mod-leeroy/src C++: `cl /Zs` of the changed translation units with the
 #                live build's include paths and defines (modules.vcxproj)
@@ -168,7 +168,7 @@ check_numbering() {
 helper="$here/../ac-release-patches.py"
 [[ -f $helper ]] || helper="$repo/scripts/ac-release-patches.py"
 
-# pin_guard MODULE_DIR: "pin guard OK" when both checks pass: the operator's awk from CLAUDE.md
+# pin_guard MODULE_DIR: "pin guard OK" when both checks pass: an awk for the order AGENTS.md asks for
 # (IsPinned before the death block, both before the group leave), and the release helper's
 # function-bounded check, which ignores a guard that is only commented out.
 pin_guard() {

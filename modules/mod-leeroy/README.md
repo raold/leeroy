@@ -1859,7 +1859,7 @@ the page rules (or repeats a guid) is left out of the roster instead of refusing
 and Server.log names it once per member and rule: `world roster skipped guid <n> (<rule>)`.
 Before this, one such row answered every roster request `world_roster_invalid`. Existing Realm
 actors and their `realm_say` path retain their behavior. The mind also requires
-its separate `[world]` opt-ins; world photos need `[selfies] enabled = true`.
+its separate `[world]` switches (on by default); world photos need `[selfies] enabled = true`.
 
 # The posted lineup in the owner's add picker
 
@@ -2185,12 +2185,12 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
 
 **Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones,
 then Throne of the Tides' 21 (its three trinkets have no main stat, which the rules refuse, so they are left out),
-then Temple of the Jade Serpent's 15 (item level 410 at its own required level 85; not released yet),
+then Temple of the Jade Serpent's 15 (item level 410 at its own required level 85),
 then The Stonecore's 19 (item level 316 at required level 81; four trinkets without a main stat and two items that
-are no gear are left out; Tear of Blood has a stock healer's proc; not released yet),
-then The Vortex Pinnacle's 19 (item level 316 at required level 81; a trinket without a main stat is left out; not
-released yet), then Stormstout Brewery's 12 (item level 410 at its own required level 85; two quest items that are no
-gear are left out; not released yet).
+are no gear are left out; Tear of Blood has a stock healer's proc),
+then The Vortex Pinnacle's 19 (item level 316 at required level 81; a trinket without a main stat is left out),
+then Stormstout Brewery's 12 (item level 410 at its own required level 85; two quest items that are no gear are left
+out).
 They keep their real ids, names and item levels, but their stats, damage and armour follow our own curve
 (`tools/level90_items.py`), and each looks like a stock item. The rows alone drop nowhere: the dungeon needs loot rows.
 
@@ -2207,9 +2207,11 @@ it runs again. Those two were added to the live database by hand and are in no S
 Valley bracket. `data/sql/db-world/leeroy_level90_brackets.sql` widens row 115 where it exists. It runs once, so an SQL
 file that adds the row later must give it a maximum of 90 itself. `scripts/tests/test_pvp_brackets.py` runs all of it.
 
-# Cataclysm dungeon scripts (`src/Dungeons`)
+# Ported dungeon scripts (`src/Dungeons`)
 
-Scripts for Cataclysm's 5-mans, ported from the Cataclysm Preservation Project (GPL-2.0-or-later, based on TrinityCore).
+Scripts for Cataclysm's 5-mans, ported from the Cataclysm Preservation Project ("CPP"; GPL-2.0-or-later, based on
+TrinityCore), and for Pandaria's Temple of the Jade Serpent, ported from the Pandaria 5.4.8 Project
+(alexkulya/pandaria_5.4.8, GPL-2.0-or-later). Each ported file keeps its notice and names its source.
 The maps, creatures and spells they need are local data and not in this repo, so without them the scripts do nothing:
 they are bound by name to rows of `acore_world`. **Until those rows are installed, every worldserver start logs one
 `Script named '...' is not assigned in the database` error per script.** That is expected.
@@ -2217,8 +2219,8 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 - **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
   CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
   `JustRespawned()` for a creature that enters the world.
-- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy`, `src/Lib/LeeroyTottPolicy` and
-  `src/Lib/LeeroyStonecorePolicy` and are unit-tested.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy`, `src/Lib/LeeroyTottPolicy`,
+  `src/Lib/LeeroyTjsPolicy` and `src/Lib/LeeroyStonecorePolicy` and are unit-tested.
 
 **Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
 
