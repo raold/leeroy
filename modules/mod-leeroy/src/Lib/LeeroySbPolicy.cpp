@@ -28,6 +28,16 @@
 
 namespace Leeroy::Sb
 {
+namespace
+{
+constexpr float Pi = 3.14159265358979f;
+
+Spot Around(Spot const& centre, float angle, float yards)
+{
+    return Spot{ centre.x + yards * std::cos(angle), centre.y + yards * std::sin(angle) };
+}
+}
+
 std::optional<Saved> ParseSave(std::string_view text)
 {
     std::istringstream in{std::string(text)};
@@ -198,43 +208,72 @@ bool CarrotDoorOpen(Encounter hoptallus)
     return hoptallus == Encounter::Done;
 }
 
-// Red C: stubs that answer wrong; the two yes-or-no ones say the opposite of the rule. Green C replaces them.
-std::vector<std::uint32_t> const& FightAuras(std::uint32_t /*boss*/)
+std::vector<std::uint32_t> const& FightAuras(std::uint32_t boss)
 {
-    static std::vector<std::uint32_t> const auras = { 1 };
-    return auras;
+    static std::vector<std::uint32_t> const ookOok = {
+        106648,  // Brew Explosion, a barrel's
+        106808   // Ground Pound's stun
+    };
+    static std::vector<std::uint32_t> const hoptallus = {
+        112945,  // Carrot Breath
+        114291   // Explosive Brew's stun, a hopper's
+    };
+    static std::vector<std::uint32_t> const yanZhu = {
+        106546,  // Bloat
+        106560,  // Gushing Brew, a stalker's
+        106851,  // Blackout Brew
+        106857,  // Blackout Drunk
+        114386,  // Carbonation's silence
+        114548   // Brew Bolt
+    };
+    static std::vector<std::uint32_t> const none;
+
+    switch (boss)
+    {
+        case DATA_OOK_OOK:
+            return ookOok;
+        case DATA_HOPTALLUS:
+            return hoptallus;
+        case DATA_YAN_ZHU:
+            return yanZhu;
+        default:
+            return none;
+    }
 }
 
 bool BananasDue(float healthPct, std::uint32_t stacks)
 {
-    return healthPct >= 90.0f - 30.0f * float(stacks);
+    return stacks < 3 && healthPct < 90.0f - 30.0f * float(stacks);
 }
 
-Spot CarrotSpot(Spot const& boss, std::uint32_t /*step*/, bool /*clockwise*/)
+Spot CarrotSpot(Spot const& boss, std::uint32_t step, bool clockwise)
 {
-    return boss;
+    float const angle = float(step) * Pi / 16;
+    return Around(boss, clockwise ? -angle : angle, kCarrotYd);
 }
 
-Spot ShieldSpot(Spot const& boss, std::uint8_t /*shield*/)
+Spot ShieldSpot(Spot const& boss, std::uint8_t shield)
 {
-    return boss;
+    return Around(boss, float(shield) * Pi / 4, kShieldYd);
 }
 
-float StalkerFacing(float host, std::uint8_t /*stalker*/)
+float StalkerFacing(float host, std::uint8_t stalker)
 {
-    return host - 1.0f;
+    if (!stalker)
+        return host;
+    return host < Pi ? host + Pi : host - Pi;
 }
 
-Spot MeleeBubble(Spot const& /*boss*/, Spot const& victim)
+Spot MeleeBubble(Spot const& boss, Spot const& victim)
 {
-    return victim;
+    return Around(boss, std::atan2(victim.y - boss.y, victim.x - boss.x), kMeleeBubbleYd);
 }
 
 bool Sheltered(Spot const& member, std::span<Spot const> bubbles)
 {
     for (Spot const& bubble : bubbles)
         if (std::hypot(member.x - bubble.x, member.y - bubble.y) <= kShelterYd)
-            return false;
-    return true;
+            return true;
+    return false;
 }
 }

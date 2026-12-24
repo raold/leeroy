@@ -110,12 +110,21 @@ void SaveHoptallusIntro(Store& store)
     store.StorePersistentData(SavedIntroAt, 1);
 }
 
-// What the instance's GetData answers for its other data, by id. Red D: a stub that takes the id for a slot, seven off,
-// so every check on it fails.
+// What the instance's GetData answers for its other data, by id: the save's slots have numbers of their own.
 template <typename Store>
 std::uint32_t SavedData(Store const& store, std::uint32_t type)
 {
-    return store.GetPersistentData(type) + 7;
+    switch (type)
+    {
+        case DATA_HOZEN_SLAIN:
+            return SavedHozenSlain(store);
+        case DATA_GAO_WAVES:
+            return SavedGaoWaves(store);
+        case DATA_HOPTALLUS_INTRO:
+            return SavedHoptallusIntro(store) ? 1 : 0;
+        default:
+            return 0;
+    }
 }
 
 // A save as InstanceScript::Load would read it: the three states (a fight in progress, lost or special as not started,

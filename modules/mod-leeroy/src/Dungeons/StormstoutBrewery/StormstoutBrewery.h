@@ -34,6 +34,7 @@
 #include "Position.h"
 
 #include <array>
+#include <atomic>
 
 namespace Leeroy::Sb
 {
@@ -60,6 +61,14 @@ enum CreatureId : uint32
     NPC_HOZEN_HOLLERER = 56783,
     NPC_PURPOSE_BUNNY_FLYING = 54020,
     NPC_PURPOSE_BUNNY_GROUND = 59394,
+    NPC_BARREL = 56682,
+    NPC_BARREL_TOSS_BUNNY = 45979,
+    NPC_CARROT_BREATH_STALKER = 59018,
+    NPC_EXPLOSIVE_HOPPER = 56718,
+    NPC_HAMMER_BOPPER = 59426,
+    NPC_YAN_ZHU = 59479,
+    NPC_BLOATED_STALKER = 59482,
+    NPC_FIZZY_BUBBLE = 59799,
     NPC_BUBBLE_SHIELD = 65522
 };
 
@@ -70,7 +79,8 @@ enum GameObjectId : uint32
     GO_OOK_DOOR = 211127,
     GO_OOK_EXIT_DOOR = 211132,
     GO_HOPTAL_ENTRANCE = 211133,
-    GO_YANJU_ENTRANCE = 211136
+    GO_YANJU_ENTRANCE = 211136,
+    GO_SHAKING_KEG = 211138
 };
 
 enum SpellId : uint32
@@ -80,12 +90,11 @@ enum SpellId : uint32
     SPELL_HABANERO_INFUSED = 106787,
     SPELL_BLAZING_SPARK_AREA = 107135,
 
-    // What the fights leave on a member
+    // The brews: Yan-Zhu's and the alementals'
     SPELL_BLOAT = 106546,
-    SPELL_BREW_EXPLOSION = 106648,
     SPELL_BLACKOUT_BREW = 106851,
     SPELL_BLACKOUT_DRUNK = 106857,
-    SPELL_CARBONATION_TICK = 114386,
+    SPELL_BUBBLE_SHIELD = 128708,
 
     // The scenery
     SPELL_GUSHING_BREW = 114379,
@@ -137,6 +146,22 @@ enum ActionId : int32
     ACTION_CHEN_LEAVE            // Chen: walk to his last place
 };
 
+// What a creature's GetData tells the hit lines about its spells.
+enum CreatureDataId : uint32
+{
+    DATA_BLAST = 1,       // a barrel: its blast's number
+    DATA_BLOAT,           // a bloated stalker: its Bloat's number,
+    DATA_BLOAT_HOST,      // who carries it,
+    DATA_BLOAT_STALKER    // and which of the two it is
+};
+
+// The number of a cast, a blast or a Bloat, for the log lines alone.
+inline uint32 NextCast()
+{
+    static std::atomic<uint32> casts{ 0 };
+    return ++casts;
+}
+
 // Where Yan-Zhu stands.
 Position const YanZhuSpot = { -703.44f, 1162.43f, 166.22f, 0.24f };
 
@@ -181,6 +206,9 @@ inline AI* GetBreweryAI(T* obj)
 
 void RegisterInstance();
 void RegisterTrash();
+void RegisterOokOok();
+void RegisterHoptallus();
+void RegisterYanZhu();
 }
 
 #endif

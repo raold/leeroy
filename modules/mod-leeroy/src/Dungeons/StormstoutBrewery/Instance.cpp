@@ -73,10 +73,6 @@ BossBoundaryData const boundaries =
 
 constexpr std::array<std::string_view, ENCOUNTER_COUNT> BossNames = { "ook-ook", "hoptallus", "yan-zhu" };
 
-// What a fight leaves on a member, taken off at its end.
-constexpr std::array<uint32, 5> PlayerAuras = { SPELL_BLACKOUT_BREW, SPELL_BLACKOUT_DRUNK, SPELL_BLOAT,
-    SPELL_CARBONATION_TICK, SPELL_BREW_EXPLOSION };
-
 // Uncle Gao's three waves: the polls from his line to the brews, where they rise, and how.
 constexpr std::array<uint8, kGaoWaves> WaveComesS = { 9, 12, 9 };
 constexpr std::array<uint32, kGaoWaves> WaveVisuals = { SPELL_MEDIUM_SPAWN, SPELL_SMALL_SPAWN, SPELL_LARGE_SPAWN };
@@ -177,6 +173,14 @@ struct instance_stormstout_brewery : public InstanceScript
         }
 
         InstanceScript::Load(data);
+        LOG_INFO("module.leeroy", "sb_restored slain={} waves={} intro={}", GetData(DATA_HOZEN_SLAIN),
+            GetData(DATA_GAO_WAVES), GetData(DATA_HOPTALLUS_INTRO));
+    }
+
+    // dungeon-clear's hooks and the dojo wait on these.
+    uint32 GetData(uint32 type) const override
+    {
+        return SavedData(*this, type);
     }
 
     // Auntie Stormstout and Chen talk once, as the first member comes in before Ook-Ook's fight.
@@ -272,7 +276,7 @@ struct instance_stormstout_brewery : public InstanceScript
 
         // At a kill, an evade and a wipe alike.
         if (before == IN_PROGRESS)
-            for (uint32 aura : PlayerAuras)
+            for (uint32 aura : FightAuras(type))
                 DoRemoveAurasDueToSpellOnPlayers(aura);
 
         // A load sets the states before any creature stands; OnCreatureCreate and the creatures' own scripts read them.
@@ -436,7 +440,13 @@ private:
     {
         yanZhuComing = false;
         Tell(BySpawn(instance, SPAWN_UNCLE_GAO), ACTION_GAO_BOSS);
-        Tell(BySpawn(instance, SPAWN_YAN_ZHU), ACTION_YAN_ZHU_APPEAR);
+        Creature* yanZhu = BySpawn(instance, SPAWN_YAN_ZHU);
+        if (!yanZhu)
+            return;
+
+        Tell(yanZhu, ACTION_YAN_ZHU_APPEAR);
+        for (uint32 visual : WaveVisuals)
+            yanZhu->CastSpell(yanZhu, visual, true);
     }
 
     void LogWave(uint8 number, std::string_view event)
@@ -480,4 +490,7 @@ void AddSC_leeroy_stormstout_brewery()
 {
     Leeroy::Sb::RegisterInstance();
     Leeroy::Sb::RegisterTrash();
+    Leeroy::Sb::RegisterOokOok();
+    Leeroy::Sb::RegisterHoptallus();
+    Leeroy::Sb::RegisterYanZhu();
 }

@@ -38,12 +38,12 @@
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "SpellInfo.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
 #include "StormstoutBrewery.h"
 
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <list>
@@ -66,7 +66,7 @@ enum TrashSpells : uint32
     SPELL_BREW_BOLT = 115652,
     SPELL_BUBBLING_BOLT = 116155,
     SPELL_FIZZY_CARBONATION = 116162,
-    SPELL_BUBBLE_SHIELD = 128708
+    SPELL_CARBONATE_POOL = 116168
 };
 
 enum TrashEvents : uint32
@@ -82,6 +82,7 @@ enum TrashEvents : uint32
     EVENT_BLOAT,
     EVENT_BLACKOUT,
     EVENT_BUBBLE_SHIELD,
+    EVENT_FIZZ,
 
     // Uncle Gao and Chen
     EVENT_BREW,
@@ -851,6 +852,27 @@ struct npc_bubbling_alemental : public AlementalAI
     bool chasing = false;
 };
 
+// 56746, where a Fizzy Alemental's Carbonation lands: it fizzes for 8 s.
+struct npc_carbonate_trigger : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void InitializeAI() override
+    {
+        ScriptedAI::InitializeAI();
+        me->SetReactState(REACT_PASSIVE);
+        events.ScheduleEvent(EVENT_FIZZ, 100ms);
+        me->DespawnOrUnsummon(8200ms);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        events.Update(diff);
+        if (events.ExecuteEvent() == EVENT_FIZZ)
+            DoCastSelf(SPELL_CARBONATE_POOL);
+    }
+};
+
 // Gao only talks and walks: the waves are the instance's. He leads the outro, and Chen follows.
 struct npc_uncle_gao : public ScriptedAI
 {
@@ -1101,8 +1123,41 @@ class spell_spicy_explosion : public SpellScript
     }
 };
 
-// The patches numbered so far, for their log lines alone.
-std::atomic<uint32> SparkPatches{ 0 };
+// A line for each member a fight's spell lands on, with the cast's number. A barrel's two blasts carry its burst's
+// number and a spray's hits the spray's, and a spray's name its Bloat, who carries it and which of the two sprayed.
+class spell_sb_hit : public SpellScript
+{
+    PrepareSpellScript(spell_sb_hit);
+
+    void Landed()
+    {
+        Player const* member = GetHitPlayer();
+        if (!member)
+            return;
+
+        Creature* caster = GetCaster()->ToCreature();
+        CreatureAI const* ai = caster && caster->IsAIEnabled ? caster->AI() : nullptr;
+        if (!cast && ai)
+            cast = ai->GetData(DATA_BLAST);
+        if (!cast)
+            cast = NextCast();
+
+        if (uint32 const bloat = ai ? ai->GetData(DATA_BLOAT) : 0)
+            LOG_INFO("module.leeroy", "sb_hit spell={} target={} cast={} bloat={} host={} stalker={}",
+                GetSpellInfo()->Id, member->GetGUID().GetCounter(), cast, bloat, ai->GetData(DATA_BLOAT_HOST),
+                ai->GetData(DATA_BLOAT_STALKER));
+        else
+            LOG_INFO("module.leeroy", "sb_hit spell={} target={} cast={}", GetSpellInfo()->Id,
+                member->GetGUID().GetCounter(), cast);
+    }
+
+    void Register() override
+    {
+        AfterHit += SpellHitFn(spell_sb_hit::Landed);
+    }
+
+    uint32 cast = 0;
+};
 
 // 107135, a Fiery Trickster's patch on the ground: a line each time it lands on a member, with the patch's number.
 class spell_sb_blazing_spark : public AuraScript
@@ -1111,7 +1166,7 @@ class spell_sb_blazing_spark : public AuraScript
 
     bool Load() override
     {
-        patch = ++SparkPatches;
+        patch = NextCast();
         return true;
     }
 
@@ -1147,9 +1202,11 @@ void RegisterTrash()
     RegisterBreweryCreatureAI(npc_bloated_alemental);
     RegisterBreweryCreatureAI(npc_stout_alemental);
     RegisterBreweryCreatureAI(npc_bubbling_alemental);
+    RegisterBreweryCreatureAI(npc_carbonate_trigger);
     RegisterBreweryCreatureAI(npc_uncle_gao);
     RegisterBreweryCreatureAI(npc_chen_yanzhu);
     RegisterSpellScript(spell_spicy_explosion);
+    RegisterSpellScript(spell_sb_hit);
     RegisterSpellScript(spell_sb_blazing_spark);
 }
 }

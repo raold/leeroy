@@ -50,6 +50,26 @@ inline void EngageRoom(Creature* creature, Region const& region)
     });
 }
 
+inline Spot SpotOf(WorldObject const* object)
+{
+    return Spot{ object->GetPositionX(), object->GetPositionY() };
+}
+
+// A boss waiting for his scripted start stands in sight, and no member can fight him or be fought.
+inline void HoldFight(Creature* boss, bool held)
+{
+    boss->SetImmuneToPC(held);
+    boss->SetReactState(held ? REACT_PASSIVE : REACT_AGGRESSIVE);
+}
+
+// Neither turning toward his victim nor moving, as pandaria's UNIT_STATE_CANNOT_TURN has it. SetFacingTo still turns
+// him.
+inline void HoldFacing(Creature* creature, bool held)
+{
+    creature->SetControlled(held, UNIT_STATE_ROOT);
+    creature->DisableRotate(held);
+}
+
 // The three bosses' base (decision 9). The core's own engage and zone pulls stay. A boss whose room has held no living
 // member for 5 s evades, and every evade takes his summons with him and stands him at his fighting start 30 s later.
 struct SbBossAI : public BossAI
@@ -67,10 +87,11 @@ struct SbBossAI : public BossAI
         });
     }
 
+    // His summons first: his state takes the fight's auras off the members, and nothing may be left to put one back.
     void EnterEvadeMode(EvadeReason why) override
     {
-        BossAI::EnterEvadeMode(why);
         summons.DespawnAll();
+        BossAI::EnterEvadeMode(why);
         Cpp::DespawnAtEvade(me);
     }
 
