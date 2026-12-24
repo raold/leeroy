@@ -14,7 +14,7 @@ import pytest
 
 from conftest import HUMAN, seed_test_cast
 from dbtemplate import open_migrated
-from engine_rig import engine_clock, make_rig, save_member
+from engine_rig import HeldReads, engine_clock, make_rig, save_member
 from leeroy_mind.config import load_config
 from leeroy_mind.discord import store as dstore
 from leeroy_mind.discord.transport import DiscordTarget
@@ -410,10 +410,14 @@ def _para(i: int, chars: int) -> str:
     return " ".join(out)[:chars].rstrip()
 
 
-def test_line_prompt_and_num_predict_fit_num_ctx(store, clock, tmp_path, monkeypatch):
+@pytest.mark.parametrize("slow", [False, True])
+def test_line_prompt_and_num_predict_fit_num_ctx(store, clock, tmp_path, monkeypatch, slow):
     """His DM answered with awareness, availability 6, state, intent, situation, the beat's four
     lines and a paragraph shape at dm_words 200: the line's prompt times ESTIMATE_SLACK plus its
-    num_predict fits num_ctx; the beat call keeps its own think_budget."""
+    num_predict fits num_ctx; the beat call keeps its own think_budget. "slow" (#749):
+    its mind.db reads finish only once the fake clock is 210 s past the turn's start, past the
+    200 s the speak loop waited and before the owed answer's 300 s deadline."""
+    held = HeldReads(monkeypatch) if slow else None
     force(monkeypatch, ShapeDraw(Shape.PARAGRAPH, 200, 1, num_predict(200)))
     r = rig_of(store, clock, tmp_path, intent=True, situation=True, life_state=True,
                availability=6, beat=True, shape=True)
@@ -445,7 +449,10 @@ def test_line_prompt_and_num_predict_fit_num_ctx(store, clock, tmp_path, monkeyp
         meta = TurnMeta(r.engine._new_id(), answers_human=True, why="discord:reply",
                         discord=DiscordTarget(reply_to=mid, thread=None),
                         discord_chat=tuple(rows))
+        if held:
+            held.hold(r.clock, 210)
         assert speak(r, turn, meta)
+        assert not (held and held.escaped)  # [True] was slow, never let go by the escape
         line = line_calls(r)[0]
         total = sum(estimate_tokens(m["content"]) for m in line["messages"])
         assert total <= DM_BUDGET

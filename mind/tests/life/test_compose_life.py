@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import HUMAN, make_persona, seed_test_cast
-from engine_rig import engine_clock, make_rig, save_member
+from engine_rig import HeldReads, engine_clock, make_rig, save_member
 from leeroy_mind.bakeoff.capture import want_of
 from leeroy_mind.config import load_config
 from leeroy_mind.discord import store as dstore
@@ -493,11 +493,15 @@ def _para(i: int, chars: int) -> str:
     return " ".join(out)[:chars].rstrip()
 
 
-def test_worst_case_dm_fits(store, clock, tmp_path):
+@pytest.mark.parametrize("slow", [False, True])
+def test_worst_case_dm_fits(store, clock, tmp_path, slow, monkeypatch):
     """His DM answered with awareness on, availability 6, state, intent, situation, the beat's
     four lines, a 600-character post and 12 history rows: the line's prompt, its block included,
     is within DM_BUDGET; Right now and the block are whole; with the answer's num_predict it fits
-    num_ctx."""
+    num_ctx. "slow" (#749):
+    its mind.db reads finish only once the fake clock is 210 s past the turn's start, past the
+    200 s the speak loop waited and before the owed answer's 300 s deadline."""
+    held = HeldReads(monkeypatch) if slow else None
     r = rig_of(store, clock, tmp_path, intent=True, situation=True, life_state=True,
                availability=6, beat=True)
     try:
@@ -523,7 +527,10 @@ def test_worst_case_dm_fits(store, clock, tmp_path):
         meta = TurnMeta(r.engine._new_id(), answers_human=True, why="discord:reply",
                         discord=DiscordTarget(reply_to=mid, thread=None),
                         discord_chat=tuple(rows))
+        if held:
+            held.hold(r.clock, 210)
         assert speak(r, turn, meta)
+        assert not (held and held.escaped)  # [True] was slow, never let go by the escape
         line = line_calls(r)[0]
         total = sum(estimate_tokens(m["content"]) for m in line["messages"])
         assert len(beat_calls(r)) == 1 and last_user(line).count("(Discord DM") < 12  # trimmed

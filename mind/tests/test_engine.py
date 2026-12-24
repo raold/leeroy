@@ -11,7 +11,7 @@ from dataclasses import replace
 import pytest
 
 from conftest import HUMAN, TEST_CAST, make_mem, make_persona, run, seed_test_cast
-from engine_rig import (NICK, OVERLAY, REAL, FakeLibrary, chunk, engine_clock, make_rig,
+from engine_rig import (NICK, OVERLAY, REAL, FakeLibrary, HeldReads, chunk, engine_clock, make_rig,
                         numbered, save_member)
 from leeroy_mind.bridge import AckTimeout, ConnectionLost, NotConnected
 from leeroy_mind.config import HumanCfg
@@ -2275,18 +2275,7 @@ def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path,
     invented span, the rehearsal's own "has been raging for 2 years". "slow" (#749): the
     bystander's mind.db reads finish only once the fake clock is 45 s past its start, as a
     loaded CI runner's worker thread can, so a fixed advance was not enough to read its result."""
-    import time
-    from leeroy_mind.talk import awareness
-    held = {}
-    real = awareness.read_only
-
-    def slow(*args):
-        stop = time.monotonic() + 5.0  # a red never leaves the worker blocked
-        while "until" in held and held["clock"].now() < held["until"] and time.monotonic() < stop:
-            time.sleep(0.005)
-        return real(*args)
-    if aware == "slow":
-        monkeypatch.setattr(awareness, "read_only", slow)
+    held = HeldReads(monkeypatch) if aware == "slow" else None
 
     async def main():
         seed_test_cast(store)
@@ -2307,9 +2296,11 @@ def test_an_earlier_answer_never_backs_a_bystanders_span(store, clock, tmp_path,
         assert await run_to_end(r, first, TurnMeta("t1", answers_human=True)) == [answer]
         bystander = Turn(kind=TurnKind.REPLY_HUMAN, speaker=103, channel="guild",
                          addressee=HUMAN, trigger_line=his.id)
-        held["clock"], held["until"] = r.clock, r.clock.now() + 45
+        if held:
+            held.hold(r.clock, 45)
         assert await run_to_end(r, bystander, TurnMeta("t2", answers_human=True)) == []
         assert r.utterances()[-1]["dropped"] == "tells"
+        assert not (held and held.escaped)  # [slow] was slow, never let go by the escape
     run(main())
 
 

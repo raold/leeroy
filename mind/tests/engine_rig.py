@@ -7,6 +7,7 @@ import itertools
 import random
 import re
 import sqlite3
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
@@ -119,6 +120,30 @@ def engine_clock() -> FakeClock:
     """The conftest clock's start, settling each step by yielding: the engine's tasks do no
     real I/O (FakeLLM, the recording send), so no real time has to pass."""
     return FakeClock(datetime(2026, 10, 29, 20, 0, tzinfo=timezone.utc), yields=64)
+
+
+class HeldReads:
+    """awareness's mind.db reads held on their worker thread until the fake clock passes a time
+    (#749): a loaded runner's slow worker, made deterministic. `hold(clock, seconds)` starts the
+    hold; `escaped` says its real-time escape ended one instead, so a turn that passed was slow."""
+
+    def __init__(self, monkeypatch, escape_s: float = 5.0):
+        from leeroy_mind.talk import awareness
+        self.clock, self.until, self.escaped = None, None, False
+        real = awareness.read_only
+
+        def read_only(*args, **kw):
+            stop = time.monotonic() + escape_s  # a red never leaves the worker blocked
+            while self.until is not None and self.clock.now() < self.until:
+                if time.monotonic() >= stop:
+                    self.escaped = True
+                    break
+                time.sleep(0.005)
+            return real(*args, **kw)
+        monkeypatch.setattr(awareness, "read_only", read_only)
+
+    def hold(self, clock, seconds: float) -> None:
+        self.clock, self.until = clock, clock.now() + seconds
 
 
 class Sent:
