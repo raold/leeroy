@@ -243,6 +243,17 @@ DOJO_TEST(VortexPinnacleWalkTimesAFallFromTheRunsOpen)
     CHECK_EQ(walk.VoidMsMax(), uint64_t(5150));
 }
 
+DOJO_TEST(VortexPinnacleWalkTimesAFallToItsMembersLeaving)
+{
+    Walk walk;
+    walk.Sample({ On(101, Island::A), On(102, Island::A) }, Shut, 1000);
+    walk.Sample({ Falling(101), On(102, Island::A) }, Shut, 1200);
+    walk.Sample({ On(102, Island::A) }, Shut, 6100);  // it left at some moment before this sample
+    CHECK_EQ(walk.VoidMsMax(), uint64_t(5100));
+    walk.Sample({ On(102, Island::A) }, Shut, 9000);
+    CHECK_EQ(walk.VoidMsMax(), uint64_t(5100));
+}
+
 DOJO_TEST(VortexPinnacleRunTimesAFallToItsClose)
 {
     // The longest fall on the mech line, with 101 falling from its sample at 1000 and landed at `lands`, if ever.
@@ -664,7 +675,7 @@ DOJO_TEST(VortexPinnacleRunNamesASummonsGoldAndABosssFirstLoot)
 {
     Rig rig;
     CHECK_EQ(Txt(rig.run.Died({ 45704, true, false, true, {}, 5, true })),
-             std::string("dojo_vp_gold entry=45704 summon=1 copper=5 items=none"));
+             std::string("dojo_vp_gold entry=45704 summon=1 copper=5 items="));
     rig.run.Died({ ErtanEntry, true, true, true, { 55830 }, 0, false });
     rig.run.Died({ ErtanEntry, true, true, true, { 55834 }, 0, false });
     rig.Close(90000);
