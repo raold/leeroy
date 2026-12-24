@@ -1,6 +1,10 @@
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -31,8 +35,11 @@ def context(i: int, split="train", corpus="irc_disentanglement", **over) -> Cont
 
 class Inputs:
     def __init__(self, folder):
+        (folder / "dataset").mkdir()
+        self.at(folder)
+
+    def at(self, folder):
         self.folder = folder / "dataset"
-        self.folder.mkdir()
         self.local, self.replies, self.contexts = (self.folder / "pairs_local.jsonl", folder / "replies.jsonl",
                                                    folder / "contexts.jsonl")
 
@@ -137,18 +144,95 @@ def test_merge_never_writes_over_a_file(inputs, name):
     assert sorted(p.name for p in inputs.folder.iterdir()) == sorted(["manifest.json", "pairs_local.jsonl", name])
 
 
-def test_merge_may_find_the_files_it_would_write(inputs):
-    """A training that is started again merges again; files of other inputs are still another set's."""
+def once(inputs, emit=None, **over):
+    return pairs.merge_once(inputs.local, inputs.replies, inputs.contexts,
+                            **{"seed": "s", "out": inputs.folder.parent / "run", "emit": emit, **over})
+
+
+def all_but(n: int) -> dict:
+    return {c.id: "Yeah, SAME here." for c in CONTEXTS[n:]}
+
+
+def test_a_run_keeps_the_set_it_merged_whatever_replies_come_later(inputs, events):
+    inputs.write(ROWS, CONTEXTS, replies=all_but(1))
+    paths = once(inputs)
+    was = [p.read_bytes() for p in paths]
     inputs.write(ROWS, CONTEXTS)
-    first = inputs.merge()
+    assert once(inputs, events.emit) == paths and [p.read_bytes() for p in paths] == was
+    assert events == [{"type": "eval", "merged_before": 1}]
+    inputs.replies.unlink()
+    assert once(inputs) == paths
+    inputs.write(ROWS, CONTEXTS)
+    assert [p.read_bytes() for p in once(inputs, out=inputs.folder.parent / "2")] != was     # they do change a set
+
+
+def test_a_run_does_not_go_on_with_a_set_of_other_inputs(inputs):
+    inputs.write(ROWS, CONTEXTS)
+    was = [p.read_bytes() for p in once(inputs)]
+    with pytest.raises(Refused, match="merged_from_other_inputs"):
+        once(inputs, seed="t")
+    inputs.write(ROWS, CONTEXTS[:-1])
+    with pytest.raises(Refused, match="merged_from_other_inputs"):
+        once(inputs)
+    inputs.write(ROWS[:-1], CONTEXTS)
+    with pytest.raises(Refused, match="merged_from_other_inputs"):
+        once(inputs)
+    inputs.write(ROWS, CONTEXTS)
+    assert [p.read_bytes() for p in once(inputs)] == was
+
+
+@pytest.mark.parametrize("name", ["train.jsonl", "holdouts.jsonl"])
+def test_a_run_never_takes_or_replaces_a_file_it_did_not_write(inputs, name):
+    inputs.write(ROWS, CONTEXTS)
+    path = inputs.folder.parent / "run" / name
+    path.parent.mkdir()
+    path.write_bytes(b"kept")
     with pytest.raises(Refused, match="output_exists"):
-        inputs.merge()
-    assert inputs.merge(again=True) == first
-    (inputs.folder / "holdouts.jsonl").unlink()
-    assert inputs.merge(again=True) == first
-    with pytest.raises(Refused, match="output_exists"):
-        inputs.merge(again=True, seed="t")
-    assert inputs.merge(again=True) == first
+        once(inputs)
+    assert path.read_bytes() == b"kept" and [p.name for p in path.parent.iterdir()] == [name]
+    path.unlink()
+    for other in once(inputs):
+        if other.name != name:
+            other.unlink()          # as a stopped merge would leave it, but for its bytes
+    path.write_bytes(b"changed")
+    with pytest.raises(Refused, match="merged_set_changed"):
+        once(inputs)
+    assert path.read_bytes() == b"changed"
+
+
+KILLED = """
+import os, sys
+sys.path[:0] = sys.argv[1:3]
+from pathlib import Path
+from leeroy_picker import files
+from test_pairs import Inputs, once
+real, left = os.replace, [int(sys.argv[4])]
+def replace(src, dst):
+    if not left[0]:
+        os._exit(9)
+    left[0] -= 1
+    real(src, dst)
+files.os.replace = replace
+inputs = Inputs.__new__(Inputs)
+inputs.at(Path(sys.argv[3]))
+once(inputs)
+"""
+
+
+@pytest.mark.parametrize("placed", [0, 1, 2])
+def test_a_merge_killed_between_its_files_is_made_again(inputs, tmp_path, placed):
+    """Killed for real, so nothing tidies up. Another reply has come before the next go."""
+    inputs.write(ROWS, CONTEXTS, replies=all_but(1))
+    tests = Path(__file__).parent
+    done = subprocess.run([sys.executable, "-c", KILLED, str(tests), str(tests.parent), str(tmp_path), str(placed)],
+                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=60)
+    run = tmp_path / "run"
+    assert done.returncode == 9 and not (run / "holdouts.jsonl").exists()
+    assert (run / "train.jsonl").exists() == (placed == 2)
+    inputs.write(ROWS, CONTEXTS)
+    whole = [p.read_bytes() for p in once(inputs, out=tmp_path / "whole")]
+    assert [p.read_bytes() for p in once(inputs)] == whole and [p.read_bytes() for p in once(inputs)] == whole
+    assert not list(run.glob("*.new"))
 
 
 def test_merge_writes_both_files_or_none(inputs, monkeypatch):

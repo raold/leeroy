@@ -16,6 +16,8 @@ from leeroy_picker.files import Failed, Refused
 from conftest import DIGEST, check_event
 from test_pairs import CONTEXTS, ROWS, Inputs
 from test_public import FIXTURE_CORPORA, PRESET, contexts
+from test_score import FakeScorer
+from test_train import FAST, tiny  # noqa: F401 (a fixture)
 
 
 def run(capfd, *argv) -> tuple[int, list[dict]]:
@@ -141,7 +143,7 @@ def test_train_merges_and_trains_on_the_pinned_model(tmp_path, capfd, monkeypatc
         out, err = capfd.readouterr()
         events = [check_event(json.loads(line)) for line in out.splitlines()]
         assert code == 0 and err == "a library says hello\n"        # on stdout it would end the run
-        assert events[-1]["metrics"]["auc_after_cut"] == 0.9 and events[-1]["metrics"]["train_public"] == 56
+        assert events[-1]["metrics"]["auc_after_cut"] == 0.9
         assert events[-1]["outputs"] == {name: sha256(tmp_path / "run" / at) for name, at in (
             ("train.jsonl",) * 2, ("holdouts.jsonl",) * 2, ("model.safetensors", "trained/model.safetensors"),
             ("version.json", "trained/version.json"))}
@@ -149,6 +151,129 @@ def test_train_merges_and_trains_on_the_pinned_model(tmp_path, capfd, monkeypatc
     assert calls[0] == tmp_path / "models" and calls[1] == calls[3] == (
         trainer.Config(), tmp_path / "models" / "checked", here / "train.jsonl", here / "holdouts.jsonl", here / "trained",
         inputs.folder / "manifest.json")
+
+
+class Run:
+    """The phases of a run as its plan has them, again with every go. One reply fails in the first."""
+
+    def __init__(self, tmp_path, capfd, monkeypatch, fake_ollama):
+        self.capfd, self.ollama, self.inputs, self.here = capfd, fake_ollama, Inputs(tmp_path), tmp_path / "run"
+        self.inputs.write(ROWS, CONTEXTS)
+        written(tmp_path / "preset.json", json.dumps(PRESET).encode())
+        self.replies = tmp_path / "replies" / DIGEST / "replies.jsonl"
+        self.phases = {
+            "public-replies": ("public", "generate", "--contexts", self.inputs.contexts, "--preset",
+                               tmp_path / "preset.json", "--out", tmp_path / "replies", "--ollama", fake_ollama.url),
+            "train": ("train", "--local", self.inputs.local, "--public-replies", self.replies, "--contexts",
+                      self.inputs.contexts, "--seed", "s", "--out", self.here),
+            "export": ("finish", "--run", self.here, "--manifest", self.inputs.folder / "manifest.json")}
+        base = written(tmp_path / "base" / "config.json").parent
+        monkeypatch.setattr(fetch, "checked_model", lambda root: base)
+        fake_ollama.broken = lambda body: body["messages"][-1]["content"].endswith("stuck 7")
+
+    def phase(self, name) -> tuple[int, dict]:
+        code = cli.main([str(a) for a in self.phases[name]])
+        events = [check_event(json.loads(line)) for line in self.capfd.readouterr().out.splitlines()
+                  if '"checkpoint"' not in line]
+        return code, events[-1]
+
+    def next_go(self):
+        """Ollama gives the reply it did not give before."""
+        self.ollama.broken = lambda body: False
+        code, done = self.phase("public-replies")
+        assert code == 0 and done["metrics"]["written"] == 1
+
+    def files(self) -> dict[str, bytes]:
+        return {p.relative_to(self.here).as_posix(): p.read_bytes() for p in self.here.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def a_run(tmp_path, capfd, monkeypatch, fake_ollama):
+    made = Run(tmp_path, capfd, monkeypatch, fake_ollama)
+    code, done = made.phase("public-replies")
+    assert code == 0 and done["metrics"]["failed"] == 1
+    return made
+
+
+@pytest.fixture
+def stops(monkeypatch):
+    """What ends a training, in turn; without one it is done at once. The real one then keeps or refuses it."""
+    real, left = trainer.train, []
+
+    def fake(cfg, *, out, emit, **files):
+        if left:
+            raise left.pop(0)
+        if not out.exists():
+            about = trainer.inputs(cfg, files["base"], files["train"], files["holdouts"], files["manifest"])
+            written(out / "model.safetensors")
+            written(out / "version.json", json.dumps({"version": "v1", **about}).encode())
+        return real(cfg, out=out, emit=emit, **files)
+    monkeypatch.setattr(trainer, "train", fake)
+    return left
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, Failed("oom")])
+def test_a_run_stopped_in_training_goes_on_though_another_reply_came(a_run, stops, stop):
+    stops.append(stop)
+    if stop is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            a_run.phase("train")
+    else:
+        assert a_run.phase("train")[0] == 1
+    was = a_run.files()
+    assert {"train.jsonl", "holdouts.jsonl"} <= set(was)
+    a_run.next_go()
+    code, done = a_run.phase("train")
+    assert code == 0 and done["type"] == "done" and done["metrics"]["merged_before"] == 1
+    assert {k: v for k, v in a_run.files().items() if k in was} == was
+
+
+def test_a_run_goes_on_after_a_failed_export_and_after_a_failed_gate(a_run, stops, monkeypatch):
+    """What is done stays as it is, so the gate finds the files it had."""
+    assert a_run.phase("train")[0] == 0
+    exported = []
+
+    def to_onnx(model_dir, path, opset):
+        exported.append(path)
+        if len(exported) == 1:
+            raise Failed("export_differs")
+        written(path)
+    monkeypatch.setattr(onnx_export, "_to_onnx", to_onnx)
+    monkeypatch.setattr(onnx_export, "_to_int8", lambda exact, path: written(path, b"int8"))
+    monkeypatch.setattr(onnx_export, "Encoder", lambda path, max_len: lambda lines: [[1]] * len(lines))
+    monkeypatch.setattr(onnx_export, "encoded_scores", lambda folder, lines: [0.5] * len(lines))
+    monkeypatch.setattr(onnx_export, "_run", lambda path, ids: [0.5] * len(ids))
+    monkeypatch.setattr(score, "Scorer", lambda model, *, threads: FakeScorer(model))
+    written(a_run.here / "trained" / "tokenizer.json")
+    assert a_run.phase("export") == (1, {"type": "error", "code": "export_differs"})
+    a_run.next_go()
+    assert a_run.phase("train")[0] == 0 and a_run.phase("export")[0] == 0
+    was = a_run.files()
+    assert {"onnx/model.int8.onnx", "scores.jsonl"} <= set(was)
+    assert a_run.phase("train")[0] == 0 and a_run.phase("export")[0] == 0       # the gate failed: another go
+    assert a_run.files() == was and len(exported) == 2
+
+
+@pytest.mark.model
+def test_a_real_training_goes_on_from_its_checkpoint_though_another_reply_came(a_run, tiny, monkeypatch):  # noqa: F811
+    real, seen = trainer.train, []
+
+    def on_the_cpu(cfg, *, emit, **files):
+        def watch(event):
+            seen.append(event)
+            emit(event)
+            if event["type"] == "checkpoint" and event["step"] == 5 and len(seen) < 50:
+                raise KeyboardInterrupt
+        return real(trainer.Config(**{**vars(FAST), "checkpoint_every_min": 0.0}), **files, emit=watch, device="cpu")
+    monkeypatch.setattr(fetch, "checked_model", lambda root: tiny)
+    monkeypatch.setattr(trainer, "train", on_the_cpu)
+    with pytest.raises(KeyboardInterrupt):
+        a_run.phase("train")
+    a_run.next_go()
+    del seen[:]
+    monkeypatch.setattr(trainer, "train", lambda cfg, *, emit, **files: real(
+        FAST, **files, device="cpu", emit=lambda event: (seen.append(event), emit(event))))
+    assert a_run.phase("train")[0] == 0 and seen[1] == {"type": "eval", "resumed_at": 5}
 
 
 def test_a_training_without_its_model_merges_nothing(tmp_path, capfd):
