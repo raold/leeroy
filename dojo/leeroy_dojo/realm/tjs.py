@@ -31,7 +31,11 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
         (amount x 0.28 / the core's xpRate), dead_kills the paying kills the member was dead for
     dojo_tjs_mech instance=<count> <every MECH field>
         exactly once per run, at its close. A field is the kill pull's (afresh at each engage, kept at the kill) unless
-        it says "run". A time from an event to another that never came reads to the run's close (read long).
+        it says "run". A time from an event to another that never came reads to the run's close (read long). A boss's
+        kill fields (KILL_FIELDS) are na, None here, in a run without its kill; the last-pull ones (LAST_PULL), which
+        the close writes from the last pull without a kill, are na only for a boss never pulled (PM 2026-12-23). The
+        line is unusable when a boss with a done line has one na, or, with the fight lines usable, when a boss without
+        a kill has a value in another of its kill fields or a last-pull field disagrees with its fight lines.
             done_mask            the instance's boss states at close, bit i set when boss i is DONE (G2, G3)
             waters, burst, bubble_dmg   Mari: Corrupt Living Waters dead, Bubble Burst 106612 seen, hits on her while
                                  106062 held
@@ -76,9 +80,9 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
                                  within 7 s, or Bubble Burst and 106062 still on her 2 s after its cast ended (A20)
             bubble_gone_seen     (run) flag: 106062 left her after the last Mari pull's Bubble Burst; without her DONE,
                                  it reads a gone time at or under 2 s as not stuck (A22 N1)
-            lethal_to_breath_ms, lethal_seen, breath_to_done_ms   C5's Liu chain; lethal_seen (run) flags that the
-                                 observer saw Yu'lon's lethal hit, without which a Liu kill's chain is no reading
-                                 (A21 Q17)
+            lethal_to_breath_ms, lethal_seen, breath_to_done_ms   C5's Liu chain (the kill's, else the last pull's);
+                                 lethal_seen flags that the observer saw Yu'lon's lethal hit, without which a Liu
+                                 kill's chain is no reading (A21 Q17)
             waters_ticks, waters_hits, waters_hits_dry, waters_hits_wading   (run, every Mari pull) DATA_WATERS_TICKS
                                  and Corrupted Waters 115167 hits, by the collision floor under the victim
             waters_hits_unknown  (run, every Mari pull) those hits with no floor found: C6 reads its run as
@@ -407,7 +411,23 @@ MECH_FIELDS = (
     ("mari_reach", "rate"), ("waters_hits_wading", "count"), ("waters_hits_unknown", "count"),
     ("touch_applications", "count"), ("touch_holders_max", "count"), ("nothingness_pulses", "count"),
     ("nothingness_hits", "count"))
-MECH = dict(MECH_FIELDS)
+# The fields a boss's kill pull writes (KillOnly in DojoTjs.h), and those of them the close writes from the last pull
+# without a kill (A10, A12, A20, Q17).
+KILL_FIELDS = {
+    "mari": ("waters", "burst", "bubble_dmg", "phase1_ms", "hydro_volleys", "hydro_pairs", "hydro_members_max",
+             "wash_seen", "wash_ticks", "wash_hits_max", "mari_reach", "mari_loot", "mari_credit", "water4_to_burst_ms",
+             "burst_end_to_bubble_gone_ms"),
+    "lorewalker": ("suns_dead", "zao_corrupted", "intensity_max_59051", "intensity_max_59726", "ultimate_casts",
+                   "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "lore_credit",
+                   "lore_holder", "lore_loot", "first_loot_empty"),
+    "liu": ("essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max", "liu_loot", "liu_credit",
+            "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms"),
+    "sha": ("bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals",
+            "touch_dispels", "figments_expected", "figments_made", "figments_wrong")}
+LAST_PULL = {"mari": ("waters", "burst", "water4_to_burst_ms", "burst_end_to_bubble_gone_ms"),
+             "liu": ("lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms")}
+_NA = {name for names in KILL_FIELDS.values() for name in names}
+MECH = {name: f"{kind}|na" if name in _NA else kind for name, kind in MECH_FIELDS}
 
 
 def _rows(lines, tag: str, schema: dict) -> list[dict]:
@@ -435,6 +455,7 @@ class _Parsed:
     wiped: set[str] = field(default_factory=set)
     pulls: dict[str, list[_Pull]] = field(default_factory=dict)
     kills: dict[str, dict] = field(default_factory=dict)
+    fought: set[str] = field(default_factory=set)  # the bosses with a fight line: the observer saw a pull
     lorewalker_variants: set[str] = field(default_factory=set)
     mech: dict = field(default_factory=dict)
     hits: list[dict] = field(default_factory=list)
@@ -455,11 +476,6 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
-        if "mech" not in p.bad and "encounter" not in p.bad:
-            mask = p.mech["done_mask"]
-            if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):
-                p.bad["mech"] = "dojo_tjs_mech: done_mask does not match the done lines"
-                p.mask_suspect = True
         return p
 
     def _record(self):
@@ -509,6 +525,7 @@ class _Parsed:
             if key in seen or (r["result"] == "kill" and r["boss"] in self.kills):
                 raise Malformed("dojo_tjs_fight: twice")
             seen.add(key)
+            self.fought.add(r["boss"])
             if (r["variant"] == "none") != (r["boss"] != "lorewalker"):
                 raise Malformed("dojo_tjs_fight: bad variant")
             if r["boss"] == "lorewalker":
@@ -522,7 +539,34 @@ class _Parsed:
         rows = _rows(self.run.lines, "dojo_tjs_mech", MECH)
         if len(rows) != 1:
             raise Malformed("dojo_tjs_mech: missing" if not rows else "dojo_tjs_mech: twice")
+        if "encounter" not in self.bad:  # first: a DONE the observer missed also leaves its kill fields na (#726 r1 I1)
+            mask = rows[0]["done_mask"]
+            if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(self.done):
+                self.mask_suspect = True
+                raise Malformed("dojo_tjs_mech: done_mask does not match the done lines")
+        self._kill_fields(rows[0])
         self.mech = rows[0]
+
+    def _kill_fields(self, mech: dict):
+        """Each boss's kill fields: written in a run that killed it; without the kill, the strictly kill-only ones na
+        and the last-pull ones written exactly when the observer wrote a fight line for the boss. Without the fight
+        lines only the killed bosses' are checked (PM 2026-12-23)."""
+        if "encounter" in self.bad:
+            return
+        for boss, names in KILL_FIELDS.items():
+            for name in names:
+                na = mech[name] is None
+                if boss in self.done:
+                    if na:
+                        raise Malformed(f"dojo_tjs_mech: {boss}'s {name} is na in a run that killed it")
+                elif "fight" in self.bad:
+                    continue
+                elif name in LAST_PULL.get(boss, ()):
+                    if na == (boss in self.fought):
+                        raise Malformed(f"dojo_tjs_mech: {boss}'s {name} is " + ("na with" if na else "set without")
+                                        + " a pull on the observer's line")
+                elif not na:
+                    raise Malformed(f"dojo_tjs_mech: {boss}'s {name} is set in a run without its kill")
 
     def _open(self):
         rows = _rows(self.run.lines, OPEN_TAG, OPEN)
@@ -1044,6 +1088,8 @@ def _liu_guard(p: _Parsed):
         return not retried and lethal <= BREATH_MS and breath <= BREATH_DONE_MS, ""
     last = p.pulls.get("liu", [])[-1:]
     if last and any(e == "beaten" for e, _ in last[0].events):
+        if lethal is None or breath is None:  # the script's pull, none on the observer's line
+            return None, f"run {p.number}: the observer saw no Liu pull, no reading"
         if lethal + breath >= LIU_STUCK_MS:
             return False, ""
         return None, f"run {p.number}: closed before Liu's 30 s, no reading"
@@ -1055,7 +1101,11 @@ def _mari_open(p: _Parsed):
     when Bubble Burst came late or she stayed bubbled past her window, each read long to the pull's close; "gone" and
     why when bubble_gone_seen shows 106062 went inside it (not stuck, adding nothing to the kill-pull clauses); else
     None and why; "out" for any other run."""
-    if "mari" in p.done or not p.pulls.get("mari") or _m(p, "waters") < 4:
+    if "mari" in p.done or not p.pulls.get("mari"):
+        return "out", ""
+    if any(_m(p, name) is None for name in LAST_PULL["mari"]):  # the script's pull, none on the observer's line
+        return None, f"run {p.number}: the observer saw no Mari pull, no reading"
+    if _m(p, "waters") < 4:
         return "out", ""
     late = _m(p, "water4_to_burst_ms")
     if late > BURST_MS:

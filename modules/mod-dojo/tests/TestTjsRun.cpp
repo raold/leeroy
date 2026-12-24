@@ -145,6 +145,86 @@ std::string FireStreak(Run& run)
 }
 }  // namespace
 
+DOJO_TEST(TjsRunWritesNaForEachKillFieldOfABossItDidNotKill)
+{
+    // PM 2026-12-23 (three's finding): a boss's kill fields are na in a run without its kill, so a wipe never reads as
+    // a measured 0. The 7 that the close fills from the last pull without a kill (A10, A12, A20, Q17) are na only for a
+    // boss never pulled; a wipe, then the kill, prints the kill's.
+    std::array<char const*, 7> const lastPull = { "waters", "burst", "water4_to_burst_ms",
+                                                  "burst_end_to_bubble_gone_ms", "lethal_to_breath_ms", "lethal_seen",
+                                                  "breath_to_done_ms" };
+    std::array<char const*, 40> const strict = {
+        "bubble_dmg", "phase1_ms", "hydro_volleys", "hydro_pairs", "hydro_members_max", "wash_seen", "wash_ticks",
+        "wash_hits_max", "mari_reach", "mari_loot", "mari_credit",
+        "suns_dead", "zao_corrupted", "intensity_max_59051", "intensity_max_59726", "ultimate_casts", "suns_selectable",
+        "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "lore_credit", "lore_holder", "lore_loot",
+        "first_loot_empty",
+        "essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max", "liu_loot", "liu_credit",
+        "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals",
+        "touch_dispels", "figments_expected", "figments_made", "figments_wrong" };
+    std::array<Boss, 4> const bosses = { Boss::Mari, Boss::Lorewalker, Boss::Liu, Boss::Sha };
+    {
+        Run run = Opened();  // no boss pulled
+        std::map<std::string, std::string> const mech = MechOf(run);
+        for (char const* name : strict)
+            CHECK_EQ(mech.at(name), std::string("na"));
+        for (char const* name : lastPull)
+            CHECK_EQ(mech.at(name), std::string("na"));
+        for (char const* name : { "done_mask", "waters_ticks", "bubble_stuck_pulls", "door_mari_wrong", "kill17_ms" })
+            CHECK_EQ(mech.at(name), std::string("0"));
+    }
+    {
+        Run run = Opened();  // every boss pulled and wiped
+        uint64_t t = 1000;
+        for (Boss boss : bosses)
+        {
+            Engage(run, boss, t);
+            Wipe(run, boss, t + 5000);
+            t += 10000;
+        }
+        std::map<std::string, std::string> const mech = MechOf(run);
+        for (char const* name : strict)
+            CHECK_EQ(mech.at(name), std::string("na"));
+        for (char const* name : lastPull)
+            CHECK(mech.at(name) != "na");
+    }
+    {
+        Run run = Opened();  // every boss wiped once, then killed
+        States states = Calm();
+        uint64_t t = 1000;
+        for (Boss boss : bosses)
+        {
+            run.Tick(With(states, boss, Enc::InProgress), {}, t);
+            run.Tick(With(states, boss, Enc::NotStarted), {}, t + 5000);
+            run.Tick(With(states, boss, Enc::InProgress), {}, t + 10000);
+            states = With(states, boss, Enc::Done);
+            run.Tick(states, {}, t + 15000);
+            t += 20000;
+        }
+        std::map<std::string, std::string> const mech = MechOf(run);
+        CHECK_EQ(mech.at("done_mask"), std::string("15"));
+        for (char const* name : strict)
+            CHECK(mech.at(name) != "na");
+        for (char const* name : lastPull)
+            CHECK(mech.at(name) != "na");
+    }
+    // #726 r1 M2: one of Mari and Liu pulled, the other never: each one's last-pull fields follow its own pulls.
+    std::array<char const*, 4> const mariLast = { "waters", "burst", "water4_to_burst_ms",
+                                                  "burst_end_to_bubble_gone_ms" };
+    std::array<char const*, 3> const liuLast = { "lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms" };
+    for (Boss pulled : { Boss::Mari, Boss::Liu })
+    {
+        Run run = Opened();
+        Engage(run, pulled, 1000);
+        Wipe(run, pulled, 6000);
+        std::map<std::string, std::string> const mech = MechOf(run);
+        for (char const* name : mariLast)
+            CHECK_EQ(mech.at(name) == "na", pulled != Boss::Mari);
+        for (char const* name : liuLast)
+            CHECK_EQ(mech.at(name) == "na", pulled != Boss::Liu);
+    }
+}
+
 DOJO_TEST(TjsRunWritesAFightLinePerPullAndTheMechLineAtClose)
 {
     Run run(Instance, 0);

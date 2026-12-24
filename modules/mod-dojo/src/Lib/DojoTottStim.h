@@ -98,6 +98,37 @@ bool GossipWaitOver(uint64_t wipedMs, uint64_t nowMs);
 // S1's case: the first attempt reached phase 2 and the fixture's death failed it, or there is no wipe to read after
 // (phase2_not_reached, no_wipe). The new attempt's phase 2 is the reading itself.
 std::string_view WipeFailure(bool phase2Reached, bool wiped);
+// A creature a stimulus loads (Map::LoadGrid) runs its JustRespawned, hence its Reset, at its first Update: in the
+// first full pass of its dungeon map after the load, near a player or not (WorldObject::AddToWorld lists it for the
+// next pass). A dungeon map gets a full pass only in MapMgr::Update's step 2, every third world tick. Neptulon's Reset
+// sets his encounter back to NOT_STARTED, so his gossip (S1's two, S3's) waits, from the tick he was loaded or seen
+// back, both GossipSettleMs and GossipSettleTicks world ticks: time alone is no pass when the world stalls.
+inline constexpr uint64_t GossipSettleMs = 2000;
+inline constexpr uint32_t GossipSettleTicks = 3;
+bool GossipSettled(uint64_t sinceLoadMs, uint32_t ticksSinceLoad);
+// From his start to the stimulus's own wipe or kill: his encounter out of IN_PROGRESS while the fixture lives
+// (neptulon_reset_after_start), a setup fault named at once with the state it fell to, never a phase 2 waited for.
+std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive);
+// The core's EncounterState (InstanceScript.h) by name: not_started, in_progress, fail, done, special,
+// to_be_decided; unknown past them.
+char const* EncounterStateName(uint32_t state);
+// S3's Ghur'sha: his release comes at Erunak's next full pass after the blow (11-22 ms in 5/5 runs). It is given up
+// only once both ReleaseWaitMs and ReleaseWaitTicks world ticks have passed since: a stalled world is no pass.
+inline constexpr uint64_t ReleaseWaitMs = 5000;
+inline constexpr uint32_t ReleaseWaitTicks = GossipSettleTicks;
+bool ReleaseGivenUp(uint64_t sinceBlowMs, uint32_t ticksSinceBlow);
+// The tick the release is given up in. erunak_release_lost (his late first Reset cleared the release his blow set)
+// only when the tick shows that: Ghur'sha there and still unselectable (his release never ran), Erunak alive and not
+// evading, and the blow at his floor. Anything else is ghursha_not_released.
+struct ReleaseMoment
+{
+    bool ghurshaPresent = false;
+    bool ghurshaUnselectable = false;
+    bool erunakAlive = false;
+    bool erunakEvading = false;
+    bool blowLanded = false;
+};
+std::string_view ReleaseFailure(ReleaseMoment const& moment);
 // S2's case: the fixture inside Ulthok's summon trigger. Outside its box the handler drops the packet unread
 // (ulthok_trigger_not_entered: a setup fault, no reading).
 std::string_view UlthokTriggerFailure(bool inTrigger);

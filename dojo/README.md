@@ -1750,6 +1750,30 @@ abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G
 ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`).
 Reports go under `<data>/runs/*-tott-stim-*/`.
 
+A creature the stimulus loads (`Map::LoadGrid`) runs its `JustRespawned`, hence its `Reset`, at its first `Update`:
+in the first full pass of its dungeon map after the load, near a player or not. A dungeon map gets a full pass only in
+`MapMgr::Update`'s step 2, every third world tick. Neptulon's `Reset` sets his encounter back to NOT_STARTED, so each of
+his gossips (S1's two, S3's Ozumat) waits 2 s and 3 world ticks from the tick he was loaded or seen back
+(`GossipSettled`). From his start to the stimulus's own wipe or kill (his beaten blow, for S3's Ozumat), an encounter
+out of IN_PROGRESS with the fixture alive fails at once as `neptulon_reset_after_start`, with
+`ozumat_state_after_start` naming the state it fell to, `start_undone_phase` the phase that saw it, and
+`start_undone_ms` the time since his start. On 2026-12-23 the wipe stimulus (S1), in the stim run on the S3 build,
+gossiped in the tick before that pass: started, set back 11 ms later, and no phase 2 (`phase2_not_reached` after
+110 s). It cannot happen live: a player's approach loads his grid and runs his first update long before any gossip.
+
+The other starts the stimuli make on a freshly loaded grid, and why each is safe without the wait:
+
+| Start | What a late first `Reset` does | Why it is safe |
+|---|---|---|
+| Naz'jar's pull (S3) | `BossAI::_Reset` returns at once for an engaged boss; her own `Reset` tail still runs | it sets no boss state back |
+| Naz'jar's kill in S2's prep and S3 Ulthok's prep | `BossAI::_Reset` returns at once for a dead boss | nothing of hers runs |
+| Erunak's pull and blow (S3 Ghur'sha) | his `Reset` sets no boss state, but clears the release his blow set (`_releasePending`) | the visibility notify delay puts his first full pass before a proximity pull, and the forced pull is at 3 s (5/5 runs released in 11-22 ms); with no release after 5 s and 3 world ticks, `erunak_release_lost` only when the tick shows that cause (Ghur'sha still unselectable, Erunak alive and not evading, the blow at his floor), else `ghursha_not_released`; a dead fixture fails at once as `fixture_died` |
+| Blackrock Caverns' bosses (`brc_stim`) | the same `BossAI::_Reset` guard; derived tails still run (Romogg's area index, Karsh's armor, Beauty's puppies and Obsidius's shadows at `JustRespawned`) | none sets a boss state back. `BOSS_RESET` is **not** in `brc_stim`'s core pins (its registration is untouched): a ToT run refusing on it is the canary, and BRC's own pins belong to its fight-from stimuli |
+
+`tott_stim.BOSS_RESET` pins `BossAI::_Reset`'s opening (ScriptedCreature.cpp:648-656 at 020e207d), so a core move
+that drops either guard refuses the ToT run. A text pin cannot say what `Creature::IsEngaged()` means; that stays a
+limit.
+
 ### Throne of the Tides: the R8 capture (diagnostic, no gate)
 
 `realm --layout <layout> tott-diag ghursha` records why no bot attacked the member Ghur'sha holds under Enslave (R8,
@@ -1833,7 +1857,16 @@ a paying kill; a run that is not a clear gives it no reading, and a variant with
 from an event to one that never came read long, to the run's close, beside a flag for the event (Liu's summon, the
 doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's reach, wading Corrupted
 Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the observer
-could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it.
+could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it. The judge
+reads a kill field's `na` as None (`tjs.KILL_FIELDS`, `LAST_PULL`; `gates`' `<kind>|na`). A boss with a done line needs
+every one of its kill fields. With the fight lines usable, a boss without its kill needs `na` in the others, and its
+last-pull fields set exactly when the observer wrote a fight line for it. Otherwise the run's mech line is unusable, so
+the run is no data for the bars that need it, never a pass (the stricter reading, PM 2026-12-23); G2, G3 and G10 still
+read a done mask short of all four that agrees with the done lines as a non-clear. The done mask is checked against the
+done lines first: when the observer's last read came before a DONE the script logged, that boss's strict kill fields
+are `na` too (Mari's and Liu's last-pull ones come from the cut pull) and the mask is suspect, so the run is no clear
+reading rather than a non-clear. C5 names as unread a last Mari
+pull, or a last Liu pull that reached her beaten blow, that the script saw and the observer did not.
 
 ### Temple of the Jade Serpent gate: the observer
 
@@ -1868,7 +1901,9 @@ GetHeight cannot find (at or below the core's `INVALID_HEIGHT`, the Lib's `NoHei
 dry, and its Corrupted Waters hits count in `waters_hits_unknown`: the judge reads such a run as unread for C6, named,
 unless a dry hit fails it (r1 M3, a change to #710's contract). A pull's chains read long to its close: the earlier of
 the party's wipe (a death with no member left living) and the tick that ends it; a kill closes at its tick. Without a
-kill, Mari's waters, burst and chains and Liu's chains come from the last pull, Liu's `lethal_seen` with them.
+kill, Mari's waters, burst and chains and Liu's chains come from the last pull, Liu's `lethal_seen` with them. Each of
+the 47 fields a kill pull writes (`KillOnly`, those seven included) prints `na` when nothing wrote it, so a run without
+that boss's kill never reads as a measured 0, and those seven are `na` only for a boss never pulled (PM 2026-12-23).
 
 The run setup is the observer's only change to the world. `.dojo tjs force suns|trial|clear` (console) leaves a force
 for the next map 960 instance made, which takes it once, at its creation, as `DATA_LOREWALKER_FORCED_VARIANT`; the open
