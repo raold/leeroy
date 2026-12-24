@@ -1046,7 +1046,7 @@ class CatchTest(GateCase):
         by itself, whatever stands beside it."""
         self.assertIn("no catch in the sets, S10 has 6; nobody past 5 s", judged()["C2"].detail)
         one = judged(set_a({0: dict(at={"b": caught(102, "b")})}))["C2"]
-        self.assertIn("all 1 catches on their spots, nobody past 5 s", one.detail)
+        self.assertIn("all 1 catches on their spots; nobody past 5 s", one.detail)
         clean_runs = [vp._Parsed.of(r, f"A{i}") for i, r in enumerate(set_a(), 1)]
         with_one = [vp._Parsed.of(r, f"A{i}") for i, r in enumerate(set_a({0: dict(at={"b": caught(102, "b")})}), 1)]
         past = [vp._Parsed.of(r, f"A{i}") for i, r in enumerate(set_a({0: dict(mech=dict(void_ms_max=5001))}), 1)]
