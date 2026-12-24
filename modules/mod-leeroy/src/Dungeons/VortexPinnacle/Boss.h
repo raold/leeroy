@@ -56,8 +56,9 @@ struct VortexPinnacleBossAI : public BossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
-        BossAI::EnterEvadeMode(why);
+        // First: the state's change takes the player auras off, and a summon still standing could put its own back.
         summons.DespawnAll();
+        BossAI::EnterEvadeMode(why);
     }
 };
 

@@ -259,9 +259,21 @@ std::optional<Encounters> ParseSave(std::string_view text)
 
 std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss)
 {
+    static std::vector<std::uint32_t> const ertan = { 86292 };  // Cyclone Shield, his vortices' slow
     static std::vector<std::uint32_t> const altairus = { 88282, 88286 };  // Upwind, Downwind
+    static std::vector<std::uint32_t> const asaad = { 87474 };  // the Grounding Field's
     static std::vector<std::uint32_t> const none;
-    return boss == DATA_ALTAIRUS ? altairus : none;
+    switch (boss)
+    {
+        case DATA_GRAND_VIZIER_ERTAN:
+            return ertan;
+        case DATA_ALTAIRUS:
+            return altairus;
+        case DATA_ASAAD:
+            return asaad;
+        default:
+            return none;
+    }
 }
 
 bool Downwind(float windFacing, float memberFacing)

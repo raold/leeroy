@@ -167,8 +167,8 @@ GalePhase GaleTick(GaleCounter& counter);
 void GaleHit(GaleCounter& counter, std::uint32_t nowMs);
 
 // What a boss leaves on players, taken off everyone as its fight ends however it ends: Altairus's Upwind and Downwind
-// (CPP's DoRemoveAurasDueToSpellOnPlayers). Never Safe Area 88350, which the stalker's own area aura manages
-// (decision 14). Nothing for any other boss.
+// (CPP's DoRemoveAurasDueToSpellOnPlayers), and what CPP lets run out, the slow of Ertan's vortices (8 s) and Asaad's
+// Grounding Field (5 s). Never Safe Area 88350, which the stalker's own area aura manages (decision 14).
 std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
 
 // Altairus's Upwind/Downwind split (CPP's spell_altairus_upwind_of_altairus): a member facing within a quarter turn of

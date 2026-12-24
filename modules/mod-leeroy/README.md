@@ -2323,7 +2323,8 @@ event=engage|wipe|done ms= alive= deaths=`, with ids and counts only.
 - The save is the core's own. One the policy cannot read (`ParseSave`) is refused before the core reads it, and the
   bosses start as a fresh instance's do.
 - The Air Currents stay after Altairus and lose their auras when his fight ends, however it ends. Upwind and Downwind
-  leave every player then too (`Leeroy::VortexPinnacle::PlayerAuras`).
+  leave every player then too, as the slow of Ertan's vortices and Asaad's Grounding Field do when theirs end
+  (`Leeroy::VortexPinnacle::PlayerAuras`).
 - Altairus: a member facing within a quarter turn of the wind is downwind, the facings compared on the circle (CPP's
   raw difference reads 0.1 and 6.2 as opposite). Lightning Blast hits only a living member who walks out of Safe Area
   (by the aura's own measure: the member's size counted, the stalker's not) while he fights: not one the instance
