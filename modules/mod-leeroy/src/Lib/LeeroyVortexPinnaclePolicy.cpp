@@ -256,4 +256,20 @@ std::optional<Encounters> ParseSave(std::string_view text)
 
     return states;
 }
+
+std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss)
+{
+    static std::vector<std::uint32_t> const altairus = { 88282, 88286 };  // Upwind, Downwind
+    static std::vector<std::uint32_t> const none;
+    return boss == DATA_ALTAIRUS ? altairus : none;
+}
+
+bool Downwind(float windFacing, float memberFacing)
+{
+    constexpr float Pi = 3.14159265f;
+    float apart = std::fmod(std::fabs(windFacing - memberFacing), 2 * Pi);
+    if (apart > Pi)
+        apart = 2 * Pi - apart;
+    return apart <= Pi / 2;
+}
 }

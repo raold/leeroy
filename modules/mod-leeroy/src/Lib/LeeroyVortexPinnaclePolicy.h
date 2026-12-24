@@ -172,9 +172,9 @@ void GaleHit(GaleCounter& counter, std::uint32_t nowMs);
 std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
 
 // Altairus's Upwind/Downwind split (CPP's spell_altairus_upwind_of_altairus): a member facing within a quarter turn of
-// Altairus's own facing stands downwind. The facings are compared on the circle, so 0.1 and 6.2 face the same way
-// (r1 M4).
-bool Downwind(float altairusFacing, float memberFacing);
+// the wind, the facing of the Air Current that casts it, stands downwind. The facings are compared on the circle, so
+// 0.1 and 6.2 face the same way (r1 M4).
+bool Downwind(float windFacing, float memberFacing);
 
 // The instance's save is the core's own (InstanceScript::GetSaveData: each header character and a space, then each
 // boss's state and a space); CPP's golden-orb count is dropped. The header, for SetHeaders:

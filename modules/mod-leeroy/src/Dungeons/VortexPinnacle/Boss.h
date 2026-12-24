@@ -61,6 +61,9 @@ struct VortexPinnacleBossAI : public BossAI
     }
 };
 
+void RegisterAltairus();
+void RegisterAsaad();
+void RegisterErtan();
 void RegisterInstance();
 void RegisterTrash();
 }

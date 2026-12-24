@@ -2214,8 +2214,8 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 - **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
   CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
   `JustRespawned()` for a creature that enters the world.
-- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy`, `src/Lib/LeeroyTottPolicy` and
-  `src/Lib/LeeroyStonecorePolicy` and are unit-tested.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy`, `src/Lib/LeeroyTottPolicy`,
+  `src/Lib/LeeroyStonecorePolicy` and `src/Lib/LeeroyVortexPinnaclePolicy` and are unit-tested.
 
 **Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
 
@@ -2308,3 +2308,34 @@ event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the 
 
 **The encounter record.** As Blackrock Caverns': `sc_encounter boss=corborus|slabhide|ozruk|azil
 event=engage|wipe|done ms= alive= deaths=`, with ids and counts only.
+
+**The Vortex Pinnacle** (map 657, `src/Dungeons/VortexPinnacle`), normal mode. Where it differs from CPP on purpose:
+
+- The slipstreams are area triggers 30004-30008, not vehicles. Each answers once its own boss is dead: Ertan's two
+  (30004 from his ring, 30007 from the entrance) land on Altairus's island, Altairus's two (30005, 30008) on Asaad's,
+  and Asaad's (30006) at the entrance's arrival. Until then a slipstream does nothing.
+- The instance catches every fall itself instead of CPP's vehicle. Every 500 ms it moves each player of the map, bots
+  included and GMs not, who is inside a catch box or hangs over the void, back onto the island they last stood on, or
+  onto the entrance while that island's slipstream is not open yet. A player who comes in on an island before its
+  slipstream is open goes to the arrival.
+- Each boss's trash is its own spawn group (65701-65703), which stops respawning at the boss's death, also after a
+  restart.
+- The save is the core's own. One the policy cannot read (`ParseSave`) is refused before the core reads it, and the
+  bosses start as a fresh instance's do.
+- The Air Currents stay after Altairus and lose their auras when his fight ends, however it ends. Upwind and Downwind
+  leave every player then too (`Leeroy::VortexPinnacle::PlayerAuras`).
+- Altairus: a member facing within a quarter turn of the wind is downwind, the facings compared on the circle (CPP's
+  raw difference reads 0.1 and 6.2 as opposite). Lightning Blast hits only a living member who walks out of Safe Area
+  while he fights: not one the instance caught in the last 2 seconds or is teleporting, and not when the fight's end
+  takes the aura.
+- Asaad's Unstable Grounding Field names no previous Storm Target before its first corner (CPP reads before its list).
+- The prisms are scenery, summoned once in each instance's life with no script: CPP's prism script never loads. The
+  Howling Gales publish their phases as the instance's data under their spawn ids.
+- Left out: the Zephyrs, the golden orbs and their count in the save, the heroic Summon Tempest, Twisters and Static
+  Cling, the encounter frame and the achievement's game event.
+
+**The encounter record.** As Blackrock Caverns': `vp_encounter boss=ertan|altairus|asaad event=engage|wipe|done ms=
+alive= deaths=`. Also `vp_slipstream trigger= guid= verdict=blocked|live`, `vp_catch island= via=box|hang guid=` (the
+island the member landed on: 0 the entrance, 1 Altairus's, 2 Asaad's), `vp_catch_noisland guid=` (a fall from no island
+stood on, caught to the entrance), `vp_relocate island= guid=` and `vp_save refused code=malformed|null`, with ids and
+counts only.

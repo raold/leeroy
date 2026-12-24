@@ -202,11 +202,17 @@ struct instance_vortex_pinnacle : public VortexPinnacleInstance
         if (!InstanceScript::SetBossState(type, state))
             return false;
 
+        // A fight that ends, however it ends, takes its boss's player auras off everyone (CPP's DoRemoveAurasDue...).
+        if (before == IN_PROGRESS)
+            for (uint32 aura : PlayerAuras(type))
+                DoRemoveAurasDueToSpellOnPlayers(aura);
+
         Record(type, Brc::EncounterEvent(StateOf(before), StateOf(state)));
         if (state == DONE && before != DONE)
             EndRespawns(TrashGroup(type));
 
-        if (type == DATA_ALTAIRUS && (state == DONE || state == FAIL))
+        // Any end of his fight calms the Air Currents: AC's BossAI evades to NOT_STARTED, never TrinityCore's FAIL.
+        if (type == DATA_ALTAIRUS && before == IN_PROGRESS)
             for (uint32 spawnId : AirCurrentSpawns)
             {
                 auto const bounds = instance->GetCreatureBySpawnIdStore().equal_range(spawnId);
@@ -399,4 +405,7 @@ void AddSC_leeroy_vortex_pinnacle()
 {
     Leeroy::VortexPinnacle::RegisterInstance();
     Leeroy::VortexPinnacle::RegisterTrash();
+    Leeroy::VortexPinnacle::RegisterErtan();
+    Leeroy::VortexPinnacle::RegisterAltairus();
+    Leeroy::VortexPinnacle::RegisterAsaad();
 }
