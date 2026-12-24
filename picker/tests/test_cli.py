@@ -125,6 +125,11 @@ def test_only_a_model_that_does_not_answer_ends_a_run_at_its_bench(tmp_path, cap
     assert bench_now() == (1, {"type": "error", "code": "live_model_not_answering"}, None)
     fake_ollama.broken = lambda body: False
     assert bench_now()[1]["metrics"]["passed"] == 1
+    with monkeypatch.context() as short:
+        short.setattr(bench, "MEASURE_MAX_S", 0, raising=False)
+        code, done, passed = bench_now()
+    assert code == 0 and done["type"] == "done" and passed is None
+    assert "passed" not in done["metrics"] and done["metrics"]["requests"] == 4
     monkeypatch.setattr(bench, "BENCH_P50_DELTA_MS", -10**6)
     code, done, passed = bench_now()
     assert code == 0 and done["type"] == "done" and passed is False

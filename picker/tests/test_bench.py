@@ -1,4 +1,6 @@
+import itertools
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -111,6 +113,37 @@ def test_a_model_that_does_not_answer_ends_the_phase(fake_ollama, tmp_path, monk
     assert b["passed"] is None and b["n1"] is None and b["n3"] is None
     assert check_event(seen[-1])["failed"] == b["failed"] and b["requests"] == len(fake_ollama.requests) - 1
     assert (b["failed"] == b["requests"] == asked) if asked else (b["failed"], b["requests"]) == (81, 324)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The bench's: 0.1 s on each time it is read, seven times a turn, and a minute for each of `timeouts`."""
+    ticks, timeouts = itertools.count(), []
+    read = lambda: next(ticks) / 10 + 60 * len(timeouts)
+    monkeypatch.setattr(bench, "time", SimpleNamespace(perf_counter=read))
+    return SimpleNamespace(read=read, timeouts=timeouts)
+
+
+def test_a_bench_with_some_timeouts_ends_before_the_run_ends_it(fake_ollama, tmp_path, clock):
+    """One request of eight takes its whole minute: 50 of them would be longer than the phase may take. The
+    times are those of the turns there were."""
+    seen = []
+
+    def broken(line, seed):
+        if out := seed == 2 and int(line[1:-1]) % 2 == 0:
+            clock.timeouts.append(1)
+        return out
+    b = spoiled(fake_ollama, write(tmp_path / "p.jsonl", 100), tmp_path, broken, seen)
+    assert 25 * 60 < clock.read() < 27 * 60 and b["requests"] == len(fake_ollama.requests) - 1 < 400
+    assert b["passed"] is None and b["n1"] and b["n3"] and b["failed"] == len(clock.timeouts) > 20
+    assert "passed" not in check_event(seen[-1]) and seen[-1]["requests"] == b["requests"]
+
+
+@pytest.mark.parametrize("limit, requests, passed", [(5.5, 32, True), (4.8, 28, None)])
+def test_only_a_bench_of_all_its_prompts_passes(fake_ollama, prompts, tmp_path, monkeypatch, clock, limit, requests, passed):
+    monkeypatch.setattr(bench, "MEASURE_MAX_S", limit, raising=False)
+    b = bench.run(prompts, ollama=fake_ollama.url, model="live", out=tmp_path / "b.json", emit=say)
+    assert (b["requests"], b["passed"], b["failed"]) == (requests, passed, 0) and b["n3"]["p50_ms"] > 0
 
 
 def test_a_failure_in_every_turn_leaves_no_time_and_is_no_error(fake_ollama, prompts, tmp_path):

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from leeroy_mind.config import load_config
-from leeroy_mind.gputrain import ledger, plan as gpuplan
+from leeroy_mind.gputrain import ledger, plan as gpuplan, runner
 from leeroy_mind.lifecycle import venv_python
 from leeroy_mind.talk import pickclient
 from leeroy_mind.turing import pickerbase, pickergate, pickerrun
@@ -299,6 +299,16 @@ def test_the_picker_takes_the_commands_of_its_phases(ready):
         str(ready.train / "models"))
     assert (finish["run_dir"], finish["manifest"], finish["judged"]) == (
         str(run), str(data / "manifest.json"), str(run / "judged.jsonl"))
+
+
+@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
+def test_the_bench_stops_itself_before_the_run_does(ready):
+    """A phase the run ends is a failed one, and nothing is trained. The last turn may be two timeouts long."""
+    assert ready.prepare() == 0
+    got = subprocess.run([sys.executable, "-B", "-c", "from leeroy_picker.bench import MEASURE_MAX_S, TIMEOUT_S\n"
+                          "print(MEASURE_MAX_S + 2 * TIMEOUT_S)"], cwd=PICKER, capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stderr
+    assert float(got.stdout) + 5 * 60 < 60 * runner.deadline_min(ready.plan().phases[0])
 
 
 def test_the_judged_lines_go_along_masked_and_as_the_baseline_reads_them(ready):
