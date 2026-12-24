@@ -57,11 +57,12 @@ const { pollSelfies } = await import(JS + "selfies.mjs");
 const { showTab } = await import(JS + "tabs.mjs");
 for (const name of ["personas", "guild", "raid", "mind"]) { await import(JS + name + ".mjs"); }
 
+// Real responses, so that every answer goes through what api() asks of the console's own
 let out = [];  // the requests on their way: {path, method, answer(status, body), fail()}
 globalThis.fetch = function (path, opts) {
   return new Promise(function (resolve, reject) {
     out.push({ path, method: opts.method, fail: () => reject(new Error("down")),
-               answer: (status, body) => resolve({ status, ok: status === 200, json: () => Promise.resolve(body) }) });
+               answer: (status, body) => resolve(Response.json(body, { status })) });
   });
 };
 function waiting(p) { return out.filter((r) => r.path.split("?")[0] === p.path && r.method === (p.method || "GET")); }
@@ -81,6 +82,8 @@ function failAll() { return quiet(() => out.length, () => out.splice(0).forEach(
 // A poll's throw while drawing ends as an unhandled rejection in the browser's log. The test runner would fail the
 // test for it: this file listens in its place, and says what it expects.
 let thrown = [];
+// An answer that api() refuses is never drawn, and its poll ends as after a failed read: a mistake in the test
+core.on("request-health", (h) => { if (/could not be read/.test(h.error)) { thrown.push(h.error); } });
 async function begin() {
   process.removeAllListeners("unhandledRejection");
   process.on("unhandledRejection", (e) => thrown.push(e.message));
@@ -110,7 +113,8 @@ const POLLS = {
   selfies: { ask: pollSelfies, path: "/api/selfies", breaks: "sf-counts", body: () => (
     { view: { available: true, missing: [], counts: {}, queue: [], recent: [] },
       mind: { ok: true, enabled: true, recent: [] }, control: { enabled: true, reason: "" } }) },
-  dials: { ask: () => core.emit("tuning", { change: 1 }), path: "/api/tuning", breaks: "t-lead", body: () => ({}) },
+  dials: { ask: () => core.emit("tuning", { change: 1 }), path: "/api/tuning", breaks: "t-lead",
+           body: () => ({ view: { available: true, members: [], dials: [], groups: [] } }) },
   roster: { ask: () => core.emit("selfie", { guid: 0 }), path: "/api/personas", breaks: "p-mood",
             body: () => roster(0) },
 };
@@ -165,10 +169,10 @@ for (const [name, p] of Object.entries(POLLS)) {
 // The tabs that drop an ask made while a read is out: what each reads, an answer it draws, an element that drawing
 // writes, and where it says that the console could not read
 const TABS = {
-  guild: { path: "/api/guild", breaks: "g-count", banner: "guild-banner", body: () => ({}) },
+  guild: { path: "/api/guild", breaks: "g-count", banner: "guild-banner", body: () => ({ roster: [], stats: {} }) },
   raid: { path: "/api/raid", breaks: "raid-banner", banner: "raid-banner",
           body: () => ({ mind: { ok: false, error: "off" }, control: {} }) },
-  mind: { path: "/api/health", breaks: "m-data", banner: "", body: () => ({}) },
+  mind: { path: "/api/health", breaks: "m-data", banner: "", body: () => ({ mind: { data_dir: "D" } }) },
 };
 async function openTab(name) {  // its first read is out
   await begin();
