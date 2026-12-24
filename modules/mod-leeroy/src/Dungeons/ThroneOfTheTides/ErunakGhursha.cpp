@@ -420,11 +420,12 @@ private:
     void Enslave(Player* target)
     {
         Talk(SAY_GHURSHA_ENSLAVE);
+        float const healthPct = target->GetHealthPct();
         DoCast(target, SPELL_ENSLAVE, true);
         target->CastSpell(target, SPELL_ENSLAVE_BUFF, true);
         _enslaved = target->GetGUID();
         _enslavedMs = 0;
-        LOG_INFO("module.leeroy", "tott_enslave player={}", target->GetGUID().GetCounter());
+        LOG_INFO("module.leeroy", "{}", EnslaveLine(target->GetGUID().GetCounter(), healthPct));
     }
 
     Held HeldMember() const
@@ -433,8 +434,9 @@ private:
         if (!player)
             return { .here = false };
 
-        return { .alive = player->IsAlive(), .charmed = player->HasAura(SPELL_ENSLAVE),
-            .healthPct = player->GetHealthPct() };
+        // A priest who dies into Spirit of Redemption is still alive to the core.
+        return { .alive = player->IsAlive() && !player->HasSpiritOfRedemptionAura(),
+            .charmed = player->HasAura(SPELL_ENSLAVE), .healthPct = player->GetHealthPct() };
     }
 
     // An enslaved player goes free after twenty seconds or at half health (EnslaveEnds), and at once if the charm is

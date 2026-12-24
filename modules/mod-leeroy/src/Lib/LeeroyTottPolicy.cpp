@@ -37,6 +37,14 @@ std::string_view NameOf(EnslaveEnd why)
 
     return "none";
 }
+
+// 49.873 as "49.87".
+std::string Percent(float percent)
+{
+    long const hundredths = std::lround(percent * 100.0f);
+    std::string const rest = std::to_string(hundredths % 100);
+    return std::to_string(hundredths / 100) + (rest.size() < 2 ? ".0" : ".") + rest;
+}
 }
 
 std::string EncounterLine(std::string_view boss, std::string_view event, std::uint32_t ms, unsigned alive,
@@ -169,19 +177,16 @@ EnslaveEnd EnslaveEndOf(std::uint32_t elapsedMs, Held const& member)
     return elapsedMs >= EnslaveMs ? EnslaveEnd::Timer : EnslaveEnd::Half;
 }
 
+std::string EnslaveLine(std::uint32_t player, float healthPct)
+{
+    return "tott_enslave player=" + std::to_string(player) + " hp=" + Percent(healthPct);
+}
+
 std::string EnslaveEndLine(std::uint32_t player, std::uint32_t ms, Held const& member, EnslaveEnd why)
 {
     std::string line = "tott_enslave_end player=" + std::to_string(player);
     line += " ms=" + std::to_string(ms);
-    line += " hp=";
-    if (member.here)
-    {
-        long const hundredths = std::lround(member.healthPct * 100.0f);
-        std::string const rest = std::to_string(hundredths % 100);
-        line += std::to_string(hundredths / 100) + (rest.size() < 2 ? ".0" : ".") + rest;
-    }
-    else
-        line += "-";
+    line += " hp=" + (member.here ? Percent(member.healthPct) : std::string("-"));
     line += " why=";
     line += NameOf(why);
     return line;

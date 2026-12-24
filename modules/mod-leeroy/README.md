@@ -2287,9 +2287,11 @@ command has `ms=0`.
 
 **The encounter record.** As Blackrock Caverns': `tott_encounter boss=nazjar|ulthok|ghursha|ozumat
 event=engage|wipe|done ms= alive= deaths=`. Also `tott_progress from= to=` (the opening events), `tott_sentry dead=`,
-`tott_enslave player=`, `tott_enslave_end player= ms= hp= why=` and `tott_agony_interrupted spell=`, with ids and
-counts only. An Enslave ends at `half` health, by its `timer`, or because the member `died` or `left` (then `hp=-`), the
-charm came off some other way (`charm_gone`), Ghur'sha died (`ghursha_dead`) or the fight started over (`reset`).
+`tott_enslave player= hp=`, `tott_enslave_end player= ms= hp= why=`, `tott_agony_interrupted spell=` and
+`tott_surge_renewed player=` (Tidal Surge given to a member who lacked it), with ids and counts only. An Enslave ends at
+`half` health, by its `timer`, or because the member `died` or `left` (then `hp=-`), the charm came off some other way
+(`charm_gone`), Ghur'sha died (`ghursha_dead`) or the fight started over (`reset`). A member taken at or below half
+health ends at `half` in the next update, whoever hit them; the first line's `hp=` tells those apart.
 
 **The Stonecore** (map 725, `src/Dungeons/Stonecore`), normal mode. Where it differs from CPP on purpose:
 

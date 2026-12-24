@@ -125,7 +125,8 @@ std::vector<std::size_t> EnslaveCandidates(std::vector<Member> const& members);
 // An enslaved member goes free after twenty seconds, or once down to half health.
 bool EnslaveEnds(std::uint32_t elapsedMs, float healthPct);
 
-// Why an Enslave ended. Only Half is the party's own doing.
+// Why an Enslave ended. Only Half can be the party's doing, and it isn't for a member Ghur'sha took at or below half
+// health: they go free in his next update, whoever hit them (EnslaveLine has the health they were taken with).
 enum class EnslaveEnd
 {
     None,        // it goes on
@@ -148,6 +149,9 @@ struct Held
 };
 
 EnslaveEnd EnslaveEndOf(std::uint32_t elapsedMs, Held const& member);
+
+// "tott_enslave player=<id> hp=<percent>": the member and the health Ghur'sha took them with.
+std::string EnslaveLine(std::uint32_t player, float healthPct);
 
 // "tott_enslave_end player=<id> ms=<held> hp=<percent> why=<half|timer|died|left|charm_gone|ghursha_dead|reset>", with
 // hp=- for a member who is gone: their health is unknown, not nothing.

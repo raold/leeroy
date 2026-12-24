@@ -267,6 +267,12 @@ LEEROY_TEST(TottPolicy_EnslaveEndKeepsItsMoment)
             CHECK((EnslaveEndOf(ms, { .healthPct = hp }) != EnslaveEnd::None) == EnslaveEnds(ms, hp));
 }
 
+LEEROY_TEST(TottPolicy_EnslaveLine)
+{
+    CHECK_EQ(EnslaveLine(4, 100.0f), std::string("tott_enslave player=4 hp=100.00"));
+    CHECK_EQ(EnslaveLine(9, 45.049f), std::string("tott_enslave player=9 hp=45.05"));
+}
+
 LEEROY_TEST(TottPolicy_EnslaveEndLine)
 {
     CHECK_EQ(EnslaveEndLine(4, 12034, { .healthPct = 49.873f }, EnslaveEnd::Half),

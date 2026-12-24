@@ -567,8 +567,12 @@ private:
     {
         me->GetMap()->DoForAllPlayers([](Player* player)
         {
-            if (player->IsAlive() && !player->HasAura(SPELL_TIDAL_SURGE_2))
-                player->CastSpell(player, SPELL_TIDAL_SURGE_2, true);
+            if (!player->IsAlive() || player->HasAura(SPELL_TIDAL_SURGE_2))
+                return;
+
+            player->CastSpell(player, SPELL_TIDAL_SURGE_2, true);
+            if (player->HasAura(SPELL_TIDAL_SURGE_2))
+                LOG_INFO("module.leeroy", "tott_surge_renewed player={}", player->GetGUID().GetCounter());
         });
     }
 
