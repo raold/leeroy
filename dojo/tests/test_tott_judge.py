@@ -417,12 +417,13 @@ class MechanicsTest(unittest.TestCase):
                 self.assertRegex(got.detail, "no reading in run 1 .*, though (ulthok|ozumat) was fought")
 
     def test_a_wipe_or_a_fight_line_alone_says_that_the_run_got_there(self):
-        """The later boss's engage lines are lost, or all of its encounter lines."""
+        """The later boss's engage lines are lost, with or without its fight lines, or all of its encounter lines."""
         for name, lost, _, _ in self.LATE:
             boss = "ozumat" if name == "C3" else "ulthok"
-            for gone in ("event=engage", "tott_encounter"):
+            for gone in (("event=engage",), ("event=engage", "dojo_tott_fight"), ("tott_encounter",)):
                 with self.subTest(gate=name, gone=gone):
-                    log = [x for x in lines(**lost, wipes=(boss,)) if not (gone in x and f"boss={boss}" in x)]
+                    log = [x for x in lines(**lost, wipes=(boss,))
+                           if not (any(g in x for g in gone) and f"boss={boss}" in x)]
                     got = gates([run(log=log)] + [run() for _ in range(9)])[name]
                     self.assertEqual(got.verdict, "no data", got.detail)
                     self.assertIn(f"though {boss} was fought", got.detail)
