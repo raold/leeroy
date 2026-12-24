@@ -870,6 +870,30 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(len(boots), 2)
         self.assertEqual(boots[0].lines, ("Using configuration file worldserver.conf",))
 
+    def test_a_dungeon_gate_table_runs_under_the_pulltrace_overlay_too(self):
+        """B's gate (PM 2026-12-24, Q-A): dungeon-gate-pulltrace is dungeon-gate plus two logging keys, so a table
+        pinned to dungeon-gate accepts it; every other overlay, and none, is still refused."""
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+        for overlay in ("tott-r8-trace", "brc-foundation", "brc-foundation-stim", "sota-switch-off", None):
+            with self.subTest(overlay=overlay):
+                self.layout.rules_overlay = overlay
+                self.assertIn("overlay", sets.refusal(self.layout, self.table))
+        other = sets.Sets(key="brc", label="Other", overlay="brc-foundation", specs=SPECS, tags=self.table.tags,
+                          slugs=self.table.slugs, stim_kind="dojo-brc-stim", xp_lines=self.xp_lines,
+                          judge=self.judge, cleared=self.cleared)
+        self.layout.rules_overlay = sets.PULLTRACE
+        self.assertIn("overlay", sets.refusal(self.layout, other))
+        self.layout.rules_overlay = "dungeon-gate"
+
+    def test_every_shipped_table_accepts_the_pulltrace_overlay(self):
+        for key, table in sets.TABLES.items():
+            with self.subTest(table=key):
+                self.assertEqual(table.overlay, "dungeon-gate")
+                self.assertIn(sets.PULLTRACE, sets.accepted_overlays(table))
+                self.assertEqual(sets.accepted_overlays(table), ("dungeon-gate", sets.PULLTRACE))
+
     def test_refused_before_any_change(self):
         cases = (("rules_overlay", "brc-foundation-stim"), ("rules_overlay", None))
         for attr, value in cases:
