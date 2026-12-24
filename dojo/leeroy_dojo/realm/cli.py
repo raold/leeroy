@@ -78,6 +78,7 @@ def add_parser(sub) -> None:
                            "starts, and the follower check; never a gate")
     diag.add_argument("--only", action="append", choices=DIAG_PARTS, help="run only these parts now")
     diag.add_argument("--resume", type=Path, help="go on with the diagnosis in this directory")
+    diag.add_argument("--report", type=Path)
     diag.add_argument("--follow", nargs=4, type=float, metavar=("X", "Y", "Z", "PAST_X"),
                       help="the follower check's spot above the landing, and the x the way to Karsh goes below past it")
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")

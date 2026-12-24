@@ -17,7 +17,7 @@ from leeroy_dojo.realm import brc_diag, cli, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
 
-# Verbatim lines. The first five kinds are #772's modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl at 19cd31b4, the
+# Verbatim lines. The first six kinds are #772's modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl at 992f3b1c, the
 # mech line its brc_lines.jsonl, and the chain, romogg, beauty, obsidius and karsh lines its tests/TestBrc.cpp.
 STAGE = "dojo_brc_stage instance=77 from=brc-karsh"
 STATE = ("dojo_brc_state instance=77 pull=2 boss=romogg ms=33000 at=cast boss_pct=83.25 trash=39978:2,39980:1 "
@@ -28,6 +28,10 @@ END = "dojo_brc_end instance=77 pull=1 boss=obsidius result=kill ms=66123 boss_p
 WIPE = "dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=9000 boss_pct=41.50 alive=0 raz=1"
 LOST = "dojo_brc_end instance=77 pull=3 boss=beauty result=lost ms=2000 boss_pct=77.00 alive=3 raz=1"
 UNKNOWN = "dojo_brc_end instance=77 pull=4 boss=karsh result=unknown ms=4000 boss_pct=na alive=na raz=0"
+JOINED = "dojo_brc_trash instance=77 pull=1 boss=romogg ms=8000 event=join entry=39982 spawn=1645012 reason=hit"
+WALK_IN = "dojo_brc_trash instance=77 pull=2 boss=corla ms=0 event=join entry=39978 spawn=1645010 reason=fighting"
+CALLED = ("dojo_brc_trash instance=77 pull=1 boss=romogg ms=20000 event=died entry=39980 spawn=1645011 "
+          "reason=call_for_help")
 WALKING = "dojo_brc_follow instance=77 ms=4000 yd=12.34 moved=6.50 past=1 alive=1 result=walking"
 PASS = "dojo_brc_follow instance=77 ms=5000 yd=9.00 moved=6.50 past=1 alive=1 result=pass"
 TELEPORTED = "dojo_brc_follow instance=77 ms=5000 yd=60.00 moved=16.00 past=0 alive=1 result=teleported"
@@ -60,12 +64,18 @@ DEAD_END = ("stalled for over 120s: Can't reach Karsh Steelbender: the route dea
             "or across a gap the navmesh doesn't span). Use 'dc skip' to move to the next boss.")
 REBUILT = "[DC:Tank] path rebuilt -> Karsh Steelbender (async): segs=16 firstSegPts=9 complete=true"
 OPENED = "[DC] steep pass map=645 polys=7 opened"
+# dungeon-clear's four ways to say that the landing stayed shut (the landing's patch at 8118e0b0).
+SHUT = ("[DC] steep pass map=645 expected=7 found=6 too_steep=1: the navmesh changed, nothing was opened",
+        "[DC] steep pass map=645: the navmesh refused a tag, not every polygon was opened",
+        "[DC] steep pass map=645: its navmesh tile is not loaded, nothing was opened",
+        "[DC] steep pass map=645: its navmesh tile changed since the first instance, restart the server to open it")
 
 PARTS = {part.name: part for part in brc_diag.PARTS}
 FIVE = {"romogg": "brc", "corla": "brc-corla", "karsh": "brc-karsh", "beauty": "brc-beauty",
         "obsidius": "brc-obsidius"}
 OWN = {"romogg": ROMOGG, "beauty": BEAUTY, "obsidius": OBSIDIUS, "karsh": KARSH}
-AT = (470.0, 830.0, 126.5, 466.0)  # invented: the real spot is chosen on the mesh
+SPOT = (493.33, 821.60, 116.45, 450.0)  # the design's section 2a
+OTHER_SPOT = (470.0, 830.0, 126.5, 466.0)
 
 
 def made(line, **fields):
@@ -82,10 +92,15 @@ def party(yd=20.0, hp=100.0, size=5, **other):
                     for i in range(1, size + 1))
 
 
+def state_line(boss, ms, at="tick", i=77, number=1, m=None):
+    return made(STATE, instance=i, pull=number, boss=boss, ms=ms, at=at, m=m or party())
+
+
 def pull_lines(boss, i, result="kill", ms=90000, number=1, **end):
-    """A pull's lines, in the order the observer writes them."""
-    lines = [made(STATE, instance=i, pull=number, boss=boss, ms=0, at="engage", m=party()),
-             made(DEATH, instance=i, pull=number, boss=boss, at_ms=45000)]
+    """A pull's lines: its states every 5 s, the boss gone at the last, then what the observer writes as it ends."""
+    lines = [state_line(boss, t, "tick" if t else "engage", i, number) for t in range(0, ms, 5000)]
+    lines += [state_line(boss, ms, "end", i, number, party().replace("/20.00/", "/invalid/")),
+              made(DEATH, instance=i, pull=number, boss=boss, at_ms=45000)]
     if boss == "romogg":
         lines.append(made(CHAIN, instance=i, pull=number))
     if boss in OWN:
@@ -93,6 +108,10 @@ def pull_lines(boss, i, result="kill", ms=90000, number=1, **end):
     raz = 2 if boss == "obsidius" else 1
     return lines + [made(END, instance=i, pull=number, boss=boss, result=result, ms=ms,
                          **{"raz": raz, "alive": 0 if result == "wipe" else 4, **end})]
+
+
+def without(lines, *tags):
+    return [line for line in lines if not line.startswith(tags)]
 
 
 def record(plan="tp-1", instance=77, seed=1, **fields):
@@ -104,7 +123,7 @@ def record(plan="tp-1", instance=77, seed=1, **fields):
 
 
 def entry(part="karsh", rec=None, seed=1, **fields):
-    return {**dict(part=part, seed=seed, session="s1", plan="tp-1", run="tr-tp-1", record=rec, manual=False, gone=False,
+    return {**dict(set=part, seed=seed, session="s1", plan="tp-1", run="tr-tp-1", record=rec, manual=False, gone=False,
                    errors_from=0), **fields}
 
 
@@ -121,15 +140,24 @@ def read(boss="karsh", lines=None, rec=KILLED, errors=(), stage=None, **fields):
     return brc_diag.read_try(part, entry(boss, rec, **fields), server, dc, errors)
 
 
-def tries(text):
+def tries(text, seeds=range(1, 11)):
     """Tries by letter: K a kill, L a lost pull, k and l one to look at, P no path, S a stall, N never fought, H a
-    harness fault, C a crash, T a party that died on its way."""
+    harness fault, I one the runner died in, C a crash, T and t a party that died on its way, of two causes."""
     kinds = dict(K=dict(pull="kill"), L=dict(pull="lost"), k=dict(pull="kill", look=["x"]),
                  l=dict(pull="lost", look=["x"]), P=dict(fault1="no path"), S=dict(fault1="stall"),
                  N=dict(fault1="boss never fought"), H=dict(pull="kill", harness=["x"]),
-                 C=dict(pull="lost", fault5="the server went down"), T=dict())
+                 I=dict(harness=["cut off"], cut=True), C=dict(pull="lost", fault5="the server went down"),
+                 T=dict(died="Mad Prisoner"), t=dict(died="Crazed Mage"))
     return [Try(seed=i, **{k: list(v) if isinstance(v, list) else v for k, v in kinds[c].items()})
-            for i, c in enumerate(text, 1)]
+            for i, c in zip(seeds, text)]
+
+
+def ruled(text, rulings):
+    """Tries by letter with a person's rulings on them: 3 = "lost" is seed 3's."""
+    found = tries(text)
+    for seed, ruling in rulings.items():
+        found[seed - 1].ruling = dict(ruling=ruling, reason="x", by="x")
+    return found
 
 
 class RulesTest(unittest.TestCase):
@@ -147,20 +175,30 @@ class RulesTest(unittest.TestCase):
 
     def test_extra_seeds_go_on_until_three_kills_or_three_lost_pulls(self):
         for text, want in (("KKKLL", None), ("LLLKK", None), ("KKLLT", 6), ("KKLLTK", None), ("KKLLTL", None),
-                           ("KTTTT", 6), ("KTTTTTTTT", 10), ("KTTTTTTTTT", None), ("KKLLC", 6), ("KKLLk", 6)):
+                           ("KTtTt", 6), ("KTtTtTtTt", 10), ("KTtTtTtTtT", None), ("KKLLC", 6), ("KKLLk", 6)):
             with self.subTest(text=text):
                 self.assertEqual(brc_diag.next_seed(tries(text)), want)
 
+    def test_a_void_try_s_seed_runs_again_in_its_place(self):
+        for text, seeds, want in (("KKKK", (1, 3, 4, 5), 2), ("KKLLT", (1, 2, 3, 4, 6), 5),
+                                  ("KKLLT", (1, 2, 3, 4, 5), 6), ("KKLLTt", (1, 2, 3, 4, 5, 7), 6),
+                                  ("KKKLLT", (1, 2, 3, 4, 5, 7), None),
+                                  ("KTtTtTtTt", (1, 2, 3, 4, 5, 6, 8, 9, 10), 7)):
+            with self.subTest(text=text, seeds=seeds):
+                self.assertEqual(brc_diag.next_seed(tries(text, seeds)), want)
+
     def test_seeds_that_run_out_first_leave_the_boss_undecided(self):
-        self.assertIn("undecided", str(brc_diag.stopped(tries("KTTTTTTTTT"))))
-        self.assertIsNone(brc_diag.sets_wait(tries("KTTTTTTTTT")))
+        self.assertIn("undecided", str(brc_diag.stopped(tries("KTtTtTtTtT"))))
+        self.assertIsNone(brc_diag.sets_wait(tries("KTtTtTtTtT")))
         self.assertEqual(brc_diag.stopped(tries("KKKLL")), "3 kills")
         self.assertEqual(brc_diag.stopped(tries("KLLLK")), "3 lost pulls")
         self.assertIsNone(brc_diag.stopped(tries("KKK")))
 
-    def test_the_first_two_tries_in_the_same_fault_1_stop_the_boss(self):
+    def test_the_first_two_real_tries_in_the_same_fault_1_stop_the_boss(self):
+        """A party that died on its way was no try at him, and neither was a harness fault."""
         for text, stops in (("PP", True), ("SS", True), ("NN", True), ("PS", False), ("P", False), ("KPP", False),
-                            ("CC", False), ("TT", False), ("PPK", True)):
+                            ("CC", False), ("PPK", True), ("TPP", True), ("PTP", True), ("HPP", True), ("IPP", True),
+                            ("TKPP", False), ("CPP", False)):
             with self.subTest(text=text):
                 self.assertEqual(brc_diag.early_stop(tries(text)) is not None, stops)
         self.assertIn("no path", str(brc_diag.early_stop(tries("PP"))))
@@ -172,11 +210,19 @@ class RulesTest(unittest.TestCase):
         self.assertIsNone(brc_diag.early_stop(both))
 
     def test_two_harness_faults_in_a_row_stop_the_boss_wherever_they_come(self):
-        for text, seeds in (("HH", "1 and 2"), ("KLHH", "3 and 4"), ("KLTTTHH", "6 and 7"), ("HKH", None),
-                            ("H", None)):
+        for text, seeds in (("HH", "1 and 2"), ("KLHH", "3 and 4"), ("KLTtTHH", "6 and 7"), ("HKH", None),
+                            ("H", None), ("II", None), ("HI", None), ("HIH", "1 and 3")):  # I: not the harness's
             with self.subTest(text=text):
                 why = brc_diag.early_stop(tries(text))
                 self.assertIn(seeds, why or "") if seeds else self.assertIsNone(why)
+
+    def test_two_parties_that_died_on_their_way_by_the_same_cause_stop_the_boss_for_a_person(self):
+        for text, seeds in (("TT", "1 and 2: Mad Prisoner"), ("Ktt", "2 and 3: Crazed Mage"), ("Tt", None),
+                            ("TKT", None), ("T", None)):
+            with self.subTest(text=text):
+                why = brc_diag.early_stop(tries(text))
+                self.assertIn(seeds, why or "") if seeds else self.assertIsNone(why)
+        self.assertIsNone(brc_diag.sets_wait(tries("TT")))
 
     def test_the_sets_wait_at_two_or_fewer_kills_in_the_first_five_real_pulls(self):
         for text, want in (("KKLLL", True), ("KKKLL", False), ("LLLLL", True), ("KKKKK", False),
@@ -195,6 +241,22 @@ class RulesTest(unittest.TestCase):
         self.assertIs(brc_diag.sets_wait(tries("kkLLL")), True)
         self.assertIsNone(brc_diag.sets_wait(tries("KkkLL")))
         self.assertEqual(brc_diag.next_seed(tries("KKLLl")), 6)
+
+    def test_open_marks_give_a_range_of_kills_and_a_loss_never_becomes_one(self):
+        for text, want in (("KkkLL", (1, 3, 5)), ("KKLLl", (2, 2, 5)), ("KKKLL", (3, 3, 5)), ("llllllllll", (0, 0, 5)),
+                           ("KkLLLLL", (1, 2, 5)), ("", (0, 0, 0)), ("KHTCP", (1, 1, 1))):
+            with self.subTest(text=text):
+                self.assertEqual(brc_diag.kills_range(tries(text)), want)
+
+    def test_a_ruling_decides_what_a_try_counts_as(self):
+        for text, rulings, counted, wait in (
+                ("KKLLk", {5: "kill"}, (3, 2), False), ("KKLLk", {5: "lost"}, (2, 3), True),
+                ("KKLLk", {5: "none"}, (2, 2), None), ("KKLLl", {5: "lost"}, (2, 3), True),
+                ("KKlLl", {3: "lost"}, (2, 2), None)):
+            with self.subTest(text=text, rulings=rulings):
+                found = ruled(text, rulings)
+                self.assertEqual((brc_diag.counts(found), brc_diag.sets_wait(found)), (counted, wait))
+        self.assertIsNone(brc_diag.next_seed(ruled("KKLLk", {5: "kill"})))
 
 
 class ReadTest(unittest.TestCase):
@@ -243,32 +305,60 @@ class ReadTest(unittest.TestCase):
         for logged, want in (("none", "not known: it ran out, or no hook could tell"), ("stun:853", "stun:853"),
                              ("lockout", "lockout"), ("na", None)):
             with self.subTest(logged=logged):
-                lines = [made(CHAIN, cut_by=logged), *pull_lines("romogg", 77)[3:]]
+                lines = [made(CHAIN, cut_by=logged), *without(pull_lines("romogg", 77), "dojo_brc_chain")]
                 self.assertEqual([c["cut_by"] for c in read("romogg", lines).shown.get("chains", [])], [want])
 
     def test_only_lines_with_the_run_s_instance_are_read(self):
         others = [line for i in (7, 770) for line in pull_lines("karsh", i, "wipe")]
         t = read("karsh", [*others, "dojo_brc_fight boss=karsh pull=1 result=wipe ms=1 tank_loss_pct_s=0.00",
                            *pull_lines("karsh", 77), *others])
-        self.assertEqual((t.pull, t.shown.get("later_pulls")), ("kill", 0))
+        self.assertEqual((t.pull, t.shown.get("later_pulls")), ("kill", []))
 
-    def test_the_boss_s_first_pull_is_the_try_and_later_ones_are_only_counted(self):
+    def test_the_boss_s_first_pull_is_the_try_and_later_ones_are_only_shown(self):
         t = read("karsh", pull_lines("karsh", 77, "wipe") + pull_lines("karsh", 77, "kill", number=2))
-        self.assertEqual((t.pull, t.shown.get("later_pulls")), ("lost", 1))
+        self.assertEqual((t.pull, t.shown.get("later_pulls")),
+                         ("lost", [dict(pull=2, result="kill", ms=90000, boss_pct=1.5, alive=4)]))
         t = read("karsh", pull_lines("corla", 77, "wipe") + pull_lines("karsh", 77, number=2))
         self.assertEqual((t.pull, t.shown.get("pull")), ("kill", 2))
 
     def test_a_pull_that_ended_with_members_alive_is_to_look_at_and_never_decided(self):
-        lines = pull_lines("karsh", 77, "reset", alive=1)
-        lines.insert(1, made(STATE, pull=1, boss="karsh", ms=90000, at="end", m=party(hp=0, m1="35.00/na/62.40")))
+        lines = pull_lines("karsh", 77, "reset", ms=20000, alive=1)
+        lines[3] = state_line("karsh", 15000, m=party(hp=0, m1="35.00/na/62.40"))  # the boss is gone by the last line
         t = read("karsh", lines, record())
-        self.assertEqual((t.pull, t.fault1, t.fault5, t.harness), ("lost", None, None, []))
-        self.assertIn("1 alive, at 62 yd", " ".join(t.look))
+        self.assertEqual((t.pull, t.fault1, t.fault5, t.harness, len(t.look)), ("lost", None, None, [], 1))
+        self.assertIn("1 alive, last read at 62 yd from him", " ".join(t.look))
         self.assertEqual(brc_diag.verdict(t), "to look at")
         for line in (LOST, UNKNOWN):
             with self.subTest(line=line):
                 t = read("karsh", [made(line, pull=1, boss="karsh")], record())
                 self.assertEqual((t.real, t.open, len(t.look)), (False, True, 1))
+
+    def test_a_kill_with_nobody_left_alive_is_to_look_at(self):
+        for alive, marks in ((0, 1), (1, 0), ("na", 0)):
+            with self.subTest(alive=alive):
+                t = read("karsh", pull_lines("karsh", 77, "kill", alive=alive))
+                self.assertEqual((t.pull, len(t.look), t.real), ("kill", marks, not marks))
+
+    def test_a_gap_in_a_pull_s_state_lines_is_to_look_at(self):
+        """They come every 5 s: a longer gap without a note of the guard is a world that may have stood still."""
+        def ticks(*at, ms):
+            lines = [state_line("karsh", t) for t in at]
+            return read("karsh", [*lines, *without(pull_lines("karsh", 77, "wipe", ms=ms), "dojo_brc_state")],
+                        record()).look
+        self.assertEqual(ticks(0, 5000, 20000, ms=30000), [])
+        self.assertIn("for 16 s", " ".join(ticks(0, 5000, 21000, ms=30000)))
+        self.assertIn("for 20 s", " ".join(ticks(0, 5000, ms=25000)))
+        self.assertIn("for 25 s", " ".join(ticks(ms=25000)))
+
+    def test_the_mobs_that_fought_already_as_the_pull_began_are_named(self):
+        at = dict(pull=1, boss="karsh")
+        lines = [made(WALK_IN, entry=39987, spawn=1645040, **at), made(WALK_IN, **at), made(JOINED, **at),
+                 made(CALLED, **at), made(CALLED, reason="fighting", **at), made(WALK_IN, boss="karsh"),
+                 made(WALK_IN, instance=7, **at)]
+        t = read("karsh", [*lines, *pull_lines("karsh", 77)])
+        self.assertEqual(t.shown.get("walk_ins"), [dict(entry=39987, spawn=1645040), dict(entry=39978, spawn=1645010)])
+        self.assertTrue(t.real)  # it changes nothing in what the try counts as
+        self.assertEqual(read("karsh").shown.get("walk_ins"), [])
 
     def test_a_dead_boss_the_record_does_not_count_is_to_look_at(self):
         self.assertIn("counts no boss", " ".join(read("karsh", rec=record(bossesKilled=0)).look))
@@ -283,7 +373,8 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(karsh(59000, "none"), [])  # its moment had not come
         self.assertEqual(karsh(61000, "4"), [])
         self.assertEqual(karsh(61000, "na"), [])  # no reading is no evidence
-        chainless = [made(ROMOGG, pull=1, chains=0, skull_begun=0), made(WIPE, boss="romogg", ms=60000)]
+        chainless = [*(state_line("romogg", t) for t in range(0, 60000, 5000)),
+                     made(ROMOGG, pull=1, chains=0, skull_begun=0), made(WIPE, boss="romogg", ms=60000)]
         self.assertEqual(len(read("romogg", chainless, record()).look), 2)
 
     def test_obsidius_transformations_are_read_from_a_kill_alone(self):
@@ -317,7 +408,9 @@ class ReadTest(unittest.TestCase):
     def test_fault_1_is_named_from_the_record(self):
         for result, reason, want in (("stalled_timeout", NO_PATH, "no path"), ("stalled_timeout", DEAD_END, "no path"),
                                      ("stalled_timeout", "stalled for over 120s: (no reason)", "stall"),
-                                     ("no_progress", "no boss/objective progress for 600s", "boss never fought"),
+                                     ("no_progress", "no boss/objective progress for 600s", "stall"),
+                                     ("paused_timeout", "paused for over 120s: the healer died", "stall"),
+                                     ("disabled", "run disabled: the leader is gone", "boss never fought"),
                                      ("overall_timeout", "exceeded the overall time limit (1800s)",
                                       "boss never fought")):
             with self.subTest(reason=reason):
@@ -326,16 +419,27 @@ class ReadTest(unittest.TestCase):
                 self.assertEqual(t.shown.get("dc"), dict(result=result, reason=reason, last_status="resting: Waiting."))
 
     def test_a_party_that_died_on_its_way_is_no_pull_and_no_fault(self):
-        for result, reason in (("wipe", "party wiped to trash: Mad Prisoner"),
-                               ("disabled", "run disabled: Tank died and no one left alive can resurrect")):
-            with self.subTest(result=result):
+        """The cause is what dungeon-clear blames, without the member it names: only then can two runs share one."""
+        nobody = "nothing dungeon-clear names"
+        for result, reason, cause in (
+                ("wipe", "party wiped to trash: Mad Prisoner (last standing: Tank)", "Mad Prisoner"),
+                ("wipe", "party wiped on Corla, Herald of Twilight (last standing: Healer)",
+                 "Corla, Herald of Twilight"),
+                ("wipe", "party wiped out of combat (last standing: Tank)", nobody),
+                ("disabled", "run disabled: Tank died and no one left alive can resurrect", nobody),
+                ("disabled", "run disabled: Tank died and no one left alive can resurrect \u2014 killed by trash: Mad "
+                             "Prisoner", "Mad Prisoner"),
+                ("disabled", "run disabled: The party wiped \u2014 killed by Karsh Steelbender", "Karsh Steelbender")):
+            with self.subTest(reason=reason):
                 t = read("karsh", [], record(result=result, failReason=reason))
                 self.assertEqual((t.pull, t.fault1, t.fault5, t.harness, t.look), (None, None, None, [], []))
-                self.assertIn("died on its way", brc_diag.verdict(t))
+                self.assertEqual((t.died, brc_diag.verdict(t)),
+                                 (cause, f"no pull: the party died on its way ({cause})"))
 
     def test_a_server_that_went_down_is_fault_5_and_never_a_harness_fault(self):
-        for lines, rec in ((pull_lines("karsh", 77)[:2], None), ([], None)):
-            with self.subTest(lines=len(lines)):
+        for lines, rec in ((pull_lines("karsh", 77)[:2], None), ([], None),
+                           ([], record(result="setup_failed", setupStage="starting"))):
+            with self.subTest(lines=len(lines), record=rec is not None):
                 part = PARTS["karsh"]
                 server = [STAGE, *lines] if lines else []
                 dc = ["TESTRUN tr-tp-1 running: instance 77 with 1 bosses/objectives"]
@@ -347,25 +451,43 @@ class ReadTest(unittest.TestCase):
         t = read("karsh", errors=[script])
         self.assertIn("Errors.log line 69", t.fault5 or "")
         self.assertFalse(t.real)
-        t = read("karsh", errors=[(70, "[DC] steep pass map=645: the navmesh changed, nothing was opened")])
+        t = read("karsh", errors=[(70, SHUT[1])])
         self.assertEqual((t.fault5, len(t.look)), (None, 1))
+        lost = read("karsh", stage=[], errors=[script])  # a harness fault hides no fault of the build
+        self.assertEqual((len(lost.harness), brc_diag.boss_report(PARTS["karsh"], [lost])["faults"]),
+                         (1, ["seed 1: fault 5: a script logged an error (Errors.log line 69)"]))
         self.assertTrue(read("karsh", errors=[(71, "Server shutdown in 1 second(s)."), (72, "")]).real)
         self.assertEqual(len(read("karsh", errors=None).look), 1)  # the log was not kept: nothing is ruled out
 
     def test_runs_the_harness_lost_are_harness_faults(self):
         kill = pull_lines("karsh", 77)
-        for name, t in (("no record", read("karsh", kill, None)),
-                        ("setup", read("karsh", [], record(result="setup_failed", instanceId=0), setup_failed=True)),
-                        ("other instance", read("karsh", kill, record(instance=78))),
-                        ("another run's", read("karsh", kill, mismatch="compSeed 9")),
-                        ("the runner's limit", read("karsh", [], record(result="aborted"), manual=True)),
-                        ("aborted", read("karsh", [], record(result="aborted", failReason="leader tank vanished"))),
-                        ("no lines", read("karsh", [], record(instance=77), stage=[])),
-                        ("no end", read("karsh", kill[:-1])),
-                        ("an older build's lines", read("karsh", kill[1:-1], record())),
-                        ("unreadable", read("karsh", [made(END, boss="karsh", ms="soon")]))):
-            with self.subTest(name=name):
+        setup = record(result="setup_failed", failReason="login timed out")
+        for why, t in (("ended without a record", read("karsh", kill[:-1], None)),
+                       ("cut off before its result", read("karsh", kill[:-1], None, cut=True)),
+                       ("setup failed (stage spawning_bots: login timed out)",
+                        read("karsh", [], dict(setup, setupStage="spawning_bots", instanceId=0))),
+                       # the party stood in the instance, and nobody raises for it: only the result says so
+                       ("setup failed (stage starting: login timed out)",
+                        read("karsh", [], dict(setup, setupStage="starting"))),
+                       ("two instances", read("karsh", kill, record(instance=78))),
+                       ("not the seed's run: compSeed 9", read("karsh", kill, mismatch="compSeed 9")),
+                       ("the runner's own limit of 3600 s", read("karsh", [], record(result="aborted"), manual=True)),
+                       ("aborted the run", read("karsh", [], record(result="aborted", failReason="leader gone"))),
+                       ("no stage line", read("karsh", kill, stage=[])),
+                       ("no end line", read("karsh", kill[:-1])),
+                       ("no end line", read("karsh", without(kill, "dojo_brc_state", "dojo_brc_end"), record())),
+                       ("an unreadable line", read("karsh", [made(END, boss="karsh", ms="soon")]))):
+            with self.subTest(why=why):
                 self.assertEqual((len(t.harness), t.fault1, t.real), (1, None, False), t.harness)
+                self.assertIn(why, t.harness[0])
+
+    def test_a_pull_whose_end_line_is_there_stands_when_the_runner_died_before_its_record(self):
+        for result, reads in (("wipe", "lost pull"), ("kill", "kill")):
+            with self.subTest(result=result):
+                t = read("karsh", pull_lines("karsh", 77, result), None, cut=True)
+                self.assertEqual((t.harness, t.cut, brc_diag.verdict(t)), ([], False, reads))
+        t = read("karsh", pull_lines("karsh", 77)[:-1], None, cut=True)
+        self.assertEqual((len(t.harness), t.cut), (1, True))
 
     def test_a_pull_that_ended_before_the_runner_s_limit_still_counts(self):
         self.assertTrue(read("karsh", rec=record(result="aborted", bossesKilled=1), manual=True).real)
@@ -409,13 +531,14 @@ class NearTest(unittest.TestCase):
 class FollowTest(unittest.TestCase):
     """The design's section 6: three checks, read from the one run."""
 
-    def follow(self, *walk, dc=None, server=(), errors=(), stage=(STAGE,), **fields):
+    def follow(self, *walk, dc=None, server=(), errors=(), stage=(STAGE,), shut=None, **fields):
         if dc is None:
             dc = [f"2026-12-24 12:00:05 {OPENED}", "2026-12-24 12:30:00 TESTPLAN tp-1 launched tr-tp-1 brc-karsh (1/1)",
                   "2026-12-24 12:30:09 TESTRUN tr-tp-1 running: instance 77 with 1 bosses/objectives",
                   f"2026-12-24 12:30:10 {REBUILT}", "2026-12-24 12:40:00 TESTRUN END tr-tp-1 result=aborted"]
         found = brc_diag.read_follow(entry("follow", record(result="aborted"), **{"follow": "done", **fields}),
-                                     [*stage, *walk, *server], dc, errors, "2026-12-24 12:00:00")
+                                     [*([shut] if shut else []), *stage, *walk, *server], dc, errors,
+                                     "2026-12-24 12:00:00")
         return found["verdict"], {name: check["ok"] for name, check in found["checks"].items()}
 
     def test_it_passes_when_the_follower_walked_the_path_was_whole_and_the_landing_was_opened(self):
@@ -456,8 +579,20 @@ class FollowTest(unittest.TestCase):
         for stamp, want in (("2026-12-24 12:00:00", True), ("2026-12-24 11:59:59", None)):  # another world's
             with self.subTest(stamp=stamp):
                 self.assertIs(self.follow(PASS, dc=[f"{stamp} {OPENED}", *rest])[1]["opened"], want)
-        refused = "[DC] steep pass map=645 expected=7 found=6 too_steep=1: the navmesh changed, nothing was opened"
-        self.assertEqual(self.follow(PASS, dc=rest, server=[refused])[1]["opened"], False)
+
+    def test_a_landing_that_stayed_shut_does_not_pass_whatever_was_opened_before(self):
+        for line in SHUT:
+            with self.subTest(line=line):
+                self.assertEqual(self.follow(PASS, shut=line),
+                                 ("not passed", dict(walked=True, path=True, opened=False)))
+        self.assertEqual(self.follow(PASS, server=[SHUT[3]])[0], "passed")  # after the run: a later instance's
+
+    def test_the_spot_it_was_tried_at_is_shown(self):
+        for at, registered in ((SPOT, True), (OTHER_SPOT, False)):
+            with self.subTest(at=at):
+                found = brc_diag.read_follow(entry("follow", record(), follow="done"), [STAGE, PASS], [], [],
+                                             "2026-12-24 12:00:00", list(at))
+                self.assertEqual((found.get("spot"), found.get("registered")), (list(at), registered))
 
     def test_a_harness_fault_or_a_crash_is_no_data(self):
         self.assertEqual(self.follow(PASS, stage=())[0], "no data")
@@ -489,54 +624,76 @@ class Clock:
 class FakeRealm:
     """dungeon-clear and the dojo's observer over RA. `plays[(token, seed)]` says what a plan does, a kill by default:
     a pull's result, or stall, trash (dead on the way), crash, setup, hang, nostage, stage (an entrance run that shows
-    one), noraz, script (an error in Errors.log). `refuse[(token, seed)]` plans end with no launch."""
+    one), noraz, script (an error in Errors.log), starting (a setup that fails in the instance), setupcrash (the world
+    goes down in a setup that failed), diestop (it goes down at the runner's stop). `refuse[(token, seed)]` plans end
+    with no launch, and `lost[text]` commands that start so get no answer. A plan's END line comes a poll late."""
 
     def __init__(self, test):
-        self.test, self.plays, self.refuse = test, {}, {}
+        self.test, self.plays, self.refuse, self.lost = test, {}, {}, {}
         self.sent, self.plans, self.instance, self.worlds = [], {}, 0, 0
-        self.follow, self.follow_reply = "idle", "started"
+        self.overlaps = []  # plans started before the last one's END line
+        self.follow, self.follow_failure, self.follow_reply, self.stop_reply = "idle", "none", "started", "stopped"
         self.follow_waits = False  # the tank never comes past the landing
+        self.pinned = False  # the check ends with its party
 
     def boot(self):
         self.worlds += 1
-        self.instance, self.follow = 0, "idle"
+        self.instance, self.follow, self.follow_failure = 0, "idle", "none"
         for plan in self.plans.values():
-            plan["over"] = True
+            plan["over"], plan["ending"] = True, False
 
     def dc(self, text):
         self.test.log("DungeonClear.log", self.test.clock.strftime("%Y-%m-%d %H:%M:%S ") + text)
 
     def command(self, text):
         self.sent.append(text)
+        reply = self.answer(text)
+        for lost in [start for start, n in self.lost.items() if n and text.startswith(start)]:
+            self.lost[lost] -= 1
+            raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+        return reply
+
+    def answer(self, text):
         if text.startswith(".dc test plan start "):
+            self.overlaps += [plan for plan, p in self.plans.items() if p["ending"]]
             token = text.split()[4]
             fields = dict(word.split("=") for word in text.split()[5:])
             seed, plan = int(fields["seed"]), f"tp-{len(self.plans) + 1}"
-            self.plans[plan] = p = dict(token=token, seed=seed, polls=0, over=False, instance=None,
+            self.plans[plan] = p = dict(token=token, seed=seed, polls=0, over=False, instance=None, ending=False,
                                         play=self.plays.get((token, seed), "kill"))
             if self.refuse.get((token, seed), 0):
                 self.refuse[(token, seed)] -= 1
-                p["over"] = True
+                p["over"] = p["refused"] = True
                 self.dc(f"TESTPLAN END {plan} result=aborted runs=0/1 ok=0 fail=0 duration=0s")
             else:
                 self.launch(plan, p)
             return f"Test plan started: {plan} {token} total=1 concurrent=1 gear=ilvl245 seedBase={seed}"
         if text.startswith(".dc test plan stop "):
             plan = text.split()[-1]
+            if self.plans[plan]["play"] == "diestop":
+                self.test.running = False
+                raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
             if not self.plans[plan]["over"]:
                 self.end(plan, result="aborted", failReason="aborted")
             return f"stopping {plan}"
         if text.startswith("dojo brcfollow start "):
-            self.follow = "waiting" if self.follow_reply == "started" else "idle"
+            if self.follow == "waiting":
+                return "dojo brcfollow: busy"
+            self.follow, self.follow_failure = "waiting" if self.follow_reply == "started" else "idle", "none"
             return f"dojo brcfollow: {self.follow_reply}"
         if text == "dojo brcfollow status":
-            return f"dojo brcfollow: state={self.follow} failure=none"
+            return f"dojo brcfollow: state={self.follow} failure={self.follow_failure}"
+        if text == "dojo brcfollow stop" and self.stop_reply == "stopped":
+            if self.follow == "waiting":
+                self.follow, self.follow_failure = "failed", "stopped"
+            return "dojo brcfollow: stopped"
         return "There is no such command"
 
     def launch(self, plan, p):
         self.dc(f"TESTPLAN {plan} launched tr-{plan} {p['token']} (1/1)")
         if p["play"] == "setup":
-            return self.end(plan, result="setup_failed", failReason="login timed out", instanceId=0)
+            return self.end(plan, result="setup_failed", failReason="login timed out", instanceId=0,
+                            setupStage="spawning_bots")
         self.instance += 1
         p["instance"] = i = self.instance
         if i == 1:
@@ -547,18 +704,26 @@ class FakeRealm:
                                                                    else p["token"]}))
         if p["token"] == "brc-karsh":
             self.dc(REBUILT)
+        if p["play"] in ("starting", "setupcrash"):
+            self.end(plan, result="setup_failed", failReason="a bot died", setupStage="starting")
+            self.test.running = p["play"] == "starting"
 
     def tick(self):
         for plan, p in self.plans.items():
+            if p["ending"] and self.test.running:
+                p["ending"] = False
+                self.dc(f"TESTPLAN END {plan} result=completed runs=1/1 ok=1 fail=0 duration=60s")
             if p["over"] or p["play"] == "hang":
                 continue
             p["polls"] += 1
             i, play = p["instance"], p["play"]
             if self.follow == "waiting" and not self.follow_waits:  # the follower check runs in this plan
+                if p["polls"] < 3:
+                    continue
                 self.test.log("Server.log", made(WALKING, instance=i), made(PASS, instance=i))
-                self.follow = "done"
+                self.follow, p["held"] = "done", True
                 continue
-            if p["polls"] < 2 or self.follow == "done":
+            if p["polls"] < 2 or p.get("held"):
                 continue
             if play == "crash":
                 p["over"], self.test.running = True, False
@@ -586,9 +751,9 @@ class FakeRealm:
             f.write(json.dumps(record(plan, **{"instance": p["instance"], "seed": p["seed"], "failReason": "",
                                                "bossesKilled": int(p.get("killed", False)), **fields})) + "\n")
         self.dc(f"TESTRUN END tr-{plan} result={fields['result']}")
-        self.dc(f"TESTPLAN END {plan} result=completed runs=1/1 ok=1 fail=0 duration=60s")
-        if self.follow == "done":
-            self.follow = "over"
+        p["ending"] = True
+        if self.follow == "waiting" and self.pinned:
+            self.follow, self.follow_failure = "failed", "party_gone"
 
 
 class Killed(BaseException):
@@ -613,7 +778,8 @@ class SessionTest(unittest.TestCase):
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
                                       server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")
-        self.owner = []  # the live realm's answers, in order: None (offline) once they run out
+        self.shut = None  # dungeon-clear's line for a landing it did not open
+        self.owner, self.asked = [], 0  # the live realm's answers, in order: None (offline) once they run out
         self.pool = {c: 3 for c in sets.CLASSES}
         self.clock, self.realm = Clock(), FakeRealm(self)
         self.clock.on_sleep = self.realm.tick
@@ -623,7 +789,7 @@ class SessionTest(unittest.TestCase):
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
                 (sets.raids, "provenance", lambda _: self.source),
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
-                (sets.presence, "owner_offline", lambda *_, **__: self.owner.pop(0) if self.owner else None),
+                (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
                 (sets, "missing_rows", lambda *_: {})):
             patch.object(target, name, side_effect=stub).start()
@@ -640,13 +806,17 @@ class SessionTest(unittest.TestCase):
         self.realm.boot()
         for name in ("Server.log", "Errors.log"):  # DungeonClear.log is appended across worlds
             (self.logs / name).write_text("", encoding="utf-8")
-        self.log("Server.log", "WORLD: World Initialized In 0 Minutes 41 Seconds")
+        self.log("Server.log", "WORLD: World Initialized In 0 Minutes 41 Seconds", *filter(None, [self.shut]))
         self.log("Errors.log", "Script named 'boss_corborus' is not assigned in the database.")
 
     def stop(self, layout, log=print):
         if self.running:
             self.log("Errors.log", "Server shutdown in 1 second(s).")
         self.running = False
+
+    def owner_offline(self, layout, log=print, label=None):
+        self.asked += 1
+        return self.owner.pop(0) if self.owner else None
 
     def keep_logs(self, layout, out, started_at):
         for name in ("Server.log", "DungeonClear.log"):
@@ -660,10 +830,39 @@ class SessionTest(unittest.TestCase):
         yield self.realm
 
     def diag(self, **kw):
-        kw.setdefault("follow", None if "resume" in kw or "only" in kw else AT)
         report = brc_diag.run(self.layout, log=lambda _: None, **kw)
         self.assertIn("out", report)
         return report
+
+    def pause(self, *plans, reason="commit high", broken=None):
+        """The machine's guard: as each plan is first polled it notes the open try, then pauses the world. It finds the
+        try in state.json, by the keys the sets' state has."""
+        left = list(plans)
+
+        def poll():
+            for plan in [name for name in left if (p := self.realm.plans.get(name)) and (p["polls"] == 1
+                                                                                        or p.get("refused"))]:
+                left.remove(plan)
+                [out] = [p for p in (self.root / "data/runs").iterdir() if (p / "state.json").is_file()]
+                state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+                runs = [run for run in [*state["runs"], state["inflight"]] if run and (
+                    run.get("pending") or run is state["inflight"])]
+                found = [dict({k: run.get(k) for k in ("plan", "set", "seed")}, state="open") for run in runs]
+                path = out / "guard-void.json"
+                held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else dict(rule="r", void=[])
+                held["void"].append(dict(instance=1, what="suspend", reason=reason, at="12:00:05", tries=found))
+                path.write_text(broken or json.dumps(held), encoding="utf-8")
+            self.realm.tick()
+        self.clock.on_sleep = poll
+
+    def write(self, report, name, data):
+        (Path(report["out"]) / name).write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+    def rule(self, report, boss, **rulings):
+        """A person's rulings on a boss's tries, by seed: s1="lost"."""
+        plans = {t["seed"]: t.get("plan") for t in self.boss(report, boss)["tries"]}
+        self.write(report, "rulings.json", [dict(plan=plans[int(s[1:])], seed=int(s[1:]), ruling=ruling, reason="read",
+                                                 by="PM") for s, ruling in rulings.items()])
 
     def ran(self):
         """Each plan started, as (token, seed)."""
@@ -687,6 +886,7 @@ class SessionTest(unittest.TestCase):
                          + [(f"brc-{b}", s) for b in ("corla", "karsh", "beauty", "obsidius") for s in five])
         self.assertEqual(self.realm.sent[0], ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1")
         self.assertEqual((self.starts, report["finished"], report["left"], report["sets_wait"]), (1, True, [], "no"))
+        self.assertEqual((report.get("open"), self.realm.overlaps), ([], []))  # each plan's END before the next start
         self.assertEqual(self.boss(report, "karsh")["kills"], 5)  # the follower's run is outside the tries
         self.assertEqual(report["follower"]["verdict"], "passed")
 
@@ -714,34 +914,62 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.verdicts(report, "romogg")[:1], ["lost pull"])
 
     def test_the_follower_check_is_started_once_and_asked_until_it_is_over(self):
-        self.diag(only=("follow",), follow=AT)
+        report = self.diag(only=("follow",))
         self.assertEqual([text for text in self.realm.sent if "brcfollow" in text],
-                         ["dojo brcfollow start 470.00 830.00 126.50 466.00", "dojo brcfollow status"])
+                         ["dojo brcfollow start 493.33 821.60 116.45 450.00", *["dojo brcfollow status"] * 2])
         self.assertEqual(self.ran(), [("brc-karsh", 1)])
+        self.assertRegex(brc_diag.text(report), r"set down at 493\.33 821\.60 116\.45 once the tank is past x 450\.00, "
+                                                "the registered spot")
+
+    def test_another_spot_is_said_to_be_not_the_registered_one(self):
+        report = self.diag(only=("follow",), follow=OTHER_SPOT)
+        self.assertIn("dojo brcfollow start 470.00 830.00 126.50 466.00", self.realm.sent)
+        self.assertIn("NOT the registered spot", brc_diag.text(report))
+        with self.assertRaisesRegex(LayoutError, "another spot"):
+            self.diag(resume=Path(report["out"]), follow=SPOT)
+        self.assertEqual(self.diag(resume=Path(report["out"]), only=("corla",))["follower"]["spot"], list(OTHER_SPOT))
 
     def test_a_follower_check_that_does_not_start_is_no_data(self):
         self.realm.follow_reply = "busy"
-        report = self.diag(only=("follow",), follow=AT)
+        report = self.diag(only=("follow",))
         self.assertEqual((report["follower"] or {}).get("verdict"), "no data")
         self.assertIn("busy", json.dumps(report["follower"]))
 
-    def test_a_follower_check_still_waiting_ends_its_world_before_the_next_try(self):
-        self.realm.follow_waits = True  # the dojo would set the next party's follower down
-        for play in ("trash", "setup"):
-            with self.subTest(play=play):
-                self.starts, self.realm.plays = 0, {("brc-karsh", 1): play}
-                report = self.diag(only=("follow", "corla"), follow=AT)
-                self.assertEqual((self.starts, report["sessions"], (report["follower"] or {}).get("verdict")),
-                                 (2 if play == "trash" else 1, 2 if play == "trash" else 1, "no data"))
+    def test_a_follower_check_still_waiting_is_stopped_before_the_next_try(self):
+        """The dojo could set the next party's follower down. A new world only where the stop does not work."""
+        self.realm.follow_waits = True
+        for name, fields, plays, worlds, asked, why in (
+                ("stopped", {}, "trash", 1, ["start", "status", "stop"], "waiting"),
+                ("no answer", dict(lost={"dojo brcfollow stop": 1}), "trash", 2, ["start", "status", "stop"],
+                 "waiting"),
+                ("refused", dict(stop_reply="?"), "trash", 2, ["start", "status", "stop"], "waiting"),
+                ("its party gone", dict(pinned=True), "trash", 1, ["start", "status", "stop"], "party_gone"),
+                ("never begun", {}, "setup", 1, [], "none of them a result")):
+            with self.subTest(name=name):
+                self.starts, self.realm.plays = 0, {("brc-karsh", 1): plays}
+                self.realm.sent.clear()
+                with patch.multiple(self.realm, **(dict(lost={}, stop_reply="stopped", pinned=False) | fields)):
+                    report = self.diag(only=("follow", "corla"))
+                self.assertEqual([t.split()[2] for t in self.realm.sent if "brcfollow" in t], asked)
+                self.assertEqual((self.starts, (report["follower"] or {}).get("verdict")), (worlds, "no data"))
+                self.assertIn(why, report["follower"]["checks"]["walked"]["detail"])
                 self.assertEqual(self.boss(report, "corla")["kills"], 5)
 
-    def test_the_follower_check_needs_its_coordinates_before_anything_starts(self):
-        for kw in (dict(follow=None), dict(follow=None, only=("follow",)), dict(follow=(1.0, 2.0, 3.0)),
-                   dict(follow=(1.0, 2.0, 3.0, float("nan")))):
-            with self.subTest(kw=kw), self.assertRaisesRegex(LayoutError, "--follow"):
-                brc_diag.run(self.layout, log=lambda _: None, **kw)
+    def test_one_console_call_of_the_follower_check_may_fail(self):
+        for name, lost, ends in (("a status", {"dojo brcfollow status": 1}, None),
+                                 ("the start's answer", {"dojo brcfollow start": 1}, None),
+                                 ("two in a row", {"dojo brcfollow status": 2}, "10054")):
+            with self.subTest(name=name):
+                self.realm.lost = lost
+                report = self.diag(only=("follow",))
+                self.assertEqual((report["follower"] or {}).get("verdict"), "no data" if ends else "passed")
+                self.assertIn(ends, report.get("error", "")) if ends else self.assertNotIn("error", report)
+
+    def test_a_spot_that_is_none_is_refused_before_anything_starts(self):
+        for spot in ((1.0, 2.0, 3.0), (1.0, 2.0, 3.0, float("nan"))):
+            with self.subTest(spot=spot), self.assertRaisesRegex(LayoutError, "--follow"):
+                brc_diag.run(self.layout, log=lambda _: None, follow=spot)
         self.assertEqual((self.starts, list((self.root / "data/runs").iterdir())), (0, []))
-        self.assertEqual(self.verdicts(self.diag(only=("karsh",)), "karsh"), ["kill"] * 5)
 
     # Extra seeds, early stops and what is never run again
 
@@ -766,10 +994,13 @@ class SessionTest(unittest.TestCase):
 
     def test_only_a_plan_that_never_launched_runs_again(self):
         self.realm.refuse = {("brc-karsh", 2): 1}
-        self.realm.plays = {("brc-karsh", 4): "setup"}
+        self.realm.plays = {("brc-karsh", 3): "starting", ("brc-karsh", 5): "setup"}
         report = self.diag(only=("karsh",))
         self.assertEqual([s for _, s in self.ran()], [1, 2, 2, 3, 4, 5])
-        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "kill", "kill", "harness fault", "kill"])
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "kill", "harness fault", "kill", "harness fault"])
+        self.assertEqual([t["harness"] for t in self.boss(report, "karsh")["tries"] if t["harness"]],
+                         [["the run's setup failed (stage starting: a bot died)"],
+                          ["the run's setup failed (stage spawning_bots: login timed out)"]])
         self.assertEqual(report["never_launched"], 1)
 
     def test_two_plans_in_a_row_that_never_launch_stop_the_session(self):
@@ -786,6 +1017,28 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.starts, 2)
         self.assertEqual(self.verdicts(report, "karsh")[1:3], ["fault 5: the server went down", "kill"])
         self.assertEqual(report["faults_first"], ["Karsh seed 2: fault 5: the server went down"])
+        self.assertEqual(self.asked, 2 + 4)  # before each world, and after each run whose world still stands
+        self.assertEqual(report["sets_wait"], "undecided")
+
+    def test_a_world_that_goes_down_in_a_setup_that_failed_is_fault_5(self):
+        self.realm.plays = {("brc-karsh", 2): "setupcrash"}
+        report = self.diag(only=("karsh",))
+        self.assertEqual((self.verdicts(report, "karsh")[1], self.starts), ("fault 5: the server went down", 2))
+
+    def test_a_world_that_goes_down_under_a_command_is_fault_5_and_the_error_is_told(self):
+        self.realm.plays = {("brc", 2): "diestop"}
+        report = self.diag(only=("romogg",))
+        self.assertEqual(self.verdicts(report, "romogg"), ["kill", "fault 5: the server went down"])
+        self.assertIn("10054", report.get("error", ""))
+        again = self.diag(resume=Path(report["out"]), only=("romogg",))
+        self.assertEqual(self.verdicts(again, "romogg"), ["kill", "fault 5: the server went down", *["kill"] * 3])
+
+    def test_a_command_that_fails_ends_the_session_with_its_error(self):
+        self.realm.lost = {".dc test plan start brc-karsh": 1}
+        report = self.diag(only=("karsh",))
+        self.assertIn("10054", report.get("error", ""))
+        self.assertEqual((report["finished"], len(self.ran()), self.running), (False, 1, False))
+        self.assertIn("stopped on an error", brc_diag.text(report))
 
     def test_a_script_s_error_is_the_try_s_it_came_in(self):
         self.realm.plays = {("brc-karsh", 3): "script"}
@@ -795,7 +1048,8 @@ class SessionTest(unittest.TestCase):
 
     def test_a_run_past_the_runner_s_limit_is_stopped_as_a_harness_fault(self):
         self.realm.plays = {("brc-karsh", 1): "hang"}
-        self.assertEqual(self.verdicts(self.diag(only=("karsh",)), "karsh")[0:1], ["harness fault"])
+        first = self.boss(self.diag(only=("karsh",)), "karsh")["tries"][0]
+        self.assertEqual(first["harness"], ["stopped at the runner's own limit of 3600 s before a pull"])
 
     def test_a_stage_line_in_a_run_from_the_entrance_stops_the_session_for_good(self):
         self.realm.plays = {("brc", 2): "stage"}
@@ -806,6 +1060,169 @@ class SessionTest(unittest.TestCase):
         self.assertIn("seed 2 began at the entrance", again.get("error", ""))
         self.assertEqual((self.starts, len(self.ran())), (1, 2))
 
+    def test_two_parties_dead_on_their_way_by_the_same_cause_leave_the_boss_to_a_person(self):
+        self.realm.plays = {("brc-karsh", 2): "trash", ("brc-karsh", 3): "trash"}
+        report = self.diag(only=("karsh", "beauty"))
+        self.assertEqual(self.ran(), [("brc-karsh", s) for s in (1, 2, 3)] + [("brc-beauty", s) for s in range(1, 6)])
+        self.assertIn("is the start point bad", self.boss(report, "karsh")["stopped"])
+        self.assertEqual(self.boss(report, "karsh")["sets_wait"], "undecided")
+
+    # The machine's guard, which pauses the world under a try
+
+    def test_a_try_the_guard_paused_counts_as_nothing_and_its_seed_runs_again(self):
+        self.realm.plays = {("brc-karsh", 2): "stall", ("brc-karsh", 4): "wipe"}
+        self.pause("tp-2")
+
+        def poll(after=self.clock.on_sleep):
+            after()
+            if "tp-2" in self.realm.plans and self.realm.plans["tp-2"]["over"]:
+                self.realm.plays.pop(("brc-karsh", 2), None)
+        self.clock.on_sleep = poll
+        report = self.diag(only=("karsh",))
+        self.assertEqual([s for _, s in self.ran()], [1, 2, 2, 3, 4, 5])
+        self.assertEqual([(t["seed"], t["verdict"]) for t in self.boss(report, "karsh")["tries"]],
+                         [(1, "kill"), (2, "kill"), (3, "kill"), (4, "lost pull"), (5, "kill")])
+        self.assertEqual((report["voids"], report["faults_first"]),
+                         ([dict(set="karsh", seed=2, why="commit high at 12:00:05", plan="tp-2")], []))
+        self.assertIn("karsh seed 2 (plan tp-2, commit high at 12:00:05)", brc_diag.text(report))
+
+    def test_a_note_that_comes_after_the_session_voids_its_try_too(self):
+        report = self.diag(only=("karsh",))
+        self.write(report, "guard-void.json", dict(void=[dict(reason="x", tries=[
+            dict(plan="tp-3", set="karsh", seed=3, state="open")])]))
+        self.assertEqual(self.boss(brc_diag.reread(report["out"]), "karsh")["kills"], 4)
+        self.assertEqual(self.boss(self.diag(resume=Path(report["out"]), only=("karsh",)), "karsh")["kills"], 5)
+        self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5, 3])
+
+    def test_the_follower_s_run_runs_again_when_the_guard_paused_it(self):
+        self.realm.follow_waits = True
+        self.realm.plays = {("brc-karsh", 1): "trash"}
+        self.pause("tp-1")
+
+        def poll(after=self.clock.on_sleep):
+            after()
+            self.realm.follow_waits = not self.realm.plans["tp-1"]["over"]
+        self.clock.on_sleep = poll
+        report = self.diag(only=("follow",))
+        self.assertEqual((len(self.ran()), (report["follower"] or {}).get("verdict")), (2, "passed"))
+        self.assertEqual([v["set"] for v in report["voids"]], ["follow"])
+
+    def test_a_seed_the_guard_paused_three_times_does_not_run_again(self):
+        self.pause("tp-2", "tp-3", "tp-4")
+        report = self.diag(only=("karsh",))
+        self.assertEqual([s for _, s in self.ran()], [1, 2, 2, 2])
+        self.assertRegex(report.get("error", ""), "Karsh seed 2 was paused by the machine's guard 3 times")
+        again = self.diag(resume=Path(report["out"]), only=("karsh",))
+        self.assertIn("3 times", again.get("error", ""))
+        self.assertEqual((self.starts, len(self.ran())), (1, 4))  # nothing boots for it
+        self.assertEqual(self.boss(self.diag(resume=Path(report["out"]), only=("corla",)), "corla")["kills"], 5)
+
+    def test_a_plan_the_guard_kept_from_launching_is_no_fault_of_the_harness(self):
+        """Two plans in a row that never launch stop the session, but a paused world launches nothing."""
+        self.realm.refuse = {("brc-karsh", 1): 2}
+        self.pause("tp-1")
+        report = self.diag(only=("karsh",))
+        self.assertNotIn("error", report)
+        self.assertEqual(([s for _, s in self.ran()], report["never_launched"]), ([1, 1, 1, 2, 3, 4, 5], 1))
+        self.assertEqual(self.boss(report, "karsh")["kills"], 5)
+
+    def test_a_guard_s_file_that_cannot_be_used_decides_nothing_and_stops_the_session(self):
+        """Nobody knows then which tries were paused: none is a kill, a loss or a fault 1, and no plan starts."""
+        self.realm.plays = {("brc-karsh", 1): "stall"}
+        self.pause("tp-2", broken="{")
+        report = self.diag(only=("follow", "karsh"))
+        self.assertRegex(report.get("error", ""), r"guard-void\.json can't be used \(JSONDecodeError\)")
+        self.assertEqual((len(self.ran()), (report["follower"] or {}).get("verdict")), (2, "no data"))
+        karsh = self.boss(report, "karsh")
+        self.assertEqual((karsh["kills"], karsh["lost_pulls"], karsh["faults"], karsh["sets_wait"]),
+                         (0, 0, [], "undecided"))
+        self.assertIn("guard-void.json", " ".join(report["open"]))
+        starts = self.starts
+        self.assertIn("guard-void.json", self.diag(resume=Path(report["out"]), only=("karsh",)).get("error", ""))
+        self.assertEqual(self.starts, starts)
+        (Path(report["out"]) / "guard-void.json").unlink()
+        self.assertEqual(brc_diag.reread(report["out"])["follower"]["verdict"], "passed")
+
+    # A person's rulings
+
+    def test_a_ruling_is_read_by_the_report_and_by_a_resume(self):
+        self.realm.plays = {**{("brc-karsh", s): "wipe" for s in (1, 2)}, ("brc-karsh", 3): "reset"}
+        self.owner = [None] * 5 + ["the owner is online"]
+        report = self.diag(only=("karsh",))
+        karsh = self.boss(report, "karsh")
+        self.assertEqual((karsh.get("kills_range"), karsh["sets_wait"]), ([2, 2, 5], "undecided"))
+        self.assertRegex(brc_diag.text(report), r"to look at 1 \(kills 2 of 5, by how they are ruled\)")
+        state = (Path(report["out"]) / "state.json").read_bytes()
+        self.rule(report, "karsh", s3="lost")
+        starts = self.starts
+        again = brc_diag.reread(report["out"])
+        karsh = self.boss(again, "karsh")
+        self.assertEqual((karsh["kills"], karsh["lost_pulls"], karsh["stopped"], karsh["sets_wait"]),
+                         (2, 3, "3 lost pulls", "yes"))
+        self.assertEqual(again["sets_wait"], "yes")
+        self.assertEqual((self.starts, (Path(report["out"]) / "state.json").read_bytes()), (starts, state))
+        for name, said in (("diag-report.txt", "seed 3 (plan tp-3), ruled lost by PM: read"),
+                           ("diag-report.json", '"ruling": "lost"')):
+            with self.subTest(name=name):
+                self.assertIn(said, (Path(report["out"]) / name).read_text(encoding="utf-8"))
+        self.assertIn("seed 3 (plan tp-3), to look at: he left the fight", brc_diag.text(again))  # beside the ruling
+        ran = len(self.ran())
+        self.assertEqual(self.boss(self.diag(resume=Path(report["out"]), only=("karsh",)), "karsh")["sets_wait"], "yes")
+        self.assertEqual(len(self.ran()), ran)
+
+    def test_a_ruling_that_fits_nothing_is_refused_by_name(self):
+        self.realm.plays = {("brc-karsh", 1): "reset", ("brc-karsh", 2): "wipe"}
+        report = self.diag(only=("follow", "karsh"))
+        good = dict(plan="tp-2", seed=1, ruling="lost", reason="read", by="PM")
+        for name, data, why in (
+                ("no JSON", "[", "can't be read"), ("no list", dict(good), "no list"), ("no object", ["x"], "no list"),
+                ("a key more", [dict(good, note="x")], "ruling 1: unknown key note"),
+                ("a key less", [{k: v for k, v in good.items() if k != "by"}], "ruling 1: no usable by"),
+                ("no reason", [dict(good, reason=" ")], "no usable reason"),
+                ("a seed as text", [dict(good, seed="1")], "no usable seed"),
+                ("another word", [dict(good, ruling="won")], "unknown ruling 'won'"),
+                ("twice", [good, good], "ruling 2: plan tp-2 is ruled on twice"),
+                ("no such plan", [dict(good, plan="tp-99")], "plan tp-99 is no run"),
+                ("another seed", [dict(good, seed=2)], "plan tp-2 is seed 1, not 2"),
+                ("no open mark", [dict(good, plan="tp-3", seed=2)], "is not to look at: it reads 'lost pull'"),
+                ("the follower's", [dict(good, plan="tp-1")], "nothing to rule on"),
+                ("a loss as a kill", [dict(good, ruling="kill")], "can't be ruled one")):
+            with self.subTest(name=name):
+                self.write(report, "rulings.json", data)
+                starts = self.starts
+                with self.assertRaisesRegex(LayoutError, re.escape(why)):
+                    brc_diag.reread(report["out"])
+                with self.assertRaisesRegex(LayoutError, re.escape(why)):
+                    self.diag(resume=Path(report["out"]))
+                self.assertEqual(self.starts, starts)
+
+    def test_a_ruling_on_a_try_the_guard_paused_is_refused(self):
+        self.realm.plays = {("brc-karsh", 1): "reset"}
+        report = self.diag(only=("karsh",))
+        self.rule(report, "karsh", s1="lost")
+        self.write(report, "guard-void.json", dict(void=[dict(tries=[dict(plan="tp-1", set="karsh", seed=1)])]))
+        with self.assertRaisesRegex(LayoutError, "plan tp-1 is void"):
+            brc_diag.reread(report["out"])
+
+    def test_the_sets_need_not_wait_only_when_nothing_is_open(self):
+        """All bosses decided, the follower check passed, no fault to fix and no mark that could change it."""
+        self.realm.plays = {("brc-karsh", 5): "reset"}
+        report = self.diag()
+        self.assertEqual((report["sets_wait"], report["open"]), ("no", []))  # 4 kills: no ruling changes it
+        for name, change, said in (
+                ("no follower check", dict(only=FIVE), "the follower check has not run"),
+                ("one boss left", dict(only=[n for n in PARTS if n != "beauty"]), "Beauty, kills 0 of 0"),
+                ("a fault", dict(plays={("brc-beauty", 5): "crash"}), "faults to fix first: 1"),
+                ("a check that failed", dict(shut=SHUT[0]), "the follower check reads not passed"),
+                ("marks that could change it", dict(plays={("brc-karsh", s): "reset" for s in (2, 3, 4)}),
+                 "Karsh, kills 2 to 3 of 5 real pulls so far, 3 to rule on")):
+            with self.subTest(name=name):
+                self.realm.plays, self.shut = change.get("plays", {}), change.get("shut")
+                report = self.diag(only=change.get("only"))
+                self.assertEqual(report["sets_wait"], "undecided")
+                self.assertIn(said, " ".join(report["open"]))
+                self.assertIn(f"  open: {report['open'][0]}\n", brc_diag.text(report))
+
     # One part alone, and a session that goes on
 
     def test_one_part_alone_leaves_the_rest_for_a_resume(self):
@@ -814,7 +1231,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual((report["finished"], report["left"]),
                          (False, ["romogg", "follow", "corla", "karsh", "obsidius"]))
         self.realm.sent.clear()
-        again = self.diag(resume=Path(report["out"]), follow=AT)
+        again = self.diag(resume=Path(report["out"]))
         self.assertEqual((again["out"], again["finished"], len(self.ran())), (report["out"], True, 21))
         self.assertNotIn("brc-beauty", [token for token, _ in self.ran()])
 
@@ -823,7 +1240,8 @@ class SessionTest(unittest.TestCase):
         report = self.diag()
         self.assertEqual((report["paused"], self.ran(), self.running), ("the owner is online", [("brc", 1), ("brc", 2)],
                                                                         False))
-        again = self.diag(resume=Path(report["out"]))  # it kept the follower's coordinates
+        self.assertIn("paused: the owner is online", brc_diag.text(brc_diag.reread(report["out"])))
+        again = self.diag(resume=Path(report["out"]))
         self.assertEqual((again["finished"], len(self.ran())), (True, 26))
         self.assertEqual(len(set(self.ran())), 25)  # brc-karsh seed 1 twice: the follower's run and the try
 
@@ -857,6 +1275,33 @@ class SessionTest(unittest.TestCase):
         report = self.diag(resume=out, only=("karsh",))
         self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5])
         self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault", "kill", "kill", "kill"])
+        self.assertEqual(self.boss(report, "karsh")["tries"][1]["harness"], ["cut off before its result"])
+
+    def test_a_pull_that_ended_before_the_runner_died_is_read(self):
+        """Rom'ogg's run has no record before the runner stops it."""
+        out = self.killed(lambda: self.realm.plans.get("tp-2", {}).get("killed"), only=("romogg",))
+        report = self.diag(resume=out, only=("romogg",))
+        self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5])
+        self.assertEqual(self.verdicts(report, "romogg"), ["kill"] * 5)
+
+    def test_the_report_alone_refuses_a_run_that_is_not_settled(self):
+        out = self.killed(lambda: self.realm.plans.get("tp-2", {}).get("polls") == 1, only=("karsh",))
+        with self.assertRaisesRegex(LayoutError, "not settled.*world-stop.*--resume"):
+            brc_diag.reread(out)
+
+    def test_the_report_alone_reads_another_build_s_diagnosis_and_nothing_else(self):
+        report = self.diag(only=("karsh",))
+        self.source = dict(source="other")
+        self.assertEqual(self.boss(brc_diag.reread(Path(report["out"])), "karsh")["kills"], 5)
+        other = self.root / "data/runs/x-brc-sets-1"
+        other.mkdir()
+        for data in (dict(kind="dojo-brc-sets"), None):
+            with self.subTest(data=data), self.assertRaisesRegex(LayoutError, "x-brc-sets-1"):
+                if data:
+                    (other / "state.json").write_text(json.dumps(data), encoding="utf-8")
+                else:
+                    (other / "state.json").unlink()
+                brc_diag.reread(other)
 
     def test_a_run_whose_record_came_before_the_runner_died_is_read(self):
         out = self.killed(lambda: self.realm.plans.get("tp-2", {}).get("over"), only=("karsh",))
@@ -868,23 +1313,23 @@ class SessionTest(unittest.TestCase):
         out = Path(report["out"])
         self.source = dict(source="other")
         with self.assertRaisesRegex(LayoutError, "another build"):
-            brc_diag.run(self.layout, resume=out, follow=AT, log=lambda _: None)
+            brc_diag.run(self.layout, resume=out, log=lambda _: None)
         self.source = dict(source="abc")
         (self.root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 80\n", encoding="utf-8")
         with self.assertRaisesRegex(LayoutError, "cap"):
-            brc_diag.run(self.layout, resume=out, follow=AT, log=lambda _: None)
+            brc_diag.run(self.layout, resume=out, log=lambda _: None)
         other = self.root / "data/runs/x-brc-sets-1"
         other.mkdir()
         (other / "state.json").write_text(json.dumps(dict(kind="dojo-brc-sets", source=self.source)), encoding="utf-8")
         with self.assertRaisesRegex(LayoutError, "no diagnosis"):
-            brc_diag.run(self.layout, resume=other, follow=AT, log=lambda _: None)
+            brc_diag.run(self.layout, resume=other, log=lambda _: None)
 
     # What it refuses
 
     def test_any_number_but_one_at_once_is_refused_with_the_reason(self):
         for n in (0, 2, 4):
             with self.subTest(n=n), self.assertRaisesRegex(LayoutError, "N = 1.*name no instance"):
-                brc_diag.run(self.layout, follow=AT, at_once=n, log=lambda _: None)
+                brc_diag.run(self.layout, at_once=n, log=lambda _: None)
         self.assertEqual((self.starts, list((self.root / "data/runs").iterdir())), (0, []))
 
     def test_a_pool_that_cannot_fill_a_party_is_refused_before_any_plan(self):
@@ -896,10 +1341,10 @@ class SessionTest(unittest.TestCase):
     def test_the_sets_own_checks_come_first(self):
         self.running = True
         with self.assertRaisesRegex(Exception, "stopped dedicated dojo realm"):
-            brc_diag.run(self.layout, follow=AT, log=lambda _: None)
+            brc_diag.run(self.layout, log=lambda _: None)
         self.running, self.layout.rules_overlay = False, "stock"
         with self.assertRaisesRegex(LayoutError, "overlay"):
-            brc_diag.run(self.layout, follow=AT, log=lambda _: None)
+            brc_diag.run(self.layout, log=lambda _: None)
 
     # The report, and who may never read it
 
@@ -916,11 +1361,12 @@ class SessionTest(unittest.TestCase):
         self.realm.plays = {("brc-karsh", 1): "reset", ("brc-karsh", 2): "stall"}
         report = self.diag(only=("karsh",))
         text = brc_diag.text(report)
-        self.assertRegex(text, r"Karsh \(brc-karsh\): kills 3, lost pulls 0, faults 1, harness faults 0, to look at 1; "
-                               r"stopped by: 3 kills; the sets wait: no")
-        self.assertRegex(text, r"(?m)^  3 +\| kill +\| 90\.0 s \| 1\.5% +\| 45\.0 s t by 39980 \(melee\) +\| "
+        self.assertRegex(text, r"Karsh \(brc-karsh\): kills 3, lost pulls 0, faults 1, harness faults 0, to look at 1 "
+                               r"\(kills 3 of 4, by how they are ruled\); stopped by: 3 kills; for him the sets need "
+                               r"not wait")
+        self.assertRegex(text, r"(?m)^  3 +\| kill +\| 90\.0 s \| 1\.5% +\| 4 +\| 45\.0 s t by 39980 \(melee\) +\| "
                                r"cleave_nontank 0, reheat_stacks 3,5 \| yes +\| kill$")
-        self.assertRegex(text, r"seed 1, to look at: he left the fight with 4 alive")
+        self.assertRegex(text, r"seed 1 \(plan tp-1\), to look at: he left the fight with 4 alive")
         self.assertRegex(text, r"seed 2, dungeon-clear: result stalled_timeout, reason stalled for over 120s: Can't")
         self.realm.plays = {}
         with patch.dict(OWN, karsh=made(KARSH, cleave_nontank="na")):
@@ -950,10 +1396,11 @@ class CliTest(unittest.TestCase):
         return parser.parse_args(["realm", "--layout", "L", "diag", *argv])
 
     def call(self, *argv, **report):
-        report = dict(diagnosis=brc_diag.NOTICE, out="o", finished=True, left=[], sets_wait="no", faults_first=[],
-                      follower=None, bosses=[], paused=None) | report
+        report = dict(diagnosis=brc_diag.NOTICE, out="o", finished=True, left=[], sets_wait="no", waits_for=[], open=[],
+                      voids=[], faults_first=[], follower=None, bosses=[], paused=None) | report
         with patch.object(cli, "load", return_value="layout"), \
                 patch.object(brc_diag, "run", return_value=report) as run, \
+                patch.object(brc_diag, "reread", return_value=report) as self.reread, \
                 contextlib.redirect_stdout(io.StringIO()) as printed:
             code = cli.run(self.parse(*argv))
         return run, code, printed.getvalue()
@@ -973,6 +1420,25 @@ class CliTest(unittest.TestCase):
     def test_an_unknown_part_is_refused_by_the_parser(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.parse("--only", "raz")
+
+    def test_the_report_alone_runs_nothing_and_takes_no_part(self):
+        run, code, printed = self.call("--report", "D")
+        self.reread.assert_called_once_with(Path("D"))
+        self.assertEqual((run.called, code, printed.splitlines()[:1]), (False, 0, [brc_diag.NOTICE]))
+        for more in (("--only", "karsh"), ("--follow", "1", "2", "3", "4")):
+            with self.subTest(more=more), contextlib.redirect_stderr(io.StringIO()) as told:
+                run, code, _ = self.call("--report", "D", *more)
+                self.assertEqual((run.called, self.reread.called, code), (False, False, 1))
+                self.assertIn("--report", told.getvalue())
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.parse("--report", "D", "--resume", "D")
+
+    def test_the_help_names_the_registered_spot_and_how_to_end_a_world_left_running(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()) as told:
+            self.parse("--help")
+        said = " ".join(told.getvalue().split())
+        self.assertIn("493.33 821.6 116.45 450", said)
+        self.assertRegex(said, "killed leaves its world running: `realm world-stop` ends it")
 
 
 if __name__ == "__main__":

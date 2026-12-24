@@ -55,6 +55,7 @@ REAL_PULLS, WAIT_KILLS = 5, 2  # the sets wait at WAIT_KILLS or fewer kills in t
 RAZ_AT_OBSIDIUS = 2
 NEAR_MS, NEAR_YD, PARTY = 30000, 100.0, 5
 FOLLOW_YD, FOLLOW_JUMP_YD, FOLLOW_MS = 10.0, 15.0, 60000
+FOLLOW_AT = (0.0, 0.0, 0.0, 0.0)
 
 NO_PATH, STALL, NEVER_FOUGHT = "no path", "stall", "boss never fought"  # fault 1's kinds
 PATHLESS = re.compile(r"can't (?:path to|reach)|dead-ends|no path|UNREACHABLE", re.IGNORECASE)
@@ -125,6 +126,9 @@ class Try:
     fault5: str | None = None  # the server went down, or a script logged an error
     harness: list[str] = field(default_factory=list)
     look: list[str] = field(default_factory=list)  # what speaks for a fault 2, 3 or 4: a person rules on it
+    ruling: dict | None = None
+    died: str | None = None
+    cut: bool = False
     entrance_stage: bool = False  # a run from the entrance that shows a later start's line
     shown: dict = field(default_factory=dict)  # the table's other readings
 
@@ -145,6 +149,10 @@ def counts(tries) -> tuple[int, int]:
     """The real pulls' kills and lost pulls."""
     real = [t.pull for t in tries if t.real]
     return real.count("kill"), real.count("lost")
+
+
+def kills_range(tries) -> tuple[int, int, int] | None:
+    return None
 
 
 def early_stop(tries) -> str | None:
@@ -449,7 +457,7 @@ def _walked(mine: list[str]) -> tuple[bool | None, str]:
     return (True, at) if agrees else (None, f"{at}; its own numbers do not agree")
 
 
-def read_follow(entry: dict, server, dc, errors, since: str) -> dict:
+def read_follow(entry: dict, server, dc, errors, since: str, at=FOLLOW_AT) -> dict:
     """The follower check: the follower walked back, the run's first path to Karsh was complete, and dungeon-clear
     opened the landing in this world. All three pass, or it has not passed."""
     found, _, mine = _open_run(FOLLOWER, entry, server, dc)
@@ -768,6 +776,11 @@ def _conclude(layout, out: Path, state: dict, parts, report: dict) -> None:
                   follower=follower, bosses=bosses)
 
 
+def reread(out) -> dict:
+    return dict(diagnosis=NOTICE, out=str(out), finished=False, left=[], sets_wait="undecided", waits_for=[], open=[],
+                voids=[], faults_first=[], follower=None, bosses=[], paused=None)
+
+
 def run(layout, only=None, resume=None, follow=None, at_once: int = 1, log=print) -> dict:
     if at_once != 1:
         raise LayoutError(f"realm diag runs one party at a time (N = 1), not {at_once}: the bots' plan reports name no "
@@ -783,6 +796,8 @@ def run(layout, only=None, resume=None, follow=None, at_once: int = 1, log=print
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-brc-diag-" + uuid.uuid4().hex[:8])
         state = dict(kind=KIND, format=1, source=checked.source, sql=checked.sql, cap=checked.cap,
                      overlay=layout.rules_overlay, sessions=[], runs=[], faults=[], inflight=None)
+    if follow is None and not resume:
+        follow = FOLLOW_AT
     _follow_at(state, follow, FOLLOWER in parts and not any(e["part"] == FOLLOWER.name for e in state["runs"]))
     out.mkdir(parents=True, exist_ok=bool(resume))
     sets._save(out, state)
@@ -868,7 +883,7 @@ def run(layout, only=None, resume=None, follow=None, at_once: int = 1, log=print
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         report.update(finished=False, left=[part.name for part in parts], sessions=len(state["sessions"]),
-                      sets_wait="undecided", faults_first=[], follower=None, bosses=[])
+                      sets_wait="undecided", waits_for=[], open=[], voids=[], faults_first=[], follower=None, bosses=[])
         try:
             _settle(layout, out, state)
             sets._save(out, state)
