@@ -12,8 +12,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
 
     tjs_encounter boss=<boss> event=<event> ms=<count> alive=<count> deaths=<count>[ reason=<reason>]
         engage opens a pull, wipe or done closes it (at most one done per boss); beaten (the beaten blow), hydro_rearm,
-        bounds_end (reason figments|expiry) and breath_retry (reason no_kill|no_breath|no_killer) belong to the pull
-        they fall in, and none outside one. Lorewalker's pull runs from the Scroll's death.
+        burst_rearm, bounds_end (reason figments|expiry) and breath_retry (reason no_kill|no_breath|no_killer) belong
+        to the pull they fall in, and none outside one. Lorewalker's pull runs from the Scroll's death.
     dojo_tjs_open instance=<count> forced=none|suns|trial
         one per run, at its first player in: it and the mech line bound the run's span, which the sets runner pairs
         with the dc record. forced is the force the training build's hook applied (A21 Q2), which A9 and the
@@ -46,7 +46,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
             waters, burst, bubble_dmg   Mari: Corrupt Living Waters dead, Bubble Burst 106612 seen, hits on her while
                                  106062 held
             phase1_ms, hydro_volleys   from engage to Bubble Burst's start; DATA_HYDRO_VOLLEYS. The re-arms reported
-                                 are the hydro_rearm lines in each Mari kill pull, no mech field (A21 Q5)
+                                 are the hydro_rearm lines in each Mari kill pull, no mech field (A21 Q5), and G7
+                                 reports the burst_rearm lines of every Mari pull the same way
             hydro_pairs, hydro_members_max   (volley, member) pairs Hydrolance landed (106267, 106105, 106104), and the
                                  most members one volley reached
             wash_seen, wash_ticks, wash_hits_max   samples with Wash Away 106331 on Mari; DATA_WASH_TICKS; the most
@@ -83,7 +84,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
             water4_to_burst_ms, burst_end_to_bubble_gone_ms   C5's Mari chain: from the fourth water's death to Bubble
                                  Burst's start, and from its cast's end to 106062 gone, each read long to the pull's
                                  close (the earlier of the party's wipe, its last member dead, and Mari's evade or
-                                 reset; A20)
+                                 reset; A20). A cast that never ended reads from when it was due: 4 s after its last
+                                 start, at most 9 s after its first (A27)
             bubble_stuck_pulls   (run, every Mari pull) the pulls that saw the fourth water die and then no Bubble Burst
                                  within 7 s, or Bubble Burst and 106062 still on her 2 s after its cast ended (A20)
             bubble_gone_seen     (run) flag: 106062 left her after the last Mari pull's Bubble Burst; without her DONE,
@@ -407,7 +409,7 @@ CORRUPTED_WATERS = 115167
 HIT_SPELLS = frozenset(s for _, ids in HIT_GROUPS for s in ids) | {CORRUPTED_WATERS}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))
 
-EVENTS = ("engage", "wipe", "done", "beaten", "bounds_end", "breath_retry", "hydro_rearm")
+EVENTS = ("engage", "wipe", "done", "beaten", "bounds_end", "breath_retry", "hydro_rearm", "burst_rearm")
 REASONS = {"bounds_end": ("figments", "expiry"), "breath_retry": ("no_kill", "no_breath", "no_killer")}
 ENCOUNTER = {"boss": "boss", "event": EVENTS, "ms": "count", "alive": "count", "deaths": "count"}
 VARIANTS = ("none", "suns", "trial")
@@ -927,9 +929,11 @@ def _mechanics(stim: dict[str, Gate]):
         mari = _killed(runs, "mari")
         rearms = sum(1 for p in mari for event, _ in p.kill_pull("mari").events if event == "hydro_rearm")
         pairs = sum(_m(p, "hydro_pairs") for p in mari)
+        again = sum(1 for p in runs for pull in p.pulls.get("mari", []) for event, _ in pull.events
+                    if event == "burst_rearm")
         return [
             g.every(mari, lambda p: _m(p, "waters") >= 4 and _m(p, "burst") == 1,
-                    "four waters, then Bubble Burst, in every Mari kill", u),
+                    f"four waters, then Bubble Burst (cast again after a loss: {again}), in every Mari kill", u),
             g.every(mari, lambda p: _m(p, "bubble_dmg") == 0, "no damage on Mari while bubbled", u),
             _row(runs, u, "mari", (
                 ("Hydrolance", _clause(_hydro_floor, lambda p: _m(p, "hydro_members_max") <= HYDRO_MEMBERS,

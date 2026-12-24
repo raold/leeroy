@@ -394,7 +394,10 @@ private:
     void RearmBurst()
     {
         if (BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))
+        {
+            Note(instance, DATA_WISE_MARI, "burst_rearm");
             cosmeticEvents.RescheduleEvent(EVENT_BUBBLE_BURST, 1s);
+        }
     }
 
     // N-C1 and N3-M2: the water waits out the whole Hydrolance volley, whose visual its 2 s cast would cut short.
