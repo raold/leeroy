@@ -728,15 +728,28 @@ LEEROY_TEST(SbPolicy_SpraysGoWithTheirOwnBloat)
     CHECK(!SprayStays(static_cast<CoreUnit const*>(nullptr), bloat, second.guid));
 }
 
-// Review of #758, I3: a Bloat or a Blackout Brew flies at 10 yd/s, a Brew Bolt at 30. One that lands after its caster's
-// death ends at once; the corpse is still there to ask, so that he exists is not enough.
+// Review of #758, I3: a Bloat or a Blackout Brew flies at 10 yd/s, a Brew Bolt at 30. While its caster lives, one that
+// lands stays as the source has it. One that lands after the caster's death ends at once; the corpse is still there to
+// ask, so that he exists is not enough.
 LEEROY_TEST(SbPolicy_ABrewEndsWithItsCaster)
 {
     CoreUnit caster{ { 1 } };
     CHECK(BrewHolds(&caster));
     caster.alive = false;
     CHECK(!BrewHolds(&caster));
+}
+
+// A wipe with a brew in the air (PM, 2026-12-24). The core lets an evaded boss wait for his respawn as a dead body the
+// map still finds, or takes him off the map (Creature::ForcedDespawn, RemoveCorpse); his brews end either way. Back at
+// his post he brews again.
+LEEROY_TEST(SbPolicy_AWipeEndsTheBrewsInTheAir)
+{
+    CoreUnit boss{ { 1 } };
+    boss.alive = false;
+    CHECK(!BrewHolds(&boss));
     CHECK(!BrewHolds(static_cast<CoreUnit const*>(nullptr)));
+    boss.alive = true;
+    CHECK(BrewHolds(&boss));
 }
 
 // r1 I2: pandaria's spell_blackout_brew, with movement read as BlackoutMoving.

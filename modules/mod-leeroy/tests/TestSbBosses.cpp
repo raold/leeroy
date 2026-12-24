@@ -220,7 +220,7 @@ LEEROY_TEST(SbBosses_FightAurasComeFromTheScripts)
 
     std::map<std::string, std::uint32_t> const ids = Constants();
     std::regex const named(R"re(\bSPELL_[A-Z0-9_]+\b)re");
-    std::regex const core(R"re(SPELL_(AURA|EFFECT|SCHOOL|ATTR\d*|MISS)_.*)re");
+    std::regex const core(R"re(SPELL_((AURA|EFFECT|SCHOOL|ATTR\d*|MISS)_.*|CAST_OK))re");
     std::string unknown;
     std::set<std::uint32_t> all;
     for (BossFile const& boss : Bosses)
@@ -518,7 +518,8 @@ LEEROY_TEST(SbBosses_BloatedAlementalStalkersGoWithIt)
 }
 
 // Review of #758, I3: Yan-Zhu's three flying brews can land after he is dead and the auras are off. Each asks first
-// whether its caster lives, and ends if not: a Bloat before it brings its sprays, a Blackout Brew before it counts.
+// whether its caster lives, and ends if not: a Bloat before it brings its sprays, a Blackout Brew before it counts. That
+// is all a bolt's script does, so while he lives the bolt and its 6 s mark are the source's.
 LEEROY_TEST(SbBosses_LateBrewsEndWithHim)
 {
     std::string const yanZhu = ReadSb("YanZhu.cpp");
@@ -526,9 +527,10 @@ LEEROY_TEST(SbBosses_LateBrewsEndWithHim)
     CHECK(Before(Code(Block(yanZhu, "void Swell(")), over, "NextCast()"));
     CHECK(Before(Code(Block(yanZhu, "void Tick(")), over, "BlackoutNext("));
 
-    std::string const bolt = Code(Block(yanZhu, "class spell_sb_brew_bolt "));
-    CHECK(Has(bolt, "if(!BrewHolds(GetCaster()))Remove();"));
-    CHECK(Has(bolt, "AfterEffectApply+="));
+    std::string const bolt = Block(yanZhu, "class spell_sb_brew_bolt ");
+    CHECK_EQ(Code(Block(bolt, "void Mark(")), std::string("{if(!BrewHolds(GetCaster()))Remove();}"));
+    CHECK_EQ(Count(bolt, "+="), std::size_t(1));
+    CHECK(Has(Code(bolt), "AfterEffectApply+=AuraEffectApplyFn(spell_sb_brew_bolt::Mark,"));
 }
 
 // Review of #758, M1: the bubbles come with a Carbonation he has begun. One that is refused brings none, and he tries
