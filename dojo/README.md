@@ -2536,7 +2536,12 @@ fresh Blackrock Caverns instance for every stimulus and clear; raid maps never c
 instance provisioned before that rule fails the preflight until the same `provision
 --configs-only --only worldserver.conf` rewrites its config); for playerbots,
 no random-bot population, accounts, guilds or arena teams, no queues and no
-cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). Gameplay keys
+cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). `Playerbots.CommandServerPort
+= 0` switches the bot command server off (the stock 8888 listens on every
+address, and worlds would share it; an instance provisioned before that rule
+fails the preflight until `provision --configs-only --only
+modules/playerbots.conf` rewrites its config), and `MaxCoreStuckTime = 0` keeps
+a suspended world from ending itself on resuming. Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
 other key must equal its `.dist` value and every `.dist` key must be present
 so no compiled-in default can differ unseen. The preflight enforces the rules
