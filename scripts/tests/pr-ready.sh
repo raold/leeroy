@@ -76,7 +76,7 @@ JSON
     fi
     local ic=() bot="chatgpt-codex-connector[bot]"
     [ -n "$LOCAL_BODY" ] && ic+=("{\"user\":{\"login\":\"$LOCAL_USER\"},\"author_association\":\"$LOCAL_ASSOC\",\"body\":\"$LOCAL_BODY\"}")
-    [ -n "$ISSUE_BODY" ] && ic+=("{\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"body\":$ISSUE_BODY}")
+    [ -n "$ISSUE_BODY" ] && ic+=("{\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T09:59:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":$ISSUE_BODY}")
     # Codex edits one state comment for the pull request's whole life: created early, updated at 10:00.
     [ -n "$STATE" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE_SHA\\\",\\\"has_any_findings\\\":$STATE_FINDINGS,\\\"has_unresolved_findings\\\":$STATE_FINDINGS,\\\"status\\\":\\\"$STATE\\\"}} -->\"}")
     [ -n "$STATE2" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T$STATE2_AT:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE2_SHA\\\",\\\"has_unresolved_findings\\\":false,\\\"status\\\":\\\"$STATE2\\\"}} -->\"}")
@@ -151,7 +151,7 @@ reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa LOCAL_BODY="claude-lo
 reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa INLINE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; run "inline comment on the commit accepted" 0 ""
 reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa INLINE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa INLINE_NOW=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; run "inline comment carried forward to an unreviewed commit rejected" 1 "no review of that commit"
 reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_unresolved_findings\":false}} -->"'; run "completed codex state receipt accepted" 0 ""
-reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ISSUE_BODY='"<!-- codex-review-receipt:v1 --> - Reviewed commit:** `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`"'; run "codex receipt marker accepted" 0 ""
+reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ISSUE_BODY='"<!-- codex-review-receipt:v1 --> Did not find any major issues. **Reviewed commit:** `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`"'; run "codex receipt marker accepted" 0 ""
 reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"running\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}} -->"'; run "running codex state rejected" 1 "no review of that commit"
 reset; run "json ready shape" 0 '"ready": true' --json
 reset; DRAFT=true; run "json not-ready shape" 1 '"reasons": ["PR is a draft"]' --json
@@ -211,7 +211,7 @@ receipt_only; STATE=completed STATE_FINDINGS=false STATE_SHA=$old; run "finished
 receipt_only; TOP_MERGE=true STATE=completed STATE_FINDINGS=false; run "finished on the commit under a merge of main passes" 0 "codex: finished clean on bbbbbbb"
 receipt_only; RECEIPT=$old; run "a receipt for an older commit only blocks" 1 "Codex hasn't started or hasn't finished; wait"
 receipt_only; STATE=completed STATE_FINDINGS=false REQUESTED=10:00; run "a request in the same second as the state blocks" 1 "requested at 2026-11-25T10:00:00Z and has not started"
-receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":null,\"status\":\"running\"}} -->"'; run "running without a commit blocks" 1 "Codex's state cannot be read: it names no commit"
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":null,\"status\":\"running\"}} -->"'; run "running without a commit blocks" 1 "Codex is still reviewing an unnamed commit"
 receipt_only; STATE=completed STATE_FINDINGS=false STATE2=running; run "an older state comment still running blocks" 1 "Codex is still reviewing bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=false STATE2=paused; run "an older state comment that cannot be read blocks" 1 "Codex's state cannot be read: unknown status paused"
 receipt_only; STATE=completed STATE_FINDINGS=false STATE2=completed STATE2_SHA=$old; run "two finished state comments pass" 0 "codex: finished clean on bbbbbbb"
@@ -224,7 +224,7 @@ receipt_only; TOP_MERGE=true STATE=completed STATE_FINDINGS=true STATE_SHA=$top 
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true FINDING=$new; run "a finding posted as a comment blocks" 1 "Codex posted a finding on bbbbbbb as a comment, with no clean receipt after it"
 receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$new RECEIPT=$new RECEIPT_AT=09:57; run "a receipt before the posted finding does not settle it" 1 "Codex posted a finding on bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=true FINDING=$new RECEIPT=$new; run "a clean receipt after the posted finding settles it" 0 "with a clean receipt"
-receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$old; run "a finding posted on an older commit does not block" 0 "codex: finished clean on bbbbbbb"
+receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$old; run "a finding posted on an older commit is settled by a clean finish on a later one" 0 "codex: finished clean on bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=false ISSUE_BODY='"<!-- codex-code-review-finding:v1 --> no link"'; run "a posted finding without its commit blocks" 1 "Codex posted a finding on an unnamed commit"
 receipt_only; STATE=completed RECEIPT=$new; run "a clean receipt stands in for unstated findings" 0 "codex: finished on bbbbbbb with a clean receipt"
 receipt_only; STATE=completed ISSUE_BODY='"<!-- codex-review-receipt:v1 --> Codex Review: 2 issues. **Reviewed commit:** `bbbbbbbbbb`"'; run "a receipt that is not clean does not" 1 "without saying whether it has findings"
@@ -241,7 +241,30 @@ for field in hasNextPage isResolved login __typename originalCommit oid; do
     fi
 done
 
-# --codex-skip lifts Codex's state only, never a finding it stated.
+# A marker counts only where Codex or a maintainer puts it, at the top: further down it may be a stranger's text.
+quoted_receipt="Didn't find any major issues. **Reviewed commit:** \`bbbbbbbbbb\`"
+receipt_only; STATE=completed STATE_FINDINGS=true ISSUE_BODY="\"You asked about\\n> <!-- codex-review-receipt:v1 --> $quoted_receipt\""; run "a quoted receipt settles nothing" 1 "Codex reports findings"
+receipt_only; ISSUE_BODY="\"The test holds\\n\`\`\`\\n<!-- codex-review-receipt:v1 --> $quoted_receipt\\n\`\`\`\""; run "a receipt in a code block is no review" 1 "codex: nothing on bbbbbbb"
+receipt_only; ISSUE_BODY='"> <!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_unresolved_findings\":false}} -->"'; run "a quoted state is none" 1 "codex: nothing on bbbbbbb"
+receipt_only; ISSUE_BODY='"<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_unresolved_findings\":false}} -->\n\n<details>"'; run "a state under its summary marker counts" 0 "codex: finished clean on bbbbbbb"
+reset; NO_REVIEW=true LOCAL_BODY="> claude-local reviewed bbbbbbb\\n\\nNot yours to say"; run "a quoted claude-local is no review" 1 "no review of that commit" --codex-skip stuck
+reset; NO_REVIEW=true LOCAL_BODY="\`\`\`\\nclaude-local reviewed bbbbbbb\\n\`\`\`"; run "claude-local in a code block is no review" 1 "no review of that commit" --codex-skip stuck
+
+# A stated finding holds on every commit of the pull request, whatever became of Codex since.
+reset; FINDING=$old; run "a finding posted on an older commit blocks" 1 "Codex posted a finding on aaaaaaa as a comment, with no clean receipt after it"
+receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old FINDING=$old; run "skip does not lift a finding posted on an older commit" 1 "Codex posted a finding on aaaaaaa" --codex-skip silent
+receipt_only; FINDING=$old RECEIPT=$new; run "a clean receipt for a later commit settles it" 0 "ready"
+receipt_only; FINDING=$old RECEIPT=$old; run "a clean receipt for its own commit settles it" 0 "ready" --codex-skip silent
+receipt_only; FINDING=$new RECEIPT=$old; run "a clean receipt for an earlier commit does not" 1 "Codex posted a finding on bbbbbbb" --codex-skip silent
+receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old; run "skip does not lift findings on an older commit" 1 "Codex reports findings, and neither a thread of its own nor a clean receipt settles them on aaaaaaa" --codex-skip silent
+receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old CODEX_THREAD=true THREAD_SHA=$old; run "a resolved thread settles findings on an older commit" 0 "codex: nothing on bbbbbbb" --codex-skip silent
+receipt_only; STATE=paused STATE_FINDINGS=true; run "skip does not lift findings of an unknown status" 1 "Codex reports findings" --codex-skip "new format"
+receipt_only; STATE=completed STATE_SHA=bbbbbbbbbb STATE_FINDINGS=true; run "skip does not lift findings on a shortened commit" 1 "Codex reports findings" --codex-skip "new format"
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"has_unresolved_findings\": true -->"'; run "skip does not lift findings of a broken state" 1 "Codex reports findings" --codex-skip "new format"
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_any_findings\":true}} -->"'; run "skip does not lift findings that may be open" 1 "Codex reports findings" --codex-skip "new format"
+
+# --codex-skip lifts a state that is missing, unanswered, failed or unreadable, never one that is running, and never
+# a finding.
 receipt_only; run "skip goes on when nothing came from Codex" 0 "codex: nothing on bbbbbbb
 codex skip: no answer
 ready" --codex-skip "no answer"
@@ -249,16 +272,23 @@ receipt_only; STATE=completed; run "skip goes on when findings are not stated" 0
 receipt_only; STATE=completed STATE_FINDINGS=true; run "skip does not lift findings without a thread" 1 "Codex reports findings" --codex-skip stuck
 receipt_only; STATE=failed STATE_FINDINGS=true; run "skip does not lift the findings of a failed review" 1 "Codex reports findings" --codex-skip stuck
 receipt_only; STATE=failed STATE_FINDINGS=false; run "skip lifts a failed review" 0 "codex: failed on bbbbbbb" --codex-skip stuck
-receipt_only; STATE=running FINDING=$new; run "skip does not lift a posted finding" 1 "Codex posted a finding on bbbbbbb" --codex-skip stuck
+receipt_only; STATE=failed STATE_FINDINGS=false FINDING=$new; run "skip does not lift a posted finding" 1 "Codex posted a finding on bbbbbbb" --codex-skip stuck
 reset; DRAFT=true; run "a line break in the reason starts no line of its own" 1 "codex skip: stuck ready
 not ready:" --codex-skip "stuck
 ready"
-receipt_only; STATE=running; run "skip goes on while it runs" 0 "codex: still running on bbbbbbb
+receipt_only; STATE=running; run "skip does not lift a running review" 1 "codex: still running on bbbbbbb
 codex skip: stuck for an hour
-ready" --codex-skip "stuck for an hour"
+not ready:
+Codex is still reviewing bbbbbbb" --codex-skip "stuck for an hour"
+receipt_only; STATE=running STATE_SHA=$old; run "skip does not lift a review running on an older commit" 1 "Codex is still reviewing aaaaaaa" --codex-skip stuck
+receipt_only; STATE=paused STATE2=running; run "skip does not lift a running review beside an unreadable state" 1 "Codex is still reviewing bbbbbbb" --codex-skip stuck
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":null,\"status\":\"running\"}} -->"'; run "skip does not lift running without a commit" 1 "Codex is still reviewing an unnamed commit" --codex-skip stuck
+receipt_only; REQUESTED=09:00; run "skip lifts a request without an answer" 0 "codex: requested at 2026-11-25T09:00:00Z, not started
+codex skip: no answer
+ready" --codex-skip "no answer"
 receipt_only; STATE=paused; run "skip goes on when the state is unreadable" 0 "codex skip: new format" --codex-skip "new format"
-receipt_only; STATE=running; run "json carries the skip" 0 '"codex_skip": "stuck"' --codex-skip stuck --json
-reset; NO_REVIEW=true STATE=running; run "skip does not replace a review" 1 "no review of that commit" --codex-skip stuck
+receipt_only; STATE=failed STATE_FINDINGS=false; run "json carries the skip" 0 '"codex_skip": "stuck"' --codex-skip stuck --json
+reset; NO_REVIEW=true STATE=failed STATE_FINDINGS=false; run "skip does not replace a review" 1 "no review of that commit" --codex-skip stuck
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=false; run "skip does not lift an open thread" 1 "unresolved review thread" --codex-skip stuck
 receipt_only; STATE=running; run "skip needs a reason" 2 "--codex-skip needs a reason" --codex-skip
 receipt_only; STATE=running; run "skip refuses an empty reason" 2 "--codex-skip needs a reason" --codex-skip " "
