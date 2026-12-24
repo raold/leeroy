@@ -448,8 +448,12 @@ public:
         death.copper = creature->loot.gold;
         death.summon = creature->IsSummon();
         std::lock_guard<std::recursive_mutex> guard(observer);
-        if (Run* run = RunOf(creature->FindMap()))
-            WriteIf(run->Died(death));
+        Run* run = RunOf(creature->FindMap());
+        if (!run)
+            return;
+        if (TrashOf(creature))
+            run->TrashDied(creature->GetSpawnId(), Now());
+        WriteIf(run->Died(death));
     }
 
 private:
