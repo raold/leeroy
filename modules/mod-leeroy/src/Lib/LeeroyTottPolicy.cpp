@@ -20,6 +20,23 @@ bool Free(Member const& member)
 {
     return member.alive && !member.charmed;
 }
+
+std::string_view NameOf(EnslaveEnd why)
+{
+    switch (why)
+    {
+        case EnslaveEnd::None: return "none";
+        case EnslaveEnd::Half: return "half";
+        case EnslaveEnd::Timer: return "timer";
+        case EnslaveEnd::Died: return "died";
+        case EnslaveEnd::Left: return "left";
+        case EnslaveEnd::CharmGone: return "charm_gone";
+        case EnslaveEnd::GhurshaDead: return "ghursha_dead";
+        case EnslaveEnd::Reset: return "reset";
+    }
+
+    return "none";
+}
 }
 
 std::string EncounterLine(std::string_view boss, std::string_view event, std::uint32_t ms, unsigned alive,
@@ -138,14 +155,36 @@ bool EnslaveEnds(std::uint32_t elapsedMs, float healthPct)
     return elapsedMs >= EnslaveMs || healthPct <= 50.0f;
 }
 
-EnslaveEnd EnslaveEndOf(std::uint32_t /*elapsedMs*/, Held const& /*member*/)
+EnslaveEnd EnslaveEndOf(std::uint32_t elapsedMs, Held const& member)
 {
-    return EnslaveEnd::None;
+    if (!member.here)
+        return EnslaveEnd::Left;
+    if (!member.alive)
+        return EnslaveEnd::Died;
+    if (!member.charmed)
+        return EnslaveEnd::CharmGone;
+    if (!EnslaveEnds(elapsedMs, member.healthPct))
+        return EnslaveEnd::None;
+
+    return elapsedMs >= EnslaveMs ? EnslaveEnd::Timer : EnslaveEnd::Half;
 }
 
-std::string EnslaveEndLine(std::uint32_t /*player*/, std::uint32_t /*ms*/, Held const& /*member*/, EnslaveEnd /*why*/)
+std::string EnslaveEndLine(std::uint32_t player, std::uint32_t ms, Held const& member, EnslaveEnd why)
 {
-    return std::string();
+    std::string line = "tott_enslave_end player=" + std::to_string(player);
+    line += " ms=" + std::to_string(ms);
+    line += " hp=";
+    if (member.here)
+    {
+        long const hundredths = std::lround(member.healthPct * 100.0f);
+        std::string const rest = std::to_string(hundredths % 100);
+        line += std::to_string(hundredths / 100) + (rest.size() < 2 ? ".0" : ".") + rest;
+    }
+    else
+        line += "-";
+    line += " why=";
+    line += NameOf(why);
+    return line;
 }
 
 std::uint32_t AbsorbMagicHeal(std::uint32_t damage, std::uint32_t schoolMask)
