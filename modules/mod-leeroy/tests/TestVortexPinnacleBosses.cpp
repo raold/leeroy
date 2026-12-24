@@ -179,6 +179,16 @@ LEEROY_TEST(VortexPinnacleBosses_QuickKillFreesEveryone)
     }
 }
 
+// The Air Currents calm whenever Altairus's fight ends (decision 10's "DONE or FAIL"). AC's BossAI evades to
+// NOT_STARTED, never FAIL (BossAI::_EnterEvadeMode), so the instance keys on leaving IN_PROGRESS, as the player auras do.
+LEEROY_TEST(VortexPinnacleScripts_AirCurrentsCalmWheneverAltairusFightEnds)
+{
+    std::string const state = Code(Block(ReadVortexPinnacle("Instance.cpp"), "bool SetBossState("));
+    std::string const calm = "if(type==DATA_ALTAIRUS&&before==IN_PROGRESS)for(uint32spawnId:AirCurrentSpawns)";
+    CHECK(TopLevelStatement(state, calm));
+    CHECK(!Has(state, "FAIL"));
+}
+
 // Asaad falls when he dies in the air: gravity back and no hover before BossAI's death runs.
 LEEROY_TEST(VortexPinnacleBosses_AsaadFallsAtDeath)
 {
