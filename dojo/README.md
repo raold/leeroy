@@ -2207,9 +2207,10 @@ runner holds the realm between runs:
     `running()`, and probes from another process (a watcher, another checkout's `world-status`) are not counted, so
     a backlog they make still reads as a plain timeout.
 - **A setup fault is never a run.** A plan that ends with no launch (a refused comp, a stall, no driver), a world that
-  goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. The fault is kept in
-  `state.json`, and the seed runs again, on a new boot if the world went down. Two faults in a row stop the sets with
-  the seed left to run, so a systematic fault burns no seeds.
+  goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. So is a launched run whose
+  record's `result` is `setup_failed` (a login that timed out, a party half made), in every table: never a party
+  mismatch and never a lost run. The fault is kept in `state.json`, and the seed runs again, on a new boot if the world
+  went down. Two faults in a row stop the sets with the seed left to run, so a systematic fault burns no seeds.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
