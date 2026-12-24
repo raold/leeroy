@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from leeroy_picker import text
+from leeroy_picker.public import Context, asked
 from leeroy_picker.text import channel_tag, mask_public, normalize
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +19,12 @@ def test_normalize_matches_the_shared_golden():
 
 def test_channel_tag_matches_the_shared_golden():
     assert [channel_tag(c["in"]) for c in GOLDEN["channel_tag"]] == [c["out"] for c in GOLDEN["channel_tag"]]
+
+
+def test_the_hash_of_a_context_matches_the_shared_golden():
+    """The mind's `turing picker prepare` compares it to know which replies are there."""
+    contexts = [Context("i", "c", "s", tuple(c["in"]), "", "train") for c in GOLDEN["context_hash"]]
+    assert [asked(c) for c in contexts] == [c["out"] for c in GOLDEN["context_hash"]]
 
 
 @pytest.mark.skipif(not MINDS.exists(), reason="the mind is not in this tree")

@@ -31,5 +31,13 @@
     {"in": "raid_warning", "out": "raid"},
     {"in": "discord:55", "out": "discord"},
     {"in": "general", "out": "discord"}
+  ],
+  "context_hash": [
+    {"in": [], "out": "71857576257465c7"},
+    {"in": ["hello there"], "out": "752fc2dbc3180a40"},
+    {"in": ["hello there", "ready?"], "out": "ac9c9cfa643dc6af"},
+    {"in": ["ready?", "hello there"], "out": "502ebe891eb3ec47"},
+    {"in": ["hello there ready?"], "out": "0c03b7489f4b0672"},
+    {"in": ["I said \"wait\" \\o/", "caf\u00e9 \u2028 \ud83d\ude42", ""], "out": "592c00d183b434b2"}
   ]
 }

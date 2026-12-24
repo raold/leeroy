@@ -7,7 +7,7 @@ import pytest
 
 from leeroy_mind.protocol import Chat
 from leeroy_mind.turing.pickertext import (CHANNEL_TAGS, CONTEXT_LINES, MASKS, Masker, channel_tag,
-                                           context_for, normalize, prepared)
+                                           context_for, context_hash, normalize, prepared)
 
 T0 = 1_800_000_000.0
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -147,6 +147,12 @@ def test_masker_refresh_sees_a_new_member(db, data):
 def test_prepared_masks_then_normalizes(db, data):
     masker = Masker(db, human=1, data_dir=data)
     assert prepared(["Belra's here!", "In Ashford?"], masker) == ["[NAME]s here", "in [PLACE]"]
+
+
+def test_context_hash_matches_the_shared_golden():
+    """The picker stores it beside each reply; `prepare` compares it with the contexts that are there now."""
+    assert [context_hash(c["in"]) for c in GOLDEN["context_hash"]] == [c["out"] for c in GOLDEN["context_hash"]]
+    assert context_hash(("hello there",)) == context_hash(["hello there"])
 
 
 def test_the_picker_golden_is_the_same_file():

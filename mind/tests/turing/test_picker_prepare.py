@@ -18,6 +18,7 @@ from leeroy_mind.gputrain import ledger, plan as gpuplan
 from leeroy_mind.lifecycle import venv_python
 from leeroy_mind.talk import pickclient
 from leeroy_mind.turing import pickerbase, pickergate, pickerrun
+from leeroy_mind.turing.pickertext import context_hash
 from turing.pickerkit import LATENCY, onnx_model, planted_pairs, sha, write_lines
 from turing.test_pickercli import Made, held_out, lines, picker
 from turing.test_pickerpanel import CUT, T0, blind_set, rig  # noqa: F401
@@ -72,7 +73,7 @@ class Ready(Made):
         self.add_to_dataset({"preset.json": json.dumps(PRESET).encode(), "bench_prompts.jsonl": b"{}\n"})
         self.contexts = self.train / "picker" / "contexts.jsonl"
         self.contexts.parent.mkdir(parents=True)
-        write_lines(self.contexts, [{"id": f"irc:{i}"} for i in range(100)])
+        self.write_contexts()
         self.base = self.train / "models" / "deberta-v3-base" / "8ccc9b6f.json"
         self.base.parent.mkdir(parents=True)
         self.base.write_text("{}")
@@ -86,8 +87,20 @@ class Ready(Made):
 
     def answer(self, python, *args, cwd=None):
         """In the place of pickerrun._ask."""
-        assert python == self.python and args[:2] == ("-I", "-c")
-        return json.dumps({name: self.versions.get(name) for name in args[3:]})
+        assert python == self.python
+        if args[:2] == ("-I", "-c"):
+            return json.dumps({name: self.versions.get(name) for name in args[3:]})
+        assert args[:4] == ("-m", "leeroy_picker", "pairs", "check") and cwd == self.repo / "picker"
+        if not (PICKER / "leeroy_picker").is_dir():
+            return '{"type": "done", "outputs": {}, "metrics": {}}\n'
+        return subprocess.run([sys.executable, *map(str, args)], cwd=PICKER, capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout
+
+    def write_contexts(self, held_out=220, said="stuck"):
+        """300 public contexts, as the picker writes them."""
+        write_lines(self.contexts, [
+            {"id": f"irc:{i}", "corpus": "irc", "speaker": f"p{i}", "lines": ["anyone there?", f"{said} {i}"],
+             "human_reply": f"me too {i}", "split": "holdout_speakers" if i < held_out else "train"} for i in range(300)])
 
     def add_to_dataset(self, files):
         manifest = json.loads((self.dataset / "manifest.json").read_text(encoding="utf-8"))
@@ -96,9 +109,11 @@ class Ready(Made):
             manifest["files"][name] = hashlib.sha256(raw).hexdigest()
         (self.dataset / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    def cache(self, n=100, **setup):
+    def cache(self, n=300, nicks=(), **setup):
         self.replies.parent.mkdir(parents=True, exist_ok=True)
-        write_lines(self.replies, [{"id": f"irc:{i}", "context": "x", "reply": "yeah"} for i in range(n)])
+        write_lines(self.replies, [{"id": r["id"], "context": context_hash(r["lines"]),
+                                    "reply": "[NAME]: yeah" if i in nicks else "yeah"}
+                                   for i, r in enumerate(lines(self.contexts)[:n])])
         (self.replies.parent / "setup.json").write_text(json.dumps(
             {"card": "invented", "think": False, "options": PRESET["options"], **setup}), encoding="utf-8")
 
@@ -133,9 +148,10 @@ def test_prepare_writes_picker_1(ready, ollama, capsys):
         ("ollama:<live>", 10, 19), ("ollama:<live>", 30, 19), ("free", 25, 6), ("none", 10, 0), ("none", 5, 0)]
     assert (plan.id, plan.track, plan.disk_gib, plan.ram_gib) == ("picker-1", "picker", 15, 16)
     assert plan.phases[2].checkpoint_every_min == 10 and gpuplan.quiet_min(plan) == 65.5
-    judged = ready.run() / "judged.jsonl"
+    judged, contexts = ready.run() / "judged.jsonl", ready.run() / "contexts.jsonl"
     assert {Path(i.path): i.sha256 for i in plan.inputs} == {
-        p: sha(p) for p in (ready.dataset / "manifest.json", ready.contexts, ready.base, judged)}
+        p: sha(p) for p in (ready.dataset / "manifest.json", contexts, ready.base, judged)}
+    assert sha(contexts) == sha(ready.contexts)
     assert plan.checks[0].startswith("B1") and [c.removeprefix("P0 ") for c in plan.checks[1:]] == [
         *pickergate.BLOCKING, "flags_auc", "baseline_margin"]
     assert ollama.asked == ["/api/tags"]        # nothing was loaded, nothing was started
@@ -150,17 +166,69 @@ def test_prepare_picker_2_reuses_cached_public_replies(ready):
     assert ready.prepare("picker-2") == 0
     plan = ready.plan("picker-2")
     assert names(plan) == ["bench", "train", "export", "gate"]
-    assert sha(ready.replies) in {i.sha256 for i in plan.inputs}        # what it will be trained on
+    train, own = plan.phases[1].cmd, ready.run("picker-2") / "replies.jsonl"
+    assert sha(own) == sha(ready.replies) and str(ready.replies) not in train
+    assert train[train.index("--public-replies") + 1] == str(own) in {i.path for i in plan.inputs}
 
 
-@pytest.mark.parametrize("n, setup", [(90, {}), (100, {"think": None}), (100, {"options": {"temperature": 0.2}})])
+def test_what_another_run_adds_or_samples_changes_no_input_of_this_one(ready):
+    """Another go of picker-1 may bring replies that failed; a run that has begun could not be prepared again."""
+    ready.cache(290)
+    assert ready.prepare("picker-2") == 0
+    ready.cache(300)
+    ready.write_contexts(said="lost")
+    plan = ready.plan("picker-2")
+    assert {i.path: i.sha256 for i in plan.inputs} == {i.path: sha(i.path) for i in plan.inputs}
+    shared = [i.path for i in plan.inputs if ready.train in Path(i.path).parents]
+    assert shared == [str(ready.base)] and str(ready.contexts) not in sum((p.cmd for p in plan.phases), ())
+
+
+def test_replies_to_other_lines_are_no_cache(ready):
+    """A changed reader may give the same ids other lines: the merge would find no reply to those."""
+    ready.cache()
+    assert ready.prepare() == 0 and (ready.run() / "replies.jsonl").exists()
+    ready.write_contexts(said="lost")
+    assert ready.prepare() == 0 and "public-replies" in names(ready.plan())
+    assert not (ready.run() / "replies.jsonl").exists()
+
+
+def test_a_run_whose_gate_cannot_pass_is_not_prepared(ready, capsys):
+    """`train` would refuse it, after the bench and the replies."""
+    ready.write_contexts(held_out=199)
+    assert ready.prepare() == 2
+    err = capsys.readouterr().err
+    assert "199" in err and "200" in err and len(err.splitlines()) == 1
+    assert not ready.run().exists() and not (ready.rig.data / ledger.PLANS).exists()
+
+
+@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
+@pytest.mark.parametrize("held_out, nicks, says", [
+    (220, range(200, 300), None), (220, range(199, 300), "many_left_out_101_of_300"),
+    (205, range(6), "few_holdout_pairs_199_of_200")])
+def test_cached_replies_that_train_would_refuse_are_said_by_prepare(ready, capsys, held_out, nicks, says):
+    """The picker is asked, as the rule of what no pair takes is its own."""
+    ready.write_contexts(held_out)
+    ready.cache(nicks=nicks)
+    assert ready.prepare() == (2 if says else 0)
+    err = capsys.readouterr().err
+    assert (says in err and not ready.run().exists()) if says else err == ""
+
+
+def test_a_picker_that_gives_no_answer_prepares_nothing(ready, capsys, monkeypatch):
+    ready.cache()
+    monkeypatch.setattr(pickerrun, "_ask", lambda python, *args, cwd=None: ready.answer(python, *args, cwd=cwd)
+                        if args[0] == "-I" else "Traceback\n")
+    assert ready.prepare() == 2 and "answer" in capsys.readouterr().err and not ready.run().exists()
+
+
+@pytest.mark.parametrize("n, setup", [(270, {}), (300, {"think": None}), (300, {"options": {"temperature": 0.2}})])
 def test_replies_that_are_few_or_asked_otherwise_are_no_cache(ready, n, setup):
     ready.cache(n, **setup)
     assert ready.prepare() == 0 and "public-replies" in names(ready.plan())
 
 
 def test_a_few_replies_that_never_came_are_no_reason_to_ask_again(ready):
-    ready.cache(96)
+    ready.cache(288)
     assert ready.prepare() == 0 and "public-replies" not in names(ready.plan())
 
 
@@ -188,9 +256,10 @@ def test_the_picker_takes_the_commands_of_its_phases(ready):
     assert (bench["prompts"], bench["out"], bench["preset"]) == (
         str(data / "bench_prompts.jsonl"), str(run / "bench.json"), str(data / "preset.json"))
     assert (replies["contexts"], replies["preset"], replies["out"]) == (
-        str(ready.contexts), str(data / "preset.json"), str(ready.train / "picker" / "replies"))
+        str(run / "contexts.jsonl"), str(data / "preset.json"), str(ready.train / "picker" / "replies"))
     assert (train["local"], train["contexts"], train["public_replies"], train["out"], train["models"]) == (
-        str(data / "pairs_local.jsonl"), str(ready.contexts), str(ready.replies), str(run), str(ready.train / "models"))
+        str(data / "pairs_local.jsonl"), str(run / "contexts.jsonl"), str(ready.replies), str(run),
+        str(ready.train / "models"))
     assert (finish["run_dir"], finish["manifest"], finish["judged"]) == (
         str(run), str(data / "manifest.json"), str(run / "judged.jsonl"))
 
