@@ -23,7 +23,7 @@
 // instance's (F-H 3), as are the courtyard's kill count and the library elites' corruption and pull to the Scroll.
 // Not pandaria's: a Minion of Doubt or Lesser Sha turns only on a player within 15 yd (pandaria's test, as written,
 // also sent an idle one after any unit in sight, at any range); the warriors' path keeps its first point (a spline's
-// first point is where its walker stands); a cast in progress holds the next.
+// first point is where its walker stands) and nothing can hold them once they leave; a cast in progress holds the next.
 
 #include "CreatureScript.h"
 #include "GameObject.h"
@@ -212,15 +212,20 @@ struct npc_lie_flameheart_trash_base_ai : public ScriptedAI
         ShieldFromCreatures(me, attacker, damage);
     }
 
-    // Their first evade is their last. A spline's first point is where its walker stands (MoveSplineInit::Launch
-    // overwrites it), so the path starts there and keeps both of pandaria's points.
+    // Their first evade is their last: their own, or the instance's before Liu comes. It ends their fights on both
+    // sides and lets no creature start another. The core never evades a creature that someone has on its threat list,
+    // so a warrior Liu or Yu'lon attacked would stay, and hold Liu in her fight after a wipe.
+    // A spline's first point is where its walker stands (MoveSplineInit::Launch overwrites it), so the path starts
+    // there and keeps both of pandaria's points.
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
-        if (leaving)
+        if (!WarriorLeaves(me->IsAlive(), leaving))
             return;
 
         leaving = true;
         me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToNPC(true);
+        me->CombatStop(true);
         me->GetMotionMaster()->Clear();
 
         Movement::PointsArray path = { G3D::Vector3(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()) };
@@ -229,7 +234,7 @@ struct npc_lie_flameheart_trash_base_ai : public ScriptedAI
         init.MovebyPath(path);
         init.SetSmooth();
         init.SetVelocity(WarriorLeaveSpeed);
-        me->DespawnOrUnsummon(Milliseconds(init.Launch()));
+        me->DespawnOrUnsummon(Milliseconds(init.Launch()), Seconds(YEAR));
     }
 
     bool leaving = false;

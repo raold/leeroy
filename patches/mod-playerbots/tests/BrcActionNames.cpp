@@ -214,6 +214,23 @@ int main()
     }
     check(nodes >= 8 && triggers.count("brc chain ranged") && actions.count("brc chain ranged"),
           "the strategy's trigger nodes are read");
+    // Patch 0104: the burst on a chain runs only if the strategy names it: below the attack on the chain, which picks
+    // the target it fires at, and above every stock rotation.
+    std::regex const burst(R"re(TriggerNode\(\s*"brc chain burst"\s*,\s*\{\s*NextAction\(\s*"brc chain burst"\s*,)re"
+                           R"re(\s*ACTION_RAID \+ 1\))re");
+    check(std::regex_search(strategy, burst), "the strategy fires \"brc chain burst\" just below the chain's attack");
+
+    // Patch 0105: both ends of the beam's cast rule are registered: the listener that cuts one, and the multiplier that
+    // holds the next.
+    std::ifstream scriptsFile(brc / "BRCScripts.cpp");
+    std::stringstream scriptsText;
+    scriptsText << scriptsFile.rdbuf();
+    std::regex const listener(R"(void AddSC_BlackrockCavernsBotScripts\(\)\s*\{[^}]*)"
+                              R"(\bnew BrcEvolutionSpellListenerScript\(\);)");
+    std::string const scripts = scriptsText.str();
+    check(std::regex_search(scripts, listener), "the listener that cuts casts in Corla's beams is registered");
+    check(strategy.find("multipliers.push_back(new BrcBeamCastMultiplier(botAI));") != std::string::npos,
+          "the strategy holds the casts of a relief on its way");
 
     std::cout << "brc action names: ok (" << shots << " chain shots, " << held << " held boosts, " << nodes
               << " trigger nodes)\n";
