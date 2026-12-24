@@ -1,6 +1,6 @@
-From d0d8a38797d34629ab46a5849d42a492086ac3ab Mon Sep 17 00:00:00 2001
+From fc633217e5fdca788466b4a0808fe675769d0991 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 02:44:37 -0500
+Date: Thu, 24 Dec 2026 03:03:48 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
  safely
 
@@ -3424,7 +3424,7 @@ index a8e6ed9..b3107d0 100644
  {
 diff --git a/t/TestRezPlan.cpp b/t/TestRezPlan.cpp
 new file mode 100644
-index 0000000..8965d63
+index 0000000..e1a6011
 --- /dev/null
 +++ b/t/TestRezPlan.cpp
 @@ -0,0 +1,2232 @@
@@ -4077,8 +4077,8 @@ index 0000000..8965d63
 +
 +TEST(DcRezPlanTest, AFollowersWalkMarkDoesNotSurviveIntoTheNextEpisode)
 +{
-+    // A follower's run state is never reset: the reach's mark lives in its body plan, which a new body or episode
-+    // starts afresh (#746 r3, M-r3-2).
++    // A follower's run state is never reset: the reach's mark lives in its body plan, which keeps it across a new
++    // body in the same episode and starts afresh with a new episode (#746 r3, M-r3-2; PM on #746 04e4ad44).
 +    std::vector<Disc> const discs{DiscAt(0, 0, 22)};
 +    FakeWorld fw;
 +    fw.rezzer = {-60, 0, 0};
