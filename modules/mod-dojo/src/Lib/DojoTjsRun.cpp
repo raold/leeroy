@@ -68,6 +68,11 @@ std::optional<Boss> CreditBoss(uint32_t entry)
             return std::nullopt;
     }
 }
+
+std::optional<Boss> BossOf(uint32_t entry)
+{
+    return entry == Id::Sha ? std::optional<Boss>(Boss::Sha) : CreditBoss(entry);
+}
 }  // namespace
 
 std::optional<Boss> HitBoss(uint32_t spell)
@@ -153,7 +158,20 @@ void Run::FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowM
     c.fireMax = std::max<uint32_t>({ c.fireMax, s.ticks, 1 + Ms((last - first) / 1000) });
 }
 
-std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs)
+PullEnd Run::EndOf(PullCounts const& c, bool kill, bool partyLeft, std::optional<uint32_t> alive)
+{
+    if (kill)
+        return PullEnd::Kill;
+    if (c.wiped)  // someone who stands up again before the reading does not undo it
+        return PullEnd::Wipe;
+    if (partyLeft)
+        return PullEnd::Lost;
+    if (!alive)
+        return PullEnd::Unknown;
+    return *alive == 0 ? PullEnd::Wipe : PullEnd::Reset;
+}
+
+std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample const& sample, uint64_t nowMs)
 {
     std::vector<std::string> lines;
     open[Index(boss)] = false;
@@ -161,7 +179,20 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
     uint64_t const closeMs = c.wiped ? std::min(*c.wiped, nowMs) : nowMs;
     std::optional<FightLine> const line = pulls.End(boss, kill, nowMs);
     if (line)
+    {
         lines.push_back(FormatFight(*line, boss == Boss::Lorewalker ? c.told : Variant::None));
+        EndLine end;
+        end.instance = instance;
+        end.pull = line->pull;
+        end.boss = boss;
+        end.alive = sample.living ? sample.living : c.living;
+        end.result = EndOf(c, kill, partyLeft, end.alive);
+        end.ms = line->ms;
+        end.bossPct = c.healthPct;
+        end.homeYards = c.homeYards;
+        end.evade = c.evade;
+        lines.push_back(FormatEnd(end));
+    }
     if (kill)
         killed[Index(boss)] = true;
     switch (boss)
@@ -294,7 +325,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             continue;
         }
         bool const kill = event == BossEvent::Kill;
-        std::vector<std::string> const ended = End(boss, kill, sample, nowMs);
+        std::vector<std::string> const ended = End(boss, kill, false, sample, nowMs);
         lines.insert(lines.end(), ended.begin(), ended.end());
         // The second of Mari's and Lorewalker's DONE, from the read before it was seen (errs long).
         if (kill && (boss == Boss::Mari || boss == Boss::Lorewalker) && !secondDone &&
@@ -311,6 +342,19 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     uint64_t const before = lastRead.value_or(nowMs);  // a start seen only by a sample errs long
     if (sample.told != Variant::None)
         told = sample.told;
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        if (!open[i])
+            continue;
+        PullCounts& c = counts[i];
+        if (sample.living)
+            c.living = sample.living;
+        if (!sample.healthPct[i] && !sample.homeYards[i])
+            continue;
+        c.healthPct = sample.healthPct[i];  // he fights (again): an evade before it did not end the pull
+        c.homeYards = sample.homeYards[i];
+        c.evade.reset();
+    }
     if (Open(Boss::Mari))
     {
         PullCounts& c = Of(Boss::Mari);
@@ -345,12 +389,22 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     if (Open(Boss::Sha) && sample.figmentDoubt)
         ++Of(Boss::Sha).doubtSeen;
     // A door's sample against its boss: Mari's shut exactly while she fights, the Sha's never open in his fight.
-    if (std::optional<bool> const door = sample.doors[std::size_t(Door::Mari)];
-        door && *door != (lastStates[Index(Boss::Mari)] != Enc::InProgress))
-        mech.Add(MechId::DoorMariWrong);
+    // The samples in the boss's own fight are counted beside it: with none, the door was never read (gate audit).
+    if (std::optional<bool> const door = sample.doors[std::size_t(Door::Mari)])
+    {
+        bool const fighting = lastStates[Index(Boss::Mari)] == Enc::InProgress;
+        if (fighting)
+            mech.Add(MechId::DoorMariSamples);
+        if (*door == fighting)
+            mech.Add(MechId::DoorMariWrong);
+    }
     if (std::optional<bool> const door = sample.doors[std::size_t(Door::Sha)];
-        door && *door && lastStates[Index(Boss::Sha)] == Enc::InProgress)
-        mech.Add(MechId::DoorShaWrong);
+        door && lastStates[Index(Boss::Sha)] == Enc::InProgress)
+    {
+        mech.Add(MechId::DoorShaSamples);
+        if (*door)
+            mech.Add(MechId::DoorShaWrong);
+    }
     lastRead = nowMs;
 }
 
@@ -630,6 +684,16 @@ void Run::Died(Who who, Death const& death, uint64_t nowMs)
     }
 }
 
+void Run::Evaded(Who who, uint8_t reason, double homeYards)
+{
+    std::optional<Boss> const boss = BossOf(who.entry);
+    if (closed || !boss || !Open(*boss))
+        return;
+    PullCounts& c = Of(*boss);
+    c.evade = reason;
+    c.homeYards = homeYards;
+}
+
 void Run::Credited(uint32_t creditEntry, bool updated)
 {
     if (std::optional<Boss> const boss = CreditBoss(creditEntry); updated && boss && Open(*boss))
@@ -719,7 +783,7 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
     for (std::size_t i = 0; i < BossCount; ++i)
         if (open[i])
         {
-            std::vector<std::string> const lost = End(static_cast<Boss>(i), false, Sample{}, nowMs);
+            std::vector<std::string> const lost = End(static_cast<Boss>(i), false, true, Sample{}, nowMs);
             lines.insert(lines.end(), lost.begin(), lost.end());
         }
     closed = true;

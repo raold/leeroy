@@ -1,0 +1,298 @@
+From 8362bb3c927846c6977ecd08525cf47b2e4b317f Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:06:52 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Send pets and held boosts at Rom'ogg's
+ chain
+
+A pet with a living victim ignores its owner's new target, so the bots'
+pets stayed on Rom'ogg while their owners broke the chain. A bot whose
+attack on a chain takes effect now sends its pets there too, once per
+chain, with EncounterHelpers' CommandPetAttack.
+
+The boosts the strategy holds for the chains never fired at one either:
+the stock triggers wait for a "balance" of 50 or less, and with the trash
+dead it stays far above that. A damage dealer that has just hit its chain
+now fires them by name: every one without a global cooldown, and one with
+it between two hits. A bot whose "boost" strategy is switched off keeps
+them; hunters, warriors and death knights have no such strategy.
+
+Fire Elemental Totem and Summon Gargoyle are left out: what they call
+fights only what it is in combat with, and a chain never enters combat.
+For these two the hold is the other way round: they wait while a chain is
+up and are free on Rom'ogg when none is.
+---
+ src/Ai/Dungeon/BRC/BRCActionContext.h  |  2 ++
+ src/Ai/Dungeon/BRC/BRCActions.cpp      | 31 +++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCActions.h        |  9 +++++++
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp  |  6 ++++-
+ src/Ai/Dungeon/BRC/BRCRules.h          |  8 ++++++
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp     |  2 ++
+ src/Ai/Dungeon/BRC/BRCTriggerContext.h |  2 ++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 36 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h       | 10 +++++++
+ 9 files changed, 104 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
+index 622189f5..946ef683 100644
+--- a/src/Ai/Dungeon/BRC/BRCActionContext.h
++++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
+@@ -23,6 +23,7 @@ public:
+         creators["brc beauty spread"] = &CataDungeonBrcActionContext::beauty_spread;
+         creators["brc obsidius shadow"] = &CataDungeonBrcActionContext::obsidius_shadow;
+         creators["brc chain ranged"] = &CataDungeonBrcActionContext::chain_ranged;
++        creators["brc chain burst"] = &CataDungeonBrcActionContext::chain_burst;
+     }
+ 
+ private:
+@@ -34,6 +35,7 @@ private:
+     static Action* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadAction(botAI); }
+     static Action* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowAction(botAI); }
+     static Action* chain_ranged(PlayerbotAI* botAI) { return new BrcChainRangedAction(botAI); }
++    static Action* chain_burst(PlayerbotAI* botAI) { return new BrcChainBurstAction(botAI); }
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index bd5e16c1..2e08d427 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -10,10 +10,14 @@
+ 
+ #include "BRCRules.h"
+ #include "BRCTriggers.h"
++#include "EncounterHelpers.h"
+ #include "Group.h"
+ #include "Playerbots.h"
+ #include "Spell.h"
+ #include "SpellInfo.h"
++#include "SpellMgr.h"
++
++using namespace EncounterHelpers;
+ 
+ namespace
+ {
+@@ -88,7 +92,14 @@ bool BrcAttackChainsOfWoeAction::Execute(Event /*event*/)
+     if (at && BrcRules::CutsCastForChain(channel->GetSpellInfo()->IsPositive(),
+                                          at == BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER)))
+         bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+-    return Attack(chain);
++    if (!Attack(chain))
++        return false;
++    // Patch 0104: a pet with a living victim stays on it when its owner turns, so it is sent along. This runs once per
++    // chain, since the trigger is quiet while the chain is the bot's target.
++    for (Unit* unit : bot->m_Controlled)
++        if (IsControllableMinion(unit) && unit->GetVictim() != chain)
++            CommandPetAttack(unit->ToCreature(), chain);
++    return true;
+ }
+ 
+ bool BrcChainRangedAction::Execute(Event /*event*/)
+@@ -104,6 +115,24 @@ bool BrcChainRangedAction::Execute(Event /*event*/)
+     return false;
+ }
+ 
++bool BrcChainBurstAction::Execute(Event /*event*/)
++{
++    if (!BrcChainToBurst(botAI))
++        return false;
++    bool spent = false;  // one with a global cooldown went
++    for (char const* name : BrcRules::ChainBurstNames())
++    {
++        if (BrcRules::IdleOnChain(name))
++            continue;
++        SpellInfo const* spell = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", name));
++        if (spell && spell->StartRecoveryTime)
++            spent = spent || botAI->DoSpecificAction(name, Event(), true);
++        else if (spell || std::string(name) == "use trinket")
++            botAI->DoSpecificAction(name, Event(), true);
++    }
++    return spent;
++}
++
+ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
+ {
+     Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
+index ae6b1618..5d2dbfc6 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.h
++++ b/src/Ai/Dungeon/BRC/BRCActions.h
+@@ -37,6 +37,15 @@ public:
+     bool Execute(Event event) override;
+ };
+ 
++// Rom'ogg: a damage dealer that has just hit its chain fires its held boosts: every one without a global cooldown and
++// one with it. It uses up the turn only for that one, so the next hit goes in the same turn otherwise.
++class BrcChainBurstAction : public Action
++{
++public:
++    BrcChainBurstAction(PlayerbotAI* botAI) : Action(botAI, "brc chain burst") {}
++    bool Execute(Event event) override;
++};
++
+ class BrcSkullcrackerRunAction : public BrcMovementAction
+ {
+ public:
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+index 2aea0fe7..8ce7e0f3 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+@@ -26,7 +26,11 @@ float BrcBurstMultiplier::GetValue(Action* action)
+ {
+     if (!BrcRules::HeldForChain(action->getName()))
+         return 1.0f;
+-    return BrcHoldsBurst(bot) ? 0.0f : 1.0f;
++    bool const noChain = BrcHoldsBurst(bot);  // Rom'ogg is engaged and no chain is up
++    // Patch 0104: the other way round for a boost that does nothing to a chain.
++    if (BrcRules::IdleOnChain(action->getName()) && BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER))
++        return noChain ? 1.0f : 0.0f;
++    return noChain ? 0.0f : 1.0f;
+ }
+ 
+ float BrcPositionMultiplier::GetValue(Action* action)
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+index 1241c82c..4dd66fb0 100644
+--- a/src/Ai/Dungeon/BRC/BRCRules.h
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -330,6 +330,14 @@ inline bool HeldForChain(std::string const& action)
+     return std::any_of(names.begin(), names.end(), [&](char const* name) { return action == name; });
+ }
+ 
++// Patch 0104: the boosts on that list that do nothing to a chain. The Greater Fire Elemental and the Ebon Gargoyle
++// fight only what they are in combat with, and a chain never enters combat. So for these two the hold is the other way
++// round: they wait while a chain is up and are free on Rom'ogg when none is.
++inline bool IdleOnChain(std::string const& action)
++{
++    return action == "fire elemental totem" || action == "summon gargoyle";
++}
++
+ // The burst waits while Rom'ogg is engaged and no chain is up near him, so each boost lands in a chain's window, the
+ // same one for every bot.
+ inline bool HoldsBurst(bool romoggEngaged, bool chainUp) { return romoggEngaged && !chainUp; }
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+index 77a75c76..ae9326db 100644
+--- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+@@ -22,6 +22,8 @@ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+     triggers.push_back(
+         new TriggerNode("brc chains of woe", { NextAction("brc attack chains of woe", ACTION_RAID + 2) }));
+     triggers.push_back(new TriggerNode("brc chain ranged", { NextAction("brc chain ranged", ACTION_RAID + 2) }));
++    // Patch 0104: below the attack on the chain, which picks the target; above every rotation.
++    triggers.push_back(new TriggerNode("brc chain burst", { NextAction("brc chain burst", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc corla beam", { NextAction("brc corla beam", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc karsh tank", { NextAction("brc karsh tank", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc karsh lava", { NextAction("brc karsh lava", ACTION_RAID + 1) }));
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+index c7d85cac..e274372f 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggerContext.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+@@ -23,6 +23,7 @@ public:
+         creators["brc beauty spread"] = &CataDungeonBrcTriggerContext::beauty_spread;
+         creators["brc obsidius shadow"] = &CataDungeonBrcTriggerContext::obsidius_shadow;
+         creators["brc chain ranged"] = &CataDungeonBrcTriggerContext::chain_ranged;
++        creators["brc chain burst"] = &CataDungeonBrcTriggerContext::chain_burst;
+     }
+ 
+ private:
+@@ -34,6 +35,7 @@ private:
+     static Trigger* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadTrigger(botAI); }
+     static Trigger* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowTrigger(botAI); }
+     static Trigger* chain_ranged(PlayerbotAI* botAI) { return new BrcChainRangedTrigger(botAI); }
++    static Trigger* chain_burst(PlayerbotAI* botAI) { return new BrcChainBurstTrigger(botAI); }
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index fdb52e5a..79afdce2 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -14,11 +14,13 @@
+ 
+ #include "BRCRules.h"
+ #include "Group.h"
++#include "LastSpellCastValue.h"
+ #include "Map.h"
+ #include "PathGenerator.h"
+ #include "Playerbots.h"
+ #include "Spell.h"
+ #include "SpellInfo.h"
++#include "SpellMgr.h"
+ 
+ namespace
+ {
+@@ -276,6 +278,35 @@ bool BrcHoldsBurst(Player* bot)
+                                 romogg && romogg->FindNearestCreature(NPC_CHAINS_OF_WOE, CHAIN_NEAR_ROMOGG) != nullptr);
+ }
+ 
++Unit* BrcChainToBurst(PlayerbotAI* botAI)
++{
++    Player* bot = botAI->GetBot();
++    AiObjectContext* context = botAI->GetAiObjectContext();
++    Unit* target = AI_VALUE(Unit*, "current target");
++    if (!target || target->GetEntry() != NPC_CHAINS_OF_WOE || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
++        return nullptr;
++    // After a boost that boost is the last cast, so the next one waits for another hit.
++    LastSpellCast const& last = AI_VALUE(LastSpellCast&, "last spell cast");
++    SpellInfo const* spell = last.target == target->GetGUID() ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
++    if (!spell || spell->IsPositive() || spell->DmgClass == SPELL_DAMAGE_CLASS_NONE)
++        return nullptr;
++    // Damage over time is a hit; an aura that does not tick (a curse, a slow) is none.
++    bool const hits = std::any_of(spell->Effects.begin(), spell->Effects.end(),
++                                  [](SpellEffectInfo const& effect)
++                                  {
++                                      return effect.IsEffect() &&
++                                             (!effect.IsEffect(SPELL_EFFECT_APPLY_AURA) || effect.Amplitude != 0);
++                                  });
++    bool const inReach = PlayerbotAI::IsRanged(bot) ? bot->IsWithinCombatRange(target, botAI->GetRange("spell"))
++                                                    : bot->IsWithinMeleeRange(target);
++    if (!hits || !inReach || BrcChainToKill(bot) != target)
++        return nullptr;
++    // Not for a bot whose boosts are switched off. Hunters, warriors and death knights have no such strategy.
++    if (context->GetStrategy("boost") && !botAI->HasStrategy("boost", BOT_STATE_COMBAT))
++        return nullptr;
++    return target;
++}
++
+ bool BrcStopsCastForChain(Player* bot)
+ {
+     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+@@ -436,6 +467,11 @@ bool BrcChainRangedTrigger::IsActive()
+     return chain && AI_VALUE(Unit*, "current target") == chain;
+ }
+ 
++bool BrcChainBurstTrigger::IsActive()
++{
++    return BrcChainToBurst(botAI) != nullptr;
++}
++
+ // Patch 0100: The Skullcracker's escape. A free bot in its reach gets a path-checked way out, searched once for the
+ // cast, as the cast starts or as its root drops, and kept for the cast: never per tick.
+ namespace
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 5ca27bb0..77ab35a2 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -55,6 +55,9 @@ Unit* BrcChainToKill(Player* bot);
+ Unit* BrcChainToShoot(Player* bot);
+ // Rom'ogg: the boosts and trinkets wait while he is engaged and no chain is up near him.
+ bool BrcHoldsBurst(Player* bot);
++// Patch 0104. Rom'ogg: the chain a damage dealer is on, in its own reach, when its last cast was a hit on that chain:
++// its held boosts fire now, whatever the fight's balance says. None for a bot whose "boost" strategy is switched off.
++Unit* BrcChainToBurst(PlayerbotAI* botAI);
+ // Rom'ogg: as a chain comes up, whether the bot stops its cast: a damage cast at him, being cast or channelled, by a bot
+ // that turns to the chain. The engine does not run while a cast is being cast, so the chain's spell listener asks.
+ bool BrcStopsCastForChain(Player* bot);
+@@ -146,4 +149,11 @@ public:
+     bool IsActive() override;
+ };
+ 
++class BrcChainBurstTrigger : public Trigger
++{
++public:
++    BrcChainBurstTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc chain burst") {}
++    bool IsActive() override;
++};
++
+ #endif
+-- 
+2.56.0.windows.2
+

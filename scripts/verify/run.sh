@@ -17,7 +17,8 @@
 #   patches      patches/mod-playerbots, mod-dungeon-clear or mod-individual-progression: the series entries the live module
 #                checkouts lack, `git am` in temporary --shared clones (scripts/ac-release-patches.py
 #                prepare, as the release does), then the pin guard on the result (CLAUDE.md's awk
-#                and the release helper's comment-aware check)
+#                and the release helper's comment-aware check); --ci applies each whole series to its
+#                upstream base instead, and wants every dungeon-clear test file in its test target
 #   contract     guild/bridge command code: the mind's bridge, protocol, wire and contract test files
 #   msvc         modules/mod-leeroy/src C++: `cl /Zs` of the changed translation units with the
 #                live build's include paths and defines (modules.vcxproj)
@@ -240,6 +241,29 @@ for m in json.load(open(sys.argv[1], encoding="utf-8"))["modules"]:
     fi
 }
 
+# test_files MODULE_DIR: the .cpp files in t/ that are called Test* or hold a TEST( line, one a line. The others there are
+# helpers and tools.
+test_files() {
+    local file
+    for file in "$1"/t/*.cpp; do
+        [[ -e $file ]] || continue
+        if [[ ${file##*/} == Test* ]] || grep -qE '^[[:space:]]*(TYPED_)?TEST(_F|_P)?[[:space:]]*\(' "$file"; then
+            printf '%s\n' "$file"
+        fi
+    done
+}
+
+# unlisted_tests MODULE_DIR: the test files that add_executable(dungeon_clear_tests ...) in mod-dungeon-clear.cmake does
+# not name, one a line. Such a file is never compiled, so its failure never shows. With no such list, all of them.
+unlisted_tests() {
+    local listed file
+    listed="$(tr -d '\r' <"$1/mod-dungeon-clear.cmake" | sed 's/#.*//' |
+        awk '/add_executable\(dungeon_clear_tests/{p=1} p{print} p && /\)/{exit}' | grep -oE '/t/[A-Za-z0-9_]+\.cpp')"
+    while IFS= read -r file; do
+        grep -Fxq "/t/${file##*/}" <<<"$listed" || printf 't/%s\n' "${file##*/}"
+    done < <(test_files "$1")
+}
+
 check_patches_upstream() {
     local module url ref branch series clone n failed=0
     for module in mod-playerbots mod-dungeon-clear mod-individual-progression; do
@@ -281,6 +305,21 @@ check_patches_upstream() {
             guard="$(pin_guard "$clone")"
             if [[ $guard != "pin guard OK" ]]; then report FAIL patches "$module: $guard"; failed=1; continue; fi
             report ok patches "$module: $n patch(es) apply to upstream $branch; $guard"
+        elif [[ $module == mod-dungeon-clear ]]; then
+            local tests unlisted
+            tests="$(test_files "$clone")"
+            if [[ -z $tests ]]; then
+                report FAIL patches "$module: no test file found in t/, so nothing shows that its tests are compiled"
+                failed=1
+                continue
+            fi
+            unlisted="$(unlisted_tests "$clone")"
+            if [[ -n $unlisted ]]; then
+                report FAIL patches "$module: $(wc -l <<<"$unlisted" | tr -d ' ') test file(s) not listed in dungeon_clear_tests (mod-dungeon-clear.cmake), so never compiled: $(paste -sd ' ' - <<<"$unlisted")"
+                failed=1
+                continue
+            fi
+            report ok patches "$module: $n patch(es) apply to upstream $branch; all $(wc -l <<<"$tests" | tr -d ' ') test files in t/ listed in dungeon_clear_tests"
         else
             report ok patches "$module: $n patch(es) apply to upstream $branch"
         fi

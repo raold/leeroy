@@ -21,6 +21,12 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
     dojo_tjs_fight boss=<boss> pull=<count1> result=kill|wipe ms=<count> tank_loss_pct_s=<rate> variant=<variant>
         one per boss pull, a kill line for each boss with a done line and none for any other; variant is suns or trial
         for Lorewalker (GetData(DATA_LOREWALKER_VARIANT)) and none for the others
+    dojo_tjs_end instance=<count> pull=<count1> boss=<boss> result=kill|wipe|reset|lost|unknown ms=<count>
+                 boss_pct=<rate|na> alive=<count|na> home_yd=<rate|na>
+                 evade=none|no_hostiles|boundary|sequence|no_path|other
+        one per boss pull, after its fight line (PM 2026-12-24): how it ended (the whole party dead, the boss gone with
+        members alive, the party gone, or nobody read who was alive), his health and distance from home as he last
+        fought, the living members, and the core's reason when he evaded. No gate reads it
     dojo_tjs_hit spell=<count> victim=<count1> role=tank|healer|dps src=<count> ms=<count>
                  floor_band=wading|lower|dry|unknown pct=<rate>
         a hit of HIT_SPELLS (spell 0 is the Sha's melee) as a share of the victim's maximum health, for C7's report;
@@ -61,6 +67,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
                                  longest from selectable to dead; Haunting Shas 58856 released, the longest from
                                  release to dead, and those a melee damage dealer hit
             door_mari_wrong      (run) samples where door 213545 disagreed with Mari's state
+            door_mari_samples, door_sha_samples   (run) samples with door 213545 loaded while Mari fought, and door
+                                 213548 while the Sha did: with none and no wrong one, C1 has no reading of that door
             twin_opened, twin_after_ms, exits_opened, exits_after_ms   (run) door 213544 and both exits (213549,
                                  213550) opened, and how long after the second of Mari's and Lorewalker's DONE
             doors_early          (run) flag: door 213544 or either exit, which share its trigger, opened before the
@@ -133,7 +141,7 @@ DONE_BUFFS = (122714, 121483, 118714)
 TJS_ENTRIES = frozenset((
     56439, 56448, 56511, 56542, 56586, 56658, 56732, 56762, 56789, 56792, 56843, 56861, 56871, 56872, 56873, 56874,
     56882, 56893, 56915, 57080, 57109, 58319, 58815, 58826, 58856, 58865, 59051, 59149, 59544, 59545, 59546, 59547,
-    59552, 59553, 59555, 59726, 62358, 65317, 65393))
+    59552, 59553, 59555, 59726, 62171, 62358, 65317, 65393))
 
 QUICK_KILL_MS = 5000  # G9: every kill within 5 s of the pull
 LIU_BACK_MS = 60000  # G8 S1
@@ -153,7 +161,9 @@ LOREWALKER = {"case": CASES, "variant": ("suns", "trial"), "scroll_back_ms": "co
               "scroll_path": ("object", "spawn_id", "none"), "scroll_backs": "count", "foes_left": "count",
               "foes_gone_ms": "count", "suns_next": "count", "done_at_death": "count", "next_done": "flag"}
 DECAY = {"scroll_dead_s": "count", "scroll_looted": "flag", "story_again": "flag"}
-S7_PARTS = {"a": {"stack10_ms": "count", "ultimate_ms": "count", "intensity_after": "count", "ultimate_casts": "count"},
+S7_PARTS = {"a": {"stack10_ms": "count", "ultimate_ms": "count", "intensity_after": "count", "ultimate_casts": "count",
+                  "ultimate_aura": "flag", "intensity_on": "flag|na", "blows_landed": "count",
+                  "since_blow_ms": "count|na"},
             "b": {"release_heals": "count", "figment_dead_ms": "count"}}
 STIM = {"wipe": {"phase3": "flag", "summons_left": "count", "liu_back_ms": "count", "phase2_again": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "ids", "casters": "ids"},
@@ -178,6 +188,15 @@ def stim_schema(name: str, fields: dict) -> dict:
     return schema
 
 
+ENDED = "ended"  # beside the lines in stimulus_gates: how each stimulus without a line ended, by its name (and part)
+
+
+def _ended(stimuli: dict, name: str) -> str:
+    """How the stimulus ended without a line, or each of its cases or parts, for a verdict with nothing to read."""
+    return "".join(f"; {key} ended {why}" for key, why in stimuli.get(ENDED, {}).items()
+                   if key == name or key.startswith(f"{name}-"))
+
+
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
     """Every line given for one stimulus, typed; a line of another stimulus, or a quick kill whose auras and casters do
     not pair up, is malformed."""
@@ -192,7 +211,7 @@ def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
             out.append(row)
     except Malformed as e:
         return None, str(e)
-    return (out, "") if out else (None, f"no {name} stimulus")
+    return (out, "") if out else (None, f"no {name} stimulus{_ended(stimuli, name)}")
 
 
 def _each(rows: list[dict] | None, why: str, ok, label: str):
@@ -202,18 +221,29 @@ def _each(rows: list[dict] | None, why: str, ok, label: str):
     return good == len(rows), f"{label} in {good}/{len(rows)}"
 
 
+INTENSITY_ON = {1: "on", 0: "off", None: "not read"}
+
+
 def _s7(stimuli: dict) -> Gate:
     """(a) Ultimate Power within 3 s of the 10th Intensity stack, the stacks gone at the cast, one cast while its aura
-    holds. (b) Release Doubt heals the Sha exactly once, its figment dead within 2 s of the heal."""
+    holds, and that aura seen on him (A23); whether Intensity itself was on him a second after the first blow, and the
+    blows that landed, are only printed. A foe hit in his fight without Intensity ever on him has a line too, with no
+    cast (PM 2026-12-24). (b) Release Doubt heals the Sha exactly once, its figment dead within 2 s of the heal."""
     rows, why = _stim(stimuli, "s7")
     checks = {"a": (lambda r: r["ultimate_ms"] <= ULTIMATE_MS and r["intensity_after"] == 0
-                    and r["ultimate_casts"] == 1, "S7 (a): one Ultimate Power within 3 s, Intensity gone"),
+                    and r["ultimate_casts"] == 1 and r["ultimate_aura"] == 1,
+                    "S7 (a): one Ultimate Power within 3 s, its aura on him, Intensity gone"),
               "b": (lambda r: r["release_heals"] == 1 and r["figment_dead_ms"] <= FIGMENT_DEAD_MS,
                     "S7 (b): one Release Doubt heal, its figment dead within 2 s")}
     parts = []
     for part, (ok, label) in checks.items():
         mine = None if rows is None else [r for r in rows if r["s7_part"] == part] or None
-        parts.append(_each(mine, why if rows is None else f"no S7 ({part})", ok, label))
+        verdict, detail = _each(mine, why if rows is None else f"no S7 ({part}){_ended(stimuli, f's7-{part}')}", ok,
+                                label)
+        if mine and part == "a":
+            detail += "".join(f"; Intensity {INTENSITY_ON[r['intensity_on']]} 1 s after the first blow, "
+                              f"{r['blows_landed']} blows landed in {r['since_blow_ms'] or 0} ms" for r in mine)
+        parts.append((verdict, detail))
     return g.gate("G7-S7", parts, fail_first=True)
 
 
@@ -261,7 +291,8 @@ def _g9(stimuli: dict) -> Gate:
                    and (aura in PLAYER_AURAS[r["boss"]] or caster in TJS_ENTRIES))
     most = {b: max((left(r) for r in quick if r["boss"] == b), default=0) for b in BOSSES}
     detail = (f"{len(quick)} of {len(rows)} kills within {QUICK_KILL_MS // 1000} s, most auras left: "
-              + " ".join(f"{b}={n}" for b, n in most.items()))
+              + " ".join(f"{b}={n}" for b, n in most.items())
+              + "".join(f"; {b}: no aura of his own to check" for b in BOSSES if not PLAYER_AURAS[b]))
     if any(most.values()):
         return Gate("G9", "fail", detail)
     if sorted(r["boss"] for r in quick) != sorted(BOSSES) or len(rows) != len(BOSSES):
@@ -311,8 +342,10 @@ def _figments(stimuli: dict, name: str, ok, label: str, needs=None) -> Gate:
     return g.gate(name, [_each(rows, why, ok, label)])
 
 
-def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
-    """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone."""
+def stimulus_gates(stimuli: dict[str, list[str]], ended: dict[str, str] | None = None) -> list[Gate]:
+    """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone; `ended` only names, in a
+    verdict without a line, how that stimulus ended."""
+    stimuli = {**stimuli, ENDED: ended or {}}
     return [
         _s7(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),
         _restart(stimuli, "C1-S2", lambda r: r["twin_open"] == 1 and r["exits_open"] == 1,
@@ -336,6 +369,7 @@ WINDOWS_MS = {"mari": (100000, 240000), "lorewalker suns": (60000, 180000), "lor
               "liu": (70000, 180000), "sha": (90000, 220000)}
 MIN_KILL_MS = 30000
 MARI_FLOOR_MS = 60000  # four waters, each called 12-16 s after the last died
+LOREWALKER_TALK_MS = {"suns": 30641, "trial": 29860}  # Lorewalker.cpp: the Scroll's death to the suns, or the foes
 TOUGH_NEED = 2
 TOUGH_PCT_S = 2.0
 WIPES_MAX = 2  # G5: a boss wiped in at most 2 of 10 runs
@@ -381,6 +415,10 @@ FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "co
          "variant": VARIANTS}
 OPEN_TAG = "dojo_tjs_open"
 OPEN = {"instance": "count", "forced": VARIANTS}
+END_TAG = "dojo_tjs_end"
+END = {"instance": "count", "pull": "count1", "boss": "boss", "result": ("kill", "wipe", "reset", "lost", "unknown"),
+       "ms": "count", "boss_pct": "rate|na", "alive": "count|na", "home_yd": "rate|na",
+       "evade": ("none", "no_hostiles", "boundary", "sequence", "no_path", "other")}
 HIT = {"spell": "count", "victim": "count1", "role": ("tank", "healer", "dps"), "src": "count", "ms": "count",
        "floor_band": ("wading", "lower", "dry", "unknown"), "pct": "rate"}
 XP = {"member": "count1", "level": "count", "gained": "count", "needed": "count1", "lib_elites_killed": "count",
@@ -398,8 +436,9 @@ MECH_FIELDS = (
     ("gathering_doubt_seen", "count"), ("release_heals", "count"), ("touch_dispels", "count"),
     ("suns_selectable", "count"), ("sun_ms_max", "count"), ("shas_released", "count"), ("sha_ms_max", "count"),
     ("shas_melee_hit", "count"),
-    ("door_mari_wrong", "count"), ("twin_opened", "flag"), ("twin_after_ms", "count"), ("exits_opened", "flag"),
-    ("exits_after_ms", "count"), ("doors_early", "flag"), ("door_sha_wrong", "count"),
+    ("door_mari_wrong", "count"), ("door_mari_samples", "count"), ("twin_opened", "flag"), ("twin_after_ms", "count"),
+    ("exits_opened", "flag"), ("exits_after_ms", "count"), ("doors_early", "flag"), ("door_sha_wrong", "count"),
+    ("door_sha_samples", "count"),
     ("kill17_ms", "count"), ("liu_summoned", "flag"), ("liu_after_ms", "count"),
     ("mari_loot", "flag"), ("mari_credit", "flag"), ("liu_loot", "flag"), ("liu_credit", "flag"),
     ("lore_credit", "flag"), ("lore_holder", "count"), ("lore_loot", "flag"), ("first_loot_empty", "flag"),
@@ -804,7 +843,8 @@ def _fight_length(runs: list[_Parsed], unread: list[_Parsed]):
     kills = sum(len(p.done) for p in runs)
     floors = (False if slow else None if unread else True,
               f"no kill under {MIN_KILL_MS // 1000} s and no Mari under {MARI_FLOOR_MS // 1000} s: {len(slow)} of "
-              f"{kills} under" + "".join(f"; {s}" for s in slow))
+              f"{kills} under" + "".join(f"; {s}" for s in slow) + "; lorewalker's talk alone takes "
+              + " or ".join(f"{ms / 1000:.1f} s ({v})" for v, ms in LOREWALKER_TALK_MS.items()))
     if unread:
         return [floors, (None, "medians need every run")]
     told, apart = _told_apart(runs)
@@ -1018,17 +1058,24 @@ def _doors(stim: dict[str, Gate]):
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
         u = len(unread)
 
+        def no_mari_sample(p):
+            return _m(p, "door_mari_samples") == 0 and _m(p, "door_mari_wrong") == 0
+
         def twin(p):
             return (_m(p, "twin_opened") == 1 and _m(p, "twin_after_ms") <= DOOR_MS and _m(p, "exits_opened") == 1
                     and _m(p, "exits_after_ms") <= DOOR_MS and _m(p, "doors_early") == 0)
         return [
-            _every_read(runs, u, (), lambda p: _m(p, "door_mari_wrong") == 0,
-                        "door 213545 shut exactly while Mari fights"),
+            _every_read(runs, u, ((lambda p: "mari" not in p.engaged and no_mari_sample(p), "no Mari pull"),
+                                  (lambda p: "mari" in p.engaged and no_mari_sample(p),
+                                   "door 213545 never loaded in Mari's fight")),
+                        lambda p: _m(p, "door_mari_wrong") == 0, "door 213545 shut exactly while Mari fights"),
             # An early opening is a known fail even without both DONEs (A19 M10, A20).
             _every_read(runs, u, ((lambda p: _m(p, "done_mask") & MARI_AND_LOREWALKER != MARI_AND_LOREWALKER
                                    and _m(p, "doors_early") == 0, "Mari and Lorewalker not both done"),), twin,
                         "door 213544 and both exits open within 2 s of the second DONE, none before it"),
-            _every_read(runs, u, ((lambda p: "sha" not in p.engaged, "no Sha pull"),),
+            _every_read(runs, u, ((lambda p: "sha" not in p.engaged, "no Sha pull"),
+                                  (lambda p: "sha" in p.engaged and _m(p, "door_sha_samples") == 0
+                                   and _m(p, "door_sha_wrong") == 0, "door 213548 never loaded in the Sha's fight")),
                         lambda p: _m(p, "door_sha_wrong") == 0, "door 213548 shut while the Sha fights"),
             _part(stim["C1-S2"]), _part(stim["C1-S4"])]
     return parts
@@ -1066,10 +1113,12 @@ def _credit(runs: list[_Parsed], unread: list[_Parsed]):
 
 def _figment_count(stim: dict[str, Gate]):
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
-        return [_floored_every(_killed(runs, "sha"), len(unread), lambda p: _m(p, "bounds_casts") >= 1,
-                               lambda p: _m(p, "figments_wrong") == 0
-                               and _m(p, "figments_made") == _m(p, "figments_expected"),
-                               "one figment per living member at each Bounds, in every Sha kill"),
+        # No line tells a stunned member's figment apart: only mod-leeroy's TjsScripts_FigmentSummonIsTriggered does.
+        return [_with(_floored_every(_killed(runs, "sha"), len(unread), lambda p: _m(p, "bounds_casts") >= 1,
+                                     lambda p: _m(p, "figments_wrong") == 0
+                                     and _m(p, "figments_made") == _m(p, "figments_expected"),
+                                     "one figment per living member at each Bounds, in every Sha kill"),
+                      "; a stunned member's figment: nothing to check in a run"),
                 _part(stim["C4-S5"])]
     return parts
 

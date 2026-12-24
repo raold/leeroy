@@ -50,7 +50,7 @@ DUNGEON = Dungeon(key="tjs", label="TJS", sessions=(FIRST_BOOT, SECOND_BOOT), se
                   scope="S1-S7: G7's S7 clause, G8, G9, G11, C1's restart and Scroll clauses, C2's restart clause, "
                         "C4 and C8 at S5",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP, NEAR_TELEPORT),
-                  deadlines=DEADLINES, slugs=SLUGS, spell_slugs=SPELL_SLUGS, counts=(TRIGGERS,))
+                  deadlines=DEADLINES, slugs=SLUGS, spell_slugs=SPELL_SLUGS, counts=(TRIGGERS,), names_ends=True)
 
 
 def run(layout, log=print):
