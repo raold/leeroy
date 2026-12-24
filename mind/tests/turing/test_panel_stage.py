@@ -73,7 +73,8 @@ def test_every_unit_takes_the_documented_keywords(h):
     evening(h.store)
     for unit, compute in panel.UNITS.items():
         got = compute(h.store.conn, human=1, start=T0 - 3600, end=T0 + 80000, names=("Testmage",))
-        assert got and all(isinstance(m, panel.Metric) for m in got.values()), unit
+        assert got or unit == "picker", unit  # no picker is installed here
+        assert all(isinstance(m, panel.Metric) for m in got.values()), unit
 
 
 def test_the_speech_unit_reads_his_circle_at_the_windows_end(h, monkeypatch):

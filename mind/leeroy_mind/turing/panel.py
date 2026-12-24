@@ -1,9 +1,10 @@
 """The nightly Turing panel: stage `turing_panel` (no model, after `threads`), attached with the
 `turing` stage while `[turing] enabled`. One unit per source, each computed on a read-only
 connection in a worker thread over the night's window and written in its own transaction to
-`turing_panel` (store.put_panel): `perception` (perception/report.py) and `speech`
-(speech_panel.py) and `play` (play.py) here. A unit that fails writes nothing, counts one failure
-and runs again on a resumed night. Logs carry the night, the unit and a count, never text.
+`turing_panel` (store.put_panel): `perception` (perception/report.py), `speech`
+(speech_panel.py), `play` (play.py) and `picker` (pickerpanel.py) here. A unit that fails writes
+nothing, counts one failure and runs again on a resumed night. Logs carry the night, the unit and a
+count, never text.
 
 Every entry of UNITS is called the same way, by the night (stage_panel) and by `turing panel`
 (cli.py): `compute(conn, *, human: int, start: float, end: float, names: tuple[str, ...])
@@ -61,7 +62,18 @@ def play(conn, *, human: int, start: float, end: float,
     return play_panel(conn, human=human, start=start, end=end, seed=str(int(end)))
 
 
-UNITS = {"perception": perception, "speech": speech, "play": play}
+def picker(conn, *, human: int, start: float, end: float,
+           names: tuple[str, ...] = ()) -> dict[str, Metric]:
+    """The installed reply picker as a judge (pickerpanel.py); nothing while none is installed. It is
+    installed beside the data dir, which is where the database is."""
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    if not path:
+        return {}
+    from .pickerpanel import picker_panel
+    return picker_panel(conn, human=human, start=start, end=end, data_dir=Path(path).parent)
+
+
+UNITS = {"perception": perception, "speech": speech, "play": play, "picker": picker}
 
 
 @dataclass(frozen=True)

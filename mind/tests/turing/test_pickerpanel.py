@@ -1,0 +1,266 @@
+"""The picker as a nightly judge, on the nightly harness with an invented picker that likes "lol" and
+not "honestly". The data dir is a folder of its own, so picker-data/ beside it is the test's."""
+import asyncio
+import json
+import logging
+import statistics
+
+import pytest
+
+from dbtemplate import open_migrated
+from leeroy_mind.config import load_config
+from leeroy_mind.nightly.pipeline import STAGES
+from leeroy_mind.nightly.runner import NightRunner
+from leeroy_mind.nightly.settings import load_settings
+from leeroy_mind.protocol import Member
+from leeroy_mind.storage.store import Store
+from leeroy_mind.turing import blind, night, pairs, panel, pickerbase, pickergate, pickerpanel, store as tstore
+from nightly.conftest import START, NightHarness, StepClock
+from conftest import seed_test_cast
+from turing.pickerkit import BETTER, GOOD, Files, planted_pairs
+from turing.test_night_pairs import draft
+
+T0 = START.timestamp()
+DAY = 86400.0
+WINDOW = (T0 - DAY, T0)
+CUT = T0 - 10 * DAY
+JUDGED = T0 - 1000.0     # when last night's judge read its pairs: inside tonight's window
+
+
+class Rig:
+    def __init__(self, root):
+        self.root, self.data = root, root / "mind-data"
+        self.data.mkdir()
+        self.store = Store(open_migrated(self.data / "mind.db"), clock=StepClock(START))
+        seed_test_cast(self.store)
+        self.store.upsert_cast([Member(guid=1, name="Testmage", race=10, class_=8, gender=0, level=83, rank=0,
+                                       online=False, map=0, zone=0, spec_tab=-1)], T0)
+        self.store.set_meta("human_guid", "1")
+        (self.data / "mind.toml").write_bytes(b"[turing]\nenabled = true\n")
+        (self.data / "turing").mkdir()
+        (self.data / "turing" / "blind.toml").write_text('guild_names = ["Nightfall"]\n', encoding="utf-8")
+        self.h = NightHarness(self.store, load_settings(load_config(self.data / "mind.toml"), self.data),
+                              self.store.clock)
+        self.units, self.ctx = 0, None
+
+    def install(self, *, decision="baseline", cut=CUT):
+        files = Files(self.root, onnx=dict(BETTER) if decision == "onnx" else None, base=dict(GOOD), cut=cut)
+        files.run()
+        pickergate.install(self.root, files.gate)
+        return files
+
+    def say(self, ts, guid, text, *, member=102, channel="whisper") -> str:
+        to = 0 if channel != "whisper" else member if guid == 1 else 1
+        return f"c:{self.h.say(ts, guid, text, channel=channel, to=to)}"
+
+    def pair(self, kind, his, other, *, ts=JUDGED):
+        self.units += 1
+        pair = pairs.Pair(f"p{self.units}", kind, "w:102", pairs.Excerpt((his,), his),
+                          pairs.Excerpt((other,), other), None)
+        with self.store.transaction():
+            tstore.put_pair(self.store.conn, "2026-10-28", pair, "his", "his", 0.0, now=ts)
+
+    def talk(self, ts):
+        """(his line, her answer, her raw draft of it, his other line)."""
+        his = self.say(ts, 1, "lol ok Belra")
+        hers = self.say(ts + 20, 102, "honestly, that is fine")
+        raw = f"b:{draft(self.h, hers, 102, ts + 20, 'whisper', reply='honestly I adore that')}"
+        return his, hers, raw, self.say(ts + 40, 1, "sure")
+
+    def judged(self, ts=T0 - 3 * DAY):
+        his, hers, raw, other = self.talk(ts)
+        self.pair("test", his, hers)
+        self.pair("negative", his, raw)
+        self.pair("positive", his, other)
+        self.pair("positive", other, his)
+        self.pair("positive", his, other)
+
+    async def night(self):
+        self.h.clock.set(T0)
+        self.ctx = self.h.ctx(window=WINDOW)
+        await panel.stage_panel(self.ctx)
+
+    def rows(self):
+        return {r["metric"]: (r["value"], r["n"]) for r in self.store.conn.execute(
+            "SELECT metric, value, n FROM turing_panel WHERE metric LIKE 'picker.%'")}
+
+    def panel_metrics(self):
+        return set(self.rows())
+
+    def stage_model(self, name):
+        runner = NightRunner(STAGES, lambda n, w: None)
+        assert night.attach(runner, self.data)
+        return next(s for s in runner.stages if s.name == name).model
+
+
+@pytest.fixture
+def rig(tmp_path):
+    got = Rig(tmp_path)
+    yield got
+    got.store.close()
+
+
+def run_night(rig):
+    asyncio.run(rig.night())
+    return rig.rows()
+
+
+# -- the unit ------------------------------------------------------------------------------------
+
+def test_panel_unit_writes_picker_metrics_with_no_model(rig):
+    rig.install()
+    rig.judged()
+    asyncio.run(rig.night())
+    assert {"picker.pair_auc", "picker.neg_caught", "picker.pos_rate"} <= rig.panel_metrics()
+    assert rig.stage_model("turing_panel") is None
+
+
+def test_the_metrics_are_the_pickers_choices_in_the_judged_pairs(rig):
+    rig.install()
+    rig.judged()
+    rows = run_night(rig)
+    assert rows.pop("picker.sent_score_median") == (None, 0)  # her line is older than the window
+    assert rows == {"picker.pair_auc": (1.0, 1), "picker.neg_caught": (1.0, 1),
+                    "picker.pos_rate": (pytest.approx(1 / 3), 3)}
+
+
+def test_the_unit_is_on_by_default_and_writes_nothing_with_no_picker(rig):
+    assert "picker" in panel.UNITS
+    rig.judged()
+    assert run_night(rig) == {}
+    assert not rig.ctx.failures.get(panel.STAGE_PANEL)
+    assert rig.store.conn.execute("SELECT count(*) FROM turing_panel").fetchone()[0] > 0  # the other units ran
+    rig.install()
+    rig.store.conn.execute("DELETE FROM night_step WHERE unit='picker'")
+    assert run_night(rig)  # the same night with one installed
+
+
+def test_only_the_windows_judged_pairs_count_and_never_the_baselines(rig):
+    rig.install()
+    his, hers, *_ = rig.talk(T0 - 3 * DAY)
+    for kind, ts in (("test", WINDOW[0] - 1), ("test", WINDOW[1]), ("baseline", JUDGED)):
+        rig.pair(kind, hers, his, ts=ts)     # each of them would be a miss
+    rig.pair("test", his, hers, ts=WINDOW[0])
+    assert run_night(rig)["picker.pair_auc"] == (1.0, 1)
+
+
+def test_lines_from_before_the_cut_are_no_test(rig):
+    """The picker may have trained on them: a pair with one such side is left out."""
+    rig.install(cut=T0 - 5 * DAY)
+    old_his, old_hers, old_raw, _ = rig.talk(T0 - 6 * DAY)
+    his, hers, raw, _ = rig.talk(T0 - 3 * DAY)
+    for a, b in ((old_his, hers), (his, old_hers), (old_his, old_hers), (his, hers)):
+        rig.pair("test", a, b)
+    for a, b in ((his, old_raw), (his, raw)):
+        rig.pair("negative", a, b)
+    rows = run_night(rig)
+    assert rows["picker.pair_auc"][1] == 1 and rows["picker.neg_caught"][1] == 1
+
+
+def test_a_pair_whose_line_is_gone_or_empty_is_left_out(rig):
+    rig.install()
+    his, hers, *_ = rig.talk(T0 - 3 * DAY)
+    rig.pair("test", his, "c:99999")
+    rig.pair("test", his, rig.say(T0 - 3 * DAY + 60, 102, "?!"))
+    rig.pair("negative", his, "b:99999")
+    rig.pair("test", his, hers)
+    rows = run_night(rig)
+    assert rows["picker.pair_auc"] == (1.0, 1) and rows["picker.neg_caught"] == (None, 0)
+
+
+def test_the_picker_reads_masked_text_with_its_context_and_channel(rig, monkeypatch):
+    rig.install()
+    rig.judged()
+    rig.say(T0 - 500, 102, "I'm in Nightfall, Testmage!", channel="guild")
+    seen = []
+    monkeypatch.setattr(pickerbase, "score", lambda model, context, channel, reply: seen.append(
+        (tuple(context), channel, reply)) or 1.0)
+    run_night(rig)
+    assert set(seen) == {
+        ((), "whisper", "lol ok [NAME]"), (("lol ok [NAME]",), "whisper", "honestly, that is fine"),
+        (("lol ok [NAME]",), "whisper", "honestly i adore that"),
+        (("lol ok [NAME]", "honestly, that is fine"), "whisper", "sure"),
+        ((), "guild", "im in [GUILD], [NAME]")}
+
+
+def test_the_sent_score_is_the_median_of_the_members_lines_in_the_window(rig):
+    files = rig.install()
+    said = ["honestly yes", "lol", "ok then", "honestly honestly", "mage food"]
+    for i, text in enumerate(said):
+        rig.say(T0 - 5000 + 10 * i, 101 + i, text, channel="guild")
+    rig.say(T0 - 4000, 1, "lol lol lol", channel="guild")
+    rig.say(WINDOW[0] - 50, 102, "honestly not in it", channel="guild")
+    rig.say(WINDOW[1] + 50, 102, "honestly not in it", channel="guild")
+    model = pickerbase.load(files.models / "baseline.bin")
+    want = statistics.median(pickerbase.score(model, (), "guild", t) for t in said)
+    assert run_night(rig)["picker.sent_score_median"] == (pytest.approx(want), 5)
+
+
+# -- the blind set -------------------------------------------------------------------------------
+
+def blind_set(rig, name, until, items):
+    """A set as `turing blind build` writes it, of (side, ref, text)."""
+    blind.write(rig.data / blind.BLIND_DIR / name, blind.BlindSet(
+        [blind.Item(ref, who, "whisper", text) for who, ref, text in items], [], "s", 0.0, until, {}))
+
+
+def test_the_latest_blind_set_is_scored_when_one_exists(rig):
+    rig.install()
+    his, hers, _, other = rig.talk(T0 - 3 * DAY)
+    assert "picker.blind_auc" not in run_night(rig)
+    blind_set(rig, "z-old", 1.0, [("him", his, "honestly"), ("bot", hers, "lol")])
+    blind_set(rig, "a-new", 2.0, [("him", his, "Lol, [NAME]."), ("him", other, "honestly"), ("bot", hers, "Sure")])
+    (rig.data / blind.BLIND_DIR / "unfinished").mkdir()
+    rig.store.conn.execute("DELETE FROM night_step WHERE unit='picker'")
+    assert run_night(rig)["picker.blind_auc"] == (0.5, 3)
+
+
+def test_a_blind_line_from_before_the_cut_is_left_out(rig):
+    rig.install(cut=T0 - 5 * DAY)
+    old_his, old_hers, *_ = rig.talk(T0 - 6 * DAY)
+    his, hers, *_ = rig.talk(T0 - 3 * DAY)
+    blind_set(rig, "s", 1.0, [("him", his, "lol"), ("bot", hers, "honestly"), ("him", old_his, "honestly"),
+                              ("bot", old_hers, "lol"), ("bot", "c:99999", "lol")])
+    assert run_night(rig)["picker.blind_auc"] == (1.0, 2)
+
+
+# -- what is installed ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("spoil", [
+    lambda f: f.current.write_text("{"),
+    lambda f: pickerbase.save(pickerbase.train(planted_pairs(n=9), seed="other"), f.models / "baseline.bin"),
+    lambda f: (f.models / "baseline.bin").unlink()], ids=["current.json", "another model", "no model"])
+def test_a_broken_install_is_a_failed_unit_and_writes_nothing(rig, spoil):
+    files = rig.install()
+    rig.judged()
+    spoil(files)
+    assert run_night(rig) == {} and rig.ctx.failures[panel.STAGE_PANEL] == 1
+
+
+def test_an_onnx_picker_writes_nothing_and_says_so(rig, caplog):
+    """No client for it in the mind yet."""
+    rig.install(decision="onnx")
+    rig.judged()
+    with caplog.at_level(logging.INFO):
+        assert run_night(rig) == {}
+    assert [r.getMessage() for r in caplog.records if "picker" in r.getMessage()][0] == (
+        "turing_picker_no_client: kind=onnx")
+
+
+def test_the_log_holds_no_text(rig, caplog, capsys):
+    rig.install()
+    rig.judged()
+    with caplog.at_level(logging.DEBUG):
+        assert run_night(rig)
+    said = caplog.text + "".join(capsys.readouterr())
+    assert "unit=picker" in said and not [w for w in ("honestly", "lol", "Belra", "adore") if w in said]
+
+
+def test_the_panel_command_prints_the_picker_unit(rig, capsys):
+    from leeroy_mind.__main__ import main
+    rig.install()
+    assert main(["turing", "panel", "--data-dir", str(rig.data)]) == 0
+    out = capsys.readouterr().out
+    assert "picker:" in out.splitlines() and "  picker.pair_auc: - (n 0)" in out.splitlines()
+    assert main(["turing", "panel", "--json", "--data-dir", str(rig.data)]) == 0
+    assert json.loads(capsys.readouterr().out)["picker.neg_caught"] == {"value": None, "n": 0}

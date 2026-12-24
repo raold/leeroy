@@ -106,9 +106,10 @@ def turing_main(argv=None) -> int:
             bp.add_argument("--allow-empty-lists", action="store_true",
                             help="build without turing/blind.toml (its word lists empty)")
             bp.add_argument("--skip", help="an earlier set's name: its lines are left out")
-    p = sub.add_parser("picker", help="the reply picker's data (`turing picker <action> -h`)")
+    p = sub.add_parser("picker", help="the reply picker (`turing picker <action> -h`)")
     p.add_argument("rest", nargs=argparse.REMAINDER, metavar="action ...", help="export: his lines "
-                   "against the members', masked, as training pairs and holdouts")
+                   "against the members', masked, as training pairs and holdouts; baseline, gate, "
+                   "install, status")
     args = parser.parse_args(argv)
     if args.action == "picker":
         from . import picker_cli  # here only: its modules import this one
