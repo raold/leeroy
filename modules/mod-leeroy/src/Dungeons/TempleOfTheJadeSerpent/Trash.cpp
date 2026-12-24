@@ -234,7 +234,7 @@ struct npc_lie_flameheart_trash_base_ai : public ScriptedAI
         init.MovebyPath(path);
         init.SetSmooth();
         init.SetVelocity(WarriorLeaveSpeed);
-        me->DespawnOrUnsummon(Milliseconds(init.Launch()));
+        me->DespawnOrUnsummon(Milliseconds(init.Launch()), Seconds(YEAR));
     }
 
     bool leaving = false;

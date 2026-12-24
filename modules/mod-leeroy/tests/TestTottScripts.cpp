@@ -9,6 +9,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -322,6 +323,36 @@ LEEROY_TEST(TottScripts_InstanceSavesThroughThePolicy)
         CHECK(instance.find(part) != std::string::npos);
     std::string const load = Block(instance, "void Load(char const* data) override");
     CHECK(Before(load, "wingSpawned", "SpawnGroupDespawn(SpawnGroupOzumatWing)"));
+}
+
+// An object's despawn lasts as long as its spawn row says, 2 h in our rows; then the core shows it again where it was,
+// and OnGameObjectCreate never hears of it. So the tentacles the defense system removes and the coral Ulthok breaks
+// go for good, at the moment itself and after a restart.
+LEEROY_TEST(TottScripts_WhatIsClearedStaysAway)
+{
+    std::string const instance = ReadTott("Instance.cpp");
+    std::string const create = Block(instance, "void OnGameObjectCreate(GameObject* go) override");
+    for (char const* gone : { "GO_DOODAD_ABYSSAL_LEVIATHAN_TENTACLE_1", "GO_DOODAD_ABYSSAL_LEVIATHAN_TENTACLE_2",
+        "GO_DOODAD_ABYSSAL_CORAL_CHUNK_CEILING" })
+        CHECK(Case(create, gone).find("go->DespawnOrUnsummon(0ms, Seconds(YEAR));") != std::string::npos);
+    CHECK_EQ(Count(create, "DespawnOrUnsummon("), std::size_t(2));
+
+    std::string const defense = Block(instance, "void ActivateDefenseSystem()");
+    std::vector<std::string> const leave = {
+        "GetGameObject(DATA_LEVIATHAN_TENTACLE_1))\n            tentacle->DespawnOrUnsummon(20s, Seconds(YEAR));",
+        "GetGameObject(DATA_LEVIATHAN_TENTACLE_2))\n            tentacle->DespawnOrUnsummon(15s, Seconds(YEAR));" };
+    for (std::string const& part : leave)
+        CHECK(defense.find(part) != std::string::npos);
+    CHECK_EQ(Count(defense, "DespawnOrUnsummon("), std::size_t(2));
+
+    CHECK(instance.find("coral->DespawnOrUnsummon(800ms, Seconds(YEAR));") != std::string::npos);
+    CHECK_EQ(Count(instance, "coral->DespawnOrUnsummon("), std::size_t(1));
+
+    // Nothing brings one back: no respawn at all, and the only times set are those of the sentries' wing.
+    CHECK_EQ(Count(instance, "Respawn("), std::size_t(0));
+    std::string const wing = Block(instance, "void SentryKilled()");
+    for (char const* time : { "RespawnTime(", "RespawnDelay(" })
+        CHECK_EQ(Count(instance, time), Count(wing, time));
 }
 
 // The login hook takes Enslave's auras off a player who logs in outside the dungeon, and Ghur'sha's file registers it.
