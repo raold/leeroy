@@ -12,6 +12,9 @@ from . import pickerdata
 from .cli import _date, _human
 from .pickertext import Masker
 
+SHARE_WARN = 0.10    # one member's share of `train`, after the cap
+REMOVED_WARN = 0.25  # the part of `train` the cap removed
+
 
 def main(argv, data_dir: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog="leeroy_mind turing picker", description="The reply picker's data.")
@@ -60,7 +63,9 @@ def _report(data: dict) -> None:
           f"{held['conversations']} conversations")
     print("  excluded: " + ", ".join(f"{k} {n}" for k, n in data["excluded"].items()))
     cap = data["member_cap"]
-    if not cap["applied"]:
-        print(f"warning: {data['members']} members on the bot side, under {pickerdata.CAP_MEMBERS}: the "
-              f"{pickerdata.MEMBER_SHARE_MAX:.0%} member cap was not applied (largest share "
-              f"{cap['largest_share']:.1%})", file=sys.stderr)
+    share = cap["largest_share"]["train"]
+    if share > SHARE_WARN:
+        print(f"warning: one of {cap['members']} members holds {share:.1%} of train", file=sys.stderr)
+    if cap["removed"] > REMOVED_WARN * cap["pairs"]:
+        print(f"warning: the member cap (at most {cap['limit']} pairs each) removed {cap['removed']} of "
+              f"{cap['pairs']} train pairs ({cap['removed'] / cap['pairs']:.1%})", file=sys.stderr)

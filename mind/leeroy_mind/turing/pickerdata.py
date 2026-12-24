@@ -19,12 +19,13 @@ After it, slot pairs are `after_cut` and flags `holdout_flags`, whose lines no s
 drafts are left out. So no conversation is in both `train` and `holdout_time`, and no line is a side
 in two splits.
 
-Left out: every conversation and turn of the talk bank's test split, machine text, and, from
-CAP_MEMBERS members on, each member's oldest pairs over MEMBER_SHARE_MAX of the bot side. The
-manifest counts it all. Read only on mind.db; the files hold private text, so `check_out` keeps them out
-of the data dir and of any git checkout but its ignored picker-data/."""
+Left out: every conversation and turn of the talk bank's test split, machine text, and a member's
+oldest `train` pairs over the cap (`capped`); the other splits measure and are never trimmed. The
+manifest counts it all. Read only on mind.db; the files hold private text, so `check_out` keeps
+them out of the data dir and of any git checkout but its ignored picker-data/."""
 import hashlib
 import json
+import math
 import random
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
@@ -43,7 +44,7 @@ from .corpus import Line
 from .pickertext import CONTEXT_LINES, channel_tag, context_for, prepared
 
 MEMBER_SHARE_MAX = 0.03
-CAP_MEMBERS = 34        # with fewer members on the bot side, no trimming can reach the share
+EVEN_SHARES = 3         # or this many even shares, where that is more: 3 * pairs / members
 FLAG_WEIGHT = 3.0
 HOLDOUT_TIME = 0.20
 GAP_S = pairs.SEGMENT_GAP_S     # 1800 s: a longer silence starts another stretch
@@ -51,6 +52,7 @@ ANSWER_S = 180.0
 BENCH_PROMPTS = 200
 EXCLUDED = ("test_lock", "machine", "member_cap", "draft_after_cut", "draft_line", "flag_line",
             "no_partner", "empty")
+SPLITS = ("train", "holdout_time", "after_cut", "holdout_flags")
 EVER = float("inf")
 
 
@@ -299,6 +301,8 @@ class _Talk:
         if not pool:
             self.excluded["no_partner"] += 1
             return None
+        # her unflagged line is the `human` side here and may be the `bot` side of a slot pair: a pair
+        # says only which of its two lines is the better one, so a ranker learns from both
         return _Pick("flag", random.Random(f"{self.seed}|{line.ref}").choice(pool), line, split)
 
     # -- what is written -------------------------------------------------------------------------
@@ -335,18 +339,27 @@ class _Talk:
                 for t in turns[:BENCH_PROMPTS]]
 
 
-def capped(picks: list[_Pick]) -> tuple[list[_Pick], bool]:
-    """`picks` with each member's newest pairs only, as many as keep her within MEMBER_SHARE_MAX of
-    those left, and whether the cap was applied: under CAP_MEMBERS members it is not."""
-    hers: dict[int, list[_Pick]] = defaultdict(list)
-    for p in sorted(picks, key=lambda p: (p.bot.ts, p.source, p.bot_ref), reverse=True):
-        hers[p.bot.speaker].append(p)
-    if len(hers) < CAP_MEMBERS:
-        return picks, False
-    sizes = [len(x) for x in hers.values()]
-    most = max(n for n in range(1, max(sizes) + 1)
-               if n / sum(min(k, n) for k in sizes) <= MEMBER_SHARE_MAX)
-    return [p for x in hers.values() for p in x[:most]], True
+def capped(picks: list[_Pick]) -> tuple[list[_Pick], dict]:
+    """`picks` with each member's newest `train` pairs only, and the cap's counts. The limit is
+    MEMBER_SHARE_MAX of the train pairs, or EVEN_SHARES even shares of them where that is more,
+    counted once before any is removed: so a quiet member never lowers what another may give."""
+    train = sorted((p for p in picks if p.split == "train"),
+                   key=lambda p: (p.bot.ts, p.source, p.bot_ref), reverse=True)
+    members = len({p.bot.speaker for p in train})
+    limit = max(math.floor(MEMBER_SHARE_MAX * len(train)),
+                math.ceil(EVEN_SHARES * len(train) / members)) if members else 0
+    given: Counter = Counter()
+    kept = [p for p in picks if p.split != "train"]
+    for p in train:
+        given[p.bot.speaker] += 1
+        if given[p.bot.speaker] <= limit:
+            kept.append(p)
+    shares = {}
+    for split in SPLITS:
+        hers = Counter(p.bot.speaker for p in kept if p.split == split)
+        shares[split] = round(max(hers.values()) / hers.total(), 4) if hers else 0.0
+    return kept, {"members": members, "pairs": len(train), "limit": limit,
+                  "removed": len(picks) - len(kept), "largest_share": shares}
 
 
 def _jsonl(rows) -> bytes:
@@ -370,8 +383,8 @@ def export(conn, *, human: int, cut: float, bank: Path, out: Path, seed: str, ma
                  turns=frozenset(c["turn"] for c in cases),
                  conversations=frozenset(c["conversation"] for c in cases))
     drawn = talk.picks()
-    kept, applied = capped(drawn)
-    talk.excluded["member_cap"] = len(drawn) - len(kept)
+    kept, cap = capped(drawn)
+    talk.excluded["member_cap"] = cap["removed"]
     rows = [talk.row(p) for p in sorted(kept, key=lambda p: (p.bot.ts, p.source, p.bot_ref))]
     preset = {"model": load_config(masker.data_dir / "mind.toml").models.live, "think": LIVE.think,
               "options": dict(LIVE.options)}
@@ -380,16 +393,14 @@ def export(conn, *, human: int, cut: float, bank: Path, out: Path, seed: str, ma
     counts: dict[str, Counter] = {}
     for r in rows:
         counts.setdefault(r.source, Counter())[r.split] += 1
-    hers = Counter(r.bot.speaker for r in rows)
     timed = [r for r in rows if r.split == "holdout_time"]
     data = {"version": out.name, "cut": cut, "bank": path.name,
             "counts": {k: dict(v) for k, v in counts.items()},
             "holdout_time": {"pairs": len(timed), "members": len({r.bot.speaker for r in timed}),
                              "conversations": len({r.bot.conv for r in timed})},
-            "his_lines": len({r.human.ref for r in rows if r.source != "flag"}), "members": len(hers),
-            "flags": len(talk.flagged),
-            "member_cap": {"applied": applied,
-                           "largest_share": round(max(hers.values(), default=0) / max(1, len(rows)), 4)},
+            "his_lines": len({r.human.ref for r in rows if r.source != "flag"}),
+            "members": len({r.bot.speaker for r in rows}), "flags": len(talk.flagged),
+            "member_cap": cap,
             "excluded": dict(talk.excluded),
             "files": {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}}
     out.mkdir(parents=True, exist_ok=True)

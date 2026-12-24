@@ -192,11 +192,6 @@ def sides(db):
     return [s for p in export_rows(db) for s in (p.human, p.bot)]
 
 
-def bot_share_by_member(rows):
-    n = Counter(p.bot.speaker for p in rows)
-    return {k: v / len(rows) for k, v in n.items()}
-
-
 def split_counts(db):
     """`db` (three conversations with a pair) and seven more before the cut, then three slot
     pairs and a flag after it."""
@@ -230,10 +225,6 @@ def test_the_bank_test_lock_and_machine_rows_are_excluded(db, bank):
     assert m["excluded"]["test_lock"] == 2 and m["excluded"]["machine"] == 3
 
 
-def test_no_member_passes_three_percent_of_the_bot_side(db_many):
-    assert max(bot_share_by_member(export_rows(db_many)).values()) <= 0.03
-
-
 def test_splits_by_cut_and_the_newest_twenty_percent(db):
     assert split_counts(db) == {"train": 8, "holdout_time": 2, "after_cut": 3, "holdout_flags": 1}
 
@@ -265,7 +256,7 @@ def test_manifest_holds_counts_only(db):
 
 def test_the_constants():
     assert (pd.MEMBER_SHARE_MAX, pd.FLAG_WEIGHT, pd.HOLDOUT_TIME, pd.GAP_S, pd.ANSWER_S,
-            pd.BENCH_PROMPTS, pd.CAP_MEMBERS) == (0.03, 3.0, 0.20, 1800.0, 180.0, 200, 34)
+            pd.BENCH_PROMPTS, pd.EVEN_SHARES) == (0.03, 3.0, 0.20, 1800.0, 180.0, 200, 3)
 
 
 def test_the_newest_conversation_is_the_one_that_began_last(empty):
@@ -438,43 +429,99 @@ def test_the_test_split_must_be_the_one_the_bank_wrote(db, bank, capsys):
 
 # -- the member cap ------------------------------------------------------------------------------
 
-def many(db, members):
-    """`members` members with three slot pairs each, the first with twenty."""
-    for i in range(members):
-        db.talk(200 + i, T0 + 2000 * i, n=20 if i == 0 else 3)
-    return db
+def crowd(db, sizes, held=(1,)):
+    """A whisper conversation per number, with that many slot pairs: members 200.. in `train`, then
+    `held`, members 500.. who began last (the newest 20%)."""
+    assert round(0.2 * (len(sizes) + len(held))) == len(held)
+    start = T0 - 3 * DAY
+    for i, n in enumerate(sizes):
+        db.talk(200 + i, start + 1000 * i, n=n)
+    for i, n in enumerate(held):
+        db.talk(500 + i, start + 1000 * (len(sizes) + i), n=n)
 
 
-@pytest.fixture
-def db_many(empty):
-    return many(empty, 40)
+def bot_side(db, rows, split) -> Counter:
+    """member -> her pairs in a split, by the stored rows."""
+    return Counter(member_of(db, p.bot.ref) for p in rows if p.split == split)
 
 
-def test_the_cap_keeps_a_members_newest_pairs(db_many, bank):
-    m = export_manifest(db_many, bank)
-    rows = [p for p in export_rows(db_many) if member_of(db_many, p.bot.ref) == 200]
-    assert m["excluded"]["member_cap"] == 17 and len(rows) == 3
-    assert m["member_cap"] == {"applied": True, "largest_share": 0.025}
-    hers = [r for r, in db_many.conn.execute("SELECT id FROM chat_line WHERE from_guid=200 ORDER BY ts")]
-    assert {p.bot.ref for p in rows} == {f"c:{r}" for r in hers[-3:]}
-
-
-def test_under_34_members_nothing_is_trimmed_and_the_command_says_so(empty, bank, capsys):
-    many(empty, 33)
+def test_one_quiet_member_costs_the_others_nothing(empty, bank, capsys):
+    crowd(empty, [30] * 33 + [1], held=[1] * 8)
+    assert bot_side(empty, export_rows(empty), "train") == {**{200 + i: 30 for i in range(33)}, 233: 1}
     m = export_manifest(empty, bank)
-    assert m["members"] == 33 and m["excluded"]["member_cap"] == 0
-    assert m["member_cap"] == {"applied": False, "largest_share": round(20 / 116, 4)}
+    assert m["excluded"]["member_cap"] == 0
+    assert m["member_cap"] == {
+        "members": 34, "pairs": 991, "limit": 88, "removed": 0,  # 88 = ceil(3 * 991 / 34)
+        "largest_share": {"train": round(30 / 991, 4), "holdout_time": 0.125, "after_cut": 0.0,
+                          "holdout_flags": 0.0}}
+    assert cli(empty) == 0 and "warning" not in capsys.readouterr().err
+
+
+def test_a_crowds_loudest_member_keeps_three_percent(empty, bank, capsys):
+    """151 members, one with 20% of the pairs: she keeps 3% of the count before trimming."""
+    crowd(empty, [150] + [4] * 150, held=[1] * 38)
+    kept = bot_side(empty, export_rows(empty), "train")
+    assert kept == {200: 22, **{201 + i: 4 for i in range(150)}}  # floor(0.03 * 750)
+    m = export_manifest(empty, bank)
+    assert m["excluded"]["member_cap"] == 128
+    assert {k: m["member_cap"][k] for k in ("members", "pairs", "limit", "removed")} == {
+        "members": 151, "pairs": 750, "limit": 22, "removed": 128}
+    assert m["member_cap"]["largest_share"]["train"] == round(22 / 622, 4)
+    assert cli(empty) == 0 and "warning" not in capsys.readouterr().err
+
+
+def test_among_five_members_three_even_shares_are_kept_newest_first(empty, bank, capsys):
+    """Her 30 slot pairs and 10 drafts, against four members with one pair each."""
+    crowd(empty, [30, 1, 1, 1, 1])
+    hers = [f"c:{i}" for i, in empty.conn.execute("SELECT id FROM chat_line WHERE from_guid=200 ORDER BY ts")]
+    drafts = [empty.draft(r, "A raw draft.") for r in hers[:10]]
+    rows = [p for p in export_rows(empty) if p.split == "train"]
+    assert bot_side(empty, rows, "train") == {200: 27, 201: 1, 202: 1, 203: 1, 204: 1}  # ceil(3 * 44 / 5)
+    kept = {p.bot.ref for p in rows}
+    assert set(hers[10:]) <= kept and not kept & {*hers[:6], *drafts[:6]}
+    m = export_manifest(empty, bank)
+    assert m["excluded"]["member_cap"] == 13
+    assert m["member_cap"] == {
+        "members": 5, "pairs": 44, "limit": 27, "removed": 13,
+        "largest_share": {"train": round(27 / 31, 4), "holdout_time": 1.0, "after_cut": 0.0,
+                          "holdout_flags": 0.0}}
     assert cli(empty) == 0
     err = capsys.readouterr().err
-    assert "warning: 33 members" in err and "17.2%" in err and not TEXT_RE.search(err)
+    assert "one of 5 members holds 87.1% of train" in err
+    assert "removed 13 of 44 train pairs (29.5%)" in err and not TEXT_RE.search(err)
 
 
-def test_from_34_members_the_cap_holds(empty, bank, capsys):
-    many(empty, 34)
+def test_the_holdouts_are_never_trimmed_and_take_nothing_from_train(empty, bank):
+    crowd(empty, [30] + [1] * 11, held=[30, 1, 1])
+    late = empty.talk(200, LATE, n=30)
+    empty.flag(late[1])
+    rows = export_rows(empty)
+    assert bot_side(empty, rows, "train") == {200: 11, **{201 + i: 1 for i in range(11)}}  # ceil(3 * 41 / 12)
+    assert bot_side(empty, rows, "holdout_time") == {500: 30, 501: 1, 502: 1}
+    flag, = (p for p in rows if p.split == "holdout_flags")
+    free = {*late[1::2]} - {flag.bot.ref, flag.human.ref}
+    assert {p.bot.ref for p in rows if p.split == "after_cut"} == free and len(free) == 28
     m = export_manifest(empty, bank)
-    assert m["members"] == 34 and m["member_cap"]["applied"] and m["excluded"]["member_cap"] == 17
-    assert m["member_cap"]["largest_share"] <= 0.03
-    assert cli(empty) == 0 and "warning" not in capsys.readouterr().err
+    assert m["excluded"]["member_cap"] == m["member_cap"]["removed"] == 19
+    assert m["member_cap"]["largest_share"] == {
+        "train": 0.5, "holdout_time": 0.9375, "after_cut": 1.0, "holdout_flags": 1.0}
+
+
+@pytest.mark.parametrize("sizes, held, warned", [
+    ([2] * 10, 2, []), ([2] * 9, 2, ["holds 11.1%"]),                      # above 10%, not at it
+    ([24, 1, 1, 1, 1], 1, ["holds"]), ([26, 1, 1, 1, 1], 1, ["holds", "removed 8 of 30"])])  # 25%: 7 of 28
+def test_the_cap_warns_above_its_limits_only(empty, capsys, sizes, held, warned):
+    crowd(empty, sizes, held=[1] * held)
+    assert cli(empty) == 0
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == len(warned) and all(w in x for w, x in zip(warned, lines))
+
+
+def test_a_set_without_train_pairs_is_exported(empty, bank):
+    empty.talk(101, LATE)
+    assert export_manifest(empty, bank)["member_cap"] == {
+        "members": 0, "pairs": 0, "limit": 0, "removed": 0,
+        "largest_share": {"train": 0.0, "holdout_time": 0.0, "after_cut": 1.0, "holdout_flags": 0.0}}
 
 
 # -- what is paired ------------------------------------------------------------------------------
