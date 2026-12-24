@@ -1328,13 +1328,25 @@ reads `no data`, never a pass. Ratio bars count over the registered ten runs, so
 that never reached the boss counts against them, and every stimulus line is judged and must
 name its own stimulus (the xp stimulus runs at level 81). A known reporting asymmetry (PM ruling 2026-12-23, no change): C2
 ("5 stacks of 75846" in >= 8/10) counts a run that never reached Karsh as a failure, the stricter reading of a ratio
-bar, while C1 reads cleared runs only and C3 reads a run without an Obsidius engage as no data. Round 1's C2 `fail 0/10` was all unreached
+bar, while C1 reads cleared runs only and C3 reads only the runs that engaged Obsidius. Round 1's C2 `fail 0/10` was all unreached
 runs; C2 has to pass anyway. G1 reads the boot log, which must
-reach `WORLD: World Initialized`, and its error and warning lines. A run whose beams never
-sent anyone away at 70 stacks leaves C4 without data. A
+reach `WORLD: World Initialized`, and its error and warning lines. A
 crashed run without a record counts as a failed run. The flat-amount check (C6) is
 reported, not judged. Verdicts carry ids and counts only, never a log line's text or a
 raw value.
+
+Registered 2026-12-24, before any set of round 3's build; no bar's number moved:
+- C3 needs every run to have engaged Obsidius and names those that didn't. C5 is `no data` unless 9 of set A's 10 fought
+  both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
+- C4 needs somebody to have left a beam at 70 stacks in every run, and judges everyone who did. The lines now tell who
+  held a post (`beam_left`, `beam_return_s_max`) from who didn't (`beam_left_other`, `beam_return_other_s_max`); C4 reads
+  both together and prints them apart. It also prints each run's post turns (`post_turns`: a member's turn at a beam post
+  that reached 50 Evolution stacks and that it left alive, Corla still fighting), never judged.
+- C7 needs exactly the installed rows' 18 pools in every run.
+- The plan counters (`flicker_max_10s`, `tank_released`, `beam_plans`, `karsh_plans`) read `na` once a second instance
+  was open beside the run: playerbots' plan hook names no instance. `na` is `no data`, never 0.
+- G8 prints how many of a stimulus's pulls were forced (`forced`), G9 that Karsh has no listed aura to check, and G10
+  how many kills that paid XP each member was dead at (`dead_kills`). G10 judges every member all the same.
 
 mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
 formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
@@ -1349,7 +1361,8 @@ name the instance (`instance=`): the runner pairs each span with the dc record o
 the judge does not read the field. The shared fixture `modules/mod-dojo/tests/fixtures/brc_lines.jsonl`
 holds one case per line kind and stimulus: the native tests format each case byte for byte,
 and `dojo/tests/test_brc_lines_golden.py` reads each line back through the judge's own
-parsers to the same fields, with the mech counters in `MECH_COUNTERS` order.
+parsers to the same fields, with the mech counters in `MECH_COUNTERS` order. Round 3's diagnosis lines, which no gate
+reads, have their own fixture beside it, `brc_diag_lines.jsonl` (below).
 
 ### Blackrock Caverns gate: the observer
 
@@ -1392,19 +1405,20 @@ out: an interrupt locks the cast's school before it cancels the cast (`Spell::Ef
 counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a respawned warden
 dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds dungeon-clear's
 leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not read).
-`beam_on_player` counts Evolution stacks landing on players. `beam_left` counts a player's Evolution running out at 70
-stacks or more (taken at death or at 100 is not leaving). Its clock stops at the player's next stack, Corla's end or
+`beam_on_player` counts Evolution stacks landing on players. `beam_left` counts the Evolution of a member who held a
+post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its last
+stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops at the player's next stack, Corla's end or
 the party leaving, never at a death (dying is not back), and `beam_return_s_max` is the longest. A zealot's own stacks
 come every 0.4 s while nobody stands in its beam; a gap of 1 s or more ends a stretch, and a stack timed before the
 last one starts a fresh one; `zealot_unbeamed_s_max` is the longest stretch. Both are whole seconds rounded up, so a
 bar on them never passes a time over it. A tank's loss counts each hit only up to the health it had, so a killing
 blow's overkill is no loss. Two of these are looser than their bars and fail closed: `tank_released` counts every turn
 of a Karsh tank plan into Stuck, so one release with flicker counts more than once (it is report-only), and
-`beam_left` counts anyone at 70 stacks leaving, though only a post holder has a post to return to, so a tank or healer
-at 70 runs its clock to Corla's end. The tick throws away what runs over each second, so under load ticks drift longer
+`beam_left` runs its clock to Corla's end for a holder who never returns. The tick throws away what runs over each second, so under load ticks drift longer
 than 1 s (only `raz_stall_near`'s zero or not matters), and a server hitch over 1 s between a zealot's own stacks ends
 its stretch early, which can only make C4 more lenient. `flicker_max_10s` comes from the plan hook, credited to the
-one open run (with none or two open, a plan is nobody's), and `tank_released` counts Karsh tank plans turning Stuck
+one open run (with none or two open, a plan is nobody's, and a run that ever had another beside it writes its plan
+counters `na`), and `tank_released` counts Karsh tank plans turning Stuck
 (the first plan a bot has is no change, as the hook defines it). A flat line is written once a run for each amount a
 FLAT spell's first stack on a player shows.
 
@@ -1412,7 +1426,8 @@ The observer also writes S5's xp line when a run closes: one `dojo_brc_stim name
 instance at level 81 (`Dojo::Brc::XpStimLevel`, which `test_brc_ids.py` checks against the judge's `XP_LEVEL`) below
 the cap, with `needed` that level's XP and `gained` the kill XP the core then gave that player (`OnPlayerGiveXP` with
 a kill source, counting only what `Player::GiveXP` keeps: not dead, no XP-gain flag off, under the cap, a victim
-with a loot recipient; the rested bonus is added after the hook and is not counted). A player's first entry stands,
+with a loot recipient; the rested bonus is added after the hook and is not counted). `dead_kills` counts the kills that
+paid the party while that player was dead. A player's first entry stands,
 and a tally past the largest count is capped there. At a cap of 81 or less no line is written, and
 `brc.xp_lines(runs, cap)`, which takes the xp lines from a set's runs for the judge's `stimuli["xp"]`, refuses below
 cap 82 with the reason, so G10 reads no data, never a fail.
@@ -1449,6 +1464,13 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     - `burst_on_chain`, the players who cast a held boost while it was up: a spell named as one of 0098's
       `ChainBurstNames` (`BrcRules::HeldForChain` of its English name: the boost actions are named after their spells)
       or a trinket's, cast rather than triggered.
+  - Round 3 (registered 2026-12-24, before its run), last on the line:
+    - `pet_dmg`, the part of the damage above that pets, totems and guardians did;
+    - `channel_end_ms`, when its channel ended whether or not it died first, `-1` while it still channelled;
+    - `cut_by`: `stun:<spell>`, `lockout` (an interrupt locked its school) or `none`, which means that it ran out or that
+      no hook could tell. It never proves that a channel ran its full time.
+    - With a second instance open, `heal_breaks`, and the romogg line's `chain_bots`, `run_bots` and `stuck_bots`, read
+      `na`, as the mech line's plan counters do.
 - `dojo_brc_romogg`, at each of his pull ends (kills, wipes and a pull lost at close; before the mech line):
   - `clock`; `helpers`, the allies his Call for Help hit, read from the spell's own targets, and `helpers_fighting`,
     how many of them were already fighting as it began;
@@ -1518,7 +1540,39 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     Transformation; `none` when not read, or read with no live shadow in reach.
   - `dojo_brc_karsh`: `heatwave_hits` and `heatwave_nontank`, Heat Wave (75851) hits on members and on those not the
     tank; `reheat_stacks`, the Superheated (75846) stack each reheat reached, a reheat ending when no stack comes for 2
-    s (`none` without one).
+    s (`none` without one). Round 3 (registered 2026-12-24, before its run) adds `cleave_nontank`, his Cleave (15284)
+    hits on members not the tank.
+
+Round 3's diagnosis (registered 2026-12-24, before any run) adds lines on how each pull went, for every boss. No gate
+reads them, and they change nothing the bots do. A run from the entrance differs only by them. Their fields and exact text
+are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning of each in `src/Lib/DojoBrc.h`:
+- `dojo_brc_stage`, once, only when the first member arrives within 10 yd of one of dungeon-clear's later starts
+  (`brc-corla`, `brc-karsh`, `brc-beauty`, `brc-obsidius`): `from`. The observer then marks the bosses before that start
+  as done and puts Raz where he stands by then, so a boss's own fight can be tried without the way there. The bosses it
+  marks give no fight line and no kill here; mod-leeroy still logs a `brc_encounter ... event=done` for each, in staged
+  runs only, which is no kill either. The place alone decides: a party that left an instance and comes back in within
+  10 yd of a later start would be staged as well, which no test run does.
+- `dojo_brc_state`, the pull as it stands: at the engage, every 5 s, each second of a Skullcracker, as it lands, and at
+  the end (`at=engage|tick|cast|blow|end`). `boss_pct`; `trash`, the living trash in the fight as `entry:count`; and
+  `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `trash`,
+  `none`), parted by `;`. A dead member shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
+  without his encounter being done (all five despawn when they evade). Yards read `invalid` when no boss is there to
+  measure from: on most wipes' `at=end` line, for every member.
+- `dojo_brc_trash`, a trash mob joining the pull or dying in it: `event`, `entry`, `spawn` and `reason`, the first that
+  holds of `fighting` (before the boss did), `call_for_help`, `hit` (a member's damage started it) and `unknown`.
+- `dojo_brc_end`, a pull's last line: `result=kill|wipe|reset|lost|unknown` (`reset`: the boss left the fight with
+  members alive; `lost`: the party left), the boss's last health in the fight, the members `alive`, and `raz`, his area
+  as the pull began.
+- `dojo_brc_follow`, each second of the console's `dojo brcfollow start <x> <y> <z> <past x>`, Karsh's follower check:
+  once the tank stands west of `past x`, one living damage dealer, a playerbot, is set down at the spot, once. Its
+  clock starts when it stands there. `result` is `pass` within 10 yd of the tank past the landing, `teleported` after
+  a second in which it moved over 15 yd, `late` after 60 s, `died` (it or the tank died, or either left the instance),
+  or `walking`. The check belongs to the first party it finds alone in the map, and ends with `party_gone` if that
+  party leaves before the member stands there. `dojo brcfollow stop` ends it at any time (`stopped`), so that no later
+  run starts with it armed; `dojo brcfollow status` answers its state and why it failed.
+
+A run recorded before these lines and fields existed judges differently today, never better: over the last two full set
+runs, some bars that passed or failed then give `no data` now, for want of fields they never wrote.
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
 bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in rounds 0 and 1;
@@ -1574,7 +1628,10 @@ native logs in its `before-restart/` and `after-restart/`, kept before the next 
 
 A setup that could not measure its bar ends in a failure and no line, so the judge reads no data, never a fail or a
 pass: `DojoBrcStim`'s `PullFailure`, `ReturnFailure`, `HomeFailure`, `PuppyPullFailure` and `KillFailure` make those
-calls, and its native tests pin them.
+calls, and its native tests pin them. Since 2026-12-24 the thing under test going wrong is no such setup
+(`FailureWritesLine`): it writes its failing line beside the failure, so the gate fails instead of reading no data. That
+is Obsidius missing or not back after S1's wipe, missing after S2's restart, and, after S4's first wipe, Lucky missing,
+not home, or not answering the second pull.
 
 - **Wardens.** Obsidius stays immune until his seven wardens are dead: each warden's own SmartAI death row sets data
   on his spawn, and he frees himself when his 60 yd scan finds none alive. The stimulus loads his grid and every
@@ -1594,8 +1651,8 @@ calls, and its native tests pin them.
   world restart, `restart` checks that he is still bound there, logs him back in where he stood, loads the wardens'
   grids (one warden stands across a grid line from Obsidius) and pulls once. A first wipe pull that never engaged ends
   `first_pull_failed`, since there is no wipe to read after it, and a reset that did not complete in 45 s (Obsidius
-  gone at his evade, back, and in no fight) ends `obsidius_not_back`, since the second pull would read the first
-  fight; the second pull's and restart's readings are lines engaged or not.
+  gone at his evade, back, and in no fight) ends `obsidius_not_back` with a failing line, since the second pull would
+  read the first fight; the second pull's and restart's readings are lines engaged or not.
 - **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
   (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
   first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
@@ -1625,10 +1682,10 @@ calls, and its native tests pin them.
 
   The first pull ends with the fixture killed, Lucky goes home, the fixture
   is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line
-  counts the pulls Lucky answered (`pull1_answered`, `pull2_answered`), and is written only when he answered both: an
-  unanswered pull ends `puppy_pull1_unanswered` or `puppy_pull2_unanswered`, and Lucky not home, out of his fight and
-  done evading, within 20 s of the wipe ends `lucky_not_home`, so a second pull never counts the first fight still
-  going. Each pull is Lucky's own `AI()->AttackStart` on the fixture rather than the approved `EngageWithTarget`: for a
+  counts the pulls Lucky answered (`pull1_answered`, `pull2_answered`). An unanswered first pull ends
+  `puppy_pull1_unanswered` with no line; an unanswered second one ends `puppy_pull2_unanswered`, and Lucky not home, out
+  of his fight and done evading, within 20 s of the wipe ends `lucky_not_home`, each with its failing line, so a second
+  pull never counts the first fight still going. Each pull is Lucky's own `AI()->AttackStart` on the fixture rather than the approved `EngageWithTarget`: for a
   creature it engages through `EngageWithTarget` too, and adds only `CallAssistance`, which the puppies'
   `CREATURE_FLAG_EXTRA_DONT_CALL_ASSISTANCE` blocks, so the reading is the same. A fixture already in combat at the
   spot before the first pull ends `pull_spot_not_quiet`, and its facts say why (2026-12-22, after the first real run
@@ -2311,7 +2368,8 @@ yet (its runner still holds it, or died: `--resume` it), and leaves its report a
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
 reads the file; a rename still refused stops the sets), and keeps the runs' records. `report.json` keeps ids and counts:
 the `--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts, and the
-boots; only `failed_setups` holds dungeon-clear's own words.
+boots; only `failed_setups` holds dungeon-clear's own words. The report's `void` names the runs the owner's guard
+suspended, from the `guard-notes.json` beside it, or says that the file is missing or unreadable; no gate reads it.
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 

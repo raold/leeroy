@@ -1,4 +1,4 @@
-import { $, api, arr, cell, clear, el, emit, emptyRow, num, obj, on, own, pad, plural, post, refused,
+import { $, api, arr, cell, clear, el, emit, emptyRow, num, obj, on, oneRead, own, pad, plural, post, refused,
          setText, str } from "./core.mjs";
 import { nameCell, profileButton } from "./faces.mjs";
 import { askConfirm } from "./mind.mjs";
@@ -20,7 +20,7 @@ var LOOT_STATES = { pending: "open for claims", sending: "being given", acknowle
 var ROLE_ORDER = { tank: 0, healer: 1, damage: 2 };
 var RAID_LABEL = { call: "call the raid", summon: "summon", start: "start the run",
                    stop: "stop the run", end: "end", form: "form the raid", lead: "raid lead" };
-var R = null, raidTimer = null, raidBusy = false;
+var R = null, raidTimer = null;
 var formReady = "";
 
 function mmss(s) {
@@ -285,9 +285,11 @@ function renderRecent(view) {
   if (!raids.length) { emptyRow(body, 8, "No raid has ended yet."); }
 }
 function pollRaid() {
-  if (raidBusy || S.tab !== "raid") { return; }
-  raidBusy = true;
-  api("/api/raid", { poll: true }).then(function (r) {
+  if (S.tab !== "raid") { return; }
+  readRaid();
+}
+var readRaid = oneRead(null, function () {
+  return api("/api/raid", { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
     return r.json().then(function (j) {
       if (!r.ok) {
@@ -297,9 +299,8 @@ function pollRaid() {
       }
       return j;
     });
-  }).then(function (j) { if (j) { renderRaid(j); } }, function () { /* the strip says it */ })
-    .then(function () { raidBusy = false; });
-}
+  }).then(function (j) { if (j) { renderRaid(j); } }, function () { /* the strip says it */ });
+});
 function raidAct(action, body, path) {
   var why = $("r-why");
   why.textContent = RAID_LABEL[action] + ": sent to the mind…";
