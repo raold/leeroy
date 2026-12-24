@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import conf, ids, mysql, offline, presence, raids, world
+from . import conf, fggame, ids, mysql, offline, presence, raids, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -89,6 +89,9 @@ class Dungeon:
     slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
     spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
     counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
+    presence_gap_s: int = 0  # > 0: each boot's presence check reads the live realm twice, this many seconds apart
+    live_guards: bool = False  # the live realm read again between stimuli, fg_game's now() through each: either stops
+    #                            the run, named, and the stimulus it caught is void, never judged
 
 
 def sql_path(layout, slug: str) -> Path:
@@ -187,10 +190,11 @@ def abort_past_deadline(client, label, token, case, d):
     raise world.WorldError(f"{label}: the stimulus ran past its deadline")
 
 
-def run_stimulus(client, name, arg, out, cases, log, d, seconds=None):
+def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None):
     """One `dojo <key>` stimulus to its end, within `seconds` (the table's deadline when None). A refused start, a lost
     token, a deadline or an unproved cleanup raise: the fixture is then not known to be clean for the next one. A
-    failure inside the stimulus (no line) does not."""
+    failure inside the stimulus (no line) does not. `guard`, read at each of its RA polls (design §2, r1 M-4), answers
+    why the run must stop: the stimulus is aborted, void."""
     label = name + (f"-{arg}" if arg is not None else "")
     token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
     case = dict(name=name, arg=arg, token=token, observation=None)
@@ -212,6 +216,12 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None):
             case["observation"] = observed
             if observed.get("state") in ("done", "cleanup_failed"):
                 break
+            if guard is not None:
+                if why := guard():
+                    case["void"] = why
+                    client.command(f"dojo {d.key} abort")
+                    await_abort(client, token, case, d)
+                    raise world.WorldError(f"{label}: void, {why}")
             if time.monotonic() >= deadline:
                 abort_past_deadline(client, label, token, case, d)
             time.sleep(POLL_S)
@@ -239,6 +249,8 @@ def stimuli_of(cases):
     """Each stimulus's lines by name, as the judge reads them."""
     out = {}
     for c in cases:
+        if c.get("void"):
+            continue
         out.setdefault(c["name"], []).extend((c.get("observation") or {}).get("lines") or [])
     return out
 
@@ -247,7 +259,7 @@ def passed(report, d):
     cases = report["stimuli"]
     clean = len(cases) == sum(len(s) for s in d.sessions) and all(
         (c.get("observation") or {}).get("cleanup") is True and not (c.get("observation") or {}).get("failure")
-        for c in cases)
+        and not c.get("void") for c in cases)
     return (clean and [g["name"] for g in report["gates"]] == list(d.gates)
             and all(g["verdict"] == "pass" for g in report["gates"]) and report["stopped"]
             and not any(k in report for k in ("error", "verdict_error", "logs_error", "shutdown_error")))
@@ -265,9 +277,35 @@ def leeroy_refusal(layout, d):
 
 
 def owner_offline(layout, log, d):
-    """Each boot of the dojo's realm waits for a live realm with nobody on it, as the A/B wrappers' do."""
+    """Each boot of the dojo's realm waits for a live realm with nobody on it, as the A/B wrappers' do: read twice,
+    presence_gap_s apart, when the table sets it."""
+    for read in range(2 if d.presence_gap_s else 1):
+        if read:
+            log(f"{d.label} stimuli: the live realm is read again in {d.presence_gap_s} s")
+            time.sleep(d.presence_gap_s)
+        if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
+            raise world.WorldError(f"the live realm stops the {d.label} stimuli before a boot: {stopped}")
+
+
+def presence_again(layout, log, d):
+    """Right before a guarded boot, after world.start's fg_game hold (up to its FG_GAME_CAP_S): the live realm read once
+    more, so no boot follows a reading hours old (r1 M-4)."""
     if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
         raise world.WorldError(f"the live realm stops the {d.label} stimuli before a boot: {stopped}")
+
+
+def fg_game_busy():
+    """Why fg_game stops a guarded run now, or None."""
+    return fggame.now(fggame.script_path())
+
+
+def guards_stop(layout, log, d):
+    """Between two guarded stimuli: why the run stops, fg_game first, then the live realm read again; or None."""
+    if why := fg_game_busy():
+        return why
+    if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
+        return f"the live realm: {stopped}"
+    return None
 
 
 def run(layout, d, log=print):
@@ -298,7 +336,10 @@ def run(layout, d, log=print):
 
     def boot(session):
         booted.append((session, time.time()))
-        world.start(layout, log=log)
+        if d.live_guards:
+            world.start(layout, log=log, ready=lambda: presence_again(layout, log, d))
+        else:
+            world.start(layout, log=log)
 
     def keep_logs():
         # A worldserver rewrites Server.log when it boots: each session's logs go to their own directory first.
@@ -322,7 +363,11 @@ def run(layout, d, log=print):
             with world.ra(layout) as client:
                 for name, arg in stimuli:
                     case = run_stimulus(client, name, instance if arg == PREPARED else arg, out, report["stimuli"],
-                                        log, d, deadline_s(d, name, arg))
+                                        log, d, deadline_s(d, name, arg), guard=fg_game_busy if d.live_guards else None)
+                    if d.live_guards and (why := guards_stop(layout, log, d)):
+                        case["void"] = why
+                        label = case["name"] + (f"-{case['arg']}" if case["arg"] is not None else "")
+                        raise world.WorldError(f"{label}: void, {why}")
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:

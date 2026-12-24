@@ -53,6 +53,8 @@ def add_parser(sub) -> None:
                     help="the Throne of the Tides gate's stimuli (S1-S4, S6: G8, G9, G11, C3-S4), mod-leeroy off")
     cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G8, G9, G11, "
                     "C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
+    cmds.add_parser("sc-stim", help="the Stonecore gate's stimuli (S1-S4, S6-S8: G8, G9, G11, C2b, C5b, C7), "
+                    "mod-leeroy off")
     from .sets import TABLES
     dungeon_sets = cmds.add_parser("sets", help="a dungeon gate's sets (A, B, S5) as one-run .dc test plans by seed, "
                                    "under the dungeon-gate overlay, judged once every set is done")
@@ -289,6 +291,13 @@ def run(args: argparse.Namespace) -> int:
             from . import tjs_stim
             report = tjs_stim.run(layout)
             print(f"TJS stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            for gate in report.get("gates", []):
+                print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
+        elif command == "sc-stim":
+            from . import stonecore_stim
+            report = stonecore_stim.run(layout)
+            print(f"Stonecore stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1

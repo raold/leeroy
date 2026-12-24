@@ -1,0 +1,1258 @@
+"""The Stonecore gate's judge (realm/stonecore.py): the registered bars (stonecore-plan.md "Dojo gate: REGISTERED",
+with the PM's fills of 2026-12-23) read as task9-prereg.md pins them: R1-R12, the line contract, the reading table and
+the PM's rulings of 2026-12-23. No data is never a pass (R1), and a known fail beats no data."""
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+from leeroy_dojo.realm import gates, stonecore
+
+ROOT = Path(__file__).resolve().parents[2]
+SC_SOURCES = ROOT / "modules" / "mod-leeroy" / "src" / "Dungeons" / "Stonecore"
+POLICY = ROOT / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyStonecorePolicy.cpp"
+POLICY_H = ROOT / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyStonecorePolicy.h"
+ITEMS = ROOT / "modules" / "mod-leeroy" / "tools" / "level90_items" / "stonecore.json"
+
+BOSSES = ("corborus", "slabhide", "ozruk", "azil")
+
+
+# -- the stimuli (S1-S4, S6-S8) ----------------------------------------------------------------------------------------
+
+def stim(name, **fields):
+    return f"dojo_sc_stim name={name} " + " ".join(f"{k}={v}" for k, v in fields.items())
+
+
+def step(name, which, result="ok"):
+    return f"dojo_sc_step name={name} step={which} result={result}"
+
+
+def wipe(boss, **over):
+    """S1 (Corborus) and S2 (Slabhide): the forced wipe, then the boss summoned again and killed."""
+    base = {"boss": boss, "back_ms": 21000, "back_dist": "1.50", "killed": 1, "summon_alive_before_max": 0,
+            "alive_max": 1, "walls_open_ms": 800 if boss == "slabhide" else "na",
+            "walls_closed_at_wipe": 1 if boss == "slabhide" else "na"}
+    return stim("wipe", **(base | over))
+
+
+def quickkill(boss, **over):
+    return stim("quickkill", **({"boss": boss, "kill_ms": 3000, "auras_left": "", "casters": ""} | over))
+
+
+def restart(point, **over):
+    """S4: the first restart between Corborus's intro and his death, the second between Slabhide's and hers."""
+    first = point == "corborus"
+    base = {"point": point, "boss_dist": "1.20", "attackable": 1, "door_open": 1,
+            "planned_path_yd": "140.0" if first else "na", "near_millhouse": 0 if first else "na"}
+    return stim("restart", **(base | over))
+
+
+def softlock(**over):
+    return stim("softlock", **({"in_box": 1, "slab_moved_before": 0, "progress_max": 1, "cleared": 1, "order_ok": 1}
+                               | over))
+
+
+def azil_wipe(**over):
+    return stim("azil-wipe", **({"into_p2_ms": 24000, "followers_at_wipe": 3, "followers_gone_ms": 6000,
+                                 "back_ms": 25000, "back_dist": "2.00", "attackable": 1, "killed": 1} | over))
+
+
+def teleport(**over):
+    return stim("teleport", **({"members": 4, "in_room": 4, "last_ms": 9000, "path_yd": "30.00",
+                                "straight_yd": "27.50"} | over))
+
+
+def clean():
+    return {"wipe": [wipe("corborus"), wipe("slabhide")], "quickkill": [quickkill(b) for b in BOSSES],
+            "restart": [restart("corborus"), restart("slabhide")], "softlock": [softlock()],
+            "azil-wipe": [azil_wipe()], "teleport": [teleport()]}
+
+
+def verdicts(stimuli):
+    return {g.name: g.verdict for g in stonecore.stimulus_gates(stimuli)}
+
+
+class StimulusGatesTest(unittest.TestCase):
+    def test_clean_lines_pass_every_stimulus_gate_in_order(self):
+        self.assertEqual(stonecore.STIM_GATES, ("G8", "G9", "G11", "C2b", "C5b", "C7"))
+        self.assertEqual([(g.name, g.verdict) for g in stonecore.stimulus_gates(clean())],
+                         [(name, "pass") for name in stonecore.STIM_GATES])
+
+    def test_no_lines_at_all_is_no_data_never_a_pass(self):
+        self.assertEqual(set(verdicts({}).values()), {"no data"})
+
+    def test_a_malformed_line_is_no_data_for_its_gate(self):
+        self.assertEqual(verdicts(clean() | {"teleport": [teleport(in_room="x")]})["C7"], "no data")
+        self.assertEqual(verdicts(clean() | {"softlock": [teleport()]})["C2b"], "no data")  # another stimulus's line
+
+    def test_verdicts_carry_no_line_text(self):
+        for g in stonecore.stimulus_gates(clean() | {"wipe": [wipe("corborus", back_ms=99999), wipe("slabhide")]}):
+            self.assertNotIn("dojo_sc_stim", g.detail)
+
+
+class StimStepTest(unittest.TestCase):
+    """R11: a stimulus step that never completes names itself; its gate is no data unless another part fails."""
+
+    def test_a_timed_out_step_is_named_and_leaves_its_gate_no_data(self):
+        stimuli = clean() | {"wipe": [step("wipe", "summon", "timeout"), wipe("corborus"), wipe("slabhide")]}
+        gate = {g.name: g for g in stonecore.stimulus_gates(stimuli)}["G8"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("summon", gate.detail)
+        self.assertIn("timeout", gate.detail)
+
+    def test_ok_steps_change_nothing(self):
+        stimuli = clean() | {"wipe": [step("wipe", "summon"), wipe("corborus"), wipe("slabhide")]}
+        self.assertEqual(verdicts(stimuli)["G8"], "pass")
+
+    def test_a_known_fail_beats_a_timed_out_step(self):
+        stimuli = clean() | {"wipe": [step("wipe", "kill", "timeout"), wipe("corborus", alive_max=2),
+                                      wipe("slabhide")]}
+        self.assertEqual(verdicts(stimuli)["G8"], "fail")
+
+
+class G8Test(unittest.TestCase):
+    """S1: Corborus summoned again within 40 s at his respawn spot, then a kill. S2: the rock walls open within 2 s of
+    the wipe, Slabhide summoned again within 40 s, then a kill. Never two copies of either boss: every summon of
+    43438/43214 in the 60 s after the wipe finds none alive (R10, its add-to-world hook), and every sample counts at
+    most one."""
+
+    def g8(self, *lines):
+        return verdicts(clean() | {"wipe": list(lines)})["G8"]
+
+    def test_s1_back_within_40_s_at_his_spot_then_a_kill(self):
+        s2 = wipe("slabhide")
+        self.assertEqual(self.g8(wipe("corborus", back_ms=40000), s2), "pass")
+        self.assertEqual(self.g8(wipe("corborus", back_ms=40001), s2), "fail")
+        self.assertEqual(self.g8(wipe("corborus", back_dist="5.00"), s2), "pass")
+        self.assertEqual(self.g8(wipe("corborus", back_dist="5.01"), s2), "fail")
+        self.assertEqual(self.g8(wipe("corborus", killed=0), s2), "fail")
+
+    def test_s2_the_walls_open_within_2_s(self):
+        s1 = wipe("corborus")
+        self.assertEqual(self.g8(s1, wipe("slabhide", walls_open_ms=2000)), "pass")
+        self.assertEqual(self.g8(s1, wipe("slabhide", walls_open_ms=2001)), "fail")
+        self.assertEqual(self.g8(s1, wipe("slabhide", back_ms=40001)), "fail")
+
+    def test_two_alive_copies_within_60_s_of_a_wipe_fail(self):
+        """Task 9 step 1: two alive 43438 within 60 s of an S1 wipe fail G8; the same for 43214 at S2."""
+        self.assertEqual(self.g8(wipe("corborus", alive_max=2), wipe("slabhide")), "fail")
+        self.assertEqual(self.g8(wipe("corborus"), wipe("slabhide", alive_max=2)), "fail")
+
+    def test_a_summon_beside_a_living_copy_fails_whatever_the_samples_read(self):
+        """R10: the summon's own hook sees the copy a sample between two seconds would miss."""
+        self.assertEqual(self.g8(wipe("corborus", summon_alive_before_max=1, alive_max=1), wipe("slabhide")), "fail")
+
+    def test_both_wipes_are_needed(self):
+        self.assertEqual(self.g8(wipe("corborus")), "no data")
+        self.assertEqual(self.g8(wipe("slabhide")), "no data")
+        self.assertEqual(self.g8(wipe("slabhide", walls_open_ms=5000)), "fail")
+
+    def test_the_walls_are_read_at_slabhide_only(self):
+        self.assertEqual(self.g8(wipe("corborus", walls_open_ms=100), wipe("slabhide")), "no data")
+        self.assertEqual(self.g8(wipe("corborus"), wipe("slabhide", walls_open_ms="na")), "no data")
+
+    def test_s2_needs_the_walls_closed_at_the_wipe(self):
+        """r1 I-4: "open within 2 s" presumes they were closed. S2's line reads both walls on the wipe's tick (R7's
+        floor): open there fails; a line without the reading, or one at Corborus's wipe, is malformed (no data)."""
+        s1 = wipe("corborus")
+        self.assertEqual(self.g8(s1, wipe("slabhide")), "pass")
+        self.assertEqual(self.g8(s1, wipe("slabhide", walls_closed_at_wipe=0)), "fail")
+        self.assertEqual(self.g8(s1, wipe("slabhide").replace(" walls_closed_at_wipe=1", "")), "no data")
+        self.assertEqual(self.g8(wipe("corborus", walls_closed_at_wipe=1), wipe("slabhide")), "no data")
+        self.assertEqual(self.g8(s1, wipe("slabhide", walls_closed_at_wipe="na")), "no data")
+
+
+class G9Test(unittest.TestCase):
+    """S3: one second after each quick kill (kill_ms <= 5000), no player has an aura of the boss's PlayerAuras, and
+    none whose caster is a Stonecore creature. A kill past 5 s reads nothing; any aura left fails."""
+
+    def g9(self, *kills):
+        return verdicts(clean() | {"quickkill": list(kills)})["G9"]
+
+    def test_four_clean_kills_pass(self):
+        self.assertEqual(self.g9(*[quickkill(b) for b in BOSSES]), "pass")
+
+    def test_an_aura_of_the_boss_s_player_auras_fails(self):
+        for boss in ("corborus", "ozruk", "azil"):
+            aura = stonecore.PLAYER_AURAS[boss][0]
+            kills = [quickkill(b, auras_left=aura, casters=0) if b == boss else quickkill(b) for b in BOSSES]
+            self.assertEqual(self.g9(*kills), "fail", boss)
+
+    def test_an_aura_cast_by_a_stonecore_creature_fails_whatever_its_id(self):
+        for caster in (43743, 42499, 42355):
+            kills = [quickkill(b, auras_left=999999, casters=caster) if b == "azil" else quickkill(b) for b in BOSSES]
+            self.assertEqual(self.g9(*kills), "fail", caster)
+
+    def test_another_aura_from_a_creature_outside_the_stonecore_passes(self):
+        kills = [quickkill(b, auras_left="8076,1459", casters="0,2630") if b == "ozruk" else quickkill(b)
+                 for b in BOSSES]
+        self.assertEqual(self.g9(*kills), "pass")
+
+    def test_a_kill_past_5_s_reads_nothing(self):
+        kills = [quickkill(b, kill_ms=5001) if b == "slabhide" else quickkill(b) for b in BOSSES]
+        self.assertEqual(self.g9(*kills), "no data")
+        kills = [quickkill(b, kill_ms=5000) if b == "slabhide" else quickkill(b) for b in BOSSES]
+        self.assertEqual(self.g9(*kills), "pass")
+
+    def test_an_aura_left_fails_with_a_kill_missing(self):
+        self.assertEqual(self.g9(quickkill("azil", auras_left=79351, casters=0)), "fail")
+        self.assertEqual(self.g9(quickkill("azil")), "no data")
+
+    def test_auras_and_casters_pair_up(self):
+        kills = [quickkill(b, auras_left="79351,1", casters="0") if b == "azil" else quickkill(b) for b in BOSSES]
+        self.assertEqual(self.g9(*kills), "no data")
+
+    def test_the_player_auras_are_mod_leeroy_s(self):
+        text = POLICY.read_text(encoding="utf-8")
+        block = text[text.index("PlayerAuras(std::uint32_t boss)"):text.index("AirborneDamage(")]
+        lists = [tuple(int(n) for n in re.findall(r"\d{5,}", body))
+                 for body in re.findall(r"std::vector<std::uint32_t>\{([^}]*)\}", block)]
+        self.assertEqual(tuple(stonecore.PLAYER_AURAS[b] for b in BOSSES), tuple(lists))
+
+    def test_the_stonecore_entries_are_every_creature_its_scripts_name(self):
+        named = set()
+        for path in SC_SOURCES.iterdir():
+            named |= {int(n) for n in re.findall(r"\b(?:NPC|BOSS)_[A-Z0-9_]+\s*=\s*(\d+)",
+                                                 path.read_text(encoding="utf-8"))}
+        millhouse = int(re.search(r"MillhouseEntry\s*=\s*(\d+)", POLICY_H.read_text(encoding="utf-8")).group(1))
+        well = 42499  # Gravity Well, summoned by spell 79340 (C5's list), named by no script
+        self.assertEqual(stonecore.STONECORE_ENTRIES, frozenset(named | {millhouse, well}))
+
+
+class G11Test(unittest.TestCase):
+    """S4: after each restart the boss is at its respawn spot (within 5 yd, P6) and attackable; after the first, rock
+    door 207343 is open."""
+
+    def g11(self, *lines):
+        return verdicts(clean() | {"restart": list(lines)})["G11"]
+
+    def test_each_reading(self):
+        second = restart("slabhide")
+        self.assertEqual(self.g11(restart("corborus", boss_dist="5.00"), second), "pass")
+        self.assertEqual(self.g11(restart("corborus", boss_dist="5.01"), second), "fail")
+        self.assertEqual(self.g11(restart("corborus", attackable=0), second), "fail")
+        self.assertEqual(self.g11(restart("corborus", door_open=0), second), "fail")
+        self.assertEqual(self.g11(restart("corborus"), restart("slabhide", attackable=0)), "fail")
+
+    def test_the_door_is_read_after_the_first_restart_only(self):
+        self.assertEqual(self.g11(restart("corborus"), restart("slabhide", door_open=0)), "pass")
+
+    def test_both_restarts_are_needed(self):
+        self.assertEqual(self.g11(restart("corborus")), "no data")
+        self.assertEqual(self.g11(restart("slabhide", boss_dist="9.00")), "fail")
+
+
+class C2bTest(unittest.TestCase):
+    """S7: the fixture teleported into trigger 6070's box before Corborus's intro. Slabhide's intro does not run, the
+    event index stays below 2, and a full clear follows with C2 holding."""
+
+    def c2b(self, *lines):
+        return verdicts(clean() | {"softlock": list(lines)})["C2b"]
+
+    def test_slabhide_s_intro_run_or_the_index_at_2_fails(self):
+        """Task 9 step 1."""
+        self.assertEqual(self.c2b(softlock(slab_moved_before=1)), "fail")
+        self.assertEqual(self.c2b(softlock(progress_max=2)), "fail")
+        self.assertEqual(self.c2b(softlock(progress_max=1)), "pass")
+
+    def test_a_full_clear_with_c2_holding_follows(self):
+        self.assertEqual(self.c2b(softlock(cleared=0)), "fail")
+        self.assertEqual(self.c2b(softlock(order_ok=0)), "fail")
+
+    def test_without_s7_c2b_is_no_data(self):
+        self.assertEqual(self.c2b(), "no data")
+
+    def test_the_hold_counts_only_with_the_fixture_proved_in_6070_s_box(self):
+        """r1 C-1: the core drops a trigger from outside its box silently, and a hold the instance never saw reads
+        exactly as a guard that held. The line proves the box (in_box=1, read on the replay's tick); out of it, or
+        without the field, it is no data, never a pass."""
+        self.assertEqual(self.c2b(softlock(in_box=1)), "pass")
+        self.assertEqual(self.c2b(softlock(in_box=0)), "no data")
+        self.assertEqual(self.c2b(softlock(in_box=0, cleared=0)), "no data")
+        self.assertEqual(self.c2b(softlock().replace(" in_box=1", "")), "no data")
+        self.assertEqual(self.c2b(softlock(in_box=0), softlock(slab_moved_before=1)), "fail")
+
+    def test_the_in_box_floor_stays_whole(self):
+        """r2 (PM): out of 6070's box the intro never fired, so nothing was tested: every clause is unread, a failing
+        one included."""
+        self.assertEqual(self.c2b(softlock(in_box=0, slab_moved_before=1, progress_max=2, cleared=0, order_ok=0)),
+                         "no data")
+
+
+class C5bTest(unittest.TestCase):
+    """S8: a forced wipe at Azil at least 20 s into her phase 2 (P9). Within 10 s no follower she summoned is alive,
+    and Azil is back at her spot within 40 s, attackable, then a kill (PM 2026-12-22)."""
+
+    def c5b(self, *lines):
+        return verdicts(clean() | {"azil-wipe": list(lines)})["C5b"]
+
+    def test_a_summoned_follower_alive_11_s_after_the_wipe_fails(self):
+        """Task 9 step 1."""
+        self.assertEqual(self.c5b(azil_wipe(followers_gone_ms=11000)), "fail")
+        self.assertEqual(self.c5b(azil_wipe(followers_gone_ms=10000)), "pass")
+
+    def test_back_at_her_spot_within_40_s_attackable_then_a_kill(self):
+        self.assertEqual(self.c5b(azil_wipe(back_ms=40001)), "fail")
+        self.assertEqual(self.c5b(azil_wipe(back_dist="5.01")), "fail")
+        self.assertEqual(self.c5b(azil_wipe(attackable=0)), "fail")
+        self.assertEqual(self.c5b(azil_wipe(killed=0)), "fail")
+
+    def test_a_wipe_before_20_s_into_phase_2_is_not_the_registered_stimulus(self):
+        self.assertEqual(self.c5b(azil_wipe(into_p2_ms=19999)), "no data")
+        self.assertEqual(self.c5b(azil_wipe(into_p2_ms=20000)), "pass")
+        self.assertEqual(self.c5b(), "no data")
+
+    def test_a_wipe_with_none_of_her_followers_alive_tests_only_their_clause_nothing(self):
+        """r1 I-5: the followers clause's bar is her waves cleared; with no summoned follower alive on the wipe's tick
+        that clause is unread, and with no other wipe to read it C5b is no data."""
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=1)), "pass")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0)), "no data")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=0)), "no data")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=60000)), "no data")
+        self.assertEqual(self.c5b(azil_wipe().replace(" followers_at_wipe=3", "")), "no data")
+
+    def test_azil_s_clauses_are_read_on_every_wipe_a_known_fail_beats_no_data(self):
+        """r2 (PM): the followers floor gates only the followers clause. Azil's return, her spot, attackable and the
+        kill are read on every S8 wipe 20 s or more into her phase 2, and a fail there is C5b's FAIL with no follower
+        alive; a wipe before 20 s is still not the registered stimulus for any clause."""
+        for bad in (dict(back_ms=40001), dict(back_dist="5.01"), dict(attackable=0), dict(killed=0)):
+            with self.subTest(**bad):
+                self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, **bad)), "fail")
+                self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, **bad), azil_wipe()), "fail")
+                self.assertEqual(self.c5b(azil_wipe(into_p2_ms=19999, followers_at_wipe=0, **bad)), "no data")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=60000), azil_wipe()), "pass")
+        self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0), azil_wipe(followers_gone_ms=11000)), "fail")
+
+
+class C7Test(unittest.TestCase):
+    """S6 (Q5's pair): every member in Slabhide's room within 30 s of the fixture."""
+
+    def c7(self, *lines):
+        return verdicts(clean() | {"teleport": list(lines)})["C7"]
+
+    def test_every_member_within_30_s(self):
+        self.assertEqual(self.c7(teleport(last_ms=30000)), "pass")
+        self.assertEqual(self.c7(teleport(last_ms=30001)), "fail")
+        self.assertEqual(self.c7(teleport(in_room=3)), "fail")
+
+    def test_a_teleporter_that_never_moved_him_fails_and_a_box_he_never_reached_is_no_data(self):
+        """The PM's ruling of 2026-12-23: teleport_not_taken writes his reading, nobody in her room, beside the fire
+        step's timeout; fixture_not_at_trigger writes no line, so only that timeout is left."""
+        self.assertEqual(self.c7(step("teleport", "fire", "timeout"), teleport(in_room=0, last_ms=0)), "fail")
+        self.assertEqual(self.c7(step("teleport", "fire", "timeout")), "no data")
+
+    def test_a_party_of_another_size_is_not_the_registered_stimulus(self):
+        self.assertEqual(self.c7(teleport(members=3, in_room=3)), "no data")
+        self.assertEqual(self.c7(), "no data")
+
+
+# -- the sets (A: ten runs at 84; B: five at 82; S5's clear at 83) -----------------------------------------------------
+
+KILL_MS = {"corborus": 150000, "slabhide": 200000, "ozruk": 190000, "azil": 170000}
+CORB = dict(corb_submerges=2, corb_charges=3, corb_charge_hits=0, summons_alive_5s_corborus=0, reentries_corborus=0)
+SLAB = dict(slab_air=2, slab_fissures=6, slab_fissure_hits=0, slab_sandblasts=4, slab_sandblast_nontank_hits=0,
+            walls_closed_ms=3000, walls_open_after_ms=1000, summons_alive_5s_slabhide=0, reentries_slabhide=0)
+OZR = dict(ozr_shatters=2, ozr_shatter_hits=0, ozr_slams=4, ozr_slam_nontank_hits=0, reentries_ozruk=0,
+           deadband_s="0.0")
+AZIL = dict(azil_grips=3, azil_grip_interrupts=2, azil_shards=4, azil_shard_hits=0, azil_wells=3,
+            azil_well_streak_s_max=1, azil_evades=0, azil_land_ms=90000, azil_p3_melee_hits=12,
+            summons_alive_5s_azil=0, reentries_azil=0)
+RUN_FIELDS = dict(done_mask=15, intro_order_ok=1, millhouse_gone_10s=1, last_group_party_kills=0, fol_engaged=60,
+                  fol_deaths=0, fol_wipe=0, azil_pre_engage_hits=0)
+# The fields a boss's kill writes, na in a run without it (R9: each carries a written bit in the observer).
+KILL_FIELDS = {"corborus": tuple(CORB), "slabhide": tuple(SLAB), "ozruk": tuple(OZR), "azil": tuple(AZIL)}
+MECH = {**RUN_FIELDS, **CORB, **SLAB, **OZR, **AZIL}
+
+
+def enc(boss, event, ms=0, alive=5, deaths=0):
+    return f"sc_encounter boss={boss} event={event} ms={ms} alive={alive} deaths={deaths}"
+
+
+def intro(which, what, ms, progress):
+    return f"dojo_sc_intro intro={which} step={what} ms={ms} progress={progress}"
+
+
+INTROS = (intro("corborus", "sent", 60000, 0), intro("corborus", "moved", 60500, 1),
+          intro("corborus", "attackable", 68000, 1), intro("slabhide", "sent", 400000, 1),
+          intro("slabhide", "moved", 400400, 2), intro("slabhide", "attackable", 404000, 2))
+DC_LINES = (
+    "[DC:Tank] Stonecore \u2014 hook 76 fired: areatrigger 6076 from (1.0,2.0,3.0), progress 0 -> 1",
+    "[DC:Tank] Stonecore \u2014 hook 76 done: progress 1, boss 43438 state 0 found 1 flags 0x0, millhouse 0",
+    "[DC:Tank] Stonecore \u2014 hook 77 fired: areatrigger 6070 from (4.0,5.0,6.0), progress 1 -> 2",
+    "[DC:Tank] Stonecore \u2014 hook 77 done: progress 2, boss 43214 state 0 found 1 flags 0x0, millhouse 0")
+# Millhouse's spawn and every member of formations 5403002 and 5403075, by guid, from the staged creature and
+# creature_formations rows (PM 2026-12-23, #733: C1 reads their remove-from-world event lines, R10).
+GONE = {5403001: 43391, 5403002: 43537, 5403003: 42696, 5403005: 42696, 5403006: 43430, 5403075: 43430,
+        5403076: 43430, 5403077: 42696, 5403078: 42696, 5403079: 43537, 5403080: 43537, 5403081: 42696,
+        5403082: 43537, 5403083: 42696}
+
+
+def gone(guid, ms=3000, entry=None):
+    """A member's remove-from-world, ms from Corborus's intro `moved` (below 0: gone before it)."""
+    return f"dojo_sc_gone entry={GONE[guid] if entry is None else entry} guid={guid} ms={ms}"
+
+
+GONES = tuple(gone(guid) for guid in GONE)
+# Slabhide's two rock walls (gameobject 204381), by guid, from the staged gameobject rows (PM 2026-12-23, #733: C3
+# reads their state-change event lines against her engage and done).
+WALLS = {5403003: 204381, 5403004: 204381}
+
+
+def door(guid, state, ms, pull=1, entry=None):
+    """A wall's state change: pull is Slabhide's pull it came in (0 before her first engage), ms since its engage."""
+    return f"dojo_sc_door entry={WALLS[guid] if entry is None else entry} guid={guid} pull={pull} state={state} ms={ms}"
+GOLDS = ("dojo_sc_gold entry=42808 summon=0 copper=5000 items=",
+         "dojo_sc_gold entry=42810 summon=0 copper=11000 items=33470")
+LOOT = {"corborus": (55792, 55793, 55794, 55796), "slabhide": (55797, 55798, 55799, 55801),
+        "ozruk": (55802, 55803, 55804, 55811), "azil": (55812, 55813, 55815, 55817, 55818, 55819, 55820)}
+GOOD_LOOT = {"corborus": "55792", "slabhide": "55797", "ozruk": "55802", "azil": "55812,55819"}
+HITS = ("dojo_sc_hit spell=79249 victim=11 role=dps src=201 ms=120000 pct=4.00 dist=3.50",
+        "dojo_sc_hit spell=79249 victim=12 role=healer src=202 ms=125000 pct=2.50 dist=7.00")
+
+
+def mech_line(fields):
+    return "dojo_sc_mech instance=7 " + " ".join(f"{k}={v}" for k, v in fields.items() if v is not None)
+
+
+def xp_line(member, **over):
+    fields = {"member": member, "level": 83, "gained": 540000, "gained5": 560000, "dead_kills": 0,
+              "paying_kills": 60} | over
+    return "dojo_sc_xp " + " ".join(f"{k}={v}" for k, v in fields.items())
+
+
+def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), encounter=True, intros=INTROS,
+              gones=GONES, doors=None, loot=None, golds=GOLDS, hits=HITS, xp=(), extra=()):
+    """One run's Server.log span: the open line, the intros, each pull's sc_encounter and fight lines (with the walls'
+    lines in Slabhide's kill pull: closed 4 s after engage, open 0.8 s after done, unless doors is given), each kill's
+    loot, the gold, the hits, and the mech line at the close. A skipped boss is never killed: its kill fields read
+    na."""
+    kill = {**KILL_MS, **(kill_ms or {})}
+    fields = None
+    if mech is not False:
+        fields = dict(MECH) | {"done_mask": sum(1 << i for i, b in enumerate(BOSSES) if b not in skip)}
+        for boss in skip:
+            fields |= {k: "na" for k in KILL_FIELDS[boss]}
+        fields |= (mech or {})
+    out = ["dojo_sc_open instance=7", *intros, *gones]
+    for boss in wipes:
+        if encounter:
+            out += [enc(boss, "engage"), enc(boss, "wipe", 40000, 0, 5)]
+        out.append(f"dojo_sc_fight boss={boss} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00")
+    for boss in BOSSES:
+        if boss in skip:
+            continue
+        d = (boss_deaths or {}).get(boss, 0)
+        rate = tank.get(boss, 2.5) if isinstance(tank, dict) else tank
+        pull = 2 if boss in wipes else 1
+        walls = (doors if doors is not None else
+                 tuple(door(w, "closed", 4000, pull) for w in WALLS) + tuple(door(w, "open", kill[boss] + 800, pull)
+                                                                             for w in WALLS))
+        if encounter:
+            out += [enc(boss, "engage"), enc(boss, "done", kill[boss], 5 - d, d)]
+        if boss == "slabhide":
+            out += list(walls)
+        out.append(f"dojo_sc_fight boss={boss} pull={pull} result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f}")
+        items = (loot or {}).get(boss, GOOD_LOOT[boss])
+        out.append(f"dojo_sc_loot boss={boss} items={items} credit=5")
+    out += list(golds) + list(hits) + list(xp)
+    if fields is not None:
+        out.append(mech_line(fields))
+    return out + list(extra)
+
+
+def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
+            dc=DC_LINES, no_lines=None, **log_kw):
+    rec = record if record is not True else {
+        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
+        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "stonecore"}
+    return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
+                     crashed=crashed, no_lines=no_lines, dc_lines=dc)
+
+
+def set_a(replace=None, **kw):
+    """Ten good runs; replace maps a 0-based index to that run's own arguments."""
+    runs = [set_run(**kw) for _ in range(10)]
+    for i, over in (replace or {}).items():
+        runs[i] = set_run(**over)
+    return runs
+
+
+def set_b(**kw):
+    return [set_run(level=82, **kw) for _ in range(5)]
+
+
+def clear_83(**kw):
+    return [set_run(level=83, xp=[xp_line(m) for m in range(1, 6)], **kw)]
+
+
+def every_index(over, indices):
+    return {i: over for i in indices}
+
+
+READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
+BOOT = gates.Boot(lines=("Using configuration file worldserver.conf", READY), errors=())
+IDS = gates.LoadIds(entries=frozenset(range(42100, 42200)), guids=frozenset(range(5403001, 5403301)),
+                    spells=frozenset(range(79000, 79200)), scripts=frozenset({"boss_corborus"}))
+COUNTS = {"entries": 100, "guids": 300, "spells": 200}
+INSTALLED = frozenset(i for ids in LOOT.values() for i in ids)
+
+
+def judged(a=None, b=None, c=None, stimuli=None, boot=BOOT, ids=IDS, counts=COUNTS, items=INSTALLED):
+    return {g.name: g for g in stonecore.judge(set_a() if a is None else a, set_b() if b is None else b,
+                                               clear_83() if c is None else c, clean() if stimuli is None else stimuli,
+                                               boot, ids, counts, items)}
+
+
+def verdict_of(name, **kw):
+    return judged(**kw)[name].verdict
+
+
+class SetsEveryGateTest(unittest.TestCase):
+    def test_good_runs_pass_every_bar_in_order(self):
+        got = stonecore.judge(set_a(), set_b(), clear_83(), clean(), BOOT, IDS, COUNTS, INSTALLED)
+        self.assertEqual(stonecore.ORDER, tuple(f"G{i}" for i in range(1, 12)) + (
+            "C1", "C2", "C2b", "C3", "C4", "C5", "C5b", "C6", "C7", "C8", "C9", "C10", "W"))
+        self.assertEqual([g.name for g in got], list(stonecore.ORDER))
+        want = {name: "report" if name in ("C6", "W") else "pass" for name in stonecore.ORDER}
+        self.assertEqual({g.name: g.verdict for g in got}, want, gates.summary(got))
+
+    def test_the_shared_judge_picks_the_stonecore(self):
+        got = gates.judge("stonecore", set_a(), set_b(), clear_83(), clean(), BOOT, IDS, COUNTS, INSTALLED)
+        self.assertEqual([g.name for g in got], list(stonecore.ORDER))
+
+    def test_the_stimulus_gates_are_the_same_gates_inside_the_judge(self):
+        stimuli = clean() | {"teleport": [teleport(in_room=2)]}
+        stim = {g.name: g for g in stonecore.stimulus_gates(stimuli)}
+        got = judged(stimuli=stimuli)
+        for name in stonecore.STIM_GATES:
+            self.assertEqual((got[name].verdict, got[name].detail), (stim[name].verdict, stim[name].detail))
+        self.assertEqual(got["C7"].verdict, "fail")
+
+    def test_g1_reads_the_boot_log(self):
+        bad = gates.Boot(lines=BOOT.lines, errors=("ERROR: map 725 failed to load",))
+        self.assertEqual(verdict_of("G1", boot=bad), "fail")
+        self.assertEqual(verdict_of("G1", counts=None), "no data")
+
+    def test_verdicts_carry_no_line_text_and_no_bot_name(self):
+        for g in judged(a=set_a(replace={2: dict(dc=DC_LINES[:1])})).values():
+            self.assertNotIn("Tank", g.detail)
+            self.assertNotIn("dojo_sc_", g.detail)
+
+
+class SetsClearsTest(unittest.TestCase):
+    def test_nine_clears_of_ten_pass_and_eight_fail(self):
+        """Task 9 step 1."""
+        self.assertEqual(verdict_of("G2", a=set_a(replace={0: dict(skip=("azil",))})), "pass")
+        self.assertEqual(verdict_of("G2", a=set_a(replace=every_index(dict(skip=("azil",)), (0, 1)))), "fail")
+
+    def test_a_clear_is_the_instance_s_four_bosses_done_never_dc_s_count(self):
+        """R2: the mech line's done_mask, never the record's bossesKilled."""
+        self.assertEqual(verdict_of("G2", a=set_a(killed=0)), "pass")
+        self.assertEqual(verdict_of("G2", a=set_a(replace=every_index(dict(killed=4, skip=("ozruk",)), (0, 1)))),
+                         "fail")
+
+    def test_a_steered_crashed_or_slow_run_is_not_a_clear(self):
+        for over in (dict(manual=True), dict(crashed=True), dict(duration=3001)):
+            with self.subTest(over=over):
+                self.assertEqual(verdict_of("G2", a=set_a(replace=every_index(over, (0, 1)))), "fail")
+        self.assertEqual(verdict_of("G2", a=set_a(duration=3000)), "pass")
+
+    def test_g3_three_clears_of_five(self):
+        runs = set_b()
+        runs[0], runs[1] = set_run(level=82, skip=("azil",)), set_run(level=82, skip=("azil",))
+        self.assertEqual(verdict_of("G3", b=runs), "pass")
+        runs[2] = set_run(level=82, skip=("azil",))
+        self.assertEqual(verdict_of("G3", b=runs), "fail")
+        self.assertEqual(verdict_of("G3", b=set_b()[:4]), "no data")
+
+    def test_the_mask_must_match_the_done_lines(self):
+        bad = set_run(mech={"done_mask": 7})
+        self.assertEqual(verdict_of("G2", a=set_a(replace={0: dict(log=bad.lines)})), "no data")
+
+
+class FightLengthTest(unittest.TestCase):
+    """G4: medians Corborus 90-220 s, Slabhide 120-300 s, Ozruk 120-280 s, Azil 95-250 s, from each done line's ms
+    (an event, never a sample); no kill under 30 s."""
+
+    def test_a_slabhide_kill_under_30_s_fails(self):
+        """Task 9 step 1: whatever the median."""
+        self.assertEqual(verdict_of("G4", a=set_a(replace={3: dict(kill_ms={"slabhide": 29999})})), "fail")
+        self.assertEqual(verdict_of("G4", a=set_a(replace={3: dict(kill_ms={"slabhide": 30000})})), "pass")
+
+    def test_a_run_without_sc_encounter_lines_is_no_data(self):
+        """Task 9 step 1."""
+        gate = judged(a=set_a(replace={4: dict(encounter=False)}))["G4"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 5", gate.detail)
+
+    def test_each_window_s_edges(self):
+        for boss, (lo, hi) in stonecore.WINDOWS_MS.items():
+            with self.subTest(boss=boss):
+                self.assertEqual(stonecore.WINDOWS_MS[boss], {"corborus": (90000, 220000),
+                                                              "slabhide": (120000, 300000),
+                                                              "ozruk": (120000, 280000),
+                                                              "azil": (95000, 250000)}[boss])
+                self.assertEqual(verdict_of("G4", a=set_a(kill_ms={boss: lo})), "pass")
+                self.assertEqual(verdict_of("G4", a=set_a(kill_ms={boss: hi})), "pass")
+                self.assertEqual(verdict_of("G4", a=set_a(kill_ms={boss: lo - 1})), "fail")
+                self.assertEqual(verdict_of("G4", a=set_a(kill_ms={boss: hi + 1})), "fail")
+
+    def test_a_kill_under_30_s_fails_beside_an_unread_run(self):
+        runs = set_a(replace={0: dict(kill_ms={"ozruk": 20000}), 1: dict(encounter=False)})
+        self.assertEqual(verdict_of("G4", a=runs), "fail")
+
+    def test_a_kill_under_30_s_fails_when_only_its_fight_line_is_missing(self):
+        """Codex P2 on #733: the floor reads the done line's ms, which a run missing only its fight line still holds;
+        missing instrumentation never erases a known fail."""
+        lines = [x for x in run_lines(kill_ms={"corborus": 1000}) if not x.startswith("dojo_sc_fight boss=corborus ")]
+        gate = judged(a=set_a(replace={2: dict(log=lines)}))["G4"]
+        self.assertEqual(gate.verdict, "fail")
+        self.assertIn("run 3 corborus 1.000 s", gate.detail)
+
+    def test_a_run_missing_its_fight_line_with_no_kill_under_30_s_is_still_no_data(self):
+        lines = [x for x in run_lines() if not x.startswith("dojo_sc_fight boss=corborus ")]
+        gate = judged(a=set_a(replace={2: dict(log=lines)}))["G4"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 3", gate.detail)
+
+
+class DeathsAndToughTest(unittest.TestCase):
+    def test_median_deaths_a_clear(self):
+        self.assertEqual(verdict_of("G5", a=set_a(deaths=2)), "pass")
+        self.assertEqual(verdict_of("G5", a=set_a(deaths=3)), "fail")
+
+    def test_a_boss_median_of_two_kill_pull_deaths_fails(self):
+        self.assertEqual(verdict_of("G5", a=set_a(boss_deaths={"azil": 2})), "fail")
+        self.assertEqual(verdict_of("G5", a=set_a(boss_deaths={"azil": 1})), "pass")
+
+    def test_a_boss_wiped_in_three_runs_fails(self):
+        self.assertEqual(verdict_of("G5", a=set_a(replace=every_index(dict(wipes=("ozruk",)), (0, 1)))), "pass")
+        self.assertEqual(verdict_of("G5", a=set_a(replace=every_index(dict(wipes=("ozruk",)), (0, 1, 2)))), "fail")
+
+    def test_three_wipes_fail_beside_an_unread_run(self):
+        runs = set_a(replace={**every_index(dict(wipes=("ozruk",)), (0, 1, 2)), 3: dict(mech=False)})
+        self.assertEqual(verdict_of("G5", a=runs), "fail")
+
+    def test_g6_two_bosses_at_2_pct_a_second(self):
+        self.assertEqual(verdict_of("G6", a=set_a(tank={"corborus": 1.0, "slabhide": 1.0})), "pass")
+        self.assertEqual(verdict_of("G6", a=set_a(tank={"corborus": 1.0, "slabhide": 1.0, "ozruk": 1.9})), "fail")
+
+
+def g7(replace=None, **kw):
+    return judged(a=set_a(replace=replace, **kw))["G7"]
+
+
+class MechanicsTest(unittest.TestCase):
+    """G7 from each kill pull, with R7's floors: a floor counts the mechanic, never hits on players; below it a reading
+    inside its bound reads nothing and one that breaks it fails. A run counts toward a boss's "n of 10" only when it
+    passes every clause of that boss's line (TJS A18), and a run without the kill counts against it."""
+
+    def test_good_runs_pass(self):
+        self.assertEqual(g7().verdict, "pass")
+
+    def test_corborus_submerges_in_every_kill(self):
+        self.assertEqual(g7({0: dict(mech={"corb_submerges": 0})}).verdict, "fail")
+
+    def test_slabhide_takes_to_the_air_in_every_kill(self):
+        self.assertEqual(g7({0: dict(mech={"slab_air": 0})}).verdict, "fail")
+
+    def test_eight_of_ten_per_boss_line(self):
+        for field in ("corb_charge_hits", "slab_fissure_hits", "slab_sandblast_nontank_hits", "ozr_shatter_hits",
+                      "ozr_slam_nontank_hits", "azil_shard_hits"):
+            with self.subTest(field=field):
+                self.assertEqual(g7(every_index(dict(mech={field: 1}), (0, 1))).verdict, "pass")
+                self.assertEqual(g7(every_index(dict(mech={field: 1}), (0, 1, 2))).verdict, "fail")
+
+    def test_force_grip_interrupted_at_least_once_in_eight_of_ten(self):
+        self.assertEqual(g7(every_index(dict(mech={"azil_grip_interrupts": 0}), (0, 1))).verdict, "pass")
+        self.assertEqual(g7(every_index(dict(mech={"azil_grip_interrupts": 0}), (0, 1, 2))).verdict, "fail")
+
+    def test_gravity_well_under_3_s_in_a_row(self):
+        self.assertEqual(g7(every_index(dict(mech={"azil_well_streak_s_max": 2}), range(10))).verdict, "pass")
+        self.assertEqual(g7(every_index(dict(mech={"azil_well_streak_s_max": 3}), (0, 1, 2))).verdict, "fail")
+
+    def test_a_row_counts_a_run_only_when_every_clause_passes(self):
+        """A18: three runs each failing one different Azil clause fail the line."""
+        runs = {0: dict(mech={"azil_shard_hits": 1}), 1: dict(mech={"azil_grip_interrupts": 0}),
+                2: dict(mech={"azil_well_streak_s_max": 4})}
+        self.assertEqual(g7(runs).verdict, "fail")
+
+    def test_below_the_floor_a_clean_reading_is_unread_and_a_hit_fails(self):
+        """R7: no charge cast means no charge reading; a hit still fails."""
+        quiet = every_index(dict(mech={"corb_charges": 0}), (0, 1, 2))
+        gate = g7(quiet)
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 1", gate.detail)
+        hit = every_index(dict(mech={"corb_charges": 0, "corb_charge_hits": 1}), (0, 1, 2))
+        self.assertEqual(g7(hit).verdict, "fail")
+
+    def test_each_floor(self):
+        """As TJS's A14: one run below a floor with a clean reading leaves the bar no data, that run named."""
+        for floor in ("corb_charges", "slab_fissures", "slab_sandblasts", "ozr_shatters", "ozr_slams", "azil_grips",
+                      "azil_shards", "azil_wells"):
+            with self.subTest(floor=floor):
+                gate = g7({0: dict(mech={floor: 0})})
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 1", gate.detail)
+
+    def test_a_run_without_the_kill_counts_against_its_row(self):
+        self.assertEqual(g7(every_index(dict(skip=("ozruk",)), (0, 1))).verdict, "pass")
+        self.assertEqual(g7(every_index(dict(skip=("ozruk",)), (0, 1, 2))).verdict, "fail")
+
+    def test_a_known_fail_beats_an_unread_run(self):
+        runs = {**every_index(dict(mech={"ozr_shatter_hits": 2}), (0, 1, 2)), 3: dict(mech=False)}
+        self.assertEqual(g7(runs).verdict, "fail")
+
+
+class MillhouseTest(unittest.TestCase):
+    """C1: in every run Corborus's intro moves the event, and 10 s later Millhouse and every member of formations
+    5403002 and 5403075 are gone; zero party kills of the last group. No intro `moved` fails (P5)."""
+
+    def test_good_runs_pass(self):
+        self.assertEqual(verdict_of("C1"), "pass")
+
+    def test_a_run_with_no_intro_moved_fails_never_no_data(self):
+        """P5 (PM 2026-12-23)."""
+        intros = tuple(i for i in INTROS if "intro=corborus step=moved" not in i)
+        self.assertEqual(verdict_of("C1", a=set_a(replace={6: dict(intros=intros)})), "fail")
+
+    def test_millhouse_gone_and_no_party_kill_of_the_last_group(self):
+        self.assertEqual(verdict_of("C1", a=set_a(replace={0: dict(mech={"last_group_party_kills": 1})})), "fail")
+
+    def test_every_member_gone_within_10_s_by_the_gone_lines(self):
+        """PM 2026-12-23 (#733): a despawn is an event (R10), so C1 reads dojo_sc_gone, never the 10 s sample."""
+        for guid in (5403001, 5403003, 5403083):
+            with self.subTest(guid=guid):
+                late = tuple(gone(g, 10001 if g == guid else 3000) for g in GONE)
+                runs = set_a(replace={0: dict(gones=late, mech={"millhouse_gone_10s": 0})})
+                self.assertEqual(verdict_of("C1", a=runs), "fail")
+        self.assertEqual(verdict_of("C1", a=set_a(gones=tuple(gone(g, 10000) for g in GONE))), "pass")
+
+    def test_a_missing_gone_line_counts_as_not_gone(self):
+        for guid in (5403001, 5403006, 5403079):
+            with self.subTest(guid=guid):
+                some = tuple(gone(g) for g in GONE if g != guid)
+                runs = set_a(replace={0: dict(gones=some, mech={"millhouse_gone_10s": 0})})
+                self.assertEqual(verdict_of("C1", a=runs), "fail")
+
+    def test_gone_before_the_intro_counts_and_a_second_gone_line_keeps_the_first(self):
+        early = tuple(gone(g, -500 if g == 5403001 else 3000) for g in GONE)
+        self.assertEqual(verdict_of("C1", a=set_a(gones=early)), "pass")
+        self.assertEqual(verdict_of("C1", a=set_a(gones=GONES + (gone(5403001, 20000),))), "pass")
+
+    def test_a_gone_line_names_only_millhouse_and_the_two_formations(self):
+        for extra in (gone(5403001, entry=43430), "dojo_sc_gone entry=43430 guid=5403004 ms=3000"):
+            with self.subTest(extra=extra):
+                gate = judged(a=set_a(replace={4: dict(gones=GONES + (extra,))}))["C1"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 5", gate.detail)
+
+    def test_the_gone_members_are_the_staged_rows(self):
+        self.assertEqual(stonecore.GONE_MS, 10000)
+        self.assertEqual(dict(stonecore.GONE_EXPECTED), GONE)
+
+    def test_a_stalled_hook_76_is_named(self):
+        """R11: dc's `hook 76 fired` with no `hook 76 done` by the run's close."""
+        gate = judged(a=set_a(replace={2: dict(dc=DC_LINES[:1] + DC_LINES[2:])}))["C1"]
+        self.assertIn("run 3: stall=hook76", gate.detail)
+
+
+class IntroOrderTest(unittest.TestCase):
+    """C2: in every run Corborus's intro comes before Slabhide's, read from the dojo_sc_intro event lines (R10)."""
+
+    def test_a_slabhide_intro_before_corborus_s_fails(self):
+        """Task 9 step 1."""
+        early = (intro("slabhide", "sent", 50000, 0), intro("slabhide", "moved", 50400, 2)) + INTROS[:3]
+        runs = set_a(replace={1: dict(intros=early, mech={"intro_order_ok": 0})})
+        self.assertEqual(verdict_of("C2", a=runs), "fail")
+
+    def test_the_event_lines_decide_never_the_mech_flag(self):
+        """R10: a mech flag that disagrees with the intro lines cannot hide the order the lines show."""
+        early = (intro("slabhide", "sent", 50000, 0), intro("slabhide", "moved", 50400, 2)) + INTROS[:3]
+        self.assertEqual(verdict_of("C2", a=set_a(replace={1: dict(intros=early)})), "fail")
+
+    def test_a_stalled_hook_77_is_named(self):
+        gate = judged(a=set_a(replace={5: dict(dc=DC_LINES[:3])}))["C2"]
+        self.assertIn("run 6: stall=hook77", gate.detail)
+
+
+class FlagDisagreementTest(unittest.TestCase):
+    """PM 2026-12-23 (#733): a mech flag that disagrees with the run's dojo_sc_intro lines makes that mech line
+    unusable, its run unread and named in every gate that reads it, while C1 and C2 read the event lines themselves.
+    The disagreement only ever makes a verdict stricter: it never turns a fail into no data."""
+
+    MECH_GATES = ("G7", "C4", "C5", "C9", "C10")
+    EARLY = (intro("slabhide", "sent", 50000, 0), intro("slabhide", "moved", 50400, 2)) + INTROS[:3]
+
+    def unread_in_mech_gates(self, got, run, field):
+        for name in self.MECH_GATES:
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "no data")
+                self.assertIn(f"run {run}", got[name].detail)
+                self.assertIn(field, got[name].detail)
+
+    def test_the_wrong_order_with_the_flag_set_fails_c2(self):
+        got = judged(a=set_a(replace={1: dict(intros=self.EARLY, mech={"intro_order_ok": 1})}))
+        self.assertEqual(got["C2"].verdict, "fail")
+        self.unread_in_mech_gates(got, 2, "intro_order_ok")
+
+    def test_millhouse_gone_set_with_no_move_of_corborus_s_intro_fails_c1(self):
+        """No event line reports Millhouse at 10 s (the flag is that sample, as ruled): the lines' side of C1 is
+        Corborus's intro `moved`. Without it, the flag claiming him gone disagrees, and C1 fails (P5)."""
+        intros = tuple(i for i in INTROS if "intro=corborus step=moved" not in i)
+        got = judged(a=set_a(replace={6: dict(intros=intros, mech={"intro_order_ok": 0, "millhouse_gone_10s": 1})}))
+        self.assertEqual(got["C1"].verdict, "fail")
+        self.unread_in_mech_gates(got, 7, "millhouse_gone_10s")
+
+    def test_the_flag_against_the_gone_lines_is_a_disagreement(self):
+        """PM 2026-12-23 (#733): millhouse_gone_10s stays as the sample's cross-check of the gone lines."""
+        late = tuple(gone(g, 10001 if g == 5403001 else 3000) for g in GONE)
+        got = judged(a=set_a(replace={2: dict(gones=late, mech={"millhouse_gone_10s": 1})}))
+        self.assertEqual(got["C1"].verdict, "fail")
+        self.unread_in_mech_gates(got, 3, "millhouse_gone_10s")
+        got = judged(a=set_a(replace={2: dict(mech={"millhouse_gone_10s": 0})}))
+        self.assertEqual(got["C1"].verdict, "no data")
+        self.unread_in_mech_gates(got, 3, "millhouse_gone_10s")
+
+    def test_the_disagreement_never_turns_a_fail_into_no_data(self):
+        for name, over in (("G7", {"corb_submerges": 0}), ("C1", {"last_group_party_kills": 1}),
+                           ("C5", {"summons_alive_5s_azil": 1}),
+                           ("C9", {"azil_evades": 1}), ("C10", {"azil_p3_melee_hits": 0})):
+            with self.subTest(gate=name):
+                runs = set_a(replace={1: dict(intros=self.EARLY, mech={"intro_order_ok": 1} | over)})
+                gate = judged(a=runs)[name]
+                self.assertEqual(gate.verdict, "fail")
+                self.assertIn("run 2", gate.detail)
+
+    def test_a_disagreeing_run_counts_toward_a_known_fail_of_a_ratio_or_a_clear_count(self):
+        wipe = dict(mech={"fol_wipe": 1, "fol_deaths": 5})
+        runs = set_a(replace={0: wipe, 1: dict(intros=self.EARLY, mech={"intro_order_ok": 1, "fol_wipe": 1,
+                                                                         "fol_deaths": 5})})
+        self.assertEqual(verdict_of("C4", a=runs), "fail")
+        runs = set_a(replace={0: dict(skip=("azil",)), 1: dict(intros=self.EARLY, mech={"intro_order_ok": 1},
+                                                               duration=3001)})
+        self.assertEqual(verdict_of("G2", a=runs), "fail")
+
+    def test_the_disagreement_never_makes_a_pass(self):
+        runs = set_a(replace={1: dict(intros=self.EARLY, mech={"intro_order_ok": 1})})
+        got = judged(a=runs)
+        self.assertEqual(got["G2"].verdict, "no data")
+        self.assertEqual(got["C1"].verdict, "no data")
+
+
+class WallsTest(unittest.TestCase):
+    """C3: every Slabhide kill, both rock walls 204381 closed by 6 s after her engage and open within 2 s after her
+    done, read from their dojo_sc_door event lines in the kill pull (PM 2026-12-23, #733, R10). A missing line is not
+    closed or not open. walls_closed_ms and walls_open_after_ms stay as the cross-check under the stricter-only
+    rule."""
+
+    KILL = KILL_MS["slabhide"]
+
+    def walls(self, closed=(4000, 4000), opened=(800, 800), pull=1):
+        return tuple(door(w, "closed", c, pull) for w, c in zip(WALLS, closed) if c is not None) + \
+            tuple(door(w, "open", self.KILL + o, pull) for w, o in zip(WALLS, opened) if o is not None)
+
+    def test_good_runs_pass(self):
+        self.assertEqual(verdict_of("C3"), "pass")
+
+    def test_each_wall_closed_by_6_s_after_engage(self):
+        self.assertEqual(verdict_of("C3", a=set_a(doors=self.walls(closed=(6000, 6000)))), "pass")
+        for closed in ((6001, 4000), (4000, 6001)):
+            with self.subTest(closed=closed):
+                runs = set_a(replace={0: dict(doors=self.walls(closed=closed), mech={"walls_closed_ms": 6001})})
+                self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_each_wall_open_within_2_s_after_done(self):
+        self.assertEqual(verdict_of("C3", a=set_a(doors=self.walls(opened=(0, 2000)))), "pass")
+        for opened in ((2001, 800), (800, 2001)):
+            with self.subTest(opened=opened):
+                runs = set_a(replace={0: dict(doors=self.walls(opened=opened), mech={"walls_open_after_ms": 2001})})
+                self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_a_missing_line_is_not_closed_or_not_open(self):
+        for over, field in ((dict(closed=(4000, None)), "walls_closed_ms"),
+                            (dict(opened=(None, 800)), "walls_open_after_ms")):
+            with self.subTest(over=over):
+                runs = set_a(replace={3: dict(doors=self.walls(**over), mech={field: 999999})})
+                self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_an_open_before_the_done_is_not_the_open_after_it(self):
+        early = self.walls() + (door(5403003, "open", 9000),)
+        self.assertEqual(verdict_of("C3", a=set_a(doors=early)), "pass")
+        runs = set_a(replace={0: dict(doors=self.walls(opened=(None, 800)) + (door(5403003, "open", 9000),),
+                                      mech={"walls_open_after_ms": 999999})})
+        self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_only_the_kill_pull_s_lines_count(self):
+        wiped = tuple(door(w, "closed", 9000, 1) for w in WALLS) + tuple(door(w, "open", 99000, 1) for w in WALLS)
+        runs = set_a(wipes=("slabhide",), doors=wiped + self.walls(pull=2))
+        self.assertEqual(verdict_of("C3", a=runs), "pass")
+        runs = set_a(replace={0: dict(wipes=("slabhide",), doors=self.walls(pull=1),
+                                      mech={"walls_closed_ms": 999999, "walls_open_after_ms": 999999})})
+        self.assertEqual(verdict_of("C3", a=runs), "fail")
+
+    def test_a_change_before_her_first_engage_is_read_as_no_pull(self):
+        loaded = tuple(door(w, "open", "na", pull=0) for w in WALLS)
+        self.assertEqual(verdict_of("C3", a=set_a(doors=loaded + self.walls())), "pass")
+
+    def test_a_door_line_names_only_the_two_walls_and_its_pull_s_time(self):
+        for extra in (door(5403003, "closed", 4000, entry=207343), "dojo_sc_door entry=204381 guid=5403002 pull=1 "
+                      "state=closed ms=4000", door(5403003, "open", "na", pull=1), door(5403003, "open", 5, pull=0)):
+            with self.subTest(extra=extra):
+                gate = judged(a=set_a(replace={4: dict(doors=self.walls() + (extra,))}))["C3"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 5", gate.detail)
+
+    def test_the_walls_are_the_staged_rows(self):
+        self.assertEqual((stonecore.WALLS_CLOSED_MS, stonecore.WALLS_OPEN_MS), (6000, 2000))
+        self.assertEqual(dict(stonecore.WALLS_EXPECTED), WALLS)
+
+    def test_the_event_lines_decide_never_the_mech_fields(self):
+        late = set_a(replace={0: dict(doors=self.walls(closed=(7000, 4000)))})
+        self.assertEqual(verdict_of("C3", a=late), "fail")
+        self.assertEqual(verdict_of("C3", a=set_a(replace={0: dict(mech={"walls_open_after_ms": 2001})})), "pass")
+
+    def test_the_fields_against_the_door_lines_are_a_disagreement(self):
+        for run, over in ((dict(doors=self.walls(closed=(7000, 4000))), "walls_closed_ms"),
+                          (dict(mech={"walls_closed_ms": 6001}), "walls_closed_ms"),
+                          (dict(doors=self.walls(opened=(800, 2500))), "walls_open_after_ms"),
+                          (dict(mech={"walls_open_after_ms": 2001}), "walls_open_after_ms")):
+            with self.subTest(run=run):
+                got = judged(a=set_a(replace={2: run}))
+                for name in FlagDisagreementTest.MECH_GATES:
+                    self.assertEqual(got[name].verdict, "no data")
+                    self.assertIn("run 3", got[name].detail)
+                    self.assertIn(over, got[name].detail)
+
+    def test_the_disagreement_never_turns_a_fail_into_no_data(self):
+        runs = set_a(replace={1: dict(doors=self.walls(closed=(7000, 4000)), mech={"corb_submerges": 0})})
+        got = judged(a=runs)
+        self.assertEqual((got["G7"].verdict, got["C3"].verdict), ("fail", "fail"))
+        self.assertIn("run 2", got["G7"].detail)
+
+
+class FollowersTest(unittest.TestCase):
+    """C4: the follower pack's pull, from the first follower engaged to the last dead (event lines): median deaths at
+    most 1, and no wipe in at least 9 of 10. A run with no follower engaged is no data for C4, never a pass (P3)."""
+
+    def test_a_follower_pack_wipe_in_two_of_ten_fails(self):
+        """Task 9 step 1."""
+        self.assertEqual(verdict_of("C4", a=set_a(replace={0: dict(mech={"fol_wipe": 1, "fol_deaths": 5})})),
+                         "pass")
+        runs = set_a(replace=every_index(dict(mech={"fol_wipe": 1, "fol_deaths": 5}), (0, 1)))
+        self.assertEqual(verdict_of("C4", a=runs), "fail")
+
+    def test_median_deaths_at_most_one(self):
+        self.assertEqual(verdict_of("C4", a=set_a(mech={"fol_deaths": 1})), "pass")
+        self.assertEqual(verdict_of("C4", a=set_a(mech={"fol_deaths": 2})), "fail")
+
+    def test_a_run_with_no_follower_engaged_is_no_data_never_a_pass(self):
+        """P3 (PM 2026-12-23)."""
+        quiet = dict(mech={"fol_engaged": 0, "fol_deaths": "na", "fol_wipe": "na"})
+        gate = judged(a=set_a(replace={3: quiet}))["C4"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 4", gate.detail)
+
+    def test_the_wipe_count_fails_beside_a_run_with_no_follower(self):
+        quiet = dict(mech={"fol_engaged": 0, "fol_deaths": "na", "fol_wipe": "na"})
+        runs = set_a(replace={**every_index(dict(mech={"fol_wipe": 1, "fol_deaths": 5}), (0, 1)), 2: quiet})
+        self.assertEqual(verdict_of("C4", a=runs), "fail")
+
+    def test_follower_fields_are_na_exactly_when_none_was_engaged(self):
+        """R9 for the pack's two readings."""
+        bad = set_run(mech={"fol_engaged": 0})
+        self.assertEqual(verdict_of("C4", a=set_a(replace={0: dict(log=bad.lines)})), "no data")
+        bad = set_run(mech={"fol_deaths": "na"})
+        self.assertEqual(verdict_of("C4", a=set_a(replace={0: dict(log=bad.lines)})), "no data")
+
+
+class SummonsGoneTest(unittest.TestCase):
+    """C5: 5 s after each boss's done, none of its summons alive (Ozruk has none)."""
+
+    def test_each_boss_s_summons(self):
+        for boss in ("corborus", "slabhide", "azil"):
+            with self.subTest(boss=boss):
+                field = f"summons_alive_5s_{boss}"
+                self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(mech={field: 1})})), "fail")
+        self.assertEqual(verdict_of("C5"), "pass")
+
+
+class FlatAmountsTest(unittest.TestCase):
+    def test_gravity_well_hits_are_reported_never_judged(self):
+        gate = judged()["C6"]
+        self.assertEqual(gate.verdict, "report")
+        self.assertIn("4.00", gate.detail)
+        self.assertEqual(judged(a=set_a(hits=()))["C6"].verdict, "report")
+
+
+def c8(**kw):
+    return judged(**kw)["C8"]
+
+
+class LootTest(unittest.TestCase):
+    """C8, every kill in sets A and B: Corborus, Slabhide and Ozruk each exactly 1 item from their pre-registered list,
+    Azil exactly 2 from hers, each id installed; no dropped id ever; elite trash gold within 1,673-11,712 copper."""
+
+    def test_good_loot_passes(self):
+        self.assertEqual(c8().verdict, "pass")
+
+    def test_ozruk_with_none_or_two_items_fails(self):
+        """Task 9 step 1."""
+        self.assertEqual(c8(a=set_a(replace={0: dict(loot={"ozruk": ""})})).verdict, "fail")
+        self.assertEqual(c8(a=set_a(replace={0: dict(loot={"ozruk": "55802,55803"})})).verdict, "fail")
+
+    def test_azil_with_one_item_fails(self):
+        self.assertEqual(c8(a=set_a(replace={0: dict(loot={"azil": "55812"})})).verdict, "fail")
+
+    def test_an_item_from_another_list_fails(self):
+        self.assertEqual(c8(a=set_a(replace={0: dict(loot={"corborus": "55797"})})).verdict, "fail")
+
+    def test_a_dropped_id_fails(self):
+        """Task 9 step 1: 63043, the mount, among them."""
+        for dropped in stonecore.DROPPED:
+            with self.subTest(dropped=dropped):
+                self.assertEqual(c8(a=set_a(replace={0: dict(loot={"slabhide": f"55797,{dropped}"})})).verdict,
+                                 "fail")
+                golds = (f"dojo_sc_gold entry=42808 summon=0 copper=5000 items=33470,{dropped}",)
+                self.assertEqual(c8(a=set_a(replace={0: dict(golds=golds)})).verdict, "fail")
+
+    def test_elite_gold_within_its_band(self):
+        """The PM's correction of 2026-12-23, before data: the band is ToT's, which is BRC's 1,673-11,712 ("as in Forge
+        of Souls"), never the misquoted 10,000-15,000. Both edges pass, one copper outside either fails."""
+        for copper, verdict in ((1672, "fail"), (1673, "pass"), (11712, "pass"), (11713, "fail"), (9999, "pass"),
+                                (15000, "fail")):
+            with self.subTest(copper=copper):
+                golds = (f"dojo_sc_gold entry=42808 summon=0 copper={copper} items=",)
+                self.assertEqual(c8(a=set_a(replace={0: dict(golds=golds)})).verdict, verdict)
+
+    def test_an_item_not_installed_fails_and_no_item_table_is_no_data(self):
+        self.assertEqual(c8(items=INSTALLED - {55812}).verdict, "fail")
+        self.assertEqual(c8(items=None).verdict, "no data")
+
+    def test_no_elite_gold_in_either_set_is_no_data_and_a_known_fail_still_fails(self):
+        """Codex P2 on #733: an empty population is no data (the judge's fail-closed rule), never 0/0 passed."""
+        gate = c8(a=set_a(golds=()), b=set_b(golds=()))
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("no elite gold", gate.detail)
+        failing = set_a(golds=(), replace={0: dict(golds=(), loot={"azil": "55812"})})
+        self.assertEqual(c8(a=failing, b=set_b(golds=())).verdict, "fail")
+
+    def test_no_kill_in_either_set_is_no_data(self):
+        """The same rule for the kills: every pull a wipe leaves every run read with no done line, no data, never 0/0
+        passed."""
+        gate = c8(a=set_a(skip=BOSSES, wipes=BOSSES), b=set_b(skip=BOSSES, wipes=BOSSES))
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("no kills", gate.detail)
+
+    def test_summon_kills_are_out_of_the_gold_population_and_reported(self):
+        """r1 I-6, the PM's ruling of 2026-12-23: C8's gold population is elites placed in creature rows, found before
+        data. An elite summon (43014, 43159, 43743: rank 1, no gold by design, none placed in map 725) is marked
+        summon=1: never in or out of the band, its loot still read for dropped ids, its count reported. The staged rows'
+        other two rank-1, 0-gold entries never reach the population: 43357 (placed, but unselectable and a trigger) and
+        Millhouse 43391 (placed, damage clamped, despawns), neither killed with a loot recipient (r2 N-4)."""
+        imp = "dojo_sc_gold entry=43014 summon=1 copper=0 items="
+        gate = c8(a=set_a(replace={0: dict(golds=GOLDS + (imp,))}))
+        self.assertEqual(gate.verdict, "pass")
+        self.assertIn("summon kills set aside 1", gate.detail)
+        self.assertIn("summon kills set aside 0", c8().detail)
+        alone = c8(a=set_a(golds=(imp,)), b=set_b(golds=()))
+        self.assertEqual(alone.verdict, "no data")  # summons alone are no population
+        self.assertIn("no elite gold", alone.detail)
+        dropped = f"dojo_sc_gold entry=43014 summon=1 copper=0 items={next(iter(stonecore.DROPPED))}"
+        self.assertEqual(c8(a=set_a(replace={0: dict(golds=GOLDS + (dropped,))})).verdict, "fail")
+
+    def test_set_b_s_kills_are_judged_too(self):
+        runs = set_b()
+        runs[2] = set_run(level=82, loot={"azil": "55812"})
+        self.assertEqual(c8(b=runs).verdict, "fail")
+
+    def test_the_lists_are_task_3_s_batch(self):
+        """P7: pinned from main's T5 batch, none written from a run's drops."""
+        batch = json.loads(ITEMS.read_text(encoding="utf-8"))
+        self.assertEqual(batch["map"], stonecore.MAP)
+        entries = {43438: "corborus", 43214: "slabhide", 42188: "ozruk", 42333: "azil"}
+        got = {entries[b["entry"]]: tuple(i["id"] for i in b["items"]) for b in batch["bosses"]}
+        drops = {entries[b["entry"]]: b["drops"] for b in batch["bosses"]}
+        self.assertEqual(stonecore.LOOT, got)
+        self.assertEqual(stonecore.LOOT, LOOT)
+        self.assertEqual(stonecore.DROPS, drops)
+        self.assertEqual(stonecore.DROPPED, (52325, 52506, 55822, 58256, 58268, 68197, 68198, 63043))
+        self.assertEqual(stonecore.GOLD_RANGE, (1673, 11712))
+
+
+class AzilTest(unittest.TestCase):
+    def test_an_azil_evade_in_a_kill_pull_fails_c9(self):
+        """Task 9 step 1."""
+        self.assertEqual(verdict_of("C9"), "pass")
+        self.assertEqual(verdict_of("C9", a=set_a(replace={7: dict(mech={"azil_evades": 1})})), "fail")
+
+    def test_an_azil_kill_without_a_phase_3_melee_hit_fails_c10(self):
+        """Task 9 step 1."""
+        self.assertEqual(verdict_of("C10"), "pass")
+        self.assertEqual(verdict_of("C10", a=set_a(replace={7: dict(mech={"azil_p3_melee_hits": 0})})), "fail")
+
+    def test_a_kill_without_its_landing_is_unread_and_named(self):
+        """P8 and R9: azil_land_ms na in a run that killed her."""
+        gate = judged(a=set_a(replace={4: dict(mech={"azil_land_ms": "na"})}))["C10"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("run 5", gate.detail)
+        self.assertIn("azil_land_ms", gate.detail)
+
+
+class KillFieldsNaTest(unittest.TestCase):
+    """R9: every kill field carries a written bit in the observer; na reads as no value. A boss with a done line has
+    every kill field written, and a boss without one has them na; anything else makes the mech line unusable, its run
+    unread with the field named."""
+
+    def test_the_kill_fields_are_pinned(self):
+        self.assertEqual({b: tuple(fields) for b, fields in stonecore.KILL_FIELDS.items()}, KILL_FIELDS)
+
+    def test_a_run_without_a_boss_s_kill_reads_its_fields_na(self):
+        self.assertEqual(verdict_of("C10", a=set_a(replace={0: dict(skip=("azil",))})), "pass")
+        self.assertEqual(verdict_of("C3", a=set_a(replace={0: dict(skip=("slabhide",))})), "pass")
+
+    def test_na_in_a_killed_boss_s_field_is_malformed_and_named(self):
+        for boss, fields in KILL_FIELDS.items():
+            with self.subTest(boss=boss):
+                gate = judged(a=set_a(replace={8: dict(mech={fields[0]: "na"})}))["G7"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 9", gate.detail)
+                self.assertIn(fields[0], gate.detail)
+
+    def test_a_field_with_a_value_and_no_kill_is_malformed(self):
+        log = run_lines(skip=("ozruk",), mech={"ozr_shatters": 2})
+        gate = judged(a=set_a(replace={8: dict(log=log)}))["G7"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("ozr_shatters", gate.detail)
+
+    def test_na_where_its_kind_does_not_allow_it_is_malformed(self):
+        log = run_lines(mech={"done_mask": "na"})
+        self.assertEqual(verdict_of("G2", a=set_a(replace={0: dict(log=log)})), "no data")
+
+
+class ForegroundGameTest(unittest.TestCase):
+    """R12: a run the foreground-game check stopped is unread and named, never judged."""
+
+    def test_a_stopped_run_is_unread_and_named(self):
+        runs = set_a(replace={2: dict(no_lines="fg_game: busy")})
+        got = judged(a=runs)
+        for name in ("G2", "G4", "G7", "C4"):
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "no data")
+                self.assertIn("run 3: fg_game", got[name].detail)
+
+
+class XpTest(unittest.TestCase):
+    """G10, S5's clear at 83: each judged member's five-member share 30-36% of 1,738,600; a member dead or a ghost at
+    a paying kill is reported, not judged; a clear with no judged member is no data."""
+
+    def g10(self, *lines, **kw):
+        return judged(c=clear_83(**kw) if not lines else [set_run(level=83, xp=list(lines))])["G10"]
+
+    def test_inside_30_to_36_pct(self):
+        self.assertEqual(stonecore.XP_RANGE, (521580, 625896))
+        self.assertEqual(self.g10().verdict, "pass")
+        lo, hi = stonecore.XP_RANGE
+        for gained5, verdict in ((lo, "pass"), (hi, "pass"), (lo - 1, "fail"), (hi + 1, "fail")):
+            with self.subTest(gained5=gained5):
+                lines = [xp_line(m, gained5=gained5 if m == 1 else 560000) for m in range(1, 6)]
+                self.assertEqual(self.g10(*lines).verdict, verdict)
+
+    def test_a_member_dead_at_a_paying_kill_is_reported_not_judged(self):
+        lines = [xp_line(m, gained5=100 if m == 2 else 560000, dead_kills=3 if m == 2 else 0) for m in range(1, 6)]
+        self.assertEqual(self.g10(*lines).verdict, "pass")
+
+    def test_a_clear_with_no_judged_member_is_no_data(self):
+        lines = [xp_line(m, dead_kills=1) for m in range(1, 6)]
+        self.assertEqual(self.g10(*lines).verdict, "no data")
+
+    def test_a_run_that_is_not_a_clear_gives_no_reading(self):
+        self.assertEqual(judged(c=[set_run(level=83, skip=("azil",), xp=[xp_line(m) for m in range(1, 6)])])["G10"]
+                         .verdict, "no data")
+        self.assertEqual(judged(c=[])["G10"].verdict, "no data")
+
+    def test_a_line_at_another_level_is_malformed(self):
+        lines = [xp_line(m, level=84 if m == 1 else 83) for m in range(1, 6)]
+        self.assertEqual(self.g10(*lines).verdict, "no data")
+
+    def test_a_clear_needs_a_line_for_each_member(self):
+        self.assertEqual(self.g10(*[xp_line(m) for m in range(1, 5)]).verdict, "no data")
+
+
+def reentry(boss, move="follow", hazard="well", out_ms=600):
+    return f"dojo_sc_reentry boss={boss} victim=12 role=dps hazard={hazard} out_ms={out_ms} move={move}"
+
+
+class WatchTest(unittest.TestCase):
+    """The watch lines (section 4, P1): reported, never pass or fail."""
+
+    def test_always_a_report(self):
+        self.assertEqual(verdict_of("W"), "report")
+        self.assertEqual(verdict_of("W", a=set_a(replace={0: dict(mech=False)})), "report")
+
+    def test_no_reentry_reads_none_seen_at_200_ms_never_none(self):
+        """P2 (PM 2026-12-23): a count of 0 is what a 200 ms sample saw, and the report states that floor."""
+        detail = judged()["W"].detail
+        self.assertIn("none seen at 200 ms", detail)
+        self.assertNotRegex(detail, r"re-?entr\w* none(?! seen at 200 ms)")
+
+    def test_reentries_are_counted_with_the_move_that_took_each_back(self):
+        lines = (reentry("azil", "follow"), reentry("azil", "follow"), reentry("ozruk", "tank_face", "slam"))
+        runs = set_a(replace={0: dict(extra=lines, mech={"reentries_azil": 2, "reentries_ozruk": 1})})
+        detail = judged(a=runs)["W"].detail
+        self.assertIn("follow 2", detail)
+        self.assertIn("tank_face 1", detail)
+
+    def test_a_kill_pull_count_beyond_the_run_s_lines_is_named(self):
+        """The lines cover every pull and the mech field the kill pull, so the field can never exceed the lines."""
+        runs = set_a(replace={0: dict(mech={"reentries_azil": 2})})
+        self.assertIn("run 1", judged(a=runs)["W"].detail)
+
+    def test_the_dead_band_is_reported(self):
+        detail = judged(a=set_a(replace={0: dict(mech={"deadband_s": "3.5"})}))["W"].detail
+        self.assertIn("3.5", detail)
+
+    def test_m1_pulls_on_the_knocked_back_group_are_counted(self):
+        runs = set_a(replace={0: dict(extra=("dojo_sc_m1 entry=43430 ms=2500",))})
+        self.assertIn("m1 1", judged(a=runs)["W"].detail)
+
+    def test_hook_pairs_and_stalls_are_named(self):
+        """R11 in the watch report too; a run whose dc lines were not collected is named as such."""
+        runs = set_a(replace={2: dict(dc=DC_LINES[:1]), 3: dict(dc=None)})
+        detail = judged(a=runs)["W"].detail
+        self.assertIn("run 3: stall=hook76", detail)
+        self.assertIn("run 4: no dc lines", detail)
+
+    def test_m5_is_read_from_the_first_restart(self):
+        """r1 M-5 (the PM's ruling of 2026-12-23): S4 runs no dc resume, so M5 is the planned path PathGenerator gives
+        from the restart to Corborus, named as such (report-only)."""
+        stimuli = clean() | {"restart": [restart("corborus", planned_path_yd="512.0", near_millhouse=1),
+                                         restart("slabhide")]}
+        detail = judged(stimuli=stimuli)["W"].detail
+        self.assertIn("planned path 512.0 yd", detail)
+
+    def test_the_watch_lines_never_change_a_verdict(self):
+        """PM 2026-12-23 (#733): W is report-only. Every watch reading at its loudest, a stalled hook among them, moves
+        no gate's verdict, on a set that passes and on one that fails."""
+        loud = dict(mech={"reentries_corborus": 4, "reentries_ozruk": 2, "deadband_s": "40.0",
+                          "azil_pre_engage_hits": 9},
+                    extra=(reentry("corborus", "set_behind", "charge"),) * 4
+                    + (reentry("ozruk", "tank_face", "slam"),) * 2 + ("dojo_sc_m1 entry=43430 ms=2500",),
+                    dc=DC_LINES[:1])
+        stimuli = clean() | {"restart": [restart("corborus", planned_path_yd="900.0", near_millhouse=1),
+                                         restart("slabhide")]}
+        for base in ({}, {"kill_ms": {"slabhide": 29999}}):
+            with self.subTest(base=base):
+                quiet = judged(a=set_a(**base))
+                noisy = judged(a=set_a(**base, **loud), stimuli=stimuli)
+                self.assertEqual({n: g.verdict for n, g in noisy.items()}, {n: g.verdict for n, g in quiet.items()})
+                self.assertEqual(noisy["W"].verdict, "report")
+
+    def test_party_damage_to_azil_before_her_engage_is_reported(self):
+        detail = judged(a=set_a(replace={0: dict(mech={"azil_pre_engage_hits": 4})}))["W"].detail
+        self.assertIn("azil before engage 4", detail)
+
+
+if __name__ == "__main__":
+    unittest.main()
