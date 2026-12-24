@@ -1113,7 +1113,7 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
         raise LayoutError("the run's last session has not kept its logs, or a run's record is not read yet: its runner "
                           "still holds the run, or died; wait for it, or --resume it")
     judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report)
-    if state != json.loads(kept):  # a newer state.json tells the guard that this run's attempts are the ones in flight
+    if state != json.loads(kept):  # the guard takes every run of this start of the world with an open attempt
         _save(out, state)
     _write_report(out, report)
     return report

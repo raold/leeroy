@@ -2947,8 +2947,8 @@ class SetsTest(unittest.TestCase):
     # What a judgment leaves in the run's folder (review C1 and I2)
 
     def test_judging_again_writes_the_state_only_when_it_changed(self):
-        """The guard takes the folder whose state.json changed last for the one with the attempt in flight, so judging a
-        finished run would hide another run's."""
+        """The guard takes every run of this start of the world that has an open attempt; judging a finished one touches
+        its state for nothing."""
         self.stim("20261222_100000", "x")
         self.hold("tp-2")
         out = Path(self.run_sets()["out"])

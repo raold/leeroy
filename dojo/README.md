@@ -2406,9 +2406,9 @@ read is named as such.
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
 reads the file; a rename still refused stops the sets), and keeps the runs' records. `--judge` writes it only when it
-changed, since the guard takes the run whose `state.json` changed last for the one in flight. `report.json` keeps ids
-and counts: the `--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts,
-and the boots; only `failed_setups` holds dungeon-clear's own words.
+changed: the machine's guard takes every run of this start of the world that has an open attempt, and a finished run is
+not to look like one. `report.json` keeps ids and counts: the `--sql-out` files' sha256, the gates, the runs left, the
+crashed, manual, fault and not-booted counts, and the boots; only `failed_setups` holds dungeon-clear's own words.
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 
