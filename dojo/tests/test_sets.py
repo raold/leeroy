@@ -22,6 +22,7 @@ REPLACE = os.replace  # before any test patches it
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
+FULL = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
 TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
 ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER}  # each judge's gates
 TJS_SEEDS = (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)  # A24: set A's ten, five suns then five trial
@@ -2435,6 +2436,16 @@ class SetsTest(unittest.TestCase):
 
     EARLY = ("no data", "stopped early")
 
+    @staticmethod
+    def runner_specs(table):
+        """A table's sets for the tests of the runner. They name the seeds they lose, so BRC's and ToT's run on FULL,
+        whatever seeds their round's sets moved to."""
+        if table.xp_lines is None:
+            return table.specs
+        assert [(s.name, s.level, s.ilvl, s.total) for s in table.specs] == [(s.name, s.level, s.ilvl, s.total)
+                                                                             for s in FULL]
+        return FULL
+
     def gated(self, key="brc"):
         """The runner over a dungeon's registered sets, under a judge that passes every one of its gates: what reads
         otherwise in the report is the runner's doing."""
@@ -2445,8 +2456,8 @@ class SetsTest(unittest.TestCase):
         def judge(a, b, stimuli, boots, load_ids):
             self.judged.append(dict(a=a, b=b))
             return [gates.Gate(name, "pass", "judged") for name in ORDERS[key]]
-        self.table = dataclasses.replace(self.table, key=key, label=shipped.label, specs=shipped.specs, judge=judge,
-                                         clears=shipped.clears, runless=shipped.runless)
+        self.table = dataclasses.replace(self.table, key=key, label=shipped.label, specs=self.runner_specs(shipped),
+                                         judge=judge, clears=shipped.clears, runless=shipped.runless)
         return self.table
 
     @staticmethod
@@ -2591,7 +2602,7 @@ class SetsTest(unittest.TestCase):
         table = sets.TABLES[faults.pop("key", "brc")]
         if table.key == "tjs":
             self.tjs()
-        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs,
+        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=self.runner_specs(table),
                                          judge=table.judge, clears=table.clears, runless=table.runless)
         only = faults.pop("first", None)
         for name, seeds in faults.items():
@@ -2763,7 +2774,7 @@ class SetsTest(unittest.TestCase):
                 bare = {g.name: g for g in table.judge([], [], {}, (), gates.LoadIds(*[frozenset()] * 4))}
                 needs = {name for name, g in bare.items() if "0 runs; the bar needs" in g.detail}
                 self.assertTrue({"G2", "G3", "G4", "C1"} <= needs)
-                self.dc.lose = set(table.specs[0].seeds()[:2])
+                self.dc.lose = set(self.table.specs[0].seeds()[:2])
                 report = self.run_sets(mode="proof")
                 said = self.verdicts(report)
                 early = needs - {"G2"} | ({"G10"} if table.xp_lines is not None else set())
@@ -2938,13 +2949,12 @@ class TjsTableTest(unittest.TestCase):
             self.assertEqual(sets.mismatch(record, table, spec, 1), "level 80, asked seed 1 level 82 ilvl 245")
             self.assertIsNone(sets.mismatch(dict(record, level=82), table, spec, 1))
 
-    def test_brc_s_and_tott_s_seeds_and_commands_are_as_they_were(self):
-        """Byte for byte, in order: the seed list is the Jade Serpent's alone."""
-        for table, key in ((sets.BRC, "brc"), (sets.TOTT, "tott")):
-            want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}"
-                     for s in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)]
-                    + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}"
-                       for s in (11, 12, 13, 14, 15)]
+    def test_brc_s_and_tott_s_seeds_and_commands(self):
+        """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's."""
+        for table, key, a, b in ((sets.BRC, "brc", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (27, 28, 29, 30, 31)),
+                                 (sets.TOTT, "tott", (1, 2, 3, 4, 5, 6, 7, 8, 9, 10), (11, 12, 13, 14, 15))):
+            want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}" for s in a]
+                    + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}" for s in b]
                     + [f".dc test plan start {key} total=1 concurrent=1 level=81 ilvl=245 seed=16"])
             with self.subTest(table=key):
                 self.assertEqual([spec.command(table.key, s) for spec in table.specs for s in spec.seeds()], want)

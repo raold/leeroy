@@ -2122,7 +2122,8 @@ from the production one: check which step failed before rebasing anything.
 `realm --layout <layout> sets --dungeon brc|tott|tjs` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
-`dungeon-gate` overlay with mod-leeroy off. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
+`dungeon-gate` overlay with mod-leeroy off. Blackrock Caverns' own A and B run on seeds 17-26 and 27-31 since its third
+round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
 `sets.TOTT`, `sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers,
 its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp
 lines, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
@@ -2161,7 +2162,7 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
   for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
   refuse a run begun on others. A state from before the lists names none: it began on 1-10, 11-15 and 16, whatever its
-  table holds now. The report's `limit` states what set A says nothing about: druid and shaman healers.
+  table holds now. So Blackrock Caverns' rounds 1 and 2 are refused here; the judge of their own commit reads them. The report's `limit` states what set A says nothing about: druid and shaman healers.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
