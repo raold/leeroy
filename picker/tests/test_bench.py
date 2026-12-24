@@ -3,7 +3,7 @@ import json
 import pytest
 
 from leeroy_picker import bench
-from leeroy_picker.files import Refused
+from leeroy_picker.files import Failed, Refused
 from leeroy_picker.ollama import OllamaError
 
 from conftest import check_event
@@ -67,32 +67,60 @@ def test_the_bench_bars(one, three, capped, passed):
     assert bench.judge(one, three, capped, n=3)["passed"] is passed
 
 
-@pytest.mark.parametrize("broken, failed, asked", [
-    (lambda line, seed: seed is None and line == "(3)", 1, 3 * 4 + 1),  # one prompt, alone
-    (lambda line, seed: seed == 2 and line == "(3)", 1, 7 * 4 + 4),     # one draft of three
-    (lambda line, seed: line, 1, 1),                                    # everything but the warm-up
+def spoiled(server, prompts, tmp_path, broken, seen):
+    """A bench on a model that gives no answer to the requests (line, seed) `broken` names."""
+    server.broken = lambda body: broken(line(body), body["options"].get("seed"))
+    return bench.run(prompts, ollama=server.url, model="live", out=tmp_path / "b.json", emit=seen.append)
+
+
+@pytest.mark.parametrize("broken, failed", [
+    (lambda line, seed: seed is None and line == "(3)", 1),     # one prompt, alone
+    (lambda line, seed: seed == 2 and line == "(3)", 1),        # one draft of three
+    (lambda line, seed: line in ("(3)", "(4)") and seed in (1, 2, 3), 6),   # 6 of 32 requests
 ])
-def test_a_bench_with_a_failed_request_has_measured_nothing_and_stops_there(
-        fake_ollama, prompts, tmp_path, broken, failed, asked):
-    fake_ollama.broken = lambda body: broken(line(body), body["options"].get("seed"))
+def test_a_bench_with_a_failed_request_goes_on_and_never_passes(fake_ollama, prompts, tmp_path, broken, failed):
+    """A run trains on, whatever the bench says. The times are those of the other turns."""
     seen = []
-    b = bench.run(prompts, ollama=fake_ollama.url, model="live", out=tmp_path / "b.json", emit=seen.append)
-    assert b == {"n1": None, "n3": None, "passed": None, "prompts": 8, "failed": failed, "empty": 0, "tail_ms": 1500}
+    b = spoiled(fake_ollama, prompts, tmp_path, broken, seen)
+    assert b["passed"] is None and b["n1"] and b["n3"]
+    assert (b["failed"], b["empty"], b["requests"], b["prompts"]) == (failed, 0, 32, 8)
     assert json.loads((tmp_path / "b.json").read_text(encoding="utf-8")) == b
-    assert check_event(seen[-1]) == {"type": "eval", "prompts": 8, "failed": failed, "empty": 0}
-    assert len(fake_ollama.requests) == 1 + asked       # the guild is quiet meanwhile
+    last = check_event(seen[-1])
+    assert "passed" not in last and last["failed"] == failed and "n3_p90_capped_ms" in last
+    assert len(fake_ollama.requests) == 1 + 32
+
+
+def test_a_failed_request_gives_no_time(fake_ollama, prompts, tmp_path):
+    fake_ollama.delay = lambda body: 0.2 if line(body) in ("(3)", "(7)") else 0.0     # one turn: 3 alone, 7 with three
+    b = spoiled(fake_ollama, prompts, tmp_path, lambda line, seed: line == "(3)" and seed is None, [])
+    assert b["n1"]["p90_ms"] < 200
+
+
+@pytest.mark.parametrize("broken, asked", [
+    (lambda line, seed: line, 5 * 4),                           # everything but the warm-up: 20 in a row
+    (lambda line, seed: seed == 1, None),                       # a quarter of the requests, never two in a row
+])
+def test_a_model_that_does_not_answer_ends_the_phase(fake_ollama, tmp_path, monkeypatch, broken, asked):
+    """The next phase asks the same model."""
+    seen = []
+    with pytest.raises(Failed, match="live_model_not_answering"):
+        spoiled(fake_ollama, write(tmp_path / "p.jsonl", 100), tmp_path, broken, seen)
+    b = json.loads((tmp_path / "b.json").read_text(encoding="utf-8"))
+    assert b["passed"] is None and b["n1"] is None and b["n3"] is None
+    assert check_event(seen[-1])["failed"] == b["failed"] and b["requests"] == len(fake_ollama.requests) - 1
+    assert (b["failed"] == b["requests"] == asked) if asked else (b["failed"], b["requests"]) == (81, 324)
 
 
 @pytest.mark.parametrize("nothing", ["", " \n", "<think>I would say"])
 def test_a_model_that_says_nothing_is_no_fast_one(fake_ollama, prompts, tmp_path, nothing):
     fake_ollama.reply = lambda body: nothing
     b = bench.run(prompts, ollama=fake_ollama.url, model="live", out=tmp_path / "b.json", emit=say)
-    assert b["passed"] is None and b["n1"] is None and b["empty"] == 1 and b["failed"] == 0
+    assert b["passed"] is None and b["n1"] is None and (b["empty"], b["requests"], b["failed"]) == (4, 4, 0)
 
 
-@pytest.mark.parametrize("empty, passed", [(2, True), (3, None)])
-def test_a_few_empty_answers_are_left_out_of_the_times_and_more_measure_nothing(fake_ollama, tmp_path, empty, passed):
-    """Two turns of a hundred: the time of an empty answer never counts."""
+@pytest.mark.parametrize("empty, passed", [(8, True), (9, None)])
+def test_a_few_empty_drafts_are_left_out_of_the_times_and_more_measure_nothing(fake_ollama, tmp_path, empty, passed):
+    """Two in a hundred drafts, in turns of their own: the time of an empty answer never counts."""
     fake_ollama.reply = lambda body: "" if body["options"].get("seed") == 1 and line(body) in [
         f"({i})" for i in range(empty)] else "yeah"
     fake_ollama.delay = lambda body: 0.2 if line(body) in ("(0)", "(1)") and body["options"].get("seed") == 1 else 0.0
@@ -100,7 +128,7 @@ def test_a_few_empty_answers_are_left_out_of_the_times_and_more_measure_nothing(
                   emit=say)
     assert b["passed"] is passed and b["empty"] == empty and b["prompts"] == 100
     if passed:
-        assert max(b["n3"].values()) < 200
+        assert max(b["n3"].values()) < 200 and b["requests"] == 400
 
 
 def test_too_few_prompts_or_drafts_are_no_bench(fake_ollama, tmp_path):
