@@ -22,6 +22,32 @@ READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
 TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
+TJS_SEEDS = (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)  # A24: set A's ten, five suns then five trial
+
+
+def comp(*members):
+    """A record's party, each member as "class spec role" (dungeon-clear names every spec "<spec> pve")."""
+    return [{"class": c, "spec": f"{spec} pve", "role": role} for c, spec, role in (m.split() for m in members)]
+
+
+# A24's table: the party dungeon-clear draws for each of set A's seeds, and for the four seeds A24 replaced.
+A24_PARTIES = {
+    1: comp("druid bear tank", "priest holy heal", "mage fire dps", "shaman ele dps", "deathknight frost dps"),
+    2: comp("paladin prot tank", "priest holy heal", "hunter bm dps", "druid balance dps", "rogue as dps"),
+    3: comp("druid bear tank", "priest disc heal", "hunter bm dps", "warrior arms dps", "deathknight unholy dps"),
+    19: comp("warrior prot tank", "priest disc heal", "mage fire dps", "druid cat dps", "deathknight unholy dps"),
+    22: comp("warrior prot tank", "priest holy heal", "deathknight unholy dps", "mage frost dps", "hunter surv dps"),
+    24: comp("deathknight blood tank", "priest disc heal", "hunter surv dps", "shaman enh dps", "rogue as dps"),
+    7: comp("paladin prot tank", "priest disc heal", "rogue combat dps", "warlock affli dps", "hunter surv dps"),
+    8: comp("druid bear tank", "paladin holy heal", "warrior arms dps", "shaman enh dps", "hunter mm dps"),
+    25: comp("deathknight blood tank", "paladin holy heal", "druid balance dps", "warrior fury dps",
+             "mage arcane dps"),
+    10: comp("druid bear tank", "paladin holy heal", "warrior arms dps", "mage frost dps", "shaman enh dps")}
+A24_REPLACED = {
+    4: comp("deathknight blood tank", "druid resto heal", "warlock affli dps", "hunter surv dps", "mage frost dps"),
+    5: comp("paladin prot tank", "druid resto heal", "hunter bm dps", "warlock demo dps", "warrior fury dps"),
+    6: comp("warrior prot tank", "druid resto heal", "warlock affli dps", "priest shadow dps", "mage frost dps"),
+    9: comp("druid bear tank", "shaman resto heal", "rogue subtlety dps", "hunter bm dps", "deathknight frost dps")}
 GEO_SQL = ("INSERT INTO `map_dbc` VALUES (960, 'TempleoftheJadeSerpent', 1);\n"
            "INSERT INTO `instance_template` (`map`, `parent`, `script`, `allowMount`) VALUES (960, 0, '', 0);\n"
            "UPDATE `instance_template` SET `parent` = 571, `script` = 'instance_temple_of_the_jade_serpent' "
@@ -57,6 +83,7 @@ class FakeDc:
     modes take a count of plans per seed: `refuse` ends the plan with no launch (BadRoster), `die` kills the world
     before the launch, `idle` never launches until the plan is stopped; `wrong` gives the record another compSeed.
     `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop.
+    A record's party is the seed's in `comps`, else seed 1's of A24.
     `.dojo tjs force suns|trial|clear` answers as the TJS observer does (#719): a force still pending refuses the
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
@@ -70,6 +97,7 @@ class FakeDc:
         self.refuse, self.die, self.idle, self.slow, self.wrong = {}, {}, {}, {}, {}
         self.drain = 0
         self.late, self.slow_stop = {}, set()
+        self.comps = {}
         self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
@@ -169,7 +197,7 @@ class FakeDc:
                       f"dojo_brc_mech instance={i}")
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
                       compSeed=self.wrong.get(p["seed"], p["seed"]), bossesKilled=0 if stopped else 5, durationS=60,
-                      deaths=[])
+                      deaths=[], comp=self.comps.get(p["seed"], A24_PARTIES[1]))
         with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         if self.drain and not stopped:
@@ -464,8 +492,9 @@ class SetsTest(unittest.TestCase):
         return [t for t in self.dc.sent if t.startswith((".dojo tjs force ", ".dc test plan start "))]
 
     def test_tjs_forces_each_seed_s_variant_before_its_plan(self):
-        """D3 (PM 2026-12-23): set A forces the suns in seeds 1-5 and the trial in 6-10, set B alternates from the
-        suns; each force is sent, and answered exactly, before its seed's plan, and its run's instance takes it."""
+        """D3 (PM 2026-12-23): set A forces the suns in its first five seeds and the trial in the rest, set B alternates
+        from the suns; each force is sent, and answered exactly, before its seed's plan, and its run's instance takes
+        it."""
         self.tjs()
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
@@ -475,6 +504,136 @@ class SetsTest(unittest.TestCase):
                 want += [f".dojo tjs force {sets.TJS.variants(spec, seed)}", spec.command("tjs", seed)]
         self.assertEqual(self.forces_and_starts(), want)
         self.assertEqual([p["forced"] for p in self.dc.plans.values()], TJS_WORDS)
+
+    def test_tjs_runs_a24_s_seeds_in_their_order_and_the_judge_gets_them_so(self):
+        """A24 (PM 2026-12-24): the forces and plans as the console gets them, seed by seed, and set A judged in the
+        list's order, which numbers its runs."""
+        self.tjs()
+        report = self.run_sets()
+        self.assertEqual(self.forces_and_starts(), [
+            line for word, level, ilvl, seed in
+            [("suns", 86, 308, s) for s in (1, 2, 3, 19, 22)] + [("trial", 86, 308, s) for s in (24, 7, 8, 25, 10)]
+            + [("suns", 85, 264, 11), ("trial", 85, 264, 12), ("suns", 85, 264, 13), ("trial", 85, 264, 14),
+               ("suns", 85, 264, 15)]
+            for line in (f".dojo tjs force {word}", f".dc test plan start tjs total=1 concurrent=1 level={level} "
+                                                    f"ilvl={ilvl} seed={seed}")])
+        self.assertTrue(report["ok"], report)
+        [judged] = self.judged
+        self.assertEqual([r.record["compSeed"] for r in judged["a"]], [1, 2, 3, 19, 22, 24, 7, 8, 25, 10])
+        self.assertEqual([r.record["compSeed"] for r in judged["b"]], [11, 12, 13, 14, 15])
+
+    def test_a_partial_tjs_run_takes_the_first_seeds_of_the_list(self):
+        self.tjs()
+        self.run_sets(seeds={"A": 4})
+        self.assertEqual(self.seeds_started(), [1, 2, 3, 19])
+
+    def test_a_run_whose_party_breaks_the_set_s_rule_is_not_the_registered_run(self):
+        """A24: dungeon-clear substitutes a class its pool lacks, so the recorded party can differ from the seed's. A
+        break stops the sets as another compSeed does: no run of the sample, no verdict from it, and its seed is
+        left to run again; its clear is never kept."""
+        for seed, party, word in ((1, A24_REPLACED[4], "healer"), (2, A24_REPLACED[9], "healer"),
+                                  (3, comp("warrior prot tank", "priest holy heal", "mage fire dps", "hunter bm dps",
+                                           "shaman ele dps"), "melee"), (24, A24_REPLACED[6], "healer")):
+            with self.subTest(seed=seed, word=word):
+                self.setUp()
+                self.tjs()
+                self.dc.comps = {seed: party}
+                report = self.run_sets()
+                self.assertFalse(report["ok"])
+                self.assertIn("is not the seed's run", report.get("error", ""))
+                self.assertIn(word, report["error"])
+                ran = TJS_SEEDS[:TJS_SEEDS.index(seed)]
+                self.assertEqual(self.seeds_started(), [*ran, seed])
+                state = self.state_of(report)
+                self.assertEqual([r["seed"] for r in state["runs"]], list(ran))
+                self.assertEqual([f["seed"] for f in state["faults"]], [seed])
+                self.assertEqual((self.judged, report.get("gates")), ([], None))
+                self.assertEqual(report["left"], {"A": 10 - len(ran), "B": 5})
+                self.dc.comps = {}
+                report = self.run_sets(resume=Path(report["out"]))
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(self.seeds_started()[len(ran) + 1], seed)
+
+    def test_a_stopped_or_cut_off_run_s_party_is_checked_too(self):
+        """A24: the record of a run stopped at the hard cap, and one read only when the sets settle."""
+        with self.subTest("stopped at the cap"):
+            self.tjs()
+            self.dc.hang, self.dc.comps = {2}, {2: A24_REPLACED[4]}
+            report = self.run_sets()
+            self.assertIn("healer", report.get("error", ""))
+            self.assertEqual([r["seed"] for r in self.state_of(report)["runs"]], [1])
+        with self.subTest("cut off"):
+            self.setUp()
+            self.tjs()
+            self.dc.hang, self.dc.comps = {2}, {2: A24_REPLACED[4]}
+            out = self.run_killed(lambda: self.dc.plans.get("tp-2", {}).get("polls", 0) >= 1)
+            self.dc.finish("tp-2")
+            self.live = ["owner online"]
+            report = self.run_sets(resume=out)
+            state = self.state_of(report)
+            self.assertEqual([r["seed"] for r in state["runs"]], [1])
+            self.assertIn("healer", state["faults"][-1]["why"])
+
+    def test_the_party_rule_holds_set_a_alone(self):
+        """Set B's seed 11 draws a druid healer, and its clear is judged; BRC and ToT name no rule."""
+        self.tjs()
+        self.dc.comps = {11: A24_REPLACED[4], 12: A24_REPLACED[9]}
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(len(self.judged[0]["b"]), 5)
+        self.setUp()
+        self.dc.comps = {seed: A24_REPLACED[4] for seed in (1, 2, 3, 11, 12, 16)}
+        self.assertTrue(self.run_sets()["ok"])
+
+    @staticmethod
+    def as_before(out):
+        """The run's state as a runner from before the seed lists and the modes left it."""
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        for key in ("set_seeds", "mode"):
+            state.pop(key, None)
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        return (out / "state.json").read_bytes()
+
+    def test_a_brc_or_tott_state_from_before_the_seed_lists_resumes(self):
+        for table in (sets.BRC, sets.TOTT):
+            with self.subTest(table=table.key):
+                self.setUp()
+                self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs)
+                self.live = [None, None, "owner online"]
+                out = Path(self.run_sets()["out"])
+                self.as_before(out)
+                report = self.run_sets(resume=out)
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(self.seeds_started(), list(range(1, 17)))
+                self.as_before(out)
+                self.assertEqual(sets.rejudge(self.layout, self.table, out)["gates"], report["gates"])
+
+    def test_a_tjs_state_with_other_seeds_is_refused(self):
+        """A24: a run begun on seeds 1 to 10 never goes on as the listed set, though the seeds it ran so far are in
+        both; nor does one that holds the same seeds in another order."""
+        self.tjs()
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        out = Path(report["out"])
+        self.assertEqual([r["seed"] for r in self.state_of(report)["runs"]], [1, 2])
+        self.live = ["owner online"]
+        self.assertEqual(self.run_sets(resume=out)["paused"], "owner online")
+        listed = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        cases = {"from before the lists": self.as_before(out)}
+        for name, seeds in (("another order", [1, 2, 3, 19, 22, 24, 7, 8, 10, 25]), ("fewer", [1, 2, 3])):
+            cases[name] = json.dumps(dict(listed, set_seeds={"A": seeds, "B": [11, 12, 13, 14, 15]})).encode()
+        cases["set B's"] = json.dumps(dict(listed, set_seeds={"A": list(TJS_SEEDS), "B": [11, 12]})).encode()
+        for name, state in cases.items():
+            for judge_again in (False, True):
+                with self.subTest(state=name, judge_again=judge_again):
+                    (out / "state.json").write_bytes(state)
+                    self.live = ["owner online"]  # a version that takes the state starts nothing
+                    with self.assertRaisesRegex(LayoutError, "seeds.*start a new one"):
+                        if judge_again:
+                            sets.rejudge(self.layout, self.table, out)
+                        else:
+                            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+                    self.assertEqual((out / "state.json").read_bytes(), state)
 
     def test_a_force_not_answered_exactly_stops_the_sets_before_its_plan(self):
         """D3: a refused force, or any other answer (an observer not built in), stops the sets with no plan sent."""
@@ -1191,7 +1350,7 @@ class SetsTest(unittest.TestCase):
         def poll():
             self.dc.tick()
             if when():
-                [out] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
+                [out] = [d for d in (self.root / "data/runs").iterdir() if f"-{self.table.key}-sets-" in d.name]
                 snap["out"], snap["state"] = out, (out / "state.json").read_bytes()
                 raise Killed()
         self.clock.on_sleep = poll
@@ -1703,9 +1862,9 @@ class TottTableTest(unittest.TestCase):
 
 
 class TjsTableTest(unittest.TestCase):
-    """TJS's sets (jade-serpent-plan.md; task10d design D1, PM 2026-12-23): set A at 86/308 (seeds 1-10, five suns then
-    five trial), set B at 85/264 (seeds 11-15, from the suns, alternating), no S5; the observer's tags; two install_cata
-    slugs and two layers; G1 at the staged rows' counts."""
+    """TJS's sets (jade-serpent-plan.md; task10d design D1, PM 2026-12-23; A24): set A at 86/308 (A24's ten seeds, five
+    suns then five trial), set B at 85/264 (seeds 11-15, from the suns, alternating), no S5; the observer's tags; two
+    install_cata slugs and two layers; G1 at the staged rows' counts."""
 
     def test_tjs_s_table_is_registered_with_its_two_sets(self):
         t = sets.TABLES["tjs"]
@@ -1725,6 +1884,103 @@ class TjsTableTest(unittest.TestCase):
         t = sets.TJS
         self.assertEqual([t.variants(spec, seed) for spec in t.specs for seed in spec.seeds()], TJS_WORDS)
         self.assertEqual(sum(w == "suns" for w in TJS_WORDS[:10]), tjs.SUNS_RUNS)
+
+    def test_tjs_s_seeds_are_a24_s(self):
+        """A24 (PM 2026-12-24, before any set run): four seeds of 1 to 10 are replaced, in place."""
+        a, b = sets.TJS.specs
+        self.assertEqual(a.seeds(), (1, 2, 3, 19, 22, 24, 7, 8, 25, 10))
+        self.assertEqual(b.seeds(), (11, 12, 13, 14, 15))
+
+    def test_tjs_s_force_goes_by_the_seed_s_place_in_the_list(self):
+        a, b = sets.TJS.specs
+        self.assertEqual({seed: sets.TJS.variants(a, seed) for seed in a.seeds()},
+                         {1: "suns", 2: "suns", 3: "suns", 19: "suns", 22: "suns",
+                          24: "trial", 7: "trial", 8: "trial", 25: "trial", 10: "trial"})
+        self.assertEqual([sets.TJS.variants(b, seed) for seed in (11, 12, 13, 14, 15)],
+                         ["suns", "trial", "suns", "trial", "suns"])
+
+    @staticmethod
+    def broken(seed, party, spec=None):
+        spec = spec or sets.TJS.specs[0]
+        record = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl, comp=party)
+        return sets.mismatch(record, sets.TJS, spec, seed)
+
+    def test_the_party_rule_takes_every_party_of_a24_and_none_of_the_four_it_replaced(self):
+        for seed, party in A24_PARTIES.items():
+            with self.subTest(seed=seed):
+                self.assertIsNone(self.broken(seed, party))
+        for seed, party in A24_REPLACED.items():
+            for place in (1, 24):  # in a suns run and in a trial run
+                with self.subTest(replaced=seed, place=place):
+                    self.assertRegex(self.broken(place, party) or "", "healer")
+
+    def test_a_suns_run_needs_a_melee_damage_dealer_and_a_trial_run_does_not(self):
+        """The rule reads class, spec and role: a tank or healer of a melee class is no damage dealer, nor is a caster
+        of a class that has a melee spec."""
+        ranged = ("hunter surv dps", "mage frost dps")
+        for one in ("warrior arms", "warrior fury", "paladin ret", "rogue as", "rogue combat", "rogue subtlety",
+                    "deathknight frost", "deathknight unholy", "shaman enh", "druid cat"):
+            with self.subTest(melee=one):
+                self.assertIsNone(self.broken(1, comp("warrior prot tank", "priest holy heal", *ranged, f"{one} dps")))
+        for tank in ("warrior prot", "paladin prot", "druid bear", "deathknight blood"):
+            for one in ("shaman ele", "druid balance", "warlock demo", "priest shadow"):
+                party = comp(f"{tank} tank", "paladin holy heal", *ranged, f"{one} dps")
+                with self.subTest(tank=tank, ranged=one):
+                    for seed in TJS_SEEDS[:5]:
+                        self.assertRegex(self.broken(seed, party) or "", "melee")
+                    for seed in TJS_SEEDS[5:]:
+                        self.assertIsNone(self.broken(seed, party))
+
+    def test_a_record_that_does_not_show_the_party_breaks_the_rule(self):
+        """Never taken as read: no comp, a comp of another shape, no healer, or two."""
+        shown = A24_PARTIES[24]
+        for party in (None, [], "priest", {"class": "priest", "role": "heal"}, ["priest holy heal"], [None],
+                      [m for m in shown if m["role"] != "heal"], shown + comp("druid resto heal"),
+                      [{k: v for k, v in m.items() if k != "class"} for m in shown]):
+            with self.subTest(party=party):
+                self.assertRegex(self.broken(24, party) or "", "healer")
+
+    def test_another_seed_level_or_gear_reads_as_before(self):
+        """A record that is not the seed's run at all says so first, in the words BRC's and ToT's have."""
+        record = dict(compSeed=99, level=86, gearIlvl=300, comp=A24_REPLACED[4])
+        self.assertEqual(sets.mismatch(record, sets.TJS, sets.TJS.specs[0], 1),
+                         "compSeed 99, gearIlvl 300, asked seed 1 level 86 ilvl 308")
+        for table in (sets.BRC, sets.TOTT):
+            spec = table.specs[0]
+            record = dict(compSeed=1, level=80, gearIlvl=245, comp=A24_REPLACED[4])
+            self.assertEqual(sets.mismatch(record, table, spec, 1), "level 80, asked seed 1 level 82 ilvl 245")
+            self.assertIsNone(sets.mismatch(dict(record, level=82), table, spec, 1))
+
+    def test_brc_s_and_tott_s_seeds_and_commands_are_as_they_were(self):
+        """Byte for byte, in order: the seed list is the Jade Serpent's alone."""
+        for table, key in ((sets.BRC, "brc"), (sets.TOTT, "tott")):
+            want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}"
+                     for s in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)]
+                    + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}"
+                       for s in (11, 12, 13, 14, 15)]
+                    + [f".dc test plan start {key} total=1 concurrent=1 level=81 ilvl=245 seed=16"])
+            with self.subTest(table=key):
+                self.assertEqual([spec.command(table.key, s) for spec in table.specs for s in spec.seeds()], want)
+                self.assertIsNone(table.party)
+
+    def test_a_table_that_names_a_seed_twice_is_refused_when_it_is_built(self):
+        a, b = sets.TJS.specs
+        spec = sets.SetSpec
+        for name, specs in (("twice in a list", (spec("A", 86, 308, 1, 3, (1, 2, 1)), b)),
+                            ("in two lists", (spec("A", 86, 308, 1, 3, (1, 2, 12)), spec("B", 85, 264, 12, 1, (12,)))),
+                            ("a list and a range", (spec("A", 86, 308, 1, 3, (1, 2, 15)), b)),
+                            ("two ranges", (spec("A", 86, 308, 1, 11), b))):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "twice"):
+                dataclasses.replace(sets.TJS, specs=specs)
+        for table in sets.TABLES.values():
+            seeds = [seed for s in table.specs for seed in s.seeds()]
+            self.assertEqual(len(set(seeds)), len(seeds))
+        dataclasses.replace(sets.TJS, specs=(spec("A", 86, 308, 1, 3, (1, 2, 16)), b))
+
+    def test_a_list_that_disagrees_with_its_set_s_first_seed_or_count_is_refused(self):
+        for seed, total, listed in ((1, 10, (1, 2, 3)), (1, 2, (1, 2, 3)), (2, 3, (1, 2, 3))):
+            with self.subTest(seed=seed, total=total, listed=listed), self.assertRaises(ValueError):
+                sets.SetSpec("A", 86, 308, seed, total, listed)
 
     def test_brc_and_tott_still_hold_three_sets_with_s5_s_xp_and_no_forces_or_layers(self):
         """D2: S5 is optional for TJS only."""

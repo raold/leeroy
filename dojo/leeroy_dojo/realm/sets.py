@@ -79,6 +79,7 @@ class SetSpec:
     ilvl: int
     seed: int
     total: int
+    listed: tuple[int, ...] = ()
 
     def seeds(self) -> tuple[int, ...]:
         return tuple(range(self.seed, self.seed + self.total))
@@ -102,6 +103,7 @@ class Sets:
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
     world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number names, one each
+    party: Callable | None = None
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -267,7 +269,7 @@ def _dc_log(layout) -> tuple[Path, ...]:
     return (Path(layout.logs) / "DungeonClear.log",)
 
 
-def mismatch(record: dict, spec: SetSpec, seed: int) -> str | None:
+def mismatch(record: dict, table: Sets, spec: SetSpec, seed: int) -> str | None:
     """Why a record is not the run the runner asked for, or None."""
     want = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl)
     bad = [f"{k} {record.get(k)}" for k, v in want.items() if record.get(k) != v]
@@ -335,7 +337,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
             on_launch(plan, run)
 
     def the_run(record, manual, gone):
-        if record is not None and (why := mismatch(record, spec, seed)):
+        if record is not None and (why := mismatch(record, table, spec, seed)):
             raise world.WorldError(f"{label}: plan {plan}'s record is not the seed's run: {why}")
         return dict(plan=plan, record=record, manual=manual, crashed=record is None, world_gone=gone)
 
@@ -395,7 +397,8 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             if entry["record"] is None:  # once more before it is called crashed: a crashed seed never runs again
                 entry["record"] = find_record(layout, entry["plan"])
             entry["crashed"] = entry["record"] is None
-            if entry["record"] is not None and (why := mismatch(entry["record"], specs[entry["set"]], entry["seed"])):
+            if entry["record"] is not None and (
+                    why := mismatch(entry["record"], table, specs[entry["set"]], entry["seed"])):
                 state["runs"].remove(entry)
                 state["faults"].append(dict(set=entry["set"], seed=entry["seed"], session=entry["session"],
                                             plan=entry["plan"], why=f"record: {why}"))
