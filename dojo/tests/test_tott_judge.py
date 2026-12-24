@@ -353,8 +353,7 @@ class MechanicsTest(unittest.TestCase):
         ("G7", {"agony_interrupts": 0}, 2, "pass"), ("G7", {"agony_interrupts": 0}, 3, "fail"),
         ("G7", {"neptulon_alive": 0}, 1, "fail"), ("G7", {"sappers_killed": 2}, 1, "fail"),
         ("G7", {"surge_all": 0}, 1, "fail"),
-        ("C1", {"door1_shut": 1}, 1, "fail"), ("C1", {"door1_samples": 0}, 1, "pass"),
-        ("C1", {"door1_samples": 0}, 2, "no data"),
+        ("C1", {"door1_shut": 1}, 1, "fail"), ("C1", {"door1_samples": 0}, 1, "no data"),
         ("C2", {"ulthok_summoned": 0}, 1, "fail"), ("C2", {"ulthok_after_defense_ms": 60000}, 10, "pass"),
         ("C2", {"ulthok_after_defense_ms": 60001}, 1, "fail"), ("C2", {"stalls_before_ulthok": 1}, 1, "fail"),
         ("C3", {"door4_opened": 0}, 1, "fail"), ("C3", {"door4_after_ms": 2000}, 10, "pass"),
@@ -370,37 +369,41 @@ class MechanicsTest(unittest.TestCase):
             with self.subTest(gate=name, mech=mech, count=count):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
-    def test_c1_to_c3_read_the_runs_that_got_there_and_need_nine(self):
-        """PM 2026-12-24, rule E: a check on a late fight reads the runs that reached it, needs at least nine of set
-        A's ten, and each of them must meet it. A run left out is named; under nine it is no data, and a read run that
-        fails still fails it."""
-        cases = {"C1": ({"mech": {"door1_samples": 0}}, {"door1_shut": 1}),
-                 "C2": ({"mech": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0}},
-                        {"ulthok_after_defense_ms": 60001}),
-                 "C3": ({"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0}},
-                        {"door4_opened": 0})}
-        for name, (short, broken) in cases.items():
-            with self.subTest(gate=name):
-                one = gates(mixed(short, 1))[name]
-                self.assertEqual(one.verdict, "pass")
-                self.assertIn("run 1", one.detail)
-                for count in (2, 10):
-                    g = gates(mixed(short, count))[name]
-                    self.assertEqual(g.verdict, "no data", count)
-                    self.assertIn("needs 9", g.detail)
-                runs = [run(**short), run(mech=broken)] + [run() for _ in range(8)]
-                self.assertEqual(verdict(name, set_82=runs), "fail")
-                unusable = [run(mech=False)] + [run() for _ in range(9)]
-                self.assertEqual(verdict(name, set_82=unusable), "no data")
+    def test_a_run_lost_before_the_defense_system_leaves_c2_without_data(self):
+        """PM 2026-12-21: such a run has no C2 reading; the bar still needs every run's, so it is no data, never a
+        pass."""
+        unused = {"mech": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0}}
+        for count in (1, 10):
+            g = gates(mixed(unused, count))["C2"]
+            self.assertEqual(g.verdict, "no data", count)
+            self.assertIn("run 1", g.detail)
 
-    def test_a_door_4_that_stayed_shut_fails_c3(self):
+    def test_a_run_lost_before_the_fourth_sentry_leaves_c3_without_data(self):
+        lost = {"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0}}
+        for count in (1, 10):
+            g = gates(mixed(lost, count))["C3"]
+            self.assertEqual(g.verdict, "no data", count)
+            self.assertIn("run 1", g.detail)
         self.assertEqual(verdict("C3", set_82=mixed({"mech": {"door4_opened": 0}}, 1)), "fail")
 
-    def test_a_run_closed_before_both_corruption_readings_is_left_out_of_c3(self):
+    def test_a_run_closed_before_both_corruption_readings_leaves_c3_without_data(self):
         g = gates(mixed({"mech": {"corruptions_read": 0}}, 1))["C3"]
-        self.assertEqual(g.verdict, "pass")
+        self.assertEqual(g.verdict, "no data")
         self.assertIn("run 1", g.detail)
-        self.assertEqual(verdict("C3", set_82=mixed({"mech": {"corruptions_read": 0}}, 2)), "no data")
+
+    def test_c1_to_c3_say_how_many_runs_got_there_and_name_the_others(self):
+        """Printed beside the verdict, which still needs every run's reading."""
+        short = {"C1": ({"mech": {"door1_samples": 0}}, "no door 1 sample"),
+                 "C2": ({"mech": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0}},
+                        "the defense system never used"),
+                 "C3": ({"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0}},
+                        "the fourth sentry never died")}
+        for name, (lost, why) in short.items():
+            with self.subTest(gate=name):
+                g = gates(mixed(lost, 2))[name]
+                self.assertEqual(g.verdict, "no data")
+                self.assertIn(f"8 of 10 runs got there, no reading in run 1 ({why}), run 2 ({why})", g.detail)
+                self.assertNotIn("got there", gates()[name].detail)
 
     def test_a_door_4_that_never_opened_fails_c3_whatever_the_corruption_readings(self):
         self.assertEqual(verdict("C3", set_82=mixed({"mech": {"door4_opened": 0, "corruptions_read": 0}}, 1)), "fail")
@@ -755,16 +758,16 @@ class StimulusTest(unittest.TestCase):
                 self.assertEqual(verdict("G11", stimuli={**STIMULI, "elevator": [f"dojo_tott_stim name=elevator "
                                                                                  f"{line}"]}), want)
 
-    def test_g10_reads_the_members_alive_at_every_paid_kill(self):
-        """PM 2026-12-24, rule D: a kill pays only the living, so a member who missed one is left out and named; with
-        nobody there for every kill it is no data. The 30-36% window stays."""
+    def test_g10_judges_every_member_and_says_who_missed_a_paid_kill(self):
+        """A kill pays only the living. The verdict reads every member; the missed kills are printed beside it."""
         line = "dojo_tott_stim name=xp level=81 gained={} needed=1000 missed={}".format
-        for rows, want in (([line(330, 0), line(250, 3)], "pass"), ([line(250, 0), line(330, 3)], "fail"),
-                           ([line(330, 1), line(330, 2)], "no data"), ([line(330, 0), line(300, 0)], "pass")):
+        for rows, want in (([line(330, 0), line(250, 3)], "fail"), ([line(330, 0), line(310, 1)], "pass"),
+                           ([line(330, 1), line(330, 2)], "pass"), ([line(330, 0), line(300, 0)], "pass")):
             with self.subTest(rows=rows):
                 self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": rows}), want)
-        g = gates(stimuli={**STIMULI, "xp": [line(330, 0), line(250, 3)]})["G10"]
-        self.assertIn("1 left out, paid kills missed 3", g.detail)
+        g = gates(stimuli={**STIMULI, "xp": [line(330, 0), line(250, 3), line(300, 1)]})["G10"]
+        self.assertIn("2 of 3 members missed paid kills (0, 3, 1)", g.detail)
+        self.assertNotIn("missed", gates()["G10"].detail)
 
     def test_the_stimulus_gates_alone_are_judge_s(self):
         alone = {g.name: g for g in tott.stimulus_gates(STIMULI)}
