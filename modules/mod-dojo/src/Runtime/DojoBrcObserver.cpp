@@ -277,22 +277,22 @@ On TargetOf(Player* player, Creature const* boss)
     Unit* target = player->GetVictim();
     if (!target)
         target = ObjectAccessor::GetUnit(*player, player->GetTarget());
-    if (!target || target->IsPlayer() || target->GetCharmerOrOwnerPlayerOrPlayerItself())
-        return On::None;
-    return target == boss ? On::Boss : target->GetEntry() == Id::Chain ? On::Chain : On::Trash;
+    if (!target)
+        return ReadTarget(std::nullopt);
+    return ReadTarget(TargetNow{ target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr, target == boss,
+                                 target->GetEntry() });
 }
 
 // Round 3: a boss's pull as it stands. It only reads.
 PullNow PullOf(Map* map, InstanceScript* script, Boss which)
 {
     Creature* boss = script ? script->GetCreature(uint32(which)) : nullptr;
-    PullNow now{};
+    std::optional<BossNow> seen;
     if (boss)
-    {
-        now.bossPct = boss->GetHealthPct();
-        now.fighting = boss->IsAlive() && boss->IsInCombat() && !boss->IsInEvadeMode();
-        now.casting = boss->FindCurrentSpellBySpellId(Id::Skullcracker) != nullptr;
-    }
+        seen = BossNow{ boss->GetHealthPct(), boss->IsAlive(), boss->IsInCombat(), boss->IsInEvadeMode(),
+                        boss->FindCurrentSpellBySpellId(Id::Skullcracker) != nullptr,
+                        script->GetBossState(uint32(which)) == DONE };
+    PullNow now = ReadBoss(seen);
     for (auto const& mob : TrashFighting(map, script))
         now.trash.push_back(mob.second);
     map->DoForAllPlayers([&](Player* player) {
@@ -315,31 +315,26 @@ PullNow PullOf(Map* map, InstanceScript* script, Boss which)
 // Round 3: a member at one of Corla's posts, each zealot's source the stalker nearest it, as playerbots finds it.
 bool HoldsPost(Player* member)
 {
-    if (PlayerbotAI::IsTank(member))
-        return false;
-    std::list<Creature*> zealots;
-    member->GetCreatureListWithEntryInGrid(zealots, Id::Zealot, ZealotYards);
-    for (Creature* zealot : zealots)
-        if (zealot->IsAlive())
-            if (Creature* source = zealot->FindNearestCreature(Id::BeamSource, SearchYards))
-                if (AtPost(SpotOf(member), SpotOf(zealot), SpotOf(source)))
-                    return true;
-    return false;
+    std::list<Creature*> found;
+    member->GetCreatureListWithEntryInGrid(found, Id::Zealot, ZealotYards);
+    std::vector<ZealotNow> zealots;
+    for (Creature* zealot : found)
+    {
+        Creature* source = zealot->FindNearestCreature(Id::BeamSource, SearchYards);
+        zealots.push_back(ZealotNow{ zealot->IsAlive(), SpotOf(zealot),
+                                     source ? std::optional<Spot>(SpotOf(source)) : std::nullopt });
+    }
+    return ReadPost(RoleOf(member), SpotOf(member), zealots);
 }
 
 // Round 3: what cut a chain's channel short, read as its aura goes: a stun's own aura is on it before the stun stops
 // its cast, and an interrupt locks the cast's school out before it cancels the cast.
 std::pair<CutBy, uint32> CutOf(Unit* chain, ChannelCause cause)
 {
-    if (cause == ChannelCause::Expired)
-        return { CutBy::None, 0 };
     Unit::AuraEffectList const& stuns = chain->GetAuraEffectsByType(SPELL_AURA_MOD_STUN);
-    if (!stuns.empty())
-        return { CutBy::Stun, stuns.front()->GetId() };
     SpellInfo const* channel = sSpellMgr->GetSpellInfo(Id::ChainsChannel);
-    if (channel && chain->GetSpellHistory()->IsSchoolLocked(channel->GetSchoolMask()))
-        return { CutBy::Lockout, 0 };
-    return { CutBy::None, 0 };
+    return ReadCut(cause, stuns.empty() ? std::nullopt : std::optional<uint32_t>(stuns.front()->GetId()),
+                   channel && chain->GetSpellHistory()->IsSchoolLocked(channel->GetSchoolMask()));
 }
 
 // Round 3: dungeon-clear's later starts on this map, as its own rows have them.
@@ -554,7 +549,8 @@ void SeeShadowHit(Unit* target, Unit* attacker, uint32 damage)
 }
 
 // Round 3: a staged run's instance as a party that came the whole way would have left it, set again each second, since
-// a boss in a grid not loaded yet comes up with it. The states come first: a boss's reset never undoes a done one.
+// a boss in a grid not loaded yet comes up with it. The states come first: a boss's own reset (BossAI::_Reset) undoes a
+// done one, and this puts it back within the second, before the tick reads the states.
 void KeepStage(Run& run, InstanceScript* script)
 {
     if (!run.StageOf())

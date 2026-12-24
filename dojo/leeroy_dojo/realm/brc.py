@@ -351,6 +351,8 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         return [exposed(read, rs, "with a post turn"), back,
                 (slow <= 2, f"a zealot unbeamed over 15 s in {slow}/{len(read)} runs (max 2)"),
                 (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs)),
+                *[(True, f"not read, no post turn: run {i}, a zealot unbeamed {m(p, 'zealot_unbeamed_s_max')} s")
+                  for i, p in enumerate(rs, 1) if p not in read],
                 (True, f"others who left: {sum(m(p, 'beam_left_other') for p in rs)}, longest "
                        f"{max(m(p, 'beam_return_other_s_max') for p in rs)} s")]
     gates["C4"] = _set_gate("C4", runs, ("mech",), beams)

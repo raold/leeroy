@@ -268,6 +268,8 @@ enum class CutBy : uint8_t
     Stun,     // a stun on it, by that aura's spell
     Lockout   // its school locked out: an interrupt
 };
+// ...from the stun on it then and whether its channel's school is locked. A channel that ran out was cut by nothing.
+std::pair<CutBy, uint32_t> ReadCut(ChannelCause cause, std::optional<uint32_t> stun, bool lockedOut);
 
 // Round 1: a chain's diagnostics are read this long after it came up.
 inline constexpr uint64_t ChainSnapMs = 2000;
@@ -450,6 +452,14 @@ std::optional<Stage> StageAt(std::vector<StageStart> const& starts, Spot const& 
 inline constexpr float PostYards = 3.0f;
 inline constexpr float PostReach = 3.0f;
 bool AtPost(Spot const& member, Spot const& zealot, Spot const& source);
+// The zealots about a member, as the runtime sees them: each with the stalker its beam comes from, if one is by it.
+struct ZealotNow
+{
+    bool alive;
+    Spot at;
+    std::optional<Spot> source;
+};
+bool ReadPost(Role role, Spot const& member, std::vector<ZealotNow> const& zealots);  // at any living zealot's post
 inline constexpr uint32_t PostTurnStacks = 50;  // C4's exposure: a turn this long (20 s of beam) that its holder left alive
 inline constexpr uint64_t PostGapMs = 2000;     // no new stack for this long: the turn is over
 
@@ -481,6 +491,26 @@ struct PullNow
     std::vector<uint32_t> trash;    // the entries of the living trash in the fight
     std::vector<MemberNow> members;
 };
+// A boss as the instance has it, and the pull's part that is his (no boss: it is gone). All five despawn on evade,
+// which leaves them dead at 0 health until that update is over: only a done state makes a dead boss's health a reading.
+struct BossNow
+{
+    double healthPct;
+    bool alive;
+    bool inCombat;
+    bool evading;
+    bool casting;  // a Skullcracker
+    bool done;     // his encounter's state
+};
+PullNow ReadBoss(std::optional<BossNow> const& boss);
+// A member's target; party: a player, or something a player controls.
+struct TargetNow
+{
+    bool party;
+    bool boss;
+    uint32_t entry;
+};
+On ReadTarget(std::optional<TargetNow> const& target);
 enum class At : uint8_t
 {
     Engage,
@@ -575,6 +605,34 @@ private:
     std::optional<uint64_t> last;
 };
 std::string FormatFollow(uint32_t instance, FollowNow const& now, FollowResult result);
+// The follower check's party. The first time exactly one instance of the map has players in it, that instance is the
+// check's from then on, and its party leaving it ends the check: a member of the next party is never taken.
+struct FollowPlayer
+{
+    uint64_t guid;
+    Role role;
+    bool bot;    // a playerbot: nobody else is ever taken
+    bool ready;  // alive, and not on its way somewhere
+};
+struct FollowInstance
+{
+    uint32_t instance;
+    std::vector<FollowPlayer> players;
+};
+class FollowParty
+{
+public:
+    // Every instance of the map with players in it, each update. False from the update in which its party has left.
+    bool See(std::vector<FollowInstance> const& instances);
+    uint32_t Instance() const { return instance; }  // 0: none yet
+    // Its tank and the damage dealer to set down, the lowest guid of each; none while either is missing.
+    std::optional<std::pair<uint64_t, uint64_t>> const& Pair() const { return pair; }
+
+private:
+    uint32_t instance = 0;
+    bool gone = false;
+    std::optional<std::pair<uint64_t, uint64_t>> pair;
+};
 
 // A player as a Skullcracker finds it when it goes off.
 struct LandedPlayer
@@ -861,7 +919,7 @@ private:
         uint32_t entry;
         uint64_t joinedMs;
         bool hit;     // a member's damage came in the ms it joined
-        bool lined;   // its join is written in the open pull
+        std::optional<Boss> lined;  // the open pull its join is written in
         JoinReason reason;
         std::optional<uint64_t> diedMs;
     };

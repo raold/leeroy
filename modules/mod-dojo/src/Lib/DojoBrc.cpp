@@ -274,6 +274,41 @@ bool AtPost(Spot const& member, Spot const& zealot, Spot const& source)
     return std::hypot(member.x - postX, member.y - postY) <= PostReach;
 }
 
+bool ReadPost(Role role, Spot const& member, std::vector<ZealotNow> const& zealots)
+{
+    return role != Role::Tank && std::any_of(zealots.begin(), zealots.end(), [&](ZealotNow const& zealot) {
+        return zealot.alive && zealot.source && AtPost(member, zealot.at, *zealot.source);
+    });
+}
+
+PullNow ReadBoss(std::optional<BossNow> const& boss)
+{
+    PullNow now{};
+    if (!boss)
+        return now;
+    if (boss->alive || boss->done)
+        now.bossPct = boss->healthPct;
+    now.fighting = boss->alive && boss->inCombat && !boss->evading;
+    now.casting = boss->casting;
+    return now;
+}
+
+On ReadTarget(std::optional<TargetNow> const& target)
+{
+    if (!target || target->party)
+        return On::None;
+    return target->boss ? On::Boss : target->entry == Id::Chain ? On::Chain : On::Trash;
+}
+
+std::pair<CutBy, uint32_t> ReadCut(ChannelCause cause, std::optional<uint32_t> stun, bool lockedOut)
+{
+    if (cause == ChannelCause::Expired)
+        return { CutBy::None, 0 };
+    if (stun)
+        return { CutBy::Stun, *stun };
+    return { lockedOut ? CutBy::Lockout : CutBy::None, 0 };
+}
+
 std::string FormatState(StateLine const& line)
 {
     static constexpr std::array<char const*, 5> Moments = { "engage", "tick", "cast", "blow", "end" };
@@ -337,6 +372,35 @@ FollowResult FollowWatch::See(FollowNow const& now)
     else if (now.past && now.yards <= FollowYards)
         result = FollowResult::Pass;
     return result;
+}
+
+bool FollowParty::See(std::vector<FollowInstance> const& instances)
+{
+    pair.reset();
+    if (!instance && instances.size() == 1)
+        instance = instances.front().instance;
+    if (gone || !instance)
+        return !gone;
+    auto const own = std::find_if(instances.begin(), instances.end(),
+                                  [this](FollowInstance const& one) { return one.instance == instance; });
+    if (own == instances.end())
+    {
+        gone = true;
+        return false;
+    }
+    std::optional<uint64_t> tank;
+    std::optional<uint64_t> dealer;
+    for (FollowPlayer const& player : own->players)
+    {
+        if (!player.bot || !player.ready || player.role == Role::Healer)
+            continue;
+        std::optional<uint64_t>& first = player.role == Role::Tank ? tank : dealer;
+        if (!first || player.guid < *first)
+            first = player.guid;
+    }
+    if (tank && dealer)
+        pair.emplace(*tank, *dealer);
+    return true;
 }
 
 std::string FormatSkullHit(SkullHitLine const& line)
@@ -466,7 +530,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         openSince[static_cast<std::size_t>(boss)].reset();
         reading = Reading{};
         for (auto& entry : trash)
-            entry.second.lined = false;  // what fights on is the next pull's walk-in
+            if (entry.second.lined == boss)
+                entry.second.lined.reset();  // what fights on is the next pull's walk-in
         if (boss == Boss::Corla)
         {
             StopClocks(nowMs);
@@ -540,8 +605,8 @@ std::vector<std::string> Run::EndLines(Boss boss, FightLine const& line, PullRes
 
 void Run::BossFights(Boss boss, uint64_t nowMs)
 {
-    // The hook comes once for each unit he meets: his first stands, unless it came to nothing (the tick, each second,
-    // saw no engage).
+    // The core calls the hook once an engage: the first stands, unless it came to nothing (the tick, each second, saw
+    // no engage).
     std::optional<uint64_t>& fought = readings[static_cast<std::size_t>(boss)].fought;
     if (!Open(boss) && (!fought || nowMs >= *fought + 2000))
         fought = nowMs;
@@ -550,8 +615,8 @@ void Run::BossFights(Boss boss, uint64_t nowMs)
 void Run::TrashFights(uint64_t guid, uint64_t spawn, uint32_t entry, uint64_t nowMs)
 {
     auto const struck = trashHits.find(guid);
-    trash.try_emplace(guid, Trash{ spawn, entry, nowMs, struck != trashHits.end() && struck->second == nowMs, false,
-                                   JoinReason::Unknown, std::nullopt });
+    trash.try_emplace(guid, Trash{ spawn, entry, nowMs, struck != trashHits.end() && struck->second == nowMs,
+                                   std::nullopt, JoinReason::Unknown, std::nullopt });
 }
 
 void Run::TrashHit(uint64_t guid, uint64_t nowMs)
@@ -596,7 +661,7 @@ std::vector<std::string> Run::TrashLines()
                              : called               ? JoinReason::CallForHelp
                              : mob.hit              ? JoinReason::Hit
                                                     : JoinReason::Unknown;
-                mob.lined = true;
+                mob.lined = *open;
                 line.reason = mob.reason;
                 events.emplace_back(mob.joinedMs, FormatTrash(line));
             }

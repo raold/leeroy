@@ -98,7 +98,7 @@ class BrcObserverWiringTest(unittest.TestCase):
                 self.assertIn(rule, body)
                 self.assertNotIn("AtPost(", body)
                 self.assertNotRegex(body, r"\b(?:On|CutBy)::")
-        self.assertRegex(function_body(OBSERVER, "PullNow PullOf"), r"GetBossState\([^)]*\)\s*==\s*DONE")
+        self.assertRegex(function_body(OBSERVER, "PullNow PullOf"), r"GetBossState\(uint32\(which\)\)\s*==\s*DONE")
 
     def test_a_paid_kill_is_counted_before_the_dead_are_left_out(self):
         """Rule D: a dead member gets no XP, so its own hook call returns early; a living one's gives the kill."""
@@ -145,10 +145,11 @@ class BrcFollowWiringTest(unittest.TestCase):
     def test_it_ends_with_its_party_before_anyone_is_moved(self):
         """Review I1 on #772: left armed, it would move a member of the next try's party."""
         source = self.source()
-        self.assertRegex(source, r"if \(!party\.See\([^;]*\)\)\s*\{\s*End\(\"party_gone\"\);\s*return;\s*\}")
-        self.assertLess(source.index("tank_not_past"), source.index("party.See("))
+        self.assertRegex(source, r"if \(!walking && !party\.See\(Parties\(\)\)\)\s*"
+                                 r"\{\s*End\(\"party_gone\"\);\s*return;\s*\}")
         self.assertLess(source.index("party.See("), source.index("NearTeleportTo("))
-        self.assertNotIn("instance = map->GetInstanceId()", source)  # the Lib's pin is the only one
+        self.assertIn('End("tank_not_past")', source)  # the time limit stays
+        self.assertNotRegex(source, r"\buint32 instance\b")  # the Lib's pin is the only one
 
     def test_only_a_playerbot_is_offered_to_the_lib(self):
         self.assertRegex(self.source(), r"GET_PLAYERBOT_AI\(player\) != nullptr")

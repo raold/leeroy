@@ -1542,20 +1542,30 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
 - `dojo_brc_stage`, once, only when the first member arrives within 10 yd of one of dungeon-clear's later starts
   (`brc-corla`, `brc-karsh`, `brc-beauty`, `brc-obsidius`): `from`. The observer then marks the bosses before that start
   as done and puts Raz where he stands by then, so a boss's own fight can be tried without the way there. The bosses it
-  marks give no fight line and no kill.
+  marks give no fight line and no kill here; mod-leeroy still logs a `brc_encounter ... event=done` for each, in staged
+  runs only, which is no kill either. The place alone decides: a party that left an instance and comes back in within
+  10 yd of a later start would be staged as well, which no test run does.
 - `dojo_brc_state`, the pull as it stands: at the engage, every 5 s, each second of a Skullcracker, as it lands, and at
   the end (`at=engage|tick|cast|blow|end`). `boss_pct`; `trash`, the living trash in the fight as `entry:count`; and
   `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `trash`,
-  `none`), parted by `;`. A dead member shows 0 health; `na` stands for no mana, or a boss that is gone.
+  `none`), parted by `;`. A dead member shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
+  without his encounter being done (all five despawn when they evade). Yards read `invalid` when no boss is there to
+  measure from: on most wipes' `at=end` line, for every member.
 - `dojo_brc_trash`, a trash mob joining the pull or dying in it: `event`, `entry`, `spawn` and `reason`, the first that
   holds of `fighting` (before the boss did), `call_for_help`, `hit` (a member's damage started it) and `unknown`.
 - `dojo_brc_end`, a pull's last line: `result=kill|wipe|reset|lost|unknown` (`reset`: the boss left the fight with
   members alive; `lost`: the party left), the boss's last health in the fight, the members `alive`, and `raz`, his area
   as the pull began.
-- `dojo_brc_follow`, each second of the console's `dojo brcfollow start <x> <y> <z> <past x>`, Karsh's follower check: once the tank
-  stands west of `past x`, one living damage dealer is set down at the spot, once. Its clock starts when it stands there.
-  `result` is `pass` within 10 yd of the tank past the landing, `teleported` after a second in which it moved over 15 yd,
-  `late` after 60 s, `died`, or `walking`. `dojo brcfollow status` answers its state.
+- `dojo_brc_follow`, each second of the console's `dojo brcfollow start <x> <y> <z> <past x>`, Karsh's follower check:
+  once the tank stands west of `past x`, one living damage dealer, a playerbot, is set down at the spot, once. Its
+  clock starts when it stands there. `result` is `pass` within 10 yd of the tank past the landing, `teleported` after
+  a second in which it moved over 15 yd, `late` after 60 s, `died` (it or the tank died, or either left the instance),
+  or `walking`. The check belongs to the first party it finds alone in the map, and ends with `party_gone` if that
+  party leaves before the member stands there. `dojo brcfollow stop` ends it at any time (`stopped`), so that no later
+  run starts with it armed; `dojo brcfollow status` answers its state and why it failed.
+
+A run recorded before these lines and fields existed judges differently today, never better: over the last two full set
+runs, some bars that passed or failed then give `no data` now, for want of fields they never wrote.
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
 bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in rounds 0 and 1;

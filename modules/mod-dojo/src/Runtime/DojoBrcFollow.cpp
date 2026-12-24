@@ -3,11 +3,13 @@
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
 // Karsh's follower check (.superpowers brc-diagnosis-session-design.md section 6; diagnostic only, no gate): does a
-// member left above the landing walk down it after the tank? On the one party in map 645:
+// member left above the landing walk down it after the tank? On the one party in map 645, the first one found (the
+// Lib's FollowParty keeps its instance): when it leaves, the check ends (party_gone), and no later party is touched.
 //   waiting   until the tank stands past the landing (its x below the command's past x: the way to Karsh goes west);
 //   placing   one living damage dealer, the lowest guid, set down at the command's spot, once; a bot answers a near
 //             teleport on its own next update, so the clock starts only when it stands there;
 //   watching  once a second a dojo_brc_follow line, until the Lib's FollowWatch has its result.
+// `dojo brcfollow stop` ends it at any point; the runner calls it as the check's run ends.
 #include "DojoBrc.h"
 #include "Chat.h"
 #include "CommandScript.h"
@@ -17,10 +19,14 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "WorldScript.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -32,13 +38,34 @@ constexpr uint32 PlaceMs = 10000;     // for the member to stand at the spot
 constexpr uint32 ReadMs = 1000;
 constexpr float SetDownYards = 5.0f;  // this near the spot, it stands there
 
+// Every instance of map 645 with players in it, as they stand.
+std::vector<FollowInstance> Parties()
+{
+    std::vector<FollowInstance> parties;
+    sMapMgr->DoForAllMapsWithMapId(Id::Map, [&](Map* map) {
+        if (!map->GetInstanceId() || !map->HavePlayers())
+            return;
+        FollowInstance& party = parties.emplace_back();
+        party.instance = map->GetInstanceId();
+        map->DoForAllPlayers([&](Player* player) {
+            Role const role = PlayerbotAI::IsTank(player)   ? Role::Tank
+                              : PlayerbotAI::IsHeal(player) ? Role::Healer
+                                                            : Role::Dps;
+            party.players.push_back(FollowPlayer{ player->GetGUID().GetRawValue(), role,
+                                                  GET_PLAYERBOT_AI(player) != nullptr,
+                                                  player->IsAlive() && !player->IsBeingTeleported() });
+        });
+    });
+    return parties;
+}
+
 struct Follow
 {
     char const* state = "idle";
     char const* failure = "";
     Position spot;
     float pastX = 0.0f;
-    uint32 instance = 0;
+    FollowParty party;
     ObjectGuid tank;
     ObjectGuid member;
     Position last;
@@ -57,37 +84,11 @@ struct Follow
         LOG_INFO("module.dojo", "dojo brcfollow: {}{}{}", state, *why ? " " : "", failure);
     }
 
-    // The one party's living tank and first damage dealer; none unless exactly one instance has players in it.
-    bool Find()
-    {
-        uint32 parties = 0;
-        Player* tankNow = nullptr;
-        Player* dealer = nullptr;
-        sMapMgr->DoForAllMapsWithMapId(Id::Map, [&](Map* map) {
-            if (!map->GetInstanceId() || !map->HavePlayers())
-                return;
-            ++parties;
-            instance = map->GetInstanceId();
-            map->DoForAllPlayers([&](Player* player) {
-                if (!player->IsAlive() || player->IsBeingTeleported())
-                    return;
-                if (PlayerbotAI::IsTank(player))
-                    tankNow = player;
-                else if (!PlayerbotAI::IsHeal(player) && (!dealer || player->GetGUID() < dealer->GetGUID()))
-                    dealer = player;
-            });
-        });
-        if (parties != 1 || !tankNow || !dealer)
-            return false;
-        tank = tankNow->GetGUID();
-        member = dealer->GetGUID();
-        return true;
-    }
-
     Player* Here(ObjectGuid guid) const
     {
         Player* player = ObjectAccessor::FindPlayer(guid);
-        return player && player->GetMapId() == Id::Map && player->GetInstanceId() == instance ? player : nullptr;
+        return player && player->GetMapId() == Id::Map && player->GetInstanceId() == party.Instance() ? player
+                                                                                                      : nullptr;
     }
 
     void Update(uint32 diff)
@@ -95,11 +96,14 @@ struct Follow
         if (!active)
             return;
         phaseMs += diff;
+        if (!walking && !party.See(Parties())) { End("party_gone"); return; }
         if (!placed)
         {
             if (phaseMs >= WaitMs) { End("tank_not_past"); return; }
-            if (!Find())
+            if (!party.Pair())
                 return;
+            tank = ObjectGuid(party.Pair()->first);
+            member = ObjectGuid(party.Pair()->second);
             Player* leader = Here(tank);
             Player* mover = Here(member);
             if (!leader || !mover || leader->GetPositionX() >= pastX)
@@ -139,7 +143,7 @@ struct Follow
         if (mover)
             last = mover->GetPosition();
         FollowResult const result = watch.See(now);
-        LOG_INFO("module.dojo", "{}", FormatFollow(instance, now, result));
+        LOG_INFO("module.dojo", "{}", FormatFollow(party.Instance(), now, result));
         if (result != FollowResult::Walking)
             End("");
     }
@@ -153,7 +157,7 @@ public:
     ChatCommandTable GetCommands() const override
     {
         static ChatCommandTable commands{ { "start", Start, SEC_CONSOLE, Console::Yes },
-            { "status", Status, SEC_CONSOLE, Console::Yes } };
+            { "stop", Stop, SEC_CONSOLE, Console::Yes }, { "status", Status, SEC_CONSOLE, Console::Yes } };
         static ChatCommandTable dojo{ { "brcfollow", commands } };
         return { { "dojo", dojo } };
     }
@@ -170,6 +174,13 @@ public:
         follow.state = "waiting";
         follow.active = true;
         h->SendSysMessage("dojo brcfollow: started");
+        return true;
+    }
+    static bool Stop(ChatHandler* h)
+    {
+        if (follow.active)
+            follow.End("stopped");
+        h->SendSysMessage("dojo brcfollow: stopped");
         return true;
     }
     static bool Status(ChatHandler* h)
