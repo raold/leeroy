@@ -1,6 +1,6 @@
-From 3d33235bc449f61e89ce1a8ebcb7938a5b1c3c14 Mon Sep 17 00:00:00 2001
+From 1c1c08359bec7ea7147c64f223180af51d7bf377 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 01:43:43 -0500
+Date: Thu, 24 Dec 2026 02:28:45 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
  safely
 
@@ -69,7 +69,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
 ---
  conf/mod_dungeon_clear.conf.dist              |   49 +-
  mod-dungeon-clear.cmake                       |    1 +
- .../DungeonClear/Action/DcFollowerActions.cpp |  120 +-
+ .../DungeonClear/Action/DcFollowerActions.cpp |  121 +-
  .../DungeonClear/Action/DcRezGuardActions.cpp |  192 +-
  .../DungeonClear/Action/DcRezGuardActions.h   |   61 +-
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   23 +
@@ -91,8 +91,8 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  src/DungeonClearModule.cpp                    |   21 +
  t/TestAggroDisc.cpp                           |  410 ++-
  t/TestPostCombatRez.cpp                       |   29 +
- t/TestRezPlan.cpp                             | 2191 +++++++++++++++++
- 25 files changed, 4860 insertions(+), 88 deletions(-)
+ t/TestRezPlan.cpp                             | 2193 +++++++++++++++++
+ 25 files changed, 4863 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -171,7 +171,7 @@ index f75887a..a8661ca 100644
              "${MOD_PATH}/t/TestBossPullback.cpp"
              "${MOD_PATH}/t/TestScriptedPull.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
-index 0432044..96d3f0b 100644
+index 0432044..ae198cf 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
 @@ -36,4 +36,5 @@
@@ -186,7 +186,7 @@ index 0432044..96d3f0b 100644
 +#include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcHazard.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
-@@ -2260,4 +2262,37 @@ namespace
+@@ -2260,4 +2262,38 @@ namespace
                   bot->GetExactDist(target), bot->IsWithinLOSInMap(target) ? 1 : 0);
      }
 +
@@ -207,7 +207,8 @@ index 0432044..96d3f0b 100644
 +        bool const noPower =
 +            info->PowerType < MAX_POWERS && info->CalcPowerCost(bot, info->GetSchoolMask()) >
 +                                                static_cast<int32>(bot->GetPower(static_cast<Powers>(info->PowerType)));
-+        bool const waiting = bot->IsNonMeleeSpellCast(false, false, /*skipAutorepeat*/ true) ||
++        constexpr bool skipAutorepeat = true;
++        bool const waiting = bot->IsNonMeleeSpellCast(false, false, skipAutorepeat) ||
 +                             bot->GetSpellHistory()->HasGlobalCooldown(info);
 +        return DcRezPlan::CastResultOf(false, noPower, waiting);
 +    }
@@ -224,7 +225,7 @@ index 0432044..96d3f0b 100644
 +    }
  }
  
-@@ -2349,6 +2384,87 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+@@ -2349,6 +2385,87 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
      // progress across an open, unblocked corridor — until the 90s budget expired
      // and the run was disabled with four members alive at 100% HP.
 +    //
@@ -313,7 +314,7 @@ index 0432044..96d3f0b 100644
 +    if (!castFromHere && (dist > DC_REZ_CAST_RANGE || !bot->IsWithinLOSInMap(target)))
      {
          DC_PULL_TRACE("[DC:{}] rez party: approaching {}'s body ({:.1f}yd)",
-@@ -2418,4 +2534,6 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+@@ -2418,4 +2535,6 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
          botAI->DoSpecificAction("caster form", Event(), /*silent*/ true);
      bool const cast = botAI->CastSpell(rezAction, target);
 +    if (castFromHere)
@@ -3414,10 +3415,10 @@ index a8e6ed9..b3107d0 100644
  {
 diff --git a/t/TestRezPlan.cpp b/t/TestRezPlan.cpp
 new file mode 100644
-index 0000000..c595e14
+index 0000000..6018301
 --- /dev/null
 +++ b/t/TestRezPlan.cpp
-@@ -0,0 +1,2191 @@
+@@ -0,0 +1,2193 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -5001,7 +5002,9 @@ index 0000000..c595e14
 +    std::string const rung = ModuleCode("src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp");
 +    std::string const result = Body(rung, "DcRezPlan::CastResult RezCastResult(");
 +    ASSERT_FALSE(result.empty());
-+    EXPECT_NE(result.find("bot->IsNonMeleeSpellCast(false, false, /*skipAutorepeat*/ true)"), std::string::npos);
++    // (ModuleCode strips comments, so the argument is named, not commented.)
++    EXPECT_NE(result.find("constexpr bool skipAutorepeat = true;"), std::string::npos);
++    EXPECT_NE(result.find("bot->IsNonMeleeSpellCast(false, false, skipAutorepeat)"), std::string::npos);
 +    EXPECT_EQ(result.find("IsNonMeleeSpellCast(false)"), std::string::npos);
 +    EXPECT_EQ(DcRezPlan::CastResultOf(false, false, false), DcRezPlan::CastResult::Refused);
 +}
