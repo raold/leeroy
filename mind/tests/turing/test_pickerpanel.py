@@ -187,6 +187,27 @@ def test_the_picker_reads_masked_text_with_its_context_and_channel(rig, monkeypa
         ((), "guild", "im in [GUILD], [NAME]")}
 
 
+def test_both_sides_of_a_pair_are_read_together_when_they_answer_the_same_lines(rig, monkeypatch):
+    """As the gate reads them: the longer one says how much of the context there is room for."""
+    rig.install()
+    his = rig.say(T0 - 3 * DAY, 1, "lol ok")
+    sure = rig.say(T0 - 3 * DAY + 20, 1, "sure")
+    hers = rig.say(T0 - 3 * DAY + 40, 103, "honestly, no", member=103)
+    guild = rig.say(T0 - 3 * DAY + 60, 1, "lol", channel="guild")
+    for kind, other in (("test", hers), ("test", hers), ("positive", sure), ("positive", guild)):
+        rig.pair(kind, his, other)
+    asked, real = [], pickclient.BaselineScorer.score
+
+    async def score(self, context, channel, drafts):
+        asked.append((tuple(context), channel, tuple(drafts)))
+        return await real(self, context, channel, drafts)
+    monkeypatch.setattr(pickclient.BaselineScorer, "score", score)
+    rows = run_night(rig)
+    assert sorted(asked) == [((), "guild", ("lol",)), ((), "whisper", ("lol ok",)),
+                             ((), "whisper", ("lol ok", "honestly, no")), (("lol ok",), "whisper", ("sure",))]
+    assert rows["picker.pair_auc"] == (1.0, 2) and rows["picker.pos_rate"][1] == 2
+
+
 def test_the_sent_score_is_the_median_of_the_members_lines_in_the_window(rig):
     files = rig.install()
     said = ["honestly yes", "lol", "ok then", "honestly honestly", "mage food"]
