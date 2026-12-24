@@ -1,13 +1,68 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 16:40:56 -0500
+Date: Thu, 24 Dec 2026 16:42:02 -0500
 Subject: [PATCH] Don't stop at a door that has been despawned
 
-Test only: IsDoorClosed on the core's own GameObject. A despawned door still reads as shut.
+GameObject::DespawnOrUnsummon leaves the object in the map's store and sets GO_STATE_READY, the state of a shut door.
+IsDoorClosed read nothing else, so a tank stopped for good at a Leviathan Tentacle that Throne of the Tides' defense
+system had removed minutes before. A door that isn't spawned is now open: nobody sees it and nothing collides with it.
 ---
- t/TestDungeonClearUtil.cpp | 71 ++++++++++++++++++++++++++++++++++++++
- 1 file changed, 71 insertions(+)
+ .../Trigger/DungeonClearTriggers.cpp          |  6 +-
+ .../DungeonClear/Util/DcEngageGeometry.cpp    |  7 ++
+ .../DungeonClear/Util/DcEngageGeometry.h      |  4 +-
+ t/TestDungeonClearUtil.cpp                    | 71 +++++++++++++++++++
+ 4 files changed, 83 insertions(+), 5 deletions(-)
 
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+index 58da182..4a1c00b 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+@@ -1068,9 +1068,9 @@ bool DungeonClearDoorReopenedTrigger::IsActive()
+         return false;
+ 
+     // Resume once the blocker is gone: the door now reads OPEN (a player opened
+-    // it), or it despawned / its grid unloaded (GetGameObject returns null). In
+-    // either case the corridor is no longer held — IsDoorClosed treats a null GO
+-    // as not-closed, so the single test covers both.
++    // it), it despawned, or its grid unloaded (GetGameObject returns null). In
++    // each case the corridor is no longer held — IsDoorClosed treats a despawned
++    // and a null GO as not-closed, so the single test covers all three.
+     GameObject* door = botAI->GetGameObject(doorGuid);
+     return !DcEngageGeometry::IsDoorClosed(door);
+ }
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
+index 20aca99..b2e2b6a 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
+@@ -1205,6 +1205,13 @@ bool DcEngageGeometry::IsDoorClosed(GameObject const* go)
+ {
+     if (!go || !go->IsInWorld())
+         return false;
++    // Despawned, not gone: GameObject::DespawnOrUnsummon only starts the respawn
++    // timer, sets GO_STATE_READY and leaves the object in the map's store. No
++    // player sees it and nothing collides with it (GameObjectModel asks
++    // IsSpawned before it tests the mesh), so it is in nobody's way, though its
++    // state reads shut.
++    if (!go->isSpawned())
++        return false;
+     GameObjectTemplate const* info = go->GetGOInfo();
+     if (!info || info->type != GAMEOBJECT_TYPE_DOOR)
+         return false;
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h
+index ff40767..01c2597 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h
+@@ -488,8 +488,8 @@ public:
+     // auto-resume trigger: the GOState->open/closed mapping is inverted by the
+     // door.startOpen template flag, so "closed" is `GO_STATE_READY xor
+     // startOpen` (mirrors the client). Non-door GOs, doors flagged
+-    // ignoredByPathing (authored always-passable), and null/out-of-world GOs
+-    // all read NOT closed.
++    // ignoredByPathing (authored always-passable), despawned doors, and
++    // null/out-of-world GOs all read NOT closed.
+     static bool IsDoorClosed(GameObject const* go);
+ 
+     // True only when a COMPLETE navmesh route (PATHFIND_NORMAL) exists from `bot`
 diff --git a/t/TestDungeonClearUtil.cpp b/t/TestDungeonClearUtil.cpp
 index 6723673..33c9a54 100644
 --- a/t/TestDungeonClearUtil.cpp
