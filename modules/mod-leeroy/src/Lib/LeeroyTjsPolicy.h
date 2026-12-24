@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -185,6 +186,27 @@ enum class ScrollBack : std::uint32_t
     SpawnId = 2
 };
 std::string ScrollBackLine(ScrollBack path);
+
+// No creature of these spawns comes back for `seconds`: not one that lives and leaves now, not one already dead. Both
+// times count. The map brings a spawn back at its saved time unless a living object of it stands. But a corpse saves
+// its creature's own time again as it decays, and a creature loaded dead also rises at its own time.
+template <typename Map, typename SpawnIds>
+void KeepAway(Map& map, SpawnIds const& spawnIds, std::time_t now, std::uint32_t seconds)
+{
+    for (auto const spawnId : spawnIds)
+    {
+        std::time_t back = now + seconds; // the core takes it by reference and may write it
+        map.SaveCreatureRespawnTime(spawnId, back);
+
+        auto const [first, last] = map.GetCreatureBySpawnIdStore().equal_range(spawnId);
+        for (auto it = first; it != last; ++it)
+        {
+            it->second->SetRespawnDelay(seconds);
+            if (!it->second->IsAlive())
+                it->second->SetRespawnTime(seconds);
+        }
+    }
+}
 
 // The fifth Haunting Sha's death corrupts Zao.
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated);

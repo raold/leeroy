@@ -411,6 +411,22 @@ LEEROY_TEST(TjsScripts_AWarriorBackAfterLiuLeavesToo)
     CHECK(Has(From(warrior, "scheduler.Schedule(1s,"), "SendWarriorsOff();"));
 }
 
+// A creature's or an object's despawn lasts as long as its spawn row says, 2 h in our rows, and a group may still be
+// inside then. A warrior who walked off is off for good.
+LEEROY_TEST(TjsScripts_AWarriorWhoLeftStaysAway)
+{
+    std::string const warrior = Block(Code(ReadTjs("Trash.cpp")), "struct npc_lie_flameheart_trash_base_ai");
+    CHECK_EQ(Count(warrior, "DespawnOrUnsummon("), std::size_t(1));
+    CHECK(Has(warrior, "me->DespawnOrUnsummon(Milliseconds(init.Launch()), Seconds(YEAR));"));
+
+    // The instance only sends them off; it never takes one away or brings one back itself.
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    std::string const send = Block(instance, "void SendWarriorsOff()");
+    CHECK(Has(send, "warrior->AI()->EnterEvadeMode();"));
+    CHECK(!Has(send, "Despawn"));
+    CHECK_EQ(Count(instance, "warriors)"), std::size_t(1));
+}
+
 // Each boss's fight logs who it started with, from the shared base: Liu's and Yu'lon's own scripts stay as they are.
 LEEROY_TEST(TjsScripts_AFightLogsWhoStartedIt)
 {
@@ -476,6 +492,55 @@ LEEROY_TEST(TjsScripts_LorewalkerResetClearsBothVariants)
         "trialDefeated = 0;", "sunsDefeated = 0;", "sunTriggers.clear();", "suns.clear();", "shaSummoned.clear();",
         "scrollGUID" })
         CHECK(Has(reset, part));
+}
+
+// The room's corrupted creatures leave as the story starts, three Haunting Shas among them, and stay away for good:
+// back after 2 h they would stand in the back of a group that had beaten him. Neither his kill nor a wipe brings them
+// back: only Corrupt and BeginLorewalker know them, and all the instance ever respawns is the Scroll and, for the
+// story's last show, the Shas that story summoned.
+LEEROY_TEST(TjsScripts_TheStorysCreaturesStayAway)
+{
+    CHECK_EQ(NameOf(ReadTjs("TempleOfTheJadeSerpent.h"), 59555), "NPC_HAUNTING_SHA_3");
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    CHECK(Has(Branch(Block(instance, "void OnCreatureCreate(Creature* creature) override"), "case NPC_HAUNTING_SHA_3:"),
+        "Corrupt(creature,"));
+
+    std::string const begin = Block(instance, "void BeginLorewalker(Unit* scroll)");
+    std::string const leave = Block(begin, "for (ObjectGuid const& guid : corruptedCreatures)");
+    CHECK_EQ(Count(leave, "DespawnOrUnsummon("), std::size_t(1));
+    CHECK(Has(leave, "creature->DespawnOrUnsummon(2s, Seconds(YEAR));"));
+
+    std::string const kept = "corruptedCreatures";
+    CHECK_EQ(Count(instance, kept), Count(begin, kept) + 2);
+    CHECK_EQ(Count(Block(instance, "void Corrupt(Creature* creature, uint32 corruption, uint32 show)"), kept),
+        std::size_t(1));
+    CHECK(Has(instance, "std::vector<ObjectGuid> corruptedCreatures;"));
+    std::string const show = Block(Block(instance, "void ShaDefeated()"), "for (ObjectGuid const& guid : shaSummoned)");
+    CHECK_EQ(Count(instance, "Respawn("), Count(Block(instance, "void BringBackScroll(Creature* scroll)"), "Respawn(")
+        + Count(show, "Respawn("));
+}
+
+// The bots kill the story's creatures before the Scroll: those get their year too, by spawn id, as the story starts and
+// never without it. KeepAway's own tests are in TestTjsPolicy.cpp.
+LEEROY_TEST(TjsScripts_TheStorysKilledCreaturesStayAwayToo)
+{
+    std::string const instance = Code(ReadTjs("Instance.cpp"));
+    std::string const corrupt = Block(instance, "void Corrupt(Creature* creature, uint32 corruption, uint32 show)");
+    CHECK(Has(corrupt, "if (ObjectGuid::LowType const spawnId = creature->GetSpawnId())"));
+    CHECK(Has(corrupt, "corruptedSpawns.insert(spawnId);"));
+
+    std::string const begin = Block(instance, "void BeginLorewalker(Unit* scroll)");
+    std::string const keep = "KeepAway(*instance, corruptedSpawns, GameTime::GetGameTime().count(), YEAR);";
+    CHECK(Before(begin, "SetBossState(DATA_LOREWALKER, IN_PROGRESS);", keep));
+    CHECK(Before(begin, keep, "for (ObjectGuid const& guid : corruptedCreatures)"));
+    CHECK_EQ(Count(instance, "KeepAway("), std::size_t(1));
+
+    // Declared, filled and used once each: no reset empties it, and nothing else gives its spawns another time.
+    CHECK(Has(instance, "std::set<ObjectGuid::LowType> corruptedSpawns;"));
+    CHECK_EQ(Count(instance, "corruptedSpawns"), std::size_t(3));
+    for (char const* other : { "SaveCreatureRespawnTime(", "RemoveCreatureRespawnTime(", "SetRespawnTime(",
+        "SetRespawnDelay(" })
+        CHECK(!Has(instance, other));
 }
 
 // I14: the instance corrupts Zao through the policy, at the fifth Haunting Sha.
