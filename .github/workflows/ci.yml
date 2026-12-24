@@ -1,14 +1,19 @@
 name: ci
 
-# A pull request runs the suites its changes can affect; scripts/ci/suites.py holds the table and decides. A push to main
-# runs every suite, and so does a pull request with the label `full-ci` (adding the label starts a new run).
+# A pull request runs the suites its changes can affect; scripts/ci/suites.py holds the table and decides. A push to
+# main and the nightly run on main run every suite, and so does a pull request with the label `full-ci`.
 # Superseded runs are not cancelled: a red commit's result is read before its fix.
 
 on:
   push:
     branches: [main]
   pull_request:
+    # `labeled` is for `full-ci`, but any label starts a new run. Do not stop that with an `if:` on the label's name:
+    # the jobs it skips would count as passed.
     types: [opened, synchronize, reopened, labeled]
+  schedule:
+    # Proves main when its push runs were cancelled, or never started because a merge's title held [skip ci].
+    - cron: '37 8 * * *'
 
 permissions:
   contents: read
@@ -344,35 +349,45 @@ jobs:
                   print(path.read_text(encoding="utf-8"))
           PY
 
-  # The full run on main is what proves a state of main, since a pull request may skip suites. Its failure opens an issue,
-  # as the nightly patches failure does. A run that a person cancels opens none: a newer one covers it. A job that reaches
-  # its timeout-minutes ends as cancelled too, but in a run nobody cancelled, so cancelled() is false and it counts.
+  # The full run on main is what proves a state of main, since a pull request may skip suites. These two open an issue,
+  # or comment on the open one, as the nightly patches failure does; at most one of them runs. main-red: a job failed,
+  # also when a person cancelled the run afterwards. A job that reaches its timeout-minutes ends as cancelled, but in a
+  # run that nobody cancelled, so cancelled() is false and it counts.
   main-red:
     needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, dojo-tests, dojo, dojo-microsim,
             voice-rehearsal]
     if: >-
-      ${{ !cancelled() && github.event_name == 'push' && (contains(needs.*.result, 'failure')
-      || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
+      ${{ always() && github.event_name != 'pull_request' && (contains(needs.*.result, 'failure')
+      || !cancelled() && (contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     steps:
-      - name: Open or update the issue
-        env:
+      - uses: actions/checkout@v7
+      - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          jobs=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key) \(.value.result)") | join(", ")' <<< "$NEEDS")
-          gh label create main-red --color B60205 --description "The full ci run failed on main" --force
-          issue=$(gh issue list --label main-red --state open --json number --jq '.[0].number')
-          if [ -n "$issue" ]; then
-            gh issue comment "$issue" --body "$GITHUB_SHA: $jobs. $RUN_URL"
-          else
-            gh issue create --label main-red --title "The full ci run failed on main" \
-              --body "On $GITHUB_SHA: $jobs. $RUN_URL
+        run: python3 scripts/ci/main_red.py failed
 
-          A pull request runs only the suites its changes can affect. If the pull request behind this commit skipped the suite that failed, add the path that broke it to that suite in \`scripts/ci/suites.py\`."
-          fi
+  # main-stale: a person cancelled the run. That is fine while another full run on main finished within the last day.
+  main-stale:
+    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, dojo-tests, dojo, dojo-microsim,
+            voice-rehearsal]
+    if: >-
+      ${{ cancelled() && github.event_name != 'pull_request' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/ci/main_red.py stale

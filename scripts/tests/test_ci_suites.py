@@ -355,7 +355,8 @@ class Workflow(unittest.TestCase):
     def test_main_gets_a_full_run_every_night(self):
         """Without one, a red main is heard of only when a push run gets to its end. A schedule runs on main, and `plan`
         skips nothing on any event but a pull request."""
-        self.assertRegex(WORKFLOW, r"(?m)^  schedule:\n(    #.*\n)*    - cron: '\d+ \d+ \* \* \*'\n")
+        self.assertRegex(WORKFLOW.split("\npermissions:")[0],
+                         r"(?m)^  schedule:\n(    #.*\n)*    - cron: '\d+ \d+ \* \* \*'\n")
         self.assertEqual(suites.plan(ROOT, "schedule", {})[0], [])
 
     def test_main_reports_a_job_that_failed_and_a_run_that_a_person_cancelled(self):
@@ -366,7 +367,7 @@ class Workflow(unittest.TestCase):
         def runs(job, event, by_a_person, results):
             condition = re.search(r"(?s)    if: >-\n      \$\{\{ (.*?) \}\}\n", jobs()[job])[1]
             for github, python in (("needs.*.result", "results"), ("github.event_name", "event"), ("&&", " and "),
-                                   ("||", " or "), ("!cancelled()", "(not cancelled())")):
+                                   ("||", " or "), ("!c", " not c")):
                 condition = condition.replace(github, python)
             return eval(" ".join(condition.split()), {"__builtins__": {}}, {
                 "event": event, "results": results, "contains": lambda many, one: one in many,
@@ -423,7 +424,7 @@ class MainRed(unittest.TestCase):
                            ([*cancelled, self.run_(24.1, "success"), self.run_(30, "success")], "https://run/24.1"),
                            # A fork's branch called main shows up under the same filter.
                            ([self.run_(1, "success", "pull_request"), self.run_(40, "success")], "https://run/40"),
-                           (cancelled, "none of the last 3"), ([], "none of the last 0")):
+                           (cancelled, "None of main's last 3"), ([], "None of main's last 0")):
             with self.subTest(runs=[(r["event"], r["conclusion"], r["html_url"]) for r in runs]):
                 text = main_red.stale(runs, self.NOW)
                 self.assertIsNone(text) if says is None else self.assertIn(says, text)
