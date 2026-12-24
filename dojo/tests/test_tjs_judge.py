@@ -1100,6 +1100,20 @@ class LateFightTest(unittest.TestCase):
                 self.assertEqual(gate.verdict, "no data")
                 self.assertRegex(gate.detail, "run 4.* no reading|below the floor")
 
+    def test_a_fight_line_alone_says_that_the_run_got_there(self):
+        """Every encounter line of the boss is lost, in a run that wiped on it."""
+        cut = {"lethal_seen": 0, "lethal_to_breath_ms": 0, "breath_to_done_ms": 0}
+        mari = {"waters": 2, "burst": 0, "water4_to_burst_ms": 0, "burst_end_to_bubble_gone_ms": 0}
+        for name, lost, boss, over in (("C1", AT_MARI, "mari", mari), ("C6", AT_MARI, "mari", mari),
+                                       ("C1", AT_LOREWALKER, "liu", cut), ("C2", AT_COURTYARD, "liu", cut),
+                                       ("C1", AT_SHA, "sha", {}), ("C8", AT_SHA, "sha", {})):
+            with self.subTest(gate=name, boss=boss):
+                whole = set_run(**{**lost, "wipes": (boss,), "mech": {**lost["mech"], **over}})
+                torn = [x for x in whole.lines if not ("tjs_encounter" in x and f"boss={boss}" in x)]
+                gate = judged(a=set_a({3: {"log": torn}}))[name]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertNotIn("dojo_tjs_mech", gate.detail)
+
     def test_a_run_whose_encounters_cannot_be_read_never_counts_as_not_there(self):
         """C2 and C6 read the mech line alone, which cannot say whether a later boss was fought."""
         for name, lost in (("C2", AT_COURTYARD), ("C6", AT_MARI)):
