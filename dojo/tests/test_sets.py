@@ -629,19 +629,40 @@ class SetsTest(unittest.TestCase):
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         return (out / "state.json").read_bytes()
 
-    def test_a_brc_or_tott_state_from_before_the_seed_lists_resumes(self):
-        for table in (sets.BRC, sets.TOTT):
-            with self.subTest(table=table.key):
-                self.setUp()
-                self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs)
-                self.live = [None, None, "owner online"]
-                out = Path(self.run_sets()["out"])
-                self.as_before(out)
-                report = self.run_sets(resume=out)
-                self.assertTrue(report["ok"], report)
-                self.assertEqual(self.seeds_started(), list(range(1, 17)))
-                self.as_before(out)
-                self.assertEqual(sets.rejudge(self.layout, self.table, out)["gates"], report["gates"])
+    def test_a_tott_state_from_before_the_seed_lists_resumes(self):
+        table = sets.TOTT
+        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs)
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        self.as_before(out)
+        report = self.run_sets(resume=out)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.seeds_started(), list(range(1, 17)))
+        self.as_before(out)
+        self.assertEqual(sets.rejudge(self.layout, self.table, out)["gates"], report["gates"])
+
+    def test_a_brc_state_from_before_the_seed_lists_is_refused(self):
+        """Round 3 judges parties 17 to 31 (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from
+        those deaths. No finished or half-run round goes on, or is judged, as round 3. The judge of a round's own commit
+        still reads it."""
+        shipped = sets.BRC
+        old = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
+        for live in ([None, None, "owner online"], []):
+            self.setUp()
+            self.table = dataclasses.replace(self.table, key=shipped.key, label=shipped.label, specs=old)
+            self.live = list(live)
+            out = Path(self.run_sets()["out"])
+            before = self.as_before(out)
+            table = dataclasses.replace(self.table, specs=shipped.specs)
+            for judge_again in (False, True):
+                with self.subTest(finished=not live, judge_again=judge_again):
+                    self.live = ["owner online"]  # a version that takes the state starts nothing
+                    with self.assertRaisesRegex(LayoutError, "began with set A's seeds 1, .*17, 18, .*start a new one"):
+                        if judge_again:
+                            sets.rejudge(self.layout, table, out)
+                        else:
+                            sets.run(self.layout, table, resume=out, log=lambda _: None)
+                    self.assertEqual((out / "state.json").read_bytes(), before)
 
     def test_a_state_that_names_no_seeds_began_on_the_old_ones_whatever_its_table_holds_now(self):
         """Re-review R2: every set before the seed lists ran 1 to 10, 11 to 15 and 16. A table whose range moved since
@@ -2754,9 +2775,11 @@ class SetsTest(unittest.TestCase):
 
 class BrcTableTest(unittest.TestCase):
     def test_brc_s_table_is_the_registered_sets(self):
+        """Round 3's third pre-data entry (PM 2026-12-24, 14:59): the next 15 seeds in order, none left out. S5 keeps 16."""
         t = sets.BRC
-        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
-                         [("A", 82, 245, 1, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seeds()) for s in t.specs],
+                         [("A", 82, 245, tuple(range(17, 27))), ("B", 80, 232, tuple(range(27, 32))),
+                          ("S5", 81, 245, (16,))])
         self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.stim_kind),
                          ("brc", "dungeon-gate", ("dojo_brc_pool", "dojo_brc_mech"),
                           ("blackrock-caverns", "blackrock-caverns-creatures"), "dojo-brc-stim"))
