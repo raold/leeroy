@@ -372,3 +372,56 @@ DOJO_TEST(StonecoreStimSoftlockReadsTheHoldThenTheIntrosOrder)
     CHECK_EQ(none.ProgressMax(), uint32_t(0));
     CHECK(!none.OrderOk());
 }
+
+DOJO_TEST(StonecoreStimABossThatNeverCameBackReadsPastG11sBar)
+{
+    // The audit's rule B: the boss missing after the restart is what S4 tests, so its line is written and G11 fails.
+    CHECK_EQ(Dojo::Stonecore::FormatRestartStim(NotBack(Intro::Corborus, true)),
+             std::string("dojo_sc_stim name=restart point=corborus boss_dist=9999.00 attackable=0 door_open=1 "
+                         "planned_path_yd=na near_millhouse=na"));
+    CHECK_EQ(Dojo::Stonecore::FormatRestartStim(NotBack(Intro::Slabhide, false)),
+             std::string("dojo_sc_stim name=restart point=slabhide boss_dist=9999.00 attackable=0 door_open=0 "
+                         "planned_path_yd=na near_millhouse=na"));
+}
+
+DOJO_TEST(StonecoreStimReadsTheFixturesHealthUpToItsOwnWipe)
+{
+    // S8 refills him every tick, so his line says what her fight took from him in one: a fixture too weak for it dies,
+    // and that is the stimulus's fault, never Azil's.
+    FixtureWatch none;
+    CHECK_EQ(none.MaxHp(), uint32_t(0));
+    CHECK_EQ(none.MinHp(), uint32_t(0));
+    CHECK(!none.Died());
+
+    FixtureWatch held;
+    held.Sample(24500, 24500);
+    held.Sample(12400, 24500);  // a shard, before the refill
+    held.Sample(24500, 24500);
+    held.Sample(17300, 26000);  // his maximum is the start's
+    CHECK_EQ(held.MaxHp(), uint32_t(24500));
+    CHECK_EQ(held.MinHp(), uint32_t(12400));
+    CHECK(!held.Died());
+
+    held.Wiped();
+    held.Sample(0, 24500);     // the stimulus's own blow
+    held.Sample(9000, 24500);  // her second pull, for the kill
+    CHECK_EQ(held.MinHp(), uint32_t(12400));
+    CHECK(!held.Died());
+
+    FixtureWatch died;
+    died.Sample(24500, 24500);
+    died.Sample(0, 24500);
+    CHECK_EQ(died.MaxHp(), uint32_t(24500));
+    CHECK_EQ(died.MinHp(), uint32_t(0));
+    CHECK(died.Died());
+
+    FixtureWatch hurt;  // he logs in as he was saved: the first sample is before any refill, so no hit of her fight
+    hurt.Sample(9500, 24500);
+    hurt.Sample(21000, 24500);
+    CHECK_EQ(hurt.MinHp(), uint32_t(21000));
+
+    FixtureWatch deadAtOnce;
+    deadAtOnce.Sample(0, 24500);
+    CHECK_EQ(deadAtOnce.MinHp(), uint32_t(0));
+    CHECK(deadAtOnce.Died());
+}
