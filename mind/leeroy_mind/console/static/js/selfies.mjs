@@ -1,4 +1,4 @@
-import { $, api, arr, clear, el, num, obj, post, refused, setText, str } from "./core.mjs";
+import { $, api, arr, clear, el, num, obj, oneRead, post, refused, setText, str } from "./core.mjs";
 import { face } from "./faces.mjs";
 import { photoButton } from "./gallery.mjs";
 import { MORE_TITLE, countsText, currentText, forgetShots, historyRows, leadText, pageOf, pickLabel,
@@ -14,7 +14,7 @@ import { S } from "./state.mjs";
 // the "selfie" event.
 
 var JPEG = "data:image/jpeg;base64,";
-var SEL = null, busy = false, again = false, changing = false, at = 0, drawn = "", names = {};
+var SEL = null, changing = false, at = 0, drawn = "", names = {};
 // "guid:set" -> its images' answer. A ready set's files never change, but which slot is the photo
 // in force does: a change forgets that member's sets (forgetMemberShots)
 var SHOTS = new Map();
@@ -30,21 +30,18 @@ export function forgetMemberShots(guid) { forgetShots(SHOTS, guid); }
 
 export function pollSelfies() {
   if (S.tab !== "personas") { return; }
-  if (busy) { again = true; return; }
-  busy = true;
-  api("/api/selfies", { poll: true }).then(function (r) {
+  readSelfies();
+}
+var readSelfies = oneRead(pollSelfies, function () {
+  return api("/api/selfies", { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
     return r.json().then(function (j) { return { status: r.status, j: j }; });
   }).then(function (x) {
     if (!x) { return; }
     if (x.status === 200) { SEL = x.j; renderSelfies(); }
     else { setText("sf-lead", str(x.j.error) || "mind.db could not be read."); }
-  }, function () { /* the strip says it */ })
-    .then(function () {
-      busy = false;
-      if (again) { again = false; pollSelfies(); }
-    });
-}
+  }, function () { /* the strip says it */ });
+});
 
 function renderSelfies() {
   if (!SEL) { return; }
