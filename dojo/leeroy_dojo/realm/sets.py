@@ -35,7 +35,8 @@ of the same build that did not abort (the first one a judgment finds is kept; no
 clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the
 run's records (written whole or not at all); report.json keeps ids and counts, each fault and failed setup with its
 cause (`failed_setups`: the stage and the reason in dungeon-clear's words), and every other attempt of the build
-(`attempts`), so that a stimulus or a set repeated until it passed is seen.
+(`attempts`), so that a stimulus or a set repeated until it passed is seen. The report's
+`void` states the runs the owner's guard suspended, from guard-notes.json; no gate reads it.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -650,6 +651,22 @@ def assemble(out: Path, state: dict, table: Sets, live: dict[str, Path] | None =
     return sets_runs, boots
 
 
+def _void(out: Path) -> str:
+    """The runs the owner's guard suspended, as guard-notes.json beside the report has them."""
+    path = out / "guard-notes.json"
+    if not path.is_file():
+        return "not stated: no guard-notes.json"
+    try:
+        notes = json.loads(path.read_text(encoding="utf-8"))
+        void, unread = notes["void"], len(notes.get("unreadable", []))
+        if void is True:
+            return "the whole run"
+        named = ", ".join(f"{v['set']} seed {v['seed']}" for v in void) if void else "none"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "not stated: guard-notes.json unreadable"
+    return named + (f"; {unread} suspend{'s' if unread > 1 else ''} to check by hand" if unread else "")
+
+
 def _held(table: Sets, state: dict) -> list[str]:
     """The sets that start no more runs: the first one proof stopped, and every later one."""
     names = [spec.name for spec in table.specs]
@@ -714,6 +731,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     used = state.get("judged_with") or dict(stimuli_report=f"none found: {_no_stim(table)}", stimuli={})
     stimuli = dict(used["stimuli"])
     report["stimuli_report"] = used["stimuli_report"]
+    report["void"] = _void(out)
     if table.xp_lines is not None:
         s5 = sets_runs[table.specs[2].name]
         clears = [r for r in s5 if table.cleared(r) is True]

@@ -1281,7 +1281,44 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-first")
         self.assertEqual(again["gates"], report["gates"])
 
-    G8_LINES = [dict(name=name, observation=dict(lines=[f"dojo_brc_stim name={name} obsidius_attackable=1 engaged=1"]))
+    def test_a_judgment_without_a_stim_report_is_not_kept_for_the_next(self):
+        """The gate audit (2026-12-24): the stimuli can run after the sets, so judging again looks for their report once
+        more instead of keeping "none found"."""
+        report = self.run_sets()
+        self.assertIn("no dojo-brc-stim report", report["stimuli_report"])
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertNotIn("judged_with", state)
+        self.stim("20261222_130000", "later")
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(self.judged[1]["stimuli"]["wipe"], ["wipe from later"])
+        self.assertEqual(again["stimuli_report"], "20261222_130000-brc-stim-later")
+        self.stim("20261222_140000", "newest")  # found once, kept from then on
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["stimuli_report"], "20261222_130000-brc-stim-later")
+
+    def test_the_verdict_states_the_guard_s_void_runs(self):
+        """brc-13: a run the guard suspended is void whatever its result, and the notes that say so were beside the
+        report, never in it."""
+        report = self.run_sets()
+        self.assertEqual(report["void"], "not stated: no guard-notes.json")
+        out = Path(report["out"])
+        for notes, want in ((dict(void=[], unreadable=[]), "none"), (dict(void=False, guard_lines=[]), "none"),
+                            (dict(void=[dict(set="A", seed=3, guard_lines=["x"]), dict(set="B", seed=1)], unreadable=[]),
+                             "A seed 3, B seed 1"),
+                            (dict(void=[], unreadable=["one"]), "none; 1 suspend to check by hand"),
+                            (dict(void=True), "the whole run"), ([], "not stated: guard-notes.json unreadable"),
+                            (dict(rule="x"), "not stated: guard-notes.json unreadable"),
+                            (dict(void=[dict(seed=3)]), "not stated: guard-notes.json unreadable")):
+            with self.subTest(notes=notes):
+                (out / "guard-notes.json").write_text(json.dumps(notes), encoding="utf-8")
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual(again["void"], want)
+                self.assertEqual(again["gates"], report["gates"])  # stated, never judged
+        (out / "guard-notes.json").write_text("{", encoding="utf-8")
+        self.assertEqual(sets.rejudge(self.layout, self.table, out)["void"], "not stated: guard-notes.json unreadable")
+
+    G8_LINES = [dict(name=name, observation=dict(lines=[f"dojo_brc_stim name={name} obsidius_attackable=1 engaged=1 "
+                                                          "forced=0"]))
                 for name in ("wipe", "restart")]
 
     def test_a_run_judged_before_any_stim_report_takes_the_first_one_made_since(self):
