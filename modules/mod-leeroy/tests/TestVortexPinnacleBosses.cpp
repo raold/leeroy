@@ -140,9 +140,11 @@ LEEROY_TEST(VortexPinnacleBosses_QuickKillFreesEveryone)
         std::string const text = ReadVortexPinnacle(file);
         CHECK(Has(Code(Block(text, "void JustDied(")), "VortexPinnacleBossAI::JustDied(killer);"));
         CHECK(Has(Code(Block(text, "void EnterEvadeMode(")), "{VortexPinnacleBossAI::EnterEvadeMode(why);"));
-        // A summon the boss makes reaches BossAI's list: no JustSummoned of its own keeps one off it.
+        // A summon the boss makes reaches BossAI's list: no JustSummoned of its own keeps one off it. Asaad's, as
+        // CPP's, puts each on the list itself and pulls none into the fight.
         std::string const summoned = Code(Block(text, "void JustSummoned("));
-        CHECK(summoned.empty() || Has(summoned, "VortexPinnacleBossAI::JustSummoned(summon);"));
+        CHECK(summoned.empty() || Has(summoned, "VortexPinnacleBossAI::JustSummoned(summon);")
+            || TopLevelStatement(summoned, "summons.Summon(summon);"));
     }
     CHECK(Has(Code(Block(ReadVortexPinnacle("Boss.h"), "void EnterEvadeMode(")), "summons.DespawnAll();"));
 
@@ -246,6 +248,21 @@ LEEROY_TEST(VortexPinnacleScripts_CatchLandsByThePolicy)
     CHECK(!Has(policy, "DoneOf"));
 }
 
+// Task 4 r2: a refused save leaves the bosses TO_BE_DECIDED, AC's fresh-instance state, and each boss's Reset moves
+// it to NOT_STARTED through BossAI's _Reset. Each boss is the shared base's, which keeps BossAI's Reset, and a Reset of
+// its own still calls _Reset.
+LEEROY_TEST(VortexPinnacleBosses_ResetRunsBossAIs)
+{
+    for (char const* file : BossFiles)
+    {
+        std::string const text = ReadVortexPinnacle(file);
+        CHECK(Has(Code(text), ":publicVortexPinnacleBossAI{"));
+        std::string const reset = Code(Block(Block(text, "struct boss_"), "void Reset("));
+        CHECK(reset.empty() || Has(reset, "_Reset();"));
+    }
+    CHECK(!Has(ReadVortexPinnacle("Boss.h"), "void Reset("));
+}
+
 // Asaad falls when he dies in the air: gravity back and no hover before BossAI's death runs.
 LEEROY_TEST(VortexPinnacleBosses_AsaadFallsAtDeath)
 {
@@ -258,15 +275,16 @@ LEEROY_TEST(VortexPinnacleBosses_AsaadFallsAtDeath)
     CHECK(Has(fall, "me->SetReactState(REACT_AGGRESSIVE);"));
 }
 
-// The bosses stand in the rows: a win sends each away for CPP's 30 seconds, and none unsummons itself.
+// The bosses stand in the rows: a win sends each away for CPP's 30 seconds, and none unsummons itself (Asaad's
+// grounding field, a summon, still leaves as CPP's does).
 LEEROY_TEST(VortexPinnacleSource_BossesLeaveByDespawnAtEvade)
 {
     for (char const* file : BossFiles)
     {
-        std::string const text = ReadVortexPinnacle(file);
-        CHECK(Has(Code(Block(text, "void EnterEvadeMode(")), "Cpp::DespawnAtEvade(me);"));
-        CHECK(!Has(text, "UnSummon"));
-        CHECK(!Has(text, "me->DespawnOrUnsummon("));
+        std::string const boss = Block(ReadVortexPinnacle(file), "struct boss_");
+        CHECK(Has(Code(Block(boss, "void EnterEvadeMode(")), "Cpp::DespawnAtEvade(me);"));
+        CHECK(!Has(boss, "UnSummon"));
+        CHECK(!Has(boss, "me->DespawnOrUnsummon("));
     }
 
     std::string const base = ReadVortexPinnacle("Boss.h");
