@@ -57,7 +57,7 @@ def restart(point, **over):
     first = point == "ertan"
     base = {"point": point, "trigger": 30004 if first else 30005, "landed": "b" if first else "c", "dist": "0.80",
             "misplaced": int(first), "relocated": int(first), "relocated_dist": "0.60" if first else "na",
-            "trash_dead": 20, "trash_alive": 6, "trash_up": 0}
+            "trash_dead": 20, "trash_alive": 6, "trash_up": 0, "late_dead": 1, "late_due": 0}
     return stim("restart", **(base | over))
 
 
@@ -185,6 +185,19 @@ class G8Test(unittest.TestCase):
         self.assertEqual(self.g8(asaad=dict(supremacy_hits=0)), "no data")
         self.assertEqual(self.g8(asaad=dict(supremacy_hits="na")), "no data")
         self.assertEqual(self.g8(ertan=dict(supremacy_hits=0)), "no data")
+
+    def test_an_s3_wipe_whose_supremacy_hit_nobody_still_fails_its_bar(self):
+        """R7: a floor gates only a pass."""
+        for over in (dict(alive_max=2), dict(alive_max=0), dict(summon_alive_before_max=1), dict(killed=0),
+                     dict(attackable=0), dict(back_ms=40001), dict(back_dist="na")):
+            with self.subTest(over=over):
+                self.assertEqual(self.g8(asaad=dict(supremacy_hits=0) | over), "fail")
+
+    def test_one_s3_wipe_that_hit_somebody_is_enough(self):
+        lines = [wipe("ertan"), wipe("altairus"), wipe("asaad"), wipe("asaad", supremacy_hits=0)]
+        self.assertEqual(verdicts(clean() | {"wipe": lines})["G8"], "pass")
+        lines[-1] = wipe("asaad", supremacy_hits=0, alive_max=2)
+        self.assertEqual(verdicts(clean() | {"wipe": lines})["G8"], "fail")
 
     def test_a_boss_that_never_comes_home_fails_never_no_data(self):
         """Rule B: what never happened is written na, and na fails."""
@@ -372,6 +385,12 @@ class S10Test(unittest.TestCase):
         self.assertEqual(self.c2(blind), "no data")
         self.assertEqual(self.c2(blind | {(6663, "poll"): dict(void_ms=200)}), "pass")
         self.assertEqual(self.c2(blind | {(6663, "poll"): dict(void_ms=0, caught_ms=9000)}), "fail")
+
+    def test_nobody_hangs_over_the_void_for_more_than_5_s_in_s10_either(self):
+        """The catch is timed from the trigger, the void from the fall: a late trigger must not hide a long fall."""
+        for key in BOXES:
+            self.assertEqual(self.c2({key: dict(void_ms=5000)}), "pass")
+            self.assertEqual(self.c2({key: dict(void_ms=5001)}), "fail")
 
     def test_a_placement_on_a_leg_not_live_reads_nothing(self):
         self.assertEqual(self.c2({(6663, "poll"): dict(live=0, island="a")}), "no data")
@@ -1198,7 +1217,51 @@ class TrashTest(GateCase):
             self.check("fail", where=where, mech=dict(trash_due_end=1))
         self.check("fail", skip=("asaad", "altairus"), mech=dict(trash_due_end=1))
         self.check("no data", mech=dict(trash_due_end="na"))
-        self.assertIn("15 died after their boss", self.check("pass").detail)  # one in each run
+
+    def c7(self, late=None, stimuli=None, **s5):
+        """C7 with `late` deaths after their boss in each run of both sets (one in each by default), and S5's rows."""
+        mech = None if late is None else dict(trash_dead_end=90 + late)
+        restarts = {"restart": [slip(30004, 9), restart("ertan", **s5), slip(30005, 9), restart("altairus", **s5)]}
+        return judged(a=set_a(mech=mech), b=set_b(mech=mech),
+                      stimuli=clean() | (restarts if stimuli is None else stimuli))["C7"]
+
+    def test_the_dead_at_the_end_are_never_fewer_than_at_the_dones(self):
+        """27, 26 and 37 were dead at the three dones: fewer at the end is a log that contradicts itself."""
+        for where in ("a", "b"):
+            self.check("pass", where=where, mech=dict(trash_dead_end=90))
+            self.check("no data", where=where, mech=dict(trash_dead_end=89))
+            self.check("fail", where=where, mech=dict(trash_dead_end=89, trash_due_end=1))
+        self.check("pass", skip=("asaad",), mech=dict(trash_dead_end=53))
+        self.check("no data", skip=("asaad",), mech=dict(trash_dead_end=52))
+
+    def test_a_late_death_must_have_been_seen_somewhere(self):
+        """Rule A: none due back means nothing when none died after its boss. S5 kills one, however tidy the party."""
+        self.assertEqual(self.c7(late=0, late_dead=0).verdict, "no data")
+        self.assertEqual(self.c7(late=0).verdict, "pass")
+        self.assertEqual(self.c7(late=1, late_dead=0).verdict, "pass")
+        for gone in ({"restart": []}, {"restart": [restart("ertan", late_dead="x")]}):
+            self.assertEqual(self.c7(late=0, stimuli=gone).verdict, "no data")
+            self.assertEqual(self.c7(late=1, stimuli=gone).verdict, "pass")
+
+    def test_the_late_death_s5_makes_is_read_the_same_way(self):
+        self.assertEqual(self.c7(late_due=1).verdict, "fail")
+        self.assertEqual(self.c7(late=0, late_due=1).verdict, "fail")
+
+    def test_the_late_deaths_are_printed(self):
+        self.assertIn("17 died after their boss, 2 of them in S5", self.c7().detail)
+        self.assertIn("0 died after their boss, 0 of them in S5", self.c7(late=0, late_dead=0).detail)
+
+    def test_a_run_that_contradicts_itself_adds_no_late_death(self):
+        """Fourteen tidy runs and one with 40 dead too few: S5's two are all there is."""
+        got = judged(a=set_a({0: dict(mech=dict(trash_dead_end=50))}, mech=dict(trash_dead_end=90)),
+                     b=set_b(mech=dict(trash_dead_end=90)))["C7"]
+        self.assertEqual(got.verdict, "no data")
+        self.assertIn("2 died after their boss", got.detail)
+
+    def test_a_kill_whose_encounter_lines_break_off_is_no_data_not_a_crash(self):
+        """The done lines and the mech line are matched only when both are whole."""
+        lines = run_lines(skip=("altairus", "asaad"), mech={k: "na" for k in KILL["ertan"]} | dict(done_mask=0))
+        self.check("no data", log=[*lines, enc("ertan", "done", 1000)])
 
     def test_a_line_for_a_boss_still_standing_is_malformed(self):
         self.check("no data", skip=("asaad",), at={"end": [back("asaad")]})
