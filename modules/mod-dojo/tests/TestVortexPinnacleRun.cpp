@@ -93,8 +93,10 @@ struct Rig
         Set(boss, Enc::InProgress, from);
         Set(boss, end, to);
     }
+    // The last player has left by then.
     void Close(uint64_t ms)
     {
+        world.members.clear();
         std::vector<std::string> lines = run.Close(states, world, Open + ms);
         std::string last = lines.empty() ? "" : lines.back();
         if (!lines.empty())
@@ -576,7 +578,6 @@ DOJO_TEST(VortexPinnacleRunReadsWhatAKillLeavesAtItsClose)
         rig.Tick(65900);
         rig.world.summons = { StormTarget, SkyfallStar };
         rig.world.trash[0].dueInS = 7200;
-        rig.world.members.clear();
         rig.Close(close);
         return rig.Mech({ "summons_alive_5s_asaad", "trash_due_asaad" });
     };
@@ -599,7 +600,6 @@ DOJO_TEST(VortexPinnacleRunWritesTheLinesDueAtItsClose)
         rig.run.GaleHit(7, Open + 69950);
         rig.world.gales = { { 7, true } };
         rig.world.currents[0].carrying = true;
-        rig.world.members.clear();
         rig.Close(close);
         return rig.closing + rig.Mech({ "gale_quiets" });
     };
@@ -614,8 +614,7 @@ DOJO_TEST(VortexPinnacleRunEndsALostPullAsLastSampled)
     rig.Set(Boss::Asaad, Enc::InProgress, 1000);
     rig.world.bossHp[2] = 41.25;
     rig.Tick(1200);
-    rig.world.bossHp[2] = std::nullopt;
-    rig.world.members.clear();  // the last player has left, and says nothing about the pull
+    rig.world.bossHp[2] = std::nullopt;  // the world at the close says nothing about the pull
     rig.Close(2000);
     CHECK_EQ(rig.closing, std::string("dojo_vp_fight boss=asaad pull=1 result=wipe ms=1000 tank_loss_pct_s=0.00\n"
                                       "dojo_vp_end boss=asaad pull=1 result=lost ms=1000 hp_pct=41.25 alive=5\n"));
