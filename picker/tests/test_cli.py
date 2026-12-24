@@ -45,11 +45,17 @@ def test_sample_reads_the_enabled_corpora_and_writes_a_new_file(tmp_path, capfd,
     assert out.read_bytes() == was
 
 
-def test_generate_and_bench_take_model_think_and_options_from_the_preset(tmp_path, capfd, fake_ollama):
+def bench_prompts(folder, monkeypatch, options):
+    monkeypatch.setattr(bench, "PROMPTS_MIN", 2, raising=False)
+    rows = [{"id": f"b:{i}", "messages": [{"role": "user", "content": f"an invented line {i}"}], "options": options}
+            for i in range(2)]
+    (folder / "bench_prompts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_generate_and_bench_take_model_think_and_options_from_the_preset(tmp_path, capfd, fake_ollama, monkeypatch):
     (tmp_path / "preset.json").write_text(json.dumps(PRESET), encoding="utf-8")
     (tmp_path / "contexts.jsonl").write_bytes(public.contexts_file(contexts(3)))
-    prompt = {"id": "b:1", "messages": [{"role": "user", "content": "an invented line"}], "options": {"num_ctx": 4096}}
-    (tmp_path / "bench_prompts.jsonl").write_text(json.dumps(prompt) + "\n", encoding="utf-8")
+    bench_prompts(tmp_path, monkeypatch, {"num_ctx": 4096})
     code, events = run(capfd, "public", "generate", "--contexts", tmp_path / "contexts.jsonl", "--preset",
                        tmp_path / "preset.json", "--out", tmp_path / "replies", "--ollama", fake_ollama.url)
     assert code == 0 and events[-1] == {
@@ -83,18 +89,27 @@ def test_a_bench_that_measured_nothing_is_an_error_and_one_that_missed_the_bar_i
         tmp_path, capfd, fake_ollama, monkeypatch):
     fake_ollama.broken = lambda body: body["options"].get("seed") == 2
     (tmp_path / "preset.json").write_text(json.dumps(PRESET), encoding="utf-8")
-    prompt = {"id": "b:1", "messages": [{"role": "user", "content": "an invented line"}], "options": {}}
-    (tmp_path / "bench_prompts.jsonl").write_text(json.dumps(prompt) + "\n", encoding="utf-8")
+    bench_prompts(tmp_path, monkeypatch, {})
     command = ("bench", "--prompts", tmp_path / "bench_prompts.jsonl", "--out", tmp_path / "bench.json",
                "--ollama", fake_ollama.url)
     code, events = run(capfd, *command)
-    assert code == 1 and events[-2:] == [{"type": "eval", "prompts": 1, "failed": 1},
+    assert code == 1 and events[-2:] == [{"type": "eval", "prompts": 2, "failed": 1, "empty": 0},
                                          {"type": "error", "code": "bench_not_measured"}]
     assert json.loads((tmp_path / "bench.json").read_text(encoding="utf-8"))["passed"] is None
     fake_ollama.broken = lambda body: False
     monkeypatch.setattr(bench, "BENCH_P50_DELTA_MS", -10**6)
     code, events = run(capfd, *command)
     assert code == 0 and events[-1]["type"] == "done" and events[-1]["metrics"]["passed"] == 0
+
+
+@pytest.mark.parametrize("preset", [None, "{", "[]", '{"model": "live"}'])
+def test_an_earlier_pass_does_not_outlive_a_bench_without_its_preset(tmp_path, capfd, monkeypatch, preset):
+    bench_prompts(tmp_path, monkeypatch, {})
+    (tmp_path / "bench.json").write_text('{"passed": true}', encoding="utf-8")
+    if preset is not None:
+        (tmp_path / "preset.json").write_text(preset, encoding="utf-8")
+    code, events = run(capfd, "bench", "--prompts", tmp_path / "bench_prompts.jsonl", "--out", tmp_path / "bench.json")
+    assert code and events[-1]["type"] == "error" and not (tmp_path / "bench.json").exists()
 
 
 def test_the_readmes_commands_are_commands_and_write_outside_a_checkout():

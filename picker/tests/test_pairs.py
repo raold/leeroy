@@ -202,6 +202,14 @@ def test_merge_reports_counts_and_warns_about_few_held_out(inputs, events):
     assert not any(text in json.dumps(events) for text in ("typed", "stuck", "same here"))
 
 
+def test_merge_reports_how_long_either_side_of_the_public_pairs_is(inputs, events):
+    """The gap is what a picker could learn instead of tone. "me too 7" has three words."""
+    said = {c.id: "well, I had the very same one" if i % 3 else "same" for i, c in enumerate(CONTEXTS)}
+    inputs.write(ROWS, CONTEXTS, replies=said)
+    inputs.merge(emit=events.emit)
+    assert (events[0]["public_words_human"], events[0]["public_words_model"]) == (3, 7)
+
+
 def test_enough_held_out_pairs_give_no_warning(inputs, events):
     inputs.write(ROWS, [context(i) for i in range(300)] + [context(1000 + i, "holdout_speakers") for i in range(200)])
     inputs.merge(emit=events.emit)

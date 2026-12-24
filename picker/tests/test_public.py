@@ -144,9 +144,34 @@ def test_irc_leaves_out_what_is_no_reply_typed_to_a_person(irc):
 
 
 def test_replies_left_out_for_an_opening_nick_are_counted(session, events):
-    assert session.opened_with_nick == 3
-    public.sample([session, Talk("another", (), 4)], n=1, seed="s", emit=events.emit)
-    assert events[0]["left_out_human_nick"] == 7
+    assert len(session.opened_with_nick) == 3
+    public.sample([session, Talk("another", (), session.opened_with_nick)], n=1, seed="s", emit=events.emit)
+    assert events[0]["left_out_human_nick"] == 6
+
+
+def shape(event) -> dict:
+    return {k: v for k, v in event.items() if k.startswith(("all_", "kept_"))}
+
+
+def test_the_counts_show_what_the_rule_of_form_does_to_length_and_place(session, events, tmp_path):
+    """Kept: 7, 8, 6, 7, 6, 8, 1, 5 and 3 words; left out, without the nick: 2, 2 and 3. Two of the kept answer
+    a line that answers none."""
+    public.sample([session], n=9, seed="s", emit=events.emit)
+    assert shape(events[0]) == {
+        "all_replies": 12, "all_words_median": 5.5, "all_one_word_share": 0.0833, "all_first_answer_share": 0.1667,
+        "kept_replies": 9, "kept_words_median": 6, "kept_one_word_share": 0.1111, "kept_first_answer_share": 0.2222}
+    del events[:]
+    first = irc_talk(tmp_path / "2", {"a": (
+        "[10:00] <wrenling> anyone here\n[10:01] <marmot> wrenling: , me\n[10:02] <wrenling> good good\n", "0 1 -\n1 2 -\n")})
+    public.sample([first], n=1, seed="s", emit=events.emit)
+    assert shape(events[0]) == {
+        "all_replies": 2, "all_words_median": 1.5, "all_one_word_share": 0.5, "all_first_answer_share": 0.5,
+        "kept_replies": 1, "kept_words_median": 2, "kept_one_word_share": 0.0, "kept_first_answer_share": 0.0}
+
+
+def test_a_corpus_without_replies_has_no_shape(events):
+    public.sample([Talk("another", ())], n=1, seed="s", emit=events.emit)
+    assert shape(events[0]) == {"all_replies": 0, "kept_replies": 0}
 
 
 def test_irc_a_person_who_changes_nick_stays_one_person(tmp_path):
