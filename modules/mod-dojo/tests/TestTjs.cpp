@@ -171,7 +171,11 @@ std::string TjsFormat(nlohmann::json const& c)
                              f.at("intensity_after").get<uint32_t>(), f.at("ultimate_casts").get<uint32_t>(),
                              f.at("ultimate_aura") == 1,
                              f.at("intensity_on").is_null() ? std::nullopt
-                                                            : std::optional<bool>(f.at("intensity_on") == 1));
+                                                            : std::optional<bool>(f.at("intensity_on") == 1),
+                             f.at("blows_landed").get<uint32_t>(),
+                             f.at("since_blow_ms").is_null()
+                                 ? std::nullopt
+                                 : std::optional<uint32_t>(f.at("since_blow_ms").get<uint32_t>()));
     if (kind == "s7")
         return FormatS7bStim(f.at("release_heals").get<uint32_t>(), f.at("figment_dead_ms").get<uint32_t>());
     if (kind == "restart")

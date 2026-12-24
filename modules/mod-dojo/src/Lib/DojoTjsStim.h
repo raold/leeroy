@@ -208,6 +208,21 @@ inline constexpr uint32_t UltimateShortMs = std::numeric_limits<uint32_t>::max()
 // stack can rise.
 inline constexpr uint64_t IntensityReadMs = 1000;
 bool IntensityDue(std::optional<uint64_t> firstBlowMs, uint64_t nowMs);
+// What stalled stacks mean (PM 2026-12-24, gate rule B). A blow that landed on Strife in his fight, and Intensity never
+// on him, is the script failing: the line is written. Without such a blow, after he left his fight, or with Intensity
+// seen, nothing was read, and the stimulus ends with that name.
+struct IntensityWatch
+{
+    uint32_t blows = 0;
+    std::optional<uint64_t> firstMs;
+    bool seen = false;
+    bool left = false;
+
+    void Blow(bool landed, bool inFight, uint64_t nowMs);
+    void Sample(bool on, bool inFight);
+    std::optional<uint32_t> SinceFirstMs(uint64_t nowMs) const;
+    std::string_view StallFailure() const;  // no_blow_landed, strife_left, stacks_stalled; empty: write the line
+};
 // (a) trial_not_started, stacks_stalled; (b) bounds_not_seen, no_figment
 std::string_view S7Failure(S7Part part, bool started, bool missing);
 // The trial's melee (stim-fix B). Strife and Peril cannot move, so the fixture is placed inside the core's melee range

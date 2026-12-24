@@ -329,7 +329,7 @@ def _figments(stimuli: dict, name: str, ok, label: str, needs=None) -> Gate:
     return g.gate(name, [_each(rows, why, ok, label)])
 
 
-def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
+def stimulus_gates(stimuli: dict[str, list[str]], ended: dict[str, str] | None = None) -> list[Gate]:
     """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone."""
     return [
         _s7(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),

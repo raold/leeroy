@@ -379,6 +379,14 @@ class RunTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertNotIn("error", report)
 
+    def test_s5_s_open_door_is_named_in_its_verdicts(self):
+        """PM 2026-12-24: C4-S5 and C8-S5 say sha_door_open themselves, not only the run's error."""
+        self.native = FakeNative(fail={"figments": "sha_door_open"})
+        gates = {gate["name"]: gate for gate in self.report()["gates"]}
+        for name in ("C4-S5", "C8-S5"):
+            self.assertEqual(gates[name]["verdict"], "no data")
+            self.assertIn("figments ended sha_door_open", gates[name]["detail"])
+
     def test_a_restart_prep_that_failed_is_never_restarted_into(self):
         self.native = FakeNative(fail={"restart-prep": "count_not_saved"})
         report = self.report()
@@ -797,24 +805,39 @@ class NativeStimulusTest(unittest.TestCase):
         swing = self.method("Swing")
         self.assertRegex(swing, r"uint32 const before = strife->GetHealth\(\);\n"
                                 r"\s*player->AttackerStateUpdate\(strife\);\n"
-                                r"\s*if \(!firstBlowMs && strife->GetHealth\(\) < before\)\n"
-                                r"\s*firstBlowMs = elapsed;")
-        self.assertIn("if (!intensityOn && S::IntensityDue(firstBlowMs, elapsed))", swing)
+                                r"\s*intensity\.Blow\(strife->GetHealth\(\) < before, InFight\(strife\), elapsed\);")
+        self.assertIn("if (!intensityOn && S::IntensityDue(intensity.firstMs, elapsed))", swing)
         self.assertIn("intensityOn = strife->HasAura(IntensityProc);", swing)
         # Before any return a stall or a lost reach could take, so the receipt has it with a failure too.
         self.assertLess(swing.index("S::IntensityDue("), swing.index("if (sentTo)"))
         self.assertIn('facts["intensity_on"]', swing)
-        for word in ("firstBlowMs.reset()", "intensityOn.reset()", "ultimateAura = false"):
+        for word in ("intensity = {}", "intensityOn.reset()", "ultimateAura = false"):
             self.assertIn(word, self.method("Start"))
+
+    def test_s7a_s_stall_is_a_failing_line_only_with_blows_in_his_fight_and_no_intensity(self):
+        """PM 2026-12-24, gate rule B: the library decides (TestTjsStim.cpp), from a sample each update, before any
+        return and before a blow could pull him back, and once more as the stall is read."""
+        swing = " ".join(self.method("Swing").split())
+        sample = "WatchIntensity(strife);"
+        self.assertEqual(swing.count(sample), 2)
+        self.assertLess(swing.index(sample), swing.index("if (sentTo)"))
+        self.assertIn("if (S::StacksStalled(lastRiseMs, elapsed)) { WatchIntensity(strife); "
+                      "if (std::string_view const why = intensity.StallFailure(); !why.empty()) { Fail(why); return; } "
+                      "WriteS7a(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter); }", swing)
+        self.assertEqual(" ".join(self.method("WatchIntensity").split()),
+                         "intensity.Sample(maxStack > 0 || strife->HasAura(IntensityProc) || "
+                         "strife->HasAura(IntensityStack), InFight(strife));")
+        self.assertEqual(" ".join(self.method("InFight").split()),
+                         "return foe->IsAlive() && foe->IsEngaged() && !foe->IsInEvadeMode();")
 
     def test_s7a_s_line_says_whether_ultimate_power_s_aura_was_on_him(self):
         """A23: seen by the aura hook, on every line S7 (a) writes."""
         swing = " ".join(self.method("Swing").split())
         self.assertIn("else if (e.seen == Seen::AuraApply && e.spell == UltimatePower) ultimateAura = true;", swing)
-        lines = re.findall(r"T::FormatS7aStim\((.*?)\)\);", swing)
-        self.assertEqual(len(lines), 3)
-        for written in lines:
-            self.assertTrue(written.endswith(", ultimateAura, intensityOn"), written)
+        self.assertEqual(swing.count("WriteS7a("), 4)
+        self.assertEqual(self.native().count("T::FormatS7aStim("), 1)
+        self.assertIn("casts, ultimateAura, intensityOn, intensity.blows, intensity.SinceFirstMs(elapsed))",
+                      " ".join(self.method("WriteS7a").split()))
         self.assertRegex(self.native(), r"spell != IntensityStack && spell != BoundsOfReality && "
                                         r"spell != TouchOfNothingness &&\s+spell != UltimatePower")
 
@@ -853,7 +876,7 @@ class NativeStimulusTest(unittest.TestCase):
         swing = self.method("Swing")
         self.assertIn("casts == 1 && intensityAfter == 0 && strife->HasAura(UltimatePower)", swing)
         self.assertIn("S::UltimateShortMs", swing)
-        self.assertLess(swing.index("S::UltimateShortMs"), swing.index("S::S7Failure(S::S7Part::A, true, true)"))
+        self.assertLess(swing.index("S::UltimateShortMs"), swing.index("intensity.StallFailure()"))
 
     def test_s5_kills_a_member_55_s_after_the_first_bounds_and_counts_touch_holders_from_the_hooks(self):
         text = self.native()

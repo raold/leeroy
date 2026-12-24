@@ -232,6 +232,47 @@ DOJO_TEST(TjsStimS7ReadsIntensityASecondAfterTheFirstBlow)
     CHECK(IntensityDue(std::optional<uint64_t>(5000), 6000));
 }
 
+// PM 2026-12-24, gate rule B: blows landed on him in his fight and Intensity never came, so the line is written.
+DOJO_TEST(TjsStimS7WritesItsLineWhenIntensityNeverCame)
+{
+    IntensityWatch watch;
+    watch.Sample(false, false);  // before the first blow he is in no fight, and has left none
+    watch.Blow(false, true, 1000);
+    watch.Blow(true, true, 2000);
+    watch.Sample(false, true);
+    watch.Blow(true, true, 3000);
+    watch.Sample(false, true);
+    CHECK_EQ(watch.blows, 2u);
+    CHECK_EQ(watch.SinceFirstMs(12500).value_or(0), 10500u);
+    CHECK_EQ(std::string(watch.StallFailure()), std::string());
+}
+
+DOJO_TEST(TjsStimS7NamesAStallItDidNotRead)
+{
+    IntensityWatch none;
+    none.Sample(false, true);
+    none.Blow(false, true, 1000);  // a miss
+    none.Blow(true, false, 2000);  // a blow on a foe who is in no fight
+    CHECK_EQ(none.blows, 0u);
+    CHECK(!none.SinceFirstMs(12000));
+    CHECK_EQ(std::string(none.StallFailure()), std::string("no_blow_landed"));
+
+    // He left once and was hit again: that isn't one fight, whatever he does later.
+    IntensityWatch left;
+    left.Blow(true, true, 1000);
+    left.Sample(false, false);
+    left.Blow(true, true, 2000);
+    left.Sample(false, true);
+    CHECK_EQ(std::string(left.StallFailure()), std::string("strife_left"));
+
+    // Seen once is seen, also before the first blow: his partner's fight can start it.
+    IntensityWatch early;
+    early.Sample(true, false);
+    early.Blow(true, true, 1000);
+    early.Sample(false, true);
+    CHECK_EQ(std::string(early.StallFailure()), std::string("stacks_stalled"));
+}
+
 DOJO_TEST(TjsStimS2CountsTheCourtyard)
 {
     static_assert(CourtyardPrepKills == 9 && CourtyardKills == 17, "9 of the courtyard's 17 before the restart");

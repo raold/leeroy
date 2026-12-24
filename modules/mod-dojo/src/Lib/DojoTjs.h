@@ -365,9 +365,11 @@ std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t
                                 std::vector<uint32_t> const& casters);
 std::string FormatLorewalkerWipeStim(LorewalkerWipe const& wipe);
 // ultimateAura: Ultimate Power's aura was seen on Strife. intensityOn: Intensity's own aura was on him one second after
-// the first blow that landed; none when that second never came.
+// the first blow that landed; none when that second never came. blowsLanded: the fixture's, on Strife in his fight;
+// sinceBlowMs: from the first of them to this line, none without one.
 std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts,
-                          bool ultimateAura, std::optional<bool> intensityOn);
+                          bool ultimateAura, std::optional<bool> intensityOn, uint32_t blowsLanded,
+                          std::optional<uint32_t> sinceBlowMs);
 std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs);
 std::string FormatRestartStim(uint32_t killsSaved, bool twinOpen, bool exitsOpen, uint32_t liuMs);
 std::string FormatFigmentsStim(uint32_t living, uint32_t figmentsMade, uint32_t killedBeforeMs,

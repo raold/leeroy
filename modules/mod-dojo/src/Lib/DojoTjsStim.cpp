@@ -277,6 +277,14 @@ bool IntensityDue(std::optional<uint64_t> firstBlowMs, uint64_t nowMs)
     return firstBlowMs && Over(*firstBlowMs, nowMs, IntensityReadMs);
 }
 
+void IntensityWatch::Blow(bool /*landed*/, bool /*inFight*/, uint64_t /*nowMs*/) { }
+
+void IntensityWatch::Sample(bool /*on*/, bool /*inFight*/) { }
+
+std::optional<uint32_t> IntensityWatch::SinceFirstMs(uint64_t /*nowMs*/) const { return 1; }
+
+std::string_view IntensityWatch::StallFailure() const { return "unread"; }
+
 std::string_view S7Failure(S7Part part, bool started, bool missing)
 {
     if (part == S7Part::A)

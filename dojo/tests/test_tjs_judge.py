@@ -40,7 +40,7 @@ def lorewalker(case, **over):
 
 def s7(part, **over):
     base = ({"s7_part": "a", "stack10_ms": 21000, "ultimate_ms": 1200, "intensity_after": 0, "ultimate_casts": 1,
-             "ultimate_aura": 1, "intensity_on": 1}
+             "ultimate_aura": 1, "intensity_on": 1, "blows_landed": 22, "since_blow_ms": 21400}
             if part == "a" else {"s7_part": "b", "release_heals": 1, "figment_dead_ms": 600})
     return line("s7", **(base | over))
 
@@ -125,6 +125,28 @@ class S7Test(unittest.TestCase):
     def test_a_part_a_line_without_its_new_readings_is_no_data(self):
         old = line("s7", s7_part="a", stack10_ms=21000, ultimate_ms=1200, intensity_after=0, ultimate_casts=1)
         self.assertEqual(verdicts(clean() | {"s7": [old, s7("b")]})["G7-S7"], "no data")
+        older = line("s7", s7_part="a", stack10_ms=21000, ultimate_ms=1200, intensity_after=0, ultimate_casts=1,
+                     ultimate_aura=1, intensity_on=1)
+        self.assertEqual(verdicts(clean() | {"s7": [older, s7("b")]})["G7-S7"], "no data")
+
+    def test_intensity_never_on_him_fails_and_names_the_blows(self):
+        """PM 2026-12-24, gate rule B: the runtime writes this line only for blows that landed in his fight."""
+        stalled = s7("a", stack10_ms=10900, ultimate_ms=4294967295, ultimate_casts=0, ultimate_aura=0, intensity_on=0,
+                     blows_landed=9, since_blow_ms=9800)
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"s7": [stalled, s7("b")]}) if g.name == "G7-S7")
+        self.assertEqual(gate.verdict, "fail")
+        self.assertIn("Intensity off 1 s after the first blow, 9 blows landed in 9800 ms", gate.detail)
+
+    def test_a_stimulus_without_a_line_names_how_it_ended(self):
+        """PM 2026-12-24: a repeated no data can't hide what is wrong."""
+        ended = {"figments": "sha_door_open", "s7-a": "no_blow_landed", "quickkill-liu": "aura_not_landed"}
+        lines = clean() | {"figments": [], "s7": [s7("b")]}
+        gates = {gate.name: gate for gate in tjs.stimulus_gates(lines, ended)}
+        for name, words in (("C4-S5", "figments ended sha_door_open"), ("C8-S5", "figments ended sha_door_open"),
+                            ("G7-S7", "s7-a ended no_blow_landed")):
+            self.assertEqual(gates[name].verdict, "no data", name)
+            self.assertIn(words, gates[name].detail)
+        self.assertEqual({n: gate.verdict for n, gate in gates.items()}, verdicts(lines))
 
     def test_one_heal_and_the_figment_dead_within_2_s(self):
         self.check("b", "pass", figment_dead_ms=2000)
@@ -1072,8 +1094,7 @@ class DoorsTest(unittest.TestCase):
 
     def test_a_run_that_never_pulled_mari_says_so(self):
         """Review of #780, Minor 3: with no fight there was no door to load."""
-        gate = judged(a=set_a({3: {"skip": ("mari", "lorewalker", "liu", "sha"),
-                                   "mech": {"done_mask": 0, "door_mari_samples": 0}}}))["C1"]
+        gate = judged(a=set_a({3: {"skip": ("mari",), "mech": {"done_mask": 14, "door_mari_samples": 0}}}))["C1"]
         self.assertEqual(gate.verdict, "no data")
         self.assertIn("run 4: no Mari pull, no reading", gate.detail)
         self.assertNotIn("in Mari's fight", gate.detail)
