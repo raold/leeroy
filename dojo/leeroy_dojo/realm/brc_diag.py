@@ -85,6 +85,14 @@ STATE = dict(pull="count1", boss="boss", ms="count", at=("engage", "tick", "cast
 DEATH = dict(at_ms="int", role=("t", "h", "d"), alive="count")
 FOLLOW = dict(ms="count", yd="rate|na", moved="rate|na", past="flag", alive="flag",
               result=("walking", "pass", "teleported", "late", "died"))
+# Corla's beams, for the question registered in round 3's plan (fifth pre-data entry). The report prints the answers for
+# a person, and the runner decides nothing from them. A line for each leave: `left_ms` counts from her engage, `back_ms`
+# from the end of the aura, -1 when the fight ended first.
+BEAM = dict(pull="count1", member="count", post="flag", stacks="count", left_ms="count", back_ms="int",
+            ended=("back", "over"), died="flag", feared="flag")
+HANDOFFS = (("zealot_unbeamed_s_max", 15, "a zealot unbeamed for {} s"), ("zealots_evolved", 0, "{} evolved"),
+            ("mind_controlled", 0, "{} charmed"))  # of the mech line: the most each reads where the hand-offs worked
+LATE_STACKS, LONG_FIGHT_MS = 70, 80000
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
     "romogg": ("dojo_brc_romogg", (), ("helpers", "chains", "chains_killed", "skull_begun", "skull_landed",
@@ -437,7 +445,31 @@ def chains(lines, pull: int) -> list[dict]:
 
 
 def beams(lines, pull: int) -> dict:
-    return {}
+    """The leaves of Corla's beams in the pull, in the order they left, and whether the hand-offs worked (None: not
+    known). A line that can't be read is named, and changes nothing in what the try counts as."""
+    told = [line for line in lines if "dojo_brc_beam" in line]
+    leaves, unreadable = [], []
+    for n, line in enumerate(told, 1):
+        try:
+            leave = _typed((gates.raw([line], "dojo_brc_beam") or [{}])[0], BEAM, "dojo_brc_beam")
+            if leave["back_ms"] != -1 if leave["ended"] == "over" else leave["back_ms"] < 0:
+                raise gates.Malformed("dojo_brc_beam: ended and back_ms disagree")
+        except gates.Malformed as error:  # its message names fields alone
+            unreadable.append(f"line {n} of the run's: {error}")
+        else:
+            if leave.pop("pull") == pull:
+                leaves.append(leave)
+    try:
+        read = _counters(lines, "dojo_brc_mech", [name for name, _, _ in HANDOFFS], "corla", pull)
+    except gates.Malformed:
+        read = {}
+    read = {name: read.get(name) if isinstance(read.get(name), int) else None for name, _, _ in HANDOFFS}
+    broken = [words.format(read[name]) for name, most, words in HANDOFFS if (read[name] or 0) > most]
+    unread = [name for name, value in read.items() if value is None]
+    why = (", ".join(broken) if broken else f"no reading of {', '.join(unread)}" if unread
+           else "no zealot unbeamed over 15 s, none evolved, no member charmed")
+    return dict(lines=len(told), leaves=sorted(leaves, key=lambda leave: leave["left_ms"]), unreadable=unreadable,
+                handoffs="no" if broken else "no data" if unread else "yes", handoffs_why=why)
 
 
 def missing_mechanics(lines, boss: str, end: dict) -> list[str]:
@@ -532,6 +564,8 @@ def _fought(part: Part, entry: dict, found: Try, mine: list[str], ends: list[dic
                        counted=_counters(mine, tag, counted, part.boss, pull))
     if part.boss == "karsh":
         found.shown["near_30s"] = near_early(readings)
+    if part.boss == "corla":
+        found.shown["beams"] = beams(mine, pull)
     if part.boss == "romogg":
         found.shown["chains"] = chains(mine, pull)
     if part.boss == "obsidius" and end["raz"] != RAZ_AT_OBSIDIUS:
@@ -692,9 +726,34 @@ def verdict(t: Try) -> str:
     return "to look at" if t.look else "kill" if t.pull == "kill" else "lost pull"
 
 
+def _left_late(found: dict, reported: bool) -> str:
+    """Whether a post holder left at LATE_STACKS or more. A build without the line says nothing about it."""
+    if any(leave["post"] and leave["stacks"] >= LATE_STACKS for leave in found["leaves"]):
+        return "yes"
+    return "not known" if found["unreadable"] else "no" if reported else "not reported"
+
+
+def beam_summary(rows: list[dict]) -> dict:
+    """Corla's tries together, by seed: gives each fight its `left_late`, and leaves out a try with a fault."""
+    fights = [row for row in rows if "beams" in row]
+    reported = any(row["beams"]["lines"] for row in fights)
+    for row in fights:
+        row["beams"]["left_late"] = _left_late(row["beams"], reported)
+    sound = [row for row in fights if not row["harness"] and not row["faults"]]
+    long = [row for row in sound if row["beams"]["handoffs"] == "yes" and row["ms"] >= LONG_FIGHT_MS]
+
+    def seeds(among, key, *answers):
+        return [row["seed"] for row in among if row["beams"][key] in answers]
+    unknown = "not known", "not reported"
+    return dict(reported=reported, fights=[row["seed"] for row in sound], worked=seeds(sound, "handoffs", "yes"),
+                worked_unknown=seeds(sound, "handoffs", "no data"), late=seeds(sound, "left_late", "yes"),
+                late_unknown=seeds(sound, "left_late", *unknown), long=[row["seed"] for row in long],
+                long_late=seeds(long, "left_late", "yes"), long_late_unknown=seeds(long, "left_late", *unknown))
+
+
 def boss_report(part: Part, tries) -> dict:
     kills, lost = counts(tries)
-    return dict(boss=part.boss, label=part.label, start=part.key, kills=kills, lost_pulls=lost,
+    report = dict(boss=part.boss, label=part.label, start=part.key, kills=kills, lost_pulls=lost,
                 kills_range=list(kills_range(tries)),
                 faults=[f"seed {t.seed}: {why}" for t in tries for why in _faults(t)],
                 harness_faults=[t.seed for t in tries if t.harness], to_look_at=[t.seed for t in tries if t.open],
@@ -702,6 +761,9 @@ def boss_report(part: Part, tries) -> dict:
                 never_no=not any(k > WAIT_KILLS for k, _ in outcomes(tries)),
                 tries=[dict(seed=t.seed, verdict=verdict(t), faults=_faults(t), harness=t.harness, look=t.look,
                             ruling=t.ruling, **t.shown) for t in tries])
+    if part.boss == "corla":
+        report["beams"] = beam_summary(report["tries"])
+    return report
 
 
 def first_answer(bosses: list[dict], follower: dict | None, faults: list[str], unread: str | None) -> dict:
@@ -764,6 +826,44 @@ def _notes(row: dict) -> list[str]:
     return notes
 
 
+def _table(rows: list[list[str]], indent: str) -> list[str]:
+    wide = [max(len(cells[i]) for cells in rows) for i in range(len(rows[0]))]
+    return [indent + " | ".join(cell.ljust(w) for cell, w in zip(cells, wide)).rstrip() for cells in rows]
+
+
+def _beam_notes(boss: dict) -> list[str]:
+    """Each of Corla's fights with its leaves and the two answers, then one line over them all."""
+    out, total = [], boss["beams"]
+    for row in boss["tries"]:
+        if (found := row.get("beams")) is None:
+            continue
+        said = ("" if found["leaves"] else " none that can be read" if found["unreadable"]
+                else " none in this try, though other tries have some" if total["reported"] else " not reported")
+        out.append(f"  seed {row['seed']}, the fight lasted {row['ms'] / 1000:.1f} s. The leaves of her beams:{said}")
+        if found["leaves"]:
+            out += _table([["member", "held a post", "stacks", "left at", "back after", "died", "feared"]] + [
+                [str(leave["member"]), _yes(bool(leave["post"])), str(leave["stacks"]),
+                 f"{leave['left_ms'] / 1000:.1f} s",
+                 "the fight ended" if leave["ended"] == "over" else f"{leave['back_ms'] / 1000:.1f} s",
+                 _yes(bool(leave["died"])), _yes(bool(leave["feared"]))] for leave in found["leaves"]], "    ")
+        out += [f"    can't be read: {why}" for why in found["unreadable"]]
+        pulls = len(row["later_pulls"]) + 1
+        over = f"; counted over the run's {pulls} pulls" if pulls > 1 else ""
+        out.append(f"    hand-offs worked: {found['handoffs']} ({found['handoffs_why']}{over}); a post holder left at "
+                   f"{LATE_STACKS} or more: {found['left_late']}")
+
+    def of(seeds):
+        return f"{len(seeds)}" + (f" (seed{'s' * (len(seeds) > 1)} {', '.join(map(str, seeds))})" if seeds else "")
+    if out:
+        late = f"a post holder left at {LATE_STACKS} or more in"
+        out.append(f"  All fights without a fault, {of(total['fights'])}: hand-offs worked in {of(total['worked'])}, "
+                   f"no data in {of(total['worked_unknown'])}; {late} {of(total['late'])}, not known in "
+                   f"{of(total['late_unknown'])}. Of these, {LONG_FIGHT_MS // 1000} s or more with working hand-offs: "
+                   f"{of(total['long'])}; {late} {of(total['long_late'])}, not known in "
+                   f"{of(total['long_late_unknown'])}. The runner decides nothing from this.")
+    return out
+
+
 def text(report: dict) -> str:
     """The report for a reader. Its first line says what it is."""
     errors = [report[k] for k in ERRORS if k in report]
@@ -803,10 +903,10 @@ def text(report: dict) -> str:
                     f"{words[boss['sets_wait']]}"]
         head = ["seed", "end", "time", "boss health", "alive", "first death", "hits",
                 *(["all within 100 yd by 30 s"] if boss["boss"] == "karsh" else []), "reads as"]
-        table = [head] + [_cells(row, boss["boss"]) for row in boss["tries"]]
-        wide = [max(len(cells[i]) for cells in table) for i in range(len(head))]
-        out += ["  " + " | ".join(cell.ljust(w) for cell, w in zip(cells, wide)).rstrip() for cells in table]
+        out += _table([head] + [_cells(row, boss["boss"]) for row in boss["tries"]], "  ")
         out += [f"  {note}" for row in boss["tries"] for note in _notes(row)]
+        if "beams" in boss:
+            out += _beam_notes(boss)
     if any(boss["tries"] for boss in report["bosses"]):
         out += ["", "Mobs that fought already as a pull began are named above. A group that was dead by then leaves no "
                     "line, so nobody can name it."]

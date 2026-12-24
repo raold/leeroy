@@ -2312,6 +2312,11 @@ try is void: no kill, no loss, no fault. The report lists it with its reason, an
 paused tries of one seed the session stops for a person. If the file is there and can't be used, nothing is decided
 and no plan starts until it is mended.
 
+For Corla the report also prints each fight's length and every leave of her beams (`dojo_brc_beam`: who left, with how
+many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none evolved,
+no member charmed) and whether a post holder left at 70 stacks or more, then one line over all her fights. The runner
+decides nothing from it. A build without the line reads "not reported", and a line that can't be read is named.
+
 "No data" means that nothing read the value; it is never 0. A Chains of Woe channel with `cut_by=none` ran out or was
 cut by something no hook could see, and the report says that rather than choosing.
 
