@@ -84,10 +84,9 @@ _LATER_NAMES = (
     "Commendation of [Tt]he|Dominance Offensive|Operation: Shieldwall|Kirin Tor Offensive|"
     "Sunreaver Onslaught|Scarlet Halls|"
     # Pandaria's five-mans this server lacks (Shado-Pan Monastery is caught above). The Temple of
-    # the Jade Serpent and its Lorewalker Stonestep are in the game here (map 960); each other one
-    # leaves this list in its own mind task when it is installed, as the owner's programme brings
-    # all six.
-    "Stormstout Brewery|Gate of the Setting Sun|Siege of Niuzao Temple|Mogu'shan Palace|"
+    # the Jade Serpent and its Lorewalker Stonestep are in the game here (map 960), and Stormstout
+    # Brewery is being ported; each other one leaves this list in its own mind task.
+    "Gate of the Setting Sun|Siege of Niuzao Temple|Mogu'shan Palace|"
     # Warlords of Draenor
     "Frostfire Ridge|Gorgrond|Talador|Spires of Arak|Tanaan|Ashran|Warspear|Lunarfall|"
     "Frostwall|Yrel|Embaari Village|"
