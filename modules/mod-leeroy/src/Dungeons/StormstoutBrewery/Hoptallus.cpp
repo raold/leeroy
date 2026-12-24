@@ -22,7 +22,7 @@
 // and his lines, which have no rows in creature_text.
 // Not pandaria's: his home is his DB spawn, the landing, and the save says where he appears (decision 4); the instance
 // starts his intro (decision 10); C++ summons the Tracking Carrot, which circles him rather than the point it rose at;
-// he takes no swings while he spins; an add still up on the keg after 5 s goes whether it fights or not.
+// his adds are in the fight from their summon (decision 9), so one still up on the keg after 5 s goes though it fights.
 
 #include "Boss.h"
 #include "../CppCompat.h"

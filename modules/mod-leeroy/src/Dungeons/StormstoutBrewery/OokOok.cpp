@@ -20,7 +20,8 @@
 // The THANKS file above is THANKS.md of alexkulya/pandaria_5.4.8 at e6b18fd2.
 // Left out: riding a barrel (decision 7), and Going Bananas's emote, which has no row in creature_text.
 // Not pandaria's: his home is his DB spawn, the courtyard below his balcony, and the save says where he appears
-// (decision 4); Ground Pound's hold lasts as long as its aura; his barrels leave with his fight, and one roll keeps its
+// (decision 4); the first Ground Pound comes in the 8 to 14 s pandaria names, where a slip in its C++ always gives 14,
+// and its hold lasts as long as its aura, not a timed 5 s; his barrels leave with his fight, and one roll keeps its
 // heading; each barrel's burst is numbered for the log.
 
 #include "Boss.h"
@@ -142,6 +143,8 @@ struct boss_ook_ook : public Cpp::Appearing<SbBossAI>
                 events.Repeat(2s);
                 break;
             case EVENT_GROUND_POUND:
+                if (Unit* victim = me->GetVictim())
+                    me->SetFacingTo(me->GetAngle(victim));
                 DoCastSelf(SPELL_GROUND_POUND);
                 Talk(SAY_SPELL);
                 events.Repeat(10s, 14s);
@@ -237,7 +240,7 @@ private:
     bool armed = false;
 };
 
-// 106807: he holds still and keeps his facing for its three pulses, which the spell casts.
+// 106807: he stands, faces one way and takes no swings for its three pulses, which the spell casts.
 class spell_ground_pound : public AuraScript
 {
     PrepareAuraScript(spell_ground_pound);
@@ -245,13 +248,19 @@ class spell_ground_pound : public AuraScript
     void Hold(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Creature* boss = GetTarget()->ToCreature())
+        {
             HoldFacing(boss, true);
+            boss->SetReactState(REACT_PASSIVE);
+        }
     }
 
     void Release(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Creature* boss = GetTarget()->ToCreature())
+        {
             HoldFacing(boss, false);
+            boss->SetReactState(REACT_AGGRESSIVE);
+        }
     }
 
     void Register() override

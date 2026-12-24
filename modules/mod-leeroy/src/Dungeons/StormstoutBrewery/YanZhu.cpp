@@ -22,8 +22,9 @@
 // shields and Bloat's sprays (decision 7).
 // Not pandaria's: he stands unseen in his row until Gao's third wave is down (decision 4); his shields hang at + 3 yd,
 // in melee reach; Bloat's two sprays are creatures that stand on their host; the bubbles shelter whoever is under
-// them, and go with his channel; Blackout Brew reads the ground a member covered as well as their movement flags. Each
-// Bloat, spray and Blackout Drunk is numbered for the log.
+// them, and go with his channel; the first shields come in the 6 to 14 s pandaria names, where a slip in its C++ always
+// gives 6; Blackout Brew reads the ground a member covered as well as their movement flags. Each Bloat, spray and
+// Blackout Drunk is numbered for the log.
 
 #include "Boss.h"
 #include "../CppCompat.h"
@@ -218,8 +219,8 @@ struct npc_bubble_shield : public ScriptedAI
         popped = true;
         if (TempSummon* summon = me->ToTempSummon())
             if (Unit* shielded = summon->GetSummonerUnit())
-                shielded->RemoveAuraFromStack(shielded->GetEntry() == NPC_YAN_ZHU ? SPELL_YAN_BUBBLE_SHIELD
-                    : SPELL_BUBBLE_SHIELD);
+                shielded->RemoveAuraFromStack(shielded->GetEntry() == NPC_YAN_ZHU ? uint32(SPELL_YAN_BUBBLE_SHIELD)
+                    : uint32(SPELL_BUBBLE_SHIELD));
         me->DespawnOrUnsummon();
     }
 
