@@ -37,7 +37,8 @@ def ollama():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             asked.append(self.path)
-            raw = json.dumps({"models": [{"name": LIVE, "digest": DIGEST}, {"name": "other", "digest": "cd" * 32}]}).encode()
+            raw = json.dumps({"models": [{"name": LIVE, "digest": DIGEST},
+                                         {"name": "other", "digest": "cd" * 32}]}).encode()
             self.send_response(200 if self.path == "/api/tags" else 404)
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -63,7 +64,8 @@ class Ready(Made):
     def __init__(self, rig, ollama):  # noqa: F811
         super().__init__(rig)
         self.repo, self.train = rig.root, rig.root / "train"
-        (rig.data / "mind.toml").write_text(f'[models]\nlive = "{LIVE}"\n[ollama]\nurl = "{ollama.url}"\n', encoding="utf-8")
+        (rig.data / "mind.toml").write_text(f'[models]\nlive = "{LIVE}"\n[ollama]\nurl = "{ollama.url}"\n',
+                                            encoding="utf-8")
         assert load_config(rig.data / "mind.toml").models.live == LIVE
         self.add_to_dataset({"preset.json": json.dumps(PRESET).encode(), "bench_prompts.jsonl": b"{}\n"})
         self.contexts = self.train / "picker" / "contexts.jsonl"
@@ -285,9 +287,10 @@ def finished(ready, *, better=True):
 
 def gate_phase(ready, capsys):
     capsys.readouterr()
-    code = picker(ready.rig, *[a for a in ready.plan().phases[-1].cmd[5:-2]])
-    out = capsys.readouterr().out.splitlines()
-    return code, [json.loads(line) for line in out]
+    code = picker(ready.rig, *ready.plan().phases[-1].cmd[5:-2])
+    said = capsys.readouterr()
+    print(said.err)     # for a test that fails
+    return code, [json.loads(line) for line in said.out.splitlines()]
 
 
 def test_the_gate_phase_trains_the_baseline_and_prints_events_only(ready, capsys):
@@ -296,19 +299,21 @@ def test_the_gate_phase_trains_the_baseline_and_prints_events_only(ready, capsys
     assert code == 0 and [e["type"] for e in events] == ["loaded", "eval", "done"]
     done = events[-1]
     assert done["outputs"] == {n: sha(run / n) for n in ("baseline.json", "baseline.scores.jsonl", "gate.json")}
-    gate = json.loads((run / "gate.json").read_text(encoding="utf-8"))
-    assert done["metrics"]["decision_onnx"] + done["metrics"]["decision_baseline"] == (gate["decision"] != "none")
-    assert done["metrics"]["onnx_pair_auc"] == 1.0 and done["metrics"]["baseline_public_auc"] == 1.0
+    # both are right every time, so the ONNX one misses only its margin over the baseline
+    assert (done["metrics"]["decision_onnx"], done["metrics"]["decision_baseline"]) == (0, 1)
+    assert (done["metrics"]["onnx_not_passed"], done["metrics"]["baseline_not_passed"]) == (1, 0)
+    assert done["metrics"]["onnx_pair_auc"] == 1.0 and done["metrics"]["onnx_baseline_margin"] == 0.0
     assert all(type(v) in (int, float) for e in events for k, v in (*e.items(), *e.get("metrics", {}).items())
                if k not in ("type", "outputs", "metrics"))
     head, *rows = lines(run / "baseline.scores.jsonl")
-    assert head["public"] == sha(run / "holdouts.jsonl") and head["rows"] == {"local": 500, "public": 200, "j1": 150, "j2": 0}
+    assert head["public"] == sha(run / "holdouts.jsonl")
+    assert head["rows"] == {"local": 500, "public": 200, "j1": 150, "j2": 0}
     want = ready.folder / "want.jsonl"
-    assert picker(ready.rig, "baseline", "--dataset", ready.dataset, "--out", ready.model, "--score", run / "holdouts.jsonl",
-                  "--score-out", want) == 0
+    assert picker(ready.rig, "baseline", "--dataset", ready.dataset, "--out", ready.model, "--score",
+                  run / "holdouts.jsonl", "--score-out", want) == 0
     assert pickerbase.load(run / "baseline.json") == pickerbase.load(ready.model) and rows == lines(want)[1:]
-    if gate["decision"] != "none":
-        assert picker(ready.rig, "install", "--gate", run / "gate.json") == 0
+    assert picker(ready.rig, "install", "--gate", run / "gate.json") == 0
+    assert pickclient.installed(ready.repo)["path"] == str((run / "baseline.json").resolve())
 
 
 def test_a_gate_phase_that_was_stopped_starts_over_and_a_finished_one_stays(ready, capsys):
@@ -320,22 +325,21 @@ def test_a_gate_phase_that_was_stopped_starts_over_and_a_finished_one_stays(read
     assert (run / "gate.json").read_bytes() == was
 
 
-@pytest.mark.parametrize("name, code", [("scores.jsonl", 2), ("holdouts.jsonl", 2), ("judged.jsonl", 2)])
-def test_a_gate_phase_without_its_files_ends_with_a_code(ready, capsys, name, code):
+@pytest.mark.parametrize("name, before", [("judged.jsonl", []), ("holdouts.jsonl", ["loaded"]),
+                                          ("scores.jsonl", ["loaded", "eval"])])
+def test_a_gate_phase_without_its_files_ends_with_a_code(ready, capsys, name, before):
     run = finished(ready)
     (run / name).unlink()
-    assert gate_phase(ready, capsys) == (code, [{"type": "loaded", "pairs": 200}][:name == "scores.jsonl"] + [
-        {"type": "error", "code": "gate_refused"}])
-    assert not (run / "gate.json").exists()
+    code, events = gate_phase(ready, capsys)
+    assert code == 2 and [e["type"] for e in events[:-1]] == before
+    assert events[-1] == {"type": "error", "code": "gate_refused"} and not (run / "gate.json").exists()
 
 
 def test_a_failure_in_the_gate_phase_is_a_code_too(ready, capsys, monkeypatch):
     finished(ready)
     monkeypatch.setattr(pickergate, "run", lambda *a: 1 / 0)
-    with pytest.raises(ZeroDivisionError):
-        gate_phase(ready, capsys)
-    monkeypatch.setattr(pickergate, "run", lambda *a: [][1])
-    assert gate_phase(ready, capsys)[1][-1] == {"type": "error", "code": "indexerror"}
+    code, events = gate_phase(ready, capsys)
+    assert code == 1 and events[-1] == {"type": "error", "code": "zerodivisionerror"}
 
 
 def test_the_gate_by_hand_still_wants_its_files(ready, capsys):
@@ -356,7 +360,8 @@ def test_the_gate_reads_the_pickers_scores_file():
     got = pickergate.read_scores(FIXTURE)
     assert got.local == {"slot:c:1": (2.25, 1.25), "draft:b:2": (1.25, 3.25), "flag:3": (1.25, 1.25)}
     assert got.public == {"public:irc:1:2": (2.25, 3.25)} and got.blind == ([3.25], [1.25])
-    assert got.controls == {"j1:2026-12-20:n1": ("negative", (1.25, 2.25)), "j1:2026-12-20:p1": ("positive", (2.25, 1.25))}
+    assert got.controls == {"j1:2026-12-20:n1": ("negative", (1.25, 2.25)),
+                            "j1:2026-12-20:p1": ("positive", (2.25, 1.25))}
 
 
 def test_a_folders_digest_is_the_one_the_picker_computes(tmp_path):

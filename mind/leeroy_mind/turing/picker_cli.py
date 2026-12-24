@@ -1,8 +1,9 @@
 """`turing picker <action>`: the reply picker's data, baseline and gate. `export` writes the masked
 training pairs and holdouts (pickerdata.py), `baseline` trains on them and scores what was held out,
-the public pairs and the judges' own (pickerbase.py, pickerpanel.py), `gate` decides and `install`
-points the nightly panel at the picker it let through (pickergate.py), `status` shows it. mind.db is
-opened mode=ro. They print counts, rates and ids, never a line."""
+the public pairs and the judges' own (pickerbase.py, pickerpanel.py), `prepare` writes the plan of the GPU
+run that trains the ONNX picker (pickerrun.py), `gate` decides and `install` points the nightly panel
+at the picker it let through (pickergate.py), `status` shows it. mind.db is opened mode=ro. They print
+counts, rates and ids, never a line."""
 import argparse
 import itertools
 import json
@@ -11,22 +12,23 @@ import os
 import sqlite3
 import sys
 import time
-from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from leeroy_mind.config import default_data_dir
+from leeroy_mind.config import default_data_dir, load_config
 from leeroy_mind.eval import bank
+from leeroy_mind.gputrain import plan as gpuplan
 from leeroy_mind.talk import pickclient
 
-from . import blind, pickerbase, pickerdata, pickergate
+from . import blind, pickerbase, pickerdata, pickergate, pickerrun
 from .cli import _date, _human
 from .pickerpanel import Reader, Said
 from .pickertext import Masker
 
 SHARE_WARN = 0.10    # one member's share of `train`, after the cap
 REMOVED_WARN = 0.25  # the part of `train` the cap removed
+_FAILED = (sqlite3.Error, ValueError, OSError, LookupError, TypeError, AttributeError)
 
 
 def main(argv, data_dir: str | None = None) -> int:
@@ -51,15 +53,29 @@ def main(argv, data_dir: str | None = None) -> int:
                    "rows with source public); without them the gate lets nothing through")
     p.add_argument("--score-out", type=Path, help="the scores, a new file (default: <out>.scores.jsonl)")
     p.add_argument("--seed", default="picker")
-    p = command("gate", "gate P0 over the candidates' scores: which picker may be installed")
+    p = command("prepare", "write the plan of the GPU run that trains the ONNX picker; it starts nothing")
+    p.add_argument("--dataset", required=True, type=Path, help="an export's folder")
+    p.add_argument("--run", required=True, help="the run's id, as picker-1")
+    p.add_argument("--train-root", type=Path, default=pickerrun.TRAIN_ROOT,
+                   help="where picker/ keeps the public contexts, their replies and the base model")
+    p.add_argument("--seed", default="picker")
+    p = gate = command("gate", "gate P0 over the candidates' scores: which picker may be installed")
     p.add_argument("--dataset", required=True, type=Path)
     p.add_argument("--scores", type=Path, help="the ONNX picker's scores; none: the baseline alone")
-    p.add_argument("--baseline-scores", required=True, type=Path)
-    p.add_argument("--out", required=True, type=Path, help="the gate file, a new one")
+    p.add_argument("--baseline-scores", type=Path)
+    p.add_argument("--out", type=Path, help="the gate file, a new one")
+    p.add_argument("--run", type=Path, metavar="DIR", help="instead of those three, as the last phase of the GPU "
+                   "run whose folder this is: trains and scores the baseline first and prints the run's events")
     p = command("install", "put the picker a gate let through in picker-data/current.json, beside the data dir")
     p.add_argument("--gate", required=True, type=Path)
     command("status", "the installed picker")
     args = parser.parse_args(argv)
+    if args.action == "gate":
+        by_hand = args.baseline_scores and args.out
+        if not by_hand if args.run is None else (args.scores or args.baseline_scores or args.out):
+            gate.error("--baseline-scores and --out are required, or --run alone")
+        if args.run:
+            return _gate_phase(args)
     try:
         if args.action == "gate":
             return _gate(args)
@@ -73,13 +89,13 @@ def main(argv, data_dir: str | None = None) -> int:
         conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
         try:
             conn.execute("BEGIN")  # one snapshot for every read: the mind may be writing
-            return (_export if args.action == "export" else _baseline)(conn, args, root)
+            return {"export": _export, "baseline": _baseline, "prepare": _prepare}[args.action](conn, args, root)
         finally:
             conn.close()
     except (pickerdata.Refused, bank.Refused, pickergate.Refused) as exc:
         print(f"turing picker {args.action}: {exc}", file=sys.stderr)
         return 2
-    except (sqlite3.Error, ValueError, OSError, LookupError, TypeError, AttributeError) as exc:
+    except _FAILED as exc:
         print(f"turing picker {args.action} failed: {type(exc).__name__}", file=sys.stderr)
         return 1
 
@@ -105,6 +121,12 @@ def _new_file(path: Path, root: Path) -> Path:
     if path.exists():
         raise pickergate.Refused(f"{path.name} exists: every model and its scores get files of their own")
     return pickerdata.check_out(path, root)
+
+
+def _run_folder(path: Path, root: Path) -> Path:
+    """A GPU run's folder, where a private file may be written; a run fills it phase by phase, so it need not
+    be empty."""
+    return pickerdata.check_out(path / "new", root).parent
 
 
 @contextmanager
@@ -145,44 +167,79 @@ def _latency(score, drafts: list[Said]) -> dict | None:
     return {"p50_ms": at(0.50), "p99_ms": at(0.99), "drafts": pickergate.DRAFTS, "runs": len(took)} if took else None
 
 
+def _train_pairs(data: pickergate.Dataset) -> list[pickerdata.PairRow]:
+    train = [r for r in data.rows if r.split == "train"]
+    if not train:
+        raise pickergate.Refused("the dataset has no train pairs")
+    return train
+
+
+def _score_baseline(data: pickergate.Dataset, public_file: Path | None, judged: pickerrun.Judged, *, out: Path,
+                    scores: Path, seed: str) -> dict:
+    """Trains the baseline on `data` into `out` and scores everything held out into `scores`, whose header it
+    returns."""
+    train = _train_pairs(data)
+    held = [({"id": r.id}, *(Said(s.context, s.channel, s.text) for s in (r.human, r.bot)))
+            for r in data.rows if r.split != "train"]
+    public, public_sha = _public(public_file) if public_file else ([], None)
+    model = pickerbase.train(train, seed=seed, trained_on=data.sha256)
+    score = lambda s: pickerbase.score(model, s.context, s.channel, s.text)
+    latency = _latency(score, [bot for _, _, bot in held])
+    rows = [{**head, "s_human": score(his), "s_bot": score(other)}
+            for head, his, other in held + public + judged.pairs]
+    rows += [{"id": ident, "source": "j2", "s_human" if his else "s_bot": score(line)}
+             for ident, his, line in judged.blind]
+    with _in_place(out, scores) as (new_model, new_scores):
+        pickerbase.save(model, new_model)
+        head = {"scores": 1, "kind": "baseline", "version": model.version, "model": str(out),
+                "sha256": pickclient.digest(new_model), "dataset": data.sha256, "trained_on": model.trained_on,
+                "public": public_sha, "rows": {"local": len(held), "public": len(public), "j1": len(judged.pairs),
+                                               "j2": len(judged.blind)},
+                **({"latency": latency} if latency else {})}
+        with open(new_scores, "w", encoding="utf-8", newline="\n") as f:
+            f.writelines(json.dumps(r) + "\n" for r in (head, *rows))
+    return head
+
+
+def _judged(conn, data: pickergate.Dataset, root: Path) -> pickerrun.Judged:
+    return pickerrun.read_judged(Reader(conn, human=_human(conn), cut=data.cut, data_dir=root))
+
+
 def _baseline(conn, args, root: Path) -> int:
     out = _new_file(args.out, root)
     scores = _new_file(args.score_out or args.out.with_suffix(".scores.jsonl"), root)
     if os.path.normcase(out) == os.path.normcase(scores):
         raise pickergate.Refused("--out and --score-out are one file")
     data = pickergate.read_dataset(args.dataset)
-    train = [r for r in data.rows if r.split == "train"]
-    if not train:
-        raise pickergate.Refused("the dataset has no train pairs")
-    held = [({"id": r.id}, *(Said(s.context, s.channel, s.text) for s in (r.human, r.bot)))
-            for r in data.rows if r.split != "train"]
-    public, public_sha = _public(args.score) if args.score else ([], None)
-    reader = Reader(conn, human=_human(conn), cut=data.cut, data_dir=root)
-    judged = [({"id": f"j1:{c.id}", "source": "j1", "kind": c.kind}, c.his, c.other) for c in reader.controls()]
-    marked, skipped = reader.blind_set()
-    model = pickerbase.train(train, seed=args.seed, trained_on=data.sha256)
-    score = lambda s: pickerbase.score(model, s.context, s.channel, s.text)
-    latency = _latency(score, [bot for _, _, bot in held])
-    rows = [{**head, "s_human": score(his), "s_bot": score(other)} for head, his, other in held + public + judged]
-    rows += [{"id": f"j2:{ident}", "source": "j2", "s_human" if his else "s_bot": score(line)}
-             for ident, his, line in marked or ()]
-    with _in_place(out, scores) as (new_model, new_scores):
-        pickerbase.save(model, new_model)
-        head = {"scores": 1, "kind": "baseline", "version": model.version, "model": str(out),
-                "sha256": pickclient.digest(new_model), "dataset": data.sha256, "trained_on": model.trained_on,
-                "public": public_sha, "rows": {"local": len(held), "public": len(public), "j1": len(judged),
-                                               "j2": len(marked or ())},
-                **({"latency": latency} if latency else {})}
-        with open(new_scores, "w", encoding="utf-8", newline="\n") as f:
-            f.writelines(json.dumps(r) + "\n" for r in (head, *rows))
-    kinds = Counter(c["kind"] for c, _, _ in judged)
-    print(f"picker baseline {model.version}: trained on {len(train)} pairs of dataset {data.version}\n"
-          f"  scored: {len(held)} held-out pairs, {len(public)} public, judged since the cut "
-          + ", ".join(f"{kinds[k]} {k}" for k in ("test", "negative", "positive"))
-          + f", {len(marked or ())} blind lines\n"
-          + (f"  {skipped} malformed blind set{'s' * (skipped > 1)} skipped\n" if skipped else "")
+    trained, judged = len(_train_pairs(data)), _judged(conn, data, root)
+    head = _score_baseline(data, args.score, judged, out=out, scores=scores, seed=args.seed)
+    rows, latency = head["rows"], head.get("latency")
+    print(f"picker baseline {head['version']}: trained on {trained} pairs of dataset {data.version}\n"
+          f"  scored: {rows['local']} held-out pairs, {rows['public']} public, judged since the cut "
+          + ", ".join(f"{judged.kinds[k]} {k}" for k in ("test", "negative", "positive"))
+          + f", {rows['j2']} blind lines\n"
+          + (f"  {judged.skipped} malformed blind set{'s' * (judged.skipped > 1)} skipped\n" if judged.skipped else "")
           + (f"  {latency['drafts']} drafts: p50 {latency['p50_ms']} ms, p99 {latency['p99_ms']} ms\n"
              if latency else "") + f"  model {out}\n  scores {scores}")
+    return 0
+
+
+def _prepare(conn, args, root: Path) -> int:
+    data, cfg = pickergate.read_dataset(args.dataset), load_config(root / "mind.toml")
+    _train_pairs(data)
+    out = _run_folder(root.parent / "picker-data" / "models" / args.run, root)
+    made = pickerrun.prepare(data, args.run, data_dir=root, out=out, live=cfg.models.live, ollama=cfg.ollama.url,
+                             judged=_judged(conn, data, root), train_root=args.train_root.resolve(), seed=args.seed)
+    kinds = made.judged.kinds
+    few = [f"{kinds[k]} {k} of {least}" for k, least in (("negative", pickergate.J1_NEG_MIN),
+                                                         ("positive", pickergate.J1_POS_MIN)) if kinds[k] < least]
+    if few:
+        print("warning: the night judge has too few pairs from after the cut, and the gate lets nothing through "
+              "without them: " + ", ".join(few), file=sys.stderr)
+    print(f"wrote {args.run} (digest {gpuplan.digest(made.path)[:12]}): "
+          + ", ".join(f"{p.name} {p.est_min:g} min" for p in made.plan.phases)
+          + f"\n  the guild is quiet for about {gpuplan.quiet_min(made.plan):g} min; nothing was started\n"
+          f"  preview it with `python -m leeroy_mind.gputrain show {args.run}`\n  plan {made.path}\n  files {out}")
     return 0
 
 
@@ -198,6 +255,38 @@ def _gate(args) -> int:
             value = "-" if c["value"] is None else f"{c['value']:.4f}"
             print(f"  {word} {c['name']} {value} (n {c['n']})  {c['bar']}")
     print(f"decision: {data['decision']}")
+    return 0
+
+
+def _gate_phase(args) -> int:
+    """`gate --run DIR`: as a phase it prints one JSON event a line and nothing else (gputrain/procs.py)."""
+    def emit(kind: str, **event) -> None:
+        print(json.dumps({"type": kind, **event}), flush=True)
+    try:
+        root = Path(args.data_dir).resolve() if args.data_dir else default_data_dir()
+        run = _run_folder(args.run, root)
+        base, base_scores, out = (run / name for name in ("baseline.json", "baseline.scores.jsonl", "gate.json"))
+        if out.exists():
+            raise pickergate.Refused("this run has its gate")
+        data, judged = pickergate.read_dataset(args.dataset), pickerrun.load_judged(run / "judged.jsonl")
+        emit("loaded", pairs=len(_train_pairs(data)))
+        # a baseline an earlier start left has no gate, so nothing names it: it is made again
+        head = _score_baseline(data, run / "holdouts.jsonl", judged, out=base, scores=base_scores, seed="picker")
+        emit("eval", **{f"baseline_{k}_rows": n for k, n in head["rows"].items()})
+        gate = pickergate.run(args.dataset, run / "scores.jsonl", base_scores, out)
+    except (pickerdata.Refused, pickergate.Refused) as exc:
+        print(f"turing picker gate: {exc}", file=sys.stderr)
+        emit("error", code="gate_refused")
+        return 2
+    except Exception as exc:    # its message may quote a line, and a phase ends with an event
+        emit("error", code=type(exc).__name__.lower()[:40])
+        return 1
+    emit("done", outputs={p.name: pickclient.digest(p) for p in (base, base_scores, out)}, metrics={
+        **{f"decision_{kind}": int(gate["decision"] == kind) for kind in ("onnx", "baseline")},
+        **{f"{kind}_{c['name']}": c["value"] for kind in ("onnx", "baseline") for c in gate[kind]["checks"]
+           if c["value"] is not None},
+        **{f"{kind}_not_passed": sum(c["blocking"] and c["passed"] is not True for c in gate[kind]["checks"])
+           for kind in ("onnx", "baseline")}})
     return 0
 
 

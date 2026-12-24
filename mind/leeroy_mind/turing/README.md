@@ -280,6 +280,21 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   the files it names and, when nothing has changed, points `picker-data/current.json` beside the data
   dir at the model; `turing picker status` shows it. Models and scores go to `picker-data/` too, each
   in a new file.
+- `turing picker prepare --dataset DIR --run picker-1 [--train-root F:/leeroy-train] --data-dir D`
+  (`pickerrun.py`) writes the plan of the GPU run that trains the ONNX picker, `gputrain/plans/<run>.toml`,
+  and starts nothing: the run waits for his go like any other. Its phases are `bench` and `public-replies` on the
+  live model, `train` on the free GPU, then on the CPU `export` (ONNX, and the scores of what was held out)
+  and `gate`; all but the last run in `<repo>/picker/.venv`. When the live model's replies to the public
+  contexts are there already (the folder is named by its digest, which `/api/tags` gives), `public-replies`
+  is left out. It writes the judges' masked lines to `judged.jsonl` in the run's folder,
+  `picker-data/models/<run>/`, where everything the run makes goes: both pickers are scored on those,
+  so the judged pairs of later nights do not count. It refuses when the dataset, the contexts, the base
+  model or the picker's venv is missing, or the export was made with another live model, and warns when the night
+  judge has fewer pairs from after the cut than the gate takes. A run that was stopped goes on with the
+  same plan and another go; once `train.jsonl` is there, `prepare` refuses that id.
+- `turing picker gate --dataset DIR --run RUN_DIR` is that run's last phase: it trains and scores the baseline
+  on the run's `holdouts.jsonl` and `judged.jsonl`, runs gate P0 into `gate.json` and prints the run's JSON events
+  only (`decision_onnx`, `decision_baseline`, each check's value). What it lets through is installed by hand.
 - The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
   (`labmodel.pairsView`): the valid nights pooled, the baseline and the change from it (or why it
   does not count), and by night its status and reason, the member rate only when the night

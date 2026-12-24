@@ -9,7 +9,7 @@ import json
 import math
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -49,8 +49,6 @@ class Encoder:
         self._room = max_len - _SPECIAL - CONTEXT_MIN
 
     def _cut(self, reply: str) -> str:
-        if len(reply) < self._room:     # no token is less than a character, but for one at the start
-            return reply
         offsets = self._plain.encode(reply, add_special_tokens=False).offsets
         return reply if len(offsets) <= self._room else reply[:offsets[self._room - 1][1]]
 

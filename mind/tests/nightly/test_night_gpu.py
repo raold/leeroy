@@ -164,6 +164,21 @@ def test_http_admin_loaded_rows_carry_size(monkeypatch):
     assert [r["size"] for r in rows[1:]] == [0, 0, 0] and rows[1]["size_vram"] == 5
 
 
+def test_http_admin_gives_the_digest_of_a_model_it_lists(monkeypatch):
+    tags = [{"name": "a:q4", "digest": "ab" * 32}, {"name": "b:latest", "digest": "sha256:" + "cd" * 32},
+            {"name": "c:1", "digest": "../x"}]
+    sent = capture_urlopen(monkeypatch, answer=lambda path, body: json.dumps({"models": tags}).encode())
+    a = HttpOllamaAdmin("http://localhost:11434", timeout=7.5)
+    assert [run(a.digest(m)) for m in ("a:q4", "b", "a")] == ["ab" * 32, "cd" * 32, None]
+    assert sent == [("/api/tags", None)] * 3 and sent.timeouts == [7.5] * 3
+    with pytest.raises(LLMError):
+        run(a.digest("c:1"))
+    for raw in (b"no json", b"[]", b"{}", b'{"models": [{"name": "a:q4"}]}'):
+        capture_urlopen(monkeypatch, answer=lambda path, body: raw)
+        with pytest.raises(LLMError):
+            run(a.digest("a:q4"))
+
+
 def test_http_admin_preload_options_ride_along_only_when_given(monkeypatch):
     sent = capture_urlopen(monkeypatch)
     a = HttpOllamaAdmin("http://localhost:11434")

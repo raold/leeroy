@@ -62,10 +62,14 @@ def installed(root: Path) -> dict | None:
     raise ValueError("picker-data/current.json is unreadable")
 
 
-def command(root: Path, model: Path) -> list[str]:
+def python(root: Path) -> Path:
+    """The interpreter of picker/'s own venv."""
     venv = Path(root) / "picker" / ".venv"
-    python = venv / "Scripts" / "python.exe" if os.name == "nt" else venv / "bin" / "python"
-    return [str(python), "-m", "leeroy_picker", "serve", "--model", str(model)]
+    return venv / "Scripts" / "python.exe" if os.name == "nt" else venv / "bin" / "python"
+
+
+def command(root: Path, model: Path) -> list[str]:
+    return [str(python(root)), "-m", "leeroy_picker", "serve", "--model", str(model)]
 
 
 class BaselineScorer:

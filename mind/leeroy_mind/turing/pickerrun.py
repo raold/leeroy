@@ -1,0 +1,172 @@
+"""The picker's GPU run: `prepare` writes its plan and what its phases read, and starts nothing.
+
+    bench            three drafts against one on the live model (bar B1)
+    public-replies   the live model's replies to the public contexts; left out when they are there
+    train            merges the pairs, trains
+    export           ONNX, and the scores of everything held out
+    gate             the baseline's scores, then gate P0 (`turing picker gate --run`)
+
+All but the last are commands of picker/, in its own venv. Everything a run makes goes into
+<repo>/picker-data/models/<run id>/. The lines the judges read come from mind.db, so `prepare` writes them
+there too, masked: both pickers are scored on the same ones, however long the plan waits for its go."""
+import asyncio
+import json
+import os
+import re
+import time
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+from leeroy_mind.gputrain import ledger, plan as gpuplan
+from leeroy_mind.gputrain.plan import LIVE_MODEL, Input, Phase, Plan
+from leeroy_mind.lifecycle import venv_python
+from leeroy_mind.llm.client import LLMError
+from leeroy_mind.nightly.gpu import HttpOllamaAdmin
+from leeroy_mind.talk import pickclient
+
+from . import pickergate
+from .pickergate import Refused
+from .pickerpanel import Reader, Said
+
+TRAIN_ROOT = Path("F:/leeroy-train")    # where picker/ keeps its corpora, replies and base model
+REPLIES_MIN = 0.95      # of the contexts: a reply that failed is not worth another half hour
+CHECKS = ("B1 three drafts cost at most 1 s more", *(f"P0 {name}" for name in (
+    *pickergate.BLOCKING, "flags_auc", "baseline_margin")))
+
+
+# -- the judges' lines -----------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Judged:
+    """The judges' lines said after a dataset's cut: `pairs` as (the row's head, his line, the other), `blind`
+    as (id, whether it is his, the line)."""
+    pairs: list[tuple[dict, Said, Said]]
+    blind: list[tuple[str, bool, Said]]
+    skipped: int = 0        # malformed blind sets
+
+    @property
+    def kinds(self) -> Counter:
+        return Counter(head["kind"] for head, _, _ in self.pairs)
+
+
+def read_judged(reader: Reader) -> Judged:
+    marked, skipped = reader.blind_set()
+    return Judged([({"id": f"j1:{c.id}", "source": "j1", "kind": c.kind}, c.his, c.other) for c in reader.controls()],
+                  [(f"j2:{ident}", his, said) for ident, his, said in marked or ()], skipped)
+
+
+def _judged_rows(judged: Judged) -> list[dict]:
+    side = lambda s: {"context": list(s.context), "channel": s.channel, "text": s.text}
+    return ([{**head, "human": side(his), "bot": side(other)} for head, his, other in judged.pairs]
+            + [{"id": ident, "source": "j2", "human" if his else "bot": side(said)}
+               for ident, his, said in judged.blind])
+
+
+def load_judged(path: Path) -> Judged:
+    side = lambda d: Said(tuple(d["context"]), d["channel"], d["text"])
+    with pickergate.reading("the judged lines' file"):
+        rows = pickergate.read_jsonl(path)
+        return Judged([({k: r[k] for k in ("id", "source", "kind")}, side(r["human"]), side(r["bot"]))
+                       for r in rows if r["source"] == "j1"],
+                      [(r["id"], "human" in r, side(r["human"] if "human" in r else r["bot"]))
+                       for r in rows if r["source"] == "j2"])
+
+
+# -- the plan --------------------------------------------------------------------------------------------
+
+def _live_digest(url: str, model: str) -> str:
+    """The digest of the live model's weights: it names the folder of its replies."""
+    try:
+        digest = asyncio.run(HttpOllamaAdmin(url).digest(model))
+    except LLMError:
+        raise Refused("Ollama does not answer: its digest of the live model names the replies' folder") from None
+    if digest is None:
+        raise Refused("Ollama does not have the live model")
+    return digest
+
+
+def _all_replied(replies: Path, contexts: Path, preset: dict) -> bool:
+    """Whether the live model's replies to these contexts are there, asked for as the export's preset says."""
+    try:
+        setup = json.loads(replies.with_name("setup.json").read_text(encoding="utf-8"))
+        if any(setup[k] != preset[k] for k in ("think", "options")):
+            return False
+        there = {r["id"] for r in pickergate.read_jsonl(replies)}
+        asked = {r["id"] for r in pickergate.read_jsonl(contexts)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return len(asked & there) >= REPLIES_MIN * len(asked) > 0
+
+
+def _put(path: Path, raw: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_bytes(raw)
+    os.replace(tmp, path)
+
+
+@dataclass(frozen=True)
+class Prepared:
+    path: Path
+    plan: Plan
+    judged: Judged
+
+
+def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, live: str, ollama: str, judged: Judged,
+            train_root: Path = TRAIN_ROOT, seed: str = "picker") -> Prepared:
+    """Writes the plan `run` over `data` and the judges' lines into `out`, the run's new folder. Refused when
+    something its phases need is missing, or when the run has begun."""
+    repo, plan_file = Path(data_dir).parent, Path(data_dir) / ledger.PLANS / f"{run}.toml"
+    if not re.fullmatch(gpuplan.ID_RE, run):
+        raise Refused("--run takes an id like picker-1")
+    active = ledger.read_active(data_dir)
+    if active is not None and active.get("id") == run:
+        raise Refused(f"{run} is under way")
+    if (out / "train.jsonl").exists():
+        raise Refused(f"{run} has begun: give its plan another go, or take a new id")
+    picker = pickclient.python(repo)
+    if not picker.is_file():
+        raise Refused("picker/ has no venv yet: see its README")
+    with pickergate.reading("the dataset's preset.json"):
+        preset = json.loads((data.path / "preset.json").read_text(encoding="utf-8"))
+        if preset["model"] != live:
+            raise Refused("the dataset was exported with another live model: export a new one")
+        preset = {k: preset[k] for k in ("think", "options")}
+    contexts = Path(train_root) / "picker" / "contexts.jsonl"
+    if not contexts.is_file():
+        raise Refused(f"no public contexts: `leeroy_picker public sample --out {contexts}` first")
+    models = Path(train_root) / "models"
+    base = sorted((models / "deberta-v3-base").glob("*.json"))
+    if len(base) != 1:
+        raise Refused("no base model, or more than one: `leeroy_picker fetch --model` first")
+    all_replies = Path(train_root) / "picker" / "replies"
+    replies = all_replies / _live_digest(ollama, live) / "replies.jsonl"
+    cached = _all_replied(replies, contexts, preset)
+
+    def phase(name: str, gpu: str, minutes: float, gib: float, *args, **more) -> Phase:
+        return Phase(name, gpu, float(minutes), float(gib), (str(picker), "-m", "leeroy_picker", *map(str, args)),
+                     cwd=str(repo / "picker"), **more)
+    d, on_live = data.path, f"ollama:{LIVE_MODEL}"
+    phases = [
+        phase("bench", on_live, 10, 19, "bench", "--prompts", d / "bench_prompts.jsonl", "--preset", d / "preset.json",
+              "--out", out / "bench.json"),
+        phase("public-replies", on_live, 30, 19, "public", "generate", "--contexts", contexts, "--preset",
+              d / "preset.json", "--out", all_replies),
+        phase("train", "free", 25, 6, "train", "--local", d / "pairs_local.jsonl", "--public-replies", replies,
+              "--contexts", contexts, "--seed", seed, "--models", models, "--out", out, checkpoint_every_min=10.0),
+        phase("export", "none", 10, 0, "finish", "--run", out, "--manifest", d / "manifest.json", "--judged",
+              out / "judged.jsonl"),
+        Phase("gate", "none", 5.0, 0.0, (str(venv_python(repo)), "-m", "leeroy_mind", "turing", "picker", "gate",
+                                         "--dataset", str(d), "--run", str(out), "--data-dir", str(data_dir)),
+              cwd=str(repo / "mind"))]
+    _put(out / "judged.jsonl", "".join(
+        json.dumps(r, ensure_ascii=False) + "\n" for r in _judged_rows(judged)).encode("utf-8"))
+    inputs = [d / "manifest.json", contexts, base[0], out / "judged.jsonl", *([replies] if cached else [])]
+    plan = Plan(id=run, track="picker", purpose=f"train the reply picker on dataset {data.version}, then gate P0",
+                prepared=time.time(), inputs=tuple(Input(str(p), pickclient.digest(p)) for p in inputs),
+                phases=tuple(p for p in phases if not (cached and p.name == "public-replies")),
+                disk_gib=15.0, ram_gib=16.0, checks=CHECKS)
+    gpuplan.validate(plan)
+    _put(plan_file, gpuplan.dump(plan).encode("utf-8"))
+    return Prepared(plan_file, gpuplan.load(plan_file), judged)
