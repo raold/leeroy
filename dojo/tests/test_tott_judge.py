@@ -966,6 +966,17 @@ class StimulusTest(unittest.TestCase):
                 self.assertEqual(self.g10(f"gained=330{share}", "gained=330 gained5=330").verdict, "no data")
                 self.assertEqual(self.g10(f"gained=330{share}", "gained=330 gained5=299").verdict, "fail")
 
+    def test_g10_reads_a_field_after_a_stray_character(self):
+        """Review of #790, R2-1, which the Throne's judge never had: it takes the fields from the line's own parser."""
+        line = ("dojo_tott_stim name=xp member={} level=81 gained=330 gained5={} needed=1000 missed=0 "
+                "paying_kills=57").format
+        for name in ("gained5", "member", "missed", "paying_kills"):
+            for low, want in ((None, "pass"), (2, "fail"), (3, "fail")):
+                with self.subTest(name=name, low=low):
+                    rows = [line(m, 299 if m == low else 330) for m in range(1, 6)]
+                    rows[1] = rows[1].replace(f" {name}=", f" #{name}=")
+                    self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": rows}), want)
+
     def g10(self, *shares, rest="missed=0 paying_kills=57"):
         return gates(stimuli={**STIMULI, "xp": [f"dojo_tott_stim name=xp level=81 {share} needed=1000 {rest}"
                                                 for share in shares]})["G10"]

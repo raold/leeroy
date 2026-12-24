@@ -588,7 +588,7 @@ class StimuliTest(unittest.TestCase):
         got = gates(stimuli=self.stim(xp=STIMULI["xp"] + [self.DEAD]))["G10"]
         self.assertEqual(got.verdict, "pass")
         self.assertIn("1/1 inside 30-36%: 32.856%", got.detail)
-        self.assertIn("left out, dead or away at a paid kill: 17.602% missed 2", got.detail)
+        self.assertIn("left out, dead or absent at a paid kill: 17.602% missed 2", got.detail)
         self.assertNotIn("left out", gates()["G10"].detail)
 
     def test_g10_without_a_member_alive_at_every_paid_kill_is_no_data(self):
@@ -691,6 +691,25 @@ class StimuliTest(unittest.TestCase):
                 share = "" if torn is None else f" gained5={torn}"
                 self.assertEqual(self.g10(f"gained=560000{share}", "gained=560000 gained5=560000").verdict, "no data")
                 self.assertEqual(self.g10(f"gained=560000{share}", "gained=560000 gained5=500000").verdict, "fail")
+
+    def test_g10_reads_the_new_fields_after_a_stray_character(self):
+        """Review of #790, R2-1: the line's own parser finds a name after any character that is no part of a word, so
+        what looks for the new fields has to find it there too, and never writes one twice."""
+        def stray(*names, low=None):
+            rows = []
+            for m in range(1, 6):
+                line = (f"dojo_brc_stim name=xp member={m} level=81 gained=560000 gained5="
+                        f"{500000 if m == low else 560000} needed=1704400 dead_kills=0 paying_kills=57")
+                rows.append(line)
+            for name in names:
+                rows[1] = rows[1].replace(f" {name}=", f" #{name}=")
+            return gates(stimuli=self.stim(xp=rows))["G10"].verdict
+        for names in (("gained5",), ("member",), ("paying_kills",), ("gained5", "member", "paying_kills")):
+            for low, want in ((None, "pass"), (2, "fail"), (3, "fail")):
+                with self.subTest(names=names, low=low):
+                    self.assertEqual(stray(*names, low=low), want)
+        one = "dojo_brc_stim name=xp #member=1 level=81 gained=560000 gained5=560000 needed=1704400 dead_kills=0"
+        self.assertEqual(verdict("G10", stimuli=self.stim(xp=[one])), "no data", "it names its member")
 
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")
