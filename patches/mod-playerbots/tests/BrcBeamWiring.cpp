@@ -592,24 +592,24 @@ int main()
               "a clock read a moment earlier ends nobody's fight");
     }
 
-    // Something keeps the relief from its spot, 23 yd away. For 10 s it only walks; then it casts again where it stands,
-    // and no cast of its own is cut anew.
+    // Something keeps the relief from its spot, 23 yd away. For 13 s it only walks; then it casts again where it
+    // stands, and no cast of its own is cut anew.
     {
         Pull pull(12);
         pull.Held(60, 20);
         pull.Feeds(pull.ranged);
         Position to;
         bool walks = true;
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 5; ++i)
         {
             nowMs += 2400;
             walks = walks && BrcBeamMove(&pull.third, to) && BrcHoldsBeamCasts(&pull.third);
         }
-        nowMs += 400;
+        nowMs += 1000;
         bool const asked = BrcBeamMove(&pull.third, to) && Near(to, 585.03f, 977.9f);
         pull.Feeds(pull.ranged);
         check(walks && asked && !BrcHoldsBeamCasts(&pull.third) && pull.Cuts(pull.third) == 1,
-              "a relief that can't get there casts again after 10 s");
+              "a relief that can't get there casts again after 13 s");
     }
 
     if (failures)

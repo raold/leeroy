@@ -516,7 +516,7 @@ int main()
               "the more fed zealot's post is filled first");
     }
 
-    // A relief that isn't there 10 s after its call can't get there. The next is called, and it casts where it stands.
+    // A relief that isn't there 13 s after its call can't get there. The next is called, and it casts where it stands.
     {
         std::vector<BeamLine> const one = { Beams()[0] };
         Point const post = { 585.03f, 979.9f };
@@ -529,26 +529,27 @@ int main()
         bool const called = first.Of(2).duty == BeamDuty::Relief && first.TakeCut(2, false) && first.HoldsCasts(2);
         BeamTurns onlyOne = first;
         BeamTurns arrived = first;
+        BeamTurns feared = first;
 
-        Read(first, one, { Bot(1, 65, post), Bot(2, 0, away), Bot(3, 0, away) }, 29900);
+        Read(first, one, { Bot(1, 65, post), Bot(2, 0, away), Bot(3, 0, away) }, 32900);
         bool const waits = first.Of(2).duty == BeamDuty::Relief && first.Of(3).duty == BeamDuty::None &&
                            first.HoldsCasts(2);
-        Read(first, one, { Bot(1, 65, post), Bot(2, 0, away), Bot(3, 0, away) }, 30000);
+        Read(first, one, { Bot(1, 65, post), Bot(2, 0, away), Bot(3, 0, away) }, 33000);
         check(called && waits && first.Of(3).duty == BeamDuty::Relief && first.TakeCut(3, false),
-              "10 s after the call the next one is called");
+              "13 s after the call the next one is called");
         check(called && waits && first.Of(2).duty == BeamDuty::None && !first.HoldsCasts(2), "the first casts again");
 
         // Nobody else is free: it is asked again, casting all the while, and gives way to the first that is.
-        Read(onlyOne, one, { Bot(1, 65, post), Bot(2, 0, away), Bot(3, 9, away) }, 30000);
+        Read(onlyOne, one, { Bot(1, 65, post), Bot(2, 0, away), Bot(3, 9, away) }, 33000);
         BeamTurns came = onlyOne;
         check(called && onlyOne.Of(2).duty == BeamDuty::Relief && !onlyOne.HoldsCasts(2) && !onlyOne.TakeCut(2, false),
               "with nobody else free it is asked again, and casts all the while");
-        Read(onlyOne, one, { Bot(1, 67, post), Bot(2, 0, away), Bot(3, 0, away) }, 31000);
+        Read(onlyOne, one, { Bot(1, 67, post), Bot(2, 0, away), Bot(3, 0, away) }, 34000);
         check(called && onlyOne.Of(3).duty == BeamDuty::Relief && onlyOne.Of(2).duty == BeamDuty::None,
               "it gives way to the first that is free");
 
         // Once it does come, its next call is like any other's.
-        Read(came, one, { Bot(1, 66, post), Bot(2, 1, relief), Bot(3, 9, away) }, 32000);
+        Read(came, one, { Bot(1, 66, post), Bot(2, 1, relief), Bot(3, 9, away) }, 35000);
         bool const holds = came.Of(2).duty == BeamDuty::Holder;
         Read(came, one, { Bot(1, 0, relief), Bot(2, 82, post), Bot(3, 9, away) }, 64000);
         Read(came, one, { Bot(1, 1, relief), Bot(2, 82, away), Bot(3, 9, away) }, 64400);
@@ -556,8 +557,14 @@ int main()
         check(called && holds && came.HoldsCasts(2) && came.TakeCut(2, false), "one that came is trusted again");
 
         // One that stands on its spot is there, fed or not.
-        Read(arrived, one, { Bot(1, 65, post), Bot(2, 0, relief), Bot(3, 0, away) }, 31000);
+        Read(arrived, one, { Bot(1, 65, post), Bot(2, 0, relief), Bot(3, 0, away) }, 34000);
         check(called && arrived.Of(2).duty == BeamDuty::Relief, "a relief on its spot is let be");
+
+        // Corla's fear costs a relief 3 s and the way back: 12 s after its call it is 3 yd off its spot, and comes.
+        Read(feared, one, { Bot(1, 65, post), Bot(2, 0, { 585.03f, 987.9f }), Bot(3, 0, away) }, 32000);
+        bool const goesOn = feared.Of(2).duty == BeamDuty::Relief && feared.Of(3).duty == BeamDuty::None;
+        Read(feared, one, { Bot(1, 66, post), Bot(2, 1, relief), Bot(3, 0, away) }, 32800);
+        check(called && goesOn && feared.Of(2).duty == BeamDuty::Holder, "a relief feared on its way still comes");
     }
     // It never came to one post: the other post in need gets it.
     {
@@ -566,7 +573,7 @@ int main()
         std::vector<BeamMember> const party = { Bot(1, 9, away), Bot(2, 0, away), Bot(3, 9, away) };
         Read(turns, Beams(), party);
         bool const east = turns.Of(2).duty == BeamDuty::Relief && turns.Of(2).spot == 0;
-        Read(turns, Beams(), party, 10000);
+        Read(turns, Beams(), party, 13000);
         check(east && turns.Of(2).duty == BeamDuty::Relief && turns.Of(2).spot == 1, "it is sent to the other post");
     }
 
