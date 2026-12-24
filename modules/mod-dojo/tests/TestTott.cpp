@@ -884,6 +884,7 @@ DOJO_TEST(TottRunGivesTheShareOfFiveLivingMembers)
     CHECK_EQ(line({ { 0.28, 300 } }), std::string("gained5=300"));
     CHECK_EQ(line({ { 0.35, 300 }, { 0.28, 100 } }), std::string("gained5=340"));  // one dead, then none
     CHECK_EQ(line({ { 0.56, 1 }, { 0.56, 1 } }), std::string("gained5=1"));        // two halves, rounded once
+    CHECK_EQ(line({ { 0.35, 2 } }), std::string("gained5=2"));                     // 1.6, to the nearest
     CHECK_EQ(line({ { 0.28, 300 }, { std::nullopt, 300 } }), std::string("gained5=na"));  // the first rate is spent
     CHECK_EQ(line({ { std::nullopt, 300 }, { 0.28, 300 } }), std::string("gained5=na"));
     CHECK_EQ(line({ { 0.0, 300 }, { 0.28, 300 } }), std::string("gained5=na"));
