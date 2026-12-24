@@ -31,7 +31,8 @@ The judge runs once every set is done, from the run's directory alone (`rejudge`
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
 of the same build that did not abort (the first one a judgment finds is kept; none is not) and S5's xp lines, from a
 clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the
-run's records (written whole or not at all); report.json keeps ids and counts only.
+run's records (written whole or not at all); report.json keeps ids and counts only, and names every other attempt of the
+build (`attempts`), so that a stimulus or a set repeated until it passed is seen.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -124,7 +125,7 @@ class Sets:
     party: Callable | None = None  # (spec, seed, the record's comp) -> why it breaks the set's party rule, or None
     clears: tuple = ()  # the clears set A and set B need, its judge's constants; proof has nothing to stop by without
     runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
-    limit: str = ""
+    limit: str = ""  # what the sets say nothing about, as their ruling words it: every judgment's report states it
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -205,7 +206,9 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
                        ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))),
-           party=_tjs_party, clears=(tjs.CLEARS_86, tjs.CLEARS_85), runless=("G1", "G8", "G9", "G11"))
+           party=_tjs_party, clears=(tjs.CLEARS_86, tjs.CLEARS_85), runless=("G1", "G8", "G9", "G11"),
+           limit="set A says nothing about parties with a druid or shaman healer; set B's seed 11 has a druid, and "
+                 "only its clear is judged (A24)")
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
@@ -529,6 +532,53 @@ def stim_report(layout, table: Sets, source) -> dict | None:
     return None
 
 
+def _said(folder: Path, file: str, take) -> dict | None:
+    """What `take` finds in a folder's JSON file, or why it cannot be read: a list for the reader costs no verdict."""
+    try:
+        return take(json.loads((folder / file).read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return dict(unread=f"no {file}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return dict(unread=f"{file} unreadable")
+
+
+def _verdicts(report: dict) -> dict:
+    return dict(gates={g["name"]: g["verdict"] for g in report.get("gates") or []})
+
+
+def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
+    """Every stimulus folder of this build and every set folder of it but this run's, oldest first, so that a repeat is
+    seen whatever the judge used (review of 2026-12-24): a stimulus report's gates, failure codes and aborts, a set's
+    runs, faults, stop and gates. A folder that cannot be read is named as such, since its build is unknown."""
+    def stimuli(report):
+        if report["kind"] != table.stim_kind or report["source"] != source:
+            return None
+        failures = [case["name"] + ("" if case.get("arg") is None else f"-{case['arg']}") + f": {code}"
+                    for case in report.get("stimuli") or []
+                    if (code := (case.get("observation") or {}).get("failure"))]
+        return dict(_verdicts(report), failures=failures, aborted=[key for key in STIM_ABORTS if key in report])
+
+    def sets(state):
+        if state["kind"] != f"dojo-{table.key}-sets" or state["source"] != source:
+            return None
+        count = {spec.name: 0 for spec in table.specs}
+        for r in state["runs"]:
+            count[r["set"]] += 1
+        return dict(runs=count, faults=len(state.get("faults") or []),
+                    **{key: state[key] for key in ("partial", "stopped_early") if state.get(key)})
+
+    found = {}
+    folders = Path(layout.data) / "runs"
+    for folder in folders.glob(f"*-{table.key}-stim-*"):
+        found[folder.name] = _said(folder, "report.json", stimuli)
+    for folder in folders.glob(f"*-{table.key}-sets-*"):
+        if folder.name != Path(out).resolve().name:
+            found[folder.name] = said = _said(folder, "state.json", sets)
+            if said is not None and "unread" not in said:
+                said.update(_said(folder, "report.json", _verdicts))
+    return [dict(folder=name, **said) for name, said in sorted(found.items()) if said is not None]
+
+
 def assemble(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> tuple[dict, tuple]:
     """Each set's runs in seed order, and every session's boot, from the run's directory; `live` names the Server.log of
     a session whose world still runs."""
@@ -601,14 +651,18 @@ def _stopped_gate(table: Sets, state: dict, sets_runs: dict, gate: gates.Gate) -
 
 
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
+    if table.limit:
+        report["limit"] = table.limit
+    report["attempts"] = attempts(layout, table, out, state["source"])
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
-    # The first report a judgment finds is the run's for good; none is never kept, though a runner before 2026-12-24
-    # kept its reason, so a judgment after the stimuli finds them.
+    # The first report a judgment finds is the run's for good, saved before the judge can raise; none is never kept,
+    # though a runner before 2026-12-24 kept its reason, so a judgment after the stimuli finds them.
     if state.get("judged_with", {}).get("stimuli_report") in (None, _no_stim(table)):
         state.pop("judged_with", None)
         if found := stim_report(layout, table, state["source"]):
             state["judged_with"] = found
+            _save(out, state)
     used = state.get("judged_with") or dict(stimuli_report=f"none found: {_no_stim(table)}", stimuli={})
     stimuli = dict(used["stimuli"])
     report["stimuli_report"] = used["stimuli_report"]
@@ -673,6 +727,14 @@ def _partial(table: Sets, seeds: dict | None, only) -> dict[str, int] | None:
     return {spec.name: seeds[spec.name] for spec in table.specs if spec.name in seeds}
 
 
+def _mode_of(state: dict) -> str:
+    """The mode the run began in. A state from before the modes ran everything, and names no seeds either; one that
+    names its seeds and no mode was changed by hand."""
+    if "mode" not in state and "set_seeds" in state:
+        raise LayoutError("the run's state.json names its seeds and no mode, so it was changed; start a new one")
+    return state.get("mode", "read")
+
+
 def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
     if mode is not None and mode not in MODES:
         raise LayoutError(f"the sets' mode is {' or '.join(MODES)}, not {mode}")
@@ -706,13 +768,16 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     if ids.fingerprints(paths + layers) != state["sql"]:
         raise LayoutError("the --sql-out files changed since the run; G1 would judge other rows")
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
-                  sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=state.get("mode", "read"),
+                  sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=_mode_of(state),
                   left=_left(table, state), paused=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     if report["left"]:
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
                           + " left); --resume it")
+    if state["sessions"] and "native_logs" not in state["sessions"][-1]:
+        raise LayoutError("the run's last session has not kept its logs: its runner still holds the run, or died; wait "
+                          "for it, or --resume it")
     judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report)
     _save(out, state)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -765,7 +830,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         if began != layout.rules_overlay:
             raise LayoutError(f"the run began under the {began} overlay and the layout names {layout.rules_overlay}; "
                               f"provision {began} to resume it, or start a new one")
-        mode_began = state.get("mode", "read")  # a state from before the modes: every run went to its end then
+        mode_began = _mode_of(state)
         if mode is not None and mode != mode_began:
             raise LayoutError(f"the run began in {mode_began} mode; resume it without --mode or with the same")
         state["overlay"] = began

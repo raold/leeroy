@@ -2160,7 +2160,7 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   (trial). Its recorded party must have a priest or paladin healer, and in a suns run a melee damage dealer too. A
   record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
   for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
-  refuse a run begun on others.
+  refuse a run begun on others. The report's `limit` states what set A says nothing about: druid and shaman healers.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
@@ -2228,12 +2228,13 @@ runner holds the realm between runs:
   own seeds (`--seeds` again must match them), a full run never resumes as a partial one, and `--seeds` beside `--only`
   or `--judge`, or outside 1 to the set's own count, is refused before anything changes.
 - **The mode** (PM, 2026-12-24): `--mode read`, the default, runs everything. `--mode proof` starts no run once a set's
-  clear bar is out of reach: the runs lost (a crash, a run stopped at the cap, a run that did not clear) leave fewer than
-  the 9 of 10 (set A) or 3 of 5 (set B) that G2 or G3 needs. An unread run is no clear, but never counts as lost. The
-  stopped set and every set after it start nothing more, on a resume too. Its gate reads `fail` (`stopped: 2 clears in 4
-  runs, 9 needed`), every gate over runs that did not happen reads `no data` (`stopped early`), and the others keep
+  clear bar is out of reach: the runs lost (a crash, a run stopped at the cap, a run that did not clear) leave fewer
+  than the 9 of 10 (set A) or 3 of 5 (set B) that G2 or G3 needs. An unread run is no clear, but never counts as lost.
+  The stopped set and every set after it start nothing more, on a resume too. Its gate reads `fail` (`stopped: 2 clears
+  in 4 runs, 9 needed`), every gate over runs that did not happen reads `no data` (`stopped early`), and the others keep
   their verdict. A set that was not stopped reports the same in both modes. `state.json` and `report.json` name the
-  mode, a resume never changes it (a state from before the modes is `read`), and `proof` does not go with `--seeds`.
+  mode, a resume never changes it (a state from before the modes is `read`; one that names its seeds and no mode is
+  refused), and `proof` does not go with `--seeds`.
 
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
@@ -2246,8 +2247,12 @@ crashed or manual), and replace any xp the stim report holds; otherwise G10 is n
 `xp`. A run is called crashed only after its record is read once more past its END line or the world's end
 (dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first stimuli
 report a judgment finds is kept in `state.json`, so judging again never reads a newer one, or another cap. A judgment
-that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. `--judge` refuses
-an unfinished run and leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a
+that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. A report found is
+kept before the judge runs, so one that raises can't lead to another. Every judgment's report lists the build's
+`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
+keys, and every other set folder with its runs, faults, stop and gates. A folder that can't be read is named as such.
+`--judge` refuses an unfinished run, and one whose last session has not kept its logs (its runner still holds it, or
+died: `--resume` it), and leaves its report as it was. `state.json` is written whole or not at all (a temp file, then a
 rename), and keeps the runs' records. `report.json` keeps ids and counts only: the `--sql-out` files' sha256, the gates,
 the runs left, the crashed, manual, fault and not-booted counts, and the boots. The gates are judged even when the last
 stop failed, but the run passes only with its world confirmed down and every attempt settled (no `shutdown_error`,

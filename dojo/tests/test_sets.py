@@ -2796,8 +2796,10 @@ class CliTest(unittest.TestCase):
                     attempts=[dict(folder="s1", unread="no report.json"), dict(folder="s2", gates={}, failures=[],
                                                                               aborted=[])])
         for report, lines in ((done, ["     limit: set A says nothing",
-                                      "     attempts of this build (report.json): s1, s2"]),
-                              (dict(done, limit="", attempts=done["attempts"][1:]), [])):
+                                      "     other attempts of this build (report.json): s1"]),
+                              (dict(done, limit="", attempts=done["attempts"][1:]), []),
+                              (dict(done, limit="", stimuli_report="none found", attempts=[dict(folder="a-sets")]),
+                               ["     other attempts of this build (report.json): a-sets"])):
             with self.subTest(lines=lines), patch.object(cli, "load", return_value="layout"), \
                     patch.object(sets, "rejudge", return_value=report), patch("builtins.print") as printed:
                 self.assertEqual(cli.run(self.parse("--dungeon", "tjs", "--judge", "D")), 0)
