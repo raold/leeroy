@@ -74,7 +74,9 @@ bool ResummonLiu(bool liuSummoned, bool liuDone);
 // Whether a Serpent Warrior sets off now, sent or by its own evade: once, and only alive.
 bool WarriorLeaves(bool alive, bool leaving);
 
-// A trial foe takes up Intensity once a fight, at the first hit of a player or a pet on it or its partner.
+// A trial foe takes up Intensity once a fight, at the first hit of a player or a pet on it or its partner. Triggered,
+// since the core's DoCast refuses any other cast while Agony is being cast, and nothing would try again; an instant
+// triggered cast leaves Agony running.
 template <typename Ai>
 void TakeUpIntensity(Ai& ai, std::uint32_t spell, bool& fighting, bool hasIntensity)
 {
@@ -82,7 +84,7 @@ void TakeUpIntensity(Ai& ai, std::uint32_t spell, bool& fighting, bool hasIntens
         return;
 
     fighting = true;
-    ai.DoCastSelf(spell);
+    ai.DoCastSelf(spell, true);
 }
 
 // The doors, as the instance's DoorData rows give them (the core ANDs every row of a door: a room door shuts while its
