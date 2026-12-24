@@ -67,7 +67,21 @@ Parsed ParseStart(std::string_view args);
 inline constexpr uint64_t LiuBackWaitMs = 90000;
 uint32_t LiuBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs);
 bool LiuBackWaitOver(uint64_t wipedMs, uint64_t nowMs);
-std::string_view WipeFailure(bool phase3Reached, bool wiped);  // phase3_not_reached, no_wipe
+// phase3_not_reached. A Liu who never leaves her fight is the reading failing, not no data (A23).
+std::string_view WipeFailure(bool phase3Reached);
+// Liu back where a new attempt can start (A23): alive, not evading, both of the flags that keep a player off her gone,
+// home, and her fight not started.
+inline constexpr float LiuHomeYards = 4.0f;
+struct LiuHome
+{
+    bool alive = false;
+    bool evading = false;
+    bool notSelectable = false;
+    bool nonAttackable = false;
+    float homeYards = 0.0f;
+    bool notStarted = false;
+};
+bool LiuIsBack(LiuHome const& liu);
 // Where her phase 3 leads once Yu'lon is up: S1's wipe; S3's quick kill of Liu, whose moment is Yu'lon's summon, to
 // the kill; every other run, S3's Sha among them, on through her beaten blow toward the Sha (stim-fix C).
 std::string_view AfterLiuPhase3(Kind kind, Tjs::Boss boss);  // wipe, kill, liu_beaten
@@ -91,6 +105,11 @@ using TottStim::ExitRings;
 using TottStim::ScanYards;
 // burst_not_seen, zao_not_corrupted, yulon_not_summoned, bounds_not_seen
 std::string_view MomentFailure(Tjs::Boss boss);
+// Mari's Sha Residue reaches a player only from the pool a dying water leaves (A26), so her quick kill waits in one:
+// the pool the fixture steps into, by its flat distance (none without a pool), and why the wait ends with no reading
+// once QuickKillLimitMs is over: residue_pool_missing, aura_not_landed.
+std::optional<std::size_t> NearestPool(Point at, std::vector<Pool> const& pools);
+std::string_view PoolFailure(bool poolSeen, bool auraOn, uint64_t waitedMs);
 
 // S3's and the prep's Mari (stim-fix A). The fixture waits out her pull and her waters on the landing, in her room,
 // that stands farthest outside every Hydrolance volley's spots, each kept out by its spell's radius and StandMargin
@@ -185,6 +204,25 @@ bool StacksStalled(uint64_t lastRiseMs, uint64_t nowMs);
 uint32_t UltimateMs(uint64_t stack10Ms, std::optional<uint64_t> castMs, uint64_t nowMs);
 // ultimate_ms for a cast short of the 10th stack: the script failing, written past every bar (#706 review r2 N3).
 inline constexpr uint32_t UltimateShortMs = std::numeric_limits<uint32_t>::max();
+// Whether Intensity's own aura is on Strife is read this long after the first blow that landed (A25): without it no
+// stack can rise.
+inline constexpr uint64_t IntensityReadMs = 1000;
+bool IntensityDue(std::optional<uint64_t> firstBlowMs, uint64_t nowMs);
+// What stalled stacks mean (PM 2026-12-24, gate rule B). A blow that landed on Strife in his fight, and Intensity never
+// on him, is the script failing: the line is written. Without such a blow, after he left his fight, or with Intensity
+// seen, nothing was read, and the stimulus ends with that name.
+struct IntensityWatch
+{
+    uint32_t blows = 0;
+    std::optional<uint64_t> firstMs;
+    bool seen = false;
+    bool left = false;
+
+    void Blow(bool landed, bool inFight, uint64_t nowMs);
+    void Sample(bool on, bool inFight);
+    std::optional<uint32_t> SinceFirstMs(uint64_t nowMs) const;
+    std::string_view StallFailure() const;  // no_blow_landed, strife_left, stacks_stalled; empty: write the line
+};
 // (a) trial_not_started, stacks_stalled; (b) bounds_not_seen, no_figment
 std::string_view S7Failure(S7Part part, bool started, bool missing);
 // The trial's melee (stim-fix B). Strife and Peril cannot move, so the fixture is placed inside the core's melee range
@@ -229,6 +267,14 @@ uint32_t LiuMs(uint64_t lastKillMs, std::optional<uint64_t> summonedMs, uint64_t
 // S5: one bot killed 55 s after the first Bounds' start, about 5 s before the second. Touch of Nothingness holders are
 // counted at each application and each Nothingness pulse.
 inline constexpr uint64_t KillAfterFirstBoundsMs = 55000;
+// The party joins the fixture in his room before the pull (A25): his door shuts at it, and a member left outside
+// draws him past his leash. The fixture's spot is past the door and out of his aggro. A member is inside when it
+// stands DoorInsideYards past the door's plane toward his home and within his leash of it.
+inline constexpr Point ShaRoomSpot{ 904.80f, -2637.38f, 184.72f };
+inline constexpr float ShaLeashYards = 53.0f;  // ShaOfDoubt.cpp's EvadeRange
+inline constexpr float DoorInsideYards = 2.0f;
+bool InsideRoom(Point at, Point door, Point home);
+std::string_view RoomFailure(uint32_t outside, bool doorShut);  // party_outside_room, sha_door_open
 // second_bounds_not_seen, kill_late (the second Bounds came first), party_lost (a second death before the reading)
 std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool partyLost);
 class TouchCount
@@ -260,11 +306,23 @@ inline constexpr uint32_t EntranceTrigger = 7854;
 inline constexpr uint32_t ExitTrigger = 7687;
 inline constexpr Point EntranceArrival{ 953.37f, -2487.5f, 180.43f };
 inline constexpr Point NicheLand{ 5803.97f, 591.09f, 660.88f };
+// Where a player who takes Dalaran's teleport lands: the party's way to the portal starts here.
+inline constexpr Point DalaranLanding{ 5804.15f, 624.77f, 647.77f };
 inline constexpr uint64_t BotsWatchMs = ElevatorWatchMs;
 inline constexpr float StayYards = 1.0f;
 bool StayedPut(Point from, Point now);
-// trigger_missing (a trigger row absent from the world database), no_party, fixture_not_teleported
-std::string_view EntranceFailure(bool triggersFound, uint32_t members, bool fixtureTeleported);
+// The spot `yards` along a path (its points in order), or its end when it is shorter, with the yards walked to it and
+// the straight distance from the path's start; none for a path of fewer than two points.
+struct PathSpot
+{
+    Point at;
+    float walked = 0.0f;
+    float straight = 0.0f;
+};
+std::optional<PathSpot> AlongPath(std::vector<Point> const& path, float yards);
+// trigger_missing (a trigger row absent from the world database), no_party. A portal that moves nobody is the reading
+// failing: its line says arrived=0.
+std::string_view EntranceFailure(bool triggersFound, uint32_t members);
 }  // namespace Dojo::TjsStim
 
 #endif

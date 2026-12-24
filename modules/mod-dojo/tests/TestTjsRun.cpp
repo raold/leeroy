@@ -67,6 +67,37 @@ std::map<std::string, std::string> MechOf(Run& run, uint64_t nowMs = 3600000)
     return Fields(lines.back());
 }
 
+// A mech field by its name; "absent" when the line has none.
+std::string FieldOf(std::map<std::string, std::string> const& fields, std::string const& name)
+{
+    auto const it = fields.find(name);
+    return it == fields.end() ? "absent" : it->second;
+}
+
+// A second of a boss's fight: his health, his distance from home and the living members.
+Sample Fighting(Boss boss, double pct, double homeYards, uint32_t living)
+{
+    Sample sample;
+    sample.healthPct[std::size_t(boss)] = pct;
+    sample.homeYards[std::size_t(boss)] = homeYards;
+    sample.living = living;
+    return sample;
+}
+
+// A second with no boss fighting.
+Sample Quiet(uint32_t living)
+{
+    Sample sample;
+    sample.living = living;
+    return sample;
+}
+
+std::string EndOf(std::vector<std::string> const& lines)
+{
+    std::vector<std::string> const ends = Lines(lines, "dojo_tjs_end");
+    return ends.size() == 1 ? ends[0] : std::to_string(ends.size()) + " end lines";
+}
+
 // A run opened at 0 and read once at 0 (its baseline).
 Run Opened()
 {
@@ -234,13 +265,77 @@ DOJO_TEST(TjsRunWritesAFightLinePerPullAndTheMechLineAtClose)
     run.TankDamage(50, 1000, 1000);
     run.TankDamage(900, 100, 1000);  // a killing blow counts up to the health the tank had
     std::vector<std::string> const lines = Kill(run, Boss::Mari, 11000);
-    CHECK_EQ(lines.size(), std::size_t(1));
+    CHECK_EQ(lines.size(), std::size_t(2));  // the fight, then the pull's end
     CHECK(!lines.empty() &&
           lines[0] == "dojo_tjs_fight boss=mari pull=1 result=kill ms=10000 tank_loss_pct_s=1.50 variant=none");
+    CHECK(!lines.empty() && lines.back().rfind("dojo_tjs_end instance=960001 pull=1 boss=mari result=kill ", 0) == 0);
     std::map<std::string, std::string> const mech = MechOf(run, 12000);
     CHECK_EQ(mech.at("done_mask"), std::string("1"));
     CHECK_EQ(mech.size(), MechNames.size() + 1);  // the instance and every field
     CHECK(run.Close(13000).empty());
+}
+
+DOJO_TEST(TjsRunEndsAPullByWhoWasStillAlive)
+{
+    auto const fight = [](Run& run) {
+        Engage(run, Boss::Sha, 1000, Fighting(Boss::Sha, 80.0, 3.0, 5));
+        Hold(run, Boss::Sha, 9000, Fighting(Boss::Sha, 41.5, 12.25, 1));
+    };
+    std::string const head = "dojo_tjs_end instance=960001 pull=1 boss=sha result=";
+    {
+        Run run = Opened();
+        fight(run);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 10000, Quiet(0))),
+                 head + "wipe ms=9000 boss_pct=41.50 alive=0 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // he left them standing: no wipe
+        fight(run);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 10000, Quiet(1))),
+                 head + "reset ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();
+        fight(run);
+        CHECK_EQ(EndOf(Kill(run, Boss::Sha, 10000, Quiet(1))),
+                 head + "kill ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // everyone died, and one stood up again before the reading: still a wipe
+        fight(run);
+        run.Died(Player(P1), PartyLeft(0), 9500);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 10000, Quiet(1))),
+                 head + "wipe ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // the party left in the fight: its last reading
+        fight(run);
+        CHECK_EQ(EndOf(run.Close(10000)), head + "lost ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // nobody read him or the members: neither a wipe nor a reset
+        Engage(run, Boss::Sha, 1000);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 5000)),
+                 head + "unknown ms=4000 boss_pct=na alive=na home_yd=na evade=none");
+    }
+}
+
+DOJO_TEST(TjsRunEndsAnEvadeWhereItHappened)
+{
+    // The Sha's leash is read each tick of his own; the sample a second before could still show him well inside it.
+    Run run = Opened();
+    run.Evaded(Npc(1, Id::Sha), 4, 9.0);  // outside any pull: nothing
+    Engage(run, Boss::Sha, 1000, Fighting(Boss::Sha, 99.0, 45.0, 5));
+    run.Evaded(Npc(2, Id::Figment), 0, 70.0);  // not a boss
+    run.Evaded(Npc(1, Id::Sha), 1, 53.4);
+    CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 2000, Quiet(5))),
+             std::string("dojo_tjs_end instance=960001 pull=1 boss=sha result=reset ms=1000 boss_pct=99.00 alive=5 "
+                         "home_yd=53.40 evade=boundary"));
+    // The next pull starts with no reading of its own.
+    Engage(run, Boss::Sha, 3000);
+    CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 4000)),
+             std::string("dojo_tjs_end instance=960001 pull=2 boss=sha result=unknown ms=1000 boss_pct=na alive=na "
+                         "home_yd=na evade=none"));
 }
 
 DOJO_TEST(TjsRunReadsTheBossesOnceMoreAsThePartyLeaves)
@@ -249,6 +344,7 @@ DOJO_TEST(TjsRunReadsTheBossesOnceMoreAsThePartyLeaves)
     Engage(run, Boss::Liu, 1000);
     std::vector<std::string> const lines = run.Close(Only(Boss::Liu, Enc::Done), {}, 30500);
     CHECK_EQ(Lines(lines, "dojo_tjs_fight").size(), std::size_t(1));
+    CHECK_EQ(Lines(lines, "dojo_tjs_end").size(), std::size_t(1));
     CHECK(!lines.empty() && Fields(lines[0])["result"] == "kill");
     CHECK(!lines.empty() && Fields(lines.back())["done_mask"] == "4");
 
@@ -941,6 +1037,18 @@ DOJO_TEST(TjsRunCountsTheDoorsSamplesAgainstTheirBosses)
     std::map<std::string, std::string> const mech = MechOf(run);
     CHECK_EQ(mech.at("door_mari_wrong"), std::string("5"));  // open at 2000, then shut in each sample from 5000 on
     CHECK_EQ(mech.at("door_sha_wrong"), std::string("2"));
+    // Each door's samples in its own boss's fight, right or wrong: Mari's at 2000 and 3000, the Sha's three.
+    CHECK_EQ(FieldOf(mech, "door_mari_samples"), std::string("2"));
+    CHECK_EQ(FieldOf(mech, "door_sha_samples"), std::string("3"));
+
+    Run blind = Opened();  // both fought, neither door ever loaded: 0 samples, never na
+    Engage(blind, Boss::Mari, 1000);
+    Wipe(blind, Boss::Mari, 5000);
+    Engage(blind, Boss::Sha, 6000);
+    std::map<std::string, std::string> const none = MechOf(blind);
+    CHECK_EQ(FieldOf(none, "door_mari_samples"), std::string("0"));
+    CHECK_EQ(FieldOf(none, "door_sha_samples"), std::string("0"));
+    CHECK_EQ(none.at("door_mari_wrong"), std::string("0"));
 }
 
 DOJO_TEST(TjsRunTimesTheTwinDoorAndExitsFromTheSecondDone)
