@@ -200,6 +200,7 @@ def odd_runs():
         # a person's to judge
         read(errors=[(9, SHUT[1])]), read(errors=None), read(rec=None), read(rec=None, cut=True),
         read(lines=wipe, rec=None), read(rec=record(bossesKilled=0)), read(rec=record(bossesKilled=None)),
+        read(lines=wipe), read("romogg", rec=record(failReason="party wiped on Rom'ogg Bonecrusher")),
         *(read(lines=pull_lines("karsh", 77, result, alive=alive), rec=record(bossesKilled=int(result == "kill")))
           for result, alive in (("reset", 1), ("reset", "na"), ("lost", 3), ("unknown", "na"), ("kill", 0),
                                 ("kill", "na"), ("wipe", 1), ("wipe", "na"))),
@@ -554,6 +555,32 @@ class ReadTest(unittest.TestCase):
         self.assertIn("counts no boss", " ".join(read("karsh", rec=record(bossesKilled=0)).look))
         self.assertEqual(read("romogg", rec=record(result="aborted")).counted, "kill")  # the runner stopped it
 
+    def test_a_wipe_beside_a_record_that_counts_a_kill_is_to_look_at(self):
+        """He is the first boss of the run, so a kill that it counts needs an end line of his that says so."""
+        def pulls(*results):
+            return [line for n, result in enumerate(results, 1)
+                    for line in pull_lines("karsh", 77, result, ms=20000, number=n)]
+        for results, killed, counted in ((["wipe"], 1, None), (["wipe", "wipe"], 1, None), (["wipe"], 0, "lost"),
+                                         (["wipe", "kill"], 1, "lost")):
+            with self.subTest(results=results, killed=killed):
+                t = read("karsh", pulls(*results), record(bossesKilled=killed))
+                self.assertEqual((t.pull, t.counted, t.open, t.harness, len(t.look)),
+                                 ("lost", counted, counted is None, [], int(counted is None)))
+                self.assertEqual(brc_diag.rulable(t), ("lost", "none"))
+
+    def test_a_kill_beside_a_record_that_blames_him_for_a_wipe_is_to_look_at(self):
+        """Rom'ogg's run is stopped at his end line, so his record need not count him; but it blames him for nothing."""
+        for result, reason, counted in (
+                ("wipe", "party wiped on Rom'ogg Bonecrusher (last standing: Tank)", None),
+                ("disabled", "run disabled: The party wiped \u2014 killed by Rom'ogg Bonecrusher", None),
+                ("aborted", "aborted", "kill"),
+                ("wipe", "party wiped to trash: Mad Prisoner (last standing: Tank)", "kill")):  # after he had died
+            with self.subTest(reason=reason):
+                t = read("romogg", rec=record(result=result, failReason=reason))
+                self.assertEqual((t.pull, t.counted, t.open, t.harness, len(t.look)),
+                                 ("kill", counted, counted is None, [], int(counted is None)))
+                self.assertIn("kill", brc_diag.rulable(t))
+
     def test_a_mechanic_that_never_came_in_a_long_enough_pull_is_to_look_at(self):
         def karsh(ms, stacks):
             lines = [made(line, reheat_stacks=stacks) if "dojo_brc_karsh" in line else line
@@ -570,7 +597,7 @@ class ReadTest(unittest.TestCase):
     def test_obsidius_transformations_are_read_from_a_kill_alone(self):
         for result, looks in (("kill", 1), ("wipe", 0)):
             with self.subTest(result=result):
-                t = brc_diag.read_try(PARTS["obsidius"], entry("obsidius", record(bossesKilled=1)),
+                t = brc_diag.read_try(PARTS["obsidius"], entry("obsidius", record(bossesKilled=looks)),
                                       [made(STAGE, **{"from": "brc-obsidius"}), *pull_lines("obsidius", 77, result),
                                        made(MECH, instance=77, obsidius_34=0)], [], [])
                 self.assertEqual((t.pull, len(t.look)), ("kill" if looks else "lost", looks), t)
