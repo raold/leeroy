@@ -808,13 +808,13 @@ temporary repositories, synthetic databases and stub services.
 
 On a pull request the `plan` job of `ci` reads the changed files and skips each
 suite that reads none of them. The table is in `scripts/ci/suites.py`. Every
-suite runs when the change touches a workflow, the table, a fixture folder that
-suites share or a path the table does not know, when the pull request does not
-target `main`, and when it carries the label `full-ci`. A skipped suite shows as
-skipped, which the ruleset counts as passed. Each suite's job also records which
-files the suite read, and fails when a change to one of them would not have run
-it; add that path to the suite in the table. A push to `main` runs every suite,
-and a failure there opens a `main-red` issue.
+suite runs when the change touches a workflow, the table, a `conftest.py`, a
+fixture folder that suites share or a path the table does not know, when the
+pull request does not target `main`, and when it carries the label `full-ci`. A
+skipped suite shows as skipped, which the ruleset counts as passed. Each suite's
+job also records which files the suite read, and fails when a change to one of
+them would not have run it; add that path to the suite in the table. A push to
+`main` runs every suite, and a failure there opens a `main-red` issue.
 
 There is no deploy job: the server runs on one PC and is updated with the
 scripts above. A self-hosted runner on a public repo would let any pull request

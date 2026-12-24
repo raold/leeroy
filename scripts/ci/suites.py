@@ -18,10 +18,11 @@ import sys
 
 LABEL = "full-ci"
 
-# A change here runs every suite: the workflows, this table, and the fixtures that more than one suite reads.
-EVERYTHING = [".github/**", "scripts/ci/**", "scripts/tests/test_ci_suites.py", "mind/tests/fixtures/**",
-              "modules/mod-dojo/tests/fixtures/**", "modules/mod-leeroy/tests/fixtures/**",
-              "selfie/tests/fixtures/**", "voice/tests/fixtures/**"]
+# A change here runs every suite: the workflows, this table, every conftest.py, and the fixtures that suites share.
+# mod-dojo's fixtures are not among them: only the three dojo suites read those, and `check` fails any other that does.
+EVERYTHING = [".github/**", "scripts/ci/**", "scripts/tests/test_ci_suites.py", "**/conftest.py",
+              "mind/tests/fixtures/**", "modules/mod-leeroy/tests/fixtures/**", "selfie/tests/fixtures/**",
+              "voice/tests/fixtures/**"]
 
 # Known, and read by no suite unless one names it below. The shellcheck job tests scripts/ and always runs, as does the
 # secrets scan; the patches, build and verify workflows check patches/ and choose by path themselves.
