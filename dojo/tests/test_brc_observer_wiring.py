@@ -138,6 +138,9 @@ class BrcFollowWiringTest(unittest.TestCase):
     def test_it_moves_the_member_once_and_the_lib_judges_the_walk(self):
         source = self.source()
         self.assertEqual(len(re.findall(r"\b(?:NearTeleportTo|TeleportTo)\(", source)), 1)
+        placing = re.search(r"if \(!placed\)\s*\{(.*?)\n        \}", source, re.S)
+        self.assertRegex(placing[1], r"leader->GetPositionX\(\) >= pastX\)\s*return;\s*"
+                                     r"mover->NearTeleportTo\([^;]*;\s*placed = true;")
         self.assertIn("watch.See(", source)
         self.assertIn("FormatFollow(", source)
 

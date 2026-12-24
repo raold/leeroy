@@ -346,6 +346,13 @@ class ChecklistTest(unittest.TestCase):
             runs = mixed(others, 3)
             runs[-1] = run(mech={"flicker_max_10s": 4})
             self.assertEqual(verdict("C5", set_82=runs), "fail", others)  # too few heard never hides a flicker seen
+        twice = {"extra": ["brc_encounter boss=corla event=done ms=55000 alive=5 deaths=0"]}
+        for unread in ({"skip": tuple(KILL_MS)}, twice):  # R2-1 on #772: nor does a run whose encounters can't be read
+            runs = mixed(unread, 1)
+            got = gates(set_82=runs)["C5"]
+            self.assertEqual((got.verdict, "run 1: brc_encounter" in got.detail), ("no data", True), got.detail)
+            runs[1] = run(mech={"flicker_max_10s": 5})
+            self.assertEqual(verdict("C5", set_82=runs), "fail", unread)
 
     def test_a_plan_counter_two_instances_shared_never_reads_as_zero(self):
         got = gates(set_82=mixed({"mech": {"tank_released": "na"}}, 1))["C2"]
