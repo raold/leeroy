@@ -1643,11 +1643,11 @@ lines, whose fields the module's docstring fixes. A clear is the instance's own
 four boss states done (the mech line's `done_mask`), never dungeon-clear's `bossesKilled`, which counts objectives.
 G1's `counts` are the installed rows' sizes the dry run printed; without them G1 is `no data`. Ozumat has his own
 floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 once three set A kills miss it. C1,
-C2 and C3 read the runs that got that far, at least nine of the ten, and each of them must pass: a run with no door 1
-sample, lost before the defense system was used or before the fourth sentry died, or closed before the corruptions'
-120 s reading after door 4 opened, is left out by name; C3 also takes S4's restart line, or its prep's when door 4
-stayed shut. A run whose lines a bar needs are unusable is unread and makes the bar `no data`, never a pass (G7 and
-G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
+C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
+the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading and makes
+the bar `no data`, never a pass, and the verdict names it beside the count of runs that got there; C3 also takes S4's
+restart line, or its prep's when door 4 stayed shut. A run whose lines a bar needs are unusable is unread
+the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
 a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
 no data fails the bar; the median bars (G4-G6) stay `no data`. A run's `done_mask` must name exactly the bosses with
 done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
@@ -1667,7 +1667,7 @@ done. G12 reads no reach in a kill with no damage dealer left, but
 still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
 kill reads nothing. Its Ozumat kill also proves that he and his sappers do not heal themselves, as a creature out of
 combat does (a third of its health every 2 s): each is halved and read 3 s later, and health that went up fails G9.
-G10 reads the members who were alive at every paid kill, trash included; the others are left out by their count. G8
+G10 judges every member's share and prints how many paid kills each missed, since a kill pays only the living. G8
 prints how often S2's pull was forced, which is no bar. It fails closed the same way, and C6 (Tidal Surge's flat
 amounts) and C7 (Ozumat's reach) are reported, not judged.
 
@@ -1773,9 +1773,9 @@ setup ends without one: S1's second attempt does not start or last, or Neptulon 
 is gone before S2's pull; door 4 stays shut on the fourth sentry in S4's prep, whose line C3 reads; S6's elevator
 leaves the leader below. S1 also reads whether the wiped attempt's Ozumat is still alive as the second one starts
 (`left_over`): his phase 2 then reads nothing. A stimulus has 480 s (S1 reaches Ozumat's phase 2 twice, 96 s into each
-pull) before `dojo tott abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G11 and C3-S4 pass, every stimulus
-ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`).
-Reports go under `<data>/runs/*-tott-stim-*/`.
+pull) before `dojo tott abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G11 and C3-S4
+pass, every stimulus ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets
+(`tott.xp_lines`). Reports go under `<data>/runs/*-tott-stim-*/`.
 
 A creature the stimulus loads (`Map::LoadGrid`) runs its `JustRespawned`, hence its `Reset`, at its first `Update`:
 in the first full pass of its dungeon map after the load, near a player or not. A dungeon map gets a full pass only in
@@ -1852,33 +1852,32 @@ S3's blow with the tank as attacker lets Ghur'sha go, and from then on:
   and codes only. The sampler only reads.
 
 It ends at Ghur'sha's death or reset, three closed Enslave windows (about 10, 40 and 70 s after his release) or 120 s,
-the last two only once a freed member's 15 s are over, then cleans up as S6 does, removing 76213 beside 76207. The fixture stops being a GM once home on map 0, and a
-fixture still a GM when it logs in again fails the run (`fixture_gm_left`). `tott_diag.readings` reads the retained
-Playerbots.log and Server.log by the readings re-registered after review r1 and ruled after review r2, before any
-run. Each whole release line is checked against the next `tott_enslave_end` of mod-leeroy's for the same member,
-within 1 s, or the window reads `error: cross-check`; end lines nothing pairs (a resisted Enslave logs one at once)
-are listed as `unseen_holds`. A hold the capture cuts short (`cut=1`) lists its later end line there too: that is no
-resisted Enslave. A window is full when his clock reached 20 s, and it broke when it ended early with the
-member alive at 50% or less. Per window: `error: no release`, `inconclusive: unsampled` (a hold shorter than one
-sample: its release line and no samples), `inconclusive: cut` (cut by the capture's end, or ended early without a
-break), `inconclusive: died` (the member died before the hold ended), `inconclusive: party` (fewer than two free
-non-healers; these four are left out of the overall reading), `H1` (a full window in which every free non-healer
-alternates `tott attack forced target` and `drop target` at least three times), `R8 works` (a break after R8's
-attack, with the tank's and damage dealers' damage in the window at least half the member's maximum health; which hit
-crossed half decides nothing), `inconclusive: healer` or `inconclusive: other damage` (a break short of that, named by
-the largest other source of damage: the priest, or anyone else), `inconclusive: level` (R8 holds its
+the last two only once a freed member's 15 s are over, then cleans up as S6 does, removing 76213 beside 76207. The
+fixture stops being a GM once home on map 0, and a fixture still a GM when it logs in again fails the run
+(`fixture_gm_left`). `tott_diag.readings` reads the retained Playerbots.log and Server.log by the readings re-registered
+after review r1 and ruled after review r2, before any run. Each whole release line is checked against the next
+`tott_enslave_end` of mod-leeroy's for the same member, within 1 s, or the window reads `error: cross-check`; end lines
+nothing pairs (a resisted Enslave logs one at once) are listed as `unseen_holds`. A hold the capture cuts short
+(`cut=1`) lists its later end line there too: that is no resisted Enslave. A window is full when his clock reached 20 s,
+and it broke when it ended early with the member alive at 50% or less. Per window: `error: no release`, `inconclusive:
+unsampled` (a hold shorter than one sample: its release line and no samples), `inconclusive: cut` (cut by the capture's
+end, or ended early without a break), `inconclusive: died` (the member died before the hold ended), `inconclusive:
+party` (fewer than two free non-healers; these four are left out of the overall reading), `H1` (a full window in which
+every free non-healer alternates `tott attack forced target` and `drop target` at least three times), `R8 works` (a
+break after R8's attack, with the tank's and damage dealers' damage in the window at least half the member's maximum
+health; which hit crossed half decides nothing), `inconclusive: healer` or `inconclusive: other damage` (a break short
+of that, named by the largest other source of damage: the priest, or anyone else), `inconclusive: level` (R8 holds its
 target but the window runs full), `H4`/`H3`/`H2` (R8 never attacks: never engaged, never a valid enemy, or forced but
-never triggered), `R8 refuses the target` (forced stays 0 in every engaged and hostile sample, with the sampled
-reasons counted) or `unexplained`. Each window also keeps R8's failed results, the multipliers that made its attack
-useless, the healer's samples on the enslaved member and the damage by source. Overall: the first error, else the
-reading every decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Playerbots.log, no samples
-or a malformed line is an error and fails the run, never a reading.
-What became of the freed members changes no reading; it is the capture's own verdict (`accepted`). A member who died
-within 15 s of its release with any damage by the party in that time, or was already dead as its release was read with
-any by the party in the hold (printed as its own case: it was not freed at all), means the capture is not accepted.
-There is no verdict while a whole release lacks its line, or when none was read for its 15 s or to a death. A capture
-that is not accepted, or lacks a line, does not run clean. Reports and `readings.json` go under
-`<data>/runs/*-tottdiag-stim-*/`.
+never triggered), `R8 refuses the target` (forced stays 0 in every engaged and hostile sample, with the sampled reasons
+counted) or `unexplained`. Each window also keeps R8's failed results, the multipliers that made its attack useless, the
+healer's samples on the enslaved member and the damage by source. Overall: the first error, else the reading every
+decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Playerbots.log, no samples or a malformed
+line is an error and fails the run, never a reading. What became of the freed members changes no reading; it is the
+capture's own verdict (`accepted`). A member who died within 15 s of its release with any damage by the party in that
+time, or was already dead as its release was read with any by the party in the hold (printed as its own case: it was not
+freed at all), means the capture is not accepted. There is no verdict while a whole release lacks its line, or when none
+was read for its 15 s or to a death. A capture that is not accepted, or lacks a line, does not run clean. Reports and
+`readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 

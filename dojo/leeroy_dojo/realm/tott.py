@@ -89,15 +89,15 @@ The record needs `bossesKilled` and `durationS` (non-negative integers) and `dea
 the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts objectives
 (#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all ten runs,
 a run without the kill counting against it, as BRC's do. A bar that passes on zero hits or heals needs the cast to have
-begun: a clean kill with none begun is no success, and no miss either (PM, 2026-12-24, rule A). C1, C2 and C3 read the
-runs that got that far, and need nine of the ten: a run with no door 1 sample, lost before the defense system was used
-or before the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, is left out by
-name (rule E). A run whose lines a bar needs are unusable is unread, and makes the bar no data, never a pass: G7 and G12
-need the fight lines, since every kill-pull reading is written with its kill line. A known fail beats no data (PM,
-2026-12-21, #686 review r1): a
-count the unread runs could not rescue, a read run failing an every-run bar, or one part of a bar failing while another
-has no data, fails it; a median bar (G4-G6) cannot know that and stays no data. A run's done_mask must name exactly the
-bosses with done lines, and Ozumat needs one fight line for each engage. Verdicts carry ids and counts only."""
+begun: a clean kill with none begun is no success, and no miss either (PM, 2026-12-24, rule A). C1, C2 and C3 are
+registered for every run: a run with no door 1 sample, lost before the defense system was used or before the fourth
+sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading, and makes the bar no
+data, never a pass (PM, 2026-12-21); each such run is named. A run whose lines a bar needs are unusable is unread the
+same way: G7 and G12 need the fight lines, since every kill-pull reading is written with its kill line. A known fail
+beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an
+every-run bar, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
+and stays no data. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line for
+each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -133,7 +133,6 @@ ENSLAVE_BREAK_PCT = 50  # Ghur'sha lets go of a member at half health or less
 ENSLAVE_FREE_MIN = 2  # fewer living free non-healers at any moment cannot be asked to break it
 ENSLAVE_LOOKS_MIN = 3  # fewer looks at what the party did name no cause
 REGEN_READ_MS = 3000  # past the two seconds between two heals of a creature out of combat
-REACHED_NEED = 9  # rule E: a check on a late fight reads the runs that reached it, at least this many of set A's ten
 NEPTULON_FLOOR_PCT = 30
 P3_LIMIT_MS = 90000
 O2_AT = 3
@@ -507,17 +506,14 @@ def _reach(runs: list[_Parsed], unread: int):
 
 
 def _every_read(runs: list[_Parsed], unread: int, checks, ok, label: str):
-    """A check on a late part of the run reads the runs that got there (PM 2026-12-24, rule E), at least REACHED_NEED of
-    them, and each must meet it. One that did not (each check is (missing(run), why)) is left out by name."""
+    """A bar registered for every run needs every run's reading. A run without one (each check is (missing(run), why))
+    makes it no data, never a pass, unless a read run already fails it. The runs that got there are counted."""
     missing = [(p, why) for p in runs for absent, why in checks if absent(p)]
     blank = {id(p) for p, _ in missing}
-    read = [p for p in runs if id(p) not in blank]
-    verdict, detail = g.every(read, ok, label, unread)
-    if len(read) < REACHED_NEED:
-        verdict = False if verdict is False else None
-        detail += f" (needs {REACHED_NEED} runs that got there)"
+    verdict, detail = g.every([p for p in runs if id(p) not in blank], ok, label, unread + len(blank))
     if missing:
-        detail += "; left out: " + ", ".join(f"run {p.number} {why}" for p, why in missing)
+        detail += f"; {len(runs) - len(blank)} of {len(runs)} runs got there, no reading in " + ", ".join(
+            f"run {p.number} ({why})" for p, why in missing)
     return [(verdict, detail)]
 
 
@@ -682,17 +678,14 @@ def _quick_kills(stimuli: dict):
 
 
 def _xp(stimuli: dict) -> Gate:
-    """A kill pays the living only, so the clear's share is read from the members alive at every paid kill, trash
-    included; the others are left out by their count (PM 2026-12-24, rule D)."""
+    """Every member's share of the clear. A kill pays only the living, so missed kills are printed beside it."""
     rows, why = _stim(stimuli, "xp")
-    if rows is None:
-        return Gate("G10", "no data", why)
-    missed = [str(r["missed"]) for r in rows if r["missed"]]
-    left_out = f"{len(missed)} left out, paid kills missed {', '.join(missed)}"
-    if len(missed) == len(rows):
-        return Gate("G10", "no data", f"nobody alive at every paid kill; {left_out}")
-    gate = g.xp([r for r in rows if not r["missed"]], "", "G10")
-    return Gate("G10", gate.verdict, f"{gate.detail}; {left_out}") if missed else gate
+    gate = g.xp(rows, why, "G10")
+    missed = [r["missed"] for r in rows or ()]
+    if not any(missed):
+        return gate
+    return Gate("G10", gate.verdict, f"{gate.detail}; {sum(1 for m in missed if m)} of {len(missed)} members missed "
+                                     f"paid kills ({', '.join(str(m) for m in missed)})")
 
 
 def _elevator(stimuli: dict) -> Gate:
