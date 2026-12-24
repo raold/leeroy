@@ -887,6 +887,15 @@ class SetsTest(unittest.TestCase):
         self.assertIn("overlay", sets.refusal(self.layout, other))
         self.layout.rules_overlay = "dungeon-gate"
 
+    def test_the_report_names_the_overlay_the_layout_ran_under(self):
+        """B's receipts read which overlay a gate's sets ran under: the layout's, never only the table's pin."""
+        self.layout.rules_overlay = sets.PULLTRACE
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["overlay"], sets.PULLTRACE)
+        on_disk = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["overlay"], sets.PULLTRACE)
+
     def test_every_shipped_table_accepts_the_pulltrace_overlay(self):
         for key, table in sets.TABLES.items():
             with self.subTest(table=key):
