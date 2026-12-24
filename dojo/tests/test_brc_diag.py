@@ -283,6 +283,12 @@ class RulesTest(unittest.TestCase):
             with self.subTest(text=text, seeds=seeds):
                 self.assertEqual(brc_diag.unsettled(tries(text, seeds)), want)
 
+    def test_a_boss_needs_not_wait_only_when_he_is_settled_and_has_no_fault(self):
+        for text, want in (("KKKLL", "no"), ("KKKLC", "undecided"), ("KKKLP", "undecided"), ("KKKLk", "undecided"),
+                           ("KKKLh", "undecided"), ("KKKLH", "no"), ("LLLkC", "yes"), ("LLL", "yes")):
+            with self.subTest(text=text):
+                self.assertEqual(brc_diag.boss_report(PARTS["karsh"], tries(text))["sets_wait"], want)
+
     def test_a_try_to_look_at_counts_neither_way_until_a_person_rules(self):
         self.assertIsNone(brc_diag.sets_wait(tries("KKLLl")))
         self.assertIsNone(brc_diag.sets_wait(tries("KKLLk")))
@@ -530,6 +536,7 @@ class ReadTest(unittest.TestCase):
         kill = pull_lines("karsh", 77)
         setup = record(result="setup_failed", failReason="login timed out")
         blamed = record(failReason="party wiped on Karsh Steelbender (last standing: Tank)")
+        nowhere = brc_diag.read_try(PARTS["karsh"], entry("karsh", record(instance=0)), [STAGE, *kill], [], [])
         for why, is_open, t in (
                 ("ended without a record", True, read("karsh", kill[:-1], None)),
                 ("ended without a record", True, read("karsh", [], None)),
@@ -541,6 +548,8 @@ class ReadTest(unittest.TestCase):
                 ("setup failed (stage starting: login timed out)", False,
                  read("karsh", [], dict(setup, setupStage="starting"))),
                 ("two instances", True, read("karsh", kill, record(instance=78))),
+                ("no instance id", True, nowhere),
+                ("none of its lines", True, read("karsh", [], record(), stage=[], mech=[])),
                 ("not the seed's run: compSeed 9", True, read("karsh", kill, mismatch="compSeed 9")),
                 ("the runner's own limit of 3600 s", False,
                  read("karsh", [], record(result="aborted"), manual=True)),
@@ -551,6 +560,7 @@ class ReadTest(unittest.TestCase):
                 ("no end line", True, read("karsh", [made(KARSH)], record())),
                 ("record tells of a fight with him", True, read("karsh", [], blamed)),
                 ("record tells of a fight with him", True, read("karsh", [])),  # it counts a kill
+                ("an unreadable line", True, read("karsh", stage=[STAGE + " from=x"])),
                 ("an unreadable line", True, read("karsh", [made(END, boss="karsh", ms="soon")])),
                 ("an unreadable line", True, read("karsh", [*kill[:-1], made(kill[-1], alive="x")]))):
             with self.subTest(why=why, open=is_open):
@@ -658,6 +668,11 @@ class BeamTest(unittest.TestCase):
                  "seed 1 pull 1"),
                 ("an end line that can't be read", self.corla(fine, lines=[*ended[:-1], made(ended[-1], ms="x")]),
                  "seed 1"),
+                ("two end lines of one pull", self.corla(fine, lines=[*ended, ended[-1]]), "seed 1"),
+                ("an end line of a pull it doesn't tell", self.corla(fine, lines=[*ended, made(ended[-1], pull="x")]),
+                 "seed 1 pull not known"),
+                ("a pull between two that no line names", self.corla(fine, made(fine, pull=3)),
+                 "seeds 1 pull 3, 1 pull not known"),
                 ("a build without the line", self.corla(), "seed 1"),
                 ("a late leave, and no reading of the hand-offs", self.corla(BEAM, mech=dict(mind_controlled="na")),
                  "seed 1"),
@@ -748,7 +763,8 @@ class BeamTest(unittest.TestCase):
                          self.corla(made(BEAM, stacks=57), ms=80000, seed=3),
                          self.corla(BEAM, seed=4, mech=dict(zealots_evolved=1)),
                          self.corla(BEAM, seed=5, stage=[STAGE]),
-                         read("corla", [], record(result="wipe", failReason=""), seed=6))
+                         read("corla", [], record(result="wipe", failReason=""), seed=6),
+                         self.corla(BEAM, seed=7, errors=[(1, "Script: x")]))
         self.assertRegex(told, r"(?m)^  1 +\| kill .*\| - +\| kill$")  # no hits of hers are counted
         self.assertRegex(told, r"(?m)^  seed 1, the fight lasted 90\.0 s\. The leaves of her beams:\n"
                                r"    member \| held a post \| stacks \| left at \| back after +\| died \| feared\n"
@@ -1346,7 +1362,7 @@ class SessionTest(unittest.TestCase):
                 ("it failed", SHUT[0], ("follow",), {}, "not passed, which is final"),
                 ("it has not run", None, ("corla",), {}, "has not run"),
                 ("another part", None, ("follow",), dict(only=("corla",)), "--only"),
-                ("a new diagnosis", None, None, dict(resume=None), "--resume")):
+                ("a new diagnosis", None, None, dict(resume=None), "needs --resume")):
             with self.subTest(name=name):
                 self.shut = shut
                 kw = dict(resume=Path(self.diag(only=only)["out"])) if only else {}
@@ -1548,6 +1564,16 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.starts, starts)
         (Path(report["out"]) / "guard-void.json").unlink()
         self.assertEqual(brc_diag.reread(report["out"])["follower"]["verdict"], "passed")
+
+    def test_a_guard_s_file_that_cannot_be_used_leaves_corla_s_fights_not_known(self):
+        with patch.dict(globals(), MECH=made(MECH, zealots_evolved=0)):
+            report = self.diag(only=("corla",))
+        for said, long, unknown in ((None, ["1", "2", "3", "4", "5"], []), ("{", [], ["1", "2", "3", "4", "5"])):
+            with self.subTest(file=said):
+                if said:
+                    self.write(report, "guard-void.json", said)
+                beams = self.boss(brc_diag.reread(report["out"]), "corla")["beams"]
+                self.assertEqual((beams["long"], beams["long_unknown"]), (long, unknown))
 
     # A person's rulings
 
