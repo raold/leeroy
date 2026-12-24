@@ -355,8 +355,10 @@ def run(args: argparse.Namespace) -> int:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))
-            if report.get("voids"):
-                print("     void: " + ", ".join(f"{v['set']} {v['seed']} ({v['void']})" for v in report["voids"]))
+            if held := report.get("voids"):
+                lost = sum(v["result"] in sets.VOID_LOSSES for v in held)
+                print("     void: " + ", ".join(f"{v['set']} {v['seed']} {v['result']} ({v['void']})" for v in held)
+                      + f"; losses: {lost} of {len(held)}")
             for key in ("void_cap", "void_error"):
                 if report.get(key):
                     print(f"     {report[key]}")
