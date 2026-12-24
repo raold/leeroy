@@ -122,7 +122,8 @@ could learn instead of tone.
 
 When more than a third of the model's replies would be left out, `public generate` ends with the warning
 `many_left_out`: look at the card (`card.py`) before anything is trained. The replies stay in the file as they
-came. In a run `train` follows at once, so `train` refuses them (see Training).
+came. In a run `train` follows at once, so `train` refuses them (see Training). Replies to another card are not added to
+them (`replies_of_another_preset`): once the card is changed, move the folder with the model's digest away.
 
 ## The training set
 
