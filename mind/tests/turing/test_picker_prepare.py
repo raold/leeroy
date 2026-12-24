@@ -96,11 +96,11 @@ class Ready(Made):
         return subprocess.run([sys.executable, *map(str, args)], cwd=PICKER, capture_output=True, text=True, timeout=60,
                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout
 
-    def write_contexts(self, held_out=220, said="stuck"):
-        """300 public contexts, as the picker writes them."""
+    def write_contexts(self, held_out=300, said="stuck"):
+        """600 public contexts, as the picker writes them."""
         write_lines(self.contexts, [
             {"id": f"irc:{i}", "corpus": "irc", "speaker": f"p{i}", "lines": ["anyone there?", f"{said} {i}"],
-             "human_reply": f"me too {i}", "split": "holdout_speakers" if i < held_out else "train"} for i in range(300)])
+             "human_reply": f"me too {i}", "split": "holdout_speakers" if i < held_out else "train"} for i in range(600)])
 
     def add_to_dataset(self, files):
         manifest = json.loads((self.dataset / "manifest.json").read_text(encoding="utf-8"))
@@ -109,7 +109,7 @@ class Ready(Made):
             manifest["files"][name] = hashlib.sha256(raw).hexdigest()
         (self.dataset / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    def cache(self, n=300, nicks=(), **setup):
+    def cache(self, n=600, nicks=(), **setup):
         self.replies.parent.mkdir(parents=True, exist_ok=True)
         write_lines(self.replies, [{"id": r["id"], "context": context_hash(r["lines"]),
                                     "reply": "[NAME]: yeah" if i in nicks else "yeah"}
@@ -173,9 +173,9 @@ def test_prepare_picker_2_reuses_cached_public_replies(ready):
 
 def test_what_another_run_adds_or_samples_changes_no_input_of_this_one(ready):
     """Another go of picker-1 may bring replies that failed; a run that has begun could not be prepared again."""
-    ready.cache(290)
+    ready.cache(590)
     assert ready.prepare("picker-2") == 0
-    ready.cache(300)
+    ready.cache(600)
     ready.write_contexts(said="lost")
     plan = ready.plan("picker-2")
     assert {i.path: i.sha256 for i in plan.inputs} == {i.path: sha(i.path) for i in plan.inputs}
@@ -203,7 +203,7 @@ def test_a_run_whose_gate_cannot_pass_is_not_prepared(ready, capsys):
 
 @pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
 @pytest.mark.parametrize("held_out, nicks, says", [
-    (220, range(200, 300), None), (220, range(199, 300), "many_left_out_101_of_300"),
+    (300, range(400, 600), None), (300, range(399, 600), "many_left_out_201_of_600"),
     (205, range(6), "few_holdout_pairs_199_of_200")])
 def test_cached_replies_that_train_would_refuse_are_said_by_prepare(ready, capsys, held_out, nicks, says):
     """The picker is asked, as the rule of what no pair takes is its own."""
@@ -221,14 +221,14 @@ def test_a_picker_that_gives_no_answer_prepares_nothing(ready, capsys, monkeypat
     assert ready.prepare() == 2 and "answer" in capsys.readouterr().err and not ready.run().exists()
 
 
-@pytest.mark.parametrize("n, setup", [(270, {}), (300, {"think": None}), (300, {"options": {"temperature": 0.2}})])
+@pytest.mark.parametrize("n, setup", [(540, {}), (600, {"think": None}), (600, {"options": {"temperature": 0.2}})])
 def test_replies_that_are_few_or_asked_otherwise_are_no_cache(ready, n, setup):
     ready.cache(n, **setup)
     assert ready.prepare() == 0 and "public-replies" in names(ready.plan())
 
 
 def test_a_few_replies_that_never_came_are_no_reason_to_ask_again(ready):
-    ready.cache(288)
+    ready.cache(576)
     assert ready.prepare() == 0 and "public-replies" not in names(ready.plan())
 
 

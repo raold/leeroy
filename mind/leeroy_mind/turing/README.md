@@ -286,11 +286,16 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   live model, `train` on the free GPU, then on the CPU `export` (ONNX, and the scores of what was held out)
   and `gate`; all but the last run in `<repo>/picker/.venv`. When the live model's replies to the public
   contexts are there already (the folder is named by its digest, which `/api/tags` gives), `public-replies`
-  is left out. It writes the judges' masked lines to `judged.jsonl` in the run's folder,
+  is left out; a reply counts only for the lines it answered (`context_hash`, a rule both packages keep to by their
+  golden file). It writes the judges' masked lines to `judged.jsonl` in the run's folder,
   `picker-data/models/<run>/`, where everything the run makes goes: both pickers are scored on those,
-  so the judged pairs of later nights do not count. It refuses when the dataset, the contexts, the base
-  model or the picker's venv is missing, or the export was made with another live model, and warns when the night
-  judge has fewer pairs from after the cut than the gate takes. A run that was stopped goes on with the
+  so the judged pairs of later nights do not count. The contexts and the replies that were there are copied into that
+  folder too, and the plan's inputs are the copies: another run's go adds to `replies.jsonl` in the train root. It
+  refuses when the dataset, the contexts or the base model is missing, when a package of picker/'s `train` extra is
+  missing in its venv or not the pinned one, when the export was made with another live model, and when `train` would
+  refuse what is there: fewer than 200 contexts of people held out or, with the replies there, whatever
+  `leeroy_picker pairs check` ends with. It warns when the night judge has fewer pairs from after the cut than the
+  gate takes. A run that was stopped goes on with the
   same plan and another go; once `train.jsonl` is there, `prepare` refuses that id.
 - `turing picker gate --dataset DIR --run RUN_DIR` is that run's last phase: it trains and scores the baseline
   on the run's `holdouts.jsonl` and `judged.jsonl`, runs gate P0 into `gate.json` and prints the run's JSON events

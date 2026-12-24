@@ -8,7 +8,8 @@
 
 All but the last are commands of picker/, in its own venv. Everything a run makes goes into
 <repo>/picker-data/models/<run id>/. The lines the judges read come from mind.db, so `prepare` writes them
-there too, masked: both pickers are scored on the same ones, however long the plan waits for its go."""
+there too, masked: both pickers are scored on the same ones, however long the plan waits for its go. It also
+copies the public contexts and the replies that are there, which another run's go may add to."""
 import asyncio
 import json
 import os
@@ -31,6 +32,7 @@ from leeroy_mind.talk import pickclient
 from . import pickergate
 from .pickergate import Refused
 from .pickerpanel import Reader, Said
+from .pickertext import context_hash
 
 TRAIN_ROOT = Path("F:/leeroy-train")    # where picker/ keeps its corpora, replies and base model
 REPLIES_MIN = 0.95      # of the contexts: a reply that failed is not worth another half hour
@@ -130,6 +132,16 @@ def _can_train(python: Path, picker: Path) -> None:
         raise Refused(f"picker/'s venv cannot train: {', '.join(wrong)}. Its README has the command")
 
 
+def _would_train(python: Path, picker: Path, *files) -> None:
+    """Refused with the code `train` would end with for these files. picker/ is asked, as it alone knows which
+    replies no pair takes."""
+    said = _ask(python, "-m", "leeroy_picker", "pairs", "check", *files, cwd=picker)
+    with pickergate.reading("the answer of picker/'s Python"):
+        last = json.loads(said.splitlines()[-1])
+        if last["type"] != "done":
+            raise Refused(f"`train` would refuse the pairs and the replies that are there: {last['code']}")
+
+
 # -- the plan --------------------------------------------------------------------------------------------
 
 def _live_digest(url: str, model: str) -> str:
@@ -143,17 +155,36 @@ def _live_digest(url: str, model: str) -> str:
     return digest
 
 
-def _all_replied(replies: Path, contexts: Path, preset: dict) -> bool:
-    """Whether the live model's replies to these contexts are there, asked for as the export's preset says."""
+def _rows(raw: bytes) -> list[dict]:
+    return [json.loads(line) for line in raw.split(b"\n") if line]
+
+
+def _contexts(path: Path) -> tuple[bytes, set[tuple[str, str]]]:
+    """The public contexts' file, and each by its id and lines. Refused when too few are of people held out
+    for the gate: `train` refuses that too, after the bench and the replies."""
+    with pickergate.reading("the public contexts' file"):
+        raw = path.read_bytes()
+        rows = _rows(raw)
+        held, asked = sum(r["split"] == "holdout_speakers" for r in rows), {
+            (r["id"], context_hash(r["lines"])) for r in rows}
+    if held < pickergate.PUBLIC_MIN:
+        raise Refused(f"only {held} public contexts are of people held out, and the gate takes no fewer than "
+                      f"{pickergate.PUBLIC_MIN}: sample more")
+    return raw, asked
+
+
+def _replied(replies: Path, asked: set[tuple[str, str]], preset: dict) -> bytes | None:
+    """The live model's replies, when they are there for these contexts and were asked for as the export's
+    preset says."""
     try:
         setup = json.loads(replies.with_name("setup.json").read_text(encoding="utf-8"))
         if any(setup[k] != preset[k] for k in ("think", "options")):
-            return False
-        there = {r["id"] for r in pickergate.read_jsonl(replies)}
-        asked = {r["id"] for r in pickergate.read_jsonl(contexts)}
+            return None
+        raw = replies.read_bytes()
+        there = {(r["id"], r["context"]) for r in _rows(raw)}
     except (OSError, ValueError, KeyError, TypeError):
-        return False
-    return len(asked & there) >= REPLIES_MIN * len(asked) > 0
+        return None
+    return raw if len(asked & there) >= REPLIES_MIN * len(asked) > 0 else None
 
 
 def _put(path: Path, raw: bytes) -> None:
@@ -200,7 +231,15 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
         raise Refused("no base model, or more than one: `leeroy_picker fetch --model` first")
     all_replies = Path(train_root) / "picker" / "replies"
     replies = all_replies / _live_digest(ollama, live) / "replies.jsonl"
-    cached = _all_replied(replies, contexts, preset)
+    of_contexts, asked = _contexts(contexts)
+    of_replies = _replied(replies, asked, preset)
+    if of_replies is not None:
+        _would_train(picker, repo / "picker", "--local", data.path / "pairs_local.jsonl", "--public-replies", replies,
+                     "--contexts", contexts, "--seed", seed)
+    # the run's own, as those are everybody's: another run's go adds to the replies
+    contexts = out / "contexts.jsonl"
+    if of_replies is not None:
+        replies = out / "replies.jsonl"
 
     def phase(name: str, gpu: str, minutes: float, gib: float, *args, **more) -> Phase:
         return Phase(name, gpu, float(minutes), float(gib), (str(picker), "-m", "leeroy_picker", *map(str, args)),
@@ -220,10 +259,15 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
               cwd=str(repo / "mind"))]
     _put(out / "judged.jsonl", "".join(
         json.dumps(r, ensure_ascii=False) + "\n" for r in _judged_rows(judged)).encode("utf-8"))
-    inputs = [d / "manifest.json", contexts, base[0], out / "judged.jsonl", *([replies] if cached else [])]
+    _put(contexts, of_contexts)
+    if of_replies is None:
+        (out / "replies.jsonl").unlink(missing_ok=True)     # of an earlier `prepare`
+    else:
+        _put(replies, of_replies)
+    inputs = [d / "manifest.json", contexts, base[0], out / "judged.jsonl", *([replies] if of_replies is not None else [])]
     plan = Plan(id=run, track="picker", purpose=f"train the reply picker on dataset {data.version}, then gate P0",
                 prepared=time.time(), inputs=tuple(Input(str(p), pickclient.digest(p)) for p in inputs),
-                phases=tuple(p for p in phases if not (cached and p.name == "public-replies")),
+                phases=tuple(p for p in phases if of_replies is None or p.name != "public-replies"),
                 disk_gib=15.0, ram_gib=16.0, checks=CHECKS)
     gpuplan.validate(plan)
     _put(plan_file, gpuplan.dump(plan).encode("utf-8"))

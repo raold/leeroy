@@ -1,7 +1,9 @@
 """The picker's text rules: how a line is masked and its typography evened out before the picker
-reads it, the channel tags and the context lines. picker/ follows the same normalize and
-channel_tag; tests/fixtures/picker_text_golden.json holds the cases both must pass. Read only on
+reads it, the channel tags and the context lines. picker/ follows the same normalize, channel_tag and
+context_hash; tests/fixtures/picker_text_golden.json holds the cases both must pass. Read only on
 mind.db, and nothing here prints a line's text."""
+import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Sequence
@@ -37,6 +39,11 @@ def channel_tag(channel: str) -> str:
     if channel in ("guild", "officer", "say", "yell"):
         return "guild"
     return "discord"
+
+
+def context_hash(lines: Sequence[str]) -> str:
+    """What picker/ stores beside a reply for the lines it answers (its public.asked)."""
+    return hashlib.blake2b(json.dumps(list(lines)).encode(), digest_size=8).hexdigest()
 
 
 def context_lines(conn, ref: str, *, human: int, n: int = CONTEXT_LINES) -> list[corpus.Line]:
