@@ -391,6 +391,22 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual(g.verdict, "no data")
         self.assertIn("run 1", g.detail)
 
+    def test_an_unreadable_new_reading_never_hides_what_a_run_failed(self):
+        """An Enslave line, or a count of casts or charms, that cannot be read takes a pass away and nothing else."""
+        torn = {"enslaves": (["tott_enslave player=4103 hp=?"],)}
+        self.assertEqual(verdict("G7", set_82=mixed(torn, 1)), "no data")
+        self.assertEqual(verdict("G7", set_82=[run(mech={"geyser_hits": 1}, **torn)]
+                                 + mixed({"mech": {"geyser_hits": 1}}, 2)[:9]), "fail")
+        for name, field, bad in (("G7", "geyser_casts", {"geyser_hits": 1}), ("G7", "absorb_casts", {"surge_all": 0}),
+                                 ("G7", "fissure_casts", {"fissure_streak_s_max": 3}),
+                                 ("C5", "charmed_at_end", {"charm_after_ms_max": 2001}),
+                                 ("G2", "geyser_casts", {"done_mask": 15})):
+            with self.subTest(gate=name, field=field):
+                blind = {"mech": {field: None}}
+                self.assertEqual(verdict(name, set_82=mixed(blind, 10)), "pass" if name == "G2" else "no data")
+                if name != "G2":
+                    self.assertEqual(verdict(name, set_82=mixed({"mech": {field: None, **bad}}, 10)), "fail")
+
     def test_c1_to_c3_say_how_many_runs_got_there_and_name_the_others(self):
         """Printed beside the verdict, which still needs every run's reading."""
         short = {"C1": ({"mech": {"door1_samples": 0}}, "no door 1 sample"),
@@ -768,6 +784,19 @@ class StimulusTest(unittest.TestCase):
         g = gates(stimuli={**STIMULI, "xp": [line(330, 0), line(250, 3), line(300, 1)]})["G10"]
         self.assertIn("2 of 3 members missed paid kills (0, 3, 1)", g.detail)
         self.assertNotIn("missed", gates()["G10"].detail)
+
+    def test_an_unreadable_new_reading_never_hides_a_stimulus_that_failed(self):
+        stim = "dojo_tott_stim name={}".format
+        cases = (("G8", {"wipe": [stim("wipe gossip_back_ms=60001 phase2=1 left_over=?")]}, "fail"),
+                 ("G8", {"wipe": [stim("wipe gossip_back_ms=1000 phase2=1 left_over=?")]}, "no data"),
+                 ("G8", {"restart": [stim("restart ulthok_summoned=1 engaged=0 forced=?")]}, "fail"),
+                 ("G10", {"xp": [stim("xp level=81 gained=299 needed=1000 missed=?")]}, "fail"),
+                 ("C3", {"sentries": [stim("sentries door4_open=0 corruptions=0")],
+                         "sentries-prep": [stim("sentries door4_open=0 corruptions=?")]}, "fail"),
+                 ("C3", {"sentries-prep": [stim("sentries door4_open=0 corruptions=?")]}, "no data"))
+        for name, lines_, want in cases:
+            with self.subTest(gate=name, lines=lines_):
+                self.assertEqual(verdict(name, stimuli={**STIMULI, **lines_}), want)
 
     def test_the_stimulus_gates_alone_are_judge_s(self):
         alone = {g.name: g for g in tott.stimulus_gates(STIMULI)}
