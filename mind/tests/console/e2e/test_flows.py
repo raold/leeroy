@@ -252,6 +252,22 @@ class RosterReads(TuningReads):
         return {"response": response, "json": body}
 
 
+class DialOffReads(TuningReads):
+    """The same hold; once off is set, each read answers with Arkon's talkative dial no longer applying (as when the
+    persona it reads changed), so his page draws that row with its note and no slider."""
+
+    off = False
+
+    async def answer(self, response):
+        if not self.off:
+            return await super().answer(response)
+        body = await response.json()
+        name = next(d["name"] for d in body["view"]["dials"] if d["label"] == "talkative")
+        member = next(m for m in body["view"]["members"] if m["guid"] == 101)
+        member["dials"][name] = {**member["dials"][name], "applies": False, "note": "no longer applies"}
+        return {"response": response, "json": body}
+
+
 async def open_arkon_talkative(r):
     await open_console(r)
     await visit(r.page, "personas")
@@ -422,6 +438,37 @@ def test_a_redraw_of_the_dials_keeps_the_focus_on_the_slider_being_stepped(rehea
     asyncio.run(run())
 
 
+def test_a_slider_gone_in_the_redraw_leaves_the_focus_on_its_row_not_the_page(rehearsal):
+    """#747 r1 M1: a keyboard user steps a dial and the reply that redraws the dials has it off (it no longer applies):
+    the row comes back with its note and no slider. Focus fell to <body>, and the next arrow key scrolled the page; it
+    now stays on the row, under the same key."""
+    async def run():
+        from playwright.async_api import expect
+        async with rehearsal() as r:
+            reads = DialOffReads(r.page)
+            await reads.start()
+            try:
+                dial = await open_arkon_talkative(r)
+                slider = dial.get_by_role("slider")
+                await slider.focus()
+                await r.page.keyboard.press("ArrowRight")
+                await expect(slider).to_have_value("7")
+                row = await dial.element_handle()
+                reads.off = True  # the held read answers with the dial off
+                await reads.hold("personas/101")
+                reads.release.set()
+                await r.page.wait_for_function("(row) => !row.isConnected", arg=row)  # the reply redrew the dials
+                off = r.page.locator("#p-dials .dial.off", has_text="no longer applies")
+                await expect(off).to_have_count(1)
+                await expect(off.get_by_role("slider")).to_have_count(0)
+                await expect(off).to_be_focused()
+                assert not r.errors, r.errors
+            finally:
+                reads.release.set()
+                await r.page.unroute_all(behavior="wait")
+    asyncio.run(run())
+
+
 def test_a_redraw_of_the_heat_panel_keeps_the_focus_on_the_world_heat_slider(rehearsal):
     """#731 item 2 for the Heat panel's slider, which had no key to be found again by: it now sits in a row keyed by its
     control (world||heat), as a dial's does, so a redraw gives the focus back to it."""
@@ -446,6 +493,8 @@ def test_a_redraw_of_the_heat_panel_keeps_the_focus_on_the_world_heat_slider(reh
                 await r.page.wait_for_function("(e) => !e.isConnected", arg=before)  # the reply redrew the panel
                 await expect(heat).to_be_focused()
                 await expect(heat).to_have_value(str(moved))
+                await r.page.keyboard.press("ArrowRight" if step == "ArrowLeft" else "ArrowLeft")  # r1 M4: it works
+                await expect(heat).to_have_value(str(stored))
                 assert not r.errors, r.errors
             finally:
                 reads.release.set()

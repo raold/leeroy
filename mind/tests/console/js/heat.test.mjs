@@ -74,12 +74,17 @@ function keyedSliders(node, key = undefined, found = []) {
   return found;
 }
 test("each heat slider sits under its control's key, where a redraw finds it again and its preview draws", () => {
+  const was = globalThis.document;  // r1 M3: the fake goes when the test ends
   globalThis.document = { createElement: tag => new Node(tag) };
-  const world = new Node("div"), card = new Node("div");
-  heatPanel(world, { ...view, set: true }, true, "", () => {});
-  heatCard(card, { ...view, offset_lo: -3, offset_hi: 3 }, 102, "Mira", true, "", () => {});
-  assert.deepEqual(keyedSliders(world), [[heatControl("world", "").key, "World heat"]]);
-  assert.deepEqual(keyedSliders(card), [[heatControl("member", 102).key, "Mira heat offset"]]);
+  try {
+    const world = new Node("div"), card = new Node("div");
+    heatPanel(world, { ...view, set: true }, true, "", () => {});
+    heatCard(card, { ...view, offset_lo: -3, offset_hi: 3 }, 102, "Mira", true, "", () => {});
+    assert.deepEqual(keyedSliders(world), [[heatControl("world", "").key, "World heat"]]);
+    assert.deepEqual(keyedSliders(card), [[heatControl("member", 102).key, "Mira heat offset"]]);
+  } finally {
+    globalThis.document = was;
+  }
 });
 test("the photo side previews as lists of the vetted strings", () => {
   assert.equal(photoText({ outfits: ["satin midi dress"], settings: ["a cafe terrace"], views: ["front", "side"] }),
