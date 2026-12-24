@@ -1024,6 +1024,85 @@ class XpTest(unittest.TestCase):
         self.assertIn("run 1", judged(a=set_a({0: lost}))["G10"].detail)
 
 
+# Runs that ended before a fight or a door, as the observer writes them: with Lorewalker dead alone, with him and Mari
+# dead, and with Liu dead too.
+AT_MARI = {"skip": ("mari", "liu", "sha"),
+           "mech": {"done_mask": 2, "door_mari_samples": 0, "door_sha_samples": 0, "twin_opened": 0, "twin_after_ms": 0,
+                    "exits_opened": 0, "exits_after_ms": 0, "kill17_ms": 0, "liu_summoned": 0, "liu_after_ms": 0,
+                    "waters_ticks": 0, "waters_hits": 0, "waters_hits_wading": 0, "touch_applications": 0,
+                    "touch_holders_max": 0}}
+AT_LOREWALKER = {"skip": ("lorewalker", "liu", "sha"),
+                 "mech": {**AT_MARI["mech"], "done_mask": 1, "door_mari_samples": 150, "waters_ticks": 30,
+                          "waters_hits": 6, "waters_hits_wading": 6}}
+AT_COURTYARD = {"skip": ("liu", "sha"),
+                "mech": {**AT_LOREWALKER["mech"], "done_mask": 3, "twin_opened": 1, "twin_after_ms": 1000,
+                         "exits_opened": 1, "exits_after_ms": 1000}}
+AT_SHA = {"skip": ("sha",), "mech": {"done_mask": 7, "door_sha_samples": 0, "touch_applications": 0,
+                                     "touch_holders_max": 0}}
+
+
+class LateFightTest(unittest.TestCase):
+    """Rule E (owner, 2026-12-24): a bar on a fight a run may not reach reads the runs that reached it, and needs nine
+    of set A's ten."""
+    # gate, a run that never got there, a run that breaks the bar, and what names the first (C1, C2 and C6)
+    BARS = (("C1", AT_MARI, {"door_mari_wrong": 1}, "no Mari pull"),
+            ("C1", AT_LOREWALKER, {"twin_after_ms": 2001}, "Mari and Lorewalker not both done"),
+            ("C1", AT_SHA, {"door_sha_wrong": 1}, "no Sha pull"),
+            ("C2", AT_COURTYARD, {"liu_after_ms": 10001}, "closed before its 17th courtyard kill"),
+            ("C6", AT_MARI, {"waters_hits_dry": 1}, "no Mari pull"),
+            ("C3", AT_MARI, {"mari_loot": 0}, None), ("C3", AT_LOREWALKER, {"lore_loot": 0}, None),
+            ("C3", AT_COURTYARD, {"liu_loot": 0}, None), ("C4", AT_SHA, {"figments_wrong": 1}, None),
+            ("C5", AT_MARI, {"water4_to_burst_ms": 7001}, None),
+            ("C5", AT_COURTYARD, {"breath_to_done_ms": 10001}, None),
+            ("C8", AT_SHA, {"touch_holders_max": 2}, None), ("G7", AT_MARI, {"bubble_dmg": 1}, None),
+            ("G7", AT_LOREWALKER, {"zao_corrupted": 0}, None), ("G7", AT_COURTYARD, {"essence_pct": "71.00"}, None),
+            ("G12", AT_LOREWALKER, {"sun_ms_max": 60001}, None))
+
+    def test_nine_clean_runs_and_one_that_never_got_there_pass(self):
+        for name, lost, _, why in self.BARS:
+            for at in (3, 7):
+                with self.subTest(gate=name, skip=lost["skip"], at=at):
+                    gate = judged(a=set_a({at: lost}))[name]
+                    self.assertEqual(gate.verdict, "pass", gate.detail)
+                    if why:
+                        self.assertIn(f"9 of 10 runs got there (needs 9), not run {at + 1} ({why})", gate.detail)
+
+    def test_eight_clean_runs_are_no_data(self):
+        for name, lost, _, why in self.BARS:
+            with self.subTest(gate=name, skip=lost["skip"]):
+                gate = judged(a=set_a({3: lost, 7: lost}))[name]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("8 of 10", gate.detail)
+                if why:
+                    self.assertIn(f"not run 4 ({why}), run 8 ({why})", gate.detail)
+
+    def test_a_breach_fails_at_any_count_and_beside_an_unread_run(self):
+        for name, lost, bad, _ in self.BARS:
+            for others in ({3: lost}, {3: lost, 7: lost}, {3: {"mech": False}}, {i: lost for i in range(1, 10)}):
+                with self.subTest(gate=name, bad=bad, others=sorted(others)):
+                    self.assertEqual(verdict_of(name, a=set_a({**others, 0: {"mech": bad}})), "fail")
+
+    def test_an_unread_run_is_not_one_that_never_got_there(self):
+        """Its lines are lost, or a later fight of it says that it did get there."""
+        for name, lost, _, why in self.BARS:
+            with self.subTest(gate=name, skip=lost["skip"]):
+                self.assertEqual(verdict_of(name, a=set_a({3: {"mech": False}})), "no data")
+        for name, over in (("C1", {"skip": ("mari",), "mech": {"done_mask": 14, "door_mari_samples": 0}}),
+                           ("C1", {"skip": ("lorewalker",), "mech": {"done_mask": 13}}),
+                           ("C1", {**AT_SHA, "mech": {**AT_SHA["mech"], "door_sha_samples": 5}}),
+                           ("C2", {"mech": {"kill17_ms": 0, "liu_summoned": 0, "liu_after_ms": 0}}),
+                           ("C6", {"mech": {"waters_ticks": 0}})):
+            with self.subTest(gate=name, over=over):
+                gate = judged(a=set_a({3: over}))[name]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertRegex(gate.detail, "run 4.* no reading|below the floor")
+
+    def test_a_run_whose_encounters_cannot_be_read_never_counts_as_not_there(self):
+        """C2 and C6 read the mech line alone, which cannot say whether a later boss was fought."""
+        for name, lost in (("C2", AT_COURTYARD), ("C6", AT_MARI)):
+            self.assertEqual(verdict_of(name, a=set_a({3: {**lost, "encounter": False}})), "no data", name)
+
+
 class SunsTest(unittest.TestCase):
     def test_two_misses_in_five_suns_kills_name_l2(self):
         miss = {"mech": {"sun_ms_max": 61000}}
@@ -1094,19 +1173,9 @@ class DoorsTest(unittest.TestCase):
 
     def test_a_run_that_never_pulled_mari_says_so(self):
         """Review of #780, Minor 3: with no fight there was no door to load."""
-        gate = judged(a=set_a({3: {"skip": ("mari",), "mech": {"done_mask": 14, "door_mari_samples": 0}}}))["C1"]
-        self.assertEqual(gate.verdict, "no data")
-        self.assertIn("run 4: no Mari pull, no reading", gate.detail)
+        gate = judged(a=set_a({3: AT_MARI}))["C1"]
+        self.assertIn("not run 4 (no Mari pull)", gate.detail)
         self.assertNotIn("in Mari's fight", gate.detail)
-
-    def test_a_run_without_a_reading_is_no_data_unless_another_fails(self):
-        """A5 (PM): no 213544 reading without both Mari and Lorewalker done, no 213548 one without a Sha pull."""
-        early = {"skip": ("lorewalker", "liu", "sha"), "mech": {"done_mask": 1}}
-        for at, lost in ((3, early), (3, {"skip": ("sha",), "mech": {"done_mask": 7}})):
-            gate = judged(a=set_a({at: lost}))["C1"]
-            self.assertEqual(gate.verdict, "no data", lost)
-            self.assertIn("run 4", gate.detail)
-            self.assertEqual(verdict_of("C1", a=set_a({at: lost, 5: {"mech": {"door_mari_wrong": 2}}})), "fail")
 
     def test_without_lorewalker_s_done_the_twin_door_has_no_reading(self):
         """I6 (A5): Mari done, the Sha engaged and done, Lorewalker not: only 213544's reading is missing."""
