@@ -262,10 +262,10 @@ class ChecklistTest(unittest.TestCase):
         missed = {"skip": ("obsidius",), "killed": 4, "mech": {"wardens_dead_at_engage": 0}}
         got = gates(set_82=mixed(missed, 1))["C3"]
         self.assertEqual(got.verdict, "pass")
-        self.assertIn("9/10 runs reached Obsidius (needs 9), not run 1", got.detail)
+        self.assertIn("Obsidius reached in 9/10 runs (needs 9), not run 1", got.detail)
         two = gates(set_82=mixed(missed, 2))["C3"]
         self.assertEqual(two.verdict, "no data")
-        self.assertIn("8/10 runs reached Obsidius (needs 9), not run 1 2", two.detail)
+        self.assertIn("Obsidius reached in 8/10 runs (needs 9), not run 1 2", two.detail)
 
     def test_c4_beam_waits(self):
         for back, want in ((19, "pass"), (20, "pass"), (21, "fail")):
