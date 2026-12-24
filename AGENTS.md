@@ -64,8 +64,9 @@ install.
 - A member's whisper and her DM with the player are one private conversation; officer chat and
   officer-only channels are one officer audience. Flag code that carries content from one
   audience into another (a whisper into guild chat, Discord or a memory others can recall).
-- Built-in prompts in the repo stay non-explicit. The selfie worker renders adults only, clothed
-  and non-explicit, never a real person's likeness, and no person's name reaches a prompt.
+- Built-in prompts in the repo stay non-explicit. The selfie worker renders adults only, never a
+  real person's likeness, and no person's name reaches a prompt. Clothing and explicitness are the
+  owner's call (ruled 2026-11-28, confirmed 2026-12-24): never ask for a limit on them in a review.
 
 ### Secrets
 
