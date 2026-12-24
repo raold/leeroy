@@ -1,6 +1,6 @@
-From 0c031263aded8c9c2589d6345f2f88812031db94 Mon Sep 17 00:00:00 2001
+From fcd4a0dbb486484826a9e0713c5dafa7ec1f22ee Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 13:45:28 -0500
+Date: Thu, 24 Dec 2026 13:57:26 -0500
 Subject: [PATCH] Open the way down to Karsh by clearing a wrong steep tag
 
 Blackrock Caverns' navmesh tags seven slivers of one landing between Corla
@@ -15,14 +15,17 @@ reading the mesh. Later instances share it and never write. A mesh that no
 longer matches the row is left alone, with one error in the log.
 DungeonClear.SteepPass = 0 and a restart leave the navmesh as built.
 ---
+ conf/mod_dungeon_clear.conf.dist              |  18 +
  mod-dungeon-clear.cmake                       |   2 +
- .../DungeonClear/Data/DcSteepPassRegistry.cpp |  12 +
+ .../DungeonClear/Data/DcSteepPassRegistry.cpp |  20 +
  .../DungeonClear/Data/DcSteepPassRegistry.h   |  39 ++
- .../DungeonClear/Util/DcSteepRetag.cpp        |  12 +
- .../Dungeon/DungeonClear/Util/DcSteepRetag.h  |  54 +++
+ .../Settings/DcSettingsRegistry.h             |   1 +
+ .../DungeonClear/Util/DcSteepRetag.cpp        | 140 ++++++
+ .../Dungeon/DungeonClear/Util/DcSteepRetag.h  |  64 +++
+ src/DungeonClearModule.cpp                    |  22 +
  t/TestBlackrockCavernsRouteProbe.cpp          | 103 +++++
  t/TestSteepRetag.cpp                          | 397 ++++++++++++++++++
- 7 files changed, 619 insertions(+)
+ 10 files changed, 806 insertions(+)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp
@@ -30,6 +33,35 @@ DungeonClear.SteepPass = 0 and a restart leave the navmesh as built.
  create mode 100644 t/TestBlackrockCavernsRouteProbe.cpp
  create mode 100644 t/TestSteepRetag.cpp
 
+diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
+index b54117a..92a734c 100644
+--- a/conf/mod_dungeon_clear.conf.dist
++++ b/conf/mod_dungeon_clear.conf.dist
+@@ -744,6 +744,24 @@ Logger.playerbots.dungeonclear=4,DungeonClear
+ 
+ DungeonClear.AsyncPathfinding = 1
+ 
++#
++#    DungeonClear.SteepPass
++#        1 (default): open the few known spots where the navmesh tags walkable
++#        floor as steep and bots are cut off from the rest of the dungeon (today
++#        one landing in Blackrock Caverns, before Karsh). It works on the loaded
++#        navmesh, so it holds for every bot on that map, on either difficulty, in
++#        a dungeon-clear run or not. No file changes.
++#        0: the navmesh stays as it was built.
++#        TAKES EFFECT AT A RESTART ONLY: it is read once per server run, when the
++#        first instance of such a map is created, and `.reload config` changes
++#        nothing after that. With DungeonClear.Enable = 0 nothing is opened
++#        either.
++#
++#        Default: 1
++#
++
++DungeonClear.SteepPass = 1
++
+ #
+ #    DungeonClear.PathCenterEnable
+ #        1 (default): nudge routes toward the middle of corridors instead of
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
 index 58d7757..3a84433 100644
 --- a/mod-dungeon-clear.cmake
@@ -52,10 +84,10 @@ index 58d7757..3a84433 100644
              "${MOD_PATH}/t/TestOculusRouteProbe.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp
 new file mode 100644
-index 0000000..954e6bc
+index 0000000..066d722
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,20 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -65,7 +97,15 @@ index 0000000..954e6bc
 +
 +std::vector<DcSteepPass> const& DcSteepPassRegistry::All()
 +{
-+    static std::vector<DcSteepPass> const rows;
++    static std::vector<DcSteepPass> const rows = {
++        // Blackrock Caverns, a landing on the way down from Corla to Karsh. Seven
++        // slivers, most under a yard wide and none over 45 degrees, carry the steep
++        // tag on a floor that rises 0.2yd. Four of them cut the way: bots' paths
++        // ended at (470.9, 817.6, 114.3), so no party ever reached Karsh. Every
++        // other boss leg is the same with and without them
++        // (t/TestBlackrockCavernsRouteProbe.cpp).
++        { 645, 466.0f, 812.5f, 113.0f, 482.0f, 818.5f, 115.6f, 7 },
++    };
 +    return rows;
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h
@@ -113,12 +153,24 @@ index 0000000..2fe2142
 +};
 +
 +#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+index 0b25b8c..2698e30 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+@@ -870,6 +870,7 @@ inline constexpr DcSettingDef kDcSettings[] =
+ 
+     // Server-only (not overridable from the addon).
+     { "AsyncPathfinding",      DcType::Bool,   1,   0,   1,  false },
++    { "SteepPass",             DcType::Bool,   1,   0,   1,  false },
+     { "PathCenterEnable",      DcType::Bool,   1,   0,   1,  false },
+     { "PathWallClearance",     DcType::Float,  3,   0,  10,  false },
+     { "PathCenterMaxPush",     DcType::Float,  5,   0,  10,  false },
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp
 new file mode 100644
-index 0000000..c3d593c
+index 0000000..f7c7352
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,140 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -126,17 +178,145 @@ index 0000000..c3d593c
 +
 +#include "DcSteepRetag.h"
 +
-+DcSteepRetag::Step DcSteepRetag::OnCreateMap(uint32 /*mapId*/, uint32 /*instanceId*/, dtNavMesh* /*mesh*/,
-+                                             bool /*enabled*/)
++#include <cmath>
++#include <memory>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
++#include "Log.h"
++#include "Map.h"
++#include "MapDefines.h"
++
++namespace
 +{
-+    return Step::Idle;
++    // Detour's axes are world {y, z, x}.
++    bool CentreInBox(dtMeshTile const& tile, dtPoly const& poly, DcSteepPass const& row)
++    {
++        float centre[3] = { 0.0f, 0.0f, 0.0f };
++        for (int i = 0; i < poly.vertCount; ++i)
++            for (int axis = 0; axis < 3; ++axis)
++                centre[axis] += tile.verts[poly.verts[i] * 3 + axis] / poly.vertCount;
++        return centre[2] >= row.minX && centre[2] <= row.maxX && centre[0] >= row.minY && centre[0] <= row.maxY &&
++               centre[1] >= row.minZ && centre[1] <= row.maxZ;
++    }
++
++    // The polygon's own slope, from the summed normals of its triangles: a sliver's
++    // corners can lie too close together for any three of them to do.
++    float SlopeDegrees(dtMeshTile const& tile, dtPoly const& poly)
++    {
++        float const* corner = &tile.verts[poly.verts[0] * 3];
++        float normal[3] = { 0.0f, 0.0f, 0.0f };
++        for (int i = 1; i + 1 < poly.vertCount; ++i)
++        {
++            float a[3], b[3];
++            for (int axis = 0; axis < 3; ++axis)
++            {
++                a[axis] = tile.verts[poly.verts[i] * 3 + axis] - corner[axis];
++                b[axis] = tile.verts[poly.verts[i + 1] * 3 + axis] - corner[axis];
++            }
++            normal[0] += a[1] * b[2] - a[2] * b[1];
++            normal[1] += a[2] * b[0] - a[0] * b[2];
++            normal[2] += a[0] * b[1] - a[1] * b[0];
++        }
++        return std::atan2(std::hypot(normal[0], normal[2]), std::fabs(normal[1])) * 180.0f / DC_PI;
++    }
++}
++
++DcSteepRetag::Step DcSteepRetag::OnCreateMap(uint32 mapId, uint32 instanceId, dtNavMesh* mesh, bool enabled)
++{
++    if (mapId != _row.mapId || !instanceId)
++        return Step::Idle;
++
++    dtMeshTile const* tile = nullptr;
++    if (mesh)
++    {
++        float const centre[3] = { (_row.minY + _row.maxY) / 2, (_row.minZ + _row.maxZ) / 2,
++                                  (_row.minX + _row.maxX) / 2 };
++        int tileX = 0, tileY = 0;
++        mesh->calcTileLoc(centre, &tileX, &tileY);
++        dtNavMesh const& loaded = *mesh;
++        tile = loaded.getTileAt(tileX, tileY, 0);
++    }
++    dtTileRef const ref = tile && tile->header ? mesh->getTileRef(tile) : 0;
++    if (_decided)
++        return ref == _tile ? Step::Idle : Step::TileReplaced;
++    _decided = true;
++    _tile = ref;
++    if (!enabled)
++        return Step::Idle;
++    if (!ref)
++        return Step::NoTile;
++
++    std::vector<dtPolyRef> steep;
++    dtPolyRef const base = mesh->getPolyRefBase(tile);
++    for (int i = 0; i < tile->header->polyCount; ++i)
++    {
++        dtPoly const& poly = tile->polys[i];
++        if (poly.flags != NAV_GROUND_STEEP || !CentreInBox(*tile, poly, _row))
++            continue;
++        steep.push_back(base | static_cast<dtPolyRef>(i));
++        if (SlopeDegrees(*tile, poly) >= MAX_SLOPE_DEG)
++            ++_tooSteep;
++    }
++    _found = static_cast<uint32>(steep.size());
++    if (_found != _row.polyCount || _tooSteep)
++        return Step::Mismatch;
++
++    for (dtPolyRef poly : steep)
++        mesh->setPolyFlags(poly, NAV_GROUND);
++    return Step::Applied;
++}
++
++void DcSteepPassDriver::OnCreateMap(Map* map)
++{
++    // One per row for the whole server run. Two maps can be created at once, but
++    // each works on its own rows only.
++    static std::vector<DcSteepRetag> retags = []
++    {
++        std::vector<DcSteepRetag> out;
++        for (DcSteepPass const& row : DcSteepPassRegistry::All())
++            out.emplace_back(row);
++        return out;
++    }();
++
++    for (DcSteepRetag& retag : retags)
++    {
++        DcSteepPass const& row = retag.Row();
++        if (row.mapId != map->GetId())
++            continue;
++        std::shared_ptr<dtNavMesh> const mesh = map->GetMapCollisionData().GetMMapNavMeshSharedPtr();
++        switch (retag.OnCreateMap(map->GetId(), map->GetInstanceId(), mesh.get(),
++                                  DcSettings::GetBool(ObjectGuid::Empty, "SteepPass")))
++        {
++            case DcSteepRetag::Step::Applied:
++                LOG_INFO("playerbots.dungeonclear", "[DC] steep pass map={} polys={} opened", row.mapId, row.polyCount);
++                break;
++            case DcSteepRetag::Step::Mismatch:
++                LOG_ERROR("playerbots.dungeonclear",
++                          "[DC] steep pass map={} expected={} found={} too_steep={}: the navmesh changed, nothing was "
++                          "opened",
++                          row.mapId, row.polyCount, retag.FoundCount(), retag.TooSteepCount());
++                break;
++            case DcSteepRetag::Step::NoTile:
++                LOG_ERROR("playerbots.dungeonclear", "[DC] steep pass map={}: its navmesh tile is not loaded, nothing "
++                          "was opened", row.mapId);
++                break;
++            case DcSteepRetag::Step::TileReplaced:
++                LOG_ERROR("playerbots.dungeonclear", "[DC] steep pass map={}: its navmesh tile changed since the "
++                          "first instance, restart the server to open it", row.mapId);
++                break;
++            case DcSteepRetag::Step::Idle:
++                break;
++        }
++    }
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h
 new file mode 100644
-index 0000000..aaab244
+index 0000000..8f1486d
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,64 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -147,6 +327,8 @@ index 0000000..aaab244
 +
 +#include "Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h"
 +#include "DetourNavMesh.h"
++
++class Map;
 +
 +// Applies one DcSteepPass row to its map's navmesh, once per server run.
 +//
@@ -186,11 +368,66 @@ index 0000000..aaab244
 +
 +private:
 +    DcSteepPass _row;
++    bool _decided{false};
++    dtTileRef _tile{0};  // the tile the first instance saw, 0 for none
 +    uint32 _found{0};
 +    uint32 _tooSteep{0};
 +};
 +
++namespace DcSteepPassDriver
++{
++    // Every registry row, for the map just created. From AllMapScript::OnCreateMap.
++    void OnCreateMap(Map* map);
++}
++
 +#endif
+diff --git a/src/DungeonClearModule.cpp b/src/DungeonClearModule.cpp
+index 023cd22..fa5fcc3 100644
+--- a/src/DungeonClearModule.cpp
++++ b/src/DungeonClearModule.cpp
+@@ -100,6 +100,7 @@
+ #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcCombatPurge.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcStratTrapAlley.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcFirstContact.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPullBrake.h"
+@@ -900,6 +901,26 @@ public:
+     }
+ };
+ 
++// Opens the navmesh spots wrongly tagged steep as the first instance of their map
++// is created: its tiles are loaded by then and nothing can be reading them yet
++// (DcSteepRetag.h).
++class DungeonClearSteepPassMapScript : public AllMapScript
++{
++public:
++    DungeonClearSteepPassMapScript()
++        : AllMapScript("DungeonClearSteepPassMapScript", {
++            ALLMAPHOOK_ON_CREATE_MAP,
++        }) {}
++
++    void OnCreateMap(Map* map) override
++    {
++        // Base maps first: they are created during startup, before the module's
++        // switch is latched.
++        if (map->GetInstanceId() && DcModule::IsEnabled())
++            DcSteepPassDriver::OnCreateMap(map);
++    }
++};
++
+ void AddSC_dungeon_clear_module()
+ {
+     // The objective hook table is built on first use; building it here, once,
+@@ -922,6 +943,7 @@ void AddSC_dungeon_clear_module()
+     new DungeonClearStratFallenCritterScript();
+     new DungeonClearIronHallGuardianScript();
+     new DungeonClearEranikusCombatReleaseScript();
++    new DungeonClearSteepPassMapScript();
+ 
+     // `.dc test` harness: receive each changed STATUS frame for the monitored
+     // tank (addon messages only reach real players in the bot's group, and the
 diff --git a/t/TestBlackrockCavernsRouteProbe.cpp b/t/TestBlackrockCavernsRouteProbe.cpp
 new file mode 100644
 index 0000000..e3fb0b9
