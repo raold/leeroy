@@ -1043,12 +1043,16 @@ def _doors(stim: dict[str, Gate]):
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
         u = len(unread)
 
+        def no_mari_sample(p):
+            return _m(p, "door_mari_samples") == 0 and _m(p, "door_mari_wrong") == 0
+
         def twin(p):
             return (_m(p, "twin_opened") == 1 and _m(p, "twin_after_ms") <= DOOR_MS and _m(p, "exits_opened") == 1
                     and _m(p, "exits_after_ms") <= DOOR_MS and _m(p, "doors_early") == 0)
         return [
-            _every_read(runs, u, ((lambda p: _m(p, "door_mari_samples") == 0 and _m(p, "door_mari_wrong") == 0,
-                                   "door 213545 never loaded in Mari's fight"),),
+            _every_read(runs, u, ((lambda p: "mari" not in p.engaged and no_mari_sample(p), "no Mari pull"),
+                                  (lambda p: "mari" in p.engaged and no_mari_sample(p),
+                                   "door 213545 never loaded in Mari's fight")),
                         lambda p: _m(p, "door_mari_wrong") == 0, "door 213545 shut exactly while Mari fights"),
             # An early opening is a known fail even without both DONEs (A19 M10, A20).
             _every_read(runs, u, ((lambda p: _m(p, "done_mask") & MARI_AND_LOREWALKER != MARI_AND_LOREWALKER
