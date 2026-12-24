@@ -10,30 +10,41 @@ mkdir -p "$fix"
 cat >"$tmp/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-    "pr view"*) cat "$FIX/pr.json" ;;
+    "pr view"*) printf '%s' "$*" >"$FIX/view"; cat "$FIX/pr.json" ;;
     *rulesets/*) cat "$FIX/ruleset.json" ;;
     *pulls/*/commits*) cat "$FIX/commits.json" ;;
     *pulls/*/comments*) cat "$FIX/rcomments.json" ;;
     *pulls/*/reviews*) cat "$FIX/reviews.json" ;;
+    *pulls/*/files*) cat "$FIX/files.json" ;;
     *issues/*/comments*) cat "$FIX/icomments.json" ;;
     *"actions/workflows/ci.yml/runs?head_sha="*) cat "$FIX/runs.json" ;;
     *"actions/runs/200/jobs?"*) cat "$FIX/jobs.json" ;;
+    *"actions/runs/200/attempts/"*) cat "$FIX/attempt-${*##*/}.json" ;;
     "api graphql"*) printf '%s' "$*" >"$FIX/query"; cat "$FIX/threads.json" ;;
     *) echo "stub gh: unexpected $*" >&2; exit 9 ;;
 esac
 STUB
 chmod +x "$tmp/gh"
 
+# Main's own table of the suites, as gh gives the file: what plan may skip.
+full='{"text":"SUITES = {\n'
+for ctx in leeroy-tests mind voice dojo-tests dojo voice-rehearsal console-e2e selfie dojo-microsim; do
+    full+="    \\\"$ctx\\\": ([], []),\\n"
+done
+full+='}\n"}'
+
 # Scenario knobs, reset by reset().
 reset() {
     BASE=main DRAFT=false MERGE=CLEAN
     LEAVE_OUT="" FAIL_CHECK="" THREAD=true SKIPPED="" PLAN=success ALSO=""
-    CI='"completed","conclusion":"success"' CI_HEAD="" ATTEMPT=1 CI_ATTEMPT="" OLDER="" OTHER="" SUITES=null
+    CI='"completed","conclusion":"success"' CI_HEAD="" ATTEMPT=1 CI_ATTEMPT="" OLDER="" OTHER="" SUITES=$full
+    EARLIER=""                                             # how the ci run's attempts before ATTEMPT ended, else failure
+    FILES="mind/x.py README.md" CHANGED=""                 # new<old is a rename, -name deleted; CHANGED: empty is all
     REVIEW_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb REVIEWER="chatgpt-codex-connector[bot]" LOCAL_BODY="" TOP_MERGE=false
     ISSUE_BODY="" INLINE_SHA="" INLINE_NOW="" REVIEWER_TYPE=Bot LOCAL_ASSOC=OWNER LOCAL_USER=raold NO_REVIEW=false
     PENDING_CHECK="" CODEX_THREAD=""
     STATE="" STATE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb STATE_FINDINGS=null STATE_USER="chatgpt-codex-connector[bot]"
-    REQUESTED="" REQUEST_ASSOC=OWNER
+    SECURITY="" REQUESTED="" REQUEST_ASSOC=OWNER
     HEAD="" THREAD_SHA=$STATE_SHA                          # HEAD: empty is the last commit
     STATE2="" STATE2_SHA=$STATE_SHA STATE2_AT=09:30        # a second, older state comment
     RECEIPT="" RECEIPT_AT=09:59 FINDING="" FINDING_AT=09:58 # a clean receipt, a finding posted as a plain comment
@@ -89,8 +100,26 @@ write() {
     [ -n "$OLDER" ] || runs=""
     [ -z "$CI" ] || runs+="${runs:+,}{\"id\":200,\"run_number\":8,\"run_attempt\":${CI_ATTEMPT:-$ATTEMPT},\"path\":\".github/workflows/ci.yml\",\"head_sha\":\"${CI_HEAD:-$head}\",\"status\":$CI}"
     echo "{\"total_count\":2,\"workflow_runs\":[$runs]}" >"$fix/runs.json"
+    local n=0 ended
+    rm -f "$fix"/attempt-*.json
+    for ended in $EARLIER failure failure; do
+        n=$((n + 1))
+        [ "$ended" = unreadable ] ||
+            echo "{\"id\":200,\"run_attempt\":$n,\"status\":\"completed\",\"conclusion\":\"$ended\"}" >"$fix/attempt-$n.json"
+    done
+    local files="" name count=0
+    for name in $FILES; do
+        count=$((count + 1))
+        case $name in
+            *"<"*) files+=",[{\"filename\":\"${name%<*}\",\"status\":\"renamed\",\"previous_filename\":\"${name#*<}\"}]" ;;
+            -*) files+=",[{\"filename\":\"${name#-}\",\"status\":\"removed\"}]" ;;
+            *) files+=",[{\"filename\":\"$name\",\"status\":\"modified\"}]" ;;
+        esac
+    done
+    echo "[${files#,}]" >"$fix/files.json"
+    case $FILES in unreadable) rm "$fix/files.json" ;; "["*) echo "$FILES" >"$fix/files.json" ;; esac
     cat >"$fix/pr.json" <<JSON
-{"baseRefName":"$BASE","isDraft":$DRAFT,"mergeStateStatus":"$MERGE","headRefOid":"$head",
+{"baseRefName":"$BASE","isDraft":$DRAFT,"mergeStateStatus":"$MERGE","headRefOid":"$head","changedFiles":${CHANGED:-$count},
  "statusCheckRollup":[$rollup]}
 JSON
     if [ "$NO_REVIEW" = true ]; then
@@ -101,8 +130,11 @@ JSON
     local ic=() bot="chatgpt-codex-connector[bot]"
     [ -n "$LOCAL_BODY" ] && ic+=("{\"user\":{\"login\":\"$LOCAL_USER\"},\"author_association\":\"$LOCAL_ASSOC\",\"body\":\"$LOCAL_BODY\"}")
     [ -n "$ISSUE_BODY" ] && ic+=("{\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T09:59:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":$ISSUE_BODY}")
+    local security=null of=null
+    [ -z "$SECURITY" ] || security="\\\"$SECURITY\\\"" of="\\\"$STATE_SHA\\\""
+    security=",\\\"security_review\\\":{\\\"commit_sha\\\":$of,\\\"has_any_findings\\\":null,\\\"has_unresolved_findings\\\":null,\\\"status\\\":$security}"
     # Codex edits one state comment for the pull request's whole life: created early, updated at 10:00.
-    [ -n "$STATE" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE_SHA\\\",\\\"has_any_findings\\\":$STATE_FINDINGS,\\\"has_unresolved_findings\\\":$STATE_FINDINGS,\\\"status\\\":\\\"$STATE\\\"}} -->\"}")
+    [ -n "$STATE" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE_SHA\\\",\\\"has_any_findings\\\":$STATE_FINDINGS,\\\"has_unresolved_findings\\\":$STATE_FINDINGS,\\\"status\\\":\\\"$STATE\\\"}$security} -->\"}")
     [ -n "$STATE2" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T$STATE2_AT:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE2_SHA\\\",\\\"has_unresolved_findings\\\":false,\\\"status\\\":\\\"$STATE2\\\"}} -->\"}")
     [ -n "$RECEIPT" ] && ic+=("{\"user\":{\"login\":\"$bot\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T$RECEIPT_AT:00Z\",\"body\":\"<!-- codex-review-receipt:v1 --> Codex Review: Didn't find any major issues. **Reviewed commit:** \`${RECEIPT:0:10}\`\"}")
     [ -n "$FINDING" ] && ic+=("{\"user\":{\"login\":\"$bot\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T$FINDING_AT:00Z\",\"body\":\"<!-- codex-code-review-finding:v1 --> https://github.com/raold/leeroy/blob/$FINDING/scripts/x.sh#L1-L2 **P2** Quote it\"}")
@@ -220,12 +252,42 @@ skipped mind; OLDER=mind; run "a suite both runs skipped passes" 0 "skipped by p
 reset; OLDER=shellcheck; run "an older ci run may not skip shellcheck either" 1 "required check shellcheck is SKIPPED, which plan may not decide"
 skipped mind; ATTEMPT=1 CI_ATTEMPT=2; run "an older attempt of the ci run does not count" 1 "required check mind is SKIPPED, and the newest ci run has no plan"
 skipped mind; ATTEMPT=2; run "the newest attempt of the ci run counts" 0 "skipped by plan: mind"
+# A rerun of the failed jobs may copy what a cancelled attempt skipped.
+skipped mind; ATTEMPT=2 EARLIER=cancelled; run "a ci run with a cancelled attempt excuses nothing" 1 "required check mind is SKIPPED, and attempt 1 of the newest ci run is cancelled"
+skipped mind; ATTEMPT=3 EARLIER="cancelled failure"; run "the first of three attempts counts" 1 "and attempt 1 of the newest ci run is cancelled"
+skipped mind; ATTEMPT=3 EARLIER="failure cancelled"; run "the second of three attempts counts" 1 "and attempt 2 of the newest ci run is cancelled"
+skipped mind; ATTEMPT=2 EARLIER=timed_out; run "an attempt that timed out excuses nothing" 1 "and attempt 1 of the newest ci run is timed_out"
+skipped mind; ATTEMPT=2 EARLIER=unreadable; run "an attempt that cannot be read is a tool error" 2 "reading attempt 1 of ci run 200 failed"
 reset; OTHER=mind; run "a check of another workflow named like a suite blocks" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
 reset; LEAVE_OUT=mind OTHER=mind; run "a check of another workflow does not stand in for a suite" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
 reset; FAIL_CHECK=mind; run "plan does not lift a failed check" 1 "required check mind is FAILURE"
 reset; LEAVE_OUT=mind; run "plan does not lift a missing check" 1 "required check mind is missing"
 
-# Once main has scripts/ci/suites.py, its table names the suites.
+# Plan and the suites' conditions run as the pull request has them, so one that changes ci's own files is excused nothing.
+for name in .github/workflows/ci.yml .github/workflows/new.yml .github/actions/setup/action.yml scripts/ci/suites.py; do
+    skipped mind; FILES="mind/x.py $name"; run "a change of $name excuses nothing" 1 "required check mind is SKIPPED, and the pull request changes $name"
+done
+skipped mind; FILES="mind/x.py -scripts/ci/plan.py"; run "a deleted file of ci's excuses nothing" 1 "and the pull request changes scripts/ci/plan.py"
+skipped mind; FILES="docs/ci.yml<.github/workflows/ci.yml"; run "the old name of a renamed file counts" 1 "and the pull request changes .github/workflows/ci.yml"
+skipped mind; FILES="scripts/ci/x.py<mind/x.py"; run "the new name of a renamed file counts" 1 "and the pull request changes scripts/ci/x.py"
+skipped mind; FILES="scripts/ci"; run "a link in the place of ci's folder counts" 1 "and the pull request changes scripts/ci"
+skipped mind; FILES="scripts/cinema.py scripts/ci.sh docs/scripts/ci/x.md .github/dependabot.yml"; run "files with names like ci's change nothing" 0 "skipped by plan: mind"
+reset; OLDER=mind FILES=scripts/ci/suites.py; run "nor is what an older ci run skipped" 1 "required check mind is SKIPPED, and the pull request changes scripts/ci/suites.py"
+reset; FILES=.github/workflows/ci.yml; run "a change of ci does not matter without a skipped check" 0 "ready"
+skipped mind; FILES=unreadable; run "a list of files that cannot be read excuses nothing" 1 "required check mind is SKIPPED, and the list of changed files cannot be read"
+for name in '[{"message":"x"}]' '[[{"filename":null,"status":"added"}]]' '[[{"filename":"docs/x.md","status":"renamed"}]]' '[['; do
+    skipped mind; FILES=$name CHANGED=1; run "nor does one of another form: $name" 1 "and the list of changed files cannot be read"
+done
+reset; FILES=unreadable; run "a list that cannot be read does not matter without a skipped check" 0 "ready"
+skipped mind; CHANGED=3; run "a list that is too short excuses nothing" 1 "required check mind is SKIPPED, and the list of changed files is not complete (2 of 3)"
+skipped mind; CHANGED=1; run "a list of another length excuses nothing" 1 "and the list of changed files is not complete (2 of 1)"
+skipped mind; FILES="mind/x.py mind/x.py"; run "a file listed twice stands for none that is missing" 1 "and the list of changed files is not complete (1 of 2)"
+skipped mind; CHANGED=null; run "a list without a number to compare excuses nothing" 1 "and the list of changed files is not complete (2 of None)"
+
+# Main's scripts/ci/suites.py names the suites; without it nothing is excused.
+skipped mind; SUITES=null; run "nothing is excused while main has no table" 1 "required check mind is SKIPPED, and main has no scripts/ci/suites.py"
+reset; OLDER=mind SUITES=null; run "nor what an older ci run skipped" 1 "required check mind is SKIPPED, and main has no scripts/ci/suites.py"
+reset; SUITES=null; run "a missing table does not matter without a skipped check" 0 "ready"
 table='{"text":"\"\"\"Suites\"\"\"\nMIND = [\"mind/**\"]\nSUITES = {\n    \"voice\": ([\"voice/**\"], []),\n    \"arena\": (MIND, []),\n    \"secrets\": ([], []),\n}\n"}'
 skipped "voice arena"; ALSO=arena SUITES=$table; run "main's table names the suites" 0 "skipped by plan: voice, arena"
 skipped mind; SUITES=$table; run "a suite main's table does not name blocks" 1 "required check mind is SKIPPED, which plan may not decide"
@@ -270,6 +332,9 @@ receipt_only; STATE=completed STATE_FINDINGS=true; run "findings without a Codex
 receipt_only; STATE=completed; run "finished without a word on findings blocks" 1 "Codex finished on bbbbbbb without saying whether it has findings"
 receipt_only; STATE=failed STATE_FINDINGS=true; run "a failed review blocks" 1 "Codex's review of bbbbbbb failed"
 receipt_only; STATE=paused; run "an unknown status blocks" 1 "Codex's state cannot be read: unknown status paused"
+receipt_only; STATE='paused\\nready'; run "a line break in a source or a reason starts no line of its own" 1 "codex: unreadable, unknown status paused ready
+not ready:
+Codex's state cannot be read: unknown status paused ready"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\": -->"'; run "a broken state blocks" 1 "Codex's state cannot be read"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"running\"}} -->"'; run "a state without its commit blocks" 1 "Codex's state cannot be read"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v2 {} -->"'; run "a state of another version blocks" 1 "Codex's state cannot be read"
@@ -277,6 +342,15 @@ receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"commit
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":null} -->"'; run "a null code review blocks" 1 "Codex's state cannot be read"
 reset; STATE=running STATE_USER=stranger; run "a state comment by another account is ignored" 0 "codex: no state for bbbbbbb, only its review"
 receipt_only; STATE=completed STATE_FINDINGS=false STATE_SHA=$old; run "finished on an older commit only blocks" 1 "codex: nothing on bbbbbbb (its latest is completed on aaaaaaa)"
+receipt_only; STATE=completed STATE_FINDINGS=false SECURITY=failed; run "a failed security review is no clean finish" 1 "codex: its security review of bbbbbbb failed
+not ready:
+Codex's security review of bbbbbbb failed"
+receipt_only; STATE=completed STATE_FINDINGS=false SECURITY=paused; run "a security review of an unknown status blocks" 1 "Codex's security review of bbbbbbb is paused"
+receipt_only; STATE=completed STATE_FINDINGS=false SECURITY=running; run "a running security review blocks" 1 "Codex is still reviewing bbbbbbb"
+receipt_only; STATE=completed STATE_FINDINGS=false SECURITY=completed; run "a finished security review passes" 0 "codex: finished clean on bbbbbbb"
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_unresolved_findings\":false},\"security_review\":\"failed\"} -->"'; run "a security review of another form blocks" 1 "Codex's security review cannot be read"
+receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_unresolved_findings\":false},\"security_review\":{\"status\":null,\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}} -->"'; run "a security review without a status is not an empty one" 1 "Codex's security review of bbbbbbb has no status"
+reset; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":null,\"commit_sha\":null},\"security_review\":{\"status\":\"failed\",\"commit_sha\":null}} -->"'; run "a failed security review without a code review blocks" 1 "Codex's security review of an unnamed commit failed"
 receipt_only; TOP_MERGE=true STATE=completed STATE_FINDINGS=false; run "finished on the commit under a merge of main passes" 0 "codex: finished clean on bbbbbbb"
 receipt_only; RECEIPT=$old; run "a receipt for an older commit only blocks" 1 "Codex hasn't started or hasn't finished; wait"
 receipt_only; STATE=completed STATE_FINDINGS=false REQUESTED=10:00; run "a request in the same second as the state blocks" 1 "requested at 2026-11-25T10:00:00Z and has not started"
@@ -310,6 +384,12 @@ for field in hasNextPage isResolved login __typename originalCommit oid main:scr
     fi
 done
 
+if [[ $(cat "$fix/view") == *,changedFiles* ]]; then
+    pass=$((pass + 1)); echo "ok   the pull request is asked for its number of changed files"
+else
+    fail=$((fail + 1)); echo "FAIL the pull request is not asked for its number of changed files"
+fi
+
 # A marker counts only where Codex or a maintainer puts it, at the top: further down it may be a stranger's text.
 quoted_receipt="Didn't find any major issues. **Reviewed commit:** \`bbbbbbbbbb\`"
 receipt_only; STATE=completed STATE_FINDINGS=true ISSUE_BODY="\"You asked about\\n> <!-- codex-review-receipt:v1 --> $quoted_receipt\""; run "a quoted receipt settles nothing" 1 "Codex reports findings"
@@ -336,6 +416,7 @@ receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old STATE2=complete
 receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$old FINDING_AT=10:30; run "a finding posted after the clean finish blocks" 1 "Codex posted a finding on aaaaaaa"
 receipt_only; FINDING=dddddddddddddddddddddddddddddddddddddddd RECEIPT=$old; run "a finding on a commit that left the pull request blocks" 1 "Codex posted a finding on ddddddd" --codex-skip silent
 receipt_only; STATE=failed STATE_FINDINGS=false FINDING=$old; run "a failed review of a later commit does not settle a finding" 1 "Codex posted a finding on aaaaaaa" --codex-skip stuck
+receipt_only; STATE=completed STATE_FINDINGS=false SECURITY=failed FINDING=$old; run "nor does a finish whose security review failed" 1 "Codex posted a finding on aaaaaaa" --codex-skip stuck
 receipt_only; STATE=completed FINDING=$old; run "a finish without a word on findings does not settle one" 1 "Codex posted a finding on aaaaaaa" --codex-skip stuck
 receipt_only; RECEIPT=$old ISSUE_BODY="\"<!-- codex-code-review-finding:v1 --> /blob/$old/x.sh /blob/$new/x.sh\""; run "a posted finding belongs to the newest commit it links to" 1 "Codex posted a finding on bbbbbbb" --codex-skip stuck
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":\"completed\",\"commit_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"has_any_findings\":true,\"has_unresolved_findings\":false}} -->"'; run "findings Codex calls resolved pass" 0 "codex: finished on bbbbbbb, the pull request's findings are resolved"
@@ -350,6 +431,7 @@ receipt_only; STATE=completed; run "skip goes on when findings are not stated" 0
 receipt_only; STATE=completed STATE_FINDINGS=true; run "skip does not lift findings without a thread" 1 "Codex reports findings" --codex-skip stuck
 receipt_only; STATE=failed STATE_FINDINGS=true; run "skip does not lift the findings of a failed review" 1 "Codex reports findings" --codex-skip stuck
 receipt_only; STATE=failed STATE_FINDINGS=false; run "skip lifts a failed review" 0 "codex: failed on bbbbbbb" --codex-skip stuck
+receipt_only; STATE=completed STATE_FINDINGS=false SECURITY=failed; run "skip lifts a failed security review" 0 "codex: its security review of bbbbbbb failed" --codex-skip stuck
 receipt_only; STATE=failed STATE_FINDINGS=false FINDING=$new; run "skip does not lift a posted finding" 1 "Codex posted a finding on bbbbbbb" --codex-skip stuck
 reset; DRAFT=true; run "a line break in the reason starts no line of its own" 1 "codex skip: stuck ready
 not ready:" --codex-skip "stuck
