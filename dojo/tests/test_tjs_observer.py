@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTjsObserver.cpp")
 STONECORE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoStonecoreObserver.cpp")
+VORTEX_PINNACLE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoVortexPinnacleObserver.cpp")
 OBSERVER_H = RUNTIME / "DojoTjsObserver.h"
 RAID = RUNTIME / "DojoRaid.cpp"
 STIMULUS = RUNTIME / "DojoTjsStimulus.cpp"
@@ -103,9 +104,10 @@ class KillRewarderTest(unittest.TestCase):
     def test_the_gate_observers_are_the_only_kill_rewarder_users(self):
         """G10's gained5 scales each kill by the rate OnPlayerRewardKillRewarder passes by reference: no other script
         of the dojo build may register that hook, so the rate the observer reads is the core's own (N3-M3). The
-        Stonecore gate's observer reads it the same way (task 9); neither ever writes it."""
-        self.assertEqual(kill_rewarder_users(), {OBSERVER, STONECORE_OBSERVER})
-        for path in (OBSERVER, STONECORE_OBSERVER):
+        Stonecore's and the Vortex Pinnacle's observers read it the same way; none ever writes it."""
+        gates = {OBSERVER, STONECORE_OBSERVER, VORTEX_PINNACLE_OBSERVER}
+        self.assertEqual(kill_rewarder_users(), gates)
+        for path in gates:
             with self.subTest(path=path.name):
                 body = body_of((ROOT / path).read_text(encoding="utf-8"), "OnPlayerRewardKillRewarder")
                 self.assertTrue(body, "the hook's body")
