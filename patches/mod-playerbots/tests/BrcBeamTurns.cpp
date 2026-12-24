@@ -561,7 +561,7 @@ int main()
         check(called && arrived.Of(2).duty == BeamDuty::Relief, "a relief on its spot is let be");
 
         // Corla's fear costs a relief 3 s and the way back: 12 s after its call it is 3 yd off its spot, and comes.
-        Read(feared, one, { Bot(1, 65, post), Bot(2, 0, { 585.03f, 987.9f }), Bot(3, 0, away) }, 32000);
+        Read(feared, one, { Bot(1, 65, post), Bot(2, 0, { 588.03f, 977.9f }), Bot(3, 0, away) }, 32000);
         bool const goesOn = feared.Of(2).duty == BeamDuty::Relief && feared.Of(3).duty == BeamDuty::None;
         Read(feared, one, { Bot(1, 66, post), Bot(2, 1, relief), Bot(3, 0, away) }, 32800);
         check(called && goesOn && feared.Of(2).duty == BeamDuty::Holder, "a relief feared on its way still comes");
