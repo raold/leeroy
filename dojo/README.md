@@ -1356,7 +1356,11 @@ every paid kill.
   how many kills that paid XP each member was dead at (`dead_kills`).
 - G10 judges a member's share as if all five were alive (`gained5`, inside 30-36%), and only of members alive at every
   kill that paid XP (rule D). The core pays the living more while a member is dead, so the paid share is printed and
-  never judged. With no such member, or a line without `gained5`, G10 is `no data` unless another member fails it.
+  never judged. With no such member, or a line whose `gained5` is missing or damaged, G10 is `no data` unless another
+  member fails it.
+- S5's xp lines have to name five different members (`member`, 1-5): a missing line is `no data`, never a pass, unless
+  another member fails G10. Lines from before 2026-12-24, which name neither `member` nor `paying_kills`, are judged as
+  they came.
 
 mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
 formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
@@ -1759,9 +1763,10 @@ combat does (a third of its health every 2 s): each is halved and read 3 s later
 G10 judges `gained5` alone, a member's share of each kill as if five members were alive (`Tjs::Gained5`, from the rate
 the core shows just before each payment), and only of members that missed no paid kill (rule D): the core pays the
 living more while one is dead, so what each was paid is printed, never judged. It prints how many of the run's paid
-kills each member left out has missed, and with nobody left it is `no data`. G8 prints how often S2's pull was forced,
-which is no bar. It fails closed the same way, and C6 (Tidal Surge's flat
-amounts) and C7 (Ozumat's reach) are reported, not judged.
+kills each member left out has missed, and with nobody left it is `no data`. Lines that name their member have to name
+five different ones, 1-5: a missing one is `no data`, unless another member fails. G8 prints how often S2's pull was
+forced, which is no bar. It fails closed the same way, and C6 (Tidal Surge's flat amounts) and C7 (Ozumat's reach) are
+reported, not judged.
 
 ### Throne of the Tides gate: the observer
 
@@ -2064,7 +2069,8 @@ reading. G7 also needs S7, C1 is the AND of its set clauses and the stimuli's `C
 take their stimulus clauses the same way; G8, G9 and G11 are `stimulus_gates`' own verdicts. The Sha's kill pull needs
 as many of his script's `bounds_end` lines, by reason, as the mech line's counts, or that run has no G7 reading and is
 named with both counts. G10 reads each member's five-member share (`gained5`) in every clear, skipping a member dead at
-a paying kill; a run that is not a clear gives it no reading, and a variant with no judged member is `no data`. Times
+a paying kill; a run that is not a clear gives it no reading, and a variant with no judged member is `no data`, as is a
+clear with a member's line missing or a damaged `gained5`, unless a judged member fails. Times
 from an event to one that never came read long, to the run's close, beside a flag for the event (Liu's summon, the
 doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's reach, wading Corrupted
 Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the observer
