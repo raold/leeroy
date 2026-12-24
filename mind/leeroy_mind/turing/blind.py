@@ -106,24 +106,30 @@ def _explicit(words, text) -> bool:
     return any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", text, re.I) for w in words)
 
 
+def rule(text: str, name: str, cfg: BlindCfg) -> bool:
+    """Whether the rule `name` (one of RULES) matches this line, whatever the others say."""
+    t = text.strip().replace("’", "'")
+    match name:
+        case "admin":
+            return bool(_ADMIN.search(t))
+        case "owner_life":
+            return _any(cfg.owner_life, t)
+        case "meetup":
+            return bool(_MEETUP.search(t))
+        case "explicit":
+            return _explicit(cfg.explicit, t)
+        case "gendered":
+            return bool(_GENDER.search(t)) or _explicit(cfg.gendered, t)
+        case "photo":
+            return bool(_PHOTO.search(t))
+        case "one_word":
+            return len(re.findall(r"\w+", t)) < 2
+    raise ValueError(f"no blind rule {name}")
+
+
 def excluded(text: str, cfg: BlindCfg) -> str | None:
     """The first rule (RULES order) that keeps this line out of a set, or None."""
-    t = text.strip().replace("’", "'")
-    if _ADMIN.search(t):
-        return "admin"
-    if _any(cfg.owner_life, t):
-        return "owner_life"
-    if _MEETUP.search(t):
-        return "meetup"
-    if _explicit(cfg.explicit, t):
-        return "explicit"
-    if _GENDER.search(t) or (cfg.gendered and _explicit(cfg.gendered, t)):
-        return "gendered"
-    if _PHOTO.search(t):
-        return "photo"
-    if len(re.findall(r"\w+", t)) < 2:
-        return "one_word"
-    return None
+    return next((name for name in RULES if rule(text, name, cfg)), None)
 
 
 def _swap(text: str, words: Sequence[str], token: str) -> str:
