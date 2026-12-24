@@ -2324,27 +2324,39 @@ runner holds the realm between runs:
   `failReason`.
 - **An attempt the guard held is void** (PM, 2026-12-22 and 2026-12-24), whatever its result, a clear included. The
   machine's guard suspends the world while a game runs, and names each attempt in flight in the run folder's
-  `guard-void.json` first; without that file nothing below applies.
+  `guard-void.json` first; without that file nothing below applies. Only `world_guard.py` counts as a guard. If an older
+  one's `guard-notes.json` names a void, or leaves one open, and there is no `guard-void.json` beside it, that is a
+  `void_error`.
   - A void names an attempt by its plan's id, never a seed. A held run moves from the state's `runs` to its `voids`, so
     no gate, count, xp line or proof stop reads it, and its seed runs again, on a resume too. A held fault stays a fault
     but doesn't count for two in a row. A proof stop decided on a run since known to be void is decided again.
-  - Three voids of one seed stop the sets (`void_cap`); `--resume` tries the seed once more. The report lists every void
-    with the hold's reason (`voids`), and a held setup in `failed_setups` counts as `void`.
+  - Three voids of one seed stop the sets (`void_cap`, and an `error`, never a pause); `--resume` tries the seed once
+    more. A held setup in `failed_setups` counts as `void`.
+  - The report lists every void (`voids`) with the reason and the time of each hold, the attempt's state then, and its
+    result: `clear`, `lost`, `crashed`, `manual`, `fault`, or `unread` when the table can't tell. The command's `void:`
+    line also says how many were losses (`lost`, `crashed` and `manual`).
   - The runner reads the file before each plan, at a fault, when the sets settle and at `--judge`, which refuses a run
     with a void's seed left to run. If the file can't be read, isn't of the guard's format, or has an attempt the guard
     couldn't name, nothing more starts and every gate is `no data`, never a pass or a fail (`void_error`).
   - Only the PM puts such a file right: a copy of the original stays beside it as `guard-void.original.json`, the
-    attempt is named by its plan (or its try taken out), `unreadable` and `lost` are taken out, and the PM log gets a
-    line. There is no switch.
+    attempt is named by its plan, set and seed (or its try taken out), `unreadable` and `lost` are both taken out, and
+    the PM log gets a line. There is no switch. A void that the runner has already taken stays void, though its try is
+    taken out later.
   - A held stimulus run is void as a whole, whatever it left, and no older one stands in for it. Until the stimuli have
     run again, no set starts (a resume keeps the last session's logs, settles, and pauses), and a judgment has none: its
     gates over them are `no data`, and `stimuli_report` names the void run. The same holds if its file leaves open
-    whether it was held. One that an earlier judgment kept is given up when it is void; a sound one kept stays the
-    run's.
-  - **A release step** reads `voids` and `void_error` from the report, and also calls `sets.voids(run_dir)`, since a
-    hold can be named after the report was written. A void that the report doesn't list means the report is out of date,
-    and the release refuses; so it does if the call raises `VoidsUnread`. `--judge` never overwrites the report of a run
-    it refuses, but its message says when that report is out of date, and names the void attempts.
+    whether it was held, or if the folders' names and their files' times disagree on which run was the last (the clock
+    was set back). One that an earlier judgment kept is given up when it is void; a sound one kept stays the run's.
+  - **A release step** reads `voids` and `void_error` from the report. Every report of a set run has both, a paused or
+    an unfinished one too: an empty list and null when there is nothing to say. A missing field means a report from
+    before they were always written, and the release refuses it.
+  - The release step also calls `sets.voids` on two folders, since a hold can become known after the report was written.
+    On the run's own folder, a void that the report doesn't list means the report is out of date, and the release
+    refuses; one it lists has run again. On the stimulus folder named in `stimuli_report`, any void refuses. So does
+    `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
+  - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
+    refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
+    attempts, or the void stimulus run, by name.
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
@@ -2393,10 +2405,10 @@ read is named as such.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
-reads the file; a rename still refused stops the sets), and keeps the runs' records. `report.json` keeps ids and counts:
-the `--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts, and the
-boots; only `failed_setups` holds dungeon-clear's own words. The report's `void` names the runs the owner's guard
-suspended, from the `guard-notes.json` beside it, or says that the file is missing or unreadable; no gate reads it.
+reads the file; a rename still refused stops the sets), and keeps the runs' records. `--judge` writes it only when it
+changed, since the guard takes the run whose `state.json` changed last for the one in flight. `report.json` keeps ids
+and counts: the `--sql-out` files' sha256, the gates, the runs left, the crashed, manual, fault and not-booted counts,
+and the boots; only `failed_setups` holds dungeon-clear's own words.
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 

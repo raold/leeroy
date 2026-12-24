@@ -21,8 +21,9 @@ The machine's guard holds the world while a game runs, and first names each atte
 guard-void.json (`voids`). Such an attempt is void whatever its result: a run moves from the state's `runs` to its
 `voids`, a fault stays one but not for the row, and the seed runs again; VOIDS_PER_SEED voids of one seed stop the sets.
 The file is read before each plan (so before proof decides), at a fault, when the sets settle and before `--judge`
-judges. One that leaves open what was held starts nothing more, and every gate is no data. A void stimulus run is never
-replaced by an older one: no set starts, and a judgment has no stimuli, until they have run again.
+judges. One that leaves open what was held starts nothing more, and every gate is no data; so does an older guard's
+guard-notes.json that names a void with no such file beside it. A void stimulus run is never replaced by an older one:
+no set starts, and a judgment has no stimuli, until they have run again.
 
 Before each boot the live realm must read 0 players (presence.owner_offline), and again after each run: the owner
 coming online stops the world and pauses the sets, and `--resume DIR` goes on with what is left. Then, the world still
@@ -42,8 +43,8 @@ of the same build that did not abort (the first one a judgment finds is kept; no
 clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the
 run's records (written whole or not at all); report.json keeps ids and counts, each fault and failed setup with its
 cause (`failed_setups`: the stage and the reason in dungeon-clear's words), and every other attempt of the build
-(`attempts`), so that a stimulus or a set repeated until it passed is seen. The report's
-`void` states the runs the owner's guard suspended, from guard-notes.json; no gate reads it.
+(`attempts`), so that a stimulus or a set repeated until it passed is seen. No report is overwritten: the one before it
+stays beside it under its own time.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
@@ -64,6 +65,7 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -94,6 +96,8 @@ SAVE_RETRY_S = 1
 VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's folder before it suspends the run's world
 VOID_NOT_NOTED = "plan started, not in state.json"  # its word for a plan it read in the world's log alone
 VOIDS_PER_SEED = 3  # void attempts of one seed stop the sets, for the PM
+VOID_LOSSES = ("lost", "crashed", "manual")  # a void attempt's result in the report: these, clear, fault or unread
+NOTES_FILE = "guard-notes.json"  # what brc_void.py makes, after a run, of an older guard's log
 LEDGERS = ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE")  # dungeon-clear's overrides of where records and plans go
 CLASSES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
 ALLIANCE = (1, 3, 4, 7, 11)  # playerbots' PrepareAddclassCache
@@ -329,15 +333,16 @@ class VoidsUnread(world.WorldError):
 
 
 class StimHeld(world.WorldError):
-    """The build's last stimulus run is void: no older one stands in, so there are none until the stimuli have run
-    again."""
+    """The build's last stimulus run is void, or nobody can tell which was the last: no older one stands in, so there
+    are none until the stimuli have run again."""
 
 
 def voids(run_dir: Path) -> dict[str, dict]:
     """The attempts the machine's guard held (world_guard.py's mark_void), each void whatever its result
-    (brc-dojo-gate.md, "Void runs"): by plan id, never by seed, its set, seed, the guard's word for its state and the
-    hold's reason (`void`). A stimulus run is one attempt, its plan the folder's name. {} without a guard-void.json. A
-    file that cannot be read or is not of the guard's format, or an attempt the guard could not name, is VoidsUnread."""
+    (brc-dojo-gate.md, "Void runs"): by plan id, never by seed, its set, seed, the guard's last word for its state, and
+    each hold's reason (`void`) and time (`at`). A stimulus run is one attempt, its plan the folder's name. {} without a
+    guard-void.json. A file that cannot be read or is not of the guard's format, an attempt the guard could not name, or
+    an older guard's notes of a void with no such file, is VoidsUnread."""
     path = Path(run_dir) / VOID_FILE
 
     def unread(why):
@@ -345,32 +350,49 @@ def voids(run_dir: Path) -> dict[str, dict]:
     try:
         doc = json.loads(_patiently(path.read_bytes))
     except FileNotFoundError:
+        if _notes_open(path.parent / NOTES_FILE):
+            raise unread(f"none, and {NOTES_FILE} names a void, or leaves one open") from None
         return {}
     except (OSError, ValueError) as error:
         raise unread(f"unreadable ({type(error).__name__})") from None
     holds = doc.get("void") if isinstance(doc, dict) else None
     if not isinstance(holds, list) or not all(isinstance(h, dict) and isinstance(h.get("tries"), list) for h in holds):
         raise unread("not a list of holds, each with its tries")
-    if doc.get("unreadable"):
+    if doc.get("unreadable") or "lost" in doc:
         raise unread("the guard could not tell every attempt it held")
     found: dict[str, dict] = {}
     for hold in holds:
+        said = dict(void=str(hold.get("reason") or "no reason given"), at=str(hold.get("at") or "no time given"))
         for tried in hold["tries"]:
             plan, name, seed = (tried.get(k) if isinstance(tried, dict) else None for k in ("plan", "set", "seed"))
             if not plan or not isinstance(plan, str) or type(name) not in (str, type(None)) or (
                     type(seed) not in (int, type(None))):
                 raise unread("a try does not name its attempt")
-            found.setdefault(plan, dict(plan=plan, set=name, seed=seed, state=tried.get("state"),
-                                        void=str(hold.get("reason") or "no reason given")))
+            if (known := found.get(plan)) is None:
+                found[plan] = dict(plan=plan, set=name, seed=seed, state=tried.get("state"), **said)
+            else:  # held more than once
+                known.update({key: f"{known[key]}; {text}" for key, text in said.items()}, state=tried.get("state"))
     return found
+
+
+def _notes_open(path: Path) -> bool:
+    """Whether the notes that brc_void.py makes of an older guard's log name a void, or a suspend nobody could place, or
+    cannot be read. None, or notes of nothing, leave nothing open."""
+    try:
+        notes = json.loads(_patiently(path.read_bytes))
+        return notes["void"] not in ([], False) or bool(notes.get("unreadable"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
 
 
 def _take_voids(out: Path, state: dict) -> list[dict]:
     """Take what the guard held out of the run's results, and return what is new since the last time. A run leaves the
     state's `runs` for its `voids`, so nothing reads its result and its seed is still to run; a fault, whose seed runs
-    again anyway, stays one, and so does a plan held before the runner noted it. Each keeps the hold's reason. A stop
-    that proof decided on such a run is dropped, to be decided again. Any other void that is no attempt of this run is
-    VoidsUnread; one whose result is not read yet waits."""
+    again anyway, stays one, and so does a plan held before the runner noted it. Each keeps its holds' reasons and times
+    and the guard's word for its state. A stop that proof decided on such a run is dropped, to be decided again. Any
+    other void that is no attempt of this run is VoidsUnread; one whose result is not read yet waits."""
     held = voids(out)
     taken, faults = state.get("voids", []), state.get("faults", [])
     known = {entry.get("plan"): entry for entry in [*state["runs"], *taken, *faults]}
@@ -384,8 +406,9 @@ def _take_voids(out: Path, state: dict) -> list[dict]:
                               "no attempt of the run's state.json")
     runs_held = [r for r in state["runs"] if r.get("plan") in held and "pending" not in r]
     new = runs_held + [fault for fault in faults if fault.get("plan") in held and "void" not in fault] + not_noted
-    for entry in new:
-        entry["void"] = held[entry["plan"]]["void"]
+    for entry in [*taken, *(fault for fault in faults if "void" in fault), *new]:  # one taken may be held again
+        if (void := held.get(entry["plan"])) is not None:
+            entry.update({key: void[key] for key in ("void", "at", "state")})
     if not_noted:
         state["faults"] = faults + not_noted
     if runs_held:
@@ -395,22 +418,48 @@ def _take_voids(out: Path, state: dict) -> list[dict]:
     return new
 
 
-def _listed(voided) -> list[dict]:
-    """Void attempts as a report lists them."""
-    return [{k: v[k] for k in ("plan", "set", "seed", "void")} for v in voided if "void" in v]
-
-
-def _void_list(state: dict) -> list[dict]:
+def _voided(state: dict) -> list[dict]:
     """Every void attempt of the run, the runs and then the faults."""
-    return _listed([*state.get("voids", []), *state.get("faults", [])])
+    return [*state.get("voids", []), *(fault for fault in state.get("faults", []) if "void" in fault)]
+
+
+def _void_list(table: Sets, out: Path, state: dict) -> list[dict]:
+    """The void attempts as the run's own report lists them, for whoever asks whether one was held until it passed: when
+    it was held, the guard's word for its state, and what its result was."""
+    results = _void_results(table, out, state) if state.get("voids") else {}
+    return [dict({key: v.get(key) for key in ("plan", "set", "seed", "void", "at", "state")},
+                 result=results.get(v["plan"], "unread") if "record" in v else "fault") for v in _voided(state)]
+
+
+def _void_results(table: Sets, out: Path, state: dict) -> dict[str, str]:
+    """What each void run's result was, by plan: a crashed or a manual run, or the table's own reading of it. One the
+    table cannot read is unread; if the logs cannot be read, or the reading raises, they all are: no gate reads this,
+    and it must not cost the report."""
+    def result(run):
+        if run.crashed or run.manual:
+            return "crashed" if run.crashed else "manual"
+        clear = False if setup_failure(run.record) else table.cleared(run)
+        return "unread" if clear is None else "clear" if clear else "lost"
+    try:
+        return {entry["plan"]: result(run) for entry, run in _paired(out, state, table) if "void" in entry}
+    except Exception:
+        return {}
 
 
 def _capped(state: dict) -> dict[tuple, str]:
     """The seeds with VOIDS_PER_SEED void attempts or more and still no run, each with what the runner says of it."""
     done = {(r["set"], r["seed"]) for r in state["runs"]}
-    count = Counter((v["set"], v["seed"]) for v in _void_list(state))
+    count = Counter((v["set"], v["seed"]) for v in _voided(state))
     return {at: f"set {at[0]} seed {at[1]}: {n} void attempts" for at, n in count.items()
             if n >= VOIDS_PER_SEED and at not in done}
+
+
+def _void_stop(state: dict, new: list[dict]) -> str | None:
+    """Why the sets stop for the voids just taken: one is its seed's VOIDS_PER_SEED-th or a later one. A resume is the
+    PM's word for one more try."""
+    capped = _capped(state)
+    why = [capped[at] for at in dict.fromkeys((v["set"], v["seed"]) for v in new) if at in capped]
+    return f"{'; '.join(why)} in {VOID_FILE}, the last: {new[-1]['void']}; --resume tries once more" if why else None
 
 
 def plan_events(paths, plan: str) -> tuple[str | None, bool]:
@@ -666,6 +715,19 @@ def _save(out: Path, state: dict) -> None:
     _patiently(lambda: os.replace(temp, out / "state.json"))
 
 
+def _write_report(out: Path, report: dict) -> None:
+    """report.json; the one before it stays beside it as report.<its time>.json, which nothing reads as a report."""
+    path = out / "report.json"
+    if path.exists():
+        name, n = f"report.{datetime.fromtimestamp(path.stat().st_mtime):%Y%m%d_%H%M%S}", 1
+        kept = out / f"{name}.json"
+        while kept.exists():
+            n += 1
+            kept = out / f"{name}-{n}.json"
+        _patiently(lambda: os.rename(path, kept))
+    path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
 def _no_stim(table: Sets) -> str:
     return f"no {table.stim_kind} report of this build that did not abort"
 
@@ -673,7 +735,9 @@ def _no_stim(table: Sets) -> str:
 def stim_report(layout, table: Sets, source) -> dict | None:
     """The newest stim report of the table's kind and this build that did not abort, and its stimuli, or None. A void
     stimulus run after it is StimHeld, whatever it left (brc-dojo-gate.md, "Void runs"); one whose report does not name
-    its build may be this one's."""
+    its build may be this one's. The newest is the last by its folder's name; one before it whose files are newer makes
+    that StimHeld too, since the clock was set in between."""
+    found = None
     for folder in sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*"), key=lambda p: p.name,
                          reverse=True):
         try:
@@ -683,11 +747,21 @@ def stim_report(layout, table: Sets, source) -> dict | None:
         named = isinstance(report, dict)
         if named and (report.get("kind") != table.stim_kind or report.get("source") != source):
             continue
+        if found is not None:
+            if _written(folder) > _written(folder.parent / found["stimuli_report"]):
+                raise StimHeld(f"the last stimulus run is not known: {folder.name} was written after "
+                               f"{found['stimuli_report']}")
+            continue
         if held := voids(folder):
             raise StimHeld(f"the last stimulus run, {folder.name}, is void ({next(iter(held.values()))['void']})")
         if named and not any(k in report for k in STIM_ABORTS):
-            return dict(stimuli_report=folder.name, stimuli=stimuli_of(report.get("stimuli") or []))
-    return None
+            found = dict(stimuli_report=folder.name, stimuli=stimuli_of(report.get("stimuli") or []))
+    return found
+
+
+def _written(folder: Path) -> float:
+    """When a stimulus run ended, by its report, or by the guard's file in one that left none; 0 with neither."""
+    return next((path.stat().st_mtime for path in (folder / "report.json", folder / VOID_FILE) if path.exists()), 0)
 
 
 def _stimuli(layout, table: Sets, state: dict) -> dict | None:
@@ -747,9 +821,10 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
 
     def held(folder):
         try:
-            return dict(voids=_listed(void.values())) if (void := voids(folder)) else {}
+            void = [{key: v[key] for key in ("plan", "set", "seed", "void")} for v in voids(folder).values()]
         except VoidsUnread as error:
             return dict(void_error=str(error))
+        return dict(voids=void) if void else {}
 
     found = {}
     folders = Path(layout.data) / "runs"
@@ -768,46 +843,33 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     return [dict(folder=name, **said) for name, said in sorted(found.items())]
 
 
-def assemble(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> tuple[dict, tuple]:
-    """Each set's runs in seed order, and every session's boot, from the run's directory; `live` names the Server.log of
-    a session whose world still runs. A void run is none of them: its record only takes its own span of the log, so that
-    no other run is given it."""
-    by_seed = {}
+def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> list[tuple[dict, gates.Run]]:
+    """Each run of the state, the void ones too, with its record and its own lines. A void run's record takes its span
+    of the log, so that no other run is given it."""
+    found = []
     for session in state["sessions"]:
         name = session["name"]
-        mine = [r for r in state["runs"] if r["session"] == name]
+        mine = [r for r in [*state["runs"], *state.get("voids", [])] if r["session"] == name]
         recorded = [r for r in mine if r["record"] is not None]
         log = (live or {}).get(name, out / name / "Server.log")
-        void = [r["record"] for r in state.get("voids", []) if r["session"] == name and r["record"] is not None]
-        paired = runs.pair(runs.spans(_lines(log), table.tags), [r["record"] for r in recorded] + void)
-        for r, run in zip(recorded, paired):  # the void ones come last, past the end of `recorded`
+        for r, run in zip(recorded, runs.pair(runs.spans(_lines(log), table.tags), [r["record"] for r in recorded])):
             run.manual = r["manual"]
-            by_seed[(r["set"], r["seed"])] = run
-        for r in mine:
-            if r["record"] is None:
-                by_seed[(r["set"], r["seed"])] = gates.Run(record=None, lines=[], manual=r["manual"], crashed=True)
+            found.append((r, run))
+        found += [(r, gates.Run(record=None, lines=[], manual=r["manual"], crashed=True)) for r in mine
+                  if r["record"] is None]
+    return found
+
+
+def assemble(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> tuple[dict, tuple]:
+    """Each set's runs in seed order, and every session's boot, from the run's directory; `live` names the Server.log of
+    a session whose world still runs. A void run is none of them."""
+    by_seed = {(r["set"], r["seed"]): run for r, run in _paired(out, state, table, live) if "void" not in r}
     sets_runs = {spec.name: [by_seed[(spec.name, s)] for s in spec.seeds() if (spec.name, s) in by_seed]
                  for spec in table.specs}
     boots = tuple(gates.Boot(lines=tuple(_lines(out / s["name"] / "boot-Server.log")),
                              errors=tuple(_lines(out / s["name"] / "boot-Errors.log")))
                   for s in state["sessions"] if s.get("booted", True))
     return sets_runs, boots
-
-
-def _void(out: Path) -> str:
-    """The runs the owner's guard suspended, as guard-notes.json beside the report has them."""
-    path = out / "guard-notes.json"
-    if not path.is_file():
-        return "not stated: no guard-notes.json"
-    try:
-        notes = json.loads(path.read_text(encoding="utf-8"))
-        void, unread = notes["void"], len(notes.get("unreadable", []))
-        if void is True:
-            return "the whole run"
-        named = ", ".join(f"{v['set']} seed {v['seed']}" for v in void) if void else "none"
-    except (OSError, ValueError, KeyError, TypeError):
-        return "not stated: guard-notes.json unreadable"
-    return named + (f"; {unread} suspend{'s' if unread > 1 else ''} to check by hand" if unread else "")
 
 
 def _held(table: Sets, state: dict) -> list[str]:
@@ -880,7 +942,6 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     used = found or dict(stimuli_report=f"none found: {none}", stimuli={})
     stimuli = dict(used["stimuli"])
     report["stimuli_report"] = used["stimuli_report"]
-    report["void"] = _void(out)
     if table.xp_lines is not None:
         s5 = sets_runs[table.specs[2].name]
         clears = [r for r in s5 if table.cleared(r) is True]
@@ -903,7 +964,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     report["crashed"] = sum(1 for r in every if r.crashed)
     report["manual"] = sum(1 for r in every if r.manual)
     report["boots"] = len(boots)
-    _counts(state, report)
+    _counts(table, out, state, report)
     report["ok"] = (bool(judged) and all(g.verdict in ("pass", "report") for g in judged)
                     and not state.get("stopped_early"))
     return report
@@ -974,13 +1035,12 @@ def _failed_setups(state: dict) -> list[dict]:
         for r in state.get("voids", []) if (failure := setup_failure(r["record"]))]
 
 
-def _counts(state: dict, report: dict) -> None:
+def _counts(table: Sets, out: Path, state: dict, report: dict) -> None:
     if state.get("stopped_early"):
         report["stopped_early"] = state["stopped_early"]
     report["faults"] = len(state.get("faults", []))
     report["failed_setups"] = _failed_setups(state)
-    if void := _void_list(state):
-        report["voids"] = void
+    report["voids"] = _void_list(table, out, state)
     if capped := _capped(state):
         report["void_cap"] = "; ".join(capped.values())
     report["not_booted"] = sum(1 for s in state["sessions"] if s.get("booted") is False)
@@ -994,33 +1054,42 @@ def _left(table: Sets, state: dict) -> dict[str, int]:
     return {k: v for k, v in left.items() if v}
 
 
-def _out_of_date(out: Path) -> str:
+def _out_of_date(layout, out: Path) -> str:
     """What a refused judgment says of the report.json it leaves: that it is out of date, if the guard's file has a void
-    it does not list, or leaves that open and the report does not say so."""
+    it does not list, or leaves that open and the report does not say so, or if the stimulus run it names is void."""
     said = _said(out, "report.json", lambda r: dict(plans=[v["plan"] for v in r.get("voids", [])],
-                                                    error=r.get("void_error")))
+                                                    error=r.get("void_error"), stimuli=str(r.get("stimuli_report"))))
     if "unread" in said:
         return ""
+    why = []
     try:
-        new = [f"{plan} (set {void['set']} seed {void['seed']}: {void['void']})"
-               for plan, void in voids(out).items() if plan not in said["plans"]]
-        why = f"void and not in it: {', '.join(new)}" if new else ""
+        if new := [f"{plan} (set {void['set']} seed {void['seed']}: {void['void']})"
+                   for plan, void in voids(out).items() if plan not in said["plans"]]:
+            why.append(f"void and not in it: {', '.join(new)}")
     except VoidsUnread as error:
-        why = "" if said["error"] else str(error)
-    return f". The report.json on disk is out of date; {why}" if why else ""
+        if not said["error"]:
+            why.append(str(error))
+    stimuli = Path(layout.data) / "runs" / said["stimuli"]
+    try:
+        if os.path.isdir(stimuli) and (held := voids(stimuli)):
+            why.append(f"its stimulus run, {stimuli.name}, is void ({next(iter(held.values()))['void']})")
+    except VoidsUnread as error:
+        why.append(str(error))
+    return f". The report.json on disk is out of date; {'; '.join(why)}" if why else ""
 
 
 def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
-    """Judge a finished run again from its directory alone; the report is written beside it. A refusal leaves the old
-    report as it was, and says so when it is out of date."""
+    """Judge a finished run again from its directory alone; the report is written beside it, and the one before it is
+    kept. A refusal leaves the old report as it was, and says so when it is out of date."""
     try:
         return _rejudge(layout, table, Path(out))
     except LayoutError as error:
-        raise LayoutError(f"{error}{_out_of_date(Path(out))}") from None
+        raise LayoutError(f"{error}{_out_of_date(layout, Path(out))}") from None
 
 
 def _rejudge(layout, table: Sets, out: Path) -> dict:
-    state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+    kept = (out / "state.json").read_text(encoding="utf-8")
+    state = json.loads(kept)
     _refuse_other_seeds(table, state)
     paths, layers = _paths(layout, table)
     if ids.fingerprints(paths + layers) != state["sql"]:
@@ -1033,21 +1102,20 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
         void_error = str(error)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
                   sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=_mode_of(state),
-                  left=_left(table, state), paused=None)
+                  left=_left(table, state), paused=None, void_error=void_error)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
-    if void_error:
-        report["void_error"] = void_error
     if report["left"]:
-        void = len(_void_list(state))
+        void = len(_voided(state))
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
                           + " left" + (f", {void} void in {VOID_FILE}" if void else "") + "); --resume it")
     if "native_logs" not in state["sessions"][-1] or any("pending" in r for r in state["runs"]):
         raise LayoutError("the run's last session has not kept its logs, or a run's record is not read yet: its runner "
                           "still holds the run, or died; wait for it, or --resume it")
     judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report)
-    _save(out, state)
-    (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if state != json.loads(kept):  # a newer state.json tells the guard that this run's attempts are the ones in flight
+        _save(out, state)
+    _write_report(out, report)
     return report
 
 
@@ -1121,7 +1189,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             state["partial"] = partial
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
-                  preflight=preflight, overlay=state["overlay"], mode=state["mode"], paused=None)
+                  preflight=preflight, overlay=state["overlay"], mode=state["mode"], paused=None, void_error=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     session = None
@@ -1134,18 +1202,15 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                      for seed in _seeds_of(spec, state.get("partial")) if (spec.name, seed) not in done), None)
 
     def take_voids():
-        """What the guard held, before anything is decided on the runs. A void that is its seed's VOIDS_PER_SEED-th or a
-        later one stops the sets; a resume is the PM's word for one more try."""
+        """What the guard held, before anything is decided on the runs."""
         new = _take_voids(out, state)
         if not new:
             return
         _save(out, state)
         for void in new:
             log(f"{table.label} set {void['set']} seed {void['seed']}: plan {void['plan']} is void ({void['void']})")
-        capped = _capped(state)
-        if why := [capped[at] for at in dict.fromkeys((v["set"], v["seed"]) for v in new) if at in capped]:
-            raise world.WorldError(f"{'; '.join(why)} in {VOID_FILE}, the last: {new[-1]['void']}; --resume tries once "
-                                   "more")
+        if why := _void_stop(state, new):
+            raise world.WorldError(why)
 
     def planned(spec, seed) -> dict:
         return {} if table.variants is None else dict(variant=table.variants(spec, seed))
@@ -1302,7 +1367,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         try:
             _settle(layout, out, state, table)
             try:
-                _take_voids(out, state)
+                if why := _void_stop(state, _take_voids(out, state)):  # no pause: a plain resume would try once more
+                    report.update(error="; ".join(filter(None, (report.get("error"), why))), paused=None)
                 _stop_early(table, out, state)
             except VoidsUnread as error:
                 report["void_error"] = str(error)
@@ -1314,7 +1380,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         if not report["left"]:
             report["paused"] = None  # nothing left to pause: the sets are done
         report["sessions"] = len(state["sessions"])
-        _counts(state, report)
+        _counts(table, out, state, report)
         if not report["left"] and "error" not in report:
             try:
                 judge(layout, table, out, state, load_ids, report)
@@ -1324,5 +1390,5 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         # the gates are judged either way; the run is a pass only with its world confirmed down and its attempts settled
         report["ok"] = (report["ok"] and report["stopped"]
                         and not any(k in report for k in ("shutdown_error", "settle_error", "judge_error")))
-        (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        _write_report(out, report)
     return report
