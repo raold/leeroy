@@ -4,6 +4,7 @@
 #define MOD_LEEROY_STORMSTOUT_BREWERY_BOSS_H
 
 #include "../CppCompat.h"
+#include "GameTime.h"
 #include "Group.h"
 #include "LeeroySbPolicy.h"
 #include "Log.h"
@@ -14,6 +15,12 @@
 
 namespace Leeroy::Sb
 {
+// The core's game time, which the dojo's observer logs too: the gate compares times across the two modules' lines.
+inline uint32 NowMs()
+{
+    return uint32(GameTime::GetGameTimeMS().count());
+}
+
 // What the scripted starts and the room watch know of a player. A group member counts wherever they are.
 inline Who ReadWho(Player* player)
 {
@@ -137,7 +144,7 @@ private:
         if (!RoomEmptyNext(room, NearestInRoom(me) != nullptr))
             return true;
 
-        LOG_INFO("module.leeroy", "sb_room_empty boss={}", me->GetEntry());
+        LOG_INFO("module.leeroy", "sb_room_empty boss={} at={}", me->GetEntry(), NowMs());
         EnterEvadeMode(EVADE_REASON_OTHER);
         return false;
     }

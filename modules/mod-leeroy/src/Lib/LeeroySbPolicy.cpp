@@ -153,12 +153,12 @@ bool AnyDown(std::span<Who const> mapPlayers)
 
 std::uint32_t AllAliveNext(std::uint32_t allAliveS, bool anyDown)
 {
-    return anyDown ? 0 : (std::min)(allAliveS + 1, kStartGraceS + 1);
+    return anyDown ? 0 : (std::min)(allAliveS + 1, kStartGraceS + 2);
 }
 
 bool StartFires(Region const& region, std::span<Who const> mapPlayers, std::uint32_t allAliveS)
 {
-    if (allAliveS <= kStartGraceS || AnyDown(mapPlayers))
+    if (allAliveS <= kStartGraceS + 1 || AnyDown(mapPlayers))
         return false;
     for (Who const& who : mapPlayers)
         if (CountsForRoom(who) && InRegion(region, who.x, who.y, who.z))

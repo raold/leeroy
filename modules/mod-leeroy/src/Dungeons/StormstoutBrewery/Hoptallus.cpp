@@ -327,10 +327,10 @@ struct npc_explosive_hopper : public ScreechAddAI
         if (eventId != EVENT_EXPLODE)
             return;
 
-        LOG_INFO("module.leeroy", "sb_hopper_lit cast={}", NextCast());
         DoCastSelf(SPELL_LIT_FUSE, true);
         DoCastSelf(SPELL_FUSE_BLINK, true);
-        DoCastSelf(SPELL_EXPLOSIVE_BREW);
+        if (DoCastSelf(SPELL_EXPLOSIVE_BREW) == SPELL_CAST_OK)
+            LOG_INFO("module.leeroy", "sb_hopper_lit cast={}", NextCast());
         me->ClearUnitState(UNIT_STATE_CASTING);
     }
 };

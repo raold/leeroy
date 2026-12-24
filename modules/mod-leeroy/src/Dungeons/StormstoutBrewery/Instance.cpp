@@ -27,7 +27,6 @@
 #include "AreaBoundary.h"
 #include "Boss.h"
 #include "Creature.h"
-#include "GameTime.h"
 #include "InstanceMapScript.h"
 #include "InstanceScript.h"
 #include "LeeroyBrcPolicy.h"
@@ -258,7 +257,7 @@ struct instance_stormstout_brewery : public InstanceScript
 
         uint32 const slain = before + 1;
         SaveHozenSlain(*this, slain);
-        LOG_INFO("module.leeroy", "sb_hozen slain={}", slain);
+        LOG_INFO("module.leeroy", "sb_hozen slain={} at={}", slain, NowMs());
         if (HozenGateOpen(slain))
             scheduler.Schedule(1s, [this](TaskContext)
             {
@@ -290,7 +289,7 @@ private:
     // Decision 8: no boss state changes here. After a restart Ook-Ook reads the count as he appears.
     void OpenGate()
     {
-        LOG_INFO("module.leeroy", "sb_hozen_gate slain={}", SavedHozenSlain(*this));
+        LOG_INFO("module.leeroy", "sb_hozen_gate slain={} at={}", SavedHozenSlain(*this), NowMs());
         Tell(BySpawn(instance, SPAWN_OOK_OOK), ACTION_OOK_JUMP);
         for (uint32 spawn : PartyAnimalSpawns)
             Tell(BySpawn(instance, spawn), ACTION_ANIMAL_LEAVE);
@@ -349,7 +348,7 @@ private:
             return;
 
         SaveHoptallusIntro(*this);
-        LOG_INFO("module.leeroy", "sb_hoptallus_intro");
+        LOG_INFO("module.leeroy", "sb_hoptallus_intro at={}", NowMs());
         Tell(hoptallus, ACTION_HOPTALLUS_INTRO);
     }
 
@@ -451,7 +450,7 @@ private:
 
     void LogWave(uint8 number, std::string_view event)
     {
-        LOG_INFO("module.leeroy", "sb_wave wave={} event={}", number + 1, event);
+        LOG_INFO("module.leeroy", "sb_wave wave={} event={} at={}", number + 1, event, NowMs());
     }
 
     // One line for each pull, wipe and kill: ids, counts and times only.
@@ -461,12 +460,13 @@ private:
             return;
 
         Pull& pull = pulls[boss];
-        uint32 const now = uint32(GameTime::GetGameTimeMS().count());
+        uint32 const now = NowMs();
         if (event == "engage")
             pull = Pull{ now, 0 };
 
-        LOG_INFO("module.leeroy", "sb_encounter boss={} event={} ms={} alive={} deaths={}", BossNames[boss], event,
-            pull.startedMs ? now - pull.startedMs : 0, instance->GetPlayersCountExceptGMs(true), pull.deaths);
+        LOG_INFO("module.leeroy", "sb_encounter boss={} event={} ms={} alive={} deaths={} at={}", BossNames[boss],
+            event, pull.startedMs ? now - pull.startedMs : 0, instance->GetPlayersCountExceptGMs(true), pull.deaths,
+            now);
         if (event != "engage")
             pull = Pull{};
     }
