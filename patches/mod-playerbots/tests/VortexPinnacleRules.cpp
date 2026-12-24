@@ -95,6 +95,9 @@ int main()
     check(same(KeepOut(3.0f, VORTEX_FALLBACK), 4.0f) && same(KeepOut(0.0f, VORTEX_FALLBACK), 4.0f),
           "86292's 3 yd and a yard, the fallback 3 yd (entry 1)");
     check(same(KeepOut(5.0f, 3.0f), 6.0f), "the spell's own radius wins over the fallback");
+    check(same(PlausibleRadius(50000.0f, GALE_SEARCH), 0.0f), "a radius past its rule's ceiling is none");
+    check(same(PlausibleRadius(17.0f, GALE_SEARCH), 17.0f), "one under it stands");
+    check(same(PlausibleRadius(GALE_SEARCH, GALE_SEARCH), GALE_SEARCH), "and so does one at it");
     check(
         same(KeepIn(25.0f, STORMS_EDGE_RANGE_FALLBACK), 24.0f) && same(KeepIn(0.0f, STORMS_EDGE_RANGE_FALLBACK), 24.0f),
         "a keep-in is its radius less a yard, the fallback 25 yd");
@@ -137,9 +140,14 @@ int main()
     check(same(knockback.keepOut, 6.0f), "R1: 86311's 5 yd knockback and a yard");
     check(InZone(At(ERTAN, 0.0f, 5.5f), knockback) && !InZone(At(ERTAN, 0.0f, 6.5f), knockback),
           "R1: 5.5 yd from him is in the ring, 6.5 yd is not");
-    check(!StormsEdgeUp(false, false, false) && StormsEdgeUp(true, false, false) && StormsEdgeUp(false, true, false) &&
-              StormsEdgeUp(false, false, true),
-          "R1: from 86329's cast or aura until 86310 ends");
+    EdgeMemory edge;
+    check(!StormsEdgeHolds(edge, false, false, 1000), "R1: no ring before 86329");
+    check(StormsEdgeHolds(edge, true, false, 2000), "R1: the ring from 86329");
+    check(StormsEdgeHolds(edge, false, false, 3900), "R1: and on while 86310 is still to come, 1.9 s after 86329");
+    check(StormsEdgeHolds(edge, false, true, 3950), "R1: and while 86310 is on him");
+    check(!StormsEdgeHolds(edge, false, false, 4000), "R1: and gone once 86310 has come and gone");
+    StormsEdgeHolds(edge, true, false, 10000);
+    check(!StormsEdgeHolds(edge, false, false, 12000), "R1: a 86310 that never comes frees the ring 2 s after 86329");
 
     // R1ContractedRegionIsNotEmpty (entry 2): with the vortices at their middle points, a spot clear of all of them,
     // outside the knockback ring and inside 25 yd exists, and a bot on Ertan finds a step to it.
@@ -219,6 +227,8 @@ int main()
     check(!ShootsGale(GALE_QUIET, false) && ShootsGale(GALE_WEAK, false) && ShootsGale(GALE_STRONG, false) &&
               !ShootsGale(GALE_STRONG, true),
           "R5: a gale is hit only while it is not quiet (its 10 s), and not with a shot already on its way");
+    check(GaleShotMs(0) == 1500, "R5: an instant holds the others' fire for its flight");
+    check(GaleShotMs(3000) == 4500, "R5: a 3 s cast for the cast and the flight");
     std::vector<ShooterCandidate> shooters = {{7, 20.0f, true}, {3, 12.0f, false}, {9, 15.0f, true}, {5, 15.0f, true}};
     check(PickShooter(shooters) == 3, "R5: the nearest ranged member with a shot ready, ties to the lower guid");
     shooters = {{3, 12.0f, false}};

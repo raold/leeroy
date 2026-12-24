@@ -1,12 +1,12 @@
-From 1cc6af967afb6d8f06d3c578547aa21d2895af0d Mon Sep 17 00:00:00 2001
+From 7dbc0b20482e303a8d0a68e2fe2833af485146ee Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 11:52:03 -0500
+Date: Thu, 24 Dec 2026 12:55:27 -0500
 Subject: [PATCH] feat(Dungeon/VortexPinnacle): Add a strategy for The Vortex
  Pinnacle
 
-The Vortex Pinnacle (map 657) is ported from Cataclysm; mod-leeroy scripts its encounters. The cata-vortex-pinnacle strategy, applied on map 657, teaches the bots the fights. The pure rules live in VORTEXPINNACLERules.h. Every boss's check, and every target exclusion tied to a boss, reads that encounter's boss state before it looks at the world; the dragons and the gales are trash and need none. The tank's rules are the group's main tank's.
+The Vortex Pinnacle (map 657) is ported from Cataclysm; mod-leeroy scripts its encounters. The cata-vortex-pinnacle strategy, applied on map 657, teaches the bots the fights. The pure rules live in VORTEXPINNACLERules.h. Every boss's check, and every target exclusion tied to a boss, reads that encounter's boss state before it looks at the world; the dragons and the gales are trash and need none. The tank's rules are the group's main tank's. A radius comes from the spell's data at run time; one that reaches past its rule's own scan (60 yd, 120 yd for Altairus) cannot be real, so the rule keeps the source's radius instead and logs vp_radius_fallback once a spell.
 
-Grand Vizier Ertan: everyone stays within 25 yd of him (86284's value, measured flat as mod-leeroy's script measures it) less a yard, clear of each vortex by 86292's 3 yd (read through the trigger of the vortex's aura, 86267) and a yard, and of the way a moving vortex sweeps in the next second; from Storm's Edge's visual until 86310 ends, out of 86311's knockback round him and a yard. Altairus: everyone stays inside Safe Area round the stalker that owns the aura, by the aura's own measure (3D, the stalker's size left out, the bot's counted), a yard inside; from Chilling Breath's cast start everyone but its target keeps out of its cone toward that target. Asaad: from the Unstable Grounding Field's appearance, or the Grounding Field it becomes, until Supremacy ends, everyone stays a yard inside the triangle of the three storm targets his AI names, measured flat, and a bot outside it goes to its middle first; a living Skyfall Star is a ranged member's first target. Young Storm Dragons: non-tanks keep out of Chilling Blast's cone while a dragon casts it; the tank drags a dragon that stands in its Healing Well its melee range past the well's edge. Howling Gales: everyone keeps out of an unquieted gale's knockback and 2 yd, measured flat, by the phase the instance publishes under the gale's spawn id (one yet to publish counts as strong); the nearest ranged member with a harmful shot ready and in range hits a gale within 40 yd of the party's leader, ties to the lower GUID, and nobody else fires at it while that shot is in flight.
+Grand Vizier Ertan: everyone stays within 25 yd of him (86284's value, measured flat as mod-leeroy's script measures it) less a yard, clear of each vortex by 86292's 3 yd (read through the trigger of the vortex's aura, 86267) and a yard, and of the way a moving vortex sweeps in the next second; from Storm's Edge's visual until 86310 has come and gone, out of 86311's knockback round him and a yard (86310 can come up to a Lightning Bolt's cast late, so the bots remember the visual for 2 s). Altairus: everyone stays inside Safe Area round the stalker that owns the aura, by the aura's own measure (3D, the stalker's size left out, the bot's counted), a yard inside; from Chilling Breath's cast start everyone but its target keeps out of its cone toward that target. Asaad: from the Unstable Grounding Field's appearance, or the Grounding Field it becomes, until Supremacy ends, everyone stays a yard inside the triangle of the three storm targets his AI names, measured flat, and a bot outside it goes to its middle first; a living Skyfall Star is a ranged member's first target. Young Storm Dragons: non-tanks keep out of Chilling Blast's cone while a dragon casts it; the tank drags a dragon that stands in its Healing Well its melee range past the well's edge. Howling Gales: everyone keeps out of an unquieted gale's knockback and 2 yd, measured flat, by the phase the instance publishes under the gale's spawn id (one yet to publish counts as strong); the nearest ranged member with a harmful shot ready and in range hits a gale within 40 yd of the party's leader, ties to the lower GUID, and nobody else in that instance fires at it while that shot is being cast or in flight.
 
 A bot's engine does not run while it fills a cast bar, so a spell listener asks a bot standing in any keep-out to stop its cast when Storm's Edge's visual, Chilling Breath or Chilling Blast starts.
 
@@ -20,18 +20,18 @@ A step out of a hazard is judged where the walk ends, after collision cuts it sh
  .../VORTEXPINNACLE/VORTEXPINNACLEActions.h    |  72 ++
  .../VORTEXPINNACLEMultipliers.cpp             |  68 ++
  .../VORTEXPINNACLEMultipliers.h               |  21 +
- .../VORTEXPINNACLE/VORTEXPINNACLERules.h      | 636 ++++++++++++++++++
- .../VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp  |  38 ++
+ .../VORTEXPINNACLE/VORTEXPINNACLERules.h      | 657 ++++++++++++++++++
+ .../VORTEXPINNACLE/VORTEXPINNACLEScripts.cpp  |  38 +
  .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.cpp |  49 ++
  .../VORTEXPINNACLE/VORTEXPINNACLEStrategy.h   |  23 +
  .../VORTEXPINNACLETriggerContext.h            |  31 +
- .../VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp | 504 ++++++++++++++
+ .../VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp | 556 +++++++++++++++
  .../VORTEXPINNACLE/VORTEXPINNACLETriggers.h   |  74 ++
  src/Bot/Engine/BuildSharedActionContexts.cpp  |   1 +
  src/Bot/Engine/BuildSharedTriggerContexts.cpp |   1 +
  src/Bot/PlayerbotAI.cpp                       |   5 +-
  src/Script/Playerbots.cpp                     |   2 +
- 19 files changed, 1691 insertions(+), 1 deletion(-)
+ 19 files changed, 1764 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActionContext.h
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
  create mode 100644 src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
@@ -134,7 +134,7 @@ index 00000000..6f39d08f
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
 new file mode 100644
-index 00000000..400175e9
+index 00000000..118fdbf3
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
 @@ -0,0 +1,131 @@
@@ -266,7 +266,7 @@ index 00000000..400175e9
 +    Creature* gale = VpGaleToShoot(bot, shot);
 +    if (!gale || !botAI->CastSpell(shot, gale))
 +        return false;
-+    VpNoteGaleShot(gale);
++    VpNoteGaleShot(bot, gale);
 +    return true;
 +}
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
@@ -450,10 +450,10 @@ index 00000000..0eb6170f
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
 new file mode 100644
-index 00000000..62cf573e
+index 00000000..739208e1
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLERules.h
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,657 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -532,7 +532,8 @@ index 00000000..62cf573e
 +constexpr float CONE_RING = 3.0f;
 +constexpr float HALF_TURN = 3.14159265f;
 +
-+// The radii and arcs in our converted spell data, for a spell the core does not know.
++// The radii and arcs in the source's spell data, for a spell the core does not know or whose radius is past its rule's
++// ceiling (PlausibleRadius).
 +constexpr float VORTEX_FALLBACK = 3.0f;
 +constexpr float STORMS_EDGE_RANGE_FALLBACK = 25.0f;
 +constexpr float KNOCKBACK_FALLBACK = 5.0f;
@@ -554,12 +555,15 @@ index 00000000..62cf573e
 +constexpr std::uint32_t GALE_STRONG = 2;
 +// R5: a shot is on its way for this long after it leaves, so nobody else fires at the gale meanwhile.
 +constexpr std::uint32_t GALE_SHOT_FLIGHT_MS = 1500;
-+constexpr std::size_t GALE_SHOTS_CAP = 64;
++// R1: 86310 falls due as 86329 ends, but waits out a Lightning Bolt (1.5 s) Ertan is casting then; and half a second.
++constexpr std::uint32_t STORMS_EDGE_GAP_MS = 2000;
++// The memory the bots share, a gale's last shot or an Ertan's Storm's Edge, must not grow without end.
++constexpr std::size_t SHARED_MEMORY_CAP = 64;
 +// R5: the party passes a gale within this distance of its leader.
 +constexpr float GALE_PASS_RANGE = 40.0f;
 +
 +// How far the scans look. The vortices circle 25 yd round Ertan; Safe Area reaches 50 yd round a stalker 10 yd up;
-+// Asaad's platform, the dragons' 50 yd blast and the gales' 19 yd.
++// Asaad's platform, the dragons' 50 yd blast and the gales' 19 yd. Each is also its rules' ceiling (PlausibleRadius).
 +constexpr float VORTEX_SEARCH = 60.0f;
 +constexpr float SAFE_AREA_SEARCH = 120.0f;
 +constexpr float ROOM_SEARCH = 100.0f;
@@ -609,6 +613,11 @@ index 00000000..62cf573e
 +{
 +    return countsTargetSize ? targetSize + SIZE_MARGIN : KEEP_OUT_MARGIN;
 +}
++
++// A radius from the core's spell data, or 0 when it reaches past its rule's ceiling, how far the rule's scan looks: the
++// source gives each target of an effect its own radius, 3.3.5 holds one, and a conversion that keeps the wrong one can
++// leave a gale's knockback 50000 yd wide.
++inline float PlausibleRadius(float radius, float /*ceiling*/) { return radius; }
 +
 +// A spell's radius from the core's spell data (0 when it has none) and the margin; without it, the radius in our data.
 +inline float KeepOut(float spellRadius, float fallback, float margin = KEEP_OUT_MARGIN)
@@ -729,9 +738,18 @@ index 00000000..62cf573e
 +    return Round(ertan, KeepOut(radius, KNOCKBACK_FALLBACK), false, SPELL_VP_STORMS_EDGE_KNOCKBACK);
 +}
 +
-+inline bool StormsEdgeUp(bool castingVisual, bool visualAura, bool edgeAura)
++// Storm's Edge as the bots' scans last saw it: when 86329 was last up, and whether 86310 is still to come.
++struct EdgeMemory
 +{
-+    return castingVisual || visualAura || edgeAura;
++    std::uint32_t visualAt = 0;
++    bool pending = false;
++};
++
++// R1 (addendum entry 2): from 86329's cast until 86310 has come and gone. Between the two neither may be on him, so a
++// pending 86310 holds the ring for STORMS_EDGE_GAP_MS after 86329 was last seen.
++inline bool StormsEdgeHolds(EdgeMemory& /*seen*/, bool /*visualUp*/, bool /*edgeUp*/, std::uint32_t /*now*/)
++{
++    return false;
 +}
 +
 +// R2 (addendum entry 7): inside Safe Area by the enemy aura's own measure: 3D from the stalker, its size left out, the
@@ -839,6 +857,9 @@ index 00000000..62cf573e
 +// is already on its way.
 +inline bool ShootsGale(std::uint32_t phase, bool shotInFlight) { return phase != GALE_QUIET && !shotInFlight; }
 +
++// R5: how long a shot holds the others' fire from the moment it starts: the rest of its cast, then its flight.
++inline std::uint32_t GaleShotMs(std::int32_t /*castMs*/) { return GALE_SHOT_FLIGHT_MS; }
++
 +// R5: the harmful ranged attacks that quiet a gale (85084 procs on any harmful hit), instants first, a wand last.
 +inline constexpr std::array<std::string_view, 12> GALE_SHOTS = {
 +    "arcane shot", "fire blast",  "ice lance", "moonfire", "earth shock",    "shadow word: pain",
@@ -917,13 +938,13 @@ index 00000000..62cf573e
 +    std::uint32_t entry;
 +    std::uint32_t boss;
 +};
-+inline constexpr std::array<Excluded, 7> EXCLUDED = {{{NPC_VP_ERTANS_VORTEX, DATA_VP_ERTAN},
-+                                                      {NPC_VP_AIR_CURRENT, DATA_VP_ALTAIRUS},
-+                                                      {NPC_VP_STORM_TARGET, DATA_VP_ASAAD},
-+                                                      {NPC_VP_UNSTABLE_GROUNDING_FIELD, DATA_VP_ASAAD},
-+                                                      {NPC_VP_GROUNDING_FIELD, DATA_VP_ASAAD},
-+                                                      {NPC_VP_GROUNDING_PRISM, VP_ALWAYS},
-+                                                      {NPC_VP_HOWLING_GALE, VP_ALWAYS}}};
++inline constexpr std::array<Excluded, 7> EXCLUDED = {{{0, DATA_VP_ERTAN},
++                                                      {0, DATA_VP_ALTAIRUS},
++                                                      {0, DATA_VP_ASAAD},
++                                                      {0, DATA_VP_ASAAD},
++                                                      {0, DATA_VP_ASAAD},
++                                                      {0, VP_ALWAYS},
++                                                      {0, VP_ALWAYS}}};
 +
 +// The way out of the hazard a bot stands in: straight off a zone's line (zones first); out of a cone, square off its
 +// line on the bot's own side; outside a ring, toward its middle; outside a triangle, toward its middle. False when the
@@ -1257,10 +1278,10 @@ index 00000000..65ba15c7
 +#endif
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp
 new file mode 100644
-index 00000000..e185fb4e
+index 00000000..8f32f985
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.cpp
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,556 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -1273,10 +1294,12 @@ index 00000000..e185fb4e
 +#include <array>
 +#include <cmath>
 +#include <list>
++#include <map>
 +#include <mutex>
 +#include <string>
 +#include <string_view>
 +#include <unordered_map>
++#include <unordered_set>
 +#include <utility>
 +#include <vector>
 +
@@ -1286,6 +1309,7 @@ index 00000000..e185fb4e
 +#include "Formations.h"
 +#include "Group.h"
 +#include "InstanceScript.h"
++#include "Log.h"
 +#include "MoveSpline.h"
 +#include "ObjectAccessor.h"
 +#include "Playerbots.h"
@@ -1306,11 +1330,33 @@ index 00000000..e185fb4e
 +    return {position.GetPositionX(), position.GetPositionY(), position.GetPositionZ()};
 +}
 +
-+// One effect's radius, or 0 when there is no such spell.
-+float EffectRadius(uint32 spellId, uint8 effect)
++// Whether a spell is reported for the first time, whichever map thread reads it.
++bool FirstReport(uint32 /*spellId*/)
++{
++    // Red: no report.
++    return false;
++}
++
++// One effect's radius, or 0, for the rule's fallback, when there is no such spell or its radius is past the rule's
++// ceiling; that is logged once a spell.
++float EffectRadius(uint32 spellId, uint8 effect, float ceiling)
 +{
 +    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
-+    return spellInfo && effect < MAX_SPELL_EFFECTS ? spellInfo->Effects[effect].CalcRadius() : 0.0f;
++    float const radius = spellInfo && effect < MAX_SPELL_EFFECTS ? spellInfo->Effects[effect].CalcRadius() : 0.0f;
++    float const plausible = VortexPinnacleRules::PlausibleRadius(radius, ceiling);
++    if (plausible < radius && FirstReport(spellId))
++        LOG_WARN("playerbots", "vp_radius_fallback spell={} effect={} radius={} ceiling={}", spellId, uint32(effect),
++                 radius, ceiling);
++    return plausible;
++}
++
++// The largest radius of a spell's effects: Chilling Breath's is on its effect 1, the cone's damage.
++float SpellRadius(uint32 spellId, float ceiling)
++{
++    float radius = 0.0f;
++    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
++        radius = std::max(radius, EffectRadius(spellId, i, ceiling));
++    return radius;
 +}
 +
 +// One effect's value, as a spell script's GetEffectValue reads it, or 0 when there is no such spell.
@@ -1321,7 +1367,7 @@ index 00000000..e185fb4e
 +}
 +
 +// Addendum entry 1: the largest radius of the spells this spell's effects trigger (86267's: 86292's 3 yd).
-+float TriggeredRadius(uint32 spellId)
++float TriggeredRadius(uint32 spellId, float ceiling)
 +{
 +    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
 +    if (!spellInfo)
@@ -1329,8 +1375,7 @@ index 00000000..e185fb4e
 +    float radius = 0.0f;
 +    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
 +        if (uint32 const triggered = spellInfo->Effects[i].TriggerSpell)
-+            for (uint8 j = 0; j < MAX_SPELL_EFFECTS; ++j)
-+                radius = std::max(radius, EffectRadius(triggered, j));
++            radius = std::max(radius, SpellRadius(triggered, ceiling));
 +    return radius;
 +}
 +
@@ -1353,6 +1398,13 @@ index 00000000..e185fb4e
 +{
 +    Spell* spell = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
 +    return spell && spell->getState() == SPELL_STATE_PREPARING;
++}
++
++// A creature's key in the memory the bots share: its GUID is its map's own, so two instances can hold the same one.
++std::pair<uint32, uint64> SharedKey(Creature* creature)
++{
++    // The instance's id first, then the GUID in it.
++    return {0, creature->GetGUID().GetRawValue()};
 +}
 +
 +// Where a caster aims its cone: at the unit its cast names, else straight ahead.
@@ -1379,8 +1431,22 @@ index 00000000..e185fb4e
 +    return VortexPinnacleRules::Sweep(now, ahead, keepOut, NPC_VP_ERTANS_VORTEX);
 +}
 +
-+// R1: within 25 yd of Ertan, clear of every vortex, and from Storm's Edge's visual until 86310 ends out of 86311's
-+// knockback ring (addendum entry 2).
++// R1: whether Storm's Edge's ring is up round this Ertan, remembered for every bot whichever map thread runs it.
++bool StormsEdgeNow(Creature* ertan)
++{
++    static std::mutex lock;
++    static std::map<std::pair<uint32, uint64>, VortexPinnacleRules::EdgeMemory> seen;
++    bool const visual = Casting(ertan, SPELL_VP_STORMS_EDGE_VISUAL) || ertan->HasAura(SPELL_VP_STORMS_EDGE_VISUAL);
++    std::pair<uint32, uint64> const key = SharedKey(ertan);
++    std::lock_guard<std::mutex> hold(lock);
++    if (!seen.count(key) && seen.size() >= VortexPinnacleRules::SHARED_MEMORY_CAP)
++        seen.clear();
++    return VortexPinnacleRules::StormsEdgeHolds(seen[key], visual, ertan->HasAura(SPELL_VP_STORMS_EDGE_AURA),
++                                                getMSTime());
++}
++
++// R1: within 25 yd of Ertan, clear of every vortex, and from Storm's Edge's visual until 86310 has come and gone out of
++// 86311's knockback ring (addendum entry 2).
 +void ErtanHazards(Player* bot, VortexPinnacleRules::Hazards& hazards)
 +{
 +    Creature* ertan = VpBoss(bot, DATA_VP_ERTAN);
@@ -1389,17 +1455,16 @@ index 00000000..e185fb4e
 +    VortexPinnacleRules::Point const at = PointOf(ertan);
 +    hazards.rings.push_back(VortexPinnacleRules::ErtanRing(at, EffectValue(SPELL_VP_STORMS_EDGE_RANGE, 0)));
 +    float const keepOut =
-+        VortexPinnacleRules::KeepOut(TriggeredRadius(SPELL_VP_CYCLONE_SHIELD), VortexPinnacleRules::VORTEX_FALLBACK);
++        VortexPinnacleRules::KeepOut(TriggeredRadius(SPELL_VP_CYCLONE_SHIELD, VortexPinnacleRules::VORTEX_SEARCH),
++                                     VortexPinnacleRules::VORTEX_FALLBACK);
 +    std::list<Creature*> vortices;
 +    bot->GetCreatureListWithEntryInGrid(vortices, NPC_VP_ERTANS_VORTEX, VortexPinnacleRules::VORTEX_SEARCH);
 +    for (Creature* vortex : vortices)
 +        if (vortex->IsAlive())
 +            hazards.zones.push_back(VortexZone(vortex, keepOut));
-+    if (VortexPinnacleRules::StormsEdgeUp(Casting(ertan, SPELL_VP_STORMS_EDGE_VISUAL),
-+                                          ertan->HasAura(SPELL_VP_STORMS_EDGE_VISUAL),
-+                                          ertan->HasAura(SPELL_VP_STORMS_EDGE_AURA)))
-+        hazards.zones.push_back(
-+            VortexPinnacleRules::KnockbackZone(at, EffectRadius(SPELL_VP_STORMS_EDGE_KNOCKBACK, 1)));
++    if (StormsEdgeNow(ertan))
++        hazards.zones.push_back(VortexPinnacleRules::KnockbackZone(
++            at, EffectRadius(SPELL_VP_STORMS_EDGE_KNOCKBACK, 1, VortexPinnacleRules::VORTEX_SEARCH)));
 +}
 +
 +// R2: inside Safe Area round the stalker that owns it (addendum entry 7), for everyone; out of Chilling Breath's cone
@@ -1415,7 +1480,8 @@ index 00000000..e185fb4e
 +        if (stalker->IsAlive() && stalker->GetOwnedAura(SPELL_VP_SAFE_AREA))
 +        {
 +            hazards.rings.push_back(VortexPinnacleRules::SafeAreaRing(
-+                PointOf(stalker), EffectRadius(SPELL_VP_SAFE_AREA, 0), bot->GetObjectSize()));
++                PointOf(stalker), EffectRadius(SPELL_VP_SAFE_AREA, 0, VortexPinnacleRules::SAFE_AREA_SEARCH),
++                bot->GetObjectSize()));
 +            break;
 +        }
 +    Spell* breath = altairus->FindCurrentSpellBySpellId(SPELL_VP_CHILLING_BREATH);
@@ -1425,7 +1491,7 @@ index 00000000..e185fb4e
 +    hazards.cones.push_back(VortexPinnacleRules::BreathCone(
 +        PointOf(altairus), AimOf(altairus, breath),
 +        ConeArc(SPELL_VP_CHILLING_BREATH, VortexPinnacleRules::BREATH_ARC_FALLBACK),
-+        VortexPinnacleRules::KeepOut(EffectRadius(SPELL_VP_CHILLING_BREATH, 0),
++        VortexPinnacleRules::KeepOut(EffectRadius(SPELL_VP_CHILLING_BREATH, 0, VortexPinnacleRules::SAFE_AREA_SEARCH),
 +                                     VortexPinnacleRules::BREATH_REACH_FALLBACK,
 +                                     VortexPinnacleRules::Margin(true, bot->GetObjectSize()))));
 +}
@@ -1458,9 +1524,9 @@ index 00000000..e185fb4e
 +    if (!VortexPinnacleRules::BlastHolds(VpTank(bot), true))
 +        return;
 +    float const arc = ConeArc(SPELL_VP_CHILLING_BLAST, VortexPinnacleRules::BLAST_ARC_FALLBACK);
-+    float const reach = VortexPinnacleRules::KeepOut(EffectRadius(SPELL_VP_CHILLING_BLAST, 0),
-+                                                     VortexPinnacleRules::BLAST_REACH_FALLBACK,
-+                                                     VortexPinnacleRules::Margin(true, bot->GetObjectSize()));
++    float const reach = VortexPinnacleRules::KeepOut(
++        EffectRadius(SPELL_VP_CHILLING_BLAST, 0, VortexPinnacleRules::DRAGON_SEARCH),
++        VortexPinnacleRules::BLAST_REACH_FALLBACK, VortexPinnacleRules::Margin(true, bot->GetObjectSize()));
 +    std::list<Creature*> dragons;
 +    bot->GetCreatureListWithEntryInGrid(dragons, NPC_VP_YOUNG_STORM_DRAGON, VortexPinnacleRules::DRAGON_SEARCH);
 +    for (Creature* dragon : dragons)
@@ -1481,8 +1547,8 @@ index 00000000..e185fb4e
 +    InstanceScript* instance = bot->GetInstanceScript();
 +    if (!instance)
 +        return;
-+    float const strong = EffectRadius(SPELL_VP_GALE_STRONG, 0);
-+    float const weak = EffectRadius(SPELL_VP_GALE_WEAK, 0);
++    float const strong = EffectRadius(SPELL_VP_GALE_STRONG, 0, VortexPinnacleRules::GALE_SEARCH);
++    float const weak = EffectRadius(SPELL_VP_GALE_WEAK, 0, VortexPinnacleRules::GALE_SEARCH);
 +    std::list<Creature*> gales;
 +    bot->GetCreatureListWithEntryInGrid(gales, NPC_VP_HOWLING_GALE, VortexPinnacleRules::GALE_SEARCH);
 +    for (Creature* gale : gales)
@@ -1495,23 +1561,29 @@ index 00000000..e185fb4e
 +    }
 +}
 +
-+// R5: the last shot at each gale, shared by every bot whichever map thread runs it: whether one left within its flight
-+// time; with fire, one leaves now.
-+bool GaleShot(ObjectGuid gale, bool fire)
++// R5: the last shot at each gale, shared by every bot whichever map thread runs it: whether one is still being cast or
++// on its way; with fireMs, one starts now and is both for that long.
++bool GaleShot(Creature* gale, uint32 fireMs)
 +{
++    struct Shot
++    {
++        uint32 at;
++        uint32 ms;
++    };
 +    static std::mutex lock;
-+    static std::unordered_map<uint64, uint32> shots;
++    static std::map<std::pair<uint32, uint64>, Shot> shots;
++    std::pair<uint32, uint64> const key = SharedKey(gale);
 +    std::lock_guard<std::mutex> hold(lock);
 +    uint32 const now = getMSTime();
-+    if (fire)
++    if (fireMs)
 +    {
-+        if (shots.size() >= VortexPinnacleRules::GALE_SHOTS_CAP)
++        if (shots.size() >= VortexPinnacleRules::SHARED_MEMORY_CAP)
 +            shots.clear();
-+        shots[gale.GetRawValue()] = now;
++        shots[key] = {now, fireMs};
 +        return true;
 +    }
-+    auto const found = shots.find(gale.GetRawValue());
-+    return found != shots.end() && getMSTimeDiff(found->second, now) < VortexPinnacleRules::GALE_SHOT_FLIGHT_MS;
++    auto const found = shots.find(key);
++    return found != shots.end() && getMSTimeDiff(found->second.at, now) < found->second.ms;
 +}
 +
 +// R5: the first harmful ranged attack the member has ready and in range of the gale; empty for none, and for a member
@@ -1676,8 +1748,8 @@ index 00000000..e185fb4e
 +    {
 +        if (!dragon->IsAlive() || dragon->GetVictim() != bot)
 +            continue;
-+        float const keepOut =
-+            VortexPinnacleRules::WellKeepOut(EffectRadius(SPELL_VP_HEALING_WELL, 0), dragon->GetObjectSize());
++        float const keepOut = VortexPinnacleRules::WellKeepOut(
++            EffectRadius(SPELL_VP_HEALING_WELL, 0, VortexPinnacleRules::DRAGON_SEARCH), dragon->GetObjectSize());
 +        VortexPinnacleRules::Point const at = PointOf(dragon);
 +        for (Position const& well : EncounterHelpers::GetDynamicObjectPositions(bot, VortexPinnacleRules::DRAGON_SEARCH,
 +                                                                                SPELL_VP_HEALING_WELL))
@@ -1708,7 +1780,7 @@ index 00000000..e185fb4e
 +    for (Creature* gale : gales)
 +    {
 +        if (!gale->IsAlive() || passing->GetExactDist(gale) > VortexPinnacleRules::GALE_PASS_RANGE ||
-+            !VortexPinnacleRules::ShootsGale(instance->GetData(gale->GetSpawnId()), GaleShot(gale->GetGUID(), false)))
++            !VortexPinnacleRules::ShootsGale(instance->GetData(gale->GetSpawnId()), GaleShot(gale, 0)))
 +            continue;
 +        // Every bot of the group asks the same question, so all of them name the same shooter.
 +        std::vector<Player*> members;
@@ -1741,10 +1813,11 @@ index 00000000..e185fb4e
 +    return nullptr;
 +}
 +
-+void VpNoteGaleShot(Creature* gale)
++void VpNoteGaleShot(Player* shooter, Creature* gale)
 +{
 +    // Every bot reads this before it picks a shooter (VpGaleToShoot), whichever map thread runs it.
-+    GaleShot(gale->GetGUID(), true);
++    int32 const castMs = MidCast(shooter) ? shooter->GetCurrentSpell(CURRENT_GENERIC_SPELL)->GetCastTime() : 0;
++    GaleShot(gale, VortexPinnacleRules::GaleShotMs(castMs));
 +}
 +
 +bool VpHazardTrigger::IsActive() { return bot->GetMapId() == VP_MAP_ID && VpInHazard(bot); }
@@ -1767,7 +1840,7 @@ index 00000000..e185fb4e
 +}
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.h
 new file mode 100644
-index 00000000..3af9625e
+index 00000000..3eb3a708
 --- /dev/null
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLETriggers.h
 @@ -0,0 +1,74 @@
@@ -1813,8 +1886,8 @@ index 00000000..3af9625e
 +bool VpDragSpot(Player* bot, VortexPinnacleRules::Point& to);
 +// R5: an unquieted gale the party passes, when the bot is the one to hit it now; shot is set to the attack.
 +Creature* VpGaleToShoot(Player* bot, std::string& shot);
-+// R5: a shot has left for the gale: nobody else fires while it is on its way.
-+void VpNoteGaleShot(Creature* gale);
++// R5: the shooter has started its shot at the gale: nobody else fires while it casts it or it is on its way.
++void VpNoteGaleShot(Player* shooter, Creature* gale);
 +
 +class VpHazardTrigger : public Trigger
 +{

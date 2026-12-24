@@ -137,7 +137,9 @@ struct Spell
 {
     SpellState state = SPELL_STATE_PREPARING;
     SpellCastTargets m_targets;
+    int32 castTime = 0;
     SpellState getState() const { return state; }
+    int32 GetCastTime() const { return castTime; }
 };
 
 // A unit's spline (MoveSpline.h): finalized when it stands, else its end and how far through it is.
@@ -190,10 +192,12 @@ struct WorldObject : Position
     uint32 entry = 0;
     uint64 guid = 0;
     uint32 map = VP_MAP_ID;
+    uint32 instanceId = 1;
     virtual ~WorldObject() = default;
     uint32 GetEntry() const { return entry; }
     ObjectGuid GetGUID() const { return {guid}; }
     uint32 GetMapId() const { return map; }
+    uint32 GetInstanceId() const { return instanceId; }
     Map* GetMap() const { return &theMap; }
     bool IsInMap(WorldObject const* /*other*/) const { return true; }
     float GetExactDist(WorldObject const* other) const { return Between(*this, *other); }
@@ -388,6 +392,8 @@ Player* groupLeader = nullptr;
 int interrupts = 0;
 std::string castName;
 Unit* castAt = nullptr;
+Spell barred;          // the cast a shot with a cast time fills a bar with
+int32 shotCastMs = 0;  // that cast time, 0 for an instant
 struct UintValue
 {
     uint32 value = 0;
@@ -439,6 +445,8 @@ struct PlayerbotAI
     {
         castName = name;
         castAt = target;
+        barred.castTime = shotCastMs;
+        bot->generic = shotCastMs ? &barred : nullptr;
         return true;
     }
     void RequestSpellInterrupt() { ++interrupts; }
@@ -458,6 +466,8 @@ Unit* currentTarget = nullptr;
 
 int logged = 0;
 #define LOG_INFO(...) ++logged
+int warned = 0;
+#define LOG_WARN(...) ++warned
 
 using GuidSet = std::set<ObjectGuid>;
 enum class TargetValueExclusionType : uint8
@@ -587,18 +597,22 @@ bool VpFollowEnd(Player* bot, VortexPinnacleRules::Point& end);
 Creature* VpStarToAttack(Player* bot, Unit* target);
 bool VpDragSpot(Player* bot, VortexPinnacleRules::Point& to);
 Creature* VpGaleToShoot(Player* bot, std::string& shot);
-void VpNoteGaleShot(Creature* gale);
+void VpNoteGaleShot(Player* shooter, Creature* gale);
 
 #include "VpwPointOfObject.inc"
 #include "VpwPointOfPosition.inc"
+#include "VpwFirstReport.inc"
 #include "VpwEffectRadius.inc"
+#include "VpwSpellRadius.inc"
 #include "VpwEffectValue.inc"
 #include "VpwTriggeredRadius.inc"
 #include "VpwConeArc.inc"
 #include "VpwCasting.inc"
 #include "VpwMidCast.inc"
+#include "VpwSharedKey.inc"
 #include "VpwAimOf.inc"
 #include "VpwVortexZone.inc"
+#include "VpwStormsEdgeNow.inc"
 #include "VpwErtanHazards.inc"
 #include "VpwAltairusHazards.inc"
 #include "VpwAsaadHazards.inc"
@@ -700,6 +714,14 @@ bool SamePoint(VortexPinnacleRules::Point a, VortexPinnacleRules::Point b)
 {
     return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z);
 }
+
+// Whether the strategy leaves the creature out of the target list.
+bool LeftOut(PlayerbotAI& ai, Creature* creature)
+{
+    GuidSet exclusions;
+    CataDungeonVortexPinnacleStrategy(&ai).AppendTargetExclusions(exclusions, TargetValueExclusionType::ANY);
+    return exclusions.count(creature->GetGUID()) != 0;
+}
 }  // namespace
 
 int main()
@@ -710,7 +732,7 @@ int main()
     spellBook[SPELL_VP_STORMS_EDGE_KNOCKBACK].Effects[0].radius = 50000.0f;
     spellBook[SPELL_VP_STORMS_EDGE_KNOCKBACK].Effects[1].radius = 5.0f;
     spellBook[SPELL_VP_SAFE_AREA].Effects[0].radius = 50.0f;
-    spellBook[SPELL_VP_CHILLING_BREATH].Effects[0].radius = 80.0f;
+    spellBook[SPELL_VP_CHILLING_BREATH].Effects[1].radius = 80.0f;
     spellBook[SPELL_VP_CHILLING_BLAST].Effects[0].radius = 50.0f;
     spellBook[SPELL_VP_HEALING_WELL].Effects[0].radius = 8.0f;
     spellBook[SPELL_VP_GALE_STRONG].Effects[0].radius = 17.0f;
@@ -794,6 +816,13 @@ int main()
               same(ZoneOf(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK).keepOut, 6.0f),
           "R1: from the visual's cast, 5 yd and a yard round him");
     ertan->casting = 0;
+    ertan->auras.insert(SPELL_VP_STORMS_EDGE_VISUAL);
+    hazards = Fresh(&bot);
+    check(HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: while the visual is on him");
+    // 86310 waits for the Lightning Bolt he is casting when it falls due: neither is on him for up to 1.5 s.
+    ertan->auras.clear();
+    hazards = Fresh(&bot);
+    check(HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: a second after the visual, 86310 still to come");
     ertan->auras.insert(SPELL_VP_STORMS_EDGE_AURA);
     hazards = Fresh(&bot);
     check(HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: while 86310 is on him");
@@ -807,6 +836,14 @@ int main()
               std::hypot(movedTo.x, movedTo.y) <= 24.0f,
           "R1: outside the ring, inside 25 yd, clear of the vortex");
     ertan->auras.clear();
+    hazards = Fresh(&bot);
+    check(!HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: once 86310 has come and gone, no ring");
+    ertan->auras.insert(SPELL_VP_STORMS_EDGE_VISUAL);
+    Fresh(&bot);
+    ertan->auras.clear();
+    now += 1500;
+    hazards = Fresh(&bot);
+    check(!HasZone(hazards, SPELL_VP_STORMS_EDGE_KNOCKBACK), "R1: a 86310 that never came frees the ring 2.5 s on");
 
     // R2 (entry 7): Safe Area round the stalker that owns the aura, 3D, the member's size counted.
     Clear();
@@ -838,6 +875,11 @@ int main()
               same(hazards.cones[0].reach, 80.9f) && same(hazards.cones[0].arcDegrees, 120.0f),
           "R2: the breath's cone, toward its target, 80 yd and the size margin, the 120 degree fallback");
     check(VpInHazard(&bot), "R2: a bot 30 yd down its line is in it");
+    spellBook[SPELL_VP_CHILLING_BREATH].Effects[1].radius = 60.0f;
+    hazards = Fresh(&bot);
+    check(!hazards.cones.empty() && same(hazards.cones[0].reach, 60.9f),
+          "R2: the breath's reach is its effect 1's, not the fallback");
+    spellBook[SPELL_VP_CHILLING_BREATH].Effects[1].radius = 80.0f;
     coneBook[SPELL_VP_CHILLING_BREATH].cone_degrees = 90;
     hazards = Fresh(&bot);
     check(!hazards.cones.empty() && same(hazards.cones[0].arcDegrees, 90.0f), "R2: a spell_cone row's arc wins");
@@ -987,13 +1029,34 @@ int main()
     spellBook[SPELL_VP_GALE_STRONG].Effects[0].radius = 17.0f;
     spellBook[SPELL_VP_GALE_STRONG].Id = SPELL_VP_GALE_STRONG;
     instance.values[VP_GALE_SPAWN_A] = VortexPinnacleRules::GALE_STRONG;
+    warned = 0;
+    spellBook[SPELL_VP_GALE_STRONG].Effects[0].radius = 12.0f;
+    hazards = Fresh(&bot);
+    check(same(ZoneOf(hazards, NPC_VP_HOWLING_GALE).keepOut, 14.0f), "R5: the spell's own radius, when it can be one");
+    check(warned == 0, "R5: nothing to report of a radius that can be one");
+    // The source's effect 0 names two radii, 50000 yd first: a conversion that keeps the first must not hold the map.
+    warned = 0;
+    spellBook[SPELL_VP_GALE_STRONG].Effects[0].radius = 50000.0f;
+    Fresh(&bot);
+    hazards = Fresh(&bot);
+    check(same(ZoneOf(hazards, NPC_VP_HOWLING_GALE).keepOut, 19.0f), "R5: 85159 at 50000 yd keeps out its 17 yd and 2");
+    check(warned == 1, "R5: two scans report 85159 once");
+    spellBook[SPELL_VP_GALE_WEAK].Effects[0].radius = 50000.0f;
+    instance.values[VP_GALE_SPAWN_A] = VortexPinnacleRules::GALE_WEAK;
+    Fresh(&bot);
+    hazards = Fresh(&bot);
+    check(same(ZoneOf(hazards, NPC_VP_HOWLING_GALE).keepOut, 7.0f), "R5: 85085 at 50000 yd keeps out its 5 yd and 2");
+    check(warned == 2, "R5: and 85085 once, on its own line");
+    spellBook[SPELL_VP_GALE_STRONG].Effects[0].radius = 17.0f;
+    spellBook[SPELL_VP_GALE_WEAK].Effects[0].radius = 5.0f;
+    instance.values[VP_GALE_SPAWN_A] = VortexPinnacleRules::GALE_STRONG;
 
     // R5: the nearest ranged member with a shot ready hits it; the others do not.
-    Player far;
-    far.guid = 3;
-    PlayerbotAI farAI;
-    farAI.bot = &far;
-    ais[&far] = &farAI;
+    Player distant;
+    distant.guid = 3;
+    PlayerbotAI distantAI;
+    distantAI.bot = &distant;
+    ais[&distant] = &distantAI;
     Player melee;
     melee.guid = 4;
     PlayerbotAI meleeAI;
@@ -1001,35 +1064,55 @@ int main()
     ais[&melee] = &meleeAI;
     Group group;
     group.Add(&bot);
-    group.Add(&far);
+    group.Add(&distant);
     group.Add(&melee);
     bot.group = &group;
-    far.group = &group;
+    distant.group = &group;
     melee.group = &group;
     bot.ranged = true;
-    far.ranged = true;
+    distant.ranged = true;
     bot.ready = {116};
-    far.ready = {3044};
+    distant.ready = {3044};
     melee.ready = {5019};
     Place(bot, 25.0f, 0.0f, 0.0f);
-    Place(far, 32.0f, 0.0f, 0.0f);
+    Place(distant, 32.0f, 0.0f, 0.0f);
     Place(melee, 5.0f, 0.0f, 0.0f);
     groupLeader = &melee;
     std::string shot;
     check(VpGaleToShoot(&bot, shot) == gale && shot == "frostbolt", "R5: the nearest ranged member, with its frostbolt");
-    check(!VpGaleToShoot(&far, shot), "R5: the farther one waits");
+    check(!VpGaleToShoot(&distant, shot), "R5: the farther one waits");
     check(!VpGaleToShoot(&melee, shot), "R5: melee never shoot it");
     VpShootGaleAction shoot(&botAI);
     check(shoot.Execute(Event()) && castName == "frostbolt" && castAt == gale, "R5: the action casts it at the gale");
-    check(!VpGaleToShoot(&bot, shot) && !VpGaleToShoot(&far, shot), "R5: with a shot on its way, nobody fires again");
+    check(!VpGaleToShoot(&bot, shot) && !VpGaleToShoot(&distant, shot),
+          "R5: with a shot on its way, nobody fires again");
+    // Creature GUIDs are their map's own: another instance's gale can hold the same one.
+    gale->instanceId = 2;
+    check(VpGaleToShoot(&bot, shot) == gale, "R5: a shot in one instance holds no fire in another");
+    gale->instanceId = 1;
+    Creature* other = Spawn(NPC_VP_HOWLING_GALE, 1.0f, 0.0f, 0.0f);
+    other->spawnId = VP_GALE_SPAWN_B;
+    check(VpGaleToShoot(&bot, shot) == other, "R5: nor at the other gale");
+    instance.values[VP_GALE_SPAWN_B] = VortexPinnacleRules::GALE_QUIET;
     now += 2000;
     check(VpGaleToShoot(&bot, shot) == gale, "R5: a shot that did not quiet it is fired again");
+    // A shot with a cast time is in flight only once it is cast: 3 s and 1.5 s from its start.
+    shotCastMs = 3000;
+    shoot.Execute(Event());
+    now += 2000;
+    check(!VpGaleToShoot(&distant, shot), "R5: while the shooter fills its bar, the next member holds its fire");
+    bot.generic = nullptr;
+    now += 2400;
+    check(!VpGaleToShoot(&bot, shot) && !VpGaleToShoot(&distant, shot), "R5: and while that shot flies");
+    now += 200;
+    check(VpGaleToShoot(&bot, shot) == gale, "R5: 4.6 s on, a cast that did not quiet it is fired again");
+    shotCastMs = 0;
     instance.values[VP_GALE_SPAWN_A] = VortexPinnacleRules::GALE_QUIET;
     check(!VpGaleToShoot(&bot, shot), "R5: never while it is quiet");
     instance.values[VP_GALE_SPAWN_A] = VortexPinnacleRules::GALE_WEAK;
     check(VpGaleToShoot(&bot, shot) == gale, "R5: weak again, 10 s on: hit again");
     Place(bot, 35.0f, 0.0f, 0.0f);
-    check(VpGaleToShoot(&far, shot) == gale && shot == "arcane shot",
+    check(VpGaleToShoot(&distant, shot) == gale && shot == "arcane shot",
           "R5: out of its frostbolt's 30 yd, the next ranged member with a shot in range");
     Place(bot, 25.0f, 0.0f, 0.0f);
     Place(melee, 50.0f, 0.0f, 0.0f);
@@ -1117,26 +1200,38 @@ int main()
     theMap.players.clear();
     altairus->casting = 0;
 
-    // The target exclusions: the vortices while Ertan fights, the gales always, the trio's storm targets.
+    // The target exclusions, a row at a time: left out while its boss's encounter runs, not while only the other two
+    // run; the prisms and the gales with none running and with all three.
+    struct Row
+    {
+        uint32 entry;
+        uint32 boss;
+        char const* name;
+    };
+    std::vector<Row> const rows = {{46007, 0, "Ertan's Vortex"},
+                                   {47305, 1, "the Air Current"},
+                                   {46387, 2, "the storm target"},
+                                   {46492, 2, "the Unstable Grounding Field"},
+                                   {47000, 2, "the Grounding Field"},
+                                   {47085, VP_ALWAYS, "the prism's corner"},
+                                   {45572, VP_ALWAYS, "the Howling Gale"}};
     Clear();
-    ertan = Spawn(NPC_VP_ERTAN, 0.0f, 0.0f, 0.0f);
-    instance.data[DATA_VP_ERTAN] = ertan->GetGUID();
-    vortex = Spawn(NPC_VP_ERTANS_VORTEX, 20.0f, 0.0f, 0.0f);
-    gale = Spawn(NPC_VP_HOWLING_GALE, 40.0f, 0.0f, 0.0f);
     Place(bot, 10.0f, 0.0f, 0.0f);
-    CataDungeonVortexPinnacleStrategy strategy(&botAI);
-    GuidSet exclusions;
-    strategy.AppendTargetExclusions(exclusions, TargetValueExclusionType::ANY);
-    check(!exclusions.count(vortex->GetGUID()) && exclusions.count(gale->GetGUID()),
-          "before Ertan's fight only the gale is left out");
-    running.insert(DATA_VP_ERTAN);
-    exclusions.clear();
-    strategy.AppendTargetExclusions(exclusions, TargetValueExclusionType::ANY);
-    check(exclusions.count(vortex->GetGUID()) && exclusions.count(gale->GetGUID()), "in it, the vortices too");
+    for (Row const& row : rows)
+    {
+        std::string const name = std::string("exclusions: ") + row.name;
+        Creature* creature = Spawn(row.entry, 20.0f, 0.0f, 0.0f);
+        bool const always = row.boss == VP_ALWAYS;
+        running = always ? std::set<uint32>{} : std::set<uint32>{0, 1, 2};
+        running.erase(row.boss);
+        check(LeftOut(botAI, creature) == always,
+              (name + (always ? " with no encounter running" : " is a target outside its boss's encounter")).c_str());
+        running = always ? std::set<uint32>{0, 1, 2} : std::set<uint32>{row.boss};
+        check(LeftOut(botAI, creature),
+              (name + (always ? " with all three running" : " is none while its boss's encounter runs")).c_str());
+    }
     bot.map = 0;
-    exclusions.clear();
-    strategy.AppendTargetExclusions(exclusions, TargetValueExclusionType::ANY);
-    check(exclusions.empty(), "nothing outside The Vortex Pinnacle");
+    check(!LeftOut(botAI, world.back()), "exclusions: none outside The Vortex Pinnacle");
     bot.map = VP_MAP_ID;
 
     // A wall cuts a step short: where the walk ends is what must be clear. A weak gale (7 yd), the bot 3 yd from it,
