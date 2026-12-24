@@ -96,8 +96,9 @@ data, never a pass (PM, 2026-12-21); each such run is named. A run whose lines a
 same way: G7 and G12 need the fight lines, since every kill-pull reading is written with its kill line. A known fail
 beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an
 every-run bar, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
-and stays no data. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line for
-each engage. Verdicts carry ids and counts only."""
+and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be read takes a pass
+away, and never hides a fail. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one
+fight line for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -171,6 +172,9 @@ STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag
         "sentries": {"door4_open": "flag", "corruptions": "count"},
         "xp": {"level": "count", "gained": "count", "needed": "count1", "missed": "count"},
         "elevator": {"members": "count1", "reached": "count", "slowest_ms": "count"}}
+# Read each on its own (_apart): one that cannot be read takes a pass away, and never hides what the line's other
+# fields fail.
+APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed")
 REGEN_TAG = "dojo_tott_regen"
 REGEN_UNITS = ("sapper", "ozumat")
 REGEN = {"unit": REGEN_UNITS, "max": "count", "half": "count", "after": "count", "ms": "count"}
@@ -178,6 +182,21 @@ REGEN = {"unit": REGEN_UNITS, "max": "count", "half": "count", "after": "count",
 
 def _rows(lines, tag: str, schema: dict) -> list[dict]:
     return g.rows(lines, tag, schema, BOSSES)
+
+
+def _whole(schema: dict) -> dict:
+    return {name: kind for name, kind in schema.items() if name not in APART}
+
+
+def _apart(fields: dict[str, str], schema: dict) -> dict:
+    """The line's APART fields, None for one that cannot be read."""
+    out = {}
+    for name in (n for n in APART if n in schema):
+        try:
+            out |= g.typed(fields, {name: schema[name]}, name)
+        except Malformed:
+            out[name] = None
+    return out
 
 
 def enslave_end(line: str) -> dict:
@@ -308,10 +327,10 @@ class _Parsed:
         self.neptulon = rows
 
     def _mech(self):
-        rows = _rows(self.run.lines, "dojo_tott_mech", MECH)
+        rows = _rows(self.run.lines, "dojo_tott_mech", _whole(MECH))
         if len(rows) != 1:
             raise Malformed("dojo_tott_mech: missing" if not rows else "dojo_tott_mech: twice")
-        self.mech = rows[0]
+        self.mech = rows[0] | _apart(g.raw(self.run.lines, "dojo_tott_mech")[0], MECH)
 
     def _agony(self):
         """The script's tott_agony_interrupted lines in Ghur'sha's kill pull, against the observer's count."""
@@ -412,25 +431,31 @@ def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
 
 def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread: int, need: int = 8):
     """`need` of the runs killed the boss clean of a cast that did begin (PM 2026-12-24, rule A). A clean kill with none
-    begun is unknown: no success, and no miss."""
-    kills = _killed(runs, boss)
-    good = sum(1 for p in kills if clean(p) and _m(p, casts))
-    blank = sum(1 for p in kills if clean(p) and not _m(p, casts))
+    begun, or whose casts cannot be read, is unknown: no success, and no miss."""
+    casts_of = [_m(p, casts) for p in _killed(runs, boss) if clean(p)]
+    good, blank, blind = sum(1 for n in casts_of if n), casts_of.count(0), casts_of.count(None)
     detail = f"{label} {good}/{len(runs)} (needs {need})"
     if blank:
         detail += f", {blank} clean with none cast"
+    if blind:
+        detail += f", {blind} clean with the casts not read"
     if unread:
         detail += f", {unread} unread"
-    if good + blank + unread < need:
+    if good + blank + blind + unread < need:
         return False, detail
     return (True if good >= need and not unread else None), detail
 
 
 def _enslaves(runs: list[_Parsed], unread: int):
     """Every counted Enslave broken by damage, in every run, killed or not (registered 2026-12-24). One that nobody
-    could have been asked to break is listed and not counted, and a kill without a counted one has no reading."""
+    could have been asked to break is listed and not counted, and a kill without a counted one has no reading. A run
+    whose Enslave lines cannot be read is unread here and nowhere else."""
     counted, failed, listed, blank = 0, [], [], []
+    torn = [f"run {p.number}: {p.bad['enslave']}" for p in runs if "enslave" in p.bad]
+    unread += len(torn)
     for p in runs:
+        if "enslave" in p.bad:
+            continue
         mine = 0
         for enslave in p.enslaves:
             if why := enslave.uncounted():
@@ -451,6 +476,8 @@ def _enslaves(runs: list[_Parsed], unread: int):
         detail += "; a kill without a counted Enslave: " + ", ".join(blank)
     if unread:
         detail += f", {unread} unread"
+    if torn:
+        detail += "; " + ", ".join(torn)
     if failed:
         return False, detail
     return (True if counted and not blank and not unread else None), detail
@@ -549,14 +576,17 @@ def _door4(stimuli: dict):
 
 def _sentries(stimuli: dict):
     """S4's line after the restart, and its prep's: written only when door 4 stayed shut, which is the fail."""
-    after = stimuli.get("sentries", [])
-    rows, why = _stim({"sentries": [*after, *stimuli.get("sentries-prep", [])]}, "sentries")
-    if rows is None:
-        return None, why
+    after, why = _stim(stimuli, "sentries")
+    lines = [line for line in stimuli.get("sentries-prep", []) if STIM_TAG in line]
+    prep, prep_why = _stim({"sentries": lines}, "sentries") if lines else ([], "")
+    rows = [*(after or []), *(prep or [])]
     good = sum(1 for s in rows if s["door4_open"] == 1 and s["corruptions"] == 0)
-    if good == len(rows) and not g.raw(after, STIM_TAG):
-        return None, "no sentries stimulus after the restart"
-    return good == len(rows), f"S4: door 4 open and no corruption after the restart in {good}/{len(rows)}"
+    detail = f"S4: door 4 open and no corruption after the restart in {good}/{len(rows)}"
+    if good < len(rows):
+        return False, detail
+    if after is None:
+        return None, why + (" after the restart" if prep else "")
+    return (None, f"the prep's {prep_why}") if prep is None else (True, detail)
 
 
 def _neptulon(runs: list[_Parsed], unread: int):
@@ -575,7 +605,11 @@ def _charm(runs: list[_Parsed], unread: int):
     """Nobody charmed at any of his ends could not have stayed charmed after one: no data (PM 2026-12-24, rule A)."""
     verdict, detail = g.every(runs, lambda p: _m(p, "charm_after_ms_max") <= 2000,
                               "nobody charmed 2 s after Ghur'sha's death, a wipe or an evade", unread)
-    charmed = sum(_m(p, "charmed_at_end") for p in runs)
+    seen = [_m(p, "charmed_at_end") for p in runs]
+    if None in seen:
+        return [(False if verdict is False else None, f"{detail}; who was charmed as he ended not read in "
+                                                      f"{seen.count(None)}")]
+    charmed = sum(seen)
     if charmed:
         return [(verdict, f"{detail}, {charmed} charmed as he ended")]
     return [(False if verdict is False else None, f"{detail}; nobody charmed as Ghur'sha ended")]
@@ -603,7 +637,10 @@ def _reach_seen(runs: list[_Parsed]) -> Gate:
 
 
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
-    return g.stim(stimuli, name, STIM_TAG, STIM, XP_LEVEL, BOSSES)
+    rows, why = g.stim(stimuli, name, STIM_TAG, {name: _whole(STIM[name])}, XP_LEVEL, BOSSES)
+    if rows is None:
+        return None, why
+    return [row | _apart(fields, STIM[name]) for row, fields in zip(rows, g.raw(stimuli[name], STIM_TAG))], why
 
 
 def _wipe_restart(stimuli: dict) -> Gate:
@@ -612,18 +649,23 @@ def _wipe_restart(stimuli: dict) -> Gate:
     if wipes is None:
         parts.append((None, why))
     else:
-        good = sum(1 for s in wipes if s["gossip_back_ms"] <= 60000 and s["phase2"] == 1 and s["left_over"] == 0)
-        over = sum(s["left_over"] for s in wipes)
-        parts.append((good == len(wipes), f"S1: gossip back in 60 s and phase 2 again in {good}/{len(wipes)}"
-                                          + (f", Ozumat left over from the wipe in {over}" if over else "")))
+        back = [s for s in wipes if s["gossip_back_ms"] <= 60000 and s["phase2"] == 1]
+        over, blind = (sum(1 for s in wipes if s["left_over"] == v) for v in (1, None))
+        good = sum(1 for s in back if s["left_over"] == 0)
+        ok = False if over or len(back) < len(wipes) else None if blind else True
+        parts.append((ok, f"S1: gossip back in 60 s and phase 2 again in {good}/{len(wipes)}"
+                          + (f", Ozumat left over from the wipe in {over}" if over else "")
+                          + (f", left_over not read in {blind}" if blind else "")))
     restarts, why = _stim(stimuli, "restart")
     if restarts is None:
         parts.append((None, why))
     else:
         good = sum(1 for s in restarts if s["ulthok_summoned"] == 1 and s["engaged"] == 1)
-        forced = sum(s["forced"] for s in restarts)  # printed, never a bar (PM 2026-12-24, rule G)
-        parts.append((good == len(restarts), f"S2: Ulthok summoned and engaged in {good}/{len(restarts)}, "
-                                             f"{forced} by a forced pull"))
+        # A forced pull is printed, never a bar (PM 2026-12-24, rule G); one that cannot be read is no pass.
+        forced, blind = (sum(1 for s in restarts if s["forced"] == v) for v in (1, None))
+        ok = False if good < len(restarts) else None if blind else True
+        parts.append((ok, f"S2: Ulthok summoned and engaged in {good}/{len(restarts)}, {forced} by a forced pull"
+                          + (f", forced not read in {blind}" if blind else "")))
     return g.gate("G8", parts, fail_first=True)
 
 
@@ -682,6 +724,9 @@ def _xp(stimuli: dict) -> Gate:
     rows, why = _stim(stimuli, "xp")
     gate = g.xp(rows, why, "G10")
     missed = [r["missed"] for r in rows or ()]
+    if None in missed:
+        return Gate("G10", "fail" if gate.verdict == "fail" else "no data",
+                    f"{gate.detail}; missed not read for {missed.count(None)} of {len(missed)} members")
     if not any(missed):
         return gate
     return Gate("G10", gate.verdict, f"{gate.detail}; {sum(1 for m in missed if m)} of {len(missed)} members missed "
@@ -722,7 +767,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
                         lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
         "G5": _set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony", "enslave"), _mechanics, True),
+        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), _mechanics, True),
         "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
         "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
         "C1": _set_gate("C1", a, ("mech",), _door1, True),

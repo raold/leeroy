@@ -1649,7 +1649,9 @@ the bar `no data`, never a pass, and the verdict names it beside the count of ru
 restart line, or its prep's when door 4 stayed shut. A run whose lines a bar needs are unusable is unread
 the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
 a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
-no data fails the bar; the median bars (G4-G6) stay `no data`. A run's `done_mask` must name exactly the bosses with
+no data fails the bar; the median bars (G4-G6) stay `no data`. The counts of casts, the members charmed as Ghur'sha
+ended, the Enslave lines and the stimuli's `left_over`, `forced` and `missed` are read on their own: one that cannot be
+read takes a pass away, and never hides a fail. A run's `done_mask` must name exactly the bosses with
 done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
