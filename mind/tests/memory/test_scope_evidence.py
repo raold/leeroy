@@ -653,7 +653,14 @@ def test_a_hub_with_2500_dependants_costs_a_write_few_sqlite_steps(cast, monkeyp
     transaction (review-372 P1: 6.5 s, 42 s and 17 s on the live copy with the planner's order).
     Counted in SQLite's virtual-machine steps on the mind's connection, not in wall time, which a
     loaded runner stretches (#744): "loaded" is a runner whose wall clock shows each write taking
-    0.67 s, as CI's did on #735."""
+    0.67 s, as CI's did on #735, and guards that the clock no longer matters.
+
+    Measured on SQLite 3.50.4 (sqlite3.sqlite_version), whose planner the counts follow:
+    - the insert 700 and the plain line 100, against a bound of 2500 (fewer than the dependants);
+    - the raise 215,200 and the ask 407,800, about 90 and 160 a dependant, against 1000 a dependant;
+    - review-372's order (the cite index outside, a pass over its 52,501 rows for each dependant):
+      the raise 656,730,200, 262 times its bound.
+    A failure after a SQLite upgrade is a question about these bounds before it is about the code."""
     import time
     if wall == "loaded":
         monkeypatch.setattr(time, "perf_counter", itertools.count(0, 0.6715).__next__)
@@ -676,9 +683,8 @@ def test_a_hub_with_2500_dependants_costs_a_write_few_sqlite_steps(cast, monkeyp
         finally:
             cast.conn.set_progress_handler(None, step)
         return count[0]
-    # A write that walks nothing under the hub runs fewer steps than the hub has dependants. One that
-    # unchecks each of them runs about 90 (the raise) to 160 (the ask) a dependant here. The planner's
-    # order of review-372, a pass over the 52,501-row cite index for each dependant, runs over 250,000.
+    # A write that walks nothing under the hub runs fewer steps than the hub has dependants; one that
+    # unchecks each of them, a bounded number a dependant (the docstring has the counts).
     took = steps(lambda: cast.insert_memory(make_mem(owner=101, evidence=(ref(hub),))))
     assert took < n, took
     took = steps(lambda: cast.conn.execute(
