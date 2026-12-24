@@ -1304,6 +1304,26 @@ class LateFightFloorTest(unittest.TestCase):
                     runs = set_a(replace=every_index(dict(skip=(boss,)), without) | {9: broken})
                     self.assertEqual(verdict_of(name, a=runs), "fail")
 
+    def test_a_kill_only_the_mask_still_names_is_unread_never_a_boss_not_reached(self):
+        """Rule E (owner, 2026-12-24): a run whose lines for a boss are lost did get there. C3 and C8 read no mech line,
+        so they ask its mask; a breach still fails beside such a run."""
+        def without(boss):
+            return dict(log=[line for line in run_lines() if f"boss={boss}" not in line
+                             and not (boss == "slabhide" and line.startswith("dojo_sc_door"))])
+        for name, bosses in (("C3", ("slabhide",)), ("C8", BOSSES)):
+            for boss in bosses:
+                with self.subTest(name=name, boss=boss):
+                    gate = judged(a=set_a(replace={4: without(boss)}))[name]
+                    self.assertEqual(gate.verdict, "no data")
+                    self.assertIn(f"5: the mask names {boss}'s kill, its lines are lost", gate.detail)
+                    broken = self.NO_WALLS if name == "C3" else dict(loot={"azil": "55812"} if boss != "azil" else
+                                                                     {"corborus": ""})
+                    self.assertEqual(verdict_of(name, a=set_a(replace={4: without(boss), 9: broken})), "fail")
+        for boss in BOSSES:
+            b = set_b()
+            b[2] = set_run(level=82, **without(boss))
+            self.assertEqual(verdict_of("C8", b=b), "no data", boss)
+
     def test_set_b_has_no_floor(self):
         """C8 alone reads set B's kills, and G3 lets two of its five runs stop early."""
         for boss in BOSSES:
