@@ -53,8 +53,9 @@ G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidiu
 at 70 stacks) and C9. It needs READ_82 of set A's runs and each of them has to meet the bar; with fewer it is no data. A
 breach fails it at any count, beside an unread run too. A run whose lines can't be read is unread, never one that didn't
 get there, and leaves such a bar no data; so is one whose record counts more kills than its lines tell while the boss
-isn't among them. An "n of 10" bar is no data only if the unread runs could decide it. C5's bar reads every run, and
-counts for something only when READ_82 of them fought both Corla and Karsh with plans heard from both.
+isn't among them, and one that a wipe, a fight line or the warden counter says met Obsidius though his engage line is
+lost. An "n of 10" bar is no data only if the unread runs could decide it. C5's bar reads every run, and counts for
+something only when READ_82 of them fought both Corla and Karsh with plans heard from both.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
 empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
