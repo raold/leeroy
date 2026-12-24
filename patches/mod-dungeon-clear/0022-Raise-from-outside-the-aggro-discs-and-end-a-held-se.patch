@@ -1,4 +1,4 @@
-From b57823e17079fc182f62d33532490a12b92fad39 Mon Sep 17 00:00:00 2001
+From 81f27003a62f3bc5a79c68bb174fa8c8bbbf7021 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 22:22:44 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
@@ -48,73 +48,90 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
   rez plan, the hold and the raise that ends it (0019's SelfResHold is
   folded into it). Outside an active dc run every rez action is stock.
 ---
- conf/mod_dungeon_clear.conf.dist              |   28 +-
+ conf/mod_dungeon_clear.conf.dist              |   41 +-
  mod-dungeon-clear.cmake                       |    1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |   88 +-
- .../DungeonClear/Action/DcRezGuardActions.cpp |  131 +-
- .../DungeonClear/Action/DcRezGuardActions.h   |   56 +-
+ .../DungeonClear/Action/DcRezGuardActions.cpp |  138 +-
+ .../DungeonClear/Action/DcRezGuardActions.h   |   60 +-
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   18 +
- .../DungeonClear/DungeonClearActionContext.h  |    7 +
+ .../DungeonClear/DungeonClearActionContext.h  |    9 +-
  .../Multiplier/DungeonClearMultiplier.cpp     |   14 +
- .../Settings/DcSettingsRegistry.h             |    6 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   |   76 +-
- .../DungeonClear/Util/DcAggroDiscs.cpp        |  151 ++
- .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |   71 +-
+ .../DungeonClear/Settings/DcSettings.cpp      |   26 +
+ .../DungeonClear/Settings/DcSettings.h        |   10 +
+ .../Settings/DcSettingsRegistry.h             |   15 +-
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   |  141 +-
+ .../DungeonClear/Util/DcAggroDiscs.cpp        |  227 +++
+ .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |   79 +-
  .../Dungeon/DungeonClear/Util/DcRezDecision.h |    7 +-
  src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  |  722 ++++++++++
  .../DungeonClear/Util/DcRezRecovery.cpp       |   69 +-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |   12 +
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |    2 +
  .../DungeonClear/Util/DungeonClearTuning.h    |   32 +
+ src/DungeonClearModule.cpp                    |   21 +
  t/TestAggroDisc.cpp                           |  386 +++++-
  t/TestPostCombatRez.cpp                       |   29 +
  t/TestRezPlan.cpp                             | 1235 +++++++++++++++++
- 21 files changed, 3092 insertions(+), 49 deletions(-)
+ 24 files changed, 3308 insertions(+), 74 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
-index 69e2be0..689a427 100644
+index 69e2be0..2ed2e58 100644
 --- a/conf/mod_dungeon_clear.conf.dist
 +++ b/conf/mod_dungeon_clear.conf.dist
-@@ -335,5 +335,13 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
- #        is still in combat or resetting. The radius ignores line of sight and
- #        height, so it holds some self-resurrects that would have been safe.
--#        A held self-res is kept: a rez still raises the bot.
-+#        A held self-res is kept: a rez still raises the bot, and with
-+#        RezAvoidAggro on the run's rezzer comes for it from outside every
-+#        aggro radius. The hold outlives the run that set it (dc off, a
-+#        recovery timeout) on the same corpse; it lets go once nothing holds
-+#        it. Never held while PreventBotRelease is off (the bot would release
-+#        and run back to the same corpse), nor in a group mod-leeroy's group
-+#        rez looks after (Leeroy.Enable and Leeroy.GroupRez.Enable on, its
-+#        human online in the group): that rez never raises a body with a
-+#        self-res.
- #            0 = off (self-resurrect at once, as before)
- #            1 = on
-@@ -344,4 +352,22 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
- DungeonClear.SelfResHold = 1
+@@ -325,16 +325,33 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
  
-+#
-+#    DungeonClear.RezAvoidAggro
-+#        Dungeon and raid maps, in an active dungeon-clear run only. A party
-+#        rez raises the member where the caster stands, so rezzers raise from
-+#        outside the aggro radius of every hostile not in the fight (a boss
-+#        that reset, an idle pack): a rezzer standing in one steps out first,
-+#        and one whose walk to the body would cross one walks to a cast spot
-+#        outside them all; the stock class rez never casts from inside one.
-+#        With no safe spot for 30 seconds (or half the recovery timeout), dc's
-+#        rez rung walks to the body as before, and says so in its log.
-+#            0 = off (every rezzer walks to the body, as before)
-+#            1 = on
-+#
-+#        Default: 1
-+#
-+
-+DungeonClear.RezAvoidAggro = 1
-+
  #
- #    DungeonClear.StrandedRecovery
+-#    DungeonClear.SelfResHold
++#    DungeonClear.RezAvoidAggro
+ #        Dungeon and raid maps, in an active dungeon-clear run only (paused
+-#        or not; the owner's own groups count once he types .dc on). A
+-#        self-resurrect (Soulstone, Reincarnation) comes back where the corpse
+-#        lies, so it is held while the corpse lies in the aggro radius of a
+-#        hostile not in the fight, even while the party still fights (it
+-#        would add that hostile to the fight). Once no living member has
+-#        fought for 2 seconds it is also held while a hostile near the corpse
+-#        is still in combat or resetting. The radius ignores line of sight and
+-#        height, so it holds some self-resurrects that would have been safe.
+-#        A held self-res is kept: a rez still raises the bot.
+-#            0 = off (self-resurrect at once, as before)
++#        or not). A rez brings a member back where the caster stands, and a
++#        self-resurrect where the corpse lies, so neither may bring one back
++#        inside the aggro radius of a hostile not in the fight: a boss that
++#        reset, or despawned and stands again within a minute, or an idle
++#        pack.
++#        - Party rez: rezzers raise from outside every such radius. A rezzer
++#          standing in one steps out first, and one whose walk to the body
++#          would cross one walks to a cast spot outside them all; the stock
++#          class rez never casts from inside one. With no safe spot for 30
++#          seconds (or half the recovery timeout), dc's rez rung walks to
++#          the body as before, and says so in its log.
++#        - Self-resurrect (Soulstone, Reincarnation): held while the corpse
++#          lies in such a radius, even while the party still fights; once no
++#          living member has fought for 2 seconds, also while a hostile near
++#          the corpse is still in combat or resetting. A held self-res is
++#          kept, and the run's rezzer comes for it from outside every radius.
++#          The hold outlives the run that set it (dc off, a recovery timeout)
++#          on the same corpse, until the bot is raised or nothing holds it.
++#          It never holds while PreventBotRelease is off (the bot would
++#          release and run back to the same corpse), nor where mod-leeroy's
++#          group rez looks after the group: the owner's .dc on groups while
++#          he is online in them with Leeroy.GroupRez.Enable on. That rez
++#          never raises a body with a self-res.
++#        The radius ignores line of sight and height, so some rezzes and
++#        self-resurrects that would have been safe are held too.
++#            0 = off (every rezzer walks to the body and every
++#                self-resurrect goes out at once, as before)
+ #            1 = on
+ #
+@@ -342,5 +359,5 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
+ #
+ 
+-DungeonClear.SelfResHold = 1
++DungeonClear.RezAvoidAggro = 1
+ 
+ #
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
 index f75887a..a8661ca 100644
 --- a/mod-dungeon-clear.cmake
@@ -234,7 +251,7 @@ index 0432044..f3780c2 100644
      {
          DC_PULL_TRACE("[DC:{}] rez party: approaching {}'s body ({:.1f}yd)",
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-index 7e6f169..10cff48 100644
+index 7e6f169..6eff35a 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 @@ -16,4 +16,6 @@
@@ -244,10 +261,14 @@ index 7e6f169..10cff48 100644
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
-@@ -58,6 +60,13 @@ namespace
+@@ -55,9 +57,16 @@ namespace
+         DcAggroDisc::SelfResReading r;
+         DcAggroDisc::SelfResInputs in;
+-        in.enabled = DcSettings::GetBool(bot, "SelfResHold");
++        in.enabled = DcSettings::GetBool(bot, "RezAvoidAggro");  // the hold's switch is its raise's (#743 r2, B-2)
          in.dungeonMap = OnInstanceMap(bot);
          in.inDcRun = in.dungeonMap && DcAggroDiscs::InActiveRun(bot);
-+        in.staysDead = DcSettings::GetBool(bot, "PreventBotRelease");  // as StayDead reads it (PM review r1, M-6)
++        in.staysDead = DcSettings::GetBool(bot, "PreventBotRelease");  // as StayDead reads it (#743 r1, M-6)
 +        in.groupRezGoverns = in.dungeonMap && DcAggroDiscs::GroupRezGoverns(bot);
 +        if (run.selfResLatch.set &&
 +            !DcAggroDisc::LatchMatches(run.selfResLatch, bot->GetMapId(), bot->GetInstanceId(), at))
@@ -259,7 +280,13 @@ index 7e6f169..10cff48 100644
 +        if (in.inDcRun || in.latched)
          {
              DcAggroDiscs::Scan const scan = DcAggroDiscs::ScanAround(bot, bot, DC_SELF_RES_HOSTILE_YD);
-@@ -73,4 +82,7 @@ namespace
+@@ -68,4 +77,5 @@ namespace
+             in.corpseInDisc = DcAggroDisc::Inside(at, scan.discs);
+             r.discs = static_cast<std::uint32_t>(scan.discs.size());
++            r.respawn = scan.respawn;
+             r.margin = DcAggroDisc::NearestMargin(at, scan.discs);
+             r.around = scan.around;
+@@ -73,4 +83,7 @@ namespace
          }
          r.hold = DcAggroDisc::DecideSelfResHold(in);
 +        // Held in an active run: the hold keeps deciding as in a run on this corpse after the run ends (I-1).
@@ -267,21 +294,23 @@ index 7e6f169..10cff48 100644
 +            run.selfResLatch = DcAggroDisc::SelfResLatch{true, bot->GetMapId(), bot->GetInstanceId(), at};
          run.selfResCache.stamped = true;
          run.selfResCache.ms = now;
-@@ -80,10 +92,27 @@ namespace
+@@ -80,10 +93,29 @@ namespace
      }
  
 -    // "discs=2 margin=-4.1 evading=0 inCombat=1 engaged=0": counts and yards only.
-+    // "discs=2 margin=-4.1 evading=0 inCombat=1 engaged=0 latched=0": counts and yards only.
++    // "discs=2 respawn=1 margin=-4.1 evading=0 inCombat=1 engaged=0 latched=0": counts and yards only. respawn counts
++    // the discs of spawns the map brings back soon (#743 r2, I-r2-1).
      std::string Describe(DcAggroDisc::SelfResReading const& r)
      {
          std::string const margin = r.discs ? Acore::StringFormat("{:.1f}", r.margin) : std::string("none");
 -        return Acore::StringFormat("discs={} margin={} evading={} inCombat={} engaged={}", r.discs, margin,
 -                                   r.around.evading, r.around.inCombat, r.engaged ? 1 : 0);
-+        return Acore::StringFormat("discs={} margin={} evading={} inCombat={} engaged={} latched={}", r.discs, margin,
-+                                   r.around.evading, r.around.inCombat, r.engaged ? 1 : 0, r.latched ? 1 : 0);
++        return Acore::StringFormat("discs={} respawn={} margin={} evading={} inCombat={} engaged={} latched={}",
++                                   r.discs, r.respawn, margin, r.around.evading, r.around.inCombat, r.engaged ? 1 : 0,
++                                   r.latched ? 1 : 0);
 +    }
 +
-+    // Who answers the stock reach for this bot (PM review r1, I-2 and I-3).
++    // Who answers the stock reach for this bot (#736 r1, I-2 and I-3).
 +    DcRezPlan::ReachGuard ReachGuardFor(Player* bot)
 +    {
 +        bool const on = DcSettings::GetBool(bot, "RezAvoidAggro");
@@ -298,7 +327,14 @@ index 7e6f169..10cff48 100644
 +        return body && body->isDead() && body->GetMapId() == bot->GetMapId() ? body : nullptr;
      }
  }
-@@ -112,6 +141,98 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
+@@ -93,5 +125,5 @@ bool DungeonClearSelfResurrectAction::isUseful()
+     if (!SelfResurrectAction::isUseful())
+         return false;
+-    if (!DcSettings::GetBool(bot, "SelfResHold") || !OnInstanceMap(bot))
++    if (!DcSettings::GetBool(bot, "RezAvoidAggro") || !OnInstanceMap(bot))
+         return true;
+ 
+@@ -112,6 +144,98 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
      DcAggroDisc::SelfResReading const reading = dungeon ? ReadSelfRes(bot, botAI) : DcAggroDisc::SelfResReading{};
      bool const used = SelfResurrectAction::Execute(event);
 -    if (used && reading.inRun)
@@ -399,10 +435,10 @@ index 7e6f169..10cff48 100644
 +    }
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
-index 690b81d..9255e7a 100644
+index 690b81d..a555551 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
-@@ -2,11 +2,16 @@
+@@ -2,11 +2,18 @@
   * mod-dungeon-clear — DcRezGuardActions.h
   *
 - * The override of mod-playerbots' "self resurrect" so a self-res does not pull a hostile the party is not fighting (a
@@ -421,12 +457,14 @@ index 690b81d..9255e7a 100644
 + *     multipliers (DungeonClearMultiplier), because the engine re-pushes a cast without its prerequisite and only a
 + *     multiplier sees every pop of it (Engine.cpp).
 + * All of it acts only for bots whose group has an active dc run (paused or not), on a dungeon or raid map, with
-+ * its setting on; everywhere else (random-bot groups, the owner's groups without `.dc on`) every rez action is
-+ * stock. His `.dc on` groups are dc runs (#743 r1, I-3). The self-res hold alone also outlives the run
-+ * that set it, on the same corpse, and stands aside where mod-leeroy's group rez governs (PM ruling on #743 r1).
++ * DungeonClear.RezAvoidAggro on; everywhere else (random-bot groups, the owner's groups without `.dc on`) every rez
++ * action is stock. His `.dc on` groups are dc runs (#743 r1, I-3), but while he is online in one with mod-leeroy's
++ * group rez on, its self-res runs stock too: GroupRezJob raises those bodies and skips one with a self-res (#743 r2,
++ * B-4). The self-res hold alone also outlives the run that set it, on the same corpse, until the bot is raised
++ * (PM ruling on #743 r1; #743 r2, B-5).
   */
  
-@@ -14,6 +19,10 @@
+@@ -14,6 +21,10 @@
  #define _DUNGEONCLEAR_DCREZGUARDACTIONS_H
  
 +#include <string>
@@ -437,7 +475,7 @@ index 690b81d..9255e7a 100644
 +class Player;
  class PlayerbotAI;
  
-@@ -22,7 +31,11 @@ class PlayerbotAI;
+@@ -22,7 +33,13 @@ class PlayerbotAI;
  // adds that hostile to the fight), and, once no living member is engaged, while a hostile near the corpse is still in
  // combat (the wipe has begun) or evading (#743 r1, I-4). A held self-res is not lost: PLAYER_SELF_RES_SPELL stays
 -// set and the bot stays a corpse as under PreventBotRelease, so a party rez still raises it. Every self-res it lets
@@ -449,16 +487,18 @@ index 690b81d..9255e7a 100644
 +// go once its conditions clear. Never held with PreventBotRelease off (the self-res would turn into a release and a run
 +// back to the same corpse) or where mod-leeroy's group rez governs (it never raises a body with a self-res). Every
 +// self-res it lets go in an active run or under its latch is logged ("self_res: used"), and every hold once per corpse
-+// and reason. Setting: DungeonClear.SelfResHold.
++// and reason. Setting: DungeonClear.RezAvoidAggro, the one switch for the hold and the raise that ends it (#743 r2,
++// B-2). Its discs include those of spawns the map brings back within a minute, such as a boss despawned on evade
++// (#743 r2, I-r2-1).
  class DungeonClearSelfResurrectAction : public SelfResurrectAction
  {
-@@ -34,3 +47,26 @@ public:
+@@ -34,3 +51,26 @@ public:
  };
  
 +// "reach party member to resurrect": the prerequisite of every stock class rez. For the rezzer dc's rung elected it
 +// stands down (the rung walks that bot). For the run's other rez-class bots it plans with the rung's planner in its own
 +// role (DcAggroDiscs::RezRole::Reach: its own plan for its own target, the stock "party member to resurrect"), and it
-+// never falls back to today's walk: with no safe spot it does not walk (PM review r3, I-r3-4). Setting:
++// never falls back to today's walk: with no safe spot it does not walk (#736 r3, I-r3-4). Setting:
 +// DungeonClear.RezAvoidAggro.
 +class DungeonClearReachRezAction : public ReachPartyMemberToResurrectAction
 +{
@@ -521,10 +561,14 @@ index c4d03e6..6e76334 100644
      }
  
 diff --git a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h b/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
-index e02fb77..519578e 100755
+index e02fb77..7e27ac2 100755
 --- a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
 +++ b/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
-@@ -95,4 +95,10 @@ public:
+@@ -92,7 +92,13 @@ public:
+         // hostile the party is not fighting (a boss reset after a wipe, an idle
+         // pack): Action/DcRezGuardActions.h. Stock outside an active dc run, off a
+-        // dungeon or raid map, or with DungeonClear.SelfResHold off.
++        // dungeon or raid map, or with DungeonClear.RezAvoidAggro off.
          // Last-registration-wins, as above.
          creators["self resurrect"] = &DungeonClearActionContext::self_resurrect;
 +
@@ -542,7 +586,7 @@ index e02fb77..519578e 100755
  };
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
-index 088b5ee..361065b 100755
+index 088b5ee..8abf228 100755
 --- a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
 @@ -5,4 +5,5 @@
@@ -551,46 +595,128 @@ index 088b5ee..361065b 100755
 +#include "Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  
-@@ -311,4 +312,10 @@ float DungeonClearMultiplier::GetValue(Action* action)
-     std::string const& name = action->getName();
+@@ -309,4 +310,10 @@ float DungeonClearMultiplier::GetValue(Action* action)
+         return 1.0f;
  
 +    // The stock class rez does not cast from inside an aggro disc in an active dc
 +    // run (DcRezGuard::StockRezVetoed): the member would rise at the caster's feet,
-+    // inside it. First, so no clamp below can let it through.
-+    if (DcRezGuard::StockRezVetoed(bot, name))
++    // inside it. First, so no clamp or hold below can let it through.
++    if (DcRezGuard::StockRezVetoed(bot, action->getName()))
 +        return 0.0f;
 +
-     if (float const clamp = RazorgorePossessionClamp(bot, name); clamp != 1.0f)
-         return clamp;
-@@ -523,4 +530,11 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
      std::string const& name = action->getName();
+ 
+@@ -521,4 +528,11 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
+         return 1.0f;
  
 +    // The class-rez veto, combat engine: Rebirth is pushed here ("combat party
 +    // member dead", GenericDruidStrategy), and the combat flag sticks in dungeons.
 +    // ABOVE the isDcAction fast path below, which returns 1.0 for every stock
 +    // action. See DcRezGuard::StockRezVetoed.
-+    if (DcRezGuard::StockRezVetoed(bot, name))
++    if (DcRezGuard::StockRezVetoed(bot, action->getName()))
 +        return 0.0f;
 +
-     // Threat lead, combat engine. The non-combat multiplier can only hold the
-     // OPENER; once a follower is fighting, every damage action (rotation, Frost
+     std::string const& name = action->getName();
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
+index fe9b89c..7ec2cfe 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
+@@ -20,4 +20,5 @@
+ #include "Player.h"
+ 
++#include "Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
+ 
+@@ -114,4 +115,9 @@ namespace
+     std::array<std::atomic<bool>, kDcSettingCount> g_raidLayer;
+     std::atomic<bool> g_confCacheReady{false};
++    // mod-leeroy's group-rez switches (LeeroyGroupRez), filled with the table.
++    std::atomic<bool> g_leeroyLoaded{false};
++    std::atomic<bool> g_leeroyOn{false};
++    std::atomic<bool> g_leeroyGroupRez{false};
++    std::atomic<uint32> g_leeroyHuman{0};
+     std::mutex g_confCacheLoadMutex;
+ 
+@@ -211,4 +217,13 @@ namespace
+             g_raidLayer[i].store(raidLayered, std::memory_order_relaxed);
+         }
++        // GetKeysByString is a locked scan of every option: once per load, never per tick.
++        DcAggroDisc::LeeroyConf const leeroy = DcAggroDisc::ReadLeeroyConf(
++            !sConfigMgr->GetKeysByString("Leeroy.").empty(),
++            [](char const* key, bool def) { return sConfigMgr->GetOption<bool>(key, def, false); },
++            [](char const* key, uint32 def) { return sConfigMgr->GetOption<uint32>(key, def, false); });
++        g_leeroyLoaded.store(leeroy.loaded, std::memory_order_relaxed);
++        g_leeroyOn.store(leeroy.on, std::memory_order_relaxed);
++        g_leeroyGroupRez.store(leeroy.groupRez, std::memory_order_relaxed);
++        g_leeroyHuman.store(leeroy.human, std::memory_order_relaxed);
+         g_confCacheReady.store(true, std::memory_order_release);
+     }
+@@ -490,3 +505,14 @@ namespace DcSettings
+         PopulateConfCache();
+     }
++
++    DcAggroDisc::LeeroyConf LeeroyGroupRez()
++    {
++        static_cast<void>(CacheSlot(kDcSettings[0]));  // warms the table, and these with it, on the first read
++        DcAggroDisc::LeeroyConf c;
++        c.loaded = g_leeroyLoaded.load(std::memory_order_relaxed);
++        c.on = g_leeroyOn.load(std::memory_order_relaxed);
++        c.groupRez = g_leeroyGroupRez.load(std::memory_order_relaxed);
++        c.human = g_leeroyHuman.load(std::memory_order_relaxed);
++        return c;
++    }
+ }
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.h
+index 18f1ff9..3250064 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.h
+@@ -66,4 +66,9 @@
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
+ 
++namespace DcAggroDisc
++{
++    struct LeeroyConf;
++}
++
+ class Player;
+ 
+@@ -111,4 +116,9 @@ namespace DcSettings
+     // bumps an atomic generation counter that each thread compares lazily.
+     void InvalidateConfCache();
++
++    // mod-leeroy's group-rez switches (Util/DcAggroDisc.h), read into the same cache once per config load: whether a
++    // Leeroy.* key is loaded at all, then Leeroy.Enable, Leeroy.GroupRez.Enable and Leeroy.HumanGuid with showLogs off
++    // and mod-leeroy's own defaults (#743 r2, B-3). No config read per tick.
++    DcAggroDisc::LeeroyConf LeeroyGroupRez();
+ }
+ 
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-index a3bbe30..61663de 100644
+index a3bbe30..92f8939 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-@@ -182,4 +182,10 @@ inline constexpr DcSettingDef kDcSettings[] =
-     { "SelfResHold",              DcType::Bool,   1,  0,   1,  false },
+@@ -176,9 +176,14 @@ inline constexpr DcSettingDef kDcSettings[] =
+     { "PostCombatRezTimeoutSecs", DcType::UInt,  90, 10, 600,  true, kDcNoHeroic, 180 },
  
+-    // A self-res (Soulstone, Reincarnation) is held while the corpse lies in the
+-    // disc of a hostile not in the fight, even while the party still fights; once
+-    // no living member has fought for 2 seconds, also while a hostile near the
+-    // corpse is still in combat or resetting.
+-    { "SelfResHold",              DcType::Bool,   1,  0,   1,  false },
 +    // A party rez raises the member at the caster's feet, so in an active dc run
 +    // the rezzers raise from outside the aggro discs: the rung walks to a cast
 +    // spot or steps out first, the stock walk does the same for the other
-+    // rezzers, and the stock class rez does not cast from inside a disc.
++    // rezzers, and the stock class rez does not cast from inside a disc. The
++    // same switch holds a self-res (Soulstone, Reincarnation) while the corpse
++    // lies in a disc, even while the party still fights; once no living member
++    // has fought for 2 seconds, also while a hostile near the corpse is still in
++    // combat or resetting. One switch, so a held body is always one the rung
++    // may raise (#743 r2, B-2).
 +    { "RezAvoidAggro",            DcType::Bool,   1,  0,   1,  false },
-+
+ 
      // Stranded-member recovery failsafe. The dominant way a run stalls now is a
-     // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-index 34bf260..5d8d170 100644
+index 34bf260..cf56ff4 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 @@ -48,4 +48,5 @@ namespace DcAggroDisc
@@ -599,53 +725,104 @@ index 34bf260..5d8d170 100644
 +        std::uint64_t id = 0;  // the hostile's (its GUID): the rez planner tells discs apart by it
      };
  
-@@ -137,4 +138,45 @@ namespace DcAggroDisc
+@@ -116,17 +117,22 @@ namespace DcAggroDisc
+     //     all on the gunships, which make no disc (DiscOf), so 631 keeps the base.
+     // boss_hadronox.cpp only reads it.
+-    inline float ScanRadius(std::uint32_t mapId, float base)
++    inline float MapCombatDistance(std::uint32_t mapId)
+     {
+         switch (mapId)
+         {
+             case 509:
+-                return base + 50.0f;
++                return 50.0f;
+             case 531:
+-                return base + 90.0f;
++                return 90.0f;
+             default:
+-                return base;
++                return 0.0f;
+         }
      }
  
-+    // Red stubs (dc 0022 r2): the tests compile against these and fail.
-+    inline float MapCombatDistance(std::uint32_t)
++    inline float ScanRadius(std::uint32_t mapId, float base)
 +    {
-+        return 0.0f;
++        return base + MapCombatDistance(mapId);
 +    }
 +
-+    inline float TemplateAggroRange(float, std::uint32_t, std::uint32_t, float)
+     // The base scan at the server's Rate.Creature.Aggro: GetAggroRange multiplies its capped 45yd radius by the rate,
+     // so every yard of 45 * (rate - 1) is added; a rate below 1 keeps the base.
+@@ -137,4 +143,69 @@ namespace DcAggroDisc
+     }
+ 
++    // ---- spawns the map brings back within a minute (#743 r2, I-r2-1) ----
++    // A boss that despawns on evade (CREATURE_FLAG_EXTRA_HARD_RESET's DespawnOnEvade; the Cataclysm ports'
++    // Cpp::DespawnAtEvade, 30s) leaves no creature to make a disc until it stands at home again. In dynamic respawn
++    // mode, which every dungeon spawn of spawn group 0 uses, RemoveCorpse removes it and the map keeps only its respawn
++    // time (Creature.cpp:464-472). Its disc comes from that schedule instead, sized from its template.
++
++    // Creature::GetAggroRange (Creature.cpp:3369-3411) for a creature not standing yet, so without auras: the level gap
++    // counts up to 25 levels above the bot, the radius stops at 45yd and never drops below 5, then the rate scales it.
++    inline float TemplateAggroRange(float detectionRange, std::uint32_t level, std::uint32_t botLevel, float aggroRate)
 +    {
-+        return 0.0f;
++        constexpr float kMaxAggroRadius = 45.0f;  // the core's MAX_AGGRO_RADIUS (Unit.h)
++        constexpr float kMinAggroRadius = 5.0f;
++        if (aggroRate == 0.0f || detectionRange < 1.0f)
++            return 0.0f;
++        std::int32_t const gap = std::max<std::int32_t>(
++            static_cast<std::int32_t>(botLevel) - static_cast<std::int32_t>(level), -25);
++        return std::clamp(detectionRange - static_cast<float>(gap), kMinAggroRadius, kMaxAggroRadius) * aggroRate;
 +    }
 +
++    // Whether a scheduled respawn counts: due within DC_RESPAWN_SOON_S, or due up to DC_RESPAWN_GRACE_S ago (the tick
++    // before it stands). A refused respawn (its spawn group inactive, its grid unloaded, its encounter DONE) is
++    // re-queued 5s at a time and keeps its stale past time in the map's table (Map.cpp:2851-2885): an older entry is
++    // not coming.
++    inline bool RespawnsSoon(std::int64_t respawnAt, std::int64_t now)
++    {
++        return respawnAt >= now - static_cast<std::int64_t>(DC_RESPAWN_GRACE_S) &&
++               respawnAt <= now + static_cast<std::int64_t>(DC_RESPAWN_SOON_S);
++    }
++
++    // One scheduled spawn as the glue reads it from its CreatureData and templates.
 +    struct Spawn
 +    {
-+        std::uint64_t id = 0;
-+        Point at;
-+        float aggroRange = 0.0f;
-+        float combatDistance = 0.0f;
-+        bool standing = false;
-+        bool neverPulls = false;
++        std::uint64_t id = 0;          // a disc id of its own
++        Point at;                      // its spawn point: where it will stand, idle
++        float aggroRange = 0.0f;       // TemplateAggroRange
++        float combatDistance = 0.0f;   // MapCombatDistance: its own m_CombatDistance is set only once it stands
++        bool standing = false;         // a living creature of this spawn is in the map already: the live scan has it
++        bool neverPulls = false;       // its template is one the core never lets pull on sight (DiscOf)
 +    };
 +
++    // Adds to `out` the discs of the spawns in `schedule` (spawn id, respawn time) that come back soon within `scan` of
++    // `point`, idle at their spawn points; returns how many. `spawnOf(spawnId, Spawn&)` reads one and is false when the
++    // spawn has no data on this map.
 +    template <typename Schedule, typename SpawnOf>
-+    std::uint32_t RespawnDiscs(Schedule const&, std::int64_t, Point, float, float, SpawnOf, std::vector<Disc>&)
++    std::uint32_t RespawnDiscs(Schedule const& schedule, std::int64_t now, Point point, float scan, float margin,
++                               SpawnOf spawnOf, std::vector<Disc>& out)
 +    {
-+        return 0;
-+    }
-+
-+    struct LeeroyConf
-+    {
-+        bool loaded = false;
-+        bool on = false;
-+        bool groupRez = false;
-+        std::uint32_t human = 0;
-+    };
-+
-+    template <typename Flag, typename Number>
-+    LeeroyConf ReadLeeroyConf(bool, Flag, Number)
-+    {
-+        return LeeroyConf{};
++        std::uint32_t added = 0;
++        for (auto const& entry : schedule)
++        {
++            if (!RespawnsSoon(static_cast<std::int64_t>(entry.second), now))
++                continue;
++            Spawn s;
++            if (!spawnOf(entry.first, s) || s.standing || s.neverPulls || Dist(point, s.at) > scan)
++                continue;
++            Disc d;
++            d.at = s.at;
++            d.r = DiscRadius(s.aggroRange, s.combatDistance, margin);
++            d.id = s.id;
++            out.push_back(d);
++            ++added;
++        }
++        return added;
 +    }
 +
      // Whether a creature `dist` yd from the point makes a disc there: anything within the scan, and an evader up to
      // DC_AGGRO_DISC_EVADER_EXTRA_YD beyond it. In a dungeon the core does not leash (CanCreatureAttack), so a chase can
-@@ -245,4 +287,30 @@ namespace DcAggroDisc
+@@ -245,9 +316,63 @@ namespace DcAggroDisc
      };
  
 +    // A hold that has held a corpse inside an active run keeps deciding as in a run after the run ends (NoRezzer,
@@ -665,6 +842,31 @@ index 34bf260..5d8d170 100644
 +        return l.set && l.mapId == mapId && l.instanceId == instanceId && Dist(l.at, at) < 1.0f;
 +    }
 +
++    // mod-leeroy's group-rez switches as dc caches them, once per config load (#743 r2, B-3).
++    struct LeeroyConf
++    {
++        bool loaded = false;      // a Leeroy.* key is in the config: mod-leeroy is built in
++        bool on = false;          // Leeroy.Enable
++        bool groupRez = false;    // Leeroy.GroupRez.Enable
++        std::uint32_t human = 0;  // Leeroy.HumanGuid
++    };
++
++    // Read with mod-leeroy's own defaults (LeeroyModule.cpp:59-61, GroupRezJob.cpp:356): Leeroy.Enable true,
++    // Leeroy.GroupRez.Enable true, Leeroy.HumanGuid 1. A build without mod-leeroy loads no Leeroy.* key (module confs
++    // load only for compiled modules), so `anyKey` says whether it is there at all, and without it nothing is read.
++    template <typename Flag, typename Number>
++    LeeroyConf ReadLeeroyConf(bool anyKey, Flag flag, Number number)
++    {
++        LeeroyConf c;
++        if (!anyKey)
++            return c;
++        c.loaded = true;
++        c.on = flag("Leeroy.Enable", true);
++        c.groupRez = flag("Leeroy.GroupRez.Enable", true);
++        c.human = number("Leeroy.HumanGuid", std::uint32_t{1});
++        return c;
++    }
++
 +    // mod-leeroy's group rez governs the group: it ticks while Leeroy.Enable and Leeroy.GroupRez.Enable are on and the
 +    // human (Leeroy.HumanGuid) is online in the group, raises the group's bodies itself, and never picks a rezzer for a
 +    // body with a self-res (GroupRezJob.cpp). A held self-res there would wait on dc alone, so dc holds none (I-3).
@@ -676,7 +878,8 @@ index 34bf260..5d8d170 100644
 +
      struct SelfResInputs
      {
-@@ -250,4 +318,7 @@ namespace DcAggroDisc
+-        bool enabled = true;               // DungeonClear.SelfResHold
++        bool enabled = true;               // DungeonClear.RezAvoidAggro, the one switch for the hold and its raise
          bool dungeonMap = false;           // a dungeon or raid map; elsewhere stock always
          bool inDcRun = false;              // the bot's group has an active dc run, paused or not; elsewhere stock
 +        bool latched = false;              // the bot's SelfResLatch matches this corpse: decide as in a run
@@ -684,14 +887,14 @@ index 34bf260..5d8d170 100644
 +        bool groupRezGoverns = false;      // GroupRezGoverns: stock
          bool anyMemberEngaged = false;     // a living same-map member is engaged (DcCombatFlag::IsEngaged)
          bool hostileInCombatNear = false;  // a hostile near the corpse is in combat and not evading
-@@ -258,5 +329,5 @@ namespace DcAggroDisc
+@@ -258,5 +383,5 @@ namespace DcAggroDisc
      inline SelfResHold DecideSelfResHold(SelfResInputs const& in)
      {
 -        if (!in.enabled || !in.dungeonMap || !in.inDcRun)
 +        if (!in.enabled || !in.dungeonMap || !in.staysDead || in.groupRezGoverns || !(in.inDcRun || in.latched))
              return SelfResHold::None;
          if (in.corpseInDisc)
-@@ -275,5 +346,6 @@ namespace DcAggroDisc
+@@ -275,7 +400,9 @@ namespace DcAggroDisc
      struct SelfResReading
      {
 -        bool inRun = false;  // a dungeon or raid map, and the group's dc run is active
@@ -699,20 +902,25 @@ index 34bf260..5d8d170 100644
 +        bool latched = false;  // the hold is latched on this corpse (it holds as in a run)
          SelfResHold hold = SelfResHold::None;
          std::uint32_t discs = 0;
++        std::uint32_t respawn = 0;  // of them, discs of spawns the map brings back soon (RespawnDiscs)
+         float margin = 0.0f;  // NearestMargin
+         Activity around;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-index ebe4c3f..9961c31 100644
+index ebe4c3f..ea0ac48 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -9,4 +9,5 @@
- 
+@@ -10,4 +10,6 @@
  #include "CellImpl.h"
-+#include "Config.h"
  #include "Creature.h"
++#include "DBCStores.h"
++#include "GameTime.h"
  #include "GridNotifiers.h"
-@@ -16,11 +17,16 @@
+ #include "GridNotifiersImpl.h"
+@@ -16,11 +18,18 @@
  #include "MotionMaster.h"
  #include "MovementGenerator.h"
 +#include "ObjectAccessor.h"
++#include "ObjectMgr.h"
 +#include "PathGenerator.h"
  #include "Player.h"
  #include "Playerbots.h"
@@ -723,10 +931,74 @@ index ebe4c3f..9961c31 100644
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 +#include "Util/DcPlayerbotsConfig.h"
  
  namespace DcAggroDiscs
-@@ -107,5 +113,8 @@ namespace DcAggroDiscs
+@@ -58,4 +67,62 @@ namespace DcAggroDiscs
+         }
+ 
++        // One scheduled spawn read from its CreatureData and templates (DcAggroDisc::Spawn). The aggro range is the
++        // widest its templates can give: every entry the spawn may roll (id, id2, id3) and each one's difficulty
++        // entries, a boss standing CONFIG_WORLD_BOSS_LEVEL_DIFF above the bot (Creature::getLevelForTarget). It never
++        // pulls only when none of them can: a civilian, one treated as a raid unit, a faction neutral to all or not
++        // hostile to the bot's.
++        bool ReadSpawn(Player* bot, Map* map, ObjectGuid::LowType spawnId, DcAggroDisc::Spawn& s)
++        {
++            CreatureData const* data = sObjectMgr->GetCreatureData(spawnId);
++            if (!data || data->mapid != map->GetId())
++                return false;
++            auto const standing = map->GetCreatureBySpawnIdStore().equal_range(spawnId);
++            for (auto it = standing.first; it != standing.second; ++it)
++                if (it->second && it->second->IsAlive())
++                    s.standing = true;
++
++            uint32 const botLevel = bot->GetLevel();
++            uint32 const bossLevel = botLevel + sWorld->getIntConfig(CONFIG_WORLD_BOSS_LEVEL_DIFF);
++            FactionTemplateEntry const* botFaction = bot->GetFactionTemplateEntry();
++            float detection = 0.0f;
++            uint32 level = 0;
++            bool found = false;
++            bool pulls = false;
++            auto const take = [&](CreatureTemplate const* t)
++            {
++                if (!t)
++                    return;
++                found = true;
++                detection = std::max(detection, t->detection_range);
++                bool const boss = (t->type_flags & CREATURE_TYPE_FLAG_BOSS_MOB) != 0;
++                uint32 const own = boss ? std::max<uint32>(t->maxlevel, bossLevel) : t->maxlevel;
++                level = std::max(level, own);
++                FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(t->faction);
++                bool const hostile = faction && !faction->IsNeutralToAll() &&
++                                     (!botFaction || faction->IsHostileTo(*botFaction));
++                if (hostile && !t->HasFlagsExtra(CREATURE_FLAG_EXTRA_CIVILIAN) &&
++                    !(t->type_flags & CREATURE_TYPE_FLAG_TREAT_AS_RAID_UNIT))
++                    pulls = true;
++            };
++            for (uint32 entry : {data->id, data->id2, data->id3})
++            {
++                CreatureTemplate const* base = entry ? sObjectMgr->GetCreatureTemplate(entry) : nullptr;
++                take(base);
++                if (base)
++                    for (uint32 hard : base->DifficultyEntry)
++                        if (hard)
++                            take(sObjectMgr->GetCreatureTemplate(hard));
++            }
++            if (!found)
++                return false;
++            s.id = ObjectGuid::Create<HighGuid::Unit>(data->id, spawnId).GetRawValue();
++            s.at = {data->posX, data->posY, data->posZ};
++            float const rate = sWorld->getRate(RATE_CREATURE_AGGRO);
++            s.aggroRange = DcAggroDisc::TemplateAggroRange(detection, level, botLevel, rate);
++            s.combatDistance = DcAggroDisc::MapCombatDistance(map->GetId());
++            s.neverPulls = !pulls;
++            return true;
++        }
++
+         // The core's refusals, from the creature's side, of an attack on sight (DcAggroDisc.h).
+         bool NeverPulls(Creature const* c)
+@@ -107,6 +174,18 @@ namespace DcAggroDiscs
              DcAggroDisc::Disc d;
              if (DcAggroDisc::DiscOf(h, DC_AGGRO_DISC_MARGIN_YD, d))
 +            {
@@ -734,21 +1006,28 @@ index ebe4c3f..9961c31 100644
                  scan.discs.push_back(d);
 +            }
          });
++        // A boss despawned on evade is absent, not dead, until it stands at home again: only the map's respawn schedule
++        // still knows it (#743 r2, I-r2-1).
++        Map* map = at->GetMap();
++        if (map && map->IsDungeon())
++            scan.respawn = DcAggroDisc::RespawnDiscs(
++                map->GetCreatureRespawnTimes(), static_cast<std::int64_t>(GameTime::GetGameTime().count()), PointOf(at),
++                reach, DC_AGGRO_DISC_MARGIN_YD,
++                [&](ObjectGuid::LowType spawnId, DcAggroDisc::Spawn& s) { return ReadSpawn(bot, map, spawnId, s); },
++                scan.discs);
          return scan;
-@@ -143,3 +152,145 @@ namespace DcAggroDiscs
+     }
+@@ -143,3 +222,151 @@ namespace DcAggroDiscs
          return ownerAI && DcRun::Of(ownerAI).enabled;
      }
 +
 +    bool GroupRezGoverns(Player* bot)
 +    {
-+        // mod-leeroy's keys and defaults (LeeroyModule.cpp, GroupRezJob.cpp). Leeroy.Enable read with two defaults
-+        // tells a loaded mod-leeroy config from none, so a build without mod-leeroy holds as before.
-+        bool const on = sConfigMgr->GetOption<bool>("Leeroy.Enable", true, false);
-+        bool const loaded = on == sConfigMgr->GetOption<bool>("Leeroy.Enable", false, false);
-+        if (!loaded || !on || !bot)
++        // mod-leeroy's switches, read once per config load with its own defaults (DcSettings::LeeroyGroupRez, B-3).
++        DcAggroDisc::LeeroyConf const conf = DcSettings::LeeroyGroupRez();
++        if (!conf.loaded || !conf.on || !conf.groupRez || !conf.human || !bot)
 +            return false;
-+        bool const groupRez = sConfigMgr->GetOption<bool>("Leeroy.GroupRez.Enable", true, false);
-+        uint32 const human = sConfigMgr->GetOption<uint32>("Leeroy.HumanGuid", 1, false);
++        uint32 const human = conf.human;
 +        Group* group = bot->GetGroup();
 +        bool online = false;
 +        if (group && human && !group->isBGGroup() && !group->isBFGroup())
@@ -757,7 +1036,16 @@ index ebe4c3f..9961c31 100644
 +            Player* p = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(human));
 +            online = p && p->IsInWorld() && !p->IsDuringRemoveFromWorld() && p->GetSession() && p->GetGroup() == group;
 +        }
-+        return DcAggroDisc::GroupRezGoverns(loaded, on, groupRez, human, online);
++        return DcAggroDisc::GroupRezGoverns(conf.loaded, conf.on, conf.groupRez, human, online);
++    }
++
++    void ClearSelfResLatch(Player* bot)
++    {
++        // Only on a dungeon map, where dc's strategies, and so its state, are already on the bot: DcRun::Of creates it.
++        Map* map = bot ? bot->GetMap() : nullptr;
++        PlayerbotAI* ai = map && map->IsDungeon() ? GET_PLAYERBOT_AI(bot) : nullptr;
++        if (ai)
++            DcRun::Of(ai).selfResLatch = DcAggroDisc::SelfResLatch{};
 +    }
 +
 +    bool SelfResHeld(Player* member)
@@ -882,7 +1170,7 @@ index ebe4c3f..9961c31 100644
 +    }
  }
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
-index 69cfd85..3029547 100644
+index 69cfd85..3171b57 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 @@ -7,13 +7,19 @@
@@ -907,23 +1195,36 @@ index 69cfd85..3029547 100644
 +// (DungeonClearRezPartyAction).
  namespace DcAggroDiscs
  {
-@@ -41,6 +47,65 @@ namespace DcAggroDiscs
+@@ -24,4 +30,5 @@ namespace DcAggroDiscs
+         std::vector<DcAggroDisc::Disc> discs;
+         DcAggroDisc::Activity around;  // within nearYd of the point
++        std::uint32_t respawn = 0;     // of the discs, those of spawns the map brings back soon (#743 r2, I-r2-1)
+     };
+ 
+@@ -40,7 +47,71 @@ namespace DcAggroDiscs
+ 
      // `bot`'s group has an active dc run: its run owner, alive or a corpse, has the run enabled, paused or not. The
-     // self-res hold acts only there; random-bot groups and the owner's groups without `.dc on` run stock (his `.dc on`
+-    // self-res hold acts only there; random-bot groups and the owner's groups without `.dc on` run stock (his `.dc on`
 -    // groups are dc runs: #743 r1, I-3).
-+    // groups are dc runs: #743 r1, I-3), and so does a group mod-leeroy's group rez governs.
++    // self-res hold acts only there; random-bot groups and the owner's groups without `.dc on` run stock. His `.dc on`
++    // groups are dc runs (#743 r1, I-3), but while he is online in one with mod-leeroy's group rez on, GroupRezGoverns
++    // makes its self-res stock as well; otherwise dc holds there (#743 r2, B-4).
      bool InActiveRun(Player* bot);
 +
-+    // mod-leeroy's group rez governs `bot`'s group (DcAggroDisc::GroupRezGoverns), read from mod-leeroy's own config
-+    // keys with its own defaults; false when no mod-leeroy config is loaded.
++    // mod-leeroy's group rez governs `bot`'s group (DcAggroDisc::GroupRezGoverns), from mod-leeroy's switches as
++    // DcSettings caches them once per config load; false when mod-leeroy is not built in.
 +    bool GroupRezGoverns(Player* bot);
 +
 +    // dc holds `member`'s self-res: dead with a self-res, and its hold's latch matches its corpse.
 +    bool SelfResHeld(Player* member);
 +
++    // `bot` was raised (PlayerScript::OnPlayerResurrect, every raise): its latch ends, so a later death at the same
++    // point in the same instance starts unlatched (#743 r2, B-5).
++    void ClearSelfResLatch(Player* bot);
++
 +    // Whether `bot`, standing at `at`, sees `body`: the core's own player-to-player test (WorldObject::IsWithinLOSInMap:
 +    // eye to eye, each at its collision height) from a point the bot need not stand on. A spot is accepted and a cast
-+    // from where the bot stands is allowed by this one test (PM review r3, M-r3-6).
++    // from where the bot stands is allowed by this one test (#736 r3, M-r3-6).
 +    bool SightFrom(Player* bot, DcAggroDisc::Point at, Player* body);
 +
 +    // Whose plan: dc's rez rung (it may fall back to today's walk) or the reach override (it never does).
@@ -953,7 +1254,7 @@ index 69cfd85..3029547 100644
 +    // The mover has no way to `to`: never choose it again for this body in this role.
 +    void RefusedWalk(Player* rezzer, DcAggroDisc::Point to, RezRole role);
 +
-+    // Issue a planned move with `issue` (returns the mover's bool) and judge it (PM review r3, C-r3-1): a refusal of the
++    // Issue a planned move with `issue` (returns the mover's bool) and judge it (#736 r3, C-r3-1): a refusal of the
 +    // leg under way is Walking; a bot standing short of its target has its move lock released and the move issued once
 +    // more; only a second standing refusal is Refused, and only that is remembered.
 +    template <typename Issue>
@@ -999,7 +1300,7 @@ index e6c481f..9541251 100644
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
-index 0000000..a3cf1ff
+index 0000000..4e30b3d
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 @@ -0,0 +1,722 @@
@@ -1039,7 +1340,7 @@ index 0000000..a3cf1ff
 +    using DcAggroDisc::Inside;
 +    using DcAggroDisc::Point;
 +
-+    // ---- a move the mover turned down (PM review r3, C-r3-1) ---------------------------------------------------
++    // ---- a move the mover turned down (#736 r3, C-r3-1) ---------------------------------------------------
 +
 +    // Stock MoveTo returns false for a re-issue of the leg under way: the same point within MaxWaitForMove (5s),
 +    // moving or not (IsDuplicateMove), and an equal priority before the last move's delay ends (IsWaitingForLastMove;
@@ -1063,7 +1364,7 @@ index 0000000..a3cf1ff
 +        return retried ? MoveVerdict::Refused : MoveVerdict::Retry;
 +    }
 +
-+    // ---- the stock class rez (PM review r3, I-r3-1; PM ruling 2026-12-23) -------------------------------------
++    // ---- the stock class rez (#736 r3, I-r3-1; PM ruling 2026-12-23) -------------------------------------
 +
 +    // The stock class rezzes, the actions playerbots' "party member dead" and "combat party member dead" push.
 +    inline bool IsClassRezAction(std::string_view name)
@@ -1125,7 +1426,7 @@ index 0000000..a3cf1ff
 +        return true;
 +    }
 +
-+    // A step-out walk from `start` (PM review r3, M-r3-3): it crosses no disc the start lies outside, and it never comes
++    // A step-out walk from `start` (#736 r3, M-r3-3): it crosses no disc the start lies outside, and it never comes
 +    // closer to the centre of a disc holding the start than the start itself (within DC_REZ_STEP_OUT_SLACK_YD of
 +    // navmesh noise), so it cannot cut across the boss's home to reach a far bearing.
 +    inline bool StepOutRouteOk(std::vector<Point> const& route, Point start, std::vector<Disc> const& discs)
@@ -1259,7 +1560,7 @@ index 0000000..a3cf1ff
 +        std::function<bool(Point at)> sight;
 +    };
 +
-+    // The path-search budget: one per bot, shared by the rung and the reach, refilled only by time (PM review r3, route
++    // The path-search budget: one per bot, shared by the rung and the reach, refilled only by time (#736 r3, route
 +    // 2: a body change or a role switch never refills it).
 +    struct Budget
 +    {
@@ -1282,7 +1583,7 @@ index 0000000..a3cf1ff
 +        return true;
 +    }
 +
-+    // One disc as a plan saw it (PM review r3, M-r3-4): compared disc by disc, so two discs moving opposite ways cannot
++    // One disc as a plan saw it (#736 r3, M-r3-4): compared disc by disc, so two discs moving opposite ways cannot
 +    // cancel out the way a sum of centres did.
 +    struct DiscKey
 +    {
@@ -1327,7 +1628,7 @@ index 0000000..a3cf1ff
 +        return true;
 +    }
 +
-+    // One role's plan for one body (the rung's and the reach's are separate: PM review r3, route 2). Rebuilt when the
++    // One role's plan for one body (the rung's and the reach's are separate: #736 r3, route 2). Rebuilt when the
 +    // body changes; the episode and the budget are not.
 +    struct BodyPlan
 +    {
@@ -1355,7 +1656,7 @@ index 0000000..a3cf1ff
 +    };
 +
 +    // The rung's recovery episode (the run owner's rezAnnounceMs): its no-spot clock and its fallback. The reach has
-+    // none: it never falls back (PM review r3, I-r3-4).
++    // none: it never falls back (#736 r3, I-r3-4).
 +    struct Episode
 +    {
 +        std::uint32_t key = 0;
@@ -1369,7 +1670,7 @@ index 0000000..a3cf1ff
 +        std::uint32_t replanSinceMs = 0;
 +    };
 +
-+    // Guard (b) (PM review r3, route 3): the run's own recovery clock has run half its scaled timeout. It reads the
++    // Guard (b) (#736 r3, route 3): the run's own recovery clock has run half its scaled timeout. It reads the
 +    // owner's clock, so every rezzer of the episode crosses it at once.
 +    inline bool RecoveryHalfway(std::uint32_t pendingSinceMs, std::uint32_t timeoutMs, std::uint32_t nowMs)
 +    {
@@ -1512,7 +1813,7 @@ index 0000000..a3cf1ff
 +            bp.searching = false;
 +        }
 +        // Standing on its kept spot without a cast from here (out of sight after all, or a snap took it out of the
-+        // gate): the spot is no good, whatever the walk said (PM review r3, M-r3-6).
++        // gate): the spot is no good, whatever the walk said (#736 r3, M-r3-6).
 +        if (!inside && bp.hasSpot && Dist(in.rezzer, bp.spot) <= in.arriveYd)
 +        {
 +            bp.refused.push_back(bp.spot);
@@ -1584,7 +1885,7 @@ index 0000000..a3cf1ff
 +                Point landed;
 +                Walk const w = wayOut(bp.stepTarget, landed);
 +                if (w == Walk::NoBudget)
-+                    return noSpot(Approach::Searching);  // never the unchecked target (PM review r3, M-r3-2)
++                    return noSpot(Approach::Searching);  // never the unchecked target (#736 r3, M-r3-2)
 +                if (w == Walk::Found)
 +                {
 +                    bp.stepTarget = landed;
@@ -1660,7 +1961,7 @@ index 0000000..a3cf1ff
 +                Point end;
 +                Walk const kept = spotFits(bp.spot, end);
 +                if (kept == Walk::NoBudget)
-+                    return noSpot(Approach::Searching);  // never the unchecked spot (PM review r3, M-r3-2)
++                    return noSpot(Approach::Searching);  // never the unchecked spot (#736 r3, M-r3-2)
 +                if (kept == Walk::Found)
 +                {
 +                    bp.spot = end;
@@ -1926,6 +2227,46 @@ index 5d61fb5..5008496 100644
 +constexpr uint32 DC_REZ_VETO_KEEP_MS = 100;
  
  // Raid recovery budget scaling: extra out-of-combat clock granted per corpse
+diff --git a/src/DungeonClearModule.cpp b/src/DungeonClearModule.cpp
+index 023cd22..3ab97b6 100644
+--- a/src/DungeonClearModule.cpp
++++ b/src/DungeonClearModule.cpp
+@@ -99,4 +99,5 @@
+ #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
+ #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcCombatPurge.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
+@@ -901,4 +902,23 @@ public:
+ };
+ 
++// The self-res hold's latch ends when the bot is raised. Every raise (a party rez, a self-res, a spirit healer) goes
++// through Player::ResurrectPlayer, which fires this hook, so a later death at the same point in the same instance
++// starts unlatched (#743 r2, B-5).
++class DungeonClearSelfResLatchScript : public PlayerScript
++{
++public:
++    DungeonClearSelfResLatchScript()
++        : PlayerScript("DungeonClearSelfResLatchScript", {PLAYERHOOK_ON_PLAYER_RESURRECT})
++    {
++    }
++
++    void OnPlayerResurrect(Player* player, float /*restorePercent*/, bool& /*applySickness*/) override
++    {
++        if (!DcModule::IsEnabled())
++            return;
++        DcAggroDiscs::ClearSelfResLatch(player);
++    }
++};
++
+ void AddSC_dungeon_clear_module()
+ {
+@@ -923,4 +943,5 @@ void AddSC_dungeon_clear_module()
+     new DungeonClearIronHallGuardianScript();
+     new DungeonClearEranikusCombatReleaseScript();
++    new DungeonClearSelfResLatchScript();
+ 
+     // `.dc test` harness: receive each changed STATUS frame for the monitored
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
 index 33726f0..e6b8305 100644
 --- a/t/TestAggroDisc.cpp
