@@ -3,6 +3,7 @@
 never a pass, and a known fail beats no data."""
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -1499,6 +1500,26 @@ class XpTest(unittest.TestCase):
     def test_a_member_dead_at_a_paying_kill_is_not_judged(self):
         self.assertEqual(self.g10(*self.members(gained5=1000, dead_kills=1)), "pass")
         self.assertEqual(self.g10(*[xp_line(m, dead_kills=1) for m in range(1, 6)]), "no data")
+
+    def test_a_line_without_its_member_or_paid_kills_is_read_as_before(self):
+        """The Vortex Pinnacle's lines have always named both; one without them breaks the contract, and the clear
+        has no reading (2026-12-24)."""
+        for name in ("member", "paying_kills", "dead_kills"):
+            for first in ({}, {"gained5": 100000}):
+                whole = [xp_line(1, **first)] + [xp_line(m) for m in range(2, 6)]
+                torn = whole[:4] + [re.sub(rf" {name}=\S+", "", whole[4])]
+                self.assertEqual(self.g10(*torn), "no data", (name, first))
+
+    def test_a_damaged_share_of_five_is_na(self):
+        """Coordinator, 2026-12-24: it takes a pass away and never hides another member's fail."""
+        for torn in ("x", "", "-1", "56000O", "na", None):
+            with self.subTest(torn=torn):
+                lines = [xp_line(m, **({"gained5": torn} if m == 2 else {})) for m in range(1, 6)]
+                if torn is None:
+                    lines = [line.replace(" gained5=None", "") for line in lines]
+                self.assertEqual(self.g10(*lines), "no data")
+                self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000)), "fail")
+                self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000, dead_kills=1)), "no data")
 
     def test_what_is_missing_is_no_data(self):
         self.assertEqual(self.g10(*self.members()[:4]), "no data")

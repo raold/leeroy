@@ -608,6 +608,76 @@ class StimuliTest(unittest.TestCase):
             self.assertEqual(self.g10(unread, "gained=560000 gained5=560000").verdict, "no data", unread)
             self.assertEqual(self.g10(unread, "gained=560000 gained5=500000").verdict, "fail", unread)
 
+    def five(self, *others, **over):
+        """S5's lines since 2026-12-24: one for each of members 1-5, `over` naming the fields a member (m1..m5) has
+        otherwise, None for no line, then `others`."""
+        rows = {m: {"member": m, "level": 81, "gained": 560000, "gained5": 560000, "needed": 1704400, "dead_kills": 0,
+                    "paying_kills": 57} for m in range(1, 6)}
+        rows = [rows[m] | (over.get(f"m{m}") or {}) for m in rows if over.get(f"m{m}", {}) is not None] + list(others)
+        return gates(stimuli=self.stim(xp=["dojo_brc_stim name=xp " + " ".join(f"{k}={v}" for k, v in row.items()
+                                                                               if v is not None)
+                                           for row in rows]))["G10"]
+
+    LOW = {"gained5": 500000}
+
+    def test_g10_needs_a_line_for_each_of_the_five_members(self):
+        """Coordinator, 2026-12-24 (#790's review): a member whose line is missing is no data, never a pass. A judged
+        member out of the window fails whatever is missing."""
+        self.assertEqual(self.five().verdict, "pass")
+        twice = {"member": 1, "level": 81, "gained": 560000, "gained5": 560000, "needed": 1704400, "dead_kills": 0,
+                 "paying_kills": 57}
+        for why, over, others, said in (
+                ("a line missing", {"m5": None}, (), "xp lines for 4 of 5 members (4 lines)"),
+                ("one line", {f"m{m}": None for m in range(2, 6)}, (), "xp lines for 1 of 5 members (1 lines)"),
+                ("a member twice for another", {"m5": {"member": 4}}, (), "xp lines for 4 of 5 members (5 lines)"),
+                ("a member twice", {}, (twice,), "xp lines for 5 of 5 members (6 lines)"),
+                ("another's line", {"m5": {"member": 6}}, (), "xp lines for 4 of 5 members (5 lines)"),
+                ("a sixth", {}, (twice | {"member": 6},), "xp lines for 5 of 5 members (6 lines)"),
+                ("no number", {"m5": {"member": None}}, (), "xp lines for 4 of 5 members (5 lines)"),
+                ("a damaged number", {"m5": {"member": "x"}}, (), "xp lines for 4 of 5 members (5 lines)"),
+                ("no numbers at all", {f"m{m}": {"member": None} for m in range(1, 6)}, (),
+                 "xp lines for 0 of 5 members (5 lines)")):
+            with self.subTest(why=why):
+                got = self.five(*others, **over)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(said, got.detail)
+                low = self.five(*others, **over | {"m1": self.LOW | over.get("m1", {})})
+                self.assertEqual(low.verdict, "fail")
+
+    def test_g10_judges_only_members_there_and_alive_at_every_paid_kill(self):
+        """dead_kills == 0 is the one condition: since #790 it counts the kills paid before a member came in too."""
+        got = self.five(m2=self.LOW | {"dead_kills": 3})
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("4/4 inside 30-36%", got.detail)
+        self.assertIn("missed 3 of 57", got.detail)
+        self.assertEqual(self.five(m2={"dead_kills": 3}, m3=self.LOW).verdict, "fail")
+        nobody = self.five(**{f"m{m}": {"dead_kills": 1} for m in range(1, 6)})
+        self.assertEqual(nobody.verdict, "no data")
+        for paying in ("x", None):
+            self.assertEqual(self.five(m2={"paying_kills": paying}).verdict, "no data", paying)
+            self.assertEqual(self.five(m2={"paying_kills": paying}, m3=self.LOW).verdict, "fail", paying)
+
+    def test_g10_reads_a_line_without_the_new_fields_as_before(self):
+        """Lines that name neither member nor paying_kills are judged as they were, however many there are."""
+        for lines, want in ((["gained=560000 gained5=560000"], "pass"), (["gained=560000 gained5=500000"], "fail"),
+                            (["gained=560000 gained5=560000"] * 4, "pass"),
+                            (["gained=560000 gained5=560000"] * 6, "pass")):
+            got = self.g10(*lines)
+            self.assertEqual(got.verdict, want, lines)
+            self.assertNotIn("members", got.detail)
+
+    def test_g10_reads_a_damaged_share_of_five_as_na(self):
+        """It takes a pass away and never hides another member's fail, in lines with the new fields and without."""
+        for torn in ("x", "", "-1", "56000O", "560000.5", None):
+            with self.subTest(torn=torn):
+                got = self.five(m2={"gained5": torn})
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no share of five in 1/5 lines", got.detail)
+                self.assertEqual(self.five(m2={"gained5": torn}, m3=self.LOW).verdict, "fail")
+                share = "" if torn is None else f" gained5={torn}"
+                self.assertEqual(self.g10(f"gained=560000{share}", "gained=560000 gained5=560000").verdict, "no data")
+                self.assertEqual(self.g10(f"gained=560000{share}", "gained=560000 gained5=500000").verdict, "fail")
+
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")
         for line, want in (("beauty_out=1 pulls=1", "fail"), ("beauty_out=1 pulls=3", "fail"),

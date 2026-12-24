@@ -1009,6 +1009,32 @@ class XpTest(unittest.TestCase):
         six = [xp_line(m, "suns") for m in range(1, 5)] + [xp_line(6, "suns")]
         self.assertEqual(verdict_of("G10", a=set_a({2: {"xp": six}})), "no data")
 
+    def test_a_line_without_its_member_or_paid_kills_is_read_as_before(self):
+        """The Jade Serpent's lines have always named both; one without them is no line of the contract, and the run
+        has no reading (2026-12-24)."""
+        for name in ("member", "paying_kills", "dead_kills"):
+            for first in ({}, {"gained5": 500000}):
+                whole = [xp_line(1, "suns", **first)] + [xp_line(m, "suns") for m in range(2, 6)]
+                torn = whole[:4] + [re.sub(rf" {name}=\S+", "", whole[4])]
+                gate = judged(a=set_a({0: {"xp": torn}}))["G10"]
+                self.assertEqual(gate.verdict, "no data", (name, first))
+                self.assertIn(f"no {name}", gate.detail)
+
+    def test_a_damaged_share_of_five_is_na(self):
+        """Coordinator, 2026-12-24: it takes a pass away and never hides another member's fail."""
+        for torn in ("x", "", "-1", "60000O", "na", None):
+            with self.subTest(torn=torn):
+                lines = [xp_line(m, "suns", **({"gained5": torn} if m == 2 else {})) for m in range(1, 6)]
+                if torn is None:
+                    lines = [line.replace(" gained5=None", "") for line in lines]
+                gate = judged(a=set_a({0: {"xp": lines}}))["G10"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 1: no share of five for member 2", gate.detail)
+                low = lines[:4] + [xp_line(5, "suns", gained5=500000)]
+                self.assertEqual(verdict_of("G10", a=set_a({0: {"xp": low}})), "fail")
+                dead = lines[:4] + [xp_line(5, "suns", gained5=500000, dead_kills=1)]
+                self.assertEqual(verdict_of("G10", a=set_a({0: {"xp": dead}})), "no data")
+
     def test_an_xp_line_for_another_member_is_named(self):
         """#710 review r2 m4: a sixth member's line beside members 1-5 is no data, naming member 6, never "5 of 5"."""
         extra = [xp_line(m, "suns") for m in range(1, 7)]
