@@ -2,6 +2,7 @@
 
 Every text here is invented filler. The break cases are those of the 2026-11-17 review of the
 lesson walk: a stored-open memory that reaches scoped evidence only through other memories."""
+import itertools
 import json
 from types import SimpleNamespace
 
@@ -646,10 +647,14 @@ def test_what_rests_on_a_memory_is_read_through_the_index(cast):
     assert "kind=? AND dst=?" in plan and "SCAN c" not in plan
 
 
-def test_a_hub_with_2500_dependants_costs_a_write_milliseconds(cast):
+@pytest.mark.parametrize("wall", ["real", "loaded"])
+def test_a_hub_with_2500_dependants_costs_a_write_milliseconds(cast, monkeypatch, wall):
     """An insert on it, a raise of it and an ask for secrecy under it, each inside the mind's own
-    transaction (review-372 P1: 6.5 s, 42 s and 17 s on the live copy with the planner's order)."""
+    transaction (review-372 P1: 6.5 s, 42 s and 17 s on the live copy with the planner's order).
+    "loaded" is a runner whose wall clock shows each write taking 0.67 s, as CI's did on #735 (#744)."""
     import time
+    if wall == "loaded":
+        monkeypatch.setattr(time, "perf_counter", itertools.count(0, 0.6715).__next__)
     whisper = line(cast, "whisper", HUMAN, 101)
     thread = cast.open_thread(f"whisper:{HUMAN}:101", 0)
     cast.set_thread([whisper], thread)
