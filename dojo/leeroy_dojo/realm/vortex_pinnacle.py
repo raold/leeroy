@@ -125,8 +125,9 @@ STAR_DUE_MS = 12000  # C5: Asaad's first Skyfall Star comes 10 s into his pull
 
 # G9: each boss's list, an entry of two being either one (P1, P2)
 PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "asaad": ((87474,),)}
-# The damage spells G7 counts: Storm's Edge, the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
-HIT_SPELLS = frozenset((86299, 86292, 88357, 88308, 87553))
+# The spells dojo_vp_hit writes, by the id that deals the damage: Storm's Edge (86299, which G7 counts, is the member's
+# own cast before it), the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
+HIT_SPELLS = frozenset((86309, 86292, 88357, 88308, 87553))
 
 ROLES = ("tank", "healer", "dps")
 STEP = re.compile(r"[a-z0-9][a-z0-9_-]*")

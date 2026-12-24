@@ -330,10 +330,11 @@ DOJO_TEST(VortexPinnacleRunCountsHitsInTheirBosssPull)
     CHECK_EQ(hit(CycloneShield), std::string("<none>"));
     rig.Set(Boss::Ertan, Enc::InProgress, 1000);
     CHECK_EQ(hit(CycloneShield), std::string("dojo_vp_hit spell=86292 victim=3 role=dps src=46007 ms=2500 pct=25.00"));
-    CHECK_EQ(hit(EdgeDamage), std::string("dojo_vp_hit spell=86299 victim=3 role=dps src=46007 ms=2500 pct=25.00"));
+    CHECK_EQ(hit(EdgeDamage), std::string("dojo_vp_hit spell=86309 victim=3 role=dps src=46007 ms=2500 pct=25.00"));
     CHECK_EQ(hit(CycloneShield, false, 0), std::string("<none>"));  // counted, though it has no share to write
     CHECK_EQ(hit(LightningBlast), std::string("<none>"));
     CHECK_EQ(hit(EdgeCheck), std::string("<none>"));
+    CHECK_EQ(hit(EdgeStrike), std::string("<none>"));  // its hit is a script's, never damage
     rig.Set(Boss::Ertan, Enc::Done, 5000);
     rig.Set(Boss::Altairus, Enc::InProgress, 6000);
     hit(LightningBlast);
