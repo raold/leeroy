@@ -93,6 +93,7 @@ std::vector<SpellInfo> const spellBook = {
     { 2894, "fire elemental totem", 1000, SPELL_DAMAGE_CLASS_MAGIC, true, { Summon } },
     { 12472, "icy veins", 0, SPELL_DAMAGE_CLASS_MAGIC, true, { Aura, Aura } },
     { 12042, "arcane power", 0, SPELL_DAMAGE_CLASS_MAGIC, true, { Aura, Aura, Aura } },
+    { 55342, "mirror image", 1500, SPELL_DAMAGE_CLASS_NONE, true, { Aura, Trigger, Tick1s } },
 };
 uint32 IdOf(std::string const& name)
 {
@@ -437,15 +438,15 @@ int main()
     // Feral Spirit is aimed at the chain and is still no hit.
     {
         Fight fight;
-        fight.ai.ready = { "use trinket", "use trinket", "heroism", "elemental mastery", "feral spirit",
-                           "fire elemental totem" };
+        fight.ai.ready = { "use trinket",       "use trinket",  "heroism",
+                           "elemental mastery", "feral spirit", "mirror image" };
         std::vector<Names> const wanted = {
             { "hit" },
             { "use trinket", "heroism", "elemental mastery" },
             { "hit" },
             { "use trinket", "feral spirit" },
             { "hit" },
-            { "fire elemental totem" },
+            { "mirror image" },
             { "hit" },
             { "hit" },
         };
@@ -465,9 +466,9 @@ int main()
     // A boost on cooldown is passed over for the next one with a global cooldown.
     {
         Fight fight;
-        fight.ai.ready = { "fire elemental totem" };
+        fight.ai.ready = { "mirror image" };
         fight.Turn();
-        check(fight.Turn() == Names{ "fire elemental totem" }, "Heroism on cooldown does not keep the totem back");
+        check(fight.Turn() == Names{ "mirror image" }, "Heroism on cooldown does not keep Mirror Image back");
     }
 
     // Hit first. The case every one below changes: the last cast a hit on this chain.
@@ -508,6 +509,18 @@ int main()
                   f.bot.x = 45.0f;
               }),
           "but not at 35 yd, beyond its spells");
+    // Two chains up: the bot is about to turn to the nearer one, so nothing goes at the one it is still on.
+    check(Waits(
+              [](Fight& f)
+              {
+                  static Creature nearer;
+                  nearer.entry = NPC_CHAINS_OF_WOE;
+                  nearer.x = 15.0f;
+                  world.push_back(&nearer);
+                  f.bot.ranged = true;
+                  f.bot.x = 20.0f;
+              }),
+          "a second chain nearer than its own: nothing");
 
     // Damage dealers only: a rooted tank or healer hits the chain, and keeps its boosts for its own work.
     check(Waits(
@@ -561,6 +574,18 @@ int main()
         Fight fight;
         check(!fight.trigger.IsActive() && fight.context.strategyAsks == 0,
               "on the chain before its first hit the strategy is not asked for");
+    }
+
+    // The Greater Fire Elemental and the Ebon Gargoyle fight only what they are in combat with, and a chain never is.
+    // Neither is fired at one, nor uses up a turn there, and the boosts after them on the list still go.
+    {
+        Fight fight;
+        fight.ai.ready = { "fire elemental totem", "summon gargoyle", "mirror image" };
+        check(fight.Turn() == Names{ "hit" }, "the first turn is a hit here too");
+        check(fight.Turn() == Names{ "mirror image" }, "the Fire Elemental stays back on a chain, the next boost goes");
+        check(fight.Turn() == Names{ "hit" } && fight.Turn() == Names{ "hit" }, "and so does the Gargoyle");
+        check(fight.ai.ready == std::multiset<std::string>{ "fire elemental totem", "summon gargoyle" },
+              "both are still ready after the chain");
     }
 
     std::cout << "brc chain burst: ok\n";
