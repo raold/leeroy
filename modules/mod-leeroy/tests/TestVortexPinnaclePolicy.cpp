@@ -96,13 +96,6 @@ LEEROY_TEST(VortexPinnaclePolicy_EncounterLine)
         std::string("vp_encounter boss=altairus event=wipe ms=61000 alive=2 deaths=3"));
 }
 
-LEEROY_TEST(VortexPinnaclePolicy_IslandLetters)
-{
-    CHECK_EQ(IslandLetter(Island::Entrance), 'A');
-    CHECK_EQ(IslandLetter(Island::Altairus), 'B');
-    CHECK_EQ(IslandLetter(Island::Asaad), 'C');
-}
-
 // Decision 2: each slipstream lands only once its own boss is dead, whatever the others' states.
 LEEROY_TEST(VortexPinnaclePolicy_SlipstreamLiveOnlyAtItsBossDone)
 {
@@ -395,7 +388,8 @@ LEEROY_TEST(VortexPinnaclePolicy_SaveDataRoundTrips)
     Encounters const ertanDead = { Encounter::Done, Encounter::NotStarted, Encounter::NotStarted };
     std::optional<Encounters> const loaded = ParseSave("V P 3 0 0 ");
     CHECK(loaded && *loaded == ertanDead);
-    BossStates const states = loaded ? DoneOf(*loaded) : BossStates{};
+    BossStates const states = loaded ? BossStates{ (*loaded)[0] == Encounter::Done, (*loaded)[1] == Encounter::Done,
+        (*loaded)[2] == Encounter::Done } : BossStates{};
     CHECK(states.ertanDone && !states.altairusDone && !states.asaadDone);
     CHECK(Same(SlipstreamArrival(30004, states), L1));
     CHECK(Same(SlipstreamArrival(30007, states), L1));

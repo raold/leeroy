@@ -233,6 +233,19 @@ LEEROY_TEST(VortexPinnacleScripts_LogsNameTheIslandByNumber)
     CHECK_EQ(static_cast<unsigned>(Island::Asaad), 2u);
 }
 
+// Task 4 r2: a catch lands where the policy's CatchLanding says, and the policy keeps no helper the game never calls.
+LEEROY_TEST(VortexPinnacleScripts_CatchLandsByThePolicy)
+{
+    std::string const caught = Code(Block(ReadVortexPinnacle("Instance.cpp"), "void Catch(Player* player"));
+    CHECK(Has(caught, "Pointconstspot=CatchLanding(caught,states);"));
+    CHECK(!Has(caught, "CatchSpot("));
+
+    std::ifstream in(LEEROY_SOURCE "/Lib/LeeroyVortexPinnaclePolicy.h");
+    std::string const policy{std::istreambuf_iterator<char>(in), {}};
+    CHECK(!Has(policy, "IslandLetter"));
+    CHECK(!Has(policy, "DoneOf"));
+}
+
 // Asaad falls when he dies in the air: gravity back and no hover before BossAI's death runs.
 LEEROY_TEST(VortexPinnacleBosses_AsaadFallsAtDeath)
 {
