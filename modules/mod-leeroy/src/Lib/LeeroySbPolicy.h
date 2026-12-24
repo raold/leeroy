@@ -225,7 +225,8 @@ struct Who
 };
 
 // The scripted starts wait for the living (decision 10): no start while any non-GM in the map, or in a present player's
-// group, is dead or a spirit, and none until everyone has been alive for 30 s more.
+// group, is dead or a spirit, and none until everyone has been alive for 30 s more. The count of polls with everyone
+// alive stops at kStartGraceS + 1, so there it means at least that many.
 inline constexpr std::uint32_t kStartGraceS = 30;
 bool AnyDown(std::span<Who const> mapPlayers);
 std::uint32_t AllAliveNext(std::uint32_t allAliveS, bool anyDown);

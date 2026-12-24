@@ -54,7 +54,7 @@ std::map<std::string, std::string> const Ported = {
 // Each file in the dungeon's folder and the pandaria files it comes from; an empty one is ours alone.
 std::map<std::string, std::string> const Folder = {
     { "Boss.h", "" },
-    { "Instance.cpp", "instance_stormstout_brewery.cpp" },
+    { "Instance.cpp", "instance_stormstout_brewery.cpp, and Uncle Gao's waves of boss_yanzhu_the_uncasked.cpp" },
     { "StormstoutBrewery.h", "stormstout_brewery.h" },
     { "Trash.cpp", "stormstout_brewery.cpp, the hollerers of boss_ook_ook.cpp, and Uncle Gao and the alementals of "
         "boss_yanzhu_the_uncasked.cpp" },

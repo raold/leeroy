@@ -21,6 +21,7 @@
 
 #include "LeeroySbPolicy.h"
 
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -148,7 +149,7 @@ bool AnyDown(std::span<Who const> mapPlayers)
 
 std::uint32_t AllAliveNext(std::uint32_t allAliveS, bool anyDown)
 {
-    return anyDown ? 0 : allAliveS + 1;
+    return anyDown ? 0 : (std::min)(allAliveS + 1, kStartGraceS + 1);
 }
 
 bool StartFires(Region const& region, std::span<Who const> mapPlayers, std::uint32_t allAliveS)

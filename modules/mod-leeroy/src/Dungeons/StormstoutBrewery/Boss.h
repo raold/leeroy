@@ -1,40 +1,124 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
-/*
-* This file is part of the Pandaria 5.4.8 Project. See THANKS file for Copyright information
-*
-* This program is free software; you can redistribute it and/or modify it
-* under the terms of the GNU General Public License as published by the
-* Free Software Foundation; either version 2 of the License, or (at your
-* option) any later version.
-*
-* This program is distributed in the hope that it will be useful, but WITHOUT
-* ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
-* FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
-* more details.
-*
-* You should have received a copy of the GNU General Public License along
-* with this program. If not, see <http://www.gnu.org/licenses/>.
-*/
-// Red B2: a stub that breaks the absence rules of TestSbScripts.cpp and TestSbLicence.cpp on purpose, so each is seen
-// to fail on its own rule. The tests read it as text; #if 0 keeps it out of the build. Green B replaces it.
 
-#pragma once
+#ifndef MOD_LEEROY_STORMSTOUT_BREWERY_BOSS_H
+#define MOD_LEEROY_STORMSTOUT_BREWERY_BOSS_H
 
-#if 0
+#include "../CppCompat.h"
+#include "Group.h"
+#include "LeeroySbPolicy.h"
+#include "Log.h"
+#include "Map.h"
+#include "Player.h"
+#include "ScriptedCreature.h"
+#include "StormstoutBrewery.h"
+
+namespace Leeroy::Sb
+{
+// What the scripted starts and the room watch know of a player. A group member counts wherever they are.
+inline Who ReadWho(Player* player)
+{
+    auto const down = [](Player const* member)
+    {
+        return !member->IsAlive() || member->HasPlayerFlag(PLAYER_FLAGS_GHOST);
+    };
+
+    Who who{};
+    who.gm = player->IsGameMaster();
+    who.alive = player->IsAlive();
+    who.spirit = player->HasPlayerFlag(PLAYER_FLAGS_GHOST);
+    who.x = player->GetPositionX();
+    who.y = player->GetPositionY();
+    who.z = player->GetPositionZ();
+    who.partyAllAlive = true;
+    if (Group* group = player->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player const* member = ref->GetSource())
+                if (!member->IsGameMaster() && down(member))
+                    who.partyAllAlive = false;
+
+    return who;
+}
+
+// A scripted fight takes the living members inside its region, and nobody else in the instance.
+inline void EngageRoom(Creature* creature, Region const& region)
+{
+    creature->GetMap()->DoForAllPlayers([creature, &region](Player* player)
+    {
+        Who const who = ReadWho(player);
+        if (CountsForRoom(who) && InRegion(region, who.x, who.y, who.z))
+            creature->EngageWithTarget(player);
+    });
+}
+
+// The three bosses' base (decision 9). The core's own engage and zone pulls stay. A boss whose room has held no living
+// member for 5 s evades, and every evade takes his summons with him and stands him at his fighting start 30 s later.
 struct SbBossAI : public BossAI
 {
-    void EnterEvadeMode(EvadeReason /*why*/) override
+    using BossAI::BossAI;
+
+    void JustEngagedWith(Unit* who) override
     {
-        summons.DespawnAll();
-        me->DespawnOrUnsummon();
-        me->UnSummon();
+        BossAI::JustEngagedWith(who);
+        room = RoomWatch{};
+        scheduler.Schedule(1s, [this](TaskContext context)
+        {
+            if (WatchRoom())
+                context.Repeat(1s);
+        });
     }
 
-    void JustEngagedWith(Unit* /*who*/) override
+    void EnterEvadeMode(EvadeReason why) override
     {
-        DoZoneInCombat();
-        me->SetInCombatWithZone();
-        Cpp::FightAfter(me, 1s);
+        BossAI::EnterEvadeMode(why);
+        summons.DespawnAll();
+        Cpp::DespawnAtEvade(me);
     }
+
+    // A foe goes through the core, then opens on the nearest living member in the room. A passive summon, or one that
+    // can't be attacked, is only registered, so it leaves with him.
+    void JustSummoned(Creature* summon) override
+    {
+        if (summon->HasReactState(REACT_PASSIVE) || summon->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) ||
+            summon->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) || summon->IsImmuneToPC())
+        {
+            summons.Summon(summon);
+            return;
+        }
+
+        BossAI::JustSummoned(summon);
+        if (!me->IsEngaged())
+            return;
+
+        if (Player* member = NearestInRoom(summon))
+            summon->GetThreatMgr().AddThreat(member, 1.0f);
+    }
+
+private:
+    Player* NearestInRoom(Creature* from)
+    {
+        Player* nearest = nullptr;
+        me->GetMap()->DoForAllPlayers([this, from, &nearest](Player* player)
+        {
+            if (CountsForRoom(ReadWho(player)) && IsInBoundary(player) &&
+                (!nearest || from->GetDistance(player) < from->GetDistance(nearest)))
+                nearest = player;
+        });
+        return nearest;
+    }
+
+    // One poll; false once he has evaded.
+    bool WatchRoom()
+    {
+        if (!RoomEmptyNext(room, NearestInRoom(me) != nullptr))
+            return true;
+
+        LOG_INFO("module.leeroy", "sb_room_empty boss={}", me->GetEntry());
+        EnterEvadeMode(EVADE_REASON_OTHER);
+        return false;
+    }
+
+    RoomWatch room;
 };
+}
+
 #endif
