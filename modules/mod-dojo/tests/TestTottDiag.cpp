@@ -62,21 +62,34 @@ std::string NazjarFormat(std::string const& kind, nlohmann::json const& f)
         return AddLine({ ms, f.at("add").get<uint64_t>(), f.at("entry").get<uint32_t>(), f.at("hp").get<double>(),
             f.at("victim").get<uint64_t>(), f.at("on").get<uint32_t>() });
     if (kind == "nz_pull")
-        return PullLine(ms, f.at("early").get<int>() != 0, f.at("yd").get<double>());
+    {
+        nlohmann::json const& yd = f.at("yd");
+        return PullLine(ms, f.at("early").get<int>() != 0,
+            yd.is_null() ? std::optional<double>() : std::optional<double>(yd.get<double>()));
+    }
+    if (kind == "nz_shield_raise")
+        return ShieldRaiseLine(ms, f.at("wave").get<uint32_t>());
     if (kind == "nz_shield_up")
         return ShieldUpLine(ms, f.at("shield").get<uint32_t>());
     if (kind == "nz_shield_down")
         return ShieldDownLine(ms, f.at("shield").get<uint32_t>(), f.at("adds_alive").get<uint32_t>(),
-            f.at("held_ms").get<uint64_t>(), f.at("mode").get<std::string>());
+            f.at("wave_alive").get<uint32_t>(), f.at("held_ms").get<uint64_t>(), f.at("mode").get<std::string>());
     if (kind == "nz_add_died")
         return AddDiedLine(ms, f.at("add").get<uint64_t>(), f.at("entry").get<uint32_t>(),
-            f.at("shield").get<uint32_t>(), f.at("since_shield_ms").get<uint64_t>());
+            f.at("wave").get<uint32_t>(), f.at("since_shield_ms").get<uint64_t>());
+    if (kind == "nz_add_despawned")
+        return AddDespawnedLine(ms, f.at("add").get<uint64_t>(), f.at("entry").get<uint32_t>(),
+            f.at("wave").get<uint32_t>());
     if (kind == "nz_shock_cast")
         return ShockLine(Shock::Cast, ms, f.at("victim").get<uint64_t>());
     if (kind == "nz_shock_kicked")
         return ShockLine(Shock::Kicked, ms, f.at("by").get<uint64_t>());
     if (kind == "nz_shock_done")
         return ShockLine(Shock::Done, ms, f.at("victim").get<uint64_t>());
+    if (kind == "nz_shock_cut")
+        return ShockCutLine(ms, f.at("kick").get<int>() != 0);
+    if (kind == "nz_shock_failed")
+        return ShockLine(Shock::Failed, ms, f.at("victim").get<uint64_t>());
     if (kind == "nz_death")
         return DeathLine(ms, f.at("bot").get<uint64_t>(), f.at("nazjar_hp").get<double>());
     if (kind == "nz_end")

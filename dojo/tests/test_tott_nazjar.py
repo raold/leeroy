@@ -17,7 +17,8 @@ from test_tott_diag import HEALER, MAGE, ROGUE, TANK
 
 NAZJAR = 17379391646331830000  # her raw guid: a creature's never collides with a player's
 GUARD, WITCH, WITCH2 = 17379391646331830001, 17379391646331830002, 17379391646331830003
-ENTRY = {GUARD: 40633, WITCH: 44404, WITCH2: 44404}
+GUARD2 = 17379391646331830004  # a second wave's Honor Guard
+ENTRY = {GUARD: 40633, WITCH: 44404, WITCH2: 44404, GUARD2: 40633}
 ADDS = (GUARD, WITCH, WITCH2)
 ATTACK, DROP = "tott attack forced target", "drop target"
 NZ_CASE = "dojo_tott_diag_case case=nazjar held=0"
@@ -28,11 +29,12 @@ def ev(ms, event, **fields):
     return f"dojo_tott_nz_event ms={ms} event={event}" + "".join(f" {k}={v}" for k, v in fields.items())
 
 
-def tick(ms, hp=80.0, shield=0, adds=(), targets=None, forced=None, power=None, dead=()):
+def tick(ms, hp=80.0, shield=0, adds=(), targets=None, forced=None, power=None, dead=(), casting=0):
     """One sampler tick: her line, each member's, one per living add, then each bot's. `targets` and `forced` map a
-    bot to its current target and R8's forced target (by default none); `power` maps a bot to its power %."""
+    bot to its current target and R8's forced target (by default none); `power` maps a bot to its power %; `casting`
+    is her cast bar."""
     targets, forced, power = targets or {}, forced or {}, power or {}
-    out = [f"dojo_tott_nz_boss ms={ms} hp={hp:.2f} shield={shield} casting=0"]
+    out = [f"dojo_tott_nz_boss ms={ms} hp={hp:.2f} shield={shield} casting={casting}"]
     for bot in (TANK, HEALER, MAGE, ROGUE):
         alive = int(bot not in dead)
         out.append(f"dojo_tott_nz_party ms={ms} bot={bot} role={ROLES[bot]} hp={100.0 * alive:.2f} "
@@ -54,10 +56,11 @@ OFF_ADDS = {TANK: NAZJAR, MAGE: NAZJAR, ROGUE: 0}
 
 
 def shield(n, up, held, mode="expire", alive=(WITCH,), on=10, of=10, forced=True, between=(), dead=(), power=None):
-    """Shield `n`: its up line at `up`, `of` samples while it holds (the first `on` with every living non-healer on an
-    add, the rest off them; the dps forced onto the Witch unless `forced` is false), `between` after the first sample,
-    the adds not in `alive` dying just before the drop, then its down line, held `held` ms, removed by `mode`."""
-    lines = [ev(up, "shield_up", shield=n)]
+    """Shield `n`: her raise (wave n) 1.5 s before its up line at `up`, `of` samples while it holds (the first `on`
+    with every living non-healer on an add, the rest off them; the dps forced onto the Witch unless `forced` is false),
+    `between` after the first sample, the adds not in `alive` dying just before the drop, then its down line, held
+    `held` ms, removed by `mode`."""
+    lines = [ev(up - 1500, "shield_raise", wave=n), ev(up, "shield_up", shield=n)]
     step = held // (of + 1)
     for i in range(of):
         lines += tick(up + step * (i + 1), shield=1, adds=ADDS, targets=ON_ADDS if i < on else OFF_ADDS,
@@ -66,19 +69,47 @@ def shield(n, up, held, mode="expire", alive=(WITCH,), on=10, of=10, forced=True
             lines += list(between)
     for add in ADDS:
         if add not in alive:
-            lines.append(ev(up + held - 100, "add_died", add=add, entry=ENTRY[add], shield=n,
+            lines.append(ev(up + held - 100, "add_died", add=add, entry=ENTRY[add], wave=n,
                             since_shield_ms=held - 100))
-    lines.append(ev(up + held, "shield_down", shield=n, adds_alive=len(alive), held_ms=held, mode=mode))
+    lines.append(ev(up + held, "shield_down", shield=n, adds_alive=len(alive), wave_alive=len(alive), held_ms=held,
+                    mode=mode))
     return lines
 
 
-def fight(*parts, early=0, yd="26.40", end="wipe", end_ms=None, case=NZ_CASE):
-    """A Naz'jar case's slice of Playerbots.log: its roster, the pull line, a first sample, the parts, the end line."""
+def fight(*parts, early=0, yd="26.40", end="wipe", end_ms=None, case=NZ_CASE, settle=True):
+    """A Naz'jar case's slice of Playerbots.log: its roster, the pull line, a first sample, the parts, then the end
+    line at `end_ms`, or (the fight going on past its last part) one more sample 2 s on and the end 200 ms after it."""
     lines = ROSTER + [ev(0, "pull", early=early, yd=yd)] + tick(200, hp=100.0)
     for part in parts:
         lines += part
     last = max(int(m.group(1)) for line in lines if (m := re.search(r" ms=(\d+)", line)))
+    if end_ms is None and settle:
+        last += 2000
+        lines += tick(last)
     return lines + [ev(end_ms if end_ms is not None else last + 200, "end", ending=end)]
+
+
+def evaded(n, up, held, gap=40):
+    """Shield `n` up and sampled, then her evade in the fight's last tick, as the native writes it: each living add
+    despawned and the drop by default (its hook a tick before, `gap` ms), no sample of hers after them."""
+    lines = shield(n, up, held, mode="default", alive=ADDS)[:-1]  # every add alive: no add_died lines
+    lines += [ev(up + held + gap, "add_despawned", add=add, entry=ENTRY[add], wave=n) for add in ADDS]
+    return lines + [ev(up + held, "shield_down", shield=n, adds_alive=0, wave_alive=0, held_ms=held, mode="default")]
+
+
+def wave2(deaths, down_ms=None, mode="default", alive=2):
+    """After shield 1 ran its timer with GUARD and WITCH alive (WITCH2 died in it): her second raise at 100 s, its
+    up at 101.5 s, a sample, then `deaths` as (ms, add, wave) and the drop at `down_ms`, written after the deaths
+    (its hook a tick before the tick that named them)."""
+    lines = shield(1, 30000, 60010, on=0, alive=(GUARD, WITCH))
+    lines += [ev(100000, "shield_raise", wave=2), ev(101500, "shield_up", shield=2)] + tick(102000, shield=1)
+    for ms, add, wave in deaths:
+        lines.append(ev(ms, "add_died", add=add, entry=ENTRY[add], wave=wave, since_shield_ms=ms - (30000 if wave == 1
+                                                                                                  else 101500)))
+    if down_ms is not None:
+        lines.append(ev(down_ms, "shield_down", shield=2, adds_alive=alive, wave_alive=alive, held_ms=down_ms - 101500,
+                        mode=mode))
+    return lines + tick(down_ms + 2000 if down_ms else 110000)
 
 
 def death(ms, bot, hp=40.0):
@@ -101,6 +132,7 @@ class ShieldReadingsTest(unittest.TestCase):
         s = one(fight(shield(1, 30000, 25000, mode="default", alive=())))
         self.assertEqual(s["reading"], "handled")
         self.assertEqual((s["held_ms"], s["adds_alive"], s["mode"], s["tie"]), (25000, 0, "default", 0))
+        self.assertEqual(s["deaths_since_raise"], 3)
 
     def test_a_shield_that_ran_out_with_the_non_healers_off_the_adds_is_targeting(self):
         s = one(fight(shield(1, 30000, 60010, on=4)))
@@ -142,9 +174,13 @@ class ShieldReadingsTest(unittest.TestCase):
         self.assertEqual(one(ended)["reading"], "inconclusive: cut")
         ongoing = fight(shield(1, 30000, 30000, mode="default"), tick(70000), end="wipe", end_ms=90000)
         self.assertEqual(one(ongoing)["reading"], "error: shield")
+        # C1: the fight's last tick reads cut before handled, even with its three deaths
+        last = fight(shield(1, 30000, 25000, mode="default", alive=()), end="wipe", end_ms=55300)
+        self.assertEqual(one(last)["reading"], "inconclusive: cut")
 
     def test_a_shield_still_up_at_the_capture_s_end_is_cut(self):
-        lines = fight([ev(30000, "shield_up", shield=1)] + tick(31000, shield=1, adds=ADDS), end="deadline")
+        lines = fight([ev(28500, "shield_raise", wave=1), ev(30000, "shield_up", shield=1)]
+                      + tick(31000, shield=1, adds=ADDS), end="deadline")
         s = one(lines)
         self.assertEqual(s["reading"], "inconclusive: cut")
         self.assertIsNone(s["held_ms"])
@@ -152,6 +188,65 @@ class ShieldReadingsTest(unittest.TestCase):
     def test_a_timer_with_no_living_non_healer_is_inconclusive_party(self):
         s = one(fight(shield(1, 30000, 60010, dead=(TANK, MAGE, ROGUE))))
         self.assertEqual(s["reading"], "inconclusive: party")
+
+    def test_a_timer_with_no_damage_dealer_sample_is_inconclusive_no_dps_samples(self):
+        """I3: the dps dead before its first sample and the tank alive: the share would be the tank's alone and the
+        sub-readings would come from nothing."""
+        for on in (0, 10):
+            with self.subTest(on=on):
+                s = one(fight(shield(1, 30000, 60010, on=on, dead=(MAGE, ROGUE))))
+                self.assertEqual(s["reading"], "inconclusive: no dps samples")
+
+    def test_her_evade_s_default_removal_with_its_adds_despawned_is_cut_never_handled(self):
+        """C1: her evade (the wipe, or a reset) takes the shield off by default and despawns her adds; the native writes
+        the despawns, the drop and the end in that one tick, with no sample of hers between, even a tick of 1.5 s."""
+        for end in ("wipe", "reset"):
+            for gap in (40, 1500):
+                with self.subTest(end=end, gap=gap):
+                    found = read(fight(evaded(1, 30000, 20000, gap), end=end, end_ms=50000 + gap))
+                    s = found["shields"][0]
+                    self.assertEqual(s["reading"], "inconclusive: cut")
+                    self.assertEqual((s["deaths_since_raise"], s["adds_alive"]), (0, 0))
+                    self.assertEqual(found["despawned"], 3)
+                    self.assertFalse(found["reading"].startswith("error"), found["reading"])
+
+    def test_a_deadline_is_not_the_fight_s_end(self):
+        """M4: at the deadline she still fights, so a drop just before it was not cut by the fight's end."""
+        lines = fight(shield(1, 30000, 30000, mode="default"), end="deadline", end_ms=60300)
+        self.assertEqual(one(lines)["reading"], "error: shield")
+        lines = fight(shield(1, 30000, 25000, mode="default", alive=()), end="deadline", end_ms=55300)
+        self.assertEqual(one(lines)["reading"], "handled")
+
+    def test_three_add_deaths_since_her_raise_from_any_wave_are_handled(self):
+        """PM's I1 ruling: her script drops the shield on the third death of any add since RaiseShield, so handled
+        follows it; each add's own wave and the living count of the shield's own wave are report-only."""
+        found = read(fight(wave2([(105000, GUARD, 1), (106000, WITCH, 1), (107000, GUARD2, 2)], down_ms=106960)))
+        s = found["shields"][1]
+        self.assertEqual(s["reading"], "handled")
+        self.assertEqual(s["deaths_since_raise"], 3)
+        self.assertEqual([d["wave"] for d in s["add_deaths"]], [1, 1, 2])
+        self.assertEqual((s["adds_alive"], s["wave_alive"]), (2, 2))
+        self.assertEqual(found["shields"][0]["deaths_since_raise"], 1)
+
+    def test_a_death_before_her_raise_is_not_one_of_the_three(self):
+        """Her counter restarts at RaiseShield: a death written before the raise line counts for no later shield."""
+        lines = fight(wave2([(105000, WITCH, 1), (106000, GUARD2, 2)], down_ms=105960))
+        died = next(i for i, line in enumerate(lines) if "event=shield_raise wave=2" in line)
+        lines.insert(died, ev(95000, "add_died", add=GUARD, entry=40633, wave=1, since_shield_ms=65000))
+        s = read(lines)["shields"][1]
+        self.assertEqual(s["deaths_since_raise"], 2)
+        self.assertEqual(s["reading"], "error: shield")
+
+    def test_a_shield_her_next_one_cancelled_is_superseded_never_an_error(self):
+        """PM's I1 ruling: melee can cross her next threshold while a shield holds, and RaiseShield's interrupt cancels
+        the channel. Its own named inconclusive, apart from cut, even beside the fight's end."""
+        second = [ev(42000, "shield_raise", wave=2), ev(43500, "shield_up", shield=2)] + tick(45000, shield=1)
+        found = read(fight(shield(1, 30000, 12000, mode="cancel"), second))
+        self.assertEqual([s["reading"] for s in found["shields"]], ["inconclusive: superseded", "inconclusive: cut"])
+        self.assertIn("shield 1: inconclusive: superseded", found["holds"])
+        self.assertFalse(found["reading"].startswith("error"), found["reading"])
+        last = fight(shield(1, 30000, 12000, mode="cancel"), end="wipe", end_ms=42100)
+        self.assertEqual(one(last)["reading"], "inconclusive: superseded")
 
 
 class TargetingTest(unittest.TestCase):
@@ -214,6 +309,36 @@ class RunReadingsTest(unittest.TestCase):
         self.assertEqual(found["reading"], "error: shield events")
         self.assertFalse(found["rerun_allowed"])
 
+    def test_a_shield_or_an_add_without_her_raise_is_an_error(self):
+        """A silent prepare hook: a shield_up with no raise of its wave before it, or an add of wave 0."""
+        lines = [line for line in fight(shield(1, 30000, 25000, mode="default", alive=()))
+                 if "event=shield_raise" not in line]
+        self.assertEqual(read(lines)["reading"], "error: shield events")
+        lines = fight(shield(1, 30000, 25000, mode="default", alive=()))
+        self.assertEqual(read([line.replace("wave=1", "wave=2") for line in lines])["reading"], "error: shield events")
+        for event in ("add_died", "add_despawned"):
+            with self.subTest(event=event):
+                extra = {"since_shield_ms": 0} if event == "add_died" else {}
+                lines = fight([ev(5000, event, add=GUARD, entry=40633, wave=0, **extra)])
+                self.assertEqual(read(lines)["reading"], "error: shield events")
+
+    def test_a_roster_not_of_one_tank_one_healer_and_two_dps_is_an_error(self):
+        """M5: without it the tank, the healer and the dps would be read from nothing."""
+        lines = fight(shield(1, 30000, 25000, mode="default", alive=()))
+        self.assertEqual(read([line for line in lines if line != ROSTER[1]])["reading"], "error: roster")
+        self.assertEqual(read([ROSTER[1] if line == ROSTER[0] else line for line in lines])["reading"],
+                         "error: roster")
+
+    def test_a_kill_before_her_second_shield_ended_is_an_error(self):
+        """C1: NazjarMayDie lets her die only once her second shield ends; a killed end before that is never a kill."""
+        first = shield(1, 30000, 25000, mode="default", alive=())
+        for parts in ((), (first,)):
+            with self.subTest(shields=len(parts)):
+                self.assertEqual(read(fight(*parts, end="killed"))["reading"], "error: end")
+        both = read(fight(first, shield(2, 90000, 25000, mode="default", alive=()), end="killed"))
+        self.assertIn("outcome: kill", both["holds"])
+        self.assertEqual(both["reading"], "; ".join(both["holds"]))
+
     def test_a_slice_without_its_pull_or_end_line_is_an_error(self):
         lines = fight(tick(20000))
         self.assertEqual(read([line for line in lines if "event=pull" not in line])["reading"], "error: no pull")
@@ -222,8 +347,9 @@ class RunReadingsTest(unittest.TestCase):
     def test_an_open_shield_with_no_end_line_reads_no_end_and_never_raises(self):
         """Codex P2 on e19da279: a capture stopped while a shield is up (a native failure, a truncated log) has neither
         a down line nor an end line; its samples run to the log's last, and the case reads error: no end."""
-        lines = [line for line in fight(tick(20000), [ev(30000, "shield_up", shield=1)],
-                                         tick(31000, shield=1, adds=ADDS), tick(32000, shield=1, adds=ADDS))
+        up = [ev(28500, "shield_raise", wave=1), ev(30000, "shield_up", shield=1)]
+        lines = [line for line in fight(tick(20000), up, tick(31000, shield=1, adds=ADDS),
+                                         tick(32000, shield=1, adds=ADDS), settle=False)
                  if "event=end" not in line]
         found = read(lines)
         self.assertEqual(found["reading"], "error: no end")
@@ -231,13 +357,16 @@ class RunReadingsTest(unittest.TestCase):
         self.assertEqual(found["shields"][0]["pairs"], 6)  # both samples, each with its 3 living non-healers
 
     def test_shock_blast_casts_kicks_by_whom_and_completions(self):
-        shocks = [ev(14000, "shock_cast", victim=TANK), ev(15100, "shock_kicked", by=ROGUE),
-                  ev(30000, "shock_cast", victim=TANK), ev(31000, "shock_kicked", by=0),
+        shocks = [ev(14000, "shock_cast", victim=TANK), ev(15100, "shock_cut", kick=1),
+                  ev(15100, "shock_kicked", by=ROGUE),
+                  ev(30000, "shock_cast", victim=TANK), ev(31000, "shock_cut", kick=1), ev(31000, "shock_kicked", by=0),
                   ev(46000, "shock_cast", victim=TANK), ev(49000, "shock_done", victim=TANK),
-                  ev(62000, "shock_cast", victim=MAGE), ev(65000, "shock_done", victim=MAGE)]
-        found = read(fight(shocks, end="killed"))
+                  ev(62000, "shock_cast", victim=MAGE), ev(65000, "shock_done", victim=MAGE),
+                  ev(78000, "shock_cast", victim=TANK), ev(79000, "shock_cut", kick=0)]
+        found = read(fight(shocks))
         shock = found["shock"]
-        self.assertEqual((shock["casts"], shock["kicked"], shock["completed"]), (4, 2, 2))
+        self.assertEqual((shock["casts"], shock["kicked"], shock["completed"]), (5, 2, 2))
+        self.assertEqual((shock["cut"], shock["failed"], shock["open_at_end"]), (1, 0, 0))
         self.assertEqual(shock["kicked_by"], {"Dojodpsd": 1, "unnamed": 1})
         self.assertNotIn("kicks", found["holds"])
 
@@ -251,7 +380,8 @@ class RunReadingsTest(unittest.TestCase):
 
     def test_a_kick_between_them_breaks_the_run(self):
         shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
-                  ev(30000, "shock_cast", victim=TANK), ev(31000, "shock_kicked", by=MAGE),
+                  ev(30000, "shock_cast", victim=TANK), ev(31000, "shock_cut", kick=1),
+                  ev(31000, "shock_kicked", by=MAGE),
                   ev(46000, "shock_cast", victim=TANK), ev(49000, "shock_done", victim=TANK)]
         found = read(fight(shocks, death(53500, TANK), end="wipe"))
         self.assertNotIn("kicks", found["holds"])
@@ -260,7 +390,7 @@ class RunReadingsTest(unittest.TestCase):
 
     def test_a_cast_her_own_shield_cut_off_breaks_the_run_too(self):
         shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
-                  ev(29000, "shock_cast", victim=TANK),
+                  ev(29000, "shock_cast", victim=TANK), ev(30500, "shock_cut", kick=0),
                   ev(44000, "shock_cast", victim=TANK), ev(47000, "shock_done", victim=TANK)]
         found = read(fight(shocks, death(48000, TANK), end="wipe"))
         self.assertEqual(found["shock"]["run_before_tank_death"], 1)
@@ -277,6 +407,15 @@ class RunReadingsTest(unittest.TestCase):
             with self.subTest(power=power):
                 lines = fight(tick(80000, power={HEALER: power}), death(81000, ROGUE), end="wipe")
                 self.assertEqual("mana" in read(lines)["holds"], holds)
+
+    def test_a_healer_who_dies_first_reads_mana_from_the_sample_before_the_death(self):
+        """I2: the death line and its tick's sample share one ms, and the core zeroes a dead member's power: the mana is
+        the last sample's strictly before the death, with the healer alive in it."""
+        lines = fight(tick(80000, power={HEALER: 40.0}), death(81000, HEALER),
+                      tick(81000, power={HEALER: 0.0}, dead=(HEALER,)), end="wipe")
+        found = read(lines)
+        self.assertEqual(found["mana"]["first_death"], 40.0)
+        self.assertNotIn("mana", found["holds"])
 
     def test_the_outcome_names_the_kill_or_wipe_and_her_health_at_the_first_death(self):
         lines = fight(shield(1, 30000, 25000, mode="default", alive=()),
@@ -309,6 +448,67 @@ class RunReadingsTest(unittest.TestCase):
         self.assertIsNone(found["outcome"])
         self.assertFalse(found["rerun_allowed"])
         self.assertTrue(found["held"])
+
+
+class CastEventsTest(unittest.TestCase):
+    """I4: each Shock Blast has one outcome (done, cut, or failed at completion) before her next, each kick's cut its
+    kicker line, and her cast bar shows Shock Blast exactly while a cast is open; else error: cast events."""
+
+    def reading(self, *parts, **kw):
+        return read(fight(*parts, **kw))["reading"]
+
+    def test_each_outcome_needs_its_cast(self):
+        for line in (ev(17000, "shock_done", victim=TANK), ev(17000, "shock_cut", kick=0),
+                     ev(17000, "shock_failed", victim=TANK)):
+            with self.subTest(line=line):
+                self.assertEqual(self.reading([line]), "error: cast events")
+
+    def test_a_cast_while_one_is_open_is_an_error(self):
+        self.assertEqual(self.reading([ev(14000, "shock_cast", victim=TANK), ev(30000, "shock_cast", victim=TANK)]),
+                         "error: cast events")
+
+    def test_a_kick_needs_its_cut_and_a_kick_s_cut_its_kicker(self):
+        cast = ev(14000, "shock_cast", victim=TANK)
+        for outcome in ([ev(15100, "shock_cut", kick=0), ev(15100, "shock_kicked", by=ROGUE)],
+                        [ev(15100, "shock_cut", kick=1)]):
+            with self.subTest(outcome=outcome):
+                self.assertEqual(self.reading([cast] + outcome), "error: cast events")
+        found = self.reading([cast, ev(15100, "shock_cut", kick=1), ev(15100, "shock_kicked", by=ROGUE)])
+        self.assertFalse(found.startswith("error"), found)
+
+    def test_her_cast_bar_shows_shock_blast_exactly_while_a_cast_is_open(self):
+        """A silent prepare hook: her samples show the cast and no line opened it; or a line left open as her bar
+        emptied."""
+        self.assertEqual(self.reading(tick(15000, casting=76008)), "error: cast events")
+        cast = [ev(14000, "shock_cast", victim=TANK)]
+        ok = cast + tick(15000, casting=76008) + [ev(17000, "shock_done", victim=TANK)] + tick(17200)
+        self.assertFalse(self.reading(ok).startswith("error"), self.reading(ok))
+        self.assertEqual(self.reading(ok + tick(17400, casting=76008)), "error: cast events")
+        self.assertEqual(self.reading(cast + tick(15000)), "error: cast events")
+        channel = self.reading(shield(1, 30000, 25000, mode="default", alive=()) + tick(56000, casting=75683))
+        self.assertFalse(channel.startswith("error"), channel)
+
+    def test_a_cast_open_at_the_end_is_not_an_error(self):
+        found = read(fight([ev(14000, "shock_cast", victim=TANK)] + tick(15000, casting=76008), end="wipe",
+                           end_ms=15040))
+        self.assertFalse(found["reading"].startswith("error"), found["reading"])
+        self.assertEqual(found["shock"]["open_at_end"], 1)
+
+    def test_a_cast_failed_at_completion_closes_and_breaks_the_run(self):
+        """Its check failing at completion (its victim dead or out of range), the cast fires neither its cast nor its
+        cancel hook; the native closes it from her cast bar as shock_failed."""
+        shocks = [ev(14000, "shock_cast", victim=TANK), ev(17000, "shock_done", victim=TANK),
+                  ev(30000, "shock_cast", victim=TANK), ev(33040, "shock_failed", victim=TANK),
+                  ev(46000, "shock_cast", victim=TANK), ev(49000, "shock_done", victim=TANK)]
+        found = read(fight(shocks, death(50000, TANK), end="wipe"))
+        self.assertFalse(found["reading"].startswith("error"), found["reading"])
+        self.assertEqual((found["shock"]["failed"], found["shock"]["run_before_tank_death"]), (1, 1))
+
+    def test_a_pull_with_no_living_bot_has_no_distance(self):
+        """M7: yd=na, never a distance of 0."""
+        found = read(fight(shield(1, 30000, 25000, mode="default", alive=()), yd="na"))
+        self.assertEqual(found["pull"], dict(early=0, yd=None))
+        self.assertIn("shield 1: handled", found["holds"])
 
 
 class SplitTest(unittest.TestCase):
@@ -395,7 +595,8 @@ class NazjarRunTest(RunHarness):
         """Codex P2 on e19da279: run() catches only ValueError around a case's reading, so the open shield's reading
         must never raise; the other case still reads and readings.json is still written."""
         ghursha = ROSTER + window(MAGE, [96.0, 90.0, 84.0], [])
-        nazjar = [line for line in fight(tick(20000), [ev(30000, "shield_up", shield=1)],
+        nazjar = [line for line in fight(tick(20000), [ev(28500, "shield_raise", wave=1),
+                                                       ev(30000, "shield_up", shield=1)],
                                           tick(31000, shield=1, adds=ADDS)) if "event=end" not in line]
         self.trace_lines = [CASE] + ghursha + [NZ_CASE] + nazjar
         report = tott_diag.run(self.layout, cases=("ghursha", "nazjar"), log=lambda _: None)
@@ -460,13 +661,66 @@ class NativeNazjarTest(unittest.TestCase):
         self.assertIn("if (S::NazjarHolds(start.held, 0))\n            Hold(map);", pull)
         for name in ("WatchNazjar", "PullNazjar"):
             self.assertEqual(self.method(name).count("Hold(map);"), 1, name)
-        for name in ("Events", "SampleNazjar", "OnShockPrepare", "OnShockCast", "OnShockCancel", "OnShield"):
+        for name in ("Events", "SampleNazjar", "OnShockPrepare", "OnShockCast", "OnShockCancel", "OnShield",
+                     "OnRaise"):
             self.assertNotIn("Hold(", self.method(name), name)
 
     def test_the_watch_writes_its_events_before_any_hold_and_samples_last(self):
         watch = self.method("WatchNazjar")
         self.assertLess(watch.index("Events(map, nazjar, since);"), watch.index("S::NazjarHolds("))
         self.assertLess(watch.index("S::NazjarHolds("), watch.index("SampleNazjar("))
+
+    def test_her_absence_after_the_pull_is_her_evade_never_a_missing_boss(self):
+        """C1: her evade despawns her (dynamic respawn) in the map update before the watch: the events first, null-safe,
+        then the end (a kill only with her boss state DONE), before the hold and the sample."""
+        watch = self.method("WatchNazjar")
+        self.assertNotIn("nazjar_missing", watch)
+        self.assertLess(watch.index("Events(map, nazjar, since);"), watch.index("S::NazjarEndOf("))
+        self.assertIn("S::NazjarEndOf(NazjarDone(map), nazjar && NazjarInFight(nazjar), wiped, since)", watch)
+        self.assertLess(watch.index("S::NazjarEndOf("), watch.index("S::NazjarHolds("))
+        self.assertIn("GetBossState(L::DATA_LADY_NAZJAR) == DONE", self.function("bool NazjarDone(Map* map)"))
+        events = self.method("Events")
+        self.assertIn("map->GetCreature(ObjectGuid(add))", events)  # the adds already seen, by guid
+        self.assertIn("if (nazjar)\n            for (Creature* add : HerAdds(nazjar))", events)  # new ones around her
+        self.assertIn("S::AddDespawnedLine(", events)
+        body = events.splitlines()
+        for i, line in enumerate(body):  # every read of her guarded: she can be gone
+            if "nazjar->" in line:
+                self.assertTrue("nazjar && " in line or "nazjar ? " in line or body[i - 1].strip() == "if (nazjar)",
+                                line)
+
+    def test_the_hook_lines_come_before_this_tick_s_adds_and_the_shield_lines_after(self):
+        """Hook lines carry the last tick's clock, the adds this tick's: written in this order the log keeps the game's,
+        so her raise precedes the deaths after it, and adds_alive follows this tick's deaths."""
+        events = self.method("Events")
+        self.assertLess(events.index("for (std::string const& line : lines)"), events.index("adds.Tick("))
+        self.assertLess(events.index("adds.Tick("), events.index("S::ShieldDownLine("))
+        self.assertIn("adds.AliveIn(drop->shield)", events)
+        self.assertIn("S::ShockLine(S::Shock::Failed", events)  # a cast whose bar emptied with no hook
+        self.assertIn("CURRENT_GENERIC_SPELL", events)
+
+    def test_her_raise_is_marked_from_her_shield_cast_s_prepare(self):
+        raise_ = self.method("OnRaise")
+        self.assertIn("T::Id::WaterspoutShield", raise_)
+        self.assertIn("S::ShieldRaiseLine(NowMs(), ++nzRaises)", raise_)
+        prepare = dict(self.hooks("NazjarSpells"))["OnSpellPrepare"]
+        self.assertIn("trial.OnRaise(caster, info);", prepare)
+
+    def test_the_pull_gives_up_on_time_and_world_ticks_both(self):
+        """M1, the PM's rule: one long tick (a teleport or a grid load) is never a pull nobody answered."""
+        pull = self.method("PullNazjar")
+        self.assertIn("phaseMs >= ForceAfterMs && phaseTicks >= ForceAfterTicks", pull)
+        self.assertIn("phaseMs >= EngageWaitMs && phaseTicks >= EngageWaitTicks", pull)
+        self.assertRegex(self.native(), r"void Phase\(std::string const& next\) \{[^}\n]*phaseTicks = 0;")
+        self.assertIn("++phaseTicks;", self.method("Update"))
+        self.assertIn("std::optional<float> nearest;", pull)  # M7: no living bot, no distance
+
+    def test_her_cast_bar_reads_her_channel_too_and_an_add_s_on_counts_its_victims(self):
+        """M2 and M6: her shield is a self-channel; on= is the members whose victim the add is, as designed."""
+        sample = self.method("SampleNazjar")
+        self.assertIn("GetCurrentSpell(CURRENT_CHANNELED_SPELL)", sample)
+        self.assertIn("bot->GetVictim() == add", sample)
+        self.assertNotIn("current == add", sample)
 
     def test_every_hook_returns_first_unless_the_capture_s_open_nazjar_watch_holds_its_instance(self):
         """The PM's condition: the capture's state first, then the map and the instance, before any other read."""
@@ -482,13 +736,18 @@ class NativeNazjarTest(unittest.TestCase):
                 first = body.strip().splitlines()[0]
                 self.assertRegex(first, r"^if \(!trial\.Hears\((caster|unit)\)\)$")
         text = self.native()
-        for word in ("ALLSPELLHOOK_ON_PREPARE", "ALLSPELLHOOK_ON_CAST", "ALLSPELLHOOK_ON_CAST_CANCEL",
-                     "UNITHOOK_ON_AURA_APPLY", "UNITHOOK_ON_AURA_REMOVE", "new NazjarSpells();", "new NazjarShield();"):
+        # I4: CALL_ENABLED_HOOKS runs only the hooks listed, so each list is pinned whole, token by token
+        self.assertRegex(text, r"AllSpellScript\(\"DojoTottDiagNazjarSpells\", \{ ALLSPELLHOOK_ON_PREPARE, "
+                               r"ALLSPELLHOOK_ON_CAST,\s+ALLSPELLHOOK_ON_CAST_CANCEL \}\)")
+        self.assertRegex(text, r"UnitScript\(\"DojoTottDiagNazjarShield\", true, \{ UNITHOOK_ON_AURA_APPLY, "
+                               r"UNITHOOK_ON_AURA_REMOVE \}\)")
+        for word in ("new NazjarSpells();", "new NazjarShield();"):
             self.assertIn(word, text)
 
     def test_the_hooks_and_the_sampler_only_read(self):
         """M8 and the PM's condition: no cast, heal, threat, damage or state change in anything that watches."""
-        for name in ("OnShockPrepare", "OnShockCast", "OnShockCancel", "OnShield", "SampleNazjar", "Events"):
+        for name in ("OnShockPrepare", "OnShockCast", "OnShockCancel", "OnShield", "OnRaise", "SampleNazjar",
+                     "Events"):
             body = self.method(name)
             for word in ("CastSpell", "CastCustomSpell", "HealBySpell", "DealHeal", "ModifyHealth", "AddThreat",
                          "SetHealth", "SetPower", "DealDamage", "AttackStart", "AttackStop", "InterruptSpell",
@@ -514,6 +773,9 @@ class NativeNazjarTest(unittest.TestCase):
         self.assertIn("S::CutByKick(locked, info->GetSchoolMask())", cancel)
         self.assertLess(cancel.index("IsSchoolLocked("), cancel.index("S::CutByKick("))
         self.assertLess(cancel.index("S::CutByKick("), cancel.index("kicks.Cancelled("))
+        # I4: every cancel has its line, a kick's before its kicker
+        self.assertLess(cancel.index("S::ShockCutLine(NowMs(), kick)"), cancel.index("if (!kick)"))
+        self.assertLess(cancel.index("if (!kick)"), cancel.index("kicks.Cancelled("))
         self.assertEqual(self.native().count("IsSchoolLocked("), 1)  # no other reading of a lock anywhere
         self.assertNotIn("SPELL_SCHOOL_MASK_ALL", cancel)
 

@@ -20,14 +20,20 @@
 {"kind": "nz_add", "fields": {"ms": 30200, "add": 17379391646331830564, "entry": 44404, "hp": 88.1, "victim": 4102, "on": 2}, "line": "dojo_tott_nz_add ms=30200 add=17379391646331830564 entry=44404 hp=88.10 victim=4102 on=2"}
 {"kind": "nz_pull", "fields": {"ms": 0, "event": "pull", "early": 0, "yd": 26.4}, "line": "dojo_tott_nz_event ms=0 event=pull early=0 yd=26.40"}
 {"kind": "nz_pull", "fields": {"ms": 0, "event": "pull", "early": 1, "yd": 21.75}, "line": "dojo_tott_nz_event ms=0 event=pull early=1 yd=21.75"}
+{"kind": "nz_pull", "fields": {"ms": 0, "event": "pull", "early": 0, "yd": null}, "line": "dojo_tott_nz_event ms=0 event=pull early=0 yd=na"}
+{"kind": "nz_shield_raise", "fields": {"ms": 30000, "event": "shield_raise", "wave": 1}, "line": "dojo_tott_nz_event ms=30000 event=shield_raise wave=1"}
 {"kind": "nz_shield_up", "fields": {"ms": 31500, "event": "shield_up", "shield": 1}, "line": "dojo_tott_nz_event ms=31500 event=shield_up shield=1"}
-{"kind": "nz_shield_down", "fields": {"ms": 91510, "event": "shield_down", "shield": 1, "adds_alive": 2, "held_ms": 60010, "mode": "expire"}, "line": "dojo_tott_nz_event ms=91510 event=shield_down shield=1 adds_alive=2 held_ms=60010 mode=expire"}
-{"kind": "nz_shield_down", "fields": {"ms": 150040, "event": "shield_down", "shield": 2, "adds_alive": 0, "held_ms": 24800, "mode": "default"}, "line": "dojo_tott_nz_event ms=150040 event=shield_down shield=2 adds_alive=0 held_ms=24800 mode=default"}
-{"kind": "nz_add_died", "fields": {"ms": 52000, "event": "add_died", "add": 17379391646331830564, "entry": 44404, "shield": 1, "since_shield_ms": 20500}, "line": "dojo_tott_nz_event ms=52000 event=add_died add=17379391646331830564 entry=44404 shield=1 since_shield_ms=20500"}
+{"kind": "nz_shield_down", "fields": {"ms": 91510, "event": "shield_down", "shield": 1, "adds_alive": 2, "wave_alive": 2, "held_ms": 60010, "mode": "expire"}, "line": "dojo_tott_nz_event ms=91510 event=shield_down shield=1 adds_alive=2 wave_alive=2 held_ms=60010 mode=expire"}
+{"kind": "nz_shield_down", "fields": {"ms": 150040, "event": "shield_down", "shield": 2, "adds_alive": 2, "wave_alive": 0, "held_ms": 24800, "mode": "default"}, "line": "dojo_tott_nz_event ms=150040 event=shield_down shield=2 adds_alive=2 wave_alive=0 held_ms=24800 mode=default"}
+{"kind": "nz_add_died", "fields": {"ms": 52000, "event": "add_died", "add": 17379391646331830564, "entry": 44404, "wave": 1, "since_shield_ms": 20500}, "line": "dojo_tott_nz_event ms=52000 event=add_died add=17379391646331830564 entry=44404 wave=1 since_shield_ms=20500"}
+{"kind": "nz_add_despawned", "fields": {"ms": 260040, "event": "add_despawned", "add": 17379391646331830565, "entry": 40633, "wave": 2}, "line": "dojo_tott_nz_event ms=260040 event=add_despawned add=17379391646331830565 entry=40633 wave=2"}
 {"kind": "nz_shock_cast", "fields": {"ms": 14000, "event": "shock_cast", "victim": 4101}, "line": "dojo_tott_nz_event ms=14000 event=shock_cast victim=4101"}
 {"kind": "nz_shock_kicked", "fields": {"ms": 15100, "event": "shock_kicked", "by": 4104}, "line": "dojo_tott_nz_event ms=15100 event=shock_kicked by=4104"}
 {"kind": "nz_shock_kicked", "fields": {"ms": 46000, "event": "shock_kicked", "by": 0}, "line": "dojo_tott_nz_event ms=46000 event=shock_kicked by=0"}
 {"kind": "nz_shock_done", "fields": {"ms": 17000, "event": "shock_done", "victim": 4101}, "line": "dojo_tott_nz_event ms=17000 event=shock_done victim=4101"}
+{"kind": "nz_shock_cut", "fields": {"ms": 15100, "event": "shock_cut", "kick": 1}, "line": "dojo_tott_nz_event ms=15100 event=shock_cut kick=1"}
+{"kind": "nz_shock_cut", "fields": {"ms": 29400, "event": "shock_cut", "kick": 0}, "line": "dojo_tott_nz_event ms=29400 event=shock_cut kick=0"}
+{"kind": "nz_shock_failed", "fields": {"ms": 33040, "event": "shock_failed", "victim": 4101}, "line": "dojo_tott_nz_event ms=33040 event=shock_failed victim=4101"}
 {"kind": "nz_death", "fields": {"ms": 200400, "event": "death", "bot": 4101, "nazjar_hp": 23.5}, "line": "dojo_tott_nz_event ms=200400 event=death bot=4101 nazjar_hp=23.50"}
 {"kind": "nz_end", "fields": {"ms": 260000, "event": "end", "ending": "wipe"}, "line": "dojo_tott_nz_event ms=260000 event=end ending=wipe"}
 {"kind": "nz_end", "fields": {"ms": 301000, "event": "end", "ending": "killed"}, "line": "dojo_tott_nz_event ms=301000 event=end ending=killed"}

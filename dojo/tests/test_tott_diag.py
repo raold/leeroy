@@ -386,8 +386,9 @@ class LinesGoldenTest(unittest.TestCase):
         self.assertGreaterEqual(len(cases), 31)
         self.assertEqual({case["kind"] for case in cases},
                          {"roster", "party", "bot", "release", "damage", "case", "nz_boss", "nz_party", "nz_add",
-                          "nz_pull", "nz_shield_up", "nz_shield_down", "nz_add_died", "nz_shock_cast",
-                          "nz_shock_kicked", "nz_shock_done", "nz_death", "nz_end"})
+                          "nz_pull", "nz_shield_raise", "nz_shield_up", "nz_shield_down", "nz_add_died",
+                          "nz_add_despawned", "nz_shock_cast", "nz_shock_kicked", "nz_shock_done", "nz_shock_cut",
+                          "nz_shock_failed", "nz_death", "nz_end"})
         for case in cases:
             with self.subTest(line=case["line"]):
                 self.assertEqual(tott_diag.parse(case["kind"], case["line"]), case["fields"])
