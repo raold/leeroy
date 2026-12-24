@@ -58,7 +58,13 @@ def test_a_later_expansion_named_is_a_soft_tell():
     assert find_tells("we cleared Throne of the Tides last night") == []  # installed (map 643)
     assert find_tells("we cleared the Stonecore last night") == []  # installed (map 725)
     assert [t.reason for t in find_tells("the Court of Stars next week")] == ["era"]
+    assert find_tells("Lorewalker Stonestep took forever last night") == []  # installed (map 960)
+    assert [t.reason for t in find_tells("Lorewalker Cho again")] == ["era"]
     assert "era" not in OWED_HARD_TELLS and "era" not in DROP_ON_RETRY
+
+
+def test_stormstout_brewery_is_no_later_expansion():
+    assert find_tells("Stormstout Brewery next week") == []  # being ported (map 961, #758)
 
 
 def test_the_vortex_pinnacle_is_no_later_expansion():

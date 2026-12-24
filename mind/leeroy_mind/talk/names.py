@@ -101,8 +101,9 @@ INSTANCE_WORDS = (
     "trial of the champion", "utgarde keep", "utgarde pinnacle", "the nexus", "oculus",
     "gundrak", "drak'tharon", "violet hold", "azjol-nerub", "ahn'kahet", "halls of lightning",
     "halls of stone", "culling of stratholme", "frozen halls",
-    # the installed Cataclysm 5-mans
+    # the installed Cataclysm and Pandaria 5-mans
     "throne of the tides", "blackrock caverns", "stonecore", "vortex pinnacle",
+    "temple of the jade serpent",
     *(bare(p).casefold() for p in INSTANCE_PAGES))
 BOSS_WORDS = (
     "marrowgar", "deathwhisper", "gunship", "saurfang", "festergut", "rotface", "putricide",
