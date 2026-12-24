@@ -1336,6 +1336,9 @@ class SetsTest(unittest.TestCase):
         state["judged_with"] = dict(stimuli={},
                                     stimuli_report="no dojo-brc-stim report of this build that did not abort")
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        sets.rejudge(self.layout, self.table, out)
+        self.assertNotIn("judged_with", self.state_of(dict(out=out)))
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         self.stim("20261222_150000", "since")
         again = sets.rejudge(self.layout, self.table, out)
         self.assertEqual(self.judged[-1]["stimuli"].get("wipe"), ["wipe from since"])
@@ -2892,39 +2895,126 @@ class SetsTest(unittest.TestCase):
                     self.assertEqual(self.verdicts(report)["G2"], ("fail", "stopped: 1 clears in 3 runs, 9 needed"))
                     self.assertEqual(len(self.starts()), 4)
 
-    # V2: a voided stimulus run
+    # V2: a voided stimulus run. No older one stands in for it, and no set starts until the stimuli have run again
+    # (brc-dojo-gate.md, "Void runs"; PM, 2026-12-24)
 
-    def test_a_voided_stimulus_run_is_never_the_newest_valid_one(self):
-        """An older sound one is; `attempts` says which was void."""
-        name = "20261222_100000-brc-stim-held"
-        self.stim("20261222_090000", "sound")
-        self.stim("20261222_100000", "held")
-        self.note_stim(name, reason="wow+memory")
-        report = self.run_sets()
-        self.assertEqual(self.judged[0]["stimuli"]["wipe"], ["wipe from sound"])
-        self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-sound")
-        self.assertEqual([(a["folder"], a.get("voids")) for a in report["attempts"]],
-                         [("20261222_090000-brc-stim-sound", None),
-                          (name, self.listed((name, None, None), reason="wow+memory"))])
+    HELD = "20261222_100000-brc-stim-held"
 
-    def test_with_only_voided_stimulus_runs_there_are_none_until_a_sound_one_is_made(self):
-        self.stim("20261222_100000", "held")
-        self.note_stim("20261222_100000-brc-stim-held")
-        report = self.run_sets()
-        self.assertNotIn("wipe", self.judged[0]["stimuli"])
-        self.assertRegex(report["stimuli_report"], "^none found: .*void: 20261222_100000-brc-stim-held")
+    def held_stim(self, left="whole", reason="wow", **extra):
+        """A stimulus run the guard held, after a sound one of 09:00, and what it left: a whole report, one with its
+        error, one cut short, or none."""
+        self.stim("20261222_090000", "sound", **extra)
+        self.stim("20261222_100000", "held", **dict(extra, error="RA timed out") if left == "aborted" else extra)
+        report = self.root / "data/runs" / self.HELD / "report.json"
+        if left == "cut short":
+            report.write_text(report.read_text(encoding="utf-8")[:40], encoding="utf-8")
+        if left == "none":
+            report.unlink()
+        self.note_stim(self.HELD, reason=reason)
+
+    def test_a_judgment_after_a_voided_stimulus_run_has_no_stimuli_and_names_it(self):
+        """Whatever the held run left, and though one that did not finish came after it. The next sound one counts."""
+        for left in ("whole", "aborted", "cut short", "none"):
+            with self.subTest(left=left):
+                self.setUp()
+                self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
+                report = self.run_sets()
+                self.held_stim(left, reason="wow+memory", stimuli=self.G8_LINES)
+                self.stim("20261222_103000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
+                again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+                self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus"))
+                self.assertFalse(again["ok"])
+                self.assertRegex(again["stimuli_report"], rf"^none found: .*{self.HELD}.* void \(wow\+memory\)")
+                self.assertNotIn("judged_with", self.state_of(report))
+                self.assertEqual([(a["folder"][16:], a.get("voids")) for a in again["attempts"]],
+                                 [("brc-stim-sound", None),
+                                  ("brc-stim-held", self.listed((self.HELD, None, None), reason="wow+memory")),
+                                  ("brc-stim-aborted", None)])
+                self.stim("20261222_110000", "since", stimuli=self.G8_LINES)
+                again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+                self.assertEqual(self.verdicts(again)["G8"][0], "pass")
+                self.assertEqual(again["stimuli_report"], "20261222_110000-brc-stim-since")
+
+    def test_a_voided_stimulus_run_before_a_sound_one_or_of_another_build_or_kind_changes_nothing(self):
+        for stamp, extra in (("20261222_080000", {}), ("20261222_100000", dict(source="other")),
+                             ("20261222_100000", dict(kind="dojo-tott-stim"))):
+            with self.subTest(stamp=stamp, **extra):
+                self.setUp()
+                self.stim("20261222_090000", "sound")
+                self.stim(stamp, "held", **extra)
+                self.note_stim(f"{stamp}-brc-stim-held")
+                report = self.run_sets()
+                self.assertEqual(self.judged[0]["stimuli"]["wipe"], ["wipe from sound"])
+                self.assertEqual((report["ok"], report["stimuli_report"]), (True, "20261222_090000-brc-stim-sound"))
+
+    def test_no_set_starts_over_a_voided_stimulus_run(self):
+        """Nor over one whose guard file leaves that open, and nor does a partial run. Refused before anything changes,
+        until the stimuli have run again."""
+        for left, content in (("whole", None), ("aborted", None), ("none", None), ("whole", "{")):
+            with self.subTest(left=left, content=content):
+                self.setUp()
+                runs = self.root / "data/runs"
+                self.held_stim(left)
+                if content:
+                    (runs / self.HELD / "guard-void.json").write_text(content, encoding="utf-8")
+                before = sorted(runs.iterdir())
+                for kw in ({}, dict(only=("A",)), dict(seeds={"A": 1})):
+                    with self.subTest(**kw):
+                        with self.assertRaisesRegex(LayoutError, f"{self.HELD}.*the Test sets start once the stimuli "
+                                                                 "have run again"):
+                            sets.run(self.layout, self.table, log=lambda _: None, **kw)
+                        self.assertEqual((self.calls, sorted(runs.iterdir())), ([], before))
+                self.stim("20261222_110000", "since")
+                self.assertTrue(self.run_sets()["ok"])
+                self.assertEqual(self.judged[-1]["stimuli"].get("wipe"), ["wipe from since"])
+
+    def test_a_resume_over_a_voided_stimulus_run_keeps_what_was_run_and_starts_nothing(self):
+        """The new stimulus run overwrites the realm's logs, so the dead runner's are kept first."""
+        out = self.run_killed(lambda: "tp-3" in self.dc.plans)
+        self.held_stim()
+        report = self.run_sets(resume=out)
+        self.assertEqual((self.calls, self.seeds_started()), ([("logs", "s1")], [1, 2, 3]))
+        self.assertRegex(report["paused"] or "", f"{self.HELD}.*the Test sets start once the stimuli have run again")
+        self.assertEqual((report["ok"], report["left"], self.judged), (False, {"B": 2, "S5": 1}, []))
         self.stim("20261222_110000", "since")
-        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
-        self.assertEqual(again["stimuli_report"], "20261222_110000-brc-stim-since")
+        report = self.run_sets(resume=out)
+        self.assertEqual((report["ok"], self.seeds_started()), (True, [1, 2, 3, 11, 12, 16]))
+        self.assertEqual([(len(r.lines), r.crashed) for r in self.judged[0]["a"]], [(3, False), (3, False), (0, True)])
+        self.assertEqual(self.judged[0]["stimuli"].get("wipe"), ["wipe from since"])
+
+    def test_a_resume_with_nothing_left_to_start_is_judged_without_the_stimuli(self):
+        out = Path(self.run_sets()["out"])
+        self.held_stim()
+        report = self.run_sets(resume=out)
+        self.assertEqual((len(self.starts()), report["paused"], report["left"]), (6, None, {}))
+        self.assertNotIn("wipe", self.judged[-1]["stimuli"])
+        self.assertRegex(report["stimuli_report"], f"^none found: .*{self.HELD}")
 
     def test_a_voided_stimulus_run_an_earlier_judgment_kept_is_given_up(self):
+        """The one before it does not stand in either."""
         self.stim("20261222_090000", "sound")
         self.stim("20261222_100000", "held")
         report = self.run_sets()
-        self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-held")
-        self.note_stim("20261222_100000-brc-stim-held")
+        self.assertEqual(report["stimuli_report"], self.HELD)
+        self.note_stim(self.HELD)
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
-        self.assertEqual(again["stimuli_report"], "20261222_090000-brc-stim-sound")
+        self.assertRegex(again["stimuli_report"], f"^none found: .*{self.HELD}")
+        self.assertNotIn("wipe", self.judged[-1]["stimuli"])
+        self.assertNotIn("judged_with", self.state_of(report))
+        self.stim("20261222_110000", "since")
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(self.judged[-1]["stimuli"]["wipe"], ["wipe from since"])
+        self.assertEqual(self.state_of(report)["judged_with"]["stimuli_report"], "20261222_110000-brc-stim-since")
+
+    def test_a_sound_stimulus_run_an_earlier_judgment_kept_stays_the_run_s_over_a_newer_voided_one(self):
+        """A run's evidence never moves with a newer stimulus run; one of its own seeds may still run again."""
+        self.stim("20261222_090000", "sound")
+        out = Path(self.run_sets()["out"])
+        self.stim("20261222_100000", "held")
+        self.note_stim(self.HELD)
+        self.note(out, dict(plan="tp-5", set="B", seed=12, state="launched"))
+        report = self.run_sets(resume=out)
+        self.assertEqual((report["ok"], self.seeds_started()[6:]), (True, [12]))
         self.assertEqual(self.judged[-1]["stimuli"]["wipe"], ["wipe from sound"])
 
     def test_a_stimulus_run_whose_guard_file_cannot_be_read_is_not_used_and_no_older_one_stands_in(self):
@@ -2940,21 +3030,19 @@ class SetsTest(unittest.TestCase):
                 with self.subTest(how=how, kept=kept):
                     self.setUp()
                     path = self.root / "data/runs" / name / "guard-void.json"
+                    if not kept:
+                        report = self.run_sets()
                     self.stim("20261222_090000", "older")
                     self.stim("20261222_100000", "newest")
-                    if not kept:
-                        spoil()
-                    report = self.run_sets()
                     if kept:
+                        report = self.run_sets()
                         self.stim("20261222_110000", "since")
-                    path.unlink(missing_ok=True)
                     spoil()
                     again = sets.rejudge(self.layout, self.table, Path(report["out"]))
-                    for at, judged in (((-1, again),) if kept else ((0, report), (-1, again))):
-                        self.assertNotIn("wipe", self.judged[at]["stimuli"])
-                        self.assertRegex(judged["stimuli_report"], "^none found: .*brc-stim-newest.*guard-void.json")
-                        [a] = [a for a in judged["attempts"] if a["folder"] == name]
-                        self.assertIn("guard-void.json", a.get("void_error", ""))
+                    self.assertNotIn("wipe", self.judged[-1]["stimuli"])
+                    self.assertRegex(again["stimuli_report"], "^none found: .*brc-stim-newest.*guard-void.json")
+                    [a] = [a for a in again["attempts"] if a["folder"] == name]
+                    self.assertIn("guard-void.json", a.get("void_error", ""))
                     path.unlink()
                     again = sets.rejudge(self.layout, self.table, Path(report["out"]))
                     self.assertEqual(again["stimuli_report"], name)
@@ -2965,6 +3053,7 @@ class SetsTest(unittest.TestCase):
         killed = self.root / "data/runs/20261222_080000-brc-stim-killed"
         killed.mkdir()
         self.note_stim(killed.name)
+        self.stim("20261222_090000", "sound")
         self.hold("tp-2")
         first = Path(self.run_sets()["out"])
         second = Path(self.run_sets()["out"])
@@ -3102,6 +3191,65 @@ class SetsTest(unittest.TestCase):
             self.assertTrue(judged["ok"], judged)
             self.assertEqual(judged.get("voids"), self.listed(("tp-5", "B", 12)))
             self.assertEqual([r.record["planId"] for r in self.judged[-1]["b"]], ["tp-4", "tp-7"])
+
+    def refused(self, out) -> str:
+        """--judge's refusal, which leaves the run's files as they were."""
+        files = {path: path.read_bytes() for path in (out / "state.json", out / "report.json") if path.exists()}
+        with self.assertRaises(LayoutError) as said:
+            sets.rejudge(self.layout, self.table, out)
+        self.assertEqual({path: path.read_bytes() for path in files}, files)
+        return str(said.exception)
+
+    STALE = "The report.json on disk is out of date"
+
+    def test_a_refused_judgment_says_that_an_older_report_is_out_of_date_and_names_its_voids(self):
+        """The report on disk says ok, and the void came after it: whatever --judge refuses the run for, its message
+        says so, until the report lists the void."""
+        sql = self.root / "data/sql/test-dungeon.sql"
+        report = self.run_sets()
+        out = Path(report["out"])
+        ok = (out / "report.json").read_bytes()
+        sql.write_text(SQL + "-- another\n", encoding="utf-8")
+        self.assertNotIn(self.STALE, self.refused(out))
+        self.note(out, dict(plan="tp-5", set="B", seed=12, state="launched"),
+                  dict(plan="tp-6", set="S5", seed=16, state="launched"), reason="wow+memory")
+        named = r".*tp-5 \(set B seed 12: wow\+memory\), tp-6 \(set S5 seed 16: wow\+memory\)"
+        self.assertRegex(self.refused(out), "--sql-out files changed.*" + self.STALE + named)
+        sql.write_text(SQL, encoding="utf-8")
+        self.assertRegex(self.refused(out), r"not finished \(B 1, S5 1 left, 2 void.*--resume it.*" + self.STALE
+                         + named)
+        report = self.run_sets(resume=out)
+        self.assertTrue(report["ok"], report)
+        state = self.state_of(report)
+        del state["sessions"][-1]["native_logs"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        said = self.refused(out)
+        self.assertIn("has not kept its logs", said)
+        self.assertNotIn(self.STALE, said)
+        (out / "report.json").write_bytes(ok)  # its runner died before it wrote the new one
+        self.assertRegex(self.refused(out), "has not kept its logs.*" + self.STALE + named)
+        (out / "report.json").unlink()
+        self.assertNotIn(self.STALE, self.refused(out))
+
+    def test_a_refused_judgment_says_so_too_when_the_guard_s_file_leaves_open_what_was_held(self):
+        out = Path(self.run_sets()["out"])
+        sql = self.root / "data/sql/test-dungeon.sql"
+        (out / "guard-void.json").write_text("{", encoding="utf-8")
+        sql.write_text(SQL + "-- another\n", encoding="utf-8")
+        self.assertRegex(self.refused(out), "--sql-out files changed.*" + self.STALE + ".*guard-void.json: unreadable")
+        sql.write_text(SQL, encoding="utf-8")
+        self.assertIn("guard-void.json", sets.rejudge(self.layout, self.table, out)["void_error"])
+        sql.write_text(SQL + "-- another\n", encoding="utf-8")
+        self.assertNotIn(self.STALE, self.refused(out))  # that report says it itself
+
+    def test_a_refused_judgment_of_a_paused_run_whose_report_lists_its_void_says_nothing_of_it(self):
+        self.hold("tp-2")
+        self.live = [None, None, None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual((report["paused"], report.get("voids")), ("owner online", self.listed(("tp-2", "A", 2))))
+        said = self.refused(Path(report["out"]))
+        self.assertIn("1 void in guard-void.json", said)
+        self.assertNotIn(self.STALE, said)
 
     def test_a_finished_run_from_before_the_modes_with_a_void_is_not_finished_either(self):
         self.gated()
@@ -3273,7 +3421,7 @@ class SetsTest(unittest.TestCase):
 
     def test_a_guard_file_that_does_not_say_what_was_held_stops_the_sets_by_name_with_no_verdict(self):
         """Never a loss: the proof decides nothing on runs that may be void, though seeds 1 and 2 are lost. A resume
-        starts nothing either, until the file is put right."""
+        starts nothing either, until the file is put right, the original beside it."""
         for shape, content in self.misfits().items():
             with self.subTest(shape=shape):
                 self.setUp()
@@ -3293,7 +3441,7 @@ class SetsTest(unittest.TestCase):
                 self.assertIn("guard-void.json", report["void_error"])
                 self.assertEqual((len(self.starts()), self.calls.count(("start",))), (2, 0))
                 self.dc.lose = {1}
-                (out / "guard-void.json").unlink()
+                (out / "guard-void.json").rename(out / "guard-void.original.json")
                 self.note(out, dict(plan="tp-2", set="A", seed=2, state="launched"))
                 report = self.run_sets(resume=out)
                 self.assertEqual(self.seeds_started(), [1, 2, 2, *range(3, 17)])
@@ -3784,7 +3932,7 @@ class CliTest(unittest.TestCase):
                                       "     other attempts of this build (report.json): s1"]),
                               (dict(done, limit="", attempts=done["attempts"][1:]), []),
                               (dict(done, limit="", stimuli_report="none found", attempts=[dict(folder="a-sets")]),
-                               ["     other attempts of this build (report.json): a-sets"]),
+                               ["     stimuli: none found", "     other attempts of this build (report.json): a-sets"]),
                               ({k: v for k, v in done.items() if k not in ("limit", "stimuli_report")},  # a judge_error
                                ["     other attempts of this build (report.json): s1, s2"])):
             with self.subTest(lines=lines), patch.object(cli, "load", return_value="layout"), \
