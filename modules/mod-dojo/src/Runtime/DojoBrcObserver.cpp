@@ -1014,12 +1014,12 @@ public:
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(player->FindMap()))
         {
-            // Rule D: this kill paid the party; whoever is dead at it got none of it.
+            // Rule D: this kill paid the party; whoever is dead at it, or on its way out of the world, got none of it.
             if (victim)
             {
                 std::set<uint64_t> alive;
                 player->GetMap()->DoForAllPlayers([&](Player* member) {
-                    if (member->IsAlive())
+                    if (member->IsInWorld() && member->IsAlive())
                         alive.insert(member->GetGUID().GetRawValue());
                 });
                 run->PaidKill(victim->GetGUID().GetRawValue(), alive);
