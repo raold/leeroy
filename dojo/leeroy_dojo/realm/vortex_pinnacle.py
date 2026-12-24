@@ -804,6 +804,14 @@ class _Parsed:
         value = rows[0].get("done_mask", "") if len(rows) == 1 else ""
         return int(value) if g.COUNT.fullmatch(value) else None
 
+    def lost_kills(self) -> list[str]:
+        """The bosses whose kill the done mask names and no done line does: their lines are lost, so the run did get
+        there and can't be read (rule E)."""
+        mask = self.raw_mask()
+        if mask is None or "encounter" in self.bad:
+            return []
+        return [b for i, b in enumerate(BOSSES) if mask >> i & 1 and b not in self.done]
+
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable."""
         if self.run.crashed or self.run.manual:
@@ -1187,7 +1195,8 @@ def _crossings(a: list[_Parsed], b: list[_Parsed], stimuli: dict) -> Gate:
 def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> Gate:
     """C6 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
     ever (boss or elite trash corpse, summons' included), elite gold in its band over the placed elites that pay, the
-    summons and the other elites set aside and counted. A known fail beats an unread run and a missing item table."""
+    summons and the other elites set aside and counted. A run whose mask names a kill that has no line is unread for it.
+    A known fail beats an unread run and a missing item table."""
     if _sizes(a, b):
         return Gate("C6", "no data", _sizes(a, b))
     lo, hi = GOLD_RANGE
@@ -1204,6 +1213,8 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
             kills += 1
             good += len(r["items"]) == DROPS[boss] and all(i in LOOT[boss] for i in r["items"])
             missing |= {i for i in r["items"] if items is not None and i not in items}
+        if p.lost_kills():
+            unread.append(f"run {p.label}: the mask names a kill without its lines, {', '.join(p.lost_kills())}")
         placed = [r for r in p.gold if not r["summon"] and r["entry"] in PAYERS]
         summons += sum(r["summon"] for r in p.gold)
         others += sum(1 for r in p.gold if not r["summon"] and r["entry"] not in PAYERS)
