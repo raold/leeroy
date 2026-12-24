@@ -1769,6 +1769,9 @@ world. The check fails closed: a missing `worldserver.conf` or `modules/playerbo
 a logger level it cannot read, or a `LogInGroupOnly` that is not one of the core's true spellings (`1`, `y`, `on`,
 `yes`, `true`, any case) is refused. So a capture's configuration never reaches a gate's measurements. After a
 capture, name `dungeon-gate` again and `provision --configs-only` before the next gate run.
+The capture's runner also refuses, before the world, a realm where mod-leeroy may be on (`tott_diag.leeroy_refusal`):
+a missing `modules/mod_leeroy.conf`, or a `Leeroy.Enable` other than one of the core's false spellings (`0`, `n`, `off`,
+`no`, `false`, any case). It defaults to on, and its group rez (GroupRezJob) releases dead bots, which would end a case.
 
 The native `dojo tottdiag start ghursha <token>` puts four level-80 playerbots from RNDBOTDOJO (a prot paladin, a holy
 priest, a fire mage, a combat rogue) under the human fixture, S6's way, in a fresh normal instance. The fixture is a
@@ -1820,7 +1823,8 @@ or a malformed line is an error and fails the run, never a reading. Reports and 
 
 `dojo tottdiag start nazjar <token>` (its readings registered before any run, corrected before any data) puts the
 same four, at level 80, 25 yd from her spawn along its facing, just outside her aggro of about 22 yd. If she has
-not engaged after 3 s and 3 world ticks the capture forces her onto the tank, and it gives up after 10 s and 10 ticks.
+not engaged after 3 s and 5 world ticks the capture forces her onto the tank, and it gives up after 10 s and 10 ticks
+(after a long tick her dungeon's next full update can come on the 4th world tick: the 5th is one spare).
 When she is first seen engaged, every bot's health and power are set full once, directly. The `nz_pull` line records
 whether she engaged first (`early=1`, which the report names as "pulled early") and the nearest living bot's distance
 (`yd=na` with none alive). The capture holds no one: it records the fight as the bots play it, through two Waterspout
@@ -1851,12 +1855,17 @@ boss. A dead bot never releases mid-fight: its master, the fixture, is a real pl
 
 - `timer`: removed by `expire` with adds alive. `expire` with no adds alive is still `timer`, marked `tie=1` (the last
   add died on the tick the shield lapsed);
-- `inconclusive: superseded`: removed by `cancel`, her next shield's raise interrupting this one's channel (a health
-  threshold crossed while it held). Counted apart, never an error;
+- `inconclusive: superseded`: removed by `cancel` with her next wave's raise in the same update (its ms, before the down
+  line): her next shield's raise interrupting this one's channel (a health threshold crossed while it held). Counted
+  apart, never an error;
+- `inconclusive: moved`: removed by `cancel` with no such raise. The shield's channel breaks on any move of hers
+  (ChannelInterruptFlags 8: a knockback, a script's move). Counted apart (`moved`), never an error;
 - `inconclusive: cut`: still up at the end, or removed otherwise at the wipe or her reset, within 1 s of the end or
   with no sample of hers after it (her evade's default removal, its adds despawned). A deadline is not the fight's end;
 - `handled`: removed by `default` after three add deaths since her raise, of any wave, as her script counts them; each
-  death's wave is reported;
+  death's wave is reported. Deaths are counted by log position, so an old wave's add that died in the update that
+  raised her shield (logged after the raise line) counts toward the new shield. That only loosens the error guard:
+  `default` itself still needs her script's third death;
 - `error: shield`: any other removal. A held time of 59 s or more cross-checks the mode, and a disagreement is this
   error, with its cause named.
 
@@ -1869,9 +1878,11 @@ target in at least half the samples, else a targeting reading, from the damage d
 - else `R8 lost to another action`, with their competing actions counted.
 
 Then Shock Blast: casts, kicks by whom, completions, other cuts, failures, and `kicks` when at least two completed on
-the tank in a row before its death (any cut or failure breaks the run). Then the healer's mana at each shield and at
-the first death (from the last sample strictly before it with the healer alive; `mana` at 10% or less), and the
-outcome.
+the tank in a row before its death. Each cast is read by its state at the death: completed on the tank by then adds to
+the run; resolved by then any other way (a kick, a cut, a failure, a completion on another victim) resets it; still in
+flight then neither, and is reported as `open_at_death` with its cast ms; one begun after the death is not read. Then
+the healer's mana at each shield and at the first death (from the last sample strictly before it with the healer
+alive; `mana` at 10% or less), and the outcome.
 
 These are errors, in this order, before the shields' own: a missing pull or end line; a roster other than one tank, one
 healer and two damage dealers; a shield sample no shield line covers, or a raise, shield or add line out of order (a

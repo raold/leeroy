@@ -102,8 +102,11 @@ constexpr uint32 EnterMs = 30000;       // the far teleport into map 643
 constexpr uint32 PartyMs = 30000;       // the four logged in, and later teleported in
 constexpr uint32 ForceAfterMs = 3000;   // a pull nobody answered by proximity is forced on the tank
 constexpr uint32 EngageWaitMs = 10000;  // Erunak in his fight after the pull
-constexpr uint32 ForceAfterTicks = 3;   // Naz'jar's waits count world ticks too: one long tick (a teleport or a grid
-constexpr uint32 EngageWaitTicks = 10;  // load) is never a pull nobody answered
+// Naz'jar's waits count world ticks too: one long tick (a teleport or a grid load) is never a pull nobody answered.
+// After a long tick her dungeon's next full update can come on the 4th world tick (MapMgr's 4-step cycle, creatures
+// at its step 2), so the forced pull waits 5, one spare: she has had a full update in which to engage by herself.
+constexpr uint32 ForceAfterTicks = 5;
+constexpr uint32 EngageWaitTicks = 10;
 constexpr uint32 ReleaseMs = 5000;      // Ghur'sha in his fight once Erunak is let go at his next update
 constexpr uint32 HomeMs = 30000;        // the far teleport home
 constexpr uint32 ReloginMs = 30000;     // the fixture logged in again, for the mgr check
@@ -785,7 +788,7 @@ struct Trial
         {
             LOG_INFO("playerbots", "{}", S::EndLine(since, ending));
             facts["ending"] = S::EndingName(ending);
-            facts["shields_raised"] = shields.Raised();
+            facts["shields_up"] = shields.Raised();
             facts["shields_done"] = shields.Done();
             facts["shield_up_at_end"] = shields.Up();
             facts["samples"] = samples;

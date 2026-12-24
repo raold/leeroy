@@ -18,7 +18,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import gates, trace
+from . import conf, gates, trace
 from .found_run import OVERLAY
 from .layout import LayoutError
 from .stim import Dungeon
@@ -42,6 +42,8 @@ NAZJAR_DEADLINE_S = 720  # the native's own 600 s (logins, entry, the pull, 420 
 TIMER_MS = 59000  # the cross-check: a shield that ran its 60 s aura out held at least this long
 CUT_MS = 1000  # a shield removed some other way this close before the wipe or her reset was cut by the fight's end
 SHIELD_ADDS = 3  # her script drops the shield on the third death of any add since RaiseShield (Nazjar.cpp)
+LEEROY_CONF = "modules/mod_leeroy.conf"
+FALSE = ("0", "n", "off", "no", "false")  # AzerothCore's own false spellings, any case (StringConvert.h)
 SHOCK_BLAST = 76008
 KICK_RUN = 2  # Shock Blasts completed in a row on the tank before its death that read as kicks
 SHOCK_BEFORE_DEATH_MS = 3000
@@ -366,9 +368,10 @@ def _alive_before(ticks, ms, bot):
 
 def _shield_reading(s, ticks, actions, roster, end):
     """One shield by the registered readings 1-3, as corrected before any data and as ruled at review: its removal
-    mode names the timer (expire), her next shield (cancel: superseded), the fight's end (cut) or her adds (default,
-    after three add deaths since her raise, any wave, as her script counts them); held_ms cross-checks it; a timer's
-    samples and trace name targeting or damage."""
+    mode names the timer (expire), her next shield (cancel, with her next raise in its update: superseded; else her
+    channel broke on a move: moved), the fight's end (cut) or her adds (default, after three add deaths since her
+    raise, any wave, as her script counts them); held_ms cross-checks it; a timer's samples and trace name targeting
+    or damage."""
     down = s["down"]
     end_ms = end["ms"] if end else None
     # still up at the end; with no end line either (a native failure, a truncated log), to the log's last sample
@@ -414,8 +417,8 @@ def _shield_reading(s, ticks, actions, roster, end):
         out["tie"] = int(down["adds_alive"] == 0)  # the last add died on the tick it lapsed: the timer still won
         if down["held_ms"] < TIMER_MS:
             return out | dict(reading="error: shield", error="removed by expire before the timer")
-    elif down["mode"] == "cancel":  # her next shield's RaiseShield interrupted this one's channel
-        return out | dict(reading="inconclusive: superseded")
+    elif down["mode"] == "cancel":  # her next RaiseShield's interrupt, else a move of hers (ChannelInterruptFlags 8)
+        return out | dict(reading="inconclusive: superseded" if s["raised_next"] else "inconclusive: moved")
     elif ended:
         return out | dict(reading="inconclusive: cut")
     elif down["mode"] == "default" and deaths >= SHIELD_ADDS:
@@ -470,25 +473,32 @@ def _cast_events(seq) -> str | None:
 
 def _shock(events, roster, deaths):
     """Reading 4: Shock Blast's casts, kicks by whom, completions, other cuts, failures at completion, and the
-    completions on the tank in a row before its death (a kick, any other cut or failure, another victim or a cast left
-    unfinished breaks the run)."""
+    completions on the tank in a row before its death. Each cast is read by its state at the death ms (the PM's ruling
+    on Codex's P2): completed on the tank by then adds to the run; resolved by then any other way (kicked, cut, failed,
+    done on another victim) resets it; still open then neither adds nor resets, and is counted apart with its cast ms;
+    begun after the death, it is not read."""
     tank = next((bot for bot, (_, role) in sorted(roster.items()) if role == "t"), None)
     death = next((d["ms"] for d in deaths if d["bot"] == tank), None)
     kinds = [(kind, f) for kind, f in events
              if kind in ("nz_shock_cast", "nz_shock_kicked", "nz_shock_done", "nz_shock_cut", "nz_shock_failed")]
-    outcomes = []  # each cast's outcome in order: (ms, done on the tank)
+    casts = []  # each cast in order: its start ms, its outcome's ms (None while open), done on the tank
     for kind, f in kinds:
         if kind == "nz_shock_cast":
-            outcomes.append([f["ms"], False])
-        elif outcomes and kind in ("nz_shock_done", "nz_shock_cut", "nz_shock_failed"):
-            outcomes[-1] = [f["ms"], kind == "nz_shock_done" and f["victim"] == tank]
+            casts.append(dict(start=f["ms"], end=None, landed=False))
+        elif casts and casts[-1]["end"] is None and kind in ("nz_shock_done", "nz_shock_cut", "nz_shock_failed"):
+            casts[-1].update(end=f["ms"], landed=kind == "nz_shock_done" and f["victim"] == tank)
     last = next((k for k, _ in reversed(kinds) if k != "nz_shock_kicked"), None)
-    run = None
+    run = open_at_death = open_ms = None
     if death is not None:
-        run = 0
-        for ms, on_tank in outcomes:
-            if ms <= death:
-                run = run + 1 if on_tank else 0
+        run = open_at_death = 0
+        for c in casts:
+            if c["start"] > death:  # begun after the death
+                continue
+            if c["end"] is None or c["end"] > death:  # in flight at the death
+                open_at_death += 1
+                open_ms = c["start"]
+            else:
+                run = run + 1 if c["landed"] else 0
     names = {bot: name for bot, (name, _) in roster.items()}
     return dict(casts=sum(k == "nz_shock_cast" for k, _ in kinds),
                 kicked=sum(k == "nz_shock_kicked" for k, _ in kinds),
@@ -497,7 +507,7 @@ def _shock(events, roster, deaths):
                 failed=sum(k == "nz_shock_failed" for k, _ in kinds), open_at_end=int(last == "nz_shock_cast"),
                 kicked_by=dict(Counter(names.get(f["by"], str(f["by"])) if f["by"] else "unnamed"
                                        for k, f in kinds if k == "nz_shock_kicked")),
-                run_before_tank_death=run,
+                run_before_tank_death=run, open_at_death=open_at_death, open_at_death_cast_ms=open_ms,
                 on_tank_within_3s_of_its_death=0 if death is None else sum(
                     1 for k, f in kinds if k == "nz_shock_done" and f["victim"] == tank
                     and death - SHOCK_BEFORE_DEATH_MS <= f["ms"] <= death))
@@ -562,6 +572,11 @@ def nazjar_readings(lines, held=False) -> dict:
         stop = s["down_at"] if s["down_at"] is not None else len(events)
         s["add_deaths"] = [dict(add=f["add"], entry=f["entry"], wave=f["wave"], ms=f["ms"])
                            for i, (k, f) in enumerate(events) if k == "nz_add_died" and s["raise_at"] < i < stop]
+        # her next raise in this shield's ending update: RaiseShield's interrupt cancels the channel, then it casts the
+        # next, both in one map update (one ms), its hook line written before the shield lines
+        s["raised_next"] = s["down"] is not None and any(
+            i < s["down_at"] and events[i][1]["wave"] == s["shield"] + 1 and events[i][1]["ms"] == s["down"]["ms"]
+            for i in raises)
     judged = [_shield_reading(s, ticks, actions.get(n, []), roster, end) for n, s in sorted(shields.items())]
 
     def covered(ms):
@@ -624,6 +639,7 @@ def nazjar_readings(lines, held=False) -> dict:
                 roster={str(k): list(v) for k, v in sorted(roster.items())},
                 pull=dict(early=pull["early"], yd=pull["yd"]) if pull else None, shields=judged,
                 superseded=sum(s["reading"] == "inconclusive: superseded" for s in judged),
+                moved=sum(s["reading"] == "inconclusive: moved" for s in judged),
                 despawned=sum(k == "nz_add_despawned" for k, _ in events), cast_error=cast_error,
                 deaths=[dict(bot=names.get(d["bot"], str(d["bot"])), ms=d["ms"], nazjar_hp=d["nazjar_hp"])
                         for d in deaths],
@@ -638,6 +654,20 @@ def _read(label, chunk, ends):
     return result if result["samples"] else dict(result, reading="error: no samples")
 
 
+def leeroy_refusal(layout) -> str | None:
+    """Why the capture may not run on this realm's configs: mod-leeroy's group rez releases dead bots where it is on
+    (GroupRezJob), which would end a case on party_member_lost. Leeroy.Enable defaults to on (compiled and in the
+    .dist), so only an explicit false, in the core's own spellings, runs."""
+    path = Path(layout.configs) / LEEROY_CONF
+    if not path.is_file():
+        return f"{LEEROY_CONF} is missing, so Leeroy.Enable defaults to on and its group rez releases dead bots"
+    value = conf.parse(path.read_text(encoding="utf-8", errors="replace")).get("Leeroy.Enable")
+    if value is None or value.strip().lower() not in FALSE:
+        return (f"{LEEROY_CONF} has Leeroy.Enable = {value!r}, not an explicit false: its group rez releases dead "
+                "bots; provision a realm with mod-leeroy off")
+    return None
+
+
 def run(layout, cases=(SESSION,), log=print):
     """The capture's cases in one boot, each read from its own slice of the one Playerbots.log, keyed by case."""
     cases = tuple(cases)
@@ -647,6 +677,8 @@ def run(layout, cases=(SESSION,), log=print):
                           "rules_overlay, then provision --configs-only")
     if not trace.on(layout):
         raise LayoutError(f"the configs do not carry {trace.OVERLAY}'s trace keys: provision --configs-only first")
+    if why := leeroy_refusal(layout):
+        raise LayoutError(f"the capture refuses this realm: {why}")
     report = run_dungeon(layout, d, log)
     out = Path(report["out"])
     session = d.session_names[0]
