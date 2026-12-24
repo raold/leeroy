@@ -1,0 +1,70 @@
+From 8e4bda1c281d783d8fdf541b07c8b258dcc00878 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 12:39:45 -0500
+Subject: [PATCH] Clear Rom'ogg's room before his pull
+
+---
+ t/TestBlackrockCavernsRoom.cpp | 51 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+ create mode 100644 t/TestBlackrockCavernsRoom.cpp
+
+diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
+new file mode 100644
+index 0000000..54cd2a5
+--- /dev/null
++++ b/t/TestBlackrockCavernsRoom.cpp
+@@ -0,0 +1,51 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++#include <vector>
++#include "gtest/gtest.h"
++#include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++
++namespace
++{
++    // Twilight Torturer, Twilight Sadist, Crazed Mage, Mad Prisoner: every trash mob that joined a Rom'ogg pull.
++    std::vector<uint32> const RomoggRoomTrash{ 39978, 39980, 39982, 39985 };
++}
++
++// Recorded geometry, BRC round 2 sets (20261224_085851): the trash that joined his pulls stood 11.3-54.1yd from
++// him. The room-trash value passes pullOutRadius as the exclusion when a row carries one.
++TEST(RoomAggroRegistryTest, RomoggClearsHisRoomBeforeThePull)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39665);
++    ASSERT_NE(room, nullptr);
++    EXPECT_FLOAT_EQ(room->radius, 55.0f);
++    EXPECT_FLOAT_EQ(room->pullOutRadius, 8.0f);
++    EXPECT_FLOAT_EQ(room->skirtRadius, 40.0f);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(645, 39665), 40.0f);
++    EXPECT_FALSE(room->hasYBand);
++    EXPECT_FALSE(room->hasCampBox);
++    EXPECT_EQ(room->memberEntries.size(), RomoggRoomTrash.size());
++    for (uint32 entry : RomoggRoomTrash)
++    {
++        EXPECT_TRUE(RoomAggroRegistry::IsMemberEntry(*room, entry));
++        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, entry, 11.3f, room->pullOutRadius));
++        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, entry, 54.1f, room->pullOutRadius));
++        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 56.0f, room->pullOutRadius));
++        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 7.9f, room->pullOutRadius));
++        // The computed ~28yd exclusion would have left the near packs for his pull.
++        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 11.3f, 28.0f));
++    }
++    EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 39665, 20.0f, room->pullOutRadius));
++    EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 39708, 20.0f, room->pullOutRadius));  // Twilight Flame Caller
++}
++
++TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomogg)
++{
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39679), nullptr);  // Corla
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39698), nullptr);  // Karsh Steelbender
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39700), nullptr);  // Beauty
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39705), nullptr);  // Ascendant Lord Obsidius
++    for (uint32 entry : RomoggRoomTrash)
++        EXPECT_EQ(RoomAggroRegistry::Find(645, entry), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(0, 39665), nullptr);
++}
+-- 
+2.56.0.windows.2
+
