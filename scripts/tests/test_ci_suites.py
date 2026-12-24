@@ -55,6 +55,8 @@ class Needed(unittest.TestCase):
                 (["patches/mod-playerbots/0002-list-pool.patch"], {"mind", "dojo", "dojo-microsim"}),
                 (["patches/mod-dungeon-clear/0001-toc.patch"], {"dojo", "dojo-microsim"}),
                 (["patches/mod-playerbots/tests/TottRules.cpp"], set()),
+                # The C++ tests write these lines and the dojo's own tests read them.
+                (["modules/mod-dojo/tests/fixtures/tjs_lines.jsonl"], {"dojo-tests", "dojo", "dojo-microsim"}),
                 (["README.md", "references.bib", "scripts/ac-backup.sh"], set())):
             with self.subTest(paths=paths):
                 self.assertEqual(needed(*paths), want)
@@ -67,8 +69,9 @@ class Needed(unittest.TestCase):
     def test_the_workflow_the_table_and_shared_fixtures_run_everything(self):
         for path in (".github/workflows/ci.yml", ".github/workflows/build.yml", "scripts/ci/suites.py",
                      "scripts/tests/test_ci_suites.py", "modules/mod-leeroy/tests/fixtures/bridge_protocol.jsonl",
-                     "modules/mod-dojo/tests/fixtures/tjs_lines.jsonl", "voice/tests/fixtures/wire_golden.json",
-                     "selfie/tests/fixtures/protocol_golden.json", "mind/tests/fixtures/roster.tsv"):
+                     "voice/tests/fixtures/wire_golden.json", "selfie/tests/fixtures/protocol_golden.json",
+                     "mind/tests/fixtures/roster.tsv", "mind/tests/conftest.py", "mind/tests/voice/conftest.py",
+                     "voice/tests/conftest.py"):
             with self.subTest(path=path):
                 self.assertEqual(needed(path), ALL)
 
@@ -164,7 +167,8 @@ class Reads(unittest.TestCase):
         git(self.repo, "init", "-q", "-b", "main")
         write(self.repo, {"voice/a.py": "a", "dojo/README.md": "a", "dojo/a.py": "a", "scripts/ac-mind.py": "a",
                           "patches/mod-dungeon-clear/0001-a.patch": "a", "elsewhere/a": "a",
-                          "patches/mod-dungeon-clear/tests/a.cpp": "a"})
+                          "patches/mod-dungeon-clear/tests/a.cpp": "a",
+                          "modules/mod-dojo/tests/fixtures/a.jsonl": "a"})
         for path in self.repo.rglob("*"):  # older than the index, or git reads a file again to be sure of it
             if path.is_file() and ".git" not in path.parts:
                 os.utime(path, (10**9, 10**9))
@@ -184,6 +188,16 @@ class Reads(unittest.TestCase):
         self.assertEqual(suites.missing(self.repo, "voice"), ["dojo/README.md", "scripts/ac-mind.py"])
         # The mind only looks for dojo/README.md; reading it needs an entry of its own.
         self.assertEqual(suites.missing(self.repo, "mind"), ["dojo/README.md", "voice/a.py"])
+
+    def test_only_the_dojos_suites_may_read_mod_dojos_fixtures(self):
+        """A change there runs no other suite, so one that starts to read them must fail until the table names it."""
+        self.read("modules/mod-dojo/tests/fixtures/a.jsonl")
+        for suite in ALL - {"dojo-tests", "dojo", "dojo-microsim"}:
+            with self.subTest(suite=suite):
+                self.assertEqual(suites.missing(self.repo, suite), ["modules/mod-dojo/tests/fixtures/a.jsonl"])
+        for suite in ("dojo-tests", "dojo", "dojo-microsim"):
+            with self.subTest(suite=suite):
+                self.assertEqual(suites.missing(self.repo, suite), [])
 
     def test_an_unknown_file_is_covered_since_it_runs_everything(self):
         self.read("elsewhere/a", "elsewhere")
