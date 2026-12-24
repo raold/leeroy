@@ -26,7 +26,8 @@
 // reach is kept (I15); the pools are Finding 11's bands; Wash Away's proc hooks target 54 (I2) and spares anyone out
 // of the pool; the observer's counts (C7, N-C1); Call Water waits out the volley on the scheduler (N-C1, N3-M2); the
 // pulse reads the volley's facing (N3-I1); a visual that fails or is cut re-arms the volley (N3-M1), and none re-arms
-// after Bubble Burst; the waters jump into the pool (Task 4); a water dies of its own lethal blow; the fallback
+// after Bubble Burst; the pulse's damage is triggered, so its ticks can't cut Bubble Burst, and one that is lost all
+// the same is cast again; the waters jump into the pool (Task 4); a water dies of its own lethal blow; the fallback
 // stalker stands at Mari's height.
 
 #include "TempleOfTheJadeSerpent.h"
@@ -286,6 +287,12 @@ struct boss_wise_mari : public JadeBossAI
     void OnSpellFailed(SpellInfo const* spellInfo) override
     {
         JadeBossAI::OnSpellFailed(spellInfo);
+        if (spellInfo->Id == SPELL_BUBBLE_BURST)
+        {
+            RearmBurst();
+            return;
+        }
+
         if (spellInfo->Id != SPELL_HYDROLANCE_VISUAL)
             return;
 
@@ -362,7 +369,8 @@ private:
                         fountainTriggers[i] = trigger->GetGUID();
                 break;
             case EVENT_BUBBLE_BURST:
-                me->CastSpell(me, SPELL_BUBBLE_BURST, false);
+                if (me->CastSpell(me, SPELL_BUBBLE_BURST, false) != SPELL_CAST_OK)
+                    RearmBurst();
                 break;
             case EVENT_TALK_DEATH:
                 Talk(TALK_DEATH_1);
@@ -380,6 +388,13 @@ private:
             default:
                 break;
         }
+    }
+
+    // An evade cuts the cast while she still counts as engaged, but her Reset follows and clears the event.
+    void RearmBurst()
+    {
+        if (BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))
+            cosmeticEvents.RescheduleEvent(EVENT_BUBBLE_BURST, 1s);
     }
 
     // N-C1 and N3-M2: the water waits out the whole Hydrolance volley, whose visual its 2 s cast would cut short.
@@ -623,7 +638,7 @@ class spell_wise_hydrolance_pulse : public AuraScript
         float x = 0.0f;
         float y = 0.0f;
         caster->GetNearPoint2D(x, y, ticks * 2.0f, facing);
-        caster->CastSpell(x, y, caster->GetPositionZ(), SPELL_HYDROLANCE_PULSE_DAMAGE, false);
+        caster->CastSpell(x, y, caster->GetPositionZ(), SPELL_HYDROLANCE_PULSE_DAMAGE, true);
         ++ticks;
     }
 

@@ -67,7 +67,7 @@ bool WarriorLeaves(bool alive, bool leaving)
 
 bool BurstAgain(bool alive, bool engaged, bool beaten, bool washing)
 {
-    return !(alive && engaged && !beaten && !washing);
+    return alive && engaged && !beaten && !washing;
 }
 
 bool LiuDue(std::uint32_t courtyardKills)
