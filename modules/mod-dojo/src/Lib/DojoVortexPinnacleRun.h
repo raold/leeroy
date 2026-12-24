@@ -38,6 +38,7 @@ inline constexpr uint64_t SafeAreaMs = 10000;      // alt_safe_10s
 inline constexpr uint64_t AfterKillMs = 5000;      // summons_alive_5s and trash_due
 inline constexpr uint64_t GaleQuietMs = 1000;      // gale_quiets
 inline constexpr uint64_t RespawnDueS = 86400;     // a saved respawn nearer than this is due
+inline constexpr uint64_t LateDeathMs = 5000;      // the instance gives a late death its long respawn 3 s after it
 
 struct Point
 {
@@ -158,6 +159,9 @@ public:
     std::optional<std::string> Port(Teleport const& teleport, uint64_t nowMs);
     // A creature row of a boss's trash group added to the world: its line when that boss is dead.
     std::optional<std::string> Added(Boss group, uint32_t guid, uint64_t nowMs);
+    // A creature row of a boss's trash group died, by its spawn id: the close leaves out one dead for less than
+    // LateDeathMs.
+    void TrashDied(uint32_t guid, uint64_t nowMs);
 
     void TankLoss(uint32_t damage, uint32_t maxHealth);  // in every open pull
     // The core's spell hooks: a cast begun and one gone off, with or without a target.
@@ -238,6 +242,7 @@ private:
     std::array<PullCounts, BossCount> counts{};
     std::array<std::optional<PullCounts>, BossCount> kills{};  // each kill pull's
     std::array<uint64_t, BossCount> doneMs{};
+    std::map<uint32_t, uint64_t> trashDiedMs;  // each trash creature's last death, by spawn id
     Walk walk;
     std::set<uint64_t> engagedCurrents;  // the Air Currents at Altairus's last engage
     std::optional<OwedCurrents> currents;

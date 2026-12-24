@@ -1,5 +1,5 @@
 """The Vortex Pinnacle gate's judge: the bars registered on 2026-12-24 (vortex-pinnacle-plan.md "Dojo gate", addendum
-entries 1-12), read as task9-prereg.md pins them (rules R1-R14, rulings P1-P11). Set A is ten dungeon-clear runs at 84
+entries 1-13), read as task9-prereg.md pins them (rules R1-R14, rulings P1-P11). Set A is ten dungeon-clear runs at 84
 (G2, G4-G7, C3), set B five at 82 (G3); C1, C2, C5-C8 and C10 read both. S6's clear at 83 is G10, and S1-S5 and
 S7-S10 are the stimuli (G8, G9, G11, C2, C3, C4, C9). Shared parts and field types: gates.py.
 
@@ -36,7 +36,7 @@ the instance's own lines number 0-2. A member is its low GUID in every position 
         ert_edge_held: members' 86299 while Ertan holds 86310; ert_edge_avoidable: while he does not.
         asa_stars: 52019 summoned. trash_due_<boss>: of the group's dead at the done, those due back within a day, or
         with no saved respawn, 5 s after it. trash_dead_end, trash_due_end: the same two over every dead boss's group at
-        the run's close
+        the run's close, without a death less than 5 s old: the instance gives a late one its long respawn 3 s after it
 
 dungeon-clear's line for a member TeleportParty moved, in DungeonClear.log:
 `VortexPinnacle <dash> hook <n> fallback: trigger=<count> guid=<count> reason=<word>`.
@@ -44,9 +44,12 @@ dungeon-clear's line for a member TeleportParty moved, in DungeonClear.log:
 Stimuli: `dojo_vp_stim name=<stimulus> ...` (STIM) and `dojo_vp_step name=<stimulus> step=<word> result=ok|timeout`; a
 timed-out step leaves its stimulus's gates no data unless another part of them fails (R11). A stimulus whose setup
 finished always writes its line, na for what never happened, and that na fails. Three of them need words:
-restart     relocated_dist is the farthest a misplaced member stood from the relocation's arrival, na when one never
-            came there or none was misplaced
-followers   first_ports and first_moves count the fixture too, members and on_b the bots alone
+restart     relocated_dist is the farthest a misplaced member stood from the relocation's arrival, 5 s after the entry;
+            na when one never came there or none was misplaced. late_dead: creatures of the dead boss's group that the
+            stimulus killed after the done, before the restart; late_due: of those, the ones due back, read 5 s after
+            the death as trash_due_end is. trash_dead and trash_alive are counted after that
+followers   first_ports and first_moves count the fixture too, members and on_b the bots alone. A repeated S7 brings its
+            own lines only: two attempts in one log read as a leg live before it turned somebody away
 box         the instance's vp_catch lines of a placement come before its line; in_call says whether the forged
             trigger's call had caught the member when it returned, na for a poll; void_ms stops at the catch
 
@@ -55,7 +58,10 @@ asks the instance's own rule whether a leg was live (R14). In an "n of 10" bar a
 clean: the bar passes when it is met anyway, and is no data when reading that run could decide it. Fail closed: a set of
 the wrong size, a missing or malformed line, a population too small or a zero that nothing could have broken makes a
 gate "no data", never a pass, and a known fail beats no data (R1). Verdicts carry ids and counts only, never a log
-line's text or a bot's name."""
+line's text or a bot's name.
+
+G1 also fails on another dungeon's boot error that holds one of SPAWN_GROUPS' numbers, a spawn id for example: read the
+line it counts."""
 
 from __future__ import annotations
 
@@ -192,7 +198,7 @@ STIM = {
     "quickkill": {"boss": "boss", "kill_ms": "count", "forced": "flag", "held": "ids", "auras_left": "ids"},
     "restart": {"point": tuple(RESTART_LEG), "trigger": "count", "landed": ISLANDS + ("na",), "dist": "rate|na",
                 "misplaced": "count", "relocated": "count", "relocated_dist": "rate|na", "trash_dead": "count",
-                "trash_alive": "count", "trash_up": "count"},
+                "trash_alive": "count", "trash_up": "count", "late_dead": "count", "late_due": "count"},
     "followers": {"members": "count", "box_bots": "count", "first_ports": "count", "first_moves": "count",
                   "on_b": "count", "last_ms": "count|na"},
     "gale": {"spot": "count1", "phase": ("quiet", "weak", "strong"), "hit": "flag", "over_void": "flag",
@@ -312,23 +318,24 @@ def _stepped(gate: Gate, stimuli: dict, name: str) -> Gate:
 
 def _g8(stimuli: dict) -> Gate:
     """S1-S3: home within 40 s, attackable, then a kill; one copy, never two (each summon's alive_before and every
-    sample's count) and never none. S3 reads only a wipe 20 s in, inside a Supremacy of the Storm that hit somebody."""
+    sample's count) and never none. S3 reads only a wipe 20 s in, inside a Supremacy of the Storm; its floor is one that
+    hit somebody."""
     rows, why = _stim(stimuli, "wipe")
     parts = []
     for number, boss in enumerate(BOSSES, 1):
         mine = [r for r in rows or () if r["boss"] == boss]
         missing = why or f"no S{number} wipe"
         if boss == "asaad" and mine:
-            mine = [r for r in mine if r["in_supremacy"] == 1 and r["into_ms"] >= SUPREMACY_MS
-                    and r["supremacy_hits"] >= 1]
-            missing = (f"no S{number} wipe {SUPREMACY_MS // 1000} s in, inside a Supremacy of the Storm that hit "
-                       "somebody")
-        parts.append(_each(mine, missing,
-                           lambda r: _within(r["back_ms"], BACK_MS) and _within(r["back_dist"], SPOT_YD)
-                           and r["attackable"] == 1 and r["killed"] == 1 and r["summon_alive_before_max"] == 0
-                           and r["alive_max"] == 1,
-                           f"S{number}: home in {BACK_MS // 1000} s within {SPOT_YD:g} yd, attackable, a kill, always "
-                           "one copy"))
+            mine = [r for r in mine if r["in_supremacy"] == 1 and r["into_ms"] >= SUPREMACY_MS]
+            missing = f"no S{number} wipe {SUPREMACY_MS // 1000} s in, inside a Supremacy of the Storm"
+        part = _each(mine, missing,
+                     lambda r: _within(r["back_ms"], BACK_MS) and _within(r["back_dist"], SPOT_YD)
+                     and r["attackable"] == 1 and r["killed"] == 1 and r["summon_alive_before_max"] == 0
+                     and r["alive_max"] == 1,
+                     f"S{number}: home in {BACK_MS // 1000} s within {SPOT_YD:g} yd, attackable, a kill, always one "
+                     "copy")
+        parts.append(_floored(part, boss != "asaad" or any(r["supremacy_hits"] for r in mine),
+                              "the Supremacy of the Storm hit nobody"))
     got = g.gate("G8", parts, fail_first=True)
     return Gate(got.name, got.verdict, got.detail + _forced(rows))
 
@@ -402,7 +409,7 @@ def _s10(stimuli: dict) -> Gate:
     its member and no other, and a client's inside the forged trigger's own call. The hang rule and the poll reach the
     same spot in time, so only those tell a broken box or script. A placement counts only with the member in the box
     on a live leg, a poll's only when no script handled a trigger; a client's trigger its script did not handle fails.
-    The void bar's floor: one placement the observer's own reading saw over the void."""
+    The void bar holds here too, and this is its floor: one placement the observer's own reading saw over the void."""
     rows, why = _stim(stimuli, "box")
     try:
         said = _placements(stimuli.get("box", []))
@@ -422,8 +429,10 @@ def _s10(stimuli: dict) -> Gate:
                                and own_path(*pair, i) and _within(pair[0]["caught_ms"], BOX_CATCH_MS)
                                and _landed(pair[0], i),
                                f"S10 {trigger} {path}: caught to {island} by its own path"))
-    over = sum(1 for r in rows or () if r["void_ms"] > 0)
-    parts.append((True if over else None, f"{over} placements seen over the void (needs 1)"))
+    over = [r["void_ms"] for r in rows or () if r["void_ms"] > 0]
+    longest = max(over, default=0)
+    parts.append((False if longest > VOID_MS else True if over else None,
+                  f"{len(over)} placements seen over the void (needs 1), the longest {longest / 1000:.1f} s"))
     return g.gate("C2", parts, fail_first=True)
 
 
@@ -1075,10 +1084,18 @@ def _summons_read(a: list[_Parsed]):
     return _killed(a, BOSSES[:2]) + [_reached(a, _star_due, "asaad's kill, his first star due,")]
 
 
-def _trash(runs: list[_Parsed]):
+def _late(p: _Parsed) -> int | None:
+    """How many of the dead bosses' groups died after their boss; None when nothing sound says so, below 0 when the mech
+    line contradicts itself."""
+    if "encounter" in p.bad or "mech" in p.bad:
+        return None
+    return p.mech["trash_dead_end"] - sum(p.mech[f"trash_dead_{b}"] for b in p.done)
+
+
+def _trash(runs: list[_Parsed], stimuli: dict):
     """C7: nothing of a dead boss's group comes back, where some of it had died, and none of its dead is due back, 5 s
     after the done or at the run's end, by when some may have died after their boss: their respawn takes 2 hours, longer
-    than a run."""
+    than a run. The floor is one such late death, in the runs or the ones S5 makes, read the same way."""
     def fails(boss):
         return lambda p: ([f"{n} back" for n in [sum(1 for r in p.back if r["boss"] == boss)] if n]
                           + [f"{n} due back" for n in [p.mech.get(f"trash_due_{boss}")] if n])
@@ -1088,12 +1105,19 @@ def _trash(runs: list[_Parsed]):
             return None, p.bad.get("encounter") or p.bad["mech"]
         if not p.done:
             return NOTHING, ""
-        return (False, f"{p.mech['trash_due_end']} due back") if p.mech["trash_due_end"] else (True, "")
-    late = sum(p.mech["trash_dead_end"] - sum(p.mech[f"trash_dead_{b}"] for b in p.done) for p in runs if p.mech)
+        if p.mech["trash_due_end"]:
+            return False, f"{p.mech['trash_due_end']} due back"
+        return (None, "fewer dead at the end than at the dones") if _late(p) < 0 else (True, "")
+
+    rows, why = _stim(stimuli, "restart")
+    due, made = (sum(r[name] for r in rows or ()) for name in ("late_due", "late_dead"))
+    late = made + sum(max(0, _late(p) or 0) for p in runs)
+    seen = f"{late} died after their boss, {made} of them in S5" + (f" ({why})" if why else "")
     return [_kill_part(runs, boss, ("back",), fails(boss),
                        lambda p, k=f"trash_dead_{boss}": [k] if p.mech[k] < 1 else [],
                        f"none of {boss}'s trash back after the done") for boss in BOSSES] + [
-        _every(runs, at_the_end, f"none of it due back at the run's end, {late} died after their boss,")]
+        _every(runs, at_the_end, "none of it due back at the run's end"),
+        (False, f"{seen}, {due} due back") if due else (True if late else None, seen)]
 
 
 def _air(runs: list[_Parsed]):
@@ -1301,7 +1325,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "C1": _over_both("C1", a, b, _legs, _stood),
         "C2": _both(_over_both("C2", a, b, _catches, lambda _: []), stim["C2"]),
         "C3": _both(_gales(a), stim["C3"]), "C4": stim["C4"], "C5": _over_both("C5", a, b, _summons, _summons_read),
-        "C6": _loot(a, b, items), "C7": _over_both("C7", a, b, _trash, _killed),
+        "C6": _loot(a, b, items), "C7": _over_both("C7", a, b, lambda runs: _trash(runs, stimuli), _killed),
         "C8": _over_both("C8", a, b, _air, lambda runs: _killed(runs, ("altairus",))),
         "C9": stim["C9"], "C10": _crossings(a, b, stimuli), "W": _watch(a + b),
     }

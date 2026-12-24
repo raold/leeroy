@@ -1,3 +1,6 @@
+import re
+from pathlib import Path
+
 import pytest
 
 from conftest import make_persona, run, seed_test_cast
@@ -384,6 +387,24 @@ def test_the_vortex_pinnacle_has_three_boss_ids():
     """The script's ENCOUNTER_COUNT is 3: a gale's quiet is the instance's data under its spawn id,
     not a boss id, so an id past Asaad's is no boss."""
     assert boss_name(657, 3) == "the boss"
+
+
+TJS_HEADER = (Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
+              / "TempleOfTheJadeSerpent" / "TempleOfTheJadeSerpent.h")
+
+
+def test_the_temple_of_the_jade_serpent_bosses_are_named():
+    """Map 960, the Pandaria port's first 5-man: its four boss ids read from the instance script's
+    own enum (mod-leeroy TempleOfTheJadeSerpent.h), so a reorder there fails here; Lorewalker
+    Stonestep's among them, whose story sets him DONE with nobody killing him. Map and bosses are
+    prose, as the rest of the table: "in the Temple of the Jade Serpent", "the Sha of Doubt"."""
+    ids = {k: int(v) for k, v in re.findall(r"\b(DATA_\w+) = (\d+),", TJS_HEADER.read_text(encoding="utf-8"))}
+    named = {ids["DATA_WISE_MARI"]: "Wise Mari", ids["DATA_LOREWALKER"]: "Lorewalker Stonestep",
+             ids["DATA_LIU"]: "Liu Flameheart", ids["DATA_SHA_OF_DOUBT"]: "the Sha of Doubt"}
+    assert {i: boss_name(960, i) for i in named} == named
+    assert sorted(named) == [0, 1, 2, 3]
+    assert DUNGEONS[960] == MAP_NAMES[960] == "the Temple of the Jade Serpent"
+    assert boss_name(960, 4) == "the boss"
 
 
 def test_boss_table_covers_the_wotlk_raids():

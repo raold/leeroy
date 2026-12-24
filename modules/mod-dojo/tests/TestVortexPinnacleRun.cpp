@@ -375,7 +375,7 @@ DOJO_TEST(VortexPinnacleRunReadsTheSafeAreaTenSecondsIn)
     CHECK_EQ(safe({ 101, 102 }, two, 11000), std::string("1"));
     CHECK_EQ(safe({ 101 }, two, 11000), std::string("0"));
     CHECK_EQ(safe({ 101 }, two, 11000, { 102 }), std::string("0"));  // it came after the ten seconds
-    CHECK_EQ(safe({ 101 }, two, 10700, { 102 }), std::string("1"));  // and here within them
+    CHECK_EQ(safe({ 101 }, two, 10900, { 102 }), std::string("1"));  // and here within them
     CHECK_EQ(safe({ 101 }, { On(101, Island::B), Fallen(102) }, 11000), std::string("1"));  // the dead need none
     CHECK_EQ(safe({}, { Fallen(101), Fallen(102) }, 11000), std::string("0"));              // nobody left to have it
 }
@@ -505,6 +505,24 @@ DOJO_TEST(VortexPinnacleRunFindsTheTrashThatWillComeBack)
     CHECK_EQ(rig.Mech({ "trash_dead_ertan", "trash_due_ertan" }), std::string("6 4"));  // 3, 4, 5 and 6
     // At the close: the groups of dead bosses only, a living boss's trash may come back.
     CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 1"));
+}
+
+DOJO_TEST(VortexPinnacleRunLeavesOutADeathTooFreshForItsLongRespawn)
+{
+    // The instance gives trash that dies after its boss a year's respawn 3 s after the death; until then it is due.
+    uint64_t const never = 604800;
+    Rig rig;
+    rig.world.trash = { { Boss::Ertan, 1, true, never } };
+    rig.Pull(Boss::Ertan, 1000, 60000);
+    rig.Tick(65000);
+    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, true, 7200 }, { Boss::Ertan, 3, true, 7200 },
+                        { Boss::Ertan, 4, true, 7200 } };
+    rig.run.TrashDied(2, Open + 85001);  // 4999 ms old at the close
+    rig.run.TrashDied(3, Open + 85000);  // old enough: counted, and due
+    rig.run.TrashDied(4, Open + 70000);
+    rig.run.TrashDied(4, Open + 89000);  // up again and killed again: its last death counts
+    rig.Close(90000);
+    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 1"));  // 1 and 3
 }
 
 DOJO_TEST(VortexPinnacleRunNamesADeadBosssTrashAddedAgain)
