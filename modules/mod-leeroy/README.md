@@ -1258,6 +1258,11 @@ patch `0106` makes `MovementAction::MoveTo` refuse the order (`EndsBelowFloor`).
   terrain (within 2 yards of the terrain's own height); the path there does not use the navmesh; and the bot itself
   stands on the navmesh. A path on the navmesh stays allowed however deep it goes, and so does a drop onto a built
   floor.
+- **At a floor's edge**: an exact order (one sent to the very point asked for) to a spot up to 3 yards past the edge is
+  allowed when the core's own path stops at the edge.
+- **The long way round**: the height search takes the shortest path it finds, and a straight line down to the terrain
+  can be shorter than the walk. When that line is refused, the bot takes the shortest walk on the navmesh the search
+  found.
 - **30 yards**: the shallowest recorded fall was 40, the deepest ordinary step down in a raid strategy is 23.
 - **After a refusal** `MoveTo` returns false and records no move, so `MoveAway` and its like try their next direction.
   With none left the bot stays where it is and decides anew on its next tick.
@@ -1266,9 +1271,13 @@ patch `0106` makes `MovementAction::MoveTo` refuse the order (`EndsBelowFloor`).
 
 Not covered:
 
-- following and chasing (`MoveFollow`, `MoveChase`): the core's follow and chase generators plan those;
+- the core's own following and chasing (`MoveFollow`, `MoveChase`), which its follow and chase generators plan.
+  Following in the default formation (`chaos`) goes through `MoveTo` and is covered;
+- the Frozen Throne (the Lich King): it has no navmesh tile, so no bot there stands on the navmesh and nothing is
+  refused;
+- a bot touching any liquid, a puddle included, and a bot already more than 7 yards below the floor;
 - a bad point in the middle of a path: the core's `PathGenerator::NormalizePath`;
-- point moves and spline paths sent without `MoveTo` (chat follow's own, area triggers, raid vehicles, parts of the
+- point moves and spline paths sent without `MoveTo` (boarding a transport, area triggers, raid vehicles, parts of the
   AQ40, Serpentshrine and Trial of the Crusader strategies, mod-dungeon-clear, this module);
 - jumps and forced moves, which raid strategies use for their real drops;
 - the open world and battlegrounds, buildings there included;

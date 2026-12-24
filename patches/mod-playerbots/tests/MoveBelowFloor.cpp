@@ -20,6 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using int32 = std::int32_t;
@@ -514,8 +515,9 @@ private:
     void UpdateMovementState() {}
     float MoveDelay(float distance, bool /*backwards*/) { return distance / 7.0f; }
     const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, uint32& pathType,
-                                                  int maxSearchCount = 5, bool normal_only = false, float step = 8.0f);
-    bool EndsBelowFloor(float x, float y, float askedZ, float z, uint32 pathType);
+                                                  std::pair<float, float>& onMesh, int maxSearchCount = 5,
+                                                  bool normal_only = false, float step = 8.0f);
+    bool EndsBelowFloor(float x, float y, float askedZ, float z, uint32 pathType, bool writeLog = true);
     // DoMovePoint's point move, up to where PointMovementGenerator's own path ends.
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool /*backwards*/)
     {

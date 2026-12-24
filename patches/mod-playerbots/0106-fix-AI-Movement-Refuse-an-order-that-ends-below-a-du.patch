@@ -1,6 +1,6 @@
-From 3ee00014096fadbca624b31aae785f1be2b1e996 Mon Sep 17 00:00:00 2001
+From e14fe74530d244ded7472c864e33e35123895b71 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 14:34:52 -0500
+Date: Thu, 24 Dec 2026 14:53:01 -0500
 Subject: [PATCH] fix(AI/Movement): Refuse an order that ends below a dungeon's
  floor
 
@@ -14,19 +14,26 @@ order is refused only in a dungeon or raid, when it is not forced, the bot walks
 and stands on the navmesh, and the line would end more than 30 yd below it, on
 bare terrain, along a path that does not use the navmesh.
 
-SearchForBestPath hands back the type of the path it chose, so the check never
-builds a path to a searched spot again. MoveTo builds none for an exact order;
-the check builds that one only when the line would end that deep on bare terrain.
-Whether the bot itself stands on the navmesh is looked up last, for an order that
-is otherwise refused.
+An exact order up to 3 yd past a floor's edge stays allowed when the core's own
+path, planned to the asked height, stops at the edge.
+
+SearchForBestPath takes the shortest path it finds, and a straight line down to
+the terrain can be shorter than the walk. It hands back the type of the path it
+chose and the shortest one on the navmesh: when the choice is refused, MoveTo
+takes that one instead. The search's choice stands for every other move.
+
+The check never builds a path to a searched spot again. MoveTo builds none for an
+exact order; the check builds its own only when the line would end that deep on
+bare terrain. Whether the bot itself stands on the navmesh is looked up last, for
+an order that is otherwise refused.
 ---
- src/Ai/Base/Actions/MovementActions.cpp | 75 ++++++++++++++++++++++++-
+ src/Ai/Base/Actions/MovementActions.cpp | 94 ++++++++++++++++++++++++-
  src/Ai/Base/Actions/MovementActions.h   |  5 +-
  src/Ai/Base/Value/LastMovementValue.h   |  2 +
- 3 files changed, 78 insertions(+), 4 deletions(-)
+ 3 files changed, 98 insertions(+), 3 deletions(-)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 1517c9e5..79a67e7a 100644
+index 1517c9e5..3be2b53b 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
 @@ -242,6 +242,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
@@ -40,40 +47,57 @@ index 1517c9e5..79a67e7a 100644
              if (bot->IsSitState())
                  bot->SetStandState(UNIT_STAND_STATE_STAND);
  
-@@ -262,10 +266,13 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+@@ -262,10 +266,20 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
      else
      {
          float modifiedZ;
-+        uint32 pathType = PATHFIND_BLANK;
-         Movement::PointsArray path =
+-        Movement::PointsArray path =
 -            SearchForBestPath(x, y, z, modifiedZ, sPlayerbotAIConfig.MaxMovementSearchTime, normal_only);
-+            SearchForBestPath(x, y, z, modifiedZ, pathType, sPlayerbotAIConfig.MaxMovementSearchTime, normal_only);
++        uint32 pathType = PATHFIND_BLANK;
++        // The shortest path on the navmesh (length, height), for when the search's own choice ends below the floor.
++        std::pair<float, float> onMesh(FLT_MAX, INVALID_HEIGHT);
++        Movement::PointsArray path = SearchForBestPath(x, y, z, modifiedZ, pathType, onMesh,
++                                                       sPlayerbotAIConfig.MaxMovementSearchTime, normal_only);
          if (modifiedZ == INVALID_HEIGHT)
              return false;
-+        if (priority != MovementPriority::MOVEMENT_FORCED && EndsBelowFloor(x, y, z, modifiedZ, pathType))
-+            return false;
++        if (priority != MovementPriority::MOVEMENT_FORCED &&
++            EndsBelowFloor(x, y, z, modifiedZ, pathType, onMesh.second == INVALID_HEIGHT))
++        {
++            if (onMesh.second == INVALID_HEIGHT)
++                return false;
++            modifiedZ = onMesh.second;
++        }
          float distance = bot->GetExactDist(x, y, modifiedZ);
          if (distance > 0.01f)
          {
-@@ -1763,7 +1770,8 @@ bool MovementAction::MoveInside(uint32 mapId, float x, float y, float z, float d
+@@ -1763,6 +1777,7 @@ bool MovementAction::MoveInside(uint32 mapId, float x, float y, float z, float d
  // }
  
  const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y, float z, float& modified_z,
--                                                              int maxSearchCount, bool normal_only, float step)
-+                                                              uint32& pathType, int maxSearchCount, bool normal_only,
-+                                                              float step)
++                                                              uint32& pathType, std::pair<float, float>& onMesh,
+                                                               int maxSearchCount, bool normal_only, float step)
  {
      bool found = false;
-     modified_z = INVALID_HEIGHT;
-@@ -1772,6 +1780,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1772,7 +1787,10 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      gen.CalculatePath(x, y, tempZ);
      Movement::PointsArray result = gen.GetPath();
      float min_length = gen.getPathLength();
 +    pathType = gen.GetPathType();
      int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE;
++    if ((gen.GetPathType() & typeOk) && !(gen.GetPathType() & PATHFIND_NOT_USING_PATH))
++        onMesh = { min_length, tempZ };
      if ((gen.GetPathType() & typeOk) && abs(tempZ - z) < 0.5f)
      {
-@@ -1800,6 +1809,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+         modified_z = tempZ;
+@@ -1794,12 +1812,15 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+         }
+         PathGenerator gen(bot);
+         gen.CalculatePath(x, y, tempZ);
++        if ((gen.GetPathType() & typeOk) && !(gen.GetPathType() & PATHFIND_NOT_USING_PATH))
++            onMesh = std::min(onMesh, { gen.getPathLength(), tempZ });
+         if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
+         {
+             found = true;
              min_length = gen.getPathLength();
              result = gen.GetPath();
              modified_z = tempZ;
@@ -81,7 +105,15 @@ index 1517c9e5..79a67e7a 100644
          }
      }
      for (float delta = -step; count < maxSearchCount; count++, delta -= step)
-@@ -1817,6 +1827,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1811,12 +1832,15 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+         }
+         PathGenerator gen(bot);
+         gen.CalculatePath(x, y, tempZ);
++        if ((gen.GetPathType() & typeOk) && !(gen.GetPathType() & PATHFIND_NOT_USING_PATH))
++            onMesh = std::min(onMesh, { gen.getPathLength(), tempZ });
+         if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
+         {
+             found = true;
              min_length = gen.getPathLength();
              result = gen.GetPath();
              modified_z = tempZ;
@@ -89,14 +121,14 @@ index 1517c9e5..79a67e7a 100644
          }
      }
      if (!found && normal_only)
-@@ -1831,6 +1842,66 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1831,6 +1855,72 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      return result;
  }
  
 +// True when an order to (x, y, z) would take the bot through a dungeon's floor to the bare terrain far below it. askedZ
 +// is the height the caller asked for, z the one MoveTo chose, pathType the type of the path MoveTo has built there
-+// (PATHFIND_BLANK: none, for an exact order).
-+bool MovementAction::EndsBelowFloor(float x, float y, float askedZ, float z, uint32 pathType)
++// (PATHFIND_BLANK: none, for an exact order). writeLog is false when MoveTo has another way to send the bot.
++bool MovementAction::EndsBelowFloor(float x, float y, float askedZ, float z, uint32 pathType, bool writeLog)
 +{
 +    // The shallowest fall on record was 40 yd, the deepest ordinary step down of a raid strategy is 23 yd.
 +    constexpr float maxDrop = 30.0f;
@@ -131,6 +163,12 @@ index 1517c9e5..79a67e7a 100644
 +        pathType = path.GetPathType();
 +        if (!(pathType & PATHFIND_NOT_USING_PATH))
 +            return false;
++
++        // The core aims at the asked height, from which it still finds a floor up to 3 yd aside and stops at its edge.
++        PathGenerator asked(bot);
++        if (askedZ > z && asked.CalculatePath(x, y, askedZ) && !(asked.GetPathType() & PATHFIND_NOT_USING_PATH) &&
++            from - asked.GetPath().back().z <= maxDrop)
++            return false;
 +    }
 +
 +    // With no navmesh under the bot itself, the path's type says nothing about the spot.
@@ -141,7 +179,7 @@ index 1517c9e5..79a67e7a 100644
 +
 +    LastMovement& last = AI_VALUE(LastMovement&, "last movement");
 +    uint32 const now = getMSTime();
-+    if (!last.belowFloorLogged || getMSTimeDiff(last.belowFloorLogged, now) >= logInterval)
++    if (writeLog && (!last.belowFloorLogged || getMSTimeDiff(last.belowFloorLogged, now) >= logInterval))
 +    {
 +        last.belowFloorLogged = now;
 +        LOG_INFO("playerbots",
@@ -157,18 +195,26 @@ index 1517c9e5..79a67e7a 100644
  {
      if (!unit)
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index fdf26d5b..e0edc7c4 100644
+index fdf26d5b..138d308b 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
-@@ -84,8 +84,9 @@ protected:
+@@ -11,6 +11,7 @@
+ #include "LastMovementValue.h"
+ #include "PlayerbotAIConfig.h"
+ #include <cmath>
++#include <utility>
+ #include <vector>
+ 
+ class Player;
+@@ -84,8 +85,10 @@ protected:
  private:
      // float SearchBestGroundZForPath(float x, float y, float z, bool generatePath, float range = 20.0f, bool
      // normal_only = false, float step = 8.0f);
 -    const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
--                                                  bool normal_only = false, float step = 8.0f);
 +    const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, uint32& pathType,
-+                                                  int maxSearchCount = 5, bool normal_only = false, float step = 8.0f);
-+    bool EndsBelowFloor(float x, float y, float askedZ, float z, uint32 pathType);
++                                                  std::pair<float, float>& onMesh, int maxSearchCount = 5,
+                                                   bool normal_only = false, float step = 8.0f);
++    bool EndsBelowFloor(float x, float y, float askedZ, float z, uint32 pathType, bool writeLog = true);
      bool wasMovementRestricted = false;
      void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
  };
