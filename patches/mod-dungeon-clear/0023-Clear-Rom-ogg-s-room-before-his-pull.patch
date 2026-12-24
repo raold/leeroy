@@ -1,12 +1,20 @@
-From 996fd35c2be7beec09762944192416b2157fec72 Mon Sep 17 00:00:00 2001
+From b282b899a77d7973f2c58e00f26885c52d665d1e Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 12:44:36 -0500
+Date: Thu, 24 Dec 2026 12:48:28 -0500
 Subject: [PATCH] Clear Rom'ogg's room before his pull
 
+Blackrock Caverns' first boss patrols among his trash and calls for help
+on engage, but had no RoomAggroRegistry row, so the room-clear gate never
+ran for him and his pull brought in 7-12 spawn points of trash.
+
+Give him a row: 55yd around the live boss, the four trash entries that
+joined, a pull-out radius that keeps the packs beside him clearable, and
+a skirt past the core's flee assistance.
 ---
- mod-dungeon-clear.cmake        |  1 +
- t/TestBlackrockCavernsRoom.cpp | 51 ++++++++++++++++++++++++++++++++++
- 2 files changed, 52 insertions(+)
+ mod-dungeon-clear.cmake                       |  1 +
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   | 24 +++++++++
+ t/TestBlackrockCavernsRoom.cpp                | 51 +++++++++++++++++++
+ 3 files changed, 76 insertions(+)
  create mode 100644 t/TestBlackrockCavernsRoom.cpp
 
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
@@ -21,6 +29,41 @@ index 58d7757..6de0e94 100644
              "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
              "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
              "${MOD_PATH}/t/TestStonecore.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+index 0a70fe4..b5dbfb1 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+@@ -306,6 +306,30 @@ namespace
+           /*pullOutRadius*/ 12.0f, /*skirtRadius*/ 32.0f,
+           /*hasCampBox*/ true, /*campMinX*/ -11013.0f, /*campMaxX*/ -10900.0f,
+           /*campMinY*/ -1940.0f, /*campMaxY*/ -1800.0f },
++
++        // Blackrock Caverns (645) — Rom'ogg Bonecrusher. On engage he casts Call
++        // For Help (82137): every ally within 18yd does DoZoneInCombat. The packs
++        // around him then bring the rest of the room through the core's own
++        // assistance, so his pull was the boss plus 7-12 spawn points of trash.
++        //
++        // He patrols a loop (x 204-259, y 907-949), so everything here is measured
++        // from the live boss. In 15 recorded pulls (sets 20261224_085851) the trash
++        // that joined stood 11.3-54.1yd from him.
++        //
++        // radius 55 covers the farthest join. The whitelist (Twilight Torturer,
++        // Twilight Sadist, Crazed Mage, Mad Prisoner) is every entry that joined.
++        //
++        // pullOutRadius 8. The computed ~28yd exclusion sphere would leave the
++        // packs 11-19yd out as "comes with the boss", and those are the ones Call
++        // For Help hits. Eight keeps them clearable and forces the advanced pull,
++        // so they are dragged off his path. A pack he is walking past (<=8yd) is
++        // left until he moves on.
++        //
++        // skirtRadius 40: past his 18yd call and the core's 30yd flee assistance
++        // (CreatureFamilyFleeAssistanceRadius), so a dragged mob that flees cannot
++        // fetch him.
++        { 645, 39665, 55.0f, { 39978, 39980, 39982, 39985 }, false, 0.0f, 0.0f,
++          /*pullOutRadius*/ 8.0f, /*skirtRadius*/ 40.0f },
+     };
+ }
+ 
 diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
 new file mode 100644
 index 0000000..54cd2a5
