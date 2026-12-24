@@ -1,20 +1,22 @@
-From bf65a5ce7b74930d6f30ee3f156a34636047049b Mon Sep 17 00:00:00 2001
+From 73011c047b45559551bb556f345587a61c785c1c Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 13:29:30 -0500
+Date: Thu, 24 Dec 2026 13:36:38 -0500
 Subject: [PATCH] Clear Rom'ogg's room before his pull
 
 Blackrock Caverns' first boss patrols among his trash and calls for help
 on engage, but had no RoomAggroRegistry row, so the room-clear gate never
 ran for him and his pull brought in 7-12 spawn points of trash.
 
-Give him a row: 55yd around the live boss, the four trash entries that
+Give him a row: 81yd around the live boss, the four trash entries that
 joined, a pull-out radius that keeps the packs beside him clearable, and
-a skirt past the core's flee assistance.
+a skirt past the core's flee assistance at planning time. The radius also
+sizes the tank's room-clear window, and 81 holds his whole patrol from the
+side the party comes in.
 ---
  mod-dungeon-clear.cmake                       |  1 +
- .../DungeonClear/Data/RoomAggroRegistry.cpp   | 24 ++++++++
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   | 30 ++++++++++
  t/TestBlackrockCavernsRoom.cpp                | 55 +++++++++++++++++++
- 3 files changed, 80 insertions(+)
+ 3 files changed, 86 insertions(+)
  create mode 100644 t/TestBlackrockCavernsRoom.cpp
 
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
@@ -30,10 +32,10 @@ index 58d7757..6de0e94 100644
              "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
              "${MOD_PATH}/t/TestStonecore.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index 0a70fe4..b5dbfb1 100644
+index 0a70fe4..f20b537 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-@@ -306,6 +306,30 @@ namespace
+@@ -306,6 +306,36 @@ namespace
            /*pullOutRadius*/ 12.0f, /*skirtRadius*/ 32.0f,
            /*hasCampBox*/ true, /*campMinX*/ -11013.0f, /*campMaxX*/ -10900.0f,
            /*campMinY*/ -1940.0f, /*campMaxY*/ -1800.0f },
@@ -45,21 +47,27 @@ index 0a70fe4..b5dbfb1 100644
 +        //
 +        // He patrols a loop (x 204-259, y 907-949), so everything here is measured
 +        // from the live boss. In 15 recorded pulls (sets 20261224_085851) the trash
-+        // that joined stood 11.3-54.1yd from him.
++        // that joined stood up to 54.1yd from him.
 +        //
-+        // radius 55 covers the farthest join. The whitelist (Twilight Torturer,
-+        // Twilight Sadist, Crazed Mage, Mad Prisoner) is every entry that joined.
++        // radius 81, not 55: it also sizes the tank's room-clear window (radius + 4yd
++        // of path to him). At 55 he is outside it for over a third of his loop, and the
++        // ordinary corridor pull then fights on his path. 81 holds the whole loop
++        // from the room's north side, where the party comes in. No other mob of these
++        // entries is on the map, so the wider ring adds none. The whitelist (Twilight
++        // Torturer, Twilight Sadist, Crazed Mage, Mad Prisoner) is every entry that
++        // joined.
 +        //
 +        // pullOutRadius 8. The computed ~28yd exclusion sphere would leave the
-+        // packs 11-19yd out as "comes with the boss", and those are the ones Call
-+        // For Help hits. Eight keeps them clearable and forces the advanced pull,
-+        // so they are dragged off his path. A pack he is walking past (<=8yd) is
-+        // left until he moves on.
++        // packs that spawn 11-19yd from his spawn point as "comes with the boss",
++        // and those are the ones Call For Help hits. Eight keeps them clearable and
++        // forces the advanced pull, so they are dragged off his path. A pack within
++        // 8yd of him is not counted, so if it is the last one left his pull opens
++        // with it beside him.
 +        //
 +        // skirtRadius 40: past his 18yd call and the core's 30yd flee assistance
-+        // (CreatureFamilyFleeAssistanceRadius), so a dragged mob that flees cannot
-+        // fetch him.
-+        { 645, 39665, 55.0f, { 39978, 39980, 39982, 39985 }, false, 0.0f, 0.0f,
++        // (CreatureFamilyFleeAssistanceRadius) at the time the pull is planned. He
++        // keeps walking, so a dragged mob that flees can still fetch him.
++        { 645, 39665, 81.0f, { 39978, 39980, 39982, 39985 }, false, 0.0f, 0.0f,
 +          /*pullOutRadius*/ 8.0f, /*skirtRadius*/ 40.0f },
      };
  }
