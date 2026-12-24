@@ -1978,8 +1978,9 @@ Doubt's heals, the doors' openings with the bosses' states as the hook sees them
 in the dojo build it is, pinned by a test). Bubble Burst's own effect (164) takes Water Bubble off before its cast's
 hook, in the same millisecond, so the bubble's going counts from the burst's start and `burst_end_to_bubble_gone_ms`
 reads it as 0 when it comes before the cast's end (r1 C2). A burst without an end reads from when it was due, 4 s after
-its last start and at most 9 s after its first, so C5 fails a Mari left in her bubble. Each member's
-death and resurrection come from
+its last start, and none reads from later than 9 s after its first start: one cut and its recast are forgiven, a burst
+cut again and again fails C5 even when a cast ends at last. A Mari beaten during the cast, which only a stimulus can do,
+reads as stuck, because her death comes about 11 s later. Each member's death and resurrection come from
 `OnPlayerJustDied` and `OnPlayerResurrect` on any map, so a paying kill's `dead_kills` counts every member down at it,
 dead in the instance or a ghost on a corpse run; a member living elsewhere is not excused, and G10 judges that member
 (r1 I1).

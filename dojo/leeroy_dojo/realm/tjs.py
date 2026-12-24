@@ -929,8 +929,7 @@ def _mechanics(stim: dict[str, Gate]):
         mari = _killed(runs, "mari")
         rearms = sum(1 for p in mari for event, _ in p.kill_pull("mari").events if event == "hydro_rearm")
         pairs = sum(_m(p, "hydro_pairs") for p in mari)
-        again = sum(1 for p in runs for pull in p.pulls.get("mari", []) for event, _ in pull.events
-                    if event == "burst_rearm")
+        again = sum(1 for p in mari for event, _ in p.kill_pull("mari").events if event == "burst_rearm")
         return [
             g.every(mari, lambda p: _m(p, "waters") >= 4 and _m(p, "burst") == 1,
                     f"four waters, then Bubble Burst (cast again after a loss: {again}), in every Mari kill", u),

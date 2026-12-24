@@ -390,10 +390,11 @@ private:
         }
     }
 
-    // An evade cuts the cast while she still counts as engaged, but her Reset follows and clears the event.
+    // An evade cuts the cast while she still counts as engaged: nothing is cast again then. A burst the core refuses at
+    // the very end of its cast calls no hook, so it doesn't come again either; the dojo's C5 fails that pull.
     void RearmBurst()
     {
-        if (BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))
+        if (!me->IsInEvadeMode() && BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))
         {
             Note(instance, DATA_WISE_MARI, "burst_rearm");
             cosmeticEvents.RescheduleEvent(EVENT_BUBBLE_BURST, 1s);
