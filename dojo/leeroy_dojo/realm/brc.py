@@ -360,6 +360,8 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         loud = sum(1 for p in rs if (m(p, "flicker_max_10s") or 0) > 3)
         if loud:
             return [(False, f"over 3 Go/Stuck changes in 10 s in {loud}/{len(rs)} runs")]
+        if unread := _problem(rs, SET_82, ("encounter",)):  # only now: a flicker seen fails whatever else is missing
+            return [(None, unread)]
         for i, p in enumerate(rs, 1):
             if any(m(p, k) is None for k in ("flicker_max_10s", "beam_plans", "karsh_plans")):
                 return [(None, f"run {i}: a second instance was open, so its plans are nobody's")]
@@ -367,7 +369,7 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         return [(True if len(heard) >= READ_82 else None,
                  f"{len(heard)}/{len(rs)} runs fought Corla and Karsh with plans heard from both (needs {READ_82})"),
                 (True, f"at most 3 Go/Stuck changes in 10 s {len(rs)}/{len(rs)}")]
-    gates["C5"] = _set_gate("C5", runs, ("encounter", "mech"), flicker)
+    gates["C5"] = _set_gate("C5", runs, ("mech",), flicker)
 
     problem = _problem(runs, SET_82, ("flat",))
     if problem:
