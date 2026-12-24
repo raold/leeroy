@@ -764,6 +764,16 @@ LEEROY_TEST(SbPolicy_AnEvadeEndsTheBrewsInTheAir)
     CHECK(!BrewHolds(&alemental));
 }
 
+// An alemental killed in a normal fight with a brew in the air: the brew does nothing. That is decided, not a fault
+// (PM, 2026-12-24), and the same rule as Yan-Zhu's.
+LEEROY_TEST(SbPolicy_AnAlementalsDeathEndsTheBrewsInTheAir)
+{
+    CoreUnit alemental{ { 1 } };
+    alemental.alive = false;
+    alemental.fighting = false;
+    CHECK(!BrewHolds(&alemental));
+}
+
 // r1 I2: pandaria's spell_blackout_brew, with movement read as BlackoutMoving.
 LEEROY_TEST(SbPolicy_BlackoutStacks)
 {
