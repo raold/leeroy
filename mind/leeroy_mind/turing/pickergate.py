@@ -448,6 +448,15 @@ def run(dataset: Path, scores: Path | None, baseline_scores: Path, out: Path) ->
     return data
 
 
+def again(dataset: Path, scores: Path, baseline_scores: Path, out: Path) -> dict:
+    """The gate that is in `out`; refused unless it is the one these files give."""
+    with reading("the gate file"):
+        gate = json.loads(Path(out).read_bytes())
+    if _gate(dataset, scores, baseline_scores) != gate:
+        raise Refused("the gate that is there is of other files")
+    return gate
+
+
 def install(root: Path, gate_json: Path) -> Path:
     """Points <root>/picker-data/current.json at the model the gate let through and returns that file:
     {"kind", "version", "path", "sha256", "gate": {"path", "sha256", "cut"}}, sha256 being the digest of

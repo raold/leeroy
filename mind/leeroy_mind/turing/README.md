@@ -299,7 +299,9 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   same plan and another go; once `train.jsonl` is there, `prepare` refuses that id.
 - `turing picker gate --dataset DIR --run RUN_DIR` is that run's last phase: it trains and scores the baseline
   on the run's `holdouts.jsonl` and `judged.jsonl`, runs gate P0 into `gate.json` and prints the run's JSON events
-  only (`decision_onnx`, `decision_baseline`, each check's value). What it lets through is installed by hand.
+  only (`decision_onnx`, `decision_baseline`, each check's value). With `gate.json` there it runs the gate over the
+  files again and ends as the first time, or with `gate_refused` when they give another one. What it lets through is
+  installed by hand.
 - The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
   (`labmodel.pairsView`): the valid nights pooled, the baseline and the change from it (or why it
   does not count), and by night its status and reason, the member rate only when the night

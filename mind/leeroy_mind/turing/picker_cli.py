@@ -266,14 +266,15 @@ def _gate_phase(args) -> int:
         root = Path(args.data_dir).resolve() if args.data_dir else default_data_dir()
         run = _run_folder(args.run, root)
         base, base_scores, out = (run / name for name in ("baseline.json", "baseline.scores.jsonl", "gate.json"))
-        if out.exists():
-            raise pickergate.Refused("this run has its gate")
-        data, judged = pickergate.read_dataset(args.dataset), pickerrun.load_judged(run / "judged.jsonl")
-        emit("loaded", pairs=len(_train_pairs(data)))
-        # a baseline an earlier start left has no gate, so nothing names it: it is made again
-        head = _score_baseline(data, run / "holdouts.jsonl", judged, out=base, scores=base_scores, seed="picker")
-        emit("eval", **{f"baseline_{k}_rows": n for k, n in head["rows"].items()})
-        gate = pickergate.run(args.dataset, run / "scores.jsonl", base_scores, out)
+        if out.exists():        # an earlier go was killed before its last line, or is done
+            gate = pickergate.again(args.dataset, run / "scores.jsonl", base_scores, out)
+        else:
+            data, judged = pickergate.read_dataset(args.dataset), pickerrun.load_judged(run / "judged.jsonl")
+            emit("loaded", pairs=len(_train_pairs(data)))
+            # a baseline an earlier start left has no gate, so nothing names it: it is made again
+            head = _score_baseline(data, run / "holdouts.jsonl", judged, out=base, scores=base_scores, seed="picker")
+            emit("eval", **{f"baseline_{k}_rows": n for k, n in head["rows"].items()})
+            gate = pickergate.run(args.dataset, run / "scores.jsonl", base_scores, out)
     except (pickerdata.Refused, pickergate.Refused) as exc:
         print(f"turing picker gate: {exc}", file=sys.stderr)
         emit("error", code="gate_refused")
