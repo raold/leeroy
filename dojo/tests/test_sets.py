@@ -1454,8 +1454,10 @@ class SetsTest(unittest.TestCase):
                 self.assertEqual((again["gates"], again["ok"]), (report["gates"], report["ok"]))
 
     def test_a_finished_run_whose_runner_died_closing_its_world_is_judged_after_a_resume(self):
+        self.dc.die = {2: 1}  # its first session kept its logs; the last one is what counts
         report = self.run_sets()
         out, state = Path(report["out"]), self.state_of(report)
+        self.assertEqual(len(state["sessions"]), 2)
         del state["sessions"][-1]["native_logs"]
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         before = (out / "report.json").read_bytes()
@@ -1464,7 +1466,32 @@ class SetsTest(unittest.TestCase):
         self.assertEqual((out / "report.json").read_bytes(), before)
         self.assertTrue(self.run_sets(resume=out)["ok"])
         self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
-        self.assertEqual(len(self.starts()), 6)
+        self.assertEqual(len(self.starts()), 7)
+
+    def test_judging_a_run_never_settled_is_refused(self):
+        """M1's other half: the logs are kept and the last run's record is not read yet, for the runner died there or
+        could not settle. The record may be another seed's, as here, so nothing judges it before a resume reads it."""
+        self.gated()
+        self.dc.wrong = {16: 9}
+        find, reads = sets.find_record, []
+
+        def cut(layout, plan):
+            reads.append(plan)
+            if reads.count("tp-16") > 1:  # from its second read on: its launch is kept
+                raise OSError("the ledger is locked")
+            return find(layout, plan)
+        with patch.object(sets, "find_record", side_effect=cut):
+            report = self.run_sets()
+        self.assertIn("settle_error", report)
+        out, state = Path(report["out"]), self.state_of(report)
+        self.assertEqual((sets._left(self.table, state), "native_logs" in state["sessions"][-1]), ({}, True))
+        with self.assertRaisesRegex(LayoutError, "--resume"):
+            sets.rejudge(self.layout, self.table, out)
+        self.assertEqual(self.state_of(report), state)
+        self.dc.wrong = {}
+        report = self.run_sets(resume=out)
+        self.assertEqual((report["ok"], report["faults"], self.seeds_started()[-2:]), (True, 1, [16, 16]))
+        self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
 
     def test_a_state_that_names_its_seeds_and_no_mode_is_refused(self):
         """M3: only a hand edit makes one. A state from before both names neither, and still goes on."""
@@ -1743,6 +1770,14 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         self.assertEqual(self.seeds_started(), [1, 2, 2])
         self.assertIn("2 plans in a row", report["error"])
+
+    def test_no_plan_starts_while_a_failed_setup_s_plan_has_not_ended(self):
+        self.dc.setup, self.dc.drain = {2: [[]], 12: [[]]}, 3
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual((report["faults"], self.dc.overlaps), (2, 0))
+        self.assertEqual([(f["plan"], f["run"]) for f in self.state_of(report)["faults"]],
+                         [("tp-2", "tr-tp-2"), ("tp-6", "tr-tp-6")])
 
     def test_proof_never_counts_a_failed_setup_as_lost(self):
         self.gated("tjs")
@@ -2909,7 +2944,9 @@ class CliTest(unittest.TestCase):
                                       "     other attempts of this build (report.json): s1"]),
                               (dict(done, limit="", attempts=done["attempts"][1:]), []),
                               (dict(done, limit="", stimuli_report="none found", attempts=[dict(folder="a-sets")]),
-                               ["     other attempts of this build (report.json): a-sets"])):
+                               ["     other attempts of this build (report.json): a-sets"]),
+                              ({k: v for k, v in done.items() if k not in ("limit", "stimuli_report")},  # a judge_error
+                               ["     other attempts of this build (report.json): s1, s2"])):
             with self.subTest(lines=lines), patch.object(cli, "load", return_value="layout"), \
                     patch.object(sets, "rejudge", return_value=report), patch("builtins.print") as printed:
                 self.assertEqual(cli.run(self.parse("--dungeon", "tjs", "--judge", "D")), 0)
