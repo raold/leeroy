@@ -386,6 +386,12 @@ class S10Test(unittest.TestCase):
         self.assertEqual(self.c2(blind | {(6663, "poll"): dict(void_ms=200)}), "pass")
         self.assertEqual(self.c2(blind | {(6663, "poll"): dict(void_ms=0, caught_ms=9000)}), "fail")
 
+    def test_nobody_hangs_over_the_void_for_more_than_5_s_in_s10_either(self):
+        """The catch is timed from the trigger, the void from the fall: a late trigger must not hide a long fall."""
+        for key in BOXES:
+            self.assertEqual(self.c2({key: dict(void_ms=5000)}), "pass")
+            self.assertEqual(self.c2({key: dict(void_ms=5001)}), "fail")
+
     def test_a_placement_on_a_leg_not_live_reads_nothing(self):
         self.assertEqual(self.c2({(6663, "poll"): dict(live=0, island="a")}), "no data")
 
