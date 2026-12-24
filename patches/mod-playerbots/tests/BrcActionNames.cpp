@@ -220,6 +220,18 @@ int main()
                            R"re(\s*ACTION_RAID \+ 1\))re");
     check(std::regex_search(strategy, burst), "the strategy fires \"brc chain burst\" just below the chain's attack");
 
+    // Patch 0105: both ends of the beam's cast rule are registered: the listener that cuts one, and the multiplier that
+    // holds the next.
+    std::ifstream scriptsFile(brc / "BRCScripts.cpp");
+    std::stringstream scriptsText;
+    scriptsText << scriptsFile.rdbuf();
+    std::regex const listener(R"(void AddSC_BlackrockCavernsBotScripts\(\)\s*\{[^}]*)"
+                              R"(\bnew BrcEvolutionSpellListenerScript\(\);)");
+    std::string const scripts = scriptsText.str();
+    check(std::regex_search(scripts, listener), "the listener that cuts casts in Corla's beams is registered");
+    check(strategy.find("multipliers.push_back(new BrcBeamCastMultiplier(botAI));") != std::string::npos,
+          "the strategy holds the casts of a relief on its way");
+
     std::cout << "brc action names: ok (" << shots << " chain shots, " << held << " held boosts, " << nodes
               << " trigger nodes)\n";
     return 0;
