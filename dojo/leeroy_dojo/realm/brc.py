@@ -357,13 +357,16 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     gates["C4"] = _set_gate("C4", runs, ("mech",), beams)
 
     def flicker(rs):
+        loud = sum(1 for p in rs if (m(p, "flicker_max_10s") or 0) > 3)
+        if loud:
+            return [(False, f"over 3 Go/Stuck changes in 10 s in {loud}/{len(rs)} runs")]
         for i, p in enumerate(rs, 1):
             if any(m(p, k) is None for k in ("flicker_max_10s", "beam_plans", "karsh_plans")):
                 return [(None, f"run {i}: a second instance was open, so its plans are nobody's")]
         heard = [p for p in rs if {"corla", "karsh"} <= p.engaged and m(p, "beam_plans") and m(p, "karsh_plans")]
         return [(True if len(heard) >= READ_82 else None,
                  f"{len(heard)}/{len(rs)} runs fought Corla and Karsh with plans heard from both (needs {READ_82})"),
-                _every(rs, lambda p: m(p, "flicker_max_10s") <= 3, "at most 3 Go/Stuck changes in 10 s")]
+                (True, f"at most 3 Go/Stuck changes in 10 s {len(rs)}/{len(rs)}")]
     gates["C5"] = _set_gate("C5", runs, ("encounter", "mech"), flicker)
 
     problem = _problem(runs, SET_82, ("flat",))
@@ -381,9 +384,9 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
     def pools(rs):
         if len({frozenset(p.pools) for p in rs}) != 1:
             return [(None, "runs report different pools")]
-        if len(rs[0].pools) != POOL_COUNT:
-            return [(None, f"{len(rs[0].pools)} pools in every run, not the installed rows' {POOL_COUNT}")]
         short = sum(1 for p in rs if any(x["spawned"] != x["limit"] for x in p.pools.values()))
+        if not short and len(rs[0].pools) != POOL_COUNT:
+            return [(None, f"{len(rs[0].pools)} pools in every run, not the installed rows' {POOL_COUNT}")]
         rolls: dict[int, list] = {}
         for p in rs:
             for pool, x in p.pools.items():
