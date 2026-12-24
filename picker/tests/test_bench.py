@@ -113,6 +113,13 @@ def test_a_model_that_does_not_answer_ends_the_phase(fake_ollama, tmp_path, monk
     assert (b["failed"] == b["requests"] == asked) if asked else (b["failed"], b["requests"]) == (81, 324)
 
 
+def test_a_failure_in_every_turn_leaves_no_time_and_is_no_error(fake_ollama, prompts, tmp_path):
+    """One of six requests: with more drafts a turn, few failures reach every turn."""
+    fake_ollama.broken = lambda body: body["options"].get("seed") == 5
+    b = bench.run(prompts, ollama=fake_ollama.url, model="live", n=5, out=tmp_path / "b.json", emit=say)
+    assert (b["n1"], b["n5"], b["passed"], b["failed"], b["requests"]) == (None, None, None, 8, 48)
+
+
 @pytest.mark.parametrize("nothing", ["", " \n", "<think>I would say"])
 def test_a_model_that_says_nothing_is_no_fast_one(fake_ollama, prompts, tmp_path, nothing):
     fake_ollama.reply = lambda body: nothing
