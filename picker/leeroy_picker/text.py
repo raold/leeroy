@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 NAME = "[NAME]"
 CHANNEL_TAGS = ("whisper", "dm", "guild", "party", "raid", "discord")
-_MASK = re.compile(r"\[(?:NAME|PLACE|GUILD)\]")
+MASK = re.compile(r"\[(?:NAME|PLACE|GUILD)\]")
 _NO_APOSTROPHES = dict.fromkeys(map(ord, "'\u2018\u2019\u02bc"))
 _TAGS = {"whisper": "whisper", "party": "party", "raid": "raid", "raid_warning": "raid",
          "guild": "guild", "officer": "guild", "say": "guild", "yell": "guild"}
@@ -19,7 +19,7 @@ _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 def normalize(text: str) -> str:
     """Lower case but for the masks, no apostrophes, single spaces, no closing . ! ? or ellipsis."""
     text, out, at = text.translate(_NO_APOSTROPHES), [], 0
-    for mask in _MASK.finditer(text):
+    for mask in MASK.finditer(text):
         out += text[at:mask.start()].lower(), mask[0]
         at = mask.end()
     out.append(text[at:].lower())

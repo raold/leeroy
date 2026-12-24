@@ -285,19 +285,21 @@ def tokenizers(tiny, tmp_path):
 LINES = [(["hello there", "ready lol"], "dm", "sure [NAME] nice"), ([], "guild", "ok"), (["hello"], "dm", "?"),
          (["caf\u00e9 \u2028 again", "\u2665  lol"], "guild", "na\u00efve \u2026 ok"),
          (["mana heal tank food " * 20, "mana heal " * 10], "guild", "later nice"),
-         (["mana heal " * 100], "dm", "ok sure " * 20), (["hello there " * 30], "dm", "ok sure " * 900)]
+         (["mana heal " * 100], "dm", "ok sure " * 20), (["hello there " * 30], "dm", "ok sure " * 900),
+         (["na\u00efve \U0001f600 " * 60 + "honestly"], "dm", "ok")]
 
 
 @pytest.mark.model
 def test_the_server_reads_the_ids_the_tokenizer_of_the_trainer_gives(tokenizers):
-    """Those of transformers for what `fit` leaves, which is all of it but for the last three."""
+    """Those of transformers for what `fit` leaves, which is all of it but for the last four."""
     ours, theirs, pieces = tokenizers
     ids, cut = ours.encode(LINES)
     for line, got in zip(LINES, ids):
         assert list(got) == theirs(*ours.fit(*line))["input_ids"] and len(got) <= 192
     for (context, channel, reply), got in zip(LINES[:4], ids):
         assert list(got) == theirs(score.first_text(context, channel), reply)["input_ids"]
-    assert cut == 3 and ours.encode(LINES[:4])[1] == 0 and ours(LINES) == ids
+    assert cut == 4 and ours.encode(LINES[:4])[1] == 0 and ours(LINES) == ids
+    assert ours.fit(*LINES[-1])[0].endswith("\U0001f600 honestly")
     assert list(ids[0]) == [1, *pieces.encode("[dm] hello there | ready lol"), 2, *pieces.encode("sure [NAME] nice"), 2]
     assert ours(LINES[1:2]) == ids[1:2]
 

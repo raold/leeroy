@@ -164,12 +164,15 @@ def _by_split(held: Sequence[dict], scores: Sequence[float]) -> dict:
             for k, v in ((f"auc_{split}", round(sum(of) / len(of), 4)), (f"n_{split}", len(of)))}
 
 
-def _encode(encoder: Encoder, rows: Sequence[dict]) -> list[array]:
-    """The ids of the human sides, then of the others."""
+def _encode(encoder: Encoder, rows: Sequence[dict]) -> tuple[list[array], int]:
+    """The ids of the human sides, then of the others, and how many of them had to be shortened."""
     lines, out = [(s["context"], s["channel"], s["text"]) for side in ("human", "bot") for s in (r[side] for r in rows)], []
+    cut = 0
     for at in range(0, len(lines), 2000):
-        out += (array("i", ids) for ids in encoder(lines[at:at + 2000]))
-    return out
+        ids, shortened = encoder.encode(lines[at:at + 2000])
+        out += (array("i", i) for i in ids)
+        cut += shortened
+    return out, cut
 
 
 def train(cfg: Config, *, base: Path, train: Path, holdouts: Path, out: Path, emit: Callable[[dict], object],
@@ -214,12 +217,12 @@ def _run(torch, cfg: Config, key: dict, base: Path, rows, held, work: Path, emit
     torch.manual_seed(cfg.seed)
     tokenizer(base).save(str(work / TOKENIZER))
     encoder = Encoder(work / TOKENIZER, cfg.max_len)
-    ids, held_ids = _encode(encoder, rows), _encode(encoder, held)
+    (ids, cut), (held_ids, _) = _encode(encoder, rows), _encode(encoder, held)
     lengths = [max(len(ids[i]), len(ids[i + len(rows)])) for i in range(len(rows))]
     order = [batches(lengths, cfg.batch, seed=cfg.seed, epoch=e) for e in range(cfg.epochs)]
     per_epoch, plan = len(order[0]), [b for epoch in order for b in epoch]
     emit({"type": "loaded", "pairs": len(rows), "holdouts": len(held), "steps": len(plan),
-          "cut_share": round(sum(len(i) >= cfg.max_len for i in ids) / len(ids), 4)})
+          "cut_share": round(cut / len(ids), 4)})
 
     model = load_model(base).to(device)
     model.train()

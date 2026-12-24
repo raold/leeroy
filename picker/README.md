@@ -133,8 +133,11 @@ and warn below that.
 
 `train` merges the pairs into the `--out` folder, then trains DeBERTa-v3-base (MIT) with one number as its
 answer: the higher, the more human. The loss is Bradley-Terry's on each pair, times its weight. The model reads
-`[channel] line | line` and the reply, 192 tokens in all; the lines before the reply are cut first, from
-their end, and the `loaded` event's `cut_share` says how many sides were as long as that.
+`[channel] line | line` and the reply, 192 tokens in all. The newest line is the one that is answered, so of a longer
+pair the older lines go first, each of them whole and the oldest before the others. A newest line that is too long alone
+is cut at its front, so its end always stays, and a reply only when it would leave less than 16 tokens of that line. The
+channel tag stays, and no mask is cut in two. `serve` shortens in the same way (`score.fit`), and the
+`loaded` event's `cut_share` says how many of the sides it trains on were shortened.
 
 - **It trains on `train.jsonl` only.** A file named `holdouts.jsonl`, a row marked as held out or an id that is in
   `holdouts.jsonl` too, and it refuses (`training_on_holdouts`). After each epoch it scores the held-out rows for the

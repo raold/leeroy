@@ -14,10 +14,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .files import Refused, jsonl, read_jsonl, sha256, write_new
+from .text import MASK
 
 MODEL, TOKENIZER, VERSION = "model.int8.onnx", "tokenizer.json", "version.json"
 MAX_LEN = 192
-CONTEXT_MIN = 16    # tokens before the reply that stay, however long it is
+CONTEXT_MIN = 16    # tokens of the newest line that stay, however long the reply is
 LATENCY_RUNS = 300
 DRAFTS = 3
 WORKERS = 6         # lines scored at once when nothing is timed
@@ -25,6 +26,7 @@ WARM_UP = (("anyone around tonight",), "guild", "yeah just got on")     # invent
 _SPECIAL = 3        # [CLS] ... [SEP] ... [SEP]
 
 Line = tuple[Sequence[str], str, str]   # context, channel tag, reply
+Spans = Callable[[str], Sequence[tuple[int, int]]]      # where each token of a text begins and ends in it
 
 
 def first_text(context: Sequence[str], channel: str) -> str:
@@ -37,24 +39,68 @@ def digest(folder: Path) -> str:
     return hashlib.sha256("".join(f"{sha256(p)}  {name}\n" for name, p in files).encode()).hexdigest()
 
 
+def _shorter(text: str, spans: Spans, over: Callable[[str], int], *, front: bool) -> str:
+    """`text` without the tokens it has `over`, at its front or at its end, and without the rest of a mask that
+    would be cut in two. What is left is counted again: a piece of a word may be more tokens than it was."""
+    at, drop = spans(text), over(text)
+    if drop <= 0:
+        return text
+    while drop < len(at):
+        edge = at[drop][0] if front else at[-drop - 1][1]
+        for mask in MASK.finditer(text):
+            if mask.start() < edge < mask.end():
+                edge = mask.end() if front else mask.start()
+        left = text[edge:].lstrip() if front else text[:edge].rstrip()
+        more = over(left)
+        if more <= 0:
+            return left
+        drop += more
+    return ""
+
+
+def fit(context: Sequence[str], channel: str, reply: str, spans: Spans, max_len: int = MAX_LEN) -> tuple[str, str]:
+    """(first_text, reply) in `max_len` tokens. The newest line is the one that is answered, so whole lines
+    go first, the oldest before the others; a newest line that is too long alone is cut at its front. Only a
+    reply that would leave less than CONTEXT_MIN tokens of that line is cut, at its end."""
+    def count(text: str) -> int:
+        return len(spans(text))
+    lines, room = list(context), max_len - _SPECIAL
+    least = min(count(first_text(lines[-1:], channel)), count(first_text((), channel)) + CONTEXT_MIN)
+    reply = _shorter(reply, spans, lambda text: count(text) + least - room, front=False)
+    room -= count(reply)
+    while len(lines) > 1 and count(first_text(lines, channel)) > room:
+        del lines[0]
+    if len(lines) == 1:
+        lines = [_shorter(lines[0], spans, lambda text: count(first_text([text], channel)) - room, front=True)]
+    return first_text(lines, channel), reply
+
+
 class Encoder:
-    """What a tokenizer of transformers gives for (first_text, reply) with truncation="only_first": the context
-    is cut from its end. A reply that would leave nothing of it, which that refuses, is cut first."""
+    """The ids of (first_text, reply), as a tokenizer of transformers gives them for a pair, after `fit` when
+    they are too many."""
 
     def __init__(self, path: Path, max_len: int = MAX_LEN):
         from tokenizers import Tokenizer
-        self._plain, self._pairs = Tokenizer.from_file(str(path)), Tokenizer.from_file(str(path))
-        self._plain.no_truncation()
-        self._pairs.enable_truncation(max_len, strategy="only_first")
-        self._room = max_len - _SPECIAL - CONTEXT_MIN
+        self._tokenizer, self._max_len = Tokenizer.from_file(str(path)), max_len
+        self._tokenizer.no_truncation()
 
-    def _cut(self, reply: str) -> str:
-        offsets = self._plain.encode(reply, add_special_tokens=False).offsets
-        return reply if len(offsets) <= self._room else reply[:offsets[self._room - 1][1]]
+    def _spans(self, text: str) -> list[tuple[int, int]]:
+        return self._tokenizer.encode(text, add_special_tokens=False).offsets
+
+    def fit(self, context: Sequence[str], channel: str, reply: str) -> tuple[str, str]:
+        return fit(context, channel, reply, self._spans, self._max_len)
+
+    def encode(self, lines: Sequence[Line]) -> tuple[list[list[int]], int]:
+        """The ids of each line, and how many lines had to be shortened."""
+        pairs = [(first_text(context, channel), reply) for context, channel, reply in lines]
+        ids = [e.ids for e in self._tokenizer.encode_batch(pairs)]
+        long = [i for i, got in enumerate(ids) if len(got) > self._max_len]
+        for i in long:
+            ids[i] = self._tokenizer.encode(*self.fit(*lines[i])).ids
+        return ids, len(long)
 
     def __call__(self, lines: Sequence[Line]) -> list[list[int]]:
-        return [e.ids for e in self._pairs.encode_batch(
-            [(first_text(context, channel), self._cut(reply)) for context, channel, reply in lines])]
+        return self.encode(lines)[0]
 
 
 class Scorer:
