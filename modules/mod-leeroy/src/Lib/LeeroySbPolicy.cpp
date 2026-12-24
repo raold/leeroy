@@ -177,6 +177,11 @@ bool CountsForRoom(Who const& who)
     return !who.gm && who.alive && !who.spirit;
 }
 
+bool RoomPollDue(RoomWatch& /*watch*/, std::uint32_t /*diffMs*/)
+{
+    return false;
+}
+
 bool RoomEmptyNext(RoomWatch& watch, bool livingMemberInside)
 {
     if (livingMemberInside)

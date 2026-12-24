@@ -358,21 +358,28 @@ LEEROY_TEST(SbBosses_GroundPoundLocksFacingForThreeTicks)
     std::string const pound = Code(Block(ook, "class spell_ground_pound "));
     CHECK(Has(pound, "AuraEffectApplyFn(spell_ground_pound::"));
     CHECK(Has(pound, "AuraEffectRemoveFn(spell_ground_pound::"));
-    CHECK(Has(pound, "HoldFacing(boss,true);"));
-    CHECK(Has(pound, "HoldFacing(boss,false);"));
+    CHECK(Has(pound, "HoldPound(boss,true);"));
+    CHECK(Has(pound, "HoldPound(boss,false);"));
     CHECK(!ook.empty() && !Has(ook, "106808"));
 }
 
 // pandaria turns him to his victim as he begins and stops his attack until the pound is over
-// (Creature::PrepareChanneledCast), so a pound is its three pulses and no swing.
+// (Creature::PrepareChanneledCast), so a pound is its three pulses and no swing. He is held from the start of the 1.5 s
+// cast (review of #758, M3), and let go if the cast is refused or broken off, which never brings the aura. The hold
+// comes before the turn: a root stops a turn that has only begun, and one begun under it goes through.
 LEEROY_TEST(SbBosses_NoSwingsWhileHePounds)
 {
-    std::string const fight = Code(Block(BossCode(Bosses[0]), "void ExecuteEvent("));
-    CHECK(Before(fight, "me->SetFacingTo(me->GetAngle(victim));", "DoCastSelf(SPELL_GROUND_POUND);"));
+    std::string const boss = BossCode(Bosses[0]);
+    std::string const fight = Code(Block(boss, "void ExecuteEvent("));
+    std::string const turn = "me->SetFacingTo(me->GetAngle(victim));";
+    CHECK(Before(fight, "HoldPound(me,true);", turn));
+    CHECK(Before(fight, turn, "if(DoCastSelf(SPELL_GROUND_POUND)!=SPELL_CAST_OK)"
+        "{HoldPound(me,false);events.Repeat(1s,2s);break;}"));
+    CHECK(Has(Code(Block(boss, "void OnSpellFailed(")), "if(spell->Id==SPELL_GROUND_POUND)HoldPound(me,false);"));
 
-    std::string const pound = Code(Block(ReadSb("OokOok.cpp"), "class spell_ground_pound "));
-    CHECK(Has(pound, "boss->SetReactState(REACT_PASSIVE);"));
-    CHECK(Has(pound, "boss->SetReactState(REACT_AGGRESSIVE);"));
+    std::string const pound = Code(Block(ReadSb("OokOok.cpp"), "void HoldPound(Creature* boss, bool held)"));
+    CHECK(Has(pound, "HoldFacing(boss,held);"));
+    CHECK(Has(pound, "boss->SetReactState(held?REACT_PASSIVE:REACT_AGGRESSIVE);"));
 }
 
 // The hollerers' barrels: one burst each, numbered, on the members and on Ook-Ook and his hozen.
@@ -423,6 +430,15 @@ LEEROY_TEST(SbBosses_CarrotBreathHoldsHimOnTheCarrot)
     CHECK(Has(Code(Block(hoptallus, "class spell_furlwind ")), "ClearUnitState(UNIT_STATE_CASTING);"));
 }
 
+// The carrot turns him as it circles, so a breath he can't begin (review of #758, M1's case) leaves none: it goes, and
+// he tries again.
+LEEROY_TEST(SbBosses_NoCarrotWithoutABreath)
+{
+    std::string const fight = Code(Block(BossCode(Bosses[1]), "void ExecuteEvent("));
+    CHECK(Has(fight, "if(DoCast(carrot,SPELL_CARROT_BREATH)!=SPELL_CAST_OK)"
+        "{carrot->DespawnOrUnsummon();events.Repeat(1s,2s);break;}"));
+}
+
 // A hopper lights its fuse 3 to 5 s into its fight and explodes when Explosive Brew's cast is done; the line counts the
 // lit ones.
 LEEROY_TEST(SbBosses_HoppersLightTheirFuse)
@@ -465,7 +481,7 @@ LEEROY_TEST(SbBosses_BubbleShieldStacksFollowShields)
 }
 
 // r1: I7, r2: m2: Bloat's two stalkers stand on their host at every update, one facing as the host does, one away.
-// Neither ever hits the host, and both go with the aura.
+// Neither ever hits the host, and both go with the aura of the one who summoned them (review of #758, I2).
 LEEROY_TEST(SbBosses_BloatSpraysFrontAndBack)
 {
     CHECK(Close(StalkerFacing(1.0f, 0), 1.0f));
@@ -475,7 +491,8 @@ LEEROY_TEST(SbBosses_BloatSpraysFrontAndBack)
 
     std::string const yanZhu = ReadSb("YanZhu.cpp");
     std::string const stalker = Code(Block(Block(yanZhu, "struct npc_bloated_stalker "), "void UpdateAI("));
-    CHECK(Before(stalker, "HasAura(SPELL_BLOAT)", "me->DespawnOrUnsummon();"));
+    CHECK(Before(stalker, "if(!SprayStays(carrier,SPELL_BLOAT,summon?summon->GetSummonerGUID():ObjectGuid::Empty))",
+        "me->DespawnOrUnsummon();"));
     CHECK(Has(stalker, "me->UpdatePosition("));
     CHECK(Has(stalker, "StalkerFacing("));
 
@@ -498,6 +515,29 @@ LEEROY_TEST(SbBosses_BloatedAlementalStalkersGoWithIt)
     std::string const alemental = Block(ReadSb("Trash.cpp"), "struct AlementalAI ");
     for (char const* end : { "void Reset() override", "void JustDied(" })
         CHECK(!bloat.empty() && Has(Code(Block(alemental, end)), "summons.DespawnAll();"));
+}
+
+// Review of #758, I3: Yan-Zhu's three flying brews can land after he is dead and the auras are off. Each asks first
+// whether its caster lives, and ends if not: a Bloat before it brings its sprays, a Blackout Brew before it counts.
+LEEROY_TEST(SbBosses_LateBrewsEndWithHim)
+{
+    std::string const yanZhu = ReadSb("YanZhu.cpp");
+    std::string const over = "if(!BrewHolds(caster)){Remove();return;}";
+    CHECK(Before(Code(Block(yanZhu, "void Swell(")), over, "NextCast()"));
+    CHECK(Before(Code(Block(yanZhu, "void Tick(")), over, "BlackoutNext("));
+
+    std::string const bolt = Code(Block(yanZhu, "class spell_sb_brew_bolt "));
+    CHECK(Has(bolt, "if(!BrewHolds(GetCaster()))Remove();"));
+    CHECK(Has(bolt, "AfterEffectApply+="));
+}
+
+// Review of #758, M1: the bubbles come with a Carbonation he has begun. One that is refused brings none, and he tries
+// again in a second or two.
+LEEROY_TEST(SbBosses_NoBubblesWithoutACarbonation)
+{
+    std::string const fight = Code(Block(BossCode(Bosses[2]), "void ExecuteEvent("));
+    CHECK(Before(fight, "if(DoCastSelf(SPELL_CARBONATION)!=SPELL_CAST_OK){events.Repeat(1s,2s);break;}",
+        "me->SummonCreature(NPC_FIZZY_BUBBLE,"));
 }
 
 // r2: Q7: Carbonation passes whoever is within 3 yd of a living bubble in 2D. The six bubbles have no time of their

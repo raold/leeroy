@@ -280,14 +280,20 @@ LEEROY_TEST(SbSource_SummonsGoWithTheirBoss)
     CHECK(!Has(base, "me->DespawnOrUnsummon("));
 }
 
-// Decision 9 (r2: N1): while engaged, a 1 s task counts the living, non-GM players who aren't spirits inside the
-// boss's boundary; five empty polls in a row (RoomEmptyNext) log `sb_room_empty boss=<id>` and evade. BossAI's engage
-// runs as it is.
+// Decision 9 (r2: N1): while engaged, a poll each second counts the living, non-GM players who aren't spirits inside
+// the boss's boundary; five empty polls in a row (RoomEmptyNext) log `sb_room_empty boss=<id>` and evade. BossAI's
+// engage runs as it is. The polls come from every update, before BossAI's own: its scheduler stands still while he
+// casts (review of #758, M2). An update that made him evade ends there.
 LEEROY_TEST(SbSource_RoomWatchEvades)
 {
     std::string const base = Block(ReadSb("Boss.h"), "struct SbBossAI : public BossAI");
     std::string const engaged = Code(Block(base, "void JustEngagedWith(Unit* who) override"));
-    CHECK(Before(engaged, "BossAI::JustEngagedWith(who);", "scheduler.Schedule(1s,"));
+    CHECK(Before(engaged, "BossAI::JustEngagedWith(who);", "room=RoomWatch{};"));
+
+    std::string const update = Code(Block(base, "void UpdateAI(uint32 diff) override"));
+    CHECK(Before(update, "if(me->IsEngaged()&&RoomPollDue(room,diff)&&!WatchRoom())return;",
+        "BossAI::UpdateAI(diff);"));
+    CHECK(!Has(base, "scheduler."));
 
     std::string const watch = Code(base);
     CHECK(Has(watch, "IsInBoundary("));
@@ -406,8 +412,9 @@ LEEROY_TEST(SbScripts_DoorsAndSpawnIdsComeFromTheHeader)
 }
 
 // The script names Stormstout Brewery's rows give its creatures, spells and instance: pandaria's registered names, and
-// four of ours: npc_bloated_stalker, spell_sb_blazing_spark, spell_sb_gushing_brew and spell_sb_hit. Our sources
-// register each of them, and nothing else; the local test_sb_scripts_match_cpp.py checks them against the built rows.
+// five of ours: npc_bloated_stalker, spell_sb_blazing_spark, spell_sb_brew_bolt, spell_sb_gushing_brew and
+// spell_sb_hit. Our sources register each of them, and nothing else; the local test_sb_scripts_match_cpp.py checks them
+// against the built rows.
 LEEROY_TEST(SbScripts_RegisterEveryNameTheRowsUse)
 {
     std::set<std::string> const rows = {
@@ -420,10 +427,10 @@ LEEROY_TEST(SbScripts_RegisterEveryNameTheRowsUse)
         "npc_hozen_bouncer", "npc_hozen_hollerer", "npc_hozen_party_animal", "npc_sb_hopling", "npc_stout_alemental",
         "npc_uncle_gao",
         "spell_blackout_brew", "spell_bloat_aura", "spell_carbonation", "spell_carrot_breath", "spell_furlwind",
-        "spell_ground_pound", "spell_sb_blazing_spark", "spell_sb_gushing_brew", "spell_sb_hit",
+        "spell_ground_pound", "spell_sb_blazing_spark", "spell_sb_brew_bolt", "spell_sb_gushing_brew", "spell_sb_hit",
         "spell_spicy_explosion",
     };
-    CHECK_EQ(rows.size(), std::size_t(38));
+    CHECK_EQ(rows.size(), std::size_t(39));
 
     // A registration names its script either as the type it registers or as a string handed to its base. Macro
     // definitions only name their parameters.
@@ -451,6 +458,15 @@ LEEROY_TEST(SbScripts_RegisterEveryNameTheRowsUse)
             extra += name + " ";
     CHECK_EQ(missing, std::string());
     CHECK_EQ(extra, std::string());
+}
+
+// Review of #758, I1: a brawler takes his illusion back after the core's evade through the policy, which casts nothing.
+LEEROY_TEST(SbScripts_BrawlersKeepTheirIllusion)
+{
+    std::string const evade = Code(Block(Block(ReadSb("Trash.cpp"), "struct npc_controlled_hozen "),
+        "void EnterEvadeMode("));
+    CHECK(Before(evade, "ScriptedAI::EnterEvadeMode(why);", "KeepIllusion(*me,illusion);"));
+    CHECK(!evade.empty() && !Has(evade, "Cast"));
 }
 
 // The loader calls the dungeon's entry point, and it calls each file's Register function: a file it misses would leave

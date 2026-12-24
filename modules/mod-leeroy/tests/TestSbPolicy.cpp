@@ -30,6 +30,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The worldserver includes windows.h before this header; its macros must not break it.
@@ -210,6 +211,43 @@ std::string Written(Restart const& restart)
         SaveHoptallusIntro(save);
     return save.Write();
 }
+
+struct CoreGuid
+{
+    std::uint32_t id = 0;
+
+    bool IsEmpty() const { return !id; }
+    bool operator==(CoreGuid const&) const = default;
+};
+
+// A unit and its auras as the core has them (Unit.cpp): an aura is asked for by its caster, or by an empty GUID for
+// anybody's. A unit that casts one of the endless illusions on itself channels it from then on, and neither moves nor
+// swings; an aura put on it starts no channel.
+struct CoreUnit
+{
+    CoreGuid guid;
+    bool alive = true;
+    bool channels = false;
+    std::vector<std::pair<std::uint32_t, CoreGuid>> auras;
+
+    bool IsAlive() const { return alive; }
+
+    bool HasAura(std::uint32_t spell, CoreGuid caster = {}) const
+    {
+        for (auto const& [id, by] : auras)
+            if (id == spell && (caster.IsEmpty() || by == caster))
+                return true;
+        return false;
+    }
+
+    void AddAura(std::uint32_t spell, CoreUnit* target) { target->auras.emplace_back(spell, guid); }
+
+    void CastSpell(CoreUnit* target, std::uint32_t spell, bool /*triggered*/)
+    {
+        AddAura(spell, target);
+        channels = channels || target == this;
+    }
+};
 
 Encounters Loaded(std::array<std::uint32_t, ENCOUNTER_COUNT> const& states)
 {
@@ -613,6 +651,92 @@ LEEROY_TEST(SbPolicy_RoomEmptyEvades)
     CHECK(!CountsForRoom(dead));
     CHECK(!CountsForRoom(spirit));
     CHECK(!CountsForRoom(gm));
+}
+
+// Review of #758, M2: the watch counts its own seconds from every update, so an 18 s Carrot Breath doesn't stop it.
+// What is left of a second is kept, and a long update is one reading, never five.
+LEEROY_TEST(SbPolicy_RoomPollsEverySecond)
+{
+    for (std::uint32_t const diffMs : { 50u, 300u, 1000u })
+    {
+        RoomWatch watch;
+        int polls = 0;
+        for (std::uint32_t ms = 0; ms < 18000; ms += diffMs)
+            polls += RoomPollDue(watch, diffMs) ? 1 : 0;
+        CHECK_EQ(polls, 18);
+    }
+
+    RoomWatch slow;
+    CHECK(RoomPollDue(slow, 5300));
+    CHECK(!RoomPollDue(slow, 600));
+    CHECK(RoomPollDue(slow, 100));
+
+    // Everybody walks out as a breath begins: five polls later he has evaded, the breath still running.
+    RoomWatch empty;
+    std::uint32_t goneMs = 0;
+    for (std::uint32_t ms = 100; ms <= 18000 && !goneMs; ms += 100)
+        if (RoomPollDue(empty, 100) && RoomEmptyNext(empty, false))
+            goneMs = ms;
+    CHECK_EQ(goneMs, 5000u);
+}
+
+// Review of #758, I1: 107044 and 107175 are channels without an end. A brawler who casts his own channels it for good
+// and stands there; put on him as an aura it leaves him free.
+LEEROY_TEST(SbPolicy_ABrawlerIsFreeWithHisIllusion)
+{
+    for (std::uint32_t const illusion : { 107044u, 107175u })
+    {
+        CoreUnit dancer{ { 1 } };
+        CoreUnit brawler{ { 2 } };
+        dancer.CastSpell(&brawler, illusion, true);
+        CHECK(brawler.HasAura(illusion) && !brawler.channels);
+
+        brawler.auras.clear();
+        KeepIllusion(brawler, illusion);
+        CHECK(brawler.HasAura(illusion));
+        CHECK(!brawler.channels);
+
+        KeepIllusion(brawler, illusion);
+        CHECK_EQ(brawler.auras.size(), std::size_t(1));
+    }
+
+    CoreUnit plain{ { 3 } };
+    KeepIllusion(plain, 0);
+    CHECK(plain.auras.empty() && !plain.channels);
+}
+
+// Review of #758, I2: Gao's third wave is two Bloated Alementals. The second one's Bloat takes the first one's place on
+// a member and brings two sprays; the first two go. A spray nobody summoned stays for nobody's Bloat.
+LEEROY_TEST(SbPolicy_SpraysGoWithTheirOwnBloat)
+{
+    constexpr std::uint32_t bloat = 106546;
+    CoreUnit first{ { 1 } };
+    CoreUnit second{ { 2 } };
+    CoreUnit host{ { 3 } };
+
+    first.AddAura(bloat, &host);
+    CHECK(SprayStays(&host, bloat, first.guid));
+
+    host.auras.clear();
+    second.AddAura(bloat, &host);
+    CHECK(!SprayStays(&host, bloat, first.guid));
+    CHECK(SprayStays(&host, bloat, second.guid));
+    CHECK(!SprayStays(&host, bloat, CoreGuid{}));
+
+    host.auras.clear();
+    CHECK(!SprayStays(&host, bloat, second.guid));
+    CHECK(!SprayStays(static_cast<CoreUnit const*>(nullptr), bloat, second.guid));
+}
+
+// Review of #758, I3: a Bloat or a Blackout Brew flies at 10 yd/s, a Brew Bolt at 30. One that lands after its caster's
+// death ends at once; the corpse is still there to ask, so that he exists is not enough.
+LEEROY_TEST(SbPolicy_ABrewEndsWithItsCaster)
+{
+    CoreUnit caster{ { 1 } };
+    CHECK(BrewHolds(&caster));
+    caster.alive = false;
+    CHECK(!BrewHolds(&caster));
+    CHECK(!BrewHolds(static_cast<CoreUnit const*>(nullptr)));
 }
 
 // r1 I2: pandaria's spell_blackout_brew, with movement read as BlackoutMoving.

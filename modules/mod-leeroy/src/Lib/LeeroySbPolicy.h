@@ -255,9 +255,15 @@ bool StartFires(Region const& region, std::span<Who const> mapPlayers, std::uint
 struct RoomWatch
 {
     std::uint8_t emptyS = 0;
+    std::uint32_t sinceMs = 0;
 };
 inline constexpr std::uint8_t kRoomEmptyS = 5;
+inline constexpr std::uint32_t kRoomPollMs = 1000;
 bool CountsForRoom(Who const& who);
+
+// The watch's own clock, fed by every update of a fight, his casts included: whether a poll is due. A long update is
+// one reading, so it gives one poll.
+bool RoomPollDue(RoomWatch& watch, std::uint32_t diffMs);
 bool RoomEmptyNext(RoomWatch& watch, bool livingMemberInside);
 
 // Blackout Brew's tick: a stack more standing still, one less moving; the tenth gives Blackout Drunk and ends the brew,
@@ -274,6 +280,30 @@ inline constexpr int kBlackoutDrunkAt = 10;
 inline constexpr float kBlackoutMovedYd = 0.5f;
 BlackoutStep BlackoutNext(int stacks, bool moving);
 bool BlackoutMoving(bool flagMoving, bool falling, float movedYd);
+
+// A brew lasts while its caster lives. Bloat, Blackout Brew and Brew Bolt fly, so one can land after its caster's death
+// has taken the others off, and a corpse is still there to ask.
+template <typename Caster>
+bool BrewHolds(Caster const* caster)
+{
+    return caster != nullptr;
+}
+
+// A Bloat's spray stays while its host carries the Bloat of whoever summoned it: a second caster's takes the first
+// one's place, and brings sprays of its own.
+template <typename Host, typename Guid>
+bool SprayStays(Host const* host, std::uint32_t bloat, Guid const& /*summoner*/)
+{
+    return host && host->HasAura(bloat);
+}
+
+// An evade strips a brawler's illusion, and he takes it back.
+template <typename Brawler>
+void KeepIllusion(Brawler& brawler, std::uint32_t illusion)
+{
+    if (illusion && !brawler.HasAura(illusion))
+        brawler.CastSpell(&brawler, illusion, true);
+}
 
 // The Carrot Door's aura comes off once Hoptallus is done.
 bool CarrotDoorOpen(Encounter hoptallus);
