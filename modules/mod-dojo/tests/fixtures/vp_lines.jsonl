@@ -18,6 +18,7 @@
 {"kind": "hit", "fields": {"spell": 87553, "victim": 3, "role": "dps", "src": 47000, "ms": 45000, "pct": 38.5}, "line": "dojo_vp_hit spell=87553 victim=3 role=dps src=47000 ms=45000 pct=38.50"}
 {"kind": "hit", "fields": {"spell": 86292, "victim": 1, "role": "tank", "src": 46007, "ms": 200, "pct": 0.0}, "line": "dojo_vp_hit spell=86292 victim=1 role=tank src=46007 ms=200 pct=0.00"}
 {"kind": "hit", "fields": {"spell": 88308, "victim": 5, "role": "healer", "src": 43873, "ms": 30000, "pct": 12.25}, "line": "dojo_vp_hit spell=88308 victim=5 role=healer src=43873 ms=30000 pct=12.25"}
+{"kind": "hit", "fields": {"spell": 86309, "victim": 4, "role": "dps", "src": 46007, "ms": 12000, "pct": 9.75}, "line": "dojo_vp_hit spell=86309 victim=4 role=dps src=46007 ms=12000 pct=9.75"}
 {"kind": "loot", "fields": {"boss": "ertan", "items": [55830], "credit": 5}, "line": "dojo_vp_loot boss=ertan items=55830 credit=5"}
 {"kind": "loot", "fields": {"boss": "asaad", "items": [55842, 55853], "credit": 4}, "line": "dojo_vp_loot boss=asaad items=55842,55853 credit=4"}
 {"kind": "loot", "fields": {"boss": "altairus", "items": [], "credit": 0}, "line": "dojo_vp_loot boss=altairus items= credit=0"}

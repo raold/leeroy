@@ -13,6 +13,7 @@ from leeroy_dojo.realm import gates, vortex_pinnacle as vp
 MOD_DOJO = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo"
 FIXTURE = MOD_DOJO / "tests" / "fixtures" / "vp_lines.jsonl"
 LINES_H = MOD_DOJO / "src" / "Lib" / "DojoVortexPinnacle.h"
+RUN_H = MOD_DOJO / "src" / "Lib" / "DojoVortexPinnacleRun.h"
 END = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe", "reset", "lost", "unknown"), "ms": "count",
        "hp_pct": "rate|na", "alive": "count|na"}
 TAGS = {"open": (vp.OPEN_TAG, vp.OPEN), "fight": (vp.FIGHT_TAG, vp.FIGHT), "island": (vp.ISLAND_TAG, vp.ISLAND),
@@ -64,6 +65,14 @@ class VortexPinnacleLinesGoldenTest(unittest.TestCase):
                         self.assertAlmostEqual(typed[name], value, places=2)
                     else:
                         self.assertEqual(typed[name], value, name)
+
+    def test_the_judge_takes_a_hit_of_each_damage_spell_the_run_names(self):
+        """A hit is read from the damage hook, so the ids are the spells that deal it: Storm's Edge lands as 86309,
+        which the member's own 86299 only calls (ert_edge_avoidable counts those casts)."""
+        ids = {name: int(value) for name, value in re.findall(r"\b([A-Z]\w+) = (\d+)\b", RUN_H.read_text("utf-8"))}
+        self.assertEqual({ids[name] for name in ("EdgeDamage", "CycloneShield", "LightningBlast", "BreathDamage",
+                                                 "Supremacy")}, vp.HIT_SPELLS)
+        self.assertEqual((ids["EdgeDamage"], ids["EdgeStrike"]), (86309, 86299))
 
     def test_every_run_line_stimulus_and_step_has_a_line(self):
         cases = load_cases()

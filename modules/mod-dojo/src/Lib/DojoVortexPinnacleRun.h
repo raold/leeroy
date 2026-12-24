@@ -24,10 +24,12 @@ namespace Dojo::VortexPinnacle
 inline constexpr uint32_t ErtanEntry = 43878, AltairusEntry = 43873, AsaadEntry = 43875;
 inline constexpr uint32_t ErtansVortex = 46007, InvisibleStalker = 42844, AirCurrent = 47305;
 inline constexpr uint32_t StormTarget = 46387, UnstableField = 46492, GroundingField = 47000, SkyfallStar = 52019;
-inline constexpr uint32_t EdgeVisual = 86329, EdgeAura = 86310, EdgeCheck = 86284, EdgeDamage = 86299;
+inline constexpr uint32_t EdgeVisual = 86329, EdgeAura = 86310, EdgeCheck = 86284;
+inline constexpr uint32_t EdgeStrike = 86299;  // the hit member's own cast, which a vortex answers with EdgeDamage
+inline constexpr uint32_t EdgeDamage = 86309;
 inline constexpr uint32_t CycloneShield = 86292, CallTheWind = 88244, SafeArea = 88350, LightningBlast = 88357;
 inline constexpr uint32_t Breath = 88322, BreathDamage = 88308, Supremacy = 87553;
-inline constexpr uint32_t GaleWeak = 85159, GaleStrong = 85085;
+inline constexpr uint32_t GaleStrong = 85159, GaleWeak = 85085;
 
 inline constexpr uint32_t CurrentCount = 4;
 inline constexpr uint64_t LandMs = 5000;           // a port without its landing by then landed nowhere
