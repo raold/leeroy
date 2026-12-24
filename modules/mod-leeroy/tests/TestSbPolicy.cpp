@@ -227,10 +227,12 @@ struct CoreUnit
 {
     CoreGuid guid;
     bool alive = true;
+    bool fighting = true;
     bool channels = false;
     std::vector<std::pair<std::uint32_t, CoreGuid>> auras;
 
     bool IsAlive() const { return alive; }
+    bool IsEngaged() const { return fighting; }
 
     bool HasAura(std::uint32_t spell, CoreGuid caster = {}) const
     {
@@ -750,6 +752,16 @@ LEEROY_TEST(SbPolicy_AWipeEndsTheBrewsInTheAir)
     CHECK(!BrewHolds(static_cast<CoreUnit const*>(nullptr)));
     boss.alive = true;
     CHECK(BrewHolds(&boss));
+}
+
+// The Bloated and Stout Alementals throw the same brews, and evade alive: they walk home, and what is in the air still
+// lands (Unit::CombatStop leaves it). It ends there, or its sprays would come after the reset that sweeps them.
+LEEROY_TEST(SbPolicy_AnEvadeEndsTheBrewsInTheAir)
+{
+    CoreUnit alemental{ { 1 } };
+    CHECK(BrewHolds(&alemental));
+    alemental.fighting = false;
+    CHECK(!BrewHolds(&alemental));
 }
 
 // r1 I2: pandaria's spell_blackout_brew, with movement read as BlackoutMoving.

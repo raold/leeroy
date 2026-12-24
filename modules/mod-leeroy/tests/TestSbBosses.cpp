@@ -518,8 +518,8 @@ LEEROY_TEST(SbBosses_BloatedAlementalStalkersGoWithIt)
 }
 
 // Review of #758, I3: Yan-Zhu's three flying brews can land after he is dead and the auras are off. Each asks first
-// whether its caster lives, and ends if not: a Bloat before it brings its sprays, a Blackout Brew before it counts. That
-// is all a bolt's script does, so while he lives the bolt and its 6 s mark are the source's.
+// whether its caster lives, and ends if not: a Bloat before it brings its sprays, a Blackout Brew before it counts.
+// That is all a bolt's script does, so while he lives the bolt and its 6 s mark are the source's.
 LEEROY_TEST(SbBosses_LateBrewsEndWithHim)
 {
     std::string const yanZhu = ReadSb("YanZhu.cpp");
