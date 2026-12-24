@@ -512,7 +512,8 @@ int main()
         BeamTurns none;
         both[1].zealotStacks = 10;
         Read(none, both, { Bot(1, 9, away), Bot(3, 0, away) });
-        check(none.Of(3).duty == BeamDuty::Relief && none.Of(3).spot == 1, "the more fed zealot's post is filled first");
+        check(none.Of(3).duty == BeamDuty::Relief && none.Of(3).spot == 1,
+              "the more fed zealot's post is filled first");
     }
 
     // A relief that isn't there 10 s after its call can't get there. The next is called, and it casts where it stands.
