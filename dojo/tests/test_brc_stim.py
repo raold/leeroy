@@ -222,7 +222,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_a_gate_that_fails_fails_the_run(self):
-        self.native = FakeNative(lines=LINES | {"wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=0"]})
+        wipe = "dojo_brc_stim name=wipe obsidius_attackable=1 engaged=0 forced=1"
+        self.native = FakeNative(lines=LINES | {"wipe": [wipe]})
         report = self.report()
         self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}, {"G8": "fail", "G9": "pass", "C8": "pass"})
         self.assertFalse(report["ok"])

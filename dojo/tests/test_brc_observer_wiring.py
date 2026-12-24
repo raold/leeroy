@@ -19,7 +19,7 @@ def class_body(name: str) -> str:
 
 def method_body(text: str, name: str) -> str:
     start = re.search(rf"\bvoid {name}\(", text).start()
-    end = re.search(r"\n    \}\n", text[start:]).end()
+    end = re.search(r"\n    \}(\n|$)", text[start:]).end()
     return text[start:start + end]
 
 
@@ -79,7 +79,7 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertLess(body.index("TrashStanding("), body.index("run->Tick("))
 
     def test_only_a_stage_touches_the_instance(self):
-        """The PM's condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The
+        """The condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The
         observer reads; only the stage writes to the instance, and only once a run has one."""
         body = function_body(OBSERVER, "void KeepStage")
         self.assertRegex(body, r"^void KeepStage\([^)]*\)\s*\{\s*if \(!run\.StageOf\(\)\)\s*return;")
@@ -90,7 +90,7 @@ class BrcObserverWiringTest(unittest.TestCase):
                 self.assertNotIn(write, outside)
 
     def test_a_paid_kill_is_counted_before_the_dead_are_left_out(self):
-        """Rule D: a dead member gets no XP, so its own hook call returns early; the kill is taken from a living one's."""
+        """Rule D: a dead member gets no XP, so its own hook call returns early; a living one's gives the kill."""
         body = method_body(class_body("BrcXp"), "OnPlayerGiveXP")
         self.assertLess(body.index("PaidKill("), body.index("XpGained("))
 
@@ -110,7 +110,7 @@ class BrcObserverWiringTest(unittest.TestCase):
 
 
 class BrcFollowWiringTest(unittest.TestCase):
-    """The follower check's command (DojoBrcFollow.cpp): one member set down above the landing once, then only watched."""
+    """The follower check's command (DojoBrcFollow.cpp): one member set down above the landing, once, then watched."""
 
     def source(self) -> str:
         return re.sub(r"//[^\n]*", "", (RUNTIME / "DojoBrcFollow.cpp").read_text(encoding="utf-8"))
