@@ -1,6 +1,6 @@
-From c1d852dc373b8183031ff3a4ed9a82d4b4e594bf Mon Sep 17 00:00:00 2001
+From fe3a63ef5e6095fd6d7e82950089916d15e1468f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 18:01:38 -0500
+Date: Wed, 23 Dec 2026 19:07:50 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
  it would pull
 
@@ -22,39 +22,51 @@ outside the danger brings the leader back outside it too:
   Creature::GetAggroRange plus the creature's m_CombatDistance plus a
   margin (the sum CanStartAttack tests, centre to centre). Creatures
   on a transport make none (the Icecrown gunship's 150yd gunners). It
-  holds the chord test for a path, cast spots round the body at the
-  spell's range, the step out of a disc, the rez approach's choice
-  and the self-res hold. Util/DcAggroDiscs is its glue; it looks 80yd
-  round the body, 130 on map 509 and 170 on map 531, whose bosses set
-  m_CombatDistance.
-- The rez rung changes only its approach. When a disc touches the walk
-  to the body, it casts from where it stands if in range and sight,
-  else walks to a spot outside every disc on a navmesh path that
-  crosses none, steps out first if it stands in one, or holds (the
-  recovery timeout bounds it; "rez party: no safe cast spot" counts
-  it). The verdict, election and SkipAsUnsafe are unchanged.
+  holds the path test, cast spots on a ring 3yd inside the spell's
+  reach (so a spot the navmesh lifts or lowers still passes it), the
+  ways out of a disc, the rez planner and the self-res hold.
+  Util/DcAggroDiscs is its glue; it looks 80yd round the body (grown
+  with Rate.Creature.Aggro), 130 on map 509 and 170 on map 531, whose
+  bosses set m_CombatDistance. An idle hostile that cannot start an
+  attack (passive, or immune to players) makes no disc.
+- The rez rung changes only its approach. A rezzer already in range
+  and sight from outside every disc casts at once. Standing in a disc,
+  it steps out along a navmesh walk that crosses no other disc, and
+  keeps that way out while it holds. When the walk to the body crosses
+  a disc, it walks to a cast spot outside every disc on a walk that
+  crosses none. With no safe spot for 30s it falls back to the old
+  walk ("rez party: no safe spot, fell back after 30s (discs=N)"
+  counts it), since a recovery timeout stops the run. The planner
+  keeps a plan for a second and makes at most two path searches per
+  bot per tick. The verdict, election and SkipAsUnsafe are unchanged.
 - "self resurrect" is overridden through the seam "auto release"
-  uses. On a dungeon or raid map it is held while the wipe has begun,
-  while a hostile near the corpse is evading, or while the corpse lies
-  in a disc; while the party still fights it is stock.
-- "reach party member to resurrect", the stock class rez's walk, gets
-  the same disc rule.
-- DungeonClear.RezAvoidAggro and DungeonClear.SelfResHold, both on.
+  uses. In an active dc run on a dungeon or raid map it is held while
+  the wipe has begun (no member engaged in the last 2s, a hostile near
+  the corpse in combat), while a hostile near the corpse is evading,
+  or while the corpse lies in a disc; while the party still fights it
+  is stock.
+- "reach party member to resurrect", the stock class rez's walk, uses
+  the same planner for the run's other rezzers and stands down for the
+  one dc's rung elected.
+- Both act only in an active dc run: the owner's own groups and random
+  bot groups run stock. DungeonClear.RezAvoidAggro and
+  DungeonClear.SelfResHold, both on.
 ---
- conf/mod_dungeon_clear.conf.dist              |  35 ++
+ conf/mod_dungeon_clear.conf.dist              |  35 +
  mod-dungeon-clear.cmake                       |   1 +
- .../DungeonClear/Action/DcFollowerActions.cpp |  79 +++-
- .../DungeonClear/Action/DcRezGuardActions.cpp | 119 ++++++
- .../DungeonClear/Action/DcRezGuardActions.h   |  46 ++
+ .../DungeonClear/Action/DcFollowerActions.cpp |  79 +-
+ .../DungeonClear/Action/DcRezGuardActions.cpp | 154 ++++
+ .../DungeonClear/Action/DcRezGuardActions.h   |  48 ++
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 283 +++++++++++++
- .../DungeonClear/Util/DcAggroDiscs.cpp        | 195 +++++++++
- .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  56 +++
- src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   4 +
- .../DungeonClear/Util/DungeonClearTuning.h    |  17 +
- t/TestAggroDisc.cpp                           | 399 ++++++++++++++++++
- 13 files changed, 1253 insertions(+), 1 deletion(-)
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 477 +++++++++++
+ .../DungeonClear/Util/DcAggroDiscs.cpp        | 186 +++++
+ .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  65 ++
+ src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   2 +
+ .../DungeonClear/Util/DungeonClearTuning.h    |  37 +
+ t/TestAggroDisc.cpp                           | 766 ++++++++++++++++++
+ 14 files changed, 1876 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -121,7 +133,7 @@ index bca9ab3..6d0a457 100644
              "${MOD_PATH}/t/TestFightInPlace.cpp"
              "${MOD_PATH}/t/TestBossPullback.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
-index 0432044..0b4fcf5 100644
+index 0432044..3212014 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
 @@ -42,6 +42,7 @@
@@ -165,22 +177,24 @@ index 0432044..0b4fcf5 100644
 +    // rez raises the member at the CASTER's feet (Spell::EffectResurrect), so a
 +    // cast from outside the danger brings the leader back outside it too.
 +    //
-+    // So when an aggro disc (Util/DcAggroDisc.h: a hostile not in the fight, centred
-+    // on its home while it evades) touches the walk, the rezzer casts from where it
-+    // stands if it is in the spell's range and sight, else walks to a cast spot
-+    // outside every disc on a navmesh path that crosses none, steps out first if it
-+    // stands in one, or holds when there is no spot (the recovery timeout bounds
-+    // it). With no disc in the way the walk below is unchanged.
++    // So with an aggro disc about (Util/DcAggroDisc.h: a hostile not in the fight,
++    // centred on its home while it evades), a rezzer already in the spell's range and
++    // sight from outside every disc casts at once. Otherwise, standing in a disc, it
++    // steps out along a navmesh walk that crosses no other disc; or, when the walk to
++    // the body would cross one, it walks to a cast spot outside every disc on a walk
++    // that crosses none. With no safe spot for 30s it falls back to the walk below
++    // (a recovery timeout would disable the run and stop an offline raid). With no
++    // disc in the way the walk below is unchanged.
 +    bool castFromHere = false;
 +    if (DcSettings::GetBool(bot, "RezAvoidAggro") && !bot->GetVehicle() && bot->GetMapId() != DcOculus::MAP_ID)
 +    {
 +        DcRunState& run = DcRun::Of(botAI);
-+        DcThrottleSlot& kept = run.throttles[static_cast<std::size_t>(DcThrottle::RezSpot)];
-+        DcAggroDisc::Point const keptSpot{kept.x, kept.y, kept.z};
-+        bool const keep = kept.ms && GetMSTimeDiffToNow(kept.ms) < DC_REZ_SPOT_KEEP_MS;
-+        DcAggroDiscs::RezApproach const plan = DcAggroDiscs::PlanRezApproach(
-+            bot, target, RezSpellRange(botAI, rezAction), keep ? &keptSpot : nullptr);
-+        switch (plan.kind)
++        DcAggroDiscs::RezApproach const approach =
++            DcAggroDiscs::PlanRezApproach(bot, target, RezSpellRange(botAI, rezAction));
++        if (approach.fellBackNow)
++            LOG_INFO("playerbots.dungeonclear", "[DC:{}] rez party: no safe spot, fell back after 30s (discs={})",
++                     bot->GetName(), approach.discs);
++        switch (approach.kind)
 +        {
 +            case DcAggroDisc::Approach::Straight:
 +                break;
@@ -189,30 +203,28 @@ index 0432044..0b4fcf5 100644
 +                if (!run.Throttled(DcThrottle::RezSpotCastLog, 10000))
 +                    LOG_INFO("playerbots.dungeonclear",
 +                             "[DC:{}] rez party: casting on {} from a spot clear of {} discs ({:.1f}yd)",
-+                             bot->GetName(), target->GetName(), plan.discs, bot->GetExactDist(target));
++                             bot->GetName(), target->GetName(), approach.discs, bot->GetExactDist(target));
 +                break;
 +            case DcAggroDisc::Approach::WalkToSpot:
 +            case DcAggroDisc::Approach::StepOut:
-+                if (plan.kind == DcAggroDisc::Approach::WalkToSpot)
-+                {
-+                    kept.x = plan.to.x;
-+                    kept.y = plan.to.y;
-+                    kept.z = plan.to.z;
-+                    DcRunState::StampThrottle(kept);
-+                }
 +                DC_PULL_TRACE("[DC:{}] rez party: {} for {}'s body, clear of {} discs",
 +                              bot->GetName(),
-+                              plan.kind == DcAggroDisc::Approach::StepOut ? "stepping out" : "walking to a cast spot",
-+                              target->GetName(), plan.discs);
++                              approach.kind == DcAggroDisc::Approach::StepOut ? "stepping out" : "walking to a cast spot",
++                              target->GetName(), approach.discs);
 +                if (!bot->isMoving())
 +                    DcMovement::ClearMovementWait(bot);
-+                DcMoveTo(target->GetMapId(), plan.to.x, plan.to.y, plan.to.z, /*idle*/ false, /*react*/ false,
-+                         /*normal_only*/ false, /*exact_waypoint*/ false, MovementPriority::MOVEMENT_COMBAT);
++                if (!DcMoveTo(target->GetMapId(), approach.to.x, approach.to.y, approach.to.z, /*idle*/ false,
++                              /*react*/ false, /*normal_only*/ false, /*exact_waypoint*/ false,
++                              MovementPriority::MOVEMENT_COMBAT))
++                {
++                    DcAggroDiscs::RefusedWalk(bot, approach.to);  // the mover has no way there: never again
++                    return false;
++                }
 +                return true;  // own the tick, as the walk below does
 +            case DcAggroDisc::Approach::Hold:
-+                if (!run.Throttled(DcThrottle::RezSpotLog, 10000))
-+                    LOG_INFO("playerbots.dungeonclear", "[DC:{}] rez party: no safe cast spot for {} (discs={})",
-+                             bot->GetName(), target->GetName(), plan.discs);
++            case DcAggroDisc::Approach::Searching:
++                DC_PULL_TRACE("[DC:{}] rez party: no safe cast spot for {} yet (discs={})", bot->GetName(),
++                              target->GetName(), approach.discs);
 +                if (bot->isMoving())
 +                    DcMovement::StopBot(bot, DcMovement::Stop::Soft);
 +                return false;  // yield: the drink rung may run while it waits
@@ -227,10 +239,10 @@ index 0432044..0b4fcf5 100644
                        bot->GetName(), target->GetName(), dist);
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 new file mode 100644
-index 0000000..b4c9649
+index 0000000..5385fb5
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,154 @@
 +/*
 + * mod-dungeon-clear — DcRezGuardActions.cpp
 + */
@@ -242,8 +254,10 @@ index 0000000..b4c9649
 +#include "Player.h"
 +#include "PlayerbotAI.h"
 +#include "Playerbots.h"
++#include "Timer.h"
 +#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
 +
@@ -271,6 +285,16 @@ index 0000000..b4c9649
 +        return "none";
 +    }
 +
++    // Who answers the stock reach for this bot (PM review r1, I-2 and I-3).
++    DcAggroDisc::ReachGuard ReachGuardFor(Player* bot)
++    {
++        bool const on = DcSettings::GetBool(bot, "RezAvoidAggro");
++        bool const dungeon = OnInstanceMap(bot);
++        bool const inRun = on && dungeon && DcAggroDiscs::InActiveRun(bot);
++        bool const elected = inRun && DcRezRecovery::IsElectedRezzer(bot);
++        return DcAggroDisc::DecideReachGuard(on, dungeon, inRun, elected);
++    }
++
 +    // The stock reach's body, when it is a player on this map (the only kind a class rez raises).
 +    Player* BodyOf(Unit* target, Player* bot)
 +    {
@@ -287,9 +311,12 @@ index 0000000..b4c9649
 +    DcAggroDisc::SelfResInputs in;
 +    in.enabled = DcSettings::GetBool(bot, "SelfResHold");
 +    in.dungeonMap = OnInstanceMap(bot);
-+    if (in.enabled && in.dungeonMap)
++    in.inDcRun = in.enabled && in.dungeonMap && DcAggroDiscs::InActiveRun(bot);
++    if (in.enabled && in.dungeonMap && in.inDcRun)
 +    {
-+        in.anyMemberEngaged = DcAggroDiscs::AnyMemberEngaged(bot);
++        in.anyMemberEngaged = DcAggroDisc::RecentlyEngaged(DcAggroDiscs::AnyMemberEngaged(bot),
++                                                           DcRun::Of(botAI).selfResEngaged, getMSTime(),
++                                                           DC_SELF_RES_ENGAGED_HOLD_MS);
 +        DcAggroDiscs::Activity const around = DcAggroDiscs::HostilesNear(bot, bot, DC_SELF_RES_HOSTILE_YD);
 +        in.hostileInCombatNear = around.inCombat;
 +        in.hostileEvadingNear = around.evading;
@@ -308,17 +335,25 @@ index 0000000..b4c9649
 +{
 +    if (!ReachPartyMemberToResurrectAction::isUseful())
 +        return false;
-+    if (!DcSettings::GetBool(bot, "RezAvoidAggro") || !OnInstanceMap(bot))
-+        return true;
++    switch (ReachGuardFor(bot))
++    {
++        case DcAggroDisc::ReachGuard::Stock:
++            return true;
++        case DcAggroDisc::ReachGuard::Yield:
++            return false;  // dc's rez rung walks the elected rezzer
++        case DcAggroDisc::ReachGuard::Planner:
++            break;
++    }
 +    Player* body = BodyOf(GetTarget(), bot);
 +    if (!body)
 +        return true;
 +
-+    // CastHere: the class rez casts from where the bot stands. Hold: no safe spot; the bot stays outside.
++    // CastHere: the class rez casts from where the bot stands. Hold and Searching: no safe spot yet; it waits.
 +    switch (DcAggroDiscs::PlanRezApproach(bot, body, DC_REZ_SPELL_RANGE_FALLBACK).kind)
 +    {
 +        case DcAggroDisc::Approach::CastHere:
 +        case DcAggroDisc::Approach::Hold:
++        case DcAggroDisc::Approach::Searching:
 +            return false;
 +        case DcAggroDisc::Approach::Straight:
 +        case DcAggroDisc::Approach::WalkToSpot:
@@ -330,40 +365,53 @@ index 0000000..b4c9649
 +
 +bool DungeonClearReachRezAction::Execute(Event event)
 +{
-+    if (!DcSettings::GetBool(bot, "RezAvoidAggro") || !OnInstanceMap(bot))
-+        return ReachPartyMemberToResurrectAction::Execute(event);
++    switch (ReachGuardFor(bot))
++    {
++        case DcAggroDisc::ReachGuard::Stock:
++            return ReachPartyMemberToResurrectAction::Execute(event);
++        case DcAggroDisc::ReachGuard::Yield:
++            return false;
++        case DcAggroDisc::ReachGuard::Planner:
++            break;
++    }
 +    Player* body = BodyOf(GetTarget(), bot);
 +    if (!body)
 +        return ReachPartyMemberToResurrectAction::Execute(event);
 +
-+    DcAggroDiscs::RezApproach const plan = DcAggroDiscs::PlanRezApproach(bot, body, DC_REZ_SPELL_RANGE_FALLBACK);
-+    switch (plan.kind)
++    // The same tick's isUseful made this plan; the planner hands it back without a new search.
++    DcAggroDiscs::RezApproach const approach = DcAggroDiscs::PlanRezApproach(bot, body, DC_REZ_SPELL_RANGE_FALLBACK);
++    switch (approach.kind)
 +    {
 +        case DcAggroDisc::Approach::Straight:
 +            return ReachPartyMemberToResurrectAction::Execute(event);
 +        case DcAggroDisc::Approach::WalkToSpot:
 +        case DcAggroDisc::Approach::StepOut:
-+            return MoveTo(body->GetMapId(), plan.to.x, plan.to.y, plan.to.z);
++            if (MoveTo(body->GetMapId(), approach.to.x, approach.to.y, approach.to.z))
++                return true;
++            DcAggroDiscs::RefusedWalk(bot, approach.to);
++            return false;
 +        case DcAggroDisc::Approach::CastHere:
 +        case DcAggroDisc::Approach::Hold:
++        case DcAggroDisc::Approach::Searching:
 +            break;
 +    }
 +    return false;
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
 new file mode 100644
-index 0000000..1d0cabd
+index 0000000..d5cf953
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,48 @@
 +/*
 + * mod-dungeon-clear — DcRezGuardActions.h
 + *
 + * Overrides of two stock mod-playerbots actions so that neither pulls a hostile the party is not fighting (a boss
 + * reset after a wipe, an idle pack): see Util/DcAggroDisc.h. They are registered under the stock names in
 + * DungeonClearActionContext, and because the shared creator map keeps the LAST registration for a name, these
-+ * creators win for every bot of every class. That is the seam "auto release" already uses (StayDeadAction.h). Off a
-+ * dungeon or raid map, or with their setting off, both behave exactly as stock.
++ * creators win for every bot of every class. That is the seam "auto release" already uses (StayDeadAction.h). Both act
++ * only for bots whose group has an active dc run, on a dungeon or raid map, with their setting on; everywhere else
++ * (the owner's own groups, random-bot groups) they behave exactly as stock.
 + */
 +
 +#ifndef _DUNGEONCLEAR_DCREZGUARDACTIONS_H
@@ -389,9 +437,10 @@ index 0000000..1d0cabd
 +};
 +
 +// "reach party member to resurrect": the prerequisite of every stock class rez, which runs beside dungeon-clear's
-+// rez rung as a backup (DungeonClearActions.h). It closes on the body in a straight line; where a disc touches that
-+// line it goes to the same cast spot the rung would (DcAggroDiscs::PlanRezApproach), or stands when there is none.
-+// Setting: DungeonClear.RezAvoidAggro.
++// rez rung as a backup (DungeonClearActions.h). For the rezzer dc's rung elected it stands down (the rung walks that
++// bot). For the run's other rez-class bots it uses the same planner as the rung (DcAggroDiscs::PlanRezApproach, with
++// that bot's own planner state; its target is the stock "party member to resurrect", which can differ from the rung's
++// elected corpse). Setting: DungeonClear.RezAvoidAggro.
 +class DungeonClearReachRezAction : public ReachPartyMemberToResurrectAction
 +{
 +public:
@@ -402,6 +451,31 @@ index 0000000..1d0cabd
 +};
 +
 +#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index 6413cb5..9457a9d 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -18,6 +18,7 @@
+ #include "ObjectGuid.h"
+ #include "Timer.h"
+ 
++#include "Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
+@@ -680,6 +681,12 @@ struct DcRunState
+     // id, so a new instance reads it as unset without anyone clearing it.
+     DcRunWing::Latch runWing;
+ 
++    // --- dc 0019: the rez approach planner and the self-res hold (Util/DcAggroDisc.h) ---
++    // Per bot: this bot as a rezzer (its kept plan, path-search budget, kept spot or way out, no-spot clock), and when
++    // it last saw a member engaged while its own self-res waits. Cleared with the run session.
++    DcAggroDisc::PlanState rezPlan;
++    DcAggroDisc::EngagedClock selfResEngaged;
++
+     // --- per-bot throttles (see Util/DcThrottle.h) --------------------------
+ 
+     DcThrottleSlot throttles[kDcThrottleCount]{};
 diff --git a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h b/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
 index f275a51..6ba0dde 100755
 --- a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
@@ -460,10 +534,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..06e76ed
+index 0000000..0f0f064
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,477 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -476,7 +550,10 @@ index 0000000..06e76ed
 +#include <cmath>
 +#include <cstddef>
 +#include <cstdint>
++#include <functional>
 +#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
 +
 +// Pure kernel for raising a member next to a hostile the party is not fighting: a boss reset after a wipe, or an
 +// idle pack. Two things pulled such a hostile again in the dojo:
@@ -529,6 +606,7 @@ index 0000000..06e76ed
 +        bool inCombat = false;
 +        bool evading = false;
 +        bool onTransport = false;     // GetTransport() != nullptr
++        bool cannotPull = false;      // REACT_PASSIVE or IMMUNE_TO_PC: CanStartAttack refuses it
 +    };
 +
 +    // Its disc, or false when it makes none: it is in the fight (in combat and not evading home), or it rides a
@@ -564,6 +642,13 @@ index 0000000..06e76ed
 +            default:
 +                return base;
 +        }
++    }
++
++    // Red stub: the base on every rate.
++    inline float BaseScan(float base, float aggroRate)
++    {
++        (void)aggroRate;
++        return base;
 +    }
 +
 +    inline float Dist(Point a, Point b)
@@ -667,6 +752,16 @@ index 0000000..06e76ed
 +        return true;
 +    }
 +
++    // Red stub: the single point StepOut gives, unchecked against the other discs.
++    inline std::vector<Point> StepOutCandidates(Point p, std::vector<Disc> const& discs, float extra)
++    {
++        std::vector<Point> out;
++        Point one;
++        if (StepOut(p, discs, extra, one))
++            out.push_back(one);
++        return out;
++    }
++
 +    // How the rez rung closes on its body.
 +    enum class Approach
 +    {
@@ -674,7 +769,8 @@ index 0000000..06e76ed
 +        CastHere,    // in range and in sight from outside every disc: cast from where it stands
 +        WalkToSpot,  // a cast spot is needed; the glue searches (CastSpots, navmesh, sight) and holds if none
 +        StepOut,     // standing in a disc: leave it first
-+        Hold         // set by the glue only: no safe spot, wait (the recovery timeout bounds it)
++        Hold,        // no safe spot yet: wait (PlanApproach falls back to Straight after DC_REZ_NO_SPOT_FALLBACK_MS)
++        Searching    // the path-search budget ran out mid-search: wait, the search resumes next tick
 +    };
 +
 +    struct ApproachInputs
@@ -712,6 +808,177 @@ index 0000000..06e76ed
 +        return Dist(landed, body) <= spotRange && !Inside(landed, discs) && PathClear(route, discs);
 +    }
 +
++    // ---- the planner ---------------------------------------------------------------------------------------------
++
++    // What the planner asks of the world. The glue backs these with PathGenerator from where the rezzer stands and
++    // with line of sight to the body; the tests back them with fakes.
++    struct World
++    {
++        // The navmesh walk from the rezzer to `to`; false when the navmesh has none (or only a shortcut through
++        // geometry). `landed` is where the walk really ends: the path's end, snapped to the ground.
++        std::function<bool(Point to, std::vector<Point>& route, Point& landed)> route;
++        // Whether the body is in sight from `at`.
++        std::function<bool(Point at)> bodyInSight;
++    };
++
++    struct PlanInputs
++    {
++        Point rezzer;
++        Point body;
++        std::uint64_t bodyId = 0;  // whose body: a new one starts a fresh plan
++        float gate = 28.0f;        // a cast spot's 3D reach to the body: the rez spell's range less the margin
++        float ring = 28.0f;        // where cast spots are placed round the body (gate - DC_REZ_SPOT_RING_INSET_YD)
++        bool losFromHere = false;  // the rezzer sees the body from where it stands
++        std::uint32_t nowMs = 0;
++    };
++
++    // One rezzer's planner state between ticks (DcRunState::rezPlan).
++    struct PlanState
++    {
++        std::uint64_t bodyId = 0;
++        // the path-search budget
++        bool budgetStamped = false;
++        std::uint32_t budgetMs = 0;
++        std::uint32_t routesLeft = 0;
++        // the plan last made (or the search last started), reused for a while
++        bool cached = false;
++        std::uint32_t plannedMs = 0;
++        Point from;
++        Approach kind = Approach::Straight;
++        Point to;
++        std::size_t discCount = 0;
++        Point discSum;
++        // a search under way, resumed next tick
++        bool searching = false;
++        bool searchingStep = false;
++        std::vector<Point> candidates;
++        std::size_t next = 0;
++        // the targets a rezzer keeps while they hold, and those the mover refused
++        bool hasSpot = false;
++        Point spot;
++        bool stepping = false;
++        Point stepTarget;
++        std::vector<Point> refused;
++        // no safe spot yet
++        bool holdStamped = false;
++        std::uint32_t holdSinceMs = 0;
++        std::uint32_t holdTicks = 0;
++        bool fellBack = false;
++    };
++
++    struct Plan
++    {
++        Approach kind = Approach::Straight;
++        Point to;                  // the body (Straight), the spot (WalkToSpot), the way out (StepOut), else the rezzer
++        bool fellBack = false;     // Straight because no safe spot came in time: today's walk
++        bool fellBackNow = false;  // ... and this call is the one that fell back
++    };
++
++    // Red stub: the glue's planner as it stood (the route to the body first, DecideApproach, the unchecked StepOut,
++    // the kept spot, then every spot at once; no budget, no cache, no fallback).
++    inline Plan PlanApproach(PlanInputs const& in, std::vector<Disc> const& discs, World const& world, PlanState& st)
++    {
++        if (st.bodyId != in.bodyId)
++        {
++            st = PlanState{};
++            st.bodyId = in.bodyId;
++        }
++        Plan out;
++        out.to = in.body;
++        ApproachInputs a;
++        a.rezzer = in.rezzer;
++        a.body = in.body;
++        a.spotRange = in.gate;
++        a.losFromHere = in.losFromHere;
++        if (!discs.empty())
++        {
++            Point landed;
++            if (!world.route(in.body, a.route, landed))
++                a.route = {in.rezzer, in.body};
++            else if (Dist(a.route.back(), in.body) > 1.0f)
++                a.route.push_back(in.body);
++        }
++        out.kind = DecideApproach(a, discs);
++        if (out.kind == Approach::CastHere)
++        {
++            out.to = in.rezzer;
++            return out;
++        }
++        if (out.kind == Approach::StepOut)
++        {
++            if (!StepOut(in.rezzer, discs, DC_AGGRO_DISC_STEP_OUT_YD, out.to))
++                out.kind = Approach::Hold;
++            return out;
++        }
++        if (out.kind != Approach::WalkToSpot)
++            return out;
++        auto usable = [&](Point spot, Point& end)
++        {
++            std::vector<Point> route;
++            return world.route(spot, route, end) && SpotUsable(end, in.body, in.gate, route, discs) &&
++                   world.bodyInSight(end);
++        };
++        Point end;
++        if (st.hasSpot && usable(st.spot, end))
++        {
++            st.spot = end;
++            out.to = end;
++            return out;
++        }
++        for (Point const& spot : CastSpots(in.rezzer, in.body, in.ring, discs))
++        {
++            if (!usable(spot, end))
++                continue;
++            st.hasSpot = true;
++            st.spot = end;
++            out.to = end;
++            return out;
++        }
++        st.hasSpot = false;
++        out.kind = Approach::Hold;
++        out.to = in.rezzer;
++        return out;
++    }
++
++    // Red stub: forgets nothing.
++    inline void Refused(PlanState& st, Point target)
++    {
++        (void)st;
++        (void)target;
++    }
++
++    // Who answers "reach party member to resurrect" (PM review r1, I-2 and I-3).
++    enum class ReachGuard
++    {
++        Stock,  // not in an active dc run, a non-instance map or the setting off: playerbots' own walk
++        Yield,  // dc's rez rung owns this bot (the elected rezzer): the stock walk stands down
++        Planner  // another rez-class bot of the run: the planner's approach
++    };
++
++    // Red stub: every bot on an instance map with the setting on.
++    inline ReachGuard DecideReachGuard(bool settingOn, bool dungeonMap, bool inDcRun, bool electedRezzer)
++    {
++        (void)inDcRun;
++        (void)electedRezzer;
++        return settingOn && dungeonMap ? ReachGuard::Planner : ReachGuard::Stock;
++    }
++
++    // When "a member is engaged" was last seen (DcRunState::selfResEngaged).
++    struct EngagedClock
++    {
++        bool seen = false;
++        std::uint32_t ms = 0;
++    };
++
++    // Red stub: the snapshot.
++    inline bool RecentlyEngaged(bool engagedNow, EngagedClock& clock, std::uint32_t nowMs, std::uint32_t holdMs)
++    {
++        (void)clock;
++        (void)nowMs;
++        (void)holdMs;
++        return engagedNow;
++    }
++
 +    // The self-res hold (PM ruling 2026-12-23). The case to stop is a self-res into a reset or idle hostile, not a
 +    // Reincarnation back into a fight the party is still winning, so while the party fights the self-res is stock.
 +    enum class SelfResHold
@@ -726,6 +993,7 @@ index 0000000..06e76ed
 +    {
 +        bool enabled = true;               // DungeonClear.SelfResHold
 +        bool dungeonMap = false;           // a dungeon or raid map; elsewhere stock always
++        bool inDcRun = false;              // the bot's group has an active dc run (I-3); elsewhere stock always
 +        bool anyMemberEngaged = false;     // a living same-map member is engaged (DcCombatFlag::IsEngaged)
 +        bool hostileInCombatNear = false;  // a hostile near the corpse is in combat and not evading
 +        bool hostileEvadingNear = false;   // a hostile near the corpse is evading
@@ -749,10 +1017,10 @@ index 0000000..06e76ed
 +#endif  // _PLAYERBOT_DCAGGRODISC_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 new file mode 100644
-index 0000000..fa28f7e
+index 0000000..9fc16fc
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,186 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -770,8 +1038,13 @@ index 0000000..fa28f7e
 +#include "Map.h"
 +#include "PathGenerator.h"
 +#include "Player.h"
++#include "Playerbots.h"
++#include "Timer.h"
++#include "World.h"
 +#include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
 +
 +namespace DcAggroDiscs
@@ -817,7 +1090,8 @@ index 0000000..fa28f7e
 +        std::vector<DcAggroDisc::Disc> discs;
 +        if (!bot || !at)
 +            return discs;
-+        float const scan = DcAggroDisc::ScanRadius(at->GetMapId(), DC_AGGRO_DISC_SCAN_YD);
++        float const scan = DcAggroDisc::ScanRadius(
++            at->GetMapId(), DcAggroDisc::BaseScan(DC_AGGRO_DISC_SCAN_YD, sWorld->getRate(RATE_CREATURE_AGGRO)));
 +        ForHostiles(bot, at, scan, [&](Creature* c)
 +        {
 +            DcAggroDisc::Hostile h;
@@ -829,6 +1103,7 @@ index 0000000..fa28f7e
 +            h.inCombat = c->IsInCombat();
 +            h.evading = c->IsInEvadeMode();
 +            h.onTransport = c->GetTransport() != nullptr;
++            h.cannotPull = c->HasReactState(REACT_PASSIVE) || c->IsImmuneToPC();
 +            DcAggroDisc::Disc d;
 +            if (DcAggroDisc::DiscOf(h, DC_AGGRO_DISC_MARGIN_YD, d))
 +                discs.push_back(d);
@@ -888,72 +1163,56 @@ index 0000000..fa28f7e
 +        }
 +    }
 +
-+    RezApproach PlanRezApproach(Player* rezzer, Player* body, float spellRange, DcAggroDisc::Point const* kept)
++    RezApproach PlanRezApproach(Player* rezzer, Player* body, float spellRange)
 +    {
-+        RezApproach plan;
-+        if (!rezzer || !body)
-+            return plan;
++        RezApproach result;
++        PlayerbotAI* ai = rezzer ? GET_PLAYERBOT_AI(rezzer) : nullptr;
++        if (!ai || !body)
++            return result;
 +        std::vector<DcAggroDisc::Disc> const discs = DiscsAround(rezzer, body);
-+        plan.discs = discs.size();
++        result.discs = discs.size();
 +
-+        DcAggroDisc::ApproachInputs in;
++        DcAggroDisc::PlanInputs in;
 +        in.rezzer = PointOf(rezzer);
 +        in.body = PointOf(body);
-+        in.spotRange = spellRange - DC_REZ_SPOT_MARGIN_YD;
-+        in.losFromHere = rezzer->IsWithinLOSInMap(body);
-+        if (!discs.empty())
-+        {
-+            // The walk as it will be taken, re-read every tick so a patrol that moves onto it is seen. Without a
-+            // navmesh path the move falls back to the straight line; a partial path's unknown rest is judged as one.
-+            DcAggroDisc::Point landed;
-+            if (!RouteTo(rezzer, in.body, in.route, landed))
-+                in.route = {in.rezzer, in.body};
-+            else if (DcAggroDisc::Dist(in.route.back(), in.body) > 1.0f)
-+                in.route.push_back(in.body);
-+        }
-+        plan.kind = DcAggroDisc::DecideApproach(in, discs);
++        in.bodyId = body->GetGUID().GetRawValue();
++        in.gate = spellRange - DC_REZ_SPOT_MARGIN_YD;
++        in.ring = in.gate - DC_REZ_SPOT_RING_INSET_YD;
++        in.losFromHere = !discs.empty() && rezzer->IsWithinLOSInMap(body);  // read only when there is a disc
++        in.nowMs = getMSTime();
 +
-+        if (plan.kind == DcAggroDisc::Approach::StepOut)
-+        {
-+            if (!DcAggroDisc::StepOut(in.rezzer, discs, DC_AGGRO_DISC_STEP_OUT_YD, plan.to))
-+                plan.kind = DcAggroDisc::Approach::Hold;
-+            return plan;
-+        }
-+        if (plan.kind != DcAggroDisc::Approach::WalkToSpot)
-+            return plan;
++        DcAggroDisc::World world;
++        world.route = [rezzer](DcAggroDisc::Point to, std::vector<DcAggroDisc::Point>& route,
++                               DcAggroDisc::Point& landed) { return RouteTo(rezzer, to, route, landed); };
++        world.bodyInSight = [body](DcAggroDisc::Point at) { return body->IsWithinLOS(at.x, at.y, at.z); };
 +
-+        // A spot is used only while it, and the navmesh walk to it from where the rezzer stands now, stay clear of
-+        // every disc, and the body is in sight from it; a kept spot is re-checked the same way every tick.
-+        auto usable = [&](DcAggroDisc::Point const& spot, DcAggroDisc::Point& end)
-+        {
-+            std::vector<DcAggroDisc::Point> route;
-+            return RouteTo(rezzer, spot, route, end) &&
-+                   DcAggroDisc::SpotUsable(end, in.body, in.spotRange, route, discs) &&
-+                   body->IsWithinLOS(end.x, end.y, end.z);
-+        };
-+        DcAggroDisc::Point landed;
-+        if (kept && usable(*kept, landed))
-+        {
-+            plan.to = landed;
-+            return plan;
-+        }
-+        for (DcAggroDisc::Point const& spot : DcAggroDisc::CastSpots(in.rezzer, in.body, in.spotRange, discs))
-+        {
-+            if (!usable(spot, landed))
-+                continue;
-+            plan.to = landed;
-+            return plan;
-+        }
-+        plan.kind = DcAggroDisc::Approach::Hold;
-+        return plan;
++        DcAggroDisc::Plan const plan = DcAggroDisc::PlanApproach(in, discs, world, DcRun::Of(ai).rezPlan);
++        result.kind = plan.kind;
++        result.to = plan.to;
++        result.fellBack = plan.fellBack;
++        result.fellBackNow = plan.fellBackNow;
++        return result;
++    }
++
++    void RefusedWalk(Player* rezzer, DcAggroDisc::Point to)
++    {
++        if (PlayerbotAI* ai = rezzer ? GET_PLAYERBOT_AI(rezzer) : nullptr)
++            DcAggroDisc::Refused(DcRun::Of(ai).rezPlan, to);
++    }
++
++    bool InActiveRun(Player* bot)
++    {
++        Player* owner = bot ? DcLeaderSignal::FindRunOwner(bot) : nullptr;
++        PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
++        return ownerAI && DcRun::Of(ownerAI).enabled;
 +    }
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 new file mode 100644
-index 0000000..03a60a9
+index 0000000..8f6647a
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,65 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -999,43 +1258,51 @@ index 0000000..03a60a9
 +        DcAggroDisc::Approach kind = DcAggroDisc::Approach::Straight;
 +        DcAggroDisc::Point    to;          // WalkToSpot / StepOut destination
 +        std::size_t           discs = 0;
++        bool                  fellBack = false;     // Straight after DC_REZ_NO_SPOT_FALLBACK_MS with no safe spot
++        bool                  fellBackNow = false;  // ... first reported on this call
 +    };
 +
-+    // How `rezzer` closes on `body` for a rez of `spellRange` yd. Straight is today's walk; CastHere casts from where
-+    // it stands; WalkToSpot and StepOut move to `to`; Hold means no safe spot was found. `kept`, when given, is a
-+    // spot chosen on an earlier tick: it is reused while it still holds (outside every disc, within the spot range
-+    // of the body and in its sight), without a new navmesh search.
-+    RezApproach PlanRezApproach(Player* rezzer, Player* body, float spellRange,
-+                                DcAggroDisc::Point const* kept = nullptr);
++    // How `rezzer` closes on `body` for a rez of `spellRange` yd: DcAggroDisc::PlanApproach over the discs round the
++    // body, with PathGenerator walks from the rezzer and line of sight to the body, and the rezzer's own planner state
++    // (DcRunState::rezPlan: the plan kept for a second, the path-search budget, the kept spot or way out, the no-spot
++    // clock). Straight is today's walk; CastHere casts from where it stands; WalkToSpot and StepOut move to `to`;
++    // Hold and Searching wait.
++    RezApproach PlanRezApproach(Player* rezzer, Player* body, float spellRange);
++
++    // The mover refused the walk to `to` that PlanRezApproach chose: never choose it again for this body.
++    void RefusedWalk(Player* rezzer, DcAggroDisc::Point to);
++
++    // `bot`'s group has an active dc run (its run owner, alive or a corpse, has the run enabled). dc 0019's overrides
++    // act only there: the owner's own groups and random-bot groups run stock (PM review r1, I-3).
++    bool InActiveRun(Player* bot);
 +}
 +
 +#endif  // _PLAYERBOT_DCAGGRODISCS_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
-index 4c0d248..a57ced3 100644
+index 4c0d248..a7f5779 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
-@@ -68,6 +68,10 @@ enum class DcThrottle : uint8
+@@ -68,6 +68,8 @@ enum class DcThrottle : uint8
      HosTribunalLog,      // the Halls of Stone Tribunal garrison line
      HosWaveLog,          // the Halls of Stone wave telemetry line
      RezRefusalLog,       // RezRefusalDiag — why a party rez was refused
-+    RezSpot,             // the cast spot the rez rung chose clear of every aggro disc (x/y/z kept, DcAggroDiscs)
-+    RezSpotLog,          // "rez party: no safe cast spot" — the count the scope review reads
 +    RezSpotCastLog,      // "rez party: casting on X from a spot clear of N discs"
 +    SelfResHoldLog,      // "self_res: held reason=" (DcRezGuardActions)
      UpHarpoonLog,        // the Utgarde Pinnacle harpoon driver's telemetry line
      UpHarpoonMissingLog, // "in the pocket, and launcher 192175 is not there"
      PosGauntletLog,      // the Pit of Saron gauntlet driver's per-tick line
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-index c2af40e..fb0a9b0 100644
+index c2af40e..953eb36 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-@@ -282,6 +282,23 @@ constexpr uint32 DC_REZ_BLOCKED_HOLD_MAX_MS = 20000;
+@@ -282,6 +282,43 @@ constexpr uint32 DC_REZ_BLOCKED_HOLD_MAX_MS = 20000;
  // at party level is ~20yd, and the rezzer's walk ends at the body's side.
  constexpr float DC_REZ_CORPSE_HOSTILE_RADIUS = 20.0f;
  
 +// Aggro discs (Util/DcAggroDisc.h): hostiles not in the fight within this reach of a body are measured. A cast spot
 +// lies up to 28yd from the body and GetAggroRange caps at MAX_AGGRO_RADIUS 45 (Unit.h), so the widest normal disc is
-+// 48yd and a hostile up to 76yd away can cover a spot. DcAggroDisc::ScanRadius widens it on the Ahn'Qiraj maps.
++// 48yd and a hostile up to 76yd away can cover a spot. DcAggroDisc::BaseScan grows it with Rate.Creature.Aggro (which
++// GetAggroRange applies after the cap) and DcAggroDisc::ScanRadius widens it on the Ahn'Qiraj maps.
 +constexpr float DC_AGGRO_DISC_SCAN_YD = 80.0f;
 +// Added to Creature::GetAggroRange (the core's centre-to-centre notice test) for each disc.
 +constexpr float DC_AGGRO_DISC_MARGIN_YD = 3.0f;
@@ -1045,8 +1312,27 @@ index c2af40e..fb0a9b0 100644
 +constexpr float DC_REZ_SPOT_MARGIN_YD = 2.0f;
 +// The rez spell's range when the spell can't be read (every class rez is 30yd).
 +constexpr float DC_REZ_SPELL_RANGE_FALLBACK = 30.0f;
-+// A spot chosen for a rezzer is kept this long while it still holds, so the walk is not re-planned every tick.
-+constexpr uint32 DC_REZ_SPOT_KEEP_MS = 5000;
++// Cast spots are placed this far inside the gate (the spell's range less DC_REZ_SPOT_MARGIN_YD, 28yd for a class rez),
++// so a spot PathGenerator snaps to a floor a little above or below the corpse still passes the 3D gate.
++constexpr float DC_REZ_SPOT_RING_INSET_YD = 0.0f;
++// The rez planner (DcAggroDisc::PlanApproach): a plan is reused this long, while the discs stay put and, for a plan
++// that does not move the rezzer, while the rezzer stays within DC_REZ_PLAN_MOVED_YD of where it was made.
++constexpr uint32 DC_REZ_PLAN_KEEP_MS = 1000;
++constexpr float DC_REZ_PLAN_MOVED_YD = 2.0f;
++// At most this many navmesh path searches per rezzer in any DC_REZ_ROUTE_WINDOW_MS (an AI tick is at least 100ms).
++constexpr uint32 DC_REZ_ROUTES_PER_TICK = 2;
++constexpr uint32 DC_REZ_ROUTE_WINDOW_MS = 100;
++// A walk to the body that passes no disc closer than its radius plus this is today's walk, with no path search.
++constexpr float DC_REZ_CHORD_SKIP_YD = 10.0f;
++// No safe spot for this long AND this many planner ticks: fall back to today's walk (PM ruling 2026-12-23: a recovery
++// timeout disables the run and stops an offline raid).
++constexpr uint32 DC_REZ_NO_SPOT_FALLBACK_MS = 30000;
++constexpr uint32 DC_REZ_NO_SPOT_FALLBACK_TICKS = 20;
++// A planner left uncalled this long has ended its episode (the body is up, or the rezzer went to drink): the next
++// call starts afresh, so a member who dies again later in the run is planned for again, not left on a fallback.
++constexpr uint32 DC_REZ_PLAN_EPISODE_GAP_MS = 10000;
++// The self-res hold's "a member is engaged" holds this long after it was last seen (IsEngaged drops between swings).
++constexpr uint32 DC_SELF_RES_ENGAGED_HOLD_MS = 2000;
 +// The self-res hold's look round the corpse for a hostile still fighting or resetting.
 +constexpr float DC_SELF_RES_HOSTILE_YD = 40.0f;
 +
@@ -1055,10 +1341,10 @@ index c2af40e..fb0a9b0 100644
  // with parallel rezzers, a 15-corpse pile is raised in waves — each wave's
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
 new file mode 100644
-index 0000000..b13ca54
+index 0000000..9ff8c55
 --- /dev/null
 +++ b/t/TestAggroDisc.cpp
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,766 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1069,6 +1355,11 @@ index 0000000..b13ca54
 +#include "DcAggroDisc.h"
 +#include "DungeonClearTuning.h"
 +
++#include <cmath>
++#include <cstdint>
++#include <functional>
++#include <vector>
++
 +using DcAggroDisc::Approach;
 +using DcAggroDisc::ApproachInputs;
 +using DcAggroDisc::Disc;
@@ -1077,6 +1368,10 @@ index 0000000..b13ca54
 +using DcAggroDisc::Hostile;
 +using DcAggroDisc::Point;
 +using DcAggroDisc::ScanRadius;
++using DcAggroDisc::Plan;
++using DcAggroDisc::PlanInputs;
++using DcAggroDisc::PlanState;
++using DcAggroDisc::ReachGuard;
 +using DcAggroDisc::SelfResHold;
 +using DcAggroDisc::SelfResInputs;
 +
@@ -1102,9 +1397,56 @@ index 0000000..b13ca54
 +        return in;
 +    }
 +
++    // A world whose navmesh walks are straight lines from the rezzer, ending `rise` yd above where they were sent
++    // (PathGenerator snaps a path's end to the ground). `refuse` turns a destination down: a wall, no mesh.
++    struct FakeWorld
++    {
++        Point rezzer;
++        float rise = 0.0f;
++        bool sight = true;
++        int routes = 0;
++        std::function<bool(Point)> refuse;
++
++        DcAggroDisc::World Make()
++        {
++            DcAggroDisc::World w;
++            w.route = [this](Point to, std::vector<Point>& route, Point& landed)
++            {
++                ++routes;
++                if (refuse && refuse(to))
++                    return false;
++                landed = {to.x, to.y, to.z + rise};
++                route = {rezzer, landed};
++                return true;
++            };
++            w.bodyInSight = [this](Point) { return sight; };
++            return w;
++        }
++    };
++
++    // A class rez (30yd: a 28yd gate), cast spots on the ring inside it.
++    PlanInputs Planning(Point rezzer, Point body, std::uint32_t nowMs, bool los = true)
++    {
++        PlanInputs in;
++        in.rezzer = rezzer;
++        in.body = body;
++        in.bodyId = 1;
++        in.gate = 28.0f;
++        in.ring = 28.0f - DC_REZ_SPOT_RING_INSET_YD;
++        in.losFromHere = los;
++        in.nowMs = nowMs;
++        return in;
++    }
++
++    bool Near(Point a, Point b)
++    {
++        return DcAggroDisc::Dist(a, b) < 0.01f;
++    }
++
 +    SelfResInputs InDungeon()
 +    {
 +        SelfResInputs in;
++        in.inDcRun = true;
 +        in.enabled = true;
 +        in.dungeonMap = true;
 +        return in;
@@ -1183,7 +1525,38 @@ index 0000000..b13ca54
 +    EXPECT_FALSE(DiscOf(h, 3.0f, d));
 +}
 +
++TEST(DcAggroDiscTest, AnIdleHostileThatCannotPullMakesNoDisc)
++{
++    // REACT_PASSIVE, or IMMUNE_TO_PC while it waits for its event: CanStartAttack refuses it (PM review r1, M-5).
++    Hostile h = IdleAt(10.0f, 0.0f, 20.0f);
++    h.cannotPull = true;
++    Disc d;
++    EXPECT_FALSE(DiscOf(h, 3.0f, d));
++}
++
++TEST(DcAggroDiscTest, AnEvadingHostileThatCannotPullYetKeepsItsHomeDisc)
++{
++    // Kept conservative: a boss walking home can drop its immunity there and pull.
++    Hostile h = IdleAt(40.0f, 0.0f, 20.0f);
++    h.home = {0.0f, 0.0f, 0.0f};
++    h.evading = true;
++    h.cannotPull = true;
++    Disc d;
++    ASSERT_TRUE(DiscOf(h, 3.0f, d));
++    EXPECT_FLOAT_EQ(d.at.x, 0.0f);
++}
++
 +// ---- how far round the body to look ----------------------------------------------
++
++TEST(DcAggroDiscTest, TheBaseScanGrowsWithTheCreatureAggroRate)
++{
++    // GetAggroRange applies Rate.Creature.Aggro after its 45yd cap (PM review r1, M-2).
++    EXPECT_FLOAT_EQ(DcAggroDisc::BaseScan(80.0f, 1.0f), 80.0f);
++    EXPECT_FLOAT_EQ(DcAggroDisc::BaseScan(80.0f, 1.5f), 102.5f);
++    EXPECT_GE(DcAggroDisc::BaseScan(DC_AGGRO_DISC_SCAN_YD, 1.5f),
++              28.0f + DiscRadius(45.0f * 1.5f, 0.0f, DC_AGGRO_DISC_MARGIN_YD));
++    EXPECT_FLOAT_EQ(DcAggroDisc::BaseScan(80.0f, 0.5f), 80.0f);
++}
 +
 +TEST(DcAggroDiscTest, TheBaseScanReachesEveryNormalDiscThatCanCoverACastSpot)
 +{
@@ -1301,17 +1674,17 @@ index 0000000..b13ca54
 +{
 +    // Round 1 A8: the rezzer stood 0.9yd from a body 19.7yd from Rom'ogg's spawn when he came home.
 +    std::vector<Disc> const discs{DiscAt(19.7f, 0, 23)};
-+    Point out;
-+    ASSERT_TRUE(DcAggroDisc::StepOut({0.9f, 0, 0}, discs, 2.0f, out));
-+    EXPECT_NEAR(out.x, 19.7f - 25.0f, 0.01f);
-+    EXPECT_NEAR(out.y, 0.0f, 0.01f);
-+    EXPECT_FALSE(DcAggroDisc::Inside(out, discs));
++    std::vector<Point> const ways = DcAggroDisc::StepOutCandidates({0.9f, 0, 0}, discs, 2.0f);
++    ASSERT_FALSE(ways.empty());
++    EXPECT_NEAR(ways.front().x, 19.7f - 25.0f, 0.01f);
++    EXPECT_NEAR(ways.front().y, 0.0f, 0.01f);
++    for (Point const& w : ways)
++        EXPECT_FALSE(DcAggroDisc::Inside(w, discs));
 +}
 +
 +TEST(DcAggroDiscTest, StepOutIsFalseOutsideEveryDisc)
 +{
-+    Point out;
-+    EXPECT_FALSE(DcAggroDisc::StepOut({100, 0, 0}, {DiscAt(0, 0, 10)}, 2.0f, out));
++    EXPECT_TRUE(DcAggroDisc::StepOutCandidates({100, 0, 0}, {DiscAt(0, 0, 10)}, 2.0f).empty());
 +}
 +
 +// ---- the rez approach -----------------------------------------------------------
@@ -1402,7 +1775,287 @@ index 0000000..b13ca54
 +    EXPECT_FALSE(DcAggroDisc::SpotUsable({36, 15, 0}, {0, 0, 0}, 40.0f, {{36, -30, 0}, {36, 15, 0}}, discs));
 +}
 +
++TEST(DcAggroDiscTest, AClearWalkInRangeAndSightCastsWithoutMoving)
++{
++    // PM review r1, I-1: already castable from outside every disc means cast, not walk on to the body.
++    std::vector<Disc> const discs{DiscAt(0, 60, 20)};
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk({-25, 0, 0}, {0, 0, 0}), discs), Approach::CastHere);
++}
++
++// ---- the cast spot's height (PM review r1, C-1) ----------------------------------
++
++TEST(DcAggroDiscTest, ARingSpotHalfAYardOffTheCorpsesHeightStillPassesTheGate)
++{
++    // PathGenerator snaps a spot to the floor, which rarely keeps the corpse's own height; a ring on the gate itself
++    // lost every spot past a 0.3yd rise, and the recovery ran out.
++    std::vector<Disc> const discs{DiscAt(0, 0, 23)};
++    Point const body{0, 0, 0};
++    std::vector<Point> const spots =
++        DcAggroDisc::CastSpots({-40, 0, 0}, body, 28.0f - DC_REZ_SPOT_RING_INSET_YD, discs);
++    ASSERT_FALSE(spots.empty());
++    Point const lifted{spots.front().x, spots.front().y, spots.front().z + 0.5f};
++    EXPECT_TRUE(DcAggroDisc::SpotUsable(lifted, body, 28.0f, {{-40, 0, 0}, lifted}, discs));
++    EXPECT_EQ(DcAggroDisc::DecideApproach(Walk(lifted, body), discs), Approach::CastHere);
++}
++
++TEST(DcAggroDiscTest, AtLargeWorldCoordinatesEveryRingSpotStillPassesTheGate)
++{
++    Point const body{-7000.3f, 1200.7f, 50.0f};
++    std::vector<Disc> const discs{DiscAt(body.x, body.y, 23, body.z)};
++    Point const rezzer{body.x - 40.0f, body.y, body.z};
++    std::vector<Point> const spots =
++        DcAggroDisc::CastSpots(rezzer, body, 28.0f - DC_REZ_SPOT_RING_INSET_YD, discs);
++    ASSERT_EQ(spots.size(), 8u);
++    for (Point const& s : spots)
++    {
++        Point const lifted{s.x, s.y, s.z + 0.3f};
++        EXPECT_TRUE(DcAggroDisc::SpotUsable(lifted, body, 28.0f, {lifted}, discs));
++    }
++}
++
++TEST(DcAggroDiscTest, APlannedSpotIsCastableFromItsOwnPathEnd)
++{
++    // The chain the glue runs: plan, walk to the path's real (ground-snapped) end, cast from there.
++    std::vector<Disc> const discs{DiscAt(0, 0, 23)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    fw.rise = 0.4f;
++    DcAggroDisc::World const world = fw.Make();
++    PlanState st;
++    Plan p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000), discs, world, st);
++    for (std::uint32_t t = 1100; p.kind == Approach::Searching && t < 3000; t += 100)
++        p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, t), discs, world, st);
++    ASSERT_EQ(p.kind, Approach::WalkToSpot);
++    fw.rezzer = p.to;
++    EXPECT_EQ(DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 3000), discs, world, st).kind,
++              Approach::CastHere);
++}
++
++// ---- the planner: cast at once, step out safely (PM review r1, I-1) ------------
++
++TEST(DcAggroDiscTest, InRangeAndSightOutsideEveryDiscCastsAtOnceWithNoPathSearch)
++{
++    std::vector<Disc> const discs{DiscAt(8, 0, 6)};  // across the walk to the body
++    FakeWorld fw;
++    fw.rezzer = {-5, 0, 0};
++    PlanState st;
++    Plan const p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {20, 0, 0}, 1000), discs, fw.Make(), st);
++    EXPECT_EQ(p.kind, Approach::CastHere);
++    EXPECT_EQ(fw.routes, 0);
++}
++
++TEST(DcAggroDiscTest, AStepOutEndsOutsideEveryDiscEvenWhereTwoOverlap)
++{
++    // Straight away from the nearest edge lands in the second pack (M-4).
++    std::vector<Disc> const discs{DiscAt(0, 0, 10), DiscAt(12, 0, 10)};
++    FakeWorld fw;
++    fw.rezzer = {6, 0.5f, 0};
++    PlanState st;
++    Plan const p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {40, 0, 0}, 1000, false), discs, fw.Make(), st);
++    ASSERT_EQ(p.kind, Approach::StepOut);
++    EXPECT_FALSE(DcAggroDisc::Inside(p.to, discs));
++}
++
++TEST(DcAggroDiscTest, AStepOutTheNavmeshWillNotWalkIsNotTaken)
++{
++    // A8 in a small room: straight out runs into the back wall, so another bearing is taken.
++    std::vector<Disc> const discs{DiscAt(19.7f, 0, 23)};
++    FakeWorld fw;
++    fw.rezzer = {0.9f, 0, 0};
++    fw.refuse = [](Point to) { return to.x < 0.0f && std::fabs(to.y) < 1.0f; };
++    PlanState st;
++    Plan p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000, false), discs, fw.Make(), st);
++    for (std::uint32_t t = 1100; p.kind == Approach::Searching && t < 3000; t += 100)
++        p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, t, false), discs, fw.Make(), st);
++    ASSERT_EQ(p.kind, Approach::StepOut);
++    EXPECT_FALSE(fw.refuse(p.to));
++    EXPECT_FALSE(DcAggroDisc::Inside(p.to, discs));
++}
++
++TEST(DcAggroDiscTest, AStepOutTargetStaysPutWhileItHolds)
++{
++    // Two packs overlap where the rezzer stands: once it has a way out it keeps it, rather than bounce between them.
++    std::vector<Disc> const discs{DiscAt(0, 0, 10), DiscAt(12, 0, 10)};
++    FakeWorld fw;
++    fw.rezzer = {6, 0.5f, 0};
++    PlanState st;
++    Plan const first = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {40, 0, 0}, 1000, false), discs, fw.Make(), st);
++    ASSERT_EQ(first.kind, Approach::StepOut);
++    fw.rezzer = {7.5f, 2.0f, 0};  // a fresh search from here would take another bearing
++    Plan const later = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {40, 0, 0}, 2200, false), discs, fw.Make(), st);
++    ASSERT_EQ(later.kind, Approach::StepOut);
++    EXPECT_TRUE(Near(later.to, first.to));
++}
++
++TEST(DcAggroDiscTest, AWalkTheMoverRefusesIsNotChosenAgain)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 23)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    PlanState st;
++    DcAggroDisc::World const world = fw.Make();
++    Plan const p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000), discs, world, st);
++    ASSERT_EQ(p.kind, Approach::WalkToSpot);
++    DcAggroDisc::Refused(st, p.to);
++    Plan q = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1100), discs, world, st);
++    for (std::uint32_t t = 1200; q.kind == Approach::Searching && t < 3000; t += 100)
++        q = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, t), discs, world, st);
++    ASSERT_EQ(q.kind, Approach::WalkToSpot);
++    EXPECT_FALSE(Near(q.to, p.to));
++}
++
++// ---- the planner: no safe spot (PM ruling 2026-12-23) ------------------------------
++
++TEST(DcAggroDiscTest, NoSafeSpotHoldsThenFallsBackToTodaysWalkAfter30Seconds)
++{
++    // A recovery timeout disables the run and stops an offline raid, so after 30s with no safe spot the rezzer walks
++    // as it did before; "rez party: no safe spot, fell back after 30s" counts it.
++    std::vector<Disc> const discs{DiscAt(0, 0, 40)};  // covers the body's whole ring
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    DcAggroDisc::World const world = fw.Make();
++    PlanState st;
++    for (std::uint32_t t = 0; t < 30000; t += 500)
++        ASSERT_NE(DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000 + t, false), discs, world, st).kind,
++                  Approach::Straight)
++            << t;
++    Plan const now = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 31000, false), discs, world, st);
++    EXPECT_EQ(now.kind, Approach::Straight);
++    EXPECT_TRUE(now.fellBack);
++    EXPECT_TRUE(now.fellBackNow);
++    Plan const after = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 31500, false), discs, world, st);
++    EXPECT_EQ(after.kind, Approach::Straight);
++    EXPECT_FALSE(after.fellBackNow);
++}
++
++TEST(DcAggroDiscTest, AFallbackNeedsTicksAsWellAsTime)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 40)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    DcAggroDisc::World const world = fw.Make();
++    PlanState st;
++    // 32s with no safe spot, but only five ticks (each inside the episode gap): no fallback yet.
++    for (std::uint32_t t = 1000; t <= 25000; t += 8000)
++        DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, t, false), discs, world, st);
++    EXPECT_NE(DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 33000, false), discs, world, st).kind,
++              Approach::Straight);
++}
++
++TEST(DcAggroDiscTest, AFallbackEndsWithItsEpisode)
++{
++    // The same member can die again later in the run: a quiet gap ends the episode, and its fallback with it.
++    std::vector<Disc> const discs{DiscAt(0, 0, 40)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    DcAggroDisc::World const world = fw.Make();
++    PlanState st;
++    for (std::uint32_t t = 0; t <= 31000; t += 500)
++        DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000 + t, false), discs, world, st);
++    ASSERT_TRUE(st.fellBack);
++    std::uint32_t const later = 32000 + DC_REZ_PLAN_EPISODE_GAP_MS;
++    EXPECT_NE(DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, later, false), discs, world, st).kind,
++              Approach::Straight);
++}
++
++TEST(DcAggroDiscTest, ANewBodyStartsANewNoSpotClock)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 40)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    DcAggroDisc::World const world = fw.Make();
++    PlanState st;
++    for (std::uint32_t t = 0; t <= 31000; t += 500)
++        DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000 + t, false), discs, world, st);
++    PlanInputs other = Planning(fw.rezzer, {0, 0, 0}, 32500, false);
++    other.bodyId = 2;
++    EXPECT_NE(DcAggroDisc::PlanApproach(other, discs, world, st).kind, Approach::Straight);
++}
++
++// ---- the planner: its cost (PM review r1, I-2) -------------------------------------
++
++TEST(DcAggroDiscTest, AtMostTwoPathSearchesATick)
++{
++    // A Hold used to re-run every search on every tick, from two callers: about 450 searches a second in a 25-man.
++    std::vector<Disc> const discs{DiscAt(0, 0, 23)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    fw.refuse = [](Point to) { return std::fabs(to.x) > 0.01f || std::fabs(to.y) > 0.01f; };  // only the body
++    DcAggroDisc::World const world = fw.Make();
++    PlanState st;
++    DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000, false), discs, world, st);
++    DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000, false), discs, world, st);  // a second caller
++    EXPECT_LE(fw.routes, 2);
++    DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1100, false), discs, world, st);
++    EXPECT_LE(fw.routes, 4);
++}
++
++TEST(DcAggroDiscTest, APlanIsKeptForASecondWithoutAPathSearch)
++{
++    std::vector<Disc> const discs{DiscAt(0, 0, 23)};
++    FakeWorld fw;
++    fw.rezzer = {-60, 0, 0};
++    DcAggroDisc::World const world = fw.Make();
++    PlanState st;
++    Plan const p = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1000, false), discs, world, st);
++    ASSERT_EQ(p.kind, Approach::WalkToSpot);
++    int const spent = fw.routes;
++    fw.rezzer = {-57, 0, 0};  // on its way
++    Plan const again = DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 1500, false), discs, world, st);
++    EXPECT_EQ(again.kind, Approach::WalkToSpot);
++    EXPECT_EQ(fw.routes, spent);
++    DcAggroDisc::PlanApproach(Planning(fw.rezzer, {0, 0, 0}, 2100, false), discs, world, st);
++    EXPECT_GT(fw.routes, spent);
++}
++
++// ---- who walks for the stock class rez (PM review r1, I-2 and I-3) ----------------
++
++TEST(DcAggroDiscTest, TheReachOverrideIsStockOutsideAnActiveDcRun)
++{
++    EXPECT_EQ(DcAggroDisc::DecideReachGuard(true, true, false, false), ReachGuard::Stock);
++    EXPECT_EQ(DcAggroDisc::DecideReachGuard(false, true, true, false), ReachGuard::Stock);
++    EXPECT_EQ(DcAggroDisc::DecideReachGuard(true, false, true, false), ReachGuard::Stock);
++}
++
++TEST(DcAggroDiscTest, TheReachOverrideYieldsToTheElectedRezzer)
++{
++    EXPECT_EQ(DcAggroDisc::DecideReachGuard(true, true, true, true), ReachGuard::Yield);
++}
++
++TEST(DcAggroDiscTest, TheReachOverridePlansForTheRunsOtherRezzers)
++{
++    EXPECT_EQ(DcAggroDisc::DecideReachGuard(true, true, true, false), ReachGuard::Planner);
++}
++
++// ---- "engaged" for the self-res hold (PM review r1, M-3) ---------------------------
++
++TEST(DcAggroDiscTest, EngagedCountsForTwoSecondsAfterItWasLastSeen)
++{
++    // DcCombatFlag::IsEngaged drops between swings, during casts and in a boss's no-victim phases.
++    DcAggroDisc::EngagedClock clock;
++    EXPECT_TRUE(DcAggroDisc::RecentlyEngaged(true, clock, 10000, DC_SELF_RES_ENGAGED_HOLD_MS));
++    EXPECT_TRUE(DcAggroDisc::RecentlyEngaged(false, clock, 11000, DC_SELF_RES_ENGAGED_HOLD_MS));
++    EXPECT_TRUE(DcAggroDisc::RecentlyEngaged(false, clock, 11999, DC_SELF_RES_ENGAGED_HOLD_MS));
++    EXPECT_FALSE(DcAggroDisc::RecentlyEngaged(false, clock, 12000, DC_SELF_RES_ENGAGED_HOLD_MS));
++}
++
++TEST(DcAggroDiscTest, NeverEngagedIsNotEngaged)
++{
++    DcAggroDisc::EngagedClock clock;
++    EXPECT_FALSE(DcAggroDisc::RecentlyEngaged(false, clock, 500, DC_SELF_RES_ENGAGED_HOLD_MS));
++}
++
 +// ---- the self-res hold (PM ruling 2026-12-23) -----------------------------------
++
++TEST(DcAggroDiscTest, SelfResRunsStockOutsideAnActiveDcRun)
++{
++    // The owner's own groups and random-bot groups: no dc clock bounds a hold there, and mod-leeroy's group rez waits
++    // for a self-res it would hold (PM review r1, I-3).
++    SelfResInputs in = InDungeon();
++    in.inDcRun = false;
++    in.corpseInDisc = true;
++    EXPECT_EQ(DcAggroDisc::DecideSelfResHold(in), SelfResHold::None);
++}
 +
 +TEST(DcAggroDiscTest, SelfResRunsStockOutsideDungeons)
 +{
