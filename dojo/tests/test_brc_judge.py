@@ -142,7 +142,7 @@ class FightLengthTest(unittest.TestCase):
     def test_a_run_without_encounter_lines_is_no_data(self):
         silent = run(log=[line for line in lines() if "brc_encounter" not in line])
         g = gates([run() for _ in range(9)] + [silent])
-        for name in ("G4", "G5", "G6", "G7", "C2", "C3", "C9"):
+        for name in ("G4", "G5", "G6", "G7", "C3", "C9"):
             self.assertEqual(g[name].verdict, "no data", name)
 
     def test_a_boss_without_kills_is_no_data(self):
@@ -204,7 +204,9 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(verdict("G7", set_82=mixed({"mech": bad}, count)), want, (bad, count))
 
     def test_ratio_bars_count_over_the_registered_ten_not_the_kills_seen(self):
-        self.assertEqual(verdict("G7", set_82=mixed({"skip": ("romogg",)}, 2)), "pass")
+        got = gates(set_82=mixed({"skip": ("romogg",), "killed": 4}, 2))["G7"]
+        self.assertIn("Skullcracker cast, nobody hit 8/10 (needs 8)", got.detail)
+        self.assertEqual(got.verdict, "no data")  # the ratio holds; the chains need his kill in nine runs (rule E)
         self.assertEqual(verdict("G7", set_82=mixed({"skip": ("romogg",)}, 3)), "fail")
         self.assertEqual(verdict("G7", set_82=mixed({"skip": ("corla",)}, 2)), "fail")
 
@@ -233,7 +235,7 @@ class MechanicsTest(unittest.TestCase):
         for bad in bad_runs:
             with self.subTest(bad=bad.lines[-4:]):
                 g = gates([run() for _ in range(9)] + [bad])
-                for name in ("G7", "C1", "C2", "C3", "C4", "C5", "C9"):
+                for name in ("G7", "C1", "C3", "C4", "C5", "C9"):
                     self.assertEqual(g[name].verdict, "no data", name)
 
 
@@ -255,20 +257,19 @@ class ChecklistTest(unittest.TestCase):
         for wardens, want in ((7, "pass"), (6, "fail"), (8, "pass")):
             self.assertEqual(verdict("C3", set_82=mixed({"mech": {"wardens_dead_at_engage": wardens}}, 1)), want)
 
-    def test_c3_needs_every_run_at_obsidius_and_names_those_that_were_not(self):
-        """main's verdict: one run that never engaged him is no data, whatever the others read."""
-        missed = {"skip": ("obsidius",), "mech": {"wardens_dead_at_engage": 0}}
+    def test_c3_reads_the_runs_that_engaged_obsidius_and_names_the_others(self):
+        """Rule E (owner, 2026-12-24): one run may have ended before him, whatever its counter reads."""
+        missed = {"skip": ("obsidius",), "killed": 4, "mech": {"wardens_dead_at_engage": 0}}
         got = gates(set_82=mixed(missed, 1))["C3"]
-        self.assertEqual(got.verdict, "no data")
-        self.assertIn("9/10 runs reached Obsidius, not run 1", got.detail)
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("9/10 runs reached Obsidius (needs 9), not run 1", got.detail)
         two = gates(set_82=mixed(missed, 2))["C3"]
         self.assertEqual(two.verdict, "no data")
-        self.assertIn("8/10 runs reached Obsidius, not run 1 2", two.detail)
+        self.assertIn("8/10 runs reached Obsidius (needs 9), not run 1 2", two.detail)
 
     def test_c4_beam_waits(self):
         for back, want in ((19, "pass"), (20, "pass"), (21, "fail")):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_return_s_max": back}}, 1)), want, back)
-        self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 0, "beam_return_s_max": 0}}, 1)), "no data")
         self.assertEqual(verdict("C4", set_82=mixed({"mech": {"beam_left": 1}}, 10)), "pass")
         for unbeamed, count, want in ((15, 10, "pass"), (16, 2, "pass"), (16, 3, "fail")):
             runs = mixed({"mech": {"zealot_unbeamed_s_max": unbeamed}}, count)
@@ -277,25 +278,50 @@ class ChecklistTest(unittest.TestCase):
                       "beam_return_other_s_max"):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {field: None}}, 1)), "no data", field)
 
-    def test_c4_judges_whoever_left_at_70_with_a_post_or_without(self):
-        """main's beam_left and beam_return_s_max cover everyone who left a beam at 70 stacks. The observer now tells who
-        held a post; the bar reads both together, so neither the need for a leave nor the 20 s got easier."""
-        others = {"beam_left": 0, "beam_return_s_max": 0, "beam_left_other": 1}
-        for back, want in ((20, "pass"), (21, "fail")):
-            runs = mixed({"mech": {**others, "beam_return_other_s_max": back}}, 1)
-            self.assertEqual(verdict("C4", set_82=runs), want, back)
-        none = gates(set_82=mixed({"mech": {**others, "beam_left_other": 0}}, 1))["C4"]
-        self.assertEqual(none.verdict, "no data")
-        self.assertIn("run 1: nobody left a beam at 70 stacks", none.detail)
+    NO_LEAVE = {"mech": {"beam_left": 0, "beam_return_s_max": 0}}
 
-    def test_c4_prints_the_post_turns_beside_the_bar_and_never_reads_them(self):
-        idle = {"mech": {"post_turns": 0}}
-        got = gates(set_82=mixed(idle, 2))["C4"]
+    def test_c4_needs_a_post_holders_leave_at_70_in_nine_runs(self):
+        """Rule E (owner, 2026-12-24); the exposure stays at 70 stacks (PM, 15:42)."""
+        got = gates(set_82=mixed(self.NO_LEAVE, 1))["C4"]
         self.assertEqual(got.verdict, "pass")
-        self.assertIn("post turns a run 0 0 2 2 2 2 2 2 2 2", got.detail)
-        slow = {"mech": {"post_turns": 0, "zealot_unbeamed_s_max": 16}}
-        self.assertEqual(verdict("C4", set_82=mixed(slow, 3)), "fail")  # a run without a turn is judged as any other
-        self.assertIn("post turns a run", gates(set_82=mixed({"mech": {"beam_left": 0}}, 1))["C4"].detail)
+        self.assertIn("a post holder left at 70 stacks in 9/10 runs (needs 9), not run 1", got.detail)
+        two = gates(set_82=mixed(self.NO_LEAVE, 2))["C4"]
+        self.assertEqual(two.verdict, "no data")
+        self.assertIn("8/10 runs (needs 9), not run 1 2", two.detail)
+
+    def test_c4_fails_on_a_late_post_holder_at_any_count(self):
+        for others in (self.NO_LEAVE, {"mech": False}):
+            for count in (1, 5):
+                runs = mixed(others, count)
+                runs[-1] = run(mech={"beam_return_s_max": 21})
+                self.assertEqual(verdict("C4", set_82=runs), "fail", (others, count))
+        runs = mixed(self.NO_LEAVE, 7)
+        runs[-3:] = [run(mech={"zealot_unbeamed_s_max": 16}) for _ in range(3)]
+        self.assertEqual(verdict("C4", set_82=runs), "fail")
+
+    def test_c4_keeps_only_post_holders_on_the_clock(self):
+        """Owner, 2026-12-24: somebody who left without a post is printed, never judged, and tests nothing."""
+        late = {"beam_left_other": 3, "beam_return_other_s_max": 90}
+        got = gates(set_82=mixed({"mech": late}, 10))["C4"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("others 30, longest 90 s", got.detail)
+        only_others = {"mech": {"beam_left": 0, "beam_return_s_max": 0, "beam_left_other": 1}}
+        self.assertEqual(verdict("C4", set_82=mixed(only_others, 2)), "no data")
+
+    def test_c4_counts_a_run_without_a_post_turn_among_the_two_slow_ones(self):
+        """The fourth entry: it hasn't shown a clean fight. If it alone decides the bar, the bar reads no data."""
+        idle = {"beam_left": 0, "beam_return_s_max": 0, "post_turns": 0}
+        for slow, idle_unbeamed, want in ((1, 4, "pass"), (2, 4, "no data"), (1, 16, "pass"), (2, 16, "fail"),
+                                          (3, 4, "fail")):
+            runs = mixed({"mech": {"zealot_unbeamed_s_max": 16}}, slow)
+            runs[-1] = run(skip=("corla",), killed=4, mech={**idle, "zealot_unbeamed_s_max": idle_unbeamed})
+            self.assertEqual(verdict("C4", set_82=runs), want, (slow, idle_unbeamed))
+
+    def test_c4_prints_the_post_turns(self):
+        got = gates(set_82=mixed({"mech": {"post_turns": 5}}, 2))["C4"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("post turns a run 5 5 2 2 2 2 2 2 2 2", got.detail)
+        self.assertIn("post turns a run", gates(set_82=mixed(self.NO_LEAVE, 3))["C4"].detail)
 
     def test_c4_prints_the_late_returns_and_never_reads_them(self):
         """two and the PM, 2026-12-24: whether Corla's fear or a death made a return late. An open return's time is the
@@ -361,6 +387,50 @@ class ChecklistTest(unittest.TestCase):
         self.assertIn("released for no free spot 0 times", gates()["C2"].detail)
         for field in ("post_turns", "skull_casts", "beam_left"):
             self.assertEqual(verdict("C4", set_82=mixed({"mech": {field: "na"}}, 1)), "no data", field)
+
+
+class LateFightTest(unittest.TestCase):
+    """Rule E (owner, 2026-12-24): a bar over every kill reads the runs that got there and needs nine of set A's ten."""
+    BARS = (("C3", "obsidius", {"wardens_dead_at_engage": 6}), ("C9", "corla", {"beam_on_player": 0}),
+            ("G7", "karsh", {"karsh_armour": 0}), ("G7", "obsidius", {"obsidius_69": 0}),
+            ("G7", "romogg", {"chain_first": 0}), ("C1", None, {"raz_area2": 0}), ("C1", None, {"raz_stall_near": 1}))
+
+    def missed(self, boss):
+        return {"killed": 4, "skip": (boss,) if boss else ()}
+
+    def test_nine_clean_runs_and_one_that_never_got_there_pass_and_eight_are_no_data(self):
+        for name, boss, _ in self.BARS:
+            for count, want in ((1, "pass"), (2, "no data")):
+                with self.subTest(name=name, boss=boss, count=count):
+                    self.assertEqual(verdict(name, set_82=mixed(self.missed(boss), count)), want)
+
+    def test_a_breach_fails_at_any_count_and_beside_an_unread_run(self):
+        for name, boss, bad in self.BARS:
+            for others in (self.missed(boss), {"mech": False}):
+                for count in (1, 2):
+                    with self.subTest(name=name, bad=bad, others=others, count=count):
+                        runs = mixed(others, count)
+                        runs[-1] = run(mech=bad)
+                        self.assertEqual(verdict(name, set_82=runs), "fail")
+
+    def test_an_unread_run_is_not_one_that_never_got_there(self):
+        """Lines lost, not a fight never reached: the record counts more kills than the lines tell."""
+        for name, boss, _ in self.BARS:
+            with self.subTest(name=name, boss=boss):
+                self.assertEqual(verdict(name, set_82=mixed({"mech": False}, 1)), "no data")
+                if boss:
+                    got = gates(set_82=mixed({"skip": (boss,), "killed": 5}, 1))[name]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn("1 unread", got.detail)
+
+    def test_an_eight_in_ten_bar_is_no_data_only_if_the_unread_run_could_decide_it(self):
+        for unread in ({"mech": False}, {"log": [line for line in lines() if "brc_encounter" not in line]}):
+            for short, want in ((0, "pass"), (1, "pass"), (2, "no data"), (3, "fail")):
+                runs = mixed({"mech": {"karsh_stacks_max": 4}}, short)
+                runs[-1] = run(**unread)
+                got = gates(set_82=runs)["C2"]
+                self.assertEqual(got.verdict, want, (short, got.detail))
+                self.assertIn("run 10: ", got.detail)
 
     def test_c6_flat_amounts_are_reported_never_judged(self):
         flat = ["dojo_brc_flat spell=76478 amount=750", "dojo_brc_flat spell=77568 amount=-500"]
@@ -458,7 +528,7 @@ class StimuliTest(unittest.TestCase):
     def test_g10_xp_edges(self):
         for gained, want in ((511319, "fail"), (511320, "pass"), (511321, "pass"), (613583, "pass"),
                              (613584, "pass"), (613585, "fail")):
-            xp = [f"dojo_brc_stim name=xp level=81 gained={gained} gained5=560000 needed=1704400 dead_kills=0"]
+            xp = [f"dojo_brc_stim name=xp level=81 gained=560000 gained5={gained} needed=1704400 dead_kills=0"]
             self.assertEqual(verdict("G10", stimuli=self.stim(xp=xp)), want, gained)
         for line in ("dojo_brc_stim name=xp level=81 gained5=560000 needed=1704400 dead_kills=0",
                      "dojo_brc_stim name=xp level=81 gained=abc gained5=560000 needed=1704400 dead_kills=0",
@@ -471,44 +541,46 @@ class StimuliTest(unittest.TestCase):
         two = STIMULI["xp"] + ["dojo_brc_stim name=xp level=81 gained=500000 gained5=500000 needed=1704400 dead_kills=0"]
         self.assertEqual(verdict("G10", stimuli=self.stim(xp=two)), "fail")
 
-    def test_g10_judges_every_member_and_tells_who_was_dead_at_a_paid_kill(self):
-        """main's verdict: a member paid too little fails the bar, dead at a kill or not. The kills it missed are printed."""
-        dead = "dojo_brc_stim name=xp level=81 gained=300000 gained5=290000 needed=1704400 dead_kills=2"
-        got = gates(stimuli=self.stim(xp=STIMULI["xp"] + [dead]))["G10"]
-        self.assertEqual(got.verdict, "fail")
-        self.assertIn("1/2 inside 30-36%", got.detail)
-        self.assertIn("dead at a paid kill: 17.602% missed 2", got.detail)
-        inside = "dojo_brc_stim name=xp level=81 gained=560000 gained5=530000 needed=1704400 dead_kills=1"
-        self.assertEqual(verdict("G10", stimuli=self.stim(xp=[inside])), "pass")
-        self.assertNotIn("dead at", gates()["G10"].detail)
+    DEAD = "dojo_brc_stim name=xp level=81 gained=300000 gained5=290000 needed=1704400 dead_kills=2"
 
-    def test_g10_reads_the_share_of_five_living_members_as_well(self):
-        """PM, 2026-12-24: the core pays the living more while a member is dead. The raw window stands, as on main, and the
-        share as if all five were alive must be inside it too: this only ever tightens the verdict."""
-        def g10(*lines):
-            return gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
-                                               for line in lines]))["G10"]
-        for gained5, want in ((511319, "fail"), (511320, "pass"), (613584, "pass"), (613585, "fail")):
-            self.assertEqual(g10(f"gained=560000 gained5={gained5}").verdict, want, gained5)
-        lifted = g10("gained=520000 gained5=480000")
+    def test_g10_leaves_out_a_member_dead_at_a_paid_kill_and_prints_its_share(self):
+        """Rule D (owner, 2026-12-24)."""
+        got = gates(stimuli=self.stim(xp=STIMULI["xp"] + [self.DEAD]))["G10"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("1/1 inside 30-36%: 32.856%", got.detail)
+        self.assertIn("left out, dead at a paid kill: 17.602% missed 2", got.detail)
+        self.assertNotIn("left out", gates()["G10"].detail)
+
+    def test_g10_without_a_member_alive_at_every_paid_kill_is_no_data(self):
+        inside = "dojo_brc_stim name=xp level=81 gained=560000 gained5=530000 needed=1704400 dead_kills=1"
+        for xp in ([inside], [self.DEAD], [inside, self.DEAD]):
+            got = gates(stimuli=self.stim(xp=xp))["G10"]
+            self.assertEqual(got.verdict, "no data", xp)
+            self.assertIn("nobody was alive at every paid kill", got.detail)
+
+    def g10(self, *lines):
+        return gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
+                                           for line in lines]))["G10"]
+
+    def test_g10_judges_the_share_of_five_living_members_alone(self):
+        """Owner, 2026-12-24, 16:10: the core pays the living more while a member is dead, so what a member was paid is
+        printed and never judged."""
+        for gained in (300000, 640000):
+            got = self.g10(f"gained={gained} gained5=560000")
+            self.assertEqual(got.verdict, "pass", gained)
+            self.assertIn(f"paid {100 * gained / 1704400:.3f}%", got.detail)
+        lifted = self.g10("gained=520000 gained5=480000")
         self.assertEqual(lifted.verdict, "fail")
-        self.assertIn("1/1 inside 30-36%: 30.509%", lifted.detail)
-        self.assertIn("as if five were alive 0/1 inside 30-36%: 28.162%", lifted.detail)
-        self.assertEqual(g10("gained=640000 gained5=560000").verdict, "fail", "the raw window stands")
+        self.assertIn("0/1 inside 30-36%: 28.162%", lifted.detail)
 
     def test_g10_without_the_share_of_five_never_passes(self):
-        """A line without it, or one whose rate the observer could not read, is no data; a known fail still fails."""
-        def g10(*lines):
-            return gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
-                                               for line in lines]))["G10"]
-        for unread in ("gained=560000", "gained=560000 gained5=na"):
-            got = g10(unread)
+        """A line without it, or one whose rate the observer could not read, is no data; a judged fail still fails."""
+        for unread in ("gained=560000", "gained=560000 gained5=na", "gained=500000", "gained=500000 gained5=na"):
+            got = self.g10(unread)
             self.assertEqual(got.verdict, "no data", unread)
             self.assertIn("no share of five in 1/1 lines", got.detail)
-            self.assertEqual(g10(unread, "gained=560000 gained5=560000").verdict, "no data", unread)
-            self.assertEqual(g10(unread, "gained=560000 gained5=500000").verdict, "fail", unread)
-        self.assertEqual(g10("gained=500000").verdict, "fail", "main fails it")
-        self.assertEqual(g10("gained=500000 gained5=na").verdict, "fail")
+            self.assertEqual(self.g10(unread, "gained=560000 gained5=560000").verdict, "no data", unread)
+            self.assertEqual(self.g10(unread, "gained=560000 gained5=500000").verdict, "fail", unread)
 
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")
@@ -631,8 +703,8 @@ class UnassembledRunTest(unittest.TestCase):
                                   no_lines="instance 12: no mech line")
                 got = gates(set_82=runs)
                 for name in SET_BARS:
-                    self.assertEqual((got[name].verdict, got[name].detail),
-                                     ("no data", "run 3: instance 12: no mech line"), name)
+                    self.assertEqual(got[name].verdict, "pass" if name == "C2" else "no data", name)
+                    self.assertIn("run 3: instance 12: no mech line", got[name].detail, name)
                 self.assertEqual(got["G2"].verdict, "pass")  # its record, which dungeon-clear writes, still counts
 
 
