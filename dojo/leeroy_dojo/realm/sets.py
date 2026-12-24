@@ -5,15 +5,15 @@ Each seed runs as its own one-run plan, `.dc test plan start <key> total=1 concu
 dungeon-clear seeds a plan's launch `seedBase + launched`, so seed S alone is the registered plan's run S, comp
 included, and between runs the runner checks the owner, the world and the hard cap. The runner reads the plan's
 `TESTPLAN <plan> launched <run>` and `TESTPLAN END <plan>` lines in DungeonClear.log. A seed is the sample's from its
-launch: a run ends when its record reaches dc_testruns.jsonl (it must be the seed's: compSeed, level and gear); one
-past HARD_CAP_S from its plan is stopped (`.dc test plan stop <plan>`) and marked manual; a world that dies under a
-launched run leaves it crashed (a failed run, not missing data), and the next boot goes on at the next seed. A plan
-that ends with no launch (a refusal, a stall, no driver), a world that dies before the launch, or no launch within
-LAUNCH_WAIT_S is a setup fault, never a run: the seed runs again, and FAULTS_IN_ROW of them in a row stop the sets.
-No plan starts before the last one's END line. A table with forces (TJS: the Lorewalker's story, R7) sends
-`.dojo <key> force <variant>` before each plan, and its exact answer is required; after a setup fault in a world still
-up, `.dojo <key> force clear` must answer `cleared` (a new world holds no force). Any other answer stops the sets, and
-the report keeps its code, never the console's text. state.json keeps each seed's variant and each fault's clear.
+launch: a run ends when its record reaches dc_testruns.jsonl (it must be the seed's: compSeed, level, gear and the
+table's party rule); one past HARD_CAP_S from its plan is stopped (`.dc test plan stop <plan>`) and marked manual; a
+world that dies under a launched run leaves it crashed (a failed run, not missing data), and the next boot goes on at
+the next seed. A plan that ends with no launch (a refusal, a stall, no driver), a world that dies before the launch, or
+no launch within LAUNCH_WAIT_S is a setup fault, never a run: the seed runs again, and FAULTS_IN_ROW of them in a row
+stop the sets. No plan starts before the last one's END line. A table with forces (TJS: the Lorewalker's story, R7)
+sends `.dojo <key> force <variant>` before each plan, and its exact answer is required; after a setup fault in a world
+still up, `.dojo <key> force clear` must answer `cleared` (a new world holds no force). Any other answer stops the sets,
+and the report keeps its code, never the console's text. state.json keeps each seed's variant and each fault's clear.
 
 Before each boot the live realm must read 0 players (presence.owner_offline), and again after each run: the owner
 coming online stops the world and pauses the sets, and `--resume DIR` goes on with what is left. Then, the world still
@@ -77,11 +77,20 @@ class SetSpec:
     name: str
     level: int
     ilvl: int
-    seed: int
+    seed: int  # the set's first
     total: int
-    listed: tuple[int, ...] = ()
+    listed: tuple[int, ...] = ()  # the set's seeds in order, when they do not run on from the first
+
+    def __post_init__(self):
+        if self.listed and (self.listed[0], len(self.listed)) != (self.seed, self.total):
+            raise ValueError(f"set {self.name}: its list holds {len(self.listed)} seeds from {self.listed[0]}, not "
+                             f"{self.total} from {self.seed}")
 
     def seeds(self) -> tuple[int, ...]:
+        return self.listed or self.ranged()
+
+    def ranged(self) -> tuple[int, ...]:
+        """The seeds that run on from the first: a set without a list, and every set before the lists (A24)."""
         return tuple(range(self.seed, self.seed + self.total))
 
     def command(self, key: str, seed: int) -> str:
@@ -103,13 +112,16 @@ class Sets:
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
     world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number names, one each
-    party: Callable | None = None
+    party: Callable | None = None  # (spec, seed, the record's comp) -> why it breaks the set's party rule, or None
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
         if names != (("A", "B", "S5") if self.xp_lines is not None else ("A", "B")):
             raise ValueError(f"{self.key}: sets {', '.join(names) or 'none'}; a table holds A, B and S5 with xp_lines, "
                              "or A and B without")
+        seeds = [seed for spec in self.specs for seed in spec.seeds()]
+        if twice := sorted({seed for seed in seeds if seeds.count(seed) > 1}):
+            raise ValueError(f"{self.key}: seeds {', '.join(map(str, twice))} named twice in one table")
 
 
 BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
@@ -142,21 +154,44 @@ def _tjs_judge(set_86, set_85, stimuli, boots, load_ids) -> list:
 
 def _tjs_variant(spec: SetSpec, seed: int) -> str:
     """R7: set A forces the suns in its first SUNS_RUNS seeds and the trial in the rest; set B alternates from the
-    suns."""
-    at = seed - spec.seed
+    suns. A seed's place in the set's list decides, not its number (A24)."""
+    at = spec.seeds().index(seed)
     if spec.name == "A":
         return "suns" if at < tjs.SUNS_RUNS else "trial"
     return ("suns", "trial")[at % 2]
 
 
+TJS_HEALERS = ("priest", "paladin")  # the healers that take Magic off a friend in 3.3.5 (the Sha's Touch)
+MELEE_CLASSES = ("warrior", "paladin", "rogue", "deathknight")  # as damage dealers, whatever their spec
+MELEE_SPECS = (("shaman", "enh pve"), ("druid", "cat pve"))  # dungeon-clear's names (DcTestComp.h, kDpsPool)
+
+
+def _tjs_party(spec: SetSpec, seed: int, comp) -> str | None:
+    """A24, set A alone: the healer is a priest or a paladin, and a suns run also has a melee damage dealer. A record
+    that does not show it breaks the rule."""
+    if spec.name != "A":
+        return None
+    members = [m for m in comp if isinstance(m, dict)] if isinstance(comp, list) else []
+    healers = [m.get("class") for m in members if m.get("role") == "heal"]
+    if len(healers) != 1 or healers[0] not in TJS_HEALERS:
+        return f"party's healer {', '.join(map(str, healers)) or 'none'}, set A asks for a priest or a paladin"
+    if _tjs_variant(spec, seed) == "suns" and not any(
+            m.get("class") in MELEE_CLASSES or (m.get("class"), m.get("spec")) in MELEE_SPECS
+            for m in members if m.get("role") == "dps"):
+        return "party has no melee damage dealer, set A asks for one in a suns run"
+    return None
+
+
 TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
-           specs=(SetSpec("A", 86, 308, 1, 10), SetSpec("B", 85, 264, 11, 5)),
+           specs=(SetSpec("A", 86, 308, 1, 10, (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)),  # A24: five suns, five trial
+                  SetSpec("B", 85, 264, 11, 5)),
            tags=("dojo_tjs_open", "dojo_tjs_mech"),
            slugs=("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures"),
            stim_kind="dojo-tjs-stim", xp_lines=None, judge=_tjs_judge, cleared=tjs.cleared,
            variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
-                       ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))))
+                       ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))),
+           party=_tjs_party)
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
@@ -273,7 +308,9 @@ def mismatch(record: dict, table: Sets, spec: SetSpec, seed: int) -> str | None:
     """Why a record is not the run the runner asked for, or None."""
     want = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl)
     bad = [f"{k} {record.get(k)}" for k, v in want.items() if record.get(k) != v]
-    return (", ".join(bad) + f", asked seed {seed} level {spec.level} ilvl {spec.ilvl}") if bad else None
+    if bad:
+        return ", ".join(bad) + f", asked seed {seed} level {spec.level} ilvl {spec.ilvl}"
+    return None if table.party is None else table.party(spec, seed, record.get("comp"))
 
 
 def _answer(reply: str, key: str) -> str:
@@ -532,6 +569,21 @@ def _seeds_of(spec: SetSpec, partial: dict | None) -> tuple[int, ...]:
     return spec.seeds() if partial is None else spec.seeds()[:partial.get(spec.name, 0)]
 
 
+def _set_seeds(table: Sets) -> dict[str, list[int]]:
+    """Each set's seeds in order, as state.json keeps them."""
+    return {spec.name: list(spec.seeds()) for spec in table.specs}
+
+
+def _refuse_other_seeds(table: Sets, state: dict) -> None:
+    """A run goes on, and is judged, only on the seeds it began with. A state from before the seed lists names none: its
+    sets' seeds then ran on from the first."""
+    began = state.get("set_seeds", {spec.name: list(spec.ranged()) for spec in table.specs})
+    for name, seeds in _set_seeds(table).items():
+        if began.get(name) != seeds:
+            raise LayoutError(f"the run began with set {name}'s seeds {', '.join(map(str, began.get(name) or ()))}; "
+                              f"the {table.label} table holds {', '.join(map(str, seeds))}: start a new one")
+
+
 def _partial(table: Sets, seeds: dict | None, only) -> dict[str, int] | None:
     """--seeds as the run keeps it, in the table's order; refused when it names no set, a set the table lacks, or a count
     outside 1 to the set's own, or comes with --only (it names its own sets)."""
@@ -563,6 +615,7 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     """Judge a finished run again from its directory alone; the report is written beside it."""
     out = Path(out)
     state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+    _refuse_other_seeds(table, state)
     paths, layers = _paths(layout, table)
     if ids.fingerprints(paths + layers) != state["sql"]:
         raise LayoutError("the --sql-out files changed since the run; G1 would judge other rows")
@@ -608,6 +661,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
         if state.get("kind") != f"dojo-{table.key}-sets" or state.get("source") != source:
             raise LayoutError("the run to resume was another dungeon's or another build's; start a new one")
+        _refuse_other_seeds(table, state)
         if seeds is not None and partial != state.get("partial"):
             raise LayoutError(f"the run began with --seeds {state.get('partial') or 'none (every seed)'}; resume it "
                               "without --seeds or with the same")
@@ -624,6 +678,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
             raise LayoutError(f"the run began under the {began} overlay and the layout names {layout.rules_overlay}; "
                               f"provision {began} to resume it, or start a new one")
         state["overlay"] = began
+        state["set_seeds"] = _set_seeds(table)
         state.setdefault("faults", [])
         state.setdefault("inflight", None)
         _recover_logs(layout, out, state)
@@ -634,7 +689,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, log=print) -> d
                                              + uuid.uuid4().hex[:8])
         out.mkdir(parents=True, exist_ok=False)
         state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap,
-                     overlay=layout.rules_overlay, sessions=[], runs=[], faults=[], inflight=None)
+                     overlay=layout.rules_overlay, set_seeds=_set_seeds(table), sessions=[], runs=[], faults=[],
+                     inflight=None)
         if partial is not None:
             state["partial"] = partial
         _save(out, state)

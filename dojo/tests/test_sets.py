@@ -484,7 +484,7 @@ class SetsTest(unittest.TestCase):
             (self.root / "data/sql" / f"{slug}.sql").write_text(sql, encoding="utf-8", newline="\n")
         self.table = dataclasses.replace(self.table, key="tjs", label="TJS", specs=sets.TJS.specs, xp_lines=None,
                                          variants=sets.TJS.variants, layers=sets.TJS.layers,
-                                         world_rows=sets.TJS.world_rows, **kw)
+                                         world_rows=sets.TJS.world_rows, party=sets.TJS.party, **kw)
         patch.object(sets, "missing_world_rows", return_value=[]).start()
         return self.table
 

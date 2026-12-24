@@ -2142,19 +2142,25 @@ included, names it. Provision `dungeon-gate` again after the gate's runs
 that log whole at each poll: check its size after the first run.
 
 Temple of the Jade Serpent's table (`sets.TJS`, PM 2026-12-23) holds two sets and no S5: A (10 runs at level 86, ilvl
-308, seeds 1-10) and B (5 at level 85, ilvl 264, seeds 11-15). G10 reads set A's own `dojo_tjs_xp` lines, and the
-report's `xp` says so; `--only S5` and `--seeds S5=N` are refused. Its spans run from `dojo_tjs_open` to
-`dojo_tjs_mech`, its slugs are `temple-of-the-jade-serpent` and `temple-of-the-jade-serpent-creatures`, its stimuli
-come from a `realm tjs-stim` report (`dojo-tjs-stim`), its judge is `tjs.judge` at `tjs.LOAD_COUNTS` (G1 is no data
-when the ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
+308, A24's seed list below) and B (5 at level 85, ilvl 264, seeds 11-15). G10 reads set A's own `dojo_tjs_xp` lines, and
+the report's `xp` says so; `--only S5` and `--seeds S5=N` are refused. Its spans run from `dojo_tjs_open` to
+`dojo_tjs_mech`, its slugs are `temple-of-the-jade-serpent` and `temple-of-the-jade-serpent-creatures`, its stimuli come
+from a `realm tjs-stim` report (`dojo-tjs-stim`), its judge is `tjs.judge` at `tjs.LOAD_COUNTS` (G1 is no data when the
+ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
 
-- **Forces.** Before each plan the runner names the Lorewalker's story, `.dojo tjs force suns|trial` (set A: the suns
-  in seeds 1-5, the trial in 6-10; set B: suns, trial, suns, trial, suns), and requires the observer's exact answer.
-  A refusal (`force_pending`, `bad_force`), the other variant or any other answer stops the sets before the plan, with
-  the answer's code in the report (never the console's text); fix the cause and `--resume`. After a setup fault in a
-  world still up, `.dojo tjs force clear` must answer `cleared` or the sets stop; the clear is logged and kept on the
-  fault in `state.json` (`force: cleared`, or `world down` when the world went down, since a new world holds no
-  force). `state.json` keeps each seed's planned variant too.
+- **Forces.** Before each plan the runner names the Lorewalker's story, `.dojo tjs force suns|trial` (set A: the suns in
+  its first five seeds, the trial in the rest; set B: suns, trial, suns, trial, suns), and requires the observer's exact
+  answer. A refusal (`force_pending`, `bad_force`), the other variant or any other answer stops the sets before the
+  plan, with the answer's code in the report (never the console's text); fix the cause and `--resume`. After a setup
+  fault in a world still up, `.dojo tjs force clear` must answer `cleared` or the sets stop; the clear is logged and
+  kept on the fault in `state.json` (`force: cleared`, or `world down` when the world went down, since a new world holds
+  no force). `state.json` keeps each seed's planned variant too.
+- **Seed list and party rule** (PM, 2026-12-24, A24). A set may list its seeds in order (`SetSpec.listed`) instead of
+  running on from its first, and no table names a seed twice. Set A is 1, 2, 3, 19, 22 (suns), then 24, 7, 8, 25, 10
+  (trial). Its recorded party must have a priest or paladin healer, and in a suns run a melee damage dealer too. A
+  record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
+  for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
+  refuse a run begun on others.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
@@ -2184,11 +2190,11 @@ runner holds the realm between runs:
   is judged on every boot: an id named in any of them fails, and otherwise a boot that never reached World Initialized
   is no data. A world that fails to start keeps its boot log too, but only logs written since it began. A session
   whose world wrote neither log is not a boot: G1 leaves it out, and the report counts it (`not_booted`).
-- **Each run** is followed in DungeonClear.log by its plan's `TESTPLAN <plan> launched <run>` and `TESTPLAN END
-  <plan>` lines. A seed is the sample's from its launch, and is kept in `state.json` then. It ends when its record
-  reaches `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl), or the sets stop.
-  A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan stop`). No plan starts
-  before the last one's END line (up to 300 s after its record).
+- **Each run** is followed in DungeonClear.log by its plan's `TESTPLAN <plan> launched <run>` and `TESTPLAN END <plan>`
+  lines. A seed is the sample's from its launch, and is kept in `state.json` then. It ends when its record reaches
+  `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl, and the table's party
+  rule), or the sets stop. A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan
+  stop`). No plan starts before the last one's END line (up to 300 s after its record).
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
