@@ -657,11 +657,18 @@ def _read(label, chunk, ends):
 def leeroy_refusal(layout) -> str | None:
     """Why the capture may not run on this realm's configs: mod-leeroy's group rez releases dead bots where it is on
     (GroupRezJob), which would end a case on party_member_lost. Leeroy.Enable defaults to on (compiled and in the
-    .dist), so only an explicit false, in the core's own spellings, runs."""
+    .dist), so only an explicit false, in the core's own spellings, runs. A repeated key is refused outright: the
+    core keeps a key's first value in a file (it trims each line), conf.parse its last."""
     path = Path(layout.configs) / LEEROY_CONF
     if not path.is_file():
         return f"{LEEROY_CONF} is missing, so Leeroy.Enable defaults to on and its group rez releases dead bots"
-    value = conf.parse(path.read_text(encoding="utf-8", errors="replace")).get("Leeroy.Enable")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    times = sum(1 for line in text.splitlines() if not line.lstrip().startswith("#")
+                and (m := conf.KEY_LINE.match(line)) and m.group(2) == "Leeroy.Enable")
+    if times > 1:
+        return (f"{LEEROY_CONF} sets Leeroy.Enable {times} times: the core keeps the first, this check would read the "
+                "last; keep one")
+    value = conf.parse(text).get("Leeroy.Enable")
     if value is None or value.strip().lower() not in FALSE:
         return (f"{LEEROY_CONF} has Leeroy.Enable = {value!r}, not an explicit false: its group rez releases dead "
                 "bots; provision a realm with mod-leeroy off")
