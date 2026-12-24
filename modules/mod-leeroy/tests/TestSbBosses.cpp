@@ -363,6 +363,18 @@ LEEROY_TEST(SbBosses_GroundPoundLocksFacingForThreeTicks)
     CHECK(!ook.empty() && !Has(ook, "106808"));
 }
 
+// pandaria turns him to his victim as he begins and stops his attack until the pound is over
+// (Creature::PrepareChanneledCast), so a pound is its three pulses and no swing.
+LEEROY_TEST(SbBosses_NoSwingsWhileHePounds)
+{
+    std::string const fight = Code(Block(BossCode(Bosses[0]), "void ExecuteEvent("));
+    CHECK(Before(fight, "me->SetFacingTo(me->GetAngle(victim));", "DoCastSelf(SPELL_GROUND_POUND);"));
+
+    std::string const pound = Code(Block(ReadSb("OokOok.cpp"), "class spell_ground_pound "));
+    CHECK(Has(pound, "boss->SetReactState(REACT_PASSIVE);"));
+    CHECK(Has(pound, "boss->SetReactState(REACT_AGGRESSIVE);"));
+}
+
 // The hollerers' barrels: one burst each, numbered, on the members and on Ook-Ook and his hozen.
 LEEROY_TEST(SbBosses_ABarrelBurstsOnceAndIsNumbered)
 {
