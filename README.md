@@ -800,11 +800,21 @@ temporary repositories, synthetic databases and stub services.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci` | main pushes and pull requests | shellcheck on `scripts/`, gitleaks over each push's and pull request's commits, the mod-leeroy and mod-dojo unit tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
+| `ci` | main pushes (every suite) and pull requests (the suites the changes can affect, see below) | shellcheck on `scripts/`, gitleaks over each push's and pull request's commits, the mod-leeroy and mod-dojo unit tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
 | `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check), to mod-ollama-chat, and to mod-dungeon-clear (plus its lints); a nightly failure opens a `patch-drift` issue; the nightly-only `upstream-tip` job also runs `scripts/verify/run.sh`'s patch check (pin guard included) on the newest upstream tips of mod-playerbots, mod-dungeon-clear and mod-individual-progression, and opens its own issue |
 | `build` | patch or module changes, weekly | compiles the fork core with the patched playerbots, patched mod-dungeon-clear, mod-leeroy and mod-dojo's disabled variant (clang, `-Werror`, ccache), then runs dungeon-clear's suites for the raids its patches add |
 | `verify` | pull requests | observe mode: the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; it reports in the job summary and fails nothing yet |
 | `release` | `v*` tag | GitHub release with the patches, modules, configs and scripts |
+
+On a pull request the `plan` job of `ci` reads the changed files and skips each
+suite that reads none of them. The table is in `scripts/ci/suites.py`. Every
+suite runs when the change touches a workflow, the table, a fixture folder that
+suites share or a path the table does not know, when the pull request does not
+target `main`, and when it carries the label `full-ci`. A skipped suite shows as
+skipped, which the ruleset counts as passed. Each suite's job also records which
+files the suite read, and fails when a change to one of them would not have run
+it; add that path to the suite in the table. A push to `main` runs every suite,
+and a failure there opens a `main-red` issue.
 
 There is no deploy job: the server runs on one PC and is updated with the
 scripts above. A self-hosted runner on a public repo would let any pull request
