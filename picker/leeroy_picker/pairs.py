@@ -9,7 +9,8 @@ the public pairs, a person's reply against the live model's to the same lines.
 
 Both are written together, once: the gate takes the sha256 of holdouts.jsonl as a model's `public`, so
 that a model and its unseen people are of one split. The same inputs and seed give the same bytes, and a
-file that exists is never replaced."""
+file that exists is never replaced. A run merges with `merge_once`, which keeps the set it has."""
+import hashlib
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -23,6 +24,7 @@ HIS = ("slot", "draft")     # the sources whose human side is a line of his
 SOURCES = (*HIS, "flag")
 HELD_OUT = ("holdout_time", "after_cut", "holdout_flags", "gate_only")
 CHANNEL = channel_tag("irc")    # a public chat room is nearest to a Discord channel
+RECORD = "merged.json"      # beside a run's set: what it was merged from
 
 
 def _local(path: Path) -> list[dict]:
@@ -74,9 +76,9 @@ def _public(contexts: list[Context], replies: list[dict], counts: Counter) -> di
 
 def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: float = 0.25,
           twitch_share_max: float = 0.20, seed: str, out: Path | None = None, emit: Emit | None = None,
-          again: bool = False) -> tuple[Path, Path]:
-    """train.jsonl and holdouts.jsonl in the folder `out`, by default the export's own. `again`: they may be
-    there from an earlier merge of the same."""
+          record: dict | None = None) -> tuple[Path, Path]:
+    """train.jsonl and holdouts.jsonl in the folder `out`, by default the export's own. `record` goes into
+    RECORD with the sha256 of both, before either is there."""
     local, emit = Path(local), emit or (lambda event: None)
     rows = _local(local)
     counts = Counter(no_reply=0, human_nick=0, human_empty=0, model_nick=0, model_think=0, model_empty=0,
@@ -99,7 +101,11 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
 
     folder = Path(out) if out else local.parent
     paths = folder / "train.jsonl", folder / "holdouts.jsonl"
-    write_new({path: jsonl(part) for path, part in zip(paths, (train, holdouts))}, again=again)
+    files = {path: jsonl(part) for path, part in zip(paths, (train, holdouts))}
+    if record is not None:
+        sums = {path.name: hashlib.sha256(raw).hexdigest() for path, raw in files.items()}
+        files = {folder / RECORD: json.dumps(record | sums, indent=1).encode() + b"\n", **files}
+    write_new(files)
     emit({"type": "eval", **{f"train_{k}": v for k, v in Counter(r["source"] for r in train).items()},
           **{f"holdouts_{k}": v for k, v in Counter(r["split"] for r in holdouts).items()},
           **{f"public_words_{who}": median(r[side]["words"] for rows in public.values() for r in rows)
@@ -108,3 +114,34 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
           **{f"left_out_{k}": v for k, v in counts.items()}})
     warn_if_few(len(public.get("holdout_speakers", ())), emit)
     return paths
+
+
+def merge_once(local: Path, public_replies: Path, contexts: Path, *, seed: str, out: Path,
+               emit: Emit | None = None) -> tuple[Path, Path]:
+    """`merge` for a run. Every go of a run starts at its first phase, where Ollama may give a reply it did not
+    give before: a set that is there is kept, and replies that came later do not count. Refused when it was
+    merged from another export, other contexts or another seed, or is not what was written. A merge that was
+    stopped between its files is made again: nothing was trained on a half."""
+    out, manifest = Path(out), Path(local).with_name("manifest.json")
+    if not manifest.is_file():
+        raise Refused("local_pairs_without_manifest")
+    record = {"manifest": sha256(manifest), "contexts": sha256(contexts), "seed": seed}
+    paths = out / "train.jsonl", out / "holdouts.jsonl"
+    there = [p for p in paths if p.exists()]
+    if there:
+        try:
+            was = json.loads((out / RECORD).read_bytes())
+        except (OSError, ValueError):
+            raise Refused("output_exists", there[0].name) from None
+        if {k: was.get(k) for k in record} != record:
+            raise Refused("merged_from_other_inputs", RECORD)
+        for p in there:
+            if sha256(p) != was.get(p.name):
+                raise Refused("merged_set_changed", p.name)
+        if len(there) == len(paths):
+            if emit:
+                emit({"type": "eval", "merged_before": 1})
+            return paths
+    for p in (*there, out / RECORD):
+        p.unlink(missing_ok=True)
+    return merge(local, public_replies, contexts, seed=seed, out=out, emit=emit, record=record)

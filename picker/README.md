@@ -143,6 +143,12 @@ their end, and the `loaded` event's `cut_share` says how many sides were as long
   a step of 2e-5 would be lost in them.
 - Every ten minutes it saves a checkpoint (about 2 GB, one at a time) in `trained.part/`. Started again with the
   same inputs it goes on from there; a finished `trained/` of the same inputs is kept.
+- **A run that was stopped keeps the set it merged.** Another go asks again for the replies that failed, and
+  one that comes then does not count: with `train.jsonl` and `holdouts.jsonl` in `--out`, `train` does not merge again
+  (`merged_before`). `merged.json` beside them has the seed and the sha256 of the export's manifest, of the contexts
+  and of both files. `train` refuses when the seed, the manifest or the contexts are others
+  (`merged_from_other_inputs`), when one of the files was changed (`merged_set_changed`), and when there is a set without
+  that record (`output_exists`). A merge that was stopped between its files is made again.
 - It ends with `oom` when the GPU is full and with `nan_loss` when the loss is no number any more.
 
 `trained/version.json` names what it was trained on, as the gate wants it: `trained_on` (the sha256 of the export's

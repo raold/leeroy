@@ -48,12 +48,10 @@ def check_out(path: Path) -> Path:
     return target
 
 
-def write_new(files: Mapping[Path, bytes], *, again: bool = False) -> None:
-    """All of `files`, or none of them when one exists or cannot be written. `again`: one that exists and
-    holds just those bytes is as good as written."""
+def write_new(files: Mapping[Path, bytes]) -> None:
+    """All of `files`, or none of them when one exists or cannot be written. They come into place one after
+    the other, in their order: killed between two, it leaves the first ones."""
     files = {check_out(path): raw for path, raw in files.items()}
-    if again:
-        files = {path: raw for path, raw in files.items() if not (path.is_file() and path.read_bytes() == raw)}
     for path in files:
         if path.exists():
             raise Refused("output_exists", path.name)

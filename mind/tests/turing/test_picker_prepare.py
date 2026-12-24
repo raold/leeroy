@@ -337,9 +337,12 @@ def test_a_gate_phase_without_its_files_ends_with_a_code(ready, capsys, name, be
 
 def test_a_failure_in_the_gate_phase_is_a_code_too(ready, capsys, monkeypatch):
     finished(ready)
-    monkeypatch.setattr(pickergate, "run", lambda *a: 1 / 0)
-    code, events = gate_phase(ready, capsys)
+    with monkeypatch.context() as broken:
+        broken.setattr(pickergate, "run", lambda *a: 1 / 0)
+        code, events = gate_phase(ready, capsys)
     assert code == 1 and events[-1] == {"type": "error", "code": "zerodivisionerror"}
+    code, events = gate_phase(ready, capsys)        # another go
+    assert code == 0 and events[-1]["type"] == "done"
 
 
 def test_the_gate_by_hand_still_wants_its_files(ready, capsys):

@@ -75,8 +75,8 @@ def _merge(args, emit) -> dict:
 
 def _train(args, emit) -> dict:
     base, manifest = fetch.checked_model(args.models), args.local.with_name("manifest.json")
-    learned, held = pairs.merge(args.local, args.public_replies, args.contexts, seed=args.seed, out=args.out, emit=emit,
-                                again=True)
+    learned, held = pairs.merge_once(args.local, args.public_replies, args.contexts, seed=args.seed, out=args.out,
+                                     emit=emit)
     out = train.train(train.Config(), base=base, train=learned, holdouts=held, out=args.out / "trained", emit=emit,
                       manifest=manifest)
     return {p.name: sha256(p) for p in (learned, held, out / train.WEIGHTS, out / score.VERSION)}
