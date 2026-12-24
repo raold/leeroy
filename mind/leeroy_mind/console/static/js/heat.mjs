@@ -1,4 +1,5 @@
 import { arr, clear, el, obj, str } from "./core.mjs";
+import { moveKey, movedStart, noteMoved } from "./state.mjs";
 import { SESSIONS, changeText, memberHeat, overlayText, photoText, rowText, sessionArgs, sessionText, worldText } from "./heatmodel.mjs";
 
 // The Tuning page's Heat panel and a member's heat card. Reads the server's view only; every
@@ -11,13 +12,29 @@ function button(parent, label, live, why, fn) {
   parent.appendChild(b);
   return b;
 }
-function slider(lo, hi, start, label, signed) {
+// A heat slider's control: what its Preview, Set and Clear name, and the key its moved value is kept under, from one
+// object so they cannot drift (the Set's anchor settles exactly that key).
+export function heatControl(scope, target) {
+  const t = String(target);
+  return { scope, target: t, dial: "heat", key: moveKey(scope, t, "heat") };
+}
+export function heatAsk(c, action, value) {
+  const args = { action, scope: c.scope, target: c.target, dial: c.dial, value };
+  if (action === "set") { args.previewed = false; }
+  return args;
+}
+// key: the control's key (heatControl). A value moved and not yet set stays through a redraw, as the dials' do.
+function slider(lo, hi, stored, label, signed, key) {
+  const start = movedStart(key, stored);
   const range = el("input");
   range.type = "range"; range.min = lo; range.max = hi; range.step = 1; range.value = start;
   range.setAttribute("aria-label", label);
   const shown = el("span", "v", (signed && start > 0 ? "+" : "") + String(start));
-  range.addEventListener("input", () => { shown.textContent = (signed && range.value > 0 ? "+" : "") + range.value; });
-  return [range, shown];
+  range.addEventListener("input", () => {
+    noteMoved(key, Number(range.value), stored);
+    shown.textContent = (signed && range.value > 0 ? "+" : "") + range.value;
+  });
+  return [range, shown, start];
 }
 export function heatPanel(box, h, live, why, ask) {
   clear(box);
@@ -30,16 +47,17 @@ export function heatPanel(box, h, live, why, ask) {
   row.appendChild(el("div", "nm", "heat"));
   const pick = h.set ? h.world : h.suggest;
   const start = pick === null || pick === undefined ? Number(h.today) : Number(pick);
-  const [range, shown] = slider(h.lo, h.hi, start, "World heat", false);
+  const c = heatControl("world", "");
+  const [range, shown, at] = slider(h.lo, h.hi, start, "World heat", false, c.key);
   ctl.appendChild(range); ctl.appendChild(shown);
-  const means = el("p", "why", rowText(h, start)), changes = el("p", "why", "");
+  const means = el("p", "why", rowText(h, at)), changes = el("p", "why", at === start ? "" : changeText(h, at));
   range.addEventListener("input", () => {
     means.textContent = rowText(h, Number(range.value));
     changes.textContent = changeText(h, Number(range.value));
   });
-  button(ctl, "Preview", can, why, () => ask({ action: "preview", scope: "world", target: "", dial: "heat", value: Number(range.value) }, "heat " + range.value));
-  button(ctl, "Set", can, why, () => ask({ action: "set", scope: "world", target: "", dial: "heat", value: Number(range.value), previewed: false }, "heat " + range.value));
-  button(ctl, "Back to the romance dial", can && h.set === true, why, () => ask({ action: "set", scope: "world", target: "", dial: "heat", value: null, previewed: false }, "heat: cleared"));
+  button(ctl, "Preview", can, why, () => ask(heatAsk(c, "preview", Number(range.value)), "heat " + range.value));
+  button(ctl, "Set", can, why, () => ask(heatAsk(c, "set", Number(range.value)), "heat " + range.value));
+  button(ctl, "Back to the romance dial", can && h.set === true, why, () => ask(heatAsk(c, "set", null), "heat: cleared"));
   row.appendChild(ctl);
   row.appendChild(el("div", "moves", str(h.moves) + " (" + str(h.when) + ")"));
   box.appendChild(row);
@@ -84,12 +102,13 @@ export function heatCard(box, h, guid, name, live, why, ask) {
   m.caps.forEach(t => section.appendChild(el("p", "why", "Capped: " + t + ".")));
   if (m.session) { section.appendChild(el("p", "why", "Tonight: " + m.session + ".")); }
   const ctl = el("div", "ctl");
-  const [range, shown] = slider(h.offset_lo, h.offset_hi, m.pinned === null ? m.offset : m.pinned, name + " heat offset", true);
+  const c = heatControl("member", guid);
+  const [range, shown] = slider(h.offset_lo, h.offset_hi, m.pinned === null ? m.offset : m.pinned, name + " heat offset", true,
+                                c.key);
   ctl.appendChild(range); ctl.appendChild(shown);
-  const target = String(guid);
-  button(ctl, "Preview", live, why, () => ask({ action: "preview", scope: "member", target, dial: "heat", value: Number(range.value) }, name + " heat " + range.value));
-  button(ctl, "Set", live, why, () => ask({ action: "set", scope: "member", target, dial: "heat", value: Number(range.value), previewed: false }, name + " heat " + range.value));
-  button(ctl, "Clear", live && m.pinned !== null, why, () => ask({ action: "set", scope: "member", target, dial: "heat", value: null, previewed: false }, name + " heat: cleared"));
+  button(ctl, "Preview", live, why, () => ask(heatAsk(c, "preview", Number(range.value)), name + " heat " + range.value));
+  button(ctl, "Set", live, why, () => ask(heatAsk(c, "set", Number(range.value)), name + " heat " + range.value));
+  button(ctl, "Clear", live && m.pinned !== null, why, () => ask(heatAsk(c, "set", null), name + " heat: cleared"));
   section.appendChild(ctl);
   if (m.pinned === null && m.ownDial !== null) { section.appendChild(el("p", "muted", "Her own dial (" + m.ownDial + ") counts as her offset on the world value (her dial minus 9) until you set an offset here.")); }
   const acts = el("div", "acts");
