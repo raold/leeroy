@@ -48,6 +48,7 @@ export function heatPanel(box, h, live, why, ask) {
   const pick = h.set ? h.world : h.suggest;
   const start = pick === null || pick === undefined ? Number(h.today) : Number(pick);
   const c = heatControl("world", "");
+  row.dataset.previewKey = c.key;  // its preview draws here, and a redraw gives its slider the focus back
   const [range, shown, at] = slider(h.lo, h.hi, start, "World heat", false, c.key);
   ctl.appendChild(range); ctl.appendChild(shown);
   const means = el("p", "why", rowText(h, at)), changes = el("p", "why", at === start ? "" : changeText(h, at));
@@ -103,6 +104,7 @@ export function heatCard(box, h, guid, name, live, why, ask) {
   if (m.session) { section.appendChild(el("p", "why", "Tonight: " + m.session + ".")); }
   const ctl = el("div", "ctl");
   const c = heatControl("member", guid);
+  section.dataset.previewKey = c.key;  // as the world slider's row
   const [range, shown] = slider(h.offset_lo, h.offset_hi, m.pinned === null ? m.offset : m.pinned, name + " heat offset", true,
                                 c.key);
   ctl.appendChild(range); ctl.appendChild(shown);
