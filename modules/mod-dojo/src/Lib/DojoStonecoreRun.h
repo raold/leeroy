@@ -63,7 +63,7 @@ inline constexpr uint64_t ReentryMs = 2000;
 inline constexpr uint64_t WellGapMs = 1500;
 // Gravity Well's 79249 ticks this often (79244's aura period), and each tick stands for that long.
 inline constexpr uint64_t WellTickMs = 500;
-// C5: summons_alive_5s is read at the first sample this long after its boss's done.
+// C5: summons_alive_5s is read at the first sample this long after its boss's done, or at the close if none came.
 inline constexpr uint64_t SummonsSampleMs = 5000;
 // N3: the dead band is read this long after each Ground Slam's end, a sample counting for each member in it the real
 // time since the sample before (from the slam's end at the earliest; r1 M-3). The observer samples
