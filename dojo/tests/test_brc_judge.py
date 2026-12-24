@@ -283,6 +283,7 @@ class ChecklistTest(unittest.TestCase):
         got = gates(set_82=mixed(idle, 1))["C4"]
         self.assertEqual(got.verdict, "pass")
         self.assertIn("post turns a run 0 2 2 2 2 2 2 2 2 2", got.detail)
+        self.assertIn("not read, no post turn: run 1, a zealot unbeamed 99 s", got.detail)  # review M6 on #772
         under = gates(set_82=mixed(idle, 2))["C4"]
         self.assertEqual(under.verdict, "no data")
         self.assertIn("8/10", under.detail)

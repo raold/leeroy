@@ -89,6 +89,17 @@ class BrcObserverWiringTest(unittest.TestCase):
             with self.subTest(write=write):
                 self.assertNotIn(write, outside)
 
+    def test_the_lib_decides_what_the_observer_sees(self):
+        """CI never compiles the observer, so it only collects: each rule is the Lib's, where a test runs it."""
+        for signature, rule in (("PullNow PullOf", "ReadBoss("), ("On TargetOf", "ReadTarget("),
+                                ("bool HoldsPost", "ReadPost("), ("std::pair<CutBy, uint32> CutOf", "ReadCut(")):
+            with self.subTest(signature=signature):
+                body = function_body(OBSERVER, signature)
+                self.assertIn(rule, body)
+                self.assertNotIn("AtPost(", body)
+                self.assertNotRegex(body, r"\b(?:On|CutBy)::")
+        self.assertRegex(function_body(OBSERVER, "PullNow PullOf"), r"GetBossState\([^)]*\)\s*==\s*DONE")
+
     def test_a_paid_kill_is_counted_before_the_dead_are_left_out(self):
         """Rule D: a dead member gets no XP, so its own hook call returns early; a living one's gives the kill."""
         body = method_body(class_body("BrcXp"), "OnPlayerGiveXP")
@@ -130,6 +141,23 @@ class BrcFollowWiringTest(unittest.TestCase):
         source = self.source()
         self.assertRegex(source, r"IsBeingTeleported\(\)")
         self.assertLess(source.index("SetDownYards"), source.index("watch.See("))
+
+    def test_it_ends_with_its_party_before_anyone_is_moved(self):
+        """Review I1 on #772: left armed, it would move a member of the next try's party."""
+        source = self.source()
+        self.assertRegex(source, r"if \(!party\.See\([^;]*\)\)\s*\{\s*End\(\"party_gone\"\);\s*return;\s*\}")
+        self.assertLess(source.index("tank_not_past"), source.index("party.See("))
+        self.assertLess(source.index("party.See("), source.index("NearTeleportTo("))
+        self.assertNotIn("instance = map->GetInstanceId()", source)  # the Lib's pin is the only one
+
+    def test_only_a_playerbot_is_offered_to_the_lib(self):
+        self.assertRegex(self.source(), r"GET_PLAYERBOT_AI\(player\) != nullptr")
+
+    def test_the_runner_can_stop_it(self):
+        source = self.source()
+        self.assertIn('{ "stop", Stop, SEC_CONSOLE, Console::Yes }', source)
+        body = source[source.index("static bool Stop("):]
+        self.assertRegex(body[:body.index("return true;")], r"if \(follow\.active\)\s*follow\.End\(\"stopped\"\);")
 
 
 if __name__ == "__main__":

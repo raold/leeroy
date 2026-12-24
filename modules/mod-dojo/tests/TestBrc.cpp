@@ -2308,3 +2308,154 @@ DOJO_TEST(BrcFollowWatchFailsATeleportADeathAndALateFollower)
         CHECK(watch.See({ 60001, 5.0, 7.0, true, true }) == FollowResult::Late);
     }
 }
+
+// What the runtime sees and what the lines say of it: the observer only collects, so these are its rules (review of #772).
+DOJO_TEST(BrcReadBossTellsAFightFromACorpseAndAnEvade)
+{
+    BossNow seen{ 42.5, true, true, false, true, false };
+    CHECK(ReadBoss(seen).fighting && ReadBoss(seen).casting && ReadBoss(seen).bossPct == 42.5);
+    seen.evading = true;
+    CHECK(!ReadBoss(seen).fighting && ReadBoss(seen).bossPct == 42.5);
+    seen = { 100.0, true, false, false, false, false };
+    CHECK(!ReadBoss(seen).fighting && !ReadBoss(seen).casting && ReadBoss(seen).bossPct == 100.0);
+    CHECK(!ReadBoss(std::nullopt).fighting && !ReadBoss(std::nullopt).casting && !ReadBoss(std::nullopt).bossPct);
+}
+
+// All five despawn on evade, which leaves them dead at 0 health until the update is over: a wipe is no kill.
+DOJO_TEST(BrcReadBossGivesADeadBossItsHealthOnlyWhenItsStateIsDone)
+{
+    BossNow const killed{ 0.0, false, false, false, false, true };
+    CHECK(ReadBoss(killed).bossPct == 0.0 && !ReadBoss(killed).fighting);
+    BossNow const despawned{ 0.0, false, true, false, false, false };
+    CHECK(!ReadBoss(despawned).bossPct && !ReadBoss(despawned).fighting);
+    StateLine const line{ Instance, 1, Boss::Karsh, 9000, At::End, ReadBoss(despawned) };
+    CHECK(Fields(FormatState(line)).at("boss_pct") == "na");
+}
+
+DOJO_TEST(BrcReadTargetTellsTheBossAChainAndTheRest)
+{
+    CHECK(ReadTarget(std::nullopt) == On::None);
+    CHECK(ReadTarget(TargetNow{ true, false, 0 }) == On::None);         // a member, or something a player controls
+    CHECK(ReadTarget(TargetNow{ true, false, Id::Chain }) == On::None);
+    CHECK(ReadTarget(TargetNow{ false, true, Id::Romogg }) == On::Boss);
+    CHECK(ReadTarget(TargetNow{ false, false, Id::Chain }) == On::Chain);
+    CHECK(ReadTarget(TargetNow{ false, false, 39982 }) == On::Trash);
+}
+
+DOJO_TEST(BrcReadPostTakesAnyLivingZealotsBeamAndNeverTheTank)
+{
+    Spot const west = { 500.0f, 900.0f, 155.0f };
+    Spot const east = { 540.0f, 900.0f, 155.0f };
+    Spot const westSource = { 500.0f, 800.0f, 155.0f };
+    Spot const eastSource = { 540.0f, 800.0f, 155.0f };
+    Spot const eastPost = { 540.0f, 897.0f, 155.0f };
+    std::vector<ZealotNow> zealots{ { true, west, westSource }, { true, east, eastSource } };
+    CHECK(ReadPost(Role::Dps, eastPost, zealots));
+    CHECK(ReadPost(Role::Healer, eastPost, zealots));
+    CHECK(!ReadPost(Role::Tank, eastPost, zealots));
+    CHECK(!ReadPost(Role::Dps, { 520.0f, 897.0f, 155.0f }, zealots));  // between the two
+    zealots[1].source.reset();
+    CHECK(!ReadPost(Role::Dps, eastPost, zealots));  // no stalker by it: no beam to stand in
+    zealots[1] = { false, east, eastSource };
+    CHECK(!ReadPost(Role::Dps, eastPost, zealots));
+    CHECK(!ReadPost(Role::Dps, eastPost, {}));
+}
+
+DOJO_TEST(BrcReadCutNamesAStunBeforeALockoutAndNothingForAChannelThatRanOut)
+{
+    using Cut = std::pair<CutBy, uint32_t>;
+    CHECK(ReadCut(ChannelCause::Interrupted, 853u, false) == Cut(CutBy::Stun, 853));
+    CHECK(ReadCut(ChannelCause::Interrupted, 853u, true) == Cut(CutBy::Stun, 853));
+    CHECK(ReadCut(ChannelCause::Interrupted, std::nullopt, true) == Cut(CutBy::Lockout, 0));
+    CHECK(ReadCut(ChannelCause::Other, std::nullopt, true) == Cut(CutBy::Lockout, 0));
+    CHECK(ReadCut(ChannelCause::Interrupted, std::nullopt, false) == Cut(CutBy::None, 0));
+    CHECK(ReadCut(ChannelCause::Expired, 853u, true) == Cut(CutBy::None, 0));  // what is on it then cut nothing
+}
+
+namespace
+{
+FollowInstance Five(uint32_t instance)
+{
+    return { instance, { { 15, Role::Dps, true, true }, { 11, Role::Tank, true, true }, { 14, Role::Dps, true, true },
+                         { 12, Role::Healer, true, true }, { 13, Role::Dps, true, true } } };
+}
+using Pair = std::pair<uint64_t, uint64_t>;
+}  // namespace
+
+DOJO_TEST(BrcFollowPartyIsTheOnePartyItsTankAndItsFirstDamageDealer)
+{
+    FollowParty party;
+    CHECK(party.See({}));
+    CHECK(party.Instance() == 0 && !party.Pair());
+    CHECK(party.See({ Five(77), Five(78) }));  // two: neither can be told to be the check's
+    CHECK(party.Instance() == 0 && !party.Pair());
+    CHECK(party.See({ Five(77) }));
+    CHECK(party.Instance() == 77 && party.Pair() == Pair(11, 13));
+}
+
+// Review I1 on #772: a check whose party never came past the landing must not move a member of the next one.
+DOJO_TEST(BrcFollowPartyKeepsItsInstanceAndEndsWhenItsPartyHasLeft)
+{
+    {
+        FollowParty party;
+        party.See({ Five(77) });
+        CHECK(party.See({ Five(78), Five(77) }));
+        CHECK(party.Instance() == 77 && party.Pair() == Pair(11, 13));
+        CHECK(!party.See({ Five(78) }));  // replaced
+        CHECK(!party.Pair());
+        CHECK(!party.See({ Five(77) }));  // gone for good, even if the instance fills again
+    }
+    {
+        FollowParty party;
+        party.See({ Five(77) });
+        CHECK(!party.See({}));  // empty
+    }
+    {
+        FollowParty party;  // pinned by whoever arrives first, before there is a pair to take
+        CHECK(party.See({ { 77, { { 12, Role::Healer, true, true } } } }));
+        CHECK(party.Instance() == 77 && !party.Pair());
+        CHECK(!party.See({ Five(78) }));
+    }
+}
+
+DOJO_TEST(BrcFollowPartyTakesOnlyPlayerbotsThatStandThere)
+{
+    FollowInstance five = Five(77);
+    five.players[4].bot = false;  // the damage dealer it would take
+    FollowParty party;
+    party.See({ five });
+    CHECK(party.Pair() == Pair(11, 14));
+    five.players[2].ready = false;  // dead, or on its way somewhere
+    party.See({ five });
+    CHECK(party.Pair() == Pair(11, 15));
+    five.players[0].ready = false;
+    CHECK(party.See({ five }));
+    CHECK(!party.Pair());
+    five = Five(77);
+    five.players[1].bot = false;
+    party.See({ five });
+    CHECK(!party.Pair());
+}
+
+// Review M9 on #772: the end of one of two overlapping pulls left the trash of the other to join it again.
+DOJO_TEST(BrcRunWritesEachTrashJoinOnceWhenPullsOverlap)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.TrashFights(W1, Spawn1, 39978, 500);
+    CHECK(!run.Tick(With(Boss::Beauty, InProgress), 0, false, 1000).empty());  // joins her pull
+    States both = With(Boss::Beauty, InProgress);
+    both[static_cast<std::size_t>(Boss::Karsh)] = InProgress;
+    run.Tick(both, 0, false, 2000);
+    run.TrashFights(W2, Spawn2, 39980, 2500);
+    CHECK(LineOf(run.Tick(both, 0, false, 3000), "dojo_brc_trash").find("boss=karsh") != std::string::npos);
+    States karshOnly = With(Boss::Karsh, InProgress);
+    karshOnly[static_cast<std::size_t>(Boss::Beauty)] = Fail;
+    std::vector<std::string> joins;
+    for (std::string const& line : run.Tick(karshOnly, 0, false, 4000))
+        if (line.rfind("dojo_brc_trash ", 0) == 0)
+            joins.push_back(line);
+    // Hers fights on, now in his pull; his own is in it already.
+    CHECK_EQ(joins.size(), std::size_t(1));
+    CHECK(!joins.empty() && Fields(joins[0]).at("spawn") == "1645010" && Fields(joins[0]).at("boss") == "karsh");
+}
