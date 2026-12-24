@@ -1,3 +1,5 @@
+from typing import NamedTuple
+
 RACES = {1: "Human", 2: "Orc", 3: "Dwarf", 4: "Night Elf", 5: "Undead", 6: "Tauren",
          7: "Gnome", 8: "Troll", 10: "Blood Elf", 11: "Draenei"}
 
@@ -105,6 +107,49 @@ RAID_MAPS = frozenset(m for m, _ in BOSS_NAMES)
 # a raid of any expansion, the Wrath ones boss tables leave out among them), or a battleground,
 # whose zone id is the same in every copy of it.
 OPEN_WORLD = frozenset({0, 1, 530, 571, 609})
+
+# Wrath's 5-man dungeons, named as prose ("in the Nexus").
+WRATH_DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Stratholme",
+                  599: "the Halls of Stone", 600: "Drak'Tharon Keep", 601: "Azjol-Nerub",
+                  602: "the Halls of Lightning", 604: "Gundrak", 608: "the Violet Hold",
+                  619: "Ahn'kahet: The Old Kingdom", 632: "the Forge of Souls",
+                  650: "the Trial of the Champion", 668: "the Halls of Reflection"}
+
+
+class PortedDungeon(NamedTuple):
+    """A 5-man this server added (mod-leeroy Dungeons/), all the mind has to know of it."""
+    name: str                   # as prose: "the Stonecore"
+    bosses: tuple[str, ...]     # by the instance script's SetBossState index
+    continent: str              # where its entrance here stands
+    nicknames: tuple[str, ...]  # what people type for it, lower case; none that is also a word
+
+
+# The only place a ported dungeon is written down: the names below, talk/names.py's instance words
+# and shorthand, perception/coverage.py's continents and library/wikitext.py's later-era names all
+# read it. A row goes live with its dungeon's native release or after it, never before.
+# Ozumat (643, 3) is set DONE by his encounter's end, with nobody killing him, and so is Lorewalker
+# Stonestep (960, 1) by his story's. Corla goes without "Herald of Twilight", so a card's
+# comma-separated list of kills stays countable.
+PORTED_DUNGEONS = {
+    643: PortedDungeon(
+        "Throne of the Tides",
+        ("Lady Naz'jar", "Commander Ulthok", "Mindbender Ghur'sha", "Ozumat"),
+        "Northrend", ("tott",)),       # its portal in Dalaran, as the next ones'
+    645: PortedDungeon(
+        "Blackrock Caverns",
+        ("Rom'ogg Bonecrusher", "Corla", "Karsh Steelbender", "Beauty", "Ascendant Lord Obsidius"),
+        "Eastern Kingdoms", ("brc",)),  # its own entrance, in Blackrock Mountain
+    725: PortedDungeon(
+        "the Stonecore", ("Corborus", "Slabhide", "Ozruk", "High Priestess Azil"),
+        "Northrend", ()),
+    657: PortedDungeon(
+        "the Vortex Pinnacle", ("Grand Vizier Ertan", "Altairus", "Asaad"),
+        "Northrend", ("vp",)),
+    960: PortedDungeon(
+        "the Temple of the Jade Serpent",
+        ("Wise Mari", "Lorewalker Stonestep", "Liu Flameheart", "the Sha of Doubt"),
+        "Northrend", ("tjs", "jade serpent temple")),
+}
 
 # The 5-man dungeons, named as prose ("in the Nexus"): Wrath's, and the ones this server added
 # (mod-leeroy Dungeons/): Cataclysm's Throne of the Tides, Blackrock Caverns, the Stonecore and the
