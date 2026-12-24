@@ -1,13 +1,26 @@
-From 8e4bda1c281d783d8fdf541b07c8b258dcc00878 Mon Sep 17 00:00:00 2001
+From 996fd35c2be7beec09762944192416b2157fec72 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 12:39:45 -0500
+Date: Thu, 24 Dec 2026 12:44:36 -0500
 Subject: [PATCH] Clear Rom'ogg's room before his pull
 
 ---
+ mod-dungeon-clear.cmake        |  1 +
  t/TestBlackrockCavernsRoom.cpp | 51 ++++++++++++++++++++++++++++++++++
- 1 file changed, 51 insertions(+)
+ 2 files changed, 52 insertions(+)
  create mode 100644 t/TestBlackrockCavernsRoom.cpp
 
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 58d7757..6de0e94 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -161,6 +161,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestTestGearTiers.cpp"
+             "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
++            "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+             "${MOD_PATH}/t/TestStonecore.cpp"
 diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
 new file mode 100644
 index 0000000..54cd2a5
