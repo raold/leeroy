@@ -184,6 +184,17 @@ LEEROY_TEST(SbScripts_SaveRefusedBeforeTheCore)
     CHECK(Has(code, "SaveHoptallusIntro(*this);"));
 }
 
+// Gate audit, sb-1: GetData answers from the save, where the core's own answers 0 to everything, and a load says what
+// it brought back through the same answers.
+LEEROY_TEST(SbScripts_InstanceTellsItsCounts)
+{
+    std::string const instance = ReadSb("Instance.cpp");
+    CHECK(Has(Code(Block(instance, "uint32 GetData(uint32 type) const override")), "returnSavedData(*this,type);"));
+    CHECK(Before(Code(Block(instance, "void Load(char const* data) override")), "InstanceScript::Load(data);",
+        "\"sb_restoredslain={}waves={}intro={}\",GetData(DATA_HOZEN_SLAIN),GetData(DATA_GAO_WAVES),"
+        "GetData(DATA_HOPTALLUS_INTRO));"));
+}
+
 // The PM's rule: no SaveString or LoadString pair that only the tests call, and nothing named LoadString (windows.h
 // defines it, trap 6).
 LEEROY_TEST(SbSource_NoSaveStringPair)

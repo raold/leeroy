@@ -110,6 +110,14 @@ void SaveHoptallusIntro(Store& store)
     store.StorePersistentData(SavedIntroAt, 1);
 }
 
+// What the instance's GetData answers for its other data, by id. Red D: a stub that takes the id for a slot, seven off,
+// so every check on it fails.
+template <typename Store>
+std::uint32_t SavedData(Store const& store, std::uint32_t type)
+{
+    return store.GetPersistentData(type) + 7;
+}
+
 // A save as InstanceScript::Load would read it: the three states (a fight in progress, lost or special as not started,
 // a number past the core's states as undecided, as the core loads them) and the three persistent numbers.
 struct Saved

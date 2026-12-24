@@ -577,6 +577,34 @@ LEEROY_TEST(SbBosses_HitsAreLogged)
     CHECK(Has(hit, "GetData(DATA_BLAST)"));
 }
 
+// Gate audit, sb-3: two or three members carry a Bloat at once, so each spray and each of its hits names its Bloat, the
+// member who carries it and which of the two stalkers sprayed. Both stalkers of a Bloat have its one number.
+LEEROY_TEST(SbBosses_SpraysNameTheirBloat)
+{
+    std::string const yanZhu = ReadSb("YanZhu.cpp");
+    std::string const bloat = Code(Block(yanZhu, "class spell_bloat_aura "));
+    CHECK_EQ(Count(bloat, "NextCast()"), std::size_t(1));
+    CHECK(Before(bloat, "NextCast()", "stalker<kBloatStalkers;"));
+
+    std::string const told = Code(Block(Block(yanZhu, "struct npc_bloated_stalker "), "uint32 GetData("));
+    for (char const* id : { "caseDATA_BLOAT:", "caseDATA_BLOAT_HOST:", "caseDATA_BLOAT_STALKER:" })
+        CHECK(Has(told, id));
+
+    CHECK(Has(Code(Block(yanZhu, "class spell_sb_gushing_brew ")),
+        "\"sb_spraycast={}bloat={}host={}stalker={}\""));
+    CHECK(Has(Code(Block(ReadSb("Trash.cpp"), "class spell_sb_hit ")),
+        "\"sb_hitspell={}target={}cast={}bloat={}host={}stalker={}\""));
+}
+
+// Gate audit, sb-2: Blackout Drunk is put on a member and never cast, so no hit hook sees it: the brew logs it, once it
+// is on them.
+LEEROY_TEST(SbBosses_BlackoutDrunkIsLogged)
+{
+    std::string const brew = Code(Block(ReadSb("YanZhu.cpp"), "class spell_blackout_brew "));
+    CHECK(Before(brew, "if(drunk&&caster->AddAura(SPELL_BLACKOUT_DRUNK,member))",
+        "\"sb_hitspell={}target={}cast={}\",uint32(SPELL_BLACKOUT_DRUNK),"));
+}
+
 // The bosses stand in the rows: an evade sends each away through the base for its 30 s, and none unsummons itself.
 LEEROY_TEST(SbSource_BossesLeaveByDespawnAtEvade)
 {

@@ -293,6 +293,24 @@ LEEROY_TEST(SbPolicy_PlacementSurvivesTheCoreOrder)
     }
 }
 
+// Gate audit, sb-1: dungeon-clear's hooks and the dojo ask the instance for the count, the waves and the intro by these
+// ids, never by the save's slots, whose numbers are the bosses'. S5a reads the count after a restart.
+LEEROY_TEST(SbPolicy_SavedDataByItsId)
+{
+    CoreSave save = Fresh();
+    SaveHozenSlain(save, 30);
+    SaveGaoWaves(save, 2);
+    CHECK_EQ(SavedData(save, DATA_HOPTALLUS_INTRO), 0u);
+    SaveHoptallusIntro(save);
+
+    CoreSave next = Fresh();
+    CHECK(next.Read(save.Write()) && SavedData(next, DATA_HOZEN_SLAIN) == 30);
+    CHECK_EQ(SavedData(next, DATA_GAO_WAVES), 2u);
+    CHECK_EQ(SavedData(next, DATA_HOPTALLUS_INTRO), 1u);
+    for (std::uint32_t boss = 0; boss < ENCOUNTER_COUNT; ++boss)
+        CHECK_EQ(SavedData(next, boss), 0u);
+}
+
 // r1 M7: the save round-trips every count, wave and intro, and every S5 case; a pandaria save loads nothing.
 LEEROY_TEST(SbPolicy_SaveRoundTrips)
 {
