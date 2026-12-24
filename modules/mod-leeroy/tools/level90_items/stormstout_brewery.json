@@ -14,7 +14,8 @@
   ]},
   {"entry": 59479, "name": "Yan-Zhu the Uncasked", "drops": 2, "items": [
    {"id": 80894, "name": "Gao's Keg Tapper", "role": "agility", "look": 43407},
-   {"id": 80895, "name": "Yan-Zhu's Pressure Valve", "role": "agility", "look": 36994},
+   {"id": 80895, "name": "Yan-Zhu's Pressure Valve", "role": "agility", "look": 36994,
+    "note": "a required level 78 normal blue from Halls of Lightning: the only level 80 dungeon gun, 37692, is taken twice already, and only the look is borrowed"},
    {"id": 80900, "name": "Fizzy Spaulders", "role": "agility", "look": 37652},
    {"id": 80901, "name": "Sudsy Legplates", "role": "caster", "look": 37717},
    {"id": 80902, "name": "Uncasked Chestguard", "role": "caster", "look": 37144},
