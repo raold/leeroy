@@ -1238,7 +1238,9 @@ class SessionTest(unittest.TestCase):
         report = self.diag(only=("karsh",))
         self.write(report, "guard-void.json", dict(void=[dict(reason="x", tries=[
             dict(plan="tp-3", set=None, seed=3, state="plan started, not in state.json")])]))
-        self.assertEqual(self.boss(brc_diag.reread(report["out"]), "karsh")["kills"], 4)
+        told = brc_diag.reread(report["out"])
+        self.assertEqual((self.boss(told, "karsh")["kills"], told["voids"]),
+                         (4, [dict(plan="tp-3", set="karsh", seed=3, void="x")]))  # the run knows whose plan it was
         again = self.boss(self.diag(resume=Path(report["out"]), only=("karsh",)), "karsh")
         self.assertEqual((again["kills"], [t["seed"] for t in again["tries"]]), (5, [1, 2, 3, 4, 5]))
         self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5, 3])
