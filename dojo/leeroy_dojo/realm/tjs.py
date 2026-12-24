@@ -1284,7 +1284,8 @@ def _touch(stim: dict[str, Gate]):
         pulses = sum(_m(p, "nothingness_pulses") for p in pulls)
         hits = sum(_m(p, "nothingness_hits") for p in pulls)
         # Below the floor the bound is at most one holder; at it, exactly one (A14).
-        verdict, detail = _floored_every(pulls + shown, len(unread) + len(lost), lambda p: _m(p, "touch_applications") >= 1,
+        verdict, detail = _floored_every(pulls + shown, len(unread) + len(lost),
+                                         lambda p: _m(p, "touch_applications") >= 1,
                                          lambda p: _m(p, "touch_holders_max") <= 1
                                          and (_m(p, "touch_applications") == 0 or _m(p, "touch_holders_max") == 1),
                                          "one Touch of Nothingness holder at a time, in every run's Sha pulls")
