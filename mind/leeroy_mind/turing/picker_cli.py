@@ -8,7 +8,7 @@ from pathlib import Path
 from leeroy_mind.config import default_data_dir
 from leeroy_mind.eval import bank
 
-from . import pickerdata
+from . import blind, pickerdata
 from .cli import _date, _human
 from .pickertext import Masker
 
@@ -49,6 +49,9 @@ def main(argv, data_dir: str | None = None) -> int:
         print(f"turing picker export failed: {type(exc).__name__}", file=sys.stderr)
         return 1
     _report(data)
+    if not blind.load_local(root).places:
+        print("warning: turing/blind.toml lists no places: only the members' home towns in mind.db are "
+              "masked as places", file=sys.stderr)
     return 0
 
 

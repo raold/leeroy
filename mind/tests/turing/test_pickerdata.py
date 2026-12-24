@@ -811,6 +811,17 @@ def test_unusable_word_lists_refuse_the_export(db, capsys, local):
     assert "turing/blind.toml" in capsys.readouterr().err and not out.exists()
 
 
+@pytest.mark.parametrize("places, warned", [("places = []", True), ("", True), ('places = ["Ashford"]', False)],
+                         ids=["empty", "no_key", "listed"])
+def test_no_listed_places_is_exported_with_a_warning(db, capsys, places, warned):
+    (db.root / "turing" / "blind.toml").write_text(
+        f'guild_names = ["Nightfall"]\nexplicit = ["zork"]\n{places}\n', encoding="utf-8")
+    out = db.out()
+    assert cli(db, "--out", str(out)) == 0 and len(read_rows(out)) == 3
+    err = capsys.readouterr().err
+    assert ("lists no places" in err) == warned and "Ashford" not in err
+
+
 def test_the_command_prints_counts_and_no_text(db, capsys):
     out = db.out()
     assert cli(db, "--out", str(out)) == 0
