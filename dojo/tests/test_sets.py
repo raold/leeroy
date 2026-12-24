@@ -489,7 +489,8 @@ class SetsTest(unittest.TestCase):
             (self.root / "data/sql" / f"{slug}.sql").write_text(sql, encoding="utf-8", newline="\n")
         self.table = dataclasses.replace(self.table, key="tjs", label="TJS", specs=sets.TJS.specs, xp_lines=None,
                                          variants=sets.TJS.variants, layers=sets.TJS.layers,
-                                         world_rows=sets.TJS.world_rows, party=sets.TJS.party, **kw)
+                                         world_rows=sets.TJS.world_rows, party=sets.TJS.party, limit=sets.TJS.limit,
+                                         **kw)
         patch.object(sets, "missing_world_rows", return_value=[]).start()
         return self.table
 
@@ -1281,6 +1282,205 @@ class SetsTest(unittest.TestCase):
         again = sets.rejudge(self.layout, self.table, out)
         self.assertEqual(self.judged[-1]["stimuli"].get("wipe"), ["wipe from since"])
         self.assertEqual(again["stimuli_report"], "20261222_150000-brc-stim-since")
+
+    # Review of 2026-12-24: a repeat is visible, and what a judgment used is kept at once
+
+    @staticmethod
+    def read_gates(**verdicts):
+        return [dict(name=name, verdict=verdict.replace("_", " "), detail="d") for name, verdict in verdicts.items()]
+
+    def test_every_judgment_lists_each_stimulus_folder_of_the_build(self):
+        """I1: a stimulus that failed, aborted or was killed, then run again until it passes, is named beside the
+        report the judge used, with its gates' verdicts, its failure codes and its abort. The choice is as before."""
+        observed = [dict(name="wipe", arg=None, observation=dict(failure="phase2_not_reached", lines=["wipe line"])),
+                    dict(name="quickkill", arg="nazjar", observation=dict(failure="", lines=[])),
+                    dict(name="restart", arg=6, observation=dict(failure="defense_not_used")),
+                    dict(name="elevator", arg=None, observation=None)]
+        self.stim("20261222_090000", "failed", stimuli=observed, gates=self.read_gates(G8="no_data", G9="pass"))
+        self.stim("20261222_091000", "aborted", error="secret words", verdict_error="more", gates=[])
+        (self.root / "data/runs/20261222_092000-brc-stim-killed").mkdir()
+        (self.root / "data/runs/20261222_092000-brc-stim-killed/wipe.jsonl").write_text("{}", encoding="utf-8")
+        cut = self.root / "data/runs/20261222_093000-brc-stim-cut"
+        cut.mkdir()
+        (cut / "report.json").write_text('{"kind": "dojo-brc-stim", "sou', encoding="utf-8")
+        self.stim("20261222_094000", "foreign", source="other", gates=self.read_gates(G8="fail"))
+        self.stim("20261222_094500", "kind", kind="dojo-other-stim", gates=self.read_gates(G8="fail"))
+        (self.root / "data/runs/20261222_095000-tott-stim-another").mkdir()
+        self.stim("20261222_100000", "good", gates=self.read_gates(G8="pass", G9="pass"))
+        listed = [dict(folder="20261222_090000-brc-stim-failed", gates=dict(G8="no data", G9="pass"),
+                       failures=["wipe: phase2_not_reached", "restart-6: defense_not_used"], aborted=[]),
+                  dict(folder="20261222_091000-brc-stim-aborted", gates={}, failures=[],
+                       aborted=["error", "verdict_error"]),
+                  dict(folder="20261222_092000-brc-stim-killed", unread="no report.json"),
+                  dict(folder="20261222_093000-brc-stim-cut", unread="report.json unreadable"),
+                  dict(folder="20261222_100000-brc-stim-good", gates=dict(G8="pass", G9="pass"), failures=[],
+                       aborted=[])]
+        report = self.run_sets()
+        self.assertEqual(report.get("attempts"), listed)
+        self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-good")
+        self.assertTrue(report["ok"], report)
+        text = (Path(report["out"]) / "report.json").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(text)["attempts"], listed)
+        self.assertNotIn("secret words", text)
+        self.stim("20261222_160000", "later", gates=self.read_gates(G8="fail"))
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again["attempts"], [*listed, dict(folder="20261222_160000-brc-stim-later",
+                                                          gates=dict(G8="fail"), failures=[], aborted=[])])
+        self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-good")
+
+    def test_every_judgment_names_the_build_s_other_set_folders_and_how_far_each_got(self):
+        """M4: whole sets run again until they pass are named too. A run paused before another began, and judged after
+        it, names it as well."""
+        self.gated()
+        self.live = [None, None, "owner online"]
+        paused = Path(self.run_sets()["out"])
+        self.assertNotIn("attempts", json.loads((paused / "report.json").read_text(encoding="utf-8")))
+        self.dc.lose = {2, 3}
+        stopped = self.run_sets(mode="proof")
+        self.dc.lose = set()
+        partial = self.run_sets(seeds={"A": 1, "B": 1})
+        self.dc.refuse = {4: 1}
+        foreign = self.root / "data/runs/20261222_010000-brc-sets-foreign"
+        foreign.mkdir()
+        (foreign / "state.json").write_text(json.dumps(dict(self.state_of(stopped), source="other")),
+                                            encoding="utf-8")
+        (self.root / "data/runs/20261222_020000-brc-sets-killed").mkdir()
+        (self.root / "data/runs/20261222_030000-tott-sets-another").mkdir()
+        passed = self.run_sets()
+        self.assertTrue(passed["ok"], passed)
+        failed = {name: verdict for name, (verdict, _) in self.verdicts(stopped).items()}
+        every = {paused.name: dict(runs={"A": 2, "B": 0, "S5": 0}, faults=0, gates={}),
+                 Path(stopped["out"]).name: dict(runs={"A": 3, "B": 0, "S5": 0}, faults=0, gates=failed,
+                                                 stopped_early={"A": dict(clears=1, runs=3, needed=9)}),
+                 Path(partial["out"]).name: dict(runs={"A": 1, "B": 1, "S5": 0}, faults=0, partial={"A": 1, "B": 1},
+                                                 gates=dict.fromkeys(brc.ORDER, "partial")),
+                 "20261222_020000-brc-sets-killed": dict(unread="no state.json")}
+        self.assertEqual(passed.get("attempts"), [dict(folder=name, **every[name]) for name in sorted(every)])
+        resumed = self.run_sets(resume=paused)
+        whole = dict(runs={"A": 10, "B": 5, "S5": 1}, faults=1, gates=dict.fromkeys(brc.ORDER, "pass"))
+        others = {**every, Path(passed["out"]).name: whole}
+        others.pop(paused.name)
+        self.assertEqual(resumed["attempts"], [dict(folder=name, **others[name]) for name in sorted(others)])
+
+    def test_a_folder_that_cannot_be_read_costs_no_verdict(self):
+        """The list is for the reader: nothing in it can stop a judgment."""
+        for name, text in (("stim-list", "[]"), ("stim-bare", "{}"), ("sets-list", "[]"), ("sets-bare", "{}"),
+                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=dict(source="abc"), gates=3))),
+                           ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=dict(source="abc"), runs=[1])))):
+            folder = self.root / f"data/runs/20261222_010000-brc-{name}"
+            folder.mkdir()
+            (folder / ("report.json" if name.startswith("stim") else "state.json")).write_text(text, encoding="utf-8")
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report.get("attempts"), [
+            dict(folder=f"20261222_010000-brc-{name}", unread=f"{file} unreadable")
+            for name, file in (("sets-bare", "state.json"), ("sets-list", "state.json"), ("sets-odd", "state.json"),
+                               ("stim-bare", "report.json"), ("stim-list", "report.json"),
+                               ("stim-odd", "report.json"))])
+
+    def test_a_stim_report_used_by_a_judge_that_raised_is_still_the_run_s(self):
+        """I2: X is found, the judge raises, Y is made: the next judgment uses X, as the report already said."""
+        for late in (False, True):
+            with self.subTest(late=late):
+                self.setUp()
+                working, self.broken = self.table.judge, True
+
+                def judge(*args, working=working):
+                    if self.broken:
+                        raise ValueError("a malformed observation")
+                    return working(*args)
+                self.table = dataclasses.replace(self.table, judge=judge)
+                if late:  # the judgment that finds X is a --judge of a run that found none
+                    self.broken = False
+                    out = Path(self.run_sets()["out"])
+                    self.broken = True
+                    self.stim("20261222_100000", "x")
+                    with self.assertRaises(ValueError):
+                        sets.rejudge(self.layout, self.table, out)
+                else:
+                    self.stim("20261222_100000", "x")
+                    report = self.run_sets()
+                    self.assertIn("malformed", report["judge_error"])
+                    self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-x")
+                    out = Path(report["out"])
+                self.broken = False
+                self.stim("20261222_130000", "y")
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual(self.judged[-1]["stimuli"].get("wipe"), ["wipe from x"])
+                self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-x")
+
+    def test_judging_beside_a_living_runner_is_refused(self):
+        """M1: the last run or a stop leaves nothing to run while the runner still closes its world. A --judge then
+        would read a log not kept yet, and the runner would write over what it stored."""
+        for mode, lost in (("read", ()), ("proof", (1, 2))):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.gated()
+                self.dc.lose = set(lost)
+                self.stim("20261222_100000", "x")
+                seen = []
+
+                def stop(layout, log=print, seen=seen):
+                    [out] = (self.root / "data/runs").glob("*-brc-sets-*")
+                    before = (out / "state.json").read_bytes()
+                    self.assertEqual(sets._left(self.table, json.loads(before)), {})
+                    try:
+                        sets.rejudge(self.layout, self.table, out)
+                    except LayoutError as error:
+                        seen.append(str(error))
+                    self.assertEqual((out / "state.json").read_bytes(), before)
+                    self.assertFalse((out / "report.json").exists())
+                    self.stop(layout)
+                self.patches["stop"].stop()
+                patch.object(sets.world, "stop", side_effect=stop).start()
+                report = self.run_sets(mode=mode)
+                self.assertEqual(len(seen), 1)
+                self.assertIn("--resume", seen[0])
+                self.assertNotIn("judge_error", report)
+                again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+                self.assertEqual((again["gates"], again["ok"]), (report["gates"], report["ok"]))
+
+    def test_a_finished_run_whose_runner_died_closing_its_world_is_judged_after_a_resume(self):
+        report = self.run_sets()
+        out, state = Path(report["out"]), self.state_of(report)
+        del state["sessions"][-1]["native_logs"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        before = (out / "report.json").read_bytes()
+        with self.assertRaisesRegex(LayoutError, "--resume"):
+            sets.rejudge(self.layout, self.table, out)
+        self.assertEqual((out / "report.json").read_bytes(), before)
+        self.assertTrue(self.run_sets(resume=out)["ok"])
+        self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+        self.assertEqual(len(self.starts()), 6)
+
+    def test_a_state_that_names_its_seeds_and_no_mode_is_refused(self):
+        """M3: only a hand edit makes one. A state from before both names neither, and still goes on."""
+        self.gated()
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets(mode="proof")["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["mode"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        before = (out / "state.json").read_bytes()
+        for mode in (None, "read", "proof"):
+            with self.subTest(mode=mode):
+                self.live = ["owner online"]  # a version that takes the state starts nothing
+                with self.assertRaisesRegex(LayoutError, "no mode"):
+                    self.run_sets(resume=out, mode=mode)
+        with self.assertRaisesRegex(LayoutError, "no mode"):
+            sets.rejudge(self.layout, self.table, out)
+        self.assertEqual((out / "state.json").read_bytes(), before)
+
+    def test_the_jade_serpent_s_report_states_a24_s_limit(self):
+        """M5: A24's own words, in every judgment's report; BRC and ToT have none."""
+        self.tjs()
+        report = self.run_sets()
+        for judged in (report, sets.rejudge(self.layout, self.table, Path(report["out"]))):
+            self.assertEqual(judged.get("limit"), "set A says nothing about parties with a druid or shaman healer; set "
+                                                  "B's seed 11 has a druid, and only its clear is judged (A24)")
+        self.setUp()
+        self.assertNotIn("limit", self.run_sets())
+        self.assertEqual((sets.BRC.limit, sets.TOTT.limit), ("", ""))
 
     def test_a_resume_under_another_cap_is_refused(self):
         self.live = [None, None, "owner online"]
@@ -2589,6 +2789,20 @@ class CliTest(unittest.TestCase):
                 run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds=None, mode=mode)
                 self.assertEqual([c.args[0] for c in printed.call_args_list],
                                  ["BRC sets: passed (o)", "     mode: proof"])
+
+    def test_sets_prints_the_table_s_limit_and_names_the_build_s_other_folders(self):
+        done = dict(ok=True, out="o", gates=[dict(name="G1", verdict="pass", detail="d")], left={}, paused=None,
+                    mode="read", limit="set A says nothing", stimuli_report="s2",
+                    attempts=[dict(folder="s1", unread="no report.json"), dict(folder="s2", gates={}, failures=[],
+                                                                              aborted=[])])
+        for report, lines in ((done, ["     limit: set A says nothing",
+                                      "     attempts of this build (report.json): s1, s2"]),
+                              (dict(done, limit="", attempts=done["attempts"][1:]), [])):
+            with self.subTest(lines=lines), patch.object(cli, "load", return_value="layout"), \
+                    patch.object(sets, "rejudge", return_value=report), patch("builtins.print") as printed:
+                self.assertEqual(cli.run(self.parse("--dungeon", "tjs", "--judge", "D")), 0)
+                self.assertEqual([c.args[0] for c in printed.call_args_list],
+                                 ["TJS sets: passed (o)", "     mode: read", *lines, "     G1: pass (d)"])
 
     def test_an_unknown_mode_or_one_beside_judge_or_seeds_is_refused_by_the_parser(self):
         for argv in (("--mode", "prove"), ("--mode", "proof", "--judge", "D"), ("--mode", "proof", "--seeds", "A=1")):

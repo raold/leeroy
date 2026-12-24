@@ -124,6 +124,7 @@ class Sets:
     party: Callable | None = None  # (spec, seed, the record's comp) -> why it breaks the set's party rule, or None
     clears: tuple = ()  # the clears set A and set B need, its judge's constants; proof has nothing to stop by without
     runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
+    limit: str = ""
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
