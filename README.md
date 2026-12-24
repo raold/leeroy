@@ -467,8 +467,8 @@ output in `patches/`:
   scripts come with #754. The maps, creatures and spells themselves are local
   data and not in this repo, so without them these patches do nothing.
 - **Routes through the ported dungeons** (mod-dungeon-clear patches 0012, 0015,
-  0017, 0018 and 0023): `.dc on` runs Blackrock Caverns, Throne of the Tides,
-  The Stonecore and Temple of the Jade Serpent.
+  0017, 0018, 0023 and 0024): `.dc on` runs Blackrock Caverns, Throne of the
+  Tides, The Stonecore and Temple of the Jade Serpent.
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned
