@@ -387,14 +387,13 @@ LEEROY_TEST(VortexPinnaclePolicy_GaleCycle)
         CHECK(GaleTick(wrapped) == GalePhase::Quiet);
 }
 
-// A restart between Ertan's death and the B leg keeps the leg open; a fight in flight comes back not started.
+// A restart between Ertan's death and the B leg keeps the leg open; a fight in flight comes back not started. The
+// literals are the core's own saves (InstanceScript::GetSaveData: each header character, then each boss's state, each
+// followed by a space).
 LEEROY_TEST(VortexPinnaclePolicy_SaveDataRoundTrips)
 {
     Encounters const ertanDead = { Encounter::Done, Encounter::NotStarted, Encounter::NotStarted };
-    std::string const saved = SaveString(ertanDead);
-    CHECK_EQ(saved, std::string("V P 3 0 0 "));
-
-    std::optional<Encounters> const loaded = LoadString(saved);
+    std::optional<Encounters> const loaded = ParseSave("V P 3 0 0 ");
     CHECK(loaded && *loaded == ertanDead);
     BossStates const states = loaded ? DoneOf(*loaded) : BossStates{};
     CHECK(states.ertanDone && !states.altairusDone && !states.asaadDone);
@@ -404,13 +403,14 @@ LEEROY_TEST(VortexPinnaclePolicy_SaveDataRoundTrips)
     CHECK(!RelocateOnEnter(Island::Altairus, states));
     CHECK(Same(RelocateOnEnter(Island::Asaad, states), Arrival));
 
-    std::optional<Encounters> const midFight = LoadString("V P 3 1 2 ");
+    std::optional<Encounters> const midFight = ParseSave("V P 3 1 2 ");
     CHECK(midFight && *midFight == Encounters({ Encounter::Done, Encounter::NotStarted, Encounter::NotStarted }));
-    std::optional<Encounters> const special = LoadString("V P 4 3 9 ");
+    std::optional<Encounters> const special = ParseSave("V P 4 3 9 ");
     CHECK(special && *special == Encounters({ Encounter::NotStarted, Encounter::Done, Encounter::ToBeDecided }));
-    // A save we never write: the core would read an uninitialised number past its end.
-    CHECK(!LoadString("V P 3 "));
-    CHECK(LoadString("VP 3 0 0") == ertanDead);  // the core skips spaces before each header character
-    CHECK(!LoadString("S C 3 3 3 "));
-    CHECK(!LoadString(""));
+    CHECK(ParseSave("V P 3 3 3 ") == Encounters({ Encounter::Done, Encounter::Done, Encounter::Done }));
+    // A save the core never writes: it would read an uninitialised number past its end.
+    CHECK(!ParseSave("V P 3 "));
+    CHECK(ParseSave("VP 3 0 0") == ertanDead);  // the core skips spaces before each header character
+    CHECK(!ParseSave("S C 3 3 3 "));
+    CHECK(!ParseSave(""));
 }

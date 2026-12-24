@@ -188,6 +188,9 @@ bool Downwind(float altairusFacing, float memberFacing);
 inline constexpr char const* SaveHeader = "VP";
 std::string SaveString(Encounters const& states);
 std::optional<Encounters> LoadString(std::string_view text);
+// The core's save as InstanceScript::Load would read it, or nothing for one it would misread: the header and three
+// states, each loaded as the core loads it. The instance refuses what this refuses before the core reads it.
+std::optional<Encounters> ParseSave(std::string_view text);
 }
 
 #endif

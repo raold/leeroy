@@ -180,13 +180,57 @@ LEEROY_TEST(VortexPinnacleBosses_QuickKillFreesEveryone)
 }
 
 // The Air Currents calm whenever Altairus's fight ends (decision 10's "DONE or FAIL"). AC's BossAI evades to
-// NOT_STARTED, never FAIL (BossAI::_EnterEvadeMode), so the instance keys on leaving IN_PROGRESS, as the player auras do.
+// NOT_STARTED, never FAIL (BossAI::_EnterEvadeMode), so the instance keys on leaving IN_PROGRESS, as the player auras
+// do.
 LEEROY_TEST(VortexPinnacleScripts_AirCurrentsCalmWheneverAltairusFightEnds)
 {
     std::string const state = Code(Block(ReadVortexPinnacle("Instance.cpp"), "bool SetBossState("));
     std::string const calm = "if(type==DATA_ALTAIRUS&&before==IN_PROGRESS)for(uint32spawnId:AirCurrentSpawns)";
     CHECK(TopLevelStatement(state, calm));
     CHECK(!Has(state, "FAIL"));
+}
+
+// Review r1 I1: the instance refuses a save the policy refuses, before the core reads it, and the core loads every
+// other one; the headers and the boss count it saves with are the policy's. windows.h defines LoadString (trap 6).
+LEEROY_TEST(VortexPinnacleScripts_SaveRunsThroughThePolicy)
+{
+    std::string const instance = ReadVortexPinnacle("Instance.cpp");
+    CHECK(Has(Code(instance), "SetHeaders(SaveHeader);SetBossNumber(ENCOUNTER_COUNT);"));
+    CHECK(Has(ReadVortexPinnacle("VortexPinnacle.h"), "static_assert(ENCOUNTER_COUNT == BossCount);"));
+
+    std::string const load = Code(Block(instance, "void Load(char const* data)"));
+    std::string const refuse = "if(!data||!ParseSave(data)){";
+    std::string const fail = "OUT_LOAD_INST_DATA_FAIL;return;}";
+    CHECK(TopLevelStatement(load, refuse));
+    CHECK(Has(load, "\"vp_saverefusedcode={}\""));
+    CHECK(Before(load, refuse, fail));
+    CHECK(Before(load, fail, "InstanceScript::Load(data);"));
+
+    std::ifstream in(LEEROY_SOURCE "/Lib/LeeroyVortexPinnaclePolicy.h");
+    std::string const policy{std::istreambuf_iterator<char>(in), {}};
+    CHECK(Has(policy, "ParseSave("));
+    CHECK(!Has(policy, "LoadString"));
+    CHECK(!Has(policy, "SaveString"));
+}
+
+// Review r1 M1: the core never runs the override's own steps while loading (InstanceScript::SetBossState refuses a
+// TO_BE_DECIDED boss), so SetBossState keeps no loading branch.
+LEEROY_TEST(VortexPinnacleScripts_SetBossStateHasNoLoadingBranch)
+{
+    CHECK(!Has(Code(Block(ReadVortexPinnacle("Instance.cpp"), "bool SetBossState(")), "TO_BE_DECIDED"));
+}
+
+// Review r1 M2: the plan's `vp_catch island=<n>` and `vp_relocate island=<n>`, which Task 9's judge reads, name the
+// island by number: 0 the entrance, 1 Altairus's, 2 Asaad's.
+LEEROY_TEST(VortexPinnacleScripts_LogsNameTheIslandByNumber)
+{
+    std::string const instance = Code(ReadVortexPinnacle("Instance.cpp"));
+    CHECK(Has(instance, "\"vp_catchisland={}via={}guid={}\",uint32("));
+    CHECK(Has(instance, "\"vp_relocateisland={}guid={}\",uint32("));
+    CHECK(!Has(instance, "IslandLetter("));
+    CHECK_EQ(static_cast<unsigned>(Island::Entrance), 0u);
+    CHECK_EQ(static_cast<unsigned>(Island::Altairus), 1u);
+    CHECK_EQ(static_cast<unsigned>(Island::Asaad), 2u);
 }
 
 // Asaad falls when he dies in the air: gravity back and no hover before BossAI's death runs.
