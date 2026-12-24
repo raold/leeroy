@@ -2034,7 +2034,10 @@ Doubt's heals, the doors' openings with the bosses' states as the hook sees them
 (`OnAfterUpdateEncounterState`'s `updated`), and each kill's XP and rate (`OnPlayerRewardKillRewarder`, whose only user
 in the dojo build it is, pinned by a test). Bubble Burst's own effect (164) takes Water Bubble off before its cast's
 hook, in the same millisecond, so the bubble's going counts from the burst's start and `burst_end_to_bubble_gone_ms`
-reads it as 0 when it comes before the cast's end (r1 C2). Each member's death and resurrection come from
+reads it as 0 when it comes before the cast's end (r1 C2). A burst without an end reads from when it was due, 4 s after
+its last start, and none reads from later than 9 s after its first start: one cut and its recast are forgiven, a burst
+cut again and again fails C5 even when a cast ends at last. A Mari beaten during the cast, which only a stimulus can do,
+reads as stuck, because her death comes about 11 s later. Each member's death and resurrection come from
 `OnPlayerJustDied` and `OnPlayerResurrect` on any map, so a paying kill's `dead_kills` counts every member down at it,
 dead in the instance or a ghost on a corpse run; a member living elsewhere is not excused, and G10 judges that member
 (r1 I1).
@@ -2112,8 +2115,9 @@ was seen on Strife, without which it fails, and whether Intensity was on him one
 landed, which is only printed. A stall of 10 s without a new stack writes the line too, a fail, when the fixture's
 blows landed on Strife in his fight and Intensity was never on him; `blows_landed` and `since_blow_ms`, from the first
 of them, show that he was exposed (PM 2026-12-24). Otherwise it ends `no_blow_landed`, `strife_left` or
-`stacks_stalled`, with no line. A verdict without a line names how its stimulus ended (`figments ended
-sha_door_open`). S7 (b) ends `fixture_died`, with no line, when the fixture dies during the watch. S6's
+`stacks_stalled`, with no line. When a stimulus, or its part of S7, left no line at all, its verdict in the stimulus
+report names how it ended (`figments ended sha_door_open`); one missing case of several isn't named. S7 (b) ends
+`fixture_died`, with no line, when the fixture dies during the watch. S6's
 party starts 30 yd of navmesh path from the portal, on the way from Dalaran's landing (`party_path_yards`,
 `party_straight_yards`; `no_party_spot` without a real path), and a portal that moves nobody writes its line with
 `arrived=0`, a fail. Every report has the fixture's `weapon_skill` and `weapon_skill_max`. S6 refuses to start unless

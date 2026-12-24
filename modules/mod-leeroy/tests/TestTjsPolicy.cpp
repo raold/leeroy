@@ -125,6 +125,16 @@ LEEROY_TEST(TjsPolicy_EngagedLineNamesWho)
     CHECK_EQ(EngagedLine("liu", false, false, 62171), "tjs_engaged boss=liu by=creature entry=62171");
 }
 
+// A lost Bubble Burst comes again in her first phase and nowhere else.
+LEEROY_TEST(TjsPolicy_ALostBurstComesAgainInItsPhaseOnly)
+{
+    for (int i = 0; i < 16; ++i)
+    {
+        bool const alive = i & 1, engaged = i & 2, beaten = i & 4, washing = i & 8;
+        CHECK_EQ(BurstAgain(alive, engaged, beaten, washing), i == 3);
+    }
+}
+
 // A warrior sets off once: not again when it is already on its way, and never dead.
 LEEROY_TEST(TjsPolicy_AWarriorLeavesOnceAndAlive)
 {
