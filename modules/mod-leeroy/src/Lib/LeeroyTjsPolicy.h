@@ -137,6 +137,10 @@ enum class HydroPhase : std::uint32_t
 float HydroFacing(std::uint32_t phase);
 HydroPhase NextHydroPhase(std::uint32_t phase);
 
+// Whether a Bubble Burst that was refused or cut is cast again. Its end is the only way into phase two, so she would
+// stay in her bubble without it: always, but not once she is dead, out of her fight, beaten or already washing.
+bool BurstAgain(bool alive, bool engaged, bool beaten, bool washing);
+
 // A scripted kill's killer, as raw guids: the loot recipient while alive in the instance, else the first living
 // member, else nobody (0), when there is no kill and the encounter resets.
 std::uint64_t Killer(std::uint64_t lootRecipient, std::vector<std::uint64_t> const& livingMembers);

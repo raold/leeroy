@@ -352,8 +352,8 @@ LEEROY_TEST(TjsScripts_LiuAtTheSeventeenthKill)
 
 // S1 failed twice on this: Liu and Yu'lon may attack the Serpent Warriors, who refuse them, and the core never evades a
 // creature that someone has on its threat list, so they held each other and Liu's wipe never ended. A warrior's
-// leaving now ends its fights on both sides (CombatStop ends each combat reference, which clears both threat lists)
-// and lets no creature start another: immune first, since the end of a fight wakes the other side's AI.
+// leaving now ends its fights and lets no creature start another: immune first, since SetImmuneToNPC(true) ends every
+// fight with a unit no player controls and keeps new ones out, then CombatStop, which clears whatever is left.
 LEEROY_TEST(TjsScripts_AWarriorsLeavingEndsItsFights)
 {
     std::string const warrior = Block(Code(ReadTjs("Trash.cpp")), "struct npc_lie_flameheart_trash_base_ai");
@@ -376,7 +376,7 @@ LEEROY_TEST(TjsScripts_TheWarriorsLeaveBeforeLiuComes)
         "instance->SummonCreature(NPC_LIU_FLAMEHEART, LiuSpawnPosition)"));
     std::string const send = Block(instance, "void SendWarriorsOff()");
     CHECK(Before(send, "for (ObjectGuid const& guid : warriors)", "instance->GetCreature(guid)"));
-    CHECK(Before(send, "IsAIEnabled", "AI()->EnterEvadeMode();"));
+    CHECK(Before(send, "if (warrior->IsAIEnabled)", "AI()->EnterEvadeMode();"));
 }
 
 // After a restart, or its 2 h respawn, a warrior is a new creature while Liu may be there: out of her reach from its
@@ -387,21 +387,21 @@ LEEROY_TEST(TjsScripts_AWarriorBackAfterLiuLeavesToo)
         Block(Code(ReadTjs("Instance.cpp")), "void OnCreatureCreate(Creature* creature) override");
     std::string const warrior = Branch(create, "case NPC_SERPENT_WARRIOR:");
     CHECK(Before(warrior, "if (SavedLiuSummoned(*this))", "creature->SetImmuneToNPC(true);"));
-    CHECK(Before(warrior, "creature->SetImmuneToNPC(true);", "scheduler.Schedule("));
-    CHECK(Has(From(warrior, "scheduler.Schedule("), "SendWarriorsOff();"));
+    CHECK(Before(warrior, "creature->SetImmuneToNPC(true);", "scheduler.Schedule(1s,"));
+    CHECK(Has(From(warrior, "scheduler.Schedule(1s,"), "SendWarriorsOff();"));
 }
 
 // Each boss's fight logs who it started with, from the shared base: Liu's and Yu'lon's own scripts stay as they are.
 LEEROY_TEST(TjsScripts_AFightLogsWhoStartedIt)
 {
     std::string const base = Block(Code(ReadTjs("Boss.h")), "struct JadeBossAI : public BossAI");
+    CHECK(Has(base, "BossAI(creature, bossId), boss(bossId) { }"));
     CHECK(Before(Block(base, "void JustEngagedWith(Unit* who) override"), "BossAI::JustEngagedWith(who);",
         "->Engaged("));
     std::string const engaged =
         Block(Code(ReadTjs("Instance.cpp")), "void Engaged(uint32 boss, Unit const* who) override");
     CHECK(Has(engaged, "TjsPolicy::EngagedLine(BossNames[boss], who->IsPlayer(),"));
-    CHECK(Has(engaged, "GetCharmerOrOwnerPlayerOrPlayerItself()"));
-    CHECK(Has(engaged, "who->GetEntry()"));
+    CHECK(Has(engaged, "who->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr, who->GetEntry()));"));
 }
 
 // The trial's foes take up Intensity through the policy, whose cast no Agony refuses (UnitAI::DoCast). Peril fights
@@ -550,6 +550,49 @@ LEEROY_TEST(TjsScripts_OnSpellFailedChainsBoss)
     CHECK(Before(failed, "BossAI::OnSpellFailed(spellInfo);", "SPELL_HYDROLANCE_VISUAL"));
     CHECK(Before(failed, "me->IsEngaged()", "events.RescheduleEvent(EVENT_HYDROLANCE_START"));
     CHECK(!std::regex_search(failed, std::regex(R"re((^|[^\w])ScheduleEvent\(EVENT_HYDROLANCE_START)re")));
+}
+
+// An untriggered cast takes the caster's slot even when it is instant, and cuts what is being cast there
+// (Unit::SetCurrentCastedSpell). So an aura's tick casts triggered: Hydrolance's pulse could end Bubble Burst, which
+// went out once. The trial's Dissipation may cut Agony, which comes again 2 s later.
+LEEROY_TEST(TjsScripts_NoTickCutsItsOwnersCast)
+{
+    std::set<std::string> untriggered;
+    for (char const* file : { "Instance.cpp", "Liu.cpp", "Lorewalker.cpp", "ShaOfDoubt.cpp", "Trash.cpp",
+                              "WiseMari.cpp" })
+    {
+        std::string const text = Code(ReadTjs(file));
+        std::regex const tick(R"re(AuraEffectPeriodicFn\((\w+)::(\w+))re");
+        for (std::sregex_iterator it(text.begin(), text.end(), tick), end; it != end; ++it)
+        {
+            std::string const handler =
+                Block(Block(text, "class " + (*it)[1].str() + " "), "void " + (*it)[2].str() + "(");
+            CHECK(!handler.empty());
+            std::regex const cast(R"re(CastSpell\([^;]*\b(SPELL_\w+),\s*false\);)re");
+            for (std::sregex_iterator c(handler.begin(), handler.end(), cast); c != end; ++c)
+                untriggered.insert((*c)[1].str());
+        }
+    }
+
+    CHECK(untriggered == std::set<std::string>({ "SPELL_DISSIPATION" }));
+    CHECK(Has(Block(Code(ReadTjs("WiseMari.cpp")), "class spell_wise_hydrolance_pulse"),
+        "SPELL_HYDROLANCE_PULSE_DAMAGE, true);"));
+}
+
+// Bubble Burst goes out once, and only its end takes Mari's bubble off: refused or cut, it comes again 1 s later.
+LEEROY_TEST(TjsScripts_ALostBubbleBurstComesAgain)
+{
+    std::string const mari = Code(ReadTjs("WiseMari.cpp"));
+    std::string const burst =
+        Branch(Block(mari, "void ExecuteCosmeticEvent(uint32 eventId)"), "case EVENT_BUBBLE_BURST:");
+    CHECK(Before(burst, "if (me->CastSpell(me, SPELL_BUBBLE_BURST, false) != SPELL_CAST_OK)", "RearmBurst();"));
+
+    std::string const failed = Block(mari, "void OnSpellFailed(SpellInfo const* spellInfo) override");
+    CHECK(Before(failed, "BossAI::OnSpellFailed(spellInfo);", "if (spellInfo->Id == SPELL_BUBBLE_BURST)"));
+    CHECK(Has(Block(failed, "if (spellInfo->Id == SPELL_BUBBLE_BURST)"), "RearmBurst();"));
+
+    CHECK(Before(Block(mari, "void RearmBurst()"), "if (BurstAgain(me->IsAlive(), me->IsEngaged(), beaten, washing))",
+        "cosmeticEvents.RescheduleEvent(EVENT_BUBBLE_BURST, 1s);"));
 }
 
 // N3-I1: the pulse reads the volley's facing from the instance, never the caster's current orientation.
