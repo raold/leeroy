@@ -28,20 +28,20 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "a43d1a89a9a1f3404afe8c6e5859dda3c1ab1fbe5f925793df4082d1c590d37a",
+    "dojo/leeroy_dojo/realm/tott.py": "1501e448d8d229fe1962502ec3362d56af0313be0d0ed439bc318829a577f928",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
         "574ebd1bd921879a74630d82f9894c2718abad74e651d5204c53a67570ac66a4",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "47b21b31580533b64aba4df047a9c8e7077c5d0236f43116ebe5dd61618ed22f",
+        "d1e64ab8ac02c0c986094ea91f0b8b583b47e64bb1e55fda881b4a46ff66a9d8",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
     "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
     "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "490d478234cc312957178647e7090eb8f9680e076cb4aabb42f52d7423c168b9",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "b79791ceca6c54ceefdea9974aaa418f0b93b64b026e53eccab74bafab78c828",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "3aa81160e7ab3070228df4a95f5f96f365f3d7a775956ed044ecded21edb84f7",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "1e0cc41b5aa0ae37ee1ae4e9bd1166b7876339dad5f396b72590cad42ec263d2",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104
@@ -717,7 +717,9 @@ class RunTest(RunHarness):
     def test_a_capture_that_is_not_accepted_does_not_run_clean(self):
         """PM 2026-12-24: it comes back to the PM, so neither the exit code nor the saved report may say it passed."""
         dead = aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=9000)
+        short = aftermath(MAGE, ms=4000)  # Ghur'sha died, or took the same member again: nothing says it lived
         for after, then, why in ((dead, None, "not accepted"), (False, None, "without its reading"),
+                                 (short, None, "read for less than 15 s"),
                                  (True, ticks(*NAMES) + look(bot=ROGUE, victim=MAGE), "after its second tick"),
                                  (True, ticks(*NAMES), "without every free bot's target read")):
             with self.subTest(why=why):

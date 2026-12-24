@@ -95,7 +95,8 @@ STIMULI = {
     "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1 forced=0"],
     "quickkill": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=2000 auras_left=0" for b in tott.BOSSES] + REGEN,
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
-    "xp": ["dojo_tott_stim name=xp level=81 gained=560000 gained5=560000 needed=1704400 missed=0 paying_kills=57"],
+    "xp": ["dojo_tott_stim name=xp member=1 level=81 gained=560000 gained5=560000 needed=1704400 missed=0 "
+           "paying_kills=57"],
     "elevator": ["dojo_tott_stim name=elevator members=5 reached=5 slowest_ms=12000"],
 }
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -476,6 +477,14 @@ class MechanicsTest(unittest.TestCase):
         lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "enslave_ms_max": 25000}}
         self.assertEqual(verdict("G7", set_82=mixed(lost, 1)), "fail")
 
+    def test_c5_needs_a_run_that_reached_ghursha(self):
+        """#686 review r1 (d): with no Ghur'sha pull in any run there was nothing to stay charmed after. A member
+        read as charmed when he ended does not stand in for the pull no line tells of (review of #774, I1)."""
+        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 1}}
+        g = gates(mixed(lost, 10))["C5"]
+        self.assertEqual((g.verdict, g.detail), ("no data", "no run reached Ghur'sha"))
+        self.assertEqual(verdict("C5", set_82=mixed(lost, 9)), "pass")
+
     def test_c5_needs_a_member_charmed_as_ghursha_ended(self):
         """#686 review r1 (d) and the PM's rule A, 2026-12-24: with nobody charmed at any of his ends, nobody could
         have stayed charmed after."""
@@ -580,7 +589,7 @@ class EnslaveTest(unittest.TestCase):
         cases = {"fewer than two free": window(ms=20012, hp="96.30", why="timer", free=1),
                  "died": window(ms=9000, hp="0.00", why="died"), "left": window(ms=9000, hp="-", why="left"),
                  "ghursha_dead": window(ms=9000, hp="70.00", why="ghursha_dead"),
-                 "reset": window(ms=9000, hp="70.00", why="reset"), "run closed": window(end=False)}
+                 "reset": window(ms=9000, hp="70.00", why="reset")}
         for reason, cut in cases.items():
             with self.subTest(reason=reason):
                 g = self.judged(good, cut)
@@ -591,6 +600,36 @@ class EnslaveTest(unittest.TestCase):
             with self.subTest(unseen=why):
                 hp = "-" if why == "left" else "70.00"
                 self.assertEqual(self.judged(good, window(ms=9000, hp=hp, why=why, seen=False)).verdict, "pass")
+
+    def test_an_enslave_open_as_the_run_closed_is_listed_and_not_counted(self):
+        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave."""
+        engage = "tott_encounter boss=ghursha event=engage ms=0 alive=5 deaths=0"
+        for seen in (True, False):
+            with self.subTest(seen=seen):
+                closed = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3},
+                          "extra": [engage, *window(), *window(end=False, seen=seen)]}
+                g = gates(mixed(closed, 1))["G7"]
+                self.assertEqual(g.verdict, "pass", g.detail)
+                self.assertIn("not counted: run 1 run closed", g.detail)
+
+    def test_an_enslave_open_at_ghursha_s_end_lost_a_line_and_is_no_data(self):
+        """Review of #774, I2: the script lets go of a member before it writes Ghur'sha's wipe or done line, so an
+        Enslave still open there lost its end line, and nobody can say whether it was broken."""
+        for name, bad in {"done": {"enslaves": (window(), HELD[:-1])},
+                          "done, never seen": {"enslaves": (window(), HELD[:1])},
+                          "wipe": {"wipes": ("ghursha",), "enslaves_wiped": (HELD[:-1],)}}.items():
+            for count in (1, 10):
+                with self.subTest(name=name, count=count):
+                    g = gates(mixed(bad, count))["G7"]
+                    self.assertEqual(g.verdict, "no data", g.detail)
+                    self.assertIn("run 1: tott_enslave: no end before Ghur'sha's", g.detail)
+        self.assertEqual(verdict("G2", set_82=mixed({"enslaves": (window(), HELD[:-1])}, 1)), "pass")
+
+    def test_a_lost_line_never_hides_an_unbroken_enslave_of_the_same_run(self):
+        g = self.judged(HELD, HELD[:-1])
+        self.assertEqual(g.verdict, "fail", g.detail)
+        self.assertIn("run 1: timer at 96.30%", g.detail)
+        self.assertEqual(self.judged(HELD, [HELD[1]]).verdict, "fail")
 
     def test_a_member_taken_at_half_health_or_less_was_not_freed_by_the_party(self):
         """PM 2026-12-24: Ghur'sha lets go of a member at half health at once, so one taken there breaks by itself. It
@@ -764,8 +803,8 @@ class StimulusTest(unittest.TestCase):
         self.assertEqual(verdict("G9", stimuli={**STIMULI, "quickkill": left}), "fail")
 
     def test_xp_and_the_elevator(self):
-        self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": ["dojo_tott_stim name=xp level=81 gained=100 "
-                                                                   "gained5=100 needed=1000 missed=0 "
+        self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": ["dojo_tott_stim name=xp member=1 level=81 "
+                                                                   "gained=100 gained5=100 needed=1000 missed=0 "
                                                                    "paying_kills=57"]}), "fail")
         for line, want in (("members=5 reached=4 slowest_ms=12000", "fail"),
                            ("members=5 reached=0 slowest_ms=0", "fail"),
@@ -777,7 +816,8 @@ class StimulusTest(unittest.TestCase):
 
     def test_g10_judges_every_member_and_says_who_missed_a_paid_kill(self):
         """A kill pays only the living. The verdict reads every member; the missed kills are printed beside it."""
-        line = "dojo_tott_stim name=xp level=81 gained={0} gained5={0} needed=1000 missed={1} paying_kills=57".format
+        line = ("dojo_tott_stim name=xp member=1 level=81 gained={0} gained5={0} needed=1000 missed={1} "
+                "paying_kills=57").format
         for rows, want in (([line(330, 0), line(250, 3)], "fail"), ([line(330, 0), line(310, 1)], "pass"),
                            ([line(330, 1), line(330, 2)], "pass"), ([line(330, 0), line(300, 0)], "pass")):
             with self.subTest(rows=rows):
@@ -787,9 +827,9 @@ class StimulusTest(unittest.TestCase):
         self.assertIn("(0, 3, 1) of 57", g.detail)
         self.assertNotIn("missed", gates()["G10"].detail)
 
-    def g10(self, *shares, rest="missed=0 paying_kills=57"):
-        return gates(stimuli={**STIMULI, "xp": [f"dojo_tott_stim name=xp level=81 {share} needed=1000 {rest}"
-                                                for share in shares]})["G10"]
+    def g10(self, *shares, rest="missed=0 paying_kills=57", member=" member={}"):
+        return gates(stimuli={**STIMULI, "xp": [f"dojo_tott_stim name=xp{member.format(i)} level=81 {share} "
+                                                f"needed=1000 {rest}" for i, share in enumerate(shares, 1)]})["G10"]
 
     def test_g10_reads_the_share_of_five_living_members_as_well(self):
         """PM, 2026-12-24: the core pays the living more while a member is dead. The raw window stands, as on main, and
@@ -806,24 +846,39 @@ class StimulusTest(unittest.TestCase):
     def test_g10_without_the_share_of_five_never_passes(self):
         """A line from before it, one whose rate the observer could not read, or a torn one: no data. A known fail
         still fails, whatever else is missing."""
-        for unread in ("gained=330", "gained=330 gained5=na", "gained=330 gained5=?"):
+        damaged = ("", " gained5=na", " gained5=?", " gained5=EVIL", " gained5=", " gained5=-3")
+        for unread in (f"gained=330{share}" for share in damaged):
             got = self.g10(unread)
             self.assertEqual(got.verdict, "no data", unread)
             self.assertIn("no share of five in 1 of 1 lines", got.detail)
             self.assertEqual(self.g10(unread, "gained=330 gained5=330").verdict, "no data", unread)
             self.assertEqual(self.g10(unread, "gained=330 gained5=299").verdict, "fail", unread)
-        for unread in ("gained=299", "gained=299 gained5=na", "gained=299 gained5=?"):
+            self.assertEqual(self.g10(unread, "gained=299 gained5=330").verdict, "fail", unread)
+        for unread in (f"gained=299{share}" for share in damaged):
             self.assertEqual(self.g10(unread).verdict, "fail", "main fails it")
-        for rest in ("missed=0", "missed=0 paying_kills=?"):
+        for rest in ("missed=0", "missed=0 paying_kills=?", "missed=? paying_kills=57"):
             self.assertEqual(self.g10("gained=330 gained5=330", rest=rest).verdict, "no data", rest)
             self.assertEqual(self.g10("gained=330 gained5=299", rest=rest).verdict, "fail", rest)
+
+    def test_g10_needs_every_line_s_member(self):
+        """The line names its member, from 1. One that does not is no data, and never hides a fail."""
+        for member in ("", " member=", " member=0", " member=EVIL", " member=-3"):
+            with self.subTest(member=member):
+                got = self.g10("gained=330 gained5=330", member=member)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no member in 1 of 1 lines", got.detail)
+                self.assertEqual(self.g10("gained=330 gained5=330", "gained=330 gained5=299", member=member).verdict,
+                                 "fail")
+                self.assertEqual(self.g10("gained=299 gained5=330", member=member).verdict, "fail", "main fails it")
 
     def test_an_unreadable_new_reading_never_hides_a_stimulus_that_failed(self):
         stim = "dojo_tott_stim name={}".format
         cases = (("G8", {"wipe": [stim("wipe gossip_back_ms=60001 phase2=1 left_over=?")]}, "fail"),
                  ("G8", {"wipe": [stim("wipe gossip_back_ms=1000 phase2=1 left_over=?")]}, "no data"),
                  ("G8", {"restart": [stim("restart ulthok_summoned=1 engaged=0 forced=?")]}, "fail"),
+                 ("G8", {"restart": [stim("restart ulthok_summoned=1 engaged=1 forced=?")]}, "no data"),
                  ("G10", {"xp": [stim("xp level=81 gained=299 needed=1000 missed=?")]}, "fail"),
+                 ("G10", {"xp": [stim("xp level=81 gained=330 needed=1000 missed=?")]}, "no data"),
                  ("C3", {"sentries": [stim("sentries door4_open=0 corruptions=0")],
                          "sentries-prep": [stim("sentries door4_open=0 corruptions=?")]}, "fail"),
                  ("C3", {"sentries-prep": [stim("sentries door4_open=0 corruptions=?")]}, "no data"))
@@ -839,7 +894,7 @@ class StimulusTest(unittest.TestCase):
             self.assertEqual(alone[name], g[name], name)
 
     def test_xp_lines_come_from_the_runs(self):
-        xp = "dojo_tott_stim name=xp level=81 gained=560000 gained5=560000 needed=1704400 missed=0 paying_kills=57"
+        [xp] = STIMULI["xp"]
         got, why = tott.xp_lines([run(extra=[xp])], cap=90)
         self.assertEqual((got, why), ([xp], ""))
         self.assertEqual(tott.xp_lines([run(extra=[xp])], cap=81)[0], [])

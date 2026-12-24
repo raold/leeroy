@@ -197,10 +197,11 @@ struct EnslaveLine
 };
 inline constexpr uint64_t EnslaveLookFromMs = 2000;
 std::string FormatEnslave(EnslaveLine const& line);
+// member: its number among the players who entered, from 1.
 // gained5: its share of each kill as if five members were alive (Tjs::Gained5); none once a payment's rate was unread.
 // missed: the paid kills the player was not there alive for, of payingKills in the run.
-std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
-                         uint32_t missed, uint32_t payingKills);
+std::string FormatXpStim(uint32_t member, uint32_t level, uint32_t gained, std::optional<uint32_t> gained5,
+                         uint32_t needed, uint32_t missed, uint32_t payingKills);
 // The stimuli's lines (DojoTottStim.h; src/Runtime/DojoTottStimulus.cpp), each with tott.py's STIM fields in order.
 std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2, bool leftOver);  // leftOver: Ozumat of the wiped attempt
 std::string FormatRestartStim(bool ulthokSummoned, bool engaged, bool forced);

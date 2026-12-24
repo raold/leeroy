@@ -64,8 +64,9 @@ install.
 - A member's whisper and her DM with the player are one private conversation; officer chat and
   officer-only channels are one officer audience. Flag code that carries content from one
   audience into another (a whisper into guild chat, Discord or a memory others can recall).
-- Built-in prompts in the repo stay non-explicit. The selfie worker renders adults only, clothed
-  and non-explicit, never a real person's likeness, and no person's name reaches a prompt.
+- Built-in prompts in the repo stay non-explicit. The selfie worker renders adults only, never a
+  real person's likeness, and no person's name reaches a prompt. Clothing and explicitness are the
+  owner's call (ruled 2026-11-28, confirmed 2026-12-24): never ask for a limit on them in a review.
 
 ### Secrets
 
@@ -114,10 +115,11 @@ install.
   new switch off.
 - A switch is off only by an explicit owner ruling, recorded as an explicit `false` (or `0`) in
   the live config with a comment, and in the PR that adds it. Current rulings: `[heat]
-  public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`.
+  public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`,
+  `[voice] autostart`.
 - Known exceptions pending patch re-export: `Playerbots.LichKingMechanics`, `YoggBrainSupport`,
-  `RaidVehicleSupport`, `RaidVehicleDiagnostics`, `Playerbots.TwinValkyrInteractions` and
-  `DungeonClear.OfflineValithria` are on in the live config but default off in their patches
+  `RaidVehicleSupport`, `RaidVehicleDiagnostics` and `DungeonClear.OfflineValithria` are on in the
+  live config but default off in their patches
   (`patches/` is exported by `ac-snapshot.sh`, never edited by hand) until those are re-exported.
   Do not flag them, and do not hand-edit the patches.
 - Every switch is still a safe off: it must stop new work without losing in-flight state (see
@@ -136,6 +138,10 @@ install.
   and opens a `patch-drift` issue. A patch series is gated by `verify-observe`'s live-base step
   at `build.yml`'s pins. Do not flag the tip step's absence there or re-add it; a nightly tip
   failure means rebasing the series before the next `ac-update.sh` or core move.
+- Owner ruling 2026-12-24: on a pull request, `ci` may skip a suite when `scripts/ci/suites.py`
+  lists none of the changed paths for it; a push to `main` runs every suite. Do not flag a suite
+  skipped this way. Do flag a PR that takes a path out of that table, or removes a job's
+  `suites.py mark` or `check` step, without showing that the suite no longer reads the path.
 - A workflow change belongs in its own PR, not together with the code it tests (P2). The
   `verify` workflow warns when a PR mixes them.
 - No self-hosted runners and no deploy jobs: the repo is public, and either would let a pull

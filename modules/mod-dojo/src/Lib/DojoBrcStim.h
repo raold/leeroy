@@ -140,6 +140,10 @@ std::string_view HomeFailure(bool inFight, bool evading);
 // S4: a pull once Lucky answered it or the wait ran out. The line needs both pulls answered (puppy_pull1_unanswered,
 // puppy_pull2_unanswered).
 std::string_view PuppyPullFailure(uint32_t pull, bool answered);
+// Rule B (PM, 2026-12-24): when the thing a stimulus tests goes wrong, its line is written beside the failure, so the gate
+// fails; only a fault of the stimulus itself ends without a line. A wipe's and the puppy's test begins once the first
+// pull was wiped (tested), a restart's as the fixture is back in the instance.
+bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
 // S3: the kill's tick, read just before the kill, shared with Throne of the Tides (DojoDungeon.h).
 using Dungeon::KillFailure;
 using Dungeon::KillMoment;

@@ -51,6 +51,25 @@ std::string EncounterLine(std::string_view boss, std::string_view event, std::ui
     return line;
 }
 
+std::string EngagedLine(std::string_view boss, bool player, bool playersOwn, std::uint32_t entry)
+{
+    std::string line = "tjs_engaged boss=";
+    line += boss;
+    line += player ? " by=player" : playersOwn ? " by=pet" : " by=creature";
+    line += " entry=" + std::to_string(entry);
+    return line;
+}
+
+bool WarriorLeaves(bool alive, bool leaving)
+{
+    return alive && !leaving;
+}
+
+bool BurstAgain(bool alive, bool engaged, bool beaten, bool washing)
+{
+    return alive && engaged && !beaten && !washing;
+}
+
 bool LiuDue(std::uint32_t courtyardKills)
 {
     return courtyardKills >= LiuAfterKills;

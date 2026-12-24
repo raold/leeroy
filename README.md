@@ -99,7 +99,8 @@ flowchart LR
   endpoint, so it can also start and stop the mind.
 - **The voice service** (`voice/`) speaks lines aloud and turns push-to-talk
   into text; **the selfie worker** (`selfie/`) renders profile photos on the
-  GPU at night. Each is a separate process with its own environment.
+  GPU: at night, in a photo booth between nights, and on request. Each is a
+  separate process with its own environment.
 - **The dojo** (`dojo/`) is apart from all of this: its own worldserver,
   database and ports, for training combat policies, never touching the live
   realm.
@@ -109,12 +110,11 @@ module config so it can be turned off safely, but a merged feature defaults to
 on and the live config is set to match at release. A feature that is not ready
 to run is not merged. A switch is off only by an explicit owner ruling, kept as
 an explicit `false` with a comment (today `[heat] public_cap`,
-`[talk] coherence_length`, `[talk] dm_own_time` and `[lab] promote`). An invalid
-setting still means off, and the console's Ops tab shows each switch's state.
+`[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote` and
+`[voice] autostart`). An invalid setting still means off, and the console's Ops tab shows each switch's state.
 Known exceptions pending patch re-export: `Playerbots.LichKingMechanics`,
 `Playerbots.YoggBrainSupport`, `Playerbots.RaidVehicleSupport`,
-`Playerbots.RaidVehicleDiagnostics`, `Playerbots.TwinValkyrInteractions` and
-`DungeonClear.OfflineValithria` are on in this install's live config but still
+`Playerbots.RaidVehicleDiagnostics` and `DungeonClear.OfflineValithria` are on in this install's live config but still
 default off in their patches (`patches/`), until the patches are re-exported
 with the new defaults. The package sections below that call them opt-in describe
 those patch defaults.
@@ -299,7 +299,8 @@ each with RealVisXL on the local GPU. The player picks one, undoes it or asks
 for four more in the console's Personas tab, and can browse each member's
 earlier photos and make any of them the cover. An optional photo booth renders
 requested sets between nights, and the console's Render selfies button renders the
-whole queue at once while he is out of the game. Rendering never runs while he is in game, and
+whole queue at once while he is out of the game. Only a photo he asked for renders while he
+plays (`[photos] request_priority`, on by default); everything else waits until he is out, and
 every image passes a local NSFW check first; members are adults, clothed, and
 never anyone's likeness. See [selfie/README.md](selfie/README.md).
 
@@ -308,9 +309,13 @@ from members' days and a guild photo after a raid night, each keeping the
 member's face through an IP-Adapter. With `[photos] send = true` members send
 them: to him in a DM, or posted in the Discord channel the scene fits, rationed
 by a weekly dial, and never a private one in a channel. With `requests = true`,
-a member he asks for a photo of herself sends a fresh one, rendered on request
-while he is out of WoW (his words never reach the image prompt). He can post
-his own photos in the Discord too, and members look at them.
+a member he asks for a photo of herself sends a fresh one, rendered on request,
+also while he plays (`request_priority`). With `scene_from_words = true` the
+live model reads the place, outfit and moment out of his words and the screens
+check them before they reach the image prompt; without it a fixed list of
+scenes is used. He can post his own photos and short videos in the Discord too,
+and members look at them ([photos](mind/leeroy_mind/photos/README.md),
+[videos](mind/leeroy_mind/videos/README.md)).
 
 ## Teaching the bots to fight
 
@@ -348,7 +353,8 @@ hits.
 ### Raid playbooks
 
 `mind/leeroy_mind/raidplay/` holds a playbook per boss and difficulty for
-Naxxramas, Icecrown Citadel and Trial of the Crusader, as data: each mechanic's
+Naxxramas, Ulduar, the Eye of Eternity, Trial of the Crusader, Icecrown Citadel
+and the Ruby Sanctum, as data: each mechanic's
 spell ids, kind (avoid the ground, leave a cone, spread, stack, run out with a
 debuff, interrupt, dispel, tank swap and so on), roles, distances and whether
 playerbots' own boss script already handles it. The entries are checked
@@ -374,7 +380,7 @@ fixture characters, and its preflight (`scripts/dojo/preflight.ps1`) refuses
 any layout that overlaps the live install. Nothing in it touches the live
 realm.
 
-What exists is the foundation:
+What exists:
 
 - **Protocol**: an environment protocol written twice, in pure C++
   (`modules/mod-dojo/src/Lib`, no AzerothCore includes) and in Python
@@ -393,11 +399,25 @@ What exists is the foundation:
   Mage script). The stock playerbots AI runs as a separate system benchmark.
 - **The G1 evidence run**: it runs all of the above and checks each episode
   against the core's own scoreboard.
+- **Acceptance runs**: the same isolated realm runs real raid mechanics, offline
+  raid jobs, Strand of the Ancients matches, the humanizer A/B, playerbots'
+  integration tests, and gates for the ported dungeons (Blackrock Caverns,
+  Throne of the Tides, Temple of the Jade Serpent and The Stonecore) before a
+  bot patch is released.
+- **Micro-sim**: `leeroy_dojo.microsim` simulates one raid mechanic (Lady
+  Deathwhisper's Death and Decay) without a server and compares CMA-ES and PPO
+  answers to it.
+- **Owner preference tuning**: the owner compares short replays and a
+  preferential optimiser tunes the humanizer's settings
+  ([guide](dojo/leeroy_dojo/prefs/README.md)).
 
-There is no learner yet, and no learned policy is claimed. PPO and its
-multi-agent form are the planned first baselines (see [Research](#research)).
-The Python package uses only the standard library, on Python 3.12. CI runs its
-suite, the C++ protocol tests and a fake-worker smoke test. The
+The realm itself has no learner yet, and no learned policy drives a bot. The
+micro-sim trains small PPO policies offline; PPO and its multi-agent form are
+the planned first baselines for the realm (see [Research](#research)). The
+Python package needs only the standard library, on Python 3.12, apart from two
+optional extras (`microsim`, `prefs`; the PPO trainer also needs Torch). CI
+runs its suite, the micro-sim's tests, the C++ protocol tests and a fake-worker
+smoke test. The
 [dojo README](dojo/README.md) has the layout, the protocol and the commands.
 
 ## Patches
@@ -429,13 +449,32 @@ output in `patches/`:
 - **Ready check answers** (playerbots patch 0102): a bot now answers a ready check
   the way the game client does. Its answer used to carry a byte of the bot's own
   id where the "ready" belongs.
-- **Blackrock Caverns** (playerbots patch 0092): a `cata-brc` strategy for the
-  Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts. Damage
-  dealers break Rom'ogg's Chains of Woe and run from The Skullcracker, bot
-  damage dealers hold Corla's beams and step out at 70 stacks of Evolution,
+- **Ghur'sha's enslaved member** (playerbots patch 0103): in Throne of the Tides
+  the bots now stay on the party member he controls until half health frees them,
+  and let go at once when it does. They used to drop that member every other tick
+  ([details](patches/mod-playerbots/TOTT.md)).
+- **Blackrock Caverns** (playerbots patches 0092, 0104 and 0105): a `cata-brc` strategy
+  for the Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts.
+  Damage dealers break Rom'ogg's Chains of Woe, with their pets and held
+  cooldowns since 0104, and run from The Skullcracker, bot
+  damage dealers hold Corla's beams in turns and hand them over before
+  Evolution turns them (since 0105),
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
   shadows ([details](patches/mod-playerbots/BRC.md)).
+- **More ported dungeons** (playerbots): Throne of the Tides (map 643, patch
+  0094, [details](patches/mod-playerbots/TOTT.md)), Temple of the Jade Serpent
+  (map 960, patch 0097, [details](patches/mod-playerbots/TJS.md)) and The
+  Stonecore (map 725, patch 0099,
+  [details](patches/mod-playerbots/STONECORE.md)) each get a strategy like
+  Blackrock Caverns', for bosses mod-leeroy scripts; patches 0098 and 0100
+  refine Blackrock Caverns. The Vortex Pinnacle (map 657) has its strategy
+  (patch 0101, [details](patches/mod-playerbots/VORTEXPINNACLE.md)); its boss
+  scripts come with #754. The maps, creatures and spells themselves are local
+  data and not in this repo, so without them these patches do nothing.
+- **Routes through the ported dungeons** (mod-dungeon-clear patches 0012, 0015,
+  0017, 0018, 0023 and 0024): `.dc on` runs Blackrock Caverns, Throne of the
+  Tides, The Stonecore and Temple of the Jade Serpent.
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned
@@ -663,7 +702,7 @@ Apply them to a checkout of each module with
 
 | Path | What |
 |---|---|
-| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json]` is the pre-merge gate: base main, not a draft, merge state CLEAN, the ruleset's required checks green, every review thread resolved, and a review of the last non-merge commit, either Codex's or a `claude-local reviewed <sha>` PR comment from a maintainer (exit 0 ready, 1 not ready, 2 tool error; stub tests in `scripts/tests/pr-ready.sh`) |
+| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json] [--codex-skip "<reason>"]` is the pre-merge gate: base main, not a draft, merge state CLEAN, the ruleset's required checks green (a suite may be skipped instead when main's `scripts/ci/suites.py` names it, `plan` in the newest `ci` run on the head succeeded, that run is complete and no attempt of it was cancelled; never when the pull request changes `.github/workflows/`, `.github/actions/` or `scripts/ci/`, or its list of files cannot be read in full; the output names what was skipped), every review thread resolved, and a review of the last non-merge commit, either Codex's or a PR comment from a maintainer that starts with `claude-local reviewed <sha>`, and Codex finished on that commit or a later merge of main, with no review of its still running (never skipped), requested, failed or unreadable (`--codex-skip` goes on without those) and every finding it stated on any commit settled there or later, by a resolved thread, a clean receipt or a clean finish, one of its security review only by a resolved thread or that review's own word (never skipped); it prints one line for each source it read (exit 0 ready, 1 not ready, 2 tool error; stub tests in `scripts/tests/pr-ready.sh`) |
 | `config/` | Snapshots of the live server and module configs, secrets masked |
 | `patches/mod-playerbots/` | Local playerbots commits, as `git format-patch` output |
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
@@ -674,9 +713,91 @@ Apply them to a checkout of each module with
 | `modules/mod-dojo/` | The dojo's native module, built only into the dojo's isolated core (the CI build compiles its disabled variant) |
 | `mind/` | The mind (`python -m leeroy_mind run`) and the guild console (`python -m leeroy_mind console`) |
 | `voice/` | The voice service (`python -m leeroy_voice`), Python 3.12; GPL-3.0-or-later, with its own [LICENSE](voice/LICENSE) and [README](voice/README.md) |
-| `selfie/` | The profile-photo worker (`python -m leeroy_selfie`), Python 3.12, started by the mind at night only; GPL-3.0-or-later, with its own [LICENSE](selfie/LICENSE) and [README](selfie/README.md) |
+| `selfie/` | The profile-photo worker (`python -m leeroy_selfie`), Python 3.12, started by the mind at night, for the photo booth and for requested photos; GPL-3.0-or-later, with its own [LICENSE](selfie/LICENSE) and [README](selfie/README.md) |
 | `dojo/` | The dojo (`python -m leeroy_dojo`); see [its README](dojo/README.md) |
 | `references.bib` | The research, software and models behind the project, each entry annotated with what it shaped |
+
+### Package guides
+
+Each part keeps its detail beside its code. The ones the sections above do not link:
+
+- Talk and members: [talk](mind/leeroy_mind/talk/README.md), [guards](mind/leeroy_mind/guards/README.md),
+  [claims](mind/leeroy_mind/claims/README.md), [her day](mind/leeroy_mind/life/README.md),
+  [audiences](mind/leeroy_mind/memory/AUDIENCES.md), [callbacks](mind/leeroy_mind/memory/CALLBACKS.md),
+  [awareness](mind/leeroy_mind/awareness/README.md), [outreach](mind/leeroy_mind/outreach/README.md),
+  [heat](mind/leeroy_mind/heat/README.md), [drama](mind/leeroy_mind/drama/README.md),
+  [geography](mind/leeroy_mind/geography/README.md), [group DMs](mind/leeroy_mind/groups/README.md).
+- Guild and game: [culture](mind/leeroy_mind/culture/README.md), [loot](mind/leeroy_mind/guild/README.md),
+  [his invitations](mind/leeroy_mind/invites/README.md), [his "you lead"](mind/leeroy_mind/lead/README.md),
+  [the raid lead](mind/leeroy_mind/raidlead/README.md), [play styles](mind/leeroy_mind/playstyle/README.md),
+  [world personas](mind/leeroy_mind/world/README.md), [the guild module](modules/mod-leeroy/README.md).
+- Learning and measuring: [learning](mind/leeroy_mind/learn/README.md), [signals](mind/leeroy_mind/signals/README.md),
+  [evaluation](mind/leeroy_mind/eval/README.md), [the Turing judge](mind/leeroy_mind/turing/README.md),
+  [the conversation lab](mind/leeroy_mind/lab/README.md), [the bake-off](mind/leeroy_mind/bakeoff/README.md),
+  [the sandbox](mind/leeroy_mind/sandbox/README.md), [GPU runs](mind/leeroy_mind/gputrain/README.md),
+  [the movement tap](mind/leeroy_mind/telemetry/README.md).
+- Running it: [the console](mind/leeroy_mind/console/README.md), [the night](mind/leeroy_mind/nightly/README.md),
+  [the watchdog](mind/leeroy_mind/watchdog/README.md), [profile photos](mind/leeroy_mind/selfies/README.md).
+
+### Setting up the mind
+
+**The game side first.** The mind speaks for the members of one guild on a
+running server. Build the server as
+[AzerothCore](https://www.azerothcore.org/wiki/installation) and
+[mod-playerbots](https://github.com/mod-playerbots/mod-playerbots) describe,
+from the mod-playerbots fork of the core, and add what this repo holds: the
+[patches](#patches), `modules/mod-leeroy` in the core's `modules/`, and
+`mod_leeroy.conf`, copied from `modules/mod-leeroy/conf/mod_leeroy.conf.dist`
+into the server's `configs/modules/`. `.github/workflows/build.yml` pins the
+commits of the core and the modules that CI builds the patches on. Set
+`Leeroy.GuildId` to the guild and `Leeroy.HumanGuid` to your own character in
+it. The cast is that guild's members at level 80 or higher, except you.
+
+**What it runs on.** Python 3.14, and [Ollama](https://ollama.com) on the same
+machine. This install runs on Windows, and `scripts/` and the console's start
+and stop buttons need it; CI runs the mind's tests on Linux, where the venv's
+Python is `.venv/bin/python`. `[models]` in `mind.toml` names a model for each
+role: `live` speaks as the members, `reflection` writes personas and does the
+night's work, `embedding` indexes memories, in 512 dimensions. The names in
+the default file are this install's own choices, not a recommendation;
+`live_fallback` need not be pulled.
+
+From `mind/`, in Git Bash:
+
+```bash
+py -3.14 -m venv .venv
+.venv/Scripts/python -m pip install -e ".[test]"
+.venv/Scripts/python -m leeroy_mind init      # makes mind-data/ beside mind/, with a default mind.toml
+# edit mind-data/mind.toml ([models], [human]), then `ollama pull` the live, reflection and embedding models
+.venv/Scripts/python -m leeroy_mind roster --from-mysql --guild <guild id> \
+    --conf <the server's worldserver.conf> --mysql <path of mysql.exe>
+.venv/Scripts/python -m leeroy_mind personas generate --dry-run   # the plan, without a model
+.venv/Scripts/python -m leeroy_mind personas generate             # one persona for each cast member
+.venv/Scripts/python -m leeroy_mind doctor --ollama-conf <the server's mod_ollama_chat.conf>
+.venv/Scripts/python -m leeroy_mind run                           # Ctrl+C once stops it cleanly
+.venv/Scripts/python -m leeroy_mind console                       # in a second terminal; prints its URL
+```
+
+- `--data-dir`, or `LEEROY_MIND_DATA`, puts the data somewhere else; then every
+  command needs it.
+- `roster` reads the guild from the characters database with the login in
+  `worldserver.conf`, and changes nothing there. MySQL must be running, the
+  worldserver need not be. Without `--conf` and `--mysql` it looks at this
+  install's own paths.
+- `personas` takes the guild master to be you; name another character with
+  `--human-guid`. To write some of the members yourself, run `personas seed
+  --brainstorm <file>` before `generate`, with sketches in the format of
+  `mind/tests/fixtures/sketches_sample.md`.
+- `doctor` prints one ok, FAIL or note line for each check. The bridge fails
+  while the server is down. The photo worker fails until it is installed or
+  `mind.toml` has `[selfies]` with `enabled = false`. The mod-ollama-chat line
+  fails unless that module uses the same live model and a context of 4096.
+- `run` refuses to start without a `mind.toml` and at least one persona. It
+  keeps trying to reach the server, and stays silent while the live model is
+  missing.
+
+The voice service and the photo worker are optional; their setup is in
+[voice/README.md](voice/README.md) and [selfie/README.md](selfie/README.md).
 
 ### Scripts
 
@@ -763,10 +884,11 @@ patch ID. Otherwise, in series order on the rehearsed tip, a patch is already
 installed when undoing and redoing it gives back exactly that tree; one that
 would also still change the tree when applied is ambiguous and refuses the
 release.
-The release runner freezes the installed helpers before cherry-picking, so the first
-release that adds a module to the planner's list (mod-individual-progression, this
-change) must first copy the updated `scripts/ac-release-patches.py` onto the live
-branch by hand (`scripts/` is not releasable); otherwise the old list skips the new series.
+The release runner freezes the installed helpers before cherry-picking, so a
+release that adds a module to the planner's list (`MODULES` in
+`scripts/ac-release-patches.py`) needs the updated helper on the live branch
+first, through an earlier `--allow-scripts` release; otherwise the old list
+skips the new series.
 Reapplying a reverted change requires a new patch entry. The playerbot pin guard
 is checked before services stop and again before building. Dirty module repos,
 unfinished Git operations and failed rehearsal refuse the release. Even if all
@@ -775,7 +897,7 @@ native release and build; a complete no-op leaves services alone.
 
 After preflight, the tool stops services, snapshots the mind database, applies
 the release, and builds native code with `AC_JOBS=4` when requested. A failed
-release restores the prior checkout, both affected module heads, database and
+release restores the prior checkout, every affected module head, database and
 saved binaries. It refuses to discard commits or edits made by another process.
 Recovery helpers, journals and the original service-stop code remain beside the
 database snapshot in `mind-data/snapshots/pre-release-*-recovery/`; keep these
@@ -786,12 +908,9 @@ Preflight refusals and dry runs print that no rollback is needed.
 A health-check failure after successful restart leaves the running release in
 place and prints the recovery command.
 
-When installing this release-tool update for the first time, install its bundled
-`ac-server.sh` along with `ac-release.sh` and both new Python helpers. Its service
-helper paths must be relative to its own script directory so the retained stop
-code keeps working after a checkout change. Subsequent script releases can use
-`--allow-scripts`. Existing owner-offline, raid, voice and release/build-lock
-checks still apply; `--dry-run` never changes services or the real checkouts.
+`ac-server.sh` finds its service helpers relative to its own script directory, so
+the retained stop code keeps working after a checkout change. The owner-offline, raid, voice and release/build-lock
+checks always apply; `--dry-run` never changes services or the real checkouts.
 Run `bash scripts/tests/ac-release.sh` and
 `python scripts/tests/test_ac_release_patches.py` for isolated verification using
 temporary repositories, synthetic databases and stub services.
@@ -800,11 +919,22 @@ temporary repositories, synthetic databases and stub services.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci` | main pushes and pull requests | shellcheck on `scripts/`, gitleaks over each push's and pull request's commits, the mod-leeroy and mod-dojo unit tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
-| `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check), to mod-ollama-chat, and to mod-dungeon-clear (plus its lints); a nightly failure opens a `patch-drift` issue; the nightly-only `upstream-tip` job also runs `scripts/verify/run.sh`'s patch check (pin guard included) on the newest upstream tips of mod-playerbots, mod-dungeon-clear and mod-individual-progression, and opens its own issue |
-| `build` | patch or module changes, weekly | compiles the fork core with the patched playerbots, patched mod-dungeon-clear, mod-leeroy and mod-dojo's disabled variant (clang, `-Werror`, ccache), then runs dungeon-clear's suites for the raids its patches add |
-| `verify` | pull requests | observe mode: the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; it reports in the job summary and fails nothing yet |
+| `ci` | main pushes and nightly (every suite), pull requests (the suites the changes can affect, see below) | shellcheck on `scripts/` and the scripts' self-tests, gitleaks over each push's and pull request's commits and nightly over the whole history, the mod-leeroy and mod-dojo unit tests, the client addons' Lua tests and the level 81-90 data tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite, micro-sim tests and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
+| `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check and both series' regression tests), to mod-ollama-chat, to mod-dungeon-clear (plus its lints) and to mod-individual-progression (plus the level 80-90 PvP bracket test); a nightly failure opens a `patch-drift` issue; the nightly-only `upstream-tip` job also runs `scripts/verify/run.sh`'s patch check (pin guard included) on the newest upstream tips of mod-playerbots, mod-dungeon-clear and mod-individual-progression, and opens its own issue |
+| `build` | patch or module changes, weekly | compiles the fork core with the patched playerbots, patched mod-ollama-chat, patched mod-dungeon-clear, mod-transmog, mod-leeroy and mod-dojo's disabled variant (clang, `-Werror`, ccache), then runs dungeon-clear's gtest suites, upstream's and its patches' |
+| `verify` | pull requests | the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; a failed check fails the job, a warning does not (the job is still called `verify-observe`, the required check's name) |
 | `release` | `v*` tag | GitHub release with the patches, modules, configs and scripts |
+
+On a pull request the `plan` job of `ci` reads the changed files and skips each
+suite that reads none of them. The table is in `scripts/ci/suites.py`. Every
+suite runs when the change touches a workflow, the table, a `conftest.py`, a
+fixture folder that suites share or a path the table does not know, when the
+pull request does not target `main`, and when it carries the label `full-ci`. A
+skipped suite shows as skipped, which the ruleset counts as passed. Each suite's
+job also records which files the suite read, and fails when a change to one of
+them would not have run it; add that path to the suite in the table. Every push to
+`main` and a nightly run there run every suite. A failure there opens a `main-red`
+issue, and so does a cancelled run when none on `main` has finished for a day.
 
 There is no deploy job: the server runs on one PC and is updated with the
 scripts above. A self-hosted runner on a public repo would let any pull request
@@ -817,7 +947,7 @@ request, never retried, slept on or skipped.
 
 ## Research
 
-[references.bib](references.bib) lists the 283 papers, books, software and
+[references.bib](references.bib) lists the 288 papers, books, software and
 models behind the project. Each entry notes what it shaped, or, in the dojo's
 section, what it is planned for. The main threads:
 
@@ -847,7 +977,8 @@ section, what it is planned for. The main threads:
   memory checks.
 - **Reinforcement learning for combat.**
   - PPO (Schulman et al. 2017) and its cooperative multi-agent form, MAPPO (Yu
-    et al. 2022), are the dojo's planned first baselines.
+    et al. 2022), are the dojo's planned first baselines. The Death and Decay
+    micro-sim already trains with PPO.
   - AlphaStar's league (Vinyals et al. 2019) and OpenAI Five (OpenAI 2019) are
     the references for later self-play.
   - Reflexion (Shinn et al. 2023) and Voyager (Wang et al. 2024) are the models
@@ -862,7 +993,14 @@ GPL-2.0, matching AzerothCore and mod-playerbots, with two exceptions:
 - The separate `voice/` service and `selfie/` worker are GPL-3.0-or-later, under
   [voice/LICENSE](voice/LICENSE) and [selfie/LICENSE](selfie/LICENSE).
 
-Two bundled data sets keep their own permissive licences:
-the console's fonts (SIL OFL, `mind/leeroy_mind/console/static/fonts/OFL-*.txt`) and the everyday
+The patches in `patches/` are changes to other projects and stay under each project's own licence:
+mod-playerbots GPL-2.0, mod-dungeon-clear and mod-ollama-chat AGPL-3.0, mod-individual-progression MIT.
+The dungeon scripts in `modules/mod-leeroy/src/Dungeons/` are ports of GPL-2.0-or-later work by the
+Cataclysm Preservation Project (based on TrinityCore) and, for Temple of the Jade Serpent, of the
+Pandaria 5.4.8 Project; each ported file keeps its notice.
+
+Three bundled data sets keep their own permissive licences:
+the console's fonts (SIL OFL, `mind/leeroy_mind/console/static/fonts/OFL-*.txt`), the selfie worker's
+Anton caption font (SIL OFL, `selfie/leeroy_selfie/fonts/OFL.txt`) and the everyday
 English word list the slang filter reads, a selection from SCOWL
 ([mind/leeroy_mind/talk/data/SCOWL-Copyright.txt](mind/leeroy_mind/talk/data/SCOWL-Copyright.txt)).

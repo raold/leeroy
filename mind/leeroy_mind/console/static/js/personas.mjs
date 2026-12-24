@@ -1,5 +1,5 @@
-import { $, api, arr, cell, clear, el, emit, emptyRow, num, obj, on, own, plural, post, recall, refused,
-         remember, setText, str } from "./core.mjs";
+import { $, api, arr, cell, clear, el, emit, emptyRow, num, obj, on, oneRead, own, plural, post, recall,
+         refused, remember, setText, str } from "./core.mjs";
 import { face } from "./faces.mjs";
 import { pollWorld } from "./world.mjs";
 import { appendInsightBadges, pollInsight, selectInsight } from "./insight.mjs";
@@ -30,7 +30,7 @@ var BY = { seed: "the seeding", owner: "you (an import, a personas command or th
 var LEDGER_KINDS = { note_added: "note added", note_dropped: "note dropped", note_rolled_back: "note rolled back (drift)",
                      drift_flag: "drift flag", stance_band: "stance move", variety: "variety pass", looks: "looks edit",
                      home: "home state", voice: "voice sheet", undo: "undo" };
-var personasTimer = null, personasBusy = false, personasAgain = false, pick = 0, pickSeq = 0, reveal = false;
+var personasTimer = null, pick = 0, pickSeq = 0, reveal = false;
 // The member page replaces the list (wall or table, selfies, tuning). lastPick and listScroll
 // are where he was in the list, so Back puts him there again.
 var lastPick = 0, listScroll = [0, 0];
@@ -55,7 +55,7 @@ $("p-world-filter").addEventListener("change", function () {
 function leaveWorld() {
   if (worldMode()) { $("p-world-filter").checked = false; applyWorld(); }
 }
-var rosterOffset = 0, rosterPage = null, rosterDrawn = "";
+var rosterOffset = 0, requestedOffset = 0, rosterPage = null, rosterDrawn = "";
 var paging = el("div", "roster-pages"), previousPage = el("button", "", "Previous members"),
     nextPage = el("button", "", "Next members"), pageWords = el("span", "muted");
 paging.setAttribute("aria-label", "Member pages");
@@ -228,29 +228,26 @@ function renderWall(v) {
   if (!members.length) { box.appendChild(el("p", "why", "The mind has no cast and no personas yet.")); }
   nudgeBadges(tuneView());
 }
-// One read at a time. A refresh asked while one is out (a selfie event, a member change) reads once more when it
-// ends, as pollTuning does, so the last roster drawn began after the last ask.
+// One read at a time: a selfie event, a member change or a page turned while one is out reads once more
 function pollPersonas() {
   if (worldMode()) { if (S.tab === "personas") pollWorld($("p-world")); return; }
   if (S.tab !== "personas") { return; }
-  if (personasBusy) { personasAgain = true; return; }
-  personasBusy = true;
-  personasAgain = false;
-  var requestedOffset = rosterOffset;
-  api("/api/personas?offset=" + requestedOffset, { poll: true }).then(function (r) {
+  readPersonas();
+}
+var readPersonas = oneRead(pollPersonas, function () {
+  requestedOffset = rosterOffset;
+  return api("/api/personas?offset=" + requestedOffset, { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
     return r.json().then(function (j) { return { status: r.status, j: j }; });
   }).then(function (x) {
     if (!x || requestedOffset !== rosterOffset || worldMode()) { return; }
     if (x.status === 200) { renderPersonas(x.j); }
     else { $("personas-banner").textContent = str(x.j.error) || "mind.db could not be read."; $("personas-banner").hidden = false; }
-  }, function () { /* the strip says it */ })
-    .finally(function () {  // also after a throw while drawing, so it can never stop the reads
-      personasBusy = false;
-      if (personasAgain || requestedOffset !== rosterOffset) { pollPersonas(); }
-      else if (pick) { pollMember(); }
-    });
-}
+  }, function () { /* the strip says it */ });
+}, function () {
+  if (requestedOffset !== rosterOffset) { pollPersonas(); }  // the console answered with another page
+  else if (pick) { pollMember(); }
+});
 
 var shownFace = null;
 function renderMember(j) {
@@ -521,7 +518,7 @@ $("p-act-nudge").addEventListener("click", function () { reach($("p-dials").quer
 // The dials: read from mind.db (/api/tuning); every change and preview goes to the running
 // mind's tune op (/api/tune), which checks it again and says why when it refuses. Preview text
 // is shown here only: never stored, logged or sent anywhere else.
-var TUNE = null, tuneBusy = false, tuneAgain = false, lastPreview = "", gWhere = {};
+var TUNE = null, lastPreview = "", gWhere = {};
 var WHO = { women: "women only", party: "drinkers and smokers only" };
 function tuneView() { return obj(obj(TUNE).view); }
 function tuneLive() { return !!TUNE && obj(TUNE.mind).ok === true && obj(TUNE.control).enabled !== false; }
@@ -827,26 +824,22 @@ $("t-gsave").addEventListener("click", function () {
   tuneAsk({ action: "group", id: null, name: $("t-gname").value, where: gWhere }, "group " + $("t-gname").value)
     .then(function (r) { if (r && r.ok === true) { gWhere = {}; $("t-gname").value = ""; whereText(); } });
 });
-// One read at a time. A refresh asked while one is out (a change's, the tuning event's, a member opened) reads once
-// more when it ends, so the last read drawn began after the last ask, never before a change it would hide.
+// One read at a time: a change, the tuning event or a member opened while one is out reads once more, so the last read
+// drawn never began before a change it would hide
 function pollTuning() {
   if (S.tab !== "personas") { return; }
-  if (tuneBusy) { tuneAgain = true; return; }
-  tuneBusy = true;
-  tuneAgain = false;
-  api("/api/tuning", { poll: true }).then(function (r) {
+  readTuning();
+}
+var readTuning = oneRead(pollTuning, function () {
+  return api("/api/tuning", { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
     return r.json().then(function (j) { return { status: r.status, j: j }; });
   }).then(function (x) {
     if (!x) { return; }
     if (x.status === 200) { TUNE = x.j; renderTuning(); }
     else { setText("t-lead", str(x.j.error) || "mind.db could not be read."); }
-  }, function () { /* the strip says it */ })
-    .finally(function () {  // also after a throw while drawing, so it can never stop the reads
-      tuneBusy = false;
-      if (tuneAgain) { pollTuning(); }
-    });
-}
+  }, function () { /* the strip says it */ });
+});
 whereText();
 
 on("string", function () { if (S.tab === "personas") { pollMember(); } });
