@@ -268,6 +268,20 @@ class RulesTest(unittest.TestCase):
         self.assertIsNotNone(brc_diag.early_stop(tries("hh")))
         self.assertIsNotNone(brc_diag.early_stop(ruled("hh", {1: "none"})))
         self.assertIsNone(brc_diag.early_stop(ruled("hh", {1: "lost"})))
+        self.assertIsNotNone(brc_diag.early_stop(tries("hPP")))
+        self.assertIsNone(brc_diag.early_stop(ruled("hPP", {1: "lost"})))  # his first two tries are seeds 1 and 2
+
+    def test_what_is_not_settled_for_a_boss_is_listed(self):
+        for text, seeds, want in (
+                ("KKKLL", range(1, 6), []), ("KKK", range(1, 4), ["no try at seeds 4, 5"]),
+                ("KKLLT", range(1, 6), ["no try at seed 6"]), ("KKKLL", (1, 2, 3, 4, 4), [
+                    "no try at seed 5", "more than one try at seed 4"]),
+                ("KKKlh", range(1, 6), ["2 to rule on (seeds 4, 5)"]),
+                ("LLLll", range(1, 6), ["2 to rule on (seeds 4, 5); no ruling makes it a no"]),
+                ("KKKHH", range(1, 6), ["stopped early, two harness faults in a row (seeds 4 and 5)"]),
+                ("KTtTtTtTtT", range(1, 11), ["the seeds ran out before his pulls decided it"])):
+            with self.subTest(text=text, seeds=seeds):
+                self.assertEqual(brc_diag.unsettled(tries(text, seeds)), want)
 
     def test_a_try_to_look_at_counts_neither_way_until_a_person_rules(self):
         self.assertIsNone(brc_diag.sets_wait(tries("KKLLl")))
@@ -662,6 +676,16 @@ class BeamTest(unittest.TestCase):
                                         "more in 1 (seed 2). "), long)
         self.assertTrue(self.last(self.corla(BEAM, ms=79000))[1].startswith(
             "80 s or more with working hand-offs: 0. The runner"))
+
+    def test_a_run_that_may_hide_a_fight_with_her_leaves_the_answer_not_known(self):
+        lost = read("corla", [], None, mech=[], seed=2)  # no record, and no line of a pull
+        told = self.told(self.corla(made(BEAM, stacks=57)), lost)
+        self.assertIn("  seed 2, no line tells whether she was fought. The leaves of her beams: none that can be "
+                      "read\n", told)
+        self.assertRegex(told, r"with working hand-offs: 1 \(seed 1\), not known in 1 \(seed 2\); a post holder left "
+                               r"at 70 or more not known in 1 \(seed 2\)\. ")
+        died = read("corla", [], record(failReason="party wiped to trash: Mad Prisoner"), seed=2)
+        self.assertNotIn("seed 2, no line tells", self.told(self.corla(BEAM), died))
 
     def test_a_ruling_takes_a_try_without_a_line_into_the_fights_or_out_of_them(self):
         late = "; a post holder left at 70 or more in 1 (seed 1)"
