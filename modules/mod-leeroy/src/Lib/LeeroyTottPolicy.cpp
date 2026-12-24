@@ -138,6 +138,16 @@ bool EnslaveEnds(std::uint32_t elapsedMs, float healthPct)
     return elapsedMs >= EnslaveMs || healthPct <= 50.0f;
 }
 
+EnslaveEnd EnslaveEndOf(std::uint32_t /*elapsedMs*/, Held const& /*member*/)
+{
+    return EnslaveEnd::None;
+}
+
+std::string EnslaveEndLine(std::uint32_t /*player*/, std::uint32_t /*ms*/, Held const& /*member*/, EnslaveEnd /*why*/)
+{
+    return std::string();
+}
+
 std::uint32_t AbsorbMagicHeal(std::uint32_t damage, std::uint32_t schoolMask)
 {
     return (schoolMask & MagicSchools) ? damage : 0;

@@ -35,6 +35,13 @@ std::string Block(std::string const& text, std::string const& head)
     return std::string();
 }
 
+// What `text` does in a switch's `case label:`, up to its break; empty when there is no such case.
+std::string Case(std::string const& text, std::string const& label)
+{
+    std::size_t const at = text.find("case " + label + ":");
+    return at == std::string::npos ? std::string() : text.substr(at, text.find("break;", at) - at);
+}
+
 // Whether `first` comes before `then` in `text`, both being there.
 bool Before(std::string const& text, std::string const& first, std::string const& then)
 {
@@ -160,6 +167,33 @@ LEEROY_TEST(TottScripts_NeptulonCanBeFoughtOzumatCannot)
     CHECK(ozumat.find("SetIsCombatDisallowed") == std::string::npos);
 }
 
+// The sappers and Ozumat are never in combat, and the core gives a creature out of combat a third of its health every
+// two seconds, more than any party deals. Neptulon, who summons them, turns that off.
+LEEROY_TEST(TottScripts_SappersAndOzumatDoNotRegenerate)
+{
+    std::string const neptulon = Block(ReadTott("Ozumat.cpp"), "struct npc_ozumat_neptulonAI");
+    std::string const summoned = Block(neptulon, "void JustSummoned(Creature* summon) override");
+    CHECK(Case(summoned, "NPC_FACELESS_SAPPER").find("summon->SetRegeneratingHealth(false);") != std::string::npos);
+    CHECK(Case(summoned, "BOSS_OZUMAT").find("summon->SetRegeneratingHealth(false);") != std::string::npos);
+}
+
+// A member raised after Tidal Surge gets it too, within half a second, for as long as the fight lasts.
+LEEROY_TEST(TottScripts_TidalSurgeReachesWhoeverLacksIt)
+{
+    std::string const neptulon = Block(ReadTott("Ozumat.cpp"), "struct npc_ozumat_neptulonAI");
+    std::string const update = Block(neptulon, "void UpdateAI(uint32 diff) override");
+    CHECK(Case(update, "EVENT_TIDAL_SURGE_2").find("_events.ScheduleEvent(EVENT_RENEW_TIDAL_SURGE, 500ms);")
+        != std::string::npos);
+    CHECK(Before(Case(update, "EVENT_RENEW_TIDAL_SURGE"), "RenewTidalSurge();", "_events.Repeat(500ms);"));
+    CHECK(Before(Block(neptulon, "void RenewTidalSurge()"),
+        "if (player->IsAlive() && !player->HasAura(SPELL_TIDAL_SURGE_2))",
+        "player->CastSpell(player, SPELL_TIDAL_SURGE_2, true);"));
+    // The last blow and a failure both stop it, or it would give back what they took off.
+    CHECK(Case(Block(neptulon, "void DoAction(int32 action) override"), "ACTION_COMPLETE_ENCOUNTER")
+        .find("_events.Reset();") != std::string::npos);
+    CHECK(Block(neptulon, "void Fail()").find("_events.Reset();") != std::string::npos);
+}
+
 // The blow that beats Ozumat frees the players at once, not at DONE three seconds on.
 LEEROY_TEST(TottScripts_OzumatsLastBlowFreesEveryone)
 {
@@ -194,6 +228,21 @@ LEEROY_TEST(TottScripts_EnslaveEndsWithoutAVictim)
     std::string const update = Block(ghursha, "void UpdateAI(uint32 diff) override");
     CHECK(Before(update, "if (!_released)", "WatchEnslaved(diff);"));
     CHECK(Before(update, "WatchEnslaved(diff);", "UpdateVictim()"));
+}
+
+// The log says why each Enslave ended and what health it left, read before the auras that carry it come off.
+LEEROY_TEST(TottScripts_EnslaveEndSaysWhy)
+{
+    std::string const ghursha = Block(ReadTott("ErunakGhursha.cpp"), "struct boss_mindbender_ghursha");
+    CHECK(Block(ghursha, "void EnterEvadeMode(EvadeReason why) override").find("FreeEnslaved(EnslaveEnd::Reset);")
+        != std::string::npos);
+    CHECK(Block(ghursha, "void JustDied(Unit* killer) override").find("FreeEnslaved(EnslaveEnd::GhurshaDead);")
+        != std::string::npos);
+    CHECK(Block(ghursha, "void WatchEnslaved(uint32 diff)").find("EnslaveEndOf(_enslavedMs, ") != std::string::npos);
+    std::string const freed = Block(ghursha, "void FreeEnslaved(EnslaveEnd why)");
+    CHECK(Before(freed, "HeldMember()", "RemoveAurasDueToSpell(SPELL_ENSLAVE_BUFF)"));
+    CHECK(freed.find("EnslaveEndLine(") != std::string::npos);
+    CHECK(Block(ghursha, "Held HeldMember() const").find("player->GetHealthPct()") != std::string::npos);
 }
 
 // The instance saves through the policy's helpers, which TottPolicy_SaveDataRoundTrips round-trips, and reads every
