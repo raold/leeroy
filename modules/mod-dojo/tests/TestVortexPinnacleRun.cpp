@@ -659,22 +659,21 @@ DOJO_TEST(VortexPinnacleRunFindsTheTrashThatCameBackByTheClose)
     CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 2"));
 }
 
-DOJO_TEST(VortexPinnacleRunLeavesOutADeathTooFreshForItsLongRespawn)
+DOJO_TEST(VortexPinnacleRunCountsATrashDeathUpToTheClose)
 {
-    // The instance gives trash that dies after its boss a year's respawn 3 s after the death; until then it is due.
+    // The instance gives trash that dies after its boss its long respawn in the death itself, before the core saves
+    // it: however fresh the death, a respawn within a day is due.
     uint64_t const never = 604800;
     Rig rig;
     rig.world.trash = { { Boss::Ertan, 1, true, never } };
     rig.Pull(Boss::Ertan, 1000, 60000);
     rig.Tick(65000);
-    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, true, 7200 }, { Boss::Ertan, 3, true, 7200 },
-                        { Boss::Ertan, 4, true, 7200 } };
-    rig.run.TrashDied(2, Open + 85001);  // 4999 ms old at the close
-    rig.run.TrashDied(3, Open + 85000);  // old enough: counted, and due
-    rig.run.TrashDied(4, Open + 70000);
-    rig.run.TrashDied(4, Open + 89000);  // up again and killed again: its last death counts
+    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, true, 7200 },
+                        { Boss::Ertan, 3, true, never } };
+    rig.run.TrashDied(2, Open + 90000);
+    rig.run.TrashDied(3, Open + 90000);
     rig.Close(90000);
-    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 1"));  // 1 and 3
+    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("3 1"));
 }
 
 DOJO_TEST(VortexPinnacleRunNamesADeadBosssTrashAddedAgain)
