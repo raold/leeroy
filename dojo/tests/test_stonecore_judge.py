@@ -55,7 +55,8 @@ def softlock(**over):
 
 def azil_wipe(**over):
     return stim("azil-wipe", **({"into_p2_ms": 24000, "followers_at_wipe": 3, "followers_gone_ms": 6000,
-                                 "back_ms": 25000, "back_dist": "2.00", "attackable": 1, "killed": 1} | over))
+                                 "back_ms": 25000, "back_dist": "2.00", "attackable": 1, "killed": 1,
+                                 "fixture_max_hp": 24500, "fixture_min_hp": 12400, "fixture_died": 0} | over))
 
 
 def teleport(**over):
@@ -399,6 +400,34 @@ class C5bTest(unittest.TestCase):
                 self.assertEqual(self.c5b(azil_wipe(into_p2_ms=19999, followers_at_wipe=0, **bad)), "no data")
         self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=60000), azil_wipe()), "pass")
         self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0), azil_wipe(followers_gone_ms=11000)), "fail")
+
+    DIED = dict(fixture_died=1, fixture_min_hp=0)
+
+    def test_a_fixture_dead_before_the_wipe_is_the_stimulus_s_fault_and_reads_nothing(self):
+        """The PM, 2026-12-24: he died before her phase 2 was 20 s old, so nothing on the line is Azil's. That holds on
+        the tick his 20 s ran out, and for a line that would fail."""
+        for over in (dict(into_p2_ms=12000), dict(into_p2_ms=0), dict(), dict(back_ms=60000, killed=0),
+                     dict(followers_gone_ms=60000)):
+            with self.subTest(**over):
+                gate, = (g for g in stonecore.stimulus_gates(clean() | {"azil-wipe": [azil_wipe(**self.DIED, **over)]})
+                         if g.name == "C5b")
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("the fixture died before the wipe", gate.detail)
+
+    def test_another_wipe_is_read_beside_one_the_fixture_did_not_live_to(self):
+        self.assertEqual(self.c5b(azil_wipe(killed=0, **self.DIED), azil_wipe()), "pass")
+        self.assertEqual(self.c5b(azil_wipe(**self.DIED), azil_wipe(killed=0)), "fail")
+
+    def test_the_fixture_s_health_is_in_the_verdict(self):
+        gate, = (g for g in stonecore.stimulus_gates(clean()) if g.name == "C5b")
+        self.assertEqual(gate.verdict, "pass")
+        self.assertIn("the fixture's lowest health 12400 of 24500", gate.detail)
+
+    def test_a_line_without_the_fixture_s_health_is_malformed(self):
+        for field in (" fixture_max_hp=24500", " fixture_min_hp=12400", " fixture_died=0"):
+            with self.subTest(field=field):
+                self.assertIn(field, azil_wipe())
+                self.assertEqual(self.c5b(azil_wipe().replace(field, "")), "no data")
 
 
 class C7Test(unittest.TestCase):
@@ -1230,6 +1259,44 @@ class AzilTest(unittest.TestCase):
         self.assertEqual(gate.verdict, "no data")
         self.assertIn("run 5", gate.detail)
         self.assertIn("azil_land_ms", gate.detail)
+
+
+class LateFightFloorTest(unittest.TestCase):
+    """Rule E of the gate audit (PM 2026-12-24): a bar over every kill leaves out a run that never got there, and needs
+    the kill in at least 9 of set A's 10, each of them meeting the bar. Under 9 it reads no data; a run that breaks the
+    bar still fails (R7)."""
+
+    NO_WALLS = dict(doors=(), mech={"walls_closed_ms": 999999, "walls_open_after_ms": 999999})
+    BARS = (("G7", "corborus", dict(mech={"corb_submerges": 0})), ("G7", "slabhide", dict(mech={"slab_air": 0})),
+            ("C3", "slabhide", NO_WALLS),
+            *(("C5", b, dict(mech={f"summons_alive_5s_{b}": 1})) for b in ("corborus", "slabhide", "azil")),
+            *(("C8", b, dict(loot={b: ""})) for b in BOSSES),
+            ("C9", "azil", dict(mech={"azil_evades": 1})), ("C10", "azil", dict(mech={"azil_p3_melee_hits": 0})))
+
+    def test_nine_kills_that_meet_the_bar_pass(self):
+        for name, boss, _ in self.BARS:
+            with self.subTest(name=name, boss=boss):
+                self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), "pass")
+
+    def test_eight_kills_read_no_data_and_the_verdict_says_how_many(self):
+        for name, boss, _ in self.BARS:
+            with self.subTest(name=name, boss=boss):
+                gate = judged(a=set_a(replace=every_index(dict(skip=(boss,)), (0, 1))))[name]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn(f"{boss}'s kill in 8/10 of set A (needs 9)", gate.detail)
+
+    def test_a_run_that_breaks_the_bar_fails_with_eight_kills_or_fewer(self):
+        for name, boss, broken in self.BARS:
+            with self.subTest(name=name, boss=boss):
+                for without in ((0, 1), range(9)):
+                    runs = set_a(replace=every_index(dict(skip=(boss,)), without) | {9: broken})
+                    self.assertEqual(verdict_of(name, a=runs), "fail")
+
+    def test_set_b_has_no_floor(self):
+        """C8 alone reads set B's kills, and G3 lets two of its five runs stop early."""
+        for boss in BOSSES:
+            with self.subTest(boss=boss):
+                self.assertEqual(verdict_of("C8", b=set_b(skip=(boss,))), "pass")
 
 
 class KillFieldsNaTest(unittest.TestCase):

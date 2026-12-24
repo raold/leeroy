@@ -300,6 +300,9 @@ struct AzilWipeStim
     float backDist = 0.0f;
     bool attackable = false;
     bool killed = false;
+    uint32_t fixtureMaxHp = 0;  // the fixture's maximum health at the start, his lowest up to the stimulus's wipe
+    uint32_t fixtureMinHp = 0;
+    bool fixtureDied = false;  // before that wipe: the stimulus's own fault, so nothing else on the line is read
 };
 std::string FormatAzilWipeStim(AzilWipeStim const& wipe);
 // S6: the party in Slabhide's room after the teleporter (Q5's pair), and the three's start: its navmesh path length

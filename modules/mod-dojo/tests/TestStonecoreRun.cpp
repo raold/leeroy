@@ -259,10 +259,10 @@ DOJO_TEST(StonecoreWallFieldsReadToTheCloseAndOnlyTheKillPull)
     CHECK_EQ(Num(midFight.OpenAfterMs(900000)), std::string("1500"));
 }
 
-DOJO_TEST(StonecoreWellStreakIsTheWholeSecondsItSpansNeverItsTicks)
+DOJO_TEST(StonecoreWellStreakIsItsTimeInWholeSecondsNeverItsTicks)
 {
-    // 79249 ticks every 500 ms (79244's aura period): a streak is the time from its first hit to its last, in whole
-    // seconds, so "under 3 s in a row" breaks at 3.0 s and not at the third tick.
+    // 79249 ticks every 500 ms (79244's aura period) and each tick stands for its own 0.5 s: a streak is its last hit
+    // less its first plus 0.5 s, in whole seconds, so "under 3 s in a row" breaks at the sixth tick, not the third.
     WellStreak none;
     CHECK_EQ(none.Max(), 0u);
 
@@ -272,11 +272,11 @@ DOJO_TEST(StonecoreWellStreakIsTheWholeSecondsItSpansNeverItsTicks)
             well.Hit(1, 77, ms);
         return well.Max();
     };
-    CHECK_EQ(until(1000), 0u);  // one tick spans nothing
-    CHECK_EQ(until(2000), 1u);  // three ticks, 1.0 s
-    CHECK_EQ(until(3000), 2u);  // five, 2.0 s
-    CHECK_EQ(until(3500), 2u);  // six, 2.5 s: still under 3
-    CHECK_EQ(until(4000), 3u);  // seven, 3.0 s: the bar
+    CHECK_EQ(until(1000), 0u);  // one tick, 0.5 s
+    CHECK_EQ(until(2000), 1u);  // three, 1.5 s
+    CHECK_EQ(until(3000), 2u);  // five, 2.5 s: still under 3
+    CHECK_EQ(until(3500), 3u);  // six, 3.0 s: the bar
+    CHECK_EQ(until(4000), 3u);  // seven, 3.5 s
 
     WellStreak gap;  // a gap over 1.5 s breaks it
     for (uint64_t ms : { 1000, 1500, 2000, 3600, 4100 })
@@ -286,7 +286,7 @@ DOJO_TEST(StonecoreWellStreakIsTheWholeSecondsItSpansNeverItsTicks)
     WellStreak held;  // one of 1.5 s does not
     held.Hit(1, 77, 1000);
     held.Hit(1, 77, 2500);
-    CHECK_EQ(held.Max(), 1u);
+    CHECK_EQ(held.Max(), 2u);
 
     WellStreak carried;  // R6: all of the player's hits, so one well hands a streak to the next
     for (uint64_t ms : { 1000, 1500, 2000, 2500 })
@@ -689,7 +689,7 @@ DOJO_TEST(StonecoreRunHitsWriteTheirLineAndCountInTheirBossPull)
     Engage(run, states, Boss::Azil, 900000);
     CHECK_EQ(Txt(run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + 903000)),
              std::string("dojo_sc_hit spell=79249 victim=2 role=healer src=42499 ms=3000 pct=10.00 dist=4.50"));
-    for (uint64_t ms = 903500; ms <= 905500; ms += 500)  // a tick every 500 ms, 2.5 s in all
+    for (uint64_t ms = 903500; ms <= 905500; ms += 500)  // six ticks, 500 ms apart: 3.0 s
         run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + ms);
     CHECK_EQ(Txt(run.MemberHit(Of(79014, 5, Role::Dps, 42355), 0, 0, 30000, Open + 949000)),
              std::string("<none>"));  // a shard's missile does no damage: not a HIT_SPELLS spell
@@ -711,7 +711,7 @@ DOJO_TEST(StonecoreRunHitsWriteTheirLineAndCountInTheirBossPull)
     CHECK_EQ(f["ozr_shatter_hits"], std::string("1"));
     CHECK_EQ(f["ozr_slam_nontank_hits"], std::string("0"));
     CHECK_EQ(f["azil_shard_hits"], std::string("2"));
-    CHECK_EQ(f["azil_well_streak_s_max"], std::string("2"));
+    CHECK_EQ(f["azil_well_streak_s_max"], std::string("3"));
 }
 
 DOJO_TEST(StonecoreRunReadsAzilsLandingEvadesAndPhaseThreeMelee)

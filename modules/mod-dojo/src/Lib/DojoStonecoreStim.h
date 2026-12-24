@@ -202,6 +202,18 @@ private:
 // S4: the reading of a boss that never came back after the restart (the audit's rule B: what the stimulus tests
 // went wrong, so its line is written). Its distance is past G11's bar and it is not attackable; M5's path is unread.
 Stonecore::RestartStim NotBack(Stonecore::Intro point, bool doorOpen);
+
+// S8: the fixture's own health, sampled each world tick before the stimulus refills it: his maximum at the first
+// sample, his lowest since, and whether he died. A dead fixture samples 0. The stimulus's own wipe ends the watch.
+class FixtureWatch
+{
+public:
+    void Sample(uint32_t health, uint32_t maxHealth);
+    void Wiped();
+    uint32_t MaxHp() const;
+    uint32_t MinHp() const;
+    bool Died() const;
+};
 }
 
 #endif

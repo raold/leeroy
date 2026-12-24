@@ -78,6 +78,7 @@ class StonecoreLinesGoldenTest(unittest.TestCase):
         self.assertEqual({c["fields"]["result"] for c in cases if c["kind"] == "step"}, {"ok", "timeout"})
         self.assertEqual({c["fields"]["forced"] for c in cases if c["kind"] == "step"}, {0, 1})
         self.assertEqual({c["fields"]["attackable"] for c in cases if c["kind"] == "restart"}, {0, 1})
+        self.assertEqual({c["fields"]["fixture_died"] for c in cases if c["kind"] == "azil-wipe"}, {0, 1})
         self.assertIn(-1, {(c["fields"]["ms"] > 0) - (c["fields"]["ms"] < 0) for c in cases if c["kind"] == "gone"})
         mechs = [c["fields"] for c in cases if c["kind"] == "mech"]
         self.assertTrue(any(all(v is not None for v in m.values()) for m in mechs), "a mech line with every field")

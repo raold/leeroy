@@ -154,6 +154,9 @@ std::string ScFormat(nlohmann::json const& c)
         w.backDist = f.at("back_dist").get<float>();
         w.attackable = f.at("attackable") == 1;
         w.killed = f.at("killed") == 1;
+        w.fixtureMaxHp = U(f, "fixture_max_hp");
+        w.fixtureMinHp = U(f, "fixture_min_hp");
+        w.fixtureDied = f.at("fixture_died") == 1;
         return FormatAzilWipeStim(w);
     }
     if (kind == "teleport")

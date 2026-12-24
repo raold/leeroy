@@ -285,4 +285,23 @@ Stonecore::RestartStim NotBack(Stonecore::Intro, bool)
 {
     return {};
 }
+
+void FixtureWatch::Sample(uint32_t, uint32_t) { }
+
+void FixtureWatch::Wiped() { }
+
+uint32_t FixtureWatch::MaxHp() const
+{
+    return 0;
+}
+
+uint32_t FixtureWatch::MinHp() const
+{
+    return 0;
+}
+
+bool FixtureWatch::Died() const
+{
+    return false;
+}
 }

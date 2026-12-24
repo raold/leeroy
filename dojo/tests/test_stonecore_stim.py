@@ -15,6 +15,7 @@ from unittest.mock import call, patch
 from leeroy_dojo.realm import brc_stim, found_run, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
 import test_tjs_stim  # the same
+from test_stonecore_judge import azil_wipe as judge_azil_wipe
 from test_stonecore_judge import clean as judge_clean
 from test_stonecore_judge import restart as judge_restart
 from test_stonecore_judge import step as judge_step
@@ -389,11 +390,13 @@ def sc_lines():
 
 
 class ScNative:
-    """`dojo sc` as the native stimulus answers it: each logs in, then ends done with its lines and facts."""
+    """`dojo sc` as the native stimulus answers it: each logs in, then ends done with its lines and facts. One that
+    failed has no lines, unless it wrote them first."""
 
-    def __init__(self, lines=None, fail=()):
+    def __init__(self, lines=None, fail=(), wrote=()):
         self.lines = sc_lines() if lines is None else lines
         self.fail = dict(fail)
+        self.wrote = wrote
         self.sent = []
         self.trial = None
 
@@ -414,7 +417,7 @@ class ScNative:
             facts = {"instance": PREPS[key]} if key in PREPS else {"instance": 70}
             return "dojo-sc " + json.dumps(out | dict(
                 state="done", failure=self.fail.get(key, ""), cleanup=True, facts=facts,
-                lines=[] if key in self.fail else self.lines[key]))
+                lines=[] if key in self.fail and key not in self.wrote else self.lines[key]))
         return ""
 
 
@@ -494,6 +497,20 @@ class StonecoreRunTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertEqual(self.starts(), self.ORDER)
         self.assertEqual(self.verdicts(report), {g: "fail" if g == "G11" else "pass" for g in stonecore.STIM_GATES})
+
+    def test_a_fixture_dead_before_azil_s_wipe_is_c5b_no_data_and_says_so(self):
+        """The stimulus ends on its own fault, fixture_died, with its line already written."""
+        died = judge_azil_wipe(into_p2_ms=12000, followers_at_wipe=0, followers_gone_ms=60000, back_ms=60000,
+                               back_dist="0.00", attackable=0, killed=0, fixture_min_hp=0, fixture_died=1)
+        self.native = ScNative(lines=sc_lines() | {"azil-wipe": [died]}, fail={"azil-wipe": "fixture_died"},
+                               wrote=("azil-wipe",))
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.starts(), self.ORDER)
+        self.assertEqual(self.verdicts(report),
+                         {g: "no data" if g == "C5b" else "pass" for g in stonecore.STIM_GATES})
+        detail, = (g["detail"] for g in report["gates"] if g["name"] == "C5b")
+        self.assertIn("the fixture died before the wipe", detail)
 
     def test_a_forced_pull_in_the_restart_s_preparation_reaches_g11_s_detail(self):
         lines = sc_lines() | {"restart-prep slabhide": [judge_step("restart-prep", "clear-corborus", forced=1)]}
@@ -790,6 +807,37 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertIn('Fail("restart_point_unknown");', read)
         self.assertLess(read.index('Fail("restart_point_unknown");'), order[0])
+
+    def test_s8_reads_the_fixture_s_health_before_each_refill_up_to_its_own_wipe(self):
+        """The PM, 2026-12-24: his health is read, never estimated. Each tick's sample comes before the check that finds
+        him dead and before the refill, and the stimulus's own blow ends the watch."""
+        health = self.method("Health")
+        self.assertIn("Current().step == S::Step::AzilWipe", health)
+        self.assertIn("fixture.Sample(player->IsAlive() ? player->GetHealth() : 0, player->GetMaxHealth());", health)
+        for name in ("Settle", "Engage", "Phase2", "IntoPhase2"):
+            with self.subTest(name=name):
+                body = self.method(name)
+                order = [body.index(word) for word in ("Health(player);", "S::FixtureFailure(player->IsAlive())",
+                                                       "player->SetFullHealth();")]
+                self.assertEqual(order, sorted(order))
+        into = self.method("IntoPhase2")
+        self.assertLess(into.index("Unit::Kill(azil, player);"), into.index("fixture.Wiped();"))
+        self.assertIn("fixture = S::FixtureWatch();", self.method("Start"))
+        line = self.method("WipeLine")
+        for word in ("w.fixtureMaxHp = fixture.MaxHp();", "w.fixtureMinHp = fixture.MinHp();",
+                     "w.fixtureDied = fixture.Died();"):
+            self.assertIn(word, line)
+
+    def test_s8_s_fixture_dead_before_its_wipe_writes_the_line_then_fails(self):
+        """His death is the stimulus's own fault: the line says so, and the stimulus still ends fixture_died."""
+        died = self.method("Died")
+        order = [died.index(word) for word in ("Current().step == S::Step::AzilWipe && !wiped",
+                                               "intoP2Ms = furyMs ? uint32(elapsed - *furyMs) : 0;",
+                                               "WipeLine(false);", "Fail(why);")]
+        self.assertEqual(order, sorted(order))
+        for name in ("Settle", "Engage", "Phase2", "IntoPhase2"):
+            with self.subTest(name=name):
+                self.assertIn("!why.empty()) { Died(why); return; }", self.method(name))
 
     def test_a_forced_pull_goes_on_its_step_s_line(self):
         """The audit's rule G (PM 2026-12-24): each phase clears forced, so the step keeps its own flag, from its first
