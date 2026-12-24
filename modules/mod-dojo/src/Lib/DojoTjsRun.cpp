@@ -630,6 +630,8 @@ void Run::Died(Who who, Death const& death, uint64_t nowMs)
     }
 }
 
+void Run::Evaded(Who /*who*/, uint8_t /*reason*/, double /*homeYards*/) { }
+
 void Run::Credited(uint32_t creditEntry, bool updated)
 {
     if (std::optional<Boss> const boss = CreditBoss(creditEntry); updated && boss && Open(*boss))

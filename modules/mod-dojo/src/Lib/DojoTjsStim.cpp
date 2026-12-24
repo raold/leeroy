@@ -134,6 +134,8 @@ std::string_view WipeFailure(bool phase3Reached, bool wiped)
     return wiped ? "" : "no_wipe";
 }
 
+bool LiuIsBack(LiuHome const& /*liu*/) { return false; }
+
 std::string_view AfterLiuPhase3(Kind kind, Tjs::Boss boss)
 {
     if (kind == Kind::Wipe)
@@ -224,6 +226,10 @@ std::string_view MomentFailure(Tjs::Boss boss)
     return "";
 }
 
+std::optional<std::size_t> NearestPool(Point /*at*/, std::vector<Pool> const& /*pools*/) { return std::nullopt; }
+
+std::string_view PoolFailure(bool /*poolSeen*/, bool /*auraOn*/, uint64_t /*waitedMs*/) { return ""; }
+
 uint32_t ResetReadMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs)
 {
     return Read(wipedMs, backMs, nowMs);
@@ -248,6 +254,8 @@ uint32_t UltimateMs(uint64_t stack10Ms, std::optional<uint64_t> castMs, uint64_t
 {
     return Read(stack10Ms, castMs, nowMs);
 }
+
+bool IntensityDue(std::optional<uint64_t> /*firstBlowMs*/, uint64_t /*nowMs*/) { return false; }
 
 std::string_view S7Failure(S7Part part, bool started, bool missing)
 {
@@ -305,6 +313,10 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
+bool InsideRoom(Point /*at*/, Point /*door*/, Point /*home*/) { return false; }
+
+std::string_view RoomFailure(uint32_t /*outside*/, bool /*doorShut*/) { return ""; }
+
 void TouchCount::Application(uint32_t holders)
 {
     ++applications;
@@ -314,6 +326,8 @@ void TouchCount::Application(uint32_t holders)
 void TouchCount::Sample(uint32_t holders) { holdersMax = std::max(holdersMax, holders); }
 
 bool StayedPut(Point from, Point now) { return Yards(from, now) <= StayYards; }
+
+std::optional<PathSpot> AlongPath(std::vector<Point> const& /*path*/, float /*yards*/) { return std::nullopt; }
 
 std::string_view EntranceFailure(bool triggersFound, uint32_t members, bool fixtureTeleported)
 {

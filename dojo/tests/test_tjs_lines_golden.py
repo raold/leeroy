@@ -12,7 +12,7 @@ from leeroy_dojo.realm import gates, tjs
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "tjs_lines.jsonl"
 TAGS = {"open": (tjs.OPEN_TAG, tjs.OPEN), "fight": ("dojo_tjs_fight", tjs.FIGHT), "hit": ("dojo_tjs_hit", tjs.HIT),
-        "xp": ("dojo_tjs_xp", tjs.XP), "mech": ("dojo_tjs_mech", tjs.MECH)}
+        "xp": ("dojo_tjs_xp", tjs.XP), "mech": ("dojo_tjs_mech", tjs.MECH), "end": (tjs.END_TAG, tjs.END)}
 
 
 def load_cases():
@@ -64,6 +64,9 @@ class TjsLinesGoldenTest(unittest.TestCase):
                          {"object", "spawn_id", "none"})
         self.assertEqual({c["fields"]["variant"] for c in cases if c["kind"] == "fight"}, set(tjs.VARIANTS))
         self.assertIn(0, {c["fields"]["spell"] for c in cases if c["kind"] == "hit"})  # the Sha's melee
+        ends = [c["fields"] for c in cases if c["kind"] == "end"]
+        self.assertEqual({e["result"] for e in ends}, {"kill", "wipe", "reset", "lost", "unknown"})
+        self.assertEqual({e["boss"] for e in ends}, set(tjs.BOSSES))
 
     def test_every_line_is_its_kind_s_whole_schema(self):
         for case in load_cases():

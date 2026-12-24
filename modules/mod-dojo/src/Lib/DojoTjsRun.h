@@ -150,6 +150,11 @@ struct Sample
     std::set<uint64_t> sunsSelectable;
     bool figmentDoubt = false;  // any figment holds Gathering Doubt
     std::array<std::optional<bool>, DoorCount> doors{};  // open; none while the door is not loaded
+    // Each boss's health (percent; Lorewalker's is his foes') and distance from home while he fights, and the living
+    // members: the end line's readings.
+    std::array<std::optional<double>, BossCount> healthPct{};
+    std::array<std::optional<double>, BossCount> homeYards{};
+    std::optional<uint32_t> living;
 };
 
 // A watched spell's hit on a player, from the spell-hit hooks (before armor and absorb). Not HitInfo: the core's
@@ -200,6 +205,8 @@ public:
     void Created(Who who, uint64_t nowMs);  // a creature added to the world
     void Died(Who who, Death const& death, uint64_t nowMs);
     void Credited(uint32_t creditEntry, bool updated);  // the instance's encounter credit (updated: a new bit)
+    // A creature leaving its fight: the core's EvadeReason and how far from home it stood. Kept for a boss's end line.
+    void Evaded(Who who, uint8_t reason, double homeYards);
     // A door's state change, with the bosses' states as the hook sees them (set before the door's update).
     void DoorChanged(uint32_t goEntry, bool open, std::array<uint8_t, BossCount> const& states, uint64_t nowMs);
     // A member's first entry stands: its level and that level's XP to the next. Each entry also says whether the

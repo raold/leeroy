@@ -67,6 +67,8 @@ std::string FormatFight(FightLine const& line, Variant variant)
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond) + " variant=" + VariantName(variant);
 }
 
+std::string FormatEnd(EndLine const& /*line*/) { return ""; }
+
 std::string FormatHit(Hit const& h)
 {
     return "dojo_tjs_hit spell=" + N(h.spell) + " victim=" + N(h.victim) + " role=" + RoleName(h.role) +
@@ -161,7 +163,8 @@ std::string FormatLorewalkerWipeStim(LorewalkerWipe const& w)
     return line;
 }
 
-std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts)
+std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts,
+                          bool /*ultimateAura*/, std::optional<bool> /*intensityOn*/)
 {
     return "dojo_tjs_stim name=s7 s7_part=a stack10_ms=" + N(stack10Ms) + " ultimate_ms=" + N(ultimateMs) +
            " intensity_after=" + N(intensityAfter) + " ultimate_casts=" + N(ultimateCasts);

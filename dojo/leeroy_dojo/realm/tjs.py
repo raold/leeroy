@@ -381,6 +381,8 @@ FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "co
          "variant": VARIANTS}
 OPEN_TAG = "dojo_tjs_open"
 OPEN = {"instance": "count", "forced": VARIANTS}
+END_TAG = "dojo_tjs_end"
+END = {}
 HIT = {"spell": "count", "victim": "count1", "role": ("tank", "healer", "dps"), "src": "count", "ms": "count",
        "floor_band": ("wading", "lower", "dry", "unknown"), "pct": "rate"}
 XP = {"member": "count1", "level": "count", "gained": "count", "needed": "count1", "lib_elites_killed": "count",

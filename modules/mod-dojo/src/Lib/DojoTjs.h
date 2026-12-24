@@ -86,6 +86,30 @@ using FightLine = Dungeon::FightLine<Boss>;
 // One boss pull; the variant is Lorewalker's story, none for the other bosses.
 std::string FormatFight(FightLine const& line, Variant variant);
 
+// Each pull's last line (PM 2026-12-24), which no gate reads: how it ended, the boss's health and distance from home as
+// he last fought, and who was still alive.
+enum class PullEnd : uint8_t
+{
+    Kill,
+    Wipe,    // the whole party died in it
+    Reset,   // the boss left the fight with members alive
+    Lost,    // the party left
+    Unknown  // no kill, and nobody read who was alive
+};
+struct EndLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    Boss boss = Boss::Mari;
+    PullEnd result = PullEnd::Unknown;
+    uint64_t ms = 0;
+    std::optional<double> bossPct;  // the last reading while he fought; Lorewalker's is his foes'
+    std::optional<uint32_t> alive;
+    std::optional<double> homeYards;  // where he left the fight, else the last reading; none for Lorewalker
+    std::optional<uint8_t> evade;     // the core's EvadeReason, when the boss himself evaded
+};
+std::string FormatEnd(EndLine const& line);
+
 // One hit of a spell C7 reports (spell 0 is the Sha's melee), as a share of the victim's maximum health in percent.
 struct Hit
 {
@@ -337,7 +361,10 @@ std::string FormatWipeStim(bool phase3, uint32_t summonsLeft, uint32_t liuBackMs
 std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t> const& aurasLeft,
                                 std::vector<uint32_t> const& casters);
 std::string FormatLorewalkerWipeStim(LorewalkerWipe const& wipe);
-std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts);
+// ultimateAura: Ultimate Power's aura was seen on Strife. intensityOn: Intensity's own aura was on him one second after
+// the first blow that landed; none when that second never came.
+std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts,
+                          bool ultimateAura = false, std::optional<bool> intensityOn = std::nullopt);
 std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs);
 std::string FormatRestartStim(uint32_t killsSaved, bool twinOpen, bool exitsOpen, uint32_t liuMs);
 std::string FormatFigmentsStim(uint32_t living, uint32_t figmentsMade, uint32_t killedBeforeMs,
