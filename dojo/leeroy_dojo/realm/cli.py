@@ -304,6 +304,12 @@ def run(args: argparse.Namespace) -> int:
                     # A hold too short to sample has no sampled span, only its own length (review r2's N2).
                     span = f"{w['from_ms']}-{w['to_ms']} ms" if "from_ms" in w else f"held {w['held_ms']} ms, unsampled"
                     print(f"     {span}, enslaved {w['enslaved']}: {w['reading']}")
+                    if a := w.get("after"):
+                        state = "alive" if a["alive"] else "dead"
+                        print(f"       {a['ms']} ms on: {state}, lowest {a['low_hp']:.2f}%, lost {a['lost']}, "
+                              f"{a['party']} of it by the party")
+                if "after" in found:
+                    print(f"     after a release: {found['after']}")
                 for s in found.get("shields", []):
                     print(f"     shield {s['shield']}: {s['reading']}")
                 for note in found.get("notes", []):

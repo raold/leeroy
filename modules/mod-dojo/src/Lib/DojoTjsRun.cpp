@@ -205,13 +205,19 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
             mech.Add(MechId::WatersTicks, c.watersTicks);
             uint64_t const burstAt = c.burstStart.value_or(closeMs);
             uint64_t const goneAt = c.bubbleGone.value_or(closeMs);
+            // A burst reads from its end, or from when it was due if none came, but never from later than one cut and
+            // its recast allow: the bubble's bar fails a burst that is lost, and one that is cut again and again.
+            std::optional<uint64_t> burstEnd = c.burstEnd;
+            if (c.burstStart && c.burstLast)
+                burstEnd = std::min(burstEnd.value_or(*c.burstLast + BurstCastMs),
+                    *c.burstStart + BurstRecastMs + BurstCastMs);
             MariChain chain;
             chain.waters = c.waters;
             chain.burst = c.burstStart.has_value();
             chain.water4ToBurst = c.water4 ? Ms(Since(*c.water4, burstAt)) : 0;
-            chain.burstEndToGone = c.burstEnd ? Ms(Since(*c.burstEnd, goneAt)) : 0;
+            chain.burstEndToGone = burstEnd ? Ms(Since(*burstEnd, goneAt)) : 0;
             bool const late = c.water4 && Since(*c.water4, burstAt) > BurstWindowMs;
-            bool const held = c.burstEnd && Since(*c.burstEnd, goneAt) > BubbleGoneMs;
+            bool const held = burstEnd && Since(*burstEnd, goneAt) > BubbleGoneMs;
             if (c.water4 && (late || held))
                 mech.Add(MechId::BubbleStuckPulls);
             mech.Flag(MechId::BubbleGoneSeen, c.burstEnd && c.bubbleGone);
@@ -417,8 +423,12 @@ void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
 
 void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
 {
-    if (casterEntry == Id::Mari && spell == Id::BubbleBurst && Open(Boss::Mari) && !Of(Boss::Mari).burstStart)
-        Of(Boss::Mari).burstStart = nowMs;
+    if (casterEntry != Id::Mari || spell != Id::BubbleBurst || !Open(Boss::Mari))
+        return;
+    PullCounts& c = Of(Boss::Mari);
+    if (!c.burstStart)
+        c.burstStart = nowMs;
+    c.burstLast = nowMs;
 }
 
 void Run::Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)

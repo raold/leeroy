@@ -453,11 +453,12 @@ output in `patches/`:
   the bots now stay on the party member he controls until half health frees them,
   and let go at once when it does. They used to drop that member every other tick
   ([details](patches/mod-playerbots/TOTT.md)).
-- **Blackrock Caverns** (playerbots patches 0092 and 0104): a `cata-brc` strategy
+- **Blackrock Caverns** (playerbots patches 0092, 0104 and 0105): a `cata-brc` strategy
   for the Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts.
   Damage dealers break Rom'ogg's Chains of Woe, with their pets and held
   cooldowns since 0104, and run from The Skullcracker, bot
-  damage dealers hold Corla's beams and step out at 70 stacks of Evolution,
+  damage dealers hold Corla's beams in turns and hand them over before
+  Evolution turns them (since 0105),
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
   shadows ([details](patches/mod-playerbots/BRC.md)).
@@ -701,7 +702,7 @@ Apply them to a checkout of each module with
 
 | Path | What |
 |---|---|
-| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json]` is the pre-merge gate: base main, not a draft, merge state CLEAN, the ruleset's required checks green, every review thread resolved, and a review of the last non-merge commit, either Codex's or a `claude-local reviewed <sha>` PR comment from a maintainer (exit 0 ready, 1 not ready, 2 tool error; stub tests in `scripts/tests/pr-ready.sh`) |
+| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json] [--codex-skip "<reason>"]` is the pre-merge gate: base main, not a draft, merge state CLEAN, the ruleset's required checks green (a suite may be skipped instead when main's `scripts/ci/suites.py` names it, `plan` in the newest `ci` run on the head succeeded, that run is complete and no attempt of it was cancelled; never when the pull request changes `.github/workflows/`, `.github/actions/` or `scripts/ci/`, or its list of files cannot be read in full; the output names what was skipped), every review thread resolved, and a review of the last non-merge commit, either Codex's or a PR comment from a maintainer that starts with `claude-local reviewed <sha>`, and Codex finished on that commit or a later merge of main, with no review of its still running (never skipped), requested, failed or unreadable (`--codex-skip` goes on without those) and every finding it stated on any commit settled there or later, by a resolved thread, a clean receipt or a clean finish, one of its security review only by a resolved thread or that review's own word (never skipped); it prints one line for each source it read (exit 0 ready, 1 not ready, 2 tool error; stub tests in `scripts/tests/pr-ready.sh`) |
 | `config/` | Snapshots of the live server and module configs, secrets masked |
 | `patches/mod-playerbots/` | Local playerbots commits, as `git format-patch` output |
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
