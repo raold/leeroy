@@ -2,6 +2,7 @@
 only lists its models. Then what the mind and picker/ share as data or over a pipe: the plan's commands
 against that package's own parser, its scores file against the gate's reader, its server against the client."""
 import asyncio
+import functools
 import hashlib
 import json
 import os
@@ -60,6 +61,15 @@ def ollama():
     server.server_close()
 
 
+@functools.cache
+def card() -> str:
+    """The picker's own, which the mind knows nothing of."""
+    if not (PICKER / "leeroy_picker").is_dir():
+        return "invented"
+    return subprocess.run([sys.executable, "-B", "-c", "from leeroy_picker.card import CHATTER_CARD as c; print(c, end='')"],
+                          cwd=PICKER, capture_output=True, encoding="utf-8", timeout=60, check=True).stdout
+
+
 class Ready(Made):
     """A mind, a dataset and a training folder with everything `prepare` asks for. The picker's venv is a
     file: `versions` is what its Python would say is installed."""
@@ -90,7 +100,8 @@ class Ready(Made):
         assert python == self.python
         if args[:2] == ("-I", "-c"):
             return json.dumps({name: self.versions.get(name) for name in args[3:]})
-        assert args[:4] == ("-m", "leeroy_picker", "pairs", "check") and cwd == self.repo / "picker"
+        assert args[:2] == ("-m", "leeroy_picker") and args[2:4] in (("pairs", "check"), ("public", "check"))
+        assert cwd == self.repo / "picker"
         if not (PICKER / "leeroy_picker").is_dir():
             return '{"type": "done", "outputs": {}, "metrics": {}}\n'
         return subprocess.run([sys.executable, *map(str, args)], cwd=PICKER, capture_output=True, text=True, timeout=60,
@@ -115,7 +126,7 @@ class Ready(Made):
                                     "reply": "[NAME]: yeah" if i in nicks else "yeah"}
                                    for i, r in enumerate(lines(self.contexts)[:n])])
         (self.replies.parent / "setup.json").write_text(json.dumps(
-            {"card": "invented", "think": False, "options": PRESET["options"], **setup}), encoding="utf-8")
+            {"card": card(), "think": False, "options": PRESET["options"], **setup}), encoding="utf-8")
 
     def prepare(self, run="picker-1", *args):
         return picker(self.rig, "prepare", "--dataset", self.dataset, "--run", run, "--train-root", self.train, *args)
@@ -222,10 +233,34 @@ def test_a_picker_that_gives_no_answer_prepares_nothing(ready, capsys, monkeypat
     assert ready.prepare() == 2 and "answer" in capsys.readouterr().err and not ready.run().exists()
 
 
-@pytest.mark.parametrize("n, setup", [(540, {}), (600, {"think": None}), (600, {"options": {"temperature": 0.2}})])
-def test_replies_that_are_few_or_asked_otherwise_are_no_cache(ready, n, setup):
-    ready.cache(n, **setup)
+def test_few_replies_are_no_cache(ready):
+    ready.cache(540)
     assert ready.prepare() == 0 and "public-replies" in names(ready.plan())
+
+
+@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
+@pytest.mark.parametrize("n", [600, 420, 0])
+@pytest.mark.parametrize("setup", [{"card": "an older card"}, {"think": None}, {"options": {"temperature": 0.2}}])
+def test_replies_that_were_asked_for_otherwise_are_said_by_prepare(ready, capsys, n, setup):
+    """All there, `train` would learn them as if they were today's. Too few, the picker adds none to them,
+    which a run would find out after its bench."""
+    ready.cache(n, **setup)
+    was = {p.name: p.read_bytes() for p in ready.replies.parent.iterdir()}
+    assert ready.prepare() == 2
+    err = capsys.readouterr().err
+    assert "replies_of_another_preset" in err and str(ready.replies.parent) in err and len(err.splitlines()) == 1
+    assert not ready.run().exists() and not (ready.rig.data / ledger.PLANS).exists()
+    assert {p.name: p.read_bytes() for p in ready.replies.parent.iterdir()} == was
+    ready.replies.parent.rename(ready.train / "away")
+    assert ready.prepare() == 0 and "public-replies" in names(ready.plan())
+
+
+@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
+def test_replies_are_not_reused_when_their_setup_is_gone(ready, capsys):
+    """Nobody can say which card they answer."""
+    ready.cache()
+    (ready.replies.parent / "setup.json").unlink()
+    assert ready.prepare() == 2 and "replies_of_another_preset" in capsys.readouterr().err
 
 
 def test_a_few_replies_that_never_came_are_no_reason_to_ask_again(ready):

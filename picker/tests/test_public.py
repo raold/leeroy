@@ -12,7 +12,7 @@ from leeroy_picker.corpora import Corpus
 from leeroy_picker.files import Refused
 from leeroy_picker.public import Context, Reply, Talk
 
-from conftest import check_event
+from conftest import DIGEST, check_event
 
 SAMPLE = Path(__file__).with_name("fixtures") / "irc_sample.txt"
 PRESET = {"model": "live", "think": False, "options": {"temperature": 0.9, "min_p": 0.05, "top_p": 1.0,
@@ -288,6 +288,44 @@ def test_generate_refuses_to_add_to_replies_of_another_preset(fake_ollama, tmp_p
     run_generate(fake_ollama, tmp_path, stop_after=1)
     with pytest.raises(Refused):
         run_generate(fake_ollama, tmp_path, preset={**PRESET, "options": {**PRESET["options"], "temperature": 0.2}})
+
+
+def test_generate_refuses_to_add_to_replies_to_another_card(fake_ollama, tmp_path, monkeypatch):
+    run_generate(fake_ollama, tmp_path, stop_after=1)
+    monkeypatch.setattr(public, "CHATTER_CARD", "another card")
+    with pytest.raises(Refused, match="replies_of_another_preset"):
+        run_generate(fake_ollama, tmp_path)
+
+
+def test_replies_are_checked_against_what_would_be_sent_now(fake_ollama, tmp_path, monkeypatch):
+    folder = tmp_path / "replies" / DIGEST
+    public.check_replies(folder, PRESET)        # none yet
+    assert not folder.exists()
+    run_generate(fake_ollama, tmp_path, stop_after=3)
+    was = {p.name: p.read_bytes() for p in folder.iterdir()}
+    public.check_replies(folder, PRESET)
+    public.check_replies(folder, {**PRESET, "model": "the same weights under another tag"})
+    for other in ({"think": None}, {"options": {**PRESET["options"], "temperature": 0.2}}):
+        with pytest.raises(Refused, match="replies_of_another_preset"):
+            public.check_replies(folder, {**PRESET, **other})
+    with monkeypatch.context() as changed:
+        changed.setattr(public, "CHATTER_CARD", "another card")
+        with pytest.raises(Refused, match="replies_of_another_preset"):
+            public.check_replies(folder, PRESET)
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == was
+
+
+@pytest.mark.parametrize("raw", [None, b"", b'{"card": "You are'])
+def test_replies_without_a_setup_are_nobodys(fake_ollama, tmp_path, raw):
+    """Killed while it was written, or deleted by hand: the replies would pass for today's."""
+    run_generate(fake_ollama, tmp_path)
+    setup = tmp_path / "replies" / DIGEST / "setup.json"
+    setup.unlink()
+    if raw is not None:
+        setup.write_bytes(raw)
+    with pytest.raises(Refused, match="replies_of_another_preset"):
+        run_generate(fake_ollama, tmp_path)
+    assert len(fake_ollama.requests) == 6
 
 
 def test_generate_keeps_its_slots_busy_and_asks_each_context_once(fake_ollama, tmp_path):

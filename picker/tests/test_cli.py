@@ -74,6 +74,21 @@ def test_generate_and_bench_take_model_think_and_options_from_the_preset(tmp_pat
     assert all(r["think"] is False for r in fake_ollama.requests)
 
 
+def test_public_check_says_whether_generate_would_add_to_the_replies(tmp_path, capfd, fake_ollama, monkeypatch):
+    preset, folder = written(tmp_path / "preset.json", json.dumps(PRESET).encode()), tmp_path / "replies" / DIGEST
+    command = ("public", "check", "--replies", folder, "--preset", preset)
+    fine = (0, [{"type": "done", "outputs": {}, "metrics": {}}])
+    assert run(capfd, *command) == fine and not folder.exists()
+    public.generate(contexts(2), ollama=fake_ollama.url, model="live", preset=PRESET, out=tmp_path / "replies",
+                    emit=check_event)
+    assert run(capfd, *command) == fine
+    monkeypatch.setattr(public, "CHATTER_CARD", "another card")
+    assert run(capfd, *command) == (2, [{"type": "error", "code": "replies_of_another_preset"}])
+    preset.write_text(json.dumps({**PRESET, "options": {}}), encoding="utf-8")
+    assert run(capfd, *command) == (2, [{"type": "error", "code": "preset_incomplete"}])
+    assert len(fake_ollama.requests) == 2 and sorted(p.name for p in folder.iterdir()) == ["replies.jsonl", "setup.json"]
+
+
 def test_pairs_merge(tmp_path, capfd):
     inputs = Inputs(tmp_path)
     inputs.write(ROWS, CONTEXTS)
