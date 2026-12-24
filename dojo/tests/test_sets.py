@@ -1974,10 +1974,10 @@ class SetsTest(unittest.TestCase):
         for faults in ({}, dict(lose=(2, 11, 15)), dict(unread=(1, 4, 12), lose=(3,)), dict(crash=(6,), hang=(12,)),
                        dict(key="tjs", lose=(12, 13, 15)), dict(first=("S5",), lose=(11, 14, 15))):
             with self.subTest(**faults):
-                read, proof = (self.written(mode, **faults).split(b"\n") for mode in ("read", "proof"))
+                read, proof = (self.written(mode, **faults).splitlines(keepends=True) for mode in ("read", "proof"))
                 self.assertEqual(len(read), len(proof))
-                self.assertEqual([(a, b) for a, b in zip(read, proof) if a != b],
-                                 [(b'  "mode": "read",', b'  "mode": "proof",')])
+                self.assertEqual([(a.strip(), b.strip()) for a, b in zip(read, proof) if a != b],
+                                 [(b'"mode": "read",', b'"mode": "proof",')])
 
     def test_a_resume_never_changes_the_mode(self):
         """Nor does a state from before the modes, which began as every run then did, become a proof."""

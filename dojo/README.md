@@ -2227,6 +2227,13 @@ runner holds the realm between runs:
   never a verdict or a quiet no data, and the report is never `ok`, so no release gate takes it. A resume keeps the run's
   own seeds (`--seeds` again must match them), a full run never resumes as a partial one, and `--seeds` beside `--only`
   or `--judge`, or outside 1 to the set's own count, is refused before anything changes.
+- **The mode** (PM, 2026-12-24): `--mode read`, the default, runs everything. `--mode proof` starts no run once a set's
+  clear bar is out of reach: the runs lost (a crash, a run stopped at the cap, a run that did not clear) leave fewer than
+  the 9 of 10 (set A) or 3 of 5 (set B) that G2 or G3 needs. An unread run is no clear, but never counts as lost. The
+  stopped set and every set after it start nothing more, on a resume too. Its gate reads `fail` (`stopped: 2 clears in 4
+  runs, 9 needed`), every gate over runs that did not happen reads `no data` (`stopped early`), and the others keep
+  their verdict. A set that was not stopped reports the same in both modes. `state.json` and `report.json` name the
+  mode, a resume never changes it (a state from before the modes is `read`), and `proof` does not go with `--seeds`.
 
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or

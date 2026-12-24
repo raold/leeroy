@@ -35,7 +35,13 @@ records (written whole or not at all); report.json keeps ids and counts only.
 
 `--seeds SET=N` (PM 2026-12-22, for a diagnostic such as BRC's round 0) runs only the named sets, each its first N
 seeds. Such a run is partial in its state and its report for good: a resume keeps its seeds, a full run never resumes as
-one, and every gate reads PARTIAL, never a verdict, so a release gate refuses its report."""
+one, and every gate reads PARTIAL, never a verdict, so a release gate refuses its report.
+
+`--mode proof` (PM 2026-12-24; `read`, the default, runs everything) starts no run once a set's clear bar is out of
+reach: once the runs read as lost leave fewer than the clears it needs (the table's `clears`, its judge's constants). An
+unread run is no clear, but never counts as lost. The stopped set and every later one start nothing more, on a resume
+too; its clear gate (G2 or G3) fails, a gate over runs that did not happen is no data, and the others keep the judge's
+verdict. A run keeps the mode it began in; one that was not stopped reports the same in both."""
 
 from __future__ import annotations
 
@@ -69,6 +75,9 @@ POOL_NEED = 2
 POOL_TRIES = 10  # a fresh realm's first boot may still be writing the pool: counted again POOL_RETRY_S apart
 POOL_RETRY_S = 30
 PARTIAL = "partial run: no gate verdict"  # every gate of a --seeds run
+MODES = ("read", "proof")  # everything runs, or nothing once a set's clear bar is out of reach
+STOPPED = "stopped early"  # a gate over runs that proof kept from starting
+CLEAR_GATES = {"A": "G2", "B": "G3"}
 STARTED = re.compile(r"Test plan started: (\S+) ")
 
 
@@ -113,8 +122,8 @@ class Sets:
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
     world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number names, one each
     party: Callable | None = None  # (spec, seed, the record's comp) -> why it breaks the set's party rule, or None
-    clears: tuple = ()
-    runless: tuple = ()
+    clears: tuple = ()  # the clears set A and set B need, its judge's constants; proof has nothing to stop by without
+    runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -129,7 +138,8 @@ class Sets:
 BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
            specs=(SetSpec("A", 82, 245, 1, 10), SetSpec("B", 80, 232, 11, 5), SetSpec("S5", 81, 245, 16, 1)),
            tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
-           stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge, cleared=brc.cleared)
+           stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge, cleared=brc.cleared,
+           clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"))
 
 
 def _tott_judge(set_82, set_80, stimuli, boots, load_ids) -> list:
@@ -141,7 +151,8 @@ TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
             specs=(SetSpec("A", 82, 245, 1, 10), SetSpec("B", 80, 232, 11, 5), SetSpec("S5", 81, 245, 16, 1)),
             tags=("dojo_tott_open", "dojo_tott_mech"),
             slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"),
-            stim_kind="dojo-tott-stim", xp_lines=tott.xp_lines, judge=_tott_judge, cleared=tott.cleared)
+            stim_kind="dojo-tott-stim", xp_lines=tott.xp_lines, judge=_tott_judge, cleared=tott.cleared,
+            clears=(tott.CLEARS_82, tott.CLEARS_80), runless=("G1", "G8", "G9", "G11"))
 
 
 def _tjs_judge(set_86, set_85, stimuli, boots, load_ids) -> list:
@@ -193,7 +204,7 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
                        ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))),
-           party=_tjs_party)
+           party=_tjs_party, clears=(tjs.CLEARS_86, tjs.CLEARS_85), runless=("G1", "G8", "G9", "G11"))
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
@@ -513,14 +524,16 @@ def stim_report(layout, table: Sets, source) -> tuple[dict, str]:
     return {}, f"no {table.stim_kind} report of this build that did not abort"
 
 
-def assemble(out: Path, state: dict, table: Sets) -> tuple[dict, tuple]:
-    """Each set's runs in seed order, and every session's boot, from the run's directory."""
+def assemble(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> tuple[dict, tuple]:
+    """Each set's runs in seed order, and every session's boot, from the run's directory; `live` names the Server.log of
+    a session whose world still runs."""
     by_seed = {}
     for session in state["sessions"]:
         name = session["name"]
         mine = [r for r in state["runs"] if r["session"] == name]
         recorded = [r for r in mine if r["record"] is not None]
-        paired = runs.pair(runs.spans(_lines(out / name / "Server.log"), table.tags), [r["record"] for r in recorded])
+        log = (live or {}).get(name, out / name / "Server.log")
+        paired = runs.pair(runs.spans(_lines(log), table.tags), [r["record"] for r in recorded])
         for r, run in zip(recorded, paired):
             run.manual = r["manual"]
             by_seed[(r["set"], r["seed"])] = run
@@ -533,6 +546,53 @@ def assemble(out: Path, state: dict, table: Sets) -> tuple[dict, tuple]:
                              errors=tuple(_lines(out / s["name"] / "boot-Errors.log")))
                   for s in state["sessions"] if s.get("booted", True))
     return sets_runs, boots
+
+
+def _held(table: Sets, state: dict) -> list[str]:
+    """The sets that start no more runs: the first one proof stopped, and every later one."""
+    names = [spec.name for spec in table.specs]
+    return names[min((names.index(name) for name in state.get("stopped_early", ())), default=len(names)):]
+
+
+def _stop_early(table: Sets, out: Path, state: dict, live: dict[str, Path] | None = None) -> None:
+    """proof: keep in the state each set whose lost runs leave its clear bar out of reach while it, or a later set, has
+    runs left to start. Only a run read as no clear (False) is lost, never an unread one (None)."""
+    if state["mode"] != "proof":
+        return
+    sets_runs, _ = assemble(out, state, table, live)
+    for at, (spec, needed) in enumerate(zip(table.specs, table.clears)):
+        read = [table.cleared(run) for run in sets_runs[spec.name]]
+        lost = sum(1 for clear in read if clear is False)
+        left = _left(table, state)
+        if spec.total - lost < needed and any(later.name in left for later in table.specs[at:]):
+            state.setdefault("stopped_early", {})[spec.name] = dict(clears=sum(1 for clear in read if clear is True),
+                                                                    runs=len(read), needed=needed)
+
+
+def _stop_text(stop: dict) -> str:
+    return f"stopped: {stop['clears']} clears in {stop['runs']} runs, {stop['needed']} needed"
+
+
+def _reads(table: Sets, gate: str) -> str | None:
+    """The set whose runs a gate reads, None for one of the boot logs and the stimuli alone. A gate no rule places reads
+    set A: a stop never leaves it a verdict over runs that did not happen."""
+    if gate in table.runless:
+        return None
+    if gate == CLEAR_GATES["B"]:
+        return "B"
+    return "S5" if gate == "G10" and table.xp_lines is not None else "A"
+
+
+def _stopped_gate(table: Sets, state: dict, sets_runs: dict, gate: gates.Gate) -> gates.Gate:
+    """A gate of a run that proof stopped: a stopped set's clear gate fails, a gate over a set whose runs did not all
+    happen is no data, and any other is the judge's."""
+    name = _reads(table, gate.name)
+    if name is None:
+        return gate
+    if name in state["stopped_early"] and gate.name == CLEAR_GATES[name]:
+        return gates.Gate(gate.name, "fail", _stop_text(state["stopped_early"][name]))
+    total = next(spec.total for spec in table.specs if spec.name == name)
+    return gate if len(sets_runs[name]) == total else gates.Gate(gate.name, "no data", STOPPED)
 
 
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
@@ -555,6 +615,8 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     judged = table.judge(a, b, stimuli, boots, load_ids)
     if state.get("partial") is not None:  # the gates name themselves; none of them judges a partial run
         judged = [gates.Gate(g.name, "partial", PARTIAL) for g in judged]
+    if state.get("stopped_early"):
+        judged = [_stopped_gate(table, state, sets_runs, g) for g in judged]
     report["gates"] = [asdict(g) for g in judged]
     every = [r for rs in sets_runs.values() for r in rs]
     report["no_lines"] = runs.reason_counts(every)
@@ -562,7 +624,8 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     report["manual"] = sum(1 for r in every if r.manual)
     report["boots"] = len(boots)
     _counts(state, report)
-    report["ok"] = bool(judged) and all(g.verdict in ("pass", "report") for g in judged)
+    report["ok"] = (bool(judged) and all(g.verdict in ("pass", "report") for g in judged)
+                    and not state.get("stopped_early"))
     return report
 
 
@@ -601,15 +664,27 @@ def _partial(table: Sets, seeds: dict | None, only) -> dict[str, int] | None:
     return {spec.name: seeds[spec.name] for spec in table.specs if spec.name in seeds}
 
 
+def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
+    if mode is not None and mode not in MODES:
+        raise LayoutError(f"the sets' mode is {' or '.join(MODES)}, not {mode}")
+    if mode == "proof" and partial is not None:
+        raise LayoutError("a --seeds run gives no verdict; it does not go with proof mode")
+    if mode == "proof" and not table.clears:
+        raise LayoutError(f"the {table.label} table names no clear bars for proof mode")
+
+
 def _counts(state: dict, report: dict) -> None:
+    if state.get("stopped_early"):
+        report["stopped_early"] = state["stopped_early"]
     report["faults"] = len(state.get("faults", []))
     report["not_booted"] = sum(1 for s in state["sessions"] if s.get("booted") is False)
 
 
 def _left(table: Sets, state: dict) -> dict[str, int]:
-    done = {(r["set"], r["seed"]) for r in state["runs"]}
+    """The runs each set still has to start: none of a set that a stop holds back."""
+    done, held = {(r["set"], r["seed"]) for r in state["runs"]}, _held(table, state)
     left = {spec.name: sum(1 for s in _seeds_of(spec, state.get("partial")) if (spec.name, s) not in done)
-            for spec in table.specs}
+            for spec in table.specs if spec.name not in held}
     return {k: v for k, v in left.items() if v}
 
 
@@ -622,7 +697,8 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     if ids.fingerprints(paths + layers) != state["sql"]:
         raise LayoutError("the --sql-out files changed since the run; G1 would judge other rows")
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
-                  sql=state["sql"], overlay=state.get("overlay", table.overlay), left=_left(table, state), paused=None)
+                  sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=state.get("mode", "read"),
+                  left=_left(table, state), paused=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     if report["left"]:
@@ -636,6 +712,7 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
 
 def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=print) -> dict:
     partial = _partial(table, seeds, only)
+    _refuse_mode(table, mode, partial)
     if only and (unknown := [name for name in only if name not in {spec.name for spec in table.specs}]):
         raise LayoutError(f"the {table.label} sets hold no set {', '.join(unknown)}")
     if why := refusal(layout, table):
@@ -679,7 +756,11 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         if began != layout.rules_overlay:
             raise LayoutError(f"the run began under the {began} overlay and the layout names {layout.rules_overlay}; "
                               f"provision {began} to resume it, or start a new one")
+        mode_began = state.get("mode", "read")  # a state from before the modes: every run went to its end then
+        if mode is not None and mode != mode_began:
+            raise LayoutError(f"the run began in {mode_began} mode; resume it without --mode or with the same")
         state["overlay"] = began
+        state["mode"] = mode_began
         state["set_seeds"] = _set_seeds(table)
         state.setdefault("faults", [])
         state.setdefault("inflight", None)
@@ -691,13 +772,13 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                                              + uuid.uuid4().hex[:8])
         out.mkdir(parents=True, exist_ok=False)
         state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap,
-                     overlay=layout.rules_overlay, set_seeds=_set_seeds(table), sessions=[], runs=[], faults=[],
-                     inflight=None)
+                     overlay=layout.rules_overlay, mode=mode or "read", set_seeds=_set_seeds(table), sessions=[],
+                     runs=[], faults=[], inflight=None)
         if partial is not None:
             state["partial"] = partial
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
-                  preflight=preflight, overlay=state["overlay"], paused=None)
+                  preflight=preflight, overlay=state["overlay"], mode=state["mode"], paused=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     done = {(r["set"], r["seed"]) for r in state["runs"]}
@@ -753,11 +834,17 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             if session is not None and not world.running(layout):
                 log(f"{table.label} sets: the world went down between runs")
                 end_session()
+            if last_plan is not None:
+                _drain(layout, last_plan)
+            _stop_early(table, out, state, {session["name"]: Path(layout.logs) / "Server.log"} if session else None)
+            if spec.name in _held(table, state):
+                _save(out, state)
+                log(f"{table.label} sets: " + ", ".join(f"set {name} {_stop_text(stop)}" for name, stop
+                                                        in state["stopped_early"].items()) + "; no more runs start")
+                break
             if session is None and (stopped := boot()):
                 report["paused"] = stopped
                 break
-            if last_plan is not None:
-                _drain(layout, last_plan)
             entry: dict = {}
 
             def started(plan, spec=spec, seed=seed):
@@ -836,6 +923,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         try:
             _settle(layout, out, state, table)
+            _stop_early(table, out, state)
             _save(out, state)
         except Exception as error:
             report["settle_error"] = f"{type(error).__name__}: {error}"
