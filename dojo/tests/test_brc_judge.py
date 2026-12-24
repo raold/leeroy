@@ -61,7 +61,8 @@ STIMULI = {
     "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"],
     "quickkill": [f"dojo_brc_stim name=quickkill boss={b} auras_left=0" for b in brc.BOSSES],
     "puppy": ["dojo_brc_stim name=puppy beauty_out=1 pulls=2"],
-    "xp": ["dojo_brc_stim name=xp level=81 gained=560000 gained5=560000 needed=1704400 dead_kills=0"],
+    "xp": ["dojo_brc_stim name=xp member=1 level=81 gained=560000 gained5=560000 needed=1704400 dead_kills=0 "
+           "paying_kills=60"],
 }
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 BOOT = brc.Boot(lines=("Using configuration file worldserver.conf", READY), errors=())
@@ -318,6 +319,10 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(broken.verdict, plain.verdict)
         self.assertIn("returns over 20 s: unreadable in run 1", broken.detail)
         self.assertNotIn("EVIL", broken.detail)
+        orphan = gates(set_82=[run(extra=["dojo_brc_beam instance=1 pull=9 member=12 post=1 stacks=83 left_ms=1000 "
+                                          "back_ms=-1 ended=over died=0 feared=0"])] + [run() for _ in range(9)])["C4"]
+        self.assertEqual(orphan.verdict, plain.verdict)
+        self.assertIn("returns over 20 s: unreadable in run 1", orphan.detail, "its pull has no fight line")
 
     def test_c4_tells_who_left_with_a_post_and_who_without(self):
         got = gates(set_82=mixed({"mech": {"beam_left_other": 3, "beam_return_other_s_max": 14}}, 1))["C4"]
@@ -509,6 +514,30 @@ class StimuliTest(unittest.TestCase):
             self.assertEqual(g10(unread, "gained=560000 gained5=500000").verdict, "fail", unread)
         self.assertEqual(g10("gained=500000").verdict, "fail", "main fails it")
         self.assertEqual(g10("gained=500000 gained5=na").verdict, "fail")
+        for damaged in ("gained5=EVIL", "gained5=", "gained5=-3", "gained5=5e5", "gained5=560000x"):
+            with self.subTest(damaged=damaged):  # the review of #790, I1: main fails these, whatever the share says
+                self.assertEqual(g10(f"gained=560000 {damaged}").verdict, "no data")
+                self.assertEqual(g10(f"gained=300000 {damaged}").verdict, "fail")
+                hidden = g10(f"gained=560000 {damaged}", "gained=300000 gained5=300000")
+                self.assertEqual(hidden.verdict, "fail", "another member's fail stands")
+                self.assertNotIn("EVIL", hidden.detail)
+
+    def test_g10_takes_the_member_and_the_paying_kills_and_judges_neither(self):
+        """The review of #790, M3: read for the rules PR, which will. An older line has neither."""
+        def g10(*lines):
+            return gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
+                                               for line in lines]))["G10"]
+        for gained, want in ((560000, "pass"), (500000, "fail")):
+            paid = f"gained={gained} gained5={gained}"
+            old = g10(paid)
+            self.assertEqual(old.verdict, want)
+            for more in ("member=2 paying_kills=60", "member=2", "paying_kills=60", "member=na paying_kills=na",
+                         "member=EVIL paying_kills=-1", "member= paying_kills="):
+                with self.subTest(gained=gained, more=more):
+                    self.assertEqual(g10(f"{more} {paid}"), old)
+        same = "member=1 paying_kills=60 gained=560000 gained5=560000"
+        self.assertEqual(g10(same, same).verdict, "pass", "one member twice is the rules PR's to refuse")
+        self.assertEqual(g10("member=1 member=2 gained=300000 gained5=300000").verdict, "no data", "as on main")
 
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")

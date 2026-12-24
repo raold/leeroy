@@ -109,7 +109,9 @@ class BrcObserverWiringTest(unittest.TestCase):
         """G10's gained5: the core shows a kill's rate in its own hook, just before that kill's XP."""
         xp = class_body("BrcXp")
         self.assertIn("PLAYERHOOK_ON_REWARD_KILL_REWARDER", xp)
-        self.assertIn("->KillRate(", method_body(xp, "OnPlayerRewardKillRewarder"))
+        body = method_body(xp, "OnPlayerRewardKillRewarder")
+        self.assertRegex(body, r"float& rate\) override")
+        self.assertIn("run->KillRate(player->GetGUID().GetRawValue(), rate);", body)  # the core's own, nothing else
 
     def test_the_stimulus_writes_its_line_beside_each_failure_of_what_it_tests(self):
         """Rule B: every way the wiped boss, the puppy or the restarted instance can let the test down goes through

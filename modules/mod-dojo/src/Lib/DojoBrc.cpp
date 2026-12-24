@@ -140,12 +140,11 @@ std::string FormatPuppyStim(bool beautyOut, uint32_t pulls)
     return "dojo_brc_stim name=puppy beauty_out=" + Bit(beautyOut) + " pulls=" + std::to_string(pulls);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
-                         uint32_t deadKills)
+std::string FormatXpStim(XpStimLine const& line)
 {
-    return "dojo_brc_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
-           " gained5=" + (gained5 ? std::to_string(*gained5) : "na") +
-           " needed=" + std::to_string(needed) + " dead_kills=" + std::to_string(deadKills);
+    return "dojo_brc_stim name=xp level=" + std::to_string(line.level) + " gained=" + std::to_string(line.gained) +
+           " gained5=" + (line.gained5 ? std::to_string(*line.gained5) : "na") +
+           " needed=" + std::to_string(line.needed) + " dead_kills=" + std::to_string(line.deadKills);
 }
 
 std::string FormatRomogg(RomoggLine const& line)
@@ -1482,9 +1481,9 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
             std::optional<uint32_t> five;
             if (entrant.gained5)
                 five = static_cast<uint32_t>(std::min(std::round(*entrant.gained5), double(UINT32_MAX)));
-            lines.push_back(FormatXpStim(entrant.level,
-                                         static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)), five,
-                                         entrant.needed, entrant.deadKills));
+            lines.push_back(FormatXpStim({ 0, entrant.level,
+                                           static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)), five,
+                                           entrant.needed, entrant.deadKills, 0 }));
         }
     lines.push_back(FormatMech(instance, mech, plansShared));
     return lines;

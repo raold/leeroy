@@ -168,10 +168,19 @@ std::string FormatFlat(uint32_t spell, int32_t amount);
 std::string FormatWipeStim(bool restart, bool obsidiusAttackable, bool engaged, uint32_t forced);
 std::string FormatQuickKillStim(Boss boss, uint32_t aurasLeft);
 std::string FormatPuppyStim(bool beautyOut, uint32_t pulls);
-// deadKills: the kills that paid the party XP while this member was dead, so got none of it.
-// gained5: its share of each kill as if five members were alive (Tjs::Gained5); none once a kill's rate was unread.
-std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
-                         uint32_t deadKills);
+// One member at S5's close.
+struct XpStimLine
+{
+    uint32_t member;  // its number among them, from 1 in order of entry, as in the other gates' xp lines
+    uint32_t level;
+    uint32_t gained;
+    // its share of each kill as if five members were alive (Tjs::Gained5); none once a kill's rate was unread
+    std::optional<uint32_t> gained5;
+    uint32_t needed;
+    uint32_t deadKills;    // the paying kills it got nothing of: dead, or not in the instance
+    uint32_t payingKills;  // the run's kills that paid the party XP
+};
+std::string FormatXpStim(XpStimLine const& line);
 
 // A bot's Corla beam or Karsh tank plan, as playerbots' dojo patch 0005 reports it, and its kinds (BrcPlanHook::Kind).
 // NoPath and Unsearched are Skullcracker plans alone (the dojo's 0007).
