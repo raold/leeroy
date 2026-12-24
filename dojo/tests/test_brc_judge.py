@@ -449,6 +449,18 @@ class LateFightTest(unittest.TestCase):
             got = gates(set_82=[run(record=None, log=log)] + [run() for _ in range(9)])[name]
             self.assertEqual(got.verdict, "no data", got.detail)
 
+    def test_without_its_record_a_run_may_have_lost_a_boss_s_lines(self):
+        """The record's kill count tells a loss from a fight never reached. Without a usable one the run is unread for
+        every boss that its lines don't show, whatever the reason; a crashed run has none and ended there."""
+        for name, boss, _ in self.BARS:
+            if boss:
+                for record in (None, {"bossesKilled": "?", "durationS": 1800, "deaths": []}):
+                    with self.subTest(name=name, boss=boss, record=record):
+                        got = gates(set_82=mixed(self.missed(boss) | {"record": record}, 1))[name]
+                        self.assertEqual(got.verdict, "no data", got.detail)
+                crashed = self.missed(boss) | {"record": None, "crashed": True}
+                self.assertEqual(verdict(name, set_82=mixed(crashed, 1)), "pass", (name, boss))
+
     def test_an_eight_in_ten_bar_is_no_data_only_if_the_unread_run_could_decide_it(self):
         for unread in ({"mech": False}, {"log": [line for line in lines() if "brc_encounter" not in line]}):
             for short, want in ((0, "pass"), (1, "pass"), (2, "no data"), (3, "fail")):

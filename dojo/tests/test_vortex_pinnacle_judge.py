@@ -1188,6 +1188,18 @@ class LootTest(GateCase):
                     self.assertIn("dojo_vp_mech", log[-1])
                     self.assertIn(boss, self.check("no data", where=where, log=log).detail)
 
+    def test_without_its_mask_a_run_may_have_lost_a_boss_s_lines(self):
+        """Without a readable done mask nothing tells a loss from a boss not reached. A crashed run has no mask and
+        ended there."""
+        for mech in (False, dict(done_mask="x")):
+            with self.subTest(mech=mech):
+                gate = judged(a=set_a({4: dict(skip=("asaad",), mech=mech)}))["C6"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("no done mask tells whether asaad was killed", gate.detail)
+                self.assertEqual(verdict_of("C6", a=set_a({4: dict(mech=mech)})), "pass")
+        crashed = dict(skip=("asaad",), mech=False, crashed=True, record=None)
+        self.assertEqual(verdict_of("C6", a=set_a({4: crashed})), "pass")
+
     def test_a_wrong_drop_fails_beside_a_kill_whose_lines_are_lost(self):
         log = [line for line in run_lines(loot={"ertan": "1"}) if "boss=asaad" not in line]
         self.check("fail", log=log)

@@ -1324,6 +1324,19 @@ class LateFightFloorTest(unittest.TestCase):
             b[2] = set_run(level=82, **without(boss))
             self.assertEqual(verdict_of("C8", b=b), "no data", boss)
 
+    def test_without_its_mask_a_run_may_have_lost_a_boss_s_lines(self):
+        """Without a readable done mask nothing tells a loss from a boss not reached, so the run is unread for every
+        boss without a done line. A crashed run has no mask and ended there."""
+        for name, skip in (("C3", ("slabhide", "ozruk", "azil")), ("C8", ("azil",))):
+            for mech in (False, {"done_mask": "x"}):
+                with self.subTest(name=name, mech=mech):
+                    gate = judged(a=set_a(replace={4: dict(skip=skip, mech=mech)}))[name]
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertIn(f"5: no done mask tells whether {skip[0]} was killed", gate.detail)
+                    self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(mech=mech)})), "pass")
+            crashed = dict(skip=skip, mech=False, crashed=True, record=None)
+            self.assertEqual(verdict_of(name, a=set_a(replace={4: crashed})), "pass")
+
     def test_set_b_has_no_floor(self):
         """C8 alone reads set B's kills, and G3 lets two of its five runs stop early."""
         for boss in BOSSES:
