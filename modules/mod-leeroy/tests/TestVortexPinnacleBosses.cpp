@@ -486,3 +486,17 @@ LEEROY_TEST(VortexPinnacleBosses_StormsEdgeAsCpp)
     std::string const script = Code(Block(ertan, "class spell_ertan_storms_edge_script "));
     CHECK(Has(script, "GetHitUnit()->CastSpell(caster,uint32(GetEffectValue()),true);"));
 }
+
+// A kick on his Lightning Bolt locks his Nature school, and Spell::CheckCast refuses a creature's untriggered cast of a
+// locked school without a word. TDB's Ertan can't be kicked; ours can. So Storm's Edge and the ticker it replaces are
+// cast triggered: a kick stops his bolt, never his timed mechanic.
+LEEROY_TEST(VortexPinnacleBosses_StormsEdgeSurvivesAKickedBolt)
+{
+    std::string const boss = Code(Block(ReadVortexPinnacle("Ertan.cpp"), "struct boss_grand_vizier_ertan "));
+    for (char const* ticker : { "SPELL_STORMS_EDGE_PERIODIC", "SPELL_STORMS_EDGE_PERIODIC_2" })
+    {
+        CHECK(Has(boss, "DoCastSelf(" + std::string(ticker) + ",true);"));
+        CHECK(!Has(boss, "DoCastSelf(" + std::string(ticker) + ");"));
+    }
+    CHECK(Has(boss, "DoCastVictim(SPELL_LIGHTNING_BOLT);"));
+}
