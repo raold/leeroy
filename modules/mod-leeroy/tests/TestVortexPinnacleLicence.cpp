@@ -45,6 +45,9 @@ char const* const Ours = "// This file is part of leeroy (mod-leeroy), released 
 LEEROY_TEST(VortexPinnacleLicence_PortedFilesKeepTheUpstreamNotice)
 {
     std::tuple<char const*, char const*, char const*> const ported[] = {
+        { "Altairus.cpp", "boss_altairus.cpp", " " },
+        { "Asaad.cpp", "boss_asaad.cpp", " " },
+        { "Ertan.cpp", "boss_grand_vizier_ertan.cpp", " " },
         { "Instance.cpp", "instance_vortex_pinnacle.cpp", "" },
         { "Trash.cpp", "vortex_pinnacle.cpp", " " },
         { "VortexPinnacle.h", "vortex_pinnacle.h", "" },
