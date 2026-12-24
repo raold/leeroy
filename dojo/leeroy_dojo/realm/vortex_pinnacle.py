@@ -36,7 +36,8 @@ the instance's own lines number 0-2. A member is its low GUID in every position 
         ert_edge_held: members' 86299 while Ertan holds 86310; ert_edge_avoidable: while he does not.
         asa_stars: 52019 summoned. trash_due_<boss>: of the group's dead at the done, those due back within a day, or
         with no saved respawn, 5 s after it. trash_dead_end, trash_due_end: the same two over every dead boss's group at
-        the run's close
+        the run's close, without a death less than 5 s old: the instance gives a late one its long respawn 3 s after it.
+        Both due counts also take in a creature dead at its boss's done that stands again or is missing by then
 
 dungeon-clear's line for a member TeleportParty moved, in DungeonClear.log:
 `VortexPinnacle <dash> hook <n> fallback: trigger=<count> guid=<count> reason=<word>`.
@@ -131,8 +132,9 @@ STAR_DUE_MS = 12000  # C5: Asaad's first Skyfall Star comes 10 s into his pull
 
 # G9: each boss's list, an entry of two being either one (P1, P2)
 PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "asaad": ((87474,),)}
-# The damage spells G7 counts: Storm's Edge, the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
-HIT_SPELLS = frozenset((86299, 86292, 88357, 88308, 87553))
+# The spells dojo_vp_hit writes, by the id that deals the damage: Storm's Edge (86299, which G7 counts, is the member's
+# own cast before it), the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
+HIT_SPELLS = frozenset((86309, 86292, 88357, 88308, 87553))
 
 ROLES = ("tank", "healer", "dps")
 STEP = re.compile(r"[a-z0-9][a-z0-9_-]*")
