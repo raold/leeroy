@@ -429,6 +429,10 @@ output in `patches/`:
 - **Ready check answers** (playerbots patch 0102): a bot now answers a ready check
   the way the game client does. Its answer used to carry a byte of the bot's own
   id where the "ready" belongs.
+- **Ghur'sha's enslaved member** (playerbots patch 0103): in Throne of the Tides
+  the bots now stay on the party member he controls until half health frees them,
+  and let go at once when it does. They used to drop that member every other tick
+  ([details](patches/mod-playerbots/TOTT.md)).
 - **Blackrock Caverns** (playerbots patches 0092 and 0104): a `cata-brc` strategy
   for the Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts.
   Damage dealers break Rom'ogg's Chains of Woe, with their pets and held
