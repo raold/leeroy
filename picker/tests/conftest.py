@@ -1,4 +1,7 @@
 import json
+import math
+import re
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6,6 +9,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 DIGEST = "ab" * 32
+
+
+def check_event(event: dict) -> dict:
+    """The shapes a GPU run takes from a phase (the mind's gputrain/README.md); any other line ends the run.
+    Numbers, digests and codes: nothing in them can hold a text."""
+    rest = {k: v for k, v in event.items() if k != "type"}
+    number = lambda v: type(v) in (int, float) and math.isfinite(v)
+    match event["type"]:
+        case "loaded" | "step" | "eval":
+            assert all(map(number, rest.values())), event
+        case "done":
+            assert set(rest) == {"outputs", "metrics"} and all(map(number, rest["metrics"].values())), event
+            assert all(re.fullmatch("[0-9a-f]{64}", v) for v in rest["outputs"].values()), event
+            assert all(re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", k) for part in rest.values() for k in part), event
+        case "error":
+            assert set(rest) == {"code"} and re.fullmatch("[a-z0-9_]{1,40}", rest["code"]), event
+        case other:
+            raise AssertionError(f"a run knows no event {other}")
+    return event
 
 
 class Server:
@@ -93,6 +115,17 @@ class FakeFiles(Server):
         return (200, self.files[path]) if path in self.files else (404, b"")
 
 
+@pytest.fixture(autouse=True)
+def only_the_fakes(monkeypatch):
+    """No test reaches another machine, or the Ollama that may be running on this one."""
+    connect = socket.socket.connect
+
+    def guarded(self, address):
+        assert address[0] == "127.0.0.1" and address[1] != 11434, "a test left its fakes"
+        return connect(self, address)
+    monkeypatch.setattr(socket.socket, "connect", guarded)
+
+
 @pytest.fixture
 def fake_ollama():
     server = FakeOllama()
@@ -111,8 +144,10 @@ def fake_http():
 def events():
     """An `emit` that keeps what it was given."""
     class Events(list):
-        def codes(self):
-            return [e.get("code") for e in self if e["event"] == "warning"]
+        def emit(self, event):
+            self.append(check_event(event))
+
+        def warnings(self):
+            return [k for e in self for k in e if k.startswith("few")]
     seen = Events()
-    seen.emit = seen.append
     return seen

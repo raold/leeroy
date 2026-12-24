@@ -169,26 +169,24 @@ def test_merge_leaves_out_contexts_without_a_usable_reply_and_counts_them(inputs
     inputs.write_replies(kept[:-1])
     train, holdouts = inputs.merge(emit=events.emit)
     assert sum(r["source"] == "public" for r in train) == 54 and sum(r["source"] == "public" for r in holdouts) == 7
-    assert events[0]["left_out"] == {"no_reply": 2, "empty": 1, "twitch_share": 0, "his_share": 100 - sum(
+    left_out = {k.removeprefix("left_out_"): v for k, v in events[0].items() if k.startswith("left_out_")}
+    assert left_out == {"no_reply": 2, "empty": 1, "twitch_share": 0, "his_share": 100 - sum(
         r["source"] in ("slot", "draft") for r in train)}
 
 
-def test_merge_reports_counts_and_digests_and_warns_about_few_held_out(inputs, events):
+def test_merge_reports_counts_and_warns_about_few_held_out(inputs, events):
     inputs.write(ROWS, CONTEXTS)
     inputs.merge(emit=events.emit)
-    done = events[0]
-    assert done["train"]["public"] == 56 and done["holdouts"]["holdout_speakers"] == 8 and done["his_share"] == 0.25
-    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
-    assert done["public"] == sha(inputs.folder / "holdouts.jsonl")
-    assert done["trained_on"] == sha(inputs.folder / "manifest.json")
-    assert events.codes() == ["few_holdout_pairs"]
+    counts = events[0]
+    assert counts["train_public"] == 56 and counts["holdouts_holdout_speakers"] == 8 and counts["his_share"] == 0.25
+    assert events[1:] == [{"type": "eval", "few_holdout_pairs": 8, "gate_needs": 200}]
     assert not any(text in json.dumps(events) for text in ("typed", "stuck", "same here"))
 
 
 def test_enough_held_out_pairs_give_no_warning(inputs, events):
     inputs.write(ROWS, [context(i) for i in range(300)] + [context(1000 + i, "holdout_speakers") for i in range(200)])
     inputs.merge(emit=events.emit)
-    assert events.codes() == []
+    assert events.warnings() == []
 
 
 def test_merge_refuses_a_changed_or_unfinished_dataset(inputs):

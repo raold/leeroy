@@ -12,6 +12,8 @@ from leeroy_picker.corpora import Corpus
 from leeroy_picker.files import Refused
 from leeroy_picker.public import Context, Reply, Talk
 
+from conftest import check_event
+
 SAMPLE = Path(__file__).with_name("fixtures") / "irc_sample.txt"
 PRESET = {"model": "live", "think": False, "options": {"temperature": 0.9, "min_p": 0.05, "top_p": 1.0,
                                                        "num_predict": 80, "num_ctx": 4096, "stop": ["\n\n"]}}
@@ -68,6 +70,8 @@ def test_sample_depends_on_the_seed_only():
     first = public.sample(FIXTURE_CORPORA, n=300, seed="s")
     assert first == public.sample(flipped, n=300, seed="s")
     assert first != public.sample(FIXTURE_CORPORA, n=300, seed="t")
+    # shuffled, so a run that stops early has replies of both splits and both corpora
+    assert len({(c.split, c.corpus) for c in first[:150]}) == 4
 
 
 def test_sample_takes_one_reply_of_everybody_before_a_second_of_anybody():
@@ -84,19 +88,20 @@ def test_twitch_contexts_are_the_last_line_alone():
 
 def test_sample_counts_and_warns_about_too_few_held_out(events):
     public.sample(FIXTURE_CORPORA, n=2000, seed="s", emit=events.emit)
-    assert events[0]["contexts"] == 2000 and events[0]["holdout_speakers"] == 200 and events.codes() == []
+    assert events[0]["contexts"] == 2000 and events[0]["holdout_speakers"] == 200 and events.warnings() == []
     del events[:]
     public.sample(FIXTURE_CORPORA, n=1990, seed="s", emit=events.emit)
-    assert events.codes() == ["few_holdout_pairs"]
+    assert events[-1] == {"type": "eval", "few_holdout_pairs": 199, "gate_needs": 200}
     del events[:]
     public.sample(FIXTURE_CORPORA[:1], n=9000, seed="s", emit=events.emit)
-    assert events.codes() == ["fewer_than_asked"]
+    assert events.warnings() == ["fewer_than_asked"]
 
 
 # -- the IRC reader --------------------------------------------------------------------------------
 
 LINKS = "1 1 -\n1 2 -\n2 3 -\n3 4 -\n4 5 -\n1 6 -\n5 8 -\n8 9 -\n8 11 -\n6 12 -\n8 13 -\n13 14 -\n13 15 -\n11 16 -\n13 16 -\n"
-ELSEWHERE = "[09:00] <tib> a printer is a printer\n" + "[09:01] <oona> my printer agrees\n" * 3
+LINKS += "4 7 -\n16 17 -\n17 18 -\n18 19 -\n"
+ELSEWHERE = "[09:00] <tib> a printer is a printer\n" + "[09:01] <oona> my printer agrees\n" * 5
 
 
 @pytest.fixture
@@ -122,15 +127,18 @@ def test_irc_replies_come_with_the_lines_they_answer(irc):
 
 
 def test_irc_leaves_out_what_is_no_reply_typed_to_a_person(irc):
-    # 3 opens with a name, 6 is a bot's, 9 goes on with its own line, 12 answers the bot, 14 is
-    # empty once normalized, 15 lost a character in the corpus's ASCII copy
-    assert sorted(irc, key=int) == ["2", "4", "5", "8", "11", "13", "16"]
+    # 3, 17 and 19 open with a name, 6 is a bot's and 7 a command to it, 9 goes on
+    # with its own line, 12 answers the bot, 14 is empty once normalized, 15 lost a character in the
+    # corpus's ASCII copy
+    assert sorted(irc, key=int) == ["2", "4", "5", "8", "11", "13", "16", "18"]
 
 
 def test_irc_masks_nicks_but_no_ordinary_word_that_is_one(irc):
     assert irc["5"].text == "is that [NAME]'s printer again? lol"
     assert irc["8"].text == "it is always the damn tray, [NAME]"           # marmot, for marmot_
     assert irc["11"].text == "the printer here does the same"
+    # zorblat never says a word: an opening "word:" makes a nick too
+    assert irc["18"].text == "i think [NAME] went home" and irc["18"].lines[-1] == "[NAME] you here?"
 
 
 def test_irc_speakers_are_opaque_and_a_nick_in_another_spelling_is_one_person(irc):
@@ -157,8 +165,8 @@ def run_generate(server, tmp_path, *, stop_after=None, preset=PRESET, ctx=None, 
 
     def watch(event):
         emit(event)
-        seen.append(event)
-        if stop_after and sum(e["event"] == "reply" for e in seen) == stop_after:
+        seen.append(check_event(event))
+        if stop_after and sum(e["type"] == "step" for e in seen) == stop_after:
             raise Stopped
     try:
         public.generate(ctx or contexts(), ollama=server.url, model="live", preset=preset, out=tmp_path / "replies",
@@ -184,8 +192,9 @@ def test_generate_sends_the_live_preset_and_the_neutral_card(fake_ollama, tmp_pa
 def test_generate_leaves_think_out_only_when_the_preset_does(fake_ollama, tmp_path):
     run_generate(fake_ollama, tmp_path, preset={**PRESET, "think": None})
     assert "think" not in fake_ollama.requests[0]
-    with pytest.raises(Refused):
-        run_generate(fake_ollama, tmp_path / "2", preset={"model": "live", "options": {}})
+    for bad in ({"model": "live", "options": PRESET["options"]}, {**PRESET, "options": {}}):
+        with pytest.raises(Refused):
+            run_generate(fake_ollama, tmp_path / "2", preset=bad)
 
 
 def test_generate_resumes_by_context_id(fake_ollama, tmp_path):
@@ -216,6 +225,13 @@ def test_replies_belong_to_the_live_models_digest(fake_ollama, tmp_path):
     assert {p.name for p in (tmp_path / "replies").iterdir()} == {"ab" * 32, "cd" * 32}
 
 
+def test_a_digest_that_is_none_names_no_folder(fake_ollama, tmp_path):
+    fake_ollama.digest = "../elsewhere"
+    with pytest.raises(public.OllamaError):
+        run_generate(fake_ollama, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_generate_refuses_to_add_to_replies_of_another_preset(fake_ollama, tmp_path):
     run_generate(fake_ollama, tmp_path, stop_after=1)
     with pytest.raises(Refused):
@@ -229,6 +245,19 @@ def test_generate_keeps_its_slots_busy_and_asks_each_context_once(fake_ollama, t
     assert Counter(fake_ollama.context_ids_requested) == Counter(c.id for c in contexts(25))
 
 
+def test_a_reply_is_in_the_file_before_its_event(fake_ollama, tmp_path):
+    def check(event):
+        if event["type"] == "step":
+            assert len(replies(tmp_path)) == event["step"]
+    run_generate(fake_ollama, tmp_path, emit=check)
+
+
+def test_generate_goes_on_while_some_replies_come(fake_ollama, tmp_path):
+    fake_ollama.broken = lambda body: body["messages"][-1]["content"][-2] in "13579"
+    seen = run_generate(fake_ollama, tmp_path, ctx=contexts(60))
+    assert seen[-1] == {"type": "eval", "written": 30, "failed": 30, "failed_http_500": 30}
+
+
 def test_generate_skips_a_failed_reply_and_stops_when_the_model_keeps_failing(fake_ollama, tmp_path):
     fake_ollama.broken = lambda body: "(ctx-2)" in body["messages"][-1]["content"]
     seen = run_generate(fake_ollama, tmp_path)
@@ -240,9 +269,9 @@ def test_generate_skips_a_failed_reply_and_stops_when_the_model_keeps_failing(fa
     assert len(fake_ollama.requests) - before < 60
 
 
-@pytest.mark.parametrize("url", ["http://192.0.2.1:11434", "https://127.0.0.1:11434", "http://example.invalid"])
+@pytest.mark.parametrize("url", ["http://192.0.2.1:9", "https://127.0.0.1:9", "http://example.invalid"])
 def test_only_this_machines_ollama_is_asked(url, tmp_path):
-    with pytest.raises(Refused):
+    with pytest.raises(Refused, match="ollama_not_local"):
         public.generate(contexts(), ollama=url, model="live", preset=PRESET, out=tmp_path, emit=print)
 
 
@@ -252,5 +281,4 @@ def test_events_and_logs_carry_no_text(fake_ollama, tmp_path, capfd):
     with pytest.raises(public.OllamaError):
         run_generate(fake_ollama, tmp_path / "2", ctx=contexts(60))
     said = "".join(capfd.readouterr())
-    assert "replies_done" in said and "ctx-1" in said
-    assert not any(text in said for text in ("regular person", "homework", "awake", "same lol", "Haha"))
+    assert "written" in said and not any(text in said for text in ("regular person", "homework", "awake", "same lol", "Haha"))

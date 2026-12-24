@@ -1,0 +1,104 @@
+# leeroy-picker
+
+The guild's reply picker: a small text model that orders several drafts of one reply by how human
+they sound. The mind (`../mind`, Python 3.14) writes the drafts and sends one of them; this package
+holds what needs a machine learning stack, in a process and a venv of its own. The mind never imports
+it, and it never imports the mind: the few rules both follow are shared as data
+(`tests/fixtures/text_golden.json`).
+
+The picker only orders drafts that exist. It is no content filter: no line is left out of its data
+for what it says, and gate P0 (`leeroy_mind/turing/pickergate.py`) refuses a picker that avoids
+explicit drafts.
+
+So far the package makes the training data and measures what best-of-three costs. Training and serving
+come next.
+
+It is GPL-3.0-or-later ([LICENSE](LICENSE)): the Apache-2.0 libraries it needs may not go into the mind,
+which is GPL-2.0-only.
+
+## Setting it up
+
+It needs Python 3.12, in its own venv (never the mind's, the voice service's or the selfie worker's):
+
+```bash
+cd picker
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe -e ".[test]"
+.venv/Scripts/python -m pytest -q          # no model, GPU, Ollama or network but loopback
+```
+
+Everything below but training needs the standard library only. The `train` extra brings torch, which
+comes from its own index: add `--extra-index-url https://download.pytorch.org/whl/cu128`. The `serve`
+extra is what the mind's subprocess needs.
+
+## The commands
+
+```bash
+P=.venv/Scripts/python
+$P -m leeroy_picker fetch                      # the enabled corpora; --corpus NAME, or --model for DeBERTa-v3
+$P -m leeroy_picker public sample --out F:/leeroy-train/picker/contexts.jsonl
+$P -m leeroy_picker public generate --contexts F:/leeroy-train/picker/contexts.jsonl \
+  --preset DATASET/preset.json --out F:/leeroy-train/picker/replies        # asks the live model
+$P -m leeroy_picker bench --prompts DATASET/bench_prompts.jsonl --out bench.json   # asks the live model
+$P -m leeroy_picker pairs merge --local DATASET/pairs_local.jsonl \
+  --public-replies F:/leeroy-train/picker/replies/DIGEST/replies.jsonl \
+  --contexts F:/leeroy-train/picker/contexts.jsonl --seed SEED
+```
+
+`DATASET` is a folder the mind's `turing picker export` wrote. **`public generate` and `bench` keep the
+live model on the GPU busy: they run inside a GPU run the owner has started, never by hand beside
+the guild.** Both ask Ollama on this machine only.
+
+Every command prints one JSON line per event, in the shapes a GPU run takes from its phases
+(`leeroy_mind/gputrain/README.md`; any other line would end the run): `loaded`, `step` and `eval` with
+numbers, then `done` with the sha256 of each file it wrote and the numbers again, or `error` with a
+code. Never a text. A warning is an `eval` whose key begins with `few`, such as `few_holdout_pairs`. The exit
+code is 0 (done), 1 (failed) or 2 (refused).
+
+## The public half
+
+`leeroy_picker/corpora.toml` lists the corpora, each with its licence as its own page has it, the
+address, the day it was read, a pinned revision and the sha256 of every file. An entry is used only if it
+is `enabled`, which takes a permissive licence somebody confirmed; one that is off says why.
+
+| Corpus | Licence | State |
+|---|---|---|
+| IRC Disentanglement (Kummerfeld et al., 2019) | data CC BY 4.0 | on |
+| TwitchChat (Ringer et al., 2020) | CC BY 4.0 in OSF's record of the project; not seen on its page | off |
+| CONDA (Weld et al., 2021) | none found | off |
+
+`public sample` takes replies that answer another person, each with up to four lines before it along the
+annotated reply links, from as many people as there are. Nicks become `[NAME]`. A tenth of the people are
+held out: the gate tests on their replies, and no training context shows a line of theirs. A reply that
+opens with a nick is not taken, since most in a busy channel do and the live model never would: the
+picker would learn that habit instead.
+
+`public generate` sends each context to the live model with the export's `preset.json` and one neutral
+card (`card.py`), and appends the replies to `<out>/<the model's digest>/replies.jsonl`. A run that was
+stopped goes on where it was, and a later run with the same model reuses the replies.
+
+## The training set
+
+`pairs merge` writes `train.jsonl` and `holdouts.jsonl` together, once, and never over a file. The rows
+have the shape of the mind's export.
+
+- `train.jsonl`: the export's `train` pairs and the public ones. The owner's lines are at most a quarter of
+  the human side.
+- `holdouts.jsonl`: everything held out, the export's `gate_only` pairs among it. **Nothing may train on
+  it.** Its sha256 (in the `done` event) is `public` in the trained model's `version.json`, that of the export's
+  `manifest.json` is `trained_on`, and the file must stay as it is until the gate has read it.
+
+The gate takes at least 200 held-out public pairs; `public sample` and `pairs merge` print the count
+and warn below that.
+
+## The bench
+
+`bench` times the requests the live model was really sent, once with one draft and once with three at
+the same time, and writes `bench.json`. Bar B1 is passed when three drafts add at most 1 s at the median,
+and at most 1.5 s at p90 if the wait for the others ends 1.5 s after the first.
+
+## Data
+
+Nothing here is committed: corpora, contexts, replies and models live in `F:/leeroy-train`, the merged set
+beside the export in the ignored `picker-data/`. The package refuses to write into a git checkout
+anywhere else.
