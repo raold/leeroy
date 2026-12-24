@@ -282,7 +282,9 @@ std::optional<BossStates> LoadBossStates(std::string_view saved)
     for (EncounterState& state : states)
     {
         std::uint32_t value = 0;
-        in >> value;
+        if (!(in >> value))
+            return std::nullopt;
+
         state = value == static_cast<std::uint32_t>(EncounterState::Done) ? EncounterState::Done
             : EncounterState::NotStarted;
     }

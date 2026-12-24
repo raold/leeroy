@@ -235,9 +235,10 @@ using BossStates = std::array<EncounterState, BossCount>;
 // (decision 2).
 inline constexpr char const* SaveHeader = "GB";
 std::string SaveString(BossStates const& states);
-// The save read back as the core reads it (InstanceScript::Load): a header that differs loads nothing; a boss caught in
-// progress, failing or special loads as not started, so a restart inside Drahga's phase Two brings him back fresh. Not
-// "LoadString": windows.h defines that as a macro, and the Lib's own files never include windows.h.
+// The save read back as the core reads it (InstanceScript::Load): a header that differs, fewer than four states or a
+// state that is no number loads nothing (PM ruling 2026-12-24), so a corrupt row is refused, never half reset; a boss
+// caught in progress, failing or special loads as not started, so a restart inside Drahga's phase Two brings him back
+// fresh. Not "LoadString": windows.h defines that as a macro, and the Lib's own files never include windows.h.
 std::optional<BossStates> LoadBossStates(std::string_view saved);
 
 // Erudax: a Faceless Corruptor is summoned only while he is engaged.
