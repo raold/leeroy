@@ -608,6 +608,46 @@ class Workflow(unittest.TestCase):
         self.assertIn("actions: read", jobs()["main-stale"])
 
 
+class PrReady(unittest.TestCase):
+    """scripts/pr-ready.sh reads main's copy of the table to decide which skipped check it excuses before a merge. Its
+    own functions run here on this table and this workflow, so neither side can change alone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = (ROOT / "scripts" / "pr-ready.sh").read_text(encoding="utf-8")
+        python, = [p for p in re.findall(r"(?s)<<'PY'\n(.*?)\nPY\n", cls.script) if "def suite_names(" in p]
+        functions = [node for node in ast.parse(python).body if isinstance(node, ast.FunctionDef)]
+        cls.of = {"ast": ast, "json": json, "re": re, "sys": sys}
+        exec(compile(ast.Module(functions, []), "pr-ready.sh", "exec"), cls.of)
+        cls.table = Path(suites.__file__).relative_to(ROOT).as_posix()
+
+    def test_it_reads_this_table_and_this_workflow(self):
+        self.assertIn(f'object(expression:"main:{self.table}")', self.script)
+        self.assertIn("/actions/workflows/ci.yml/runs?", self.script)
+        text = (ROOT / self.table).read_text(encoding="utf-8")
+        self.assertEqual(self.of["suite_names"]({"text": text}), list(suites.SUITES))
+
+    def test_it_excuses_each_suite_that_plan_skipped_and_no_other_job(self):
+        for job, text in jobs().items():
+            with self.subTest(job=job):
+                self.assertNotRegex(text, r"(?m)^    (name|strategy):", "the check would not have the job's name")
+                done = {"status": "completed", "conclusion": "success"}
+                self.of.update(closed=None, suites=list(suites.SUITES), ci={"id": 1, "run_attempt": 1, **done}, jobs=[
+                    {"id": n, "name": name, **done, **({"conclusion": "skipped"} if name == job else {})}
+                    for n, name in enumerate(jobs())])
+                check = {"detailsUrl": f"https://github.com/o/r/actions/runs/1/job/{list(jobs()).index(job)}"}
+                excused = self.of["not_excused"](job, check) is None
+                self.assertEqual(excused, job in suites.SUITES)
+
+    def test_it_excuses_nothing_when_a_pull_request_changes_these_files(self):
+        for file, excuses in ((".github/workflows/ci.yml", False), (self.table, False),
+                              ("scripts/ci/main_red.py", False), ("voice/leeroy_voice/config.py", True)):
+            with self.subTest(file=file):
+                self.of.update(suites=list(suites.SUITES), pr={"changedFiles": 1}, repository={"object": {}},
+                               load=lambda name: [[{"filename": file, "status": "modified"}]])
+                self.assertEqual(self.of["nothing_excused"]() is None, excuses)
+
+
 class MainRed(unittest.TestCase):
     """What main_red.py says, with a stand-in for gh."""
     NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
