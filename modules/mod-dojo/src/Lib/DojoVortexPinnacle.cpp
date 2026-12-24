@@ -170,7 +170,8 @@ std::string FormatRestartStim(RestartStim const& r)
     return Stim("restart") + " point=" + BossName(r.point) + " trigger=" + N(r.trigger) + " landed=" + OrNa(r.landed) +
            " dist=" + OrNa(r.dist) + " misplaced=" + N(r.misplaced) + " relocated=" + N(r.relocated) +
            " relocated_dist=" + OrNa(r.relocatedDist) + " trash_dead=" + N(r.trashDead) +
-           " trash_alive=" + N(r.trashAlive) + " trash_up=" + N(r.trashUp);
+           " trash_alive=" + N(r.trashAlive) + " trash_up=" + N(r.trashUp) + " late_dead=" + N(r.lateDead) +
+           " late_due=" + N(r.lateDue);
 }
 
 std::string FormatFollowersStim(FollowersStim const& f)

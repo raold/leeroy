@@ -330,11 +330,14 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& now, W
         if (Dead(static_cast<Boss>(i)))
             mask |= 1u << i;
     for (TrashSpawn const& spawn : world.trash)
-        if (Dead(spawn.group) && spawn.dead)
-        {
-            ++deadEnd;
-            dueEnd += Due(spawn) ? 1 : 0;
-        }
+    {
+        auto const died = trashDiedMs.find(spawn.guid);
+        bool const fresh = died != trashDiedMs.end() && ms < died->second + LateDeathMs;
+        if (!Dead(spawn.group) || !spawn.dead || fresh)
+            continue;
+        ++deadEnd;
+        dueEnd += Due(spawn) ? 1 : 0;
+    }
     mech.Set(MechId::DoneMask, mask);
     mech.Set(MechId::GaleCasts, galeCasts);
     mech.Set(MechId::GaleHits, galeHits);
@@ -389,7 +392,7 @@ std::optional<std::string> Run::Added(Boss group, uint32_t guid, uint64_t nowMs)
     return FormatBack(group, guid, Since(nowMs));
 }
 
-void Run::TrashDied(uint32_t, uint64_t) { }
+void Run::TrashDied(uint32_t guid, uint64_t nowMs) { trashDiedMs[guid] = Since(nowMs); }
 
 void Run::TankLoss(uint32_t damage, uint32_t maxHealth)
 {
