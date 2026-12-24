@@ -31,7 +31,11 @@ function renderMind() {
   serviceButtons("mind", { start: ok && (m.state === "stopped" || m.state === "crashed"),
                            restart: ok && m.state === "running",
                            stop: ok && (m.state === "running" || m.state === "starting") });
-  var v = S.status.voice, hv = lastHealth ? obj(lastHealth.voice) : {};
+  // The voice process's facts (its lock, its pid) come from the health reply drawn last. One older than the strip
+  // shown (#739's order: a push landed while its read was out, or after it) is not weighed against a strip that calls
+  // the service down, so the row never says "running" under "voice service down".
+  var v = S.status.voice, stale = !!lastHealth && !newerStrip(S.status, lastHealth.strip);
+  var hv = lastHealth && !(stale && v.service === false) ? obj(lastHealth.voice) : {};
   var up = v.service || hv.lock === true;
   setPill("w-state", up ? "ok" : "", up ? "running" : "stopped", "");
   setText("w-proc", hv.pid ? "pid " + hv.pid : up ? "running" : "none");
