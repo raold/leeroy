@@ -163,7 +163,7 @@ structured call on the live model (`format` schema, `think: false`; `selfies/wor
 
 | field | kind | |
 |---|---|---|
-| `place` | free text, at most 8 words | "gym, by the mirror" |
+| `place` | free text, at most 8 words | "gym mirror" |
 | `framing` | `mirror_selfie`, `handheld_selfie`, `timer`, `from_behind_over_shoulder` | |
 | `wearing` | `work_uniform`, `gym`, `casual`, `going_out`, `swimwear`, `pyjamas`, `as_now` | resolved by code |
 | `moment` | free text, at most 8 words | "about to head home" |
