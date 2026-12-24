@@ -64,6 +64,7 @@ FOLLOW_AT = (493.33, 821.60, 116.45, 450.0)
 GAP_MS = 15000  # the state lines come every 5 s
 MAX_VOIDS = 3  # tries of one seed
 VOIDS, RULINGS = "guard-void.json", "rulings.json"
+NOT_NOTED = "plan started, not in state.json"  # the guard's word for a plan it read in the world's log alone
 
 NO_PATH, STALL, NEVER_FOUGHT = "no path", "stall", "boss never fought"  # fault 1's kinds
 STALLS = ("stalled_timeout", "no_progress", "paused_timeout")  # dungeon-clear's results of a party that stood still
@@ -236,28 +237,50 @@ def sets_wait(tries) -> bool | None:
 
 
 class Unread(ValueError):
-    """The guard's file is there and can't be used, so nobody knows which tries it paused."""
+    """A guard-void.json that leaves open which tries were paused: any of them may be."""
+
+    def __init__(self, why):
+        super().__init__(f"{VOIDS} can't be used ({why})")
 
 
 def voids(out: Path) -> dict[str, dict]:
-    """The attempts the machine's guard paused the world under, by plan: set, seed and why. The guard writes the file
-    before each pause, and a run without one was never paused. A void names the attempt, never its seed."""
+    """The attempts the machine's guard paused the world under, by plan: set, seed (either may be None: the guard could
+    not tell), its word for the state, and why (`void`). The guard writes the file before each pause; a run without one
+    was never paused. The one place here that knows the format, which every runner's folder shares."""
     path, found = Path(out) / VOIDS, {}
     if not path.exists():
         return found
     try:
-        for hold in json.loads(path.read_text(encoding="utf-8"))["void"]:
-            if "unreadable" in hold:
-                raise Unread("a hold that couldn't read which try was open")
-            why = " at ".join(str(hold[k]) for k in ("reason", "at") if k in hold) or "no reason given"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("unreadable"):
+            raise Unread("the guard could not tell every try it paused")
+        for hold in doc["void"]:
             for t in hold["tries"]:
-                if not (isinstance(t["plan"], str) and isinstance(t["set"], str) and type(t["seed"]) is int):
-                    raise Unread("a try without its plan, set and seed")
-                found.setdefault(t["plan"], dict(set=t["set"], seed=t["seed"], why=why))
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        detail = str(error) if isinstance(error, Unread) else f"no {error}" if isinstance(error, KeyError) else (
-            type(error).__name__)
-        raise Unread(f"{VOIDS} can't be used ({detail})") from error
+                if not (t["plan"] and isinstance(t["plan"], str) and type(t["seed"]) in (int, type(None))
+                        and type(t["set"]) in (str, type(None))):
+                    raise Unread("a try that does not name its plan, set and seed")
+                found.setdefault(t["plan"], dict(set=t["set"], seed=t["seed"], state=t.get("state"),
+                                                 void=str(hold.get("reason") or "no reason given")))
+    except Unread:
+        raise
+    except KeyError as error:
+        raise Unread(f"no {error}") from error
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        raise Unread(type(error).__name__) from error
+    return found
+
+
+def _paused(out: Path, state: dict) -> dict[str, dict]:
+    """The run's void attempts, each with its own entry's part. A plan that the guard saw before the runner noted it may
+    have no entry; any other that has none, or another seed's, leaves open which try was meant."""
+    entries = {e["plan"]: e for e in [*state["runs"], *state["faults"]]}
+    found = voids(out)
+    for plan, v in found.items():
+        if (entry := entries.get(plan)) is None and v["state"] == NOT_NOTED:
+            continue
+        if entry is None or v["seed"] != entry["seed"] or v["set"] not in (entry["set"], None):
+            raise Unread(f"plan {plan}, {v['set']} seed {v['seed']}, is no try of this run")
+        v["set"] = entry["set"]
     return found
 
 
@@ -754,7 +777,7 @@ def text(report: dict) -> str:
         out.append("Faults to fix before the sets run: " + "; ".join(report["faults_first"]))
     if report["voids"]:
         out.append("Paused by the machine's guard, so void; the seed runs again: " + "; ".join(
-            f"{v['set']} seed {v['seed']} (plan {v['plan']}, {v['why']})" for v in report["voids"]))
+            f"{v['set']} seed {v['seed']} (plan {v['plan']}, {v['void']})" for v in report["voids"]))
     if (check := report["follower"]) is not None:
         x, y, z, past = check["spot"]
         out += ["", f"{FOLLOWER.label} ({check['start']}, seed {check['seed']}): {check['verdict']}",
@@ -835,7 +858,7 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
                                      errors=sets._lines(errors) if errors.is_file() else None)
     found = Found({part.name: [] for part in PARTS if part is not FOLLOWER}, None, {}, None)
     try:
-        found.voids = voids(out)
+        found.voids = _paused(out, state)
     except Unread as error:
         found.unread = str(error)
     runs: dict[str, Try | None] = {}
@@ -879,7 +902,7 @@ def _refusal(found: Found, jobs) -> str | None:
     if found.unread:
         return f"{found.unread}: nobody knows which tries were paused, so nothing more runs until it is mended"
     for part, seed in jobs[:1]:
-        paused = [v["why"] for v in found.voids.values() if (v["set"], v["seed"]) == (part.name, seed)]
+        paused = [v["void"] for v in found.voids.values() if (v["set"], v["seed"]) == (part.name, seed)]
         if len(paused) >= MAX_VOIDS:
             return (f"{part.label} seed {seed} was paused by the machine's guard {len(paused)} times "
                     f"({'; '.join(paused)}), so it does not run again until a person has looked")
@@ -1039,7 +1062,8 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict) -> Non
             faults.append(f"{FOLLOWER.label} did not pass ({', '.join(failed)})")
     report.update(finished=not left and not any(k in report for k in ERRORS), left=left,
                   never_launched=sum(fault["plan"] not in found.voids for fault in state["faults"]),
-                  voids=[dict(v, plan=plan) for plan, v in found.voids.items()], faults_first=faults,
+                  voids=[dict(plan=plan, set=v["set"], seed=v["seed"], void=v["void"])
+                         for plan, v in found.voids.items()], faults_first=faults,
                   follower=found.follower, bosses=bosses, **first_answer(bosses, found.follower, faults, found.unread))
 
 
