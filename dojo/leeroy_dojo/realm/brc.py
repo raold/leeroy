@@ -209,9 +209,15 @@ class _Parsed:
             return None
         return self.killed == 5 and self.duration <= CLEAR_LIMIT_S
 
-    def lost(self, seen: bool) -> bool:
-        """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do."""
-        return not seen and (self.killed or 0) > len(self.done)
+    def lost(self, boss: str, seen: bool) -> bool:
+        """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do, or
+        a fight line still names its kill."""
+        return not seen and ((self.killed or 0) > len(self.done)
+                             or any(f" boss={boss} " in x and " result=kill " in x for x in self.run.lines))
+
+    def traced(self, boss: str) -> bool:
+        """Whether any line names a pull of the boss."""
+        return any(f" boss={boss} " in x for x in self.run.lines if "brc_encounter" in x or "dojo_brc_fight" in x)
 
     def clear_problem(self) -> str:
         return self.bad["record"]
@@ -243,7 +249,7 @@ def _reached(count: int, label: str, missing=()):
 def _every_kill(runs: list[_Parsed], unread: int, boss: str, ok, label: str, among=lambda p: True) -> list:
     """A bar over every kill of a boss, or over those `among` them that tested it."""
     kills = [p for p in runs if boss in p.done]
-    unread += sum(1 for p in runs if p.lost(boss in p.done))
+    unread += sum(1 for p in runs if p.lost(boss, boss in p.done))
     return [_reached(len(kills), f"{boss} killed in {{}}"), _every([p for p in kills if among(p)], ok, label, unread)]
 
 
@@ -417,12 +423,20 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         released(rs)])
 
     def wardens(rs, unread):
-        read = [p for p in rs if "obsidius" in p.engaged]
-        missing = [number[id(p)] for p in rs if "obsidius" not in p.engaged]
-        unread += sum(1 for p in rs if p.lost("obsidius" in p.engaged))
+        read, torn, shown, missing = [], [], [], []
+        for p in rs:
+            dead, traced = m(p, "wardens_dead_at_engage"), p.traced("obsidius")
+            if "obsidius" in p.engaged:
+                read.append(dead)
+            elif traced or dead or p.lost("obsidius", False):  # there without an engage line: only a breach counts
+                torn.append(number[id(p)])
+                shown += [dead] if dead < 7 and (traced or dead) else []
+            else:
+                missing.append(number[id(p)])
         return [_reached(len(read), "Obsidius reached in {}", missing),
-                _every(read, lambda p: m(p, "wardens_dead_at_engage") >= 7, "seven wardens dead before Obsidius",
-                       unread)]
+                _every(read + shown, lambda dead: dead >= 7, "seven wardens dead before Obsidius",
+                       unread + len(torn) - len(shown)),
+                *((None, f"run {n}: Obsidius's engage line is lost") for n in torn)]
     gates["C3"] = _late_gate("C3", runs, ("encounter", "mech"), wardens)
 
     def beams(rs, unread):

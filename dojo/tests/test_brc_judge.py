@@ -396,7 +396,9 @@ class LateFightTest(unittest.TestCase):
             ("G7", "romogg", {"chain_first": 0}), ("C1", None, {"raz_area2": 0}), ("C1", None, {"raz_stall_near": 1}))
 
     def missed(self, boss):
-        return {"killed": 4, "skip": (boss,) if boss else ()}
+        """A run without the boss; Obsidius's counter is written at his engage only."""
+        return {"killed": 4, "skip": (boss,) if boss else (),
+                "mech": {"wardens_dead_at_engage": 0} if boss == "obsidius" else {}}
 
     def test_nine_clean_runs_and_one_that_never_got_there_pass_and_eight_are_no_data(self):
         for name, boss, _ in self.BARS:
