@@ -2742,7 +2742,14 @@ cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). `Playerbots.Comma
 address, and worlds would share it; an instance provisioned before that rule
 fails the preflight until `provision --configs-only --only
 modules/playerbots.conf` rewrites its config), and `MaxCoreStuckTime = 0` keeps
-a suspended world from ending itself on resuming. Gameplay keys
+a suspended world from ending itself on resuming. Every world tick over 100 ms is
+written with its time to the instance's `logs/Ticks.log`, five lines each, and no
+longer to `Server.log`: the stock core writes one in 5 minutes at most, without a
+time (`RecordUpdateTimeDiffInterval = 1`, `Appender.Ticks`, `Logger.time.update`; an
+instance provisioned before that rule fails the preflight until `provision
+--configs-only --only worldserver.conf` rewrites its config, with the world stopped.
+That file belongs to a gate's build, so never do it between a gate's stimuli and its
+last set). Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
 other key must equal its `.dist` value and every `.dist` key must be present
 so no compiled-in default can differ unseen. The preflight enforces the rules
