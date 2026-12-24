@@ -16,7 +16,9 @@
 //                  living member not under Enslave whole (its health set, no spell, heal, threat or combat event; the
 //                  enslaved member never touched), and every 200 ms the sampler writes one party line and one line
 //                  per bot through the playerbots logger, in order with the engine's own per-action trace in
-//                  Playerbots.log. Ends at his death or reset, three closed Enslave windows, or 120 s.
+//                  Playerbots.log. A freed member is left alone for 15 s, no hold healing it, and then gets a line:
+//                  alive or not, its lowest health, and what the party did to it. Ends at his death or reset, three
+//                  closed Enslave windows, or 120 s; the last two wait for a freed member's 15 s.
 // Then everyone goes home to map 0 unbound from map 643, the fixture stops being a GM there, the four log out, and
 // the fixture logs in once more to prove his PlayerbotMgr went with his logout and his GM flag with the fight.
 //
@@ -94,7 +96,9 @@ namespace L = Leeroy::Tott;
 
 constexpr char const* FixtureName = "Dojomaster";
 constexpr uint32 FixtureLevel = 80;
-constexpr uint32 TrialMs = 300000;      // the capture, cleanup aside: logins, entry, the pull and 120 s of watch
+// The capture, cleanup aside: logins, entry, the pull and 120 s of watch, or 135 s when a freed member is still being
+// read at its end.
+constexpr uint32 TrialMs = 300000;
 constexpr uint32 NazjarTrialMs = 600000;  // Naz'jar's case, cleanup aside: logins, entry, the pull and 420 s of watch
 constexpr float NazjarYards = 25.0f;      // the four from her spawn along its facing: her aggro at 80 is about 22 yd
 constexpr float AddYards = 60.0f;         // her room, where her adds come through the windows
@@ -264,7 +268,8 @@ struct Trial
     S::Windows windows;
     S::EnslaveClock clock;
     S::Tally tally;
-    std::mutex tallyMutex;  // the damage hook runs in map updates; kept whole if they ever run on worker threads
+    S::AfterWatch after;    // each freed member's 15 s
+    std::mutex tallyMutex;  // both: the damage hook runs in map updates, kept whole if they ever run on worker threads
     // Naz'jar's case: her shields, her adds and the party's deaths, read each tick, and what her hooks leave for it.
     struct ShieldEvent
     {
@@ -352,6 +357,7 @@ struct Trial
         {
             std::lock_guard<std::mutex> lock(tallyMutex);
             tally.Reset();
+            after = S::AfterWatch();
         }
         pulledAt = 0;
         shields = S::ShieldClock();
@@ -585,14 +591,21 @@ struct Trial
     {
         uint64 const since = elapsed - releasedAt;
         Released(map, since);
+        After(map, since);
         Hold(map);
         if (!lastSampleMs || since >= *lastSampleMs + S::SampleMs)
         {
             Sample(map);
             lastSampleMs = since;
         }
+        bool afterOpen = false;
+        {
+            std::lock_guard<std::mutex> lock(tallyMutex);
+            afterOpen = after.Open();
+        }
         Creature* ghursha = GhurshaIn(map);
-        S::Ending const ending = S::EndOf(ghursha && !ghursha->IsAlive(), InFight(ghursha), windows.Closed(), since);
+        S::Ending const ending = S::EndOf(ghursha && !ghursha->IsAlive(), InFight(ghursha), windows.Closed(), since,
+            afterOpen);
         if (ending == S::Ending::None)
             return;
         facts["hold_cut"] = clock.Open();
@@ -610,22 +623,48 @@ struct Trial
     }
 
     // C1: a hold that ended, read on the world tick the capture first sees it, before the hold heals anyone: Ghur'sha
-    // freed the member in the map update that just ran, so its health now is the health that freed it.
+    // freed the member in the map update that just ran, so its health now is the health that freed it. Its 15 s start.
     void Released(Map* map, uint64 since)
     {
         Player* held = nullptr;
         for (std::size_t i = 0; i < party.size(); ++i)
             if (Player* bot = Member(i); bot && bot->GetMap() == map && bot->HasAura(T::Id::Enslave))
                 held = bot;
-        if (std::optional<S::EnslaveClock::Ended> const ended = clock.Tick(RawOf(held), since))
+        std::optional<S::EnslaveClock::Ended> const ended = clock.Tick(RawOf(held), since);
+        if (ended)
             WriteRelease(*ended, since, false);
+        std::lock_guard<std::mutex> lock(tallyMutex);
+        if (ended)
+            after.Freed(ended->enslaved, since);
+        if (held)
+            if (std::optional<S::Aftermath> const again = after.Held(RawOf(held), since))
+                LOG_INFO("playerbots", "{}", S::AfterLine(*again));
     }
 
-    // At the capture's end, a member still held: its window was cut short, never a full one.
+    // Each freed member's reading, from the tick of its release: its line once it is dead or its 15 s are over.
+    void After(Map* map, uint64 since)
+    {
+        std::lock_guard<std::mutex> lock(tallyMutex);
+        for (std::size_t i = 0; i < party.size(); ++i)
+        {
+            Player* bot = Member(i);
+            if (!bot || bot->GetMap() != map)
+                continue;
+            if (std::optional<S::Aftermath> const read =
+                    after.See(RawOf(bot), since, bot->IsAlive(), bot->GetHealthPct()))
+                LOG_INFO("playerbots", "{}", S::AfterLine(*read));
+        }
+    }
+
+    // At the capture's end, a member still held: its window was cut short, never a full one. So is the reading of one
+    // freed less than 15 s ago.
     void Cut(uint64 since)
     {
         if (std::optional<S::EnslaveClock::Ended> const ended = clock.Cut(since))
             WriteRelease(*ended, since, true);
+        std::lock_guard<std::mutex> lock(tallyMutex);
+        for (S::Aftermath const& read : after.Cut(since))
+            LOG_INFO("playerbots", "{}", S::AfterLine(read));
     }
 
     // The release line, then one damage line per source, through the playerbots logger in order with the trace.
@@ -646,36 +685,46 @@ struct Trial
         tally.Reset();
     }
 
-    // I3: the damage on the member Ghur'sha holds, by source, for its release line. Inert unless the capture watches,
-    // in its own instance, one of its party under 76207 (S::Counts); a pet's or totem's hit counts as its owner's.
+    // I3: the damage on the member Ghur'sha holds, by source, for its release line, and apart from it the damage on one
+    // he let go, for its 15 s. Inert unless the capture watches, in its own instance, one of its party, under 76207 or
+    // not (S::Counts); a pet's or totem's hit counts as its owner's.
     void OnDamage(Unit* attacker, Unit* victim, uint32 damage)
     {
         if (!active)
             return;
         Player* member = victim ? victim->ToPlayer() : nullptr;
         bool const sameInstance = member && member->GetMapId() == L::MapId && member->GetInstanceId() == instance;
-        if (!S::Counts(state == "watch", sameInstance, sameInstance && IsParty(member->GetGUID()),
-                       sameInstance && member->HasAura(T::Id::Enslave)))
+        bool const watching = state == "watch";
+        bool const ours = sameInstance && IsParty(member->GetGUID());
+        bool const enslaved = sameInstance && member->HasAura(T::Id::Enslave);
+        bool const held = S::Counts(watching, sameInstance, ours, enslaved);
+        if (!held && !S::Counts(watching, sameInstance, ours, !enslaved))
             return;
         Player* owner = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
         bool const fromParty = owner && owner != member && IsParty(owner->GetGUID());
         uint64 const by = fromParty ? RawOf(owner) : RawOf(attacker);
         char const role = fromParty ? S::RoleOf(PlayerbotAI::IsTank(owner), PlayerbotAI::IsHeal(owner)) : 'x';
         std::lock_guard<std::mutex> lock(tallyMutex);
-        tally.Hit(by, role, damage, member->GetHealth(), member->GetMaxHealth());
+        if (held)
+            tally.Hit(by, role, damage, member->GetHealth(), member->GetMaxHealth());
+        else
+            after.Hit(RawOf(member), fromParty, damage, member->GetHealth(), member->GetMaxHealth());
     }
 
     // Every living member not under Enslave whole: its health written directly, so nothing casts, heals, makes threat
-    // or a combat event. The member Ghur'sha holds is never touched, so the bots' damage on it is the reading.
+    // or a combat event. The member Ghur'sha holds is never touched, so the bots' damage on it is the reading; nor is
+    // one he let go less than 15 s ago, or nobody could die of what the party still does to it.
     void Hold(Map* map)
     {
+        std::lock_guard<std::mutex> lock(tallyMutex);
         for (std::size_t i = 0; i < party.size(); ++i)
         {
             Player* bot = Member(i);
             if (!bot || bot->GetMap() != map)
                 continue;
             bool const enslaved = bot->HasAura(T::Id::Enslave) || bot->IsCharmed();
-            if (S::HoldsWhole(bot->IsAlive(), enslaved) && bot->GetHealth() < bot->GetMaxHealth())
+            if (S::HoldsWhole(bot->IsAlive(), enslaved, after.Watches(RawOf(bot))) &&
+                bot->GetHealth() < bot->GetMaxHealth())
                 bot->SetHealth(bot->GetMaxHealth());
         }
     }
