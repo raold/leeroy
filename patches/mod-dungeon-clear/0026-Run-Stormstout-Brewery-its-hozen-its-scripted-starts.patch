@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 18:18:28 -0500
+Date: Thu, 24 Dec 2026 18:24:41 -0500
 Subject: [PATCH] Run Stormstout Brewery: its hozen, its scripted starts and
  its bosses
 
@@ -17,7 +17,7 @@ on the instance's word (SkipIfInstanceData), as a UseGO step could.
  .../DungeonClear/Action/DcEngageActions.cpp   |   4 +-
  .../Data/DcNeverTargetRegistry.cpp            |  29 ++
  .../Data/DungeonEventRegistry.cpp             |   8 +
- .../DungeonClear/Data/DungeonEventRegistry.h  |  44 +-
+ .../DungeonClear/Data/DungeonEventRegistry.h  |  52 ++-
  .../Data/Events/DungeonEventTables.h          | 151 ++++++-
  .../Data/Events/StormstoutBreweryEvents.cpp   | 157 +++++++
  .../Data/FightInPlaceRegistry.cpp             |   7 +
@@ -27,15 +27,15 @@ on the instance's word (SkipIfInstanceData), as a UseGO step could.
  .../Overrides/StormstoutBreweryDriver.cpp     |  74 ++++
  .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  16 +-
  .../Dungeon/DungeonClear/Util/DcTargeting.h   |   5 +-
- .../Util/DungeonEventExecutor.cpp             |  17 +-
+ .../Util/DungeonEventExecutor.cpp             |  15 +-
  src/TestRun/DcTestDungeonRegistry.cpp         |   3 +
  src/TestRun/DcTestGearTiers.cpp               |   6 +-
- t/TestDungeonEvent.cpp                        | 102 +++++
+ t/TestDungeonEvent.cpp                        | 141 +++++++
  t/TestEventRegistry.cpp                       |   5 +-
  t/TestStormstoutBrewery.cpp                   | 121 ++++++
  t/TestStormstoutBreweryEvents.cpp             | 394 ++++++++++++++++++
  t/TestTempleOfTheJadeSerpent.cpp              |   2 +-
- 22 files changed, 1132 insertions(+), 22 deletions(-)
+ 22 files changed, 1177 insertions(+), 22 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/StormstoutBreweryEvents.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/StormstoutBreweryDriver.cpp
  create mode 100644 t/TestStormstoutBrewery.cpp
@@ -143,7 +143,7 @@ index 4f8f143..9902d7e 100644
          }();
          return kEvents;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
-index 2d43f76..c6c5631 100644
+index 2d43f76..a45a9f8 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
 @@ -6,6 +6,7 @@
@@ -194,10 +194,18 @@ index 2d43f76..c6c5631 100644
      // WaitForSpawn / garrison MoveTo (MoveToHoldUntilSpawn) only: ALTERNATIVE
      // gate entries, OR'd with creatureEntry. wantAlive: the gate clears once ANY
      // of them is alive. !wantAlive: once NONE of them is. Empty (the default)
-@@ -514,6 +533,22 @@ inline BossStateGateVerdict DecideBossStateGate(uint32 state, uint32 clearMask,
+@@ -514,6 +533,30 @@ inline BossStateGateVerdict DecideBossStateGate(uint32 state, uint32 clearMask,
      return BossStateGateVerdict::Hold;
  }
  
++// Whether the instance calls a room clear over (pure): the step names a data id
++// (EventStep::skipIfDataId), the instance answered, and it reads exactly the step's
++// value. Without a data id, or without an instance to ask, never.
++inline bool InstanceCallsClearOver(EventStep const& step, bool answered, uint32 data)
++{
++    return step.skipIfDataId >= 0 && answered && data == step.skipIfDataValue;
++}
++
 +// Whether a room clear takes this creature (pure). Its entry must be on the clear's
 +// list, an empty or missing list being no filter. A hostile is then taken, as ever;
 +// a neutral one only when a list names it and the clear asks for neutrals
@@ -217,7 +225,7 @@ index 2d43f76..c6c5631 100644
  // Every creature entry an EventStep's spawn gate accepts: creatureEntry followed
  // by orEntries, zeros dropped. Pure, so the any-of contract is unit-testable.
  inline std::vector<uint32> EventStepGateEntries(EventStep const& step)
-@@ -926,7 +961,8 @@ public:
+@@ -926,7 +969,8 @@ public:
      EventBuilder& WhileHolding(uint32 hookId);
      EventBuilder& UseGO(uint32 goEntry, float searchRadius = 0.0f,
                          float x = 0.0f, float y = 0.0f, float z = 0.0f);
@@ -227,7 +235,7 @@ index 2d43f76..c6c5631 100644
      // reads GetData(dataId) == value (see EventStep::skipIfDataId). Chain it
      // right after the step:
      //   .UseGO(GO_FIRE_1, 20).SkipIfInstanceData(TYPE_FIRE1, DONE)
-@@ -982,6 +1018,10 @@ public:
+@@ -982,6 +1026,10 @@ public:
      // EventStep::entryFilter). Chain it right after the step it narrows:
      //   .ClearRadius(x, y, z, r).OnlyEntries({ENTRY_A, ENTRY_B})
      EventBuilder& OnlyEntries(std::vector<uint32> entries);
@@ -774,31 +782,29 @@ index 11b50b1..c18cda6 100644
  };
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
-index c4685cb..95de012 100644
+index c4685cb..1ac3486 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
-@@ -871,6 +871,20 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+@@ -871,6 +871,18 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
  
          case EventStepKind::ClearRadius:
          {
 +            // The instance says the work is complete (EventStep::skipIfDataId): the
 +            // rest of the room has left the fight, so there is nothing to certify
 +            // and no reason to walk to the centre.
-+            if (step.skipIfDataId >= 0)
++            InstanceScript* inst = step.skipIfDataId >= 0 ? DcTargeting::GetInstanceScript(bot) : nullptr;
++            if (InstanceCallsClearOver(step, inst != nullptr,
++                                       inst ? inst->GetData(static_cast<uint32>(step.skipIfDataId)) : 0u))
 +            {
-+                InstanceScript* inst = DcTargeting::GetInstanceScript(bot);
-+                if (inst && inst->GetData(static_cast<uint32>(step.skipIfDataId)) == step.skipIfDataValue)
-+                {
-+                    LOG_INFO("playerbots.dungeonclear",
-+                             "[DC:{}] event-step ClearRadius: instance data({}) reads {} — over",
-+                             bot->GetName(), step.skipIfDataId, step.skipIfDataValue);
-+                    return StepResult::Done;
-+                }
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] event-step ClearRadius: instance data({}) reads {} — over",
++                         bot->GetName(), step.skipIfDataId, step.skipIfDataValue);
++                return StepResult::Done;
 +            }
              // Gate only, like KillCreature: Running while any reachable hostile
              // remains inside the point's radius/floor band, Done once none do. The
              // engage itself is driven by DcObjectiveArriveAction (engage pipeline).
-@@ -882,7 +896,8 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
+@@ -882,7 +894,8 @@ StepResult DungeonEventExecutor::RunStep(Player* bot, AiObjectContext* context,
              float const r = step.radius > 0.0f ? step.radius : 50.0f;
              Unit* u = DcTargeting::NearestHostileNearPoint(bot, context, step.x, step.y,
                                                             step.z, r, step.zBand,
@@ -851,7 +857,7 @@ index 8d31f18..c0c5df3 100644
          if (cata.count(mapId))
              return Expansion::Cata;
 diff --git a/t/TestDungeonEvent.cpp b/t/TestDungeonEvent.cpp
-index 7407a74..f99da2f 100644
+index 7407a74..1c03eee 100644
 --- a/t/TestDungeonEvent.cpp
 +++ b/t/TestDungeonEvent.cpp
 @@ -9,8 +9,10 @@
@@ -865,7 +871,7 @@ index 7407a74..f99da2f 100644
  
  #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
  #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
-@@ -883,6 +885,106 @@ TEST(DungeonEventBuilderTest, ClearRadiusStep)
+@@ -883,6 +885,145 @@ TEST(DungeonEventBuilderTest, ClearRadiusStep)
      EXPECT_TRUE(e.steps[0].engage);
  }
  
@@ -930,6 +936,23 @@ index 7407a74..f99da2f 100644
 +    EXPECT_EQ(Taken(&none, true), (std::vector<std::size_t>{ 0, 4, 5 }));
 +}
 +
++// Both options change what a clear does to a room, so another dungeon that wants one brings a run of its own in a real
++// world, and its map here.
++TEST(DungeonEventClear, NoOtherDungeonsClearAsksForEither)
++{
++    std::size_t clears = 0;
++    for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
++        for (EventStep const& s : ev.steps)
++        {
++            if (s.kind != EventStepKind::ClearRadius || ev.mapId == DcStormstoutBrewery::MAP_ID)
++                continue;
++            ++clears;
++            EXPECT_FALSE(s.alsoNeutral) << "map " << ev.mapId << ", " << ev.name;
++            EXPECT_LT(s.skipIfDataId, 0) << "map " << ev.mapId << ", " << ev.name;
++        }
++    EXPECT_GT(clears, 0u);
++}
++
 +// The gate that ends a clear and the two actions that drive it see the same creatures: a gate blind to neutrals ends
 +// the step with the pack alive, and an action blind to them holds the tank beside it until the step times out.
 +TEST(DungeonEventClear, TheGateAndBothDriversAskForTheSameCreatures)
@@ -954,6 +977,27 @@ index 7407a74..f99da2f 100644
 +    EXPECT_EQ(Count(body, "DcNeverTargetRegistry::IsNeverTarget("), 1u);
 +}
 +
++// Every other dungeon's clear names no data id, and nothing the instance says ends it. One that names an id ends at its
++// value and at no other: not one short of it, and not while there is no instance to ask.
++TEST(DungeonEventClear, TheInstanceCallsItOverAtItsValueOnly)
++{
++    EventStep const unset;
++    for (uint32 const data : { 0u, 39u, 40u })
++        for (bool const answered : { true, false })
++            EXPECT_FALSE(InstanceCallsClearOver(unset, answered, data)) << data;
++
++    DungeonEvent const e = EventBuilder(1, 1, "e")
++                               .ClearRadius(10.0f, 20.0f, 30.0f, 55.0f).SkipIfInstanceData(3, 40)
++                               .ClearRadius(10.0f, 20.0f, 30.0f, 55.0f).SkipIfInstanceData(3, 0)
++                               .Build();
++    ASSERT_EQ(e.steps.size(), 2u);
++    EXPECT_TRUE(InstanceCallsClearOver(e.steps[0], true, 40));
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[0], true, 39)) << "the fortieth is still alive";
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[0], true, 0));
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[0], false, 40)) << "no instance to ask";
++    EXPECT_FALSE(InstanceCallsClearOver(e.steps[1], false, 0)) << "a missing answer is not a zero";
++}
++
 +// A clear the instance can call over (EventStep::skipIfDataId) asks it before anything else, so it ends where the tank
 +// stands: not after a walk to the centre, nor on what is still in sight.
 +TEST(DungeonEventClear, TheInstancesWordComesBeforeTheRoom)
@@ -964,7 +1008,8 @@ index 7407a74..f99da2f 100644
 +    std::size_t const begin = code.rfind("case EventStepKind::ClearRadius:", select);
 +    ASSERT_NE(begin, std::string::npos);
 +    std::string const before = code.substr(begin, select - begin);
-+    EXPECT_EQ(Count(before, "GetData(static_cast<uint32>(step.skipIfDataId)) == step.skipIfDataValue"), 1u);
++    EXPECT_EQ(Count(before, "InstanceCallsClearOver(step, inst != nullptr,"), 1u);
++    EXPECT_EQ(Count(before, "inst->GetData(static_cast<uint32>(step.skipIfDataId))"), 1u);
 +    EXPECT_EQ(Count(before, "return StepResult::Done;"), 1u);
 +    EXPECT_EQ(Count(before, "HopTo("), 0u);
 +}
