@@ -16,6 +16,8 @@ case "$*" in
     *pulls/*/comments*) cat "$FIX/rcomments.json" ;;
     *pulls/*/reviews*) cat "$FIX/reviews.json" ;;
     *issues/*/comments*) cat "$FIX/icomments.json" ;;
+    *"actions/workflows/ci.yml/runs?head_sha="*) cat "$FIX/runs.json" ;;
+    *"actions/runs/200/jobs?"*) cat "$FIX/jobs.json" ;;
     "api graphql"*) printf '%s' "$*" >"$FIX/query"; cat "$FIX/threads.json" ;;
     *) echo "stub gh: unexpected $*" >&2; exit 9 ;;
 esac
@@ -25,7 +27,8 @@ chmod +x "$tmp/gh"
 # Scenario knobs, reset by reset().
 reset() {
     BASE=main DRAFT=false MERGE=CLEAN
-    LEAVE_OUT="" FAIL_CHECK="" THREAD=true SKIPPED="" PLAN=""
+    LEAVE_OUT="" FAIL_CHECK="" THREAD=true SKIPPED="" PLAN=success ALSO=""
+    CI='"completed","conclusion":"success"' CI_HEAD="" ATTEMPT=1 CI_ATTEMPT="" OLDER="" OTHER="" SUITES=null
     REVIEW_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb REVIEWER="chatgpt-codex-connector[bot]" LOCAL_BODY="" TOP_MERGE=false
     ISSUE_BODY="" INLINE_SHA="" INLINE_NOW="" REVIEWER_TYPE=Bot LOCAL_ASSOC=OWNER LOCAL_USER=raold NO_REVIEW=false
     PENDING_CHECK="" CODEX_THREAD=""
@@ -43,28 +46,49 @@ receipt_only() {
 }
 
 write() {
-    local rollup="" ctx
-    for ctx in shellcheck secrets leeroy-tests mind voice dojo-tests dojo voice-rehearsal; do
-        [ "$ctx" = "$LEAVE_OUT" ] && continue
-        local concl=SUCCESS
+    # The newest ci run on the head is 200, its jobs are 2000 and up. OLDER: checks an older run, 100, skipped;
+    # OTHER: checks of another workflow, all skipped but plan; ALSO: more required checks.
+    local rollup="" jobs="" ctx job=2000 link=https://github.com/raold/leeroy/actions/runs concl
+    for ctx in shellcheck secrets leeroy-tests mind voice dojo-tests dojo voice-rehearsal $ALSO; do
+        [ "$ctx" = "$LEAVE_OUT" ] || [ "$ctx" = plan ] && continue  # plan has its own knob
+        concl=SUCCESS job=$((job + 1))
         [ "$ctx" = "$FAIL_CHECK" ] && concl=FAILURE
-        [ "$ctx" = "$SKIPPED" ] && concl=SKIPPED
+        [[ " $SKIPPED " == *" $ctx "* ]] && concl=SKIPPED
         if [ "$ctx" = "$PENDING_CHECK" ]; then
             rollup+="{\"__typename\":\"CheckRun\",\"name\":\"$ctx\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"},"
             continue
         fi
-        rollup+="{\"__typename\":\"CheckRun\",\"name\":\"$ctx\",\"status\":\"COMPLETED\",\"conclusion\":\"$concl\"},"
+        rollup+="{\"__typename\":\"CheckRun\",\"name\":\"$ctx\",\"status\":\"COMPLETED\",\"conclusion\":\"$concl\",\"workflowName\":\"ci\",\"detailsUrl\":\"$link/200/job/$job\"},"
+        jobs+="{\"id\":$job,\"run_id\":200,\"run_attempt\":$ATTEMPT,\"name\":\"$ctx\",\"status\":\"completed\",\"conclusion\":\"${concl,,}\"},"
     done
-    for ctx in $PLAN; do  # one check named plan for each conclusion; PENDING has none yet
-        if [ "$ctx" = PENDING ]; then
-            rollup+='{"__typename":"CheckRun","name":"plan","status":"IN_PROGRESS","conclusion":""},'
-        else
-            rollup+="{\"__typename\":\"CheckRun\",\"name\":\"plan\",\"status\":\"COMPLETED\",\"conclusion\":\"$ctx\"},"
-        fi
+    if [ "$PLAN" = pending ]; then
+        rollup+='{"__typename":"CheckRun","name":"plan","status":"IN_PROGRESS","conclusion":""},'
+        jobs+='{"id":2000,"run_id":200,"run_attempt":1,"name":"plan","status":"in_progress","conclusion":null},'
+    elif [ -n "$PLAN" ]; then
+        rollup+="{\"__typename\":\"CheckRun\",\"name\":\"plan\",\"status\":\"COMPLETED\",\"conclusion\":\"${PLAN^^}\",\"workflowName\":\"ci\",\"detailsUrl\":\"$link/200/job/2000\"},"
+        jobs+="{\"id\":2000,\"run_id\":200,\"run_attempt\":$ATTEMPT,\"name\":\"plan\",\"status\":\"completed\",\"conclusion\":\"$PLAN\"},"
+    fi
+    echo "[{\"total_count\":9,\"jobs\":[${jobs%,}]}]" >"$fix/jobs.json"
+    job=1000
+    for ctx in $OLDER; do
+        job=$((job + 1))
+        rollup+="{\"__typename\":\"CheckRun\",\"name\":\"$ctx\",\"status\":\"COMPLETED\",\"conclusion\":\"SKIPPED\",\"workflowName\":\"ci\",\"detailsUrl\":\"$link/100/job/$job\"},"
+    done
+    [ -z "$OLDER" ] || rollup+="{\"__typename\":\"CheckRun\",\"name\":\"plan\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"workflowName\":\"ci\",\"detailsUrl\":\"$link/100/job/1000\"},"
+    job=3000
+    for ctx in $OTHER; do
+        concl=SKIPPED job=$((job + 1))
+        [ "$ctx" = plan ] && concl=SUCCESS
+        rollup+="{\"__typename\":\"CheckRun\",\"name\":\"$ctx\",\"status\":\"COMPLETED\",\"conclusion\":\"$concl\",\"workflowName\":\"ci\",\"detailsUrl\":\"$link/300/job/$job\"},"
     done
     rollup+='{"__typename":"StatusContext","context":"unrelated","state":"FAILURE"}'
     local head=$HEAD
     [ -n "$head" ] || { head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; [ "$TOP_MERGE" = false ] || head=cccccccccccccccccccccccccccccccccccccccc; }
+    # GitHub lists the newest run first; the older one stands first here, so that its number has to decide.
+    local runs="{\"id\":100,\"run_number\":7,\"run_attempt\":1,\"path\":\".github/workflows/ci.yml\",\"head_sha\":\"$head\",\"status\":\"completed\",\"conclusion\":\"success\"}"
+    [ -n "$OLDER" ] || runs=""
+    [ -z "$CI" ] || runs+="${runs:+,}{\"id\":200,\"run_number\":8,\"run_attempt\":${CI_ATTEMPT:-$ATTEMPT},\"path\":\".github/workflows/ci.yml\",\"head_sha\":\"${CI_HEAD:-$head}\",\"status\":$CI}"
+    echo "{\"total_count\":2,\"workflow_runs\":[$runs]}" >"$fix/runs.json"
     cat >"$fix/pr.json" <<JSON
 {"baseRefName":"$BASE","isDraft":$DRAFT,"mergeStateStatus":"$MERGE","headRefOid":"$head",
  "statusCheckRollup":[$rollup]}
@@ -86,10 +110,12 @@ JSON
     local IFS=,
     echo "[[${ic[*]}]]" >"$fix/icomments.json"
     unset IFS
-    cat >"$fix/ruleset.json" <<'JSON'
+    local also=""
+    for ctx in $ALSO; do also+=",{\"context\":\"$ctx\"}"; done
+    cat >"$fix/ruleset.json" <<JSON
 {"id":26388753,"rules":[{"type":"deletion"},{"type":"required_status_checks","parameters":{"required_status_checks":[
 {"context":"shellcheck"},{"context":"secrets"},{"context":"leeroy-tests"},{"context":"mind"},
-{"context":"voice"},{"context":"dojo-tests"},{"context":"dojo"},{"context":"voice-rehearsal"}]}}]}
+{"context":"voice"},{"context":"dojo-tests"},{"context":"dojo"},{"context":"voice-rehearsal"}$also]}}]}
 JSON
     local merge_entry=""
     if [ "$TOP_MERGE" = true ]; then
@@ -109,7 +135,7 @@ JSON
     local codex_thread=""
     [ -n "$CODEX_THREAD" ] && codex_thread=",{\"isResolved\":$CODEX_THREAD,\"comments\":{\"nodes\":[{\"author\":{\"login\":\"chatgpt-codex-connector\",\"__typename\":\"Bot\"},\"originalCommit\":{\"oid\":\"$THREAD_SHA\"}}]}}"
     cat >"$fix/threads.json" <<JSON
-{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[{"isResolved":true},{"isResolved":$THREAD}$codex_thread]}}}}}
+{"data":{"repository":{"object":$SUITES,"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[{"isResolved":true},{"isResolved":$THREAD}$codex_thread]}}}}}
 JSON
 }
 
@@ -157,28 +183,71 @@ reset; run "json ready shape" 0 '"ready": true' --json
 reset; DRAFT=true; run "json not-ready shape" 1 '"reasons": ["PR is a draft"]' --json
 reset; TOP_MERGE=true; run "json head" 0 '"head": "cccccccccccccccccccccccccccccccccccccccc"' --json
 
-# A required check that is skipped counts only when the check that plans the suites succeeded on this head.
-reset; SKIPPED=mind PLAN=SUCCESS; run "a check skipped by a successful plan passes" 0 "checks: 8 passed, 0 pending, 1 failed (unrelated), 1 skipped"
-reset; SKIPPED=mind; run "a skipped check without a plan blocks" 1 "required check mind is SKIPPED"
-reset; SKIPPED=mind PLAN=FAILURE; run "a skipped check with a failed plan blocks" 1 "required check mind is SKIPPED"
-reset; SKIPPED=mind PLAN=PENDING; run "a skipped check with a running plan blocks" 1 "required check mind is SKIPPED"
-reset; SKIPPED=mind PLAN="SUCCESS CANCELLED"; run "a skipped check with one of two plans cancelled blocks" 1 "required check mind is SKIPPED"
-reset; FAIL_CHECK=mind PLAN=SUCCESS; run "a plan does not lift a failed check" 1 "required check mind is FAILURE"
-reset; LEAVE_OUT=mind PLAN=SUCCESS; run "a plan does not lift a missing check" 1 "required check mind is missing"
+# A skipped required check is excused only for a suite that ci's own plan skipped, in the newest ci run on this head.
+skipped() { reset; SKIPPED=$1; }
+skipped mind; run "a suite skipped by plan passes and is named" 0 "checks: 8 passed, 0 pending, 1 failed (unrelated), 1 skipped
+skipped by plan: mind
+threads:"
+all="leeroy-tests mind voice dojo-tests dojo voice-rehearsal"
+skipped "$all console-e2e selfie dojo-microsim"; ALSO="console-e2e selfie dojo-microsim"; run "every suite may be skipped by plan" 0 "skipped by plan: leeroy-tests, mind, voice, dojo-tests, dojo, voice-rehearsal, console-e2e, selfie, dojo-microsim
+"
+skipped mind; run "json carries the skipped suites" 0 '"skipped_by_plan": "mind"' --json
+skipped mind; CI='"completed","conclusion":"failure"'; run "a ci run that failed in a check of no concern still counts" 0 "skipped by plan: mind"
+for name in shellcheck secrets; do
+    skipped $name; run "plan never skips $name" 1 "required check $name is SKIPPED, which plan may not decide"
+done
+for name in verify-observe minds Mind; do
+    skipped $name; ALSO=$name; run "plan never skips $name" 1 "required check $name is SKIPPED, which plan may not decide"
+done
+reset; PLAN=skipped ALSO=plan; run "plan never skips itself" 1 "required check plan is SKIPPED, which plan may not decide"
+skipped mind; PLAN=""; run "a skipped suite without a plan blocks" 1 "required check mind is SKIPPED, and the newest ci run has no plan"
+skipped mind; PLAN=pending; run "a skipped suite with a running plan blocks" 1 "required check mind is SKIPPED, and plan is in_progress"
+for name in failure cancelled skipped; do
+    skipped mind; PLAN=$name; run "a skipped suite with a plan that ended in $name blocks" 1 "required check mind is SKIPPED, and plan is $name"
+done
+skipped mind; PLAN="" OTHER=plan; run "the plan of another workflow does not count" 1 "required check mind is SKIPPED, and the newest ci run has no plan"
+skipped mind; PLAN=failure OLDER=mind; run "the plan of an older ci run does not count" 1 "required check mind is SKIPPED, and plan is failure"
+skipped mind; CI='"completed","conclusion":"cancelled"'; run "a cancelled ci run excuses nothing" 1 "required check mind is SKIPPED, and the newest ci run is cancelled"
+skipped mind; CI='"completed","conclusion":"timed_out"'; run "a ci run that timed out excuses nothing" 1 "required check mind is SKIPPED, and the newest ci run is timed_out"
+for name in in_progress queued; do
+    skipped mind; CI="\"$name\",\"conclusion\":null"; run "a ci run that is $name excuses nothing" 1 "required check mind is SKIPPED, and the newest ci run is $name"
+done
+skipped mind; CI=""; run "a skipped suite without a ci run blocks" 1 "required check mind is SKIPPED, and there is no ci run on this head"
+skipped mind; CI_HEAD=$old; run "a ci run on another head does not count" 1 "required check mind is SKIPPED, and there is no ci run on this head"
+reset; LEAVE_OUT=mind OLDER=mind; run "a suite only an older ci run skipped blocks" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
+reset; OLDER=mind; run "a suite the newest ci run ran passes, whatever an older one skipped" 0 "ready"
+skipped mind; OLDER=mind; run "a suite both runs skipped passes" 0 "skipped by plan: mind"
+reset; OLDER=shellcheck; run "an older ci run may not skip shellcheck either" 1 "required check shellcheck is SKIPPED, which plan may not decide"
+skipped mind; ATTEMPT=1 CI_ATTEMPT=2; run "an older attempt of the ci run does not count" 1 "required check mind is SKIPPED, and the newest ci run has no plan"
+skipped mind; ATTEMPT=2; run "the newest attempt of the ci run counts" 0 "skipped by plan: mind"
+reset; OTHER=mind; run "a check of another workflow named like a suite blocks" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
+reset; LEAVE_OUT=mind OTHER=mind; run "a check of another workflow does not stand in for a suite" 1 "required check mind is SKIPPED, and the newest ci run did not skip it"
+reset; FAIL_CHECK=mind; run "plan does not lift a failed check" 1 "required check mind is FAILURE"
+reset; LEAVE_OUT=mind; run "plan does not lift a missing check" 1 "required check mind is missing"
+
+# Once main has scripts/ci/suites.py, its table names the suites.
+table='{"text":"\"\"\"Suites\"\"\"\nMIND = [\"mind/**\"]\nSUITES = {\n    \"voice\": ([\"voice/**\"], []),\n    \"arena\": (MIND, []),\n    \"secrets\": ([], []),\n}\n"}'
+skipped "voice arena"; ALSO=arena SUITES=$table; run "main's table names the suites" 0 "skipped by plan: voice, arena"
+skipped mind; SUITES=$table; run "a suite main's table does not name blocks" 1 "required check mind is SKIPPED, which plan may not decide"
+skipped secrets; SUITES=$table; run "main's table cannot name secrets" 1 "required check secrets is SKIPPED, which plan may not decide"
+for name in '{"text":"SUITES = {"}' '{"text":"SUITES = load()"}' '{"text":"OTHER = {}"}' '{"text":null}' '{}'; do
+    skipped mind; SUITES=$name; run "a table that cannot be read excuses nothing: $name" 1 "required check mind is SKIPPED, and scripts/ci/suites.py on main cannot be read"
+done
+reset; SUITES='{"text":null}'; run "a table that cannot be read does not matter without a skipped check" 0 "ready"
 
 # One line per source, also when it passes.
-reset; STATE=completed STATE_FINDINGS=false; run "a pass says what it read" 0 "checks: 8 passed, 0 pending, 1 failed (unrelated)
+reset; STATE=completed STATE_FINDINGS=false; run "a pass says what it read" 0 "checks: 9 passed, 0 pending, 1 failed (unrelated)
 threads: 0 open of 2
 review: Codex on bbbbbbb
 codex: finished clean on bbbbbbb
 ready"
-receipt_only; STATE=running; run "a refusal says what it read, then why" 1 "checks: 8 passed, 0 pending, 1 failed (unrelated)
+receipt_only; STATE=running; run "a refusal says what it read, then why" 1 "checks: 9 passed, 0 pending, 1 failed (unrelated)
 threads: 0 open of 2
 review: claude-local (raold) on bbbbbbb
 codex: still running on bbbbbbb
 not ready:
 Codex is still reviewing bbbbbbb"
-reset; PENDING_CHECK=dojo; run "pending checks are counted" 1 "checks: 7 passed, 1 pending, 1 failed (unrelated)"
+reset; PENDING_CHECK=dojo; run "pending checks are counted" 1 "checks: 8 passed, 1 pending, 1 failed (unrelated)"
 reset; THREAD=false; run "open threads are counted" 1 "threads: 1 open of 2"
 reset; REVIEW_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; run "a review of an older commit is named" 1 "review: none on bbbbbbb, the latest is Codex on aaaaaaa"
 reset; NO_REVIEW=true; run "no review at all is said" 1 "review: none on bbbbbbb"
@@ -233,7 +302,7 @@ receipt_only; STATE=completed RECEIPT=$old; run "a receipt for an older commit d
 # The head the checks belong to is the head the reviews are held against.
 reset; HEAD=$top; run "a head that moved while reading blocks" 1 "the head is ccccccc but the commits end at bbbbbbb"
 query=$(cat "$fix/query")
-for field in hasNextPage isResolved login __typename originalCommit oid; do
+for field in hasNextPage isResolved login __typename originalCommit oid main:scripts/ci/suites.py text; do
     if [[ $query =~ (^|[^A-Za-z_])$field([^A-Za-z_]|$) ]]; then
         pass=$((pass + 1)); echo "ok   the thread query asks for $field"
     else
@@ -308,6 +377,14 @@ printf '#!/usr/bin/env bash
 exit 1\n' >"$tmp/gh-bad"; chmod +x "$tmp/gh-bad"
 out=$(GH="$tmp/gh-bad" PR_READY_SLEEP=0 bash "$here/pr-ready.sh" 7 2>&1); rc=$?
 if [ "$rc" = 2 ]; then pass=$((pass + 1)); echo "ok   tool error is exit 2"; else fail=$((fail + 1)); echo "FAIL tool error: rc=$rc $out"; fi
+
+# The ci run is read only for a skipped check, and then a failure to read it is one too.
+for want in 0 2; do
+    reset; [ "$want" = 0 ] || SKIPPED=mind
+    write; rm "$fix/runs.json"
+    out=$(FIX="$fix" GH="$tmp/gh" PR_READY_SLEEP=0 bash "$here/pr-ready.sh" 7 2>&1); rc=$?
+    if [ "$rc" = "$want" ]; then pass=$((pass + 1)); echo "ok   no ci runs to read is exit $want"; else fail=$((fail + 1)); echo "FAIL no ci runs to read: rc=$rc (want $want) $out"; fi
+done
 
 echo "pr-ready: $pass passed, $fail failed"
 [ "$fail" = 0 ]
