@@ -153,7 +153,8 @@ def _scores(torch, model, ids, device: str, bf16: bool, size: int = 128) -> list
 
 def encoded_scores(folder: Path, lines: Sequence[Line]) -> list[float]:
     """A trained model's scores in 32 bits, on the CPU: what its export must give."""
-    return _scores(_torch(), load_model(folder), Encoder(Path(folder) / TOKENIZER)(lines), "cpu", False, size=1)
+    max_len = json.loads((Path(folder) / VERSION).read_text(encoding="utf-8"))["max_len"]
+    return _scores(_torch(), load_model(folder), Encoder(Path(folder) / TOKENIZER, max_len)(lines), "cpu", False, size=1)
 
 
 def _by_split(held: Sequence[dict], scores: Sequence[float]) -> dict:
