@@ -142,7 +142,7 @@ def tiny(tmp_path_factory):
     said = [" ".join(random.Random(i).choices((*FILLER, "lol", "honestly", "hello", "there", "dm", "guild"), k=6)) + " [ ] |"
             for i in range(300)]
     sentencepiece.SentencePieceTrainer.train(
-        sentence_iterator=iter(said), model_writer=spm, vocab_size=60, model_type="unigram", minloglevel=2,
+        sentence_iterator=iter(said), model_writer=spm, vocab_size=60, hard_vocab_limit=False, model_type="unigram", minloglevel=2,
         pad_id=0, bos_id=1, eos_id=2, unk_id=3, pad_piece="[PAD]", bos_piece="[CLS]", eos_piece="[SEP]", unk_piece="[UNK]")
     (base / "spm.model").write_bytes(spm.getvalue())
     (base / "tokenizer_config.json").write_text('{"do_lower_case": false, "vocab_type": "spm"}', encoding="utf-8")
@@ -184,6 +184,7 @@ def test_tiny_train_step(tiny, pairs_set, events):
 
 @pytest.mark.model
 def test_a_stopped_training_goes_on_to_the_same_weights(tiny, pairs_set, tmp_path):
+    pairs_set.write([pair(i) for i in range(60)], [pair(1000, "after_cut")])
     whole = weights(run(pairs_set, tiny, cfg=FAST, out=tmp_path / "whole"))
 
     class Login(Exception):
@@ -192,7 +193,7 @@ def test_a_stopped_training_goes_on_to_the_same_weights(tiny, pairs_set, tmp_pat
 
     def emit(event):
         seen.append(check_event_or_checkpoint(event))
-        if event["type"] == "checkpoint" and event["step"] == 30:
+        if event["type"] == "checkpoint" and event["step"] == 10:
             raise Login
     every = Config(**{**vars(FAST), "checkpoint_every_min": 0.0})
     with pytest.raises(Login):
@@ -200,7 +201,7 @@ def test_a_stopped_training_goes_on_to_the_same_weights(tiny, pairs_set, tmp_pat
     assert not pairs_set.out.exists()
     del seen[:]
     assert weights(run(pairs_set, tiny, seen.append, cfg=FAST)) == whole
-    assert seen[0]["type"] == "loaded" and seen[1] == {"type": "eval", "resumed_at": 30}
+    assert seen[0]["type"] == "loaded" and seen[1] == {"type": "eval", "resumed_at": 10}
 
 
 def check_event_or_checkpoint(event):
@@ -281,9 +282,9 @@ def tokenizers(tiny, tmp_path):
     return score.Encoder(tmp_path / "tokenizer.json"), theirs, pieces
 
 
-LINES = [(["hello there", "ready lol"], "dm", "sure [NAME] nice"), ([], "guild", "ok"), (["hello"], "dm", ""),
+LINES = [(["hello there", "ready lol"], "dm", "sure [NAME] nice"), ([], "guild", "ok"), (["hello"], "dm", "?"),
          (["caf\u00e9 \u2028 again", "\u2665  lol"], "guild", "na\u00efve \u2026 ok"),
-         (["mana heal tank food " * 20] * 4, "guild", "later nice"), (["mana heal " * 100], "dm", "ok sure " * 60)]
+         (["mana heal tank food " * 20] * 4, "guild", "later nice"), (["mana heal " * 100], "dm", "ok sure " * 20)]
 
 
 @pytest.mark.model

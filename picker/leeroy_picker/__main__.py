@@ -5,15 +5,17 @@
     done                 `outputs`, the sha256 of each file, and `metrics`, the numbers of every `eval`
     error                `code`
 
-Never a text or a name. It ends with 0 (done), 1 (failed) or 2 (refused)."""
+Never a text or a name; what a library prints goes to stderr. It ends with 0 (done), 1 (failed) or 2
+(refused). `serve` is no phase: it answers the mind (serve.py)."""
 import argparse
+import contextlib
 import json
 import sys
 from pathlib import Path
 
-from . import bench, corpora, fetch, pairs, public
-from .files import Refused, sha256, write_new
-from .ollama import URL, OllamaError
+from . import bench, corpora, fetch, onnx_export, pairs, public, score, serve, train
+from .files import Failed, Refused, sha256, write_new
+from .ollama import URL
 
 
 def _read_preset(path: Path) -> dict:
@@ -60,7 +62,7 @@ def _bench(args, emit) -> dict:
     result = bench.run(args.prompts, ollama=args.ollama, model=preset["model"], n=args.n, tail_ms=args.tail_ms,
                        out=args.out, emit=emit, think=preset["think"])
     if result["passed"] is None:
-        raise OllamaError("bench_not_measured")
+        raise Failed("bench_not_measured")
     return {"bench.json": sha256(args.out)}
 
 
@@ -69,6 +71,26 @@ def _merge(args, emit) -> dict:
         args.local, args.public_replies, args.contexts, his_share_max=args.his_share_max,
         twitch_share_max=args.twitch_share_max, seed=args.seed, out=args.out, emit=emit)
     return {p.name: sha256(p) for p in (train, holdouts, args.local.with_name("manifest.json"))}
+
+
+def _train(args, emit) -> dict:
+    base, manifest = fetch.checked_model(args.models), args.local.with_name("manifest.json")
+    learned, held = pairs.merge(args.local, args.public_replies, args.contexts, seed=args.seed, out=args.out, emit=emit,
+                                again=True)
+    out = train.train(train.Config(), base=base, train=learned, holdouts=held, out=args.out / "trained", emit=emit,
+                      manifest=manifest)
+    return {p.name: sha256(p) for p in (learned, held, out / train.WEIGHTS, out / score.VERSION)}
+
+
+def _finish(args, emit) -> dict:
+    model = onnx_export.export(args.run_dir / "trained", args.run_dir / "onnx", emit=emit)
+    scores = score.score_file(model, args.run_dir / "holdouts.jsonl", args.run_dir / "scores.jsonl", threads=args.threads,
+                              judged=args.judged, manifest=args.manifest, emit=emit)
+    return {p.name: sha256(p) for p in (model / score.MODEL, model / score.VERSION, scores)}
+
+
+def _serve(args, emit) -> None:
+    serve.main(args.model, args.threads)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -110,26 +132,45 @@ def parser() -> argparse.ArgumentParser:
 
     groups = sub.add_parser("pairs", help="the training set").add_subparsers(required=True, metavar="action")
     p = command(groups, "merge", _merge, "the local and the public pairs into train.jsonl and holdouts.jsonl")
-    p.add_argument("--local", type=Path, required=True, help="an export's pairs_local.jsonl")
-    p.add_argument("--public-replies", type=Path, required=True, help="replies.jsonl of one model")
-    p.add_argument("--contexts", type=Path, required=True)
-    p.add_argument("--seed", default="picker")
+
+    def merged(p):
+        p.add_argument("--local", type=Path, required=True, help="an export's pairs_local.jsonl")
+        p.add_argument("--public-replies", type=Path, required=True, help="replies.jsonl of one model")
+        p.add_argument("--contexts", type=Path, required=True)
+        p.add_argument("--seed", default="picker")
+    merged(p)
     p.add_argument("--out", type=Path, help="a folder (default: that of --local)")
     p.add_argument("--his-share-max", type=float, default=0.25)
     p.add_argument("--twitch-share-max", type=float, default=0.20)
+
+    p = command(sub, "train", _train, "merge the pairs and train on them (on the GPU: needs a go)")
+    merged(p)
+    p.add_argument("--models", type=Path, default=fetch.MODELS)
+    p.add_argument("--out", type=Path, required=True, help="a folder: the merged set and trained/ go into it")
+    p = command(sub, "finish", _finish, "what `train` left: export it into onnx/ and score what was held out")
+    p.add_argument("--run", dest="run_dir", metavar="DIR", type=Path, required=True, help="the --out of `train`")
+    p.add_argument("--manifest", type=Path, required=True, help="the export's manifest.json")
+    p.add_argument("--judged", type=Path, help="the judges' lines the mind wrote (`turing picker prepare`)")
+    p.add_argument("--threads", type=int, default=2, help="as `serve` will have: the wait is measured with them")
+    p = command(sub, "serve", _serve, "score drafts for the mind, over stdin and stdout, on the CPU")
+    p.add_argument("--model", type=Path, required=True, help="the onnx/ folder")
+    p.add_argument("--threads", type=int, default=2)
     return top
 
 
 def main(argv: list[str] | None = None) -> int:
-    args, metrics = parser().parse_args(argv), {}
+    args, metrics, stdout = parser().parse_args(argv), {}, sys.stdout
 
     def emit(event: dict) -> None:
         if event["type"] == "eval":
             metrics.update({k: v for k, v in event.items() if k != "type"})
-        print(json.dumps(event), flush=True)
+        print(json.dumps(event), file=stdout, flush=True)
     try:
-        emit({"type": "done", "outputs": args.run(args, emit), "metrics": metrics})
-    except (Refused, OllamaError) as exc:
+        with contextlib.redirect_stdout(sys.stderr):
+            outputs = args.run(args, emit)
+        if outputs is not None:
+            emit({"type": "done", "outputs": outputs, "metrics": metrics})
+    except (Refused, Failed) as exc:
         emit({"type": "error", "code": exc.code})
         return 2 if isinstance(exc, Refused) else 1
     except Exception as exc:    # its message may quote a line: only its kind is printed

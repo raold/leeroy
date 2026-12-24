@@ -25,7 +25,7 @@ class FakeScorer:
         self.folder, self.asked = Path(folder).resolve(), []
 
     def score(self, context, channel, drafts):
-        assert channel in ("dm", "discord", "whisper") and all(type(x) is str for x in (*context, *drafts))
+        assert channel in ("dm", "discord", "whisper", "guild") and all(type(x) is str for x in (*context, *drafts))
         self.asked.append(list(drafts))
         return [len(d.split()) + 0.25 * len(context) for d in drafts]
 
@@ -39,7 +39,8 @@ def said(text, channel="whisper"):
     return {"context": ["hello there"], "channel": channel, "text": text}
 
 
-ROWS = [held("slot:c:1", "slot", "after_cut", "one two", "one"), held("draft:b:2", "draft", "gate_only", "one", "one two three"),
+ROWS = [held("slot:c:1", "slot", "after_cut", "one two", "one"),
+        held("draft:b:2", "draft", "gate_only", "one", "one two three"),
         held("flag:3", "flag", "holdout_flags", "one", "two"),
         held("public:irc:1:2", "public", "holdout_speakers", "one two", "one two three", "discord")]
 JUDGED = [{"id": "j1:2026-12-20:n1", "source": "j1", "kind": "negative", "human": said("one"), "bot": said("one two")},
@@ -62,7 +63,8 @@ class Files:
         (self.model / "version.json").write_text(json.dumps({"version": FakeScorer.version, **what}), encoding="utf-8")
 
     def score(self, **over):
-        return score.score_file(self.model, self.rows, self.out, **{"judged": self.judged, "manifest": self.manifest, **over})
+        return score.score_file(self.model, self.rows, self.out,
+                                **{"judged": self.judged, "manifest": self.manifest, **over})
 
     def lines(self):
         return [json.loads(line) for line in self.out.read_text(encoding="utf-8").splitlines()]
@@ -99,7 +101,7 @@ def test_the_scores_file_is_the_one_the_gate_reads(files):
 def test_the_wait_is_measured_on_three_drafts_of_held_out_pairs(files):
     files.score(judged=None)
     threes = [d for d in files.scorers[0].asked if len(d) == 3]
-    assert len(threes) == 301 and set(sum(threes, [])) == {"one", "two", "one two three"}       # one to warm up
+    assert len(threes) == 301 and set(sum(threes[1:], [])) == {"one", "two", "one two three"}   # the first warms up
     assert files.lines()[0]["rows"] == {"local": 3, "public": 1, "j1": 0, "j2": 0}
 
 

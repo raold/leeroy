@@ -16,6 +16,14 @@ class Refused(ValueError):
         self.code = code
 
 
+class Failed(Exception):
+    """Something that was tried and did not work; `code` says what, never on which text."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
 def read_jsonl(path: Path) -> list:
     with open(path, encoding="utf-8") as f:    # not str.splitlines, which cuts at U+2028 too
         return [json.loads(line) for line in f]
@@ -40,9 +48,12 @@ def check_out(path: Path) -> Path:
     return target
 
 
-def write_new(files: Mapping[Path, bytes]) -> None:
-    """All of `files`, or none of them when one exists or cannot be written."""
+def write_new(files: Mapping[Path, bytes], *, again: bool = False) -> None:
+    """All of `files`, or none of them when one exists or cannot be written. `again`: one that exists and
+    holds just those bytes is as good as written."""
     files = {check_out(path): raw for path, raw in files.items()}
+    if again:
+        files = {path: raw for path, raw in files.items() if not (path.is_file() and path.read_bytes() == raw)}
     for path in files:
         if path.exists():
             raise Refused("output_exists", path.name)

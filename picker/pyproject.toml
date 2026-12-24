@@ -16,6 +16,7 @@ train = [
   "torch==2.11.0",
   "transformers==5.22.1",
   "tokenizers==0.23.3",
+  "sentencepiece==0.2.1",
   "safetensors==0.8.0",
   "huggingface_hub==2.4.0",
   "numpy==2.5.4",
@@ -34,4 +35,4 @@ leeroy_picker = ["corpora.toml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["-m", "not model"]
-markers = ["model: needs the fetched model files under F:/leeroy-train/models"]
+markers = ["model: needs the `train` extra; it trains and exports a tiny random model on the CPU"]

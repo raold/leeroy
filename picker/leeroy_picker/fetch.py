@@ -1,6 +1,7 @@
 """Downloads, and nothing else in this package does: the enabled corpora and the base model, each at a
 pinned revision in a folder of its own, every file checked before it gets its name."""
 import hashlib
+import json
 import os
 import shutil
 import urllib.request
@@ -84,9 +85,15 @@ def _model_folder(dest_root: Path) -> Path:
 
 
 def fetch_model(dest_root: Path = MODELS) -> Path:
-    """The base model into <dest_root>/deberta-v3-base/<revision>/, which it returns."""
+    """The base model into <dest_root>/deberta-v3-base/<revision>/, which it returns, and what that holds into
+    <revision>.json beside it: the one file by which a GPU run's plan names the model."""
     folder = _model_folder(dest_root)
     _get(folder, MODEL_URL, MODEL_REVISION, MODEL_FILES)
+    raw = json.dumps({"model": folder.parent.name, "revision": MODEL_REVISION,
+                      "files": {name: sha256(folder / name) for name in sorted(MODEL_FILES)}}, indent=1).encode() + b"\n"
+    manifest = folder.with_name(folder.name + ".json")
+    if not manifest.is_file() or manifest.read_bytes() != raw:
+        manifest.write_bytes(raw)
     return folder
 
 

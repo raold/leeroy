@@ -5,17 +5,13 @@ import json
 import re
 import urllib.parse
 
-from .files import Refused
+from .files import Failed, Refused
 
 URL = "http://127.0.0.1:11434"
 
 
-class OllamaError(Exception):
+class OllamaError(Failed):
     """A request without a usable answer; `code` says which kind, never what was asked."""
-
-    def __init__(self, code: str):
-        super().__init__(code)
-        self.code = code
 
 
 class Ollama:

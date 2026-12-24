@@ -10,9 +10,6 @@ The picker only orders drafts that exist. It is no content filter: no line is le
 for what it says, and gate P0 (`leeroy_mind/turing/pickergate.py`) refuses a picker that avoids
 explicit drafts.
 
-So far the package makes the training data and measures what best-of-three costs. Training and serving
-come next.
-
 It is GPL-3.0-or-later ([LICENSE](LICENSE)): the Apache-2.0 libraries it needs may not go into the mind,
 which is GPL-2.0-only.
 
@@ -27,9 +24,12 @@ uv pip install --python .venv/Scripts/python.exe -e ".[test]"
 .venv/Scripts/python -m pytest -q          # no model, GPU, Ollama or network but loopback
 ```
 
-Everything below but training needs the standard library only. The `train` extra brings torch, which
-comes from its own index: add `--extra-index-url https://download.pytorch.org/whl/cu128`. The `serve`
-extra is what the mind's subprocess needs.
+Everything but `train`, `finish` and `serve` needs the standard library only. The `train` extra brings torch,
+which comes from its own index: add `--extra-index-url https://download.pytorch.org/whl/cu128`. The `serve`
+extra (onnxruntime, tokenizers, numpy) is what the mind's subprocess needs, and part of `train`.
+
+With the `train` extra, `CUDA_VISIBLE_DEVICES="" .venv/Scripts/python -m pytest -q -m model` trains, exports and
+serves a tiny random model on the CPU, in about a minute.
 
 ## The commands
 
@@ -44,13 +44,21 @@ $P -m leeroy_picker bench --prompts DATASET/bench_prompts.jsonl \
 $P -m leeroy_picker pairs merge --local DATASET/pairs_local.jsonl \
   --public-replies F:/leeroy-train/picker/replies/DIGEST/replies.jsonl \
   --contexts F:/leeroy-train/picker/contexts.jsonl --seed SEED
+$P -m leeroy_picker train --local DATASET/pairs_local.jsonl \
+  --public-replies F:/leeroy-train/picker/replies/DIGEST/replies.jsonl \
+  --contexts F:/leeroy-train/picker/contexts.jsonl --out F:/leeroy-train/picker/RUN    # on the GPU
+$P -m leeroy_picker finish --run F:/leeroy-train/picker/RUN --manifest DATASET/manifest.json --judged JUDGED
+$P -m leeroy_picker serve --model F:/leeroy-train/picker/RUN/onnx          # what the mind starts
 ```
 
-`DATASET` is a folder the mind's `turing picker export` wrote. **`public generate` and `bench` keep the
-live model on the GPU busy: they run inside a GPU run the owner has started, never by hand beside
-the guild.** Both ask Ollama on this machine only.
+They are the phases of one GPU run: `turing picker prepare` of the mind writes its plan, with every path
+filled in.
 
-Every command prints one JSON line per event, in the shapes a GPU run takes from its phases
+`DATASET` is a folder the mind's `turing picker export` wrote. **`public generate`, `bench` and `train` keep
+the GPU busy: they run inside a GPU run the owner has started, never by hand beside the guild.** The first two
+ask Ollama on this machine only.
+
+Every command but `serve` prints one JSON line per event, in the shapes a GPU run takes from its phases
 (`leeroy_mind/gputrain/README.md`; any other line would end the run): `loaded`, `step` and `eval` with
 numbers, then `done` with the sha256 of each file it wrote and the numbers again, or `error` with a
 code. Never a text. A warning is an `eval` whose key begins with `few` or `many`, such as `few_holdout_pairs`.
@@ -121,6 +129,41 @@ have the shape of the mind's export.
 The gate takes at least 200 held-out public pairs; `public sample` and `pairs merge` print the count
 and warn below that.
 
+## Training
+
+`train` merges the pairs into the `--out` folder, then trains DeBERTa-v3-base (MIT) with one number as its
+answer: the higher, the more human. The loss is Bradley-Terry's on each pair, times its weight. The model reads
+`[channel] line | line` and the reply, 192 tokens in all; the lines before the reply are cut first, from
+their end, and the `loaded` event's `cut_share` says how many sides were as long as that.
+
+- **It trains on `train.jsonl` only.** A file named `holdouts.jsonl`, a row marked as held out or an id that is in
+  `holdouts.jsonl` too, and it refuses (`training_on_holdouts`). After each epoch it scores the held-out rows for the
+  log (`auc_<split>`); nothing is chosen by that, and the last weights are the ones kept.
+- The base model comes from `fetch.checked_model()` and is trained in 32 bits under bf16 autocast: its file has 16, and
+  a step of 2e-5 would be lost in them.
+- Every ten minutes it saves a checkpoint (about 2 GB, one at a time) in `trained.part/`. Started again with the
+  same inputs it goes on from there; a finished `trained/` of the same inputs is kept.
+- It ends with `oom` when the GPU is full and with `nan_loss` when the loss is no number any more.
+
+`trained/version.json` names what it was trained on, as the gate wants it: `trained_on` (the sha256 of the export's
+`manifest.json`) and `public` (that of `holdouts.jsonl`).
+
+`finish` turns `trained/` into `onnx/`, the folder that gets installed: `model.int8.onnx`, `tokenizer.json` and
+`version.json` with the model's sha256. The ONNX model must give torch's scores before its weights are rounded to 8 bits
+(`export_differs`); how far the rounding moves them is printed (`int8_diff_max`), and whether that is good enough is
+the gate's to say. Then it scores `holdouts.jsonl` and the judges' lines into `scores.jsonl`, in the format of
+`leeroy_mind/turing/pickergate.py`, whose first line also holds the time 300 requests of three drafts took on two
+threads.
+
+## Serving
+
+The mind starts `serve` and asks it over its pipes, one JSON object a line (`serve.py`). It runs on the CPU only and
+sees no GPU. Each draft is scored on its own: an 8-bit model takes the range of its numbers from the whole batch, so
+in one batch a draft's score would depend on the others. Its answers and its log hold numbers, never a text.
+
+The tokenizer is one for both: `train` turns the base model's `spm.model` into the `tokenizer.json` it then trains
+with, and `serve` loads that file.
+
 ## The bench
 
 `bench` times the requests the live model was really sent, once with one draft and once with three at
@@ -138,4 +181,6 @@ gone as soon as the command starts, so it never stands for a bench that could no
 Nothing here is committed: corpora, contexts, replies and models live in `F:/leeroy-train`, the merged set
 beside the export in the ignored `picker-data/`. Every command, `fetch` too, refuses to write into a git
 checkout anywhere else. Whoever loads the base model takes its folder from `fetch.checked_model()`, which
-checks every file against its pin and refuses one that has none.
+checks every file against its pin and refuses one that has none. `fetch --model` also writes
+`deberta-v3-base/<revision>.json` beside that folder, the files with their sha256: a GPU run's plan names the model
+by it.

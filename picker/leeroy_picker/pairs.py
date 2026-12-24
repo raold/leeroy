@@ -73,9 +73,10 @@ def _public(contexts: list[Context], replies: list[dict], counts: Counter) -> di
 
 
 def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: float = 0.25,
-          twitch_share_max: float = 0.20, seed: str, out: Path | None = None, emit: Emit | None = None
-          ) -> tuple[Path, Path]:
-    """train.jsonl and holdouts.jsonl in the folder `out`, by default the export's own."""
+          twitch_share_max: float = 0.20, seed: str, out: Path | None = None, emit: Emit | None = None,
+          again: bool = False) -> tuple[Path, Path]:
+    """train.jsonl and holdouts.jsonl in the folder `out`, by default the export's own. `again`: they may be
+    there from an earlier merge of the same."""
     local, emit = Path(local), emit or (lambda event: None)
     rows = _local(local)
     counts = Counter(no_reply=0, human_nick=0, human_empty=0, model_nick=0, model_think=0, model_empty=0,
@@ -98,7 +99,7 @@ def merge(local: Path, public_replies: Path, contexts: Path, *, his_share_max: f
 
     folder = Path(out) if out else local.parent
     paths = folder / "train.jsonl", folder / "holdouts.jsonl"
-    write_new({path: jsonl(part) for path, part in zip(paths, (train, holdouts))})
+    write_new({path: jsonl(part) for path, part in zip(paths, (train, holdouts))}, again=again)
     emit({"type": "eval", **{f"train_{k}": v for k, v in Counter(r["source"] for r in train).items()},
           **{f"holdouts_{k}": v for k, v in Counter(r["split"] for r in holdouts).items()},
           **{f"public_words_{who}": median(r[side]["words"] for rows in public.values() for r in rows)
