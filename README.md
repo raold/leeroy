@@ -456,6 +456,19 @@ output in `patches/`:
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
   shadows ([details](patches/mod-playerbots/BRC.md)).
+- **More ported dungeons** (playerbots): Throne of the Tides (map 643, patch
+  0094, [details](patches/mod-playerbots/TOTT.md)), Temple of the Jade Serpent
+  (map 960, patch 0097, [details](patches/mod-playerbots/TJS.md)) and The
+  Stonecore (map 725, patch 0099,
+  [details](patches/mod-playerbots/STONECORE.md)) each get a strategy like
+  Blackrock Caverns', for bosses mod-leeroy scripts; patches 0098 and 0100
+  refine Blackrock Caverns. The Vortex Pinnacle (map 657) has its strategy
+  (patch 0101, [details](patches/mod-playerbots/VORTEXPINNACLE.md)); its boss
+  scripts come with #754. The maps, creatures and spells themselves are local
+  data and not in this repo, so without them these patches do nothing.
+- **Routes through the ported dungeons** (mod-dungeon-clear patches 0012, 0015,
+  0017, 0018 and 0023): `.dc on` runs Blackrock Caverns, Throne of the Tides,
+  The Stonecore and Temple of the Jade Serpent.
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned
@@ -698,6 +711,88 @@ Apply them to a checkout of each module with
 | `dojo/` | The dojo (`python -m leeroy_dojo`); see [its README](dojo/README.md) |
 | `references.bib` | The research, software and models behind the project, each entry annotated with what it shaped |
 
+### Package guides
+
+Each part keeps its detail beside its code. The ones the sections above do not link:
+
+- Talk and members: [talk](mind/leeroy_mind/talk/README.md), [guards](mind/leeroy_mind/guards/README.md),
+  [claims](mind/leeroy_mind/claims/README.md), [her day](mind/leeroy_mind/life/README.md),
+  [audiences](mind/leeroy_mind/memory/AUDIENCES.md), [callbacks](mind/leeroy_mind/memory/CALLBACKS.md),
+  [awareness](mind/leeroy_mind/awareness/README.md), [outreach](mind/leeroy_mind/outreach/README.md),
+  [heat](mind/leeroy_mind/heat/README.md), [drama](mind/leeroy_mind/drama/README.md),
+  [geography](mind/leeroy_mind/geography/README.md), [group DMs](mind/leeroy_mind/groups/README.md).
+- Guild and game: [culture](mind/leeroy_mind/culture/README.md), [loot](mind/leeroy_mind/guild/README.md),
+  [his invitations](mind/leeroy_mind/invites/README.md), [his "you lead"](mind/leeroy_mind/lead/README.md),
+  [the raid lead](mind/leeroy_mind/raidlead/README.md), [play styles](mind/leeroy_mind/playstyle/README.md),
+  [world personas](mind/leeroy_mind/world/README.md), [the guild module](modules/mod-leeroy/README.md).
+- Learning and measuring: [learning](mind/leeroy_mind/learn/README.md), [signals](mind/leeroy_mind/signals/README.md),
+  [evaluation](mind/leeroy_mind/eval/README.md), [the Turing judge](mind/leeroy_mind/turing/README.md),
+  [the conversation lab](mind/leeroy_mind/lab/README.md), [the bake-off](mind/leeroy_mind/bakeoff/README.md),
+  [the sandbox](mind/leeroy_mind/sandbox/README.md), [GPU runs](mind/leeroy_mind/gputrain/README.md),
+  [the movement tap](mind/leeroy_mind/telemetry/README.md).
+- Running it: [the console](mind/leeroy_mind/console/README.md), [the night](mind/leeroy_mind/nightly/README.md),
+  [the watchdog](mind/leeroy_mind/watchdog/README.md), [profile photos](mind/leeroy_mind/selfies/README.md).
+
+### Setting up the mind
+
+**The game side first.** The mind speaks for the members of one guild on a
+running server. Build the server as
+[AzerothCore](https://www.azerothcore.org/wiki/installation) and
+[mod-playerbots](https://github.com/mod-playerbots/mod-playerbots) describe,
+from the mod-playerbots fork of the core, and add what this repo holds: the
+[patches](#patches), `modules/mod-leeroy` in the core's `modules/`, and
+`mod_leeroy.conf`, copied from `modules/mod-leeroy/conf/mod_leeroy.conf.dist`
+into the server's `configs/modules/`. `.github/workflows/build.yml` pins the
+commits of the core and the modules that CI builds the patches on. Set
+`Leeroy.GuildId` to the guild and `Leeroy.HumanGuid` to your own character in
+it. The cast is that guild's members at level 80 or higher, except you.
+
+**What it runs on.** Python 3.14, and [Ollama](https://ollama.com) on the same
+machine. This install runs on Windows, and `scripts/` and the console's start
+and stop buttons need it; CI runs the mind's tests on Linux, where the venv's
+Python is `.venv/bin/python`. `[models]` in `mind.toml` names a model for each
+role: `live` speaks as the members, `reflection` writes personas and does the
+night's work, `embedding` indexes memories, in 512 dimensions. The names in
+the default file are this install's own choices, not a recommendation;
+`live_fallback` need not be pulled.
+
+From `mind/`, in Git Bash:
+
+```bash
+py -3.14 -m venv .venv
+.venv/Scripts/python -m pip install -e ".[test]"
+.venv/Scripts/python -m leeroy_mind init      # makes mind-data/ beside mind/, with a default mind.toml
+# edit mind-data/mind.toml ([models], [human]), then `ollama pull` the live, reflection and embedding models
+.venv/Scripts/python -m leeroy_mind roster --from-mysql --guild <guild id> \
+    --conf <the server's worldserver.conf> --mysql <path of mysql.exe>
+.venv/Scripts/python -m leeroy_mind personas generate --dry-run   # the plan, without a model
+.venv/Scripts/python -m leeroy_mind personas generate             # one persona for each cast member
+.venv/Scripts/python -m leeroy_mind doctor --ollama-conf <the server's mod_ollama_chat.conf>
+.venv/Scripts/python -m leeroy_mind run                           # Ctrl+C once stops it cleanly
+.venv/Scripts/python -m leeroy_mind console                       # in a second terminal; prints its URL
+```
+
+- `--data-dir`, or `LEEROY_MIND_DATA`, puts the data somewhere else; then every
+  command needs it.
+- `roster` reads the guild from the characters database with the login in
+  `worldserver.conf`, and changes nothing there. MySQL must be running, the
+  worldserver need not be. Without `--conf` and `--mysql` it looks at this
+  install's own paths.
+- `personas` takes the guild master to be you; name another character with
+  `--human-guid`. To write some of the members yourself, run `personas seed
+  --brainstorm <file>` before `generate`, with sketches in the format of
+  `mind/tests/fixtures/sketches_sample.md`.
+- `doctor` prints one ok, FAIL or note line for each check. The bridge fails
+  while the server is down. The photo worker fails until it is installed or
+  `mind.toml` has `[selfies]` with `enabled = false`. The mod-ollama-chat line
+  fails unless that module uses the same live model and a context of 4096.
+- `run` refuses to start without a `mind.toml` and at least one persona. It
+  keeps trying to reach the server, and stays silent while the live model is
+  missing.
+
+The voice service and the photo worker are optional; their setup is in
+[voice/README.md](voice/README.md) and [selfie/README.md](selfie/README.md).
+
 ### Scripts
 
 ```bash
@@ -835,7 +930,7 @@ request, never retried, slept on or skipped.
 
 ## Research
 
-[references.bib](references.bib) lists the 287 papers, books, software and
+[references.bib](references.bib) lists the 288 papers, books, software and
 models behind the project. Each entry notes what it shaped, or, in the dojo's
 section, what it is planned for. The main threads:
 
@@ -881,7 +976,14 @@ GPL-2.0, matching AzerothCore and mod-playerbots, with two exceptions:
 - The separate `voice/` service and `selfie/` worker are GPL-3.0-or-later, under
   [voice/LICENSE](voice/LICENSE) and [selfie/LICENSE](selfie/LICENSE).
 
-Two bundled data sets keep their own permissive licences:
-the console's fonts (SIL OFL, `mind/leeroy_mind/console/static/fonts/OFL-*.txt`) and the everyday
+The patches in `patches/` are changes to other projects and stay under each project's own licence:
+mod-playerbots GPL-2.0, mod-dungeon-clear and mod-ollama-chat AGPL-3.0, mod-individual-progression MIT.
+The dungeon scripts in `modules/mod-leeroy/src/Dungeons/` are ports of GPL-2.0-or-later work by the
+Cataclysm Preservation Project (based on TrinityCore) and, for Temple of the Jade Serpent, of the
+Pandaria 5.4.8 Project; each ported file keeps its notice.
+
+Three bundled data sets keep their own permissive licences:
+the console's fonts (SIL OFL, `mind/leeroy_mind/console/static/fonts/OFL-*.txt`), the selfie worker's
+Anton caption font (SIL OFL, `selfie/leeroy_selfie/fonts/OFL.txt`) and the everyday
 English word list the slang filter reads, a selection from SCOWL
 ([mind/leeroy_mind/talk/data/SCOWL-Copyright.txt](mind/leeroy_mind/talk/data/SCOWL-Copyright.txt)).

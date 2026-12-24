@@ -1,3 +1,20 @@
+# mod-leeroy
+
+The guild's native module for AzerothCore with mod-playerbots. It keeps the guild's bots online, runs
+their raids and group orders on the server, scripts the ported dungeons, and opens the bridge the mind
+connects to: newline-delimited JSON on `127.0.0.1:7878` (`Leeroy.Bridge.*`), one client at a time.
+
+- **Install.** The folder must sit in the core's `modules/` under exactly this name, `mod-leeroy`:
+  CMake skips `mod-leeroy.cmake` silently under any other. mod-playerbots, and mod-ollama-chat when it is
+  built in, must carry this repo's patches, or CMake stops with a message. Configure and build the core, then copy
+  `conf/mod_leeroy.conf.dist` to `mod_leeroy.conf` in the server's `configs/modules/`; each key is
+  explained there. A missing key uses its default.
+- **Check.** `tools/bridge_smoke.py` tests the bridge of a running server, while no mind is connected.
+- **Tests.** `tests/` holds the unit tests of the code that needs no game objects (`src/Lib`); CI runs
+  them on every pull request.
+
+Each section below documents one feature.
+
 # Ambient chat combat fence
 
 Native advertises `combat_quiet` in `hello`. A `say` command may include
@@ -2320,3 +2337,17 @@ health ends at `half` in the next update, whoever hit them; the first line's `hp
 
 **The encounter record.** As Blackrock Caverns': `sc_encounter boss=corborus|slabhide|ozruk|azil
 event=engage|wipe|done ms= alive= deaths=`, with ids and counts only.
+
+**Temple of the Jade Serpent** (map 960, `src/Dungeons/TempleOfTheJadeSerpent`). The files' headers list what was left
+out and where they differ from pandaria on purpose. The main ones:
+
+- Left out: the challenge mode and its scenario, Wise Mari's heroic and challenge branches, the valor points of
+  Lorewalker Stonestep's trial.
+- The instance saves the courtyard kills and Liu's summoning, so Liu Flameheart comes back after a restart. A wipe on
+  Lorewalker clears whichever of his two stories was told, and brings back the scroll that starts it.
+- Wise Mari and Liu die to their own script, which gives the kill to a living member and waits for one while nobody is
+  alive.
+- A boss that wins or dies takes the fight's auras off the players.
+
+**The encounter record.** As Blackrock Caverns': `tjs_encounter boss=mari|lorewalker|liu|sha event= ms= alive= deaths=`,
+with `reason=` when there is one. `event` is `engage`, `wipe` or `done`, or a fight's own note such as `beaten`.
