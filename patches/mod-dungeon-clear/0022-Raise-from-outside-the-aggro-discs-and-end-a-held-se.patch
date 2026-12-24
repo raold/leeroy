@@ -1,6 +1,6 @@
-From 6b25b0e135eb9c841433278ba4e7549090a5f372 Mon Sep 17 00:00:00 2001
+From f630d55f55d3362d8998928128da434bedb6c0dd Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 23:38:55 -0500
+Date: Wed, 23 Dec 2026 23:40:42 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
  safely
 
@@ -59,7 +59,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
   rez plan, the hold and the raise that ends it (0019's SelfResHold is
   folded into it). Outside an active dc run every rez action is stock.
 ---
- conf/mod_dungeon_clear.conf.dist              |   41 +-
+ conf/mod_dungeon_clear.conf.dist              |   44 +-
  mod-dungeon-clear.cmake                       |    1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |   90 +-
  .../DungeonClear/Action/DcRezGuardActions.cpp |  129 +-
@@ -84,15 +84,15 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  t/TestAggroDisc.cpp                           |  410 +++-
  t/TestPostCombatRez.cpp                       |   29 +
  t/TestRezPlan.cpp                             | 1758 +++++++++++++++++
- 25 files changed, 4106 insertions(+), 88 deletions(-)
+ 25 files changed, 4109 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
-index 69e2be0..2ed2e58 100644
+index 69e2be0..37240cf 100644
 --- a/conf/mod_dungeon_clear.conf.dist
 +++ b/conf/mod_dungeon_clear.conf.dist
-@@ -325,16 +325,33 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
+@@ -325,16 +325,36 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
  
  #
 -#    DungeonClear.SelfResHold
@@ -116,9 +116,10 @@ index 69e2be0..2ed2e58 100644
 +#        - Party rez: rezzers raise from outside every such radius. A rezzer
 +#          standing in one steps out first, and one whose walk to the body
 +#          would cross one walks to a cast spot outside them all; the stock
-+#          class rez never casts from inside one. With no safe spot for 30
-+#          seconds (or half the recovery timeout), dc's rez rung walks to
-+#          the body as before, and says so in its log.
++#          class rez never casts from inside one. With no cast for 30
++#          seconds (or once half the recovery timeout is gone), whatever its
++#          plan, dc's rez rung walks to the body as before, and says so in
++#          its log; a rezzer that can cast from where it stands still does.
 +#        - Self-resurrect (Soulstone, Reincarnation): held while the corpse
 +#          lies in such a radius, even while the party still fights; once no
 +#          living member has fought for 2 seconds, also while a hostile near
@@ -132,12 +133,14 @@ index 69e2be0..2ed2e58 100644
 +#          he is online in them with Leeroy.GroupRez.Enable on. That rez
 +#          never raises a body with a self-res.
 +#        The radius ignores line of sight and height, so some rezzes and
-+#        self-resurrects that would have been safe are held too.
++#        self-resurrects that would have been safe are held too. A boss its
++#        instance script summons, or one in a legacy spawn group that stays
++#        dead in the world, has no radius until it stands again.
 +#            0 = off (every rezzer walks to the body and every
 +#                self-resurrect goes out at once, as before)
  #            1 = on
  #
-@@ -342,5 +359,5 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
+@@ -342,5 +362,5 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
  #
  
 -DungeonClear.SelfResHold = 1
