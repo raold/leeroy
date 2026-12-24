@@ -1,4 +1,4 @@
-From fe3a63ef5e6095fd6d7e82950089916d15e1468f Mon Sep 17 00:00:00 2001
+From 3cbc9f2b885a0d3a0a05545e15e0d5de6cf9af2a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:07:50 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
@@ -60,13 +60,13 @@ outside the danger brings the leader back outside it too:
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 477 +++++++++++
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 732 +++++++++++++++++
  .../DungeonClear/Util/DcAggroDiscs.cpp        | 186 +++++
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  65 ++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   2 +
  .../DungeonClear/Util/DungeonClearTuning.h    |  37 +
  t/TestAggroDisc.cpp                           | 766 ++++++++++++++++++
- 14 files changed, 1876 insertions(+), 1 deletion(-)
+ 14 files changed, 2131 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -534,10 +534,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..0f0f064
+index 0000000..ff5742c
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,732 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -551,6 +551,7 @@ index 0000000..0f0f064
 +#include <cstddef>
 +#include <cstdint>
 +#include <functional>
++#include <utility>
 +#include <vector>
 +
 +#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
@@ -612,10 +613,14 @@ index 0000000..0f0f064
 +    // Its disc, or false when it makes none: it is in the fight (in combat and not evading home), or it rides a
 +    // transport. A passenger's position is transport-relative and moving, and the transports that matter carry their
 +    // own fight: the Icecrown gunship's NPCs set m_CombatDistance 70, its gunners and rocketeers 150, a disc over the
-+    // whole deck that would leave every rez on map 631 without a spot; dc's gunship pass owns that fight.
++    // whole deck that would leave every rez on map 631 without a spot; dc's gunship pass owns that fight. Nor does an
++    // idle hostile that cannot start an attack (REACT_PASSIVE, or IMMUNE_TO_PC while it waits for its event); one
++    // evading home keeps its disc, since it can drop that state at home and pull.
 +    inline bool DiscOf(Hostile const& h, float margin, Disc& out)
 +    {
 +        if (h.onTransport || (h.inCombat && !h.evading))
++            return false;
++        if (h.cannotPull && !h.inCombat && !h.evading)
 +            return false;
 +        out.at = h.evading ? h.home : h.at;
 +        out.r = DiscRadius(h.aggroRange, h.combatDistance, margin);
@@ -644,11 +649,12 @@ index 0000000..0f0f064
 +        }
 +    }
 +
-+    // Red stub: the base on every rate.
++    // The base scan at the server's Rate.Creature.Aggro: GetAggroRange multiplies its capped 45yd radius by the rate,
++    // so every yard of 45 * (rate - 1) is added; a rate below 1 keeps the base.
 +    inline float BaseScan(float base, float aggroRate)
 +    {
-+        (void)aggroRate;
-+        return base;
++        constexpr float kMaxAggroRadius = 45.0f;  // the core's MAX_AGGRO_RADIUS (Unit.h)
++        return base + kMaxAggroRadius * std::max(0.0f, aggroRate - 1.0f);
 +    }
 +
 +    inline float Dist(Point a, Point b)
@@ -717,49 +723,32 @@ index 0000000..0f0f064
 +        return spots;
 +    }
 +
-+    // The way out for a bot standing in a disc: `extra` yd past the edge of the disc whose edge is nearest, straight
-+    // away from its centre on the level (any fixed direction when it stands on the centre). False when it stands in
-+    // none. Stepping out of one disc can land in another; the caller re-plans on its next tick.
-+    inline bool StepOut(Point p, std::vector<Disc> const& discs, float extra, Point& out)
-+    {
-+        Disc const* nearestEdge = nullptr;
-+        float bestGap = 0.0f;
-+        for (Disc const& d : discs)
-+        {
-+            float const gap = d.r - Dist(p, d.at);
-+            if (gap > 0.0f && (!nearestEdge || gap < bestGap))
-+            {
-+                nearestEdge = &d;
-+                bestGap = gap;
-+            }
-+        }
-+        if (!nearestEdge)
-+            return false;
-+        float dx = p.x - nearestEdge->at.x, dy = p.y - nearestEdge->at.y;
-+        float const len = std::sqrt(dx * dx + dy * dy);
-+        if (len < 0.01f)
-+        {
-+            dx = 1.0f;
-+            dy = 0.0f;
-+        }
-+        else
-+        {
-+            dx /= len;
-+            dy /= len;
-+        }
-+        float const r = nearestEdge->r + extra;
-+        out = {nearestEdge->at.x + dx * r, nearestEdge->at.y + dy * r, p.z};
-+        return true;
-+    }
-+
-+    // Red stub: the single point StepOut gives, unchecked against the other discs.
++    // The ways out for a bot standing in a disc: for every disc it stands in, eight bearings round that disc's centre,
++    // `extra` yd past its edge at the bot's height (the first facing the bot, any fixed one when it stands on the
++    // centre), each kept only if it lies outside every disc; nearest the bot first, ties in disc then bearing order.
++    // Empty when it stands in none. The planner walks them with the navmesh (PM review r1, I-1 and M-4).
 +    inline std::vector<Point> StepOutCandidates(Point p, std::vector<Disc> const& discs, float extra)
 +    {
-+        std::vector<Point> out;
-+        Point one;
-+        if (StepOut(p, discs, extra, one))
-+            out.push_back(one);
-+        return out;
++        constexpr float kTwoPi = 6.28318530717958647692f;
++        std::vector<Point> ways;
++        for (Disc const& d : discs)
++        {
++            if (Dist(p, d.at) >= d.r)
++                continue;
++            float const dx = p.x - d.at.x, dy = p.y - d.at.y;
++            float const base = dx * dx + dy * dy < 1e-4f ? 0.0f : std::atan2(dy, dx);
++            float const r = d.r + extra;
++            for (std::size_t i = 0; i < 8; ++i)
++            {
++                float const a = base + kTwoPi * static_cast<float>(i) / 8.0f;
++                Point const w{d.at.x + r * std::cos(a), d.at.y + r * std::sin(a), p.z};
++                if (!Inside(w, discs))
++                    ways.push_back(w);
++            }
++        }
++        std::stable_sort(ways.begin(), ways.end(),
++                         [&](Point const& l, Point const& r) { return Dist(l, p) < Dist(r, p); });
++        return ways;
 +    }
 +
 +    // How the rez rung closes on its body.
@@ -784,18 +773,22 @@ index 0000000..0f0f064
 +        std::vector<Point> route;
 +    };
 +
-+    // Today's walk goes to the body itself (the move's destination is the corpse and the stop comes a tick or a glide
-+    // later; A8 stopped at 0.9yd), so "touches" is judged on the whole walk, the body included. And on the walk as
-+    // the navmesh takes it, not the chord: terrain can bend a path round a pillar and through a pack the straight
-+    // line misses (Codex, #736).
++    // A rezzer already in range and in sight from outside every disc casts from where it stands, with no move (PM
++    // review r1, I-1). One standing in a disc leaves it first. Otherwise today's walk goes to the body itself (the
++    // move's destination is the corpse and the stop comes a tick or a glide later; A8 stopped at 0.9yd), so "touches"
++    // is judged on the whole walk, the body included, and on the walk as the navmesh takes it, not the chord: terrain
++    // can bend a path round a pillar and through a pack the straight line misses (Codex, #736).
 +    inline Approach DecideApproach(ApproachInputs const& in, std::vector<Disc> const& discs)
 +    {
-+        if (discs.empty() || PathClear(in.route, discs))
++        if (discs.empty())
 +            return Approach::Straight;
-+        if (Inside(in.rezzer, discs))
-+            return Approach::StepOut;
-+        if (in.losFromHere && Dist(in.rezzer, in.body) <= in.spotRange)
++        bool const inside = Inside(in.rezzer, discs);
++        if (!inside && in.losFromHere && Dist(in.rezzer, in.body) <= in.spotRange)
 +            return Approach::CastHere;
++        if (inside)
++            return Approach::StepOut;
++        if (PathClear(in.route, discs))
++            return Approach::Straight;
 +        return Approach::WalkToSpot;
 +    }
 +
@@ -836,6 +829,8 @@ index 0000000..0f0f064
 +    struct PlanState
 +    {
 +        std::uint64_t bodyId = 0;
++        bool called = false;
++        std::uint32_t lastMs = 0;  // the last call: a gap of DC_REZ_PLAN_EPISODE_GAP_MS ends the episode
 +        // the path-search budget
 +        bool budgetStamped = false;
 +        std::uint32_t budgetMs = 0;
@@ -874,77 +869,334 @@ index 0000000..0f0f064
 +        bool fellBackNow = false;  // ... and this call is the one that fell back
 +    };
 +
-+    // Red stub: the glue's planner as it stood (the route to the body first, DecideApproach, the unchecked StepOut,
-+    // the kept spot, then every spot at once; no budget, no cache, no fallback).
++    // The disc set's fingerprint for the plan cache: how many, and their centres summed (a patrol that moves more than
++    // DC_REZ_PLAN_MOVED_YD changes it).
++    inline Point DiscSum(std::vector<Disc> const& discs)
++    {
++        Point s;
++        for (Disc const& d : discs)
++        {
++            s.x += d.at.x;
++            s.y += d.at.y;
++            s.z += d.at.z;
++        }
++        return s;
++    }
++
++    inline bool SameDiscs(std::vector<Disc> const& discs, std::size_t count, Point sum)
++    {
++        Point const s = DiscSum(discs);
++        return discs.size() == count && std::fabs(s.x - sum.x) <= DC_REZ_PLAN_MOVED_YD &&
++               std::fabs(s.y - sum.y) <= DC_REZ_PLAN_MOVED_YD && std::fabs(s.z - sum.z) <= DC_REZ_PLAN_MOVED_YD;
++    }
++
++    // Some disc comes within `slack` yd of its own edge on the chord to the body: only then is a path search worth it.
++    inline bool NearChord(Point rezzer, Point body, std::vector<Disc> const& discs, float slack)
++    {
++        for (Disc const& d : discs)
++            if (SegmentDist(rezzer, body, d.at) < d.r + slack)
++                return true;
++        return false;
++    }
++
++    inline bool NearAny(Point p, std::vector<Point> const& points)
++    {
++        for (Point const& q : points)
++            if (Dist(p, q) < 1.0f)
++                return true;
++        return false;
++    }
++
++    // How `in.rezzer` closes on its body, one tick at a time (PM review r1):
++    //   * nothing to avoid: Straight; already in range and sight from outside every disc: CastHere, with no search;
++    //   * in a disc: StepOut to a way out whose navmesh walk crosses no other disc and ends outside every disc, kept
++    //     while it holds so overlapping discs cannot bounce it;
++    //   * a walk to the body that comes nowhere near a disc, or whose navmesh path crosses none: Straight;
++    //   * else WalkToSpot to a cast spot on the ring (inside the gate, so a ground-snapped spot still passes it) whose
++    //     walk crosses no disc, ends outside every disc and sees the body; the spot is kept while it holds;
++    //   * no such spot: Hold; with no safe spot for DC_REZ_NO_SPOT_FALLBACK_MS and DC_REZ_NO_SPOT_FALLBACK_TICKS,
++    //     Straight for good (fellBack), since a recovery timeout disables the run (PM ruling 2026-12-23).
++    // Cost: at most DC_REZ_ROUTES_PER_TICK walks in any DC_REZ_ROUTE_WINDOW_MS, a search resuming where it stopped
++    // (Searching); a plan is reused for DC_REZ_PLAN_KEEP_MS while the discs stay put and, for a plan that does not
++    // move the rezzer, while the rezzer stays within DC_REZ_PLAN_MOVED_YD.
 +    inline Plan PlanApproach(PlanInputs const& in, std::vector<Disc> const& discs, World const& world, PlanState& st)
 +    {
-+        if (st.bodyId != in.bodyId)
++        if (st.bodyId != in.bodyId || (st.called && in.nowMs - st.lastMs >= DC_REZ_PLAN_EPISODE_GAP_MS))
 +        {
 +            st = PlanState{};
 +            st.bodyId = in.bodyId;
 +        }
-+        Plan out;
-+        out.to = in.body;
-+        ApproachInputs a;
-+        a.rezzer = in.rezzer;
-+        a.body = in.body;
-+        a.spotRange = in.gate;
-+        a.losFromHere = in.losFromHere;
-+        if (!discs.empty())
++        st.called = true;
++        st.lastMs = in.nowMs;
++        auto made = [&](Approach kind, Point to)
 +        {
++            st.holdStamped = false;
++            st.holdTicks = 0;
++            Plan p;
++            p.kind = kind;
++            p.to = to;
++            return p;
++        };
++        auto remember = [&](Plan const& p)
++        {
++            st.cached = true;
++            st.plannedMs = in.nowMs;
++            st.from = in.rezzer;
++            st.kind = p.kind;
++            st.to = p.to;
++            st.discCount = discs.size();
++            st.discSum = DiscSum(discs);
++        };
++        auto noSpot = [&](Approach kind)
++        {
++            if (!st.holdStamped)
++            {
++                st.holdStamped = true;
++                st.holdSinceMs = in.nowMs;
++                st.holdTicks = 0;
++            }
++            ++st.holdTicks;
++            Plan p;
++            p.kind = kind;
++            p.to = in.rezzer;
++            if (in.nowMs - st.holdSinceMs >= DC_REZ_NO_SPOT_FALLBACK_MS && st.holdTicks >= DC_REZ_NO_SPOT_FALLBACK_TICKS)
++            {
++                st.fellBack = true;
++                st.cached = false;
++                st.searching = false;
++                p.kind = Approach::Straight;
++                p.to = in.body;
++                p.fellBack = true;
++                p.fellBackNow = true;
++            }
++            return p;
++        };
++
++        if (discs.empty())
++            return made(Approach::Straight, in.body);
++        bool const inside = Inside(in.rezzer, discs);
++        if (!inside && in.losFromHere && Dist(in.rezzer, in.body) <= in.gate)
++            return made(Approach::CastHere, in.rezzer);
++        if (st.fellBack)
++        {
++            Plan p;
++            p.to = in.body;
++            p.fellBack = true;
++            return p;
++        }
++
++        if (!st.budgetStamped || in.nowMs - st.budgetMs >= DC_REZ_ROUTE_WINDOW_MS)
++        {
++            st.budgetStamped = true;
++            st.budgetMs = in.nowMs;
++            st.routesLeft = DC_REZ_ROUTES_PER_TICK;
++        }
++        enum class Walk
++        {
++            NoBudget,
++            NoPath,
++            Found
++        };
++        auto walk = [&](Point to, std::vector<Point>& route, Point& landed)
++        {
++            if (st.routesLeft == 0)
++                return Walk::NoBudget;
++            --st.routesLeft;
++            return world.route(to, route, landed) ? Walk::Found : Walk::NoPath;
++        };
++
++        bool const sameDiscs = SameDiscs(discs, st.discCount, st.discSum);
++        bool const fresh = in.nowMs - st.plannedMs < DC_REZ_PLAN_KEEP_MS && sameDiscs;
++        bool const stayed = Dist(in.rezzer, st.from) <= DC_REZ_PLAN_MOVED_YD;
++        // A search resumes while the rezzer and the discs stay put, however many ticks it takes.
++        bool const resumeStep = st.searching && st.searchingStep && sameDiscs && stayed;
++        bool const resumeSpots = st.searching && !st.searchingStep && sameDiscs && stayed;
++        if (st.cached && fresh && (st.kind == Approach::WalkToSpot || st.kind == Approach::StepOut || stayed))
++        {
++            if (st.kind == Approach::Hold)
++                return noSpot(Approach::Hold);
++            Plan p;
++            p.kind = st.kind;
++            p.to = st.to;
++            return p;
++        }
++        st.cached = false;
++        auto startSearch = [&](std::vector<Point> candidates, bool stepping)
++        {
++            st.candidates = std::move(candidates);
++            st.next = 0;
++            st.searching = true;
++            st.searchingStep = stepping;
++            st.plannedMs = in.nowMs;
++            st.from = in.rezzer;
++            st.discCount = discs.size();
++            st.discSum = DiscSum(discs);
++        };
++        auto settleHold = [&]()
++        {
++            st.searching = false;
++            Plan const p = noSpot(Approach::Hold);
++            if (!p.fellBackNow)
++                remember(p);
++            return p;
++        };
++
++        if (inside)
++        {
++            std::vector<Disc> others;
++            for (Disc const& d : discs)
++                if (Dist(in.rezzer, d.at) >= d.r)
++                    others.push_back(d);
++            auto wayOut = [&](Point target, Point& landed)
++            {
++                std::vector<Point> route;
++                Walk const w = walk(target, route, landed);
++                if (w != Walk::Found)
++                    return w;
++                return !Inside(landed, discs) && PathClear(route, others) && !NearAny(landed, st.refused) ? Walk::Found
++                                                                                                             : Walk::NoPath;
++            };
++            if (st.stepping)
++            {
++                Point landed;
++                Walk const w = wayOut(st.stepTarget, landed);
++                if (w == Walk::NoBudget)
++                {
++                    Plan p;
++                    p.kind = Approach::StepOut;
++                    p.to = st.stepTarget;
++                    return p;
++                }
++                if (w == Walk::Found)
++                {
++                    st.stepTarget = landed;
++                    Plan const p = made(Approach::StepOut, landed);
++                    remember(p);
++                    return p;
++                }
++                st.stepping = false;
++            }
++            if (!resumeStep)
++                startSearch(StepOutCandidates(in.rezzer, discs, DC_AGGRO_DISC_STEP_OUT_YD), true);
++            while (st.next < st.candidates.size())
++            {
++                Point const target = st.candidates[st.next];
++                if (NearAny(target, st.refused))
++                {
++                    ++st.next;
++                    continue;
++                }
++                Point landed;
++                Walk const w = wayOut(target, landed);
++                if (w == Walk::NoBudget)
++                    return noSpot(Approach::Searching);
++                ++st.next;
++                if (w != Walk::Found)
++                    continue;
++                st.searching = false;
++                st.stepping = true;
++                st.stepTarget = landed;
++                Plan const p = made(Approach::StepOut, landed);
++                remember(p);
++                return p;
++            }
++            return settleHold();
++        }
++
++        if (!NearChord(in.rezzer, in.body, discs, DC_REZ_CHORD_SKIP_YD))
++            return made(Approach::Straight, in.body);
++
++        auto spotFits = [&](Point spot, Point& landed)
++        {
++            std::vector<Point> route;
++            Walk const w = walk(spot, route, landed);
++            if (w != Walk::Found)
++                return w;
++            return SpotUsable(landed, in.body, in.gate, route, discs) && world.bodyInSight(landed) &&
++                           !NearAny(landed, st.refused)
++                       ? Walk::Found
++                       : Walk::NoPath;
++        };
++        if (!resumeSpots)
++        {
++            // The walk as the navmesh takes it; with no navmesh path the mover falls back to the straight line, and a
++            // partial path's unknown rest is judged as one.
++            ApproachInputs a;
++            a.rezzer = in.rezzer;
++            a.body = in.body;
++            a.spotRange = in.gate;
++            a.losFromHere = in.losFromHere;
 +            Point landed;
-+            if (!world.route(in.body, a.route, landed))
++            Walk const w = walk(in.body, a.route, landed);
++            if (w == Walk::NoBudget)
++                return noSpot(Approach::Searching);
++            if (w == Walk::NoPath)
 +                a.route = {in.rezzer, in.body};
 +            else if (Dist(a.route.back(), in.body) > 1.0f)
 +                a.route.push_back(in.body);
++            if (DecideApproach(a, discs) == Approach::Straight)
++            {
++                Plan const p = made(Approach::Straight, in.body);
++                remember(p);
++                return p;
++            }
++            if (st.hasSpot)
++            {
++                Point end;
++                Walk const kept = spotFits(st.spot, end);
++                if (kept == Walk::NoBudget)
++                {
++                    Plan p;
++                    p.kind = Approach::WalkToSpot;
++                    p.to = st.spot;
++                    return p;
++                }
++                if (kept == Walk::Found)
++                {
++                    st.spot = end;
++                    Plan const p = made(Approach::WalkToSpot, end);
++                    remember(p);
++                    return p;
++                }
++                st.hasSpot = false;
++            }
++            startSearch(CastSpots(in.rezzer, in.body, in.ring, discs), false);
 +        }
-+        out.kind = DecideApproach(a, discs);
-+        if (out.kind == Approach::CastHere)
++        while (st.next < st.candidates.size())
 +        {
-+            out.to = in.rezzer;
-+            return out;
-+        }
-+        if (out.kind == Approach::StepOut)
-+        {
-+            if (!StepOut(in.rezzer, discs, DC_AGGRO_DISC_STEP_OUT_YD, out.to))
-+                out.kind = Approach::Hold;
-+            return out;
-+        }
-+        if (out.kind != Approach::WalkToSpot)
-+            return out;
-+        auto usable = [&](Point spot, Point& end)
-+        {
-+            std::vector<Point> route;
-+            return world.route(spot, route, end) && SpotUsable(end, in.body, in.gate, route, discs) &&
-+                   world.bodyInSight(end);
-+        };
-+        Point end;
-+        if (st.hasSpot && usable(st.spot, end))
-+        {
-+            st.spot = end;
-+            out.to = end;
-+            return out;
-+        }
-+        for (Point const& spot : CastSpots(in.rezzer, in.body, in.ring, discs))
-+        {
-+            if (!usable(spot, end))
++            Point const spot = st.candidates[st.next];
++            if (NearAny(spot, st.refused))
++            {
++                ++st.next;
 +                continue;
++            }
++            Point end;
++            Walk const w = spotFits(spot, end);
++            if (w == Walk::NoBudget)
++                return noSpot(Approach::Searching);
++            ++st.next;
++            if (w != Walk::Found)
++                continue;
++            st.searching = false;
 +            st.hasSpot = true;
 +            st.spot = end;
-+            out.to = end;
-+            return out;
++            Plan const p = made(Approach::WalkToSpot, end);
++            remember(p);
++            return p;
 +        }
-+        st.hasSpot = false;
-+        out.kind = Approach::Hold;
-+        out.to = in.rezzer;
-+        return out;
++        return settleHold();
 +    }
 +
-+    // Red stub: forgets nothing.
++    // The mover refused the walk to `target` the plan chose: never choose it again for this body, and plan afresh.
 +    inline void Refused(PlanState& st, Point target)
 +    {
-+        (void)st;
-+        (void)target;
++        st.refused.push_back(target);
++        if (st.hasSpot && Dist(st.spot, target) < 1.0f)
++            st.hasSpot = false;
++        if (st.stepping && Dist(st.stepTarget, target) < 1.0f)
++            st.stepping = false;
++        st.cached = false;
++        st.searching = false;
 +    }
 +
 +    // Who answers "reach party member to resurrect" (PM review r1, I-2 and I-3).
@@ -955,12 +1207,11 @@ index 0000000..0f0f064
 +        Planner  // another rez-class bot of the run: the planner's approach
 +    };
 +
-+    // Red stub: every bot on an instance map with the setting on.
 +    inline ReachGuard DecideReachGuard(bool settingOn, bool dungeonMap, bool inDcRun, bool electedRezzer)
 +    {
-+        (void)inDcRun;
-+        (void)electedRezzer;
-+        return settingOn && dungeonMap ? ReachGuard::Planner : ReachGuard::Stock;
++        if (!settingOn || !dungeonMap || !inDcRun)
++            return ReachGuard::Stock;
++        return electedRezzer ? ReachGuard::Yield : ReachGuard::Planner;
 +    }
 +
 +    // When "a member is engaged" was last seen (DcRunState::selfResEngaged).
@@ -970,13 +1221,17 @@ index 0000000..0f0f064
 +        std::uint32_t ms = 0;
 +    };
 +
-+    // Red stub: the snapshot.
++    // "A member is engaged", held `holdMs` past the last time it was seen: DcCombatFlag::IsEngaged drops between
++    // swings, during casts and in a boss's no-victim phases, and mid-fight the self-res is stock (PM review r1, M-3).
 +    inline bool RecentlyEngaged(bool engagedNow, EngagedClock& clock, std::uint32_t nowMs, std::uint32_t holdMs)
 +    {
-+        (void)clock;
-+        (void)nowMs;
-+        (void)holdMs;
-+        return engagedNow;
++        if (engagedNow)
++        {
++            clock.seen = true;
++            clock.ms = nowMs;
++            return true;
++        }
++        return clock.seen && nowMs - clock.ms < holdMs;
 +    }
 +
 +    // The self-res hold (PM ruling 2026-12-23). The case to stop is a self-res into a reset or idle hostile, not a
@@ -1002,7 +1257,7 @@ index 0000000..0f0f064
 +
 +    inline SelfResHold DecideSelfResHold(SelfResInputs const& in)
 +    {
-+        if (!in.enabled || !in.dungeonMap)
++        if (!in.enabled || !in.dungeonMap || !in.inDcRun)
 +            return SelfResHold::None;
 +        if (in.corpseInDisc)
 +            return SelfResHold::InDisc;
@@ -1292,7 +1547,7 @@ index 4c0d248..a7f5779 100644
      UpHarpoonMissingLog, // "in the pocket, and launcher 192175 is not there"
      PosGauntletLog,      // the Pit of Saron gauntlet driver's per-tick line
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-index c2af40e..953eb36 100644
+index c2af40e..7850e4f 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 @@ -282,6 +282,43 @@ constexpr uint32 DC_REZ_BLOCKED_HOLD_MAX_MS = 20000;
@@ -1314,7 +1569,7 @@ index c2af40e..953eb36 100644
 +constexpr float DC_REZ_SPELL_RANGE_FALLBACK = 30.0f;
 +// Cast spots are placed this far inside the gate (the spell's range less DC_REZ_SPOT_MARGIN_YD, 28yd for a class rez),
 +// so a spot PathGenerator snaps to a floor a little above or below the corpse still passes the 3D gate.
-+constexpr float DC_REZ_SPOT_RING_INSET_YD = 0.0f;
++constexpr float DC_REZ_SPOT_RING_INSET_YD = 3.0f;
 +// The rez planner (DcAggroDisc::PlanApproach): a plan is reused this long, while the discs stay put and, for a plan
 +// that does not move the rezzer, while the rezzer stays within DC_REZ_PLAN_MOVED_YD of where it was made.
 +constexpr uint32 DC_REZ_PLAN_KEEP_MS = 1000;
