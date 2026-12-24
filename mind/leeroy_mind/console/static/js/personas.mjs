@@ -30,7 +30,7 @@ var BY = { seed: "the seeding", owner: "you (an import, a personas command or th
 var LEDGER_KINDS = { note_added: "note added", note_dropped: "note dropped", note_rolled_back: "note rolled back (drift)",
                      drift_flag: "drift flag", stance_band: "stance move", variety: "variety pass", looks: "looks edit",
                      home: "home state", voice: "voice sheet", undo: "undo" };
-var personasTimer = null, personasBusy = false, pick = 0, pickSeq = 0, reveal = false;
+var personasTimer = null, personasBusy = false, personasAgain = false, pick = 0, pickSeq = 0, reveal = false;
 // The member page replaces the list (wall or table, selfies, tuning). lastPick and listScroll
 // are where he was in the list, so Back puts him there again.
 var lastPick = 0, listScroll = [0, 0];
@@ -228,10 +228,14 @@ function renderWall(v) {
   if (!members.length) { box.appendChild(el("p", "why", "The mind has no cast and no personas yet.")); }
   nudgeBadges(tuneView());
 }
+// One read at a time. A refresh asked while one is out (a selfie event, a member change) reads once more when it
+// ends, as pollTuning does, so the last roster drawn began after the last ask.
 function pollPersonas() {
   if (worldMode()) { if (S.tab === "personas") pollWorld($("p-world")); return; }
-  if (personasBusy || S.tab !== "personas") { return; }
+  if (S.tab !== "personas") { return; }
+  if (personasBusy) { personasAgain = true; return; }
   personasBusy = true;
+  personasAgain = false;
   var requestedOffset = rosterOffset;
   api("/api/personas?offset=" + requestedOffset, { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
@@ -241,9 +245,9 @@ function pollPersonas() {
     if (x.status === 200) { renderPersonas(x.j); }
     else { $("personas-banner").textContent = str(x.j.error) || "mind.db could not be read."; $("personas-banner").hidden = false; }
   }, function () { /* the strip says it */ })
-    .then(function () {
+    .finally(function () {  // also after a throw while drawing, so it can never stop the reads
       personasBusy = false;
-      if (requestedOffset !== rosterOffset) { pollPersonas(); }
+      if (personasAgain || requestedOffset !== rosterOffset) { pollPersonas(); }
       else if (pick) { pollMember(); }
     });
 }
@@ -647,9 +651,30 @@ function dialRow(box, o) {
 // Offsets he opened from "offset another dial" and has not set yet: their rows (and a preview
 // under one) stay through each redraw of the dials
 var OPENED = new Set();
+// A redraw rebuilds the sliders. The one he was stepping with the arrow keys gets the focus back, found again by its
+// row's control key (data-preview-key: a dial's row, a heat slider's), so the next key moves it and not the page.
+function sliderFocus(box) {
+  var was = document.activeElement;
+  var row = was && was.type === "range" && box.contains(was) ? was.closest("[data-preview-key]") : null;
+  if (!row) { return function () {}; }
+  var key = row.dataset.previewKey;
+  return function () {
+    var now = document.activeElement;
+    if (now && now !== document.body && now.isConnected) { return; }  // the focus is somewhere on the page still
+    var rows = box.querySelectorAll("[data-preview-key]"), spot = null;
+    for (var i = 0; i < rows.length && !spot; i++) { if (rows[i].dataset.previewKey === key) { spot = rows[i]; } }
+    var next = spot && spot.querySelector('input[type="range"]');
+    if (next && !next.disabled) { next.focus({ preventScroll: true }); return; }
+    // The slider is gone (its dial no longer applies, heat is off, the member has no dials): its row, else the panel,
+    // keeps the focus, never <body>, so the next arrow key does not scroll the page.
+    spot = spot || box;
+    if (!spot.hasAttribute("tabindex")) { spot.tabIndex = -1; }
+    spot.focus({ preventScroll: true });
+  };
+}
 function dialSpec(name) { return arr(tuneView().dials).filter(function (d) { return d.name === name; })[0] || {}; }
 function renderTuning() {
-  var v = tuneView(), live = tuneLive();
+  var v = tuneView(), live = tuneLive(), restoreSlider = sliderFocus($("p-tuning"));
   setText("t-sum", v.available ? "version " + num(v.version) : "");
   if (!v.available) {
     setText("t-lead", "This mind.db has no tuning tables yet (" + arr(v.missing).join(", ") + "): `db migrate` with the mind stopped adds them.");
@@ -736,6 +761,7 @@ function renderTuning() {
   if (pick) { renderDials(pick); }
   nudgeBadges(v);
   restoreGroupFocus();
+  restoreSlider();
   drawPreview();
 }
 function rowText(v, r) {
@@ -752,10 +778,10 @@ function groupName(v, target) {
 }
 function renderDials(guid) {
   var v = tuneView(), box = $("p-dials");
-  var restoreFocus = nudgeFocus(box);
+  var restoreFocus = nudgeFocus(box), restoreSlider = sliderFocus(box);
   clear(box);
   var m = arr(v.members).filter(function (x) { return x.guid === guid; })[0];
-  if (!m) { setText("p-dialsum", ""); box.appendChild(el("p", "muted", v.available ? "No dials: this member has no readable persona, or is you." : "Unavailable in this mind.db.")); return; }
+  if (!m) { setText("p-dialsum", ""); box.appendChild(el("p", "muted", v.available ? "No dials: this member has no readable persona, or is you." : "Unavailable in this mind.db.")); restoreSlider(); return; }
   var mine = 0;
   arr(v.dials).forEach(function (d) {
     var x = obj(obj(m.dials)[d.name]), owned = x.own !== null && x.own !== undefined;
@@ -773,6 +799,7 @@ function renderDials(guid) {
   nudgePanel(box, v, "member", String(guid), tuneLive(), tuneWhy(), tuneAsk);
   godmodePanel(box, v, guid, tuneLive(), tuneWhy(), tuneAsk, obj(TUNE).godmode === true, obj(v.names));
   restoreFocus();
+  restoreSlider();
   renderActions();
   drawPreview();
 }
