@@ -1646,7 +1646,10 @@ floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 
 C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
 the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading and makes
 the bar `no data`, never a pass, and the verdict names it beside the count of runs that got there; C3 also takes S4's
-restart line, or its prep's when door 4 stayed shut. A run whose lines a bar needs are unusable is unread
+restart line, or its prep's when door 4 stayed shut. That prep's line fails C3 only in the stimulus run's own report
+today: a failed prep ends the run with an error, and the sets pass over the stimuli of such a run. Until they read it,
+a failing line in any stimulus run of a build stops that build's sets by hand. A run whose lines a bar needs are
+unusable is unread
 the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
 a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
 no data fails the bar; the median bars (G4-G6) stay `no data`. The counts of casts, the members charmed as Ghur'sha
@@ -1656,14 +1659,17 @@ done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull 
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
 A bar that passes on zero hits or heals (Geyser, Dark Fissure, Absorb Magic) needs the cast to have begun: a clean
-kill with none begun is no success and no miss. C5 likewise needs a member charmed as Ghur'sha ended.
+kill with none begun is no success and no miss. C5 likewise needs a run that reached Ghur'sha and a member charmed as he
+ended.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
 member died or left, he died, or the fight or the run ended. A Ghur'sha kill without one counted Enslave has no
 reading. An unbroken one is named with its cause, which changes no verdict: `level` when the free non-healers had the
 member as their target in at least 90% of the looks (one a second, from the third second on), `R8` under that, and
-`too short to tell` from fewer than three looks.
+`too short to tell` from fewer than three looks. An Enslave still open at Ghur'sha's wipe or done line lost its end
+line, which his script writes first: the run has no Enslave reading then, but an unbroken one its other lines show still
+fails.
 Ozumat's end readings come from the last second before his beaten blow, which strips Tidal Surge 3 s before his
 done. G12 reads no reach in a kill with no damage dealer left, but
 still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
@@ -1772,7 +1778,8 @@ Each goes through the native `dojo tott start <stimulus> <token> [boss | instanc
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the
 gates its lines allow. When the thing a stimulus tests goes wrong, it writes the failing line; only a fault of its own
 setup ends without one: S1's second attempt does not start or last, or Neptulon never offers his gossip again; Ulthok
-is gone before S2's pull; door 4 stays shut on the fourth sentry in S4's prep, whose line C3 reads; S6's elevator
+is gone before S2's pull; door 4 stays shut on the fourth sentry in S4's prep, whose line C3 reads in this run's own
+report only (the sets don't, see above); S6's elevator
 leaves the leader below. S1 also reads whether the wiped attempt's Ozumat is still alive as the second one starts
 (`left_over`): his phase 2 then reads nothing. A stimulus has 480 s (S1 reaches Ozumat's phase 2 twice, 96 s into each
 pull) before `dojo tott abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G11 and C3-S4

@@ -28,7 +28,7 @@ from .stim import run as run_dungeon
 from .tott_stim import DUNGEON as TOTT_STIM
 
 SESSION = "ghursha"
-DEADLINE_S = 420  # the native's own 300 s (logins, entry, the pull, 120 s of watch), cleanup, home and logouts
+DEADLINE_S = 420  # the native's own 300 s (logins, entry, the pull, up to 135 s of watch), cleanup, home and logouts
 HALF = 50.0  # Ghur'sha frees a member at half health (EnslaveEnds)
 FULL_MS = 20000  # ... or after his EnslaveMs (LeeroyTottPolicy.cpp), by his own clock
 SLACK_MS = 1000  # the capture's per-tick hold against his clock, at most
@@ -794,8 +794,9 @@ def run(layout, cases=(SESSION,), log=print):
     if failed:  # the instrument failed: no reading, and no re-run would read it (M2)
         report["ok"] = False
         report["error"] = report.get("error") or f"the capture's readings: {'; '.join(failed)}"
-    # A freed member the party killed, or a release nobody read: back to the PM, never a clean run (2026-12-24).
-    refused = [f"{c}: {r['after']}" for c, r in found.items() if r.get("accepted") is False or r.get("after_missing")]
+    # A freed member the party killed, or a release nobody read, or none read to its end: back to the PM, never a clean
+    # run (2026-12-24).
+    refused = [f"{c}: {r['after']}" for c, r in found.items() if "accepted" in r and r["accepted"] is not True]
     if refused:
         report["ok"] = False
         report["error"] = report.get("error") or f"the capture after its releases: {'; '.join(refused)}"

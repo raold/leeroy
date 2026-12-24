@@ -96,7 +96,9 @@ namespace L = Leeroy::Tott;
 
 constexpr char const* FixtureName = "Dojomaster";
 constexpr uint32 FixtureLevel = 80;
-constexpr uint32 TrialMs = 300000;      // the capture, cleanup aside: logins, entry, the pull and 120 s of watch
+// The capture, cleanup aside: logins, entry, the pull and 120 s of watch, or 135 s when a freed member is still being
+// read at its end.
+constexpr uint32 TrialMs = 300000;
 constexpr uint32 NazjarTrialMs = 600000;  // Naz'jar's case, cleanup aside: logins, entry, the pull and 420 s of watch
 constexpr float NazjarYards = 25.0f;      // the four from her spawn along its facing: her aggro at 80 is about 22 yd
 constexpr float AddYards = 60.0f;         // her room, where her adds come through the windows
