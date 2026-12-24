@@ -181,15 +181,13 @@ std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
 // (r1 M4).
 bool Downwind(float altairusFacing, float memberFacing);
 
-// The instance's save, as the core writes and reads it (InstanceScript::GetSaveData and Load): each header character
-// and a space, then each boss's state and a space. CPP's golden-orb count is dropped. Loading leaves a fight in
-// progress, lost or special as not started, and a number past the core's states as undecided; a wrong header loads
-// nothing.
+// The instance's save is the core's own (InstanceScript::GetSaveData: each header character and a space, then each
+// boss's state and a space); CPP's golden-orb count is dropped. The header, for SetHeaders:
 inline constexpr char const* SaveHeader = "VP";
-std::string SaveString(Encounters const& states);
-std::optional<Encounters> LoadString(std::string_view text);
 // The core's save as InstanceScript::Load would read it, or nothing for one it would misread: the header and three
-// states, each loaded as the core loads it. The instance refuses what this refuses before the core reads it.
+// states, a fight in progress, lost or special loaded as not started and a number past the core's states as undecided,
+// as the core loads them; a wrong header or a missing state is refused. The instance refuses what this refuses before
+// the core reads it.
 std::optional<Encounters> ParseSave(std::string_view text);
 }
 

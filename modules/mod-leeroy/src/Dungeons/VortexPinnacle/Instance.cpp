@@ -141,8 +141,16 @@ struct instance_vortex_pinnacle : public VortexPinnacleInstance
     }
 
     // Nothing of the groups is in the world yet: this only keeps a dead boss's trash from spawning.
+    // A save the policy refuses never reaches the core, which would misread it; the core loads every other one.
     void Load(char const* data) override
     {
+        if (!data || !ParseSave(data))
+        {
+            LOG_INFO("module.leeroy", "vp_save refused code={}", data ? "malformed" : "null");
+            OUT_LOAD_INST_DATA_FAIL;
+            return;
+        }
+
         InstanceScript::Load(data);
         for (uint32 boss = 0; boss < ENCOUNTER_COUNT; ++boss)
             if (!TrashGroupSpawns(Encounter(GetBossState(boss))))
@@ -195,9 +203,6 @@ struct instance_vortex_pinnacle : public VortexPinnacleInstance
             return false;
 
         Record(type, Brc::EncounterEvent(StateOf(before), StateOf(state)));
-        if (before == TO_BE_DECIDED)
-            return true;
-
         if (state == DONE && before != DONE)
             EndRespawns(TrashGroup(type));
 
@@ -237,7 +242,7 @@ struct instance_vortex_pinnacle : public VortexPinnacleInstance
         Point const spot = CatchSpot(landed);
         player->NearTeleportTo(spot.x, spot.y, spot.z, spot.o);
         member.caughtMs = NowMs();
-        LOG_INFO("module.leeroy", "vp_catch island={} via={} guid={}", IslandLetter(landed), box ? "box" : "hang",
+        LOG_INFO("module.leeroy", "vp_catch island={} via={} guid={}", uint32(landed), box ? "box" : "hang",
             player->GetGUID().GetCounter());
     }
 
@@ -297,7 +302,7 @@ private:
                 if (std::optional<Point> const arrival = RelocateOnEnter(IslandOfGround(x, y), StatesOf(*this)))
                 {
                     LOG_INFO("module.leeroy", "vp_relocate island={} guid={}",
-                        IslandLetter(*IslandOfGround(x, y)), player->GetGUID().GetCounter());
+                        uint32(*IslandOfGround(x, y)), player->GetGUID().GetCounter());
                     player->NearTeleportTo(arrival->x, arrival->y, arrival->z, arrival->o);
                     continue;
                 }

@@ -249,17 +249,7 @@ void GaleHit(GaleCounter& counter, std::uint32_t nowMs)
     counter.weakTicks = GaleWeakTicks;
 }
 
-std::string SaveString(Encounters const& states)
-{
-    std::ostringstream out;
-    for (char const* header = SaveHeader; *header; ++header)
-        out << *header << ' ';
-    for (Encounter state : states)
-        out << unsigned(state) << ' ';
-    return out.str();
-}
-
-std::optional<Encounters> LoadString(std::string_view text)
+std::optional<Encounters> ParseSave(std::string_view text)
 {
     std::istringstream in{std::string(text)};
     for (char const* header = SaveHeader; *header; ++header)
