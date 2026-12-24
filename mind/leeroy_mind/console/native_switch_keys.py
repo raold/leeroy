@@ -37,6 +37,8 @@ Leeroy.Lead.Enable
 Leeroy.LevelFollow.Enable
 Leeroy.LootReceipts.Enable
 Leeroy.Mechanics.Enable
+Leeroy.Mechanics.Spacing
+Leeroy.Mechanics.StopCasts
 Leeroy.MemberDungeon.Enable
 Leeroy.Owner.InstantBolts
 Leeroy.OwnerMove.Enable
