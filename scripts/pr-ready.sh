@@ -8,8 +8,10 @@
 # clean word of Codex's, on that commit or a later one. Its markers and `claude-local reviewed <sha>` count at the
 # top of a comment only, not in a quote or a code block. --codex-skip goes on without Codex, prints the reason and
 # the state it skipped, and lifts neither a stated finding nor a running review: wait for that.
-# A required check that is SKIPPED is excused only when it is a suite that plan may skip, plan succeeded in the newest
-# ci run on this head, that run is complete and not cancelled, and the check is a job of its newest attempt.
+# A required check that is SKIPPED is excused only when main's scripts/ci/suites.py names it as a suite, plan succeeded
+# in the newest ci run on this head, that run is complete, no attempt of it was cancelled, and the check is a job of its
+# newest attempt. Nothing is excused when the pull request changes ci's own files (workflows, actions, scripts/ci), or
+# when the list of its files cannot be read or is not complete.
 # Exit 0 ready, 1 not ready (reasons printed), 2 tool error.
 # GH=<cmd> overrides the gh binary (tests); PR_READY_SLEEP overrides the 10 s UNKNOWN retry wait.
 set -euo pipefail
@@ -53,7 +55,7 @@ ghc() { command $gh_cmd "$@"; }
 
 fetch_pr() {
     ghc pr view "$pr" --repo "$repo" \
-        --json baseRefName,isDraft,mergeStateStatus,headRefOid,statusCheckRollup \
+        --json baseRefName,isDraft,mergeStateStatus,headRefOid,statusCheckRollup,changedFiles \
         >"$tmp/pr.json" || err "gh pr view $pr failed"
 }
 
@@ -68,20 +70,29 @@ while [ "$state" = UNKNOWN ] && [ "$tries" -lt 6 ]; do
 done
 
 ghc api "repos/$repo/rulesets/$ruleset" >"$tmp/ruleset.json" || err "reading ruleset $ruleset failed"
-# The newest ci run on the head and its jobs, by default those of its newest attempt, say who skipped a check.
+# The newest ci run on the head and its jobs, by default those of its newest attempt, say who skipped a check; its
+# earlier attempts and the pull request's files, whether that counts.
 echo '{"workflow_runs":[]}' >"$tmp/runs.json"
 echo '[]' >"$tmp/jobs.json"
+echo null >"$tmp/files.json"
 if grep -q '"SKIPPED"' "$tmp/pr.json"; then
     head=$("$py" -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1]))["headRefOid"])' "$tmp/pr.json") ||
         err "reading the head of pr $pr failed"
     ghc api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$head&per_page=100" >"$tmp/runs.json" ||
         err "reading ci's runs failed"
-    run=$("$py" -c '
+    newest=$("$py" -c '
 import json, sys
 runs = json.load(open(sys.argv[1], encoding="utf-8"))["workflow_runs"]
-sys.stdout.write(str(max(runs, key=lambda r: r["run_number"])["id"]) if runs else "")' "$tmp/runs.json") || err "reading ci's newest run failed"
+sys.stdout.write("{id} {run_attempt}".format_map(max(runs, key=lambda r: r["run_number"])) if runs else "")' "$tmp/runs.json") || err "reading ci's newest run failed"
+    read -r run attempts <<<"$newest"
     [ -z "$run" ] || ghc api --paginate --slurp "repos/$repo/actions/runs/$run/jobs?per_page=100" >"$tmp/jobs.json" ||
         err "reading the jobs of ci run $run failed"
+    for ((n = 1; n < ${attempts:-1}; n++)); do
+        ghc api "repos/$repo/actions/runs/$run/attempts/$n" >"$tmp/attempt-$n.json" ||
+            err "reading attempt $n of ci run $run failed"
+    done
+    ghc api --paginate --slurp "repos/$repo/pulls/$pr/files?per_page=100" >"$tmp/files.json" ||
+        echo null >"$tmp/files.json"
 fi
 ghc api --paginate --slurp "repos/$repo/pulls/$pr/commits" >"$tmp/commits.json" || err "reading commits failed"
 ghc api --paginate --slurp "repos/$repo/pulls/$pr/comments" >"$tmp/rcomments.json" || err "reading review comments failed"
@@ -167,6 +178,18 @@ def codex_state(c):
     return st, None
 
 
+def security_review(body):
+    """Why Codex's security review keeps this state comment from being clean, or None. Most hold an empty one."""
+    try:
+        review = json.loads(re.match(TOP + "codex-review-state:v1 (.*?) -->", body)[1]).get("security_review") or {}
+        status, at = review.get("status"), short(review.get("commit_sha") or "")
+        if status == "completed" or not any(review.values()):
+            return None
+        return f"of {at} " + {"failed": "failed", None: "has no status"}.get(status, f"is {status}")
+    except (AttributeError, TypeError, ValueError):
+        return "cannot be read"
+
+
 def states_finding(body):
     """Whether a state comment, readable or not, says that findings are open or leaves open whether they are."""
     flag = r'"has_%s_findings"\s*:%s'
@@ -219,6 +242,7 @@ def codex_findings(comments, judged, order, covered):
         """Codex finished without open findings on a later commit; most clean reviews leave a receipt, not all."""
         return bool(sha) and any(
             st and st["status"] == "completed" and st.get("has_unresolved_findings") is False
+            and not security_review(c["body"])
             and (c.get("updated_at") or "") > when
             and place(st["commit_sha"]) >= (last if place(sha) < 0 else place(sha) + 1) for c, st, _ in judged)
 
@@ -288,6 +312,9 @@ def codex(comments, order, covered, reviewed):
         # Codex answers a request within seconds by setting its state to running.
         return (f"requested at {asked}, not started", blocks,
                 f"a Codex review was requested at {asked} and has not started")
+    why = next(filter(None, map(security_review, texts)), None)
+    if why:
+        return f"its security review {why}", blocks, f"Codex's security review {why}"
     here = [st for st in states if st["commit_sha"] in covered]
     for st in here:
         if st["status"] == "failed":
@@ -303,11 +330,7 @@ def codex(comments, order, covered, reviewed):
 
 
 def suite_names(blob):
-    """The suites plan may skip: main's own table of them, or this list until main has one. Empty when the table
-    cannot be read."""
-    if blob is None:
-        return ["leeroy-tests", "mind", "voice", "dojo-tests", "dojo", "voice-rehearsal", "console-e2e", "selfie",
-                "dojo-microsim"]
+    """The suites plan may skip, by main's own table of them. Empty when main has none or it cannot be read."""
     try:
         table = next(node.value for node in ast.parse(blob["text"]).body
                      if isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] == ["SUITES"])
@@ -315,6 +338,27 @@ def suite_names(blob):
     except (AttributeError, KeyError, StopIteration, SyntaxError, TypeError, ValueError):
         return []
     return [name for name in names if name not in ("shellcheck", "secrets", "plan", "verify-observe")]
+
+
+def nothing_excused():
+    """Why no skipped check of this pull request is excused, or None. Plan and the suites' conditions run as the pull
+    request has them, so what it changes of ci's own files may be what skipped a suite."""
+    if not suites:
+        return (", and main has no scripts/ci/suites.py" if repository["object"] is None else
+                ", and scripts/ci/suites.py on main cannot be read")
+    try:
+        files = flatten(load("files"))
+        listed = len({f["filename"] for f in files})
+        names = [f[key] for f in files for key in ("filename", "previous_filename")
+                 if key == "filename" or f["status"] == "renamed"]
+        own = [n for n in names if (n + "/").startswith((".github/workflows/", ".github/actions/", "scripts/ci/"))]
+    except (KeyError, TypeError, ValueError):
+        return ", and the list of changed files cannot be read"
+    if own:
+        return f", and the pull request changes {own[0]}"
+    if listed != pr.get("changedFiles"):
+        return f", and the list of changed files is not complete ({listed} of {pr.get('changedFiles')})"
+    return None
 
 
 def job_id(check):
@@ -325,16 +369,18 @@ def job_id(check):
 
 def not_excused(name, check):
     """Why the skipped check of this name is not excused, or None when ci's plan skipped it."""
-    if not suites:
-        return ", and scripts/ci/suites.py on main cannot be read"
+    if closed:
+        return closed
     if name not in suites:
         return ", which plan may not decide"
     if not ci:
         return ", and there is no ci run on this head"
-    # A cancelled run shows its suites as skipped without anybody having decided it.
-    how = ci["conclusion"] if ci["status"] == "completed" else ci["status"]
-    if how not in ("success", "failure"):
-        return f", and the newest ci run is {how}"
+    # A cancelled attempt shows its suites as skipped without anybody having decided it, and a later one may copy them.
+    for n in range(ci["run_attempt"], 0, -1):
+        attempt = ci if n == ci["run_attempt"] else load(f"attempt-{n}")
+        how = attempt["conclusion"] if attempt["status"] == "completed" else attempt["status"]
+        if how not in ("success", "failure"):
+            return f", and {'' if attempt is ci else f'attempt {n} of '}the newest ci run is {how}"
     plans = [j["conclusion"] or j["status"] for j in jobs if j["name"] == "plan"]
     if plans != ["success"]:
         return f", and plan is {plans[0]}" if plans else ", and the newest ci run has no plan"
@@ -347,7 +393,8 @@ def outdated(name, check, checks):
     """Whether an older ci run on this head skipped the suite and the newest has a check of its own for it."""
     newest = [j["id"] for j in jobs if j["name"] == name]
     older = re.search(r"/actions/runs/(\d+)/", check.get("detailsUrl") or "")
-    return (name in suites and bool(older) and int(older[1]) in [r["id"] for r in runs if r["id"] != ci["id"]]
+    return (not closed and name in suites and bool(older)
+            and int(older[1]) in [r["id"] for r in runs if r["id"] != ci["id"]]
             and any(job_id(c) in newest for c in checks))
 
 
@@ -385,6 +432,7 @@ runs = [r for r in load("runs")["workflow_runs"] if r["head_sha"] == pr["headRef
 ci = max(runs, key=lambda r: r["run_number"], default=None)
 jobs = [j for page in load("jobs") for j in page["jobs"]
         if ci and (j["run_id"], j["run_attempt"]) == (ci["id"], ci["run_attempt"])]
+closed = nothing_excused()
 reasons = []
 sources = {"checks": count_checks(pr["statusCheckRollup"] or [])}
 

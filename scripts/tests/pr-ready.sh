@@ -19,7 +19,7 @@ case "$*" in
     *issues/*/comments*) cat "$FIX/icomments.json" ;;
     *"actions/workflows/ci.yml/runs?head_sha="*) cat "$FIX/runs.json" ;;
     *"actions/runs/200/jobs?"*) cat "$FIX/jobs.json" ;;
-    *"actions/runs/200/attempts/"*) cat "$FIX/attempt-${*##*/}.json" ;;
+    *"actions/runs/200/attempts/"*) url=$*; cat "$FIX/attempt-${url##*/}.json" ;;
     "api graphql"*) printf '%s' "$*" >"$FIX/query"; cat "$FIX/threads.json" ;;
     *) echo "stub gh: unexpected $*" >&2; exit 9 ;;
 esac
