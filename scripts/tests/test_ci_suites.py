@@ -350,9 +350,27 @@ class Workflow(unittest.TestCase):
         self.assertIn("types: [opened, synchronize, reopened, labeled]\n", WORKFLOW)
         self.assertNotRegex(WORKFLOW, r"(?m)^\s*(concurrency|cancel-in-progress):")
 
-    def test_a_failure_on_main_opens_an_issue(self):
+    def test_a_failure_on_main_opens_an_issue_and_a_run_a_person_cancels_does_not(self):
+        """The condition itself, worked out in Python. A job that reaches its timeout-minutes ends as cancelled in a run
+        that nobody cancelled, so cancelled() stays false and the job's result has to be the reason."""
         text = jobs()["main-red"]
-        self.assertIn("github.event_name == 'push'", text)
+        condition = re.search(r"(?s)    if: >-\n      \$\{\{ (.*?) \}\}\n", text)[1]
+        for github, python in (("needs.*.result", "results"), ("github.event_name", "event"), ("&&", " and "),
+                               ("||", " or "), ("!cancelled()", "(not cancelled())")):
+            condition = condition.replace(github, python)
+        condition = " ".join(condition.split())
+        for event, by_a_person, results, opens in (
+                ("push", False, ["success", "success"], False),
+                ("push", False, ["success", "failure"], True),
+                ("push", False, ["success", "cancelled"], True),  # it timed out
+                ("push", False, ["success", "skipped"], True),
+                ("push", True, ["success", "cancelled"], False),
+                ("push", True, ["failure", "cancelled", "skipped"], False),
+                ("pull_request", False, ["success", "failure", "skipped"], False)):
+            with self.subTest(event=event, by_a_person=by_a_person, results=results):
+                names = {"event": event, "results": results, "contains": lambda many, one: one in many,
+                         "cancelled": lambda: by_a_person, "always": lambda: True}
+                self.assertEqual(eval(condition, {"__builtins__": {}}, names), opens)
         self.assertIn("issues: write", text)
         needs = re.search(r"(?s)    needs: \[(.*?)\]", text)[1]
         self.assertEqual(set(re.split(r"[,\s]+", needs.strip())), set(jobs()) - {"main-red"})
