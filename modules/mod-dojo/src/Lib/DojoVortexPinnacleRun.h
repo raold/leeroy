@@ -107,6 +107,8 @@ public:
     // The landings, then the islands. live is each island's leg, as the boss states have it.
     std::vector<std::string> Sample(std::vector<MemberSample> const& members, std::array<bool, IslandCount> const& live,
                                     uint64_t ms);
+    // The falls still going of members no longer sampled: they lasted until now.
+    void Gone(uint64_t ms);
     uint64_t VoidMsMax() const;
 
 private:
@@ -118,12 +120,13 @@ private:
     };
     struct Fall
     {
-        uint64_t last = 0;             // the member's last sample
+        uint64_t last = 0;             // the member's last sample, at its first one the walk's sample before
         std::optional<uint64_t> from;  // since the last sample that had a floor
     };
     std::map<uint32_t, Island> islands;
     std::map<uint32_t, Pending> pending;
     std::map<uint32_t, Fall> falls;
+    uint64_t sampled = 0;  // the last sample, at first the run's open
     uint64_t voidMax = 0;
 };
 
@@ -169,7 +172,7 @@ public:
     void CastDone(uint32_t spell);
     void EdgeCast(bool held);  // a member's 86299, and whether Ertan holds 86310
     void AuraApplied(uint32_t spell, uint32_t entry);  // on a creature
-    void SafeAreaOn(uint32_t member, uint64_t nowMs);  // 88350 on a member, by its low GUID
+    void SafeAreaOn(uint32_t member, uint64_t nowMs);  // 88350 on a member, by its low GUID; none after SafeAreaMs
     void Summoned(uint32_t entry);
     void GaleHit(uint64_t gale, uint64_t nowMs);  // the party's harmful hit on a Howling Gale
     // A hit on a member of a spell the judge names, its damage with what was absorbed. aimed: this Chilling Breath was
@@ -193,7 +196,7 @@ private:
     {
         std::array<uint32_t, std::size_t(MechId::Count)> n{};
         uint64_t engaged = 0;
-        std::set<uint32_t> safe;  // the members 88350 reached
+        std::set<uint32_t> safe;  // the members 88350 reached within SafeAreaMs
         std::optional<bool> safe10s;
         std::set<uint32_t> trashDead;  // the group's dead at the done, by spawn id
         bool after = false;            // the readings AfterKillMs past the done are in

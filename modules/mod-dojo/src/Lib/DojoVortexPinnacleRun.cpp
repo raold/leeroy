@@ -127,11 +127,15 @@ std::vector<std::string> Walk::Sample(std::vector<MemberSample> const& members,
         islands[m.guid] = *m.ground;
         lines.push_back(FormatIsland(m.guid, *m.ground, live[static_cast<std::size_t>(*m.ground)], ms));
     }
-    std::map<uint32_t, Fall> now;  // a member not in this sample has left, and falls no longer
+    std::map<uint32_t, Fall> now;
     for (MemberSample const& m : members)
     {
-        auto const before = falls.find(m.guid);
-        Fall fall = before == falls.end() ? Fall{ ms, std::nullopt } : before->second;
+        Fall fall{ sampled, std::nullopt };  // a new member came in after the last sample
+        if (auto const before = falls.find(m.guid); before != falls.end())
+        {
+            fall = before->second;
+            falls.erase(before);
+        }
         bool const falling = m.alive && !m.floor;
         if (falling && !fall.from)
             fall.from = fall.last;
@@ -142,8 +146,18 @@ std::vector<std::string> Walk::Sample(std::vector<MemberSample> const& members,
         fall.last = ms;
         now[m.guid] = fall;
     }
+    Gone(ms);
     falls = std::move(now);
+    sampled = ms;
     return lines;
+}
+
+void Walk::Gone(uint64_t ms)
+{
+    for (auto const& [guid, fall] : falls)
+        if (fall.from)
+            voidMax = std::max(voidMax, ms - *fall.from);
+    falls.clear();
 }
 
 uint64_t Walk::VoidMsMax() const { return voidMax; }
@@ -338,6 +352,13 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& now, W
         ++deadEnd;
         dueEnd += Due(spawn) ? 1 : 0;
     }
+    // One dead at its boss's done that stands again or is gone came back: due too, or a late death would hide it.
+    for (std::optional<PullCounts> const& kill : kills)
+        if (kill)
+            for (uint32_t const guid : kill->trashDead)
+                dueEnd += std::none_of(world.trash.begin(), world.trash.end(),
+                                       [guid](TrashSpawn const& s) { return s.guid == guid && s.dead; }) ? 1 : 0;
+    walk.Gone(ms);
     mech.Set(MechId::DoneMask, mask);
     mech.Set(MechId::GaleCasts, galeCasts);
     mech.Set(MechId::GaleHits, galeHits);
@@ -425,10 +446,11 @@ void Run::AuraApplied(uint32_t spell, uint32_t entry)
         Count(MechId::AltWinds);
 }
 
-void Run::SafeAreaOn(uint32_t member, uint64_t /*nowMs*/)
+void Run::SafeAreaOn(uint32_t member, uint64_t nowMs)
 {
-    if (!closed && open[Index(Boss::Altairus)])
-        counts[Index(Boss::Altairus)].safe.insert(member);
+    PullCounts& pull = counts[Index(Boss::Altairus)];
+    if (!closed && open[Index(Boss::Altairus)] && Since(nowMs) <= pull.engaged + SafeAreaMs)
+        pull.safe.insert(member);
 }
 
 void Run::Summoned(uint32_t entry)
