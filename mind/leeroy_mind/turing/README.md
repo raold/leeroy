@@ -311,7 +311,9 @@ lists for `owner_life`, `explicit`, `places` and `guild_names` come from the loc
 `gendered`; never committed). Without the file `build` refuses (exit 2), since a set without those
 lists could carry unscreened lines to an outside judge; `--allow-empty-lists` overrides. `explicit` only keeps such lines out of a set shown to outside judges; it never touches
 what the guild says. Names (cast, real names, his, persona relationships) become `[NAME]`, home
-states and `places` `[PLACE]`, guilds `[GUILD]`. **Pet and family names are NOT masked**
+states and `places` `[PLACE]`, guilds `[GUILD]`, however they are typed: any case, with or without
+their accents and apostrophes, between underscores, possessive. A name inside a longer word stays
+("belrabot", "Zul'Gurub"). **Pet and family names are NOT masked**
 (persona facts hold them only as free text), and no regex catches every leak.
 
 **A person must read every set (lines and excerpts) before it goes to outside judges**, and

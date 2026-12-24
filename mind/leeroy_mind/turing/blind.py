@@ -17,14 +17,16 @@ import sqlite3
 import sys
 import time
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import Sequence
+from typing import Iterable, Sequence
 
 from leeroy_mind.logs import log
 
 from . import corpus
-from .corpus import Line, name_pattern
+from .corpus import Line
 
 RULES = ("admin", "owner_life", "meetup", "explicit", "gendered", "photo", "one_word")
 BLIND_DIR = Path("turing") / "blind"
@@ -132,15 +134,65 @@ def excluded(text: str, cfg: BlindCfg) -> str | None:
     return next((name for name in RULES if rule(text, name, cfg)), None)
 
 
+# Letters and apostrophes that casefold and NFD leave apart from the plain one.
+_PLAIN = {**dict.fromkeys("’‘‛ʼʻʹ′`´＇", "'"), "æ": "ae", "œ": "oe", "ø": "o", "ð": "d", "đ": "d",
+          "ł": "l", "þ": "th", "ı": "i"}
+_TOKENS = re.compile(r"(\[(?:NAME|PLACE|GUILD)\])")
+# Around a name, in folded text. "_" is no letter ("_Belra_"). A name joined by an apostrophe to a
+# longer word is part of that word (Zul'Gurub, Anub'arak); "belra'll" and "belra'd" are not.
+_BEFORE = r"(?<![^\W_])(?<![^\W_]{2}')"
+_AFTER = r"(?:'?s)?(?![^\W_]|'(?!(?:ll|ve|re)(?![^\W_]))[^\W_]{2})"
+
+
+def _fold(text: str) -> tuple[str, Sequence[int]]:
+    """`text` without case, accents or kinds of apostrophe, and the place in `text` that each of its
+    characters came from, then the end: folding may change the length."""
+    if text.isascii():
+        return text.lower().replace("`", "'"), range(len(text) + 1)
+    out, at = [], []
+    for i, char in enumerate(text):
+        for c in unicodedata.normalize("NFD", char.casefold()):
+            if not unicodedata.combining(c):
+                plain = _PLAIN.get(c, c)
+                out.append(plain)
+                at += [i] * len(plain)
+    return "".join(out), [*at, len(text)]
+
+
+def _listed(words: Iterable[str]) -> list[str]:
+    """Each listed word of two characters or more as a pattern for folded text, longest first: its
+    apostrophes may be left out, its spaces may be several."""
+    folded = {_fold(" ".join(w.split()))[0] for w in words if w and len(w.strip()) >= 2}
+    return ["".join("'?" if c == "'" else r"\s+" if c == " " else re.escape(c) for c in w)
+            for w in sorted(folded, key=lambda w: (-len(w), w)) if any(map(str.isalnum, w))]
+
+
+@lru_cache(maxsize=16)
+def _masked(words: tuple[str, ...]) -> re.Pattern | None:
+    listed = _listed(words)
+    return re.compile(f"{_BEFORE}({'|'.join(listed)}){_AFTER}") if listed else None
+
+
 def _swap(text: str, words: Sequence[str], token: str) -> str:
-    pattern = name_pattern(words, min_len=2)
-    return text if pattern is None else pattern.sub(lambda m: token + m.group(0)[len(m.group(1)):],
-                                                    text)
+    """Every listed word as `token`, its ending kept ("[NAME]'s"); a token already there stays."""
+    pattern = _masked(tuple(words))
+    if pattern is None:
+        return text
+    out = _TOKENS.split(text)
+    for k in range(0, len(out), 2):
+        low, at = _fold(out[k])
+        said, end = "", 0
+        for m in pattern.finditer(low):
+            said += out[k][end:at[m.start(1)]] + token
+            end = at[m.end(1)]
+        out[k] = said + out[k][end:]
+    return "".join(out)
 
 
 def mask(text: str, names: Sequence[str], places: Sequence[str], guilds: Sequence[str]) -> str:
     """Guild names as [GUILD], places as [PLACE], then every name (cast, real names, his) as
-    [NAME]; WoW zones and bosses are left alone."""
+    [NAME], however typed: any case, with or without its accents and apostrophes, between
+    underscores, possessive. Longer words that hold one, and WoW zones and bosses, are left alone."""
     text = _swap(text, guilds, "[GUILD]")
     text = _swap(text, places, "[PLACE]")
     return _swap(text, names, "[NAME]")
