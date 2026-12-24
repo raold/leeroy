@@ -638,6 +638,18 @@ def test_a_stonecore_run_is_named(cast, clock):
                       "the last 2 min ago", "Died in the Stonecore 7 min ago"]
 
 
+def test_a_vortex_pinnacle_run_is_named(cast, clock):
+    """The Vortex Pinnacle (map 657): its three kills by name, one on each island, and a death
+    there in its name."""
+    now = clock.now()
+    for boss_id, ago in ((0, 600), (1, 360), (2, 120)):
+        kill(cast, now, boss_id, ago=ago, map_id=657)
+    at(cast, Death(0, 101, 657, 0), now - 420)
+    recent = section(card(cast, 101, context=named(clock)), "recent").splitlines()
+    assert recent == ["3 boss kills in 8 min: Grand Vizier Ertan, Altairus, Asaad; "
+                      "the last 2 min ago", "Died in the Vortex Pinnacle 7 min ago"]
+
+
 def test_duplicate_boss_kills_collapse(cast, clock):
     from leeroy_mind.perception.coverage import covered
     from leeroy_mind.perception.observed import Observed
