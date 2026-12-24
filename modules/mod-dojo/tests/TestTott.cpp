@@ -854,8 +854,8 @@ DOJO_TEST(TottRunWritesAnXpLineForEachPlayerWhoEnteredAtTheXpLevel)
     run.XpGained(B, 50, Mob2, all, 2000);
     std::vector<std::string> const lines = run.Close(5000);
     CHECK_EQ(lines.size(), std::size_t(3));
-    CHECK(lines.size() == 3 && lines[0] == "dojo_tott_stim name=xp member=1 level=81 gained=500 gained5=460 needed=1000 "
-                                        "missed=0 paying_kills=2");
+    CHECK(lines.size() == 3 && lines[0] == "dojo_tott_stim name=xp member=1 level=81 gained=500 gained5=460 "
+                                        "needed=1000 missed=0 paying_kills=2");
     CHECK(lines.size() == 3 && lines[1] == "dojo_tott_stim name=xp member=4 level=81 gained=0 gained5=0 needed=1000 "
                                         "missed=0 paying_kills=2");
 }

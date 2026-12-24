@@ -35,12 +35,12 @@ REGISTERED = {
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "47b21b31580533b64aba4df047a9c8e7077c5d0236f43116ebe5dd61618ed22f",
+        "d1e64ab8ac02c0c986094ea91f0b8b583b47e64bb1e55fda881b4a46ff66a9d8",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
     "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
     "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "fa8f8ae7145274e533a70db2ba5be1d759dc162cf1a4de6dd729d429716a3ca4",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "3aa81160e7ab3070228df4a95f5f96f365f3d7a775956ed044ecded21edb84f7",
     "modules/mod-dojo/src/Lib/DojoTott.h": "1e0cc41b5aa0ae37ee1ae4e9bd1166b7876339dad5f396b72590cad42ec263d2",
 }
 

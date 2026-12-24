@@ -112,8 +112,9 @@ std::string FormatXpStim(uint32_t member, uint32_t level, uint32_t gained, std::
                          uint32_t needed, uint32_t missed, uint32_t payingKills)
 {
     return "dojo_tott_stim name=xp member=" + std::to_string(member) + " level=" + std::to_string(level) +
-           " gained=" + std::to_string(gained) + " gained5=" + (gained5 ? std::to_string(*gained5) : "na") + " needed=" + std::to_string(needed) +
-           " missed=" + std::to_string(missed) + " paying_kills=" + std::to_string(payingKills);
+           " gained=" + std::to_string(gained) + " gained5=" + (gained5 ? std::to_string(*gained5) : "na") +
+           " needed=" + std::to_string(needed) + " missed=" + std::to_string(missed) +
+           " paying_kills=" + std::to_string(payingKills);
 }
 
 std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2, bool leftOver)
