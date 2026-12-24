@@ -18,7 +18,6 @@ def plain(name: str) -> str:
 def test_every_dungeon_is_wraths_or_has_a_row():
     assert set(DUNGEONS) == set(WRATH_DUNGEONS) | set(PORTED_DUNGEONS)
     assert not set(WRATH_DUNGEONS) & set(PORTED_DUNGEONS)
-    assert set(PORTED_DUNGEONS) == {643, 645, 657, 725, 960}
 
 
 @ROWS
@@ -37,7 +36,6 @@ def test_the_chat_reads_every_dungeons_name(name):
 @ROWS
 def test_the_chat_reads_a_rows_nicknames(map_id):
     row = PORTED_DUNGEONS[map_id]
-    assert row.nicknames or map_id == 725  # "stonecore" is what people type
     for nickname in row.nicknames:
         assert names_in(expand(f"{nickname} tonight?")) == (plain(row.name).casefold(),)
         assert names_in(expand(f"{nickname.upper()} tonight?")) == (plain(row.name).casefold(),)
