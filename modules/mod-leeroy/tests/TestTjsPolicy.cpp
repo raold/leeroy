@@ -159,8 +159,8 @@ struct CastingFoe
 namespace
 {
 // A map's respawns as the core keeps them under dynamic respawn. A death in a dungeon saves the creature's own time at
-// once; its corpse saves that time again as it decays, and takes the object with it. A spawn without an object comes
-// back at the saved time. A creature loaded dead stays an object and waits for its own time.
+// once; its corpse saves that time again as it decays, and takes the object with it. A spawn no living object stands
+// for comes back at the saved time. A creature loaded dead stays an object, and rises at its own time as well.
 struct RespawnMap
 {
     enum class State { Alive, Corpse, Dead };
@@ -242,9 +242,10 @@ struct RespawnMap
                 }
             }
 
-            if (!made.count(spawnId) && saved.at(spawnId) <= now)
+            if (auto const due = saved.find(spawnId); !Stands(spawnId) && due != saved.end() && due->second <= now)
             {
-                saved.erase(spawnId);
+                saved.erase(due);
+                objects.erase(spawnId);
                 Make(spawnId);
             }
         }
@@ -325,8 +326,8 @@ LEEROY_TEST(TjsPolicy_AliveAsTheStoryStarts)
     CheckGone(map);
 }
 
-// Killed, then a restart, then the story: they are loaded dead, and such an object waits for its own time, not for the
-// saved one.
+// Killed, then a restart, then the story: they are loaded dead, and such a one comes back at its own time or the saved
+// one, whichever is first.
 LEEROY_TEST(TjsPolicy_KilledBeforeARestartAndTheStory)
 {
     RespawnMap map({ LibraryElite, HauntingSha });

@@ -183,9 +183,9 @@ enum class ScrollBack : std::uint32_t
 };
 std::string ScrollBackLine(ScrollBack path);
 
-// No creature of these spawns comes back for `seconds`: not one that lives and leaves now, not one already dead. The
-// saved time decides once a corpse has decayed, and at a restart. But a corpse saves its creature's own time again as
-// it decays, and a creature loaded dead waits for its own time alone, so the objects get theirs too.
+// No creature of these spawns comes back for `seconds`: not one that lives and leaves now, not one already dead. Both
+// times count. The map brings a spawn back at its saved time unless a living object of it stands. But a corpse saves
+// its creature's own time again as it decays, and a creature loaded dead also rises at its own time.
 template <typename Map, typename SpawnIds>
 void KeepAway(Map& map, SpawnIds const& spawnIds, std::time_t now, std::uint32_t seconds)
 {
