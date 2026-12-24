@@ -48,7 +48,7 @@ struct Body
     bool alive = true;
     int lastFed = -1000000;
     int nextThought = 0;
-    BeamOrder order;
+    BeamOrder order{};
     int calledAt = 0;
     bool moving = false;
     Point goal{ 0.0f, 0.0f };

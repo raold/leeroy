@@ -592,23 +592,23 @@ int main()
               "a clock read a moment earlier ends nobody's fight");
     }
 
-    // The way to the post is cut off: after 10 s the relief casts again where it stands, and its cast isn't cut anew.
+    // Something keeps the relief from its spot, 23 yd away. For 10 s it only walks; then it casts again where it stands,
+    // and no cast of its own is cut anew.
     {
         Pull pull(12);
         pull.Held(60, 20);
         pull.Feeds(pull.ranged);
-        pull.map.walled = true;
         Position to;
-        bool held = true;
+        bool walks = true;
         for (int i = 0; i < 4; ++i)
         {
             nowMs += 2400;
-            held = held && !BrcBeamMove(&pull.third, to) && BrcHoldsBeamCasts(&pull.third);
+            walks = walks && BrcBeamMove(&pull.third, to) && BrcHoldsBeamCasts(&pull.third);
         }
         nowMs += 400;
-        bool const walks = BrcBeamMove(&pull.third, to);
+        bool const asked = BrcBeamMove(&pull.third, to) && Near(to, 585.03f, 977.9f);
         pull.Feeds(pull.ranged);
-        check(held && !walks && !BrcHoldsBeamCasts(&pull.third) && pull.Cuts(pull.third) == 1,
+        check(walks && asked && !BrcHoldsBeamCasts(&pull.third) && pull.Cuts(pull.third) == 1,
               "a relief that can't get there casts again after 10 s");
     }
 

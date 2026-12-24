@@ -1,6 +1,6 @@
-From 506d9402e7fe079be05b0dc245077a478834b823 Mon Sep 17 00:00:00 2001
+From 1850c3726adfc455a845be4755640a2ee5dd630d Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 15:53:18 -0500
+Date: Thu, 24 Dec 2026 16:02:06 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Hand Corla's beam posts over before they
  turn
 
@@ -15,8 +15,14 @@ instance:
 - Its relief is called 22 stacks sooner and stands nearer the beam's
   source, so the beam goes over to it as it arrives. The first hand-offs
   are spread over the posts.
+- With one bot free and two holders to relieve, it goes to the one with
+  fewer stacks left.
+- A relief that isn't there 10 s after its call can't get there: the next
+  is called, and the first casts again where it stands.
 - The healer takes turns while only one or two damage dealers are alive.
-  With none alive nobody is given a post.
+  With none alive nobody is given a post. It leaves any beam at 57
+  stacks, also while it takes no turns.
+- With no zealot left there are no turns, and nobody is held.
 - A bot can't act during a cast, so the cast of a holder that must leave
   is cut, and once for each call that of a damage dealer called as
   relief. It starts no other before it stands on its spot. A called
@@ -25,26 +31,26 @@ instance:
 BeamLeavePlan is the plan for leaving a beam, the same for the move and
 for the wait.
 
-PostZealot, WaitOutEvolution and BeamPost, the rules for one bot a post,
-are gone from BRCRules.h: nothing reads them now.
+PostZealot, WaitOutEvolution, BeamPost and LeaveBeam, the rules for one
+bot a post, are gone from BRCRules.h: nothing reads them now.
 ---
- src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 327 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCBeamTurns.h     | 363 ++++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCMultipliers.cpp |   5 +
  src/Ai/Dungeon/BRC/BRCMultipliers.h   |   8 +
- src/Ai/Dungeon/BRC/BRCRules.h         |  45 ----
+ src/Ai/Dungeon/BRC/BRCRules.h         |  50 +---
  src/Ai/Dungeon/BRC/BRCScripts.cpp     |  15 ++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp    |   1 +
- src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 138 ++++++-----
- src/Ai/Dungeon/BRC/BRCTriggers.h      |  11 +-
- 8 files changed, 444 insertions(+), 106 deletions(-)
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 140 ++++++----
+ src/Ai/Dungeon/BRC/BRCTriggers.h      |  12 +-
+ 8 files changed, 485 insertions(+), 109 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCBeamTurns.h
 
 diff --git a/src/Ai/Dungeon/BRC/BRCBeamTurns.h b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
 new file mode 100644
-index 00000000..196c2e4b
+index 00000000..2e7d5c73
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,363 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -61,6 +67,7 @@ index 00000000..196c2e4b
 +#include <iterator>
 +#include <map>
 +#include <mutex>
++#include <set>
 +#include <tuple>
 +#include <vector>
 +
@@ -84,6 +91,8 @@ index 00000000..196c2e4b
 +constexpr float BEAM_REACH = 8.0f;
 +// A relief this close to its spot has arrived.
 +constexpr float BEAM_ARRIVED = 1.0f;
++// A relief that hasn't arrived this long after its call can't get there, and another is called.
++constexpr std::uint32_t BEAM_RELIEF_WALK_MS = 10000;
 +
 +// A living zealot's beam; `spot` is the fixed place it kneels on.
 +struct BeamLine
@@ -146,8 +155,8 @@ index 00000000..196c2e4b
 +
 +inline int LeavesAt(BeamMember const& holder) { return holder.healer ? BEAM_HEALER_LEAVES : BEAM_DEALER_LEAVES; }
 +
-+// Whether a bot standing in a beam must get out of it: at once when it takes turns and has no duty now, else (a tank,
-+// or the healer while three damage dealers live) at 70 stacks.
++// Whether a bot standing in a beam must get out of it. One that takes turns and has no duty now goes at once, the
++// healer at 57 stacks while it takes none, and a tank at 70.
 +inline bool LeavesBeam(BeamOrder const& order, int stacks)
 +{
 +    return order.duty == BeamDuty::None && stacks >= order.leavesAt;
@@ -158,17 +167,24 @@ index 00000000..196c2e4b
 +{
 +public:
 +    // The fight as it stands now. Reading one moment twice changes nothing.
-+    void Update(std::vector<BeamLine> beams, std::vector<BeamMember> const& members, std::uint32_t /*nowMs*/)
++    void Update(std::vector<BeamLine> beams, std::vector<BeamMember> const& members, std::uint32_t nowMs)
 +    {
++        // With no zealot left there is no beam to hold, to leave or to wait for.
++        if (beams.empty())
++        {
++            *this = BeamTurns();
++            return;
++        }
++        party = members;
 +        std::sort(beams.begin(), beams.end(), [](BeamLine const& a, BeamLine const& b) { return a.spot < b.spot; });
-+        Rotate(members);
++        Rotate();
 +        for (auto it = posts.begin(); it != posts.end();)
 +            it = std::any_of(beams.begin(), beams.end(), [&](BeamLine const& beam) { return beam.spot == it->first; })
 +                     ? std::next(it)
 +                     : posts.erase(it);
 +        for (BeamLine const& beam : beams)
-+            Settle(beam, posts[beam.spot]);
-+        CallReliefs(beams);
++            Settle(beam, posts[beam.spot], nowMs);
++        CallReliefs(beams, nowMs);
 +        GiveOrders(beams);
 +    }
 +
@@ -179,12 +195,11 @@ index 00000000..196c2e4b
 +    }
 +
 +    // A bot can't act during a cast. Whether to cut this one's: it was just fed and must leave, or it is a damage
-+    // dealer called as relief, once for each call. A healer finishes its heal when it is called. With no zealot left
-+    // there is no beam to leave or to take.
++    // dealer called as relief, once for each call. A healer finishes its heal when it is called.
 +    bool TakeCut(std::uint64_t guid, bool fed)
 +    {
-+        BeamMember const* const member = Member(guid);
-+        if (!member || posts.empty())
++        BeamMember const* const member = Find(party, guid);
++        if (!member)
 +            return false;
 +        BeamOrder const order = Of(guid);
 +        if (order.duty != BeamDuty::Relief)
@@ -196,32 +211,35 @@ index 00000000..196c2e4b
 +        return true;
 +    }
 +
-+    // A damage dealer called as relief starts no cast before it stands on its spot.
++    // A damage dealer called as relief starts no cast before it stands on its spot, unless it failed to get there
++    // before.
 +    bool HoldsCasts(std::uint64_t guid) const
 +    {
 +        BeamMember const* const member = Member(guid);
 +        BeamOrder const order = Of(guid);
 +        return member && !member->healer && order.duty == BeamDuty::Relief &&
-+               Distance(member->at, order.stand) > BEAM_ARRIVED;
++               !posts.at(order.spot).missed.count(guid) && Distance(member->at, order.stand) > BEAM_ARRIVED;
 +    }
 +
 +private:
-+    // Guid 0 is nobody. `turns` counts the bots that have held it.
++    // Guid 0 is nobody. `turns` counts the bots that have held it, `missed` are those that were called and never came.
 +    struct Post
 +    {
 +        std::uint64_t holder = 0;
 +        std::uint64_t relief = 0;
++        std::uint32_t calledMs = 0;
 +        int turns = 0;
 +        bool reliefCut = false;
++        std::set<std::uint64_t> missed;
 +    };
 +
 +    // Who takes turns: the damage dealers, ranged first, then by guid; with one or two of them left, the healer too.
-+    void Rotate(std::vector<BeamMember> const& members)
++    void Rotate()
 +    {
 +        auto const dealers =
-+            std::count_if(members.begin(), members.end(), [](BeamMember const& member) { return !member.healer; });
++            std::count_if(party.begin(), party.end(), [](BeamMember const& member) { return !member.healer; });
 +        rotation.clear();
-+        for (BeamMember const& member : members)
++        for (BeamMember const& member : party)
 +            if (!member.healer || (dealers >= 1 && dealers <= 2))
 +                rotation.push_back(member);
 +        auto place = [](BeamMember const& member)
@@ -230,15 +248,19 @@ index 00000000..196c2e4b
 +                  [place](BeamMember const& a, BeamMember const& b) { return place(a) < place(b); });
 +    }
 +
-+    BeamMember const* Member(std::uint64_t guid) const
++    static BeamMember const* Find(std::vector<BeamMember> const& members, std::uint64_t guid)
 +    {
-+        auto const it = std::find_if(rotation.begin(), rotation.end(),
++        auto const it = std::find_if(members.begin(), members.end(),
 +                                     [guid](BeamMember const& member) { return member.guid == guid; });
-+        return it == rotation.end() ? nullptr : &*it;
++        return it == members.end() ? nullptr : &*it;
 +    }
 +
-+    // The dead drop out, a relief the beam feeds is the holder from then on, and a holder at its limit is done.
-+    void Settle(BeamLine const& beam, Post& post) const
++    // One that takes turns.
++    BeamMember const* Member(std::uint64_t guid) const { return Find(rotation, guid); }
++
++    // The dead drop out, a relief the beam feeds is the holder from then on, one that never came is let go, and a
++    // holder at its limit is done.
++    void Settle(BeamLine const& beam, Post& post, std::uint32_t nowMs) const
 +    {
 +        BeamMember const* const relief = Member(post.relief);
 +        if (!Member(post.holder))
@@ -247,9 +269,16 @@ index 00000000..196c2e4b
 +            post.relief = 0;
 +        else if (relief->stacks > 0 && InBeam(beam, relief->at))
 +        {
++            post.missed.erase(post.relief);
 +            post.holder = post.relief;
 +            post.relief = 0;
 +            ++post.turns;
++        }
++        else if (nowMs - post.calledMs >= BEAM_RELIEF_WALK_MS &&
++                 Distance(relief->at, BeamSpot(beam, BEAM_RELIEF_DISTANCE)) > BEAM_ARRIVED)
++        {
++            post.missed.insert(post.relief);
++            post.relief = 0;
 +        }
 +        BeamMember const* const holder = Member(post.holder);
 +        if (holder && holder->stacks >= LeavesAt(*holder))
@@ -269,9 +298,11 @@ index 00000000..196c2e4b
 +        return holder->stacks >= due;
 +    }
 +
-+    // The posts in need, the emptiest first: unheld, then the most-fed zealot, then the most-stacked holder. Each gets
-+    // the first bot with no stacks and no duty.
-+    void CallReliefs(std::vector<BeamLine> const& beams)
++    // The posts in need, the most urgent first: the unheld by their zealots' stacks, then the held by the stacks their
++    // holders have left. (A held post's zealot can still show stacks from the last gap.) Each gets the first bot with
++    // no stacks and no duty. One that never came to this post before is asked again only when no other is free, and
++    // gives way to the first that is.
++    void CallReliefs(std::vector<BeamLine> const& beams, std::uint32_t nowMs)
 +    {
 +        std::vector<std::size_t> order;
 +        for (std::size_t i = 0; i < beams.size(); ++i)
@@ -279,26 +310,30 @@ index 00000000..196c2e4b
 +        auto need = [&](std::size_t i)
 +        {
 +            BeamMember const* const holder = Member(posts[beams[i].spot].holder);
-+            return std::make_tuple(holder != nullptr, -beams[i].zealotStacks, holder ? -holder->stacks : 0, i);
++            return std::make_tuple(holder != nullptr,
++                                   holder ? LeavesAt(*holder) - holder->stacks : -beams[i].zealotStacks, i);
 +        };
 +        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return need(a) < need(b); });
-+        for (std::size_t i : order)
-+        {
-+            Post& post = posts[beams[i].spot];
-+            if (post.relief || !Due(post, i, beams.size()))
-+                continue;
-+            for (BeamMember const& member : rotation)
++        for (bool again : { false, true })
++            for (std::size_t i : order)
 +            {
-+                bool const busy = std::any_of(posts.begin(), posts.end(), [&](auto const& entry)
-+                                              { return entry.second.holder == member.guid ||
-+                                                       entry.second.relief == member.guid; });
-+                if (busy || !EnterBeam(member.stacks))
++                Post& post = posts[beams[i].spot];
++                bool const comes = post.relief && (again || !post.missed.count(post.relief));
++                if (comes || !Due(post, i, beams.size()))
 +                    continue;
-+                post.relief = member.guid;
-+                post.reliefCut = false;
-+                break;
++                for (BeamMember const& member : rotation)
++                {
++                    bool const busy = std::any_of(posts.begin(), posts.end(), [&](auto const& entry)
++                                                  { return entry.second.holder == member.guid ||
++                                                           entry.second.relief == member.guid; });
++                    if (busy || !EnterBeam(member.stacks) || (post.missed.count(member.guid) > 0) != again)
++                        continue;
++                    post.relief = member.guid;
++                    post.calledMs = nowMs;
++                    post.reliefCut = again;
++                    break;
++                }
 +            }
-+        }
 +    }
 +
 +    // The relief stands nearer the source than the post, so the beam goes over to it as it arrives. It steps up to the
@@ -306,8 +341,8 @@ index 00000000..196c2e4b
 +    void GiveOrders(std::vector<BeamLine> const& beams)
 +    {
 +        orders.clear();
-+        for (BeamMember const& member : rotation)
-+            orders[member.guid].leavesAt = 0;
++        for (BeamMember const& member : party)  // only a healer ever takes no turns
++            orders[member.guid].leavesAt = Member(member.guid) ? 0 : BEAM_HEALER_LEAVES;
 +        for (BeamLine const& beam : beams)
 +        {
 +            Post const& post = posts[beam.spot];
@@ -323,6 +358,7 @@ index 00000000..196c2e4b
 +        }
 +    }
 +
++    std::vector<BeamMember> party;
 +    std::vector<BeamMember> rotation;
 +    std::map<std::size_t, Post> posts;
 +    std::map<std::uint64_t, BeamOrder> orders;
@@ -339,7 +375,7 @@ index 00000000..196c2e4b
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
 +        for (auto it = fights.begin(); it != fights.end();)
-+            it = nowMs - it->second.readMs > BEAM_FIGHT_OVER_MS ? fights.erase(it) : std::next(it);
++            it = Over(it->second, nowMs) ? fights.erase(it) : std::next(it);
 +        Fight& fight = fights[instance];
 +        fight.readMs = nowMs;
 +        return fight.turns;
@@ -350,7 +386,7 @@ index 00000000..196c2e4b
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
 +        auto const it = fights.find(instance);
-+        return it != fights.end() && nowMs - it->second.readMs <= BEAM_FIGHT_OVER_MS ? &it->second.turns : nullptr;
++        return it != fights.end() && !Over(it->second, nowMs) ? &it->second.turns : nullptr;
 +    }
 +
 +private:
@@ -359,6 +395,12 @@ index 00000000..196c2e4b
 +        BeamTurns turns;
 +        std::uint32_t readMs = 0;
 +    };
++
++    // Signed: another map's thread may have read the clock a moment after this one did.
++    static bool Over(Fight const& fight, std::uint32_t nowMs)
++    {
++        return static_cast<std::int32_t>(nowMs - fight.readMs) > static_cast<std::int32_t>(BEAM_FIGHT_OVER_MS);
++    }
 +
 +    std::mutex mutex;
 +    std::map<std::uint32_t, Fight> fights;
@@ -403,10 +445,20 @@ index b1edaa09..5dadac1c 100644
 +
  #endif
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 4dd66fb0..8ee0061a 100644
+index 4dd66fb0..b027db89 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
-@@ -43,12 +43,6 @@ struct Point
+@@ -20,7 +20,8 @@
+ // Blackrock Caverns' decisions that need no game objects, so a plain C++ test can check them.
+ namespace BrcRules
+ {
+-// Corla: a stack of Evolution every 0.4 s in her beam, and 100 stacks turn a player against the party.
++// Corla: a stack of Evolution every 0.4 s in her beam, and 100 stacks turn a player against the party. A tank leaves
++// at 70.
+ constexpr int BEAM_LEAVE_STACKS = 70;
+ // The post is this far in front of the zealot, on the line to its beam's source.
+ constexpr float BEAM_POST_DISTANCE = 3.0f;
+@@ -43,12 +44,6 @@ struct Point
      float y;
  };
  
@@ -419,7 +471,12 @@ index 4dd66fb0..8ee0061a 100644
  enum class LavaStep
  {
      Enter,
-@@ -71,16 +65,6 @@ inline bool LeaveBeam(int ownStacks) { return ownStacks >= BEAM_LEAVE_STACKS; }
+@@ -66,21 +61,9 @@ enum class MovePlan
+     Unsearched
+ };
+ 
+-inline bool LeaveBeam(int ownStacks) { return ownStacks >= BEAM_LEAVE_STACKS; }
+-
  // Back into the beam only once the aura is gone: its stacks never fall while it lasts.
  inline bool EnterBeam(int ownStacks) { return ownStacks == 0; }
  
@@ -436,7 +493,7 @@ index 4dd66fb0..8ee0061a 100644
  inline float Distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
  
  inline std::size_t NearestSpot(Point at, std::vector<Point> const& spots)
-@@ -92,35 +76,6 @@ inline std::size_t NearestSpot(Point at, std::vector<Point> const& spots)
+@@ -92,35 +75,6 @@ inline std::size_t NearestSpot(Point at, std::vector<Point> const& spots)
      return nearest;
  }
  
@@ -473,15 +530,15 @@ index 4dd66fb0..8ee0061a 100644
  // slanted out 22.5 and 45 degrees each way as StepOutOf turns, its own side first. Each is BEAM_STEP_ASIDE from the
  // beam's line.
 diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
-index f91f07b6..28d8e16b 100644
+index f91f07b6..f37d0011 100644
 --- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
 @@ -75,9 +75,24 @@ public:
      }
  };
  
-+// Patch 0105: one of Corla's beams feeds someone, who casts the stack on itself; the stack is on it by now. A bot decides
-+// nothing during a cast, so this is where one that must move has its cast cut.
++// Patch 0105: one of Corla's beams feeds someone, who casts the stack on itself; the stack is on it by now. A bot
++// decides nothing during a cast, so this is where one that must move has its cast cut.
 +class BrcEvolutionSpellListenerScript : public AllSpellScript
 +{
 +public:
@@ -514,7 +571,7 @@ index ae9326db..5d6fa379 100644
  
  // Never a target: Obsidius' shadows (they absorb everything and turn on whoever hits them), Runty, and Beauty's other
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 79afdce2..175204cd 100644
+index 79afdce2..a8233561 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -12,6 +12,7 @@
@@ -631,8 +688,8 @@ index 79afdce2..175204cd 100644
      return BrcRules::MovePlan::Stay;
  }
  
-+// The bot's plan for leaving the beams, the one a training observer hears. Stay: it holds a post, is on its way to one or
-+// is out of them already. Go: it is leaving, to a free spot (to). Stuck: it must leave and no spot is free.
++// The bot's plan for leaving the beams, the one a training observer hears. Stay: it holds a post, is on its way to one
++// or is out of them already. Go: it is leaving, to a free spot (to). Stuck: it must leave and no spot is free.
 +BrcRules::MovePlan BeamLeavePlan(Player* bot, std::vector<Beam> const& beams, BrcRules::BeamOrder const& order,
 +                                 Position& to)
 +{
@@ -686,13 +743,15 @@ index 79afdce2..175204cd 100644
  }
  
  bool BrcWaitsOutEvolution(Player* bot)
-@@ -377,12 +369,42 @@ bool BrcWaitsOutEvolution(Player* bot)
+@@ -377,12 +369,44 @@ bool BrcWaitsOutEvolution(Player* bot)
      if (BrcRules::EnterBeam(stacks))
          return false;
      std::vector<Beam> const beams = Beams(corla);
 -    Beam mine{};
 -    bool const holdsPost = PostOf(bot, beams, mine);
 -    bool const nearPost = holdsPost && bot->GetExactDist2d(PostPosition(mine)) <= POST_NEAR;
++    if (beams.empty())
++        return false;
 +    BrcRules::BeamOrder const order = PostsNow(bot, corla, beams).Of(bot->GetGUID().GetRawValue());
      Position to;
 -    bool const stuck = BrcRules::LeaveBeam(stacks) && BeamEscape(bot, beams, to) == BrcRules::MovePlan::Stuck;
@@ -735,10 +794,10 @@ index 79afdce2..175204cd 100644
  
  bool BrcHoldsKarsh(Player* bot)
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index 77ab35a2..750924eb 100644
+index 77ab35a2..3fcd921a 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
-@@ -76,12 +76,17 @@ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
+@@ -76,12 +76,18 @@ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
  // already; NoPath: its search found no checked way out; Unsearched: it was never searched in this cast. In both of
  // those the old step-out runs.
  BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to);
@@ -749,7 +808,8 @@ index 77ab35a2..750924eb 100644
 +// Corla: the bot holds or relieves a beam post, is near it, and must stay there.
  bool BrcHoldsBeamPost(Player* bot);
 -// Corla: the bot stays out of the beams where it stands until its Evolution is gone, unless it is stuck in one.
-+// Corla: the bot has done its turn and stays where it stepped until its Evolution is gone, unless it is stuck in a beam.
++// Corla: the bot has done its turn and stays where it stepped until its Evolution is gone, unless it is stuck in a
++// beam. With no zealot left nobody is held.
  bool BrcWaitsOutEvolution(Player* bot);
 +// Corla, patch 0105: a beam has just fed someone. Cuts the cast of a bot that must leave it, and once that of a damage
 +// dealer called as relief: a bot can't walk before its cast ends.

@@ -35,9 +35,7 @@ EscapePath Flat(bool normal, Point end, bool hazard, float length)
 
 int main()
 {
-    // Corla: a bot that takes no turns leaves at 70 stacks of Evolution; a beam is entered only once the aura is gone.
-    check(LeaveBeam(70), "leaves the beam at 70 stacks");
-    check(!LeaveBeam(69), "keeps the beam at 69 stacks");
+    // Corla: a beam is entered only once the aura is gone.
     check(EnterBeam(0), "takes the beam with no stacks");
     check(!EnterBeam(1) && !EnterBeam(69) && !EnterBeam(70), "takes the beam at 0 stacks only");
 
