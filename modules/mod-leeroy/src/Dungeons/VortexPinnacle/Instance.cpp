@@ -187,12 +187,12 @@ struct instance_vortex_pinnacle : public VortexPinnacleInstance
             return;
         }
 
-        // Trash that dies after its boss stays dead.
+        // Trash that dies after its boss stays dead: the core saves its respawn from this delay next.
         if (Creature* creature = unit->ToCreature())
         {
             uint32 const boss = TrashBossOf(creature);
             if (boss < ENCOUNTER_COUNT && !TrashGroupSpawns(Encounter(GetBossState(boss))))
-                creature->DespawnOrUnsummon(3s, Seconds(YEAR));
+                creature->SetRespawnDelay(YEAR);
         }
     }
 
