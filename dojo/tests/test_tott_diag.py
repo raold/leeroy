@@ -28,7 +28,7 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "d52987794c319839232939030894f7af2522980d151616103a93d53de62bb85f",
+    "dojo/leeroy_dojo/realm/tott.py": "e20ad381300b06107617ef742734bcb201019bd12268c778cb8694f4693acad0",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
         "fbd38068347ed5be6d93d2237520c02ca1a050c8d4f02f9f5a055e54a4dc6ba2",
@@ -655,7 +655,8 @@ class RunTest(RunHarness):
     def test_a_capture_that_is_not_accepted_does_not_run_clean(self):
         """PM 2026-12-24: it comes back to the PM, so neither the exit code nor the saved report may say it passed."""
         dead = aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=9000)
-        for after, why in ((dead, "not accepted"), (False, "without its reading")):
+        short = aftermath(MAGE, ms=4000)  # Ghur'sha died, or took the same member again: nothing says it lived
+        for after, why in ((dead, "not accepted"), (False, "without its reading"), (short, "read for less than 15 s")):
             with self.subTest(why=why):
                 self.trace_lines = [CASE] + ROSTER + window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3),
                                                             after=after)

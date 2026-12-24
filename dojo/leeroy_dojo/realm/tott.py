@@ -67,7 +67,9 @@ is Neptulon's gossip).
         (the fewest living free non-healers there were; and over the seconds from the third on, how often one of them
         had the member as its attack target); the script lets go, at the member's health then (- for one who left the
         instance, and only then), with its reason. The script takes the aura off before it writes, so a break or a timer
-        always has the observer's line; at any other end it can come late or be missing. No end line: the run closed.
+        always has the observer's line; at any other end it can come late or be missing. The script also lets go before
+        it writes Ghur'sha's wipe or done line: an Enslave still open there lost its end line, and one open as the
+        lines stop means that the run closed.
     dojo_tott_end instance=<count> pull=<count> boss=<boss> result=<result> ms=<count> boss_pct=<rate|na>
                   alive=<count|na>
         one per boss pull, for reading a lost one: the judge does not read it
@@ -383,6 +385,8 @@ class _Parsed:
                 if r["on"] > r["of"] or r["looks"] > r["of"]:
                     raise Malformed("dojo_tott_enslave: more than were looked at")
                 of.party = r
+            if held and any(r["boss"] == "ghursha" for r in _rows([line], "tott_encounter", ENCOUNTER)):
+                raise Malformed("tott_enslave: no end before Ghur'sha's next line")
             if g.raw([line], "tott_enslave_end"):
                 r = enslave_end(line)
                 if not held or held.player != r["player"]:
@@ -468,15 +472,16 @@ def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread
 def _enslaves(runs: list[_Parsed], unread: int):
     """Every counted Enslave broken by damage, in every run, killed or not (registered 2026-12-24). One that nobody
     could have been asked to break is listed and not counted, and a kill without a counted one has no reading. A run
-    whose Enslave lines cannot be read is unread here and nowhere else."""
+    whose Enslave lines cannot be read is unread here and nowhere else, and what it shows before the bad line still
+    fails."""
     counted, failed, listed, blank = 0, [], [], []
     torn = [f"run {p.number}: {p.bad['enslave']}" for p in runs if "enslave" in p.bad]
     unread += len(torn)
     for p in runs:
-        if "enslave" in p.bad:
-            continue
         mine = 0
         for enslave in p.enslaves:
+            if "enslave" in p.bad and enslave.end is None:
+                continue
             if why := enslave.uncounted():
                 listed.append(f"run {p.number} {why}")
                 continue
@@ -484,7 +489,7 @@ def _enslaves(runs: list[_Parsed], unread: int):
             if not enslave.broken():
                 failed.append(f"run {p.number}: {enslave.failure()}")
         counted += mine
-        if "ghursha" in p.done and not mine:
+        if "ghursha" in p.done and not mine and "enslave" not in p.bad:
             blank.append(f"run {p.number}")
     detail = f"every counted Enslave broken by damage {counted - len(failed)}/{counted}"
     if failed:
@@ -635,7 +640,10 @@ def _neptulon(runs: list[_Parsed], unread: int):
 
 
 def _charm(runs: list[_Parsed], unread: int):
-    """Nobody charmed at any of his ends could not have stayed charmed after one: no data (PM 2026-12-24, rule A)."""
+    """Nobody charmed at any of his ends could not have stayed charmed after one: no data (PM 2026-12-24, rule A). No
+    more could they in a set whose lines tell of no pull of his."""
+    if not unread and not any("ghursha" in p.engaged for p in runs):
+        return [(None, "no run reached Ghur'sha")]
     verdict, detail = g.every(runs, lambda p: _m(p, "charm_after_ms_max") <= 2000,
                               "nobody charmed 2 s after Ghur'sha's death, a wipe or an evade", unread)
     fought = sum(1 for p in runs if "ghursha" in p.engaged)

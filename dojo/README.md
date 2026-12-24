@@ -1726,8 +1726,11 @@ C2 and C3 read the runs that got there (rule E, see Blackrock Caverns' judge): a
 before the defense system was used or before the fourth sentry died is left out and named, at least nine of set A's ten
 have to be left, and one that fought a boss behind that point did get there and is unread. A run closed before the
 corruptions' 120 s reading after door 4 opened got there without a reading and still makes C3 `no data`. C3 also takes
-S4's restart line, or its prep's when door 4 stayed shut. G7's bars over every kill, G12 and C4 need their kills in
-nine runs too, and C5 needs nine that engaged Ghur'sha. A run whose lines a bar needs are unusable is unread
+S4's restart line, or its prep's when door 4 stayed shut. That prep's line fails C3 only in the stimulus run's own
+report today: a failed prep ends the run with an error, and the sets pass over the stimuli of such a run. Until they
+read it, a failing line in any stimulus run of a build stops that build's sets by hand. G7's bars over every kill, G12
+and C4 need their kills in nine runs too, and C5 needs nine that engaged Ghur'sha. A run whose lines a bar needs are
+unusable is unread
 the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
 a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
 no data fails the bar; the median bars (G4-G6) stay `no data`. The counts of casts, the members charmed as Ghur'sha
@@ -1737,14 +1740,17 @@ done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull 
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
 A bar that passes on zero hits or heals (Geyser, Dark Fissure, Absorb Magic) needs the cast to have begun: a clean
-kill with none begun is no success and no miss. C5 likewise needs a member charmed as Ghur'sha ended.
+kill with none begun is no success and no miss. C5 likewise needs a run that reached Ghur'sha and a member charmed as he
+ended.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
 member died or left, he died, or the fight or the run ended. A Ghur'sha kill without one counted Enslave has no
 reading. An unbroken one is named with its cause, which changes no verdict: `level` when the free non-healers had the
 member as their target in at least 90% of the looks (one a second, from the third second on), `R8` under that, and
-`too short to tell` from fewer than three looks.
+`too short to tell` from fewer than three looks. An Enslave still open at Ghur'sha's wipe or done line lost its end
+line, which his script writes first: the run has no Enslave reading then, but an unbroken one its other lines show still
+fails.
 Ozumat's end readings come from the last second before his beaten blow, which strips Tidal Surge 3 s before his
 done. G12 reads no reach in a kill with no damage dealer left, but
 still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
@@ -1856,7 +1862,8 @@ Each goes through the native `dojo tott start <stimulus> <token> [boss | instanc
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the
 gates its lines allow. When the thing a stimulus tests goes wrong, it writes the failing line; only a fault of its own
 setup ends without one: S1's second attempt does not start or last, or Neptulon never offers his gossip again; Ulthok
-is gone before S2's pull; door 4 stays shut on the fourth sentry in S4's prep, whose line C3 reads; S6's elevator
+is gone before S2's pull; door 4 stays shut on the fourth sentry in S4's prep, whose line C3 reads in this run's own
+report only (the sets don't, see above); S6's elevator
 leaves the leader below. S1 also reads whether the wiped attempt's Ozumat is still alive as the second one starts
 (`left_over`): his phase 2 then reads nothing. A stimulus has 480 s (S1 reaches Ozumat's phase 2 twice, 96 s into each
 pull) before `dojo tott abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G11 and C3-S4
@@ -2282,7 +2289,8 @@ from the production one: check which step failed before rebasing anything.
 `realm --layout <layout> sets --dungeon brc|tott|tjs` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
-`dungeon-gate` overlay with mod-leeroy off. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
+`dungeon-gate` overlay with mod-leeroy off. Blackrock Caverns' own A and B run on seeds 17-26 and 27-31 since its third
+round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
 `sets.TOTT`, `sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers,
 its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp
 lines, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
@@ -2321,7 +2329,7 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
   for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
   refuse a run begun on others. A state from before the lists names none: it began on 1-10, 11-15 and 16, whatever its
-  table holds now. The report's `limit` states what set A says nothing about: druid and shaman healers.
+  table holds now. So Blackrock Caverns' rounds 1 and 2 are refused here; the judge of their own commit reads them. The report's `limit` states what set A says nothing about: druid and shaman healers.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
