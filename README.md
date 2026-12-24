@@ -433,9 +433,10 @@ output in `patches/`:
   the bots now stay on the party member he controls until half health frees them,
   and let go at once when it does. They used to drop that member every other tick
   ([details](patches/mod-playerbots/TOTT.md)).
-- **Blackrock Caverns** (playerbots patch 0092): a `cata-brc` strategy for the
-  Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts. Damage
-  dealers break Rom'ogg's Chains of Woe and run from The Skullcracker, bot
+- **Blackrock Caverns** (playerbots patches 0092 and 0104): a `cata-brc` strategy
+  for the Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts.
+  Damage dealers break Rom'ogg's Chains of Woe, with their pets and held
+  cooldowns since 0104, and run from The Skullcracker, bot
   damage dealers hold Corla's beams and step out at 70 stacks of Evolution,
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
