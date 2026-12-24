@@ -144,10 +144,11 @@ class ClockDriver:
     """The rehearsals' fake clock. Each step of `step` seconds is held while a Discord turn works on
     real read workers or the low model slot rather than asleep on the clock, for at most one real-time
     `budget`: else the steps stretch every conversation with the CPU's load, so MAX_LIVE turns starts
-    away and the phase band measures the machine, not the rate. A DM opener that has not reached the
-    model yet holds the clock past that, since its generation's 120 s deadline (DISCORD_DEADLINE_S) is
-    on this clock and the day has one opener slot (#740); after `bound` budgets the run fails loudly,
-    naming the opener's path. `budgets` counts the budgets spent with Discord work still pending.
+    away and the phase band measures the machine, not the rate. A DM opener's turn holds the clock
+    past that while it works (asleep on the clock, typing say, it still advances), since its 120 s
+    deadline (DISCORD_DEADLINE_S) on this clock covers generation, review and any rewrite, and the day
+    has one opener slot (#740); after `bound` budgets the run fails loudly, naming the opener's path.
+    `budgets` counts the budgets spent with Discord work still pending.
     watch() also records the DM opener's path (#740: the desk's gaps, the planner's picks, the openers
     admitted and their drops) for describe(), so a missing opener names where it was lost."""
 
@@ -155,7 +156,7 @@ class ClockDriver:
         self.clock, self.budget, self.bound = clock, budget, bound
         self.sleeping, self.budgets, self.held_most = set(), 0, 0
         self.app = self.llm = self.on_opener = None
-        self.openers = {}  # an admitted server:dm opener's task -> llm.openers when it was admitted
+        self.openers = set()  # the tasks of admitted server:dm openers
         self.trace = {'gaps': [], 'picks': [], 'admitted': [], 'drops': []}
         self._spent = asyncio.Event()
         clock_sleep = clock.sleep
@@ -175,12 +176,21 @@ class ClockDriver:
         self.app, self.llm = app, llm
         speak = app.engine.speak_meta
         async def speak_meta(turn, meta, *args, **kwargs):
-            if getattr(meta, 'why', None) == 'server:dm':
-                self.trace['admitted'].append((self._at(), turn.speaker))
-                self.openers[asyncio.current_task()] = llm.openers
-                if self.on_opener is not None:
-                    await self.on_opener(turn, meta)
-            return await speak(turn, meta, *args, **kwargs)
+            if getattr(meta, 'why', None) != 'server:dm':
+                return await speak(turn, meta, *args, **kwargs)
+            self.trace['admitted'].append((self._at(), turn.speaker))
+            self.openers.add(asyncio.current_task())
+            if self.on_opener is not None:
+                await self.on_opener(turn, meta)
+            drops = len(self.trace['drops'])
+            try:
+                lines = await speak(turn, meta, *args, **kwargs)
+            except BaseException as error:  # its class only, never its text
+                self.trace['drops'].append((self._at(), turn.speaker, f'raised {type(error).__name__}'))
+                raise
+            if not lines and len(self.trace['drops']) == drops:  # the GPU gate's pause, say
+                self.trace['drops'].append((self._at(), turn.speaker, 'no line'))
+            return lines
         monkeypatch.setattr(app.engine, 'speak_meta', speak_meta)
         drop = app.engine._drop
         def dropped(turn, meta, reason, *args, **kwargs):
@@ -213,12 +223,12 @@ class ClockDriver:
                    for job,turn in list(self.app.engine._current.items()))
 
     def waiting_opener(self):
-        """An admitted DM opener's task that is working (not asleep on the clock) and has not reached the
-        model yet, or None."""
-        for task, asked in list(self.openers.items()):
+        """An admitted DM opener's task still working through its turn (composing, the low slot, review,
+        a rewrite) and not asleep on the clock, or None."""
+        for task in list(self.openers):
             if task.done():
-                del self.openers[task]
-            elif task not in self.sleeping and task in self.app.engine._current and self.llm.openers == asked:
+                self.openers.discard(task)
+            elif task not in self.sleeping and task in self.app.engine._current:
                 return task
         return None
 
@@ -241,7 +251,7 @@ class ClockDriver:
                     self.held_most = max(self.held_most, spent)
                     if spent >= self.bound:
                         raise AssertionError(f'a DM opener held the clock {spent} real-time budgets of '
-                                             f'{self.budget} s without reaching the model: {self.describe()}')
+                                             f'{self.budget} s without finishing its turn: {self.describe()}')
                 await asyncio.sleep(.002)
             await self.clock.advance(min(step,target-self.clock.now()),step)
             # Real SQLite read workers and the loopback dispatcher must settle.
@@ -538,7 +548,7 @@ def test_a_dm_opener_waiting_on_the_low_slot_keeps_its_deadline(tmp_path, monkey
 
     async def go():
         clock = FakeClock(START, yields=64)
-        driver = ClockDriver(clock, budget=.05)
+        driver = ClockDriver(clock, budget=.05, bound=600)
         app, bridge, port, llm, nights = await rehearsal_app(tmp_path, monkeypatch, clock)
         async def no_channel_starts(now):  # only the hog and the opener use the low slot
             pass
