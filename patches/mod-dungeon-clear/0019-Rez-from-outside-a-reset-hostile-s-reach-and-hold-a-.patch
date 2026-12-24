@@ -1,6 +1,6 @@
-From 3cbc9f2b885a0d3a0a05545e15e0d5de6cf9af2a Mon Sep 17 00:00:00 2001
+From bbc389fba8948a914e1c404cc78fdcfe7b7d5f13 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 19:07:50 -0500
+Date: Wed, 23 Dec 2026 19:09:37 -0500
 Subject: [PATCH] Rez from outside a reset hostile's reach and hold a self-res
  it would pull
 
@@ -60,13 +60,13 @@ outside the danger brings the leader back outside it too:
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
  .../DungeonClear/DungeonClearActionContext.h  |  11 +
  .../Settings/DcSettingsRegistry.h             |   9 +
- .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 732 +++++++++++++++++
+ .../Dungeon/DungeonClear/Util/DcAggroDisc.h   | 736 +++++++++++++++++
  .../DungeonClear/Util/DcAggroDiscs.cpp        | 186 +++++
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  65 ++
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   2 +
  .../DungeonClear/Util/DungeonClearTuning.h    |  37 +
  t/TestAggroDisc.cpp                           | 766 ++++++++++++++++++
- 14 files changed, 2131 insertions(+), 1 deletion(-)
+ 14 files changed, 2135 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -534,10 +534,10 @@ index 0b25b8c..b8b2693 100644
      // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..ff5742c
+index 0000000..75ae56a
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -0,0 +1,732 @@
+@@ -0,0 +1,736 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -628,8 +628,12 @@ index 0000000..ff5742c
 +    }
 +
 +    // How far round a body to look for discs: the base (every normal disc that can cover a cast spot), plus, on a map
-+    // whose scripts widen a boss's notice test, the widest m_CombatDistance there. The core scripts that set it, at
-+    // core 020e207d (re-check after each ac-update: grep -rn m_CombatDistance src/server/scripts):
++    // whose scripts widen a boss's notice test, the widest m_CombatDistance there. What sets it at core 020e207d; after
++    // each ac-update re-check with grep -rn "m_CombatDistance\|SET_COMBAT_DISTANCE" src/server in the core, and, read
++    // only on acore_world, SELECT entryorguid, source_type, action_param1 FROM smart_scripts WHERE action_type = 205;
++    // and SELECT entry, name FROM creature_template WHERE AIName IN ('ArcherAI', 'TurretAI');
++    //   ArcherAI and TurretAI (CombatAI.cpp:189, 235) and SmartAI action 205 SET_COMBAT_DISTANCE
++    //     (SmartScript.cpp:2662-2668): the shipped rows are 3 creatures on map 609, the death knight start, no dungeon;
 +    //   map 509, Ruins of Ahn'Qiraj: boss_kurinnaxx.cpp:47 and boss_moam.cpp:61, 50yd;
 +    //   map 531, Temple of Ahn'Qiraj: boss_huhuran.cpp:55 90yd, boss_fankriss.cpp:55 80yd, boss_sartura.cpp:63 and
 +    //     boss_viscidus.cpp:104 60yd;
