@@ -146,11 +146,17 @@ LEEROY_TEST(VortexPinnacleBosses_QuickKillFreesEveryone)
         CHECK(summoned.empty() || Has(summoned, "VortexPinnacleBossAI::JustSummoned(summon);")
             || TopLevelStatement(summoned, "summons.Summon(summon);"));
     }
-    CHECK(Has(Code(Block(ReadVortexPinnacle("Boss.h"), "void EnterEvadeMode(")), "summons.DespawnAll();"));
+    // The summons go first: the state's change takes the player auras off, and a vortex or a Grounding Field still
+    // standing then could put its own straight back. A death keeps that order in BossAI::_JustDied, so the shared base
+    // has no JustDied of its own.
+    std::string const base = ReadVortexPinnacle("Boss.h");
+    CHECK(Before(Code(Block(base, "void EnterEvadeMode(")), "{summons.DespawnAll();",
+        "BossAI::EnterEvadeMode(why);"));
+    CHECK(!Has(base, "JustDied("));
 
+    CHECK(PlayerAuras(DATA_GRAND_VIZIER_ERTAN) == std::vector<std::uint32_t>({ 86292 }));  // the vortices' slow
     CHECK(PlayerAuras(DATA_ALTAIRUS) == std::vector<std::uint32_t>({ 88282, 88286 }));  // Upwind, Downwind
-    CHECK(PlayerAuras(DATA_GRAND_VIZIER_ERTAN).empty());
-    CHECK(PlayerAuras(DATA_ASAAD).empty());
+    CHECK(PlayerAuras(DATA_ASAAD) == std::vector<std::uint32_t>({ 87474 }));  // the Grounding Field's
     CHECK(PlayerAuras(3).empty());
     for (std::uint32_t boss = 0; boss < 4; ++boss)
         for (std::uint32_t aura : PlayerAuras(boss))
