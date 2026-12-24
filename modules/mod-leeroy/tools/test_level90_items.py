@@ -455,5 +455,33 @@ class Stonecore(CommittedBatch, unittest.TestCase):
                          {i: r["InventoryType"] for i, r in self.templates.items() if r["class"] == 2})
 
 
+
+class VortexPinnacle(CommittedBatch, unittest.TestCase):
+    """Normal mode: item level 316 at required level 81. The bosses' normal gear is 20 items; its trinket 55845 Heart of
+    Thunder carries no main stat, which these rules refuse, so it is left out, and so are the heroic copies
+    (56356-56376, item level 346). Thundercall drops rarely from Asaad's normal table, but its heroic copy 56376 is a
+    full member of his heroic list, so it is batch loot here."""
+    STEM = "vortex_pinnacle"
+    LEVEL, REQUIRED, CASTER_SPELL_POWER = 316, 81, 973
+
+    def test_the_sql_holds_exactly_the_batch(self):
+        want = [55830, 55831, 55832, 55833, 55834, 55835, 55838, 55839, 55840, 55841, 55842, 55844, 55846, 55847,
+                55848, 55849, 55850, 55851, 55853]
+        self.assertEqual(19, len(want))
+        self.holds_exactly(want)
+
+    def test_the_drop_list(self):
+        self.assertEqual([(43878, 1, 5), (43873, 1, 5), (43875, 2, 9)],
+                         [(b["entry"], b["drops"], len(b["items"])) for b in self.batch["bosses"]])
+
+    def test_no_trinket_and_no_spell(self):
+        self.assertEqual({}, {i: r["spellid_1"] for i, r in self.templates.items() if r["spellid_1"]})
+        self.assertFalse([r["name"] for r in self.templates.values() if r["InventoryType"] == 12])
+
+    def test_the_weapons(self):
+        self.assertEqual({55834: 21, 55841: 13, 55846: 26, 55853: 26},
+                         {i: r["InventoryType"] for i, r in self.templates.items() if r["class"] == 2})
+        self.assertEqual(973, items.stats_of(self.templates[55834])[45], "the dagger's spell power")
+
 if __name__ == "__main__":
     unittest.main()
