@@ -133,6 +133,49 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(trace.level(trace.LOGGER_VALUE), trace.DEBUG)
 
 
+class PullTraceOverlayTest(unittest.TestCase):
+    """dungeon-gate-pulltrace (B's gate, PM 2026-12-24, Q-A) is dungeon-gate's realm and two logging keys, nothing else:
+    dungeon-clear's pull trace (TRACE, level 6) reaches DungeonClear.log, and the engine trace stays off."""
+
+    def overlays(self):
+        return json.loads(RULES.read_text(encoding="utf-8"))["overlays"]
+
+    def test_the_pulltrace_overlay_is_dungeon_gate_and_the_two_logging_keys(self):
+        overlays = self.overlays()
+        pulled, gate = overlays[sets.PULLTRACE]["files"], overlays["dungeon-gate"]["files"]
+        self.assertEqual(sorted(pulled), sorted(gate))
+        added = {name: sorted(set(pulled[name]) - set(gate[name])) for name in pulled}
+        self.assertEqual(added, {"worldserver.conf": ["Appender.DungeonClear", "Logger.playerbots.dungeonclear.pull"],
+                                 "modules/playerbots.conf": []})
+        for name, keys in gate.items():
+            for key, entry in keys.items():
+                self.assertEqual(pulled[name][key], entry, f"{name} {key}")
+        world = pulled["worldserver.conf"]
+        # AzerothCore LogCommon.h: INFO=4, TRACE=6; Appender::write drops a message above the appender's level.
+        self.assertEqual(world["Appender.DungeonClear"]["value"], "2,6,1,DungeonClear.log")
+        self.assertEqual(world["Logger.playerbots.dungeonclear.pull"]["value"], "6,DungeonClear")
+        for key in ("Appender.DungeonClear", "Logger.playerbots.dungeonclear.pull"):
+            self.assertTrue(world[key]["why"].strip())
+        self.assertNotIn("Logger.playerbots", world)
+        self.assertNotIn("Logger.playerbots.dungeonclear", world)
+
+    def test_the_rules_load_with_it_chosen(self):
+        rules = conf.load_rules(RULES, sets.PULLTRACE)["worldserver.conf"].training
+        self.assertEqual(rules["Logger.playerbots.dungeonclear.pull"], "6,DungeonClear")
+        self.assertEqual(rules["Appender.DungeonClear"], "2,6,1,DungeonClear.log")
+        self.assertEqual(rules["Logger.playerbots.dungeonclear"], "4,DungeonClear")
+        self.assertEqual(rules["Logger.playerbots"], "4,Console Playerbots")
+
+    def test_trace_refusal_ignores_the_pull_logger(self):
+        with tempfile.TemporaryDirectory() as root:
+            pulled = {"worldserver.conf": {"Appender.DungeonClear": "2,6,1,DungeonClear.log",
+                                           "Logger.playerbots.dungeonclear": "4,DungeonClear",
+                                           "Logger.playerbots.dungeonclear.pull": "6,DungeonClear"}}
+            layout = SimpleNamespace(configs=configs(root, pulled), rules_overlay=sets.PULLTRACE)
+            self.assertIsNone(trace.refusal(layout))
+            self.assertFalse(trace.on(layout))
+
+
 class GateRunnersRefuseTest(unittest.TestCase):
     """Each gate runner refuses the trace before it looks at the world: world.running is never asked."""
 

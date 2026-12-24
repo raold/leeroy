@@ -68,8 +68,8 @@ approximate interval from a cluster bootstrap over those stretches (see Limits).
 means they are always told apart. The folds' AUCs are averaged rather than their scores pooled:
 pooling carries each fold's intercept, which leans against that fold's own class balance and
 drags a no-signal AUC under 0.5. The top features are the ones
-whose single-feature AUC is furthest from 0.5, shown in words with his value and the members':
-"contractions with an apostrophe (i'm, don't): him 6%, members 51%".
+whose single-feature AUC is furthest from 0.5, shown in words with his value and the members',
+such as how often each side writes contractions with an apostrophe (i'm, don't).
 
 ## B. The forced-choice judge (night, reflection model)
 

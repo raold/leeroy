@@ -86,10 +86,11 @@ constexpr float MovedYd = 0.5f;
 constexpr uint32 GripSpell = 79351;
 
 // The summons the run's C5 counts, as Run::Summons names them.
-constexpr std::array<uint32, 8> CountedSummons = { 43917, S::ChargeStalker, S::LavaFissure, S::StalactiteTrigger, 43357,
-                                                   S::DevoutFollower, S::GravityWell, S::SeismicShard };
+constexpr std::array<uint32, 8> CountedSummons = { S::RockBorer, S::ChargeStalker, S::LavaFissure,
+                                                   S::StalactiteTrigger, 43357, S::DevoutFollower, S::GravityWell,
+                                                   S::SeismicShard };
 // The spells a hit is read for (the judge's HIT_SPELLS).
-constexpr std::array<uint32, 8> HitSpells = { 81828, 80800, 80807, 78807, S::GroundSlam, S::ShardMissile, S::WellDamage,
+constexpr std::array<uint32, 8> HitSpells = { 81828, 80800, 80807, 78807, S::GroundSlam, S::ShardDamage, S::WellDamage,
                                               79358 };
 
 // What the samples read that no instance data names, by instance from its creation to its unloading.
@@ -167,6 +168,17 @@ uint32 Members(Map* map)
     return members;
 }
 
+// The players alive in the instance, by guid, at Azil's evade: the run tells who of them has not died since her engage.
+std::vector<uint64_t> Living(Map* map)
+{
+    std::vector<uint64_t> living;
+    map->DoForAllPlayers([&](Player* player) {
+        if (!player->IsGameMaster() && player->IsInWorld() && player->IsAlive())
+            living.push_back(player->GetGUID().GetRawValue());
+    });
+    return living;
+}
+
 // A party unit: a player, or a unit a player owns or charms.
 bool Party(Unit* unit) { return unit && unit->GetCharmerOrOwnerPlayerOrPlayerItself(); }
 
@@ -236,7 +248,7 @@ std::vector<InHazard> HazardsOf(Map* map, Tracked& t, Player* player)
                 break;
             case S::SeismicShard:
                 if (auto const dst = t.shardDst.find(*it); dst != t.shardDst.end() &&
-                    player->GetExactDist(&dst->second) <= RadiusOf(S::ShardMissile, ShardFallback) + Margin)
+                    player->GetExactDist(&dst->second) <= RadiusOf(S::ShardDamage, ShardFallback) + Margin)
                     inside.push_back(InHazard{ Hazard::Shard, id });
                 break;
             default:
@@ -532,7 +544,7 @@ public:
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
-            run->AzilEvaded(Now());
+            run->AzilEvaded(Living(unit->FindMap()), Now());
     }
     // The core calls it for a creature entering combat: the pack's Devout Followers.
     void OnUnitEnterCombat(Unit* unit, Unit* /*victim*/) override
@@ -669,7 +681,11 @@ public:
         if (hazard)
             t.hazards.insert(creature->GetGUID());
         if (summon)
+        {
             t.summons.insert(creature->GetGUID());
+            if (Run* run = RunOf(creature->GetMap()))
+                run->SummonSeen(entry, Now());
+        }
     }
     void OnCreatureRemoveWorld(Creature* creature) override
     {
