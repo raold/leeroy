@@ -133,6 +133,10 @@ you a pic?"), "stop sending" and her old photos ("that pic", "your last selfie")
 
 ### Unsolicited selfies (`unsolicited`)
 
+Who may send one (owner, 2026-12-24): a member in lust whatever their closeness, a drawn one only
+from his closest 50 (`talk.circle.close_circle`, read once a tick). If that ranking is empty or
+unreadable, only members in lust, logged `selfie_unsolicited_circle_failed` with a code.
+
 Once a minute, while nothing else wants the GPU (no Free GPU pause; no WoW login, offline raid,
 voice or Discord desk lease, only the server's pin; no night running or due; no booth, bulk or
 request render; no request waiting; he offline from WoW for ten minutes), a draw at 1 in 30 may

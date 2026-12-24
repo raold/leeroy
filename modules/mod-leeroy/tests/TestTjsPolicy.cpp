@@ -117,6 +117,65 @@ LEEROY_TEST(TjsPolicy_EncounterLine)
         "tjs_encounter boss=liu event=breath_retry ms=9000 alive=5 deaths=0 reason=no_breath");
 }
 
+// Who started a boss's fight: S1 and a full clear must show a player started Liu's, never a Serpent Warrior (62171).
+LEEROY_TEST(TjsPolicy_EngagedLineNamesWho)
+{
+    CHECK_EQ(EngagedLine("liu", true, true, 0), "tjs_engaged boss=liu by=player entry=0");
+    CHECK_EQ(EngagedLine("liu", false, true, 417), "tjs_engaged boss=liu by=pet entry=417");
+    CHECK_EQ(EngagedLine("liu", false, false, 62171), "tjs_engaged boss=liu by=creature entry=62171");
+}
+
+// A warrior sets off once: not again when it is already on its way, and never dead.
+LEEROY_TEST(TjsPolicy_AWarriorLeavesOnceAndAlive)
+{
+    CHECK(WarriorLeaves(true, false));
+    CHECK(!WarriorLeaves(true, true));
+    CHECK(!WarriorLeaves(false, false));
+    CHECK(!WarriorLeaves(false, true));
+}
+
+namespace
+{
+// A trial foe that casts as the core's UnitAI::DoCast lets it: an untriggered cast is refused during another.
+struct CastingFoe
+{
+    bool agony;
+    std::uint32_t aura = 0;
+    int asked = 0;
+
+    void DoCastSelf(std::uint32_t spell, bool triggered = false)
+    {
+        ++asked;
+        if (agony && !triggered)
+            return;
+
+        aura = spell;
+    }
+};
+}
+
+// S7 (a) stalled on this: Agony is being cast 1.5 s of every 2 s, and a first hit that landed then got no Intensity for
+// the whole fight. It comes with that hit whatever the foe is casting, and Agony goes on.
+LEEROY_TEST(TjsPolicy_TheFirstHitBringsIntensityDuringAgony)
+{
+    CastingFoe foe{ true };
+    bool fighting = false;
+    TakeUpIntensity(foe, 113316, fighting, false);
+    CHECK_EQ(foe.aura, 113316u);
+    CHECK(foe.agony);
+    CHECK(fighting);
+
+    TakeUpIntensity(foe, 113316, fighting, false);  // once a fight
+    CHECK_EQ(foe.asked, 1);
+
+    CastingFoe idle{ false };
+    fighting = false;
+    TakeUpIntensity(idle, 113316, fighting, true);  // it has it already
+    CHECK_EQ(idle.asked, 0);
+    TakeUpIntensity(idle, 113316, fighting, false);
+    CHECK_EQ(idle.aura, 113316u);
+}
+
 LEEROY_TEST(TjsPolicy_LiuAtTheSeventeenthKill)
 {
     CHECK(LiuAfterKills == 17);
