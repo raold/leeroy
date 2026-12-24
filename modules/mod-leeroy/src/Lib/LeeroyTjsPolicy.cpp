@@ -51,6 +51,17 @@ std::string EncounterLine(std::string_view boss, std::string_view event, std::ui
     return line;
 }
 
+// Red: answers wrong on purpose until the green.
+std::string EngagedLine(std::string_view, bool, bool, std::uint32_t)
+{
+    return "tjs_engaged";
+}
+
+bool WarriorLeaves(bool alive, bool leaving)
+{
+    return !alive || leaving;
+}
+
 bool LiuDue(std::uint32_t courtyardKills)
 {
     return courtyardKills >= LiuAfterKills;

@@ -117,6 +117,23 @@ LEEROY_TEST(TjsPolicy_EncounterLine)
         "tjs_encounter boss=liu event=breath_retry ms=9000 alive=5 deaths=0 reason=no_breath");
 }
 
+// Who started a boss's fight: S1 and a full clear must show a player started Liu's, never a Serpent Warrior (62171).
+LEEROY_TEST(TjsPolicy_EngagedLineNamesWho)
+{
+    CHECK_EQ(EngagedLine("liu", true, true, 0), "tjs_engaged boss=liu by=player entry=0");
+    CHECK_EQ(EngagedLine("liu", false, true, 417), "tjs_engaged boss=liu by=pet entry=417");
+    CHECK_EQ(EngagedLine("liu", false, false, 62171), "tjs_engaged boss=liu by=creature entry=62171");
+}
+
+// A warrior sets off once: not again when it is already on its way, and never dead.
+LEEROY_TEST(TjsPolicy_AWarriorLeavesOnceAndAlive)
+{
+    CHECK(WarriorLeaves(true, false));
+    CHECK(!WarriorLeaves(true, true));
+    CHECK(!WarriorLeaves(false, false));
+    CHECK(!WarriorLeaves(false, true));
+}
+
 LEEROY_TEST(TjsPolicy_LiuAtTheSeventeenthKill)
 {
     CHECK(LiuAfterKills == 17);
