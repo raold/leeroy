@@ -1,4 +1,4 @@
-From 20b1a3099c3485d747f94694754682a74143a532 Mon Sep 17 00:00:00 2001
+From d0d8a38797d34629ab46a5849d42a492086ac3ab Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 02:44:37 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
@@ -71,7 +71,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  conf/mod_dungeon_clear.conf.dist              |   49 +-
  mod-dungeon-clear.cmake                       |    1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |  121 +-
- .../DungeonClear/Action/DcRezGuardActions.cpp |  192 +-
+ .../DungeonClear/Action/DcRezGuardActions.cpp |  194 +-
  .../DungeonClear/Action/DcRezGuardActions.h   |   61 +-
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   23 +
  src/Ai/Dungeon/DungeonClear/DcValueKeys.h     |    1 +
@@ -84,7 +84,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  .../DungeonClear/Util/DcAggroDiscs.cpp        |  313 ++-
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  123 +-
  .../Dungeon/DungeonClear/Util/DcRezDecision.h |    7 +-
- src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1061 ++++++++
+ src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1054 ++++++++
  .../DungeonClear/Util/DcRezRecovery.cpp       |   69 +-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |   12 +
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |    2 +
@@ -93,7 +93,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  t/TestAggroDisc.cpp                           |  410 ++-
  t/TestPostCombatRez.cpp                       |   29 +
  t/TestRezPlan.cpp                             | 2232 +++++++++++++++++
- 25 files changed, 4915 insertions(+), 88 deletions(-)
+ 25 files changed, 4910 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -323,7 +323,7 @@ index 0432044..ae198cf 100644
      if (cast)
      {
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-index 7e6f169..ef289ee 100644
+index 7e6f169..04d8403 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 @@ -9,4 +9,6 @@
@@ -374,7 +374,7 @@ index 7e6f169..ef289ee 100644
 +            run.selfResLatch = DcAggroDisc::SelfResLatch{true, bot->GetMapId(), bot->GetInstanceId(), at};
          run.selfResCache.stamped = true;
          run.selfResCache.ms = now;
-@@ -80,10 +96,64 @@ namespace
+@@ -80,10 +96,66 @@ namespace
      }
  
 -    // "discs=2 margin=-4.1 evading=0 inCombat=1 engaged=0": counts and yards only.
@@ -423,33 +423,35 @@ index 7e6f169..ef289ee 100644
 +    }
 +
 +    // The reach's own walk under way: a point move ending where the walk it launched ended, whatever its spline id
-+    // (Codex P2 on #746 r2; #746 r2, M-r2-3). Seen stopped, the walk has ended and its mark goes (#746 r3, M-r3-2).
++    // (Codex P2 on #746 r2; #746 r2, M-r2-3), launched in this recovery episode, for whichever body (PM on #746
++    // 04e4ad44). Seen stopped, the walk has ended and its mark goes (#746 r3, M-r3-2).
 +    bool ReachWalkUnderWay(Player* bot, PlayerbotAI* botAI)
 +    {
 +        DcRezPlan::WalkMark& mark = DcRun::Of(botAI).reachPlan.walkMark;
 +        DcRezPlan::ForgetIfStopped(mark, bot->isMoving());
 +        MotionMaster* mm = bot->GetMotionMaster();
 +        bool const pointMove = mm && mm->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
++        uint32 const key = DcRezRecovery::ReadClock(bot).announceMs;
 +        return bot->movespline &&
-+               DcRezPlan::OwnWalk(mark, bot->isMoving(), bot->movespline->Finalized(), pointMove, SplineEnd(bot));
++               DcRezPlan::OwnWalk(mark, key, bot->isMoving(), bot->movespline->Finalized(), pointMove, SplineEnd(bot));
 +    }
 +
 +    // Notes a walk the reach's call launched: the bot moves on a spline it did not have before the call (stock's wait
 +    // guard turns a move down under a follow walk, which then still runs; #746 r2, M-r2-2).
 +    void NoteReachWalk(Player* bot, PlayerbotAI* botAI, uint32 before)
 +    {
-+        DcRezPlan::NoteLaunch(DcRun::Of(botAI).reachPlan.walkMark, before, SplineId(bot), bot->isMoving(),
-+                              SplineEnd(bot));
++        DcRezPlan::NoteLaunch(DcRun::Of(botAI).reachPlan.walkMark, DcRezRecovery::ReadClock(bot).announceMs, before,
++                              SplineId(bot), bot->isMoving(), SplineEnd(bot));
      }
  }
-@@ -93,5 +163,5 @@ bool DungeonClearSelfResurrectAction::isUseful()
+@@ -93,5 +165,5 @@ bool DungeonClearSelfResurrectAction::isUseful()
      if (!SelfResurrectAction::isUseful())
          return false;
 -    if (!DcSettings::GetBool(bot, "SelfResHold") || !OnInstanceMap(bot))
 +    if (!DcSettings::GetBool(bot, "RezAvoidAggro") || !OnInstanceMap(bot))
          return true;
  
-@@ -112,6 +182,114 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
+@@ -112,6 +184,114 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
      DcAggroDisc::SelfResReading const reading = dungeon ? ReadSelfRes(bot, botAI) : DcAggroDisc::SelfResReading{};
      bool const used = SelfResurrectAction::Execute(event);
 -    if (used && reading.inRun)
@@ -1610,10 +1612,10 @@ index e6c481f..9541251 100644
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
-index 0000000..ddac983
+index 0000000..d520672
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-@@ -0,0 +1,1061 @@
+@@ -0,0 +1,1054 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -2004,12 +2006,14 @@ index 0000000..ddac983
 +    // The reach's own walk (#746 r2, M-r2-2, M-r2-3): where the last walk its call launched ends. A call launched one
 +    // only when the bot moves after it on a spline that was not there before it (stock's wait guard turns a move down
 +    // under a follow walk, which then still runs). The id alone does not name it: a point move relaunches its spline,
-+    // with a new id, on a speed change or a stall (PointMovementGenerator), so the walk is told by where it ends.
++    // with a new id, on a speed change or a stall (PointMovementGenerator), so the walk is told by where it ends. It
++    // is keyed on the recovery episode it was launched under (the run owner's rezAnnounceMs), not on the body: another
++    // member falling mid-walk leaves the walk the reach's own (PM on #746 04e4ad44).
 +    struct WalkMark
 +    {
 +        bool set = false;
 +        Point to;
-+        std::uint32_t key = 0;  // red stub: never asked
++        std::uint32_t key = 0;
 +    };
 +
 +    // A bot seen stopped has ended the walk its mark names: a later point move to the same spot is another's (#746 r3,
@@ -2054,8 +2058,8 @@ index 0000000..ddac983
 +        bool walked = false;
 +        Point walkedTo;
 +        bool walking = false;
-+        // the reach's own walk (the rung stops any walk), cleared with the plan: a follower's run state is never reset
-+        // (#746 r3, M-r3-2)
++        // the reach's own walk (the rung stops any walk): kept across a new body in the same episode, cleared with a
++        // new episode, since a follower's run state is never reset (#746 r3, M-r3-2; PM on #746 04e4ad44)
 +        WalkMark walkMark;
 +    };
 +
@@ -2232,7 +2236,9 @@ index 0000000..ddac983
 +    {
 +        if (bp.bodyId != in.bodyId || bp.planKey != in.planKey)
 +        {
++            WalkMark const walk = bp.planKey == in.planKey ? bp.walkMark : WalkMark{};
 +            bp = BodyPlan{};
++            bp.walkMark = walk;
 +            bp.bodyId = in.bodyId;
 +            bp.planKey = in.planKey;
 +        }
@@ -2595,31 +2601,20 @@ index 0000000..ddac983
 +        return false;
 +    }
 +
-+    // Notes the walk a call launched (WalkMark, above).
-+    inline void NoteLaunch(WalkMark& w, std::uint32_t idBefore, std::uint32_t idAfter, bool moving, Point end)
++    // Notes the walk a call launched in recovery episode `key` (WalkMark, above).
++    inline void NoteLaunch(WalkMark& w, std::uint32_t key, std::uint32_t idBefore, std::uint32_t idAfter, bool moving,
++                           Point end)
 +    {
 +        if (moving && idAfter != idBefore)
-+            w = WalkMark{true, end};
++            w = WalkMark{true, end, key};
 +    }
 +
 +    // The walk under way is the reach's own while the bot moves on a point move (not a follow or a chase) that ends
-+    // within DC_REZ_OWN_WALK_YD of where its launch ended: a walk another action launched since (follow, a strategy's)
-+    // is not, whatever its id.
-+    inline bool OwnWalk(WalkMark const& w, bool moving, bool finalized, bool pointMove, Point end)
++    // within DC_REZ_OWN_WALK_YD of where its launch ended, launched in the current recovery episode `key`: a walk
++    // another action launched since (follow, a strategy's) is not, whatever its id, nor one from an earlier episode.
++    inline bool OwnWalk(WalkMark const& w, std::uint32_t key, bool moving, bool finalized, bool pointMove, Point end)
 +    {
-+        return w.set && moving && !finalized && pointMove && Dist2D(end, w.to) <= DC_REZ_OWN_WALK_YD;
-+    }
-+
-+    // Red stubs (PM on #746 04e4ad44): the episode key is not asked yet.
-+    inline void NoteLaunch(WalkMark& w, std::uint32_t, std::uint32_t idBefore, std::uint32_t idAfter, bool moving,
-+                           Point end)
-+    {
-+        NoteLaunch(w, idBefore, idAfter, moving, end);
-+    }
-+
-+    inline bool OwnWalk(WalkMark const& w, std::uint32_t, bool moving, bool finalized, bool pointMove, Point end)
-+    {
-+        return OwnWalk(w, moving, finalized, pointMove, end);
++        return w.set && w.key == key && moving && !finalized && pointMove && Dist2D(end, w.to) <= DC_REZ_OWN_WALK_YD;
 +    }
 +
 +    // A plan that casts from here or must wait stops the reach's own walk, as the rung stops its own: it does not run
