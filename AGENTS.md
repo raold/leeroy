@@ -114,10 +114,11 @@ install.
   new switch off.
 - A switch is off only by an explicit owner ruling, recorded as an explicit `false` (or `0`) in
   the live config with a comment, and in the PR that adds it. Current rulings: `[heat]
-  public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`.
+  public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`,
+  `[voice] autostart`.
 - Known exceptions pending patch re-export: `Playerbots.LichKingMechanics`, `YoggBrainSupport`,
-  `RaidVehicleSupport`, `RaidVehicleDiagnostics`, `Playerbots.TwinValkyrInteractions` and
-  `DungeonClear.OfflineValithria` are on in the live config but default off in their patches
+  `RaidVehicleSupport`, `RaidVehicleDiagnostics` and `DungeonClear.OfflineValithria` are on in the
+  live config but default off in their patches
   (`patches/` is exported by `ac-snapshot.sh`, never edited by hand) until those are re-exported.
   Do not flag them, and do not hand-edit the patches.
 - Every switch is still a safe off: it must stop new work without losing in-flight state (see
