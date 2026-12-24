@@ -417,6 +417,85 @@ def test_a_health_reply_older_than_a_status_push_never_puts_its_strip_back(rehea
     asyncio.run(run())
 
 
+def test_the_voice_row_never_shows_an_older_health_reply_s_process_over_the_strip(rehearsal):
+    """#731 item 5 (#739 r1 M3): #739 keeps a newer status push over an older health reply's strip, but the Mind tab's
+    voice row read its process facts (the voice lock, its pid) from the latest reply drawn, whatever its age. The voice
+    service stops while a read is out: the strip says "voice service down", and the reply, taken while the service ran,
+    put "running", its old pid and Restart/Stop back on the row until the next poll. A reply as new as the strip still
+    counts its lock (a service starting holds the lock before it links). The rehearsal runs no voice process, so each
+    reply here says the lock was held (pid 4321), as the real one does while the service runs."""
+    async def run():
+        from playwright.async_api import expect
+        from console.test_console_voice import FakeVoice
+        from leeroy_mind.console.ws import WsClient
+
+        def mark(event):  # a log line that shows when renderHealth has drawn this reply (the row is drawn with it)
+            return [{"ts": "2026-12-24T12:00:00", "level": "INFO", "event": event, "fields": {}}]
+
+        def held(body, event):  # the reply of a read that began while the voice service held its lock
+            return {**body, "voice": {**body["voice"], "lock": True, "pid": 4321, "detail": ""}, "log": mark(event)}
+
+        async with rehearsal() as r:
+            fake = FakeVoice()
+            await fake.start()
+            r.ports.add(fake.port)
+            r.console.s.voice_enabled = True
+            r.console.s.voice_ui_port = fake.port
+            r.console.relay._connect = WsClient.connect
+            r.console.relay._retry_s = 0.05
+            vlink, log = r.page.locator("#s-vlink"), r.page.locator("#h-log")
+            state, proc = r.page.locator("#w-state"), r.page.locator("#w-proc")
+            taken, release, current, done = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+            reads = []
+
+            async def health(route):
+                reads.append(1)
+                try:
+                    if len(reads) == 1:  # taken now, while the service runs; its reply lands after the stop's push
+                        response = await route.fetch()
+                        body = await response.json()
+                        taken.set()
+                        await asyncio.wait_for(release.wait(), 30)
+                        await route.fulfill(response=response, json=held(body, "older_reply"))
+                    elif len(reads) == 2:  # taken after the push: as new as the strip
+                        await asyncio.wait_for(current.wait(), 60)
+                        response = await route.fetch()
+                        body = await response.json()
+                        await route.fulfill(response=response, json=held(body, "current_reply"))
+                    else:  # later polls wait, so none corrects the row while it is checked
+                        await done.wait()
+                        await route.continue_()
+                except Exception:
+                    if not done.is_set():
+                        raise
+
+            await r.page.route("**/api/health", health)
+            try:
+                await open_console(r)
+                await expect(vlink).to_contain_text("voice linked")
+                await visit(r.page, "mind")
+                await asyncio.wait_for(taken.wait(), 10)
+                await fake.close()
+                await expect(vlink).to_contain_text("voice service down")  # the push
+                release.set()
+                await expect(log).to_contain_text("older_reply")  # drawn: the row was drawn in the same task
+                await expect(state).to_contain_text("stopped")
+                await expect(proc).to_have_text("none")
+                await expect(vlink).to_contain_text("voice service down")
+                current.set()
+                await expect(log).to_contain_text("current_reply", timeout=15000)  # the next poll's, 5 s on
+                await expect(state).to_contain_text("running")  # its lock counts: the strip is no newer
+                await expect(proc).to_have_text("pid 4321")
+                assert not r.errors, r.errors
+            finally:
+                await r.page.unroute_all(behavior="ignoreErrors")
+                done.set()
+                release.set()
+                current.set()
+                await fake.close()
+    asyncio.run(run())
+
+
 def test_changed_roster_keeps_the_profile_button_focused(rehearsal):
     async def run():
         from playwright.async_api import expect
