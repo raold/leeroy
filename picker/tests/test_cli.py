@@ -14,7 +14,7 @@ from leeroy_picker.corpora import Corpus
 from leeroy_picker.files import Failed, Refused
 
 from conftest import DIGEST, check_event
-from test_pairs import CONTEXTS, ROWS, Inputs
+from test_pairs import CONTEXTS, ROWS, Inputs, small_gate  # noqa: F401 (a fixture)
 from test_public import FIXTURE_CORPORA, PRESET, contexts
 from test_score import FakeScorer
 from test_train import FAST, tiny  # noqa: F401 (a fixture)
@@ -129,7 +129,24 @@ def written(path, raw=b"x"):
     return path
 
 
-def test_train_merges_and_trains_on_the_pinned_model(tmp_path, capfd, monkeypatch):
+def test_a_training_whose_gate_cannot_pass_never_starts(tmp_path, capfd, monkeypatch):
+    """The code is what a run's receipt shows, so the numbers are in it."""
+    inputs = Inputs(tmp_path)
+    inputs.write(ROWS, CONTEXTS)
+    monkeypatch.setattr(fetch, "checked_model", lambda root: root)
+    monkeypatch.setattr(trainer, "train", lambda *args, **kw: pytest.fail("it trains"))
+    files = ("--local", inputs.local, "--public-replies", inputs.replies, "--contexts", inputs.contexts)
+    for command in (("train", *files, "--out", tmp_path / "run"), ("pairs", "check", *files)):
+        code, events = run(capfd, *command)
+        assert code == 2 and events[-2:] == [{"type": "eval", "few_holdout_pairs": 8, "gate_needs": 200},
+                                             {"type": "error", "code": "few_holdout_pairs_8_of_200"}]
+        assert not (tmp_path / "run").exists()
+    monkeypatch.setattr(public, "PUBLIC_MIN", 8)
+    code, events = run(capfd, "pairs", "check", *files)
+    assert code == 0 and events[-1]["outputs"] == {} and events[-1]["metrics"]["train_public"] == 56
+
+
+def test_train_merges_and_trains_on_the_pinned_model(tmp_path, capfd, monkeypatch, small_gate):  # noqa: F811
     """Twice over: a run that was stopped is started again from its first phase."""
     inputs, calls = Inputs(tmp_path), []
     inputs.write(ROWS, CONTEXTS)
@@ -174,6 +191,7 @@ class Run:
             "train": ("train", "--local", self.inputs.local, "--public-replies", self.replies, "--contexts",
                       self.inputs.contexts, "--seed", "s", "--out", self.here),
             "export": ("finish", "--run", self.here, "--manifest", self.inputs.folder / "manifest.json")}
+        monkeypatch.setattr(public, "PUBLIC_MIN", 8)
         base = written(tmp_path / "base" / "config.json").parent
         monkeypatch.setattr(fetch, "checked_model", lambda root: base)
         fake_ollama.broken = lambda body: body["messages"][-1]["content"].endswith("stuck 7")
@@ -327,7 +345,7 @@ def test_serve_prints_its_answers_and_no_event(tmp_path, capfd, monkeypatch):
     assert run(capfd, "serve", "--model", tmp_path, "--threads", "4") == (2, [{"type": "error", "code": "model_changed"}])
 
 
-def test_a_training_that_failed_says_how(tmp_path, capfd, monkeypatch):
+def test_a_training_that_failed_says_how(tmp_path, capfd, monkeypatch, small_gate):  # noqa: F811
     inputs = Inputs(tmp_path)
     inputs.write(ROWS, CONTEXTS)
     monkeypatch.setattr(fetch, "checked_model", lambda root: root)

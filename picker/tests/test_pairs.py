@@ -144,6 +144,12 @@ def test_merge_never_writes_over_a_file(inputs, name):
     assert sorted(p.name for p in inputs.folder.iterdir()) == sorted(["manifest.json", "pairs_local.jsonl", name])
 
 
+@pytest.fixture
+def small_gate(monkeypatch):
+    """The invented contexts have eight people held out."""
+    monkeypatch.setattr(public, "PUBLIC_MIN", 8)
+
+
 def once(inputs, emit=None, **over):
     return pairs.merge_once(inputs.local, inputs.replies, inputs.contexts,
                             **{"seed": "s", "out": inputs.folder.parent / "run", "emit": emit, **over})
@@ -153,7 +159,32 @@ def all_but(n: int) -> dict:
     return {c.id: "Yeah, SAME here." for c in CONTEXTS[n:]}
 
 
-def test_a_run_keeps_the_set_it_merged_whatever_replies_come_later(inputs, events):
+@pytest.mark.parametrize("held_out, nicks, codes", [
+    (8, 21, []), (7, 21, ["few_holdout_pairs_7_of_8"]),
+    (8, 22, ["many_left_out_22_of_64"]), (7, 22, ["many_left_out_22_of_64", "few_holdout_pairs_7_of_8"])])
+def test_a_run_refuses_a_set_no_picker_should_come_of(inputs, events, small_gate, held_out, nicks, codes):
+    """By hand the same set is merged, with a warning. `check` says the same without writing."""
+    many = [c for c in CONTEXTS if c.split == "train"][:nicks]
+    replies = {c.id: "yeah" for c in CONTEXTS} | {c.id: "[NAME]: yeah" for c in many}
+    contexts = CONTEXTS[:56 + held_out] + [context(500 + i) for i in range(8 - held_out)]
+    inputs.write(ROWS, contexts, replies=replies | {c.id: "yeah" for c in contexts[56:]})
+    run = inputs.folder.parent / "run"
+    if codes:
+        for attempt in (once, lambda i, emit: pairs.check(i.local, i.replies, i.contexts, seed="s", emit=emit)):
+            del events[:]
+            with pytest.raises(Refused, match=f"^{codes[0]}$"):
+                attempt(inputs, events.emit)
+            assert events.warnings() == [c.partition("_7_")[0].partition("_22_")[0] for c in codes]
+            assert events[0]["train_public"] and not run.exists()
+    else:
+        pairs.check(inputs.local, inputs.replies, inputs.contexts, seed="s", emit=events.emit)
+        assert not run.exists() and events.warnings() == [] and len(once(inputs)) == 2
+    del events[:]
+    inputs.merge(emit=events.emit)
+    assert len(events.warnings()) == len(codes)
+
+
+def test_a_run_keeps_the_set_it_merged_whatever_replies_come_later(inputs, events, small_gate):
     inputs.write(ROWS, CONTEXTS, replies=all_but(1))
     paths = once(inputs)
     was = [p.read_bytes() for p in paths]
@@ -166,7 +197,7 @@ def test_a_run_keeps_the_set_it_merged_whatever_replies_come_later(inputs, event
     assert [p.read_bytes() for p in once(inputs, out=inputs.folder.parent / "2")] != was     # they do change a set
 
 
-def test_a_run_does_not_go_on_with_a_set_of_other_inputs(inputs):
+def test_a_run_does_not_go_on_with_a_set_of_other_inputs(inputs, small_gate):
     inputs.write(ROWS, CONTEXTS)
     was = [p.read_bytes() for p in once(inputs)]
     with pytest.raises(Refused, match="merged_from_other_inputs"):
@@ -182,7 +213,7 @@ def test_a_run_does_not_go_on_with_a_set_of_other_inputs(inputs):
 
 
 @pytest.mark.parametrize("name", ["train.jsonl", "holdouts.jsonl"])
-def test_a_run_never_takes_or_replaces_a_file_it_did_not_write(inputs, name):
+def test_a_run_never_takes_or_replaces_a_file_it_did_not_write(inputs, small_gate, name):
     inputs.write(ROWS, CONTEXTS)
     path = inputs.folder.parent / "run" / name
     path.parent.mkdir()
@@ -204,8 +235,9 @@ KILLED = """
 import os, sys
 sys.path[:0] = sys.argv[1:3]
 from pathlib import Path
-from leeroy_picker import files
+from leeroy_picker import files, public
 from test_pairs import Inputs, once
+public.PUBLIC_MIN = 8
 real, left = os.replace, [int(sys.argv[4])]
 def replace(src, dst):
     if not left[0]:
@@ -220,7 +252,7 @@ once(inputs)
 
 
 @pytest.mark.parametrize("placed", [0, 1, 2])
-def test_a_merge_killed_between_its_files_is_made_again(inputs, tmp_path, placed):
+def test_a_merge_killed_between_its_files_is_made_again(inputs, small_gate, tmp_path, placed):
     """Killed for real, so nothing tidies up. Another reply has come before the next go."""
     inputs.write(ROWS, CONTEXTS, replies=all_but(1))
     tests = Path(__file__).parent
