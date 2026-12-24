@@ -96,7 +96,8 @@ def run(prompts: Path, *, ollama: str, model: str, n: int = 3, tail_ms: int = 15
             gone, too_empty = failed > FAILED_MAX * planned or in_row >= FAILED_IN_ROW, empty > EMPTY_MAX * planned
             if gone or too_empty:
                 break
-    measured = {"n1": None, f"n{n}": None, "passed": None} if gone or too_empty else judge(one, many, capped, n=n)
+    measured = ({"n1": None, f"n{n}": None, "passed": None} if gone or too_empty or not one
+                else judge(one, many, capped, n=n))
     if failed:
         measured["passed"] = None
     result = {**measured, "prompts": len(rows), "requests": asked, "failed": failed, "empty": empty, "tail_ms": tail_ms}
