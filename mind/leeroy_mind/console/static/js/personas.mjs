@@ -659,13 +659,17 @@ function sliderFocus(box) {
   if (!row) { return function () {}; }
   var key = row.dataset.previewKey;
   return function () {
-    var rows = box.querySelectorAll("[data-preview-key]");
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].dataset.previewKey !== key) { continue; }
-      var next = rows[i].querySelector('input[type="range"]');
-      if (next && !next.disabled) { next.focus({ preventScroll: true }); }
-      return;
-    }
+    var now = document.activeElement;
+    if (now && now !== document.body && now.isConnected) { return; }  // the focus is somewhere on the page still
+    var rows = box.querySelectorAll("[data-preview-key]"), spot = null;
+    for (var i = 0; i < rows.length && !spot; i++) { if (rows[i].dataset.previewKey === key) { spot = rows[i]; } }
+    var next = spot && spot.querySelector('input[type="range"]');
+    if (next && !next.disabled) { next.focus({ preventScroll: true }); return; }
+    // The slider is gone (its dial no longer applies, heat is off, the member has no dials): its row, else the panel,
+    // keeps the focus, never <body>, so the next arrow key does not scroll the page.
+    spot = spot || box;
+    if (!spot.hasAttribute("tabindex")) { spot.tabIndex = -1; }
+    spot.focus({ preventScroll: true });
   };
 }
 function dialSpec(name) { return arr(tuneView().dials).filter(function (d) { return d.name === name; })[0] || {}; }
@@ -777,7 +781,7 @@ function renderDials(guid) {
   var restoreFocus = nudgeFocus(box), restoreSlider = sliderFocus(box);
   clear(box);
   var m = arr(v.members).filter(function (x) { return x.guid === guid; })[0];
-  if (!m) { setText("p-dialsum", ""); box.appendChild(el("p", "muted", v.available ? "No dials: this member has no readable persona, or is you." : "Unavailable in this mind.db.")); return; }
+  if (!m) { setText("p-dialsum", ""); box.appendChild(el("p", "muted", v.available ? "No dials: this member has no readable persona, or is you." : "Unavailable in this mind.db.")); restoreSlider(); return; }
   var mine = 0;
   arr(v.dials).forEach(function (d) {
     var x = obj(obj(m.dials)[d.name]), owned = x.own !== null && x.own !== undefined;
