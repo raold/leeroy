@@ -195,9 +195,16 @@ struct npc_barrel : public ScriptedAI
 {
     using ScriptedAI::ScriptedAI;
 
+    // Hostile, so its blast reaches players, but nothing to fight.
+    void InitializeAI() override
+    {
+        ScriptedAI::InitializeAI();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+    }
+
     void IsSummonedBy(WorldObject* /*summoner*/) override
     {
-        me->SetReactState(REACT_PASSIVE);
         me->AddAura(SPELL_ROLLING_BARREL, me);
         me->SetSpeed(MOVE_WALK, 0.85f);
         me->SetSpeed(MOVE_RUN, 0.85f);
