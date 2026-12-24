@@ -357,7 +357,12 @@ def run(args: argparse.Namespace) -> int:
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1
         elif command == "diag":
-            return 1  # not built yet
+            from . import brc_diag
+            report = brc_diag.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
+                                  follow=args.follow, at_once=args.at_once)
+            print(brc_diag.text(report), end="")
+            asked = set(args.only or brc_diag.NAMES) & set(report["left"])
+            return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
         elif command == "vehicle-acceptance":
             from .vehicles import run as run_vehicles
             report = run_vehicles(layout, scenarios=tuple(args.scenario) if args.scenario else ("leviathan", "malygos"))

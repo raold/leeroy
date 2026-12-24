@@ -783,6 +783,8 @@ def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
     """Judge a finished run again from its directory alone; the report is written beside it."""
     out = Path(out)
     state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+    if state.get("kind") != f"dojo-{table.key}-sets":
+        raise LayoutError(f"{out.name} holds no {table.label} sets; nothing to judge")
     _refuse_other_seeds(table, state)
     paths, layers = _paths(layout, table)
     if ids.fingerprints(paths + layers) != state["sql"]:

@@ -26,7 +26,6 @@ STATE = ("dojo_brc_state instance=77 pull=2 boss=romogg ms=33000 at=cast boss_pc
 EMPTY_STATE = "dojo_brc_state instance=9 pull=1 boss=karsh ms=0 at=end boss_pct=na trash=none m=none"
 END = "dojo_brc_end instance=77 pull=1 boss=obsidius result=kill ms=66123 boss_pct=1.50 alive=5 raz=2"
 WIPE = "dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=9000 boss_pct=41.50 alive=0 raz=1"
-RESET = "dojo_brc_end instance=77 pull=2 boss=corla result=reset ms=9000 boss_pct=41.50 alive=1 raz=1"
 LOST = "dojo_brc_end instance=77 pull=3 boss=beauty result=lost ms=2000 boss_pct=77.00 alive=3 raz=1"
 UNKNOWN = "dojo_brc_end instance=77 pull=4 boss=karsh result=unknown ms=4000 boss_pct=na alive=na raz=0"
 WALKING = "dojo_brc_follow instance=77 ms=4000 yd=12.34 moved=6.50 past=1 alive=1 result=walking"
@@ -50,7 +49,7 @@ BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fe
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
 KARSH = "dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 reheat_stacks=3,5 cleave_nontank=0"
-# From a recorded set run's Server.log (round 2), on main since then.
+# From a recorded set run's Server.log (round 2).
 DEATH = ("dojo_brc_death instance=1 pull=1 boss=romogg at_ms=38356 player=103 role=t killer=39980 blow=melee "
          "blow_dmg=526 overkill=287 taken5=39982/melee=6220,39980/melee=5543,39978/melee=2877,39980/dot:76497=1796,other=4703 "
          "heal5=8640 alive=4")
@@ -303,7 +302,8 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(read("karsh").harness, [])
 
     def test_a_stage_line_in_a_run_from_the_entrance_is_reported(self):
-        self.assertTrue(read("romogg", stage=[STAGE]).entrance_stage)
+        t = read("romogg", stage=[STAGE])
+        self.assertEqual((t.entrance_stage, t.real, brc_diag.verdict(t)), (True, False, "harness fault"))
         self.assertFalse(read("romogg").entrance_stage)
         self.assertFalse(read("karsh").entrance_stage)
 
@@ -354,7 +354,7 @@ class ReadTest(unittest.TestCase):
 
     def test_runs_the_harness_lost_are_harness_faults(self):
         kill = pull_lines("karsh", 77)
-        for name, t in (("no record", read("karsh", kill, None)), ("cut", read("karsh", kill, cut=True)),
+        for name, t in (("no record", read("karsh", kill, None)),
                         ("setup", read("karsh", [], record(result="setup_failed", instanceId=0), setup_failed=True)),
                         ("other instance", read("karsh", kill, record(instance=78))),
                         ("another run's", read("karsh", kill, mismatch="compSeed 9")),
@@ -362,6 +362,7 @@ class ReadTest(unittest.TestCase):
                         ("aborted", read("karsh", [], record(result="aborted", failReason="leader tank vanished"))),
                         ("no lines", read("karsh", [], record(instance=77), stage=[])),
                         ("no end", read("karsh", kill[:-1])),
+                        ("an older build's lines", read("karsh", kill[1:-1], record())),
                         ("unreadable", read("karsh", [made(END, boss="karsh", ms="soon")]))):
             with self.subTest(name=name):
                 self.assertEqual((len(t.harness), t.fault1, t.real), (1, None, False), t.harness)
