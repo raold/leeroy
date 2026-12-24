@@ -1880,9 +1880,11 @@ decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Pl
 line is an error and fails the run, never a reading. What became of the freed members changes no reading; it is the
 capture's own verdict (`accepted`). A member who died within 15 s of its release with any damage by the party in that
 time, or was already dead as its release was read with any by the party in the hold (printed as its own case: it was not
-freed at all), means the capture is not accepted. There is no verdict while a whole release lacks its line, or when none
-was read for its 15 s or to a death. A capture that is not accepted, or lacks a line, does not run clean. Reports and
-`readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
+freed at all), means the capture is not accepted. So does a free bot, the healer included, whose current target or
+victim is the freed member in any sample after the bot's second AI tick since the release, up to that member's own line.
+There is no verdict while a whole release lacks its line, when none was read for its 15 s or to a death, or when a
+living free bot was never read after its second tick. A capture that is not accepted, or lacks one of these, does not
+run clean. Reports and `readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 
