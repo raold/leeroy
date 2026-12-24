@@ -253,6 +253,29 @@ class RunTest(unittest.TestCase):
         self.assertTrue(report["stopped"])
         self.assertEqual(list(report["native_logs"]), ["before-restart"])
 
+    def test_a_run_killed_at_any_time_leaves_its_build_and_every_finished_stimulus(self):
+        """PM, 2026-12-24: a failing line of a run that never wrote its report counts too. report.json itself comes
+        only at the end, since the machine's guard takes it for the end of the run."""
+        left, command = [], self.native.command
+
+        def asked(text):
+            if text.startswith("dojo brc start "):
+                [folder] = (self.layout.data / "runs").iterdir()
+                self.assertFalse((folder / "report.json").exists())
+                left.append(json.loads((folder / "progress.json").read_text(encoding="utf-8")))
+            return command(text)
+        self.native.command = asked
+        report = self.report()
+        self.assertEqual(len(left), 9)
+        for finished, progress in enumerate(left):
+            self.assertEqual(progress, dict(kind="dojo-brc-stim", source=dict(revisions={}),
+                                            stimuli=report["stimuli"][:finished]))
+
+    def test_a_progress_file_that_cannot_be_written_stops_no_run(self):
+        with patch.object(stim.Path, "replace", side_effect=PermissionError("another process reads it")) as refused:
+            self.assertTrue(self.report()["ok"])
+        self.assertTrue(refused.called)
+
     def test_each_session_keeps_its_own_native_logs_before_the_next_boot(self):
         report = self.report()
         logs = [c for c in self.calls if c[0] == "logs"]
