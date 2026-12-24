@@ -59,10 +59,8 @@ def _generate(args, emit) -> dict:
 def _bench(args, emit) -> dict:
     bench.forget(args.out)
     preset = _read_preset(args.preset or args.prompts.with_name("preset.json"))
-    result = bench.run(args.prompts, ollama=args.ollama, model=preset["model"], n=args.n, tail_ms=args.tail_ms,
-                       out=args.out, emit=emit, think=preset["think"])
-    if result["passed"] is None:
-        raise Failed("bench_not_measured")
+    bench.run(args.prompts, ollama=args.ollama, model=preset["model"], n=args.n, tail_ms=args.tail_ms, out=args.out,
+              emit=emit, think=preset["think"])
     return {"bench.json": sha256(args.out)}
 
 

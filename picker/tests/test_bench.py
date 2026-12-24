@@ -90,10 +90,12 @@ def test_a_bench_with_a_failed_request_goes_on_and_never_passes(fake_ollama, pro
     assert len(fake_ollama.requests) == 1 + 32
 
 
-def test_a_failed_request_gives_no_time(fake_ollama, prompts, tmp_path):
-    fake_ollama.delay = lambda body: 0.2 if line(body) in ("(3)", "(7)") else 0.0     # one turn: 3 alone, 7 with three
+def test_the_whole_turn_of_a_failed_request_is_left_out_of_the_times(fake_ollama, prompts, tmp_path):
+    """The three drafts of (7) are asked for in the turn of (3) alone."""
+    fake_ollama.delay = lambda body: 0.2 if line(body) == "(7)" and "seed" in body["options"] else 0.0
     b = spoiled(fake_ollama, prompts, tmp_path, lambda line, seed: line == "(3)" and seed is None, [])
-    assert b["n1"]["p90_ms"] < 200
+    assert b["n3"]["p90_ms"] < 200
+    assert spoiled(fake_ollama, prompts, tmp_path, lambda line, seed: False, [])["n3"]["p90_ms"] >= 200
 
 
 @pytest.mark.parametrize("broken, asked", [

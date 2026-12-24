@@ -179,11 +179,17 @@ with, and `serve` loads that file.
 the same time, and writes `bench.json`. Bar B1 is passed when three drafts add at most 1 s at the median,
 and at most 1.5 s at p90 if the wait for the others ends 1.5 s after the first.
 
-One failed request, in either arm, and the bench stops: it has measured nothing, `passed` and the times are
-null, `failed` has the count, and the command ends with 1 and `bench_not_measured`. Run it again. An answer
-without a word in it is no fast one: its turn is left out of the times (`empty`), and with more than 2% of
-them nothing was measured. A list under 100 prompts is refused (`few_prompts`). An earlier `bench.json` is
-gone as soon as the command starts, so it never stands for a bench that could not run.
+**The command ends with `done` when the bar is missed or a request failed, and the run trains on: only a bench that
+passed has `passed` in its metrics.** In `bench.json` it is false when the bar was missed and null when nobody can say:
+
+- A request that fails (`failed`) has no time. Its turn is left out, the rest is timed, and `passed` stays null.
+- An answer without a word in it is no fast one: its turn is left out too (`empty`, counted by draft). With more than 2%
+  of all drafts empty nothing was measured, and the times are null as well.
+
+When more than 20% of the requests fail, or 20 in a row, the live model is not answering. The command then ends with 1 and
+`live_model_not_answering`, since `public generate` would ask the same model. A list under 100 prompts is
+refused (`few_prompts`). An earlier `bench.json` is gone as soon as the command starts, so it never stands for a
+bench that could not run.
 
 ## Data
 
