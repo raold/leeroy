@@ -575,6 +575,20 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual(g.verdict, "pass")
         self.assertIn("lowest in a kill 30%", g.detail)
 
+    def test_without_its_mask_a_run_may_have_lost_ozumat_s_lines(self):
+        """C4 reads no mech line, but its done mask tells lost lines from a fight never reached (rule E). Without one
+        the run is unread, unless it did kill him or crashed, which has no mask and ended there."""
+        early = {"killed": 3, "skip": ("ozumat",)}
+        self.assertEqual(verdict("C4", set_82=mixed(early | {"mech": {"done_mask": 7}}, 1)), "pass")
+        for mech in (False, {"done_mask": "x"}):
+            with self.subTest(mech=mech):
+                g = gates(mixed(early | {"mech": mech}, 1))["C4"]
+                self.assertEqual(g.verdict, "no data", g.detail)
+                self.assertIn("1 unread", g.detail)
+                self.assertEqual(verdict("C4", set_82=mixed({"mech": mech}, 1)), "pass")
+        crashed = early | {"mech": False, "crashed": True, "record": None}
+        self.assertEqual(verdict("C4", set_82=mixed(crashed, 1)), "pass")
+
     def test_an_ozumat_wipe_without_its_neptulon_reading_leaves_c4_without_data(self):
         log = [line for line in lines(wipes=("ozumat",)) if not line.startswith("dojo_tott_neptulon pull=1 ")]
         g = gates([run(log=log)] + [run() for _ in range(9)])["C4"]
