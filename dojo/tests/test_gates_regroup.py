@@ -1,5 +1,5 @@
-"""The rule for a party that regrouped (dungeon-clear 0028; PM 2026-12-24): a kill or a clear after a regroup never helps
-a bar and never counts as one of the needed ones, but a line that breaks a bar still fails the set."""
+"""The rule for a party that regrouped (dungeon-clear 0028; PM 2026-12-24): a kill or a clear after a regroup never
+helps a bar and never counts as one of the needed ones, but a line that breaks a bar still fails the set."""
 
 import unittest
 
@@ -16,9 +16,10 @@ NONE = object()
 
 def record(regroups=(), at=None, schema=15, field=NONE):
     """A run's record; `field` replaces the regroups field as written, None leaves it out."""
+    times = KILLED_AT if at is None else at
+    kills = [{"t": t, "entry": ENTRIES[b], "name": b, "via": "mask"} for b, t in times.items()]
     rec = {"schema": schema, "result": "success", "bossesKilled": 5, "durationS": 1800, "deaths": [],
-           "bossTimeline": [{"t": 40, "entry": 0, "name": "objective", "via": "anchor"}]
-           + [{"t": t, "entry": ENTRIES[b], "name": b, "via": "mask"} for b, t in (KILLED_AT if at is None else at).items()],
+           "bossTimeline": [{"t": 40, "entry": 0, "name": "objective", "via": "anchor"}] + kills,
            "regroups": [{"t": t, "entry": 39665, "name": "Rom'ogg Bonecrusher"} for t in regroups]}
     if field is not NONE:
         rec["regroups"] = field
@@ -26,15 +27,18 @@ def record(regroups=(), at=None, schema=15, field=NONE):
 
 
 def parsed(regroups=(), at=None, schema=15, rec=None, crashed=False, **lines):
-    return brc._Parsed.of(run(record=rec if rec is not None else record(regroups, at, schema), crashed=crashed, **lines))
+    rec = rec if rec is not None else record(regroups, at, schema)
+    return brc._Parsed.of(run(record=rec, crashed=crashed, **lines))
 
 
 def judged(runs, *bars):
     """The bars over one set, as a dungeon's judge would hand them in."""
+    windows = {b: (30000, 90000) for b in ENTRIES}
+
     def gates_of(a):
         every = {
             "clears": g.clears("clears", a, len(a), len(a) - 1),
-            "length": g.gate("length", g.fight_length(a, ("romogg", "karsh"), {b: (30000, 90000) for b in ENTRIES}, 20000)),
+            "length": g.gate("length", g.fight_length(a, ("romogg", "karsh"), windows, 20000)),
             "deaths": g.gate("deaths", g.deaths(a, ("karsh",))),
             "needed": g.gate("needed", [g.ratio(a, lambda p: "karsh" in p.done, len(a) - 1, "karsh killed")]),
             "always": g.gate("always", [g.every([p for p in a if "karsh" in p.done],
@@ -62,7 +66,8 @@ class RegroupsInTheRecordTest(unittest.TestCase):
                 g.read_record(run(record=rec))
 
     def test_a_broken_field_is_malformed_whatever_the_schema(self):
-        for bad in ({}, 3, "none", [3], [{"t": -1, "entry": 39665}], [{"t": 5}], [{"entry": 39665}], [{"t": "5", "entry": 1}]):
+        for bad in ({}, 3, "none", [3], [{"t": -1, "entry": 39665}], [{"t": 5}], [{"entry": 39665}],
+                    [{"t": "5", "entry": 1}]):
             for schema in (14, 15):
                 with self.subTest(bad=bad, schema=schema), self.assertRaisesRegex(g.Malformed, "bad regroups"):
                     g.regroups(run(record=record(schema=schema, field=bad)))

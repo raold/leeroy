@@ -15,6 +15,7 @@ pass. Verdicts carry ids and counts only, never a log line's text or a raw value
 
 from __future__ import annotations
 
+import copy
 import re
 import statistics
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
 RATE, IDS = re.compile(r"\d+(?:\.\d+)?"), re.compile(r"(?:\d+(?:,\d+)*)?")
 NUMBER = re.compile(r"\b\d+\b")
 WORLD_READY = re.compile(r"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
+REGROUP_SCHEMA = 15  # the first dungeon-clear record that says whether the party regrouped (its patch 0028)
 
 
 def map_line(map_id: int) -> re.Pattern:
@@ -137,7 +139,95 @@ def read_record(run: Run) -> tuple[int, int, int] | None:
         died = len(died)
     if not whole(died):
         raise Malformed("record: bad deaths")
+    regroups(run)
     return killed, duration, died
+
+
+def regroups(run: Run) -> list[tuple[int, int]]:
+    """When the party gave up raising its dead in place and started again at the entrance, and at which boss's disc, as
+    (second of the run, creature entry) in order. From REGROUP_SCHEMA on a record without the field is unknown, so
+    malformed, never "none"; an older build could not regroup. A crashed run without a record has none to show."""
+    rec = run.record
+    if not isinstance(rec, dict):
+        return []
+    if "regroups" not in rec:
+        if whole(rec.get("schema")) and rec["schema"] >= REGROUP_SCHEMA:
+            raise Malformed("record: no regroups")
+        return []
+    found = rec["regroups"]
+    if not isinstance(found, list) or not all(isinstance(r, dict) and whole(r.get("t")) and whole(r.get("entry"))
+                                              for r in found):
+        raise Malformed("record: bad regroups")
+    return sorted((r["t"], r["entry"]) for r in found)
+
+
+def late_kills(run: Run, done, entries: dict[str, int]) -> set[str]:
+    """The bosses of `done` killed in the second of the run's first regroup or after it, by the record's own clock
+    (`entries`: each boss's creature entry there). One whose kill the record doesn't time counts as late."""
+    found = regroups(run)
+    if not found:
+        return set()
+    at: dict[int, int] = {}
+    for kill in run.record.get("bossTimeline") or []:
+        if isinstance(kill, dict) and whole(kill.get("t")) and whole(kill.get("entry")):
+            at[kill["entry"]] = max(kill["t"], at.get(kill["entry"], 0))
+    return {boss for boss in done if at.get(entries[boss], found[0][0]) >= found[0][0]}
+
+
+def clean_clear(run: Run, cleared: bool | None) -> bool | None:
+    """A clear in a run whose party regrouped isn't a clean one; an unknown record leaves it open."""
+    if not cleared:
+        return cleared
+    try:
+        return not regroups(run)
+    except Malformed:
+        return None
+
+
+def after_regroups(gates_of, sets: tuple[list, ...], entries: dict[str, int]) -> dict[str, Gate]:
+    """The bars over the judge's parsed runs, `gates_of(*sets)`, read twice when any run regrouped: as they are, and
+    without what came after a regroup. The worse verdict stands. So a late kill or clear never helps a bar and is never
+    one of the needed ones, and a late line that breaks a bar still fails the set (PM 2026-12-24). An unknown record
+    counts for no kill at all. What was left out is printed beside every bar it changes."""
+    full = gates_of(*sets)
+    counted, left_out = [], []
+    for letter, runs in zip("ABCDEFGH", sets):
+        read = [_counted(p, entries) for p in runs]
+        counted.append([p for p, _ in read])
+        left_out += [f"{letter}{i} ({what})" for i, (_, what) in enumerate(read, 1) if what]
+    if not left_out:
+        return full
+    clean, note = gates_of(*counted), "not counted, after a regroup: " + ", ".join(left_out)
+    return {name: _worse(gate, clean[name], note) for name, gate in full.items()}
+
+
+def _counted(p, entries: dict[str, int]):
+    """A parsed run as the bars may count it, and what that leaves out; the run itself and "" without a regroup."""
+    try:
+        if not regroups(p.run):
+            return p, ""
+        late, unknown = late_kills(p.run, p.done, entries), False
+    except Malformed:
+        late, unknown = set(p.done), True
+    q = copy.copy(p)
+    q.done = {boss: row for boss, row in p.done.items() if boss not in late}
+    q.kills = {boss: row for boss, row in p.kills.items() if boss not in late}
+    if not unknown:  # its record is malformed, so cleared() says None or False by itself
+        q.cleared = lambda: False
+    return q, "unknown" if unknown else " ".join(b for b in entries if b in late) or "no kill"
+
+
+def _worse(full: Gate, clean: Gate, note: str) -> Gate:
+    if full == clean:
+        return full
+    rank = {"fail": 0, "no data": 1, "pass": 2}
+    if full.verdict not in rank or clean.verdict not in rank:
+        return Gate(full.name, full.verdict, f"{full.detail}; {note}")
+    if rank[full.verdict] < rank[clean.verdict]:
+        return Gate(full.name, full.verdict, f"{full.detail}; a line after a regroup counts against the bar; {note}; "
+                                             f"without them: {clean.verdict}")
+    more = f"; with them: {full.verdict}" if full.verdict != clean.verdict else ""
+    return Gate(clean.name, clean.verdict, f"{clean.detail}; {note}{more}")
 
 
 def problem(runs: list, size: int, kinds: tuple[str, ...]) -> str | None:
