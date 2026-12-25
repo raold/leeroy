@@ -415,17 +415,24 @@ class StimFailsTest(Fixture):
         self.assertTrue(self.run_sets()["ok"])
 
     def test_a_report_with_an_empty_build_or_kind_stops_nothing_but_itself(self):
-        """Review of #807, m1: it raised, so that no set of any build started and none was judged."""
+        """Review of #807, m1: it raised, so that no set of any build started and none was judged. What a killed run
+        kept is a person's to clear first (PM, 2026-12-25): without its build nobody knows whose lines those are."""
         for ending in ("whole", "killed"):
             for empty in (dict(source={}), dict(kind="")):
                 with self.subTest(ending=ending, **empty):
                     self.setUp()
                     bad = self.put(9, "bad", ending, **empty)
                     self.put(10, "sound")
+                    said = dict(folder=bad, unread="report.json unreadable")
+                    if ending == "killed":
+                        self.assertIn(f"{bad} (no cleared.json)", self.held_back() or "")
+                        self.clear(bad)
+                        said = dict(folder=bad, unread="no report.json", clearing=dict(
+                            reason="killed=0 is the log's own count", by="PM"), unread_lines=[
+                            "its progress.json can't be read, so nobody knows its build or what its stimuli reported"])
                     report = self.run_sets()
                     self.assertEqual((report["ok"], report["stimuli_report"]), (True, SOUND))
-                    self.assertEqual(report["attempts"][0], dict(folder=bad, unread=(
-                        "no report.json" if ending == "killed" else "report.json unreadable")))
+                    self.assertEqual(report["attempts"][0], said)
 
     def test_a_run_that_only_lacks_a_line_is_read_as_it_is_and_cleared_by_a_later_one(self):
         self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
