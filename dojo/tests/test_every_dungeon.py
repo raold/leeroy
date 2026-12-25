@@ -591,6 +591,8 @@ class EventLoopTest(unittest.TestCase):
         """The cast in progress is 86830, 30 s long; 86838 is the instant aura beside it. An event that waits for the
         cast to end breaks nothing off, so this one is drawn ahead of the look. It goes wherever his events go."""
         text = code((DUNGEONS / "Stonecore/Trash.cpp").read_text(encoding="utf-8"))
+        self.assertIn("SPELL_IMPENDING_DOOM=86838,SPELL_IMPENDING_DOOM_CHANNEL=86830}", squeezed(text),
+                      "the aura and the cast")
         at = text.index("struct npc_sc_millhouse_manastorm")
         own = {name: squeezed(body) for name, body in functions(text[at:closed(text, text.index("{", at))]).items()}
         update = own["UpdateAI"]
