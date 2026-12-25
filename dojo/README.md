@@ -2852,6 +2852,16 @@ protected folders; a module set other than playerbots and dojo (plus listed
 experiment modules); a module whose `.cmake` or `Add<dir>Scripts()` loader does
 not follow its folder name (CMake would skip the one silently and the link
 would miss the other), or a `mod-dojo` that does not ship `Dojo.Enable = 0`;
+a module linked anywhere but to its place (the playerbots and dungeon-clear
+roots, for any other the source's `modules/<name>`);
+a file git ignores where the build or the database updater would read it (below
+`src`, `conf`, `deps` or `data/sql` or a CMake file, in the core, playerbots,
+dungeon-clear and each of the source's modules, and anything in the core's
+`modules/` that is not behind a link), since a plain `git status` is silent
+about it and the checkout counts as clean: AzerothCore ignores
+`src/server/scripts/Custom/*`, `conf/*`, `data/sql/custom/*` and `modules/*`
+(`.rej`, `.orig` and `.pyc` may stay; a tracked file marked `assume-unchanged`
+or `skip-worktree`, and a folder git cannot open, are not seen);
 a junction or symlink that leaves the isolated checkouts,
 including one nested anywhere inside the core or a module; a missing or
 mismatched marker; a training database that is not on loopback, names a live
@@ -2955,7 +2965,16 @@ the build running. It then checks the link, not just the exit code:
 `Addmod_playerbotsScripts`, `worldserver.pdb` names them,
 `worldserver.exe` carries the configured variant's tag and not the other's,
 and the copied `mod_dojo.conf.dist` keeps `Dojo.Enable = 0`. Its receipt goes
-to the build root's `dojo-build.json` and to the data root's `builds/`.
+to the build root's `dojo-build.json` and to the data root's `builds/`; its
+`compilers` are the path and file version of each `cl.exe` seen running in the
+build (sampled every 3 s) and, when it kept objects, those of the receipt before
+it, for a Visual Studio update changes the server of the same commits.
+`compilers_note` says when objects were kept from a build whose receipt names
+none. A `cl.exe` that ran and can't be named, or has no version, is a problem.
+`build.ps1` looks for ignored files (as the preflight does, above) in every root
+of the layout before it starts, and stops there if it finds one. It looks again
+when it is done, and one found then is a problem in the receipt. One that came
+and went in between is not seen.
 Building starts nothing: running the worldserver needs the training realm and
 its configuration.
 

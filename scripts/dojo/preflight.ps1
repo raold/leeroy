@@ -10,10 +10,10 @@ Reads a layout file (see layout.example.json) and reports one ok/FAIL/note line
 per check: the live install it must stay away from, source, core, playerbots,
 build, runtime and data roots, module linkage and folder-name rules (each
 module's .cmake and script loader follow its folder name; mod-dojo ships with
-Dojo.Enable = 0), the training marker, the
-provenance manifest, database targets (including the playerbots harness's
-runtime/secrets/test_env when it exists), asset availability, requested and
-configured ports and toolchains, and that runtime/bin/configs (where core
+Dojo.Enable = 0), files git ignores where the build or the database updater
+would read them, the training marker, the provenance manifest, database targets
+(including the playerbots harness's runtime/secrets/test_env when it exists),
+asset availability, requested and configured ports and toolchains, and that runtime/bin/configs (where core
 #28351 reads module configs on Windows), when present, links to the training
 configs. It refuses rather than passes whenever it
 cannot positively identify the live install and its database targets. It never
@@ -53,6 +53,7 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $env:GIT_OPTIONAL_LOCKS = '0'   # git status must not refresh another checkout's index
+. (Join-Path $PSScriptRoot 'source-state.ps1')
 
 $DojoMarker = 'leeroy-dojo-training'
 $DojoIdPattern = '^[A-Za-z0-9._:-]{1,64}$'
@@ -887,8 +888,10 @@ if ($resolved.core -and (Test-Path -LiteralPath "$($resolved.core)/modules" -Pat
             Add-DojoCheck 'FAIL' "module $name" "not in the training module set (D02); remove it from $($resolved.core)/modules"
         } elseif ($linked -and (-not $inside -or $intoProduction)) {
             Add-DojoCheck 'FAIL' "module $name" "external junction $entry -> $target"
-        } elseif ($name -eq 'mod-dojo' -and -not (Test-DojoSame $target "$($resolved.source)/modules/mod-dojo")) {
-            Add-DojoCheck 'FAIL' "module $name" "$entry resolves to $target, not the source root's modules/mod-dojo"
+        } elseif ($name -notin 'mod-playerbots', 'mod-dungeon-clear' -and
+                -not (Test-DojoSame $target "$($resolved.source)/modules/$name")) {
+            # A copy elsewhere in a checkout, such as its var/ or tmp/, would be compiled while nobody looks there.
+            Add-DojoCheck 'FAIL' "module $name" "$entry resolves to $target, not the source root's modules/$name"
         } elseif ($name -eq 'mod-playerbots' -and -not (Test-DojoSame $target $resolved.playerbots)) {
             Add-DojoCheck 'FAIL' "module $name" "$entry resolves to $target, not the playerbots root"
         } elseif ($name -eq 'mod-dungeon-clear' -and -not (Test-DojoSame $target $extraRoot)) {
@@ -935,6 +938,18 @@ foreach ($scan in $scanned) {
         }
     }
     if ($bad -eq 0) { Add-DojoCheck 'ok' "links $label" "no link below $root leaves the isolated checkouts" }
+}
+
+# --- ignored files in the sources (source-state.ps1; the build asks again when it is done) ---
+
+$ignored = Get-DojoIgnoredProblems $resolved
+foreach ($name in $ignored.Keys) {
+    if ($ignored[$name]) {
+        Add-DojoCheck 'FAIL' "ignored $name" $ignored[$name]
+    } else {
+        $clean = "no ignored file where the build or the updater reads below $($resolved[$name])"
+        Add-DojoCheck 'ok' "ignored $name" $clean
+    }
 }
 
 # --- marker ---

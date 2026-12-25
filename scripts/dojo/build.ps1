@@ -15,7 +15,8 @@ MSBuild node reuse. -Jobs defaults to 4 and may not exceed 16, the memory limit
 of this machine's precompiled headers. The script lowers its own priority to
 below normal first, so cmake, MSBuild and every compiler inherit it. While it
 builds it samples the cl.exe processes descended from the build and reports the
-peak.
+peak; the receipt's compilers are their paths and file versions and, when the
+build kept objects, those of the receipt before it.
 
 Never interrupt a build mid-compile: MSBuild records a file as built before
 cl.exe finishes, so a killed build leaves stale or missing objects (CLAUDE.md,
@@ -151,6 +152,9 @@ try {
     if (-not $configured.Contains('clean_revisions')) { throw 'configure receipt has no clean-source evidence' }
     Assert-DojoSameRevisions $configured.clean_revisions $cleanRevisions
 } catch { Stop-DojoBuild $_.Exception.Message }
+# The preflight asks the checkouts whose modules the layout names, the question after the build asks every root.
+$hidden = @((Get-DojoIgnoredProblems $DojoLayout.roots).Values | Where-Object { $_ })
+if ($hidden.Count -gt 0) { Stop-DojoBuild ($hidden -join '; ') }
 $variant = [string] $configured.variant
 $flag = Get-DojoCacheValue $cache 'AC_ENABLE_DOJO'
 if (-not $DojoVariantTags.ContainsKey($variant) -or $flag -ne $(if ($variant -eq 'training') { 'ON' } else { 'OFF' })) {
@@ -187,7 +191,8 @@ $errLog = "$logs/build-$stamp-$variant.stderr.log"
 $pending = "$build/dojo-build.pending.json"
 # Old/unproved/interrupted builds may contain objects from dirty sources. Do not
 # certify them through an incremental link after the source changes were reverted.
-$cleanFirst = -not (Test-DojoTrustedBuild $build)
+$previous = Get-DojoTrustedReceipt $build
+$cleanFirst = $null -eq $previous
 @{ clean_revisions = $cleanRevisions; state = 'building' } | ConvertTo-Json | Set-Content -LiteralPath $pending -Encoding utf8NoBOM
 $cleanArg = if ($cleanFirst) { ' --clean-first' } else { '' }
 $buildArgs = "--build `"$build`" --config RelWithDebInfo$cleanArg -- -m:$Jobs -nodeReuse:false " +
@@ -202,9 +207,11 @@ $peak = 0
 $peakAll = 0
 $peakLink = 0
 $samples = 0
+$compilers = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$fields = 'ProcessId', 'ParentProcessId', 'Name', 'ExecutablePath'
 while (-not $child.HasExited) {
     try {
-        $procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name -ErrorAction Stop)
+        $procs = @(Get-CimInstance Win32_Process -Property $fields -ErrorAction Stop)
         $children = @{}
         foreach ($p in $procs) {
             $parent = [int] $p.ParentProcessId
@@ -220,7 +227,10 @@ while (-not $child.HasExited) {
             $id = $queue.Dequeue()
             if (-not $seen.Add($id) -or -not $children.ContainsKey($id)) { continue }
             foreach ($c in $children[$id]) {
-                if ($c.Name -eq 'cl.exe') { $cl++ } elseif ($c.Name -eq 'link.exe') { $link++ }
+                if ($c.Name -eq 'cl.exe') {
+                    $cl++
+                    if ($c.ExecutablePath) { [void] $compilers.Add($c.ExecutablePath) }
+                } elseif ($c.Name -eq 'link.exe') { $link++ }
                 $queue.Enqueue([int] $c.ProcessId)
             }
         }
@@ -247,6 +257,11 @@ $bin = "$build/bin/RelWithDebInfo"
 $problems = [System.Collections.Generic.List[string]]::new()
 try { Assert-DojoSameRevisions $cleanRevisions (Get-DojoCleanRevisions $DojoLayout.roots) }
 catch { $problems.Add($_.Exception.Message) }
+$ignored = Get-DojoIgnoredProblems $DojoLayout.roots
+foreach ($name in $ignored.Keys) { if ($ignored[$name]) { $problems.Add($ignored[$name]) } }
+$ran = Get-DojoCompilers @($compilers)
+$record = Get-DojoCompilerRecord $ran $previous
+foreach ($one in Get-DojoCompilerProblems $peak $ran) { $problems.Add($one) }
 $artifacts = [ordered]@{}
 foreach ($name in 'worldserver.exe', 'authserver.exe', 'worldserver.pdb') {
     $path = "$bin/$name"
@@ -332,6 +347,8 @@ $receipt = [ordered]@{
     peak_cl         = $peak
     peak_cl_machine = $peakAll
     peak_link       = $peakLink
+    compilers       = $record.compilers
+    compilers_note  = $record.compilers_note
     samples         = $samples
     core            = Get-DojoHead $DojoLayout.roots.core
     playerbots      = Get-DojoHead $DojoLayout.roots.playerbots

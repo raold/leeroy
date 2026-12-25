@@ -167,6 +167,7 @@ class PreflightTest(unittest.TestCase):
             write(cls.dojo_module / rel, text)
         (source / "dojo" / "leeroy_dojo").mkdir(parents=True)
         write(source / "scripts" / "dojo" / "training-rules.json", RULES.read_text(encoding="utf-8"))
+        make_repo(source, {})
         cls.core = t / "core"
         cls.pb = t / "pb"
         git(t, "clone", "-q", str(cls.live_core), str(cls.core))
@@ -420,6 +421,181 @@ class PreflightTest(unittest.TestCase):
         finally:
             unlink_dir(inside)
         self.assertEqual((code, self.failures(report)), (0, {}), "a link within the isolated checkouts is fine")
+
+    @contextlib.contextmanager
+    def ignored(self, **files):
+        """Files that git ignores in their checkout, by its root's name: each `hidden*`, all of a tmp/ and every
+        CMakeLists.txt here, and in the core every module, as AzerothCore's own .gitignore has it."""
+        with contextlib.ExitStack() as stack:
+            for name, paths in files.items():
+                root = dict(core=self.core, playerbots=self.pb, source=self.source, dungeonclear=self.tmp / "dc")[name]
+                rules = "hidden*\ntmp/\nCMakeLists.txt\n" + ("/modules/*\n" if name == "core" else "")
+                stack.enter_context(self.with_file(root / ".git/info/exclude", rules))
+                for path in paths:
+                    stack.enter_context(self.with_file(root / path, "x\n"))
+                self.assertNotRegex(git(root, "status", "--porcelain"), "hidden|tmp|CMakeLists")
+            yield
+
+    @contextlib.contextmanager
+    def moved(self, made: Path, place: Path):
+        """A folder made elsewhere, in its place for the block: a clone's read-only objects are never deleted here."""
+        made.rename(place)
+        try:
+            yield
+        finally:
+            place.rename(made)
+
+    def named(self, report, name: str) -> set[str]:
+        """The files a checkout is refused for, each by its whole path."""
+        detail = self.failures(report).get(f"ignored {name}", "")
+        listed = re.search(r": (.+?);", detail)
+        return set(listed[1].split(", ")) if listed else set()
+
+    def test_rejects_an_ignored_file_where_the_build_reads(self):
+        """`git status` is silent about it, so the checkout counts as clean, and the build takes it all the same:
+        AzerothCore ignores src/server/scripts/Custom/* and conf/* (2026-12-24)."""
+        checkout = ("src/server/scripts/Custom/hidden.cpp", "src/Bot/tmp/any.ending", "conf/hidden.cmake",
+                    "conf/hidden.conf.dist", "deps/lib/hidden.h.in", "hidden_root.cmake", "CMakeLists.txt",
+                    "src/hidden.rej.cpp", "src/hidden.cpp.bak", "src/__pycache__/hidden.cpp")
+        module = ("src/Lib/hidden.inl", "conf/hidden.conf.dist", "deps/hidden.hpp", "hidden_root.cmake",
+                  "CMakeLists.txt", "src/__pycache__/hidden.cpp")
+        files = dict(core=(*checkout, "modules/hidden.hpp"), playerbots=checkout, dungeonclear=checkout,
+                     source=tuple(f"modules/mod-dojo/{path}" for path in module))
+        if not (self.tmp / "dc").exists():
+            make_repo(self.tmp / "dc", {"README.md": "dungeon-clear\n"})
+        with self.ignored(**files):
+            code, report, output = self.run_preflight(self.changed(  # a layout's fourth checkout counts with its module
+                modules=["mod-playerbots", "mod-dojo", "mod-dungeon-clear"],
+                roots__dungeonclear=(self.tmp / "dc").as_posix()))
+        self.assertEqual(code, 1, output)
+        for name, paths in files.items():
+            with self.subTest(root=name):
+                self.assertEqual(self.named(report, name), set(paths), output)
+
+    def test_rejects_ignored_sql_where_the_updater_reads(self):
+        """The world applies every .sql below data/sql at its next start, and the rows stay when the file is gone:
+        AzerothCore ignores data/sql/custom/* (review of #831, I1)."""
+        files = dict(core=("data/sql/custom/db_world/hidden.sql",), playerbots=("data/sql/world/base/hidden.sql",),
+                     source=("modules/mod-dojo/data/sql/db-world/hidden.sql",))
+        with self.ignored(**files):
+            code, report, output = self.run_preflight(self.layout)
+        self.assertEqual(code, 1, output)
+        for name, paths in files.items():
+            with self.subTest(root=name):
+                self.assertEqual(self.named(report, name), set(paths), output)
+
+    def test_accepts_ignored_files_the_build_never_reads(self):
+        """What a refused patch, a merge or Python leaves beside the sources, and anything elsewhere."""
+        with self.ignored(core=("src/server/hidden.cpp.rej", "src/server/hidden.cpp.orig", "var/hidden.cpp"),
+                          playerbots=("src/Bot/hidden.h.rej", "data/hidden.cpp"),
+                          source=("modules/mod-dojo/src/__pycache__/hidden.pyc", "modules/mod-dojo/tests/hidden.cpp",
+                                  "dojo/hidden.py")):
+            code, report, output = self.run_preflight(self.layout)
+        self.assertEqual((code, self.failures(report)), (0, {}), output)
+
+    def test_a_repository_of_its_own_counts_only_where_the_build_reads(self):
+        """Git lists an ignored clone whatever it is asked about: a session's worktree in a checkout stops no run."""
+        made = self.tmp / "clone"
+        make_repo(made, {"src/any.cpp": "x\n"})
+        for root, place, refused in ((self.core, "hidden-clone", False), (self.source, "hidden-clone", False),
+                                     (self.source, "modules/mod-dojo/tests/hidden-clone", False),
+                                     (self.pb, "data/hidden-clone", False),
+                                     (self.core, "src/hidden-clone", True), (self.pb, "src/hidden-clone", True),
+                                     (self.source, "modules/hidden-clone", True),
+                                     (self.source, "modules/mod-dojo/src/hidden-clone", True),
+                                     (self.source, "modules/hidden-module/data", True)):  # its sql/ is the updater's
+            name = {self.core: "core", self.pb: "playerbots", self.source: "source"}[root]
+            (root / place).parent.mkdir(parents=True, exist_ok=True)
+            with self.subTest(root=name, place=place), self.ignored(**{name: ()}), self.moved(made, root / place):
+                code, report, output = self.run_preflight(self.layout)
+                expected = (1, {f"{place}/"}) if refused else (0, set())
+                self.assertEqual((code, self.named(report, name)), expected, output)
+
+    def test_looks_for_ignored_files_behind_a_module_link(self):
+        """The core says nothing of what lies behind its links; the checkout a link leads into is asked itself."""
+        link, hidden = self.core / "modules" / "mod-leeroy", "modules/mod-leeroy/src/hidden.cpp"
+        with self.ignored(core=(), source=(hidden,)):
+            link_dir(self.source / "modules" / "mod-leeroy", link)
+            try:
+                self.assertNotIn("leeroy", git(self.core, "status", "--porcelain", "--untracked-files=all"))
+                code, report, output = self.run_preflight(
+                    self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+            finally:
+                unlink_dir(link)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(self.named(report, "source"), {hidden}, output)
+        self.assertNotIn("ignored core", self.failures(report))
+
+    def test_rejects_a_module_linked_into_a_place_nobody_asks_about(self):
+        """Every checkout is asked about its sources only, so a copy in the core's var/ or in another module's tests
+        would be compiled unseen: a module's link leads to the source's folder of its name (review of #831, I3)."""
+        link = self.core / "modules" / "mod-leeroy"
+        loader = "void Addmod_leeroyScripts() { }\n"
+        for place, refused in ((self.core / "var/tmp/mod-leeroy", True), (self.pb / "tmp/mod-leeroy", True),
+                               (self.source / "modules/mod-dojo/tests/mod-leeroy", True),
+                               (self.source / "modules/mod-leeroy", False)):
+            with self.subTest(place=place.relative_to(self.tmp).as_posix()), self.ignored(core=(), playerbots=()), \
+                    self.with_file(place / "src/leeroy_loader.cpp", loader):
+                link_dir(place, link)
+                try:
+                    code, report, output = self.run_preflight(
+                        self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+                finally:
+                    unlink_dir(link)
+                self.assertEqual("source root's modules/mod-leeroy" in self.failures(report).get(
+                    "module mod-leeroy", ""), refused, output)
+
+    def test_rejects_the_layout_s_own_modules_linked_into_such_a_place(self):
+        """A copy inside the right checkout is not that checkout (second look at #831, N4)."""
+        clear = self.tmp / "dc"
+        if not clear.exists():
+            make_repo(clear, {"README.md": "dungeon-clear\n"})
+        layout = self.changed(modules=["mod-playerbots", "mod-dojo", "mod-dungeon-clear"],
+                              roots__dungeonclear=clear.as_posix())
+        for name, home, place, root in (
+                ("mod-playerbots", self.pb, self.pb / "tmp/copy", "the playerbots root"),
+                ("mod-dungeon-clear", None, clear / "tmp/copy", "the dungeonclear root"),
+                ("mod-dojo", self.dojo_module, self.dojo_module / "tests/hidden-copy",
+                 "the source root's modules/mod-dojo")):
+            link = self.core / "modules" / name
+            with self.subTest(name=name), self.ignored(core=(), playerbots=(), source=(), dungeonclear=()), \
+                    self.with_file(place / "src/any.cpp", "x\n"):
+                if home:
+                    unlink_dir(link)
+                link_dir(place, link)
+                try:
+                    code, report, output = self.run_preflight(layout)
+                finally:
+                    unlink_dir(link)
+                    if home:
+                        link_dir(home, link)
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"copy, not {root}", self.failures(report).get(f"module {name}", ""), output)
+
+    def test_rejects_a_module_folder_that_is_no_link(self):
+        """The build would compile it, the core ignores it, and no checkout's commit names it. Git lists a clone by its
+        folder alone, just like a link on Windows."""
+        loader = {"src/leeroy_loader.cpp": "void Addmod_leeroyScripts() { }\n"}
+        write(self.tmp / "leeroy-copy" / "src" / "leeroy_loader.cpp", loader["src/leeroy_loader.cpp"])
+        make_repo(self.tmp / "leeroy-clone", loader)
+        for kind, listed in (("leeroy-copy", "modules/mod-leeroy/src/leeroy_loader.cpp"),
+                             ("leeroy-clone", "modules/mod-leeroy/")):
+            with self.subTest(kind=kind), self.ignored(core=()), \
+                    self.moved(self.tmp / kind, self.core / "modules" / "mod-leeroy"):
+                code, report, output = self.run_preflight(
+                    self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+                self.assertEqual((code, self.named(report, "core")), (1, {listed}), output)
+                self.assertIn("link a module from its checkout", self.failures(report)["ignored core"])
+
+    def test_rejects_a_checkout_whose_ignored_files_git_cannot_list(self):
+        repo = self.source / ".git"
+        repo.rename(self.source / "git-away")
+        try:
+            code, report, output = self.run_preflight(self.layout)
+        finally:
+            (self.source / "git-away").rename(repo)
+        self.assertEqual(code, 1, output)
+        self.assertIn("git cannot list", self.failures(report).get("ignored source", ""), output)
 
     def test_rejects_module_files_that_do_not_follow_the_folder_name(self):
         """CLAUDE.md build trap 1: CMake includes only <dir>/<dir>.cmake and the loader calls Add<dir>Scripts(), so a
