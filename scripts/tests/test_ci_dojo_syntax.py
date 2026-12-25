@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,8 @@ import dojo_syntax  # noqa: E402
 ON = ["-DDOJO_TRAINING_BUILD=1", "-DDOJO_RAID_ACCEPTANCE=1", "-DDOJO_OFFLINE_ACCEPTANCE=1"]
 GUARD = "#if DOJO_TRAINING_BUILD\n#if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE\n"
 RUNTIME = "mod-dojo/src/Runtime/"
+HAZARD = "mod-leeroy/src/Guild/HazardJob.cpp"
+HAZARD_CODE = '#include "HazardJob.h"\n#if defined(DOJO_RAID_ACCEPTANCE)\n#endif\n'
 SERIES = """diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
@@ -36,7 +39,9 @@ text = open(source, encoding="utf-8").read()
 with tempfile.NamedTemporaryFile("w", dir=LOG, delete=False, encoding="utf-8") as log:  # one each: they run at once
     log.write(" ".join(args))
 code = 3 if "CRASH" in text else 0
-if "#error" in text and all(f"-D{n}=1" in args for n in re.findall("DOJO_[A-Z_]+", text)):
+asked = re.search("#if (.*)\\n#error", text)  # the control file's own condition
+if asked and eval(re.sub("DOJO_[A-Z_]+", lambda n: str(f"-D{n[0]}=1" in args), asked[1]).replace("&&", "and")
+                  .replace("||", "or")):
     print(f"{source}:2:2: error: " + re.search("#error (.*)", text)[1], file=sys.stderr)
     code = BROKEN
 if "QUIET" in text:
@@ -69,7 +74,8 @@ class Case(unittest.TestCase):
         self.source(RUNTIME + "DojoRaid.cpp", GUARD + "int raid;\n", ON)
         self.source(RUNTIME + "DojoReset.cpp", "#ifndef DOJO_TRAINING_BUILD\n#endif\nint reset;\n", ON[:1])
         self.source("mod-dojo/src/Lib/DojoTott.cpp", "int lib;\n")
-        self.source("mod-leeroy/src/Guild/HazardJob.cpp", "#if defined(DOJO_RAID_ACCEPTANCE)\n", ON[1:2])
+        self.source(HAZARD, HAZARD_CODE, ON[1:2])
+        self.put("mod-leeroy/src/Guild/HazardJob.h", "#if defined(DOJO_RAID_ACCEPTANCE)\n#endif\n")
         self.source("mod-leeroy/src/LeeroyIntegrations.cpp", "#if LEEROY_HAS_TRANSMOG\n")
         self.source("mod-leeroy/src/Bridge.cpp", "int bridge;\n")
         self.source("mod-playerbots/src/Bot/PlayerbotAI.cpp", "int ai;\n")
@@ -84,12 +90,17 @@ class Case(unittest.TestCase):
         text = COMPILER.replace("LOG", repr(str(self.calls))).replace("BROKEN", str(broken))
         (self.root / "cc.py").write_text(text, encoding="utf-8")
 
-    def source(self, name, text, switches=()):
+    def put(self, name, text):
         path = self.core / "modules" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        argv = [Path(sys.executable).as_posix(), (self.root / "cc.py").as_posix(), "-Werror", *switches, "-o",
-                f"dir/{path.name}.o", "-c", path.as_posix()]
+        return path
+
+    def source(self, name, text, switches=()):
+        path = self.put(name, text)
+        argv = [Path(sys.executable).as_posix(), (self.root / "cc.py").as_posix(), "-Werror", *switches,
+                f"-I{(self.core / 'modules/mod-playerbots/src/Plan').as_posix()}", "-isystem",
+                (self.core / "deps").as_posix(), "-o", f"dir/{path.name}.o", "-c", path.as_posix()]
         self.entries[name] = {"directory": self.build.as_posix(), "file": path.as_posix(),
                               "command": shlex.join(argv)}
 
@@ -165,26 +176,106 @@ class NeverGreenAndEmpty(Case):
             self.assertIn(text, out)
 
     def test_fewer_files_than_when_it_was_written(self):
-        for name in dojo_syntax.FLOORS:
-            with self.subTest(rule=name), mock.patch.dict(dojo_syntax.FLOORS, {name: 9}):
-                self.refused(name, "at least 9")
+        for name, one_more in zip(dojo_syntax.FLOORS, (4, 2, 2)):
+            with self.subTest(rule=name), mock.patch.dict(dojo_syntax.FLOORS, {name: one_more}):
+                self.refused(name, f"at least {one_more}")
 
-    def test_a_runtime_file_the_build_does_not_know(self):
-        del self.entries[RUNTIME + "DojoReset.cpp"]
-        self.refused("DojoReset.cpp")
+    def test_a_file_the_build_does_not_know(self):
+        for name in (RUNTIME + "DojoReset.cpp", HAZARD, "mod-playerbots/src/Bot/PlayerbotAI.cpp"):
+            with self.subTest(file=name), mock.patch.dict(self.entries), \
+                    mock.patch.dict(dojo_syntax.FLOORS, {rule: 0 for rule in dojo_syntax.FLOORS}):
+                del self.entries[name]
+                self.refused(f"{Path(name).name}: it is not in the build")
+
+    def test_a_runtime_file_with_another_ending(self):
+        self.put(RUNTIME + "DojoNew.cc", "#if DOJO_TRAINING_BUILD\n#endif\n")
+        self.refused("DojoNew.cc: it is not in the build")
+
+    def test_a_file_that_asks_for_a_switch_the_build_does_not_give_it(self):
+        for name in (RUNTIME + "Brc/DojoNew.cpp", "mod-dojo/src/Lib/DojoNew.cpp", "mod-leeroy/src/Raid/NewJob.cpp"):
+            with self.subTest(file=name), mock.patch.dict(self.entries):
+                self.source(name, "#if DOJO_TRAINING_BUILD\n#endif\n")
+                self.refused(f"{Path(name).name}: DOJO_TRAINING_BUILD is not 1 for it")
+                (self.core / "modules" / name).unlink()
 
     def test_a_switch_that_is_off(self):
         self.source(RUNTIME + "DojoRaid.cpp", GUARD, [ON[0], ON[1], "-DDOJO_OFFLINE_ACCEPTANCE=0"])
         self.refused("DojoRaid.cpp", "DOJO_OFFLINE_ACCEPTANCE")
 
+    def test_a_leeroy_switch_that_is_off(self):
+        self.source(HAZARD, HAZARD_CODE, ["-DDOJO_RAID_ACCEPTANCE=0"])
+        self.refused("HazardJob.cpp: DOJO_RAID_ACCEPTANCE is not 1 for it")
+
     def test_a_switch_renamed_in_the_code_alone(self):
         self.source(RUNTIME + "DojoReset.cpp", "#if DOJO_TRAINING\nint reset;\n#endif\n", ON[:1])
         self.refused("DojoReset.cpp", "DOJO_TRAINING_BUILD")
+
+    def test_a_leeroy_switch_renamed_in_the_code_alone(self):
+        self.source(HAZARD, HAZARD_CODE.replace("DOJO_RAID_ACCEPTANCE", "DOJO_RAID"), ON[1:2])
+        self.refused("HazardJob.cpp: DOJO_RAID is not 1 for it")
+
+    def test_a_switch_the_code_no_longer_asks_for(self):
+        self.source(HAZARD, HAZARD_CODE.replace("DOJO_RAID_ACCEPTANCE", "RAID_ACCEPTANCE"), ON[1:2])
+        self.refused("HazardJob.cpp: no conditional of it names DOJO_RAID_ACCEPTANCE")
+
+    def test_a_switch_with_a_fallback_in_the_file(self):
+        fallback = "#ifndef DOJO_OFFLINE_ACCEPTANCE\n#define DOJO_OFFLINE_ACCEPTANCE 0\n#endif\n"
+        self.source(RUNTIME + "DojoReset.cpp", fallback + GUARD, ON[:1])
+        self.refused("DojoReset.cpp: DOJO_OFFLINE_ACCEPTANCE is not 1 for it")
+
+    def test_every_form_of_a_conditional(self):
+        for form in ("#if {}", "#ifdef {}", "#ifndef {}", "#elif {}", "#elifdef {}", "# if {}", "#if 1 && \\\n    {}"):
+            with self.subTest(form=form):
+                self.source(RUNTIME + "DojoReset.cpp",
+                            f"#if DOJO_TRAINING_BUILD\n{form.format('DOJO_NEW')}\n#endif\n", ON[:1])
+                self.refused("DojoReset.cpp: DOJO_NEW is not 1 for it")
+
+    def test_a_header_whose_switch_no_file_that_reads_it_sets(self):
+        for asks, reader in (("DOJO_NEW", HAZARD), ("DOJO_RAID_ACCEPTANCE", "mod-leeroy/src/Bridge.cpp")):
+            with self.subTest(asks=asks, reader=reader), mock.patch.dict(self.entries):
+                self.put("mod-leeroy/src/New.h", f"#if {asks}\n#endif\n")
+                self.source(HAZARD, HAZARD_CODE, ON[1:2])
+                self.source(reader, '#include "New.h"\n' + (HAZARD_CODE if reader == HAZARD else ""),
+                            ON[1:2] if reader == HAZARD else [])
+                self.refused(f"New.h: no file that sets {asks} includes it")
+
+    def test_an_optional_header_that_is_missing(self):
+        asks = '#if DOJO_TRAINING_BUILD\n#endif\n#if __has_include("Plan.h")\n#endif\n'
+        self.source(RUNTIME + "DojoReset.cpp", asks, ON[:1])
+        self.refused("DojoReset.cpp: Plan.h is not in its include folders")
+        self.put("mod-playerbots/src/Other/Plan.h", "")  # in the tree, but not where the compiler looks
+        self.refused("DojoReset.cpp: Plan.h is not in its include folders")
+        self.put("mod-playerbots/src/Plan/Plan.h", "")
+        self.assertEqual(self.run_it()[0], 0)
+
+    def test_an_optional_header_that_an_included_header_asks_for(self):
+        self.put(RUNTIME + "DojoReset.h", "#if __has_include(<History.h>)\n#endif\n")
+        self.source(RUNTIME + "DojoReset.cpp", '#include "DojoReset.h"\n#if DOJO_TRAINING_BUILD\n#endif\n', ON[:1])
+        self.refused("DojoReset.h: History.h is not in its include folders")
+        (self.core / "deps").mkdir()
+        (self.core / "deps" / "History.h").write_text("", encoding="utf-8")
+        self.assertEqual(self.run_it()[0], 0)
 
     def test_a_name_the_file_defines_itself_is_no_switch(self):
         self.source(RUNTIME + "DojoReset.cpp",
                     "#if DOJO_TRAINING_BUILD\n#define DOJO_HAS_PLAN 1\n#endif\n#if DOJO_HAS_PLAN\n#endif\n", ON[:1])
         self.assertEqual(self.run_it()[0], 0)
+
+    def test_the_control_file_needs_all_three_switches(self):
+        for off in range(3):
+            with self.subTest(off=ON[off]):
+                self.source(RUNTIME + "DojoRaid.cpp", "", ON[:off] + ON[off + 1:])
+                self.assertTrue(dojo_syntax.blind(self.entries[RUNTIME + "DojoRaid.cpp"]))
+        self.source(RUNTIME + "DojoRaid.cpp", "", ON)
+        self.assertFalse(dojo_syntax.blind(self.entries[RUNTIME + "DojoRaid.cpp"]))
+
+    def test_the_control_file_goes_with_a_file_that_has_all_three(self):
+        self.source(RUNTIME + "DojoAck.cpp", "#if DOJO_TRAINING_BUILD\n#endif\n", ON[:1])  # first by name
+        self.assertEqual(self.run_it()[0], 0)
+
+    def test_no_file_with_all_three_switches(self):
+        self.source(RUNTIME + "DojoRaid.cpp", "#if DOJO_TRAINING_BUILD\n#endif\n", ON[:2])
+        self.refused("no file gets all three switches")
 
     def test_a_compiler_that_reports_nothing(self):
         self.compiler(0)
@@ -205,21 +296,32 @@ class NeverGreenAndEmpty(Case):
 class Repository(unittest.TestCase):
     """The rules against this repository's own files, with the switches that mod-dojo.cmake sets."""
 
-    def test_the_floors_are_what_the_rules_find_today(self):
-        modules = ROOT / "modules"
-        entries = {}
-        for path in [*modules.glob("mod-dojo/src/**/*.cpp"), *modules.glob("mod-leeroy/src/**/*.cpp")]:
-            on = ON if path.parent.name == "Runtime" else ON[1:2] if path.name == "HazardJob.cpp" else \
-                ON[2:] if path.name == "OfflineRaidJob.cpp" else []
-            entries[path] = {"directory": ".", "file": path.as_posix(), "command": shlex.join(["cc", *on, "-c", "x"])}
-        for name in dojo_syntax.series_files(ROOT / "patches" / "dojo" / "mod-playerbots"):
-            entries[modules / "mod-playerbots" / name] = {"directory": ".", "file": name, "command": "cc -c x"}
-        chosen = dojo_syntax.choose(ROOT, entries, ROOT / "patches" / "dojo" / "mod-playerbots")
-        for name, floor in dojo_syntax.FLOORS.items():
-            with self.subTest(rule=name):
-                self.assertGreaterEqual(len(chosen[name]), floor)
-        self.assertGreaterEqual(sum(dojo_syntax.FLOORS.values()), 35)
-        self.assertEqual(dojo_syntax.problems(ROOT, entries, chosen), [])
+    def test_the_rules_hold_today(self):
+        core, series = Path(self.enterContext(tempfile.TemporaryDirectory())), ROOT / "patches/dojo/mod-playerbots"
+        for module in ("mod-dojo", "mod-leeroy"):
+            shutil.copytree(ROOT / "modules" / module / "src", core / "modules" / module / "src")
+        sources = {path: ON if path.parent.name == "Runtime" else {"HazardJob.cpp": ON[1:2],
+                                                                   "OfflineRaidJob.cpp": ON[2:]}.get(path.name, [])
+                   for path in core.rglob("*.cpp")}
+        for name in dojo_syntax.series_files(series):
+            sources[core / "modules/mod-playerbots" / name] = []
+        # Where an optional header can come from: the core, a patch series, or mod-leeroy itself.
+        headers = {"SpellHistory.h", *(path.name for path in core.glob("modules/mod-leeroy/src/**/*.h"))}
+        for patch in ROOT.glob("patches/mod-*/*.patch"):
+            headers.update(re.findall(r"^\+\+\+ b/(?:\S+/)?(\S+\.h)$", patch.read_text(encoding="utf-8"), re.M))
+        for path in [*sources, *(core / "headers" / name for name in headers)]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        entries = {path: {"directory": core.as_posix(), "file": path.as_posix(),
+                          "command": shlex.join(["cc", *on, "-Iheaders", "-c", path.as_posix()])}
+                   for path, on in sources.items()}
+        chosen = dojo_syntax.choose(core, entries, series)
+        self.assertEqual(dojo_syntax.problems(core, entries, chosen), [])
+        # Every file that asks for a switch is checked by itself, so the first floor need not follow each new dungeon.
+        # Nothing else speaks up when one of the other two rules loses a file: raise those floors with the files.
+        switch, *others = dojo_syntax.FLOORS
+        self.assertGreaterEqual(len(chosen[switch]), dojo_syntax.FLOORS[switch])
+        self.assertEqual({name: len(chosen[name]) for name in others}, {n: dojo_syntax.FLOORS[n] for n in others})
 
 
 class Workflow(unittest.TestCase):
@@ -238,8 +340,13 @@ class Workflow(unittest.TestCase):
             self.assertIn(text, configure)
         self.assertIn("id: configure\n", self.step("Configure"))
         check = self.step("Check the dojo's training code for compile errors")
-        self.assertIn("scripts/ci/dojo_syntax.py core build-dojo leeroy/patches/dojo/mod-playerbots", check)
+        run = "python3 leeroy/scripts/ci/dojo_syntax.py core build-dojo leeroy/patches/dojo/mod-playerbots"
+        self.assertEqual(re.findall(r"^ +run: (.*)$", check, re.M), [run])
         self.assertIn("!cancelled() && steps.dojo.outcome == 'success'", check)
+        self.assertNotIn("continue-on-error", self.TEXT)
+
+    def test_a_patch_that_does_not_apply_is_named(self):
+        self.assertIn('::error file=${patch#leeroy/}::', self.step("Configure the dojo's training build"))
 
     def test_it_comes_after_what_it_changes_and_before_the_cache_is_saved(self):
         names = re.findall(r"^      - name: (.*)$", self.TEXT, re.M)
