@@ -1,0 +1,578 @@
+From 5c2d33f46811c698cea6705968fc38e7228456b2 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 02:06:42 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Keep free bots running out of Rom'ogg's
+ blast
+
+The Skullcracker (12 s cast, 12 yd) hit bots that were free to leave.
+Three things took them back or held them up:
+
+- MoveTo refuses an order for the time an earlier one should take, and
+  the same spot for 5 s, by the clock alone. A bot whose run was broken
+  off by a charge, a blink or a knockback stood in the blast until then.
+- The hold on stock moves covers MovementAction and
+  CastReachTargetSpellAction. Demon Charge is a plain cast, and so are
+  two of the Intercepts and Killing Spree, so they got through.
+- Nothing woke a bot when its root dropped. In combat it decides every
+  0.5 to 0.7 s, and it waited that long again after its cast was cut.
+
+On this run only, a bot that stands still now gets its order again on
+its next update. One that moves gets it on the second update in a row
+that brings it neither further from him nor nearer its spot, so its path
+isn't started anew each time. Every other move keeps both refusals.
+
+While the cast comes, a free bot casts nothing with a charge effect in
+its spell data (96 or 149), and no Killing Spree, known by its id since
+its script makes the jumps. Blink and Disengage (29 and 138) leap away
+from the bot's target, so they are held unless that is Rom'ogg.
+
+A free bot in the zone whose root drops while the cast comes decides at
+once: in that update, or in its next when a cast has to be cut first. An
+event of its own cuts it, since the listener runs inside the aura's
+removal. All roots drop together, so an update of the map that has tried
+32 paths begins no other search; the other bots wait one update.
+
+brc_escape_again logs each order after the first, with the bot's
+distance, whether it moved, and the hard cast or channel it began since
+the last one; brc_charge_held each held spell once a cast.
+Playerbots.BrcSkullcrackerKeepRunning = 0 turns all of it off, but for
+the first of the two log lines.
+---
+ conf/playerbots.conf.dist             |   6 ++
+ src/Ai/Dungeon/BRC/BRCActions.cpp     |  28 ++++--
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp |   4 +
+ src/Ai/Dungeon/BRC/BRCMultipliers.h   |   3 +-
+ src/Ai/Dungeon/BRC/BRCRules.h         | 126 +++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp     |   8 +-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 139 +++++++++++++++++++++++---
+ src/Ai/Dungeon/BRC/BRCTriggers.h      |  14 +++
+ src/PlayerbotAIConfig.cpp             |   1 +
+ src/PlayerbotAIConfig.h               |   1 +
+ 10 files changed, 303 insertions(+), 27 deletions(-)
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index b040e2e0..3497a35b 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -531,6 +531,12 @@ Playerbots.ValithriaPortalTurns = 1
+ # Uses ordinary movement and the core's Bile effect; never removes an aura itself.
+ Playerbots.TocWormSupport = 1
+ 
++# Blackrock Caverns, Rom'ogg Bonecrusher: while he casts The Skullcracker, a bot that is free to run casts nothing that
++# takes it to its target (Demon Charge, Intercept, Killing Spree) or leaps away from another one than him (Blink,
++# Disengage), its run out of the blast is ordered again once it stands still or gets nowhere, and one whose root drops
++# runs at once. 0 turns all three off. Default: 1.
++Playerbots.BrcSkullcrackerKeepRunning = 1
++
+ # Opt-in Malygos drake positioning/rotation and human-led Flame Leviathan vehicles.
+ # Uses normal boarding and spell costs; never moves the human or skips a boss.
+ Playerbots.RaidVehicleSupport = 0
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index 2e08d427..ac36243a 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -12,6 +12,7 @@
+ #include "BRCTriggers.h"
+ #include "EncounterHelpers.h"
+ #include "Group.h"
++#include "LastMovementValue.h"
+ #include "Playerbots.h"
+ #include "Spell.h"
+ #include "SpellInfo.h"
+@@ -142,16 +143,27 @@ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
+     // move, so no earlier move's wait holds it back. With no checked way out, or none searched in this cast, the old
+     // step-out runs.
+     Position to;
+-    switch (BrcSkullcrackerEscape(bot, romogg, to))
++    BrcRules::MovePlan const plan = BrcSkullcrackerEscape(bot, romogg, to);
++    if (plan == BrcRules::MovePlan::Stay)
++        return false;
++    bool const checked = plan == BrcRules::MovePlan::Go;
++    bool const moving = bot->isMoving();
++    // Patch 0108: MoveTo refuses an order while an earlier one should still be under way, and the same spot for 5 s, by
++    // the clock alone. A bot that isn't on its way any more (a charge, a blink, a knockback) would stand in the blast
++    // until then, so the earlier order's time is forgotten. Only here: every other move keeps both refusals.
++    if (BrcSkullcrackerRunAgain(bot, romogg, checked ? &to : nullptr))
+     {
+-        case BrcRules::MovePlan::Go:
+-            return MoveTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false, false, false,
+-                          true, MovementPriority::MOVEMENT_FORCED);
+-        case BrcRules::MovePlan::Stay:
+-            return false;
+-        default:
+-            return StepOutOf(romogg->GetPosition(), SKULLCRACKER_RUN) || MoveAway(romogg, SKULLCRACKER_RUN);
++        LastMovement& last = AI_VALUE(LastMovement&, "last movement");
++        last.msTime = 0;
++        last.lastdelayTime = 0;
+     }
++    bool const ordered =
++        checked ? MoveTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false, false, false,
++                         true, MovementPriority::MOVEMENT_FORCED)
++                : StepOutOf(romogg->GetPosition(), SKULLCRACKER_RUN) || MoveAway(romogg, SKULLCRACKER_RUN);
++    if (ordered)
++        BrcSkullcrackerRunOrdered(bot, romogg, moving);
++    return ordered;
+ }
+ 
+ bool BrcCorlaBeamAction::Execute(Event /*event*/)
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+index c64ad8b2..19f60b7a 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+@@ -35,6 +35,10 @@ float BrcBurstMultiplier::GetValue(Action* action)
+ 
+ float BrcPositionMultiplier::GetValue(Action* action)
+ {
++    // Patch 0108: a cast that takes the bot to its target is no MovementAction (Demon Charge is a plain cast).
++    CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);
++    if (cast && BrcHoldsCharge(bot, cast->getSpell()))
++        return 0.0f;
+     if (!dynamic_cast<MovementAction*>(action) && !dynamic_cast<CastReachTargetSpellAction*>(action))
+         return 1.0f;
+     // Picking a target is an AttackAction, and stepping out of fire still comes first.
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.h b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+index 5dadac1c..f7de8094 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.h
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+@@ -26,7 +26,8 @@ public:
+     float GetValue(Action* action) override;
+ };
+ 
+-// No stock move takes a bot off a place it must keep: a beam post, Karsh's lava route, or out of The Skullcracker.
++// No stock move takes a bot off a place it must keep: a beam post, Karsh's lava route, or out of The Skullcracker. Nor
++// does a cast that would take it to its target while The Skullcracker comes (patch 0108).
+ class BrcPositionMultiplier : public Multiplier
+ {
+ public:
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+index b027db89..232780de 100644
+--- a/src/Ai/Dungeon/BRC/BRCRules.h
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -13,6 +13,7 @@
+ #include <cstdint>
+ #include <map>
+ #include <mutex>
++#include <set>
+ #include <string>
+ #include <unordered_set>
+ #include <vector>
+@@ -421,6 +422,10 @@ struct Caster
+     }
+ };
+ 
++// Patch 0108. The chains root everyone at once, so all roots drop together, and the searches of all bots would come in
++// one update of the map. One that has tried this many paths begins no other search: the next bot's waits an update.
++constexpr int SEARCH_PATHS = 32;
++
+ // Each Rom'ogg's casts are counted, and each bot's escape is searched once per cast, on the cast's start or the bot's
+ // root dropping, then kept for the cast: never per tick. Bots on different maps update on different threads, so it
+ // locks; a search runs outside the lock, on the bot's own map thread.
+@@ -455,6 +460,26 @@ public:
+         return escape;
+     }
+ 
++    // Patch 0108. Whether the bot's search may run in this update of his map, told by its game time. One that was
++    // searched in this cast already tries nothing, so it need not wait.
++    bool MaySearch(std::uint64_t bot, Caster romogg, std::uint32_t cast, std::int64_t update)
++    {
++        Escape escape;
++        if (Known(bot, romogg, cast, escape))
++            return true;
++        std::lock_guard<std::mutex> lock(mutex);
++        auto const it = tried.find(romogg);
++        return it == tried.end() || it->second.update != update || it->second.paths < SEARCH_PATHS;
++    }
++
++    // Patch 0108. A search in this update tried so many paths.
++    void Tried(Caster romogg, std::int64_t update, int paths)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Paths& last = tried[romogg];
++        last = Paths{ update, (last.update == update ? last.paths : 0) + paths };
++    }
++
+     // Whether the bot's escape from this cast was searched, and what it found.
+     bool Known(std::uint64_t bot, Caster romogg, std::uint32_t cast, Escape& escape)
+     {
+@@ -473,12 +498,113 @@ private:
+         std::uint32_t cast;
+         Escape escape;
+     };
++    struct Paths
++    {
++        std::int64_t update = 0;
++        int paths = 0;
++    };
+ 
+     std::mutex mutex;
++    std::map<Caster, Paths> tried;
+     std::map<Caster, std::uint32_t> casts;
+     std::map<std::uint64_t, Kept> escapes;
+ };
+ 
++// Patch 0108. Killing Spree has no charge effect: its script makes the jumps, so its spell data doesn't show that it
++// takes the rogue to its targets. It is known by its id.
++constexpr std::uint32_t KILLING_SPREE = 51690;
++// A bot that moves but gets nowhere for this many of its updates in a row is ordered to run again.
++constexpr int RUN_ASTRAY = 2;
++// Less than this between two updates is no way made.
++constexpr float RUN_PROGRESS = 0.1f;
++
++// Each bot's run out of one cast: whether it is on its way, how often it was ordered, and which spells were held. Bots
++// on different maps update on different threads, so it locks.
++class EscapeRuns
++{
++public:
++    // One update of a bot that should be running: how far it is from him and from its spot (0 with none). True when it
++    // isn't on its way. One that stands still isn't, at once: there is no walk that a new order would start anew. One
++    // that moves is while it gets further from him or nearer its spot, since a way out may lead past him first.
++    bool Astray(std::uint64_t bot, Caster romogg, std::uint32_t cast, bool moving, float from, float left)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Run& run = Of(bot, romogg, cast);
++        bool const onItsWay =
++            moving && (!run.seen || from - run.from > RUN_PROGRESS || run.left - left > RUN_PROGRESS);
++        run.seen = true;
++        run.from = from;
++        run.left = left;
++        run.astray = onItsWay ? 0 : run.astray + 1;
++        if (onItsWay || (moving && run.astray < RUN_ASTRAY))
++            return false;
++        run.astray = 0;
++        return true;
++    }
++
++    // An order to run was given: which one of the cast it is, 1 for the first.
++    std::uint32_t Ordered(std::uint64_t bot, Caster romogg, std::uint32_t cast)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        return ++Of(bot, romogg, cast).orders;
++    }
++
++    // Whether the bot began a spell since its last order: its last one, and when, are not those of that order.
++    bool Began(std::uint64_t bot, Caster romogg, std::uint32_t cast, std::uint32_t spell, std::int64_t at)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Run& run = Of(bot, romogg, cast);
++        bool const began = run.spell != spell || run.at != at;
++        run.spell = spell;
++        run.at = at;
++        return began;
++    }
++
++    // Whether this is the first time in the cast that this spell of the bot's is held.
++    bool FirstHeld(std::uint64_t bot, Caster romogg, std::uint32_t cast, std::uint32_t spell)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        return Of(bot, romogg, cast).held.insert(spell).second;
++    }
++
++private:
++    struct Run
++    {
++        Caster romogg{ 0, 0 };
++        std::uint32_t cast = 0;
++        bool seen = false;
++        float from = 0.0f;
++        float left = 0.0f;
++        int astray = 0;
++        std::uint32_t orders = 0;
++        std::uint32_t spell = 0;
++        std::int64_t at = 0;
++        std::set<std::uint32_t> held;
++    };
++
++    // The bot's run in this cast; one from another cast is forgotten.
++    Run& Of(std::uint64_t bot, Caster romogg, std::uint32_t cast)
++    {
++        Run& run = runs[bot];
++        if (run.cast != cast || !(run.romogg == romogg))
++        {
++            run = Run();
++            run.romogg = romogg;
++            run.cast = cast;
++        }
++        return run;
++    }
++
++    std::mutex mutex;
++    std::map<std::uint64_t, Run> runs;
++};
++
++inline EscapeRuns& Runs()
++{
++    static EscapeRuns runs;
++    return runs;
++}
++
+ inline EscapeCache& Escapes()
+ {
+     static EscapeCache cache;
+diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+index f37d0011..de4bea58 100644
+--- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
++++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+@@ -55,8 +55,8 @@ public:
+     }
+ };
+ 
+-// A bot's root drops while The Skullcracker comes: the same, for that bot. This runs inside the aura's removal, so its
+-// cast is cut by its AI on its next update, not here.
++// A bot's root drops while The Skullcracker comes: the same, for that bot, and since patch 0108 it decides at once.
++// This runs inside the aura's removal, so its cast isn't cut here.
+ class BrcSkullcrackerRootListenerScript : public UnitScript
+ {
+ public:
+@@ -70,8 +70,8 @@ public:
+             return;
+         Player* bot = unit->ToPlayer();
+         Creature* romogg = bot ? BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER) : nullptr;
+-        if (romogg && BrcSkullcrackerEscapeNow(bot, romogg))
+-            GET_PLAYERBOT_AI(bot)->RequestSpellInterrupt();
++        if (romogg)
++            BrcSkullcrackerWake(bot, romogg, false);
+     }
+ };
+ 
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index a8233561..26726010 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -10,10 +10,12 @@
+ #include <chrono>
+ #include <cmath>
+ #include <list>
++#include <optional>
+ #include <vector>
+ 
+ #include "BRCBeamTurns.h"
+ #include "BRCRules.h"
++#include "GameTime.h"
+ #include "Group.h"
+ #include "LastSpellCastValue.h"
+ #include "Map.h"
+@@ -560,11 +562,37 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
+         escape.to = candidates[choice.index];
+         escape.z = choice.floor;
+     }
++    BrcRules::Escapes().Tried(CasterOf(romogg), GameTime::GetGameTimeMS().count(), choice.tried);
+     double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+     LOG_INFO("playerbots", "brc_escape_search instance={} bot={} cast={} tried={} valid={} ms={:.2f}",
+              romogg->GetInstanceId(), bot->GetGUID().GetCounter(), cast, choice.tried, choice.valid, ms);
+     return escape;
+ }
++
++// Whether the blow comes for the bot, and it is free to leave. As the bot's own AI update: never while it leaves the
++// world, teleports or logs out, nor from another map.
++bool FreeInBlast(Player* bot, Creature* romogg)
++{
++    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
++    if (!botAI || !bot->GetSession() || !bot->IsInWorld() || bot->IsBeingTeleported() ||
++        bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld() || bot->GetMap() != romogg->GetMap())
++        return false;
++    return bot->IsAlive() && botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT) && !Rooted(bot) &&
++           romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) &&
++           bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
++}
++
++// The cast that keeps a bot from running, the one its AI's own request would cut: one still being prepared, else a
++// channel.
++std::optional<CurrentSpellTypes> CastOf(Player* bot)
++{
++    Spell* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
++    if (spell && spell->getState() == SPELL_STATE_PREPARING)
++        return CURRENT_GENERIC_SPELL;
++    if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
++        return CURRENT_CHANNELED_SPELL;
++    return std::nullopt;
++}
+ }  // namespace
+ 
+ void BrcSkullcrackerCastStarts(Creature* romogg)
+@@ -578,25 +606,15 @@ void BrcSkullcrackerCastStarts(Creature* romogg)
+             continue;
+         // Its engine does not run while it casts, so its cast or channel is cut, heals included: a death costs more.
+         // Cut here, a tick sooner than its AI would: this runs in Rom'ogg's cast, on his map's thread, which updates
+-        // the bot and its AI too (OnPlayerAfterUpdate), and outside any aura code. The cast its AI's request would cut:
+-        // one still being prepared, else a channel.
+-        Spell* spell = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+-        if (spell && spell->getState() == SPELL_STATE_PREPARING)
+-            player->InterruptSpell(CURRENT_GENERIC_SPELL);
+-        else if (player->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+-            player->InterruptSpell(CURRENT_CHANNELED_SPELL);
++        // the bot and its AI too (OnPlayerAfterUpdate), and outside any aura code.
++        if (std::optional<CurrentSpellTypes> const cast = CastOf(player))
++            player->InterruptSpell(*cast);
+     }
+ }
+ 
+ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)
+ {
+-    // As the bot's own AI update: never while it leaves the world, teleports or logs out, nor from another map.
+-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+-    if (!botAI || !bot->GetSession() || !bot->IsInWorld() || bot->IsBeingTeleported() ||
+-        bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld() || bot->GetMap() != romogg->GetMap())
+-        return false;
+-    if (!bot->IsAlive() || !botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT) || Rooted(bot) ||
+-        !romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) || bot->GetExactDist2d(romogg) >= SKULLCRACKER_SAFE)
++    if (!FreeInBlast(bot, romogg))
+         return false;
+     BrcRules::Caster const caster = CasterOf(romogg);
+     uint32 const cast = BrcRules::Escapes().Current(caster);
+@@ -608,6 +626,45 @@ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)
+     return !escape.found || !BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() });
+ }
+ 
++void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts)
++{
++    if (!FreeInBlast(bot, romogg))
++        return;
++    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
++    if (!sPlayerbotAIConfig.BrcSkullcrackerKeepRunning)
++    {
++        if (BrcSkullcrackerEscapeNow(bot, romogg))
++            botAI->RequestSpellInterrupt();
++        return;
++    }
++    BrcRules::Caster const caster = CasterOf(romogg);
++    bool const searches = BrcRules::Escapes().MaySearch(
++        bot->GetGUID().GetRawValue(), caster, BrcRules::Escapes().Current(caster), GameTime::GetGameTimeMS().count());
++    if (searches && !BrcSkullcrackerEscapeNow(bot, romogg))
++        return;
++    std::optional<CurrentSpellTypes> const cast = CastOf(bot);
++    if (searches && (cuts || !cast))
++    {
++        if (cast)
++            bot->InterruptSpell(*cast);
++        // A player's AI is updated after its auras and its events, so it decides in this very update if this is the
++        // bot's own, else in its next.
++        botAI->SetNextCheckDelay(0);
++        return;
++    }
++    // Not yet. Until then it decides nothing: with no search it would take the old step-out. Not its AI's own request
++    // to cut the cast: that one makes the bot wait again afterwards. An event with no offset would run in this same
++    // update when it is added by another event.
++    botAI->YieldThread(bot, botAI->GetReactDelay());
++    bot->m_Events.AddEventAtOffset(
++        [bot]()
++        {
++            if (Creature* boss = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER))
++                BrcSkullcrackerWake(bot, boss, true);
++        },
++        1ms);
++}
++
+ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to)
+ {
+     BrcRules::Caster const caster = CasterOf(romogg);
+@@ -620,3 +677,57 @@ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position
+     return BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() }) ? BrcRules::MovePlan::Stay
+                                                                                      : BrcRules::MovePlan::Go;
+ }
++
++bool BrcHoldsCharge(Player* bot, std::string const& name)
++{
++    if (!sPlayerbotAIConfig.BrcSkullcrackerKeepRunning)
++        return false;
++    // The spell first: this is asked for every cast a bot weighs, and looking for him searches the grid.
++    AiObjectContext* context = GET_PLAYERBOT_AI(bot)->GetAiObjectContext();
++    SpellInfo const* spell = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", name));
++    if (!spell)
++        return false;
++    bool const charges = spell->HasEffect(SPELL_EFFECT_CHARGE) || spell->HasEffect(SPELL_EFFECT_CHARGE_DEST) ||
++                         spell->Id == BrcRules::KILLING_SPREE;
++    bool const leaps = spell->HasEffect(SPELL_EFFECT_LEAP) || spell->HasEffect(SPELL_EFFECT_LEAP_BACK);
++    if ((!charges && !leaps) || !BrcSkullcrackerComing(bot))
++        return false;
++    Creature* romogg = BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER);
++    // Blink and Disengage take the bot away from its target, so surely away from him only when he is that.
++    if (!charges && AI_VALUE(Unit*, "current target") == romogg)
++        return false;
++    BrcRules::Caster const caster = CasterOf(romogg);
++    uint32 const cast = BrcRules::Escapes().Current(caster);
++    if (BrcRules::Runs().FirstHeld(bot->GetGUID().GetRawValue(), caster, cast, spell->Id))
++        LOG_INFO("playerbots", "brc_charge_held instance={} bot={} cast={} spell={}", caster.instance,
++                 bot->GetGUID().GetCounter(), cast, spell->Id);
++    return true;
++}
++
++bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to)
++{
++    if (!sPlayerbotAIConfig.BrcSkullcrackerKeepRunning)
++        return false;
++    BrcRules::Caster const caster = CasterOf(romogg);
++    return BrcRules::Runs().Astray(bot->GetGUID().GetRawValue(), caster, BrcRules::Escapes().Current(caster),
++                                   bot->isMoving(), bot->GetExactDist2d(romogg), to ? bot->GetExactDist2d(to) : 0.0f);
++}
++
++void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
++{
++    BrcRules::Caster const caster = CasterOf(romogg);
++    uint32 const cast = BrcRules::Escapes().Current(caster);
++    uint64 const guid = bot->GetGUID().GetRawValue();
++    uint32 const order = BrcRules::Runs().Ordered(guid, caster, cast);
++    // A hard cast or a channel it began since its last order held it up. Its engine doesn't run while it makes one, so
++    // by now that cast is over, and the bot would look as if it had just stood there.
++    AiObjectContext* context = GET_PLAYERBOT_AI(bot)->GetAiObjectContext();
++    LastSpellCast const& last = AI_VALUE(LastSpellCast&, "last spell cast");
++    SpellInfo const* spell =
++        BrcRules::Runs().Began(guid, caster, cast, last.id, last.timer) ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
++    uint32 const casting = spell && (spell->IsChanneled() || spell->CalcCastTime(bot) > 0) ? spell->Id : 0;
++    if (order > 1)
++        LOG_INFO("playerbots", "brc_escape_again instance={} bot={} cast={} order={} yd={:.2f} moving={} casting={}",
++                 caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
++                 moving ? 1 : 0, casting);
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 3fcd921a..f701607c 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -72,10 +72,24 @@ void BrcSkullcrackerCastStarts(Creature* romogg);
+ // searched once for the cast. Whether it will move, so its current cast or channel is to be cut short and the escape
+ // runs on its next tick.
+ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
++// Patch 0108. The bot's root dropped while The Skullcracker comes: one that is free in his blast and will move decides
++// at once, not up to 0.7 s later. cuts: whether its cast may be cut here, so not inside the aura's removal. What can't
++// be done yet is done in the bot's next update: cutting its cast, or its search when this update has had enough of
++// them.
++void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts);
+ // Where the bot escapes to from Rom'ogg's current cast. Go: to a path-checked spot (to); Stay: within a yard of it
+ // already; NoPath: its search found no checked way out; Unsearched: it was never searched in this cast. In both of
+ // those the old step-out runs.
+ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to);
++// Patch 0108. The Skullcracker comes and the bot is free: whether a spell of its own (by name) would take it to its
++// target, or leap away from one that isn't Rom'ogg.
++bool BrcHoldsCharge(Player* bot, std::string const& name);
++// Patch 0108. One update of a bot that should be running out of the blast: whether it is not on its way, so its run is
++// to be ordered again whatever the last order's time says. to: its spot, null on the old step-out.
++bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
++// Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
++// moved when it was given.
++void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
+ // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
+ bool BrcBeamMove(Player* bot, Position& to);
+ // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index c05b4d3e..ee782b30 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -320,6 +320,7 @@ bool PlayerbotAIConfig::Initialize()
+     ValithriaAdds = sConfigMgr->GetOption<bool>("Playerbots.ValithriaAdds", true);
+     ValithriaPortalTurns = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortalTurns", true);
+     TocWormSupport = sConfigMgr->GetOption<bool>("Playerbots.TocWormSupport", true);
++    BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerKeepRunning", true);
+     RaidVehicleSupport = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleSupport", false);
+     LichKingMechanics = sConfigMgr->GetOption<bool>("Playerbots.LichKingMechanics", false);
+ 
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 6591a0e9..9aa20efc 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -113,6 +113,7 @@ public:
+     bool ValithriaAdds;
+     bool ValithriaPortalTurns;
+     bool TocWormSupport;
++    bool BrcSkullcrackerKeepRunning;
+     bool RaidVehicleSupport;
+     bool LichKingMechanics;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
