@@ -82,7 +82,7 @@ DOJO_TEST(FellIsNotAStepDownAFloorHoldsNorAShortDrop)
 
 DOJO_TEST(FellIgnoresWhoeverIsCarried)
 {
-    // Flying, swimming, on a transport or in the middle of a teleport: Chains of Woe, an elevator, a slipstream.
+    // Flying, on a transport or in the middle of a teleport: Chains of Woe, an elevator, a slipstream.
     Watch watch;
     watch.See(On(0, Ledge));
     Sample carried = Off(1000, Under);

@@ -1,5 +1,5 @@
 """The falls bar's reader (dungeon-clear 0028's and playerbots 0106's gate; PM 2026-12-24 on #795's review): a fall or a
-dojo_under counts, a named ledge doesn't, and a run or a build the watch didn't prove itself on is no data, never zero."""
+dojo_under counts, a named ledge doesn't, and a run or build the watch didn't prove itself on is no data, never zero."""
 
 import unittest
 
@@ -129,7 +129,8 @@ class ControlTest(unittest.TestCase):
     def test_a_watch_that_missed_it_is_named(self):
         for name, fallen in {"silent": (), "always on a floor": (), "the dead never told": (fell(dead=0),),
                              "somebody else": (fell(dead=1, player=178),), "elsewhere": (fell(dead=1, z="150.00"),),
-                             "another run": (fell(dead=1, instance=4),), "only the second mark": (under(dead=1),)}.items():
+                             "another run": (fell(dead=1, instance=4),),
+                             "only the second mark": (under(dead=1),)}.items():
             with self.subTest(name):
                 self.assertEqual(falls.control(self.log(*fallen), 3), "no dojo_fell line of the killed member there")
 

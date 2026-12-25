@@ -1,5 +1,5 @@
-"""The fall watch and `dojo killat` (dungeon-clear 0028's and playerbots 0106's gate): the world side only reads and does
-what it was told, and the watch's lines in a run leave every judge's verdicts as they were."""
+"""The fall watch and `dojo killat` (dungeon-clear 0028's and playerbots 0106's gate): the world side only reads and
+does what it was told, and the watch's lines in a run leave every judge's verdicts as they were."""
 
 import copy
 import re
@@ -102,8 +102,8 @@ class WorldSideTest(unittest.TestCase):
 
     def test_killat_never_takes_a_person(self):
         self.assertIn("check.bot = ai && ai->GetMaster() != player;", self.kill)
-        self.assertRegex(self.kill, r'if \(!refusal\.empty\(\)\)\s*\{\s*h->PSendSysMessage\("dojo killat: \{\}", refusal\);'
-                                    r"\s*return true;\s*\}")
+        self.assertRegex(self.kill, r"if \(!refusal\.empty\(\)\)\s*\{\s*"
+                                    r'h->PSendSysMessage\("dojo killat: \{\}", refusal\);\s*return true;\s*\}')
         self.assertLess(self.kill.index("if (!refusal.empty())"), self.kill.index("NearTeleportTo("))
 
     def test_killat_takes_only_a_party_s_member_in_the_named_instance(self):
