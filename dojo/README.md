@@ -1342,10 +1342,10 @@ runs that reached it, needs at least nine of set A's ten and is `no data` with f
 and a run whose lines are lost is unread, never one that didn't get there. So is one whose record (here) or done mask
 (the other judges) can't be read to tell the two apart, and one that got past the fight by any trace of it: a later
 boss, an end line, a death, a count or a step of the event behind it. `tests/test_judge_traces.py` takes the names of
-the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing. A crashed
-run has no line at all (`runs.py`), so it leaves every one of these bars `no data`. Where the mask says that a boss
-was never killed, a bar over his kills has nothing to read in that run, whatever it did after him. Rule D: G10 judges
-the members alive at every paid kill.
+the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing. Diagnostic
+lines are traces too, though no gate judges their numbers. A crashed run has no line at all (`runs.py`), so it leaves
+every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has nothing
+to read in that run, whatever it did after him. Rule D: G10 judges the members alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
@@ -1446,10 +1446,11 @@ run for each amount a FLAT spell's first stack on a player shows.
 
 Each leave of a beam in Corla's fight, from a post or at 70 stacks or more, also gets a `dojo_brc_beam` line: when the
 player left, how long it took to be back (`back_ms`, from its Evolution's end; -1 with `ended=over`, when the fight
-ended first), and whether it died or had her Dark Command's fear on it on the way. No gate reads it; C4 prints how many
-returns took over 20 s. `feared=0` doesn't mean that fear had nothing to do with the leave: Dark Command lasts 3 s and
-Evolution runs out 15 s after its last stack, so a holder feared off its post is free again about 12 s before the way
-back starts to count.
+ended first), and whether it died or had her Dark Command's fear on it on the way. No gate judges it; C4 prints how
+many returns took over 20 s, and a run with a post holder's line at 70 stacks that its `beam_left` lacks is unread
+there. `feared=0` doesn't mean that fear had nothing to do with the leave: Dark Command lasts 3 s and Evolution runs
+out 15 s after its last stack, so a holder feared off its post is free again about 12 s before the way back starts to
+count.
 
 The observer also writes S5's xp line when a run closes: one `dojo_brc_stim name=xp` for each player who entered the
 instance at level 81 (`Dojo::Brc::XpStimLevel`, which `test_brc_ids.py` checks against the judge's `XP_LEVEL`) below
@@ -1550,9 +1551,9 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     `heal5`, the effective healing taken in those 5 s; `alive`, the other members alive.
   - It replaces the run record's `deaths[].opponent` for attribution: that is dungeon-clear's engagement latch, not the
     killer. Ids and counts only.
-- The later bosses' counters (round 2, PM ruling 2026-12-23), diagnostic only: no gate reads them. Each counts in its own
-  boss's open pull only (two bosses' pulls open at once each keep their own) and gives that pull's line as it ends (or
-  at the close, for a pull still open), after its fight line, with `instance` and `pull`:
+- The later bosses' counters (round 2, PM ruling 2026-12-23), diagnostic only: no gate judges them. Each counts in its
+  own boss's open pull only (two bosses' pulls open at once each keep their own) and gives that pull's line as it ends
+  (or at the close, for a pull still open), after its fight line, with `instance` and `pull`:
   - `dojo_brc_beauty`: `splash_hits`, Magma Blast (76070, what each Magma Spit missile triggers, cast by the Spit's
     target) on a member other than that target; `roar_fears` and `roar_fears_t`, Terrifying Roar (76028) on members
     and on the tank; `charge_t`, `charge_h`, `charge_d`, Berserker Charge (76030) hits by role; `breath_tank_raw`, the

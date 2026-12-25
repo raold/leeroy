@@ -46,7 +46,8 @@ Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, 
 `dojo_brc_skull_landed`, registered 2026-12-22 before their run) are diagnostics for choosing a tuning change: no gate
 reads them, and a span carries them like any other line. So are round 3's (`dojo_brc_stage`, `dojo_brc_state`,
 `dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, `dojo_brc_beam`, registered 2026-12-24 before theirs); C4 prints
-the late returns of the last.
+the late returns of the last. None of their numbers is judged, but that they were written tells how far a run got
+(rule E, below).
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer). A crashed run without a record is evidence of a failed run, not missing data, but it has no line either: every
