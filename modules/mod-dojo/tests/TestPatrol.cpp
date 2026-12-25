@@ -35,35 +35,36 @@ std::optional<double> From(std::size_t node, char const* name)
     return SecondsAway(Round, Round[node].at, node, Speed, Find(name)->spot, DiscYd);
 }
 
-// A party that waits for Rom'ogg to come round, all well.
-Now Well(uint64_t ms)
+// A party still on its way in: not all five are there.
+Now Coming(uint64_t ms)
 {
     Now now;
     now.ms = ms;
-    now.party = now.allAlive = now.bossAlive = now.member = true;
+    now.anybody = now.bossAlive = true;
     return now;
 }
 
-Now Clear(uint64_t ms)
+// All five there and well, the run on.
+Now Well(uint64_t ms)
 {
-    Now now = Well(ms);
-    now.roomClear = true;
+    Now now = Coming(ms);
+    now.party = now.allAlive = now.member = now.runOn = true;
     return now;
 }
 
 Now Gathered(uint64_t ms, double away)
 {
-    Now now = Clear(ms);
-    now.gathered = true;
+    Now now = Well(ms);
+    now.roomClear = now.gathered = true;
     now.away = away;
     return now;
 }
 
-// Up to the blow: the room clear at 0, gathered and struck at 1000, dead at 2000.
+// Up to the blow: all well at 0, gathered and struck at 1000, dead at 2000.
 Drive Struck(char const* name, double away)
 {
     Drive drive(*Find(name));
-    drive.See(Clear(0));
+    drive.See(Well(0));
     drive.See(Gathered(1000, away));
     Now now = Gathered(2000, away);
     now.killed = true;
@@ -127,6 +128,19 @@ DOJO_TEST(PatrolWaitsOutsideHisDiscAndEveryBodyLiesInside)
     CHECK(!Find(""));
 }
 
+// The packs on the entrance's side of his round, taken away before the case: one of them walks within a yard of WaitAt.
+DOJO_TEST(PatrolTakesAwayThePacksOnTheEntrancesSideAlone)
+{
+    CHECK(IsPack(Round, 39978, { 182.6f, 966.8f, 190.7f }));
+    CHECK(IsPack(Round, 39985, { 250.6f, 991.2f, 191.0f }));
+    CHECK(IsPack(Round, 39708, { 172.8f, 1086.2f, 206.1f }));
+    CHECK(!IsPack(Round, 39708, { 488.0f, 916.0f, 182.0f }));   // two rooms on
+    CHECK(!IsPack(Round, 39665, { 214.9f, 949.1f, 191.1f }));   // himself
+    CHECK(!IsPack(Round, 39987, { 292.0f, 943.9f, 190.9f }));   // behind him
+    CHECK(!IsPack(Round, 15214, { 209.8f, 1068.7f, 205.9f }));  // a trigger
+    CHECK(!IsPack({}, 39978, { 182.6f, 966.8f, 190.7f }));
+}
+
 // Set down alive within 20 yd of him, a member is noticed before the blow. So H is struck while he is still some
 // seconds from having the spot within his disc.
 DOJO_TEST(PatrolStrikesInTheCasesOwnWindow)
@@ -149,11 +163,11 @@ DOJO_TEST(PatrolStrikesInTheCasesOwnWindow)
 DOJO_TEST(PatrolGathersThenStrikesThenWatches)
 {
     Drive drive(*Find("R1"));
-    CHECK(drive.See(Well(0)) == Order::None);
+    CHECK(drive.See(Coming(0)) == Order::None);
     CHECK_EQ(std::string(drive.State()), std::string("waiting"));
-    CHECK(drive.See(Clear(1000)) == Order::Gather);
+    CHECK(drive.See(Well(1000)) == Order::Gather);
     CHECK_EQ(std::string(drive.State()), std::string("gathering"));
-    CHECK(drive.See(Clear(1500)) == Order::None);  // told once
+    CHECK(drive.See(Well(1500)) == Order::None);  // told once
     CHECK(drive.See(Gathered(2000, 5.0)) == Order::None);
     CHECK_EQ(std::string(drive.State()), std::string("ready"));
     CHECK(drive.See(Gathered(3000, 25.0)) == Order::Strike);
@@ -166,17 +180,20 @@ DOJO_TEST(PatrolGathersThenStrikesThenWatches)
     CHECK_EQ(std::string(drive.State()), std::string("watching"));
 }
 
-DOJO_TEST(PatrolDoesNotGatherInAFightOrWhileSomebodyIsDead)
+DOJO_TEST(PatrolGathersOnlyAPartyThatIsWellAndOnItsRun)
 {
     Drive drive(*Find("H"));
-    Now now = Clear(0);
+    Now now = Well(0);
     now.anyFighting = true;
     CHECK(drive.See(now) == Order::None);
-    now = Clear(1000);
-    now.allAlive = now.member = false;  // the shaman died in the last pack: the party raises first
+    now = Well(1000);
+    now.allAlive = now.member = false;  // the shaman died in a pack before: the party raises first
+    CHECK(drive.See(now) == Order::None);
+    now = Well(2000);
+    now.runOn = false;
     CHECK(drive.See(now) == Order::None);
     CHECK_EQ(std::string(drive.State()), std::string("waiting"));
-    CHECK(drive.See(Clear(2000)) == Order::Gather);
+    CHECK(drive.See(Well(3000)) == Order::Gather);
 }
 
 DOJO_TEST(PatrolIsNoCaseOnceHeWasPulledBeforeTheBlow)
@@ -186,12 +203,12 @@ DOJO_TEST(PatrolIsNoCaseOnceHeWasPulledBeforeTheBlow)
         Drive drive(*Find("R1"));
         uint64_t ms = 0;
         if (step >= 1)
-            drive.See(Clear(ms += 1000));
+            drive.See(Well(ms += 1000));
         if (step >= 2)
             drive.See(Gathered(ms += 1000, 5.0));
         if (step >= 3)
             CHECK(drive.See(Gathered(ms += 1000, 25.0)) == Order::Strike);
-        Now now = step >= 2 ? Gathered(ms + 1000, 25.0) : Clear(ms + 1000);
+        Now now = step >= 2 ? Gathered(ms + 1000, 25.0) : Well(ms + 1000);
         now.bossFighting = true;
         CHECK(drive.See(now) == Order::End);
         CHECK_EQ(std::string(drive.State()), std::string("failed"));
@@ -207,39 +224,45 @@ DOJO_TEST(PatrolFailsByNameWhenACaseCannotBeSetUp)
         return std::string(drive.Why());
     };
     Drive never(*Find("R1"));
-    never.See(Well(0));
-    CHECK_EQ(why(never, Well(WaitMs)), std::string("room_not_clear"));
+    never.See(Coming(0));
+    CHECK_EQ(why(never, Coming(WaitMs)), std::string("party_not_ready"));
 
     Drive apart(*Find("R1"));
-    apart.See(Clear(0));
-    CHECK_EQ(why(apart, Clear(GatherMs)), std::string("not_gathered"));
+    apart.See(Well(0));
+    Now now = Well(GatherMs);
+    now.roomClear = true;
+    CHECK_EQ(why(apart, now), std::string("not_gathered"));
+
+    Drive packs(*Find("R1"));
+    packs.See(Well(0));
+    now = Gathered(GatherMs, 25.0);
+    now.roomClear = false;
+    CHECK_EQ(why(packs, now), std::string("room_not_clear"));
 
     Drive round(*Find("R1"));
-    round.See(Clear(0));
+    round.See(Well(0));
     round.See(Gathered(1000, 5.0));
     CHECK_EQ(why(round, Gathered(1000 + ReadyMs, 5.0)), std::string("boss_never_in_place"));
 
     Drive alive(*Find("R1"));
-    alive.See(Clear(0));
+    alive.See(Well(0));
     alive.See(Gathered(1000, 25.0));
     CHECK_EQ(why(alive, Gathered(1000 + StrikeMs, 25.0)), std::string("no_death"));
 
     Drive nobody(*Find("H"));
-    Now now = Clear(0);
+    now = Well(0);
     now.member = false;
     CHECK_EQ(why(nobody, now), std::string("no_member"));
 
     Drive one(*Find("R1"));
-    one.See(Clear(0));
+    one.See(Well(0));
     now = Gathered(1000, 5.0);
     now.allAlive = false;
     CHECK_EQ(why(one, now), std::string("member_dead"));
 
     Drive gone(*Find("R1"));
     gone.See(Well(0));
-    now = Well(1000);
-    now.party = false;
-    CHECK_EQ(why(gone, now), std::string("party_gone"));
+    CHECK_EQ(why(gone, Coming(1000)), std::string("party_gone"));
 
     Drive dead(*Find("R1"));
     now = Well(0);
@@ -247,11 +270,22 @@ DOJO_TEST(PatrolFailsByNameWhenACaseCannotBeSetUp)
     CHECK_EQ(why(dead, now), std::string("boss_gone"));
 }
 
+// The world side names what it could not do: the run wouldn't pause, killat refused.
+DOJO_TEST(PatrolFailsWithTheWorldSidesOwnReason)
+{
+    Drive drive(*Find("R1"));
+    drive.See(Well(0));
+    drive.Fail("not_paused");
+    CHECK_EQ(std::string(drive.State()), std::string("failed"));
+    CHECK_EQ(std::string(drive.Why()), std::string("not_paused"));
+    CHECK(drive.See(Gathered(1000, 25.0)) == Order::None);
+}
+
 // Whoever strayed back into his disc between the gathering and the blow would be noticed: gather again, no blow.
 DOJO_TEST(PatrolStrikesOnlyWhileAllAreGathered)
 {
     Drive drive(*Find("R1"));
-    drive.See(Clear(0));
+    drive.See(Well(0));
     drive.See(Gathered(1000, 5.0));
     Now now = Gathered(2000, 25.0);
     now.gathered = false;
@@ -295,8 +329,9 @@ DOJO_TEST(PatrolWatchesTheRegroupsCaseUntilTheNextPull)
 DOJO_TEST(PatrolEndsWithAPartyThatLeftWhileItWasWatched)
 {
     Drive drive = Struck("R1", 25.0);
-    Now now = Well(10000);
-    now.party = false;
+    CHECK(drive.See(Coming(9000)) == Order::None);  // one of them is on its way to the entrance
+    Now now = Coming(10000);
+    now.anybody = false;
     CHECK(drive.See(now) == Order::End);
     CHECK_EQ(std::string(drive.State()), std::string("done"));
     CHECK_EQ(std::string(drive.Why()), std::string("party_gone"));
