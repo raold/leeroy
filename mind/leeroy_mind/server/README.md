@@ -348,7 +348,8 @@ code does not establish that an independent check ran and passed. Fake embedding
 make these wiring measurements, not false-positive rates or live calibration.
 The same run above made 772 reviews, all sends: every listed check's rewrite and
 drop frequency was zero. A separate 60,000-message fixture measured the seat tick
-at 1.422 ms of event-loop delay (50 ms regression ceiling) without a Discord-message query.
+at 1.422 ms of event-loop delay without a Discord-message query; its test allows the tick no more
+SQLite steps with those messages than with none.
 
 Controlled guard classification probes separately pair a clean draft with a deliberate failure:
 off-anchor and parent/thread relevance rewrite one of two; own Discord repeat,
