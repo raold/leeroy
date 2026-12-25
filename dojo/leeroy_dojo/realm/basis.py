@@ -116,6 +116,13 @@ def merges(build: str, judged: str) -> list[dict] | None:
     return found
 
 
+def to_read(merges: list[dict] | None) -> list[str]:
+    """A line for each of `merges`, for the log at a run's start: a report that lists them can still be ok."""
+    return [f"merged since the build: {'#' + str(merge['number']) if merge['number'] else merge['commit'][:8]} "
+            f"{merge['title']} ({merge['sides']}); before the sets a person writes why the lines still mean the same"
+            for merge in merges or ()]
+
+
 def rows(layout) -> dict[str, str]:
     """The checksum of each table of the dojo world but SERVER_WRITES (CHECKSUM TABLE, read only)."""
     client, schema = mysql.Client(layout, layout.server.root_cnf), layout.schemas["world"]

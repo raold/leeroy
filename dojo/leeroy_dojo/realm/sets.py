@@ -88,6 +88,9 @@ START_TRIES = 20  # a plan refused (a plan still draining, the driver not ready)
 START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
 BUILD = ("revisions", "worldserver_sha256")  # of a run's source: what makes it a run of this build
+ROWS_UNKNOWN = "rows unknown"  # of a run from before its `source` had a hash over them
+OTHER_CONFIG = {"configs", "layout"}  # of what a run of this build differs in: its passes are none here
+ANOTHER_RUN = "the run to resume was another dungeon's, another build's or another commit's; start a new one"
 STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
@@ -804,6 +807,22 @@ def _same_build(one, other) -> bool:
                             and all(one.get(key) and one.get(key) == other.get(key) for key in BUILD))
 
 
+def _differs(its, source) -> list[str]:
+    """What a run of this build ran on that is not `source`'s: the commit of its Python (`judge`), the world's rows, its
+    configs, its layout (with its overlay). One from before 2026-12-25 names neither of the first two: its Python was
+    the build's own, and its rows nobody knows."""
+    if not isinstance(its, dict) or not isinstance(source, dict) or its == source:
+        return []
+
+    def judge(run):
+        return run.get("judge") or run["revisions"].get("source")
+    rows = "rows" if its.get("rows_sha256") else ROWS_UNKNOWN
+    return [name for name, other in (("judge", judge(its) != judge(source)),
+                                     (rows, its.get("rows_sha256") != source.get("rows_sha256")),
+                                     ("configs", its.get("configs") != source.get("configs")),
+                                     ("layout", its.get("layout_sha256") != source.get("layout_sha256"))) if other]
+
+
 def _failing_gates(table: Sets, cases) -> dict[str, str]:
     """Each gate a run's stimuli fail, and how; C8-S5 is C8's half in S5. They are judged together, and then line by
     line for the gates that did not fail so: one line that can't be read makes its whole stimulus no data, the failing
@@ -832,13 +851,23 @@ def _failing_gates(table: Sets, cases) -> dict[str, str]:
     return {gate: "; ".join(details) for gate, details in found.items()}
 
 
+def _failed_there(report: dict) -> dict[str, str]:
+    """Each gate a run's own judge failed when it ran: it counts beside today's reading of the lines, so no later judge
+    clears it (PM, 2026-12-24)."""
+    try:
+        return {g["name"].partition("-")[0]: f"its own judge: {g['detail']}" for g in report.get("gates") or []
+                if g["verdict"] == "fail"}
+    except (TypeError, KeyError, AttributeError):
+        return {}
+
+
 def _stim_runs(layout, table: Sets, source) -> list[dict]:
     """Every stimulus run of the table's kind and this build, newest first by its folder's name, and those that may be:
-    nothing in them names their build. `ours` is False for one of the same commits and binary under another
-    configuration, whose passes are another source's (_same_build). `unsound` says why a run's passes don't count: the
-    guard held it or may have (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing`
-    has each gate with a failing line in it; a run killed before its report still has what it kept as it went
-    (stim.save_progress)."""
+    nothing in them names their build (`known` is False). `differs` has what else than the build is not `source`'s
+    (_differs), `judge` and `rows` the commit of its Python and its tables' checksums. `unsound` says why a run's passes
+    don't count: the guard held it or may have (`void`), it ended on an error, it left no report, or its lines can't be
+    judged. `failing` has each gate with a failing line in it, or that its own judge failed; a run killed before its
+    report still has what it kept as it went (stim.save_progress)."""
     def named(report):
         if not report["kind"] or not report["source"]:
             raise KeyError("no build")  # unreadable, as if cut short
@@ -869,17 +898,19 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
             table.stim_gates(stimuli)
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
+        its = report.get("source")
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
-                          ours="unread" in report or report["source"] == source,
-                          failing=_failing_gates(table, report.get("stimuli"))))
+                          known=its is not None, differs=_differs(its, source), rows=report.get("rows"),
+                          judge=its.get("judge") or its["revisions"].get("source") if isinstance(its, dict) else None,
+                          failing=_failed_there(report) | _failing_gates(table, report.get("stimuli"))))
     return found
 
 
 def failing(layout, table: Sets, source) -> dict[str, dict[str, str]]:
-    """Each gate a stimulus run of this build has a failing line for, by run, oldest first (PM, 2026-12-24): finished or
-    not, older or newer than the one the judge reads, under this configuration or another (_same_build). Nothing clears
-    it but a new build, or repeating the stimuli would until they pass. A run the guard held, or may have, is not
-    counted."""
+    """Each gate a stimulus run of this build has a failing line for, or failed when it ran, by run, oldest first (PM,
+    2026-12-24): finished or not, older or newer than the one the judge reads, under this configuration or another, on
+    these rows or others, from this commit's Python or another's (_same_build). Nothing clears it but a new build, or
+    repeating the stimuli would until they pass. A run the guard held, or may have, is not counted."""
     found = {}
     for run in reversed(_stim_runs(layout, table, source)):
         for gate, detail in run["failing"].items() if not run["void"] else ():
@@ -887,15 +918,43 @@ def failing(layout, table: Sets, source) -> dict[str, dict[str, str]]:
     return found
 
 
-def stim_report(layout, table: Sets, source) -> dict | None:
-    """The newest stimulus run of the table's kind and this build and its lines, for the passes, or None without a run.
-    No older one stands in for a newest that is not sound (_stim_runs): that is StimHeld, naming every such run since
-    the last sound one. The newest is the last by its folder's name; one before it whose files are newer makes that
-    StimHeld too, since the clock was set in between. It is StimAhead when the name is ahead of the clock."""
-    stim_runs = [run for run in _stim_runs(layout, table, source) if run["ours"]]
-    if unsound := list(itertools.takewhile(lambda run: run["unsound"], stim_runs)):
-        raise _stim_held("the last stimulus run is not sound: "
-                         + "; ".join(f"{run['folder']}: {run['unsound']}" for run in unsound), unsound)
+def _rows_text(run: dict, rows) -> str:
+    """The tables a stimulus run had other rows of, as far as both list them."""
+    names = basis.moved(run["rows"], rows) if run["rows"] and rows else ""
+    return f"rows of {names}" if names else "rows"
+
+
+def _no_pass(run: dict, rows) -> str:
+    """Why a stimulus run's passes are none for a run on `rows`, or an empty text."""
+    said = dict(judge=f"ran from commit {str(run['judge'])[:8]}", rows=f"on other {_rows_text(run, rows)}",
+                **{ROWS_UNKNOWN: "its rows are not known"})
+    return ", ".join([run["unsound"]] * bool(run["unsound"]) + [said[name] for name in run["differs"] if name in said])
+
+
+def _that_decide(layout, table: Sets, source) -> list[dict]:
+    """The stimulus runs whose passes could count here, newest first: one under another configuration is passed over,
+    unless its rows were others too."""
+    return [run for run in _stim_runs(layout, table, source)
+            if "rows" in run["differs"] or not OTHER_CONFIG.intersection(run["differs"])]
+
+
+def rows_unknown(layout, table: Sets, source) -> list[str]:
+    """The stimulus runs of this build, or that may be, whose rows nobody knows, oldest first. Their passes don't count
+    and their failing lines do; before the sets a person writes for each what shows its rows (PM, 2026-12-24)."""
+    return [run["folder"] for run in reversed(_stim_runs(layout, table, source))
+            if not run["known"] or ROWS_UNKNOWN in run["differs"]]
+
+
+def stim_report(layout, table: Sets, source, rows=None) -> dict | None:
+    """The build's last stimulus run and its lines, for the passes, or None without one. It decides (PM, 2026-12-24):
+    unsound (_stim_runs), from another commit's Python or on other rows than `rows`, or on rows nobody knows, it is
+    StimHeld, which names every such run since the last whose passes count, and no older one stands in for it
+    (_that_decide). The last is by its folder's name; one before it whose files are newer makes that StimHeld as well,
+    since the clock was set in between. It is StimAhead when the name is ahead of the clock."""
+    stim_runs = _that_decide(layout, table, source)
+    if held := list(itertools.takewhile(lambda run: _no_pass(run, rows), stim_runs)):
+        raise _stim_held(f"the last stimulus run {'is not sound' if held[0]['unsound'] else 'gives no pass here'}: "
+                         + "; ".join(f"{run['folder']}: {_no_pass(run, rows)}" for run in held), held)
     if not stim_runs:
         return None
     newest, *before = stim_runs
@@ -930,55 +989,37 @@ def _stimuli(layout, table: Sets, state: dict) -> dict | None:
     if kept and kept["stimuli_report"] != _no_stim(table) and (
             not voids(Path(layout.data) / "runs" / kept["stimuli_report"])):
         return kept
-    return stim_report(layout, table, state["source"])
+    return stim_report(layout, table, state["source"], state.get("rows"))
 
 
 def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
-    """Why no set may start: a stimulus of this build failed, or the run's stimuli are not sound."""
-    if failed := failing(layout, table, state["source"]):
+    """Why no set may start, asked before every boot: a stimulus of this build failed, or the run's stimuli are not
+    sound, or not the last ones on these rows and from this Python; one that has its report keeps it over a later run
+    that is only unsound. A later commit's Python (basis.py) also needs a stimulus run of its own, and the rows that
+    every one of the build had: only the Python may have changed."""
+    source, rows = state["source"], state.get("rows")
+    if failed := failing(layout, table, source):
         said = "; ".join(f"{folder}: {gate} ({detail})" for gate, by in failed.items() for folder, detail in by.items())
         return (f"a stimulus of this build failed: {said}; only a new build clears that, and no {table.label} set "
                 "starts before it")
+    later = source["judge"] != source["revisions"]["source"]
+    for run in reversed(_stim_runs(layout, table, source)) if later else ():
+        if "rows" in run["differs"]:
+            return (f"{_rows_text(run, rows)} changed since {run['folder']}: the Python of a later commit, "
+                    f"{source['judge'][:8]}, judges a build only as it was; that takes a new build")
     try:
-        _stimuli(layout, table, state)
+        found = _stimuli(layout, table, state)
+        for run in _that_decide(layout, table, source)[:1]:  # the last one, beside a report that is kept
+            if run["differs"]:
+                raise _stim_held(f"the last stimulus run gives no pass here: {run['folder']}: "
+                                 + _no_pass(run, rows), [run])
     except StimAhead as error:
         return f"{error}: check the clock; no {table.label} set starts before that"
     except (StimHeld, VoidsUnread) as error:
         return f"{error}; the {table.label} sets start once the stimuli have run again"
-    return None
-
-
-def _unlike_stimuli(layout, table: Sets, checked) -> str | None:
-    """Why no set may start on what is there now: the build's stimuli ran on something else. A later commit's sets
-    (basis.py) need stimuli from that commit, and every stimulus run of the build on the same configs, layout and rows,
-    since only the Python may have changed. The build's own need the last ones on the same rows."""
-    source, changed = checked.source, ""
-    later = source["judge"] != source["revisions"]["source"]
-
-    def of_build(report):
-        its = report["source"]
-        if report["kind"] != table.stim_kind or any(its[key] != source[key] for key in BUILD):
-            return None
-        configs = [name for name in sorted(its["configs"].keys() | source["configs"].keys())
-                   if its["configs"].get(name) != source["configs"].get(name)]
-        layouts = ["the layout"] * (its["layout_sha256"] != source["layout_sha256"])
-        names = basis.moved(report.get("rows", checked.rows), checked.rows)
-        return dict(rows=[f"rows of {names}"] if names else [], others=configs + layouts)
-
-    for folder in sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*"), key=lambda p: p.name):
-        said = _said(folder, "report.json", of_build)
-        if said is None or "unread" in said:
-            continue
-        names = ", ".join((said["others"] if later else []) + said["rows"])
-        changed = f"{names} changed since {folder.name}" if names else ""
-        if later and changed:
-            return (f"{changed}: the Python of a later commit, {source['judge'][:8]}, judges a build only as it was; "
-                    "that takes a new build")
-    if stim_report(layout, table, source) is not None:
-        return None
-    if later:
+    if later and found is None:
         return f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
-    return changed and f"{changed}: its passes don't count, and all stimuli run again before a set starts"
+    return None
 
 
 def _said(folder: Path, file: str, take) -> dict | None:
@@ -1000,8 +1041,8 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     seen whatever the judge used (review of 2026-12-24): a stimulus report's gates, failure codes and aborts, a set's
     runs, faults, stop and gates, and what of either the guard held (`voids`, no run of the count). A stimulus folder's
     `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()).
-    `other_config` marks one of the same commits and binary under another configuration: its passes are none here, its
-    failing lines count. A folder that cannot be read is named as such, since its build is unknown."""
+    `differs` names what else than the build was not this run's (_differs): the passes are none here then, the failing
+    lines count. A folder that cannot be read is named as such, since its build is unknown."""
     def stimuli(report):
         failures = [case["name"] + ("" if case.get("arg") is None else f"-{case['arg']}") + f": {code}"
                     for case in report.get("stimuli") or []
@@ -1009,12 +1050,13 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
         return dict(_verdicts(report), failures=failures, aborted=[key for key in STIM_ABORTS if key in report])
 
     def sets(state, void):
-        if state["kind"] != f"dojo-{table.key}-sets" or state["source"] != source:
+        if state["kind"] != f"dojo-{table.key}-sets" or not _same_build(state["source"], source):
             return None
         count = {spec.name: 0 for spec in table.specs}
         for r in state["runs"]:
             count[r["set"]] += r.get("plan") not in void
-        return dict(runs=count, faults=len(state.get("faults") or []),
+        differs = _differs(state["source"], source)
+        return dict(runs=count, faults=len(state.get("faults") or []), **({"differs": differs} if differs else {}),
                     **{key: state[key] for key in ("partial", "stopped_early") if state.get(key)})
 
     def held(folder):
@@ -1029,8 +1071,7 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     for run in _stim_runs(layout, table, source):
         folder = folders / run["folder"]
         said = dict(unread=run["unread"]) if run["unread"] else _said(folder, "report.json", stimuli)
-        found[folder.name] = dict(said, **held(folder), **({"failing": run["failing"]} if run["failing"] else {}),
-                                  **({} if run["ours"] else {"other_config": True}))
+        found[folder.name] = dict(said, **held(folder), **{key: run[key] for key in ("failing", "differs") if run[key]})
     for folder in folders.glob(f"*-{table.key}-sets-*"):
         if folder.name != Path(out).resolve().name:
             guard = held(folder)
@@ -1142,6 +1183,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     if table.limit:
         report["limit"] = table.limit
     report["attempts"] = attempts(layout, table, out, state["source"])
+    report["rows_unknown"] = rows_unknown(layout, table, state["source"])
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
     # The first report a judgment finds is the run's for good, saved before the judge can raise, unless it is void.
@@ -1447,12 +1489,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     if resume:
         out = Path(resume)
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
-        if state.get("kind") == f"dojo-{table.key}-sets" and (
-                names := basis.moved(state.get("rows", checked.rows), checked.rows)):
-            raise LayoutError(f"rows of {names} changed since the run began; start a new one")
-        if state.get("kind") != f"dojo-{table.key}-sets" or state.get("source") != source:
-            raise LayoutError("the run to resume was another dungeon's, another build's or another commit's; start a "
-                              "new one")
+        if state.get("kind") != f"dojo-{table.key}-sets" or not _same_build(state.get("source"), source):
+            raise LayoutError(ANOTHER_RUN)
         _refuse_other_seeds(table, state)
         if seeds is not None and partial != state.get("partial"):
             raise LayoutError(f"the run began with --seeds {state.get('partial') or 'none (every seed)'}; resume it "
@@ -1480,11 +1518,17 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         _recover_logs(layout, out, state)
         _save(out, state)
         _explain(out, state, reason)  # a refusal names a log that is there
+        _save(out, state)
+        # Not before the world's end is explained, or the run is left behind with nobody asked.
+        if names := basis.moved(state.get("rows", checked.rows), checked.rows):
+            raise LayoutError(f"rows of {names} changed since the run began; start a new one")
+        if state["source"] != source:
+            raise LayoutError(ANOTHER_RUN)
         _settle(layout, out, state, table)
         _save(out, state)
     else:
         _explain(None, {}, reason)
-        if why := _wait_for_stimuli(layout, table, dict(source=source)) or _unlike_stimuli(layout, table, checked):
+        if why := _wait_for_stimuli(layout, table, dict(source=source, rows=checked.rows)):
             raise LayoutError(why)
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{table.key}-sets-"
                                              + uuid.uuid4().hex[:8])
@@ -1501,6 +1545,10 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                   merges=basis.merges(source["revisions"]["source"], source["judge"]), rows=state["rows"])
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
+    for said in basis.to_read(report["merges"]):
+        log(f"{table.label} sets: {said}")
+    for folder in rows_unknown(layout, table, source):
+        log(f"{table.label} sets: nobody knows the rows of {folder}; before the sets a person writes what shows them")
     sessions = Sessions(layout, out, state, f"{table.label} sets", log)
 
     def next_seed():

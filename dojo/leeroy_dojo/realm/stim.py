@@ -249,12 +249,12 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
 
 
 def save_progress(out, report):
-    """What a run killed before its report leaves of it: its build and its finished stimuli, whose failing lines count
-    (sets.py). report.json comes at the end only: the machine's guard takes it for the end of the run."""
+    """What a run killed before its report leaves of it: its build, its rows and its finished stimuli, whose failing
+    lines count (sets.py). report.json comes at the end only: the machine's guard takes it for the end of the run."""
     written = out / "progress.json.tmp"
     with contextlib.suppress(OSError):  # a file another process holds open costs no run
-        written.write_text(json.dumps({key: report[key] for key in ("kind", "source", "stimuli")}, indent=2) + "\n",
-                           encoding="utf-8")
+        kept = {key: report[key] for key in ("kind", "source", "rows", "stimuli")}
+        written.write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
         written.replace(out / "progress.json")
 
 
@@ -417,6 +417,8 @@ def run(layout, d, log=print):
         raise LayoutError(why)
     source, rows = basis.read(layout)
     merges = basis.merges(source["revisions"]["source"], source["judge"])
+    for said in basis.to_read(merges):
+        log(f"{d.label} stimuli: {said}")
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
