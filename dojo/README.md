@@ -1347,11 +1347,11 @@ lines are traces too, though no gate judges their numbers. dungeon-clear's own r
 Caverns and Throne of the Tides: the mobs that it names as the opponent of a wipe or a death, as a pull or as a kill. A
 run that ended before the first boss has no encounter line. In these two dungeons it is left out, not unread, if the
 record and the log both say so (PM, 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no
-boss, and the log has its opening lines and a whole mech line, with no count and no line of a fight. At most one of set
-A's ten is read so, for every bar; if two ended there, both are unread. `tests/test_dc_record.py` has these cases. A
-crashed run has no line at all (`runs.py`), so it leaves every one of these bars `no data`. Where the mask says that a
-boss was never killed, a bar over his kills has nothing to read in that run, whatever it did after him. Rule D: G10
-judges the members alive at every paid kill.
+boss, and the log has its opening lines and a whole mech line, with no count and no line of a fight. The trash's flat
+amounts and deaths before him don't count as such. At most one of set A's ten is read so, for every bar; if two ended
+there, both are unread. `tests/test_dc_record.py` has these cases. A crashed run has no line at all (`runs.py`), so it
+leaves every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has
+nothing to read in that run, whatever it did after him. Rule D: G10 judges the members alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.

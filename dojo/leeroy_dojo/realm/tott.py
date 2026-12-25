@@ -128,13 +128,13 @@ that it names (gates.met, MET), and its bossesKilled (STEPS_DONE). A run that en
 line. It is one that got to no fight, not an unread one, if both sources say so (PM, 2026-12-25): the record, whole and
 no success, names no boss and counts no more than the three objectives before her, and the log has the opening line and
 a whole mech line with every count of a fight or a step at 0, and no line but those of the way to her
-(gates.leave_out_early). At most one of set A's ten is read so; if two did, both are unread. A crashed run has no line
-at all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight
-lines, since every kill-pull reading is written with its kill line. An unread run makes the bar no data, never a pass. A
-known fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing
-an every-run bar, at any count of runs, or one part of a bar failing while another has no data, fails it; a median bar
-(G4-G6) cannot know that and stays no data. The APART fields and the Enslave lines are read on their own: one that
-cannot be read takes a pass away, and never hides a fail. A run's done_mask must name exactly the bosses with done
+(gates.leave_out_early). At most one of set A's ten is read so; if two ended there, both are unread. A crashed run has
+no line at all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the
+fight lines, since every kill-pull reading is written with its kill line. An unread run makes the bar no data, never a
+pass. A known fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run
+failing an every-run bar, at any count of runs, or one part of a bar failing while another has no data, fails it; a
+median bar (G4-G6) cannot know that and stays no data. The APART fields and the Enslave lines are read on their own: one
+that cannot be read takes a pass away, and never hides a fail. A run's done_mask must name exactly the bosses with done
 lines, and Ozumat needs one fight line for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
@@ -228,7 +228,7 @@ MET = {**dict.fromkeys((40586, 40633, 44404), "nazjar"), 40765: "ulthok", 40925:
 # the defense system, Ulthok, the elevator, Ghur'sha, the sentries and Ozumat.
 STEPS_DONE = {"defense_used": 5, "sentry4_dead": 9}
 BEFORE_NAZJAR = 3
-# What a run that ended before Naz'jar may have written, and the counts that begin before him.
+# What a run that ended before Naz'jar may have written, and the counts that begin before her.
 EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_tott_(?:open|mech) .*|tott_progress from=(?:0 to=1|1 to=2)|"
                          r"dojo_tott_trash .*\bentry=(\d+)(?:\s.*)?)\s*$")
 WHOLE_WAY = ("door1_samples", "door1_shut", "corruptions_before_max", "stall_samples")
@@ -385,7 +385,7 @@ class _Parsed:
     def before_nazjar(self):
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before the
         first boss: the opening line and the mech line whole, every count of a fight or a step 0, and no line but those
-        of the way to him."""
+        of the way to her."""
         g.met_no_boss(self.run, MET, BEFORE_NAZJAR)
         if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
             raise Malformed("not one opening line")
@@ -393,11 +393,7 @@ class _Parsed:
             raise Malformed("no usable mech line")
         if told := [k for k, v in self.mech.items() if v is None or v and k not in WHOLE_WAY]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
-        for line in self.run.lines:
-            if re.search(r"(?<![\w-])(?:dojo_)?tott_\w", line):
-                own = EARLY_LINES.search(line)
-                if not own or own[1] and int(own[1]) in MET:
-                    raise Malformed("a line of its log tells of more")
+        g.no_more(self.run.lines, "tott", EARLY_LINES, MET)
 
     def _fight(self):
         if "encounter" in self.bad:

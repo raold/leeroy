@@ -198,6 +198,16 @@ def met_no_boss(run: Run, mobs, most: int) -> None:
         raise Malformed("its record tells of a boss")
 
 
+def no_more(lines, dungeon: str, early: re.Pattern, mobs) -> None:
+    """Malformed if any of the dungeon's own lines is not one that a run writes on its way to the first boss (`early`,
+    whose group is the mob that the line names), or if it names one of `mobs`."""
+    for line in lines:
+        if re.search(rf"(?<![\w-])(?:dojo_)?{dungeon}_\w", line):
+            own = early.search(line)
+            if not own or (own[1] or "").isdigit() and int(own[1]) in mobs:
+                raise Malformed("a line of its log tells of more")
+
+
 def leave_out_early(runs: list, early, parse) -> list:
     """Set A's parsed runs, with one that ended before the first boss read as a run that fought nothing: rule E leaves
     it out of every bar (the owner's decision of 2026-12-24, as the PM ruled on 2026-12-25). early(p) raises Malformed

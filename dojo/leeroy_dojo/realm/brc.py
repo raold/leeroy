@@ -54,10 +54,10 @@ they were written tells how far a run got (rule E, below).
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended. The mobs that it names (gates.met) are read
-as a trace of how far the run got. A crashed run without a record is evidence
-of a failed run, not missing data, but it has no line either: every gate that reads lines counts it as unread. A run the
-runner could not assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data
-with that reason, while its record still counts.
+as a trace of how far the run got. A crashed run without a record is evidence of a failed run, not missing data, but it
+has no line either: every gate that reads lines counts it as unread. A run the runner could not assemble
+(`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason, while its
+record still counts.
 
 A bar on a fight that a run may not reach reads the runs that reached it (rule E, the owner's decision of 2026-12-24):
 G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
@@ -73,8 +73,9 @@ heard from both.
 
 A run that ended before Rom'ogg has no encounter line. It is one that got to no fight, not an unread one, if both
 sources say so (PM, 2026-12-25): dungeon-clear's record, whole and no success, names no boss and counts no kill, and
-the log has the 18 pool lines that open a run and a whole mech line with every count of a fight at 0, and no other line
-of the dungeon's (gates.leave_out_early). At most one of set A's ten is read so; if two did, both are unread.
+the log has the 18 pool lines that open a run and a whole mech line with every count of a fight at 0, and beside them
+only the trash's flat amounts and deaths outside of any pull (gates.leave_out_early). At most one of set A's ten is read
+so; if two ended there, both are unread.
 
 The count behind a bar that wants a 0 has to be shown to count (rule H, PM, 2026-12-24), or its pass is no data; a fail
 stays one. In the build, in any line of either set or of a stimulus, above 0 once: skull_hits and zealots_evolved (G7),
@@ -130,7 +131,11 @@ PLAN_COUNTERS = ("flicker_max_10s", "tank_released", "beam_plans", "karsh_plans"
 # The mobs that name a boss in dungeon-clear's record: himself, Corla's evolved zealots and Obsidius's shadows.
 MET = {39665: "romogg", 39679: "corla", 39987: "corla", 39698: "karsh", 39700: "beauty", 39705: "obsidius",
        40817: "obsidius"}
-WHOLE_WAY = ("raz_stall_near", "raz_near_samples", "stall_samples")  # the counts that begin before the first boss
+# What a run that ended before Rom'ogg may have written beside its pools and its mech line: the flat amounts of the
+# trash before him and a death outside of any pull. And the counts that begin before him.
+EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_brc_(?:pool|mech) .*|dojo_brc_flat spell=(?:76478|76512|77568) amount=-?\d+|"
+                         r"dojo_brc_death instance=\d+ pull=0 boss=none .*\bkiller=(\w+) .*\balive=\d)\s*$")
+WHOLE_WAY = ("raz_stall_near", "raz_near_samples", "stall_samples")
 SHARED = "a second instance was open, so its plan counters cannot tell how far it got"
 # The lines of one boss's pulls that don't name him: Gravity Strike (76561) is Corla's.
 OWN_LINES = {boss: rf"dojo_brc_{boss}" for boss in BOSSES} | {"corla": r"dojo_brc_(?:beam|flat .*\bspell=76561)"}
@@ -272,8 +277,8 @@ class _Parsed:
 
     def before_romogg(self):
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before the
-        first boss: the pools' lines, which open a run, and the mech line whole, every count of a fight 0, and no other
-        line."""
+        first boss: the pools' lines, which open a run, and the mech line whole, every count of a fight 0, and no line
+        but those of the way to him."""
         g.met_no_boss(self.run, MET, 0)
         if "pool" in self.bad or len(self.pools) != POOL_COUNT:
             raise Malformed(f"not its {POOL_COUNT} pool lines")
@@ -281,15 +286,15 @@ class _Parsed:
             raise Malformed("no usable mech line")
         if told := [k for k, v in self.mech.items() if v is None or v and k not in WHOLE_WAY]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
-        if any(re.search(r"(?<![\w-])(?:dojo_)?brc_(?!(?:pool|mech)\s)\w", x) for x in self.run.lines):
-            raise Malformed("a line of its log tells of more")
+        g.no_more(self.run.lines, "brc", EARLY_LINES, MET)
 
     def lost(self, boss: str, seen: bool) -> bool:
         """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do,
         names his or can't be read, a fight or end line still names his kill, the run fought a boss behind him, or its
         plan counters read na: no mask says here that he was never killed."""
         kill = rf"dojo_brc_(?:(?:fight|end) .*\bboss={boss}|{boss}) .*\bresult=kill(?:\s|$)"
-        kills = {"bossTimeline": (self.run.record or {}).get("bossTimeline")}
+        record = self.run.record if isinstance(self.run.record, dict) else {}
+        kills = {"bossTimeline": record.get("bossTimeline")}
         return not seen and (self.killed is None or self.killed > len(self.done) or self.plans_shared()
                              or any(MET.get(entry) == boss for entry in g.met(kills))
                              or any(re.search(kill, x) for x in self.run.lines)
