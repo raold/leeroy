@@ -1142,10 +1142,12 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
             _stop_early(table, out, state)
     except VoidsUnread as error:
         void_error = str(error)
+    build = state["source"]["revisions"]["source"]
+    judged_by = basis.named(build)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
                   sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=_mode_of(state),
-                  left=_left(table, state), paused=None, void_error=void_error,
-                  judged_by=basis.named(state["source"]["revisions"]["source"]))
+                  left=_left(table, state), paused=None, void_error=void_error, judged_by=judged_by,
+                  merges=basis.merges(build, judged_by))
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     if report["left"]:
@@ -1299,7 +1301,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
                   preflight=checked.preflight, overlay=state["overlay"], mode=state["mode"], paused=None,
-                  void_error=None, judged_by=source["judge"])
+                  void_error=None, judged_by=source["judge"],
+                  merges=basis.merges(source["revisions"]["source"], source["judge"]))
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     sessions = Sessions(layout, out, state, f"{table.label} sets", log)

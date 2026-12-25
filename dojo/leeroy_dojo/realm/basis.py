@@ -21,6 +21,7 @@ from .layout import LayoutError
 TREE = Path(__file__).resolve().parents[3]  # the checkout this code runs from
 DIRTY = "-dirty"
 JUDGE = re.compile(r"^Judge: ([0-9a-f]{40})$", re.MULTILINE)
+PYTHON, NATIVE = "dojo/leeroy_dojo/", ("modules/", "patches/", "scripts/dojo/")
 SERVER_WRITES = {  # the only tables no checksum is taken of
     "updates": "the updater lists what it applied, with its time; what that changed shows in the other tables",
     "version": "the core writes its revision there at every boot",
@@ -79,6 +80,30 @@ def named(build: str) -> str:
         return judge(build)
     except LayoutError:
         return running()
+
+
+def merges(build: str, judged: str) -> list[dict] | None:
+    """What main merged after the build up to the commit that judges it that changed both the Python and the binary's
+    side, the oldest first: there the judge may expect lines the build's binary never writes, which nothing else shows,
+    so a person reads each (PM, 2026-12-24). None if this checkout cannot tell."""
+    judged = judged.removesuffix(DIRTY)
+    if _git("merge-base", "--is-ancestor", build, judged) is None:
+        return None
+    log = _git("-c", "core.quotePath=off", "log", "--first-parent", "-m", "--name-only", "--no-renames", "--reverse",
+               "--format=%x01%H%x00%s%x00%b%x00", f"{build}..{judged}")
+    found = []
+    for entry in log.split("\x01")[1:]:
+        commit, subject, body, names = entry.split("\0")
+        changed = names.split("\n")
+        if not any(name.startswith(PYTHON) for name in changed) or not any(name.startswith(NATIVE) for name in changed):
+            continue
+        number, title = None, subject
+        if request := re.match(r"Merge pull request #(\d+) from ", subject):
+            number, title = request[1], body.strip().split("\n")[0] or subject
+        elif request := re.fullmatch(r"(.*) \(#(\d+)\)", subject):
+            title, number = request.groups()
+        found.append(dict(number=number and int(number), commit=commit, title=title))
+    return found
 
 
 def rows(layout) -> dict[str, str]:
