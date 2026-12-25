@@ -61,7 +61,8 @@ STIMULI = {
     "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"],
     "quickkill": [f"dojo_brc_stim name=quickkill boss={b} auras_left=0" for b in brc.BOSSES],
     "puppy": ["dojo_brc_stim name=puppy beauty_out=1 pulls=2"],
-    "xp": ["dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=0"],
+    "xp": ["dojo_brc_stim name=xp member=1 level=81 gained=560000 gained5=560000 needed=1704400 dead_kills=0 "
+           "paying_kills=60"],
 }
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
 BOOT = brc.Boot(lines=("Using configuration file worldserver.conf", READY), errors=())
@@ -297,6 +298,32 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(verdict("C4", set_82=mixed(slow, 3)), "fail")  # a run without a turn is judged as any other
         self.assertIn("post turns a run", gates(set_82=mixed({"mech": {"beam_left": 0}}, 1))["C4"].detail)
 
+    def test_c4_prints_the_late_returns_and_never_reads_them(self):
+        """two and the PM, 2026-12-24: whether Corla's fear or a death made a return late. An open return's time is the
+        fight's length less the last stack and the aura's 15 s."""
+        def beams(*lines):
+            extra = [f"dojo_brc_beam instance=1 pull=2 member=12 {line}" for line in lines]
+            return gates(set_82=[run(extra=extra)] + [run() for _ in range(9)])["C4"]
+        plain = gates()["C4"]
+        self.assertIn("returns over 20 s: 0 of 0 reported", plain.detail)
+        length = KILL_MS["corla"]
+        got = beams("post=1 stacks=82 left_ms=1000 back_ms=20000 ended=back died=0 feared=1",
+                    "post=1 stacks=82 left_ms=1000 back_ms=20001 ended=back died=0 feared=1",
+                    "post=0 stacks=70 left_ms=1000 back_ms=30000 ended=back died=1 feared=0",
+                    "post=1 stacks=57 left_ms=1000 back_ms=30000 ended=back died=0 feared=1",
+                    f"post=1 stacks=83 left_ms={length - 35000} back_ms=-1 ended=over died=1 feared=0",
+                    f"post=1 stacks=83 left_ms={length - 35001} back_ms=-1 ended=over died=1 feared=0")
+        self.assertEqual(got.verdict, plain.verdict)
+        self.assertIn("returns over 20 s: 3 of 5 reported (1 feared, 2 died)", got.detail)
+        broken = beams("post=1 stacks=EVIL left_ms=1000 back_ms=5 ended=back died=0 feared=0")
+        self.assertEqual(broken.verdict, plain.verdict)
+        self.assertIn("returns over 20 s: unreadable in run 1", broken.detail)
+        self.assertNotIn("EVIL", broken.detail)
+        orphan = gates(set_82=[run(extra=["dojo_brc_beam instance=1 pull=9 member=12 post=1 stacks=83 left_ms=1000 "
+                                          "back_ms=-1 ended=over died=0 feared=0"])] + [run() for _ in range(9)])["C4"]
+        self.assertEqual(orphan.verdict, plain.verdict)
+        self.assertIn("returns over 20 s: unreadable in run 1", orphan.detail, "its pull has no fight line")
+
     def test_c4_tells_who_left_with_a_post_and_who_without(self):
         got = gates(set_82=mixed({"mech": {"beam_left_other": 3, "beam_return_other_s_max": 14}}, 1))["C4"]
         self.assertEqual(got.verdict, "pass")
@@ -430,34 +457,87 @@ class StimuliTest(unittest.TestCase):
         self.assertEqual(verdict("C8", stimuli=self.stim(puppy=["dojo_brc_stim name=xp beauty_out=1 pulls=2"])),
                          "no data")
         for level, want in ((80, "no data"), (81, "pass"), (82, "no data")):
-            xp = [f"dojo_brc_stim name=xp level={level} gained=560000 needed=1704400 dead_kills=0"]
+            xp = [f"dojo_brc_stim name=xp level={level} gained=560000 gained5=560000 needed=1704400 dead_kills=0"]
             self.assertEqual(verdict("G10", stimuli=self.stim(xp=xp)), want, level)
 
     def test_g10_xp_edges(self):
         for gained, want in ((511319, "fail"), (511320, "pass"), (511321, "pass"), (613583, "pass"),
                              (613584, "pass"), (613585, "fail")):
-            xp = [f"dojo_brc_stim name=xp level=81 gained={gained} needed=1704400 dead_kills=0"]
+            xp = [f"dojo_brc_stim name=xp level=81 gained={gained} gained5=560000 needed=1704400 dead_kills=0"]
             self.assertEqual(verdict("G10", stimuli=self.stim(xp=xp)), want, gained)
-        for line in ("dojo_brc_stim name=xp level=81 needed=1704400 dead_kills=0",
-                     "dojo_brc_stim name=xp level=81 gained=abc needed=1704400 dead_kills=0",
-                     "dojo_brc_stim name=xp level=81 gained=560000 needed=0 dead_kills=0",
-                     "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400",
-                     "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=x"):
+        for line in ("dojo_brc_stim name=xp level=81 gained5=560000 needed=1704400 dead_kills=0",
+                     "dojo_brc_stim name=xp level=81 gained=abc gained5=560000 needed=1704400 dead_kills=0",
+                     "dojo_brc_stim name=xp level=81 gained=560000 gained5=560000 needed=0 dead_kills=0",
+                     "dojo_brc_stim name=xp level=81 gained=560000 gained5=560000 needed=1704400",
+                     "dojo_brc_stim name=xp level=81 gained=560000 gained5=560000 needed=1704400 dead_kills=x",
+                     "dojo_brc_stim name=xp level=81 gained=560000 gained5=abc needed=1704400 dead_kills=0"):
             self.assertEqual(verdict("G10", stimuli=self.stim(xp=[line])), "no data", line)
         self.assertEqual(verdict("G10", stimuli={}), "no data")
-        two = STIMULI["xp"] + ["dojo_brc_stim name=xp level=81 gained=500000 needed=1704400 dead_kills=0"]
+        two = STIMULI["xp"] + ["dojo_brc_stim name=xp level=81 gained=500000 gained5=500000 needed=1704400 dead_kills=0"]
         self.assertEqual(verdict("G10", stimuli=self.stim(xp=two)), "fail")
 
     def test_g10_judges_every_member_and_tells_who_was_dead_at_a_paid_kill(self):
         """main's verdict: a member paid too little fails the bar, dead at a kill or not. The kills it missed are printed."""
-        dead = "dojo_brc_stim name=xp level=81 gained=300000 needed=1704400 dead_kills=2"
+        dead = "dojo_brc_stim name=xp level=81 gained=300000 gained5=290000 needed=1704400 dead_kills=2"
         got = gates(stimuli=self.stim(xp=STIMULI["xp"] + [dead]))["G10"]
         self.assertEqual(got.verdict, "fail")
         self.assertIn("1/2 inside 30-36%", got.detail)
         self.assertIn("dead at a paid kill: 17.602% missed 2", got.detail)
-        inside = "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=1"
+        inside = "dojo_brc_stim name=xp level=81 gained=560000 gained5=530000 needed=1704400 dead_kills=1"
         self.assertEqual(verdict("G10", stimuli=self.stim(xp=[inside])), "pass")
         self.assertNotIn("dead at", gates()["G10"].detail)
+
+    def test_g10_reads_the_share_of_five_living_members_as_well(self):
+        """PM, 2026-12-24: the core pays the living more while a member is dead. The raw window stands, as on main, and the
+        share as if all five were alive must be inside it too: this only ever tightens the verdict."""
+        def g10(*lines):
+            return gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
+                                               for line in lines]))["G10"]
+        for gained5, want in ((511319, "fail"), (511320, "pass"), (613584, "pass"), (613585, "fail")):
+            self.assertEqual(g10(f"gained=560000 gained5={gained5}").verdict, want, gained5)
+        lifted = g10("gained=520000 gained5=480000")
+        self.assertEqual(lifted.verdict, "fail")
+        self.assertIn("1/1 inside 30-36%: 30.509%", lifted.detail)
+        self.assertIn("as if five were alive 0/1 inside 30-36%: 28.162%", lifted.detail)
+        self.assertEqual(g10("gained=640000 gained5=560000").verdict, "fail", "the raw window stands")
+
+    def test_g10_without_the_share_of_five_never_passes(self):
+        """A line without it, or one whose rate the observer could not read, is no data; a known fail still fails."""
+        def g10(*lines):
+            return gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
+                                               for line in lines]))["G10"]
+        for unread in ("gained=560000", "gained=560000 gained5=na"):
+            got = g10(unread)
+            self.assertEqual(got.verdict, "no data", unread)
+            self.assertIn("no share of five in 1/1 lines", got.detail)
+            self.assertEqual(g10(unread, "gained=560000 gained5=560000").verdict, "no data", unread)
+            self.assertEqual(g10(unread, "gained=560000 gained5=500000").verdict, "fail", unread)
+        self.assertEqual(g10("gained=500000").verdict, "fail", "main fails it")
+        self.assertEqual(g10("gained=500000 gained5=na").verdict, "fail")
+        for damaged in ("gained5=EVIL", "gained5=", "gained5=-3", "gained5=5e5", "gained5=560000x"):
+            with self.subTest(damaged=damaged):  # the review of #790, I1: main fails these, whatever the share says
+                self.assertEqual(g10(f"gained=560000 {damaged}").verdict, "no data")
+                self.assertEqual(g10(f"gained=300000 {damaged}").verdict, "fail")
+                hidden = g10(f"gained=560000 {damaged}", "gained=300000 gained5=300000")
+                self.assertEqual(hidden.verdict, "fail", "another member's fail stands")
+                self.assertNotIn("EVIL", hidden.detail)
+
+    def test_g10_takes_the_member_and_the_paying_kills_and_judges_neither(self):
+        """The review of #790, M3: read for the rules PR, which will. An older line has neither."""
+        def g10(*lines):
+            return gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
+                                               for line in lines]))["G10"]
+        for gained, want in ((560000, "pass"), (500000, "fail")):
+            paid = f"gained={gained} gained5={gained}"
+            old = g10(paid)
+            self.assertEqual(old.verdict, want)
+            for more in ("member=2 paying_kills=60", "member=2", "paying_kills=60", "member=na paying_kills=na",
+                         "member=EVIL paying_kills=-1", "member= paying_kills="):
+                with self.subTest(gained=gained, more=more):
+                    self.assertEqual(g10(f"{more} {paid}"), old)
+        same = "member=1 paying_kills=60 gained=560000 gained5=560000"
+        self.assertEqual(g10(same, same).verdict, "pass", "one member twice is the rules PR's to refuse")
+        self.assertEqual(g10("member=1 member=2 gained=300000 gained5=300000").verdict, "no data", "as on main")
 
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")
@@ -481,7 +561,7 @@ class StimuliTest(unittest.TestCase):
 
 
 class XpLinesTest(unittest.TestCase):
-    XP = "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=0"
+    XP = "dojo_brc_stim name=xp level=81 gained=560000 gained5=560000 needed=1704400 dead_kills=0"
 
     def runs(self):
         mech = "dojo_brc_mech instance=7 " + " ".join(f"{k}={v}" for k, v in GOOD_MECH.items())

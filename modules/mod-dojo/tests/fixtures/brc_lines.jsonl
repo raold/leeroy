@@ -12,4 +12,7 @@
 {"kind": "restart", "fields": {"obsidius_attackable": 0, "engaged": 1, "forced": 0}, "line": "dojo_brc_stim name=restart obsidius_attackable=0 engaged=1 forced=0"}
 {"kind": "quickkill", "fields": {"boss": "beauty", "auras_left": 0}, "line": "dojo_brc_stim name=quickkill boss=beauty auras_left=0"}
 {"kind": "puppy", "fields": {"beauty_out": 1, "pulls": 2}, "line": "dojo_brc_stim name=puppy beauty_out=1 pulls=2"}
-{"kind": "xp", "fields": {"level": 81, "gained": 560000, "needed": 1704400, "dead_kills": 3}, "line": "dojo_brc_stim name=xp level=81 gained=560000 needed=1704400 dead_kills=3"}
+{"kind": "xp", "fields": {"member": 1, "level": 81, "gained": 560000, "gained5": 531245, "needed": 1704400, "dead_kills": 3, "paying_kills": 60}, "line": "dojo_brc_stim name=xp member=1 level=81 gained=560000 gained5=531245 needed=1704400 dead_kills=3 paying_kills=60"}
+{"kind": "xp", "fields": {"member": 2, "level": 81, "gained": 560000, "gained5": null, "needed": 1704400, "dead_kills": 0, "paying_kills": 57}, "line": "dojo_brc_stim name=xp member=2 level=81 gained=560000 gained5=na needed=1704400 dead_kills=0 paying_kills=57"}
+{"kind": "beam", "fields": {"instance": 7, "pull": 1, "member": 12, "post": 1, "stacks": 83, "left_ms": 36400, "back_ms": 21300, "ended": "back", "died": 0, "feared": 1}, "line": "dojo_brc_beam instance=7 pull=1 member=12 post=1 stacks=83 left_ms=36400 back_ms=21300 ended=back died=0 feared=1"}
+{"kind": "beam", "fields": {"instance": 7, "pull": 2, "member": 13, "post": 0, "stacks": 70, "left_ms": 51000, "back_ms": -1, "ended": "over", "died": 1, "feared": 0}, "line": "dojo_brc_beam instance=7 pull=2 member=13 post=0 stacks=70 left_ms=51000 back_ms=-1 ended=over died=1 feared=0"}

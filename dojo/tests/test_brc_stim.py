@@ -88,7 +88,9 @@ def ticking(step):
     return read
 
 
-class RunTest(unittest.TestCase):
+class RunHarness(unittest.TestCase):
+    """The runner on a stopped realm that only exists here; test_stim_options.py runs on it too."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -170,6 +172,8 @@ class RunTest(unittest.TestCase):
     def starts(self):
         return [t.split()[3:4] + t.split()[5:] for t in self.native.sent if t.startswith("dojo brc start ")]
 
+
+class RunTest(RunHarness):
     def test_runs_every_stimulus_and_judges_g8_g9_and_c8(self):
         report = self.report()
         self.assertTrue(report["ok"], report)

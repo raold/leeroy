@@ -366,13 +366,16 @@ LOOPS_ALLOWED = {
     "BlackrockCaverns/Corla.cpp boss_corla_herald_of_twilight":
         "Drain Essence and Evolution belong to the phase before the fight, 17 s apart; in it she has only Dark Command",
     "Stonecore/Azil.cpp npc_azil_gravity_well": "both auras of the well are instant casts",
+    "Stonecore/Trash.cpp npc_sc_millhouse_manastorm":
+        "both looks are there; the one spell they let through, 86838, is an instant aura and never in progress",
     "TempleOfTheJadeSerpent/Liu.cpp boss_yu_lon_tjs":
         "Beaten stops her cast and empties her events, Jade Fire's too, before her breath is scheduled",
     "TempleOfTheJadeSerpent/Lorewalker.cpp boss_lorewalker_stonestep":
         "one Meditation ends each story, and one pull tells one story",
     "TempleOfTheJadeSerpent/ShaOfDoubt.cpp npc_figment_of_doubt": "every spell of FigmentSpells is an instant cast",
     "TempleOfTheJadeSerpent/WiseMari.cpp boss_wise_mari":
-        "Call Water waits until the Hydrolance volley is over (hydroVolley)",
+        "Call Water waits until the Hydrolance volley is over (hydroVolley), and a Hydrolance due during Call Water's "
+        "cast comes again in 8-12 s (hydro_rearm)",
     "ThroneOfTheTides/Ozumat.cpp boss_ozumat": "the globe's impact and his blight are instant casts",
     "ThroneOfTheTides/Ozumat.cpp npc_ozumat_neptulonAI":
         "each of his casts is scheduled by the event before it, for after that event's own cast",
@@ -381,22 +384,24 @@ LOOPS_ALLOWED = {
     "VortexPinnacle/Asaad.cpp npc_asaad_unstable_grounding_field":
         "each beam ends the one before it itself, and its last cast is a CastSpell, which no running beam refuses",
 }
+# Creatures that draw an event outside a while loop, each with why no cast can be lost there.
+SINGLE_DRAWS = {
+    "BlackrockCaverns/Trash.cpp npc_fire_cyclone": "its one event, and the aura it puts on is triggered",
+    "Stonecore/Azil.cpp boss_high_priestess_azil":
+        "the grip's own event map: its one event squeezes during her channel, and that cast is triggered",
+    "TempleOfTheJadeSerpent/Lorewalker.cpp npc_haunting_sha": "its one event, after a look at the cast in progress",
+    "TempleOfTheJadeSerpent/Lorewalker.cpp npc_strife_peril": "its one event, after a look at the cast in progress",
+    "TempleOfTheJadeSerpent/Lorewalker.cpp npc_sun": "its one event, and Sunfire Rays is triggered",
+    "VortexPinnacle/Trash.cpp npc_skyfall_star": "its one event only moves it; its one cast is at its engage",
+}
 # Loops that do lose casts on main, by file and creature, with the date they were found and what is lost. This is no
 # allow-list: an entry goes with the fix of its loop, and the test fails until it does.
-OPEN_FAULTS = {
-    "BlackrockCaverns/Beauty.cpp npc_beauty_puppy": "2026-12-24: Lava Drool",
-    "BlackrockCaverns/Corla.cpp npc_corla_twilight_zealot":
-        "2026-12-24: Force Blast, Gravity Strike and Grievous Whirl, whatever is due during Shadow Strike's 3 s",
-    "Stonecore/Trash.cpp npc_sc_millhouse_manastorm": "2026-12-24: Shadow Bolt",
-    "ThroneOfTheTides/ErunakGhursha.cpp npc_tott_erunak_stonespeaker": "2026-12-24: Emberstrike and Magma Splash",
-    "ThroneOfTheTides/Nazjar.cpp boss_lady_nazjar": "2026-12-24: Summon Geyser and Fungal Spores",
-    "ThroneOfTheTides/Nazjar.cpp npc_nazjar_nazjar_tempest_witch": "2026-12-24: Lightning Surge",
-    "ThroneOfTheTides/Ozumat.cpp npc_ozumat_vicious_mindlasher":
-        "2026-12-24: Brain Spike, which has no repeat: lost for the whole fight",
-    "ThroneOfTheTides/Ulthok.cpp boss_commander_ulthok": "2026-12-24: Curse of Fatigue",
-}
+OPEN_FAULTS: dict[str, str] = {}
 CASTING = r"me->(?:HasUnitState\(UNIT_STATE_CASTING\)|IsActionPreventedByCasting\(\))"
-CAST = re.compile(r"(?<![\w>.])(?:DoCast(?:Self|Victim|AOE)?|me->Cast(?:Custom)?Spell)\s*\(")
+CAST = re.compile(r"(?:(?<![\w>.])|\bthis->)(DoCast\w*|me->Cast\w*Spell)\s*\(")
+# Its own argument says whether a cast is triggered: the last one, but for these two.
+TRIGGERED_AT = {"DoCastRandomTarget": 4, "DoCastMaxThreat": 4}
+DRAW = re.compile(r"\bExecuteEvent\s*\(\s*\)")
 FUNCTION = re.compile(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:override\s*)?(?:final\s*)?\{")
 
 
@@ -427,12 +432,12 @@ def cast_calls(text: str) -> int:
     a CastSpell cut the other one short."""
     found = 0
     for m in CAST.finditer(text):
-        call, depth, last = text[m.end():closed(text, m.end() - 1) - 1], 0, 0
-        for i, c in enumerate(call):
+        given, depth = [""], 0
+        for c in text[m.end():closed(text, m.end() - 1) - 1]:
             depth += (c in "({[") - (c in ")}]")
-            if c == "," and not depth:
-                last = i + 1
-        found += not re.search(r"\btrue\b|TRIGGERED_", call[last:])
+            given = given + [""] if c == "," and not depth else given[:-1] + [given[-1] + c]
+        at = TRIGGERED_AT.get(m[1], len(given) - 1)
+        found += not re.search(r"\btrue\b|TRIGGERED_(?!NONE\b)", "".join(given[at:at + 1]))
     return found
 
 
@@ -461,29 +466,65 @@ def casting_events(body: str, own: dict[str, str]) -> int:
     return sum(1 for event in events + cases if casts(event)) + 2 * bool(casts(head))
 
 
-LOOK = rf"if\({CASTING}(?:&&[^;{{}}]*)?\)(?:return;|{{return;}}|break;)"
+LOOK = rf"if\({CASTING}\)(?:return;|{{return;}}|break;|{{break;}})"
 
 
 def squeezed(text: str) -> str:
     return re.sub(r"\s", "", text)
 
 
+def creature(text: str, at: int) -> str:
+    """The class or struct last begun before `at`."""
+    return re.findall(r"\b(?:struct|class)\s+(\w+)[^;{}]*\{", text[:at])[-1]
+
+
+def loops(text: str) -> tuple[list[tuple[int, str, str]], list[int]]:
+    """The while loops that draw their events one at a time, each as its place, its head and its body, and the places of
+    the events drawn in any other way: no such loop around it, or a second one drawn in the same turn of it."""
+    whiles, drawing, outside = [], [], []
+    for m in re.finditer(r"\bwhile\s*\(", text):
+        end = closed(text, m.end() - 1)
+        if (body := statement(text, end)) != ";":  # that is the end of a do
+            whiles.append((m.start(), text[m.end():end - 1], body, text.index(body, end) + len(body)))
+    for draw in DRAW.finditer(text):
+        inner = max((loop for loop in whiles if loop[0] < draw.start() < loop[3]), default=None)
+        if inner is None or inner in drawing:
+            outside.append(draw.start())
+        else:
+            drawing.append(inner)
+    return [loop[:3] for loop in drawing], outside
+
+
+def turn(body: str) -> str:
+    """A loop's body without the loops inside it, whose continue is their own."""
+    while m := re.search(r"\b(?:for|while)\s*\(", body):
+        end = closed(body, m.end() - 1)
+        body = body[:m.start()] + body[end:].replace(statement(body, end), "", 1)
+    return body
+
+
 def run_on(source: str) -> list[str]:
     """The creatures with an event loop that can start a cast during another: one of the two casts is lost, and its
     event is spent all the same. Such a loop needs a look at the cast in progress twice: ahead of it, for one begun in
-    an earlier update, and after each event. The core's own loop (BossAI) has both."""
+    an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception is none,
+    and neither is one at the end that a continue passes by. Not seen: `me` cast through a pointer of another name."""
     text, out = code(source), []
     own = functions(text)
-    for m in re.finditer(r"\bwhile\s*\(", text):
-        end = closed(text, m.end() - 1)
-        body = statement(text, end)
-        if "ExecuteEvent()" not in text[m.start():end] + body or re.search(CASTING, text[m.start():end]):
+    for start, head, body in loops(text)[0]:
+        if re.search(rf"!{CASTING}", head) and "||" not in head:
             continue
-        around = [f.end() for f in FUNCTION.finditer(text, 0, m.start()) if closed(text, f.end() - 1) > m.start()]
-        ahead = re.search(LOOK, squeezed(text[around[-1]:m.start()]))
-        if not (ahead and re.search(LOOK + "}$", squeezed(body))) and casting_events(body, own) > 1:
-            out.append(re.findall(r"\b(?:struct|class)\s+(\w+)[^;{}]*\{", text[:m.start()])[-1])
+        around = [f.end() for f in FUNCTION.finditer(text, 0, start) if closed(text, f.end() - 1) > start]
+        ahead = re.search(LOOK, squeezed(text[around[-1]:start]))
+        after = re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body))
+        if not (ahead and after) and casting_events(body, own) > 1:
+            out.append(creature(text, start))
     return out
+
+
+def drawn_outside(source: str) -> list[str]:
+    """The creatures that draw an event where run_on doesn't read: not in a while loop, one at a time."""
+    text = code(source)
+    return [creature(text, at) for at in loops(text)[1]]
 
 
 class EventLoopTest(unittest.TestCase):
@@ -500,6 +541,12 @@ class EventLoopTest(unittest.TestCase):
         for lost in OPEN_FAULTS.values():
             self.assertRegex(lost, r"^20\d\d-\d\d-\d\d: \w")
 
+    def test_an_event_is_drawn_outside_a_while_loop_only_for_a_reason(self):
+        """run_on reads while loops alone. Whatever draws events another way may lose a cast without being seen."""
+        found = [f"{path.parent.name}/{path.name} {creature}" for path in sorted(DUNGEONS.glob("*/*"))
+                 for creature in drawn_outside(path.read_text(encoding="utf-8"))]
+        self.assertEqual(sorted(found), sorted(SINGLE_DRAWS), "each needs a reason, and nothing else has one")
+
     def test_every_dungeon_has_event_loops_to_read(self):
         folders = [path for path in DUNGEONS.iterdir() if path.is_dir()]
         self.assertGreaterEqual(len(folders), 4)
@@ -513,7 +560,7 @@ class LoopReaderTest(unittest.TestCase):
              case EVENT_B: DoCast(target, SPELL_B); events.Repeat(2s); break;"""
 
     LOOKS = ("if (me->HasUnitState(UNIT_STATE_CASTING)) return;",
-             "if (me->HasUnitState(UNIT_STATE_CASTING) && !me->FindCurrentSpellBySpellId(SPELL_C)) return;",
+             "if (me->HasUnitState(UNIT_STATE_CASTING)) { break; }",
              "if (me->IsActionPreventedByCasting()) { return; }")
 
     def loop(self, events, ahead="", last="", head="uint32 eventId = events.ExecuteEvent()", more=""):
@@ -528,6 +575,15 @@ class LoopReaderTest(unittest.TestCase):
         self.assertEqual(run_on(self.loop(self.TWO)), ["npc_one"])
         condition = "!me->HasUnitState(UNIT_STATE_CASTING) && (eventId = events.ExecuteEvent())"
         self.assertEqual(run_on(self.loop(self.TWO, head=condition)), [])
+        self.assertEqual(run_on(self.loop(self.TWO, head=condition[1:])), ["npc_one"])
+
+    def test_a_loop_inside_another_is_read_by_itself(self):
+        look = self.LOOKS[0]
+        cases = ("", look, look, []), ("", look, "", ["npc_one"]), (look, "", look, ["npc_one"])
+        for outer, ahead, last, found in cases:
+            events = f"while (uint32 eventId = events.ExecuteEvent()) {{ switch (eventId) {{ {self.TWO} }} {last} }}"
+            source = f"void UpdateAI(uint32) {{ {outer} while (Busy()) {{ {ahead} {events} Go(); }} }}"
+            self.assertEqual(run_on(f"struct npc_one {{ {source} }};"), found)
 
     def test_a_look_in_a_comment_inside_one_event_or_in_another_function_is_none(self):
         look = self.LOOKS[0]
@@ -535,6 +591,46 @@ class LoopReaderTest(unittest.TestCase):
         self.assertEqual(run_on(self.loop("case EVENT_C: " + look + self.TWO, look)), ["npc_one"])
         elsewhere = self.loop(self.TWO, last=look).replace("void UpdateAI", f"void Reset() {{ {look} }} void UpdateAI")
         self.assertEqual(run_on(elsewhere), ["npc_one"])
+
+    def test_a_look_with_an_exception_is_none(self):
+        """What it lets through is for a reason in LOOPS_ALLOWED to say."""
+        some = "if (me->HasUnitState(UNIT_STATE_CASTING) && !me->FindCurrentSpellBySpellId(SPELL_C)) return;"
+        self.assertEqual(run_on(self.loop(self.TWO, self.LOOKS[0], some)), ["npc_one"])
+        self.assertEqual(run_on(self.loop(self.TWO, some, self.LOOKS[0])), ["npc_one"])
+        either = "phase == 2 || !me->HasUnitState(UNIT_STATE_CASTING) && (eventId = events.ExecuteEvent())"
+        self.assertEqual(run_on(self.loop(self.TWO, head=either)), ["npc_one"])
+
+    def test_an_event_that_continues_passes_the_look_at_the_end_by(self):
+        look, passed = self.LOOKS[0], self.TWO.replace("break;", "continue;", 1)
+        self.assertEqual(run_on(self.loop(passed, look, look)), ["npc_one"])
+        inner = self.TWO.replace("break;", "for (auto& one : all) { if (!one) continue; one.Go(); } break;", 1)
+        self.assertEqual(run_on(self.loop(inner, look, look)), [])
+
+    def test_every_way_to_cast_counts(self):
+        for cast in ("DoCastRandomTarget(SPELL_A)", "DoCastRandomTarget(SPELL_A, 0, 40.0f, true)",
+                     "DoCastMaxThreat(SPELL_A, 1, 0.0f, true, false)", "me->CastSpell(me, SPELL_A, TRIGGERED_NONE)",
+                     "this->DoCastAOE(SPELL_A)",
+                     "me->CastCustomSpell(SPELL_A, SPELLVALUE_BASE_POINT0, 5, target)"):
+            self.assertEqual(run_on(self.loop(self.TWO.replace("DoCastVictim(SPELL_A)", cast))), ["npc_one"], cast)
+        for cast in ("DoCastRandomTarget(SPELL_A, 0, 40.0f, true, true)",
+                     "me->CastSpell(me, SPELL_A, TRIGGERED_FULL_MASK)",
+                     "instance->DoCastSpellOnPlayers(SPELL_A)"):
+            self.assertEqual(run_on(self.loop(self.TWO.replace("DoCastVictim(SPELL_A)", cast))), [], cast)
+
+    def test_an_event_drawn_outside_a_while_loop_is_named(self):
+        inside = self.loop(self.TWO)
+        self.assertEqual(drawn_outside(inside), [])
+        self.assertEqual(drawn_outside(inside.replace("ExecuteEvent()", "ExecuteEvent ( )")), [])
+        self.assertEqual(run_on(inside.replace("ExecuteEvent()", "ExecuteEvent ( )")), ["npc_one"])
+        handler = "struct npc_b : public BossAI { void ExecuteEvent(uint32 eventId) override { } };"
+        self.assertEqual(drawn_outside(handler), [])
+        for body in ("for (uint32 id; (id = events.ExecuteEvent()); ) DoCastSelf(id);",
+                     "uint32 id; do { DoCastSelf(1); } while ((id = events.ExecuteEvent()));",
+                     "if (events.ExecuteEvent() == EVENT_A) DoCastSelf(1);",
+                     "while (uint32 id = Next()) DoCastSelf(id); } uint32 Next() { return events.ExecuteEvent();",
+                     "while (uint32 id = events.ExecuteEvent()) { DoCastSelf(id); id = events.ExecuteEvent(); }"):
+            source = f"struct npc_a {{ }}; struct npc_one {{ void UpdateAI(uint32) {{ {body} }} }};"
+            self.assertEqual(drawn_outside(source), ["npc_one"], body)
 
     def test_one_cast_or_triggered_ones_need_none(self):
         self.assertEqual(run_on(self.loop("case EVENT_A: DoCastSelf(SPELL_A); break; case EVENT_B: Talk(1);")), [])
@@ -559,6 +655,48 @@ class LoopReaderTest(unittest.TestCase):
                          ["npc_one"])
 
 
+# Judges that read nothing after a run's last kill, each with why. Any other judge's map has to be one on which
+# dungeon-clear holds a test run's end (kTestHoldMaps, its patch 0020 and later): the run ends on that kill, and what
+# the harness would read 5 s after it is lost.
+NOTHING_AFTER = {
+    "brc": "its fields on Obsidius are read up to his kill, and nothing of his is looked for afterwards",
+    "tjs": "its doors open on Mari's and Lorewalker's kills, before the Sha's, and loot is read in the kill's own hook",
+    "tott": "Ozumat's fields end with his kill, and the charm it times after a kill is Ghur'sha's",
+}
+CLEAR_PATCHES = Path(__file__).resolve().parents[2] / "patches" / "mod-dungeon-clear"
+
+
+def held_maps(patches) -> set[int]:
+    """The maps in dungeon-clear's kTestHoldMaps, as the last of the patches that sets the list leaves it."""
+    added = re.compile(r"^\+.*\bkTestHoldMaps\[\]\s*=\s*\{([^}]*)\}", re.M)
+    lists = [found for text in patches for found in added.findall(text)]
+    return {int(n) for n in re.findall(r"\d+", lists[-1])} if lists else set()
+
+
+class LastKillTest(unittest.TestCase):
+    def test_a_judge_that_reads_after_the_last_kill_has_its_map_held(self):
+        held = held_maps(path.read_text(encoding="utf-8") for path in sorted(CLEAR_PATCHES.glob("*.patch")))
+        self.assertTrue(held, "no patch sets kTestHoldMaps")
+        for name in sorted(on_disk()):
+            with self.subTest(name):
+                module = importlib.import_module(f"leeroy_dojo.realm.{name}")
+                source = (REALM / f"{name}.py").read_text(encoding="utf-8")
+                late = re.findall(rf"\b\w+_\d+s_{module.BOSSES[-1]}\b", source)
+                if name in NOTHING_AFTER:
+                    self.assertEqual(late, [], "read seconds after the last boss's kill")
+                    self.assertNotIn(getattr(module, "MAP", None), held, "needs no entry here")
+                else:
+                    self.assertIn(module.MAP, held, "dungeon-clear ends its runs on the last kill")
+        self.assertEqual(set(NOTHING_AFTER) - on_disk(), set(), "no such judge")
+
+    def test_the_last_patch_that_sets_the_list_counts(self):
+        first = "+    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };\n"
+        later = "-    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };\n" + first.replace("725", "725, 657")
+        self.assertEqual(held_maps(["", first]), {725})
+        self.assertEqual(held_maps([first, later, "+for (auto held : kTestHoldMaps)"]), {725, 657})
+        self.assertEqual(held_maps([" " + first[1:]]), set())
+
+
 # Bosses whose list of auras a quick kill is checked for (PlayerAuras) is empty: the policy, the boss's place, and why.
 EMPTY_LISTS = {
     "Brc 2": "Karsh: his fight leaves no aura on a player",
@@ -581,9 +719,12 @@ STAGED = next((up / "client-patches" for up in Path(__file__).resolve().parents 
 
 
 def aura_lists(policy: str) -> list[list[int]]:
-    """The auras of each boss, in the order of the policy's PlayerAuras."""
-    body = functions(code(policy)).get("PlayerAuras", "")
-    return [[int(n) for n in re.findall(r"\d+", group)] for group in re.findall(r"\{([\d\s,]*)\}", body)]
+    """The auras of each boss, in the order of the policy's PlayerAuras. A list that names one another way is refused:
+    left out, it would go unchecked and move every later boss up by one."""
+    lists = re.findall(r"\{([^{};]*)\}", functions(code(policy)).get("PlayerAuras", ""))
+    if named := [group.strip() for group in lists if not re.fullmatch(r"[\d\s,]*", group)]:
+        raise ValueError(f"PlayerAuras holds more than numbers: {named}")
+    return [[int(n) for n in re.findall(r"\d+", group)] for group in lists]
 
 
 def policies() -> dict[str, tuple[str, list[list[int]]]]:
@@ -653,6 +794,13 @@ class QuickKillAuraTest(unittest.TestCase):
                     seen |= {aura} if why else set()
                     self.assertTrue(why is None or aura in ODD_AURAS, why)
         self.assertEqual(set(ODD_AURAS) & set(rows) - seen, set(), "needs no entry here")
+
+    def test_a_list_with_anything_but_numbers_is_refused(self):
+        policy = "L const& PlayerAuras(uint32 boss) {{ static A const all = {{ {{ {} }}, {{}} }}; return all[boss]; }}"
+        self.assertEqual(aura_lists(policy.format("80800, 80801, // both\n")), [[80800, 80801], []])
+        for auras in ("SPELL_X", "80800, SPELL_Y", "80800, Aura(80801)"):
+            with self.subTest(auras), self.assertRaisesRegex(ValueError, "PlayerAuras"):
+                aura_lists(policy.format(auras))
 
     def test_the_rule_for_an_aura_that_cannot_simply_be_put_on(self):
         def row(*effects):

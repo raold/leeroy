@@ -348,10 +348,20 @@ def run(args: argparse.Namespace) -> int:
             if report.get("limit"):
                 print(f"     limit: {report['limit']}")
             used = report.get("stimuli_report")
-            if others := [a["folder"] for a in report.get("attempts", []) if a["folder"] != used]:
+            folders = [a["folder"] for a in report.get("attempts", [])]
+            if used and used not in folders:  # none was found, and why
+                print(f"     stimuli: {used}")
+            if others := [name for name in folders if name != used]:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):
                 print("     left: " + ", ".join(f"{k} {v}" for k, v in report["left"].items()))
+            if held := report.get("voids"):
+                lost = sum(v["result"] in sets.VOID_LOSSES for v in held)
+                print("     void: " + ", ".join(f"{v['set']} {v['seed']} {v['result']} ({v['void']})" for v in held)
+                      + f"; losses: {lost} of {len(held)}")
+            for key in ("void_cap", "void_error"):
+                if report.get(key):
+                    print(f"     {report[key]}")
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1
