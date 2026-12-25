@@ -992,7 +992,17 @@ public:
 class BrcXp : public PlayerScript
 {
 public:
-    BrcXp() : PlayerScript("DojoBrcXp", {PLAYERHOOK_ON_GIVE_EXP}) { }
+    BrcXp() : PlayerScript("DojoBrcXp", {PLAYERHOOK_ON_GIVE_EXP, PLAYERHOOK_ON_REWARD_KILL_REWARDER}) { }
+    // The group's rate for this kill, just before its XP: G10's share of five needs it. Read, never written.
+    void OnPlayerRewardKillRewarder(Player* player, KillRewarder* /*rewarder*/, bool /*isDungeon*/,
+        float& rate) override
+    {
+        if (!player || !Brc(player->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(player->FindMap()))
+            run->KillRate(player->GetGUID().GetRawValue(), rate);
+    }
     void OnPlayerGiveXP(Player* player, uint32& amount, Unit* victim, uint8 xpSource) override
     {
         if (xpSource != XPSOURCE_KILL || !amount || !player || !Brc(player->FindMap()) || !player->IsAlive() ||
@@ -1004,12 +1014,12 @@ public:
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(player->FindMap()))
         {
-            // Rule D: this kill paid the party; whoever is dead at it got none of it.
+            // Rule D: this kill paid the party; whoever is dead at it, or on its way out of the world, got none of it.
             if (victim)
             {
                 std::set<uint64_t> alive;
                 player->GetMap()->DoForAllPlayers([&](Player* member) {
-                    if (member->IsAlive())
+                    if (member->IsInWorld() && member->IsAlive())
                         alive.insert(member->GetGUID().GetRawValue());
                 });
                 run->PaidKill(victim->GetGUID().GetRawValue(), alive);
