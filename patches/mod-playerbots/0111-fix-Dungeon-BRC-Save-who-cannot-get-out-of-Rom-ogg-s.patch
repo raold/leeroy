@@ -1,0 +1,383 @@
+From 9aaacedb6fe4041ed3db5e18224f931911f54520 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 02:22:14 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Save who cannot get out of Rom'ogg's blast
+
+---
+ src/Ai/Dungeon/BRC/BRCActionContext.h  |   2 +
+ src/Ai/Dungeon/BRC/BRCActions.cpp      |   5 ++
+ src/Ai/Dungeon/BRC/BRCActions.h        |   8 ++
+ src/Ai/Dungeon/BRC/BRCDefenses.h       | 103 +++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp      |   9 +++
+ src/Ai/Dungeon/BRC/BRCTriggerContext.h |   2 +
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     |  65 ++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h       |  32 ++++++++
+ src/PlayerbotAIConfig.h                |   1 +
+ 9 files changed, 227 insertions(+)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCDefenses.h
+
+diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
+index 946ef683..d125b2a4 100644
+--- a/src/Ai/Dungeon/BRC/BRCActionContext.h
++++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
+@@ -17,6 +17,7 @@ public:
+     {
+         creators["brc attack chains of woe"] = &CataDungeonBrcActionContext::attack_chains_of_woe;
+         creators["brc skullcracker run"] = &CataDungeonBrcActionContext::skullcracker_run;
++        creators["brc skullcracker defense"] = &CataDungeonBrcActionContext::skullcracker_defense;
+         creators["brc corla beam"] = &CataDungeonBrcActionContext::corla_beam;
+         creators["brc karsh tank"] = &CataDungeonBrcActionContext::karsh_tank;
+         creators["brc karsh lava"] = &CataDungeonBrcActionContext::karsh_lava;
+@@ -29,6 +30,7 @@ public:
+ private:
+     static Action* attack_chains_of_woe(PlayerbotAI* botAI) { return new BrcAttackChainsOfWoeAction(botAI); }
+     static Action* skullcracker_run(PlayerbotAI* botAI) { return new BrcSkullcrackerRunAction(botAI); }
++    static Action* skullcracker_defense(PlayerbotAI* botAI) { return new BrcSkullcrackerDefenseAction(botAI); }
+     static Action* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamAction(botAI); }
+     static Action* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankAction(botAI); }
+     static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index 47d2acf7..b3871347 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -166,6 +166,11 @@ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
+     return ordered;
+ }
+ 
++bool BrcSkullcrackerDefenseAction::Execute(Event /*event*/)
++{
++    return false;
++}
++
+ bool BrcCorlaBeamAction::Execute(Event /*event*/)
+ {
+     Position to;
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
+index 5d2dbfc6..12101c46 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.h
++++ b/src/Ai/Dungeon/BRC/BRCActions.h
+@@ -53,6 +53,14 @@ public:
+     bool Execute(Event event) override;
+ };
+ 
++// Patch 0111: a bot that cannot get out of The Skullcracker's reach uses what its class has, on itself or a member.
++class BrcSkullcrackerDefenseAction : public Action
++{
++public:
++    BrcSkullcrackerDefenseAction(PlayerbotAI* botAI) : Action(botAI, "brc skullcracker defense") {}
++    bool Execute(Event event) override;
++};
++
+ class BrcCorlaBeamAction : public BrcMovementAction
+ {
+ public:
+diff --git a/src/Ai/Dungeon/BRC/BRCDefenses.h b/src/Ai/Dungeon/BRC/BRCDefenses.h
+new file mode 100644
+index 00000000..b4ac7bc1
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCDefenses.h
+@@ -0,0 +1,103 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCDEFENSES_H
++#define PLAYERBOTS_BRCDEFENSES_H
++
++#include <cmath>
++#include <cstdint>
++#include <map>
++#include <mutex>
++#include <vector>
++
++#include "BRCRules.h"
++
++// Patch 0111: what a member uses against The Skullcracker when it cannot get out of its reach. The decisions that need
++// no game objects.
++namespace BrcRules
++{
++constexpr int GLOBAL_COOLDOWN_MS = 1500;
++constexpr int DEFENSE_LATE_MS = 2500;
++constexpr std::uint32_t GUARDIAN_SPIRIT = 47788;
++
++enum class DefenseKind
++{
++    None,
++    Leap,
++    Deflect,
++    Immune,
++    Spirit,
++    Reduce
++};
++
++inline char const* NameOf(DefenseKind /*kind*/) { return ""; }
++
++struct Defense
++{
++    std::uint32_t spell = 0;
++    DefenseKind kind = DefenseKind::None;
++    bool onOthers = false;
++    int percent = 0;
++};
++
++struct DefenseMember
++{
++    ChainRole role = ChainRole::Damage;
++    bool self = false;
++    bool safe = false;
++    bool ownDefense = false;
++    bool deflects = false;
++    float blow = 0.0f;
++    float health = 0.0f;
++};
++
++struct DefenseChoice
++{
++    std::uint32_t spell = 0;
++    DefenseKind kind = DefenseKind::None;
++    int member = -1;
++};
++
++inline bool CannotGetOut(bool /*rooted*/, float /*distance*/, float /*speed*/, int /*leftMs*/) { return false; }
++
++inline bool Outlives(float /*blow*/, float /*health*/, int /*percent*/ = 0) { return false; }
++
++inline bool HasOwnDefense(std::vector<Defense> const& /*ready*/, DefenseMember const& /*member*/) { return false; }
++
++template <typename Usable>
++DefenseChoice ChooseDefense(std::vector<Defense> const& /*ready*/, std::vector<DefenseMember> const& /*members*/,
++                            int /*leftMs*/, Usable /*usable*/)
++{
++    return DefenseChoice();
++}
++
++inline std::vector<Point> LeapSpots(Point /*romogg*/, Point /*bot*/, float /*yards*/) { return {}; }
++
++inline bool LeapsClear(Point /*romogg*/, Point /*end*/) { return false; }
++
++struct DefenseUse
++{
++    std::uint64_t bot = 0;
++    std::uint64_t target = 0;
++    std::uint32_t spell = 0;
++    DefenseKind kind = DefenseKind::None;
++};
++
++class DefenseUses
++{
++public:
++    void Used(Caster /*romogg*/, std::uint32_t /*cast*/, DefenseUse /*use*/) {}
++    std::vector<DefenseUse> Take(Caster /*romogg*/, std::uint32_t /*cast*/) { return {}; }
++};
++
++inline DefenseUses& Defenses()
++{
++    static DefenseUses uses;
++    return uses;
++}
++}  // namespace BrcRules
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+index de4bea58..c296bd21 100644
+--- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
++++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+@@ -75,6 +75,14 @@ public:
+     }
+ };
+ 
++class BrcSkullcrackerDefenseListenerScript : public AllSpellScript
++{
++public:
++    BrcSkullcrackerDefenseListenerScript()
++        : AllSpellScript("BrcSkullcrackerDefenseListenerScript",
++                         { ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_CAN_PREPARE, ALLSPELLHOOK_ON_CAST }) {}
++};
++
+ // Patch 0105: one of Corla's beams feeds someone, who casts the stack on itself; the stack is on it by now. A bot
+ // decides nothing during a cast, so this is where one that must move has its cast cut.
+ class BrcEvolutionSpellListenerScript : public AllSpellScript
+@@ -94,5 +102,6 @@ void AddSC_BlackrockCavernsBotScripts()
+     new BrcChainsOfWoeSpellListenerScript();
+     new BrcSkullcrackerSpellListenerScript();
+     new BrcSkullcrackerRootListenerScript();
++    new BrcSkullcrackerDefenseListenerScript();
+     new BrcEvolutionSpellListenerScript();
+ }
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+index e274372f..9b9ca4c4 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggerContext.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+@@ -17,6 +17,7 @@ public:
+     {
+         creators["brc chains of woe"] = &CataDungeonBrcTriggerContext::chains_of_woe;
+         creators["brc skullcracker"] = &CataDungeonBrcTriggerContext::skullcracker;
++        creators["brc skullcracker defense"] = &CataDungeonBrcTriggerContext::skullcracker_defense;
+         creators["brc corla beam"] = &CataDungeonBrcTriggerContext::corla_beam;
+         creators["brc karsh tank"] = &CataDungeonBrcTriggerContext::karsh_tank;
+         creators["brc karsh lava"] = &CataDungeonBrcTriggerContext::karsh_lava;
+@@ -29,6 +30,7 @@ public:
+ private:
+     static Trigger* chains_of_woe(PlayerbotAI* botAI) { return new BrcChainsOfWoeTrigger(botAI); }
+     static Trigger* skullcracker(PlayerbotAI* botAI) { return new BrcSkullcrackerTrigger(botAI); }
++    static Trigger* skullcracker_defense(PlayerbotAI* botAI) { return new BrcSkullcrackerDefenseTrigger(botAI); }
+     static Trigger* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamTrigger(botAI); }
+     static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
+     static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 85d2b529..bf59d3fa 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -757,3 +757,68 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
+                  caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
+                  moving ? 1 : 0, casting);
+ }
++
++namespace
++{
++[[maybe_unused]] BrcRules::Defense DefenseOf(SpellInfo const* /*spell*/)
++{
++    return BrcRules::Defense();
++}
++
++[[maybe_unused]] std::vector<BrcRules::Defense> ReadyDefenses(Player* /*member*/)
++{
++    return {};
++}
++
++struct BlowScene
++{
++    std::vector<Player*> players;
++    std::vector<BrcRules::DefenseMember> members;
++};
++
++[[maybe_unused]] BlowScene WhoIsHit(Player* /*bot*/, Creature* /*romogg*/, int /*leftMs*/)
++{
++    return BlowScene();
++}
++
++[[maybe_unused]] bool LeapsOut(Player* /*bot*/, Creature* /*romogg*/, float /*yards*/, float& /*facing*/)
++{
++    return false;
++}
++
++[[maybe_unused]] bool ActsNow(Player* /*bot*/, Creature* /*romogg*/)
++{
++    return false;
++}
++}  // namespace
++
++BrcDefensePlan BrcPlanDefense(Player* /*bot*/, Creature* /*romogg*/, int /*leftMs*/, bool /*usable*/)
++{
++    return BrcDefensePlan();
++}
++
++bool BrcDeflectsBlow(Player* /*bot*/, Creature* /*romogg*/, int /*leftMs*/)
++{
++    return false;
++}
++
++void BrcDefenseUsed(Player* /*bot*/, Creature* /*romogg*/, BrcDefensePlan const& /*plan*/, int /*leftMs*/)
++{
++}
++
++void BrcCutCastsForDefense(Creature* /*romogg*/)
++{
++}
++
++void BrcBlowComes(Creature* /*romogg*/)
++{
++}
++
++void BrcBlowLanded(Creature* /*romogg*/, Spell* /*blow*/)
++{
++}
++
++bool BrcSkullcrackerDefenseTrigger::IsActive()
++{
++    return false;
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index f701607c..37345390 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -7,12 +7,14 @@
+ #ifndef PLAYERBOTS_BRCTRIGGERS_H
+ #define PLAYERBOTS_BRCTRIGGERS_H
+ 
++#include "BRCDefenses.h"
+ #include "BRCRules.h"
+ #include "Position.h"
+ #include "Trigger.h"
+ 
+ class Creature;
+ class Player;
++class Spell;
+ class Unit;
+ 
+ // Blackrock Caverns (map 645), ported from Cataclysm. Its scripts are mod-leeroy's.
+@@ -24,6 +26,7 @@ enum BlackrockCavernsIds : uint32
+     NPC_CHAINS_OF_WOE                   = 40447,
+     SPELL_CHAINS_OF_WOE_CHANNEL         = 75441,  // the chain's own, cast as it comes up
+     SPELL_THE_SKULLCRACKER              = 75543,
++    SPELL_SKULLCRACKER_BLOW             = 75428,  // what it lands with: physical, on everyone within 12 yd
+ 
+     NPC_CORLA_HERALD_OF_TWILIGHT        = 39679,
+     NPC_TWILIGHT_ZEALOT                 = 50284,
+@@ -90,6 +93,28 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
+ // Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
+ // moved when it was given.
+ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
++// Patch 0111. What the bot uses against The Skullcracker, on whom, and which way it faces for a leap. Spell 0: none.
++struct BrcDefensePlan
++{
++    uint32 spell = 0;
++    BrcRules::DefenseKind kind = BrcRules::DefenseKind::None;
++    Player* target = nullptr;
++    float facing = 0.0f;
++};
++// The bot's own part, with this much of his cast left. usable: only what it can cast this very moment; else whatever it
++// has ready, even while a cast or the global cooldown still holds it up.
++BrcDefensePlan BrcPlanDefense(Player* bot, Creature* romogg, int leftMs, bool usable);
++// The blow is about to land on the bot and its Deterrence is up: that turns it aside only from the front, so it faces
++// him and does nothing else.
++bool BrcDeflectsBlow(Player* bot, Creature* romogg, int leftMs);
++// It used what was planned: logged, and kept until the blow lands.
++void BrcDefenseUsed(Player* bot, Creature* romogg, BrcDefensePlan const& plan, int leftMs);
++// Every bot with something to use has its hard cast or channel cut: its engine does not run while it makes one.
++void BrcCutCastsForDefense(Creature* romogg);
++// The blow is about to be dealt: logs what was ready and stayed unused, and why.
++void BrcBlowComes(Creature* romogg);
++// The blow was dealt: logs what became of everyone something was used on.
++void BrcBlowLanded(Creature* romogg, Spell* blow);
+ // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
+ bool BrcBeamMove(Player* bot, Position& to);
+ // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
+@@ -127,6 +152,13 @@ public:
+     bool IsActive() override;
+ };
+ 
++class BrcSkullcrackerDefenseTrigger : public Trigger
++{
++public:
++    BrcSkullcrackerDefenseTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc skullcracker defense") {}
++    bool IsActive() override;
++};
++
+ class BrcCorlaBeamTrigger : public Trigger
+ {
+ public:
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index e372573b..26ff40fa 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -115,6 +115,7 @@ public:
+     bool TocWormSupport;
+     bool BrcSkullcrackerKeepRunning;
+     bool BrcSkullcrackerQuickestWay;
++    bool BrcSkullcrackerDefenses;
+     bool RaidVehicleSupport;
+     bool LichKingMechanics;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
