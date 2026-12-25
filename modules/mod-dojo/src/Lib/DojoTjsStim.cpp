@@ -362,33 +362,77 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
-std::string_view ReasonName(std::optional<BoundsReason> /*reason*/) { return ""; }
+std::string_view ReasonName(std::optional<BoundsReason> reason)
+{
+    if (!reason)
+        return "na";
+    switch (*reason)
+    {
+        case BoundsReason::Figments:
+            return "figments";
+        case BoundsReason::Expired:
+            return "expired";
+        case BoundsReason::Reset:
+            return "reset";
+        case BoundsReason::Early:
+            return "early";
+    }
+    return "na";
+}
 
 BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, BoundsSeen const& seen)
 {
-    bool const auraUp = seen.auraUp;
-    uint32_t const figmentsAlive = seen.figmentsAlive;
+    if (state == State::Settled || state == State::Gone)
+        return Step::None;
     auto const enter = [this, nowMs](State next)
     {
         state = next;
         since = nowMs;
     };
     uint64_t const waited = nowMs - since;
+    // A death settles only what was read against him before it: a wipe takes his Bounds off as well.
+    if (seen.lost)
+    {
+        if (state == State::Last && waited > BoundsSoonMs)
+        {
+            backMs = static_cast<uint32_t>(waited);
+            enter(State::Settled);
+        }
+        else if (state == State::Back && *backMs > BoundsSoonMs)
+            enter(State::Settled);
+        return Step::None;
+    }
+    // Before the figments are looked at: his evade takes them with the aura, and they would read as killed.
+    if (seen.evaded || seen.expired)
+    {
+        reason = seen.evaded ? BoundsReason::Reset : BoundsReason::Expired;
+        if (state == State::Last)
+            backMs = static_cast<uint32_t>(waited);
+        enter(State::Settled);
+        return Step::None;
+    }
     switch (state)
     {
         case State::Waiting:
-            if (auraUp)
+            if (seen.auraUp)
+            {
                 enter(State::All);
-            break;
+                break;
+            }
+            [[fallthrough]];  // over before a tick saw it up
         case State::All:
         case State::One:
-            if (!figmentsAlive)
+            if (!seen.auraUp && (seen.figmentsAlive || !seen.figmentsMade))
             {
-                early = held = true;
-                enter(auraUp ? State::Last : State::Gone);
-            }
-            else if (!auraUp)
+                reason = BoundsReason::Early;
                 enter(State::Settled);
+            }
+            else if (!seen.figmentsAlive)
+            {
+                otherHand = seen.figmentsMade > 0;
+                held = true;
+                enter(seen.auraUp ? State::Last : State::Gone);
+            }
             else if (state == State::All && waited >= BoundsKillMs)
             {
                 enter(State::One);
@@ -402,15 +446,17 @@ BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, BoundsSeen const& seen)
             }
             break;
         case State::Last:
-            if (auraUp && waited < BoundsBackMs)
+            if (seen.auraUp && waited < BoundsBackMs)
                 break;
-            if (early && !auraUp && waited <= BoundsSoonMs)
+            if (otherHand && !seen.auraUp && waited <= BoundsSoonMs)
             {
                 enter(State::Gone);
                 break;
             }
             backMs = static_cast<uint32_t>(waited);
-            enter(auraUp ? State::Settled : State::Back);
+            if (!seen.auraUp)
+                reason = seen.figmentsMade ? BoundsReason::Figments : BoundsReason::Early;
+            enter(seen.auraUp ? State::Settled : State::Back);
             break;
         case State::Back:
             if (waited > BoundsFightMs)
@@ -420,30 +466,12 @@ BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, BoundsSeen const& seen)
         case State::Gone:
             break;
     }
-    if (seen.fought)
-        Fought(nowMs);
-    if (seen.lost)
-        Lost(nowMs);
-    return Step::None;
-}
-
-void BoundsEnd::Fought(uint64_t nowMs)
-{
-    if (state != State::Back)
-        return;
-    fightsMs = static_cast<uint32_t>(nowMs - since);
-    state = State::Settled;
-}
-
-void BoundsEnd::Lost(uint64_t nowMs)
-{
-    if (state == State::Last && nowMs - since > BoundsSoonMs)
+    if (seen.fought && state == State::Back)
     {
-        backMs = static_cast<uint32_t>(nowMs - since);
-        state = State::Settled;
+        fightsMs = static_cast<uint32_t>(nowMs - since);
+        enter(State::Settled);
     }
-    else if (state == State::Back && *backMs > BoundsSoonMs)
-        state = State::Settled;
+    return Step::None;
 }
 
 void BoundsFigments::Cast(uint32_t living)

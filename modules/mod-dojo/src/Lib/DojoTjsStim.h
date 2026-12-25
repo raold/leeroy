@@ -310,7 +310,7 @@ enum class BoundsReason
     Figments,  // its last figment died
     Expired,   // its aura ran out by itself
     Reset,     // he left the fight
-    Early      // a figment of it lived, and neither of the two was heard
+    Early      // neither of the two was heard, and a figment of it lived, or it never made one
 };
 std::string_view ReasonName(std::optional<BoundsReason> reason);  // na without one
 // What one tick of the stimulus shows of it: the state now, and what was heard since the last tick.
@@ -339,11 +339,9 @@ public:
     bool Held() const { return held; }  // up as long as a figment of it lived
     std::optional<uint32_t> BackMs() const { return backMs; }
     std::optional<uint32_t> FightsMs() const { return fightsMs; }
-    std::optional<BoundsReason> Reason() const { return std::nullopt; }
+    std::optional<BoundsReason> Reason() const { return reason; }
 
 private:
-    void Fought(uint64_t nowMs);
-    void Lost(uint64_t nowMs);
     enum class State
     {
         Waiting,
@@ -357,8 +355,9 @@ private:
     State state = State::Waiting;
     uint64_t since = 0;
     bool held = false;
-    bool early = false;  // its figments died by another hand
+    bool otherHand = false;  // its figments died, and not by the stimulus
     std::optional<uint32_t> backMs, fightsMs;
+    std::optional<BoundsReason> reason;
 };
 class TouchCount
 {

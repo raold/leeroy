@@ -439,9 +439,10 @@ std::vector<Teleport> TakeTeleports()
 
 // The moments a tick could miss, from the hooks that see them, in whichever map thread they fire: a cast's start
 // (Bubble Burst) or its going off (Ultimate Power), an aura's application or new stack (Intensity, Ultimate Power,
-// Bounds of Reality, Touch of Nothingness), Release Doubt's heal on the Sha, Nothingness's hit on a member, and the
-// death of one of Mari's waters. Each is kept only for the stimulus's own instance while it listens; the world thread
-// drains them between map updates and stamps each with its own clock, so their times are one tick's resolution.
+// Bounds of Reality, Touch of Nothingness), Release Doubt's heal on the Sha, Nothingness's hit on a member, the death
+// of one of Mari's waters, and Bounds of Reality running out or the Sha's evade. Each is kept only for the stimulus's
+// own instance while it listens; the world thread drains them between map updates and stamps each with its own clock,
+// so their times are one tick's resolution.
 enum class Seen : uint8
 {
     Prepare,
@@ -450,13 +451,15 @@ enum class Seen : uint8
     SpellDamage,
     Heal,
     Death,
-    Blow  // the Sha's swing, or the start of his Wither Will
+    Blow,        // the Sha's swing, or the start of his Wither Will
+    AuraExpire,  // Bounds of Reality, by itself: neither his script nor his evade took it off
+    Evade        // the Sha's
 };
 struct Heard
 {
     Seen seen = Seen::Prepare;
     uint32 spell = 0;
-    ObjectGuid unit;   // the caster, the aura's holder, the damaged member, the healed Sha, or the dead water
+    ObjectGuid unit;   // the caster, the aura's holder, the damaged member, the healed or evading Sha, the dead water
     ObjectGuid other;  // the healer, the killer, or whom the Sha strikes
     uint32 value = 0;  // a stack count, or the members holding Touch of Nothingness
 };
@@ -544,7 +547,8 @@ class UnitHooks : public UnitScript
 public:
     UnitHooks() : UnitScript("DojoTjsUnits", true, { UNITHOOK_ON_AURA_APPLY, UNITHOOK_MODIFY_HEAL_RECEIVED,
                                                       UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN, UNITHOOK_ON_UNIT_DEATH,
-                                                      UNITHOOK_MODIFY_MELEE_DAMAGE }) { }
+                                                      UNITHOOK_MODIFY_MELEE_DAMAGE, UNITHOOK_ON_AURA_REMOVE,
+                                                      UNITHOOK_ON_UNIT_ENTER_EVADE_MODE }) { }
 
     // A new aura or a new stack of one (Unit::_TryStackingOrRefreshingExistingAura calls this hook too).
     void OnAuraApply(Unit* unit, Aura* aura) override
@@ -559,6 +563,22 @@ public:
             return;
         uint32 const value = spell == TouchOfNothingness ? TouchHolders(unit->GetMap()) : aura->GetStackAmount();
         Record({ Seen::AuraApply, spell, unit->GetGUID(), ObjectGuid::Empty, value });
+    }
+
+    void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
+    {
+        if (!listening.load(std::memory_order_acquire) || mode != AURA_REMOVE_BY_EXPIRE || !application ||
+            !application->GetBase() || application->GetBase()->GetId() != BoundsOfReality || !InTemple(unit))
+            return;
+        Record({ Seen::AuraExpire, BoundsOfReality, unit->GetGUID(), ObjectGuid::Empty, 0 });
+    }
+
+    void OnUnitEnterEvadeMode(Unit* unit, uint8 /*evadeReason*/) override
+    {
+        if (!listening.load(std::memory_order_acquire) || !unit || unit->GetEntry() != L::NPC_SHA_OF_DOUBT ||
+            !InTemple(unit))
+            return;
+        Record({ Seen::Evade, 0, unit->GetGUID(), ObjectGuid::Empty, 0 });
     }
 
     // The two calls name the healer and the healed in opposite orders (Unit::HealBySpell, AuraEffect's periodic heal):
@@ -1707,45 +1727,60 @@ struct Trial
     }
 
     // S5's first Bounds (A30): its figments, kept from the party's blows, die but for one; it has to hold; the last one
-    // dies, and he has to come back and fight a member. What is read against him is written before a death ends S5.
+    // dies, and he has to come back and fight a member. His script ends it within that kill, so his return is read
+    // right after it: a tick later, a slow tick would count against him. What is read against him is written before a
+    // death ends S5. Figments killed by another hand leave nothing to read of this Bounds, and S5 goes on to the second.
     void FirstBounds(Player* player, Creature* sha)
     {
         std::vector<Creature*> const own = PartyFigments(player, sha);
         for (Creature* figment : own)
             figment->SetFullHealth();
-        switch (boundsEnd.Next(elapsed, sha->HasAura(BoundsOfReality), uint32(own.size())))
+        S::BoundsSeen seen;
+        seen.auraUp = sha->HasAura(BoundsOfReality);
+        seen.figmentsAlive = uint32(own.size());
+        seen.figmentsMade = figments.Made();
+        seen.lost = !player->IsAlive();
+        for (std::size_t i = 0; i < party.size(); ++i)
+        {
+            Player* bot = Member(i);
+            seen.lost |= !bot || !bot->IsAlive();
+        }
+        for (Heard const& e : fresh)
+        {
+            if (e.unit != sha->GetGUID())
+                continue;
+            seen.evaded |= e.seen == Seen::Evade;
+            seen.expired |= e.seen == Seen::AuraExpire && e.spell == BoundsOfReality;
+            seen.fought |= e.seen == Seen::Blow && IsMember(e.other, player);
+        }
+        switch (boundsEnd.Next(elapsed, seen))
         {
             case S::BoundsEnd::Step::KillAllButOne:
                 for (std::size_t i = 1; i < own.size(); ++i)
                     Unit::Kill(player, own[i]);
                 break;
             case S::BoundsEnd::Step::KillLast:
+            {
                 for (Creature* figment : own)
                     Unit::Kill(player, figment);
+                S::BoundsSeen after;
+                after.auraUp = sha->HasAura(BoundsOfReality);
+                after.figmentsMade = figments.Made();
+                boundsEnd.Next(elapsed, after);
                 break;
+            }
             case S::BoundsEnd::Step::None:
                 break;
         }
-        for (Heard const& e : fresh)
-            if (e.seen == Seen::Blow && e.unit == sha->GetGUID() && IsMember(e.other, player))
-                boundsEnd.Fought(elapsed);
-        bool lost = !player->IsAlive();
-        for (std::size_t i = 0; i < party.size(); ++i)
-        {
-            Player* bot = Member(i);
-            lost |= !bot || !bot->IsAlive();
-        }
-        if (lost)
-            boundsEnd.Lost(elapsed);
         if (boundsEnd.Settled())
             Line(T::FormatBoundsStim(figments.Living(), figments.Made(), boundsEnd.Held(), boundsEnd.BackMs(),
-                boundsEnd.FightsMs()));
+                boundsEnd.FightsMs(), S::ReasonName(boundsEnd.Reason())));
         else if (!player->IsAlive())
             Fail("fixture_died");
-        else if (lost)
+        else if (seen.lost)
             Fail("party_lost");
         else if (boundsEnd.Gone())
-            Fail("figments_gone");
+            facts["first_bounds"] = "figments_gone";
     }
 
     // S5: the party at the Sha. 55 s after his first Bounds one bot is killed; at the second, the living members and
@@ -1784,7 +1819,7 @@ struct Trial
         }
         for (Creature* figment : PartyFigments(player, sha))
             figments.Figment(figment->GetGUID().GetRawValue());
-        if (firstBoundsMs && !boundsEnd.Settled())
+        if (firstBoundsMs && !boundsEnd.Settled() && !boundsEnd.Gone())
         {
             FirstBounds(player, sha);
             if (!failure.empty())

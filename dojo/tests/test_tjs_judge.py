@@ -1,7 +1,7 @@
 """The Temple of the Jade Serpent gate's judge (realm/tjs.py), its stimulus part: S1-S7's lines judged against the
-pre-registered bars (jade-serpent-plan.md "Pre-registered dojo gate": G7's S7 clause, G8, G9, G11, C1's restart
-clause, C2 at the restart, C4 and C8 at S5) and the Scroll's return (#696 review r1 C1, as amended by its re-review r2
-N2). No data is never a pass (R1)."""
+pre-registered bars (jade-serpent-plan.md "Pre-registered dojo gate": G7's S7 and S5 clauses, G8, G9, G11, C1's
+restart clause, C2 at the restart, C4 and C8 at S5) and the Scroll's return (#696 review r1 C1, as amended by its
+re-review r2 N2). No data is never a pass (R1)."""
 
 import re
 import unittest

@@ -3,9 +3,9 @@ re-registered, and Task 10's observer contract as the PM ruled it on 2026-12-22,
 sets of dungeon-clear test runs (ten at level 86, five forcing the suns and five the trial, each run's force on its open
 line; five at 85), the stimulus runs and the boot log. Shared parts and field types: gates.py.
 
-The stimulus part, S1-S7's lines (modules/mod-dojo, DojoTjs.h's Format*Stim), is stimulus_gates: G7's S7 clause, G8,
-G9, G11, C1's restart and Scroll clauses (#696 review r1 C1, its re-review r2 N2), C2's restart clause, and C4 and C8
-at S5. judge() reads those gates as they stand, and ANDs each clause into its gate.
+The stimulus part, S1-S7's lines (modules/mod-dojo, DojoTjs.h's Format*Stim), is stimulus_gates: G7's S7 and S5
+clauses, G8, G9, G11, C1's restart and Scroll clauses (#696 review r1 C1, its re-review r2 N2), C2's restart clause,
+and C4 and C8 at S5. judge() reads those gates as they stand, and ANDs each clause into its gate.
 
 Inputs per set run: its dc_testruns.jsonl record and the Server.log lines written while it ran: mod-leeroy's
 `tjs_encounter` and the dojo observer's lines (DojoTjs.h's Format*). A boss is mari, lorewalker, liu or sha.
@@ -181,13 +181,14 @@ S7_PARTS = {"a": {"stack10_ms": "count", "ultimate_ms": "count", "intensity_afte
                   "ultimate_aura": "flag", "intensity_on": "flag|na", "blows_landed": "count",
                   "since_blow_ms": "count|na"},
             "b": {"release_heals": "count", "figment_dead_ms": "count"}}
+BOUNDS_REASONS = ("figments", "expired", "reset", "early", "na")  # why S5's first Bounds ended; na: it still held
 STIM = {"wipe": {"phase3": "flag", "summons_left": "count", "liu_back_ms": "count", "phase2_again": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "ids", "casters": "ids"},
         "lorewalker-wipe": LOREWALKER,
         "s7": {"s7_part": tuple(S7_PARTS)},
         "restart": {"kills_saved": "count", "twin_open": "flag", "exits_open": "flag", "liu_ms": "count"},
         "bounds": {"living": "count1", "figments_made": "count", "held": "flag", "back_ms": "count|na",
-                   "fights_ms": "count|na"},
+                   "fights_ms": "count|na", "reason": BOUNDS_REASONS},
         "figments": {"living": "count1", "figments_made": "count", "killed_before_ms": "count",
                      "touch_applications": "count", "touch_holders_max": "count"},
         "entrance": {"arrived": "flag", "arrival_dist": "rate", "bots": "count", "bots_ms_max": "count",
@@ -270,16 +271,19 @@ def _s7(stimuli: dict) -> Gate:
 
 
 def _bounds_end(stimuli: dict) -> Gate:
-    """G7's S5 (A30): the first Bounds holds while one of its figments lives, ends with the last one's death, and he
-    fights a member again. A time that is missing was never reached, and fails."""
+    """G7's S5 (A30): the first Bounds makes one figment for each living member, holds while one of them lives, ends by
+    the last one's death and with it, and he fights a member again. A time that is missing was never reached, and
+    fails."""
     def ok(r):
-        return (r["held"] == 1 and r["back_ms"] is not None and r["back_ms"] <= BOUNDS_BACK_MS
+        return (r["figments_made"] == r["living"] and r["held"] == 1 and r["reason"] == "figments"
+                and r["back_ms"] is not None and r["back_ms"] <= BOUNDS_BACK_MS
                 and r["fights_ms"] is not None and r["fights_ms"] <= BOUNDS_FIGHT_MS)
     rows, why = _stim(stimuli, "bounds")
-    verdict, detail = _each(rows, why, ok, "S5: the Bounds held, ended with its last figment within 1 s, and he "
-                                           "fought again within 10 s")
+    verdict, detail = _each(rows, why, ok, "S5: one figment for each member, the Bounds held, ended by the last one's "
+                                           "death within 1 s, and he fought again within 10 s")
     return g.gate("G7-S5", [(verdict, detail + "".join(
-        f"; held {r['held']}, back {r['back_ms']} ms, fighting {r['fights_ms']} ms" for r in rows or ()))])
+        f"; {r['figments_made']} figments for {r['living']}, held {r['held']}, reason {r['reason']}, "
+        f"back {r['back_ms']} ms, fighting {r['fights_ms']} ms" for r in rows or ()))])
 
 
 def _registered(rows: list[dict] | None, why: str):

@@ -2270,9 +2270,13 @@ fixture steps into the nearest pool before the kill. No pool in 5 s is `residue_
 is shut, else it ends `party_outside_room`, with their guids in `outside_room`, or `sha_door_open`. In S5's first Bounds
 of Reality the fixture kills every figment but one after 2 s and the last one a second later; until then it keeps them at
 full health. The line `name=bounds` says whether the Bounds held as long as a figment lived (`held`), when they ended
-after the last death (`back_ms`), and when the Sha next swung at a member or began Wither Will on one (`fights_ms`, `na`
-after 10 s without). `G7-S5` judges it. A member's death before that ends S5 with `party_lost` or `fixture_died`, and
-figments killed by another hand with `figments_gone`, unless he was at fault already: then the line is written. No
+after the last death (`back_ms`, 0 when his script ends them within the kill), when the Sha next swung at a member or
+began Wither Will on one (`fights_ms`, `na` after 10 s without), and why they ended (`reason`): `figments` by the last
+one's death, `expired` when the aura ran out by itself, `reset` when he evaded before the line was written, `early`
+when neither was heard and a figment lived or none was ever made, `na` while they still hold. `G7-S5` judges it and
+needs `reason=figments` and one figment for each living member. A member's death before that ends S5 with `party_lost`
+or `fixture_died`, unless he was at fault already: then the line is written. Figments killed by another hand leave no
+line of the first Bounds (`first_bounds` in the report says `figments_gone`), and S5 goes on to the second. No
 stimulus shows a figment of an earlier Bounds beside a later one; that rests on unit tests. S7 (a) counts casts
 until the first Ultimate Power ends, waiting only while its reading can pass (one cast, no stack left; `ultimate_held`
 past 120 s), and writes a cast short of the 10th stack past every bar; its line also says whether Ultimate Power's aura
