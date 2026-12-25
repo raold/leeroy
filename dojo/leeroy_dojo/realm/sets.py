@@ -1226,6 +1226,36 @@ class Sessions:
             _save(self.out, self.state)
             self.live, self.last_plan, self.up = None, None, False
 
+    def note_end(self, at: dict, **known) -> dict:
+        """Keep the end of the session's world, once. `at` is where the run was: `when` in words, `set`, `seed`, and
+        `plan`, which is None once that attempt is over, so no hold of it excuses the end."""
+        name, ends = self.live["name"], self.state.setdefault("world_ended", [])
+        if not ends or ends[-1]["session"] != name:
+            ends.append(dict(at, session=name, log=str(self.out / name / "Server.log"), **known))
+        _save(self.out, self.state)
+        return ends[-1]
+
+    def by_itself(self, at: dict, attempt: bool) -> None:
+        """The world is gone, and the runner did not stop it. If the guard names the attempt it was under, maybe a
+        moment after, the run goes on in a new world; with no plan known, an attempt whose name the run never had. Else
+        it stops here (PM, 2026-12-24), as it does once the attempt is over (`attempt` False): the guard ends the runner
+        before it shuts a world down (PM, 2026-12-25). The end is kept before the guard's file is read: a file nobody
+        can read, or a runner killed in the wait, leaves it to be explained."""
+        end, state = self.note_end(at), self.state
+        if "reason" not in end:
+            time.sleep(GUARD_WAIT_S)
+            held = voids(self.out)
+            if attempt and at["plan"] is None:
+                known = {entry.get("plan") for entry in [*state["runs"], *state.get("voids", []), *state["faults"]]}
+                void = next((void for name, void in held.items() if name not in known), None)
+            else:
+                void = held.get(end["plan"])
+            if void is None:
+                raise WorldEnded(_ended_text(end))
+            _guard_held(state, end, void)
+            _save(self.out, state)
+        self.end()
+
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
         if stopped := presence.owner_offline(self.layout, self.log, label=self.label):
@@ -1331,38 +1361,14 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         if why := _void_stop(state, new):
             raise world.WorldError(why)
 
-    def note_end(when: str, **known) -> dict:
-        """Keep the end of the session's world, once, with the seed it was at. Between two runs it has no plan: that
-        attempt is over, and no hold of it excuses the end."""
-        name, ends = sessions.live["name"], state.setdefault("world_ended", [])
-        if not ends or ends[-1]["session"] != name:
-            ends.append(dict(when=when.format(f"set {spec.name} seed {seed}"), set=spec.name, seed=seed,
-                             plan=plan if attempt else None, session=name, log=str(out / name / "Server.log"), **known))
-        _save(out, state)
-        return ends[-1]
+    def where(when: str) -> dict:
+        return dict(when=when.format(f"set {spec.name} seed {seed}"), set=spec.name, seed=seed,
+                    plan=plan if attempt else None)
 
     def by_itself(when: str) -> None:
-        """The world is gone, and the runner did not stop it. If the guard names the attempt it was under, maybe a
-        moment after, the sets go on in a new world; with no plan known, an attempt whose name the run never had. Else
-        they stop here (PM, 2026-12-24), as they do once the attempt is over: the guard ends the runner before it shuts
-        a world down (PM, 2026-12-25). The end is kept before the guard's file is read: a file nobody can read, or a
-        runner killed in the wait, leaves it to be explained."""
         if 0 < faults_in_row < FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
             state["faults_in_row"] = faults_in_row
-        end = note_end(when)
-        if "reason" not in end:
-            time.sleep(GUARD_WAIT_S)
-            held = voids(out)
-            if attempt and plan is None:
-                known = {entry.get("plan") for entry in [*state["runs"], *state.get("voids", []), *state["faults"]]}
-                void = next((void for name, void in held.items() if name not in known), None)
-            else:
-                void = held.get(end["plan"])
-            if void is None:
-                raise WorldEnded(_ended_text(end))
-            _guard_held(state, end, void)
-            _save(out, state)
-        sessions.end()
+        sessions.by_itself(where(when), attempt)
 
     def planned(spec, seed) -> dict:
         return {} if table.variants is None else dict(variant=table.variants(spec, seed))
@@ -1485,13 +1491,13 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     except VoidsUnread as error:  # nothing more starts, and no gate gives a verdict
         report["void_error"] = str(error)
         if sessions.up and not world.running(layout):  # the file says nothing of that
-            note_end("at {}" if attempt else "after {}")
+            sessions.note_end(where("at {}" if attempt else "after {}"))
     except WorldEnded as error:
         report.update(error=str(error), paused=None)  # a plain resume would be refused
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         report["error"] = world.ra_error_text(error)
         if isinstance(error, world.StartExited):  # no run was in it
-            note_end("while it started for {}", reason="it never came up; no reason asked")
+            sessions.note_end(where("while it started for {}"), reason="it never came up; no reason asked")
         if sessions.up and not world.running(layout):  # it died under one of the runner's commands
             try:
                 by_itself("at {}" if attempt else "after {}")

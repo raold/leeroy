@@ -1215,6 +1215,30 @@ class SetsTest(unittest.TestCase):
             report = self.run_sets()
         self.assert_ended_by_itself(report, "after set A seed 2", [1, 2])
 
+    def test_any_runner_s_sessions_go_by_the_same_rule(self):
+        """The Blackrock Caverns diagnosis has sessions and a state of its own, with no voids in it."""
+        for held, plan, attempt, goes_on in (("tp-1", "tp-1", True, True), ("tp-1", None, False, False),
+                                             ("tp-2", None, True, True), ("tp-1", None, True, False),
+                                             (None, "tp-1", True, False)):
+            with self.subTest(held=held, plan=plan, attempt=attempt):
+                self.setUp()
+                out = self.root / "data/runs/x-brc-diag-1"
+                out.mkdir(parents=True)
+                state = dict(sessions=[], runs=[dict(set="karsh", seed=1, plan="tp-1")], faults=[])
+                sessions = sets.Sessions(self.layout, out, state, "BRC diagnosis", lambda _: None)
+                sessions.live, sessions.up = dict(name="s1", started_at=0.0), True
+                if held:
+                    self.note(out, dict(plan=held, set="karsh", seed=1, state="launched"))
+                at = dict(when="under Karsh seed 1", set="karsh", seed=1, plan=plan)
+                if goes_on:
+                    sessions.by_itself(at, attempt)
+                    self.assertIsNone(sessions.live)
+                else:
+                    with self.assertRaisesRegex(sets.WorldEnded, "ended by itself under Karsh seed 1"):
+                        sessions.by_itself(at, attempt)
+                [end] = json.loads((out / "state.json").read_text(encoding="utf-8"))["world_ended"]
+                self.assertEqual((end["session"], "held by the guard" in end.get("reason", "")), ("s1", goes_on))
+
     def test_a_world_that_dies_while_its_bot_pool_is_counted_ended_by_itself(self):
         def dies(layout):
             self.running = False
