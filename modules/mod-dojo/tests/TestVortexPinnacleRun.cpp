@@ -753,6 +753,24 @@ DOJO_TEST(VortexPinnacleRunNamesASummonsGoldAndABosssFirstLoot)
     CHECK_EQ(rig.closing, std::string("dojo_vp_loot boss=ertan items=55830 credit=0\n"));
 }
 
+DOJO_TEST(VortexPinnacleRunKnowsTheBossesSummons)
+{
+    for (uint32_t const entry :
+         { ErtansVortex, InvisibleStalker, StormTarget, UnstableField, GroundingField, SkyfallStar })
+        CHECK(BossSummon(entry));
+    for (uint32_t const entry : { AirCurrent, ErtanEntry, AltairusEntry, AsaadEntry, 0u })
+        CHECK(!BossSummon(entry));
+}
+
+DOJO_TEST(VortexPinnacleRunKnowsTheSpellsWhoseHitsItCounts)
+{
+    for (uint32_t const spell : { EdgeDamage, CycloneShield, LightningBlast, BreathDamage, Supremacy })
+        CHECK(HitSpell(spell));
+    // The casts behind them, and a gale's gust: none of these hits is counted.
+    for (uint32_t const spell : { EdgeStrike, EdgeCheck, Breath, GaleStrong, GaleWeak, 0u })
+        CHECK(!HitSpell(spell));
+}
+
 DOJO_TEST(VortexPinnacleRunIsOverAtItsClose)
 {
     Rig rig;

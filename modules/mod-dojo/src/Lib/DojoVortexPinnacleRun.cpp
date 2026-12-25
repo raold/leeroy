@@ -83,6 +83,10 @@ std::optional<Boss> BossOfEntry(uint32_t entry)
 }
 }  // namespace
 
+bool BossSummon(uint32_t /*entry*/) { return false; }
+
+bool HitSpell(uint32_t /*spell*/) { return false; }
+
 std::optional<std::string> Walk::Port(Teleport const& t, uint64_t ms)
 {
     std::optional<Island> from;

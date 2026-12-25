@@ -39,6 +39,11 @@ inline constexpr uint64_t AfterKillMs = 5000;      // summons_alive_5s and trash
 inline constexpr uint64_t GaleQuietMs = 1000;      // gale_quiets
 inline constexpr uint64_t RespawnDueS = 86400;     // a saved respawn nearer than this is due
 
+// Whether a creature of this entry is a boss's summon (C5), and whether a member's hit by this spell gets its line. The
+// observer asks both before it feeds the run, so neither list has a second copy.
+bool BossSummon(uint32_t entry);
+bool HitSpell(uint32_t spell);
+
 struct Point
 {
     float x = 0.0f;
