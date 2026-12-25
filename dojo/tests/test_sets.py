@@ -385,6 +385,8 @@ class SetsTest(unittest.TestCase):
         self.root, self.runtime, self.logs = root, root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
+        self.limit = root / "configs/modules/mod_dungeon_clear.conf"
+        self.limit.write_text("DungeonClear.TestRun.PauseGraceS = 60\n", encoding="utf-8")
         # The trace check fails closed: the realm's configs exist, untraced.
         (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         for slug in ("test-dungeon", "test-dungeon-creatures"):
@@ -856,6 +858,16 @@ class SetsTest(unittest.TestCase):
                                               "jade-serpent-spells.sql"})
         self.assertIn(106105, seen[0][("spell_dbc", "ID")])
         self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["gates"], report["gates"])
+
+    def test_a_pause_limit_the_scenarios_left_behind_is_refused_before_any_boot(self):
+        for text in ("DungeonClear.TestRun.PauseGraceS = 300\n", "DungeonClear.Other = 60\n", None):
+            with self.subTest(text):
+                self.limit.write_text(text, encoding="utf-8") if text else self.limit.unlink()
+                with self.assertRaisesRegex(LayoutError, r"mod_dungeon_clear\.conf.*DungeonClear\.TestRun\.PauseGraceS"
+                                                         r".*60"):
+                    self.run_sets()
+                self.assertFalse(self.running)
+                self.assertEqual(list((self.root / "data/runs").iterdir()), [])
 
     def test_a_missing_layer_file_or_rows_are_refused_before_any_boot(self):
         """D6: the spell layer (and the map layer) is refused when its file is gone or the dojo world lacks its rows."""

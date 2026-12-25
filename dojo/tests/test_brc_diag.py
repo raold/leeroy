@@ -1597,6 +1597,8 @@ class SessionTest(unittest.TestCase):
             (root / name).mkdir(parents=True)
         self.runtime, self.logs = root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        (root / "configs/modules/mod_dungeon_clear.conf").write_text("DungeonClear.TestRun.PauseGraceS = 60\n",
+                                                                     encoding="utf-8")
         (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
         for slug in sets.BRC.slugs:
