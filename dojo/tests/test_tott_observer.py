@@ -18,6 +18,11 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertIsNotNone(found, f"one {name}")
         return found.group(1)
 
+    def function(self, head):
+        found = re.search(rf"^{re.escape(head)}\([^{{]*\)\n\{{\n(.*?)^\}}$", self.text, re.M | re.S)
+        self.assertIsNotNone(found, f"one {head}")
+        return found.group(1)
+
     def test_a_removed_aura_brings_the_unit_s_health_and_its_line_is_written(self):
         """tott-2: Erunak's health is read as his hold leaves him, before the core heals him out of combat."""
         body = self.method("OnAuraRemove")
@@ -57,6 +62,17 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertRegex(sample, r"if \(!player->IsCharmed\(\) && !PlayerbotAI::IsHeal\(player\)\)\n"
                                  r"\s*sample\.nonHealers\[guid\] = [^;]*GetVictim\(\)[^;]*;")
 
+    def test_a_sample_says_whether_a_stall_reason_was_read(self):
+        """Gate rule H: before_ulthok_samples shows that stalls_before_ulthok could have counted, so the sample says so
+        only after a bot running dungeon-clear had its stall reason read."""
+        sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
+        self.assertRegex(sample, r"if \(PlayerbotAI\* ai = GET_PLAYERBOT_AI\(player\);"
+                                 r" ai && DcRun::Of\(ai\)\.enabled\)\n\s*\{\n"
+                                 r"\s*if \(!ai->[^;]*DcKey::StallReason[^;]*empty\(\)\)\n"
+                                 r"\s*sample\.stalled = true;\n\s*sample\.stallRead = true;\n\s*\}\n")
+        self.assertEqual(sample.count("sample.stallRead"), 1)
+        self.assertEqual(self.text.count("run->Tick(States(script), SampleOf(map, script), Now())"), 1)
+
     def test_a_sample_has_each_boss_s_health_and_the_members_alive(self):
         """For the end line: a dead or absent boss has no health to read, and nobody there is not nobody alive."""
         sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
@@ -64,6 +80,28 @@ class TottObserverWiringTest(unittest.TestCase):
                                  r"\s*if \(Creature\* boss = script->GetCreature\(i\); boss && boss->IsAlive\(\)\)\n"
                                  r"\s*sample\.bossPct\[i\] = boss->GetHealthPct\(\);")
         self.assertRegex(sample, r"sample\.alive = sample\.alive\.value_or\(0\) \+ \(player->IsAlive\(\) \? 1 : 0\);")
+
+    def test_a_mob_s_fight_with_the_party_is_written_as_it_begins_and_ends(self):
+        """PM, 2026-12-24: a short try at a boss has to show whether a patrol was in it. Only a fight with a player or
+        a player's pet begins at the hook; the reading each second finds one that began on somebody else. Every spawned
+        mob counts, a boss too: a mob's `left` is read against the boss's own `join`."""
+        self.assertRegex(self.text, r'UnitScript\("DojoTottUnits", true, \{[^}]*UNITHOOK_ON_UNIT_ENTER_COMBAT[^}]*\}')
+        begin = self.method("OnUnitEnterCombat")
+        self.assertIn("!victim->GetCharmerOrOwnerPlayerOrPlayerItself()", begin)
+        self.assertRegex(begin, r"Write\(watch->Joined\(mob->GetGUID\(\)\.GetRawValue\(\), MobOf\(mob\), Now\(\)\)\);")
+        self.assertIn("Write(watch->Died(unit->GetGUID().GetRawValue(), Now()));", self.method("OnUnitDeath"))
+        self.assertRegex(self.function("void Tick"), r"(?s)Write\(watch->Read\(TrashFighting\(map\), Now\(\)\)\);"
+                                                     r".*Write\(run->Tick\(")  # before the run's lines of the reading
+        self.assertIn("trash.emplace(instance, TrashWatch(instance, Now()));", self.function("void OpenRun"))
+        self.assertIn("trash.erase(instance);", self.function("bool Close"))
+        fighting = self.function("std::map<uint64_t, TrashMob> TrashFighting")
+        self.assertIn("one->GetCombatManager().GetPvECombatRefs()", fighting)
+        self.assertRegex(fighting, r"meets\(player\);\n\s*for \(Unit\* pet : player->m_Controlled\)\n"
+                                   r"\s*if \(pet && pet->IsInWorld\(\)\)\n\s*meets\(pet\);")  # held by a pet alone, too
+        # A spell on its way already holds the mob for the caster, not yet for the mob: it fights from the hit on.
+        self.assertRegex(fighting, r"mob && mob->IsAlive\(\) && !entry\.second->IsSuppressedFor\(mob\)\)\n"
+                                   r"\s*fighting\.emplace\(")
+        self.assertIn("return mob && mob->GetSpawnId() ? mob : nullptr;", self.function("Creature* TrashOf"))
 
 
 if __name__ == "__main__":

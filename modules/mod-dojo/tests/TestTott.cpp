@@ -106,6 +106,12 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "elevator")
         return FormatElevatorStim(f.at("members").get<uint32_t>(), f.at("reached").get<uint32_t>(),
                                   f.at("slowest_ms").get<uint32_t>());
+    if (kind == "trash")
+        return FormatTrash(f.at("instance").get<uint32_t>(),
+                           f.at("event") == "join" ? TrashEvent::Join
+                           : f.at("event") == "died" ? TrashEvent::Died : TrashEvent::Left,
+                           { f.at("entry").get<uint32_t>(), f.at("spawn").get<uint64_t>() },
+                           f.at("ms").get<uint64_t>());
     return "unknown kind " + kind;
 }
 }  // namespace
@@ -113,7 +119,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(25));
+    CHECK_EQ(cases.size(), std::size_t(28));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }
@@ -734,6 +740,48 @@ DOJO_TEST(TottRunTimesUlthokFromTheDefenseSystem)
     CHECK_EQ(mech.at("ulthok_after_defense_ms"), std::string("1000"));
 }
 
+// Rule H: stalls_before_ulthok may be 0, so the line says in how many seconds a stall could have been seen there.
+DOJO_TEST(TottRunCountsTheSecondsAStallCouldBeReadBeforeUlthok)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.progress = 2;
+    sample.stallRead = true;
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Calm(), sample, 1000);  // before the defense system: not counted
+    sample.progress = 3;
+    run.Tick(Calm(), sample, 2000);  // used
+    run.Tick(Calm(), sample, 3000);
+    sample.stallRead = false;
+    run.Tick(Calm(), sample, 4000);  // no bot running dungeon-clear to read
+    sample.stallRead = true;
+    run.Tick(Calm(), sample, 5000);
+    sample.progress = 4;
+    run.Tick(Calm(), sample, 6000);  // Ulthok summoned: over
+    run.Tick(Calm(), sample, 7000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("before_ulthok_samples"), std::string("3"));
+    CHECK_EQ(mech.at("stalls_before_ulthok"), std::string("0"));
+}
+
+// Rule H, its other half: that the reading finds a stall at all, wherever dungeon-clear had one.
+DOJO_TEST(TottRunCountsEveryStalledSecondOfTheRun)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.progress = 2;
+    sample.stalled = true;
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Calm(), sample, 1000);  // the same stall, another second
+    sample.stalled = false;
+    run.Tick(Calm(), sample, 2000);
+    sample.stalled = true;
+    run.Tick(Calm(), sample, 3000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("stall_samples"), std::string("3"));
+    CHECK_EQ(mech.at("stalls_before_ulthok"), std::string("0"));
+}
+
 DOJO_TEST(TottRunTimesDoorFourFromTheFourthSentry)
 {
     Run run(TottInstance);
@@ -1087,4 +1135,89 @@ DOJO_TEST(TottRunReadsTheCorruptionsAfterDoorFour)
     CHECK_EQ(mech.at("corruptions_read"), std::string("0"));
     CHECK_EQ(mech.at("corruptions_65s"), std::string("1"));
     CHECK_EQ(mech.at("corruptions_120s"), std::string("0"));
+}
+
+// Rule H: the readings after door 4 may be 0, so the line says how many the looks before its opening ever saw at once:
+// the most, since the party can kill them shortly before the fourth sentry falls.
+DOJO_TEST(TottRunCountsTheMostCorruptionsBeforeDoorFour)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.corruptions = { Mob1, Mob2 };
+    run.Tick(Calm(), sample, 0);
+    sample.corruptions = { Mob1, Mob2, Mob3 };
+    run.Tick(Calm(), sample, 1000);
+    for (uint64_t guid : { 41, 42, 43, 44 })
+        run.Died(Mob(guid, Id::Sentry), 1500);
+    sample.corruptions = {};
+    run.Tick(Calm(), sample, 2000);  // the door still shut, and the party killed them
+    sample.door4Open = true;
+    sample.corruptions = { Mob1, Mob2, Mob3, Mob4 };
+    run.Tick(Calm(), sample, 3000);  // opened: no look before it
+    run.Tick(Calm(), sample, 4000);
+    std::map<std::string, std::string> mech = MechOf(run);
+    CHECK_EQ(mech.at("door4_opened"), std::string("1"));
+    CHECK_EQ(mech.at("corruptions_before_max"), std::string("3"));
+
+    Run shut(TottInstance);  // the door never opened: the looks saw them all the same
+    sample.door4Open = false;
+    sample.corruptions = { Mob1 };
+    shut.Tick(Calm(), sample, 0);
+    mech = MechOf(shut);
+    CHECK_EQ(mech.at("door4_opened"), std::string("0"));
+    CHECK_EQ(mech.at("corruptions_before_max"), std::string("1"));
+
+    Run restarted(TottInstance);  // open at the first look: none came before it
+    sample.door4Open = true;
+    restarted.Tick(Calm(), sample, 0);
+    CHECK_EQ(MechOf(restarted).at("corruptions_before_max"), std::string("0"));
+}
+
+namespace
+{
+using Lines = std::vector<std::string>;
+constexpr TrashMob WatcherOne{ 40936, 5401140 };
+constexpr TrashMob WatcherTwo{ 40936, 5401150 };
+
+std::string TrashLineOf(char const* event, TrashMob const& mob, uint64_t ms)
+{
+    return "dojo_tott_trash instance=" + std::to_string(TottInstance) + " event=" + event +
+           " entry=" + std::to_string(mob.entry) + " spawn=" + std::to_string(mob.spawn) + " ms=" + std::to_string(ms);
+}
+}  // namespace
+
+DOJO_TEST(TottTrashWatchWritesEachFightsBeginningAndEnd)
+{
+    TrashWatch watch(TottInstance, 1000);
+    CHECK(watch.Joined(Mob1, WatcherOne, 31000) == Lines{ TrashLineOf("join", WatcherOne, 30000) });
+    CHECK(watch.Joined(Mob1, WatcherOne, 31200).empty());  // fighting already
+    CHECK(watch.Read({ { Mob1, WatcherOne } }, 32000).empty());
+    CHECK(watch.Died(Mob2, 32500).empty());  // never in a fight
+    CHECK(watch.Died(Mob1, 40000) == Lines{ TrashLineOf("died", WatcherOne, 39000) });
+    CHECK(watch.Died(Mob1, 40000).empty());
+    CHECK(watch.Read({}, 41000).empty());  // dead, not gone
+}
+
+DOJO_TEST(TottTrashWatchTellsAMobThatLeftFromADeadOne)
+{
+    TrashWatch watch(TottInstance, 0);
+    watch.Joined(Mob1, WatcherOne, 5000);
+    watch.Joined(Mob2, WatcherTwo, 5000);
+    CHECK(watch.Read({ { Mob2, WatcherTwo } }, 6000) == Lines{ TrashLineOf("left", WatcherOne, 6000) });
+    CHECK(watch.Died(Mob1, 6500).empty());  // its fight had ended
+    CHECK(watch.Joined(Mob1, WatcherOne, 9000) == Lines{ TrashLineOf("join", WatcherOne, 9000) });  // back again
+    CHECK(watch.Read({}, 10000) ==
+          (Lines{ TrashLineOf("left", WatcherOne, 10000), TrashLineOf("left", WatcherTwo, 10000) }));
+}
+
+DOJO_TEST(TottTrashWatchFindsAFightItDidNotSeeBegin)
+{
+    TrashWatch watch(TottInstance, 2000);
+    watch.Joined(Mob1, WatcherOne, 3000);
+    // One gone, one that began on somebody else: what ended comes first.
+    CHECK(watch.Read({ { Mob2, WatcherTwo } }, 4000) ==
+          (Lines{ TrashLineOf("left", WatcherOne, 2000), TrashLineOf("join", WatcherTwo, 2000) }));
+    CHECK(watch.Joined(Mob2, WatcherTwo, 4500).empty());
+    CHECK(watch.Died(Mob2, 5000) == Lines{ TrashLineOf("died", WatcherTwo, 3000) });
+    CHECK(watch.Joined(Mob1, WatcherOne, 1000) == Lines{ TrashLineOf("join", WatcherOne, 0) });  // a clock set back
 }

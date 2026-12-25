@@ -1407,7 +1407,10 @@ school is locked out: an interrupt locks the cast's school before it cancels the
 only a kick counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a
 respawned warden dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
-read). `beam_on_player` counts Evolution stacks landing on players. `beam_left` counts the Evolution of a member who
+read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
+seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
+run in which that reading found a stall anywhere, so that it can find one at all. `beam_on_player` counts Evolution
+stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
 at the player's next stack, Corla's end or the party leaving, never at a death (dying is not back), and
@@ -1945,12 +1948,31 @@ death (opened only if it was seen shut at the sample before), the corruptions re
 after door 4 opened (`corruptions_read` once both are taken), the players charmed at the last second before each of
 Ghur'sha's ends (`charmed_at_end`), and the longest a player stayed charmed after his kill or wipe, read long: from his
 death (a wipe: the second before it was seen) to the first second the player is seen free, or to the run's close if
-never.
+never. Three more say what a 0 among these rests on, and the judge has no floor on them yet:
+`before_ulthok_samples`, the seconds between the defense system's use and Ulthok in which a bot running dungeon-clear
+had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the seconds of the whole run in which that
+reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions
+alive at one look before door 4 was seen open (for the readings after it; not the last look, since the party can kill
+them all just before the fourth sentry falls).
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
 `dojo_tott_end` line (kill, wipe, reset, lost or unknown, its time, the boss's last health while it fought and the
 members alive), for reading a lost pull; the judge does not read it.
+
+`dojo_tott_trash instance= event= entry= spawn= ms=` says which of the dungeon's own mobs fought the party, and when
+(`ms` into the run), so that a short try at a boss shows whether a patrol was in it. No judge reads it. The events:
+
+- `join`: the mob starts on a player or a player's pet. One that starts on somebody else joins at the first reading,
+  one a second, that finds it fighting the party.
+- `died`: it died in that fight.
+- `left`: it no longer fights the party, but didn't die in the fight: it evaded, despawned, or the party got away. Read
+  once a second, so it comes up to a second and one world update late.
+
+A mob that is already fighting gives no second `join`; one that left and comes back begins another fight, with another
+`join`. A fight still on as the run closes has no last line. A spell on its way begins no fight before it hits. Bosses
+get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
+(Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
 
 ### Throne of the Tides gate: the stimuli
 
@@ -2641,11 +2663,20 @@ A try is disturbed when a mob that the design names for its start (`NAMED` in th
 its beginning or later, or when the party died before it. Such a loss counts as neither a kill nor a lost pull, without
 a ruling; a kill stays a kill; a party that died on its way stays "no pull", to look at. The report names each mob with
 its entry, its spawn and the time. A patrol killed before the pull, one that joins a later pull, and the same mob at
-another start change nothing. A lost pull whose `dojo_brc_trash` lines can't all be read is to look at, never taken for
-undisturbed: a line is cut or garbled, a mob died that never joined, a state line counts more living mobs than the lines
-account for, or a named kind hurt a member and never joined. A mob that fought somebody else before the party writes no
-joining line, so it reads as a lost one. In a kill the report only says that nobody can tell. A mob whose joining line
-is lost whole can't be noticed when it came after the last state line before a wipe and no death line names its kind.
+another start change nothing. Once a line names such a mob, nothing else that can't be read about the trash changes
+that. A lost pull without one whose `dojo_brc_trash` lines can't all be read is to look at, never taken for undisturbed:
+a line is cut or garbled, a mob died that never joined, a state line counts more living mobs than the lines account for,
+or a named kind hurt a member and never joined. In a kill the report only says that nobody can tell. A mob whose joining
+line is lost whole can't be noticed when it came after the last state line before a wipe and no death line names its
+kind.
+
+Two more can't be noticed with every line whole, since a mob that fought somebody else before the party writes no
+joining line:
+
+- It turned on the party after the last state line. With a state line after that, it reads as a lost line.
+- Another mob of its kind did write one and has left the fight since, so the count in the state lines looks right. Of
+  the named kinds, 39708, 39987 and 40084 have such mobs.
+
 Rom'ogg's run and Obsidius' start have no named mobs, so their trash lines decide nothing.
 
 A boss stops early when his first two tries end in the same fault 1, when two harness faults come in a row, or when two
@@ -2674,9 +2705,12 @@ run's folder, with the plan and seed the report names, and run `realm --layout <
 nothing and asks no realm; `--resume` reads the rulings too.
 `ruling` is `kill`, `lost`, `disturbed` (neither, and one of the two that stop a boss) or `none` (neither), and an entry
 that fits no open try is refused. Only a kill that the lines show can be ruled a kill, and only without a fault of any
-kind, and a disturbed try can't be ruled lost. A harness fault that a person ruled `none` counts as neither a kill nor a
-loss, the next seed runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as
-ruled, with the reason, and a fault 1 or 5 stays to be fixed:
+kind, and a try with a named mob in the pull, or whose party died on its way, can't be ruled `lost` or `none`, also
+beside a harness fault. A win beside a harness fault with a named mob can therefore only be ruled `disturbed`, and is
+lost as a win. Once two of a boss's tries were disturbed, no ruling takes the stop back, even where the harness was the
+real cause: he then needs a new folder. A harness fault that a person ruled `none` counts as neither a kill nor a loss,
+the next seed runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as ruled,
+with the reason, and a fault 1 or 5 stays to be fixed:
 
 ```json
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
