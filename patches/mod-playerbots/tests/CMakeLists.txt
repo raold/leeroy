@@ -173,6 +173,17 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerSpellListenerScript
     BrcSkullcrackerSpellListener)
 extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerRootListenerScript : public UnitScript"
     BrcSkullcrackerRootListener)
+# Patch 0108: a free bot keeps running. The two checks that refuse a repeated order are playerbots' own.
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsCharge(Player*" BrcHoldsCharge)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerRunAgain(Player*" BrcSkullcrackerRunAgain)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerRunOrdered(Player*" BrcSkullcrackerRunOrdered)
+extract_method("${brc}/BRCTriggers.cpp" "bool FreeInBlast(Player*" BrcFreeInBlast)
+extract_method("${brc}/BRCTriggers.cpp" "std::optional<CurrentSpellTypes> CastOf(Player*" BrcCastOf)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerWake(Player*" BrcSkullcrackerWake)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsDuplicateMove(float x, float y, float z)" BrcIsDuplicateMove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsWaitingForLastMove(MovementPriority priority)" BrcIsWaitingForLastMove)
 add_executable(brc_escape_wiring_test BrcEscapeWiring.cpp)
 target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 add_executable(brc_escape_priority_test BrcEscapePriority.cpp)
@@ -867,6 +878,14 @@ endforeach()
 require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "engines[BOT_STATE_COMBAT]->HasForcedTarget()")
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
+# Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerKeepRunning = 1\n")
+# ... and patch 0109's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
