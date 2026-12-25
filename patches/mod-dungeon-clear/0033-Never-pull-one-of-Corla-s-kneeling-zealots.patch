@@ -1,0 +1,29 @@
+From ab87939c3486cc0c166619ab14a7151f5ad87e8b Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 02:04:26 -0500
+Subject: [PATCH] Never pull one of Corla's kneeling zealots
+
+---
+ t/TestBlackrockCaverns.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/t/TestBlackrockCaverns.cpp b/t/TestBlackrockCaverns.cpp
+index d491805..09759c9 100644
+--- a/t/TestBlackrockCaverns.cpp
++++ b/t/TestBlackrockCaverns.cpp
+@@ -69,6 +69,15 @@ TEST(BlackrockCaverns, ShadowsAndChannelTargetsAreNeverTargets)
+     EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 40817));
+ }
+ 
++TEST(BlackrockCaverns, CorlasKneelingZealotsAreNeverTargets)
++{
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(BRC, 50284));   // kneeling in her beam: takes 1% of any damage
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(BRC, 50284, 585.0f, 982.9f));  // where one kneels
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(BRC, 39987));  // evolved, or the trash on the way: killable
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(BRC, 39679));  // Corla herself
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 50284));
++}
++
+ TEST(BlackrockCaverns, KarshCorlaAndObsidiusFightWhereTheyStand)
+ {
+     // Karsh by the lava that heats him, Corla among her three zealots, Obsidius among his seven wardens.
