@@ -638,6 +638,10 @@ void TeachTheClient()
     add(16237, { Aura(87, 1, -10, ally) }, 0, 15000, 0.0f);                     // Ancestral Fortitude, a proc
     add(7376, { Aura(87, 127, -10) }, 1000, 1000, 0.0f);                        // Defensive Stance's passive
     spellMgr.spells[7376].passive = true;
+    // Two made-up ones, for what no spell of a class combines.
+    add(90001, { Aura(39, 1, 0, ally) }, 1000, 1000, 40.0f);
+    spellMgr.spells[90001].castTime = 1500;
+    add(90002, { Aura(39, 1, 0), Aura(87, 127, -50) }, 1000, 1000, 0.0f);
 }
 
 Map room;
@@ -921,6 +925,12 @@ int main()
     }
     {
         Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
+        mage.player.immune.insert(SPELL_SKULLCRACKER_BLOW);
+        Begin({ &mage });
+        check(!mage.Turn(2000) && mage.ai.casts.empty(), "one immune to the blow already uses nothing more");
+    }
+    {
+        Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
         mage.player.group = nullptr;
         Begin({ &mage });
         check(mage.Turn(2000) && mage.Cast(ICE_BLOCK, &mage.player), "alone, without a group: itself");
@@ -947,7 +957,8 @@ int main()
         is(47788, Kind::Spirit, true, 0);
         is(33206, Kind::Reduce, true, 40);
         is(BARKSKIN, Kind::Reduce, false, 20);
-        for (uint32 id : { 31224, 48707, 710, 33786, 15473, 42650, 16237, 7376 })
+        is(90002, Kind::Immune, false, 0);
+        for (uint32 id : { 31224, 48707, 710, 33786, 15473, 42650, 16237, 7376, 90001 })
             is(id, Kind::None, false, 0);
 
         Actor paladin(14, ROLE_DAMAGE, { 1022, 5599, PROTECTION, DIVINE_SHIELD, 99999 });

@@ -170,6 +170,7 @@ int main()
     check(Choose({ SUPPRESSION }, { healer }, 2000).spell == 33206 &&
               Choose({ SUPPRESSION }, { tank }, 2000).member == 0,
           "Pain Suppression on the healer or the tank, when 40% less is enough");
+    check(Choose({ SUPPRESSION }, { tank, damage }, 2000).member == 1, "the tank last, also for what may go on it");
     DefenseMember weak = healer;
     weak.health = 24000.0f;
     check(Choose({ SUPPRESSION }, { weak }, 2000).spell == 0, "not when it is not");
