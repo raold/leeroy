@@ -273,6 +273,10 @@ DOJO_TEST(TottRunHasNoLineForABossDoneAsItOpened)
     CHECK_EQ(TottFight(run.Tick(next, {}, 5000)),
              std::string("dojo_tott_fight boss=ulthok pull=1 result=kill ms=3000 tank_loss_pct_s=0.00"));
     CHECK_EQ(MechOf(run, 6000).at("done_mask"), std::string("3"));
+
+    Run unread(TottInstance);  // its map unloads before a tick: the entry is all it read
+    unread.Baseline(Only(Boss::Nazjar, Enc::Done), 0, 0);
+    CHECK_EQ(MechOf(unread, 500).at("done_mask"), std::string("1"));
 }
 
 // A boss a stimulus or a stage sets done before the first tick, without a fight: no line, and no count but the mask's.
@@ -899,6 +903,21 @@ DOJO_TEST(TottRunCountsEveryStalledSecondOfTheRun)
     std::map<std::string, std::string> const mech = MechOf(run);
     CHECK_EQ(mech.at("stall_samples"), std::string("3"));
     CHECK_EQ(mech.at("stalls_before_ulthok"), std::string("0"));
+}
+
+// The fourth sentry dead before the first tick: nobody has read the door yet, so an open one is not his doing.
+DOJO_TEST(TottRunReadsNoDoorFourFromItsEntry)
+{
+    Run run(TottInstance);
+    run.Baseline(Fresh(), 0, 0);
+    for (uint64_t guid : { Mob1, Mob2, Mob3, Mob4 })
+        run.Died(Mob(guid, Id::Sentry), 500);
+    Sample sample;
+    sample.door4Open = true;
+    run.Tick(Calm(), sample, 1000);
+    std::map<std::string, std::string> const mech = MechOf(run, 2000);
+    CHECK_EQ(mech.at("sentry4_dead"), std::string("1"));
+    CHECK_EQ(mech.at("door4_opened"), std::string("0"));
 }
 
 DOJO_TEST(TottRunTimesDoorFourFromTheFourthSentry)
