@@ -28,7 +28,7 @@ from typing import Literal, TypeVar
 from . import fetch
 from .card import CHATTER_CARD
 from .corpora import Corpus
-from .files import Refused, check_out, jsonl, read_jsonl
+from .files import Refused, check_out, jsonl, read_jsonl, write_new
 from .ollama import Ollama, OllamaError
 from .text import after_nick, left_out, mask_public, normalize, spoken, words
 
@@ -323,9 +323,8 @@ def _replies_file(out: Path, digest: str, preset: dict) -> Path:
     """<out>/<digest>/replies.jsonl, with what is sent along beside it in setup.json."""
     folder = check_out(out) / digest
     check_replies(folder, preset)
-    folder.mkdir(parents=True, exist_ok=True)
     if not (folder / "setup.json").exists():
-        (folder / "setup.json").write_text(json.dumps(_setup(preset), indent=1) + "\n", encoding="utf-8")
+        write_new({folder / "setup.json": json.dumps(_setup(preset), indent=1).encode() + b"\n"})
     return folder / "replies.jsonl"
 
 
