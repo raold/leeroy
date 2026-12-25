@@ -197,10 +197,11 @@ Order Drive::See(Now const& now)
 
 std::string FormatMember(uint32_t instance, char const* name, uint64_t ms, MemberNow const& member)
 {
+    std::string const mana = member.manaPct < 0.0f ? "na" : Number(member.manaPct);
+    std::string const pathYd = member.pathYd ? Number(*member.pathYd) : "na";
     return Head("dojo_patrolrez", instance, name, ms) + " player=" + std::to_string(member.player) +
            " alive=" + Dungeon::Bit(member.alive) + " spirit=" + Dungeon::Bit(member.spirit) +
-           " hp=" + Number(member.hpPct) + " mana=" + (member.manaPct < 0.0f ? std::string("na") : Number(member.manaPct)) +
-           Place(member.at) + " path_yd=" + (member.pathYd ? Number(*member.pathYd) : std::string("na")) +
+           " hp=" + Number(member.hpPct) + " mana=" + mana + Place(member.at) + " path_yd=" + pathYd +
            " fighting=" + Dungeon::Bit(member.fighting);
 }
 
@@ -211,8 +212,10 @@ std::string FormatBoss(uint32_t instance, char const* name, uint64_t ms, bool al
            " node=" + std::to_string(node) + " victim=" + std::to_string(victim);
 }
 
-std::string FormatStep(uint32_t instance, char const* name, uint64_t ms, char const* state, char const* why)
+std::string FormatStep(uint32_t instance, char const* name, uint64_t ms, uint64_t unixMs, char const* state,
+                       char const* why)
 {
-    return Head("dojo_patrolrez_step", instance, name, ms) + " state=" + state + " why=" + (*why ? why : "none");
+    return Head("dojo_patrolrez_step", instance, name, ms) + " unix_ms=" + std::to_string(unixMs) +
+           " state=" + state + " why=" + (*why ? why : "none");
 }
 }  // namespace Dojo::Patrol

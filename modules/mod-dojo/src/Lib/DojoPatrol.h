@@ -126,7 +126,9 @@ struct MemberNow
 std::string FormatMember(uint32_t instance, char const* name, uint64_t ms, MemberNow const& member);
 std::string FormatBoss(uint32_t instance, char const* name, uint64_t ms, bool alive, Spot const& at, uint32_t node,
                        uint64_t victim);
-std::string FormatStep(uint32_t instance, char const* name, uint64_t ms, char const* state, char const* why);
+// `unixMs`: the wall clock, by which dungeon-clear's own log is laid beside these lines.
+std::string FormatStep(uint32_t instance, char const* name, uint64_t ms, uint64_t unixMs, char const* state,
+                       char const* why);
 }  // namespace Dojo::Patrol
 
 #endif
