@@ -1584,8 +1584,10 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   stacks are of its own Evolution). They leave with her, so her `at=end` line shows them as last read while she fought.
 - `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
   `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
-  own stacks from her engage. It is written once somebody has held the beam and left it again, or at her pull's end.
-  It has no `boss=` field, for the same reason as the chain window's lines below.
+  own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the
+  zealot did) or `over` (her fight). It is written once the beam is empty again, or at her pull's end; that is read up
+  to a second late, so a beam taken in the last two seconds reads `over`. It has no
+  `boss=` field, for the same reason as the chain window's lines below.
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
   from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as

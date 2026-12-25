@@ -970,6 +970,7 @@ private:
         uint64_t start;
         uint64_t last;
         Spot at{};           // where the zealot kneels
+        bool died = false;   // the zealot, with its beam still empty
         bool lined = false;  // its line is written
     };
     void KeepKillPull(Boss boss);
@@ -990,8 +991,8 @@ private:
     std::vector<std::string> TrashLines();  // what the trash did since the last tick, in the pull engaged last
     void CountPostTurns(uint64_t nowMs);
     // At Corla's end: each way back it cut short, then each long stretch of an empty beam not told of yet.
-    std::vector<std::string> CorlaEnded();
-    std::vector<std::string> TellUnbeamed(uint64_t zealot, Stretch& stretch);  // its line, if one is due
+    std::vector<std::string> CorlaEnded(uint64_t nowMs);
+    std::vector<std::string> TellUnbeamed(uint64_t zealot, Stretch& stretch, BeamEnd ended);  // its line, if one is due
 
     uint32_t instance;
     bool closed = false;

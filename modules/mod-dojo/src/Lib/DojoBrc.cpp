@@ -17,6 +17,7 @@ constexpr std::array<char const*, BossCount> BossNames = { "romogg", "corla", "k
 constexpr uint64_t FlickerWindowMs = 10000;
 // A zealot's beam feeds it every 0.4 s while nobody stands in it; a gap this long means somebody held it meanwhile.
 constexpr uint64_t StretchGapMs = 1000;
+constexpr uint64_t EndReadMs = 1000;  // a pull's end is read this late at most, on the next tick
 
 using Dungeon::Bit;
 using Dungeon::Rate;
@@ -436,9 +437,11 @@ std::string FormatBeam(BeamLine const& line)
 
 std::string FormatUnbeamed(UnbeamedLine const& line)
 {
+    static constexpr std::array<char const*, 4> Ends = { "taken", "evolved", "died", "over" };
     return "dojo_brc_unbeamed instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " zealot=" + std::to_string(line.zealot) + " x=" + Rate(line.at.x) + " y=" + Rate(line.at.y) +
-           " from_ms=" + std::to_string(line.fromMs) + " to_ms=" + std::to_string(line.toMs);
+           " from_ms=" + std::to_string(line.fromMs) + " to_ms=" + std::to_string(line.toMs) +
+           " ended=" + Ends[static_cast<std::size_t>(line.ended)];
 }
 
 std::string FormatTrash(TrashLine const& line)
@@ -626,7 +629,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                                                                : PullResult::Wipe;
             if (boss == Boss::Corla)
             {
-                std::vector<std::string> const hers = CorlaEnded();
+                std::vector<std::string> const hers = CorlaEnded(nowMs);
                 lines.insert(lines.end(), hers.begin(), hers.end());
             }
             std::vector<std::string> const endLines = EndLines(boss, *line, result, stateMs);
@@ -697,27 +700,35 @@ std::vector<std::string> Run::See(Boss boss, PullNow const& now, uint64_t nowMs,
     return { FormatState({ instance, pullsSeen[static_cast<std::size_t>(boss)], boss, PullMs(boss, nowMs), at, now }) };
 }
 
-std::vector<std::string> Run::CorlaEnded()
+std::vector<std::string> Run::CorlaEnded(uint64_t nowMs)
 {
     std::vector<std::string> lines;
     for (auto const& entry : leaves)
         lines.push_back(FormatBeam(entry.second.line));
     leaves.clear();
     for (auto& [zealot, stretch] : stretches)
-        for (std::string& line : TellUnbeamed(zealot, stretch))
+    {
+        BeamEnd ended = BeamEnd::Over;
+        if (evolved.count(zealot) > 0)
+            ended = BeamEnd::Evolved;
+        else if (stretch.died)
+            ended = BeamEnd::Died;
+        else if (nowMs >= stretch.last + StretchGapMs + EndReadMs)
+            ended = BeamEnd::Taken;
+        for (std::string& line : TellUnbeamed(zealot, stretch, ended))
             lines.push_back(std::move(line));
+    }
     return lines;
 }
 
-std::vector<std::string> Run::TellUnbeamed(uint64_t zealot, Stretch& stretch)
+std::vector<std::string> Run::TellUnbeamed(uint64_t zealot, Stretch& stretch, BeamEnd ended)
 {
     std::optional<uint64_t> const& since = openSince[static_cast<std::size_t>(Boss::Corla)];
     if (!since || stretch.lined || stretch.last < *since || stretch.last - stretch.start <= UnbeamedMs)
         return {};
     stretch.lined = true;
     return { FormatUnbeamed({ instance, pullsSeen[static_cast<std::size_t>(Boss::Corla)], zealot, stretch.at,
-                              PullMs(Boss::Corla, stretch.start), PullMs(Boss::Corla, stretch.last),
-                              BeamEnd::Taken }) };
+                              PullMs(Boss::Corla, stretch.start), PullMs(Boss::Corla, stretch.last), ended }) };
 }
 
 std::vector<std::string> Run::EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs)
@@ -1426,6 +1437,11 @@ void Run::Died(Who who, uint64_t nowMs)
         case Id::Warden:
             wardensDead.insert(who.guid);
             break;
+        case Id::Zealot:
+            if (auto const it = stretches.find(who.guid);
+                it != stretches.end() && nowMs < it->second.last + StretchGapMs)
+                it->second.died = true;
+            break;
         case Id::Romogg:
         {
             bool const up = !chainsUp.empty();
@@ -1468,7 +1484,7 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
             Stretch& stretch = it->second;
             if (!fresh && (nowMs < stretch.last || nowMs - stretch.last >= StretchGapMs))
             {
-                lines = TellUnbeamed(who.guid, stretch);  // somebody held it meanwhile
+                lines = TellUnbeamed(who.guid, stretch, BeamEnd::Taken);
                 stretch = Stretch{ nowMs, nowMs, at };
             }
             stretch.last = nowMs;
@@ -1635,7 +1651,7 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
             }
             if (static_cast<Boss>(i) == Boss::Corla)
             {
-                std::vector<std::string> const hers = CorlaEnded();
+                std::vector<std::string> const hers = CorlaEnded(nowMs);
                 lines.insert(lines.end(), hers.begin(), hers.end());
             }
             std::vector<std::string> const endLines = EndLines(static_cast<Boss>(i), *line, PullResult::Lost, stateMs);
