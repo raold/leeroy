@@ -13,7 +13,8 @@ rules of a boss are plain functions over its tries (Try), in seed order:
                  the run's own record with nothing else found. Everything else is open, whatever its name, until a
                  person rules
     disturbed    a mob that the design names for this start (NAMED) was in that pull, or the party died before it. Such
-                 a loss counts as neither, a win stays a win. A loss whose trash lines can't all be read is left open
+                 a loss counts as neither, a win stays a win. A loss without such a mob whose trash lines can't all be
+                 read is left open
     real pull    a try that is settled, or that a person ruled a kill or lost
     next_seed    seeds 1-5, then 6-10 in order until 3 kills or 3 lost pulls; seeds that run out first are undecided
     early_stop   the first two tries at him end in the same fault 1, two harness faults come in a row, or two of his
@@ -186,13 +187,12 @@ class Try:
 
     @property
     def disturbed(self) -> bool:
-        """One of the boss's disturbed tries, won or lost: a mob of NAMED was in his first pull, or the party died
-        before it. A harness fault is no try, and a loss whose trash lines can't all be read is one only if a person
-        says so."""
+        """One of the boss's disturbed tries, won or lost: a mob of NAMED was in his first pull, whatever else about
+        the trash can't be read, or the party died before it. A harness fault is no try, and one where nobody can tell
+        is disturbed only if a person says so."""
         if self.ruling and self.ruling["ruling"] == "disturbed":
             return True
-        seen = self.named and not (self.pull == "lost" and self.doubt)
-        return not self.harness and bool(self.died or seen)
+        return not self.harness and bool(self.died or self.named)
 
     @property
     def counted(self) -> str | None:
@@ -205,9 +205,10 @@ def settled(t: Try) -> str | None:
     """What a try is settled as: "kill" or "lost", where its own lines and its own record show that end of the boss's
     first pull (`_fought`), "disturbed" for such a loss with a mob of NAMED in the pull, and None for everything else.
     Nothing else decides it. The try is compared whole, so whatever was found beside the pull leaves it open, also under
-    a name or in a field that is new. Only a kill stands where nobody can tell whether the try was disturbed."""
-    plain = Try(t.seed, pull=t.pull, named=t.named, doubt=t.doubt if t.pull == "kill" else None, ruling=t.ruling,
-                shown=t.shown)
+    a name or in a field that is new. Where nobody can tell whether the try was disturbed, only a kill stands; once a
+    mob is named, it was."""
+    plain = Try(t.seed, pull=t.pull, named=t.named, doubt=t.doubt if t.named or t.pull == "kill" else None,
+                ruling=t.ruling, shown=t.shown)
     if t.pull not in ("kill", "lost") or t != plain:
         return None
     return "disturbed" if t.pull == "lost" and t.named else t.pull
@@ -215,9 +216,10 @@ def settled(t: Try) -> str | None:
 
 def rulable(t: Try) -> tuple[str, ...]:
     """The rulings a person can give an open try. A loss never becomes a kill, and neither does a fault of any kind:
-    only a mark may stand beside one. A disturbed try never becomes a lost pull."""
-    return (("kill",) * (settled(replace(t, look=[])) == "kill") + ("lost",) * (not t.disturbed)
-            + ("disturbed", "none"))
+    only a mark may stand beside one. Where a mob is named or the party died on its way, also beside a harness fault, no
+    ruling makes the try a lost pull or undisturbed."""
+    return (("kill",) * (settled(replace(t, look=[])) == "kill")
+            + (("disturbed",) if t.named or t.died else ("lost", "disturbed", "none")))
 
 
 def counts(tries) -> tuple[int, int]:
@@ -388,7 +390,8 @@ def _rule(rulings: dict, runs: dict) -> None:
         if e["ruling"] not in rulable(t):
             raise LayoutError(f"{at} (seed {t.seed}) " + (
                 "shows no kill without a fault, so it can't be ruled one" if e["ruling"] == "kill"
-                else "is disturbed, so it can't be ruled lost: it counts as neither"))
+                else f"is disturbed, so it can't be ruled {e['ruling']}: a named mob was in his first pull, or the "
+                "party died before it"))
         t.ruling = {k: e[k] for k in ("ruling", "reason", "by")}
 
 
@@ -800,6 +803,8 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
     """One try, from its state entry, its session's Server.log and DungeonClear.log and its own Errors.log lines."""
     found, _, mine = _open_run(part, entry, server, dc)
     _errors(found, errors)
+    # named before anything else of his first pull is read: a line that ends the reading below leaves them known
+    found.named = disturbance(NAMED.get(part.key, {}), trash_lines(server, mine, part.boss, 1)[0], None, [], [])[0]
     try:
         if ends := _ends(mine, part.boss):
             _fought(part, entry, found, server, mine, ends)
@@ -1046,7 +1051,7 @@ def _notes(row: dict) -> list[str]:
     at = f"seed {row['seed']}"
     notes = [f"{at} (plan {row['plan']}), harness fault{', to look at' * row['open']}: {why}" for why in row["harness"]]
     notes += [f"{at} (plan {row['plan']}), to look at: {why}" for why in row["look"]]
-    if row["doubt"]:
+    if row["doubt"] and not row["named"]:
         waits = f" (plan {row['plan']}), to look at:" if row["result"] != "kill" and row["ruling"] is None else ","
         notes.append(f"{at}{waits} nobody can tell whether it was disturbed: {row['doubt']}")
     if row["open"] and not notes:

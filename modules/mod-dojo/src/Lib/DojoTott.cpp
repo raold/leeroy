@@ -322,6 +322,10 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     if (defenseAt && !ulthokSeen && sample.stalled && (!wasStalled || useSeen))  // a stall already on counts too
         mech.Add(MechId::StallsBeforeUlthok);
     wasStalled = sample.stalled;
+    if (sample.stalled)
+        mech.Add(MechId::StallSamples);
+    if (defenseAt && !ulthokSeen && sample.stallRead)
+        mech.Add(MechId::BeforeUlthokSamples);
 
     if (sample.progress >= Id::FirstInvaders && (!ulthokEngaged || ulthokDone))
     {
@@ -355,6 +359,8 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
         mech.Set(MechId::Door4AfterMs, Ms(Since(*fourthSentryAt, nowMs)));
         lastCorruptions = sample.corruptions;
     }
+    else if (!sample.door4Open)
+        mech.Raise(MechId::CorruptionsBeforeMax, static_cast<uint32_t>(sample.corruptions.size()));
     lastDoor4Open = sample.door4Open;
 
     if (charmFrom)

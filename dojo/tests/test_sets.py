@@ -1974,6 +1974,31 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(boots[0].lines, ("Using configuration file worldserver.conf", READY))
         self.assertEqual(report["not_booted"], 1)
 
+    def one_run(self, until):
+        """One seed's plan on a started world, with a hook that may end its run: the result, and what was logged."""
+        self.start(self.layout)
+        said = []
+        result = sets.run_one(lambda: self.ra(self.layout), self.layout, self.table, SPECS[0], 1, said.append,
+                              on_stop=lambda plan: said.append(f"on_stop {plan}"), until=until)
+        return result, said
+
+    def test_a_hook_that_ends_a_run_has_its_reason_logged_and_the_run_is_not_manual(self):
+        """#815: the log line is the only place that keeps the reason."""
+        self.dc.hang = {1}
+        result, said = self.one_run(lambda plan, run: "his pull has ended")
+        self.assertEqual(said, ["Test set A seed 1: plan tp-1",
+                                "Test set A seed 1: his pull has ended, stopping plan tp-1"])
+        self.assertEqual([t for t in self.dc.sent if " stop " in t], [".dc test plan stop tp-1"])
+        self.assertEqual((result["record"]["result"], result["manual"], result["crashed"]), ("aborted", False, False))
+
+    def test_a_hook_is_not_asked_before_the_run_has_launched(self):
+        self.dc.late = {1: 3}
+        asked = []
+        result, said = self.one_run(lambda plan, run: asked.append((plan, run)))
+        self.assertEqual(set(asked), {("tp-1", "tr-tp-1")})
+        self.assertEqual((result["record"]["result"], result["manual"], said),
+                         ("success", False, ["Test set A seed 1: plan tp-1"]))
+
     def ra_drops_on_stop(self, after_record):
         command = self.dc.command
 
