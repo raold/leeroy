@@ -27,7 +27,6 @@ def test_the_hash_of_a_context_matches_the_shared_golden():
     assert [asked(c) for c in contexts] == [c["out"] for c in GOLDEN["context_hash"]]
 
 
-@pytest.mark.skipif(not MINDS.exists(), reason="the mind is not in this tree")
 def test_the_golden_is_the_minds_byte_for_byte():
     assert GOLDEN_FILE.read_bytes() == MINDS.read_bytes()
 
