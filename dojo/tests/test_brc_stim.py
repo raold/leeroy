@@ -88,6 +88,9 @@ def ticking(step):
     return read
 
 
+BASIS = dict(commits=dict(build="b" * 40, judge="c" * 40), rows=dict(creature="1"))
+
+
 class RunHarness(unittest.TestCase):
     """The runner on a stopped realm that only exists here; test_stim_options.py runs on it too."""
 
@@ -116,6 +119,7 @@ class RunHarness(unittest.TestCase):
             identity=patch.object(brc_stim.mysql, "verify_identity"),
             client=patch.object(brc_stim.mysql, "Client"),
             prov=patch.object(brc_stim.raids, "provenance", return_value=dict(revisions={})),
+            basis=patch.object(stim.basis, "read", return_value=BASIS),
             accounts=patch.object(brc_stim.offline, "_fixture_accounts"),
             fixture=patch.object(brc_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(brc_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
@@ -194,6 +198,17 @@ class RunTest(RunHarness):
         stopped_at = self.calls[4][1]
         self.assertLess(prep, stopped_at)
         self.assertLessEqual(stopped_at, restart)
+
+    def test_the_report_names_both_commits_and_the_worlds_rows(self):
+        report = self.report()
+        self.assertEqual((report["commits"], report["rows"]), (BASIS["commits"], BASIS["rows"]))
+
+    def test_a_checkout_that_may_not_judge_this_build_changes_nothing(self):
+        self.mocks["basis"].side_effect = LayoutError("modules/ changed")
+        with self.assertRaisesRegex(LayoutError, "modules/ changed"):
+            brc_stim.run(self.layout, log=lambda _: None)
+        self.assertEqual([c for c in self.calls if c[0] != "presence"], [])
+        self.assertFalse((self.layout.data / "runs").exists())
 
     def test_each_token_is_its_own_and_fits_the_native_rule(self):
         self.report()

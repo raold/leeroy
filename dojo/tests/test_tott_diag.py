@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import found_run, gates, stim, tott_diag, tott_stim, trace
+from leeroy_dojo.realm import basis, found_run, gates, stim, tott_diag, tott_stim, trace
 from leeroy_dojo.realm.layout import LayoutError
 from test_tott_stim import stage_world
 from test_trace import configs
@@ -664,6 +664,7 @@ class RunHarness(unittest.TestCase):
             identity=patch.object(stim.mysql, "verify_identity"),
             client=patch.object(stim.mysql, "Client"),
             prov=patch.object(stim.raids, "provenance", return_value=dict(revisions={})),
+            basis=patch.object(basis, "read", return_value=dict(commits={}, rows={})),
             accounts=patch.object(stim.offline, "_fixture_accounts"),
             fixture=patch.object(stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),

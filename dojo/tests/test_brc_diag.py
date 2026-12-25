@@ -1606,6 +1606,7 @@ class SessionTest(unittest.TestCase):
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
                                       server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")
+        self.commits, self.rows = dict(build="b" * 40, judge="c" * 40), dict(creature="1")
         self.shut = None  # dungeon-clear's line for a landing it did not open
         self.stuck = False  # the world does not stop
         self.owner, self.asked = [], 0  # the live realm's answers, in order: None (offline) once they run out
@@ -1617,6 +1618,7 @@ class SessionTest(unittest.TestCase):
                 (sets.world, "start", self.start), (sets.world, "stop", self.stop), (sets.world, "ra", self.ra),
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
                 (sets.raids, "provenance", lambda _: self.source),
+                (sets.basis, "read", lambda *_: dict(commits=dict(self.commits), rows=dict(self.rows))),
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
@@ -2553,6 +2555,25 @@ class SessionTest(unittest.TestCase):
                 sets.rejudge(self.layout, table, out)
         with self.assertRaisesRegex(LayoutError, "another dungeon's"):
             sets.run(self.layout, sets.BRC, resume=out, log=lambda _: None)
+
+
+class BasisTest(SessionTest):
+    """A diagnosis names both commits, and goes on only from its own and on its own rows."""
+
+    def test_it_names_both_and_goes_on_from_the_same(self):
+        report = self.diag(only=("karsh",))
+        self.assertEqual(report["commits"], self.commits)
+        self.assertEqual(self.diag(resume=Path(report["out"]), only=("karsh",))["commits"], self.commits)
+
+    def test_another_commit_or_other_rows_do_not_go_on(self):
+        out, starts = Path(self.diag(only=("karsh",))["out"]), self.starts
+        self.commits["judge"] = "d" * 40
+        with self.assertRaisesRegex(LayoutError, "began from commit cccccccc, this is dddddddd"):
+            self.diag(resume=out)
+        self.commits["judge"], self.rows["creature"] = "c" * 40, "2"
+        with self.assertRaisesRegex(LayoutError, "rows changed since the run began: creature"):
+            self.diag(resume=out)
+        self.assertEqual(self.starts, starts)
 
 
 class CliTest(unittest.TestCase):

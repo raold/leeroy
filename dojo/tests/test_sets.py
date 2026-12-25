@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import json
 import os
+import shutil
 import socket
 import tempfile
 import threading
@@ -398,6 +399,7 @@ class SetsTest(unittest.TestCase):
                                stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
                                cleared=self.cleared)
         self.running = False
+        self.commits, self.rows = dict(build="b" * 40, judge="b" * 40), dict(creature="1", spell_dbc="2")
         self.dc = FakeDc(self)
         self.calls = []
         self.live = []  # the live realm's answers, in order; None (empty) once they run out
@@ -416,6 +418,8 @@ class SetsTest(unittest.TestCase):
             identity=patch.object(sets.mysql, "verify_identity"),
             client=patch.object(sets.mysql, "Client"),
             prov=patch.object(sets.raids, "provenance", return_value=dict(source="abc")),
+            basis=patch.object(sets.basis, "read", side_effect=lambda *_: dict(commits=dict(self.commits),
+                                                                               rows=dict(self.rows))),
             logs=patch.object(sets.offline, "retain_runtime_logs", side_effect=self.keep_logs),
             presence=patch.object(sets.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(sets.world, "start", side_effect=self.start),
@@ -1291,6 +1295,111 @@ class SetsTest(unittest.TestCase):
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
         (d / "report.json").write_text(json.dumps(dict(kind=kind, source=dict(source=source), stimuli=stimuli,
                                                        **extra)), encoding="utf-8")
+
+    def later(self):
+        """This run's Python is a later commit's than the build's."""
+        self.commits = dict(build="b" * 40, judge="c" * 40)
+        return dict(commits=self.commits, rows=self.rows)
+
+    def refused(self, why, **kw):
+        before = sorted(p.name for p in (self.root / "data/runs").iterdir())
+        with self.assertRaisesRegex(LayoutError, why):
+            self.run_sets(**kw)
+        self.assertEqual(sorted(p.name for p in (self.root / "data/runs").iterdir()), before)
+        self.assertEqual(self.starts(), [])
+
+    def test_a_run_names_the_commit_of_its_build_and_the_one_that_judges(self):
+        self.stim("20261222_100000", "later", **self.later())
+        report = self.run_sets()
+        self.assertEqual(report["commits"], dict(build="b" * 40, judge="c" * 40, runner="c" * 40))
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["commits"], state["rows"]), (self.commits, self.rows))
+
+    def test_a_later_commits_sets_take_only_the_stimuli_that_ran_from_the_same_commit(self):
+        self.stim("20261222_100000", "same", **self.later())
+        self.stim("20261222_110000", "builds", commits=dict(build="b" * 40, judge="b" * 40), rows=self.rows)
+        self.stim("20261222_120000", "unnamed")
+        self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-same")
+
+    def test_a_later_commits_sets_do_not_start_before_its_stimuli_have_run(self):
+        self.later()
+        self.refused("the stimuli have not run from this commit, cccccccc")
+        self.stim("20261222_110000", "builds", commits=dict(build="b" * 40, judge="b" * 40), rows=self.rows)
+        self.refused("the stimuli have not run from this commit, cccccccc")
+        self.stim("20261222_120000", "aborted", error="x", commits=self.commits, rows=self.rows)
+        self.refused("the stimuli have not run from this commit, cccccccc")
+
+    def test_no_set_starts_on_rows_that_changed_since_the_stimuli(self):
+        for stamp, commits in (("20261222_100000", self.commits), ("20261222_110000", self.later()["commits"])):
+            with self.subTest(commits["judge"][:1]):
+                self.commits = commits
+                self.stim(stamp, "ran", commits=commits, rows=dict(self.rows, creature="9", old="3"))
+                self.refused("rows changed since .*-brc-stim-ran: creature, old")
+
+    def test_no_set_of_a_later_commit_starts_on_configs_or_a_layout_that_changed_since_any_stimuli_of_the_build(self):
+        now = dict(worldserver_sha256="w", layout_sha256="l", configs={"modules/a.conf": "1", "b.conf": "2"})
+        with patch.object(sets.raids, "provenance", return_value=now):
+            for changed, named in ((dict(now, configs={"modules/a.conf": "0", "b.conf": "2"}), "modules/a.conf"),
+                                   (dict(now, layout_sha256="k"), "layout")):
+                with self.subTest(named):
+                    for folder in (self.root / "data/runs").iterdir():
+                        shutil.rmtree(folder)
+                    self.stim_of(changed, "20261222_090000", "tonight")
+                    self.stim_of(now, "20261222_100000", "again", **self.later())
+                    self.refused(f"{named} changed since .*-brc-stim-tonight")
+                    self.commits = dict(build="b" * 40, judge="b" * 40)
+                    self.run_sets()  # the build's own Python: as before
+                    self.dc = FakeDc(self)
+            for folder in (self.root / "data/runs").iterdir():
+                shutil.rmtree(folder)
+            self.stim_of(dict(now, worldserver_sha256="v", layout_sha256="k"), "20261222_090000", "another-build")
+            self.stim_of(now, "20261222_100000", "again", **self.later())
+            self.run_sets()
+
+    def test_a_run_goes_on_only_from_its_own_commit_and_on_its_own_rows(self):
+        self.stim("20261222_100000", "ran", commits=self.commits, rows=self.rows)
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        self.later()
+        with self.assertRaisesRegex(LayoutError, "began from commit bbbbbbbb, this is cccccccc"):
+            self.run_sets(resume=out)
+        self.commits = dict(build="b" * 40, judge="b" * 40)
+        self.rows["creature"] = "7"
+        with self.assertRaisesRegex(LayoutError, "rows changed since the run began: creature"):
+            self.run_sets(resume=out)
+        self.rows["creature"] = "1"
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_a_run_from_before_the_commits_were_named_goes_on_from_its_builds_own(self):
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["commits"], state["rows"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.later()
+        with self.assertRaisesRegex(LayoutError, "began from the build's own commit, this is cccccccc"):
+            self.run_sets(resume=out)
+        self.commits = dict(build="b" * 40, judge="b" * 40)
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_judging_again_names_who_ran_it_and_who_judges(self):
+        out = Path(self.run_sets()["out"])
+        with patch.object(sets.basis, "running", return_value="d" * 40):
+            again = sets.rejudge(self.layout, self.table, out)
+        self.assertEqual(again["commits"], dict(build="b" * 40, runner="b" * 40, judge="d" * 40))
+
+    def test_another_commits_attempts_on_the_build_are_listed_with_it(self):
+        self.stim("20261222_090000", "tonight", stimuli=[dict(name="wipe", observation=dict(failure="spawn_missing"))])
+        self.stim("20261222_100000", "again", **self.later())
+        report = self.run_sets()
+        self.assertEqual([(a["folder"][16:], a["failures"], a.get("judge")) for a in report["attempts"]],
+                         [("brc-stim-tonight", ["wipe: spawn_missing"], None), ("brc-stim-again", [], "cccccccc")])
+
+    def stim_of(self, source, stamp, name, **extra):
+        self.stim(stamp, name, **extra)
+        path = self.root / "data/runs" / f"{stamp}-brc-stim-{name}" / "report.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), source=source)),
+                        encoding="utf-8")
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim

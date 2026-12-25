@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import mysql, stim, tott, tott_stim
+from leeroy_dojo.realm import basis, mysql, stim, tott, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 
 DEFENSE, SENTRIES = 41, 42
@@ -208,6 +208,7 @@ class RunTest(unittest.TestCase):
             identity=patch.object(tott_stim.mysql, "verify_identity"),
             client=patch.object(tott_stim.mysql, "Client"),
             prov=patch.object(tott_stim.raids, "provenance", return_value=dict(revisions={})),
+            basis=patch.object(basis, "read", return_value=dict(commits={}, rows={})),
             accounts=patch.object(tott_stim.offline, "_fixture_accounts"),
             fixture=patch.object(tott_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(tott_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
