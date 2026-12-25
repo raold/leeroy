@@ -650,6 +650,18 @@ def test_a_vortex_pinnacle_run_is_named(cast, clock):
                       "the last 2 min ago", "Died in the Vortex Pinnacle 7 min ago"]
 
 
+def test_a_temple_of_the_jade_serpent_run_is_named(cast, clock):
+    """The Temple of the Jade Serpent (map 960): its four kills by name, Lorewalker Stonestep's
+    credit among them, and a death there in its name."""
+    now = clock.now()
+    for boss_id, ago in ((0, 600), (1, 480), (2, 300), (3, 120)):
+        kill(cast, now, boss_id, ago=ago, map_id=960)
+    at(cast, Death(0, 101, 960, 0), now - 420)
+    recent = section(card(cast, 101, context=named(clock)), "recent").splitlines()
+    assert recent == ["4 boss kills in 8 min: Wise Mari, Lorewalker Stonestep, Liu Flameheart, "
+                      "the Sha of Doubt; the last 2 min ago", "Died in the Temple of the Jade Serpent 7 min ago"]
+
+
 def test_duplicate_boss_kills_collapse(cast, clock):
     from leeroy_mind.perception.coverage import covered
     from leeroy_mind.perception.observed import Observed

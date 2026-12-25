@@ -24,8 +24,8 @@ def stim(name, **fields):
     return f"dojo_sc_stim name={name} " + " ".join(f"{k}={v}" for k, v in fields.items())
 
 
-def step(name, which, result="ok"):
-    return f"dojo_sc_step name={name} step={which} result={result}"
+def step(name, which, result="ok", forced=0):
+    return f"dojo_sc_step name={name} step={which} result={result} forced={forced}"
 
 
 def wipe(boss, **over):
@@ -55,7 +55,8 @@ def softlock(**over):
 
 def azil_wipe(**over):
     return stim("azil-wipe", **({"into_p2_ms": 24000, "followers_at_wipe": 3, "followers_gone_ms": 6000,
-                                 "back_ms": 25000, "back_dist": "2.00", "attackable": 1, "killed": 1} | over))
+                                 "back_ms": 25000, "back_dist": "2.00", "attackable": 1, "killed": 1,
+                                 "fixture_max_hp": 24500, "fixture_min_hp": 12400, "fixture_died": 0} | over))
 
 
 def teleport(**over):
@@ -109,6 +110,73 @@ class StimStepTest(unittest.TestCase):
         stimuli = clean() | {"wipe": [step("wipe", "kill", "timeout"), wipe("corborus", alive_max=2),
                                       wipe("slabhide")]}
         self.assertEqual(verdicts(stimuli)["G8"], "fail")
+
+
+class ForcedPullTest(unittest.TestCase):
+    """The audit's rule G (PM 2026-12-24): a pull nobody answered by proximity is forced; its step's line says so and
+    the gate's detail names it. It isn't a bar: no verdict moves on it."""
+
+    # each gate with a stimulus of its own that pulls, and one of that stimulus's steps
+    PULLS = {"G8": ("wipe", "wipe-slabhide"), "G9": ("quickkill", "quickkill-ozruk"),
+             "C2b": ("softlock", "clear-corborus"), "C5b": ("azil-wipe", "azil-wipe"),
+             "C7": ("teleport", "clear-slabhide")}
+
+    def gates(self, stimuli):
+        return {g.name: g for g in stonecore.stimulus_gates(stimuli)}
+
+    def test_a_forced_pull_is_named_in_its_gate_and_passes(self):
+        for name, (stimulus, which) in self.PULLS.items():
+            with self.subTest(gate=name):
+                got = self.gates(clean() | {stimulus: [step(stimulus, which, forced=1), *clean()[stimulus]]})
+                self.assertEqual({n: g.verdict for n, g in got.items()}, dict.fromkeys(stonecore.STIM_GATES, "pass"))
+                self.assertIn(f"{stimulus} step {which}: forced pull", got[name].detail)
+                self.assertEqual([n for n, g in got.items() if "forced" in g.detail], [name])
+
+    def test_g11_names_a_forced_pull_of_its_preparation(self):
+        """S4 pulls Corborus only on the way to its second point, in restart-prep; the restart itself pulls nobody."""
+        got = self.gates(clean() | {"restart-prep": [step("restart-prep", "clear-corborus", forced=1),
+                                                     step("restart-prep", "prep")]})
+        self.assertEqual(got["G11"].verdict, "pass")
+        self.assertIn("restart-prep step clear-corborus: forced pull", got["G11"].detail)
+        self.assertNotIn("step prep", got["G11"].detail)
+
+    def test_a_pull_that_was_answered_is_not_named(self):
+        got = self.gates(clean() | {"wipe": [step("wipe", "wipe-corborus"), *clean()["wipe"]]})
+        self.assertEqual(got["G8"].verdict, "pass")
+        self.assertNotIn("forced", got["G8"].detail)
+
+    def test_a_forced_pull_neither_saves_nor_excuses_a_fail_or_no_data(self):
+        forced = step("wipe", "wipe-corborus", forced=1)
+        got = self.gates(clean() | {"wipe": [forced, wipe("corborus", killed=0), wipe("slabhide")]})
+        self.assertEqual(got["G8"].verdict, "fail")
+        self.assertIn("forced pull", got["G8"].detail)
+        got = self.gates(clean() | {"wipe": [forced, wipe("slabhide")]})
+        self.assertEqual(got["G8"].verdict, "no data")
+        self.assertIn("forced pull", got["G8"].detail)
+
+    def test_a_step_that_timed_out_after_a_forced_pull_says_both(self):
+        got = self.gates(clean() | {"azil-wipe": [step("azil-wipe", "azil-wipe", "timeout", forced=1)]})
+        self.assertEqual(got["C5b"].verdict, "no data")
+        self.assertIn("azil-wipe step azil-wipe: timeout", got["C5b"].detail)
+        self.assertIn("azil-wipe step azil-wipe: forced pull", got["C5b"].detail)
+
+    def test_a_boss_that_never_came_back_from_a_forced_wipe_fails_and_the_pull_is_named(self):
+        """The review's M1 (#777): the wipe's line and its step given up. The missing return fails; the step moves
+        nothing."""
+        got = self.gates(clean() | {
+            "wipe": [step("wipe", "wipe-corborus", "timeout", forced=1), wipe("corborus", back_ms=60000, killed=0),
+                     wipe("slabhide")],
+            "azil-wipe": [step("azil-wipe", "azil-wipe", "timeout", forced=1), azil_wipe(back_ms=60000, killed=0)]})
+        for name, pull in (("G8", "wipe step wipe-corborus"), ("C5b", "azil-wipe step azil-wipe")):
+            with self.subTest(gate=name):
+                self.assertEqual(got[name].verdict, "fail")
+                self.assertIn(f"{pull}: forced pull", got[name].detail)
+
+    def test_a_step_line_without_its_flag_is_malformed(self):
+        line = step("wipe", "wipe-corborus")
+        for bad in (line.replace(" forced=0", ""), line.replace("forced=0", "forced=2")):
+            with self.subTest(line=bad):
+                self.assertEqual(self.gates(clean() | {"wipe": [bad, *clean()["wipe"]]})["G8"].verdict, "no data")
 
 
 class G8Test(unittest.TestCase):
@@ -173,6 +241,18 @@ class G9Test(unittest.TestCase):
     def test_four_clean_kills_pass(self):
         self.assertEqual(self.g9(*[quickkill(b) for b in BOSSES]), "pass")
 
+    def test_slabhide_s_empty_part_is_named(self):
+        """The audit's rule C (PM 2026-12-24): she has no listed aura, so her kill checks only the casters; the verdict
+        says so, and of no other boss."""
+        self.assertEqual([b for b in BOSSES if not stonecore.PLAYER_AURAS[b]], ["slabhide"])
+        left = [quickkill(b, auras_left=79351, casters=0) if b == "azil" else quickkill(b) for b in BOSSES]
+        for want, kills in (("pass", [quickkill(b) for b in BOSSES]), ("fail", left)):
+            with self.subTest(want=want):
+                gate = {g.name: g for g in stonecore.stimulus_gates(clean() | {"quickkill": kills})}["G9"]
+                self.assertEqual(gate.verdict, want)
+                self.assertIn("slabhide: nothing to check", gate.detail)
+                self.assertEqual(gate.detail.count("nothing to check"), 1)
+
     def test_an_aura_of_the_boss_s_player_auras_fails(self):
         for boss in ("corborus", "ozruk", "azil"):
             aura = stonecore.PLAYER_AURAS[boss][0]
@@ -234,6 +314,15 @@ class G11Test(unittest.TestCase):
         self.assertEqual(self.g11(restart("corborus", attackable=0), second), "fail")
         self.assertEqual(self.g11(restart("corborus", door_open=0), second), "fail")
         self.assertEqual(self.g11(restart("corborus"), restart("slabhide", attackable=0)), "fail")
+
+    def test_a_boss_that_never_came_back_fails(self):
+        """The audit's rule B (PM 2026-12-24): the stimulus writes its line past the bar beside the read step's
+        timeout, so G11 fails; without the line it could only read no data."""
+        gone_ = dict(boss_dist="9999.00", attackable=0, planned_path_yd="na", near_millhouse="na")
+        timeout = step("restart", "read", "timeout")
+        self.assertEqual(self.g11(timeout, restart("corborus", **gone_), restart("slabhide")), "fail")
+        self.assertEqual(self.g11(restart("corborus"), timeout, restart("slabhide", **gone_)), "fail")
+        self.assertEqual(self.g11(restart("corborus"), timeout), "no data")
 
     def test_the_door_is_read_after_the_first_restart_only(self):
         self.assertEqual(self.g11(restart("corborus"), restart("slabhide", door_open=0)), "pass")
@@ -324,6 +413,34 @@ class C5bTest(unittest.TestCase):
         self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0, followers_gone_ms=60000), azil_wipe()), "pass")
         self.assertEqual(self.c5b(azil_wipe(followers_at_wipe=0), azil_wipe(followers_gone_ms=11000)), "fail")
 
+    DIED = dict(fixture_died=1, fixture_min_hp=0)
+
+    def test_a_fixture_dead_before_the_wipe_is_the_stimulus_s_fault_and_reads_nothing(self):
+        """The PM, 2026-12-24: he died before her phase 2 was 20 s old, so nothing on the line is Azil's. That holds on
+        the tick his 20 s ran out, and for a line that would fail."""
+        for over in (dict(into_p2_ms=12000), dict(into_p2_ms=0), dict(), dict(back_ms=60000, killed=0),
+                     dict(followers_gone_ms=60000)):
+            with self.subTest(**over):
+                gate, = (g for g in stonecore.stimulus_gates(clean() | {"azil-wipe": [azil_wipe(**self.DIED, **over)]})
+                         if g.name == "C5b")
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("the fixture died before the wipe", gate.detail)
+
+    def test_another_wipe_is_read_beside_one_the_fixture_did_not_live_to(self):
+        self.assertEqual(self.c5b(azil_wipe(killed=0, **self.DIED), azil_wipe()), "pass")
+        self.assertEqual(self.c5b(azil_wipe(**self.DIED), azil_wipe(killed=0)), "fail")
+
+    def test_the_fixture_s_health_is_in_the_verdict(self):
+        gate, = (g for g in stonecore.stimulus_gates(clean()) if g.name == "C5b")
+        self.assertEqual(gate.verdict, "pass")
+        self.assertIn("the fixture's lowest health 12400 of 24500", gate.detail)
+
+    def test_a_line_without_the_fixture_s_health_is_malformed(self):
+        for field in (" fixture_max_hp=24500", " fixture_min_hp=12400", " fixture_died=0"):
+            with self.subTest(field=field):
+                self.assertIn(field, azil_wipe())
+                self.assertEqual(self.c5b(azil_wipe().replace(field, "")), "no data")
+
 
 class C7Test(unittest.TestCase):
     """S6 (Q5's pair): every member in Slabhide's room within 30 s of the fixture."""
@@ -350,16 +467,18 @@ class C7Test(unittest.TestCase):
 # -- the sets (A: ten runs at 84; B: five at 82; S5's clear at 83) -----------------------------------------------------
 
 KILL_MS = {"corborus": 150000, "slabhide": 200000, "ozruk": 190000, "azil": 170000}
-CORB = dict(corb_submerges=2, corb_charges=3, corb_charge_hits=0, summons_alive_5s_corborus=0, reentries_corborus=0)
+CORB = dict(corb_submerges=2, corb_charges=3, corb_charge_hits=0, corb_borers=6, summons_alive_5s_corborus=0,
+            reentries_corborus=0)
 SLAB = dict(slab_air=2, slab_fissures=6, slab_fissure_hits=0, slab_sandblasts=4, slab_sandblast_nontank_hits=0,
-            walls_closed_ms=3000, walls_open_after_ms=1000, summons_alive_5s_slabhide=0, reentries_slabhide=0)
+            slab_stalactites=12, walls_closed_ms=3000, walls_open_after_ms=1000, summons_alive_5s_slabhide=0,
+            reentries_slabhide=0)
 OZR = dict(ozr_shatters=2, ozr_shatter_hits=0, ozr_slams=4, ozr_slam_nontank_hits=0, reentries_ozruk=0,
            deadband_s="0.0")
 AZIL = dict(azil_grips=3, azil_grip_interrupts=2, azil_shards=4, azil_shard_hits=0, azil_wells=3,
-            azil_well_streak_s_max=1, azil_evades=0, azil_land_ms=90000, azil_p3_melee_hits=12,
-            summons_alive_5s_azil=0, reentries_azil=0)
+            azil_well_streak_s_max=1, azil_land_ms=90000, azil_p3_melee_hits=12, summons_alive_5s_azil=0,
+            reentries_azil=0)
 RUN_FIELDS = dict(done_mask=15, intro_order_ok=1, millhouse_gone_10s=1, last_group_party_kills=0, fol_engaged=60,
-                  fol_deaths=0, fol_wipe=0, azil_pre_engage_hits=0)
+                  fol_deaths=0, fol_wipe=0, azil_pre_engage_hits=0, azil_evades=0)
 # The fields a boss's kill writes, na in a run without it (R9: each carries a written bit in the observer).
 KILL_FIELDS = {"corborus": tuple(CORB), "slabhide": tuple(SLAB), "ozruk": tuple(OZR), "azil": tuple(AZIL)}
 MECH = {**RUN_FIELDS, **CORB, **SLAB, **OZR, **AZIL}
@@ -977,6 +1096,34 @@ class SummonsGoneTest(unittest.TestCase):
                 self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(mech={field: 1})})), "fail")
         self.assertEqual(verdict_of("C5"), "pass")
 
+    FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites"}
+
+    def test_a_kill_that_saw_none_of_them_is_unread_and_named(self):
+        """The audit's stonecore-4 (PM 2026-12-24): none alive afterwards says nothing of a kill that saw no Rock Borer
+        43917, or no stalactite trigger 43159. One is enough."""
+        for boss, floor in self.FLOORS.items():
+            with self.subTest(boss=boss):
+                gate = judged(a=set_a(replace={2: dict(mech={floor: 0})}))["C5"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 3", gate.detail)
+                self.assertEqual(verdict_of("C5", a=set_a(replace={2: dict(mech={floor: 1})})), "pass")
+
+    def test_a_summon_left_alive_fails_whatever_the_floors_read(self):
+        """R7: below the floor a reading that breaks the bar still fails, and a known fail beats no data."""
+        for boss, floor in self.FLOORS.items():
+            with self.subTest(boss=boss):
+                alive = {f"summons_alive_5s_{boss}": 1}
+                self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(mech={floor: 0} | alive)})), "fail")
+                self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(mech={floor: 0}), 1: dict(mech=alive)})),
+                                 "fail")
+        runs = set_a(replace={0: dict(mech={"corb_borers": 0}), 1: dict(mech={"summons_alive_5s_azil": 2})})
+        self.assertEqual(verdict_of("C5", a=runs), "fail")
+
+    def test_a_run_without_the_kill_needs_no_floor(self):
+        for boss in self.FLOORS:
+            with self.subTest(boss=boss):
+                self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(skip=(boss,))})), "pass")
+
 
 class FlatAmountsTest(unittest.TestCase):
     def test_gravity_well_hits_are_reported_never_judged(self):
@@ -984,6 +1131,19 @@ class FlatAmountsTest(unittest.TestCase):
         self.assertEqual(gate.verdict, "report")
         self.assertIn("4.00", gate.detail)
         self.assertEqual(judged(a=set_a(hits=()))["C6"].verdict, "report")
+
+
+class HitSpellsTest(unittest.TestCase):
+    def test_a_shard_s_hit_is_its_damage_never_its_missile(self):
+        """The audit's stonecore-1 (PM 2026-12-24): 79014 launches a Seismic Shard and does no damage; 79021 does. A hit
+        line names the damage; one of the missile is out of contract, its run unread."""
+        self.assertIn(79021, stonecore.HIT_SPELLS)
+        self.assertNotIn(79014, stonecore.HIT_SPELLS)
+        line = "dojo_sc_hit spell={} victim=5 role=dps src=42355 ms=50000 pct=50.00 dist=0.00"
+        for spell, unread in ((79021, False), (79014, True)):
+            with self.subTest(spell=spell):
+                detail = judged(a=set_a(replace={3: dict(hits=(*HITS, line.format(spell)))}))["C6"].detail
+                self.assertEqual("run 4: dojo_sc_hit: a spell the contract does not name" in detail, unread, detail)
 
 
 def c8(**kw):
@@ -1087,6 +1247,19 @@ class AzilTest(unittest.TestCase):
         self.assertEqual(verdict_of("C9"), "pass")
         self.assertEqual(verdict_of("C9", a=set_a(replace={7: dict(mech={"azil_evades": 1})})), "fail")
 
+    def test_an_azil_evade_fails_c9_in_a_run_that_never_killed_her(self):
+        """The audit's stonecore-3 (PM 2026-12-24): she evades as her pull ends, so the evade is the run's and not a
+        kill pull's. One counts whether or not a kill follows."""
+        for over in (dict(skip=("azil",)), dict(skip=("azil",), wipes=("azil",)), dict(wipes=("azil",))):
+            with self.subTest(**over):
+                runs = set_a(replace={7: dict(mech={"azil_evades": 1}, **over)})
+                self.assertEqual(verdict_of("C9", a=runs), "fail")
+        self.assertEqual(verdict_of("C9", a=set_a(skip=("azil",), mech={"azil_evades": 1})), "fail")
+
+    def test_a_run_that_never_killed_her_and_saw_no_evade_leaves_c9_alone(self):
+        self.assertEqual(verdict_of("C9", a=set_a(replace={7: dict(skip=("azil",), wipes=("azil",))})), "pass")
+        self.assertEqual(verdict_of("C9", a=set_a(skip=("azil",))), "no data")  # nor is it a pass on its own
+
     def test_an_azil_kill_without_a_phase_3_melee_hit_fails_c10(self):
         """Task 9 step 1."""
         self.assertEqual(verdict_of("C10"), "pass")
@@ -1100,6 +1273,44 @@ class AzilTest(unittest.TestCase):
         self.assertIn("azil_land_ms", gate.detail)
 
 
+class LateFightFloorTest(unittest.TestCase):
+    """Rule E of the gate audit (PM 2026-12-24): a bar over every kill leaves out a run that never got there, and needs
+    the kill in at least 9 of set A's 10, each of them meeting the bar. Under 9 it reads no data; a run that breaks the
+    bar still fails (R7)."""
+
+    NO_WALLS = dict(doors=(), mech={"walls_closed_ms": 999999, "walls_open_after_ms": 999999})
+    BARS = (("G7", "corborus", dict(mech={"corb_submerges": 0})), ("G7", "slabhide", dict(mech={"slab_air": 0})),
+            ("C3", "slabhide", NO_WALLS),
+            *(("C5", b, dict(mech={f"summons_alive_5s_{b}": 1})) for b in ("corborus", "slabhide", "azil")),
+            *(("C8", b, dict(loot={b: ""})) for b in BOSSES),
+            ("C9", "azil", dict(mech={"azil_evades": 1})), ("C10", "azil", dict(mech={"azil_p3_melee_hits": 0})))
+
+    def test_nine_kills_that_meet_the_bar_pass(self):
+        for name, boss, _ in self.BARS:
+            with self.subTest(name=name, boss=boss):
+                self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), "pass")
+
+    def test_eight_kills_read_no_data_and_the_verdict_says_how_many(self):
+        for name, boss, _ in self.BARS:
+            with self.subTest(name=name, boss=boss):
+                gate = judged(a=set_a(replace=every_index(dict(skip=(boss,)), (0, 1))))[name]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn(f"{boss}'s kill in 8/10 of set A (needs 9)", gate.detail)
+
+    def test_a_run_that_breaks_the_bar_fails_with_eight_kills_or_fewer(self):
+        for name, boss, broken in self.BARS:
+            with self.subTest(name=name, boss=boss):
+                for without in ((0, 1), range(9)):
+                    runs = set_a(replace=every_index(dict(skip=(boss,)), without) | {9: broken})
+                    self.assertEqual(verdict_of(name, a=runs), "fail")
+
+    def test_set_b_has_no_floor(self):
+        """C8 alone reads set B's kills, and G3 lets two of its five runs stop early."""
+        for boss in BOSSES:
+            with self.subTest(boss=boss):
+                self.assertEqual(verdict_of("C8", b=set_b(skip=(boss,))), "pass")
+
+
 class KillFieldsNaTest(unittest.TestCase):
     """R9: every kill field carries a written bit in the observer; na reads as no value. A boss with a done line has
     every kill field written, and a boss without one has them na; anything else makes the mech line unusable, its run
@@ -1107,6 +1318,7 @@ class KillFieldsNaTest(unittest.TestCase):
 
     def test_the_kill_fields_are_pinned(self):
         self.assertEqual({b: tuple(fields) for b, fields in stonecore.KILL_FIELDS.items()}, KILL_FIELDS)
+        self.assertEqual([name for name, _ in stonecore.RUN_FIELDS], list(RUN_FIELDS))
 
     def test_a_run_without_a_boss_s_kill_reads_its_fields_na(self):
         self.assertEqual(verdict_of("C10", a=set_a(replace={0: dict(skip=("azil",))})), "pass")

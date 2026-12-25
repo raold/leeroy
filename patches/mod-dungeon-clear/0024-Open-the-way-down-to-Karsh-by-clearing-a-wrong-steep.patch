@@ -1,0 +1,1095 @@
+From e5fe0eb95982131772db67e18e375927d8393ae3 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:31:26 -0500
+Subject: [PATCH] Open the way down to Karsh by clearing a wrong steep tag
+
+Blackrock Caverns' navmesh tags seven slivers of one landing between Corla
+and Karsh as steep, though none of them is over 45 degrees. Bots' paths
+leave steep ground out, so no party ever got from Corla to Karsh.
+
+DcSteepPassRegistry names the spot by a box and the number of polygons in
+it. As the map's first instance is created, DcSteepRetag gives those
+polygons back their ordinary ground tag in the loaded navmesh. The tiles
+are loaded by then and nobody has been on the map, so nothing can be
+reading the mesh. Later instances share it and never write. A mesh that no
+longer matches the row is left alone, with one error in the server's log.
+DungeonClear.SteepPass = 0 and a restart leave the navmesh as built.
+---
+ conf/mod_dungeon_clear.conf.dist              |  18 +
+ mod-dungeon-clear.cmake                       |   2 +
+ .../DungeonClear/Data/DcSteepPassRegistry.cpp |  20 +
+ .../DungeonClear/Data/DcSteepPassRegistry.h   |  39 ++
+ .../Settings/DcSettingsRegistry.h             |   1 +
+ .../DungeonClear/Util/DcSteepRetag.cpp        | 147 +++++++
+ .../Dungeon/DungeonClear/Util/DcSteepRetag.h  |  68 +++
+ src/DungeonClearModule.cpp                    |  22 +
+ t/TestBlackrockCavernsRouteProbe.cpp          | 225 ++++++++++
+ t/TestSteepRetag.cpp                          | 414 ++++++++++++++++++
+ 10 files changed, 956 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h
+ create mode 100644 t/TestBlackrockCavernsRouteProbe.cpp
+ create mode 100644 t/TestSteepRetag.cpp
+
+diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
+index b54117a..92a734c 100644
+--- a/conf/mod_dungeon_clear.conf.dist
++++ b/conf/mod_dungeon_clear.conf.dist
+@@ -744,6 +744,24 @@ Logger.playerbots.dungeonclear=4,DungeonClear
+ 
+ DungeonClear.AsyncPathfinding = 1
+ 
++#
++#    DungeonClear.SteepPass
++#        1 (default): open the few known spots where the navmesh tags walkable
++#        floor as steep and bots are cut off from the rest of the dungeon (today
++#        one landing in Blackrock Caverns, before Karsh). It works on the loaded
++#        navmesh, so it holds for every bot on that map, on either difficulty, in
++#        a dungeon-clear run or not. No file changes.
++#        0: the navmesh stays as it was built.
++#        TAKES EFFECT AT A RESTART ONLY: it is read once per server run, when the
++#        first instance of such a map is created, and `.reload config` changes
++#        nothing after that. With DungeonClear.Enable = 0 nothing is opened
++#        either.
++#
++#        Default: 1
++#
++
++DungeonClear.SteepPass = 1
++
+ #
+ #    DungeonClear.PathCenterEnable
+ #        1 (default): nudge routes toward the middle of corridors instead of
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 58d7757..3a84433 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -134,6 +134,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestClassicRaids.cpp"
+             "${MOD_PATH}/t/TestDungeonEvent.cpp"
+             "${MOD_PATH}/t/TestNavGeometry.cpp"
++            "${MOD_PATH}/t/TestSteepRetag.cpp"
+             "${MOD_PATH}/t/TestSplineWindow.cpp"
+             "${MOD_PATH}/t/TestMechanarElevatorProbe.cpp"
+             "${MOD_PATH}/t/TestRampartsLedgeProbe.cpp"
+@@ -145,6 +146,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestCullingOfStratholmeRouteProbe.cpp"
+             "${MOD_PATH}/t/TestBlackrockDepthsRouteProbe.cpp"
+             "${MOD_PATH}/t/TestBlackrockSpireEvents.cpp"
++            "${MOD_PATH}/t/TestBlackrockCavernsRouteProbe.cpp"
+             "${MOD_PATH}/t/TestBlackrockSpireRouteProbe.cpp"
+             "${MOD_PATH}/t/TestTrialOfTheChampionRouteProbe.cpp"
+             "${MOD_PATH}/t/TestOculusRouteProbe.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp
+new file mode 100644
+index 0000000..066d722
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.cpp
+@@ -0,0 +1,20 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "DcSteepPassRegistry.h"
++
++std::vector<DcSteepPass> const& DcSteepPassRegistry::All()
++{
++    static std::vector<DcSteepPass> const rows = {
++        // Blackrock Caverns, a landing on the way down from Corla to Karsh. Seven
++        // slivers, most under a yard wide and none over 45 degrees, carry the steep
++        // tag on a floor that rises 0.2yd. Four of them cut the way: bots' paths
++        // ended at (470.9, 817.6, 114.3), so no party ever reached Karsh. Every
++        // other boss leg is the same with and without them
++        // (t/TestBlackrockCavernsRouteProbe.cpp).
++        { 645, 466.0f, 812.5f, 113.0f, 482.0f, 818.5f, 115.6f, 7 },
++    };
++    return rows;
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h
+new file mode 100644
+index 0000000..2fe2142
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h
+@@ -0,0 +1,39 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCSTEEPPASSREGISTRY_H
++#define _PLAYERBOT_DCSTEEPPASSREGISTRY_H
++
++#include <vector>
++
++#include "Define.h"
++
++// Spots where the navmesh tags walkable floor as steep, and bots, whose paths
++// leave steep ground out, are cut off from the rest of the dungeon.
++//
++// The mmap generator tags whatever lies over 50 degrees, and a sliver of such a
++// triangle can take the tag onto the floor it merges with. A real player walks
++// across; a bot's path stops there. DcSteepRetag gives the polygons of a row back
++// their ordinary ground tag in memory. No mmap file changes.
++//
++// Author a row from the mesh, never from eyeballed coordinates: the box must hold
++// the centre of each cutting polygon with about a yard to spare, inside one mmap
++// tile. `polyCount` is how many steep-tagged polygons it holds. A rebuilt mesh that
++// no longer matches leaves the row unused, with one error in the log.
++struct DcSteepPass
++{
++    uint32 mapId{0};
++    float  minX{0.0f}, minY{0.0f}, minZ{0.0f};
++    float  maxX{0.0f}, maxY{0.0f}, maxZ{0.0f};
++    uint32 polyCount{0};
++};
++
++class DcSteepPassRegistry
++{
++public:
++    static std::vector<DcSteepPass> const& All();
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+index 0b25b8c..2698e30 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+@@ -870,6 +870,7 @@ inline constexpr DcSettingDef kDcSettings[] =
+ 
+     // Server-only (not overridable from the addon).
+     { "AsyncPathfinding",      DcType::Bool,   1,   0,   1,  false },
++    { "SteepPass",             DcType::Bool,   1,   0,   1,  false },
+     { "PathCenterEnable",      DcType::Bool,   1,   0,   1,  false },
+     { "PathWallClearance",     DcType::Float,  3,   0,  10,  false },
+     { "PathCenterMaxPush",     DcType::Float,  5,   0,  10,  false },
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp
+new file mode 100644
+index 0000000..91e2530
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.cpp
+@@ -0,0 +1,147 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "DcSteepRetag.h"
++
++#include <cmath>
++#include <memory>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
++#include "Log.h"
++#include "Map.h"
++#include "MapDefines.h"
++
++namespace
++{
++    // Detour's axes are world {y, z, x}.
++    bool CentreInBox(dtMeshTile const& tile, dtPoly const& poly, DcSteepPass const& row)
++    {
++        float centre[3] = { 0.0f, 0.0f, 0.0f };
++        for (int i = 0; i < poly.vertCount; ++i)
++            for (int axis = 0; axis < 3; ++axis)
++                centre[axis] += tile.verts[poly.verts[i] * 3 + axis] / poly.vertCount;
++        return centre[2] >= row.minX && centre[2] <= row.maxX && centre[0] >= row.minY && centre[0] <= row.maxY &&
++               centre[1] >= row.minZ && centre[1] <= row.maxZ;
++    }
++
++    // The polygon's own slope, from the summed normals of its triangles: a sliver's
++    // corners can lie too close together for any three of them to do.
++    float SlopeDegrees(dtMeshTile const& tile, dtPoly const& poly)
++    {
++        float const* corner = &tile.verts[poly.verts[0] * 3];
++        float normal[3] = { 0.0f, 0.0f, 0.0f };
++        for (int i = 1; i + 1 < poly.vertCount; ++i)
++        {
++            float a[3], b[3];
++            for (int axis = 0; axis < 3; ++axis)
++            {
++                a[axis] = tile.verts[poly.verts[i] * 3 + axis] - corner[axis];
++                b[axis] = tile.verts[poly.verts[i + 1] * 3 + axis] - corner[axis];
++            }
++            normal[0] += a[1] * b[2] - a[2] * b[1];
++            normal[1] += a[2] * b[0] - a[0] * b[2];
++            normal[2] += a[0] * b[1] - a[1] * b[0];
++        }
++        return std::atan2(std::hypot(normal[0], normal[2]), std::fabs(normal[1])) * 180.0f / DC_PI;
++    }
++}
++
++DcSteepRetag::Step DcSteepRetag::OnCreateMap(uint32 mapId, uint32 instanceId, dtNavMesh* mesh, bool enabled)
++{
++    if (mapId != _row.mapId || !instanceId)
++        return Step::Idle;
++
++    dtMeshTile const* tile = nullptr;
++    if (mesh)
++    {
++        float const centre[3] = { (_row.minY + _row.maxY) / 2, (_row.minZ + _row.maxZ) / 2,
++                                  (_row.minX + _row.maxX) / 2 };
++        int tileX = 0, tileY = 0;
++        mesh->calcTileLoc(centre, &tileX, &tileY);
++        dtNavMesh const& loaded = *mesh;
++        tile = loaded.getTileAt(tileX, tileY, 0);
++    }
++    dtTileRef const ref = tile && tile->header ? mesh->getTileRef(tile) : 0;
++    if (_decided)
++        return ref == _tile ? Step::Idle : Step::TileReplaced;
++    _decided = true;
++    _tile = ref;
++    if (!enabled)
++        return Step::Idle;
++    if (!ref)
++        return Step::NoTile;
++
++    std::vector<dtPolyRef> steep;
++    dtPolyRef const base = mesh->getPolyRefBase(tile);
++    for (int i = 0; i < tile->header->polyCount; ++i)
++    {
++        dtPoly const& poly = tile->polys[i];
++        if (poly.flags != NAV_GROUND_STEEP || !CentreInBox(*tile, poly, _row))
++            continue;
++        steep.push_back(base | static_cast<dtPolyRef>(i));
++        if (SlopeDegrees(*tile, poly) >= MAX_SLOPE_DEG)
++            ++_tooSteep;
++    }
++    _found = static_cast<uint32>(steep.size());
++    if (_found != _row.polyCount || _tooSteep)
++        return Step::Mismatch;
++
++    bool written = true;
++    for (dtPolyRef poly : steep)
++        written &= dtStatusSucceed(mesh->setPolyFlags(poly, NAV_GROUND));
++    return written ? Step::Applied : Step::NotWritten;
++}
++
++void DcSteepPassDriver::OnCreateMap(Map* map)
++{
++    // One per row for the whole server run. Two maps can be created at once, but
++    // each works on its own rows only.
++    static std::vector<DcSteepRetag> retags = []
++    {
++        std::vector<DcSteepRetag> out;
++        for (DcSteepPass const& row : DcSteepPassRegistry::All())
++            out.emplace_back(row);
++        return out;
++    }();
++
++    // What went right is for DungeonClear.log, beside the paths it opens. A failure
++    // leaves every party stuck there, so it goes where the server's own errors do.
++    for (DcSteepRetag& retag : retags)
++    {
++        DcSteepPass const& row = retag.Row();
++        if (row.mapId != map->GetId())
++            continue;
++        std::shared_ptr<dtNavMesh> const mesh = map->GetMapCollisionData().GetMMapNavMeshSharedPtr();
++        switch (retag.OnCreateMap(map->GetId(), map->GetInstanceId(), mesh.get(),
++                                  DcSettings::GetBool(ObjectGuid::Empty, "SteepPass")))
++        {
++            case DcSteepRetag::Step::Applied:
++                LOG_INFO("playerbots.dungeonclear", "[DC] steep pass map={} polys={} opened", row.mapId, row.polyCount);
++                break;
++            case DcSteepRetag::Step::Mismatch:
++                LOG_ERROR("module",
++                          "[DC] steep pass map={} expected={} found={} too_steep={}: the navmesh changed, nothing was "
++                          "opened",
++                          row.mapId, row.polyCount, retag.FoundCount(), retag.TooSteepCount());
++                break;
++            case DcSteepRetag::Step::NotWritten:
++                LOG_ERROR("module", "[DC] steep pass map={}: the navmesh refused a tag, not every polygon was opened",
++                          row.mapId);
++                break;
++            case DcSteepRetag::Step::NoTile:
++                LOG_ERROR("module", "[DC] steep pass map={}: its navmesh tile is not loaded, nothing was opened",
++                          row.mapId);
++                break;
++            case DcSteepRetag::Step::TileReplaced:
++                LOG_ERROR("module", "[DC] steep pass map={}: its navmesh tile changed since the first instance, "
++                          "restart the server to open it", row.mapId);
++                break;
++            case DcSteepRetag::Step::Idle:
++                break;
++        }
++    }
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h
+new file mode 100644
+index 0000000..5f67584
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h
+@@ -0,0 +1,68 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCSTEEPRETAG_H
++#define _PLAYERBOT_DCSTEEPRETAG_H
++
++#include "Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h"
++#include "DetourNavMesh.h"
++
++class Map;
++
++// Applies one DcSteepPass row to its map's navmesh, once per server run.
++//
++// THREADS. Every instance of a map reads the same mesh, so it may be written only
++// while nobody can be reading it: as the map's first instance is created. By then
++// Map::OnCreateMap has loaded every grid, and with them the mmap tiles; no player
++// or bot has ever been on the map, so neither a map thread nor DcPathWorker has
++// work there; and MapInstanced's creation lock keeps a second creator out. The
++// first instance therefore decides for good. A later one never writes, whatever
++// the first one found: others may be on the map by then.
++//
++// Only the polygons' flag changes. Their area stays steep: nothing gives that area a
++// cost, so routes over them cost what any ground does.
++class DcSteepRetag
++{
++public:
++    enum class Step
++    {
++        Idle,          // another map, the base map, switched off, or already decided
++        Applied,
++        Mismatch,      // not the row's polygons: another count, or one really steep
++        NotWritten,    // Detour refused a tag, though the polygons came from its own tile
++        NoTile,        // the row's tile is not loaded, which is never normal
++        TileReplaced   // not the tile the first instance saw; left alone
++    };
++
++    // Ground this steep keeps its tag. The mmap generator's own limit.
++    static constexpr float MAX_SLOPE_DEG = 50.0f;
++
++    explicit DcSteepRetag(DcSteepPass const& row) : _row(row) {}
++
++    // From AllMapScript::OnCreateMap only. `mesh` may be null.
++    Step OnCreateMap(uint32 mapId, uint32 instanceId, dtNavMesh* mesh, bool enabled);
++
++    DcSteepPass const& Row() const { return _row; }
++
++    // What the box held when the first instance was created: steep-tagged polygons,
++    // and how many of them really are that steep.
++    uint32 FoundCount() const { return _found; }
++    uint32 TooSteepCount() const { return _tooSteep; }
++
++private:
++    DcSteepPass _row;
++    bool _decided{false};
++    dtTileRef _tile{0};  // the tile the first instance saw, 0 for none
++    uint32 _found{0};
++    uint32 _tooSteep{0};
++};
++
++namespace DcSteepPassDriver
++{
++    // Every registry row, for the map just created. From AllMapScript::OnCreateMap.
++    void OnCreateMap(Map* map);
++}
++
++#endif
+diff --git a/src/DungeonClearModule.cpp b/src/DungeonClearModule.cpp
+index 023cd22..fa5fcc3 100644
+--- a/src/DungeonClearModule.cpp
++++ b/src/DungeonClearModule.cpp
+@@ -100,6 +100,7 @@
+ #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcCombatPurge.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcStratTrapAlley.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcFirstContact.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPullBrake.h"
+@@ -900,6 +901,26 @@ public:
+     }
+ };
+ 
++// Opens the navmesh spots wrongly tagged steep as the first instance of their map
++// is created: its tiles are loaded by then and nothing can be reading them yet
++// (DcSteepRetag.h).
++class DungeonClearSteepPassMapScript : public AllMapScript
++{
++public:
++    DungeonClearSteepPassMapScript()
++        : AllMapScript("DungeonClearSteepPassMapScript", {
++            ALLMAPHOOK_ON_CREATE_MAP,
++        }) {}
++
++    void OnCreateMap(Map* map) override
++    {
++        // Base maps first: they are created during startup, before the module's
++        // switch is latched.
++        if (map->GetInstanceId() && DcModule::IsEnabled())
++            DcSteepPassDriver::OnCreateMap(map);
++    }
++};
++
+ void AddSC_dungeon_clear_module()
+ {
+     // The objective hook table is built on first use; building it here, once,
+@@ -922,6 +943,7 @@ void AddSC_dungeon_clear_module()
+     new DungeonClearStratFallenCritterScript();
+     new DungeonClearIronHallGuardianScript();
+     new DungeonClearEranikusCombatReleaseScript();
++    new DungeonClearSteepPassMapScript();
+ 
+     // `.dc test` harness: receive each changed STATUS frame for the monitored
+     // tank (addon messages only reach real players in the bot's group, and the
+diff --git a/t/TestBlackrockCavernsRouteProbe.cpp b/t/TestBlackrockCavernsRouteProbe.cpp
+new file mode 100644
+index 0000000..0491a69
+--- /dev/null
++++ b/t/TestBlackrockCavernsRouteProbe.cpp
+@@ -0,0 +1,225 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++// Navmesh probe for Blackrock Caverns (map 645): the way down from Corla to Karsh
++// is cut until DcSteepRetag opens it, for dc's planner and for a follower's own
++// path. It opens seven polygons of the whole map and moves no other boss leg.
++//
++// Not a committed regression: reads the FULL mmaps dir from env DC_PROBE_MMAPS
++// (the folder that holds mmaps/) and GTEST_SKIPs when unset, same contract as the
++// other route probes. A skipped probe exits 0: read "1 test passed, 0 skipped".
++
++#include "gtest/gtest.h"
++#include "NavHarness.h"
++
++#include "Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h"
++
++#include "DetourNavMesh.h"
++#include "DetourNavMeshQuery.h"
++#include "DetourNode.h"
++#include "MapDefines.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <memory>
++#include <vector>
++
++namespace
++{
++    constexpr uint32 MAP = 645;
++    constexpr float DC_ARRIVES = 8.0f;  // dc calls a route complete when it ends this near its target
++
++    struct Pt { float x, y, z; };
++    struct Leg { char const* name; Pt from, to; };
++    constexpr Pt Arrival{ 209.9f, 1133.0f, 205.6f };
++    constexpr Pt Romogg{ 214.854f, 949.078f, 191.134f };
++    constexpr Pt Corla{ 573.445f, 987.688f, 155.437f };
++    constexpr Pt Karsh{ 246.208f, 789.674f, 95.9091f };
++    constexpr Pt Beauty{ 102.858f, 583.955f, 76.8698f };
++    constexpr Pt Obsidius{ 331.71f, 554.49f, 66.0898f };
++    // Two Evolved Twilight Zealots, above the landing and below it, and the ramp's
++    // foot between them.
++    constexpr Pt ZealotAbove{ 482.4f, 865.4f, 126.0f };
++    constexpr Pt ZealotBelow{ 380.6f, 817.2f, 104.4f };
++    constexpr Pt RampFoot{ 437.0f, 820.0f, 109.0f };
++
++    // The way down, both ways: cut before, open after.
++    constexpr Leg Down[] = { { "corla-karsh", Corla, Karsh }, { "karsh-corla", Karsh, Corla } };
++    constexpr Leg BotDown[] = {
++        { "zealot-zealot", ZealotAbove, ZealotBelow }, { "zealot-zealot back", ZealotBelow, ZealotAbove },
++        { "zealot-ramp", ZealotAbove, RampFoot }, { "zealot-ramp back", RampFoot, ZealotAbove },
++    };
++    constexpr Leg Unmoved[] = {
++        { "arrival-romogg", Arrival, Romogg }, { "romogg-arrival", Romogg, Arrival },
++        { "romogg-corla", Romogg, Corla }, { "corla-romogg", Corla, Romogg },
++        { "karsh-beauty", Karsh, Beauty }, { "beauty-karsh", Beauty, Karsh },
++        { "beauty-obsidius", Beauty, Obsidius }, { "obsidius-beauty", Obsidius, Beauty },
++    };
++
++    DcNavHarness::RouteResult Route(dtNavMesh const* mesh, Leg const& leg)
++    {
++        return DcNavHarness::Route(mesh, MAP, leg.from.x, leg.from.y, leg.from.z, leg.to.x, leg.to.y, leg.to.z);
++    }
++
++    // How far from its target a route ends, in 3D; past any limit when it has no points.
++    float Short(DcNavHarness::RouteResult const& route, Pt to)
++    {
++        return route.points.empty() ? 1e6f : (route.points.back() - G3D::Vector3(to.x, to.y, to.z)).length();
++    }
++
++    void Print(char const* when, Leg const& leg, DcNavHarness::RouteResult const& route)
++    {
++        std::printf("%s %s: reachable=%d corridor=%d points=%u length=%.1f max_step_z=%.2f short=%.2f %s\n", when,
++                    leg.name, int(route.reachable), int(route.corridorComplete), route.pointCount, route.routeLength2d,
++                    route.maxStepZ, Short(route, leg.to), route.failureReason.c_str());
++    }
++
++    // As the core plans for a bot: PathGenerator's filter and corridor length, and
++    // MMapMgr's 1024 search nodes.
++    bool BotReaches(char const* when, dtNavMesh const* mesh, Leg const& leg)
++    {
++        constexpr int NODES = 1024;
++        constexpr int CORRIDOR = 74;
++        dtQueryFilter filter;
++        filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
++        filter.setExcludeFlags(NAV_MAGMA | NAV_SLIME | NAV_GROUND_STEEP);
++        std::unique_ptr<dtNavMeshQuery, void (*)(dtNavMeshQuery*)> query(dtAllocNavMeshQuery(), dtFreeNavMeshQuery);
++        if (dtStatusFailed(query->init(mesh, NODES)))
++            return false;
++        float const from[3] = { leg.from.y, leg.from.z, leg.from.x };
++        float const to[3] = { leg.to.y, leg.to.z, leg.to.x };
++        float const extents[3] = { 3.0f, 5.0f, 3.0f };
++        dtPolyRef start = 0, end = 0;
++        query->findNearestPoly(from, extents, &filter, &start, nullptr);
++        query->findNearestPoly(to, extents, &filter, &end, nullptr);
++        dtPolyRef polys[CORRIDOR];
++        int count = 0;
++        if (start && end)
++            query->findPath(start, end, from, to, &filter, polys, &count, CORRIDOR);
++        bool const reaches = count > 0 && polys[count - 1] == end;
++        std::printf("%s bot %s: start=%d end=%d polys=%d nodes=%d reaches=%d\n", when, leg.name, int(start != 0),
++                    int(end != 0), count, query->getNodePool()->getNodeCount(), int(reaches));
++        return reaches;
++    }
++
++    struct Tag
++    {
++        dtPolyRef ref;
++        unsigned short flags;
++        Pt centre;
++    };
++
++    // Every polygon of the map with its tag. Detour's axes are world {y, z, x}.
++    std::vector<Tag> Tags(dtNavMesh const& mesh)
++    {
++        std::vector<Tag> out;
++        for (int t = 0; t < mesh.getMaxTiles(); ++t)
++        {
++            dtMeshTile const* tile = mesh.getTile(t);
++            if (!tile || !tile->header)
++                continue;
++            dtPolyRef const base = mesh.getPolyRefBase(tile);
++            for (int i = 0; i < tile->header->polyCount; ++i)
++            {
++                dtPoly const& poly = tile->polys[i];
++                float centre[3] = { 0.0f, 0.0f, 0.0f };
++                for (int v = 0; v < poly.vertCount; ++v)
++                    for (int axis = 0; axis < 3; ++axis)
++                        centre[axis] += tile->verts[poly.verts[v] * 3 + axis] / poly.vertCount;
++                out.push_back({ base | static_cast<dtPolyRef>(i), poly.flags, { centre[2], centre[0], centre[1] } });
++            }
++        }
++        return out;
++    }
++
++    long Steep(std::vector<Tag> const& tags)
++    {
++        return static_cast<long>(std::count_if(tags.begin(), tags.end(),
++                                               [](Tag const& tag) { return tag.flags == NAV_GROUND_STEEP; }));
++    }
++}
++
++TEST(BlackrockCavernsRouteProbe, TheWayDownToKarshOpensAndNoOtherLegMoves)
++{
++    char const* dir = std::getenv("DC_PROBE_MMAPS");
++    std::shared_ptr<dtNavMesh> const mesh = dir && *dir ? DcNavHarness::LoadMap(dir, MAP) : nullptr;
++    if (!mesh)
++        GTEST_SKIP() << "DC_PROBE_MMAPS unset or without map 645";
++
++    std::vector<std::vector<G3D::Vector3>> was;
++    for (Leg const& leg : Unmoved)
++    {
++        DcNavHarness::RouteResult const route = Route(mesh.get(), leg);
++        Print("before", leg, route);
++        EXPECT_TRUE(route.reachable && route.corridorComplete) << leg.name;
++        was.push_back(route.points);
++    }
++    for (Leg const& leg : Down)
++    {
++        DcNavHarness::RouteResult const route = Route(mesh.get(), leg);
++        Print("before", leg, route);
++        EXPECT_FALSE(route.corridorComplete) << leg.name;
++    }
++    for (Leg const& leg : BotDown)
++        EXPECT_FALSE(BotReaches("before", mesh.get(), leg)) << leg.name;
++    std::vector<Tag> const built = Tags(*mesh);
++
++    ASSERT_FALSE(DcSteepPassRegistry::All().empty());
++    DcSteepRetag retag(DcSteepPassRegistry::All().front());
++    ASSERT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), DcSteepRetag::Step::Applied)
++        << "found " << retag.FoundCount() << ", really steep " << retag.TooSteepCount();
++    EXPECT_EQ(retag.FoundCount(), 7u);
++    EXPECT_EQ(retag.TooSteepCount(), 0u);
++
++    // The seven slivers of the landing and no other polygon of the map.
++    std::vector<Tag> const opened = Tags(*mesh);
++    std::printf("steep polygons: %ld before, %ld after\n", Steep(built), Steep(opened));
++    EXPECT_EQ(Steep(built), 5212);
++    EXPECT_EQ(Steep(opened), 5205);
++    std::vector<Pt> slivers{ { 467.200f, 813.800f, 114.321f }, { 480.800f, 817.173f, 114.321f },
++        { 470.733f, 813.867f, 114.255f }, { 477.244f, 817.067f, 114.232f }, { 471.022f, 815.022f, 114.232f },
++        { 471.022f, 817.333f, 114.321f }, { 471.556f, 817.422f, 114.321f } };
++    ASSERT_EQ(built.size(), opened.size());
++    for (std::size_t i = 0; i < built.size(); ++i)
++    {
++        if (built[i].flags == opened[i].flags)
++            continue;
++        Pt const at = built[i].centre;
++        std::printf("opened polygon %u at %.3f %.3f %.3f: %u to %u\n", mesh->decodePolyIdPoly(built[i].ref), at.x, at.y,
++                    at.z, unsigned(built[i].flags), unsigned(opened[i].flags));
++        EXPECT_EQ(built[i].flags, NAV_GROUND_STEEP);
++        EXPECT_EQ(opened[i].flags, NAV_GROUND);
++        auto const known = std::find_if(slivers.begin(), slivers.end(), [&at](Pt const& sliver) {
++            return std::fabs(sliver.x - at.x) < 0.01f && std::fabs(sliver.y - at.y) < 0.01f &&
++                   std::fabs(sliver.z - at.z) < 0.01f;
++        });
++        ASSERT_NE(known, slivers.end()) << at.x << " " << at.y << " " << at.z;
++        slivers.erase(known);
++    }
++    EXPECT_TRUE(slivers.empty());
++
++    for (Leg const& leg : Down)
++    {
++        DcNavHarness::RouteResult const route = Route(mesh.get(), leg);
++        Print("after", leg, route);
++        // corridorComplete is set before the route is smoothed: what dc walks is judged by the other two.
++        EXPECT_TRUE(route.corridorComplete) << leg.name;
++        EXPECT_TRUE(route.reachable) << leg.name << ": " << route.failureReason;
++        EXPECT_LE(Short(route, leg.to), DC_ARRIVES) << leg.name;
++    }
++    for (Leg const& leg : BotDown)
++        EXPECT_TRUE(BotReaches("after", mesh.get(), leg)) << leg.name;
++    for (std::size_t i = 0; i < was.size(); ++i)
++        EXPECT_EQ(Route(mesh.get(), Unmoved[i]).points, was[i]) << Unmoved[i].name;
++
++    // The map's second instance.
++    EXPECT_EQ(retag.OnCreateMap(MAP, 2, mesh.get(), true), DcSteepRetag::Step::Idle);
++    std::vector<Tag> const later = Tags(*mesh);
++    EXPECT_TRUE(std::equal(opened.begin(), opened.end(), later.begin(), later.end(),
++                           [](Tag const& a, Tag const& b) { return a.ref == b.ref && a.flags == b.flags; }));
++}
+diff --git a/t/TestSteepRetag.cpp b/t/TestSteepRetag.cpp
+new file mode 100644
+index 0000000..39e90d3
+--- /dev/null
++++ b/t/TestSteepRetag.cpp
+@@ -0,0 +1,414 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++// DcSteepRetag on a small hand-made navmesh, so CI covers it without map data:
++// one straight walkway along world y, 4yd wide, cut by a strip tagged steep. It
++// lies in mesh tile (1, 0), so a lookup with swapped axes finds no tile.
++
++#include "gtest/gtest.h"
++#include "NavHarness.h"
++
++#include "Ai/Dungeon/DungeonClear/Data/DcSteepPassRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSteepRetag.h"
++
++#include "DetourAlloc.h"
++#include "DetourNavMesh.h"
++#include "DetourNavMeshBuilder.h"
++#include "DetourNavMeshQuery.h"
++#include "MapDefines.h"
++
++#include <memory>
++#include <vector>
++
++namespace
++{
++    using Step = DcSteepRetag::Step;
++
++    constexpr uint32 MAP = 645;
++    constexpr uint32 BASE_MAP = 0;  // its instance id
++    constexpr float TILE_SIZE = 200.0f;
++    constexpr int TILE_X = 1;  // along world y
++    constexpr int TILE_Y = 0;  // along world x
++    constexpr float Y0 = TILE_X * TILE_SIZE;
++
++    // y0 and y1 count from Y0.
++    struct Strip
++    {
++        unsigned short y0, y1;
++        unsigned short flags;
++    };
++
++    std::vector<Strip> const Walkway = {
++        { 0,  20, NAV_GROUND },        // 0 above the cut, where the follower stands
++        { 20, 21, NAV_GROUND_STEEP },  // 1 the cut
++        { 21, 40, NAV_GROUND },        // 2 below it, where the tank stands
++        { 40, 50, NAV_WATER },         // 3
++        { 50, 60, NAV_MAGMA },         // 4
++        { 60, 61, NAV_GROUND_STEEP },  // 5 steep, outside the box
++        { 61, 80, NAV_GROUND },        // 6
++    };
++
++    // Holds the centres of strips 1 to 4.
++    DcSteepPass const Row{ MAP, 0.0f, Y0 + 19.0f, 0.0f, 4.0f, Y0 + 56.0f, 4.0f, 1 };
++
++    // Detour's axes are world {y, z, x}. Vertex order as in the generated tiles.
++    // Strip 1 climbs `rise` yd over its 1yd; what follows lies that much higher.
++    dtTileRef AddWalkway(dtNavMesh* mesh, unsigned short rise = 0)
++    {
++        constexpr int NVP = DT_VERTS_PER_POLYGON;
++        constexpr unsigned short NONE = 0xffff;
++        std::vector<unsigned short> verts;
++        for (std::size_t i = 0; i <= Walkway.size(); ++i)
++        {
++            unsigned short const y = i < Walkway.size() ? Walkway[i].y0 : Walkway.back().y1;
++            unsigned short const z = static_cast<unsigned short>(i < 2 ? 1 : 1 + rise);
++            for (unsigned short x : { 0, 4 })
++                verts.insert(verts.end(), { y, z, x });
++        }
++
++        std::vector<unsigned short> polys, flags;
++        std::vector<unsigned char> areas;
++        for (std::size_t i = 0; i < Walkway.size(); ++i)
++        {
++            std::vector<unsigned short> poly(NVP * 2, NONE);
++            unsigned short const v = static_cast<unsigned short>(2 * i);
++            poly[0] = v;
++            poly[1] = static_cast<unsigned short>(v + 1);
++            poly[2] = static_cast<unsigned short>(v + 3);
++            poly[3] = static_cast<unsigned short>(v + 2);
++            if (i > 0)
++                poly[NVP] = static_cast<unsigned short>(i - 1);
++            if (i + 1 < Walkway.size())
++                poly[NVP + 2] = static_cast<unsigned short>(i + 1);
++            polys.insert(polys.end(), poly.begin(), poly.end());
++            flags.push_back(Walkway[i].flags);
++            areas.push_back(static_cast<unsigned char>(Walkway[i].flags));
++        }
++
++        dtNavMeshCreateParams params{};
++        params.verts = verts.data();
++        params.vertCount = static_cast<int>(verts.size() / 3);
++        params.polys = polys.data();
++        params.polyFlags = flags.data();
++        params.polyAreas = areas.data();
++        params.polyCount = static_cast<int>(Walkway.size());
++        params.nvp = NVP;
++        params.tileX = TILE_X;
++        params.tileY = TILE_Y;
++        params.bmin[0] = Y0;
++        params.bmax[0] = Y0 + Walkway.back().y1;
++        params.bmax[1] = 3.0f + rise;
++        params.bmax[2] = 4.0f;
++        params.walkableHeight = 2.0f;
++        params.walkableRadius = 0.5f;
++        params.walkableClimb = 1.0f;
++        params.cs = 1.0f;
++        params.ch = 1.0f;
++        params.buildBvTree = true;
++
++        unsigned char* data = nullptr;
++        int size = 0;
++        if (!dtCreateNavMeshData(&params, &data, &size))
++            return 0;
++        dtTileRef tile = 0;
++        if (dtStatusFailed(mesh->addTile(data, size, DT_TILE_FREE_DATA, 0, &tile)))
++        {
++            dtFree(data);
++            return 0;
++        }
++        return tile;
++    }
++
++    std::shared_ptr<dtNavMesh> EmptyMesh()
++    {
++        std::shared_ptr<dtNavMesh> mesh(dtAllocNavMesh(), [](dtNavMesh* m) { dtFreeNavMesh(m); });
++        dtNavMeshParams params{};
++        params.tileWidth = TILE_SIZE;
++        params.tileHeight = TILE_SIZE;
++        params.maxTiles = 4;
++        params.maxPolys = 64;
++        EXPECT_TRUE(dtStatusSucceed(mesh->init(&params)));
++        return mesh;
++    }
++
++    std::shared_ptr<dtNavMesh> WalkwayMesh(unsigned short rise = 0)
++    {
++        std::shared_ptr<dtNavMesh> mesh = EmptyMesh();
++        EXPECT_NE(AddWalkway(mesh.get(), rise), dtTileRef(0));
++        return mesh;
++    }
++
++    std::vector<unsigned short> Flags(dtNavMesh const& mesh)
++    {
++        std::vector<unsigned short> out;
++        dtMeshTile const* tile = mesh.getTileAt(TILE_X, TILE_Y, 0);
++        for (int i = 0; tile && tile->header && i < tile->header->polyCount; ++i)
++            out.push_back(tile->polys[i].flags);
++        return out;
++    }
++
++    // The walkway's tags as built, and with the cut opened.
++    std::vector<unsigned short> Built()
++    {
++        std::vector<unsigned short> out;
++        for (Strip const& strip : Walkway)
++            out.push_back(strip.flags);
++        return out;
++    }
++
++    std::vector<unsigned short> Opened()
++    {
++        std::vector<unsigned short> out = Built();
++        out[1] = NAV_GROUND;
++        return out;
++    }
++
++    // Core PathGenerator::CreateFilter, for a bot and for a walking creature.
++    dtQueryFilter BotFilter()
++    {
++        dtQueryFilter filter;
++        filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
++        filter.setExcludeFlags(NAV_MAGMA | NAV_SLIME | NAV_GROUND_STEEP);
++        return filter;
++    }
++
++    dtQueryFilter CreatureFilter()
++    {
++        dtQueryFilter filter;
++        filter.setIncludeFlags(NAV_GROUND | NAV_GROUND_STEEP);
++        filter.setExcludeFlags(0);
++        return filter;
++    }
++
++    struct Path
++    {
++        std::vector<dtPolyRef> polys;
++        bool complete{false};
++    };
++
++    Path Find(dtNavMesh const& mesh, dtQueryFilter const& filter, float fromY, float toY)
++    {
++        Path out;
++        std::unique_ptr<dtNavMeshQuery, void (*)(dtNavMeshQuery*)> query(dtAllocNavMeshQuery(), dtFreeNavMeshQuery);
++        if (dtStatusFailed(query->init(&mesh, 128)))
++            return out;
++        float const from[3] = { Y0 + fromY, 1.0f, 2.0f };
++        float const to[3] = { Y0 + toY, 1.0f, 2.0f };
++        float const extents[3] = { 0.4f, 2.0f, 0.4f };
++        dtPolyRef start = 0, end = 0;
++        query->findNearestPoly(from, extents, &filter, &start, nullptr);
++        query->findNearestPoly(to, extents, &filter, &end, nullptr);
++        if (!start || !end)
++            return out;
++        dtPolyRef polys[32];
++        int count = 0;
++        query->findPath(start, end, from, to, &filter, polys, &count, 32);
++        out.polys.assign(polys, polys + count);
++        out.complete = count > 0 && polys[count - 1] == end;
++        return out;
++    }
++
++    // A route dungeon-clear would take: smoothed, and ending where it should.
++    bool TankRoutes(dtNavMesh const& mesh, float fromY, float toY)
++    {
++        DcNavHarness::RouteResult const route =
++            DcNavHarness::Route(&mesh, MAP, 2.0f, Y0 + fromY, 1.0f, 2.0f, Y0 + toY, 1.0f);
++        return route.reachable && route.corridorComplete && !route.points.empty() &&
++               (route.points.back() - G3D::Vector3(2.0f, Y0 + toY, 1.0f)).length() <= 1.0f;
++    }
++}
++
++// The bug: a follower with no breadcrumbs, above the cut, with its tank below.
++TEST(SteepRetagTest, AFollowerWithoutBreadcrumbsReachesItsTank)
++{
++    std::shared_ptr<dtNavMesh> mesh = WalkwayMesh();
++    DcSteepRetag retag(Row);
++
++    ASSERT_FALSE(Find(*mesh, BotFilter(), 10.0f, 30.0f).complete);
++    ASSERT_FALSE(TankRoutes(*mesh, 10.0f, 30.0f));
++
++    EXPECT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::Applied);
++
++    EXPECT_TRUE(Find(*mesh, BotFilter(), 10.0f, 30.0f).complete) << "the follower still stops at the edge";
++    EXPECT_TRUE(Find(*mesh, BotFilter(), 30.0f, 10.0f).complete);
++    EXPECT_TRUE(TankRoutes(*mesh, 10.0f, 30.0f));
++}
++
++TEST(SteepRetagTest, TheFirstInstanceOpensOnlySteepPolygonsInTheBox)
++{
++    std::shared_ptr<dtNavMesh> mesh = WalkwayMesh();
++    DcSteepRetag retag(Row);
++
++    ASSERT_EQ(Flags(*mesh), Built());
++    EXPECT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::Applied);
++    EXPECT_EQ(Flags(*mesh), Opened());
++    EXPECT_EQ(retag.FoundCount(), 1u);
++    EXPECT_EQ(retag.TooSteepCount(), 0u);
++}
++
++// It shares the mesh, whose box now holds no steep polygon. That is no mismatch.
++TEST(SteepRetagTest, ASecondInstanceIsAQuietNoOp)
++{
++    std::shared_ptr<dtNavMesh> mesh = WalkwayMesh();
++    DcSteepRetag retag(Row);
++
++    ASSERT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::Applied);
++    EXPECT_EQ(retag.OnCreateMap(MAP, 2, mesh.get(), true), Step::Idle);
++    EXPECT_EQ(Flags(*mesh), Opened());
++}
++
++// The hook also runs for the base map, before any of its tiles is loaded, and for
++// every other map.
++TEST(SteepRetagTest, TheBaseMapAndOtherMapsDecideNothing)
++{
++    std::shared_ptr<dtNavMesh> mesh = EmptyMesh();
++    std::shared_ptr<dtNavMesh> const other = WalkwayMesh();
++    DcSteepRetag retag(Row);
++
++    EXPECT_EQ(retag.OnCreateMap(MAP, BASE_MAP, mesh.get(), true), Step::Idle);
++    EXPECT_EQ(retag.OnCreateMap(MAP + 1, 7, other.get(), true), Step::Idle);
++    EXPECT_EQ(Flags(*other), Built());
++
++    ASSERT_NE(AddWalkway(mesh.get()), dtTileRef(0));
++    EXPECT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::Applied);
++    EXPECT_EQ(Flags(*mesh), Opened());
++}
++
++TEST(SteepRetagTest, ACreaturesPathStaysTheSame)
++{
++    std::shared_ptr<dtNavMesh> mesh = WalkwayMesh();
++    DcSteepRetag retag(Row);
++
++    Path const before = Find(*mesh, CreatureFilter(), 10.0f, 30.0f);
++    ASSERT_TRUE(before.complete);
++    ASSERT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::Applied);
++    EXPECT_EQ(Find(*mesh, CreatureFilter(), 10.0f, 30.0f).polys, before.polys);
++}
++
++TEST(SteepRetagTest, ADifferentCountChangesNothingAndIsSaidOnce)
++{
++    std::shared_ptr<dtNavMesh> mesh = WalkwayMesh();
++    DcSteepPass row = Row;
++    row.polyCount = 2;
++    DcSteepRetag retag(row);
++
++    EXPECT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::Mismatch);
++    EXPECT_EQ(retag.FoundCount(), 1u);
++    EXPECT_EQ(retag.OnCreateMap(MAP, 2, mesh.get(), true), Step::Idle);
++    EXPECT_EQ(Flags(*mesh), Built());
++}
++
++TEST(SteepRetagTest, OnePolygonTooManyChangesNothing)
++{
++    std::shared_ptr<dtNavMesh> mesh = WalkwayMesh();
++    DcSteepPass row = Row;
++    row.maxY = Y0 + 62.0f;  // strip 5 too
++    DcSteepRetag retag(row);
++
++    EXPECT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::Mismatch);
++    EXPECT_EQ(retag.FoundCount(), 2u);
++    EXPECT_EQ(retag.TooSteepCount(), 0u);
++    EXPECT_EQ(Flags(*mesh), Built());
++}
++
++// A rebuilt mesh can hold the right number of polygons that really are steep.
++TEST(SteepRetagTest, ATrulySteepPolygonInTheBoxIsRefused)
++{
++    std::shared_ptr<dtNavMesh> const steep = WalkwayMesh(2);  // 63 degrees
++    DcSteepRetag refused(Row);
++    EXPECT_EQ(refused.OnCreateMap(MAP, 1, steep.get(), true), Step::Mismatch);
++    EXPECT_EQ(refused.FoundCount(), 1u);
++    EXPECT_EQ(refused.TooSteepCount(), 1u);
++    EXPECT_EQ(Flags(*steep), Built());
++
++    std::shared_ptr<dtNavMesh> const walkable = WalkwayMesh(1);  // 45 degrees, as Karsh's steepest
++    DcSteepRetag opened(Row);
++    EXPECT_EQ(opened.OnCreateMap(MAP, 1, walkable.get(), true), Step::Applied);
++    EXPECT_EQ(Flags(*walkable), Opened());
++}
++
++// Said once. A tile that turns up later stays as it is: by then another party may
++// be reading the mesh.
++TEST(SteepRetagTest, AMissingTileIsSaidAndNeverDoneLater)
++{
++    std::shared_ptr<dtNavMesh> mesh = EmptyMesh();
++    DcSteepRetag retag(Row);
++
++    EXPECT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), true), Step::NoTile);
++    EXPECT_EQ(retag.OnCreateMap(MAP, 2, mesh.get(), true), Step::Idle);
++    ASSERT_NE(AddWalkway(mesh.get()), dtTileRef(0));
++    EXPECT_EQ(retag.OnCreateMap(MAP, 3, mesh.get(), true), Step::TileReplaced);
++    EXPECT_EQ(Flags(*mesh), Built());
++
++    DcSteepRetag noMesh(Row);
++    EXPECT_EQ(noMesh.OnCreateMap(MAP, 1, nullptr, true), Step::NoTile);
++}
++
++// DungeonClear.SteepPass can change between two instances (`.reload config`), but
++// only a new server run may act on it.
++TEST(SteepRetagTest, SwitchedOffStaysOffUntilTheNextServerRun)
++{
++    std::shared_ptr<dtNavMesh> mesh = WalkwayMesh();
++    DcSteepRetag retag(Row);
++
++    EXPECT_EQ(retag.OnCreateMap(MAP, 1, mesh.get(), false), Step::Idle);
++    EXPECT_EQ(retag.OnCreateMap(MAP, 2, mesh.get(), true), Step::Idle);
++    EXPECT_EQ(Flags(*mesh), Built());
++
++    DcSteepRetag nextRun(Row);
++    EXPECT_EQ(nextRun.OnCreateMap(MAP, 1, mesh.get(), true), Step::Applied);
++    EXPECT_EQ(nextRun.OnCreateMap(MAP, 2, mesh.get(), false), Step::Idle);
++    EXPECT_EQ(Flags(*mesh), Opened());
++}
++
++// Blackrock Caverns, the landing on the way down from Corla to Karsh. Centres read
++// from 6453130.mmtile, tile (1, 1) of the mesh, on 2026-12-24.
++TEST(SteepPassRegistryTest, BlackrockCavernsRowHoldsItsSevenPolygonsWithAYardToSpare)
++{
++    std::vector<DcSteepPass> const& rows = DcSteepPassRegistry::All();
++    ASSERT_EQ(rows.size(), 1u);
++    DcSteepPass const& row = rows.front();
++    EXPECT_EQ(row.mapId, 645u);
++    EXPECT_EQ(row.polyCount, 7u);
++
++    struct Centre { float x, y, z; };
++    auto holds = [&row](Centre const& c, float spare)
++    {
++        return c.x >= row.minX + spare && c.x <= row.maxX - spare && c.y >= row.minY + spare &&
++               c.y <= row.maxY - spare && c.z >= row.minZ + spare && c.z <= row.maxZ - spare;
++    };
++    for (Centre const& c : { Centre{ 467.200f, 813.800f, 114.321f }, Centre{ 480.800f, 817.173f, 114.321f },
++             Centre{ 470.733f, 813.867f, 114.255f }, Centre{ 477.244f, 817.067f, 114.232f },
++             Centre{ 471.022f, 815.022f, 114.232f }, Centre{ 471.022f, 817.333f, 114.321f },
++             Centre{ 471.556f, 817.422f, 114.321f } })
++        EXPECT_TRUE(holds(c, 1.0f)) << c.x << " " << c.y;
++    // The nearest other steep polygons, which cut nothing once those are open.
++    for (Centre const& c : { Centre{ 470.667f, 810.578f, 114.232f }, Centre{ 467.022f, 809.067f, 114.321f },
++             Centre{ 470.467f, 808.933f, 114.321f } })
++        EXPECT_FALSE(holds(c, -1.0f)) << c.x << " " << c.y;
++}
++
++// DcSteepRetag looks in one mmap tile, so a row must not reach into a second one.
++TEST(SteepPassRegistryTest, EveryRowLiesInOneTile)
++{
++    ASSERT_FALSE(DcSteepPassRegistry::All().empty());
++    for (DcSteepPass const& row : DcSteepPassRegistry::All())
++    {
++        auto tile = [](float v) { return static_cast<int>(32.0f - v / 533.33333f); };
++        EXPECT_EQ(tile(row.minX), tile(row.maxX)) << row.mapId;
++        EXPECT_EQ(tile(row.minY), tile(row.maxY)) << row.mapId;
++        EXPECT_GT(row.polyCount, 0u) << row.mapId;
++    }
++}
++
++TEST(SteepPassRegistryTest, TheSwitchIsOnByDefaultAndServerOnly)
++{
++    DcSettingDef const* def = FindDcSetting("SteepPass");
++    ASSERT_NE(def, nullptr);
++    EXPECT_EQ(def->type, DcType::Bool);
++    EXPECT_EQ(def->defVal, 1.0);
++    EXPECT_FALSE(def->playerFacing);
++}
+-- 
+2.56.0.windows.2
+

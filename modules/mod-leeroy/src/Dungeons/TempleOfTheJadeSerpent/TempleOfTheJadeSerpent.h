@@ -122,6 +122,7 @@ enum CreatureId : uint32
     // Liu Flameheart
     NPC_MINION_OF_DOUBT = 57109,
     NPC_LESSER_SHA = 58319,
+    NPC_SERPENT_WARRIOR = 62171,
     NPC_YU_LON = 56762,
     NPC_JADE_FIRE = 56893,
 

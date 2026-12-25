@@ -67,6 +67,37 @@ std::map<std::string, std::string> MechOf(Run& run, uint64_t nowMs = 3600000)
     return Fields(lines.back());
 }
 
+// A mech field by its name; "absent" when the line has none.
+std::string FieldOf(std::map<std::string, std::string> const& fields, std::string const& name)
+{
+    auto const it = fields.find(name);
+    return it == fields.end() ? "absent" : it->second;
+}
+
+// A second of a boss's fight: his health, his distance from home and the living members.
+Sample Fighting(Boss boss, double pct, double homeYards, uint32_t living)
+{
+    Sample sample;
+    sample.healthPct[std::size_t(boss)] = pct;
+    sample.homeYards[std::size_t(boss)] = homeYards;
+    sample.living = living;
+    return sample;
+}
+
+// A second with no boss fighting.
+Sample Quiet(uint32_t living)
+{
+    Sample sample;
+    sample.living = living;
+    return sample;
+}
+
+std::string EndOf(std::vector<std::string> const& lines)
+{
+    std::vector<std::string> const ends = Lines(lines, "dojo_tjs_end");
+    return ends.size() == 1 ? ends[0] : std::to_string(ends.size()) + " end lines";
+}
+
 // A run opened at 0 and read once at 0 (its baseline).
 Run Opened()
 {
@@ -234,13 +265,77 @@ DOJO_TEST(TjsRunWritesAFightLinePerPullAndTheMechLineAtClose)
     run.TankDamage(50, 1000, 1000);
     run.TankDamage(900, 100, 1000);  // a killing blow counts up to the health the tank had
     std::vector<std::string> const lines = Kill(run, Boss::Mari, 11000);
-    CHECK_EQ(lines.size(), std::size_t(1));
+    CHECK_EQ(lines.size(), std::size_t(2));  // the fight, then the pull's end
     CHECK(!lines.empty() &&
           lines[0] == "dojo_tjs_fight boss=mari pull=1 result=kill ms=10000 tank_loss_pct_s=1.50 variant=none");
+    CHECK(!lines.empty() && lines.back().rfind("dojo_tjs_end instance=960001 pull=1 boss=mari result=kill ", 0) == 0);
     std::map<std::string, std::string> const mech = MechOf(run, 12000);
     CHECK_EQ(mech.at("done_mask"), std::string("1"));
     CHECK_EQ(mech.size(), MechNames.size() + 1);  // the instance and every field
     CHECK(run.Close(13000).empty());
+}
+
+DOJO_TEST(TjsRunEndsAPullByWhoWasStillAlive)
+{
+    auto const fight = [](Run& run) {
+        Engage(run, Boss::Sha, 1000, Fighting(Boss::Sha, 80.0, 3.0, 5));
+        Hold(run, Boss::Sha, 9000, Fighting(Boss::Sha, 41.5, 12.25, 1));
+    };
+    std::string const head = "dojo_tjs_end instance=960001 pull=1 boss=sha result=";
+    {
+        Run run = Opened();
+        fight(run);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 10000, Quiet(0))),
+                 head + "wipe ms=9000 boss_pct=41.50 alive=0 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // he left them standing: no wipe
+        fight(run);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 10000, Quiet(1))),
+                 head + "reset ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();
+        fight(run);
+        CHECK_EQ(EndOf(Kill(run, Boss::Sha, 10000, Quiet(1))),
+                 head + "kill ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // everyone died, and one stood up again before the reading: still a wipe
+        fight(run);
+        run.Died(Player(P1), PartyLeft(0), 9500);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 10000, Quiet(1))),
+                 head + "wipe ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // the party left in the fight: its last reading
+        fight(run);
+        CHECK_EQ(EndOf(run.Close(10000)), head + "lost ms=9000 boss_pct=41.50 alive=1 home_yd=12.25 evade=none");
+    }
+    {
+        Run run = Opened();  // nobody read him or the members: neither a wipe nor a reset
+        Engage(run, Boss::Sha, 1000);
+        CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 5000)),
+                 head + "unknown ms=4000 boss_pct=na alive=na home_yd=na evade=none");
+    }
+}
+
+DOJO_TEST(TjsRunEndsAnEvadeWhereItHappened)
+{
+    // The Sha's leash is read each tick of his own; the sample a second before could still show him well inside it.
+    Run run = Opened();
+    run.Evaded(Npc(1, Id::Sha), 4, 9.0);  // outside any pull: nothing
+    Engage(run, Boss::Sha, 1000, Fighting(Boss::Sha, 99.0, 45.0, 5));
+    run.Evaded(Npc(2, Id::Figment), 0, 70.0);  // not a boss
+    run.Evaded(Npc(1, Id::Sha), 1, 53.4);
+    CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 2000, Quiet(5))),
+             std::string("dojo_tjs_end instance=960001 pull=1 boss=sha result=reset ms=1000 boss_pct=99.00 alive=5 "
+                         "home_yd=53.40 evade=boundary"));
+    // The next pull starts with no reading of its own.
+    Engage(run, Boss::Sha, 3000);
+    CHECK_EQ(EndOf(Wipe(run, Boss::Sha, 4000)),
+             std::string("dojo_tjs_end instance=960001 pull=2 boss=sha result=unknown ms=1000 boss_pct=na alive=na "
+                         "home_yd=na evade=none"));
 }
 
 DOJO_TEST(TjsRunReadsTheBossesOnceMoreAsThePartyLeaves)
@@ -249,6 +344,7 @@ DOJO_TEST(TjsRunReadsTheBossesOnceMoreAsThePartyLeaves)
     Engage(run, Boss::Liu, 1000);
     std::vector<std::string> const lines = run.Close(Only(Boss::Liu, Enc::Done), {}, 30500);
     CHECK_EQ(Lines(lines, "dojo_tjs_fight").size(), std::size_t(1));
+    CHECK_EQ(Lines(lines, "dojo_tjs_end").size(), std::size_t(1));
     CHECK(!lines.empty() && Fields(lines[0])["result"] == "kill");
     CHECK(!lines.empty() && Fields(lines.back())["done_mask"] == "4");
 
@@ -611,6 +707,114 @@ DOJO_TEST(TjsRunCountsEveryMariPullStuckInHerBubble)
     CHECK_EQ(MechOf(open).at("bubble_stuck_pulls"), std::string("0"));
 }
 
+// A burst whose end never comes reads from when it was due: 4 s after its last start, at most 9 s after its first (one
+// cut and the recast 1 s later). So the bubble's 2 s bar fails it, and a loop of cuts can't stay under it.
+DOJO_TEST(TjsRunReadsABurstThatNeverEndsFromWhenItWasDue)
+{
+    struct Case
+    {
+        std::vector<uint64_t> starts;
+        uint64_t closed;
+        std::string gone;
+        std::string stuck;
+    };
+    for (Case const& c : { Case{ { 15000 }, 40000, "21000", "1" },               // cut, and never cast again
+                           Case{ { 15000 }, 21001, "2001", "1" },
+                           Case{ { 15000 }, 21000, "2000", "0" },                // at the bar
+                           Case{ { 15000 }, 18000, "0", "0" },                   // the pull closed during the cast
+                           Case{ { 15000, 19500 }, 24000, "500", "0" },          // cut once, its recast due at 23500
+                           Case{ { 15000, 19900, 24800, 29700 }, 30000, "6000", "1" } })  // cut over and over
+    {
+        Run run = Opened();
+        Engage(run, Boss::Mari, 1000);
+        FourWaters(run, 110, 7000);
+        for (uint64_t start : c.starts)
+            run.Prepared(Id::Mari, Id::BubbleBurst, start);
+        Wipe(run, Boss::Mari, c.closed);
+        std::map<std::string, std::string> const mech = MechOf(run);
+        std::string const at = std::to_string(c.starts.size()) + " starts, closed at " + std::to_string(c.closed);
+        CHECK_MSG(mech.at("burst") == "1", at);
+        CHECK_MSG(mech.at("water4_to_burst_ms") == "5000", at);  // the first start's
+        CHECK_MSG(mech.at("burst_end_to_bubble_gone_ms") == c.gone, at + ": " + mech.at("burst_end_to_bubble_gone_ms"));
+        CHECK_MSG(mech.at("bubble_gone_seen") == "0", at);
+        CHECK_MSG(mech.at("bubble_stuck_pulls") == c.stuck, at);
+    }
+
+    Run again = Opened();  // cut once, and the recast ends: a good burst
+    Engage(again, Boss::Mari, 1000);
+    FourWaters(again, 110, 7000);
+    again.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    again.Prepared(Id::Mari, Id::BubbleBurst, 19500);
+    again.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 23500);
+    again.Cast(Id::Mari, Id::BubbleBurst, 23500);
+    Kill(again, Boss::Mari, 60000);
+    std::map<std::string, std::string> const a = MechOf(again);
+    CHECK_EQ(a.at("water4_to_burst_ms"), std::string("5000"));
+    CHECK_EQ(a.at("burst_end_to_bubble_gone_ms"), std::string("0"));
+    CHECK_EQ(a.at("bubble_gone_seen"), std::string("1"));
+    CHECK_EQ(a.at("bubble_stuck_pulls"), std::string("0"));
+}
+
+// An end that comes at last doesn't make up for the time she was immune: past 9 s after the first start (one cut and
+// its recast) the bubble reads from there, so a loop of cuts fails even when a cast ends.
+DOJO_TEST(TjsRunForgivesABurstOneCutOnly)
+{
+    struct Case
+    {
+        char const* what;
+        std::vector<uint64_t> starts;
+        uint64_t end;
+        std::string gone;
+        std::string stuck;
+    };
+    std::vector<uint64_t> loop;
+    for (uint64_t i = 0; i < 13; ++i)
+        loop.push_back(15000 + i * 4900);
+    for (Case const& c : { Case{ "one cut, as late as it can be", { 15000, 20000 }, 24000, "0", "0" },
+                           Case{ "at the bar", { 15000, 22000 }, 26000, "2000", "0" },
+                           Case{ "past the bar", { 15000, 22001 }, 26001, "2001", "1" },
+                           Case{ "two cuts", { 15000, 19900, 24800 }, 28800, "4800", "1" },
+                           Case{ "one cut, then a minute of refusals", { 15000, 77000 }, 81000, "57000", "1" },
+                           Case{ "twelve cuts", loop, 77800, "53800", "1" } })
+    {
+        Run run = Opened();
+        Engage(run, Boss::Mari, 1000);
+        FourWaters(run, 110, 7000);
+        for (uint64_t start : c.starts)
+            run.Prepared(Id::Mari, Id::BubbleBurst, start);
+        run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, c.end);
+        run.Cast(Id::Mari, Id::BubbleBurst, c.end);
+        Kill(run, Boss::Mari, 120000);
+        std::map<std::string, std::string> const mech = MechOf(run);
+        std::string const what = c.what;
+        std::string const gone = mech.at("burst_end_to_bubble_gone_ms");
+        CHECK_MSG(gone == c.gone, what + ": " + gone);
+        CHECK_MSG(mech.at("bubble_stuck_pulls") == c.stuck, what);
+        CHECK_MSG(mech.at("bubble_gone_seen") == "1", what);
+        CHECK_MSG(mech.at("water4_to_burst_ms") == "5000", what);
+    }
+}
+
+// Only Mari's own Bubble Burst, in her pull, starts the clock.
+DOJO_TEST(TjsRunTakesTheBurstFromMariInHerPull)
+{
+    Run run = Opened();
+    run.Prepared(Id::Mari, Id::BubbleBurst, 500);
+    Engage(run, Boss::Mari, 1000);
+    FourWaters(run, 110, 7000);
+    run.Prepared(Id::Yulon, Id::BubbleBurst, 12000);
+    run.Prepared(Id::Mari, Id::CleansingBreath, 13000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 19000);
+    run.Cast(Id::Mari, Id::BubbleBurst, 19000);
+    Kill(run, Boss::Mari, 60000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 61000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("water4_to_burst_ms"), std::string("5000"));
+    CHECK_EQ(mech.at("burst_end_to_bubble_gone_ms"), std::string("0"));
+    CHECK_EQ(mech.at("bubble_stuck_pulls"), std::string("0"));
+}
+
 DOJO_TEST(TjsRunCountsLorewalkersSunsTrialAndShas)
 {
     Run run = Opened();
@@ -941,6 +1145,18 @@ DOJO_TEST(TjsRunCountsTheDoorsSamplesAgainstTheirBosses)
     std::map<std::string, std::string> const mech = MechOf(run);
     CHECK_EQ(mech.at("door_mari_wrong"), std::string("5"));  // open at 2000, then shut in each sample from 5000 on
     CHECK_EQ(mech.at("door_sha_wrong"), std::string("2"));
+    // Each door's samples in its own boss's fight, right or wrong: Mari's at 2000 and 3000, the Sha's three.
+    CHECK_EQ(FieldOf(mech, "door_mari_samples"), std::string("2"));
+    CHECK_EQ(FieldOf(mech, "door_sha_samples"), std::string("3"));
+
+    Run blind = Opened();  // both fought, neither door ever loaded: 0 samples, never na
+    Engage(blind, Boss::Mari, 1000);
+    Wipe(blind, Boss::Mari, 5000);
+    Engage(blind, Boss::Sha, 6000);
+    std::map<std::string, std::string> const none = MechOf(blind);
+    CHECK_EQ(FieldOf(none, "door_mari_samples"), std::string("0"));
+    CHECK_EQ(FieldOf(none, "door_sha_samples"), std::string("0"));
+    CHECK_EQ(none.at("door_mari_wrong"), std::string("0"));
 }
 
 DOJO_TEST(TjsRunTimesTheTwinDoorAndExitsFromTheSecondDone)

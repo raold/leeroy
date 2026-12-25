@@ -617,8 +617,8 @@ for every channel, never a second.
   else "about your day"; share "your night out" or "something from your day"; gossip "only from
   what you remember"; logistics "raid times, gear or who's coming".
 - **Her day and feeling**: `block`, `event`, `kids` and `attention` come from her presence
-  (`life.presence.presence_at`, her day plan); `state` from her feeling right now (`life.state`,
-  plan Task 3, not built yet). An event or block compares by its code (`DayEvent` and `Block` are
+  (`life.presence.presence_at`, her day plan); `state` from her feeling right now (`life.state`). An
+  event or block compares by its code (`DayEvent` and `Block` are
   StrEnums); a state's five floats are read by name (a missing one 0), so `intent.py` needs no
   `life.state` at run time.
 - `python -m leeroy_mind life intents --data-dir "$D" --guid N [--kind reply_human] [--family

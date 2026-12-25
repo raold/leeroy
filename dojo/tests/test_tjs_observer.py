@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTjsObserver.cpp")
 STONECORE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoStonecoreObserver.cpp")
+BRC_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoBrcObserver.cpp")
+TOTT_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTottObserver.cpp")
 OBSERVER_H = RUNTIME / "DojoTjsObserver.h"
 RAID = RUNTIME / "DojoRaid.cpp"
 STIMULUS = RUNTIME / "DojoTjsStimulus.cpp"
@@ -21,16 +23,17 @@ FIXTURES = RUNTIME / "DojoFixtures.cpp"
 GOLDEN = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures"
 KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerRewardKillRewarder\s*\(")
 # Blackrock Caverns' and Throne of the Tides' golden lines, as they stand before the observer: B changes neither (Q1).
+# Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24.
 GOLDEN_SHA256 = {
-    "brc_lines.jsonl": "addba4f97b8f71c46211615cad3c3b37f70152550e253edc9403bca358207a0f",
-    "tott_lines.jsonl": "a9c91395e98ec97493e47c5822e3bc36cc015c418d931db16982063216b93946",
+    "brc_lines.jsonl": "569ca9fb2759857c3b5925ebc82c7321e4d4a79ab58e53d058938aef7ba86ce0",
+    "tott_lines.jsonl": "753b27326ac284024feab5a7c3bc5fbc4312b40a8092dd0320690ba237cd34f7",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",
          "ModifySpellDamageTaken", "ModifyPeriodicDamageAurasTick", "ModifyMeleeDamage", "ModifyHealReceived",
          "OnAuraApply", "OnAuraRemove", "OnUnitDeath", "OnSpellPrepare", "OnSpellCast", "OnCreatureAddWorld",
          "OnGameObjectStateChanged", "OnAfterUpdateEncounterState", "OnPlayerGiveXP", "OnPlayerRewardKillRewarder",
-         "OnPlayerJustDied", "OnPlayerResurrect")
+         "OnPlayerJustDied", "OnPlayerResurrect", "OnUnitEnterEvadeMode")
 # The core's global types the observer's headers carry: a Lib type of the same name is ambiguous under the observer's
 # using-directive (r1 C1: the core's enum HitInfo, Unit.h:96).
 CORE_GLOBALS = frozenset({
@@ -103,9 +106,11 @@ class KillRewarderTest(unittest.TestCase):
     def test_the_gate_observers_are_the_only_kill_rewarder_users(self):
         """G10's gained5 scales each kill by the rate OnPlayerRewardKillRewarder passes by reference: no other script
         of the dojo build may register that hook, so the rate the observer reads is the core's own (N3-M3). The
-        Stonecore gate's observer reads it the same way (task 9); neither ever writes it."""
-        self.assertEqual(kill_rewarder_users(), {OBSERVER, STONECORE_OBSERVER})
-        for path in (OBSERVER, STONECORE_OBSERVER):
+        Stonecore gate's observer reads it the same way (task 9), and Blackrock Caverns' and the Throne of the Tides'
+        since 2026-12-24; none of the four ever writes it."""
+        observers = (OBSERVER, STONECORE_OBSERVER, BRC_OBSERVER, TOTT_OBSERVER)
+        self.assertEqual(kill_rewarder_users(), set(observers))
+        for path in observers:
             with self.subTest(path=path.name):
                 body = body_of((ROOT / path).read_text(encoding="utf-8"), "OnPlayerRewardKillRewarder")
                 self.assertTrue(body, "the hook's body")
@@ -183,6 +188,21 @@ class ObserverSourceTest(unittest.TestCase):
         for phase in clears:
             self.assertIn(phase, ('Phase("done")', 'Phase("cleanup_failed")',
                                   'Phase(cleanup ? "done" : "cleanup_failed")'))
+
+    def test_each_pull_s_end_is_read_while_the_boss_still_fights(self):
+        """PM 2026-12-24: the end line's health, distance from home and living members. A boss read after he left his
+        fight is home and whole, which says nothing, so only a living one in combat and not evading is read; where he
+        evaded comes from the hook, since his leash is read every tick and the sample once a second."""
+        text = observer()
+        sample = body_of(text, "SampleOf")
+        for word in ("sample.living = Living(map);", "sample.healthPct[", "sample.homeYards[", "Fights("):
+            self.assertIn(word, sample)
+        fights = body_of(text, "Fights")
+        for word in ("IsAlive()", "IsInCombat()", "!creature->IsInEvadeMode()"):
+            self.assertIn(word, fights)
+        evade = body_of(text, "OnUnitEnterEvadeMode")
+        self.assertHas(evade, r"run->Evaded\(WhoOf\(unit\), evadeReason, unit->GetExactDist\([^;]*GetHomePosition\(\)\)\);")
+        self.assertIn("UNITHOOK_ON_UNIT_ENTER_EVADE_MODE", text)
 
     def test_an_absorbed_hit_drops_its_kept_hit(self):
         """r1 M1: a watched hit absorbed to 0 still reaches Lost, which drops its kept hit; the damage test comes after

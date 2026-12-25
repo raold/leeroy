@@ -339,6 +339,30 @@ DOJO_TEST(BrcStimWritesThePuppyLineOnlyWhenBothPullsWereAnswered)
     CHECK_EQ(PuppyPullFailure(2, false), "puppy_pull2_unanswered"sv);  // pulls=1 would read as C8's fail
 }
 
+// Rule B (PM, 2026-12-24): what a stimulus tests going wrong is its gate's fail, never a missing reading.
+DOJO_TEST(BrcStimWritesItsLineWhenWhatItTestsWentWrong)
+{
+    CHECK(FailureWritesLine(Kind::Wipe, true, "obsidius_not_back"));
+    CHECK(FailureWritesLine(Kind::Wipe, true, "obsidius_missing"));
+    CHECK(FailureWritesLine(Kind::Restart, true, "obsidius_missing"));
+    CHECK(FailureWritesLine(Kind::Puppy, true, "lucky_not_home"));
+    CHECK(FailureWritesLine(Kind::Puppy, true, "lucky_missing"));
+    CHECK(FailureWritesLine(Kind::Puppy, true, "puppy_pull2_unanswered"));
+}
+
+DOJO_TEST(BrcStimWritesNoLineForItsOwnFault)
+{
+    for (char const* own : { "obsidius_missing", "first_pull_failed", "lucky_missing", "puppy_pull1_unanswered" })
+        for (Kind kind : { Kind::Wipe, Kind::Restart, Kind::Puppy })
+            CHECK(!FailureWritesLine(kind, false, own));  // nothing was tested yet
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill, Kind::Puppy })
+        for (char const* own : { "timeout", "aborted", "fixture_died", "human_lost", "boss_left_fight", "aura_not_landed",
+                                 "no_pool_exit", "" })
+            CHECK(!FailureWritesLine(kind, true, own));
+    CHECK(!FailureWritesLine(Kind::Puppy, true, "obsidius_missing"));  // another stimulus's
+    CHECK(!FailureWritesLine(Kind::Wipe, true, "lucky_missing"));
+}
+
 DOJO_TEST(BrcStimKillsOnlyABossStillInItsFightWithEachOfItsAurasOn)
 {
     KillMoment moment;

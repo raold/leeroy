@@ -23,6 +23,9 @@ struct JadeInstance : public InstanceScript
 
     // Logs "tjs_encounter boss=<boss> event=<event> ms= alive= deaths=[ reason=]" with the pull's clock and counts.
     virtual void Note(uint32 boss, std::string_view event, std::string_view reason) = 0;
+
+    // Logs who a boss's fight started with (TjsPolicy::EngagedLine).
+    virtual void Engaged(uint32 boss, Unit const* who) = 0;
 };
 
 // Every creature with a TJS AI is on our instance (GetJadeSerpentAI gives no AI elsewhere), so its instance is ours.
@@ -73,15 +76,16 @@ inline Player* Killer(Creature* victim)
     return nullptr;
 }
 
-// What the bosses do the same way: the health frame. They evade in place, never despawning: Liu is a summon, and a
-// despawn would leave nothing to fight after a wipe (S1).
+// What the bosses do the same way: the health frame, and the log of who their fight started with. They evade in
+// place, never despawning: Liu is a summon, and a despawn would leave nothing to fight after a wipe (S1).
 struct JadeBossAI : public BossAI
 {
-    using BossAI::BossAI;
+    JadeBossAI(Creature* creature, uint32 bossId) : BossAI(creature, bossId), boss(bossId) { }
 
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        static_cast<JadeInstance*>(instance)->Engaged(boss, who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
     }
 
@@ -97,6 +101,9 @@ struct JadeBossAI : public BossAI
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
     }
+
+private:
+    uint32 const boss; // the core's own copy is private
 };
 }
 

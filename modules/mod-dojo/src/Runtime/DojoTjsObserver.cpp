@@ -20,6 +20,7 @@
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Creature.h"
+#include "CreatureAI.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "GlobalScript.h"
@@ -44,6 +45,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -59,11 +61,12 @@ namespace L = Leeroy::Tjs;
 constexpr uint32 TickMs = 1000;
 Position const RoomCenter = { RoomCenterX, RoomCenterY, RoomCenterZ, RoomCenterO };
 
-// What the samples read that no instance data names: the suns and figments summoned, and the doors by guid (the TJS
-// script registers its doors only through LoadDoorData, so GetGameObject has none; Q9).
+// What the samples read that no instance data names: the suns, the trial's foes and the figments summoned, and the
+// doors by guid (the TJS script registers its doors only through LoadDoorData, so GetGameObject has none; Q9).
 struct Tracked
 {
     std::set<ObjectGuid> suns;
+    std::set<ObjectGuid> foes;  // Strife and Peril
     std::set<ObjectGuid> figments;
     std::array<ObjectGuid, DoorCount> doors{};
 };
@@ -129,10 +132,34 @@ std::array<uint8_t, BossCount> States(InstanceScript* script)
     return states;
 }
 
+// A creature still in its fight. One that left it is on its way home and whole again, which says nothing of the pull.
+bool Fights(Creature const* creature)
+{
+    return creature && creature->IsAlive() && creature->IsInCombat() && !creature->IsInEvadeMode();
+}
+
+double HealthPct(uint64 health, uint64 maxHealth) { return maxHealth ? 100.0 * health / maxHealth : 0.0; }
+
+// The foes' health together, as a share of their most, while one of them fights: Lorewalker never does himself.
+std::optional<double> FoesPct(std::vector<Creature*> const& foes)
+{
+    bool fighting = false;
+    uint64 health = 0, maxHealth = 0;
+    for (Creature* foe : foes)
+        if (foe)
+        {
+            fighting = Fights(foe) || fighting;
+            health += foe->GetHealth();
+            maxHealth += foe->GetMaxHealth();
+        }
+    return fighting ? std::optional<double>(HealthPct(health, maxHealth)) : std::nullopt;
+}
+
 // What the instance shows this second.
 Sample SampleOf(Map* map, InstanceScript* script)
 {
     Sample sample;
+    sample.living = Living(map);
     if (script)
     {
         uint32 const told = script->GetData(L::DATA_LOREWALKER_VARIANT);
@@ -158,6 +185,24 @@ Sample SampleOf(Map* map, InstanceScript* script)
         }
     }
     Tracked& t = tracked[map->GetInstanceId()];
+    if (script)  // the end line's readings: each boss's health and distance from home while he fights
+    {
+        for (auto const& [boss, type] : { std::pair{ Boss::Mari, uint32(L::DATA_WISE_MARI) },
+                                          std::pair{ Boss::Liu, uint32(L::DATA_LIU) },
+                                          std::pair{ Boss::Sha, uint32(L::DATA_SHA_OF_DOUBT) } })
+            if (Creature* creature = ByGuid(map, script, type); Fights(creature))
+            {
+                sample.healthPct[std::size_t(boss)] = HealthPct(creature->GetHealth(), creature->GetMaxHealth());
+                sample.homeYards[std::size_t(boss)] = creature->GetExactDist(creature->GetHomePosition());
+            }
+        std::vector<Creature*> foes;  // Zao, or the trial's Strife and Peril
+        if (sample.told == Variant::Trial)
+            for (ObjectGuid guid : t.foes)
+                foes.push_back(map->GetCreature(guid));
+        else
+            foes.push_back(ByGuid(map, script, L::DATA_ZAO_GUID));
+        sample.healthPct[std::size_t(Boss::Lorewalker)] = FoesPct(foes);
+    }
     for (auto it = t.suns.begin(); it != t.suns.end();)
     {
         Creature* sun = map->GetCreature(*it);
@@ -351,7 +396,8 @@ class TjsUnits : public UnitScript
 public:
     TjsUnits() : UnitScript("DojoTjsUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
         UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_MODIFY_MELEE_DAMAGE, UNITHOOK_MODIFY_HEAL_RECEIVED,
-        UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH}) { }
+        UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH,
+        UNITHOOK_ON_UNIT_ENTER_EVADE_MODE}) { }
     // The damage dealt, after armor and absorb: a tank's loss, the hit line a watched hit kept for it (the same victim,
     // attacker and millisecond), and a player's damage to Mari (bubble_dmg) or a Haunting Sha (shas_melee_hit; a pet's
     // counts for its owner, never as a melee dealer's).
@@ -455,6 +501,18 @@ public:
         if (Run* run = RunOf(unit->FindMap()))
             run->Died(WhoOf(unit), death, Now());
     }
+    // A creature leaving its fight, still where it stood (the core calls this before it walks home).
+    void OnUnitEnterEvadeMode(Unit* unit, uint8 evadeReason) override
+    {
+        static_assert(CreatureAI::EVADE_REASON_NO_HOSTILES == 0 && CreatureAI::EVADE_REASON_BOUNDARY == 1 &&
+            CreatureAI::EVADE_REASON_SEQUENCE_BREAK == 2 && CreatureAI::EVADE_REASON_NO_PATH == 3 &&
+            CreatureAI::EVADE_REASON_OTHER == 4, "FormatEnd names the core's reasons in its order");
+        if (!unit || !unit->IsCreature() || !Tjs(unit->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(unit->FindMap()))
+            run->Evaded(WhoOf(unit), evadeReason, unit->GetExactDist(unit->ToCreature()->GetHomePosition()));
+    }
 };
 
 class TjsSpells : public AllSpellScript
@@ -494,7 +552,7 @@ public:
             return;
         uint32 const entry = creature->GetEntry();
         if (entry != Id::Sun && entry != Id::HauntingSha && entry != Id::JadeFire && entry != Id::Figment &&
-            entry != Id::Liu)
+            entry != Id::Liu && entry != Id::Strife && entry != Id::Peril)
             return;
         Map* map = creature->GetMap();
         if (!Tjs(map))
@@ -505,6 +563,8 @@ public:
             t.suns.insert(creature->GetGUID());
         else if (entry == Id::Figment)
             t.figments.insert(creature->GetGUID());
+        else if (entry == Id::Strife || entry == Id::Peril)
+            t.foes.insert(creature->GetGUID());
         if (Run* run = RunOf(map))
             run->Created(WhoOf(creature), Now());
     }

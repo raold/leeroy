@@ -56,7 +56,7 @@ use `privacy.GROUP` (-2) and retain the original reader sets through nested evid
 group observations. The pair timeline remains pair-only. See `groups/README.md` for
 the switch, membership rules and per-member answer timing.
 
-Default false; invalid means off; read with the rest of `[talk]`. With it on, a member answers
+`dm_own_time` defaults to false; invalid means off; read with the rest of `[talk]`. With it on, a member answers
 his Discord DM when her Discord presence says she would see it (`discord/owntime.py`):
 
 - online, or talking with him (her last line to him, in this DM or a whisper, within 10

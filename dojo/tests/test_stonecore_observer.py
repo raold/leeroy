@@ -103,6 +103,15 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertIn("t.sinceSample < S::SampleMs", body)
         self.assertIn("SampleNow(map, *run, t);", body)
 
+    def test_the_close_reads_the_living_summons_as_a_sample_does(self):
+        """A sample can come late, so the last player's leave may be the first reading five seconds after a kill. A map
+        that unloads has nothing left to read."""
+        text = observer()
+        self.assertIn("run.Summons(AliveIn(map, t), now);", body_of(text, "SampleNow"))
+        close = " ".join(body_of(text, "Close").split())
+        self.assertIn("Close(States(ScriptOf(leftBy)), PresentOf(leftBy), AliveIn(leftBy, t), Now())", close)
+        self.assertIn("Close(t.states, t.present, std::nullopt, Now())", close)
+
     def test_a_sample_s_excess_carries_to_the_next(self):
         """r1 M-3: OnMapUpdate fires on whole world passes only, so a sample comes past SampleMs; the excess carries
         over (the run times each sample itself, for the deadband)."""
@@ -143,6 +152,35 @@ class ObserverSourceTest(unittest.TestCase):
         for line in ("if (damage == 0)", "amount >= 5", "damage <= x", "uint32& amount"):
             with self.subTest(line=line):
                 self.assertEqual(re.findall(assigned, line), [])
+
+    def test_a_shard_s_hits_and_its_circle_are_its_damage_spell_s(self):
+        """The audit's stonecore-1 (PM 2026-12-24): 79014 only launches the shard; 79021 hits, and its radius is the
+        circle M4 watches round the missile's destination."""
+        text = observer()
+        spells = re.search(r"HitSpells = \{([^}]*)\};", text).group(1)
+        self.assertHas(spells, r"\bS::ShardDamage\b")
+        self.assertNotIn("S::ShardMissile", spells)
+        self.assertIn("RadiusOf(S::ShardDamage, ShardFallback)", text)
+        self.assertNotIn("RadiusOf(S::ShardMissile", text)
+        self.assertIn("spellInfo->Id == S::ShardMissile", body_of(text, "OnSpellCast"))  # its destination
+
+    def test_azil_s_evade_comes_with_the_players_alive_in_her_instance(self):
+        """The audit's stonecore-3 (PM 2026-12-24): the run decides who of them has not died since her engage."""
+        text = observer()
+        hook = body_of(text, "OnUnitEnterEvadeMode")
+        self.assertHas(hook, r"run->AzilEvaded\(Living\(unit->FindMap\(\)\), Now\(\)\)")
+        living = body_of(text, "Living")
+        self.assertIn("DoForAllPlayers", living)
+        self.assertIn("IsAlive()", living)
+        self.assertIn("!player->IsGameMaster()", living)
+
+    def test_c5_s_floors_are_told_each_summon_as_it_enters_the_world(self):
+        """The audit's stonecore-4 (PM 2026-12-24): summons only, so a creature row of the same entry is none."""
+        body = body_of(observer(), "OnCreatureAddWorld")
+        self.assertEqual(body.count("SummonSeen("), 1)
+        told = re.search(r"if \(summon\)\s*\{([^}]*)\}", body)
+        self.assertIsNotNone(told, "the summon's own block")
+        self.assertIn("run->SummonSeen(entry, Now());", told.group(1))
 
     def test_a_cast_is_cut_off_only_by_a_kick(self):
         """Force Grip interrupted means the school lock an interrupt sets before it cancels the cast (item 9)."""

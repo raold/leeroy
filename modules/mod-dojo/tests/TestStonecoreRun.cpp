@@ -259,39 +259,64 @@ DOJO_TEST(StonecoreWallFieldsReadToTheCloseAndOnlyTheKillPull)
     CHECK_EQ(Num(midFight.OpenAfterMs(900000)), std::string("1500"));
 }
 
-DOJO_TEST(StonecoreWellStreakIsTheLargerOfOneWellsTicksAndTheSpan)
+DOJO_TEST(StonecoreWellStreakIsItsTimeInWholeSecondsNeverItsTicks)
 {
+    // 79249 ticks every 500 ms (79244's aura period) and each tick stands for its own 0.5 s: a streak is its last hit
+    // less its first plus 0.5 s, in whole seconds, so "under 3 s in a row" breaks at the sixth tick, not the third.
     WellStreak none;
     CHECK_EQ(none.Max(), 0u);
 
-    WellStreak one;  // one well, a tick a second
-    for (uint64_t ms : { 1000, 2000, 3000 })
-        one.Hit(1, 77, ms);
-    CHECK_EQ(one.Max(), 3u);
+    auto const until = [](uint64_t lastMs) {
+        WellStreak well;
+        for (uint64_t ms = 1000; ms <= lastMs; ms += 500)
+            well.Hit(1, 77, ms);
+        return well.Max();
+    };
+    CHECK_EQ(until(1000), 0u);  // one tick, 0.5 s
+    CHECK_EQ(until(2000), 1u);  // three, 1.5 s
+    CHECK_EQ(until(3000), 2u);  // five, 2.5 s: still under 3
+    CHECK_EQ(until(3500), 3u);  // six, 3.0 s: the bar
+    CHECK_EQ(until(4000), 3u);  // seven, 3.5 s
 
-    WellStreak gap;  // a gap over 1.5 s breaks both readings
-    for (uint64_t ms : { 1000, 2000, 3600 })
+    // Each hit is stamped with the world update that saw it, so a span is read to the nearest 0.5 s: six ticks are six
+    // whatever the updates did, and five never become six.
+    WellStreak early;  // six, seen 2.48 s apart
+    for (uint64_t ms : { 1010, 1500, 2005, 2500, 3010, 3490 })
+        early.Hit(1, 77, ms);
+    CHECK_EQ(early.Max(), 3u);
+    WellStreak late;  // five, seen 2.02 s apart
+    for (uint64_t ms : { 1000, 1510, 2000, 2515, 3020 })
+        late.Hit(1, 77, ms);
+    CHECK_EQ(late.Max(), 2u);
+
+    WellStreak gap;  // a gap over 1.5 s breaks it
+    for (uint64_t ms : { 1000, 1500, 2000, 3600, 4100 })
         gap.Hit(1, 77, ms);
-    CHECK_EQ(gap.Max(), 2u);
+    CHECK_EQ(gap.Max(), 1u);
 
-    WellStreak carried;  // the span carries a streak from one well into the next
-    carried.Hit(1, 77, 1000);
-    carried.Hit(1, 77, 2000);
-    carried.Hit(1, 78, 3000);
-    carried.Hit(1, 78, 4000);
-    CHECK_EQ(carried.Max(), 4u);
+    WellStreak held;  // one of 1.5 s does not
+    held.Hit(1, 77, 1000);
+    held.Hit(1, 77, 2500);
+    CHECK_EQ(held.Max(), 2u);
 
-    WellStreak twice;  // a tick that hits twice counts once
+    WellStreak carried;  // R6: all of the player's hits, so one well hands a streak to the next
+    for (uint64_t ms : { 1000, 1500, 2000, 2500 })
+        carried.Hit(1, 77, ms);
+    for (uint64_t ms : { 3000, 3500, 4000 })
+        carried.Hit(1, 78, ms);
+    CHECK_EQ(carried.Max(), 3u);
+
+    WellStreak twice;  // a tick that hits twice adds no time
     twice.Hit(1, 77, 1000);
     twice.Hit(1, 77, 1000);
     twice.Hit(1, 77, 2000);
-    CHECK_EQ(twice.Max(), 2u);
+    CHECK_EQ(twice.Max(), 1u);
 
     WellStreak apart;  // each player's own
     apart.Hit(1, 77, 1000);
     apart.Hit(2, 77, 2000);
     apart.Hit(1, 77, 3000);
-    CHECK_EQ(apart.Max(), 1u);
+    CHECK_EQ(apart.Max(), 0u);
 }
 
 DOJO_TEST(StonecoreFollowerPackWindowRunsFromFirstEngagedToLastDead)
@@ -460,7 +485,7 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     states = With(states, Boss::Azil, Enc::Done);
     run.BossStates(states, Open + 1170000);
     run.Summons({}, Open + 1190000);  // and summons_alive_5s only from a sample 5 s after the done
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1200000);
     CHECK(run.Closed());
     CHECK(!closing.empty());
     if (closing.empty())
@@ -478,7 +503,7 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
         CHECK(f[MechNames[i]] != "na");  // every boss killed: every kill field written
     CHECK_EQ(f["walls_closed_ms"], std::string("700000"));  // no wall ever changed: engage and done to the close (R4)
     CHECK_EQ(f["walls_open_after_ms"], std::string("500000"));
-    CHECK_EQ(Lines(run.Close(states, {}, Open + 1300000)), std::string(""));  // nothing once closed
+    CHECK_EQ(Lines(run.Close(states, {}, {}, Open + 1300000)), std::string(""));  // nothing once closed
 }
 
 DOJO_TEST(StonecoreRunCountsOnlyItsEntrantsInThePackPull)
@@ -495,7 +520,7 @@ DOJO_TEST(StonecoreRunCountsOnlyItsEntrantsInThePackPull)
     run.MemberDown(1, Open + 906000);
     run.MemberUp(901);  // nor does a stranger's resurrection touch the pack
     run.FollowerDied(101, Open + 930000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1000000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1000000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -512,7 +537,7 @@ DOJO_TEST(StonecoreRunCloseLosesOpenPullsAndLeavesUnkilledBossesNa)
     Pull(run, states, Boss::Corborus, 100000, 250000);
     states = With(states, Boss::Azil, Enc::InProgress);
     run.BossStates(states, Open + 1000000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1050000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1050000);
     CHECK_EQ(closing.size(), std::size_t(2));
     if (closing.size() != 2)
         return;
@@ -555,7 +580,7 @@ DOJO_TEST(StonecoreRunCountsReentriesInTheirBossKillPullOnly)
     states = With(states, Boss::Azil, Enc::NotStarted);  // the wipe: its count is not the kill's
     run.BossStates(states, Open + 140000);
     Pull(run, states, Boss::Azil, 200000, 370000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 400000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
     CHECK(!closing.empty());
     if (!closing.empty())
         CHECK_EQ(Fields(closing.back())["reentries_azil"], std::string("0"));
@@ -626,10 +651,11 @@ DOJO_TEST(StonecoreRunCountsEachCastInItsBossKillPull)
     run.CastInterrupted(Azil, 79340, Open + 940000);  // not a grip
     run.CastDone(42355, 79014, Open + 950000);
     run.CastDone(Azil, 79014, Open + 951000);  // not a shard
+    run.CastDone(42355, 79021, Open + 952000);  // the shard's damage, not its launch
     run.CastDone(Azil, 79340, Open + 960000);
     run.AzilLanded(Open + 1000000);
     Finish(run, states, Boss::Azil, 1100000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1200000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -674,14 +700,18 @@ DOJO_TEST(StonecoreRunHitsWriteTheirLineAndCountInTheirBossPull)
     Engage(run, states, Boss::Azil, 900000);
     CHECK_EQ(Txt(run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + 903000)),
              std::string("dojo_sc_hit spell=79249 victim=2 role=healer src=42499 ms=3000 pct=10.00 dist=4.50"));
-    run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + 904000);
-    run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + 905000);
-    run.MemberHit(Of(79014, 5, Role::Dps, 42355), 0, 5000, 30000, Open + 950000);
+    for (uint64_t ms = 903500; ms <= 905500; ms += 500)  // six ticks, 500 ms apart: 3.0 s
+        run.MemberHit(Of(79249, 2, Role::Healer, 42499, 4.5), 900, 3000, 30000, Open + ms);
+    CHECK_EQ(Txt(run.MemberHit(Of(79014, 5, Role::Dps, 42355), 0, 0, 30000, Open + 949000)),
+             std::string("<none>"));  // a shard's missile does no damage: not a HIT_SPELLS spell
+    CHECK_EQ(Txt(run.MemberHit(Of(79021, 5, Role::Dps, 42355), 0, 15000, 30000, Open + 950000)),
+             std::string("dojo_sc_hit spell=79021 victim=5 role=dps src=42355 ms=50000 pct=50.00 dist=0.00"));
+    run.MemberHit(Of(79021, 4, Role::Healer, 42355), 0, 15000, 30000, Open + 950000);
     CHECK_EQ(Txt(run.MemberHit(Of(79358, 1, Role::Tank, Azil), 0, 2000, 60000, Open + 960000)).rfind("dojo_sc_hit ", 0),
              std::size_t(0));  // Force Grip's damage: a line, no field
     run.AzilLanded(Open + 1000000);
     Finish(run, states, Boss::Azil, 1100000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1200000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -691,7 +721,7 @@ DOJO_TEST(StonecoreRunHitsWriteTheirLineAndCountInTheirBossPull)
     CHECK_EQ(f["slab_sandblast_nontank_hits"], std::string("1"));
     CHECK_EQ(f["ozr_shatter_hits"], std::string("1"));
     CHECK_EQ(f["ozr_slam_nontank_hits"], std::string("0"));
-    CHECK_EQ(f["azil_shard_hits"], std::string("1"));
+    CHECK_EQ(f["azil_shard_hits"], std::string("2"));
     CHECK_EQ(f["azil_well_streak_s_max"], std::string("3"));
 }
 
@@ -700,20 +730,21 @@ DOJO_TEST(StonecoreRunReadsAzilsLandingEvadesAndPhaseThreeMelee)
     Run run(7, Open);
     States states = Calm();
     run.BossStates(states, Open);
+    run.Entered(1, 84);
     Engage(run, states, Boss::Azil, 100000);
     run.AzilLanded(Open + 150000);
     run.MeleeOnAzil(Open + 151000);
     Finish(run, states, Boss::Azil, 170000, false);  // the wipe's landing is not the kill's
     Engage(run, states, Boss::Azil, 200000);
     run.MeleeOnAzil(Open + 210000);  // before her landing
-    run.AzilEvaded(Open + 220000);
+    run.AzilEvaded({ 1 }, Open + 220000);
     run.AzilLanded(Open + 260000);
     run.AzilLanded(Open + 290000);  // the first is kept
     run.MeleeOnAzil(Open + 261000);
     run.MeleeOnAzil(Open + 262000);
     Finish(run, states, Boss::Azil, 300000);
     run.MeleeOnAzil(Open + 301000);  // after the kill
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 400000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -728,13 +759,136 @@ DOJO_TEST(StonecoreRunReadsAzilsLandingEvadesAndPhaseThreeMelee)
     Engage(grounded, other, Boss::Azil, 100000);
     grounded.MeleeOnAzil(Open + 110000);
     Finish(grounded, other, Boss::Azil, 200000);
-    std::vector<std::string> const shut = grounded.Close(other, {}, Open + 300000);
+    std::vector<std::string> const shut = grounded.Close(other, {}, {}, Open + 300000);
     CHECK(!shut.empty());
     if (shut.empty())
         return;
     std::map<std::string, std::string> g = Fields(shut.back());
     CHECK_EQ(g["azil_land_ms"], std::string("na"));
     CHECK_EQ(g["azil_p3_melee_hits"], std::string("0"));
+}
+
+DOJO_TEST(StonecoreRunCountsAzilsEvadeFromAMemberNotDeadSinceHerEngage)
+{
+    // The core sets her boss state back before the evade's hook, so her pull has ended by then: the count is the run's.
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    run.Entered(1, 84);
+    run.Entered(2, 84);
+    Engage(run, states, Boss::Azil, 100000);
+    run.MemberDown(1, Open + 110000);
+    Finish(run, states, Boss::Azil, 150000, false);
+    run.AzilEvaded({ 2 }, Open + 150000);
+    run.MemberUp(1);
+    Engage(run, states, Boss::Azil, 200000);
+    Finish(run, states, Boss::Azil, 300000);  // the kill after it does not take it back
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    CHECK_EQ(Fields(closing.back())["azil_evades"], std::string("1"));
+
+    Run lost(8, Open);  // nor does a run without her kill lose it
+    States other = Calm();
+    lost.BossStates(other, Open);
+    lost.Entered(1, 84);
+    Engage(lost, other, Boss::Azil, 100000);
+    lost.MemberDown(1, Open + 110000);
+    Finish(lost, other, Boss::Azil, 111000, false);
+    lost.MemberUp(1);
+    Engage(lost, other, Boss::Azil, 200000);  // dead in the wiped pull, not since this engage
+    Finish(lost, other, Boss::Azil, 250000, false);
+    lost.AzilEvaded({ 1 }, Open + 250000);
+    std::vector<std::string> const shut = lost.Close(other, {}, {}, Open + 300000);
+    CHECK(!shut.empty());
+    if (!shut.empty())
+        CHECK_EQ(Fields(shut.back())["azil_evades"], std::string("1"));
+
+    Run calm(9, Open);  // no evade reads 0, never na
+    std::vector<std::string> const none = calm.Close(Calm(), {}, {}, Open + 100000);
+    CHECK(!none.empty());
+    if (!none.empty())
+        CHECK_EQ(Fields(none.back())["azil_evades"], std::string("0"));
+}
+
+DOJO_TEST(StonecoreRunCountsNoAzilEvadeAfterAPartyDeathOrFromAMemberWhoCameBack)
+{
+    // Each case, then a clean kill of hers: azil_evades reads 0.
+    auto const evades = [](auto const& play) {
+        Run run(7, Open);
+        States states = Calm();
+        run.BossStates(states, Open);
+        run.Entered(1, 84);
+        run.Entered(2, 84);
+        play(run, states);
+        run.MemberUp(1);
+        run.MemberUp(2);
+        Engage(run, states, Boss::Azil, 500000);
+        Finish(run, states, Boss::Azil, 600000);
+        std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 700000);
+        return closing.empty() ? std::string("<none>") : Fields(closing.back())["azil_evades"];
+    };
+    std::string const partyDead = evades([](Run& run, States& states) {
+        Engage(run, states, Boss::Azil, 100000);
+        run.MemberDown(1, Open + 110000);
+        run.MemberDown(2, Open + 120000);
+        Finish(run, states, Boss::Azil, 121000, false);
+        run.AzilEvaded({}, Open + 121000);
+    });
+    CHECK_EQ(partyDead, std::string("0"));
+    std::string const cameBack = evades([](Run& run, States& states) {
+        Engage(run, states, Boss::Azil, 100000);
+        run.MemberDown(1, Open + 110000);
+        run.Entered(1, 84, false);  // released: in again as a ghost
+        run.MemberUp(1);
+        run.Entered(1, 84);  // and in again alive
+        run.MemberDown(2, Open + 130000);
+        Finish(run, states, Boss::Azil, 131000, false);
+        run.AzilEvaded({ 1 }, Open + 131000);
+    });
+    CHECK_EQ(cameBack, std::string("0"));
+    std::string const deadBefore = evades([](Run& run, States& states) {
+        run.MemberDown(1, Open + 90000);
+        Engage(run, states, Boss::Azil, 100000);
+        run.MemberUp(1);  // dead at her engage, back during the fight
+        run.MemberDown(2, Open + 130000);
+        Finish(run, states, Boss::Azil, 131000, false);
+        run.AzilEvaded({ 1 }, Open + 131000);
+    });
+    CHECK_EQ(deadBefore, std::string("0"));
+    std::string const stranger = evades([](Run& run, States& states) {
+        Engage(run, states, Boss::Azil, 100000);
+        run.MemberDown(1, Open + 110000);
+        run.MemberDown(2, Open + 120000);
+        Finish(run, states, Boss::Azil, 121000, false);
+        run.AzilEvaded({ 901 }, Open + 121000);  // no member of this run
+    });
+    CHECK_EQ(stranger, std::string("0"));
+    std::string const unengaged = evades([](Run& run, States&) { run.AzilEvaded({ 1, 2 }, Open + 50000); });
+    CHECK_EQ(unengaged, std::string("0"));
+}
+
+DOJO_TEST(StonecoreRunCountsOnlyTheLastGroupsPartyKills)
+{
+    // last_group_party_kills is Millhouse's last group, formation 5403075's nine; the route has to kill the entrance's.
+    auto const kills = [](uint32_t first, uint32_t last) {
+        Run run(7, Open);
+        States const states = Calm();
+        run.BossStates(states, Open);
+        for (Member const& m : GoneMembers)
+            if (m.guid >= first && m.guid <= last)
+                run.PartyKill(m.entry, m.guid);
+        std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 100000);
+        return closing.empty() ? std::string("<none>") : Fields(closing.back())["last_group_party_kills"];
+    };
+    CHECK_EQ(kills(5403075, 5403083), std::string("9"));
+    CHECK_EQ(kills(5403001, 5403006), std::string("0"));
+
+    Run watched(8, Open);  // M1 still watches all 14
+    watched.IntroSent(Intro::Corborus, 0, Open + 60000);
+    for (Member const& m : GoneMembers)
+        CHECK(watched.PartyDamage(m.entry, m.guid, Open + 61000).has_value());
 }
 
 DOJO_TEST(StonecoreRunWritesM1AndTheSplashWatch)
@@ -756,10 +910,11 @@ DOJO_TEST(StonecoreRunWritesM1AndTheSplashWatch)
     run.PartyDamage(Azil, 5403500, Open + 812000);
     Engage(run, states, Boss::Azil, 900000);
     run.PartyDamage(Azil, 5403500, Open + 901000);  // after her engage
-    run.PartyKill(43430, 5403006);
-    run.PartyKill(42696, 5403500);  // its entry, but not one of the 14
-    run.PartyKill(42428, 5403003);  // one of the 14's guids, another entry
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1000000);
+    run.PartyKill(43430, 5403075);
+    run.PartyKill(43430, 5403006);  // the entrance's group, which the route has to kill
+    run.PartyKill(42696, 5403500);  // its entry, but not one of the last group
+    run.PartyKill(42428, 5403077);  // one of the last group's guids, another entry
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1000000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -786,7 +941,7 @@ DOJO_TEST(StonecoreRunSummonsAreOneSampleFiveSecondsAfterEachDone)
     run.AzilLanded(Open + 1000000);
     Finish(run, states, Boss::Azil, 1100000);
     run.Summons({ 42428, 42499 }, Open + 1104800);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1104900);  // before Azil's sample
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1104900);  // before Azil's sample
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -794,6 +949,73 @@ DOJO_TEST(StonecoreRunSummonsAreOneSampleFiveSecondsAfterEachDone)
     CHECK_EQ(f["summons_alive_5s_corborus"], std::string("1"));
     CHECK_EQ(f["summons_alive_5s_slabhide"], std::string("4"));
     CHECK_EQ(f["summons_alive_5s_azil"], std::string("na"));
+}
+
+DOJO_TEST(StonecoreRunReadsTheSummonsDueAtItsClose)
+{
+    // Azil dies at 1100000 with one follower left at the last sample: what the mech line says after a close at `close`.
+    auto left = [](uint64_t lastSample, uint64_t close, std::optional<std::vector<uint32_t>> const& alive)
+    {
+        Run run(7, Open);
+        States states = Calm();
+        run.BossStates(states, Open);
+        Engage(run, states, Boss::Azil, 900000);
+        run.AzilLanded(Open + 1000000);
+        Finish(run, states, Boss::Azil, 1100000);
+        run.Summons({ 42428 }, Open + lastSample);
+        std::vector<std::string> const closing = run.Close(states, {}, alive, Open + close);
+        return closing.empty() ? std::string("<none>") : Fields(closing.back())["summons_alive_5s_azil"];
+    };
+    std::vector<uint32_t> const two = { 42428, 42499 };
+    CHECK_EQ(left(1104900, 1105000, two), std::string("2"));  // due since the last sample
+    CHECK_EQ(left(1104900, 1104999, two), std::string("na"));
+    CHECK_EQ(left(1105000, 1105200, two), std::string("1"));  // the sample has read it
+    CHECK_EQ(left(1104900, 1105000, std::nullopt), std::string("na"));  // a map that unloads: nothing to read
+}
+
+DOJO_TEST(StonecoreRunCountsTheSummonsSeenInTheirBossKillPull)
+{
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    run.SummonSeen(43917, Open + 50000);  // before his engage
+    Engage(run, states, Boss::Corborus, 100000);
+    run.SummonSeen(43917, Open + 110000);
+    Finish(run, states, Boss::Corborus, 150000, false);  // the wipe's borer is not the kill's
+    Engage(run, states, Boss::Corborus, 200000);
+    run.SummonSeen(43917, Open + 210000);
+    run.SummonSeen(43917, Open + 210000);
+    run.SummonSeen(43743, Open + 220000);  // his charge stalker is no borer
+    run.SummonSeen(43159, Open + 230000);  // Slabhide is not engaged
+    Finish(run, states, Boss::Corborus, 300000);
+    run.SummonSeen(43917, Open + 301000);  // after the kill
+    Engage(run, states, Boss::Slabhide, 400000);
+    for (uint64_t ms : { 410000, 411000, 412000 })
+        run.SummonSeen(43159, Open + ms);
+    run.SummonSeen(43357, Open + 413000);  // her other stalactite creature is not the trigger
+    run.SummonSeen(43242, Open + 414000);  // nor is a Lava Fissure
+    run.SummonSeen(43917, Open + 415000);  // a borer left over from his fight
+    Finish(run, states, Boss::Slabhide, 600000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 700000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["corb_borers"], std::string("2"));
+    CHECK_EQ(f["slab_stalactites"], std::string("3"));
+
+    Run none(8, Open);  // a kill that saw none reads 0, a boss without a kill na
+    States other = Calm();
+    none.BossStates(other, Open);
+    Engage(none, other, Boss::Corborus, 100000);
+    Finish(none, other, Boss::Corborus, 200000);
+    std::vector<std::string> const shut = none.Close(other, {}, {}, Open + 300000);
+    CHECK(!shut.empty());
+    if (shut.empty())
+        return;
+    std::map<std::string, std::string> g = Fields(shut.back());
+    CHECK_EQ(g["corb_borers"], std::string("0"));
+    CHECK_EQ(g["slab_stalactites"], std::string("na"));
 }
 
 DOJO_TEST(StonecoreRunDeadbandSumsMembersInItAfterEachGroundSlam)
@@ -826,7 +1048,7 @@ DOJO_TEST(StonecoreRunDeadbandSumsMembersInItAfterEachGroundSlam)
     run.CastDone(Ozruk, 78903, Open + 740000);
     run.Sample({}, { band(4, true) }, Open + 740300);
     Finish(run, states, Boss::Ozruk, 800000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 900000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 900000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -879,7 +1101,7 @@ DOJO_TEST(StonecoreRunNumbersMembersAndWritesTheirXpAtTheClose)
     run.MemberUp(102);
     run.Died(Death(42696, false));                    // nobody's kill
     run.Died(Death(42696, true, false, {}, 0, false));  // no XP
-    std::vector<std::string> const closing = run.Close(Calm(), {}, Open + 100000);
+    std::vector<std::string> const closing = run.Close(Calm(), {}, {}, Open + 100000);
     CHECK_EQ(Lines(Tagged(closing, "dojo_sc_xp")),
              std::string("dojo_sc_xp member=1 level=83 gained=1300 gained5=1000 dead_kills=0 paying_kills=2\n"
                          "dojo_sc_xp member=2 level=83 gained=1000 gained5=500 dead_kills=1 paying_kills=2\n"
@@ -904,7 +1126,7 @@ DOJO_TEST(StonecoreRunWritesBossLootAtTheCloseAndEliteGoldAtTheDeath)
     run.Credited(12345, 5);  // not a boss
     run.Died(Death(42188, true, true));  // no credit: 0
     run.Died(Death(43438, true, true, { 1 }));  // a second death keeps the first loot
-    std::vector<std::string> const closing = run.Close(Calm(), {}, Open + 100000);
+    std::vector<std::string> const closing = run.Close(Calm(), {}, {}, Open + 100000);
     CHECK_EQ(Lines(Tagged(closing, "dojo_sc_loot")),
              std::string("dojo_sc_loot boss=corborus items=55777,55778 credit=5\n"
                          "dojo_sc_loot boss=slabhide items=55790 credit=4\n"

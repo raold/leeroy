@@ -1,0 +1,330 @@
+From 7f4c8fb0fb2bd09d8a836c071c86ce92966e15e0 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:28:08 -0500
+Subject: [PATCH] fix(Dungeon/TOTT): Keep the bots on the member Ghur'sha
+ enslaves
+
+R8 has every non-healer hit the member Ghur'sha's Enslave holds, down to half health, which ends it. The bots never did: "tott attack forced target" put them on the member, and on the next tick "invalid target" refused a charmed teammate and "drop target" took them off again. In the dojo's capture that happened in all three enslaves, and none was broken by damage.
+
+"Invalid target" now yields to an encounter's forced target. A strategy can name the unit its encounter holds the bot on (Strategy::GetForcedTarget, nullptr by default, with a flag the engines collect as they do for target exclusions), and the value "encounter forced target" asks the bot's combat strategies on every read and keeps nothing. For the current target only, "invalid target" accepts that exact unit when it is visible and open to the bot's attack by the core's own check. The flag comes first, so a bot whose strategies force nothing never looks the value up. That passes over every clause that refuses a charmed teammate: the own-team charm, the unflagged player and the PvP-prohibited zone, and also polymorph, fear, Cyclone and Banish, immunity to all damage and line of sight, since a hit is what frees the member and the encounter's rule would only name them again.
+
+Throne of the Tides' strategy names R8's member and nothing else; its other forced targets are creatures the old rule accepts. When the enslave ends the value is empty and the old rule applies on that same read. No bot starts a new hit on the freed member; damage over time, the rest of a channel and a shot in flight still land. AttackersValue is unchanged: the target pickers use it too.
+---
+ src/Ai/Base/Value/InvalidTargetValue.cpp |  9 +++++
+ src/Ai/Base/Value/TargetValue.cpp        | 15 +++++++++
+ src/Ai/Base/Value/TargetValue.h          | 12 +++++++
+ src/Ai/Base/ValueContext.h               |  2 ++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.cpp     |  6 ++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.h       |  2 ++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp     | 43 ++++++++++++------------
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h       |  2 ++
+ src/Bot/Engine/Engine.cpp                |  2 ++
+ src/Bot/Engine/Engine.h                  |  2 ++
+ src/Bot/Engine/ReactionEngine.cpp        |  2 ++
+ src/Bot/Engine/Strategy/Strategy.h       |  7 ++++
+ src/Bot/PlayerbotAI.cpp                  |  5 +++
+ src/Bot/PlayerbotAI.h                    |  1 +
+ 14 files changed, 88 insertions(+), 22 deletions(-)
+
+diff --git a/src/Ai/Base/Value/InvalidTargetValue.cpp b/src/Ai/Base/Value/InvalidTargetValue.cpp
+index fb18f853..24e04f35 100644
+--- a/src/Ai/Base/Value/InvalidTargetValue.cpp
++++ b/src/Ai/Base/Value/InvalidTargetValue.cpp
+@@ -16,12 +16,21 @@ bool InvalidTargetValue::Calculate()
+     if (IsUnavailableCombatTarget(bot, target))
+         return true;
+ 
++    // No friend check: a teammate the bot fought while they were charmed is safe here only because the core ends that
++    // combat as the charm goes (Unit::RemoveCharmedBy).
+     Unit* enemy = AI_VALUE(Unit*, "enemy player target");
+     if (target && enemy && target == enemy && target->IsAlive())
+         return false;
+ 
+     if (target && qualifier == "current target")
+     {
++        // The unit an encounter's rule holds the bot on stays its target, a charmed teammate too, as long as the core
++        // lets the bot attack it. The rules below would drop it and the encounter's would take it back, every tick.
++        // Strategy::GetForcedTarget lists what this skips. The flag comes first: no other bot looks the value up.
++        if (botAI->HasForcedTarget() && target == AI_VALUE(Unit*, "encounter forced target") &&
++            target->IsVisible() && bot->IsValidAttackTarget(target))
++            return false;
++
+         return target->GetMapId() != bot->GetMapId() || target->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) ||
+                target->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) || target->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE_2) ||
+                !target->IsVisible() || !target->IsAlive() || target->IsPolymorphed() ||
+diff --git a/src/Ai/Base/Value/TargetValue.cpp b/src/Ai/Base/Value/TargetValue.cpp
+index 36880f98..c9c4790f 100644
+--- a/src/Ai/Base/Value/TargetValue.cpp
++++ b/src/Ai/Base/Value/TargetValue.cpp
+@@ -32,6 +32,21 @@ GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionT
+     return exclusions;
+ }
+ 
++Unit* EncounterForcedTargetValue::Calculate()
++{
++    if (!botAI->HasForcedTarget())
++        return nullptr;
++
++    for (auto const& strategyName : botAI->GetStrategies(BOT_STATE_COMBAT))
++    {
++        Strategy* strategy = botAI->GetStrategy(strategyName, BOT_STATE_COMBAT);
++        if (Unit* target = strategy ? strategy->GetForcedTarget() : nullptr)
++            return target;
++    }
++
++    return nullptr;
++}
++
+ bool HasEnoughAoeTargets(PlayerbotAI* botAI, Position const& center, float range, uint32 minCount)
+ {
+     GuidVector attackers = botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get();
+diff --git a/src/Ai/Base/Value/TargetValue.h b/src/Ai/Base/Value/TargetValue.h
+index c6e387cb..a7b2628a 100644
+--- a/src/Ai/Base/Value/TargetValue.h
++++ b/src/Ai/Base/Value/TargetValue.h
+@@ -59,6 +59,18 @@ protected:
+     Unit* FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions = {});
+ };
+ 
++// The unit an encounter's rule holds the bot on (Strategy::GetForcedTarget), else null.
++class EncounterForcedTargetValue : public UnitCalculatedValue
++{
++public:
++    EncounterForcedTargetValue(PlayerbotAI* botAI, std::string const name = "encounter forced target")
++        : UnitCalculatedValue(botAI, name)
++    {
++    }
++
++    Unit* Calculate() override;
++};
++
+ class RpgTargetValue : public ManualSetValue<GuidPosition>
+ {
+ public:
+diff --git a/src/Ai/Base/ValueContext.h b/src/Ai/Base/ValueContext.h
+index 15c826d7..1db50268 100644
+--- a/src/Ai/Base/ValueContext.h
++++ b/src/Ai/Base/ValueContext.h
+@@ -216,6 +216,7 @@ public:
+         creators["balance"] = &ValueContext::balance;
+         creators["attackers"] = &ValueContext::attackers;
+         creators["invalid target"] = &ValueContext::invalid_target;
++        creators["encounter forced target"] = &ValueContext::encounter_forced_target;
+         creators["combat"] = &ValueContext::combat;
+         creators["lfg proposal"] = &ValueContext::lfg_proposal;
+         creators["bag space"] = &ValueContext::bag_space;
+@@ -363,6 +364,7 @@ private:
+     static UntypedValue* item_upgrade(PlayerbotAI* botAI) { return new ItemUpgradeValue(botAI); }
+     static UntypedValue* formation(PlayerbotAI* botAI) { return new FormationValue(botAI); }
+     static UntypedValue* invalid_target(PlayerbotAI* botAI) { return new InvalidTargetValue(botAI); }
++    static UntypedValue* encounter_forced_target(PlayerbotAI* botAI) { return new EncounterForcedTargetValue(botAI); }
+     static UntypedValue* balance(PlayerbotAI* botAI) { return new BalancePercentValue(botAI); }
+     static UntypedValue* attackers(PlayerbotAI* botAI) { return new AttackersValue(botAI); }
+ 
+diff --git a/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
+index 1496c2f7..89bed8a0 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
+@@ -55,3 +55,9 @@ void CataDungeonTottStrategy::AppendTargetExclusions(GuidSet& exclusions, Target
+                 exclusions.insert(creature->GetGUID());
+     }
+ }
++
++// R8's member only: "invalid target" refuses a charmed teammate. The other rules' targets are creatures it accepts.
++Unit* CataDungeonTottStrategy::GetForcedTarget()
++{
++    return TottEnslavedMember(botAI->GetBot());
++}
+diff --git a/src/Ai/Dungeon/TOTT/TOTTStrategy.h b/src/Ai/Dungeon/TOTT/TOTTStrategy.h
+index 15228f3b..8a9e528d 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTStrategy.h
++++ b/src/Ai/Dungeon/TOTT/TOTTStrategy.h
+@@ -18,6 +18,8 @@ public:
+     void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
+     bool HasTargetExclusions() const override { return true; }
+     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
++    bool HasForcedTarget() const override { return true; }
++    Unit* GetForcedTarget() override;
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
+index fda983df..bfbc04e1 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
+@@ -227,27 +227,6 @@ bool Absorbing(Unit* unit)
+     return unit && unit->GetEntry() == NPC_MINDBENDER_GHURSHA && unit->HasAura(SPELL_GHURSHA_ABSORB_MAGIC);
+ }
+ 
+-// R8: the member Ghur'sha holds, for a bot that fights it.
+-Player* EnslavedMember(Player* bot)
+-{
+-    if (!TottEngaged(bot, NPC_MINDBENDER_GHURSHA))
+-        return nullptr;
+-    Group* group = bot->GetGroup();
+-    if (!group)
+-        return nullptr;
+-    bool const healer = PlayerbotAI::IsHeal(bot);
+-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+-    {
+-        Player* member = ref->GetSource();
+-        if (!member || member == bot || !bot->IsWithinDistInMap(member, TARGET_RANGE))
+-            continue;
+-        bool const charmed = member->IsCharmed() && member->HasAura(SPELL_GHURSHA_ENSLAVE);
+-        if (TottRules::AttacksEnslaved(healer, charmed) && Attackable(bot, member))
+-            return member;
+-    }
+-    return nullptr;
+-}
+-
+ // R15: the first interrupt a member has ready and in range of Ghur'sha, as the core measures range; else empty.
+ std::string ReadyInterrupt(Player* member, Creature* ghursha)
+ {
+@@ -368,11 +347,31 @@ bool TottSpotInMagmaSplash(Player* bot, Creature* erunak, Position const& spot)
+ 
+ bool TottInMagmaSplash(Player* bot) { return TottSplashingErunak(bot); }
+ 
++Player* TottEnslavedMember(Player* bot)
++{
++    if (!TottEngaged(bot, NPC_MINDBENDER_GHURSHA))
++        return nullptr;
++    Group* group = bot->GetGroup();
++    if (!group)
++        return nullptr;
++    bool const healer = PlayerbotAI::IsHeal(bot);
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        if (!member || member == bot || !bot->IsWithinDistInMap(member, TARGET_RANGE))
++            continue;
++        bool const charmed = member->IsCharmed() && member->HasAura(SPELL_GHURSHA_ENSLAVE);
++        if (TottRules::AttacksEnslaved(healer, charmed) && Attackable(bot, member))
++            return member;
++    }
++    return nullptr;
++}
++
+ Unit* TottForcedTarget(Player* bot)
+ {
+     if (bot->GetMapId() != TOTT_MAP_ID || !bot->IsAlive())
+         return nullptr;
+-    if (Player* enslaved = EnslavedMember(bot))
++    if (Player* enslaved = TottEnslavedMember(bot))
+         return enslaved;
+     bool const tank = PlayerbotAI::IsTank(bot);
+     bool const healer = PlayerbotAI::IsHeal(bot);
+diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.h b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
+index 890f166d..b7843a8b 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTTriggers.h
++++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
+@@ -36,6 +36,8 @@ Creature* TottSplashingErunak(Player* bot);
+ // R4: whether Magma Splash, as Erunak faces now, reaches this bot at a spot.
+ bool TottSpotInMagmaSplash(Player* bot, Creature* erunak, Position const& spot);
+ bool TottInMagmaSplash(Player* bot);
++// R8: the member Ghur'sha holds, for a bot that fights them, else null.
++Player* TottEnslavedMember(Player* bot);
+ // R2 and R8-R11: the target a rule gives the bot now, else null. Only one the bot can see and attack.
+ Unit* TottForcedTarget(Player* bot);
+ // R11: phase 3 of Ozumat holds everyone within 20 yd of Neptulon.
+diff --git a/src/Bot/Engine/Engine.cpp b/src/Bot/Engine/Engine.cpp
+index 06acf308..2bc6f9d4 100644
+--- a/src/Bot/Engine/Engine.cpp
++++ b/src/Bot/Engine/Engine.cpp
+@@ -119,11 +119,13 @@ void Engine::Init()
+     Reset();
+ 
+     hasTargetExclusions = false;
++    hasForcedTarget = false;
+     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+     {
+         Strategy* strategy = i->second;
+         strategyTypeMask |= strategy->GetType();
+         hasTargetExclusions |= strategy->HasTargetExclusions();
++        hasForcedTarget |= strategy->HasForcedTarget();
+         strategy->InitMultipliers(multipliers);
+         strategy->InitTriggers(triggers);
+         for (auto &iter : strategy->actionNodeFactories.creators)
+diff --git a/src/Bot/Engine/Engine.h b/src/Bot/Engine/Engine.h
+index 36d26ca2..ac85338c 100644
+--- a/src/Bot/Engine/Engine.h
++++ b/src/Bot/Engine/Engine.h
+@@ -87,6 +87,7 @@ public:
+     void removeActionExecutionListener(ActionExecutionListener* listener) { actionExecutionListeners.Remove(listener); }
+     bool HasStrategyType(StrategyType type) { return strategyTypeMask & type; }
+     bool HasTargetExclusions() const { return hasTargetExclusions; }
++    bool HasForcedTarget() const { return hasForcedTarget; }
+     std::vector<Multiplier*> const& GetMultipliers() const { return multipliers; }
+     virtual ~Engine(void);
+ 
+@@ -120,6 +121,7 @@ protected:
+     std::string lastAction;
+     uint32 strategyTypeMask;
+     bool hasTargetExclusions = false;
++    bool hasForcedTarget = false;
+     NamedObjectFactoryList<ActionNode> actionNodeFactories;
+ };
+ 
+diff --git a/src/Bot/Engine/ReactionEngine.cpp b/src/Bot/Engine/ReactionEngine.cpp
+index c2774297..855f3dde 100644
+--- a/src/Bot/Engine/ReactionEngine.cpp
++++ b/src/Bot/Engine/ReactionEngine.cpp
+@@ -41,11 +41,13 @@ void ReactionEngine::Init()
+     Reset();
+ 
+     hasTargetExclusions = false;
++    hasForcedTarget = false;
+     for (auto& pair : strategies)
+     {
+         Strategy* strategy = pair.second;
+         strategyTypeMask |= strategy->GetType();
+         hasTargetExclusions |= strategy->HasTargetExclusions();
++        hasForcedTarget |= strategy->HasForcedTarget();
+         strategy->InitReactionMultipliers(multipliers);
+         strategy->InitReactionTriggers(triggers);
+         for (auto& iter : strategy->actionNodeFactories.creators)
+diff --git a/src/Bot/Engine/Strategy/Strategy.h b/src/Bot/Engine/Strategy/Strategy.h
+index a2aed06e..84e22e84 100644
+--- a/src/Bot/Engine/Strategy/Strategy.h
++++ b/src/Bot/Engine/Strategy/Strategy.h
+@@ -82,6 +82,13 @@ public:
+     virtual void AppendTargetExclusions([[maybe_unused]] GuidSet& exclusions,
+                                         [[maybe_unused]] TargetValueExclusionType type) {}
+     virtual bool HasTargetExclusions() const { return false; }
++    // The unit an encounter's rule holds the bot on now, else null. Asked on every read, never kept. As the current
++    // target, "invalid target" accepts that exact unit whenever the core lets the bot attack it, so a rule answers only
++    // while it wants that unit hit. Skipped are: a charmed player of the bot's faction, a player without a PvP flag, a
++    // zone where playerbots may not fight players, polymorph, fear, Cyclone and Banish, immunity to all damage, line of
++    // sight, and for a creature evading, an idle critter and another party's claim on it.
++    virtual Unit* GetForcedTarget() { return nullptr; }
++    virtual bool HasForcedTarget() const { return false; }
+     virtual std::string const getName() = 0;
+     virtual uint32 GetType() const { return STRATEGY_TYPE_GENERIC; }
+     virtual ActionNode* GetAction(std::string const name);
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index d90a1e88..aec5b066 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -1977,6 +1977,11 @@ bool PlayerbotAI::HasTargetExclusions() const
+     return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasTargetExclusions();
+ }
+ 
++bool PlayerbotAI::HasForcedTarget() const
++{
++    return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasForcedTarget();
++}
++
+ bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool silent, std::string const qualifier)
+ {
+     std::ostringstream out;
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index 2a37a067..0b0043eb 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -433,6 +433,7 @@ public:
+     void ApplyInstanceStrategies(uint32 mapId, bool tellMaster = false);
+     bool IsInNonRaidDungeon() const;
+     bool HasTargetExclusions() const;
++    bool HasForcedTarget() const;
+     void EvaluateHealerDpsStrategy();
+     bool ContainsStrategy(StrategyType type);
+     bool HasStrategy(std::string const name, BotState type);

@@ -2885,8 +2885,9 @@
 }
 
 % ---- Dojo: deep reinforcement learning and combat ----
-% Focused literature survey, 2026-11-02. Annotations describe proposed uses,
-% not implemented features or demonstrated results in this project.
+% Focused literature survey, 2026-11-02. An annotation describes a proposed use, not an
+% implemented feature or a demonstrated result, unless it says "Shaped:". The micro-sim
+% (dojo/leeroy_dojo/microsim) has since trained with PPO (schulman2017proximal).
 % Existing foundations above: vinyals2019grandmaster (AlphaStar league),
 % yu2022surprising (MAPPO). Do not duplicate those entries here.
 % Preprints and the WoW master's thesis are identified by entry type/notes.
@@ -3192,6 +3193,18 @@
   url = {https://arxiv.org/abs/1506.02438},
   keywords = {game-ai-learning, dojo, optimization},
   annote = {Dojo: Generalized advantage estimation supplies the bias-variance trade-off for policy-gradient updates. Validate value targets at episode boundaries and rollout cutoffs before tuning the estimator.}
+}
+
+@misc{hansen2016cma,
+  author = {Hansen, Nikolaus},
+  title = {The {CMA} Evolution Strategy: A Tutorial},
+  year = {2016},
+  eprint = {1604.00772},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.LG},
+  url = {https://arxiv.org/abs/1604.00772},
+  keywords = {game-ai-learning, dojo, optimization},
+  annote = {Shaped: the Death and Decay micro-sim's baseline optimiser, a plain (mu/mu\_w, lambda) CMA-ES over the current rule's constants}
 }
 
 @misc{schulman2017proximal,

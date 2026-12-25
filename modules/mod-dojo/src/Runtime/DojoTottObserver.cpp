@@ -6,9 +6,9 @@
 // The Throne of the Tides gate's observer: every map 643 instance gets the lines the judge
 // (dojo/leeroy_dojo/realm/tott.py) reads. Its first player entering opens its run with the open line; its last player
 // leaving closes it with the mech line, and a party back in it afterwards opens another run under the same instance id.
-// Each second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts, kicks, hits,
-// heals, auras, deaths, Ghur'sha's updates and kill XP. It reads the world and changes nothing in it. Blackrock
-// Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
+// Each second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts as they begin
+// and as they go off, kicks, hits, heals, auras, deaths, Ghur'sha's updates and kill XP. It reads the world and changes
+// nothing in it. Blackrock Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
 #include "DojoTott.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
@@ -35,6 +35,7 @@
 
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -97,12 +98,11 @@ Sample SampleOf(Map* map, InstanceScript* script)
         sample.progress = script->GetData(Id::ProgressData);
         sample.door1Open = Open(script->GetGameObject(Id::DoorOneData));
         sample.door4Open = Open(script->GetGameObject(Id::DoorFourData));
+        for (uint32 i = 0; i < BossCount; ++i)
+            if (Creature* boss = script->GetCreature(i); boss && boss->IsAlive())
+                sample.bossPct[i] = boss->GetHealthPct();
         if (Creature* erunak = script->GetCreature(Id::ErunakData))
-        {
-            sample.erunakHealth = erunak->GetHealth();
-            sample.erunakMaxHealth = erunak->GetMaxHealth();
             sample.erunakFriendly = erunak->GetFaction() == FACTION_FRIENDLY;
-        }
         if (Creature* neptulon = script->GetCreature(Id::NeptulonData))
         {
             sample.neptulonAlive = neptulon->IsAlive();
@@ -120,6 +120,7 @@ Sample SampleOf(Map* map, InstanceScript* script)
     bool allSurged = true;
     map->DoForAllPlayers([&](Player* player) {
         uint64 const guid = player->GetGUID().GetRawValue();
+        sample.alive = sample.alive.value_or(0) + (player->IsAlive() ? 1 : 0);
         if (player->IsCharmed())
             sample.charmed.insert(guid);
         if (player->IsAlive())
@@ -128,6 +129,8 @@ Sample SampleOf(Map* map, InstanceScript* script)
             allSurged = allSurged && player->HasAura(Id::TidalSurge);
             if (PlayerbotAI::IsDps(player))
                 sample.dealers.insert(guid);
+            if (!player->IsCharmed() && !PlayerbotAI::IsHeal(player))
+                sample.nonHealers[guid] = player->GetVictim() ? player->GetVictim()->GetGUID().GetRawValue() : 0;
         }
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player); ai && DcRun::Of(ai).enabled &&
             !ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty())
@@ -139,6 +142,18 @@ Sample SampleOf(Map* map, InstanceScript* script)
         if (creature && creature->GetEntry() == Id::Corruption && creature->IsAlive())
             sample.corruptions.insert(creature->GetGUID().GetRawValue());
     return sample;
+}
+
+// The players alive in the instance as the core pays a kill, which pays the living only. The list still holds a player
+// whose far teleport is not yet acknowledged; out of the world, they are paid nothing.
+std::set<uint64_t> Living(Map* map)
+{
+    std::set<uint64_t> living;
+    map->DoForAllPlayers([&](Player* player) {
+        if (player->IsAlive() && player->IsInWorld())
+            living.insert(player->GetGUID().GetRawValue());
+    });
+    return living;
 }
 
 void OpenRun(Map* map)
@@ -292,7 +307,8 @@ public:
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
-            run->AuraRemoved(WhoOf(unit), application->GetBase()->GetId(), Now());
+            Write(run->AuraRemoved(WhoOf(unit), application->GetBase()->GetId(), Now(), unit->GetHealth(),
+                                   unit->GetMaxHealth()));
     }
     void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
     {
@@ -317,7 +333,20 @@ public:
 class TottSpells : public AllSpellScript
 {
 public:
-    TottSpells() : AllSpellScript("DojoTottSpells", {ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CAST_CANCEL}) { }
+    TottSpells() : AllSpellScript("DojoTottSpells", {ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST,
+        ALLSPELLHOOK_ON_CAST_CANCEL}) { }
+    // The casts whose hits or heals a bar wants none or few of, as each begins (Spell::prepare, triggered ones too):
+    // with none begun, a zero says nothing.
+    void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo) override
+    {
+        if (!caster || !spellInfo || caster->IsPlayer() ||
+            (spellInfo->Id != Id::GeyserEruption && spellInfo->Id != Id::FissureDamage &&
+             spellInfo->Id != Id::AbsorbMagic) || !Tott(caster->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(caster->FindMap()))
+            run->CastBegun(spellInfo->Id);
+    }
     // The bosses' casts, and each landed hit (not missed or immune) of a spell with an interrupt effect. The hook comes
     // at the end of Spell::cast, after an instant spell's hits: Ghur'sha's script has already ended Unrelenting Agony
     // on such a hit by then.
@@ -358,18 +387,29 @@ public:
 class TottXp : public PlayerScript
 {
 public:
-    TottXp() : PlayerScript("DojoTottXp", {PLAYERHOOK_ON_GIVE_EXP}) { }
-    void OnPlayerGiveXP(Player* player, uint32& amount, Unit* victim, uint8 xpSource) override
+    TottXp() : PlayerScript("DojoTottXp", {PLAYERHOOK_ON_GIVE_EXP, PLAYERHOOK_ON_REWARD_KILL_REWARDER}) { }
+    // The core's rate for this kill, just before its XP: G10's share of five needs it. Read, never written.
+    void OnPlayerRewardKillRewarder(Player* player, KillRewarder* /*rewarder*/, bool /*isDungeon*/,
+        float& rate) override
     {
-        if (xpSource != XPSOURCE_KILL || !amount || !player || !Tott(player->FindMap()) || !player->IsAlive() ||
-            player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) ||
-            player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
-            return;
-        if (victim && victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
+        if (!player || !Tott(player->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(player->FindMap()))
-            run->XpGained(player->GetGUID().GetRawValue(), amount);
+            run->KillRate(player->GetGUID().GetRawValue(), rate);
+    }
+    void OnPlayerGiveXP(Player* player, uint32& amount, Unit* victim, uint8 xpSource) override
+    {
+        if (xpSource != XPSOURCE_KILL || !amount || !player || !victim || !Tott(player->FindMap()) ||
+            !player->IsAlive() || player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) ||
+            player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            return;
+        if (victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(player->FindMap()))
+            run->XpGained(player->GetGUID().GetRawValue(), amount, victim->GetGUID().GetRawValue(),
+                          Living(player->FindMap()), Now());
     }
 };
 }  // namespace

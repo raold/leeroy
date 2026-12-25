@@ -10,7 +10,8 @@ from leeroy_dojo.realm import brc
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "brc_lines.jsonl"
 TAGS = {"fight": ("dojo_brc_fight", brc.FIGHT), "mech": ("dojo_brc_mech", brc.MECH),
-        "pool": ("dojo_brc_pool", brc.POOL), "flat": ("dojo_brc_flat", brc.FLAT)}
+        "pool": ("dojo_brc_pool", brc.POOL), "flat": ("dojo_brc_flat", brc.FLAT),
+        "beam": ("dojo_brc_beam", brc.BEAM)}
 BOUNDARY = ("pool", "mech")  # the lines that open and close a run's span
 
 
@@ -47,6 +48,14 @@ class BrcLinesGoldenTest(unittest.TestCase):
         for case in (c for c in load_cases() if c["kind"] == "mech"):
             raw, = brc._raw([case["line"]], "dojo_brc_mech")
             self.assertEqual(list(raw), ["instance", *brc.MECH_COUNTERS])
+
+    def test_only_the_plan_counters_may_read_na(self):
+        """PM, 2026-12-24: a run beside a second instance has no plan counter to give; every other field stays a count."""
+        shared = [c for c in load_cases() if c["kind"] == "mech" and None in c["fields"].values()]
+        self.assertEqual(len(shared), 1)
+        plans = {k for k, v in shared[0]["fields"].items() if v is None}
+        self.assertEqual(plans, {k for k, kind in brc.MECH.items() if kind == "count|na"})
+        self.assertEqual(plans, {"flicker_max_10s", "tank_released", "beam_plans", "karsh_plans"})
 
     def test_the_fixture_covers_every_line_and_stimulus(self):
         kinds = {c["kind"] for c in load_cases()}

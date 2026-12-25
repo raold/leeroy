@@ -7,17 +7,17 @@ import sqlite3
 from collections import Counter, defaultdict
 from typing import Sequence
 
-from leeroy_mind.wow import DUNGEONS, MAP_NAMES, RAID_INSTANCES
+from leeroy_mind.wow import MAP_NAMES, PORTED_DUNGEONS, RAID_INSTANCES, WRATH_DUNGEONS
 
 from .observed import Observed
 
 # The continent each instance the card names (wow.MAP_NAMES, the awareness card's names for a map)
-# is entered from: "Icecrown Citadel, Northrend" is a stale continent, not a contradiction. Throne
-# of the Tides', the Stonecore's and the Vortex Pinnacle's entrances are their portals in Dalaran;
-# Blackrock Caverns' is in Blackrock Mountain.
-INSTANCE_CONTINENT = {**{n: "Northrend" for n in (*RAID_INSTANCES.values(), *DUNGEONS.values())},
+# is entered from: "Icecrown Citadel, Northrend" is a stale continent, not a contradiction. Wrath's
+# are in Northrend but two; a ported dungeon's row says its own.
+INSTANCE_CONTINENT = {**{n: "Northrend" for n in (*RAID_INSTANCES.values(),
+                                                  *WRATH_DUNGEONS.values())},
                       "Onyxia's Lair": "Kalimdor", "the Culling of Stratholme": "Kalimdor",
-                      "Blackrock Caverns": "Eastern Kingdoms"}
+                      **{d.name: d.continent for d in PORTED_DUNGEONS.values()}}
 FACTS = "facts; keep to them"  # the grounding card's head
 # The perception block: its heading line and the lines under it, up to a blank line
 _BLOCK = re.compile(r"^(?:Recent events:|What just happened\b).*(?:\n.+)*", re.M)

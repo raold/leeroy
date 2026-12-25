@@ -26,9 +26,14 @@ namespace Dojo::Stonecore
 {
 // The ids the run reads, mod-leeroy's Stonecore's (the observer pins them against its Stonecore.h).
 inline constexpr uint32_t CorborusEntry = 43438, SlabhideEntry = 43214, OzrukEntry = 42188, AzilEntry = 42333;
-inline constexpr uint32_t ChargeStalker = 43743, LavaFissure = 43242, StalactiteTrigger = 43159;
+// No script names the Rock Borer, and the staged rows stay local, so it was read by hand (2026-12-24) in the staged
+// spell_dbc.sql: Submerge 81629 triggers 82190, 82190 forces 82188, and 82188's Effect_1 is 28 (summon) with
+// EffectMiscValue_1 = 43917. The same rows give 43159 for the stalactite triggers, by 81028 and by 80656's 80650.
+inline constexpr uint32_t RockBorer = 43917, ChargeStalker = 43743, LavaFissure = 43242, StalactiteTrigger = 43159;
 inline constexpr uint32_t DevoutFollower = 42428, SeismicShard = 42355, GravityWell = 42499;
-inline constexpr uint32_t GroundSlam = 78903, WellDamage = 79249, ShardMissile = 79014;
+inline constexpr uint32_t GroundSlam = 78903, WellDamage = 79249;
+// A Seismic Shard's launch, which does no damage, and the damage where it lands (the gate audit's stonecore-1).
+inline constexpr uint32_t ShardMissile = 79014, ShardDamage = 79021;
 inline constexpr uint32_t CorborusIntroTrigger = 6076, SlabhideIntroTrigger = 6070;
 
 // C1's 14 (PM, #733): Millhouse's spawn and every member of formations 5403002 and 5403075, each a creature row's guid
@@ -42,6 +47,8 @@ inline constexpr std::array<Member, 14> GoneMembers = { {
     { 5403001, 43391 }, { 5403002, 43537 }, { 5403003, 42696 }, { 5403005, 42696 }, { 5403006, 43430 },
     { 5403075, 43430 }, { 5403076, 43430 }, { 5403077, 42696 }, { 5403078, 42696 }, { 5403079, 43537 },
     { 5403080, 43537 }, { 5403081, 42696 }, { 5403082, 43537 }, { 5403083, 42696 } } };
+// Millhouse's last group, formation 5403075's nine of the 14, by guid. The route has to kill the entrance's others.
+inline constexpr uint32_t LastGroupFirst = 5403075, LastGroupLast = 5403083;
 inline constexpr uint64_t GoneSampleMs = 10000;  // millhouse_gone_10s: the first sample this long after the moved
 // C3's two rock walls (PM, #733): gameobject 204381's rows, by guid; stonecore.WALLS_EXPECTED.
 inline constexpr uint32_t WallEntry = 204381;
@@ -54,7 +61,9 @@ inline constexpr uint32_t PartySize = 5;
 inline constexpr uint64_t ReentryMs = 2000;
 // R6: hits within this of the one before keep a Gravity Well streak going (ToT's Dark Fissure rule).
 inline constexpr uint64_t WellGapMs = 1500;
-// C5: summons_alive_5s is read at the first sample this long after its boss's done.
+// Gravity Well's 79249 ticks this often (79244's aura period), and each tick stands for that long.
+inline constexpr uint64_t WellTickMs = 500;
+// C5: summons_alive_5s is read at the first sample this long after its boss's done, or at the close if none came.
 inline constexpr uint64_t SummonsSampleMs = 5000;
 // N3: the dead band is read this long after each Ground Slam's end, a sample counting for each member in it the real
 // time since the sample before (from the slam's end at the earliest; r1 M-3). The observer samples
@@ -135,9 +144,9 @@ private:
     std::map<uint32_t, std::vector<Change>> changes;
 };
 
-// R6's longest Gravity Well streak on one player in a pull: the larger of one well's ticks in a row (a tick that hits
-// twice counts once) and the whole seconds all of the player's 79249 hits span plus one, each a run broken by a gap
-// over WellGapMs.
+// R6's longest Gravity Well streak on one player in a pull, in whole seconds: a run of the player's 79249 hits, from
+// any well, broken by a gap over WellGapMs. Its length is time, never a count of hits: the last less the first, to the
+// nearest tick (a hit is stamped with the world update that saw it), plus the last tick's own WellTickMs.
 class WellStreak
 {
 public:
@@ -145,13 +154,7 @@ public:
     uint32_t Max() const;
 
 private:
-    struct Ticks
-    {
-        uint64_t last = 0;
-        uint32_t count = 0;
-    };
-    std::map<std::pair<uint64_t, uint64_t>, Ticks> wells;      // a player in one well
-    std::map<uint64_t, std::pair<uint64_t, uint64_t>> chains;  // a player's hits, any well: first, last
+    std::map<uint64_t, std::pair<uint64_t, uint64_t>> chains;  // each player's run under way: first, last
     uint32_t max = 0;
 };
 
@@ -232,7 +235,8 @@ struct CreatureDeath
 // states with the new one put in, the first call the run's baseline (Dungeon::BossWatch): each pull's fight line at
 // its end, Slabhide's pulls timing the walls. A pull's kill fields start afresh at its engage (R3); each boss the run
 // saw killed has every one of them written at the close and any other boss none (R9). The close reads the states
-// once more, loses each open pull, takes the gone sample if it is still owed (R4) and writes the mech line.
+// once more, loses each open pull, takes the gone sample if it is still owed (R4) and a kill's summons if they are due,
+// and writes the mech line.
 class Run
 {
 public:
@@ -254,24 +258,29 @@ public:
     // A cast begun, gone off or interrupted (the core's spell hooks), by its caster's entry, each counted in its boss's
     // open pull: Submerge, Thrashing Charge by its stalker, Lava Fissure's eruption by its fissure, Sand Blast,
     // Stalactite Summon (Slabhide at her air spot), Shatter and Ground Slam gone off; Force Grip begun and interrupted;
-    // Seismic Shard's missile by its shard; Gravity Well's summon. Anything else: nothing.
+    // Seismic Shard's launch by its shard; Gravity Well's summon. Anything else: nothing.
     void CastStarted(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);
     void CastDone(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);
     void CastInterrupted(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);
     // A HIT_SPELLS hit that landed on a member, its damage with what was absorbed: counted in its boss's open pull
-    // (non-tanks only for Sand Blast and Ground Slam; a Gravity Well tick also in R6's streak, by its well's guid). Its
-    // line with the ms from that pull's engage and the damage as a percent of the member's maximum health, none
-    // without a maximum. Another spell, or its boss with no open pull: nothing.
+    // (non-tanks only for Sand Blast and Ground Slam; a Gravity Well tick in R6's streak instead). Its line with the
+    // ms from that pull's engage and the damage as a percent of the member's maximum health, none without a maximum.
+    // Another spell, or its boss with no open pull: nothing.
     std::optional<std::string> MemberHit(Hit hit, uint64_t wellGuid, uint32_t damage, uint32_t maxHealth,
                                          uint64_t nowMs);
-    void AzilEvaded(uint64_t nowMs);   // azil_evades, in her open pull
+    // azil_evades: her evade while a member who has not died since her engage is still alive in the instance, living
+    // being the players alive there. Counted for the run: the core ends her pull before the evade's hook. A full
+    // party death is no evade, and a member who died and came back is not one of the living.
+    void AzilEvaded(std::vector<uint64_t> const& living, uint64_t nowMs);
     void AzilLanded(uint64_t nowMs);   // her Earth Fury landing's end: azil_land_ms from her pull's engage, the first
     void MeleeOnAzil(uint64_t nowMs);  // a melee hit on her after that landing: azil_p3_melee_hits
     // Party damage to a creature: M1's line for the first on each of C1's 14 within 10 s after Corborus's intro was
     // first sent (ms since then); and azil_pre_engage_hits, on Azil after a pack member engaged and before her first
     // engage.
     std::optional<std::string> PartyDamage(uint32_t victimEntry, uint64_t victimGuid, uint64_t nowMs);
-    void PartyKill(uint32_t entry, uint64_t guid);  // last_group_party_kills: one of C1's 14, by its guid (spawn id)
+    // last_group_party_kills: one of Millhouse's last group (LastGroupFirst to LastGroupLast), by its guid (spawn id)
+    // and entry.
+    void PartyKill(uint32_t entry, uint64_t guid);
     // G10's members, numbered from 1 in the order they first entered, at their first entry's level; each entry also
     // says whether the member is alive (a ghost's return is not).
     void Entered(uint64_t player, uint32_t level, bool alive = true);
@@ -292,11 +301,15 @@ public:
     // C5, each 200 ms sample: the entries of the summoned creatures alive in the map (its TempSummons, so Azil's
     // followers and never the pack's). A killed boss's first sample SummonsSampleMs after its done counts its own
     // (Corborus: Rock Borers 43917 and charge stalkers 43743; Slabhide: Lava Fissures 43242 and stalactite triggers
-    // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355); a kill the run closes before that sample
-    // leaves summons_alive_5s na.
+    // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355). The close counts them too when no sample
+    // has; a kill the run closes sooner than that leaves summons_alive_5s na.
     void Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs);
+    // C5's floors: a summon entering the world. corb_borers counts the Rock Borers 43917 of Corborus's kill pull,
+    // slab_stalactites the stalactite triggers 43159 of Slabhide's.
+    void SummonSeen(uint32_t entry, uint64_t nowMs);
+    // aliveEntries as in Summons, none for a map that unloads.
     std::vector<std::string> Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
-                                   uint64_t nowMs);
+                                   std::optional<std::vector<uint32_t>> const& aliveEntries, uint64_t nowMs);
     bool Closed() const;
 
 private:
@@ -336,6 +349,7 @@ private:
     bool azilEngaged = false;
     uint32_t preEngageHits = 0;
     uint32_t lastGroupKills = 0;
+    uint32_t azilEvades = 0;
     std::optional<uint64_t> lastSample;  // the last Sample's time, for the dead band's intervals (r1 M-3)
     struct Entrant
     {
@@ -345,6 +359,7 @@ private:
         double gained5 = 0.0;
         uint32_t deadKills = 0;
         bool down = false;
+        bool diedSinceAzil = false;  // since Azil's last engage, or down at it: not one of the living at her evade
         std::optional<double> rate;
     };
     std::map<uint64_t, Entrant> entrants;

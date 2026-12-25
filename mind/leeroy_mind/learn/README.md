@@ -46,7 +46,8 @@ to [-1,1]. Fixed penalties and the veto remain outside editable weights. Numeric
 parts record measured flags, the owner-only weight denominator, the owner part
 and quality deduction. Weight versions remain append-only; scoring uses the
 latest valid version as of its timestamp. Disabled/read-only calculations use
-defaults without writing. There is no weights editor yet.
+defaults without writing. The console's Lab edits the weights
+([Lab](../console/LAB.md)).
 
 With default weights, equal evidence gives these values in game, Discord and
 voice. Quality-hit examples require an actual measured hit:

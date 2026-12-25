@@ -204,6 +204,9 @@ struct npc_tott_erunak_stonespeaker : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
@@ -305,7 +308,7 @@ struct boss_mindbender_ghursha : public TidesBossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
-        FreeEnslaved();
+        FreeEnslaved(EnslaveEnd::Reset);
         if (Creature* erunak = instance->GetCreature(DATA_ERUNAK_STONESPEAKER))
             Cpp::DespawnAtEvade(erunak);
 
@@ -314,7 +317,7 @@ struct boss_mindbender_ghursha : public TidesBossAI
 
     void JustDied(Unit* killer) override
     {
-        FreeEnslaved();
+        FreeEnslaved(EnslaveEnd::GhurshaDead);
         TidesBossAI::JustDied(killer);
         Talk(SAY_GHURSHA_DEATH);
         if (Creature* erunak = instance->GetCreature(DATA_ERUNAK_STONESPEAKER))
@@ -420,11 +423,23 @@ private:
     void Enslave(Player* target)
     {
         Talk(SAY_GHURSHA_ENSLAVE);
+        float const healthPct = target->GetHealthPct();
         DoCast(target, SPELL_ENSLAVE, true);
         target->CastSpell(target, SPELL_ENSLAVE_BUFF, true);
         _enslaved = target->GetGUID();
         _enslavedMs = 0;
-        LOG_INFO("module.leeroy", "tott_enslave player={}", target->GetGUID().GetCounter());
+        LOG_INFO("module.leeroy", "{}", EnslaveLine(target->GetGUID().GetCounter(), healthPct));
+    }
+
+    Held HeldMember() const
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _enslaved);
+        if (!player)
+            return { .here = false };
+
+        // A priest who dies into Spirit of Redemption is still alive to the core.
+        return { .alive = player->IsAlive() && !player->HasSpiritOfRedemptionAura(),
+            .charmed = player->HasAura(SPELL_ENSLAVE), .healthPct = player->GetHealthPct() };
     }
 
     // An enslaved player goes free after twenty seconds or at half health (EnslaveEnds), and at once if the charm is
@@ -435,24 +450,24 @@ private:
             return;
 
         _enslavedMs += diff;
-        Player* player = ObjectAccessor::GetPlayer(*me, _enslaved);
-        if (!player || !player->IsAlive() || !player->HasAura(SPELL_ENSLAVE)
-            || EnslaveEnds(_enslavedMs, player->GetHealthPct()))
-            FreeEnslaved();
+        EnslaveEnd const why = EnslaveEndOf(_enslavedMs, HeldMember());
+        if (why != EnslaveEnd::None)
+            FreeEnslaved(why);
     }
 
-    void FreeEnslaved()
+    void FreeEnslaved(EnslaveEnd why)
     {
         if (!_enslaved)
             return;
 
+        Held const member = HeldMember();
         if (Player* player = ObjectAccessor::GetPlayer(*me, _enslaved))
         {
             player->RemoveAurasDueToSpell(SPELL_ENSLAVE);
             player->RemoveAurasDueToSpell(SPELL_ENSLAVE_BUFF);
         }
 
-        LOG_INFO("module.leeroy", "tott_enslave_end player={} ms={}", _enslaved.GetCounter(), _enslavedMs);
+        LOG_INFO("module.leeroy", "{}", EnslaveEndLine(_enslaved.GetCounter(), _enslavedMs, member, why));
         _enslaved.Clear();
         _enslavedMs = 0;
     }

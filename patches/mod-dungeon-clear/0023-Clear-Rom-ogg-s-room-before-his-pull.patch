@@ -1,0 +1,138 @@
+From 73011c047b45559551bb556f345587a61c785c1c Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 13:36:38 -0500
+Subject: [PATCH] Clear Rom'ogg's room before his pull
+
+Blackrock Caverns' first boss patrols among his trash and calls for help
+on engage, but had no RoomAggroRegistry row, so the room-clear gate never
+ran for him and his pull brought in 7-12 spawn points of trash.
+
+Give him a row: 81yd around the live boss, the four trash entries that
+joined, a pull-out radius that keeps the packs beside him clearable, and
+a skirt past the core's flee assistance at planning time. The radius also
+sizes the tank's room-clear window, and 81 holds his whole patrol from the
+side the party comes in.
+---
+ mod-dungeon-clear.cmake                       |  1 +
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   | 30 ++++++++++
+ t/TestBlackrockCavernsRoom.cpp                | 55 +++++++++++++++++++
+ 3 files changed, 86 insertions(+)
+ create mode 100644 t/TestBlackrockCavernsRoom.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 58d7757..6de0e94 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -161,6 +161,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestTestGearTiers.cpp"
+             "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
++            "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+             "${MOD_PATH}/t/TestStonecore.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+index 0a70fe4..f20b537 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+@@ -306,6 +306,36 @@ namespace
+           /*pullOutRadius*/ 12.0f, /*skirtRadius*/ 32.0f,
+           /*hasCampBox*/ true, /*campMinX*/ -11013.0f, /*campMaxX*/ -10900.0f,
+           /*campMinY*/ -1940.0f, /*campMaxY*/ -1800.0f },
++
++        // Blackrock Caverns (645) — Rom'ogg Bonecrusher. On engage he casts Call
++        // For Help (82137): every ally within 18yd does DoZoneInCombat. The packs
++        // around him then bring the rest of the room through the core's own
++        // assistance, so his pull was the boss plus 7-12 spawn points of trash.
++        //
++        // He patrols a loop (x 204-259, y 907-949), so everything here is measured
++        // from the live boss. In 15 recorded pulls (sets 20261224_085851) the trash
++        // that joined stood up to 54.1yd from him.
++        //
++        // radius 81, not 55: it also sizes the tank's room-clear window (radius + 4yd
++        // of path to him). At 55 he is outside it for over a third of his loop, and the
++        // ordinary corridor pull then fights on his path. 81 holds the whole loop
++        // from the room's north side, where the party comes in. No other mob of these
++        // entries is on the map, so the wider ring adds none. The whitelist (Twilight
++        // Torturer, Twilight Sadist, Crazed Mage, Mad Prisoner) is every entry that
++        // joined.
++        //
++        // pullOutRadius 8. The computed ~28yd exclusion sphere would leave the
++        // packs that spawn 11-19yd from his spawn point as "comes with the boss",
++        // and those are the ones Call For Help hits. Eight keeps them clearable and
++        // forces the advanced pull, so they are dragged off his path. A pack within
++        // 8yd of him is not counted, so if it is the last one left his pull opens
++        // with it beside him.
++        //
++        // skirtRadius 40: past his 18yd call and the core's 30yd flee assistance
++        // (CreatureFamilyFleeAssistanceRadius) at the time the pull is planned. He
++        // keeps walking, so a dragged mob that flees can still fetch him.
++        { 645, 39665, 81.0f, { 39978, 39980, 39982, 39985 }, false, 0.0f, 0.0f,
++          /*pullOutRadius*/ 8.0f, /*skirtRadius*/ 40.0f },
+     };
+ }
+ 
+diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
+new file mode 100644
+index 0000000..df3a950
+--- /dev/null
++++ b/t/TestBlackrockCavernsRoom.cpp
+@@ -0,0 +1,55 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++#include <vector>
++#include "gtest/gtest.h"
++#include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++
++namespace
++{
++    // Twilight Torturer, Twilight Sadist, Crazed Mage, Mad Prisoner: every trash mob that joined a Rom'ogg pull.
++    std::vector<uint32> const RomoggRoomTrash{ 39978, 39980, 39982, 39985 };
++}
++
++// Recorded geometry: the nearest pack spawns 11.3yd from his spawn point, and the farthest trash that joined a pull in
++// the BRC round 2 sets (20261224_085851) stood 54.1yd from him. The radius is larger because it also sizes the tank's
++// room-clear window, which has to hold his whole patrol loop. The room-trash value passes pullOutRadius as the exclusion
++// when a row carries one.
++TEST(RoomAggroRegistryTest, RomoggClearsHisRoomBeforeThePull)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39665);
++    ASSERT_NE(room, nullptr);
++    EXPECT_FLOAT_EQ(room->radius, 81.0f);
++    EXPECT_FLOAT_EQ(room->pullOutRadius, 8.0f);
++    EXPECT_FLOAT_EQ(room->skirtRadius, 40.0f);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(645, 39665), 40.0f);
++    EXPECT_FALSE(room->hasYBand);
++    EXPECT_FALSE(room->hasCampBox);
++    EXPECT_FALSE(room->detourReachable);
++    EXPECT_FLOAT_EQ(room->bossSideLastRadius, 0.0f);
++    EXPECT_EQ(room->memberEntries.size(), RomoggRoomTrash.size());
++    for (uint32 entry : RomoggRoomTrash)
++    {
++        EXPECT_TRUE(RoomAggroRegistry::IsMemberEntry(*room, entry));
++        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, entry, 11.3f, room->pullOutRadius));
++        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, entry, 54.1f, room->pullOutRadius));
++        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 82.0f, room->pullOutRadius));
++        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 7.9f, room->pullOutRadius));
++        // The computed ~28yd exclusion would have left the near packs for his pull.
++        EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, entry, 11.3f, 28.0f));
++    }
++    EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 39665, 20.0f, room->pullOutRadius));
++    EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 39708, 20.0f, room->pullOutRadius));  // Twilight Flame Caller
++}
++
++TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomogg)
++{
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39679), nullptr);  // Corla
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39698), nullptr);  // Karsh Steelbender
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39700), nullptr);  // Beauty
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39705), nullptr);  // Ascendant Lord Obsidius
++    for (uint32 entry : RomoggRoomTrash)
++        EXPECT_EQ(RoomAggroRegistry::Find(645, entry), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(0, 39665), nullptr);
++}
+-- 
+2.56.0.windows.2
+

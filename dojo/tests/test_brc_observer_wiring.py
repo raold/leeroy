@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-OBSERVER = (REPO / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoBrcObserver.cpp").read_text(encoding="utf-8")
+RUNTIME = REPO / "modules" / "mod-dojo" / "src" / "Runtime"
+OBSERVER = (RUNTIME / "DojoBrcObserver.cpp").read_text(encoding="utf-8")
+STIMULUS = (RUNTIME / "DojoBrcStimulus.cpp").read_text(encoding="utf-8")
 
 
 def class_body(name: str) -> str:
@@ -17,8 +19,14 @@ def class_body(name: str) -> str:
 
 def method_body(text: str, name: str) -> str:
     start = re.search(rf"\bvoid {name}\(", text).start()
-    end = re.search(r"\n    \}\n", text[start:]).end()
+    end = re.search(r"\n    \}(\n|$)", text[start:]).end()
     return text[start:start + end]
+
+
+def function_body(text: str, signature: str) -> str:
+    """A file-scope function, comments gone."""
+    start = text.index("\n" + signature + "(") + 1
+    return re.sub(r"//[^\n]*", "", text[start:text.index("\n}\n", start)])
 
 
 def hook_name(method: str) -> str:
@@ -56,6 +64,117 @@ class BrcObserverWiringTest(unittest.TestCase):
             with self.subTest(hook=hook):
                 self.assertIn("SeeShadowHit(", method_body(units, hook))
         self.assertNotIn("ShadowStruck(", method_body(units, "OnDamage"))
+
+    def test_a_second_instance_marks_both_runs_plans_shared(self):
+        """PM, 2026-12-24: the plan hook names no instance, so from the moment two are open neither run's plan counters
+        say anything."""
+        body = function_body(OBSERVER, "void Open")
+        self.assertRegex(body, r"runs\.size\(\) > 1\)\s*for \(auto& \w+ : runs\)\s*\w+\.second\.PlansShared\(\);")
+        self.assertLess(body.index("runs.emplace("), body.index("PlansShared("))
+
+    def test_the_fight_is_read_before_the_tick_that_may_end_it(self):
+        """The end line's last reading and its living members come from the same second."""
+        body = function_body(OBSERVER, "void Tick")
+        self.assertLess(body.index("SeeFights("), body.index("run->Tick("))
+        self.assertLess(body.index("TrashStanding("), body.index("run->Tick("))
+
+    def test_only_a_stage_touches_the_instance(self):
+        """The condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The
+        observer reads; only the stage writes to the instance, and only once a run has one."""
+        body = function_body(OBSERVER, "void KeepStage")
+        self.assertRegex(body, r"^void KeepStage\([^)]*\)\s*\{\s*if \(!run\.StageOf\(\)\)\s*return;")
+        outside = OBSERVER.replace(OBSERVER[OBSERVER.index("\nvoid KeepStage("):
+                                            OBSERVER.index("\n}\n", OBSERVER.index("\nvoid KeepStage("))], "")
+        for write in ("SetBossState(", "SetData(", "DespawnOrUnsummon(", "NearTeleportTo(", "KillSelf(", "SetHealth("):
+            with self.subTest(write=write):
+                self.assertNotIn(write, outside)
+
+    def test_the_lib_decides_what_the_observer_sees(self):
+        """CI never compiles the observer, so it only collects: each rule is the Lib's, where a test runs it."""
+        for signature, rule in (("PullNow PullOf", "ReadBoss("), ("On TargetOf", "ReadTarget("),
+                                ("bool HoldsPost", "ReadPost("), ("std::pair<CutBy, uint32> CutOf", "ReadCut(")):
+            with self.subTest(signature=signature):
+                body = function_body(OBSERVER, signature)
+                self.assertIn(rule, body)
+                self.assertNotIn("AtPost(", body)
+                self.assertNotRegex(body, r"\b(?:On|CutBy)::")
+        self.assertRegex(function_body(OBSERVER, "PullNow PullOf"), r"GetBossState\(uint32\(which\)\)\s*==\s*DONE")
+
+    def test_a_paid_kill_is_counted_before_the_dead_are_left_out(self):
+        """Rule D: a dead member gets no XP, so its own hook call returns early; a living one's gives the kill."""
+        body = method_body(class_body("BrcXp"), "OnPlayerGiveXP")
+        self.assertLess(body.index("PaidKill("), body.index("XpGained("))
+
+    def test_a_member_on_its_way_out_is_not_counted_as_paid(self):
+        """The core pays nobody who isn't in the world (Player::IsAtGroupRewardDistance), alive or not."""
+        body = method_body(class_body("BrcXp"), "OnPlayerGiveXP")
+        self.assertRegex(body, r"if \(member->IsInWorld\(\) && member->IsAlive\(\)\)\s+alive\.insert\(")
+
+    def test_a_kill_s_rate_reaches_the_run_for_the_share_of_five(self):
+        """G10's gained5: the core shows a kill's rate in its own hook, just before that kill's XP."""
+        xp = class_body("BrcXp")
+        self.assertIn("PLAYERHOOK_ON_REWARD_KILL_REWARDER", xp)
+        body = method_body(xp, "OnPlayerRewardKillRewarder")
+        self.assertRegex(body, r"float& rate\) override")
+        self.assertIn("run->KillRate(player->GetGUID().GetRawValue(), rate);", body)  # the core's own, nothing else
+
+    def test_the_stimulus_writes_its_line_beside_each_failure_of_what_it_tests(self):
+        """Rule B: every way the wiped boss, the puppy or the restarted instance can let the test down goes through
+        FailTested, which asks the Lib whether the failing line is due."""
+        fail = method_body(STIMULUS, "FailTested")
+        self.assertIn("S::FailureWritesLine(", fail)
+        self.assertLess(fail.index("Line("), fail.index("Fail("))
+        for step in ("Staged", "Pull", "Return", "PullPuppy", "PuppyHome"):
+            with self.subTest(step=step):
+                self.assertNotRegex(method_body(STIMULUS, step), r"(?<!Tested)\bFail\(")
+
+    def test_the_wipe_line_counts_the_forced_pulls(self):
+        self.assertRegex(method_body(STIMULUS, "Pull"), r"\+\+forcedPulls")
+        self.assertIn("FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged, forcedPulls)", STIMULUS)
+
+
+class BrcFollowWiringTest(unittest.TestCase):
+    """The follower check's command (DojoBrcFollow.cpp): one member set down above the landing, once, then watched."""
+
+    def source(self) -> str:
+        return re.sub(r"//[^\n]*", "", (RUNTIME / "DojoBrcFollow.cpp").read_text(encoding="utf-8"))
+
+    def test_it_is_registered(self):
+        self.assertIn("AddSC_dojo_brc_follow();", (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8"))
+
+    def test_it_moves_the_member_once_and_the_lib_judges_the_walk(self):
+        source = self.source()
+        self.assertEqual(len(re.findall(r"\b(?:NearTeleportTo|TeleportTo)\(", source)), 1)
+        placing = re.search(r"if \(!placed\)\s*\{(.*?)\n        \}", source, re.S)
+        self.assertRegex(placing[1], r"leader->GetPositionX\(\) >= pastX\)\s*return;\s*"
+                                     r"mover->NearTeleportTo\([^;]*;\s*placed = true;")
+        self.assertIn("watch.See(", source)
+        self.assertIn("FormatFollow(", source)
+
+    def test_the_clock_starts_once_the_member_stands_there(self):
+        """A bot answers a near teleport on its own next update. Read before that, its jump to the spot would pass for a
+        teleport of its own."""
+        source = self.source()
+        self.assertRegex(source, r"IsBeingTeleported\(\)")
+        self.assertLess(source.index("SetDownYards"), source.index("watch.See("))
+
+    def test_it_ends_with_its_party_before_anyone_is_moved(self):
+        """Review I1 on #772: left armed, it would move a member of the next try's party."""
+        source = self.source()
+        self.assertRegex(source, r"if \(!walking && !party\.See\(Parties\(\)\)\)\s*"
+                                 r"\{\s*End\(\"party_gone\"\);\s*return;\s*\}")
+        self.assertLess(source.index("party.See("), source.index("NearTeleportTo("))
+        self.assertIn('End("tank_not_past")', source)  # the time limit stays
+        self.assertNotRegex(source, r"\buint32 instance\b")  # the Lib's pin is the only one
+
+    def test_only_a_playerbot_is_offered_to_the_lib(self):
+        self.assertRegex(self.source(), r"GET_PLAYERBOT_AI\(player\) != nullptr")
+
+    def test_the_runner_can_stop_it(self):
+        source = self.source()
+        self.assertIn('{ "stop", Stop, SEC_CONSOLE, Console::Yes }', source)
+        body = source[source.index("static bool Stop("):]
+        self.assertRegex(body[:body.index("return true;")], r"if \(follow\.active\)\s*follow\.End\(\"stopped\"\);")
 
 
 if __name__ == "__main__":

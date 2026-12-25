@@ -101,12 +101,26 @@ DOJO_TEST(TottStimReadsNeptulonsGossipLongWhenItNeverComes)
     CHECK_EQ(GossipBackMs(100000, 90000, 150000), 0u);  // back before the wipe was seen: no wait
 }
 
-DOJO_TEST(TottStimNeedsAWipeInPhaseTwoBeforeItReadsTheGossip)
+DOJO_TEST(TottStimNeedsPhaseTwoBeforeItsWipe)
 {
-    CHECK_EQ(std::string(WipeFailure(false, false)), std::string("phase2_not_reached"));
-    CHECK_EQ(std::string(WipeFailure(false, true)), std::string("phase2_not_reached"));
-    CHECK_EQ(std::string(WipeFailure(true, false)), std::string("no_wipe"));
-    CHECK(WipeFailure(true, true).empty());
+    CHECK_EQ(std::string(WipeFailure(false)), std::string("phase2_not_reached"));
+    CHECK(WipeFailure(true).empty());
+}
+
+// The second attempt's Ozumat must be its own: the wiped attempt's, still there, would read as phase 2 at once.
+DOJO_TEST(TottStimReadsPhaseTwoAgainOnlyInItsOwnTime)
+{
+    CHECK(PhaseTwoAgain(false, 0, false) == PhaseTwo::Wait);
+    CHECK(PhaseTwoAgain(false, PhaseTwoMinMs, false) == PhaseTwo::Wait);
+    CHECK(PhaseTwoAgain(false, PhaseTwoWaitMs - 1, false) == PhaseTwo::Wait);
+    CHECK(PhaseTwoAgain(true, 99012, false) == PhaseTwo::Reached);  // as recorded, 3 s after his 96 s
+    CHECK(PhaseTwoAgain(true, PhaseTwoMinMs, false) == PhaseTwo::Reached);
+    CHECK(PhaseTwoAgain(true, PhaseTwoMinMs - 1, false) == PhaseTwo::Missed);
+    CHECK(PhaseTwoAgain(true, 0, false) == PhaseTwo::Missed);
+    CHECK(PhaseTwoAgain(false, PhaseTwoWaitMs, false) == PhaseTwo::Missed);
+    CHECK(PhaseTwoAgain(true, 0, true) == PhaseTwo::Missed);  // left over: whatever comes later
+    CHECK(PhaseTwoAgain(false, 50000, true) == PhaseTwo::Missed);
+    CHECK(PhaseTwoAgain(true, 99012, true) == PhaseTwo::Missed);
 }
 
 // A creature a stimulus loads (Map::LoadGrid) runs JustRespawned, hence Reset, at its first Update, in the first full
@@ -309,10 +323,10 @@ DOJO_TEST(TottStimKeepsATeleportFromBeforeTheLeaderArrived)
     CHECK(fact.mover == Mover::TriggerTeleport);
 }
 
-DOJO_TEST(TottStimNeedsTheFixtureUpAndAPartyForTheElevator)
+DOJO_TEST(TottStimNeedsTheFixtureInTheTriggerAndAPartyForTheElevator)
 {
     CHECK_EQ(std::string(ElevatorFailure(0, true)), std::string("no_party"));
-    CHECK_EQ(std::string(ElevatorFailure(4, false)), std::string("fixture_not_teleported"));
+    CHECK_EQ(std::string(ElevatorFailure(4, false)), std::string("elevator_trigger_not_entered"));
     CHECK(ElevatorFailure(4, true).empty());
 }
 

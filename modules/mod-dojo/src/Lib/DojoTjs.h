@@ -86,6 +86,30 @@ using FightLine = Dungeon::FightLine<Boss>;
 // One boss pull; the variant is Lorewalker's story, none for the other bosses.
 std::string FormatFight(FightLine const& line, Variant variant);
 
+// Each pull's last line (PM 2026-12-24), which no gate reads: how it ended, the boss's health and distance from home as
+// he last fought, and who was still alive.
+enum class PullEnd : uint8_t
+{
+    Kill,
+    Wipe,    // the whole party died in it
+    Reset,   // the boss left the fight with members alive
+    Lost,    // the party left
+    Unknown  // no kill, and nobody read who was alive
+};
+struct EndLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    Boss boss = Boss::Mari;
+    PullEnd result = PullEnd::Unknown;
+    uint64_t ms = 0;
+    std::optional<double> bossPct;  // the last reading while he fought; Lorewalker's is his foes'
+    std::optional<uint32_t> alive;
+    std::optional<double> homeYards;  // where he left the fight, else the last reading; none for Lorewalker
+    std::optional<uint8_t> evade;     // the core's EvadeReason, when the boss himself evaded
+};
+std::string FormatEnd(EndLine const& line);
+
 // One hit of a spell C7 reports (spell 0 is the Sha's melee), as a share of the victim's maximum health in percent.
 struct Hit
 {
@@ -157,12 +181,14 @@ enum class MechId : std::size_t
     ShaMsMax,
     ShasMeleeHit,
     DoorMariWrong,
+    DoorMariSamples,  // her door loaded in her own fight; 0 leaves door_mari_wrong unread
     TwinOpened,
     TwinAfterMs,
     ExitsOpened,
     ExitsAfterMs,
     DoorsEarly,
     DoorShaWrong,
+    DoorShaSamples,
     Kill17Ms,
     LiuSummoned,
     LiuAfterMs,
@@ -202,10 +228,11 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "wash_seen", "wash_ticks", "wash_hits_max", "variant", "suns_dead", "zao_corrupted", "intensity_max_59051",
     "intensity_max_59726", "ultimate_casts", "essence_pct", "yulon_pct", "jade_fire_puddles", "jade_fire_streak_s_max",
     "bounds_casts", "bounds_by_figments", "bounds_expired", "gathering_doubt_seen", "release_heals", "touch_dispels",
-    "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "door_mari_wrong", "twin_opened",
-    "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early", "door_sha_wrong", "kill17_ms", "liu_summoned",
-    "liu_after_ms", "mari_loot", "mari_credit", "liu_loot", "liu_credit", "lore_credit", "lore_holder", "lore_loot",
-    "first_loot_empty", "figments_expected", "figments_made", "figments_wrong", "water4_to_burst_ms",
+    "suns_selectable", "sun_ms_max", "shas_released", "sha_ms_max", "shas_melee_hit", "door_mari_wrong",
+    "door_mari_samples", "twin_opened", "twin_after_ms", "exits_opened", "exits_after_ms", "doors_early",
+    "door_sha_wrong", "door_sha_samples", "kill17_ms", "liu_summoned", "liu_after_ms", "mari_loot", "mari_credit",
+    "liu_loot", "liu_credit", "lore_credit", "lore_holder", "lore_loot", "first_loot_empty",
+    "figments_expected", "figments_made", "figments_wrong", "water4_to_burst_ms",
     "burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "bubble_gone_seen", "lethal_to_breath_ms", "lethal_seen",
     "breath_to_done_ms", "waters_ticks", "waters_hits", "waters_hits_dry", "mari_reach", "waters_hits_wading",
     "waters_hits_unknown", "touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"
@@ -337,7 +364,12 @@ std::string FormatWipeStim(bool phase3, uint32_t summonsLeft, uint32_t liuBackMs
 std::string FormatQuickKillStim(Boss boss, uint32_t killMs, std::vector<uint32_t> const& aurasLeft,
                                 std::vector<uint32_t> const& casters);
 std::string FormatLorewalkerWipeStim(LorewalkerWipe const& wipe);
-std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts);
+// ultimateAura: Ultimate Power's aura was seen on Strife. intensityOn: Intensity's own aura was on him one second after
+// the first blow that landed; none when that second never came. blowsLanded: the fixture's, on Strife in his fight;
+// sinceBlowMs: from the first of them to this line, none without one.
+std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts,
+                          bool ultimateAura, std::optional<bool> intensityOn, uint32_t blowsLanded,
+                          std::optional<uint32_t> sinceBlowMs);
 std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs);
 std::string FormatRestartStim(uint32_t killsSaved, bool twinOpen, bool exitsOpen, uint32_t liuMs);
 std::string FormatFigmentsStim(uint32_t living, uint32_t figmentsMade, uint32_t killedBeforeMs,

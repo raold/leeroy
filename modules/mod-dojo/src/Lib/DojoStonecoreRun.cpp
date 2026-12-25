@@ -158,22 +158,15 @@ std::optional<uint64_t> WallWatch::OpenAfterMs(uint64_t closeMs) const
     return longest;
 }
 
-void WellStreak::Hit(uint64_t player, uint64_t well, uint64_t ms)
+void WellStreak::Hit(uint64_t player, uint64_t, uint64_t ms)
 {
     auto [chain, fresh] = chains.try_emplace(player, ms, ms);
     auto& [first, last] = chain->second;
     if (fresh || ms < last || ms - last > WellGapMs)
         first = ms;
     last = ms;
-    Ticks& t = wells[{ player, well }];
-    if (!t.count || ms != t.last)  // a tick that hits twice counts once
-    {
-        if (!t.count || ms < t.last || ms - t.last > WellGapMs)
-            t.count = 0;
-        ++t.count;
-        t.last = ms;
-    }
-    max = std::max<uint32_t>({ max, t.count, 1 + Ms32((last - first) / 1000) });
+    uint64_t const ticks = (last - first + WellTickMs / 2) / WellTickMs + 1;
+    max = std::max(max, Ms32(ticks * WellTickMs / 1000));
 }
 
 uint32_t WellStreak::Max() const { return max; }
@@ -343,7 +336,7 @@ constexpr std::array<HitRule, 8> HitRules = { {
     { 80807, Boss::Slabhide, MechId::SlabSandblastNontankHits, true },
     { 78807, Boss::Ozruk, MechId::OzrShatterHits, false },
     { 78903, Boss::Ozruk, MechId::OzrSlamNontankHits, true },
-    { ShardMissile, Boss::Azil, MechId::AzilShardHits, false },
+    { ShardDamage, Boss::Azil, MechId::AzilShardHits, false },
     { WellDamage, Boss::Azil, MechId::Count, false },
     { 79358, Boss::Azil, MechId::Count, false } } };
 
@@ -354,7 +347,7 @@ struct Summon
     Boss boss;
 };
 constexpr std::array<Summon, 8> Summoned = { {
-    { 43917, Boss::Corborus },
+    { RockBorer, Boss::Corborus },
     { ChargeStalker, Boss::Corborus },
     { LavaFissure, Boss::Slabhide },
     { StalactiteTrigger, Boss::Slabhide },
@@ -384,6 +377,11 @@ bool OfTheFourteen(uint32_t entry, uint64_t guid)
 {
     return std::any_of(GoneMembers.begin(), GoneMembers.end(),
                        [&](Member const& m) { return m.entry == entry && m.guid == guid; });
+}
+
+bool OfTheLastGroup(uint32_t entry, uint64_t guid)
+{
+    return guid >= LastGroupFirst && guid <= LastGroupLast && OfTheFourteen(entry, guid);
 }
 
 }  // namespace
@@ -429,7 +427,11 @@ std::vector<std::string> Run::Apply(std::array<uint8_t, BossCount> const& states
             if (boss == Boss::Slabhide)
                 walls.Engage(ms);
             if (boss == Boss::Azil)
+            {
                 azilEngaged = true;
+                for (auto& [player, entrant] : entrants)
+                    entrant.diedSinceAzil = entrant.down;
+            }
         }
         else if (std::optional<std::string> line = End(boss, event == Dungeon::BossEvent::Kill, ms))
             lines.push_back(std::move(*line));
@@ -500,6 +502,7 @@ void Run::MemberDown(uint64_t player, uint64_t nowMs)
         return;  // the hook tells every open run of every death: one outside it is no member's (Codex P2, #733)
     pack.Down(player, Since(nowMs));
     entrant->second.down = true;
+    entrant->second.diedSinceAzil = true;
 }
 
 void Run::MemberUp(uint64_t player)
@@ -558,7 +561,25 @@ std::optional<std::string> Run::MemberHit(Hit hit, uint64_t wellGuid, uint32_t d
     return FormatHit(hit);
 }
 
-void Run::AzilEvaded(uint64_t) { Count(MechId::AzilEvades); }
+void Run::AzilEvaded(std::vector<uint64_t> const& living, uint64_t)
+{
+    if (closed || !azilEngaged)
+        return;
+    bool const stood = std::any_of(living.begin(), living.end(), [this](uint64_t player) {
+        auto const entrant = entrants.find(player);
+        return entrant != entrants.end() && !entrant->second.diedSinceAzil;
+    });
+    if (stood)
+        ++azilEvades;
+}
+
+void Run::SummonSeen(uint32_t entry, uint64_t)
+{
+    if (entry == RockBorer)
+        Count(MechId::CorbBorers);
+    else if (entry == StalactiteTrigger)
+        Count(MechId::SlabStalactites);
+}
 
 void Run::AzilLanded(uint64_t nowMs)
 {
@@ -590,7 +611,7 @@ std::optional<std::string> Run::PartyDamage(uint32_t victimEntry, uint64_t victi
 
 void Run::PartyKill(uint32_t entry, uint64_t guid)
 {
-    if (!closed && OfTheFourteen(entry, guid))
+    if (!closed && OfTheLastGroup(entry, guid))
         ++lastGroupKills;
 }
 
@@ -625,7 +646,7 @@ std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vec
 }
 
 std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
-                                    uint64_t nowMs)
+                                    std::optional<std::vector<uint32_t>> const& aliveEntries, uint64_t nowMs)
 {
     if (closed)
         return {};
@@ -636,6 +657,8 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
             if (std::optional<std::string> line = End(static_cast<Boss>(i), false, ms))
                 lines.push_back(std::move(*line));
     gone.Sample(present, ms, true);
+    if (aliveEntries)
+        Summons(*aliveEntries, nowMs);
 
     Mech mech;
     uint32_t mask = 0;
@@ -649,6 +672,7 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
         mech.Flag(MechId::MillhouseGone10s, *goneBy);
     mech.Set(MechId::LastGroupPartyKills, lastGroupKills);
     mech.Set(MechId::AzilPreEngageHits, preEngageHits);
+    mech.Set(MechId::AzilEvades, azilEvades);
     mech.Set(MechId::FolEngaged, pack.EngagedCount());
     if (std::optional<std::pair<uint32_t, bool>> const window = pack.DeathsAndWipe(ms))
     {
@@ -724,12 +748,14 @@ void Run::Entered(uint64_t player, uint32_t level, bool alive)
     if (auto const known = entrants.find(player); known != entrants.end())
     {
         known->second.down = !alive;
+        known->second.diedSinceAzil = known->second.diedSinceAzil || !alive;
         return;
     }
     Entrant entrant;
     entrant.number = static_cast<uint32_t>(entrants.size() + 1);
     entrant.level = level;
     entrant.down = !alive;
+    entrant.diedSinceAzil = !alive;
     entrants.emplace(player, entrant);
 }
 

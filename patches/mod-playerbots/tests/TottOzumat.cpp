@@ -167,7 +167,7 @@ uint32 const RECHECK = 1000;
 
 // R8 and R2 are decided elsewhere; here they give what a test sets.
 Player* enslaved = nullptr;
-Player* EnslavedMember(Player*) { return enslaved; }
+Player* TottEnslavedMember(Player*) { return enslaved; }
 Creature* nazjar = nullptr;
 Creature* TottEngaged(Player*, uint32 entry) { return entry == NPC_LADY_NAZJAR ? nazjar : nullptr; }
 // The ranked choice among creatures near a point: what it was asked for, and what it gives.
