@@ -20,7 +20,8 @@ class CleanBuildTest(unittest.TestCase):
             (root / "cl.exe").write_text("no real compiler", encoding="utf-8")
             here, gone = str(root / "cl.exe"), str(root / "gone.exe")
             script = root / "check.ps1"
-            script.write_text("param($Helper, $Here, $Gone)\nSet-StrictMode -Version 3.0\n. $Helper\n"
+            script.write_text("param($Helper, $Here, $Gone)\n$ErrorActionPreference = 'Stop'\n"
+                              "Set-StrictMode -Version 3.0\n. $Helper\n"
                               "@{ none = Get-DojoCompilers @()\n"
                               "   seen = Get-DojoCompilers @($Gone, $null, $Here, '', $Here) } |\n"
                               "    ConvertTo-Json -Depth 3\n", encoding="utf-8")
