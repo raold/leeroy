@@ -359,8 +359,10 @@ DOJO_TEST(PatrolLinesCarryIdsNumbersAndCodesAlone)
     CHECK_EQ(FormatBoss(12, "H", 1000, true, Round[0].at, 1, 0),
              std::string("dojo_patrolrez_boss instance=12 case=H ms=1000 alive=1 x=214.85 y=949.08 z=191.13 node=1 "
                          "victim=0"));
-    CHECK_EQ(FormatStep(12, "H", 0, "watching", ""),
-             std::string("dojo_patrolrez_step instance=12 case=H ms=0 state=watching why=none"));
-    CHECK_EQ(FormatStep(12, "H", 5, "failed", "no_member"),
-             std::string("dojo_patrolrez_step instance=12 case=H ms=5 state=failed why=no_member"));
+    CHECK_EQ(FormatStep(12, "H", 0, 1798148200000, "watching", ""),
+             std::string("dojo_patrolrez_step instance=12 case=H ms=0 unix_ms=1798148200000 state=watching "
+                         "why=none"));
+    CHECK_EQ(FormatStep(12, "H", 5, 1798148200005, "failed", "no_member"),
+             std::string("dojo_patrolrez_step instance=12 case=H ms=5 unix_ms=1798148200005 state=failed "
+                         "why=no_member"));
 }
