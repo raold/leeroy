@@ -1547,16 +1547,17 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     named = set()  # the plans the guard had named before it
     try:
         while True:
-            if sessions.live is not None and not world.running(layout):
-                by_itself("after {}")
             if sessions.last_plan is not None:
                 sets._drain(layout, sessions.last_plan)
             for entry in state["runs"]:
-                if sessions.live is not None and entry["session"] == sessions.live["name"] and entry.get("armed"):
-                    if not _disarm(layout, entry):
+                if (sessions.live is not None and entry["session"] == sessions.live["name"] and entry.get("armed")
+                        and world.running(layout)):
+                    if not _disarm(layout, entry) and world.running(layout):
                         log(f"{LABEL}: the follower check does not stop, so the next run gets a new world")
                         sessions.end()
                     sets._save(out, state)
+            if sessions.up and not world.running(layout):  # since the last try, or under the commands above
+                by_itself("after {}")
             found = _read(out, state, rulings, sessions.live and (sessions.live["name"], Path(layout.logs)))
             jobs = _jobs(parts, found, follow_again)
             if why := _refusal(found, jobs):

@@ -2702,6 +2702,13 @@ as for the sets (above), and such a try is void: no kill, no loss, no fault. The
 its seed runs again; after three paused tries of one seed the session stops for a person. If the file can't be used, or
 only an older guard's notes tell of a pause, nothing is decided and no plan starts until it is mended.
 
+A world that ends by itself stops the diagnosis, as it stops the sets (above), whenever nobody of ours stopped it: under
+a try, before a plan launched, between two tries, after the last one or under one of the runner's commands. The `error`
+says `the world ended by itself`, with the try and the path of the last `Server.log`, and `world_ended` lists it. Only
+`diag --resume <dir> --reason "<why it ended>"` goes on, also when nothing is left to run: until then the diagnosis
+isn't finished. The crashed try stays a fault 5 and its seed never runs again; one whose plan never launched does.
+`--report` shows an end that nobody has explained yet and asks for no reason.
+
 For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
 how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none
 evolved, no member charmed) and whether a post holder left at 70 stacks or more, then one line over all her fights. The
