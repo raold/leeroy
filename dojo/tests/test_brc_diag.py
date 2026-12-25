@@ -335,7 +335,7 @@ class RulesTest(unittest.TestCase):
                 ("D", False, None, True, "disturbed", None), ("d", False, "kill", True, "kill, disturbed", None),
                 ("U", True, None, False, "to look at", NO_KILL), ("u", False, "kill", False, "kill", None),
                 ("T", True, None, True, "no pull: the party died on its way (Mad Prisoner), disturbed, to look at",
-                 ("disturbed", "none"))):
+                 ("disturbed",))):
             with self.subTest(letter=letter):
                 [t] = tries(letter)
                 self.assertEqual((t.open, t.counted, t.disturbed, brc_diag.verdict(t)),
@@ -343,10 +343,26 @@ class RulesTest(unittest.TestCase):
                 if rulable:
                     self.assertEqual(brc_diag.rulable(t), rulable)
         self.assertEqual(brc_diag.counts(tries("KLDdT")), (2, 1))
-        both = Try(1, pull="lost", named=[MOB], doubt="x")  # one line shows the mob, and another can't be read
-        self.assertEqual((both.open, both.counted, both.disturbed), (True, None, False))
-        self.assertEqual(brc_diag.rulable(both), NO_KILL)
-        self.assertTrue(Try(1, pull="kill", named=[MOB], doubt="x").disturbed)
+
+    def test_once_a_mob_is_named_no_doubt_about_the_others_changes_the_reading(self):
+        lost, won = (Try(1, pull=pull, named=[MOB], doubt="x") for pull in ("lost", "kill"))
+        self.assertEqual((lost.open, lost.counted, lost.disturbed, brc_diag.verdict(lost)),
+                         (False, None, True, "disturbed"))
+        self.assertEqual((won.open, won.counted, won.disturbed, brc_diag.verdict(won)),
+                         (False, "kill", True, "kill, disturbed"))
+        self.assertIn("seeds 1, 1", brc_diag.early_stop([lost, won]) or "")
+
+    def test_where_a_mob_is_named_or_the_party_died_on_its_way_no_ruling_makes_it_undisturbed(self):
+        for name, t, want in (
+                ("a mark beside a loss", Try(1, pull="lost", named=[MOB], look=["x"]), ("disturbed",)),
+                ("a mark beside a kill", Try(1, pull="kill", named=[MOB], look=["x"]), ("kill", "disturbed")),
+                ("a fault", Try(1, pull="lost", named=[MOB], fault5="x"), ("disturbed",)),
+                ("a harness fault", Try(1, pull="lost", named=[MOB], harness=["x"]), ("disturbed",)),
+                ("a harness fault in a kill", Try(1, pull="kill", named=[MOB], harness=["x"]), ("disturbed",)),
+                ("a harness fault on the way", Try(1, died="Mad Prisoner", harness=["x"]), ("disturbed",)),
+                ("died on its way", Try(1, died="Mad Prisoner"), ("disturbed",))):
+            with self.subTest(name=name):
+                self.assertEqual((t.open, brc_diag.rulable(t)), (True, want))
 
     def test_a_fault_or_a_mark_goes_before_a_disturbed_loss(self):
         for name, value in (("look", ["x"]), ("fault5", "x"), ("harness", ["x"]), ("cut", True)):
@@ -354,9 +370,9 @@ class RulesTest(unittest.TestCase):
                 t = Try(1, pull="lost", named=[MOB], **{name: value})
                 self.assertEqual((t.open, t.counted), (True, None))
                 self.assertIn("to look at", brc_diag.verdict(t))
-                self.assertEqual("lost" in brc_diag.rulable(t), name == "harness")
+                self.assertNotIn("lost", brc_diag.rulable(t))
         marked = Try(1, pull="kill", named=[MOB], look=["x"])
-        self.assertEqual((marked.disturbed, brc_diag.rulable(marked)), (True, ("kill", "disturbed", "none")))
+        self.assertEqual((marked.disturbed, brc_diag.rulable(marked)), (True, ("kill", "disturbed")))
 
     def test_two_disturbed_tries_stop_the_boss_wherever_they_come(self):
         """Won or lost, over the extra seeds too. A harness fault is no try, and what nobody can tell is not one yet."""
@@ -391,7 +407,7 @@ class RulesTest(unittest.TestCase):
                          (False, None, True, "ruled disturbed"))
         self.assertIn("seeds 1, 2", brc_diag.early_stop(found) or "")
         self.assertIsNone(brc_diag.early_stop(ruled("DU", {2: "lost"})))
-        self.assertIn("seeds 1, 2", brc_diag.early_stop(ruled("TT", {1: "none", 2: "none"})) or "")
+        self.assertIn("seeds 1, 2", brc_diag.early_stop(ruled("TT", {1: "disturbed", 2: "disturbed"})) or "")
 
     def test_a_win_that_may_be_a_second_disturbed_try_keeps_the_answer_open(self):
         for text, want in (("KKKLu", "no"), ("KKKdu", "undecided"), ("KKKuu", "undecided"), ("KKKLd", "no")):
@@ -850,7 +866,7 @@ class ReadTest(unittest.TestCase):
         """An error nobody has read may be a fault of the build, whatever became of the run."""
         for name, t, rulable in (
                 ("died on its way", read("karsh", [], record(failReason="party wiped to trash: Mad Prisoner"),
-                                         errors=[(70, SHUT[1])]), ("disturbed", "none")),
+                                         errors=[(70, SHUT[1])]), ("disturbed",)),
                 ("a harness fault", read("obsidius", pull_lines("obsidius", 77, raz=1), errors=[(70, SHUT[1])]),
                  NO_KILL)):
             with self.subTest(name=name):
@@ -978,11 +994,9 @@ class DisturbedTest(unittest.TestCase):
     def test_where_the_trash_lines_can_not_all_be_read_a_loss_waits_for_a_person_and_a_win_stays_one(self):
         mob, other = joined("beauty", 5400120, 39994), joined("beauty", 1645013, 39994, 0)
         cases = {
-            "its line is lost": dict(states="39994:1"), "one of two is lost": dict(trash=[made(mob, ms=0)],
-                                                                                   states="39994:2"),
+            "its line is lost": dict(states="39994:1"),
             "its line is lost, and another of its kind is dead": dict(trash=[other, made(other, event="died")],
                                                                       states="39994:1"),
-            "only its death is left": dict(trash=[made(mob, event="died")]),
             "cut in the spawn": dict(trash=[mob.split(" reason")[0][:-3]]),
             "cut before the spawn": dict(trash=[mob.split(" spawn")[0]]),
             "no spawn to read": dict(trash=[made(mob, spawn="54x")]),
@@ -1008,6 +1022,45 @@ class DisturbedTest(unittest.TestCase):
                 self.assertEqual((t.harness, t.open, t.counted), ([], False, "kill"))
                 self.assertIn("seed 1, nobody can tell whether it was disturbed: ", self.told(t))
 
+    def test_once_a_line_names_the_mob_no_damage_to_the_others_changes_the_reading(self):
+        """The review's I1: two such losses read as open, and a person could rule them lost pulls."""
+        mob = joined("beauty", 5400120, 39994)
+        cases = {
+            "one of two is lost": dict(trash=[made(mob, ms=0)], states="39994:2"),
+            "another of its kind is torn": dict(trash=[mob, joined("beauty", 5400121, 39994)[:-20]]),
+            "a line of no kind to tell": dict(trash=["12:00 dojo_brc_tra", mob]),
+            "a mob died that never joined": dict(trash=[mob, joined("beauty", 1645013, 39982, event="died")]),
+            "another named kind hurt a member": dict(trash=[mob], death=dict(killer=40084)),
+            "a state's trash": dict(trash=[mob], states="39994"),
+            "a mob more in the states": dict(trash=[mob], states="39978:1")}
+        for name, case in cases.items():
+            trash, case = case["trash"], {k: v for k, v in case.items() if k != "trash"}
+            with self.subTest(name=name):
+                t = self.fight("brc-beauty", *trash, **case)
+                self.assertEqual((t.harness, t.look, t.open, t.counted, t.disturbed, brc_diag.verdict(t)),
+                                 ([], [], False, None, True, "disturbed"))
+                self.assertIn("seed 1, disturbed: 39994 (spawn 5400120) ", self.told(t))
+                self.assertNotIn("nobody can tell", self.told(t))
+                t = self.fight("brc-beauty", *trash, result="kill", **case)
+                self.assertEqual((t.open, t.counted, t.disturbed, brc_diag.verdict(t)),
+                                 (False, "kill", True, "kill, disturbed"))
+                self.assertNotIn("nobody can tell", self.told(t))
+
+    def test_where_only_the_mob_s_death_line_is_left_the_try_is_disturbed(self):
+        died = made(joined("beauty", 5400120, 39994), event="died")
+        for result, counted, reads in (("kill", "kill", "kill, disturbed"), ("wipe", None, "disturbed")):
+            with self.subTest(result=result):
+                t = self.fight("brc-beauty", died, result=result)
+                self.assertEqual((t.open, t.counted, t.disturbed, brc_diag.verdict(t)), (False, counted, True, reads))
+                self.assertIn("seed 1, disturbed: 39994 (spawn 5400120) died in his pull at 12.0 s", self.told(t))
+
+    def test_a_named_mob_beside_a_line_that_ends_in_a_harness_fault_is_never_a_lost_pull(self):
+        for result in ("wipe", "kill"):
+            with self.subTest(result=result):
+                t = self.fight("brc-beauty", joined("beauty", 5400120, 39994), result=result, death=dict(at_ms="x"))
+                self.assertEqual((t.harness, t.open), (["an unreadable line (dojo_brc_death: bad at_ms)"], True))
+                self.assertEqual(brc_diag.rulable(t), ("disturbed",))
+
     def test_a_damage_or_a_spell_with_a_named_entry_s_number_is_no_mob(self):
         t = self.fight("brc-beauty", death=dict(taken5="39982/melee=39994,39980/dot:39994=1796,other=39994"))
         self.assertEqual((t.counted, t.doubt), ("lost", None))
@@ -1022,8 +1075,8 @@ class DisturbedTest(unittest.TestCase):
         mob = joined("beauty", 5400120, 39994)
         for name, kw, reads, rulable in (
                 ("a script's error", dict(errors=[(9, "Script: `x`")]), "fault 5: a script logged an error "
-                 "(Errors.log line 9), disturbed, to look at", ("disturbed", "none")),
-                ("a reset", dict(result="reset"), "disturbed, to look at", ("disturbed", "none"))):
+                 "(Errors.log line 9), disturbed, to look at", ("disturbed",)),
+                ("a reset", dict(result="reset"), "disturbed, to look at", ("disturbed",))):
             with self.subTest(name=name):
                 t = self.fight("brc-beauty", mob, **kw)
                 self.assertEqual((t.open, t.counted, t.disturbed, brc_diag.verdict(t), brc_diag.rulable(t)),
@@ -1132,7 +1185,7 @@ class BeamTest(unittest.TestCase):
                                r"at 70 or more not known in 1 \(seed 2\)\. ")
         died = read("corla", [], record(failReason="party wiped to trash: Mad Prisoner"), mech=[], seed=2)
         self.assertIn("not known in 1 (seed 2)", self.last(self.corla(BEAM), died)[1])
-        died.ruling = dict(ruling="none", reason="x", by="x")
+        died.ruling = dict(ruling="disturbed", reason="x", by="x")
         self.assertNotIn("not known", self.last(self.corla(BEAM), died)[1])
         stalled = read("corla", [], record(result="stalled_timeout", failReason=NO_PATH), seed=2)  # a fault to fix
         self.assertNotIn("seed 2, no line tells", self.told(self.corla(BEAM), stalled))
@@ -1452,7 +1505,7 @@ class FakeRealm:
         self.follow_waits = False  # the tank never comes past the landing
         self.follow_line = PASS  # how the follower's walk ends
         self.pinned = False  # the check ends with its party
-        self.patrols = {}  # (token, seed): a named mob joins his first pull, "joins", or its line is "torn"
+        self.patrols = {}  # (token, seed): a named mob joins his first pull, "joins", its line is "torn", or "both"
 
     def boot(self):
         self.worlds += 1
@@ -1563,7 +1616,7 @@ class FakeRealm:
                 if seen := self.patrols.get((p["token"], p["seed"])):
                     spawn, entry = next(iter(page_mobs()[p["token"]].items()))
                     line = joined(boss, spawn, entry, instance=i)
-                    lines.insert(1, line if seen == "joins" else line[:-20])
+                    lines[1:1] = dict(joins=[line], torn=[line[:-20]], both=[line, line[:-20]])[seen]
                 self.test.log("Server.log", *lines)
                 p["killed"] = result == "kill"
                 if p["token"] != "brc":  # a run from the entrance goes on to the next boss until it is stopped
@@ -2011,6 +2064,22 @@ class SessionTest(unittest.TestCase):
         self.diag(resume=Path(report["out"]), only=("beauty", "obsidius"))
         self.assertEqual(self.ran(), ran)
 
+    def test_two_losses_with_a_named_mob_and_a_torn_line_beside_it_stop_the_boss_and_take_no_ruling(self):
+        """The review's I1, in a session: three kills after them, and Beauty read as a "no"."""
+        self.realm.plays = {("brc-beauty", s): "wipe" for s in (1, 2)}
+        self.realm.patrols = {("brc-beauty", s): "both" for s in (1, 2)}
+        report = self.diag(only=("beauty",))
+        self.assertEqual(self.ran(), [("brc-beauty", 1), ("brc-beauty", 2)])
+        beauty = self.boss(report, "beauty")
+        self.assertEqual((beauty["lost_pulls"], beauty["disturbed"], beauty["to_look_at"], beauty["sets_wait"]),
+                         (0, [1, 2], [], "undecided"))
+        self.assertRegex(beauty["stopped"], r"two disturbed tries \(seeds 1, 2: .*5400120.*to the PM")
+        for ruling in ("lost", "none"):
+            with self.subTest(ruling=ruling):
+                self.rule(report, "beauty", s1=ruling)
+                with self.assertRaisesRegex(LayoutError, "is not to look at: it reads 'disturbed'"):
+                    brc_diag.reread(report["out"])
+
     def test_one_disturbed_loss_is_none_of_the_lost_pulls_and_needs_no_ruling(self):
         self.realm.plays = {("brc-corla", s): "wipe" for s in (1, 2, 3)}
         self.realm.patrols = {("brc-corla", 3): "joins"}
@@ -2043,14 +2112,14 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual((karsh["disturbed"], karsh["lost_pulls"], "two disturbed" in str(karsh["stopped"])),
                                  (disturbed, lost, len(disturbed) == 2))
 
-    def test_a_disturbed_loss_can_not_be_ruled_a_lost_pull(self):
+    def test_a_disturbed_loss_can_not_be_ruled_a_lost_pull_or_none(self):
         self.realm.plays = {("brc-karsh", 1): "reset", ("brc-karsh", 2): "trash"}
         self.realm.patrols = {("brc-karsh", 1): "joins"}
         report = self.diag(only=("karsh",))
-        for seed in ("s1", "s2"):
-            with self.subTest(seed=seed):
-                self.rule(report, "karsh", **{seed: "lost"})
-                with self.assertRaisesRegex(LayoutError, "is disturbed, so it can't be ruled lost"):
+        for seed, ruling in itertools.product(("s1", "s2"), ("lost", "none")):
+            with self.subTest(seed=seed, ruling=ruling):
+                self.rule(report, "karsh", **{seed: ruling})
+                with self.assertRaisesRegex(LayoutError, f"is disturbed, so it can't be ruled {ruling}"):
                     brc_diag.reread(report["out"])
 
     def test_an_early_stop_is_never_ruled_away(self):
@@ -2295,12 +2364,10 @@ class SessionTest(unittest.TestCase):
             "undecided", ["Obsidius, kills 4 of 4 real pulls so far: 1 to rule on (seed 3)"]))
         self.assertEqual(self.verdicts(report, "obsidius")[2],
                          "no pull: the party died on its way (Mad Prisoner), disturbed, to look at")
-        for ruling, reads in (("none", "ruled none; disturbed"), ("disturbed", "ruled disturbed")):
-            with self.subTest(ruling=ruling):
-                self.rule(report, "obsidius", s3=ruling)
-                again = brc_diag.reread(report["out"])
-                self.assertEqual((again["sets_wait"], again["open"], self.verdicts(again, "obsidius")[2]),
-                                 ("no", [], reads))
+        self.rule(report, "obsidius", s3="disturbed")
+        again = brc_diag.reread(report["out"])
+        self.assertEqual((again["sets_wait"], again["open"], self.verdicts(again, "obsidius")[2]),
+                         ("no", [], "ruled disturbed"))
 
     def test_a_fault_stays_to_be_fixed_when_its_try_is_ruled_on(self):
         self.realm.plays = {("brc-karsh", 5): "stall"}
