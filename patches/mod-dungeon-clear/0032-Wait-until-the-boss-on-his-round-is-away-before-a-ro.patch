@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:33:24 -0500
+Date: Fri, 25 Dec 2026 01:43:33 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
@@ -25,11 +25,11 @@ Switch: DungeonClear.RoomClearWaitForRound (1).
  .../DungeonClear/Util/DcPullDecision.h        |   1 +
  .../DungeonClear/Util/DcPullDecisionIo.cpp    |   2 +
  .../DungeonClear/Util/DcPullPlanner.cpp       |   1 +
- .../Dungeon/DungeonClear/Util/DcRoundWait.h   | 298 +++++++++++++++++
+ .../Dungeon/DungeonClear/Util/DcRoundWait.h   | 305 +++++++++++++++++
  .../Value/DungeonClearRoomTrashValue.cpp      |   6 +-
  t/TestRoundWait.cpp                           | 316 ++++++++++++++++++
  t/replay_pull.cpp                             |   1 +
- 16 files changed, 812 insertions(+), 6 deletions(-)
+ 16 files changed, 819 insertions(+), 6 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
  create mode 100644 t/TestRoundWait.cpp
 
@@ -437,10 +437,10 @@ index 7b2e5a92..423ea14f 100644
          // as the live gate did. patrolWaitExpired = ShouldWaitForPatrol said proceed.
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
 new file mode 100644
-index 00000000..c02ad632
+index 00000000..a674ef84
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,305 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -666,6 +666,8 @@ index 00000000..c02ad632
 +            return Answer::Go;
 +        if (UntilNear(round, ask.where, ask.spots, ask.reach) >= ask.needMs)
 +            return Answer::Go;
++        if (!ask.campClear)
++            return Answer::NoPlace;
 +        if (LongestFree(round, ask.spots, ask.reach) < ask.needMs + kMissMs)
 +            return Answer::NeverFree;
 +        return ask.waitedMs >= LengthMs(round) ? Answer::WaitedOut : Answer::Wait;
@@ -689,7 +691,7 @@ index 00000000..c02ad632
 +            case Answer::WaitedOut:
 +                return "roundWaitOut";
 +            case Answer::NoPlace:
-+                return "";
++                return "roundWaitNoPlace";
 +            default:
 +                return nullptr;
 +        }
@@ -721,19 +723,24 @@ index 00000000..c02ad632
 +        bool Note(Answer answer, std::uint32_t nowMs)
 +        {
 +            bool const another = AnotherPull(nowMs);
++            bool const changed = another || answer != last;
 +            if (another)
-+                sinceMs = 0;
++                sinceMs = stoodMs = 0;
++            else if (Waiting(nowMs))
++                stoodMs += nowMs - lastMs;
 +            if (answer == Answer::Wait && !sinceMs)
 +                sinceMs = nowMs ? nowMs : 1u;
 +            last = answer;
 +            lastMs = nowMs ? nowMs : 1u;
-+            return false;
++            return changed;
 +        }
 +
 +        // The time waited since it was last taken.
 +        std::uint32_t TakeStoodMs()
 +        {
-+            return 7;
++            std::uint32_t const stood = stoodMs;
++            stoodMs = 0;
++            return stood;
 +        }
 +    };
 +}
