@@ -1729,7 +1729,7 @@ struct Trial
     // S5's first Bounds (A30): its figments, kept from the party's blows, die but for one; it has to hold; the last one
     // dies, and he has to come back and fight a member. His script ends it within that kill, so his return is read
     // right after it: a tick later, a slow tick would count against him. What is read against him is written before a
-    // death ends S5. Figments killed by another hand leave nothing to read of this Bounds, and S5 goes on to the second.
+    // death ends S5. Figments killed by another hand leave nothing to read of this Bounds; S5 goes on to the second.
     void FirstBounds(Player* player, Creature* sha)
     {
         std::vector<Creature*> const own = PartyFigments(player, sha);
