@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, ids, runs, sets, tjs, tott
+from leeroy_dojo.realm import brc, cli, gates, gear, ids, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 REPLACE = os.replace  # before any test patches it
@@ -92,7 +92,8 @@ class FakeDc:
     (`drain` polls later). Seeds in `crash` kill the world after the launch, seeds in `hang` never end; both, and
     `lose`, take a plan's id too, for one attempt of a seed. The fault modes take a count of plans per seed: `refuse`
     ends the plan with no launch (BadRoster), `die` kills the world before the launch, `idle` never launches until the
-    plan is stopped; `wrong` gives the record another compSeed.
+    plan is stopped; `wrong` gives the record another compSeed, and `blue` a server that dresses the seed in blue gear
+    whatever its plan asks.
     `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop.
     A record's party is the seed's in `comps`, else seed 1's of A24. A seed in `lose` ends with two bosses dead, one in
     `unread` with a record that names no kill count. A seed's plans in `setup` launch a run whose setup fails: the
@@ -110,6 +111,7 @@ class FakeDc:
         self.crash, self.hang = set(crash), set(hang)
         self.pending = pending  # replies of "driver logging in" before the first start
         self.refuse, self.die, self.idle, self.slow, self.wrong = {}, {}, {}, {}, {}
+        self.blue = set()
         self.drain = 0
         self.late, self.slow_stop = {}, set()
         self.comps, self.lose, self.unread = {}, set(), set()
@@ -153,8 +155,10 @@ class FakeDc:
             plan = f"tp-{len(self.plans) + 1}"
             self.instance += 1
             late = self.late.get(seed, 0) if mode is None else 0
-            self.plans[plan] = dict(seed=seed, level=int(fields["level"]), ilvl=int(fields["ilvl"]), polls=0,
-                                    instance=self.instance, done=False, ended=False, mode=mode, drain=None, late=late)
+            quality = 4 if fields.get("quality") == "epic" and seed not in self.blue else 3
+            self.plans[plan] = dict(seed=seed, level=int(fields["level"]), ilvl=int(fields["ilvl"]), quality=quality,
+                                    polls=0, instance=self.instance, done=False, ended=False, mode=mode, drain=None,
+                                    late=late)
             if mode == "refuse":
                 self.test.log("DungeonClear.log", f"TESTPLAN {plan} aborting: BadRoster")
                 self.end(plan, "aborted", 0)
@@ -218,6 +222,7 @@ class FakeDc:
         i = p["instance"]
         killed = None if p["seed"] in self.unread else 0 if stopped else 2 if {p["seed"], plan} & self.lose else 5
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
+                      gearQuality=p["quality"],
                       compSeed=self.wrong.get(p["seed"], p["seed"]), bossesKilled=killed, durationS=60,
                       deaths=[], comp=self.comps.get(p["seed"], A24_PARTIES[1]),
                       result="aborted" if stopped else "success" if killed == 5 else "wipe")
@@ -404,6 +409,8 @@ class SetsTest(unittest.TestCase):
         self.ra_calls, self.ra_refused = 0, set()  # RA connects counted; those in ra_refused find the world dead
         self.ra_sessions = []  # each RA session's commands, in order
         self.pool = {c: 3 for c in sets.CLASSES}
+        self.wear = {}  # what a plan's group wore, (average, lowest member) or the error its reading raises
+        self.gear_read = []  # the plans whose group was read, in order
         self.clock = Clock()
         self.ra_open, self.ra_held_at_sleep = 0, []  # RA sessions open now; how many were open at each poll
         # RaHeld is process-wide (review M6 on #721): each test starts with no session held and no probe counted.
@@ -424,11 +431,20 @@ class SetsTest(unittest.TestCase):
             pool=patch.object(sets, "pool_counts", side_effect=lambda layout: dict(self.pool)),
             loaded=patch.object(sets, "missing_rows", return_value={}),
             accounts=patch.object(sets.provision, "ensure_accounts", side_effect=self.accounts),
+            gear=patch.object(gear, "worn", side_effect=self.worn),
             time=patch.object(sets, "time", self.clock))
         for p in patches.values():
             p.start()
         self.patches = patches
         self.addCleanup(patch.stopall)
+
+    def worn(self, layout, record, cap):
+        """A little below the asked item level, as real groups are, unless `wear` says otherwise."""
+        self.gear_read.append(record["planId"])
+        found = self.wear.get(record["planId"], (record["gearIlvl"] - 7.0, record["gearIlvl"] - 9.0))
+        if isinstance(found, Exception):
+            raise found
+        return dict(average=found[0], lowest=found[1], looted=0, above=0, members=[])
 
     def log(self, name, *lines):
         with (self.logs / name).open("a", encoding="utf-8") as f:
@@ -554,7 +570,7 @@ class SetsTest(unittest.TestCase):
             + [("suns", 85, 264, 11), ("trial", 85, 264, 12), ("suns", 85, 264, 13), ("trial", 85, 264, 14),
                ("suns", 85, 264, 15)]
             for line in (f".dojo tjs force {word}", f".dc test plan start tjs total=1 concurrent=1 level={level} "
-                                                    f"ilvl={ilvl} seed={seed}")])
+                                                    f"ilvl={ilvl} quality=epic seed={seed}")])
         self.assertTrue(report["ok"], report)
         [judged] = self.judged
         self.assertEqual([r.record["compSeed"] for r in judged["a"]], [1, 2, 3, 19, 22, 24, 7, 8, 25, 10])
@@ -907,12 +923,12 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
         self.assertEqual(self.starts(), [
-            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1",
-            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=2",
-            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=3",
-            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=11",
-            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=12",
-            ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 seed=16"])
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=1",
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=2",
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=3",
+            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 quality=epic seed=11",
+            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 quality=epic seed=12",
+            ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 quality=epic seed=16"])
         self.assertEqual([c[0] for c in self.calls],
                          ["presence", "accounts", "start"] + ["presence"] * 6 + ["stop", "logs"])
 
@@ -2244,6 +2260,128 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([r.manual for r in j["a"]], [False, True, False])
         self.assertEqual([s[0] for s in stops], ["tp-2"])
         self.assertEqual(stops[0][1] - (1000.0 + 119 * sets.POLL_S), sets.HARD_CAP_S)
+
+    # What the groups wear (PM 2026-12-25): until then every one wore blue gear, item level 196, whatever its set named
+
+    def test_a_record_of_blue_gear_is_not_the_seed_s_run(self):
+        self.dc.blue = {2}
+        report = self.run_sets()
+        self.assertIn("gearQuality 3", report.get("error", ""))
+        self.assertEqual((self.seeds_started(), self.judged), ([1, 2], []))
+
+    def test_a_group_dressed_otherwise_stops_the_sets_and_its_run_counts_for_nothing(self):
+        for worn, why in (((196.0, 193.0), "average 196.0, more than 15 below the 245"),
+                          ((246.0, 240.0), "average 246.0, above the cap of 245"),
+                          ((238.0, 204.0), "lowest member 204.0, more than 30 below the 245")):
+            with self.subTest(worn=worn):
+                self.setUp()
+                self.wear = {"tp-2": worn}
+                report = self.run_sets()
+                self.assertIn(why, report.get("error", ""))
+                self.assertEqual((report["ok"], self.seeds_started(), self.judged), (False, [1, 2], []))
+                state = self.state_of(report)
+                self.assertEqual([r["seed"] for r in state["runs"]], [1])
+                self.assertEqual([(f["seed"], why in f["why"]) for f in state["faults"]], [(2, True)])
+                self.wear = {}
+                report = self.run_sets(resume=report["out"])
+                self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+                self.assertEqual([r.record["planId"] for r in self.judged[0]["a"]], ["tp-1", "tp-3", "tp-4"])
+                self.assertTrue(report["ok"], report)
+
+    def test_every_run_its_gear_ruled_out_is_listed_with_its_result(self):
+        """Won or lost, and for good: nobody can suspect later that only the bad ones ran again."""
+        for lose, result in ((set(), "success"), ({2}, "wipe")):
+            for worn, why in (((196.0, 193.0), "average 196.0"),
+                              (gear.Unread("1 of its 5 missing"), "1 of its 5 missing")):
+                with self.subTest(result=result, why=why):
+                    self.setUp()
+                    self.dc.lose, self.wear = lose, {"tp-2": worn}
+                    report = self.run_sets()
+                    [listed] = report["failed_setups"]
+                    self.assertIn(why, listed.pop("why"))
+                    want = dict(set="A", seed=2, counted="gear fault", result=result)
+                    self.assertEqual(listed, want)
+                    self.dc.lose = set()
+                    report = self.run_sets(resume=report["out"])
+                    [listed] = report["failed_setups"]
+                    self.assertEqual({k: v for k, v in listed.items() if k != "why"}, want)
+
+    def test_a_group_that_cannot_be_read_stops_the_sets_too(self):
+        self.wear = {"tp-2": gear.Unread("1 of its 5 characters still online")}
+        report = self.run_sets()
+        self.assertIn("1 of its 5 characters still online", report.get("error", ""))
+        state = self.state_of(report)
+        self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]), ([1], [2]))
+
+    def test_every_run_keeps_what_its_group_wore(self):
+        report = self.run_sets()
+        self.assertEqual([r.get("gear") for r in self.state_of(report)["runs"]],
+                         [dict(average=a, lowest=a - 2, looted=0, above=0, members=[])
+                          for a in (238.0,) * 3 + (225.0,) * 2 + (238.0,)])
+        self.assertEqual(report.get("gear"), [dict(set=s, seed=n, average=a, lowest=a - 2, looted=0, above=0)
+                                              for s, n, a in
+                                              [("A", 1, 238.0), ("A", 2, 238.0), ("A", 3, 238.0), ("B", 11, 225.0),
+                                               ("B", 12, 225.0), ("S5", 16, 238.0)]])
+
+    def test_the_jade_serpent_s_set_a_expects_277_under_its_cap_of_308(self):
+        """The database holds 51 pieces at 308 and epics to 284, so no group reaches the cap. Set B is as every other
+        set: its cap is what it expects."""
+        for plan, worn, seeds in ((1, (262.0, 250.0), 15), (1, (261.9, 250.0), 1), (1, (308.1, 300.0), 1),
+                                  (11, (249.0, 240.0), 15), (11, (248.9, 240.0), 11), (11, (264.1, 260.0), 11)):
+            with self.subTest(plan=plan, worn=worn):
+                self.setUp()
+                self.tjs()
+                self.wear = {f"tp-{plan}": worn}
+                self.run_sets()
+                self.assertEqual(len(self.seeds_started()), seeds)
+
+    def test_a_failed_setup_s_party_is_not_read(self):
+        """It holds the party as far as it got; lost in the instance, it stays the sample's."""
+        self.dc.setup, self.dc.stages = {2: [A24_PARTIES[1][:2]]}, {2: DEAD}
+        self.wear = {"tp-2": (0.0, 0.0)}
+        report = self.run_sets()
+        self.assertNotIn("error", report)
+        self.assertEqual(self.gear_read, ["tp-1", "tp-3", "tp-4", "tp-5", "tp-6"])
+        self.assertEqual(self.judged[0]["a"][1].record["result"], "setup_failed")
+
+    def test_a_runner_that_died_before_the_reading_reads_it_at_the_resume(self):
+        for worn, kept in (((238.0, 236.0), [1, 2]), ((196.0, 193.0), [1])):
+            with self.subTest(worn=worn):
+                self.setUp()
+                self.live = [None, None, "owner online"]
+                report = self.run_sets()
+                state = self.state_of(report)
+                self.assertEqual([r["seed"] for r in state["runs"]], [1, 2])
+                state["runs"][-1].pop("gear", None)
+                state["runs"][-1].update(record=None, pending=True)
+                (Path(report["out"]) / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                self.wear, self.live = {"tp-2": worn}, ["owner online"]
+                state = self.state_of(self.run_sets(resume=report["out"]))
+                self.assertEqual([r["seed"] for r in state["runs"]], kept)
+                self.assertEqual([(r.get("gear") or {}).get("average") for r in state["runs"]], [238.0] * len(kept))
+                self.assertEqual([f["seed"] for f in state["faults"]], [2][:2 - len(kept)])
+
+    def test_sets_begun_in_blue_gear_take_no_new_run_and_are_judged_as_they_were(self):
+        """Theirs and the new ones never count together. A state from before 2026-12-25 names no quality."""
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        out = Path(report["out"])
+
+        def began_before(out):
+            state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+            state.pop("quality", None)
+            for r in state["runs"]:
+                r["record"]["gearQuality"] = 3
+                r.pop("gear", None)
+            (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        began_before(out)
+        with self.assertRaisesRegex(LayoutError, "quality"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.assertEqual(self.seeds_started(), [1, 2])
+        self.setUp()
+        out = Path(self.run_sets()["out"])
+        began_before(out)
+        self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
 
     def test_a_record_that_is_not_the_seed_s_run_is_refused(self):
         """M3: the record must be the run the runner asked for: its seed, level and gear."""
@@ -3929,7 +4067,7 @@ class TottTableTest(unittest.TestCase):
         self.assertIs(t.xp_lines, tott.xp_lines)
         self.assertIs(t.cleared, tott.cleared)
         self.assertEqual(t.specs[2].command(t.key, 16),
-                         ".dc test plan start tott total=1 concurrent=1 level=81 ilvl=245 seed=16")
+                         ".dc test plan start tott total=1 concurrent=1 level=81 ilvl=245 quality=epic seed=16")
 
     def test_tott_s_load_counts_are_the_staged_rows(self):
         """Both slugs' rows as load_ids reads them: creature_template 39 + gameobject_template 14 entries; creature 171
@@ -3977,7 +4115,7 @@ class TjsTableTest(unittest.TestCase):
         self.assertIsNone(t.xp_lines)
         self.assertIs(t.cleared, tjs.cleared)
         self.assertEqual(t.specs[1].command(t.key, 15),
-                         ".dc test plan start tjs total=1 concurrent=1 level=85 ilvl=264 seed=15")
+                         ".dc test plan start tjs total=1 concurrent=1 level=85 ilvl=264 quality=epic seed=15")
 
     def test_tjs_forces_the_suns_then_the_trial_in_a_and_alternates_in_b(self):
         t = sets.TJS
@@ -4001,7 +4139,7 @@ class TjsTableTest(unittest.TestCase):
     @staticmethod
     def broken(seed, party, spec=None):
         spec = spec or sets.TJS.specs[0]
-        record = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl, comp=party)
+        record = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl, gearQuality=4, comp=party)
         return sets.mismatch(record, sets.TJS, spec, seed)
 
     def test_the_party_rule_takes_every_party_of_a24_and_none_of_the_four_it_replaced(self):
@@ -4041,22 +4179,27 @@ class TjsTableTest(unittest.TestCase):
 
     def test_another_seed_level_or_gear_reads_as_before(self):
         """A record that is not the seed's run at all says so first, in the words BRC's and ToT's have."""
-        record = dict(compSeed=99, level=86, gearIlvl=300, comp=A24_REPLACED[4])
+        record = dict(compSeed=99, level=86, gearIlvl=300, gearQuality=4, comp=A24_REPLACED[4])
         self.assertEqual(sets.mismatch(record, sets.TJS, sets.TJS.specs[0], 1),
-                         "compSeed 99, gearIlvl 300, asked seed 1 level 86 ilvl 308")
+                         "compSeed 99, gearIlvl 300, asked seed 1 level 86 ilvl 308 quality 4")
         for table in (sets.BRC, sets.TOTT):
             spec = table.specs[0]
-            record = dict(compSeed=1, level=80, gearIlvl=245, comp=A24_REPLACED[4])
-            self.assertEqual(sets.mismatch(record, table, spec, 1), "level 80, asked seed 1 level 82 ilvl 245")
+            record = dict(compSeed=1, level=80, gearIlvl=245, gearQuality=4, comp=A24_REPLACED[4])
+            self.assertEqual(sets.mismatch(record, table, spec, 1),
+                             "level 80, asked seed 1 level 82 ilvl 245 quality 4")
             self.assertIsNone(sets.mismatch(dict(record, level=82), table, spec, 1))
+            for blue in (dict(gearQuality=3), dict(gearQuality=None)):  # every run before 2026-12-25, or none named
+                self.assertEqual(sets.mismatch(dict(record, level=82, **blue), table, spec, 1),
+                                 f"gearQuality {blue['gearQuality']}, asked seed 1 level 82 ilvl 245 quality 4")
 
     def test_brc_s_and_tott_s_seeds_and_commands(self):
         """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's."""
         for table, key, a, b in ((sets.BRC, "brc", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (27, 28, 29, 30, 31)),
                                  (sets.TOTT, "tott", (1, 2, 3, 4, 5, 6, 7, 8, 9, 10), (11, 12, 13, 14, 15))):
-            want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}" for s in a]
-                    + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}" for s in b]
-                    + [f".dc test plan start {key} total=1 concurrent=1 level=81 ilvl=245 seed=16"])
+            start = f".dc test plan start {key} total=1 concurrent=1 "
+            want = ([f"{start}level=82 ilvl=245 quality=epic seed={s}" for s in a]
+                    + [f"{start}level=80 ilvl=232 quality=epic seed={s}" for s in b]
+                    + [f"{start}level=81 ilvl=245 quality=epic seed=16"])
             with self.subTest(table=key):
                 self.assertEqual([spec.command(table.key, s) for spec in table.specs for s in spec.seeds()], want)
                 self.assertIsNone(table.party)

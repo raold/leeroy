@@ -1,8 +1,8 @@
 """`realm sets`: a dungeon gate's sets (A, B and S5, or A and B) on a stopped dojo realm under the `dungeon-gate`
 overlay, one runner for every dungeon's table (BRC, ToT and TJS here; brc-dojo-gate.md sections 2c and 3).
 
-Each seed runs as its own one-run plan, `.dc test plan start <key> total=1 concurrent=1 level=L ilvl=I seed=S`:
-dungeon-clear seeds a plan's launch `seedBase + launched`, so seed S alone is the registered plan's run S, comp
+Each seed runs as its own one-run plan, `.dc test plan start <key> total=1 concurrent=1 level=L ilvl=I quality=epic
+seed=S`: dungeon-clear seeds a plan's launch `seedBase + launched`, so seed S alone is the registered plan's run S, comp
 included, and between runs the runner checks the owner, the world and the hard cap. The runner reads the plan's
 `TESTPLAN <plan> launched <run>` and `TESTPLAN END <plan>` lines in DungeonClear.log. A seed is the sample's from its
 launch: a run ends when its record reaches dc_testruns.jsonl (it must be the seed's: compSeed, level, gear and the
@@ -69,7 +69,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs, tjs, tott, trace, world
+from . import brc, gates, gear, ids, mysql, offline, presence, provision, raids, runs, tjs, tott, trace, world
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -119,6 +119,7 @@ class SetSpec:
     seed: int  # the set's first
     total: int
     listed: tuple[int, ...] = ()  # the set's seeds in order, when they do not run on from the first
+    worn: int | None = None  # the average item level its groups are expected to wear, when not the cap (ilvl) itself
 
     def __post_init__(self):
         if self.listed and (self.listed[0], len(self.listed)) != (self.seed, self.total):
@@ -129,7 +130,8 @@ class SetSpec:
         return self.listed or tuple(range(self.seed, self.seed + self.total))
 
     def command(self, key: str, seed: int) -> str:
-        return f".dc test plan start {key} total=1 concurrent=1 level={self.level} ilvl={self.ilvl} seed={seed}"
+        return f".dc test plan start {key} total=1 concurrent=1 level={self.level} ilvl={self.ilvl} " \
+               f"quality={gear.QUALITY} seed={seed}"
 
 
 @dataclass(frozen=True)
@@ -224,7 +226,8 @@ def _tjs_party(spec: SetSpec, seed: int, comp) -> str | None:
 
 
 TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
-           specs=(SetSpec("A", 86, 308, 1, 10, (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)),  # A24: five suns, five trial
+           specs=(SetSpec("A", 86, 308, 1, 10, (1, 2, 3, 19, 22, 24, 7, 8, 25, 10),  # A24: five suns, five trial
+                          worn=277),  # few pieces at 308 exist, and epics end at 284
                   SetSpec("B", 85, 264, 11, 5)),
            tags=("dojo_tjs_open", "dojo_tjs_mech"),
            slugs=("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures"),
@@ -487,10 +490,11 @@ def _dc_log(layout) -> tuple[Path, ...]:
 
 def mismatch(record: dict, table: Sets, spec: SetSpec, seed: int) -> str | None:
     """Why a record is not the run the runner asked for, or None."""
-    want = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl)
+    want = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl, gearQuality=gear.QUALITY_ID)
     bad = [f"{k} {record.get(k)}" for k, v in want.items() if record.get(k) != v]
     if bad:
-        return ", ".join(bad) + f", asked seed {seed} level {spec.level} ilvl {spec.ilvl}"
+        return (", ".join(bad) + f", asked seed {seed} level {spec.level} ilvl {spec.ilvl} "
+                f"quality {gear.QUALITY_ID}")
     # A failed setup's party is only as far as it got; refused for it, a lost run would run again.
     if table.party is None or setup_failure(record):
         return None
@@ -513,6 +517,14 @@ def setup_fault(record: dict) -> str | None:
     if not failure or not SETUP_FAULTS.get(str(failure["setupStage"])):
         return None
     return f"the run's setup failed, result {SETUP_FAILED}, stage {failure['setupStage']}"
+
+
+def dressed(layout, spec: SetSpec, record: dict) -> tuple[dict | None, str | None]:
+    """What the run's group really wore, and why that makes the run a harness fault, or None (`gear`). A failed setup's
+    group is only as far as it got, so nobody reads it."""
+    if setup_failure(record):
+        return None, None
+    return gear.checked(layout, record, spec.ilvl, spec.worn or spec.ilvl)
 
 
 def _answer(reply: str, key: str) -> str:
@@ -582,7 +594,10 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
             raise world.WorldError(f"{label}: plan {plan}'s record is not the seed's run: {why}")
         if record is not None and (why := setup_fault(record)):
             raise PreLaunch(f"{label}: plan {plan}: {why}", record)
-        return dict(plan=plan, record=record, manual=manual, crashed=record is None, world_gone=gone)
+        worn, why = (None, None) if record is None else dressed(layout, spec, record)
+        if why:
+            raise world.WorldError(f"{label}: plan {plan} counts for nothing: {why}")
+        return dict(plan=plan, record=record, gear=worn, manual=manual, crashed=record is None, world_gone=gone)
 
     for _ in range(int(HARD_CAP_S / POLL_S) + 2):
         time.sleep(POLL_S)
@@ -644,12 +659,18 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             if entry["record"] is None:  # once more before it is called crashed: a crashed seed never runs again
                 entry["record"] = find_record(layout, entry["plan"])
             entry["crashed"] = entry["record"] is None
-            if entry["record"] is not None and (
-                    why := mismatch(entry["record"], table, specs[entry["set"]], entry["seed"])
-                    or setup_fault(entry["record"])):
+            if entry["record"] is None:
+                continue
+            spec = specs[entry["set"]]
+            why = mismatch(entry["record"], table, spec, entry["seed"]) or setup_fault(entry["record"])
+            ruled_out = {}
+            if not why:
+                entry["gear"], why = dressed(layout, spec, entry["record"])
+                ruled_out = dict(gear=entry["gear"], result=entry["record"].get("result"))
+            if why:
                 state["runs"].remove(entry)
                 state["faults"].append(dict(set=entry["set"], seed=entry["seed"], session=entry["session"],
-                                            plan=entry["plan"], why=f"record: {why}",
+                                            plan=entry["plan"], why=f"record: {why}", **ruled_out,
                                             **setup_failure(entry["record"])))
 
 
@@ -1030,10 +1051,11 @@ def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
 
 def _failed_setups(state: dict) -> list[dict]:
     """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed;
-    the stage and the reason are dungeon-clear's. One the guard held counts as neither: it is void, with the hold's
-    reason."""
-    keep = ("set", "seed", "why", "setupStage", "failReason", "void")
-    return [dict({k: fault[k] for k in keep if k in fault}, counted="void" if "void" in fault else "setup fault")
+    the stage and the reason are dungeon-clear's. A run its group's gear ruled out names its result. One the guard held
+    counts as neither: it is void, with the hold's reason."""
+    keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
+    return [dict({k: fault[k] for k in keep if k in fault},
+                 counted="void" if "void" in fault else "gear fault" if "gear" in fault else "setup fault")
             for fault in state.get("faults", [])] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
@@ -1046,6 +1068,8 @@ def _counts(table: Sets, out: Path, state: dict, report: dict) -> None:
         report["stopped_early"] = state["stopped_early"]
     report["faults"] = len(state.get("faults", []))
     report["failed_setups"] = _failed_setups(state)
+    report["gear"] = [dict(set=r["set"], seed=r["seed"], **{k: v for k, v in r["gear"].items() if k != "members"})
+                      for r in state["runs"] if r.get("gear")]
     report["voids"] = _void_list(table, out, state)
     if capped := _capped(state):
         report["void_cap"] = "; ".join(capped.values())
@@ -1218,6 +1242,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         if state.get("kind") != f"dojo-{table.key}-sets" or state.get("source") != source:
             raise LayoutError("the run to resume was another dungeon's or another build's; start a new one")
         _refuse_other_seeds(table, state)
+        if why := gear.refuse_older(state):
+            raise LayoutError(f"the run can't be resumed: {why}")
         if seeds is not None and partial != state.get("partial"):
             raise LayoutError(f"the run began with --seeds {state.get('partial') or 'none (every seed)'}; resume it "
                               "without --seeds or with the same")
@@ -1251,8 +1277,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                                              + uuid.uuid4().hex[:8])
         out.mkdir(parents=True, exist_ok=False)
         state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap,
-                     overlay=layout.rules_overlay, mode=mode or "read", set_seeds=_set_seeds(table), sessions=[],
-                     runs=[], faults=[], inflight=None)
+                     overlay=layout.rules_overlay, mode=mode or "read", set_seeds=_set_seeds(table),
+                     quality=gear.QUALITY, sessions=[], runs=[], faults=[], inflight=None)
         if partial is not None:
             state["partial"] = partial
         _save(out, state)
