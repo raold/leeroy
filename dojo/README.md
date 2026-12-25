@@ -2468,8 +2468,10 @@ Once no seed is left, the judge reads the run's directory alone, so `--judge <ru
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
 lines: every gate reading lines is no data for it, and the report counts each reason. A run in which the harness killed a
 member (`dojo_killat` names its instance anywhere in the log, a failed try too) leaves its record out as well, so it is
-neither a clear nor a wipe nor a death for any gate; only a caller that asks for such runs (`killat_expected`) reads
-them. A torn `dojo_killat` line may be any run's, so it counts against every run of its session. The stimuli come from the newest `realm brc-stim` report of the same build that
+neither a clear nor a wipe nor a death for any gate, nor a lost run for the early stop, timed out or crashed or not; only
+a caller that asks for such runs (`killat_expected`) reads them. A torn `dojo_killat` line, or two in one, may be any
+run's, so it counts against every run of its session; and one in an instance no record names may be a crashed run's.
+The stimuli come from the newest `realm brc-stim` report of the same build that
 finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
 when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
 older report never stands in. S5's

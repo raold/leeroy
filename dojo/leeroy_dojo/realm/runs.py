@@ -22,7 +22,7 @@ the member) is the harness's doing, not the bots'. It gets neither its lines nor
 unless the caller says that it expects such a line. One that isn't whole up to a known state may be torn or glued to
 another line, and its instance cut short, so it may be any run's.
 
-A crashed run has no record; the caller adds it (`Run(record=None, lines=[], crashed=True)`)."""
+A crashed run has no record; the caller adds it (`unrecorded`)."""
 
 from __future__ import annotations
 
@@ -74,14 +74,14 @@ def _boundary(line: str, tags: tuple[str, str]) -> tuple[str, int | None] | None
 
 
 def _killed(lines) -> set[int]:
-    """The instances the log's dojo_killat lines name, ANY for a line that isn't whole: every line with the word in it
-    counts."""
+    """The instances the log's dojo_killat lines name, ANY for a line that isn't whole or holds more than one: every
+    line with the word in it counts."""
     out: set[int] = set()
     for line in lines:
         if KILLAT not in line:
             continue
         try:
-            fields = next(iter(_raw([line], KILLAT)), {})
+            fields = next(iter(_raw([line], KILLAT)), {}) if line.count(KILLAT) == 1 else {}
         except Malformed:
             fields = {}
         out.add(_usable(fields) or ANY if fields.get("state") in KILLAT_STATES else ANY)
@@ -165,6 +165,15 @@ def pair(found: list[Span], records: list, killat_expected: bool = False) -> lis
         else:
             runs.append(Run(record=record, lines=[], no_lines=reason))
     return runs
+
+
+def unrecorded(found: list[Span], records: list) -> Run:
+    """A run that left no record, beside `records`, the session's others: crashed. Nothing names its instance, so a
+    harness kill in an instance no record names may be in it, and then it is as struck as any other."""
+    named = {_instance(record) for record in records}
+    if any(span.killed and span.instance not in named for span in found):
+        return Run(record=None, lines=[], no_lines=f"record: none, {KILLED}")
+    return Run(record=None, lines=[], crashed=True)
 
 
 def reason_counts(runs: list[Run]) -> dict[str, int]:
