@@ -217,7 +217,8 @@ enum class RegenUnit : uint8_t
     Ozumat
 };
 std::string FormatRegen(RegenUnit unit, uint64_t maxHealth, uint64_t half, uint64_t after, uint64_t ms);
-// A mob's fight with the party, for reading a try a patrol may have walked into: no gate reads it.
+// A spawned mob's fight with the party, a boss's too, whose join is his engage on the same clock: for reading a try a
+// patrol may have walked into. No gate reads it.
 enum class TrashEvent : uint8_t
 {
     Join,  // the fight begins
@@ -230,8 +231,6 @@ struct TrashMob
     uint64_t spawn = 0;
 };
 std::string FormatTrash(uint32_t instance, TrashEvent event, TrashMob const& mob, uint64_t ms);  // ms: into the run
-// A mob of the dungeon's own: spawned, not summoned (spawn 0), and neither a boss nor Erunak, Ghur'sha's first phase.
-bool IsTrash(TrashMob const& mob);
 
 using Dungeon::BossEvent;
 using Dungeon::Who;

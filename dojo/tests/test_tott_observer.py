@@ -72,7 +72,8 @@ class TottObserverWiringTest(unittest.TestCase):
 
     def test_a_mob_s_fight_with_the_party_is_written_as_it_begins_and_ends(self):
         """PM, 2026-12-24: a short try at a boss has to show whether a patrol was in it. Only a fight with a player or
-        a player's pet begins at the hook; the reading each second finds one that began on somebody else."""
+        a player's pet begins at the hook; the reading each second finds one that began on somebody else. Every spawned
+        mob counts, a boss too: a mob's `left` is read against the boss's own `join`."""
         self.assertRegex(self.text, r'UnitScript\("DojoTottUnits", true, \{[^}]*UNITHOOK_ON_UNIT_ENTER_COMBAT[^}]*\}')
         begin = self.method("OnUnitEnterCombat")
         self.assertIn("!victim->GetCharmerOrOwnerPlayerOrPlayerItself()", begin)
@@ -84,7 +85,7 @@ class TottObserverWiringTest(unittest.TestCase):
         fighting = self.function("std::map<uint64_t, TrashMob> TrashFighting")
         for part in ("GetPvECombatRefs()", "mob->IsAlive()", "player->m_Controlled"):
             self.assertIn(part, fighting)
-        self.assertIn("IsTrash(MobOf(mob))", self.function("Creature* TrashOf"))
+        self.assertIn("return mob && mob->GetSpawnId() ? mob : nullptr;", self.function("Creature* TrashOf"))
 
 
 if __name__ == "__main__":

@@ -1108,16 +1108,6 @@ std::string TrashLineOf(char const* event, TrashMob const& mob, uint64_t ms)
 }
 }  // namespace
 
-DOJO_TEST(TottTrashIsWhatTheDungeonSpawnsBesideItsBosses)
-{
-    CHECK(IsTrash(WatcherOne));
-    CHECK(IsTrash({ Id::Sentry, 5401001 }));
-    CHECK(IsTrash({ Id::Corruption, 5401002 }));
-    CHECK(!IsTrash({ 40936, 0 }));  // summoned
-    for (uint32_t entry : { Id::Nazjar, Id::Ulthok, Id::Erunak, Id::Ghursha, Id::Ozumat })
-        CHECK(!IsTrash({ entry, 5401003 }));
-}
-
 DOJO_TEST(TottTrashWatchWritesEachFightsBeginningAndEnd)
 {
     TrashWatch watch(TottInstance, 1000);

@@ -158,8 +158,6 @@ std::string FormatTrash(uint32_t /*instance*/, TrashEvent /*event*/, TrashMob co
     return {};
 }
 
-bool IsTrash(TrashMob const& /*mob*/) { return false; }
-
 std::vector<std::string> TrashWatch::Joined(uint64_t /*guid*/, TrashMob const& /*mob*/, uint64_t /*nowMs*/)
 {
     return {};
