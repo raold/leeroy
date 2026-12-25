@@ -1525,7 +1525,8 @@ class FakeRealm:
     a pull's result, or stall, trash (dead on the way), crash, setup, hang, nostage, stage (an entrance run that shows
     one), noraz, abort (dungeon-clear ends it before a pull), norecord (its stop leaves no record), noend (a wipe whose
     end line is lost), badend (one whose end line can't be read), badstate (one with a state line that can't), script
-    (an error in Errors.log), starting (a setup that fails in the instance), setupcrash (the world goes down in a setup
+    (an error in Errors.log), starting (a setup that fails in the instance), setupgone (setup, and the world goes down
+    with it), setupcrash (the world goes down in a setup
     that failed), diestop (it goes down at the runner's stop), early (it goes down before the plan launches), unread (it
     goes down as the plan starts, so nobody reads its name). `refuse[(token, seed)]` plans end
     with no launch, and `lost[text]` commands that start so get no answer. A plan's END line comes a poll late."""
@@ -1602,9 +1603,11 @@ class FakeRealm:
 
     def launch(self, plan, p):
         self.dc(f"TESTPLAN {plan} launched tr-{plan} {p['token']} (1/1)")
-        if p["play"] == "setup":
-            return self.end(plan, result="setup_failed", failReason="login timed out", instanceId=0,
-                            setupStage="spawning_bots")
+        if p["play"] in ("setup", "setupgone"):
+            self.end(plan, result="setup_failed", failReason="login timed out", instanceId=0,
+                     setupStage="spawning_bots")
+            self.test.running = p["play"] == "setup"
+            return
         self.instance += 1
         p["instance"] = i = self.instance
         if i == 1:
@@ -2075,6 +2078,11 @@ class SessionTest(unittest.TestCase):
         report = self.went_on(self.diag(only=("karsh",)), "under Karsh seed 2")
         self.assertEqual((self.verdicts(report, "karsh")[1], self.starts),
                          ("fault 5: the server went down, to look at", 2))
+
+    def test_a_world_gone_with_a_party_that_never_got_in_ended_under_that_try(self):
+        self.realm.plays = {("brc-karsh", 2): "setupgone"}
+        report = self.went_on(self.diag(only=("karsh",)), "under Karsh seed 2")
+        self.assertEqual(([s for _, s in self.ran()], report["never_launched"]), ([1, 2, 3, 4, 5], 0))
 
     def test_a_world_that_goes_down_under_a_command_is_fault_5_and_the_error_is_told(self):
         self.realm.plays = {("brc", 2): "diestop"}
