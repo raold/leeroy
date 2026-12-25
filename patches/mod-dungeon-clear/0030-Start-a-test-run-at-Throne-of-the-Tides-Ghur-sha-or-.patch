@@ -16,7 +16,7 @@ every spawn by the camp's own safe radius.
  2 files changed, 72 insertions(+)
 
 diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
-index fe56068..e187b0a 100644
+index fe56068..66b78f5 100644
 --- a/src/TestRun/DcTestDungeonRegistry.cpp
 +++ b/src/TestRun/DcTestDungeonRegistry.cpp
 @@ -222,6 +222,21 @@ namespace DcTestDungeonRegistry
@@ -28,12 +28,12 @@ index fe56068..e187b0a 100644
 +            // Ozumat. A run from here skips the console and the sentries, so the
 +            // tentacles across both halls and door 4 stay shut, and dc stops at a
 +            // shut door: each point is past them, on dc's own route. Ghur'sha's is
-+            // the clearest between his hall's first two packs, 26 yd from the
-+            // nearest spawn; Ozumat's is on Neptulon's platform, 35 yd from the
-+            // sentries behind the door. The nine adds the console brings into
-+            // Ghur'sha's hall are missing.
++            // past his hall's last trash too, 30 yd from Erunak and from the two
++            // watchers behind it; Ozumat's is on Neptulon's platform, 35 yd from
++            // the sentries behind the door. Each is its first pull's camp as well,
++            // so it keeps the camp's 25 yd (PullCampSafeRadius) from every spawn.
 +            { "tott-ghursha",    "Throne of the Tides: Ghur'sha", 643,
-+              -275.18f, 659.20f, 283.84f, 5.814f, 82, "", 0, "tott",
++              -194.51f, 640.13f, 286.84f, 6.162f, 82, "", 0, "tott",
 +              { DcThroneOfTheTides::NPC_GHURSHA }, {}, 0, 1800, 600 },
 +            { "tott-ozumat",     "Throne of the Tides: Ozumat",   643,
 +              -193.28f, 981.38f, 230.49f, 0.003f, 82, "", 0, "tott",
