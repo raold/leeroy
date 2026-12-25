@@ -462,27 +462,33 @@ def classes(text: str) -> dict[str, tuple[int, int, tuple[str, ...]]]:
 
 
 def creature(text: str, at: int) -> str:
-    """The class or struct around `at`, or the one whose function, defined outside it, is around `at`."""
-    around = [(start, name) for name, (start, end, _) in classes(text).items() if start < at < end]
-    around += [(m.start(), m[1]) for m in re.finditer(r"\b(\w+)::(?=~?\w+\s*\()", text[:at])
-               if (f := FUNCTION.match(text, m.end())) and at < closed(text, f.end() - 1)]
-    return max(around, default=(0, ""))[1]
+    """The class or struct around `at`; without one, that of the function around `at` that is defined outside it."""
+    if around := [(start, name) for name, (start, end, _) in classes(text).items() if start < at < end]:
+        return max(around)[1]
+    return next((m[1] for m in re.finditer(r"\b(\w+)::(?=~?\w+\s*\()", text[:at])
+                 if (f := FUNCTION.match(text, m.end())) and at < closed(text, f.end() - 1)), "")
 
 
 @functools.cache
 def runs_as(text: str, name: str) -> list[dict[str, str]]:
     """The functions of each creature that runs a loop of the class `name`: of itself and of every one derived from it
-    in the file. Each has the file's free functions, those it inherits, and its own in their place."""
+    in the file. Each has all of the file's, those of one name together, but for its own: they stand in the place of the
+    others of their name, and with the inherited one that they call. So what isn't known of a creature, a base in a
+    header for one, can only name too much."""
     def line(of):
-        return [base for up in classes(text)[of][2] for base in line(up)] + [of]
-    return [functools.reduce(lambda has, one: has | functions(text, one), ["", *line(of)], {})
-            for of in classes(text) if name in line(of)] or [functions(text, "")]
+        return [base for up in classes(text).get(of, (0, 0, ()))[2] for base in line(up)] + [of]
+
+    def its_own(has, one):
+        return has | {name: body + has.get(name, "") * bool(re.search(rf"\b\w+::{name}\s*\(", body))
+                      for name, body in functions(text, one).items()}
+    return [functools.reduce(its_own, line(of), functions(text))
+            for of in classes(text) if name in line(of)] or [its_own(functions(text), name)]
 
 
 def casting_events(body: str, own: dict[str, str]) -> int:
     """How many of a loop's events cast. An event handed on to one of the creature's functions is followed there; a
     cast that stands under no event of its own is any event's, so it counts as two."""
-    body = re.sub(r"\b(\w+)\s*\(\s*eventId\s*\)\s*;", lambda m: own.get(m[1], m[0]), body)
+    body = re.sub(r"\b(\w+)\s*\(\s*eventId\s*\)", lambda m: own.get(m[1], m[0]), body)
 
     def casts(text):
         return cast_calls(text) or any(cast_calls(own[n]) for n in re.findall(r"\b(\w+)\s*\(", text) if n in own)
@@ -501,11 +507,16 @@ def casting_events(body: str, own: dict[str, str]) -> int:
     return sum(1 for event in events + cases if casts(event)) + 2 * bool(casts(head))
 
 
-LOOK = rf"if\({CASTING}\)(?:return;|{{return;}}|break;|{{break;}})"
+# In squeezed text, and under no condition of its own.
+LOOK = rf"(?:^|[;{{}}])if\({CASTING}\)(?:return|break);"
 
 
 def squeezed(text: str) -> str:
-    return re.sub(r"\s", "", text)
+    """Without spaces and without the blocks closed in it, but for one that only leaves."""
+    text = re.sub(r"\{((?:return|break);)\}", r"\1", re.sub(r"\s", "", text))
+    while (less := re.sub(r"\{[^{}]*\}", ";", text)) != text:
+        text = less
+    return text
 
 
 def loops(text: str) -> tuple[list[tuple[int, str, str]], list[int]]:
@@ -536,16 +547,17 @@ def turn(body: str) -> str:
 def run_on(source: str) -> list[str]:
     """The creatures with an event loop that can start a cast during another: one of the two casts is lost, and its
     event is spent all the same. Such a loop needs a look at the cast in progress twice: ahead of it, for one begun in
-    an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception is none,
-    and neither is one at the end that a continue passes by. A loop is read once for each creature of the file that runs
-    it. Not seen: `me` cast through a pointer of another name, and what a creature inherits from another file."""
+    an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception or in a
+    branch is none, and neither is one at the end that a continue passes by. A loop is read once for each creature of
+    the file that runs it. Not seen: `me` cast through a pointer of another name, and what a creature inherits from
+    another file."""
     text, out = code(source), []
     for start, head, body in loops(text)[0]:
-        if re.search(rf"!{CASTING}", head) and "||" not in head:
+        if re.search(rf"!{CASTING}", DRAW.split(head)[0]) and "||" not in head:
             continue
         around = [f.end() for f in FUNCTION.finditer(text, 0, start) if closed(text, f.end() - 1) > start]
         ahead = re.search(LOOK, squeezed(text[around[-1]:start]))
-        after = re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body))
+        after = re.search(LOOK + "$", squeezed(body[1:-1])) and not re.search(r"\bcontinue\b", turn(body))
         name = creature(text, start)
         if not (ahead and after) and any(casting_events(body, own) > 1 for own in runs_as(text, name)):
             out.append(name)
@@ -576,7 +588,14 @@ class EventLoopTest(unittest.TestCase):
         """run_on reads while loops alone. Whatever draws events another way may lose a cast without being seen."""
         found = [f"{path.parent.name}/{path.name} {creature}" for path in sorted(DUNGEONS.glob("*/*"))
                  for creature in drawn_outside(path.read_text(encoding="utf-8"))]
+        self.assertEqual(len(found), len(set(found)), "one entry can't speak for two draws: make them one loop")
         self.assertEqual(sorted(found), sorted(SINGLE_DRAWS), "each needs a reason, and nothing else has one")
+
+    def test_no_file_has_two_classes_of_one_name(self):
+        """classes() keeps the last one alone."""
+        for path in sorted(DUNGEONS.glob("*/*")):
+            names = [m[1] for m in CLASS.finditer(code(path.read_text(encoding="utf-8")))]
+            self.assertEqual(sorted(names), sorted(set(names)), path.name)
 
     def test_every_dungeon_has_event_loops_to_read(self):
         folders = [path for path in DUNGEONS.iterdir() if path.is_dir()]
@@ -781,7 +800,8 @@ def held_maps(patches) -> set[int]:
 
 def late_reads(source: str, boss: str) -> list[str]:
     """The fields of a judge that are read some seconds after this boss's kill, by their names."""
-    return re.findall(rf"\b\w+_\d+s_{boss}\b", source)
+    name = rf"(?:{boss}|\{{\w+\}})"
+    return re.findall(rf"\b\w+_\d+s_{name}(?!\w)|(?<!\w){name}_(?:\w+_)?\d+s\b", source)
 
 
 class LastKillTest(unittest.TestCase):
@@ -799,6 +819,8 @@ class LastKillTest(unittest.TestCase):
                 else:
                     self.assertIn(module.MAP, held, "dungeon-clear ends its runs on the last kill")
         self.assertEqual(set(NOTHING_AFTER) - on_disk(), set(), "no such judge")
+        for reason in NOTHING_AFTER.values():
+            self.assertGreater(len(reason.split()), 5)
 
     def test_a_late_reading_is_known_however_its_name_is_written(self):
         for name in ('"summons_alive_5s_sha"', 'f"summons_alive_5s_{b}"', '"sha_alive_5s"', 'f"{boss}_alive_10s"'):
