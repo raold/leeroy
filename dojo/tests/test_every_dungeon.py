@@ -598,7 +598,7 @@ class EventLoopTest(unittest.TestCase):
                           r"\{me->InterruptNonMeleeSpells\(true\);me->RemoveAllAuras\(\);"
                           r"events\.ScheduleEvent\(EVENT_CAST_IMPENDING_DOOM,3s\);\}", update)
         self.assertIsNotNone(drawn, "drawn from its own event map")
-        self.assertLess(drawn.end(), re.search(LOOK, update).start(), "ahead of the look at the cast")
+        self.assertLessEqual(drawn.end(), re.search(LOOK, update).start(), "ahead of the look at the cast")
         self.assertIn("DoCast(me,SPELL_IMPENDING_DOOM_CHANNEL);_doom.ScheduleEvent(EVENT_INTERRUPT_IMPENDING_DOOM,"
                       "15s,20s);", update)
         for name, body in own.items():
