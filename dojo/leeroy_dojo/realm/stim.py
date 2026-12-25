@@ -295,6 +295,13 @@ def log_span(lines, token, tags, own):
     return kept, None
 
 
+def unjudged(case):
+    """What a person reads of a stimulus whose log can't be used: why, and the lines its native reported."""
+    why = f"void: {case['void']}" if case.get("void") else "never read"
+    said = " | ".join((case.get("observation") or {}).get("lines") or [])
+    return f"{case['token']} {why}; it reported: {said or 'no line'}"
+
+
 def read_logs(out, begun, cases, tags):
     """Each stimulus's lines from its own boot's kept Server.log, begun being each boot's directory and the number of
     stimuli before it. One whose span can't be read is void; one void already or refused has none. Answers each void
@@ -312,7 +319,7 @@ def read_logs(out, begun, cases, tags):
             kept, why = log_span(lines, case["token"], tags, own)
             case.update({"void": why} if why else {"log_lines": kept})
             if why:
-                voids.append(f"{case['token']} void: {why}; it reported: {' | '.join(own) or 'no line'}")
+                voids.append(unjudged(case))
     return voids
 
 
@@ -473,7 +480,14 @@ def run(layout, d, log=print):
             except Exception as error:
                 report["logs_error"] = f"{type(error).__name__}: {error}"
         try:
-            if d.log_tags and (voids := read_logs(out, begun, report["stimuli"], d.log_tags)):
+            voids = []
+            if d.log_tags:
+                try:
+                    voids = read_logs(out, begun, report["stimuli"], d.log_tags)
+                except Exception as error:  # the lines the natives reported are all there is of these
+                    voids = [f"{type(error).__name__}: {error}",
+                             *(unjudged(c) for c in report["stimuli"] if c.get("log_lines", ()) is None)]
+            if voids:
                 report["logs_error"] = "; ".join([*filter(None, [report.get("logs_error")]), *voids])
                 log(report["logs_error"])
             ends = (endings_of(report["stimuli"]),) if d.names_ends else ()
