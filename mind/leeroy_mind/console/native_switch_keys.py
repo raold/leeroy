@@ -102,6 +102,9 @@ Playerbots.BotActiveAloneForceWhenIsFriend
 Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
+Playerbots.BrcSkullcrackerKeepRunning
+Playerbots.BrcSkullcrackerQuickestWay
+Playerbots.BrcSpareKneelingZealots
 Playerbots.CollectDetailedQuestStats
 Playerbots.DeleteRandomBotAccounts
 Playerbots.DeleteRandomBotArenaTeams

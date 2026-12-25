@@ -50,7 +50,8 @@ CHAIN = ("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=38000 kil
          "first_d_ms=1000 first_t_ms=2500 first_h_ms=-1 on_chain=4 melee_far=1 no_los=0 heal_breaks=1 "
          "ranged_on_chain=2 burst_on_chain=2 pet_dmg=0 channel_end_ms=-1 cut_by=none")
 ROMOGG = ("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh helpers=3 helpers_fighting=1 chains=2 "
-          "chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=5 chain_bots=3 run_bots=1 stuck_bots=2")
+          "chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=5 chain_bots=3 run_bots=1 stuck_bots=2 "
+          "danger_yd=13")
 BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fears_t=1 charge_t=0 charge_h=1 "
           "charge_d=2 breath_tank_raw=5100")
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
@@ -581,6 +582,25 @@ class ReadTest(unittest.TestCase):
             with self.subTest(boss=boss):
                 self.assertEqual(read(boss).shown.get("avoidable"), want)
         self.assertEqual(read("beauty").shown.get("counted"), dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2))
+
+    def test_the_zone_rom_ogg_s_bots_were_counted_in_is_shown_and_two_zones_are_never_compared(self):
+        def told(*found):
+            boss = brc_diag.boss_report(PARTS["romogg"], list(found))
+            return brc_diag.text(dict(diagnosis="d", out="o", finished=True, left=[], sets_wait="no", waits_for=[],
+                                      open=[], voids=[], faults_first=[], follower=None, follower_before=[],
+                                      bosses=[boss]))
+
+        now = read("romogg")
+        before = read("romogg", [line.replace(" danger_yd=13", "") for line in pull_lines("romogg", 77)], seed=2)
+        unread = read("romogg", [line for line in pull_lines("romogg", 77) if "dojo_brc_romogg" not in line], seed=3)
+        self.assertEqual([t.shown["counted"].get("danger_yd", "-") for t in (now, before)], [13, None])
+        self.assertIn("run_bots 1, stuck_bots 2, danger_yd 13", told(now))
+        self.assertIn("  run_bots and stuck_bots count the bots in his danger zone, and that differs: 13 yd in seed 1, "
+                      "not on the line in seed 2 (17 yd, or 16 in rounds 0 and 1). They compare only where it is the "
+                      "same.\n", told(now, before))
+        for found in ((now,), (before,), (now, unread)):
+            with self.subTest(seeds=[t.seed for t in found]):
+                self.assertNotIn("danger zone", told(*found))
 
     def test_a_normal_wipe_is_a_lost_pull_and_never_a_fault(self):
         for boss in FIVE:

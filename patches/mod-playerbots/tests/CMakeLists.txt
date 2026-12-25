@@ -173,6 +173,17 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerSpellListenerScript
     BrcSkullcrackerSpellListener)
 extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerRootListenerScript : public UnitScript"
     BrcSkullcrackerRootListener)
+# Patch 0108: a free bot keeps running. The two checks that refuse a repeated order are playerbots' own.
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsCharge(Player*" BrcHoldsCharge)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerRunAgain(Player*" BrcSkullcrackerRunAgain)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerRunOrdered(Player*" BrcSkullcrackerRunOrdered)
+extract_method("${brc}/BRCTriggers.cpp" "bool FreeInBlast(Player*" BrcFreeInBlast)
+extract_method("${brc}/BRCTriggers.cpp" "std::optional<CurrentSpellTypes> CastOf(Player*" BrcCastOf)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerWake(Player*" BrcSkullcrackerWake)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsDuplicateMove(float x, float y, float z)" BrcIsDuplicateMove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsWaitingForLastMove(MovementPriority priority)" BrcIsWaitingForLastMove)
 add_executable(brc_escape_wiring_test BrcEscapeWiring.cpp)
 target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 add_executable(brc_escape_priority_test BrcEscapePriority.cpp)
@@ -203,6 +214,18 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : 
     BrcEvolutionListener)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
+# that takes a bot off one.
+extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::AppendTargetExclusions(" BrcTargetExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionType type)" BrcGatherExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "Unit* TargetValue::FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions)" BrcFindTarget)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnKneelingZealot(Player* bot, Unit* target)" BrcOnKneelingZealot)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcLeaveZealotTrigger::IsActive()" BrcLeaveZealotTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcLeaveZealotAction::Execute(Event /*event*/)" BrcLeaveZealotExecute)
+add_executable(brc_zealot_wiring_test BrcZealotWiring.cpp)
+target_include_directories(brc_zealot_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -867,6 +890,29 @@ endforeach()
 require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "engines[BOT_STATE_COMBAT]->HasForcedTarget()")
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
+# Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerKeepRunning = 1\n")
+# ... and patch 0109's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
+# ... and patch 0112's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSpareKneelingZealots\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
+# Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);")
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "FindTankTargetSmartStrategy strategy(botAI);\n    return FindTarget(&strategy, exclusions);")
+foreach(pick Tank Dps)
+    file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/${pick}TargetValue.cpp" content)
+    if(content MATCHES "FindTarget\\(&strategy\\)")
+        message(FATAL_ERROR "A pick in ${pick}TargetValue.cpp asks no strategy which units are no target")
+    endif()
+endforeach()
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -887,6 +933,7 @@ add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
 add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
 add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
 add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
+add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
