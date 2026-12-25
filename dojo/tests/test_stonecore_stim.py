@@ -929,7 +929,8 @@ class NativeStimulusTest(unittest.TestCase):
         """She stays at home, unhurt. One that never came back writes its line too (the audit's rule B)."""
         self.assertIn("backFull = boss->IsFullHealth();", self.method("Back"))
         back = self.method("EvadeBack")
-        self.assertIn("Back(map, since);", back)
+        self.assertRegex(back, r"\n\s+Back\(map, since\);\n\s+if \(since < S::BackWatchMs\)\n\s+return;\n"
+                               r"\s+if \(!backMs\)")  # nothing is written before the whole watch
         self.assertRegex(back, r'Note\("azil_never_back"\);\n\s+Step\(false\);\n\s+EvadeLine\(true\);\n'
                                r'\s+Phase\("cleanup"\);')
         self.assertRegex(back, r"\n        EvadeLine\(true\);\n\s+StepDone\(\);\n$")

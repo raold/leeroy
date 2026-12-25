@@ -1005,6 +1005,22 @@ DOJO_TEST(StonecoreRunKeepsTheMostFollowersAndWellsAliveInAzilsKillPull)
         CHECK_EQ(h["azil_followers_max"], std::string("na"));
         CHECK_EQ(h["azil_wells_max"], std::string("na"));
     }
+    Run blind(10, Open);  // a kill pull between two samples saw nothing: na, not that there were none
+    States quick = Calm();
+    blind.BossStates(quick, Open);
+    blind.Summons({ 42428, 42499 }, Open + 99900);
+    Engage(blind, quick, Boss::Azil, 100000);
+    Finish(blind, quick, Boss::Azil, 100100);
+    blind.Summons({ 42428, 42499 }, Open + 100200);
+    std::vector<std::string> const ended = blind.Close(quick, {}, {}, Open + 300000);
+    CHECK(!ended.empty());
+    if (!ended.empty())
+    {
+        std::map<std::string, std::string> b = Fields(ended.back());
+        CHECK_EQ(b["azil_followers_max"], std::string("na"));
+        CHECK_EQ(b["azil_wells_max"], std::string("na"));
+        CHECK_EQ(b["azil_grips"], std::string("0"));  // counted by its casts, not by the samples
+    }
 }
 
 DOJO_TEST(StonecoreRunReadsTheSummonsDueAtItsClose)
