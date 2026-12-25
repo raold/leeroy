@@ -261,10 +261,10 @@ Leeroy.InstanceMap.IntervalMs = 500
 # kept in the characters database (leeroy_level_journal); the GM command ".leeroy level list" shows them and
 # ".leeroy level restore <name|all>" puts them back. Needs playerbots patch 0090, which keeps the bots' level-up upkeep
 # off her gear and talents past 80. Maps is a list of map ids split by commas or spaces: 960 is Temple of the Jade
-# Serpent, 645 Blackrock Caverns, 643 Throne of the Tides and 725 The Stonecore. Both apply on .reload config; 0 raises
-# nobody (the commands still work).
+# Serpent, 645 Blackrock Caverns, 643 Throne of the Tides, 725 The Stonecore and 961 Stormstout Brewery. Both apply
+# on .reload config; 0 raises nobody (the commands still work).
 Leeroy.LevelFollow.Enable = 1
-Leeroy.LevelFollow.Maps = "960,645,643,725"
+Leeroy.LevelFollow.Maps = "960,645,643,725,961"
 
 # Pin every cast member as an online random bot.
 Leeroy.BringCastOnline = 1

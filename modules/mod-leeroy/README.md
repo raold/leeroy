@@ -853,7 +853,7 @@ offline raid).
 
 While he is on a listed map past level 80, the guild members in his group are raised to his level, and
 again whenever he levels up there. `Leeroy.LevelFollow.Enable` (default 1) and `Leeroy.LevelFollow.Maps`
-(default `"960,645,643,725"`) apply on `.reload config`. Pure policy is `Lib/LeeroyLevelFollowPolicy.*` (unit tests
+(default `"960,645,643,725,961"`) apply on `.reload config`. Pure policy is `Lib/LeeroyLevelFollowPolicy.*` (unit tests
 `TestLevelFollowPolicy.cpp`); the world-thread side is `Guild/LevelFollow.cpp`, once a second and at most
 five members a pass. `TestLevelFollowAdapter.cpp` runs that file's rule, journal, restore and commands.
 

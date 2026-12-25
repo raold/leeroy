@@ -564,7 +564,7 @@ LEEROY_TEST(LevelFollowReload_OnlyAReadableValueOrNoValueTurnsItOn)
         ReloadLevelFollow();
         CHECK_EQ(enabled, one.on);
         CHECK_EQ(warnings, one.warned);
-        CHECK(maps == std::set<std::uint32_t>({643, 645, 725, 960}));
+        CHECK(maps == std::set<std::uint32_t>({643, 645, 725, 960, 961}));
     }
 }
 
