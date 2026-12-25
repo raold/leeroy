@@ -10,9 +10,10 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
-from leeroy_dojo.realm import brc_stim, found_run, sets, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
+from leeroy_dojo.realm import brc_stim, fggame, found_run, sets, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
 import test_tjs_stim  # the same
 from test_stonecore_judge import azil_wipe as judge_azil_wipe
@@ -370,14 +371,30 @@ class GuardedRunTest(unittest.TestCase):
         """Its own two causes are a game started and the owner there. Without an answer it stops the run too, but then
         nobody knows that the stimulus was disturbed: a person reads what it reported."""
         silent = "the live realm did not answer for 15 min"
+        unread = fggame.now(Path(__file__), run=lambda *_, **__: SimpleNamespace(
+            returncode=0, stdout="1\n", stderr="12:00:00 busy: process list failed\n"))
         for tags in (("dojo_brc_stim",), ()):
             for why, how in (("fg_game: no reading (exit 1)", dict(fg=[None, "fg_game: no reading (exit 1)"])),
+                             (unread, dict(fg=[None, unread])),
                              (f"the live realm: {silent}", dict(live=[None, None, None, silent]))):
                 with self.subTest(tags=tags, why=why):
                     listed, held, token = self.stopped(tags, **how)
                     line = f"{token} void: {why}; it reported: {self.FAILING}"
                     self.assertEqual(held, {listed["folder"]: dict(lines=[line], why="no cleared.json")})
                     self.assertNotIn("guarded_lines", listed)
+
+    def test_what_a_stimulus_reported_is_kept_before_the_guard_is_asked_after_it(self):
+        """Second look at the unread lines, m6: the guard may wait 15 min for the live realm, and a run killed by then
+        left the finished stimulus as one under way, whose failing line nobody saw."""
+        left = {}
+
+        def asked(script):
+            [folder] = (self.layout.data / "runs").iterdir()
+            stimuli = json.loads((folder / "progress.json").read_text(encoding="utf-8"))["stimuli"]
+            left[len(stimuli)] = stimuli  # the last time it is asked with so many begun: after the last of them
+        self.fg_now = asked
+        report = self.run_with(self.GUARDED)
+        self.assertEqual(left, {count: report["stimuli"][:count] for count in range(1, 10)})
 
     def test_the_check_runs_at_each_ra_poll_through_a_stimulus(self):
         """r1 M-4: design §2's guard, at each of the runner's RA polls, never throttled."""

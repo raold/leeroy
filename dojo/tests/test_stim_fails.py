@@ -358,9 +358,23 @@ class StimFailsTest(Fixture):
                 self.put(10, "sound")
                 with self.assertRaises(LayoutError) as refused:
                     self.run_sets()
-                self.assertRegex(str(refused.exception), f"{name} begins with no date.*take it out of runs/")
-                for other in ("clock", "have run again"):
+                self.assertRegex(str(refused.exception), f"{name} begins with no date.*give it back its old name")
+                for other in ("clock", "have run again", "out of runs"):  # its failing lines would go with it
                     self.assertNotIn(other, str(refused.exception))
+
+    def test_a_run_without_a_date_that_new_ones_come_after_only_needs_a_new_one(self):
+        """Second look at the unread lines, m7: such a name isn't the last for good."""
+        for name in ("1-brc-stim-x", "20261222-brc-stim-x"):
+            with self.subTest(name=name):
+                self.setUp()
+                old = self.put(9, "old", "error")
+                (self.root / "data/runs" / old).rename(self.root / "data/runs" / name)
+                with self.assertRaises(LayoutError) as refused:
+                    self.run_sets()
+                self.assertRegex(str(refused.exception), f"{name}: ended with error; .*have run again")
+                self.assertNotIn("no date", str(refused.exception))
+                self.put(10, "sound")
+                self.assertTrue(self.run_sets()["ok"])
 
     def test_of_several_unsound_runs_the_last_is_the_one_asked_for_the_clock(self):
         self.put(11, "first", "error")
@@ -743,6 +757,54 @@ class StimFailsTest(Fixture):
                 path.write_text(json.dumps(report), encoding="utf-8")
                 self.put(10, "sound")
                 self.assertRegex(self.held_back() or "", f"{bad} \\(no cleared.json\\): {said}")
+
+    TORN = ("", "{", "\0" * 40, "[]", '{"kind": "dojo-brc-stim"}')  # the last without its build
+
+    def torn(self, at, name, text="", ending="killed", **extra):
+        """A run whose progress.json is there, but can't be read."""
+        folder = self.put(at, name, ending, **extra)
+        path = self.root / "data/runs" / folder / "progress.json"
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (1.7e9 + at, 1.7e9 + at))
+        return folder
+
+    def test_a_run_whose_progress_nobody_can_read_holds_until_a_person_clears_it(self):
+        """PM, 2026-12-25: after a power loss, say. Nobody knows its build or saw what its stimuli reported, so a later
+        sound run doesn't make up for it, with log_tags or without."""
+        for ending, text in (*(("killed", text) for text in self.TORN), ("cut short", "{")):
+            with self.subTest(ending=ending, text=text):
+                self.setUp()
+                torn = self.torn(9, "torn", text, ending)
+                self.put(10, "sound")
+                self.assertRegex(self.held_back() or "", f"{torn} \\(no cleared.json\\): .*progress.json can't be read")
+                self.clear(torn)
+                self.assertIsNone(self.held_back())
+                self.assertTrue(self.report["ok"], self.report)
+                listed = self.report["attempts"][0]
+                self.assertEqual((listed["folder"], listed.get("clearing", {}).get("by")), (torn, "PM"))
+                self.assertIn("progress.json can't be read", "".join(listed.get("unread_lines", [])))
+
+    def test_a_refused_judgment_names_a_later_run_whose_progress_nobody_can_read(self):
+        self.put(10, "sound")
+        out = Path(self.run_sets()["out"])
+        torn = self.torn(11, "torn")
+        self.put(12, "later")
+        self.assertFalse(self.rejudged(out)["ok"])
+        self.clear(torn)
+        self.assertTrue(self.rejudged(out)["ok"])
+
+    def test_a_run_without_progress_or_with_its_report_or_that_the_guard_held_asks_nobody(self):
+        """A runner before 2026-12-24 kept no progress, and a report that can be read tells everything itself."""
+        for how in ("no progress", "a report", "held"):
+            with self.subTest(how=how):
+                self.setUp()
+                torn = self.torn(9, "torn", "{", "whole" if how == "a report" else "killed", void=how == "held")
+                if how == "no progress":
+                    (self.root / "data/runs" / torn / "progress.json").unlink()
+                self.put(10, "sound")
+                self.assertIsNone(self.held_back())
+                self.assertTrue(self.report["ok"], self.report)
+                self.assertNotIn("clearing", self.report["attempts"][0])
 
     def test_nothing_changes_for_a_dungeon_without_log_tags(self):
         """The Throne's table among them: its stimuli never have the key, so its lines are judged as they are reported,

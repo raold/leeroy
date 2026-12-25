@@ -3,6 +3,7 @@ mod-leeroy off: wipe, a quick kill of each boss, the puppy and restart-prep, the
 restart in the instance restart-prep left the fixture in; G8, G9 and C8 judged from their lines."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -249,8 +250,9 @@ class RunTest(RunHarness):
                 folder.mkdir(parents=True)
                 with self.assertRaises(LayoutError) as refused:
                     brc_stim.run(self.layout, log=lambda _: None)
-                self.assertRegex(str(refused.exception), f"{name} begins with no date.*take it out of runs/")
-                self.assertNotIn("clock", str(refused.exception))
+                self.assertRegex(str(refused.exception), f"{name} begins with no date.*give it back its old name")
+                for other in ("clock", "out of runs"):  # its failing lines would go with it
+                    self.assertNotIn(other, str(refused.exception))
                 self.assertEqual(self.calls, [])
                 folder.rmdir()
 
@@ -338,6 +340,24 @@ class RunTest(RunHarness):
         kept = json.loads((folder / "progress.json").read_text(encoding="utf-8"))
         self.assertEqual([(case["name"], case["observation"] is None) for case in kept["stimuli"]],
                          [("wipe", False), ("quickkill", True)])
+
+    def test_its_progress_is_on_the_disk_before_it_takes_the_last_one_s_place(self):
+        """PM, 2026-12-25: so that a power loss leaves one of the two whole."""
+        sync, replace, order = os.fsync, stim.Path.replace, []
+
+        def synced(handle):
+            [written] = (self.layout.data / "runs").glob("*/progress.json.tmp")
+            order.append(("on the disk", json.loads(written.read_text(encoding="utf-8"))))
+            sync(handle)
+
+        def placed(path, target):
+            order.append(("in its place", json.loads(path.read_text(encoding="utf-8"))))
+            return replace(path, target)
+        with patch.object(os, "fsync", synced), patch.object(stim.Path, "replace", placed):
+            report = self.report()
+        self.assertEqual([step for step, _ in order], ["on the disk", "in its place"] * (len(order) // 2))
+        self.assertEqual([kept for _, kept in order[::2]], [kept for _, kept in order[1::2]])
+        self.assertEqual(order[-1][1]["stimuli"], report["stimuli"])
 
     def test_a_progress_file_that_cannot_be_written_stops_no_run(self):
         with patch.object(stim.Path, "replace", side_effect=PermissionError("another process reads it")) as refused:
