@@ -52,7 +52,7 @@ CHAIN = ("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=38000 kil
 ROMOGG = ("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh helpers=3 helpers_fighting=1 chains=2 "
           "chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=5 chain_bots=3 run_bots=1 stuck_bots=2")
 BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fears_t=1 charge_t=0 charge_h=1 "
-          "charge_d=2 breath_tank_raw=5100")
+          "charge_d=2 breath_tank_raw=5100 pups_at_engage=3 pups_joined=2 pup_deaths_ms=12000,18500 runty_hit=1")
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
 KARSH = "dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 reheat_stacks=3,5 cleave_nontank=0"
@@ -580,7 +580,20 @@ class ReadTest(unittest.TestCase):
                            ("obsidius", dict(twitchy_h=0, twitchy_d=4, veil_max_h=0, veil_max_d=2))):
             with self.subTest(boss=boss):
                 self.assertEqual(read(boss).shown.get("avoidable"), want)
-        self.assertEqual(read("beauty").shown.get("counted"), dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2))
+        self.assertEqual(read("beauty").shown.get("counted"),
+                         dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2, pups_at_engage=3, pups_joined=2,
+                              pup_deaths_ms="12000,18500", runty_hit=1))
+
+    def test_her_puppies_are_no_data_where_nobody_read_them_and_in_older_lines(self):
+        """They are shown and judge nothing: neither value makes the try a fault or one to look at."""
+        pups = ("pups_at_engage", "pups_joined", "pup_deaths_ms", "runty_hit")
+        unread = {name: "na" for name in pups}
+        older = [re.sub(r" pups_at_engage=.*", "", line) for line in pull_lines("beauty", 77)]
+        for case, lines in (("na", swap(pull_lines("beauty", 77), "dojo_brc_beauty", **unread)), ("older", older)):
+            with self.subTest(case=case):
+                t = read("beauty", lines)
+                self.assertEqual({k: t.shown["counted"].get(k, 0) for k in pups}, dict.fromkeys(pups))
+                self.assertEqual((t.pull, t.harness, t.look), ("kill", [], []))
 
     def test_a_normal_wipe_is_a_lost_pull_and_never_a_fault(self):
         for boss in FIVE:
@@ -610,6 +623,19 @@ class ReadTest(unittest.TestCase):
             with self.subTest(logged=logged):
                 lines = [made(CHAIN, cut_by=logged), *without(pull_lines("romogg", 77), "dojo_brc_chain")]
                 self.assertEqual([c["cut_by"] for c in read("romogg", lines).shown.get("chains", [])], [want])
+
+    def test_the_chain_window_s_lines_change_no_reading_and_tell_of_no_pull(self):
+        """PM, 2026-12-25: nobody reads them. A line with his name in a boss field would count as one of his fight's."""
+        window = ["dojo_brc_window instance=77 pull=1 ms=33500 chains=1 casting=1 camp_yd=27.13 "
+                  "m=1003/d/14.40/230.50/912.25/190.00/0/1/8/0/54785/boss/250",
+                  "dojo_brc_spill instance=77 pull=1 chain=1 ms=8400 total=5200 early=2100 pets=0 "
+                  "by=1003/d/0/dot:47843/5200/2100"]
+        self.assertEqual(brc_diag._of_his_pulls(window, "romogg"), [])
+        for result, rec in (("kill", KILLED), ("wipe", record())):
+            with self.subTest(result=result):
+                plain = pull_lines("romogg", 77, result)
+                among = [line for one in plain for line in (one, *window)]
+                self.assertEqual(read("romogg", among, rec), read("romogg", plain, rec))
 
     def test_only_lines_with_the_run_s_instance_are_read(self):
         others = [line for i in (7, 770) for line in pull_lines("karsh", i, "wipe")]
@@ -1382,6 +1408,23 @@ class NearTest(unittest.TestCase):
                          [("1001", "t", 95.0, None, 3.46), ("1002", "h", 0.0, 12.5, 20.0),
                           ("1003", "d", 50.0, 7.0, 18.0)])
         self.assertEqual(brc_diag.members(EMPTY_STATE.split(" m=")[1]), [])
+
+    def test_a_state_line_reads_with_and_without_the_later_fields(self):
+        """PM, 2026-12-25: a target is its entry now, where older logs say "trash", and `xy` and `zealots` are fields of
+        their own: a ninth part in `m` would make every line of the build unreadable to an older driver."""
+        fixture = Path(__file__).resolve().parents[2] / "modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl"
+        cases = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
+        lines = [c["line"] for c in cases if c["kind"] == "state"]
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(all(" xy=" in line for line in lines))
+        read = brc_diag.states(lines, "romogg", 2) + brc_diag.states(lines, "corla", 1)
+        self.assertEqual([[m["on"] for m in s["members"]] for s in read],
+                         [["chain", "none", "39980"], ["50284", "none"]])
+        self.assertEqual([s["trash"] for s in read], [{39978: 2, 39980: 1}, {39990: 1}])
+        old, = brc_diag.states([STATE], "romogg", 2)
+        self.assertEqual([m["on"] for m in old["members"]], ["chain", "none", "trash"])
+        drop = [{k: v for k, v in m.items() if k != "on"} for m in old["members"]]
+        self.assertEqual(drop, [{k: v for k, v in m.items() if k != "on"} for m in read[0]["members"]])
 
     def test_all_near_at_some_moment(self):
         self.assertIs(self.near((0, party(m5="100.00/50.00/140.00")), (5000, party())), True)

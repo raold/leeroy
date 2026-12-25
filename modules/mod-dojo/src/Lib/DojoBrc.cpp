@@ -17,6 +17,7 @@ constexpr std::array<char const*, BossCount> BossNames = { "romogg", "corla", "k
 constexpr uint64_t FlickerWindowMs = 10000;
 // A zealot's beam feeds it every 0.4 s while nobody stands in it; a gap this long means somebody held it meanwhile.
 constexpr uint64_t StretchGapMs = 1000;
+constexpr uint64_t EndReadMs = 1000;  // a pull's end is read this late at most, on the next tick
 
 using Dungeon::Bit;
 using Dungeon::Rate;
@@ -101,8 +102,10 @@ std::string FormatMech(uint32_t instance, Mech const& mech, bool plansShared)
     std::string out = "dojo_brc_mech instance=" + std::to_string(instance);
     for (std::size_t i = 0; i < MechNames.size(); ++i)
     {
-        bool const unknown = plansShared && std::find(PlanCounters.begin(), PlanCounters.end(), static_cast<MechId>(i)) !=
-                                                PlanCounters.end();
+        MechId const id = static_cast<MechId>(i);
+        bool const unknown =
+            (plansShared && std::find(PlanCounters.begin(), PlanCounters.end(), id) != PlanCounters.end()) ||
+            (id == MechId::DarkCommandCasts && !mech.corlaKilled);
         out += std::string(" ") + MechNames[i] + "=" + (unknown ? std::string("na") : std::to_string(mech.values[i]));
     }
     return out;
@@ -249,6 +252,11 @@ bool CountsLaterSpell(uint32_t spell)
            spell == Id::Cleave;
 }
 
+bool IsPup(uint32_t entry)
+{
+    return std::find(Id::Pups.begin(), Id::Pups.end(), entry) != Id::Pups.end();
+}
+
 bool CountsMemberAura(uint32_t spell)
 {
     return spell == Id::TerrifyingRoar || spell == Id::CrepuscularVeil;
@@ -298,11 +306,13 @@ PullNow ReadBoss(std::optional<BossNow> const& boss)
     return now;
 }
 
-On ReadTarget(std::optional<TargetNow> const& target)
+std::pair<On, uint32_t> ReadTarget(std::optional<TargetNow> const& target)
 {
     if (!target || target->party)
-        return On::None;
-    return target->boss ? On::Boss : target->entry == Id::Chain ? On::Chain : On::Trash;
+        return { On::None, 0 };
+    if (target->boss)
+        return { On::Boss, 0 };
+    return target->entry == Id::Chain ? std::pair(On::Chain, 0u) : std::pair(On::Trash, target->entry);
 }
 
 std::pair<CutBy, uint32_t> ReadCut(ChannelCause cause, std::optional<uint32_t> stun, bool lockedOut)
@@ -317,7 +327,7 @@ std::pair<CutBy, uint32_t> ReadCut(ChannelCause cause, std::optional<uint32_t> s
 std::string FormatState(StateLine const& line)
 {
     static constexpr std::array<char const*, 5> Moments = { "engage", "tick", "cast", "blow", "end" };
-    static constexpr std::array<char const*, 4> Targets = { "none", "boss", "chain", "trash" };
+    static constexpr std::array<char const*, 3> Targets = { "none", "boss", "chain" };  // else the mob's entry
     std::map<uint32_t, uint32_t> counts;
     for (uint32_t entry : line.now.trash)
         ++counts[entry];
@@ -325,15 +335,91 @@ std::string FormatState(StateLine const& line)
     for (auto const& [entry, count] : counts)
         mobs += (mobs.empty() ? "" : ",") + std::to_string(entry) + ":" + std::to_string(count);
     std::string members;
+    std::string places;
     for (MemberNow const& member : line.now.members)
+    {
         members += (members.empty() ? "" : ";") + std::to_string(member.guid) + "/" + RoleText(member.role) + "/" +
                    Rate(member.healthPct) + "/" + OrNa(member.manaPct) + "/" + Rate(member.yards) + "/" +
-                   Rate(member.z) + "/" + Bit(member.rooted) + "/" + Targets[static_cast<std::size_t>(member.on)];
+                   Rate(member.z) + "/" + Bit(member.rooted) + "/" +
+                   (member.on == On::Trash ? std::to_string(member.target)
+                                           : Targets[static_cast<std::size_t>(member.on)]);
+        places += (places.empty() ? "" : ";") + Rate(member.at.x) + "/" + Rate(member.at.y);
+    }
+    std::vector<ZealotSeen> zealots = line.now.zealots;  // by guid: the grid gives them in any order
+    std::sort(zealots.begin(), zealots.end(), [](ZealotSeen const& a, ZealotSeen const& b) { return a.guid < b.guid; });
+    std::string hers;
+    for (ZealotSeen const& zealot : zealots)
+        hers += (hers.empty() ? "" : ";") + std::to_string(zealot.guid) + "/" + std::to_string(zealot.entry) + "/" +
+                Rate(zealot.healthPct) + "/" + Rate(zealot.at.x) + "/" + Rate(zealot.at.y) + "/" +
+                std::to_string(zealot.stacks);
     return "dojo_brc_state instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " boss=" + BossName(line.boss) + " ms=" + std::to_string(line.ms) +
            " at=" + Moments[static_cast<std::size_t>(line.at)] + " boss_pct=" + OrNa(line.now.bossPct) +
            " trash=" + (mobs.empty() ? std::string("none") : mobs) +
+           " m=" + (members.empty() ? std::string("none") : members) +
+           " xy=" + (places.empty() ? std::string("none") : places) +
+           (line.boss == Boss::Corla ? " zealots=" + (hers.empty() ? std::string("none") : hers) : std::string());
+}
+
+CastOn ReadCast(std::optional<TargetNow> const& target, bool self)
+{
+    if (!target)
+        return CastOn::None;
+    if (self)
+        return CastOn::Self;
+    if (target->party)
+        return CastOn::Member;
+    return target->boss ? CastOn::Boss : target->entry == Id::Chain ? CastOn::Chain : CastOn::Trash;
+}
+
+uint32_t ReadCasting(std::optional<SlotNow> const& cast, std::optional<SlotNow> const& channel)
+{
+    if (cast && cast->underWay)
+        return cast->spell;
+    return channel && channel->underWay ? channel->spell : 0;
+}
+
+std::string FormatWindow(WindowLine const& line)
+{
+    static constexpr std::array<char const*, 6> Targets = { "none", "self", "member", "boss", "chain", "trash" };
+    std::string members;
+    for (WindowMember const& member : line.now.members)
+        members += (members.empty() ? "" : ";") + std::to_string(member.guid) + "/" + RoleText(member.role) + "/" +
+                   Rate(member.yards) + "/" + Rate(member.at.x) + "/" + Rate(member.at.y) + "/" + Rate(member.at.z) +
+                   "/" + Bit(member.rooted) + "/" + Bit(member.moving) + "/" + std::to_string(member.motion) + "/" +
+                   std::to_string(member.casting) + "/" +
+                   (member.cast ? std::to_string(member.cast->spell) + "/" +
+                                      Targets[static_cast<std::size_t>(member.cast->on)] + "/" +
+                                      std::to_string(member.cast->agoMs)
+                                : std::string("0/none/-1"));
+    return "dojo_brc_window instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " ms=" + std::to_string(line.ms) + " chains=" + std::to_string(line.chainsUp) +
+           " casting=" + Bit(line.casting) + " camp_yd=" + OrNa(line.now.campYards) +
            " m=" + (members.empty() ? std::string("none") : members);
+}
+
+std::string FormatSpill(SpillLine const& line)
+{
+    std::vector<Spill> sources = line.by;
+    std::stable_sort(sources.begin(), sources.end(),
+                     [](Spill const& a, Spill const& b) { return a.damage > b.damage; });
+    uint64_t total = 0;
+    uint64_t early = 0;
+    uint64_t pets = 0;
+    std::string by;
+    for (Spill const& source : sources)
+    {
+        total += source.damage;
+        early += source.early;
+        pets += source.entry ? source.damage : 0;
+        by += (by.empty() ? "" : ",") + std::to_string(source.guid) + "/" + RoleText(source.role) + "/" +
+              std::to_string(source.entry) + "/" + BlowText(source.kind, source.spell) + "/" +
+              std::to_string(source.damage) + "/" + std::to_string(source.early);
+    }
+    return "dojo_brc_spill instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " chain=" + std::to_string(line.chain) + " ms=" + std::to_string(line.ms) +
+           " total=" + std::to_string(total) + " early=" + std::to_string(early) + " pets=" + std::to_string(pets) +
+           " by=" + (by.empty() ? std::string("none") : by);
 }
 
 std::string FormatEnd(EndLine const& line)
@@ -352,6 +438,15 @@ std::string FormatBeam(BeamLine const& line)
            " stacks=" + std::to_string(line.stacks) + " left_ms=" + std::to_string(line.leftMs) +
            " back_ms=" + (line.backMs ? std::to_string(*line.backMs) : "-1") +
            " ended=" + (line.backMs ? "back" : "over") + " died=" + Bit(line.died) + " feared=" + Bit(line.feared);
+}
+
+std::string FormatUnbeamed(UnbeamedLine const& line)
+{
+    static constexpr std::array<char const*, 4> Ends = { "taken", "evolved", "died", "over" };
+    return "dojo_brc_unbeamed instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " zealot=" + std::to_string(line.zealot) + " x=" + Rate(line.at.x) + " y=" + Rate(line.at.y) +
+           " from_ms=" + std::to_string(line.fromMs) + " to_ms=" + std::to_string(line.toMs) +
+           " ended=" + Ends[static_cast<std::size_t>(line.ended)];
 }
 
 std::string FormatTrash(TrashLine const& line)
@@ -495,6 +590,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                     break;
                 case Boss::Corla:
                     kicks = 0;
+                    darkCommands = 0;
                     beamHits = 0;
                     corlaFighting = true;
                     break;
@@ -538,8 +634,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                                                                : PullResult::Wipe;
             if (boss == Boss::Corla)
             {
-                std::vector<std::string> const open = OpenLeaves();
-                lines.insert(lines.end(), open.begin(), open.end());
+                std::vector<std::string> const hers = CorlaEnded(nowMs);
+                lines.insert(lines.end(), hers.begin(), hers.end());
             }
             std::vector<std::string> const endLines = EndLines(boss, *line, result, stateMs);
             lines.insert(lines.end(), endLines.begin(), endLines.end());
@@ -548,6 +644,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             KeepKillPull(boss);
         openSince[static_cast<std::size_t>(boss)].reset();
         reading = Reading{};
+        if (boss == Boss::Beauty)
+            pups = PupsNow{};
         for (auto& entry : trash)
             if (entry.second.lined == boss)
                 entry.second.lined.reset();  // what fights on is the next pull's walk-in
@@ -598,7 +696,9 @@ std::vector<std::string> Run::See(Boss boss, PullNow const& now, uint64_t nowMs,
             at = At::Cast;
     }
     bool const due = at != At::Tick || nowMs >= *reading.linedMs + StateMs;
+    std::vector<ZealotSeen> const zealots = !now.fighting && reading.last ? reading.last->zealots : now.zealots;
     reading.last = now;
+    reading.last->zealots = zealots;  // they go with her: her end line tells what they were while she fought
     if (now.fighting && now.bossPct)
         reading.bossPct = now.bossPct;
     if (!due)
@@ -607,13 +707,35 @@ std::vector<std::string> Run::See(Boss boss, PullNow const& now, uint64_t nowMs,
     return { FormatState({ instance, pullsSeen[static_cast<std::size_t>(boss)], boss, PullMs(boss, nowMs), at, now }) };
 }
 
-std::vector<std::string> Run::OpenLeaves()
+std::vector<std::string> Run::CorlaEnded(uint64_t nowMs)
 {
     std::vector<std::string> lines;
     for (auto const& entry : leaves)
         lines.push_back(FormatBeam(entry.second.line));
     leaves.clear();
+    for (auto& [zealot, stretch] : stretches)
+    {
+        BeamEnd ended = BeamEnd::Over;
+        if (evolved.count(zealot) > 0)
+            ended = BeamEnd::Evolved;
+        else if (stretch.died)
+            ended = BeamEnd::Died;
+        else if (nowMs >= stretch.last + StretchGapMs + EndReadMs)
+            ended = BeamEnd::Taken;
+        for (std::string& line : TellUnbeamed(zealot, stretch, ended))
+            lines.push_back(std::move(line));
+    }
     return lines;
+}
+
+std::vector<std::string> Run::TellUnbeamed(uint64_t zealot, Stretch& stretch, BeamEnd ended)
+{
+    std::optional<uint64_t> const& since = openSince[static_cast<std::size_t>(Boss::Corla)];
+    if (!since || stretch.lined || stretch.last < *since || stretch.last - stretch.start <= UnbeamedMs)
+        return {};
+    stretch.lined = true;
+    return { FormatUnbeamed({ instance, pullsSeen[static_cast<std::size_t>(Boss::Corla)], zealot, stretch.at,
+                              PullMs(Boss::Corla, stretch.start), PullMs(Boss::Corla, stretch.last), ended }) };
 }
 
 std::vector<std::string> Run::EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs)
@@ -638,6 +760,30 @@ void Run::BossFights(Boss boss, uint64_t nowMs)
     std::optional<uint64_t>& fought = readings[static_cast<std::size_t>(boss)].fought;
     if (!Open(boss) && (!fought || nowMs >= *fought + 2000))
         fought = nowMs;
+}
+
+void Run::PupsAtEngage(std::vector<PupNow> const& living, uint64_t nowMs)
+{
+    if (readings[static_cast<std::size_t>(Boss::Beauty)].fought != nowMs)
+        return;  // not the engage that stands (BossFights)
+    pups.atEngage = static_cast<uint32_t>(living.size());
+    pups.joined.clear();
+    pups.diedAt.clear();
+    for (PupNow const& pup : living)
+        if (pup.fighting)
+            pups.joined.insert(pup.guid);
+}
+
+void Run::PupFights(uint64_t pup)
+{
+    if (pups.atEngage)
+        pups.joined.insert(pup);
+}
+
+void Run::PupDied(uint64_t nowMs)
+{
+    if (pups.atEngage)
+        pups.diedAt.push_back(nowMs);
 }
 
 void Run::TrashFights(uint64_t guid, uint64_t spawn, uint32_t entry, uint64_t nowMs)
@@ -749,6 +895,8 @@ void Run::KeepKillPull(Boss boss)
     {
         case Boss::Corla:
             mech.Raise(MechId::DarkCommandInterrupts, kicks);
+            mech.Raise(MechId::DarkCommandCasts, darkCommands);
+            mech.corlaKilled = true;
             mech.Raise(MechId::BeamOnPlayer, beamHits);
             break;
         case Boss::Karsh:
@@ -877,12 +1025,26 @@ std::vector<std::string> Run::LaterLines(Boss boss, uint32_t pull) const
     switch (boss)
     {
         case Boss::Beauty:
+        {
+            std::optional<uint32_t> joined;
+            std::string deaths = "na";
+            if (pups.atEngage)
+            {
+                joined = static_cast<uint32_t>(pups.joined.size());
+                deaths = pups.diedAt.empty() ? "none" : "";
+                for (uint64_t died : pups.diedAt)
+                    deaths += (deaths.empty() ? "" : ",") + std::to_string(PullMs(Boss::Beauty, died));
+            }
             return { "dojo_brc_beauty" + head + " splash_hits=" + std::to_string(later.splashHits) +
                      " roar_fears=" + std::to_string(later.roarFears) +
                      " roar_fears_t=" + std::to_string(later.roarFearsTank) +
                      " charge_t=" + std::to_string(later.charges[0]) + " charge_h=" + std::to_string(later.charges[1]) +
                      " charge_d=" + std::to_string(later.charges[2]) +
-                     " breath_tank_raw=" + std::to_string(later.breathTankRaw) };
+                     " breath_tank_raw=" + std::to_string(later.breathTankRaw) +
+                     " pups_at_engage=" + OrNa(pups.atEngage) + " pups_joined=" + OrNa(joined) +
+                     " pup_deaths_ms=" + deaths + " runty_hit=" +
+                     (pups.runtyHit ? "1" : pups.atEngage ? "0" : "na") };
+        }
         case Boss::Obsidius:
             return { "dojo_brc_obsidius" + head + " twitchy_t=" + std::to_string(later.twitchy[0]) +
                      " twitchy_h=" + std::to_string(later.twitchy[1]) + " twitchy_d=" + std::to_string(later.twitchy[2]) +
@@ -939,24 +1101,24 @@ void Run::PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spe
     preHits[{ victim, attacker }] = { kind, spell, nowMs };
 }
 
+Run::Tag Run::TagOf(uint64_t victim, uint64_t attacker, uint64_t nowMs) const
+{
+    auto const hook = preHits.find({ victim, attacker });
+    return hook != preHits.end() && hook->second.ms == nowMs ? hook->second : Tag{ BlowKind::None, 0, nowMs };
+}
+
 void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
                   uint64_t nowMs)
 {
-    BlowKind kind = BlowKind::None;
-    uint32_t spell = 0;
     // The tag stays for the rest of its ms, so a two-school melee hit's second part takes it too; the next PreHit
     // sweeps it, and the member's death clears its own.
-    if (auto const hook = preHits.find({ victim, attacker }); hook != preHits.end() && hook->second.ms == nowMs)
-    {
-        kind = hook->second.kind;
-        spell = hook->second.spell;
-    }
+    Tag const tag = TagOf(victim, attacker, nowMs);
     Ledger& ledger = ledgers[victim];
-    ledger.hits.push_back({ nowMs, FiledText(filedUnder) + "/" + BlowText(kind, spell), damage });
+    ledger.hits.push_back({ nowMs, FiledText(filedUnder) + "/" + BlowText(tag.kind, tag.spell), damage });
     while (!ledger.hits.empty() && ledger.hits.front().ms + DeathWindowMs < nowMs)
         ledger.hits.pop_front();
-    ledger.blow = kind;
-    ledger.blowSpell = spell;
+    ledger.blow = tag.kind;
+    ledger.blowSpell = tag.spell;
     ledger.blowDamage = damage;
     ledger.overkill = damage > health ? damage - health : 0;
 }
@@ -1114,6 +1276,51 @@ void Run::BurstCast(uint64_t player)
             entry.second.bursters.insert(player);
 }
 
+void Run::MemberCast(uint64_t player, uint32_t spell, CastOn on, uint64_t nowMs)
+{
+    casts[player] = { spell, on, nowMs };
+}
+
+void Run::Spilled(uint64_t romoggGuid, uint64_t attacker, uint64_t member, Role role, uint32_t entry, uint32_t damage,
+                  uint64_t nowMs)
+{
+    Tag const tag = TagOf(romoggGuid, attacker, nowMs);
+    for (auto& known : romogg.chains)
+    {
+        Chain& chain = known.second;
+        if (!chain.Up())
+            continue;
+        auto& [all, early] = chain.spilled[{ member, role, entry, tag.kind, tag.spell }];
+        all += damage;
+        early += nowMs < chain.upMs + SpillEarlyMs ? damage : 0;
+    }
+}
+
+uint32_t Run::ChainsUp() const
+{
+    return static_cast<uint32_t>(std::count_if(romogg.chains.begin(), romogg.chains.end(),
+                                               [](auto const& entry) { return entry.second.Up(); }));
+}
+
+bool Run::WindowDue(uint64_t nowMs) const
+{
+    if (!romoggOpen || (!romogg.casting && ChainsUp() == 0))
+        return false;
+    return !romogg.windowMs || nowMs >= *romogg.windowMs + WindowMs;
+}
+
+std::vector<std::string> Run::Window(WindowNow now, uint64_t nowMs)
+{
+    if (!WindowDue(nowMs))
+        return {};
+    romogg.windowMs = nowMs;
+    for (WindowMember& member : now.members)
+        if (auto const last = casts.find(member.guid); last != casts.end())
+            member.cast = CastSeen{ last->second.spell, last->second.on, nowMs - last->second.ms };
+    return { FormatWindow({ instance, CurrentRomoggPull(), RomoggMs(nowMs), ChainsUp(), romogg.casting,
+                            std::move(now) }) };
+}
+
 void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t nowMs)
 {
     romogg.fightingNear.insert(fightingNear.begin(), fightingNear.end());
@@ -1201,6 +1408,7 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
         chains.push_back(&entry.second);
     std::sort(chains.begin(), chains.end(), [](Chain const* a, Chain const* b) { return a->number < b->number; });
     std::vector<std::string> out;
+    std::vector<std::string> spills;
     uint32_t killed = 0;
     for (Chain const* chain : chains)
     {
@@ -1219,6 +1427,11 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
                                     chain->channelEndMs ? std::optional<uint64_t>(RomoggMs(*chain->channelEndMs))
                                                         : std::nullopt,
                                     chain->cutBy, chain->cutSpell }));
+        SpillLine spill{ instance, line.pull, chain->number, endAt - chain->upMs, {} };
+        for (auto const& [source, damage] : chain->spilled)
+            spill.by.push_back({ std::get<0>(source), std::get<1>(source), std::get<2>(source), std::get<3>(source),
+                                 std::get<4>(source), damage.first, damage.second });
+        spills.push_back(FormatSpill(spill));
     }
     uint32_t const fighting = static_cast<uint32_t>(std::count_if(
         romogg.helpers.begin(), romogg.helpers.end(),
@@ -1228,6 +1441,7 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
                                  static_cast<uint32_t>(chains.size()), killed, romogg.skullBegun, romogg.skullLanded,
                                  romogg.skullHits, Heard(romogg.chainBots.size()), Heard(romogg.runBots.size()),
                                  Heard(romogg.stuckBots.size()) }));
+    out.insert(out.end(), spills.begin(), spills.end());
     romogg = RomoggPull{};
     romoggOpen = false;
     return out;
@@ -1268,6 +1482,11 @@ void Run::Died(Who who, uint64_t nowMs)
         case Id::Warden:
             wardensDead.insert(who.guid);
             break;
+        case Id::Zealot:
+            if (auto const it = stretches.find(who.guid);
+                it != stretches.end() && nowMs < it->second.last + StretchGapMs)
+                it->second.died = true;
+            break;
         case Id::Romogg:
         {
             bool const up = !chainsUp.empty();
@@ -1282,7 +1501,7 @@ void Run::Died(Who who, uint64_t nowMs)
 }
 
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                          uint64_t nowMs, uint32_t maxStacks, bool atPost)
+                                          uint64_t nowMs, uint32_t maxStacks, bool atPost, Spot const& at)
 {
     std::vector<std::string> lines;
     if (spell == Id::Evolution)
@@ -1306,10 +1525,13 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
         {
             if (maxStacks > 0 && stacks >= maxStacks)
                 CountEvolved(who.guid);  // only Corla's beams feed Evolution: her own summon
-            auto [it, fresh] = stretches.try_emplace(who.guid, Stretch{ nowMs, nowMs });
+            auto [it, fresh] = stretches.try_emplace(who.guid, Stretch{ nowMs, nowMs, at });
             Stretch& stretch = it->second;
             if (!fresh && (nowMs < stretch.last || nowMs - stretch.last >= StretchGapMs))
-                stretch.start = nowMs;
+            {
+                lines = TellUnbeamed(who.guid, stretch, BeamEnd::Taken);
+                stretch = Stretch{ nowMs, nowMs, at };
+            }
             stretch.last = nowMs;
             mech.Raise(MechId::ZealotUnbeamedSMax, WholeSeconds(stretch.last - stretch.start));
         }
@@ -1474,8 +1696,8 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
             }
             if (static_cast<Boss>(i) == Boss::Corla)
             {
-                std::vector<std::string> const open = OpenLeaves();
-                lines.insert(lines.end(), open.begin(), open.end());
+                std::vector<std::string> const hers = CorlaEnded(nowMs);
+                lines.insert(lines.end(), hers.begin(), hers.end());
             }
             std::vector<std::string> const endLines = EndLines(static_cast<Boss>(i), *line, PullResult::Lost, stateMs);
             lines.insert(lines.end(), endLines.begin(), endLines.end());
