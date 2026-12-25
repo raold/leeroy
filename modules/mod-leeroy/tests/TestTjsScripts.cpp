@@ -1052,3 +1052,33 @@ LEEROY_TEST(TjsScripts_LorewalkerTellsWhichStory)
     CHECK(Before(begin, "toldVariant = ToldVariant(variant);", "SetBossState(DATA_LOREWALKER, IN_PROGRESS)"));
     CHECK(!Has(Block(instance, "void ResetLorewalker()"), "toldVariant"));
 }
+
+// Every dungeon: a hostile helper that no player can select stays out of combat. The core sees to that for a trigger
+// creature without a script. One with a script of ours has to take the core's AI for it; otherwise it joins the fight,
+// follows the tank and holds the group in combat when the boss is long dead. The names come from the creatures' rows.
+LEEROY_TEST(DungeonScripts_HelpersStayOutOfCombat)
+{
+    std::set<std::string> const helpers = {
+        "npc_azil_gravity_well", "npc_azil_seismic_shard", "npc_romogg_chains_of_woe", "npc_slabhide_lava_fissure",
+        "npc_slabhide_stalactite_trigger", "npc_wise_stalker",
+    };
+    std::set<std::string> quiet;
+    std::regex const base(R"re(\bstruct (\w+)(?: final)? : public [^\n{]*\bNullCreatureAI\b)re");
+    for (auto const& entry : std::filesystem::recursive_directory_iterator(LEEROY_SOURCE "/Dungeons"))
+    {
+        if (entry.path().extension() != ".cpp")
+            continue;
+        std::string const text = Code(ReadPath(entry.path()));
+        for (std::sregex_iterator it(text.begin(), text.end(), base), end; it != end; ++it)
+            quiet.insert((*it)[1].str());
+    }
+    std::string fights, unnamed;
+    for (std::string const& name : helpers)
+        if (!quiet.count(name))
+            fights += name + " ";
+    for (std::string const& name : quiet)
+        if (!helpers.count(name))
+            unnamed += name + " ";
+    CHECK_EQ(fights, std::string());   // give it NullCreatureAI
+    CHECK_EQ(unnamed, std::string());  // a new helper: name it above
+}
