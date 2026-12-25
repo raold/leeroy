@@ -1801,8 +1801,13 @@ dojo_patrolrez_boss instance= case= ms= alive= x= y= z= node= victim=
 The last two come once a second while it is watched; `path_yd` is the member's distance from his round. `stop` ends a case
 at any point, `status` says its step.
 
-- A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So these runs need
-  `DungeonClear.TestRun.PauseGraceS = 300`, and no judged run may keep it.
+- `realm patrolrez [--only CASE]` runs the cases on a stopped realm, seed 1, one run each, in a folder of its own. A case
+  that passed or failed on a build never runs again there. One without data does; twice in a row stops the session, and so
+  does a world that ended by itself or an end nobody knows. After such a stop the next start needs `--go-on "<reason>"`.
+- A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So the command writes
+  `DungeonClear.TestRun.PauseGraceS = 300` into the realm's file, puts 60 back whatever happens, and reads it back from
+  one more run in a new world. `realm sets`, `realm diag` and the command itself refuse to start on any other value than
+  60, and the shared reader gives a run whose record names another one no data (`runs.pair`).
 - `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. A run that ended before
   the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the list doesn't
   know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the guard's own

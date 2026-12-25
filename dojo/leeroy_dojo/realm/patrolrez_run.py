@@ -30,8 +30,8 @@ import uuid
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import brc_diag, mysql, offline, patrolrez, presence, sets, world
-from .layout import LayoutError, read_conf
+from . import brc_diag, mysql, offline, patrolrez, presence, runs, sets, world
+from .layout import LayoutError
 from .ra import RaError
 
 NAME = "patrolrez"
@@ -40,8 +40,8 @@ TABLE = replace(sets.BRC, label=NAME)
 SEED, LEVEL, ILVL = 1, 82, 245
 CASES = tuple(patrolrez.CASES)
 READ_BACK = "read-back"
-CONF, KEY = "modules/mod_dungeon_clear.conf", "DungeonClear.TestRun.PauseGraceS"
-JUDGED_S, SCENARIO_S = 60, 300
+CONF, KEY, JUDGED_S = sets.DC_CONF, sets.PAUSE_KEY, runs.PAUSE_GRACE_S
+SCENARIO_S = 300
 IN_A_ROW = 2  # attempts at a case without data, for a person
 GUARD_WAIT_S = 10  # the guard may name an attempt a moment after its world is gone
 REFUSALS = ("busy", "no such case", "no such instance")
@@ -50,12 +50,6 @@ ERRORS = ("error", "void_error", "shutdown_error", "limit_error")
 
 class ForAPerson(Exception):
     """Nothing runs again before a person has read this."""
-
-
-def _limit(layout) -> None:
-    path = layout.configs / CONF
-    if (value := read_conf(path).get(KEY)) != str(JUDGED_S):
-        raise LayoutError(f"{path}: {KEY} is {value}, not {JUDGED_S}; a scenario run that died may have left it")
 
 
 def _attempts(out: Path, state: dict) -> list[dict]:
@@ -270,8 +264,7 @@ def _put_back(layout, report: dict) -> None:
 
 def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
     cases = [case for case in CASES if not only or case in only]
-    _limit(layout)
-    checked = sets.check(layout, TABLE)
+    checked = sets.check(layout, TABLE)  # refuses a file that says another limit than JUDGED_S
     earlier = _earlier(layout, checked.source)
     go_on = (go_on or "").strip() or None
     if earlier and earlier[-1]["stopped"] and not go_on:

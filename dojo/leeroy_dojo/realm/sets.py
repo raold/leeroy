@@ -95,6 +95,7 @@ SAVE_TRIES = 5  # Windows refuses to replace a file while another process reads 
 SAVE_RETRY_S = 1
 VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's folder before it suspends the run's world
 VOID_NOT_NOTED = "plan started, not in state.json"  # its word for a plan it read in the world's log alone
+DC_CONF, PAUSE_KEY = "modules/mod_dungeon_clear.conf", "DungeonClear.TestRun.PauseGraceS"
 VOIDS_PER_SEED = 3  # void attempts of one seed stop the sets, for the PM
 VOID_LOSSES = ("lost", "crashed", "manual")  # a void attempt's result in the report: these, clear, fault or unread
 NOTES_FILE = "guard-notes.json"  # what brc_void.py makes, after a run, of an older guard's log
@@ -1137,12 +1138,23 @@ class Checked:
     cap: int
 
 
+def _refuse_other_limit(layout) -> None:
+    """The patrol scenarios write a longer pause limit into the realm's file and put it back; one that died may not
+    have, and provision takes the file as it stands."""
+    path = layout.configs / DC_CONF
+    value = read_conf(path).get(PAUSE_KEY) if path.is_file() else None
+    if value != str(runs.PAUSE_GRACE_S):
+        raise LayoutError(f"{path}: {PAUSE_KEY} is {value}, and no judged run starts with another than "
+                          f"{runs.PAUSE_GRACE_S}; a scenario run that died may have left it")
+
+
 def check(layout, table: Sets) -> Checked:
     """Every check before the first boot, on a stopped realm; the first one that fails refuses the run."""
     if why := refusal(layout, table):
         raise LayoutError(why)
     if world.running(layout):
         raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm")
+    _refuse_other_limit(layout)
     paths, layers = _paths(layout, table)
     try:
         load_ids = ids.load_ids(paths, layers=layers)
