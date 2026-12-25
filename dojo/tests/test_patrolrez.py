@@ -79,11 +79,11 @@ def member(player, ms, at=WAIT, alive=1, hp=100.0, mana=100.0, fighting=0, case=
             f"hp={hp:.2f} mana={mana:.2f} x={x:.2f} y={y:.2f} z={z:.2f} path_yd={yd:.2f} fighting={fighting}")
 
 
-def boss(ms, victim=0, case="R1", instance=12, alive=1, x=None):
-    """He is on his way: another place each second."""
+def boss(ms, victim=0, case="R1", instance=12, alive=1, x=None, player=None):
+    """He is on his way: another place each second. `player`: whether his victim is one."""
     x = 214.85 + ms // 1000 % 40 if x is None else x
     return (f"dojo_patrolrez_boss instance={instance} case={case} ms={ms} alive={alive} x={x:.2f} y=949.08 z=191.13 "
-            f"node=1 victim={victim}")
+            f"node=1 victim={victim} victim_player={int(bool(victim) if player is None else player)}")
 
 
 def struck(player=TANK, self_res=21169, instance=12):
@@ -98,6 +98,13 @@ def dc(ms, text):
 def contact(ms, name="Tanka"):
     return dc(ms, f"[DC:{name}] first contact: Rom'ogg Bonecrusher [OBJECTIVE] (entry 39665) at 19.2yd, 0.0yd from its "
                   "spawn, refs=1 | party already fighting: 0 | pull phase 0 camp none stage -1")
+
+
+def joined(ms, target="Greater Fire Elemental", of="Shamana"):
+    """A real one (Blackrock's round 3, seed 1): the shaman's elemental brings him into a fight that is on."""
+    return dc(ms, f"[DC:{of}] late joiner: Rom'ogg Bonecrusher (entry 39665) engaged {target} at 19.3yd (LOS y) | mob "
+                  "(224.1,949.3,191.9) 0.0yd from spawn (224.1,949.3,191.9) | nearest member Magea 23.2yd | tank Tanka "
+                  "(199.7,956.7,190.9) | camp (208.5,992.1,193.6) 45.6yd off | party fighting: 5")
 
 
 def regrouped(ms):
@@ -158,6 +165,22 @@ class JudgeTest(unittest.TestCase):
         self.judged("pass", Case(victim=lambda s: PRIEST if s >= 81 else 0), [contact(80000)])
         dead = Case(more=lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= 70 else {})
         self.judged("fail", dead, [contact(80000)], "1 dead")
+
+    def test_a_pet_that_brings_him_is_not_the_tanks_own_pull(self):
+        """Its number may be the tank's: creatures and players are counted apart."""
+        self.judged("fail", Case(), [joined(80000), contact(230000)], "contact with him after 80.0 s")
+        self.judged("fail", Case(), [joined(80000), contact(80000)])  # the log's order
+        self.judged("pass", Case(), [contact(80000), joined(80000)])
+        self.judged("pass", Case(), [contact(80000), joined(80000, "Tanka", of="Tanka")])
+        self.judged("pass", Case(), [joined(80000, "Tanka", of="Tanka")])  # a pack is being fought
+        self.judged("fail", Case(victim=lambda s: TANK if s >= 80 else 0, his=lambda s: dict(player=0)), (),
+                    "contact with him after 80.0 s")
+        self.judged("pass", Case(victim=lambda s: TANK if s >= 80 else 0))
+
+    def test_a_line_that_does_not_say_whether_his_victim_is_a_player_is_no_data(self):
+        case = Case()
+        case.lines = [line.replace(" victim_player=0", "") if " ms=30000 " in line else line for line in case.lines]
+        self.judged("no data", case, (), "victim_player")
 
     def test_the_first_contact_counts_up_to_the_last_second(self):
         self.judged("fail", Case(), [contact(240000, "Magea")])
