@@ -2833,8 +2833,8 @@ instance:
 `scripts/dojo/preflight.ps1` (PowerShell 7.2+) checks a layout and prints one
 `ok`/`FAIL`/`note` line per check. It never starts a server, connects to a
 database or prints a credential; the only programs it runs are git (rev-parse,
-remote, status, merge-base, with fsmonitor off) and the version queries of
-cmake, Python and vswhere.
+remote, status, merge-base, ls-files, with fsmonitor off) and the version
+queries of cmake, Python and vswhere.
 
 ```powershell
 pwsh -NoProfile -File scripts/dojo/preflight.ps1 -Layout <layout.json>                    # check
@@ -2852,6 +2852,11 @@ protected folders; a module set other than playerbots and dojo (plus listed
 experiment modules); a module whose `.cmake` or `Add<dir>Scripts()` loader does
 not follow its folder name (CMake would skip the one silently and the link
 would miss the other), or a `mod-dojo` that does not ship `Dojo.Enable = 0`;
+a file git ignores where the build would read it (below `src`, `conf` or `deps`
+or a CMake file, in the core, playerbots, dungeon-clear and each of the source's
+modules), since `git status` is silent about it and the checkout still counts as
+clean: AzerothCore ignores `src/server/scripts/Custom/*` and `conf/*` (`.rej`,
+`.orig`, `.pyc` and `__pycache__` may stay);
 a junction or symlink that leaves the isolated checkouts,
 including one nested anywhere inside the core or a module; a missing or
 mismatched marker; a training database that is not on loopback, names a live
@@ -2955,7 +2960,10 @@ the build running. It then checks the link, not just the exit code:
 `Addmod_playerbotsScripts`, `worldserver.pdb` names them,
 `worldserver.exe` carries the configured variant's tag and not the other's,
 and the copied `mod_dojo.conf.dist` keeps `Dojo.Enable = 0`. Its receipt goes
-to the build root's `dojo-build.json` and to the data root's `builds/`.
+to the build root's `dojo-build.json` and to the data root's `builds/`; its
+`compilers` are the path and file version of each `cl.exe` seen running in the
+build (none when nothing was compiled), for a Visual Studio update changes the
+server of the same commits.
 Building starts nothing: running the worldserver needs the training realm and
 its configuration.
 

@@ -202,9 +202,11 @@ $peak = 0
 $peakAll = 0
 $peakLink = 0
 $samples = 0
+$compilers = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$fields = 'ProcessId', 'ParentProcessId', 'Name', 'ExecutablePath'
 while (-not $child.HasExited) {
     try {
-        $procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name -ErrorAction Stop)
+        $procs = @(Get-CimInstance Win32_Process -Property $fields -ErrorAction Stop)
         $children = @{}
         foreach ($p in $procs) {
             $parent = [int] $p.ParentProcessId
@@ -220,7 +222,10 @@ while (-not $child.HasExited) {
             $id = $queue.Dequeue()
             if (-not $seen.Add($id) -or -not $children.ContainsKey($id)) { continue }
             foreach ($c in $children[$id]) {
-                if ($c.Name -eq 'cl.exe') { $cl++ } elseif ($c.Name -eq 'link.exe') { $link++ }
+                if ($c.Name -eq 'cl.exe') {
+                    $cl++
+                    if ($c.ExecutablePath) { [void] $compilers.Add($c.ExecutablePath) }
+                } elseif ($c.Name -eq 'link.exe') { $link++ }
                 $queue.Enqueue([int] $c.ProcessId)
             }
         }
@@ -332,6 +337,7 @@ $receipt = [ordered]@{
     peak_cl         = $peak
     peak_cl_machine = $peakAll
     peak_link       = $peakLink
+    compilers       = Get-DojoCompilers @($compilers)
     samples         = $samples
     core            = Get-DojoHead $DojoLayout.roots.core
     playerbots      = Get-DojoHead $DojoLayout.roots.playerbots

@@ -33,6 +33,16 @@ function Assert-DojoSameRevisions([System.Collections.IDictionary] $Before,
     }
 }
 
+# The compilers at these paths, each once, with the version its file carries: null when it has none or is gone.
+function Get-DojoCompilers([string[]] $Paths) {
+    $found = @($Paths | Where-Object { $_ } | Sort-Object -Unique | ForEach-Object {
+        $item = Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue
+        $version = if ($item) { $item.VersionInfo.FileVersion } else { $null }
+        [ordered]@{ path = $_.Replace('\', '/'); version = if ($version) { $version } else { $null } }
+    })
+    return , $found
+}
+
 function Test-DojoTrustedBuild([string] $Build) {
     # A failed/interrupted/unattested build must not lend its object files to a
     # later receipt, even if somebody reverted its source edits before retrying.

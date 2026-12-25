@@ -10,8 +10,9 @@ Reads a layout file (see layout.example.json) and reports one ok/FAIL/note line
 per check: the live install it must stay away from, source, core, playerbots,
 build, runtime and data roots, module linkage and folder-name rules (each
 module's .cmake and script loader follow its folder name; mod-dojo ships with
-Dojo.Enable = 0), the training marker, the
-provenance manifest, database targets (including the playerbots harness's
+Dojo.Enable = 0), files git ignores where the build would read them, the
+training marker, the provenance manifest, database targets (including the
+playerbots harness's
 runtime/secrets/test_env when it exists), asset availability, requested and
 configured ports and toolchains, and that runtime/bin/configs (where core
 #28351 reads module configs on Windows), when present, links to the training
@@ -30,8 +31,8 @@ checking that the isolated checkout descends from it; from then on the isolated
 checkout must descend from the recorded base instead of the live head, and the
 layout must keep naming the same base. The live baseline is still recorded. Database passwords and users
 are never printed. The only programs it runs are git (rev-parse, remote, status,
-merge-base, with fsmonitor off), and cmake, Python and vswhere for their
-versions.
+merge-base, ls-files, with fsmonitor off), and cmake, Python and vswhere for
+their versions.
 
 Exit status: 0 when nothing failed, 1 when a check failed, 2 when the layout
 cannot be read.
@@ -935,6 +936,36 @@ foreach ($scan in $scanned) {
         }
     }
     if ($bad -eq 0) { Add-DojoCheck 'ok' "links $label" "no link below $root leaves the isolated checkouts" }
+}
+
+# --- ignored files in the sources ---
+
+# `git status` says nothing of a file that .gitignore covers, so its checkout counts as clean, and the build reads the
+# file all the same: AzerothCore ignores src/server/scripts/Custom/* and conf/*, and CMake compiles the first and
+# includes conf/config.cmake. So nothing ignored may lie there, whatever its ending, but what a refused patch, a merge
+# or Python leaves. The core's module links are listed as repositories of their own; the module checks above judge them.
+$DojoLeftovers = '(^|/)__pycache__/|\.(rej|orig|pyc)$'
+$built = @('src', 'conf', 'deps', ':(glob)*.cmake', ':(glob)CMakeLists.txt')
+$inModules = 'src/**', 'conf/**', 'deps/**', '*.cmake', 'CMakeLists.txt' | ForEach-Object { ":(glob)modules/*/$_" }
+foreach ($name in 'source', 'core', 'playerbots', 'dungeonclear') {
+    $root = Get-DojoValue $resolved $name
+    if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+    $where = if ($name -eq 'source') { $inModules } else { $built }
+    $raw = @(Invoke-DojoGit -C $root ls-files -z --others --ignored --exclude-standard @where 2>$null) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        Add-DojoCheck 'FAIL' "ignored $name" "git cannot list the ignored files of $root"
+        continue
+    }
+    $found = @($raw.Split([char]0) | Where-Object {
+        $_ -and $_ -notmatch $DojoLeftovers -and -not ($name -eq 'core' -and $_ -match '^modules/[^/]+/$') })
+    if ($found.Count -gt 0) {
+        $named = ($found | Select-Object -First 20) -join ', '
+        if ($found.Count -gt 20) { $named += ", $($found.Count - 20) more" }
+        $problem = "the build would read what git ignores below ${root}: $named; remove or commit it"
+        Add-DojoCheck 'FAIL' "ignored $name" $problem
+    } else {
+        Add-DojoCheck 'ok' "ignored $name" "no ignored file where the build reads below $root"
+    }
 }
 
 # --- marker ---
