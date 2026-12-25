@@ -518,7 +518,8 @@ class MechanicsTest(unittest.TestCase):
 
     # The event's and the fights' own lines, which name no boss in a field, and the bars that begin at or before them.
     OWN = (("tott_progress from=2 to=3", ("C2",)), ("tott_progress from=3 to=4", ("C2",)),
-           ("tott_progress from=3", ("C2",)), ("tott_progress from=4 to=5", ("C2", "C3")),
+           ("tott_progress from=3", ("C2",)), ("tott_progress from=4", ("C2",)),
+           ("tott_progress from=4 to=5", ("C2", "C3")),
            ("tott_sentry dead=1", ("C2",)), ("tott_sentry dead=4", ("C2", "C3")),
            ("tott_enslave player=4103 hp=100.00", ("C2",)),
            ("dojo_tott_enslave player=4103 free_min=3 looks=10 on=30 of=30", ("C2",)),
@@ -543,6 +544,30 @@ class MechanicsTest(unittest.TestCase):
             for name, lost, _, _ in self.LATE:
                 with self.subTest(line=early, gate=name):
                     self.assertEqual(verdict(name, set_82=mixed({**lost, "extra": (early,)}, 1)), "pass")
+
+    @staticmethod
+    def trash(event, entry=40925, spawn=5401160):
+        return f"dojo_tott_trash instance=7 event={event} entry={entry} spawn={spawn} ms=1500000"
+
+    def test_a_fight_behind_ulthok_says_that_the_run_used_the_defense_system(self):
+        """Second look at #820, S1: the mob's fight line names the sentries, Ghur'sha and Erunak too."""
+        for entry in (40925, 40788, 40825):
+            got = gates(mixed({**self.BEFORE_DEFENSE, "extra": (self.trash("join", entry),)}, 1))
+            self.assertEqual(got["C2"].verdict, "no data", entry)
+            self.assertIn("though a line of its log proves ulthok_summoned", got["C2"].detail)
+
+    def test_four_dead_sentries_say_that_the_fourth_died(self):
+        """The script and the observer count deaths, whichever sentry it was: one that is back after its respawn is the
+        next death."""
+        for spawns in (range(5401160, 5401164), (5401160,) * 4):
+            for events, want in ((["died"] * 4, "no data"), (["died"] * 3, "pass"),
+                                 (["died", "died", "died", "join", "left"], "pass")):
+                with self.subTest(spawns=spawns, events=events):
+                    extra = [self.trash(event, spawn=spawn) for event, spawn in zip(events, [*spawns, 5401160])]
+                    got = gates(mixed({**self.BEFORE_SENTRY_4, "extra": extra}, 1))["C3"]
+                    self.assertEqual(got.verdict, want, got.detail)
+        self.assertEqual(verdict("C3", set_82=mixed({**self.BEFORE_SENTRY_4, "extra": [
+            self.trash("died", 40936, spawn) for spawn in range(5401140, 5401144)]}, 1)), "pass", "other mobs' deaths")
 
     def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
         """It is a failed run, not a missing one, only for G2 and G3."""

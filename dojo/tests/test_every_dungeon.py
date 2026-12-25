@@ -42,7 +42,6 @@ ALLOWED = {
         "G9": AURAS_LANDED,
         "C3": "its reading is the door lines, and a clear without them is refused: the walls' times are na, which no "
               "Slabhide kill may be",
-        "C9": "it asks that Azil never evaded, over her kills, and a kill is part of the clear",
     },
 }
 

@@ -38,16 +38,55 @@ def counts(prefix, schema):
     return set(schema) | set(re.findall(r"(\w+)=", line)) - {"instance"}
 
 
+def named(prefix):
+    """The lines that have a boss= or an entry= field, in their native string or in a golden line."""
+    line = rf"((?:dojo_)?{prefix}_\w+)"
+    texts = [m for p in SOURCES for m in re.finditer(rf'"{line}[^;]*;', p.read_text(encoding="utf-8"))]
+    texts += [m for p in sorted(FIXTURES.glob(f"{prefix}*_lines.jsonl"))
+              for m in re.finditer(rf'"{line} [^"]*"', p.read_text(encoding="utf-8"))]
+    return {m[1] for m in texts if re.search(r"(?<!\w)(?:boss|entry)=", m[0])}
+
+
 STIMULUS = "a stimulus's own line, never a set's run"
 STOPPED = "why a stimulus or a diagnosis stopped, never a set's run"
+DIAGNOSIS = "a diagnosis command's, never a set's run"
 CREATED = "written as the instance opens"
+MASK = "the done mask says whether he was killed, and without one the run is unread"
+NAMED_QUIET = (STIMULUS, STOPPED, DIAGNOSIS, MASK)  # the only reasons why a line that names a boss or a mob is no trace
 
 
 class TraceCase(unittest.TestCase):
-    def sorted_out(self, got, traces, quiet):
+    def sorted_out(self, got, traces, quiet, names_one=()):
         self.assertEqual(sorted(got - set(traces) - set(quiet)), [], "new: a trace, or quiet with its reason")
         self.assertEqual(sorted((set(traces) | set(quiet)) - got), [], "nobody writes it any more")
         self.assertEqual(sorted(set(traces) & set(quiet)), [])
+        self.assertEqual([name for name, why in quiet.items() if len(why.split()) < 4], [], "quiet without a reason")
+        self.assertEqual([name for name, why in quiet.items() if name in names_one and why not in NAMED_QUIET], [],
+                         "it names a boss or a mob: a trace, or quiet for one of the few reasons")
+
+
+class GuardTest(TraceCase):
+    """Second look at #820, S5: a quiet line's reason has to hold, for a boss gets the line of a mob's fight too."""
+
+    def test_a_quiet_line_needs_a_reason(self):
+        for why in ("", " ", "x", "no bar"):
+            with self.subTest(why=why), self.assertRaisesRegex(AssertionError, "quiet without a reason"):
+                self.sorted_out({"dojo_tott_new"}, {}, {"dojo_tott_new": why})
+
+    def test_a_line_that_names_a_boss_or_a_mob_is_quiet_for_a_few_reasons_only(self):
+        line = {"dojo_tott_new"}
+        for why in (CREATED, "a mob's fight by its entry, no boss and no step: no bar reads it"):
+            with self.subTest(why=why), self.assertRaisesRegex(AssertionError, "it names a boss or a mob"):
+                self.sorted_out(line, {}, {"dojo_tott_new": why}, line)
+            self.sorted_out(line, {}, {"dojo_tott_new": why})
+        for why in NAMED_QUIET:
+            self.sorted_out(line, {}, {"dojo_tott_new": why}, line)
+        self.sorted_out(line, {"dojo_tott_new": ""}, {}, line)
+
+    def test_the_lines_that_name_one_are_found_in_the_native_strings_and_the_golden_lines(self):
+        self.assertLessEqual({"tott_encounter", "dojo_tott_trash", "dojo_tott_end", "dojo_tott_stim"}, named("tott"))
+        self.assertLessEqual({"dojo_sc_gone", "dojo_sc_gold", "dojo_sc_loot"}, named("sc"))
+        self.assertFalse({"dojo_tott_open", "tott_sentry", "tott_progress"} & named("tott"))
 
 
 class BlackrockTest(TraceCase):
@@ -70,7 +109,7 @@ class BlackrockTest(TraceCase):
     ROMOGG = "of Rom'ogg's pull: he is the first, and only his kill puts a run into one of his bars"
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
              "dojo_brc_stage": "where a trial began, before any pull",
-             "dojo_brc_follow": "the `dojo brcfollow` command's, never a set's run", "dojo_brc_stim": STIMULUS,
+             "dojo_brc_follow": DIAGNOSIS, "dojo_brc_stim": STIMULUS,
              **dict.fromkeys(("dojo_brc_chain", "dojo_brc_skull", "dojo_brc_skull_hit", "dojo_brc_skull_landed"),
                              ROMOGG),
              **dict.fromkeys(("brc_body_changed", "brc_deadline", "brc_entrance_missing", "brc_left_instance",
@@ -88,7 +127,7 @@ class BlackrockTest(TraceCase):
         return brc_runs.gates(set_82=brc_runs.mixed(early, 1))[gate]
 
     def test_every_line_that_names_a_boss_is_a_trace_of_him(self):
-        self.sorted_out(names("brc", brc), {**self.EACH, **self.OWN, "dojo_brc_romogg": ""}, self.QUIET)
+        self.sorted_out(names("brc", brc), {**self.EACH, **self.OWN, "dojo_brc_romogg": ""}, self.QUIET, named("brc"))
         for boss in self.BEFORE:
             self.assertEqual(self.told(boss).verdict, "pass", boss)
             for line in [x.format(boss) for x in self.EACH.values()] + [x for b, x in self.OWN.values() if b == boss]:
@@ -114,6 +153,11 @@ class BlackrockTest(TraceCase):
                     self.assertEqual(self.told(boss, mech={count: "na"}).verdict, "no data")
 
 
+def trash(entries, bars):
+    return [(f"dojo_tott_trash instance=7 event={event} entry={entry} spawn=5401140 ms=61000", bars)
+            for entry in entries for event in ("join", "died", "left")]
+
+
 class ThroneTest(TraceCase):
     C2, C3 = "C2", "C3"  # C1 leaves no run out: whatever a run says, it had door 1's samples before
     BOSS = {"tott_encounter": "tott_encounter boss={} event=wipe ms=40000 alive=0 deaths=5",
@@ -129,10 +173,11 @@ class ThroneTest(TraceCase):
            "tott_agony_interrupted": (("tott_agony_interrupted spell=1766", (C2,)),),
            "dojo_tott_neptulon": (("dojo_tott_neptulon pull=1 result=wipe min_pct=10", (C2, C3)),),
            "dojo_tott_flat": (("dojo_tott_flat spell=76155 amount=2000", (C2, C3)),),  # Tidal Surge is Ozumat's
-           "tott_surge_renewed": (("tott_surge_renewed player=4103", (C2, C3)),)}
-    DIAGNOSIS = "the `dojo tott diag` command's, never a set's run"
+           "tott_surge_renewed": (("tott_surge_renewed player=4103", (C2, C3)),),
+           # A spawned mob's or boss's fight with the party: the sentries, Ghur'sha and Erunak stand behind Ulthok.
+           "dojo_tott_trash": (*trash((40925, 40788, 40825), (C2,)), *trash((40586, 40936, 409250), ()),
+                               ("dojo_tott_trash instance=7 event=join entry=40925", (C2,)))}
     QUIET = {"dojo_tott_open": CREATED, "dojo_tott_mech": "one line of counts, sorted below",
-             "dojo_tott_trash": "a mob's fight by its entry, no boss and no step: no bar reads it (2026-12-24, #811)",
              "dojo_tott_stim": STIMULUS, "dojo_tott_regen": STIMULUS,
              **dict.fromkeys(("dojo_tott_diag_case", "dojo_tott_nz_add", "dojo_tott_nz_boss", "dojo_tott_nz_event",
                               "dojo_tott_nz_party", "dojo_tott_r8", "dojo_tott_r8_after", "dojo_tott_r8_damage",
@@ -152,7 +197,7 @@ class ThroneTest(TraceCase):
         return tott_runs.gates(tott_runs.mixed(early, 1))[gate]
 
     def test_every_line_that_names_a_boss_or_a_step_is_a_trace_of_it(self):
-        self.sorted_out(names("tott", tott), {**self.BOSS, **self.OWN}, self.QUIET)
+        self.sorted_out(names("tott", tott), {**self.BOSS, **self.OWN}, self.QUIET, named("tott"))
         lines = [(x.format(boss), bars) for boss, bars in self.BOSSES.items() for x in self.BOSS.values()]
         for line, bars in (*lines, *(row for rows in self.OWN.values() for row in rows)):
             for gate in (self.C2, self.C3):
@@ -175,8 +220,6 @@ class MaskCase(TraceCase):
     """The Stonecore and the Vortex Pinnacle leave a run out of a boss's bars by its done mask alone, which names his
     kill though every line of it is lost. Without a mask to believe (a torn mech line, or one that contradicts itself or
     a done line) the run is unread for every boss whose done line it lacks, so no other line has to speak up."""
-    MASK = "the done mask says whether he was killed, and without one the run is unread"
-
     def mask_decides(self, runs, set_a, judge, bars, lines):
         for boss, bar in bars.items():
             early = {"skip": judge.BOSSES[judge.BOSSES.index(boss):]}
@@ -194,11 +237,9 @@ class StonecoreTest(MaskCase):
              "dojo_sc_loot boss={} items=55792 credit=5",
              "dojo_sc_reentry boss={} victim=12 role=dps hazard=well out_ms=600 move=follow")
     WAY = "no bar leaves a run out by it: C1 and C2 read every run"
-    QUIET = {**dict.fromkeys(("sc_encounter", "dojo_sc_fight", "dojo_sc_loot", "dojo_sc_reentry"), MaskCase.MASK),
-             "dojo_sc_door": "Slabhide's walls: " + MaskCase.MASK,
-             **dict.fromkeys(("dojo_sc_intro", "dojo_sc_gone"), WAY),
-             **dict.fromkeys(("dojo_sc_hit", "dojo_sc_gold", "dojo_sc_m1"),
-                             "names a spell or a mob, no boss and no step"),
+    QUIET = {**dict.fromkeys(("sc_encounter", "dojo_sc_fight", "dojo_sc_loot", "dojo_sc_reentry", "dojo_sc_door",
+                              "dojo_sc_gone", "dojo_sc_gold", "dojo_sc_m1"), MASK),
+             "dojo_sc_intro": WAY, "dojo_sc_hit": "names a spell, no boss and no step",
              "dojo_sc_open": CREATED, "dojo_sc_xp": "S5's clear alone, which is read whole or not at all",
              "dojo_sc_mech": "the mask's own line: C4 to C10 need it whole", "dojo_sc_stim": STIMULUS,
              "dojo_sc_step": STIMULUS,
@@ -206,7 +247,7 @@ class StonecoreTest(MaskCase):
                               "sc_script_missing", "sc_script_unresolved", "sc_spawns_missing"), STOPPED)}
 
     def test_the_mask_decides_and_every_line_is_sorted(self):
-        self.sorted_out(names("sc", stonecore), {}, self.QUIET)
+        self.sorted_out(names("sc", stonecore), {}, self.QUIET, named("sc"))
         self.mask_decides(sc_runs, lambda over: sc_runs.judged(a=sc_runs.set_a(replace={4: over})), stonecore,
                           {"slabhide": "C3", "azil": "C8"}, self.NAMED)
 
@@ -216,18 +257,17 @@ class VortexPinnacleTest(MaskCase):
              "dojo_vp_end boss={} pull=1 result=kill ms=150000 hp_pct=0.50 alive=5",
              "dojo_vp_loot boss={} items=55830 credit=5", "dojo_vp_back boss={} guid=5700213 ms=900000")
     WAY = "no bar leaves a run out by it: C1, C2, C3 and C10 read every run, and it only counts toward their nine"
-    QUIET = {**dict.fromkeys(("vp_encounter", "dojo_vp_fight", "dojo_vp_end", "dojo_vp_loot", "dojo_vp_back"),
-                             MaskCase.MASK),
-             "dojo_vp_currents": "Altairus's: " + MaskCase.MASK,
+    QUIET = {**dict.fromkeys(("vp_encounter", "dojo_vp_fight", "dojo_vp_end", "dojo_vp_loot", "dojo_vp_back",
+                              "dojo_vp_currents", "dojo_vp_gold"), MASK),
              **dict.fromkeys(("dojo_vp_island", "dojo_vp_port", "dojo_vp_land", "vp_slipstream", "vp_catch"), WAY),
              **dict.fromkeys(("vp_catch_noisland", "vp_relocate", "vp_save"),
                              "the watch lines', which judge nothing"),
-             **dict.fromkeys(("dojo_vp_hit", "dojo_vp_gold"), "names a spell or a mob, no boss and no step"),
+             "dojo_vp_hit": "names a spell, no boss and no step",
              "dojo_vp_open": CREATED, "dojo_vp_xp": "S6's clear alone, which is read whole or not at all",
              "dojo_vp_mech": "the mask's own line: a kill's readings need it whole", "dojo_vp_stim": STIMULUS,
              "dojo_vp_step": STIMULUS}
 
     def test_the_mask_decides_and_every_line_is_sorted(self):
-        self.sorted_out(names("vp", vortex_pinnacle), {}, self.QUIET)
+        self.sorted_out(names("vp", vortex_pinnacle), {}, self.QUIET, named("vp"))
         self.mask_decides(vp_runs, lambda over: vp_runs.judged(a=vp_runs.set_a({4: over})), vortex_pinnacle,
                           {"altairus": "C8", "asaad": "C6"}, self.NAMED)
