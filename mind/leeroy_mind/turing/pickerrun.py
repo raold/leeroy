@@ -246,9 +246,9 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
     d, on_live = data.path, f"ollama:{LIVE_MODEL}"
     phases = [
         phase("bench", on_live, 10, 19, "bench", "--prompts", d / "bench_prompts.jsonl", "--preset", preset,
-              "--out", out / "bench.json"),
+              "--out", out / "bench.json", "--ollama", ollama),
         phase("public-replies", on_live, 30, 19, "public", "generate", "--contexts", contexts, "--preset", preset,
-              "--out", all_replies, "--digest", digest),
+              "--out", all_replies, "--digest", digest, "--ollama", ollama),
         phase("train", "free", 25, 6, "train", "--local", d / "pairs_local.jsonl", "--public-replies", replies,
               "--contexts", contexts, "--seed", seed, "--models", models, "--out", out, checkpoint_every_min=10.0),
         phase("export", "none", 10, 0, "finish", "--run", out, "--manifest", d / "manifest.json", "--judged",
