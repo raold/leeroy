@@ -1356,7 +1356,8 @@ to read in that run, whatever it did after him. Rule D: G10 judges the members a
   50 Evolution stacks and that it left alive, Corla still fighting), never judged.
 - C7 needs exactly the installed rows' 18 pools in every run.
 - The plan counters (`flicker_max_10s`, `tank_released`, `beam_plans`, `karsh_plans`) read `na` once a second instance
-  was open beside the run: playerbots' plan hook names no instance. `na` is `no data`, never 0.
+  was open beside the run: playerbots' plan hook names no instance. `na` is `no data`, never 0, and a run with it is
+  never left out as one that didn't get to a fight: it is unread there.
 - G8 prints how many of a stimulus's pulls were forced (`forced`), G9 that Karsh has no listed aura to check, and G10
   how many kills that paid XP gave each member nothing (`dead_kills`).
 - G10 judges a member's share as if all five were alive (`gained5`, inside 30-36%), and only of members there and alive
