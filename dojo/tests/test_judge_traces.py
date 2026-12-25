@@ -173,8 +173,8 @@ class ThroneTest(TraceCase):
 
 class MaskCase(TraceCase):
     """The Stonecore and the Vortex Pinnacle leave a run out of a boss's bars by its done mask alone, which names his
-    kill though every line of it is lost. Without a readable mask the run is unread for every boss whose done line it
-    lacks, so no other line has to speak up. What a torn mask hides is not read here yet (review r1 of #820, M8)."""
+    kill though every line of it is lost. Without a mask to believe (a torn mech line, or one that contradicts itself or
+    a done line) the run is unread for every boss whose done line it lacks, so no other line has to speak up."""
     MASK = "the done mask says whether he was killed, and without one the run is unread"
 
     def mask_decides(self, runs, set_a, judge, bars, lines):

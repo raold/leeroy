@@ -58,8 +58,9 @@ The judge reads a run's lines in order and works out which legs are open from th
 asks the instance's own rule whether a leg was live (R14). In an "n of 10" bar a run without a reading counts as not
 clean: the bar passes when it is met anyway, and is no data when reading that run could decide it. Fail closed: a set of
 the wrong size, a missing or malformed line, a population too small or a zero that nothing could have broken makes a
-gate "no data", never a pass, and a known fail beats no data (R1). Verdicts carry ids and counts only, never a log
-line's text or a bot's name.
+gate "no data", never a pass, and a known fail beats no data (R1). A run is left out of a bar as one that never got to
+a boss only by a done mask that nothing contradicts, and G5's pass needs each run's own lines to agree (gates.ends).
+Verdicts carry ids and counts only, never a log line's text or a bot's name.
 
 G1 also fails on another dungeon's boot error that holds one of SPAWN_GROUPS' numbers, a spawn id for example: read the
 line it counts."""
@@ -816,10 +817,24 @@ class _Parsed:
         value = rows[0].get("done_mask", "") if len(rows) == 1 else ""
         return int(value) if g.COUNT.fullmatch(value) else None
 
+    def _sound_mask(self) -> int | None:
+        """The done mask as rule E may believe it, which leaves a run out by it (review r1 of #820, M8): from a whole
+        mech line, of the three bosses alone, and naming each one with a done line or with a kill field written."""
+        try:
+            rows = self._rows(MECH_TAG, MECH)
+        except Malformed:
+            return None
+        if len(rows) != 1:
+            return None
+        mask = rows[0]["done_mask"]
+        told = {b for b, names in KILL_FIELDS.items()
+                if b in self.done or any(rows[0][name] is not None for name in names)}
+        return mask if mask <= ALL_DONE and all(mask >> BOSSES.index(b) & 1 for b in told) else None
+
     def lost_kills(self) -> dict[str, str]:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
-        there, his lines are lost (rule E). Without a readable mask that is every boss without a done line."""
-        mask = self.raw_mask()
+        there, his lines are lost (rule E). Without a mask to believe that is every boss without a done line."""
+        mask = self._sound_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
@@ -1351,7 +1366,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "G1": g.load(boot, named, sizes, MAP, LABEL),
         "G2": _clears("G2", a, SET_84, CLEARS_84), "G3": _clears("G3", b, SET_82, CLEARS_82),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length),
-        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), _deaths),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths), a, "vp"),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda r, _: g.not_trivial(r, BOSSES, TOUGH_NEED), False),
         "G7": _mechanics(a),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
