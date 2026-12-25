@@ -333,6 +333,38 @@ class RunTest(SessionTest):
         self.assertEqual((report["read_back"], self.limit(), self.running), (60, "60", False))
         self.assertTrue(report["ok"], report)
 
+    def test_only_all_six_cases_make_a_passed_gate(self):
+        """Review I-4: one passed case of six said "passed"."""
+        report = self.scenarios(only=("R1",))
+        self.assertEqual((self.cases(report), report["ok"]), ([("R1", "pass")], False))
+        said = patrolrez_run.text(report)
+        self.assertNotIn("passed", said.splitlines()[0].replace("NOT passed", ""))
+        for case in ("control", "H", "R2", "R3", "R4"):
+            self.assertIn(f"  {case}: not run", said)
+        report = self.scenarios()  # the others, in a session of their own
+        self.assertEqual(([case for case, _ in self.cases(report)], report["ok"]), (["control", "H", "R2", "R3", "R4"], True))
+        self.assertTrue(patrolrez_run.text(report).startswith("Patrol scenarios: passed"))
+
+    def test_the_report_says_whether_a_used_self_res_was_ever_written(self):
+        """Review I-6: "never used inside" is a zero."""
+        said = patrolrez_run.text(self.scenarios(only=("H",)))
+        self.assertIn("no line of a used self-res in this build", said)
+        self.realm.dc = lambda text, dc=self.realm.dc: dc(
+            text.replace("provisioned Tanka", "[DC:Shamana] self_res: used discs=3 | provisioned Tanka"))
+        said = patrolrez_run.text(self.scenarios(only=("R1",)))
+        self.assertRegex(said, r"[1-9]\d* lines of a used self-res in this build")
+
+    def test_a_plan_cut_off_before_its_run_is_in_the_report(self):
+        """Review minor 3."""
+        def torn():
+            self.realm.tick()
+            if self.realm.plans:
+                raise OSError("the disk is full")
+        self.clock.on_sleep, self.realm.plays = torn, {"launch": 1}
+        report = self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(report), [("R1", "no data")])
+        self.assertIn("before its run", report["attempts"][0]["detail"])
+
     def test_the_run_is_the_registered_one(self):
         self.scenarios(only=("R1",))
         self.assertEqual(self.realm.sent[0], ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1")
@@ -386,7 +418,7 @@ class RunTest(SessionTest):
         self.assertEqual(self.cases(report), [("control", "pass"), ("H", "pass"), ("R1", "fail"), ("R2", "pass"),
                                               ("R3", "pass"), ("R4", "pass")])
         self.assertFalse(report["ok"])
-        self.assertEqual((self.limit(), self.realm.grace), ("60", [300]))  # no seed follows, so nothing is read back
+        self.assertEqual((self.limit(), self.realm.grace, report["read_back"]), ("60", [300, 60], 60))
 
     def test_a_fail_beats_a_pass(self):
         seen = [dict(case="R1", verdict=v) for v in ("pass", "fail", "no data")]
@@ -472,7 +504,6 @@ class ControlTest(SessionTest):
         self.assertEqual(self.killed(), [["Magea", *map(str, falls.CONTROL_SPOT)],
                                          ["Knighta", *map(str, falls.CONTROL_HIGH)]])
         self.assertEqual(self.started(), [])
-        self.assertTrue(report["ok"], report)
 
     def test_a_watch_that_missed_one_of_them_is_a_fail_and_final(self):
         self.realm.plays = {"control": ["blind"]}
@@ -550,7 +581,7 @@ class CrashTest(SessionTest):
                 self.source = dict(source=play)
                 self.realm.plays = {"R1": [play]}
                 worlds = len(self.realm.grace)
-                report = self.scenarios()
+                report = self.scenarios(go_on="the last one is read")
                 self.assertEqual(self.cases(report), [("control", "pass"), ("H", "pass"), ("R1", "no data")])
                 self.assertTrue(report["attempts"][-1]["crashed"])
                 self.assertIn("the world ended by itself", report["error"])
@@ -622,6 +653,27 @@ class CrashTest(SessionTest):
                 self.assertEqual(self.cases(report), [(case, "no data"), (case, "pass")])
                 self.assertFalse(report["attempts"][0]["crashed"])
 
+    def test_what_broke_before_the_hold_began_counts(self):
+        """Review I-2: a contact at second 5 of the watch, in instance 1; the guard names the hold's own second."""
+        for held_s, verdicts in ((6, ["fail"]), (4, ["no data", "pass"])):
+            with self.subTest(held_s):
+                self.setUp()
+                self.realm.plays = {"R1": ["fail"]}
+                at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((lines_of.DIED + HOUR) / 1000 + held_s))
+
+                def poll():
+                    self.realm.tick()
+                    [out] = (self.root / "data/runs").iterdir()
+                    if self.realm.plans.get("tp-1", {}).get("over"):
+                        (out / "guard-void.json").write_text(json.dumps(dict(format=1, unreadable=[], void=[dict(
+                            hold=1, instance="x", reason="wow", at=at, tries=[
+                                dict(plan="tp-1", set="R1", seed=1, state="launched")])])), encoding="utf-8")
+                self.clock.on_sleep = poll
+                report = self.scenarios(only=("R1",))
+                self.assertEqual([v for _, v in self.cases(report)], verdicts, report["attempts"])
+                self.assertIn("the guard held it: wow", report["attempts"][0]["detail"])
+                self.assertIn("contact with him after 5.0 s", report["attempts"][0]["detail"])
+
     def test_a_hold_named_later_takes_a_pass_back(self):
         def poll():
             self.realm.tick()
@@ -633,7 +685,6 @@ class CrashTest(SessionTest):
         self.clock.on_sleep = poll
         report = self.scenarios(only=("R1", "R2"))
         self.assertEqual(self.cases(report), [("R1", "no data"), ("R2", "pass"), ("R1", "pass")])
-        self.assertTrue(report["ok"], report)
 
     def test_three_held_attempts_of_a_case_stop_it(self):
         def poll():
@@ -662,7 +713,7 @@ class CrashTest(SessionTest):
 
 class LimitTest(SessionTest):
     def test_a_limit_somebody_left_behind_refuses_the_start(self):
-        for text in (f"{KEY} = 300\n", "Other.Key = 1\n"):
+        for text in (f"{KEY} = 300\n", "Other.Key = 1\n", f"{KEY} = 300\n{KEY} = 60\n"):  # the core takes the first
             with self.subTest(text):
                 self.conf.write_text(text, encoding="utf-8")
                 with self.assertRaisesRegex(LayoutError, rf"mod_dungeon_clear\.conf.*{re.escape(KEY)}.*60"):
@@ -706,7 +757,7 @@ class EarlierTest(SessionTest):
         self.realm.plays = {"R1": ["fail"]}
         self.scenarios(only=("R1",))
         self.source = dict(source="def")
-        self.assertTrue(self.scenarios(only=("R1",))["ok"])
+        self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
 
     def test_after_a_crash_only_a_written_reason_goes_on(self):
         self.realm.plays = {"R1": ["crash"]}
@@ -719,6 +770,27 @@ class EarlierTest(SessionTest):
         report = self.scenarios(only=("R1",), go_on="read: an assert in another module")
         self.assertEqual((self.cases(report), report["go_on"]), ([("R1", "pass")], "read: an assert in another module"))
         self.assertIn("read: an assert", patrolrez_run.text(report))
+
+    def test_after_a_crash_another_build_waits_too(self):
+        """Review minor 6: nothing runs again before the crash is read."""
+        self.realm.plays = {"R1": ["crash"]}
+        self.scenarios(only=("R1",))
+        self.source = dict(source="def")
+        with self.assertRaisesRegex(LayoutError, "the world ended by itself.*--go-on"):
+            self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="read")), [("R1", "pass")])
+        self.source = dict(source="ghi")  # and once it is read, it is
+        self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
+
+    def test_two_without_data_in_a_row_count_over_the_sessions(self):
+        """Review I-9, back to the last --go-on."""
+        self.realm.plays, self.owner = {"R1": ["setup", "setup", "setup"]}, [None, "the owner is online"]
+        self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "no data")])
+        report = self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(report), [("R1", "no data")])
+        self.assertIn("R1: no data 2 times in a row", report.get("error", ""))
+        report = self.scenarios(only=("R1",), go_on="read")
+        self.assertEqual(self.cases(report), [("R1", "no data"), ("R1", "pass")])
 
     def test_a_runner_that_died_is_seen_by_the_next_one(self):
         kept = []

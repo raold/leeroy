@@ -157,7 +157,7 @@ def without(lines, *tags):
 def record(plan="tp-1", instance=77, seed=1, **fields):
     return {**dict(runId=f"tr-{plan}", planId=plan, instanceId=instance, level=82, gearIlvl=245, compSeed=seed,
                    bossesKilled=0, bossesTotal=1, durationS=300, deaths=[], comp=[], result="wipe",
-                   failReason="party wiped on him",
+                   failReason="party wiped on him", watchdog=dict(pauseGraceS=60),
                    statusTimeline=[dict(t=1, state="moving"), dict(t=9, state="resting", detail="Waiting.")]),
             **fields}
 
@@ -301,6 +301,17 @@ def ruled(text, rulings):
     for seed, ruling in rulings.items():
         found[seed - 1].ruling = dict(ruling=ruling, reason="x", by="x")
     return found
+
+
+class PauseLimitTest(unittest.TestCase):
+    def test_a_try_whose_record_does_not_say_60_counts_as_neither(self):
+        """A patrol scenario gives its runs 300 s, and `realm diag` has no gate that would notice one."""
+        self.assertEqual((read().harness, read().shown.get("pause_s")), ([], 60))
+        for watchdog in (dict(pauseGraceS=300), dict(pauseGraceS="60"), {}, None):
+            with self.subTest(watchdog=watchdog):
+                found = read(rec=KILLED | dict(watchdog=watchdog))
+                self.assertIn("pause limit", " ".join(found.harness))
+                self.assertIsNone(brc_diag.settled(found))
 
 
 class RulesTest(unittest.TestCase):
