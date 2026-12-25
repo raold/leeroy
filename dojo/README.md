@@ -2833,8 +2833,8 @@ instance:
 `scripts/dojo/preflight.ps1` (PowerShell 7.2+) checks a layout and prints one
 `ok`/`FAIL`/`note` line per check. It never starts a server, connects to a
 database or prints a credential; the only programs it runs are git (rev-parse,
-remote, status, merge-base, ls-files, with fsmonitor off) and the version
-queries of cmake, Python and vswhere.
+remote, status, merge-base, with fsmonitor off) and the version queries of
+cmake, Python and vswhere.
 
 ```powershell
 pwsh -NoProfile -File scripts/dojo/preflight.ps1 -Layout <layout.json>                    # check
@@ -2855,7 +2855,7 @@ would miss the other), or a `mod-dojo` that does not ship `Dojo.Enable = 0`;
 a file git ignores where the build would read it (below `src`, `conf` or `deps`
 or a CMake file, in the core, playerbots, dungeon-clear and each of the source's
 modules, and anywhere in a folder of the core's `modules/` that is no link),
-since `git status` is silent about it and the checkout still counts as clean:
+since a plain `git status` is silent about it and the checkout counts as clean:
 AzerothCore ignores `src/server/scripts/Custom/*`, `conf/*` and `modules/*`
 (`.rej`, `.orig`, `.pyc` and `__pycache__` may stay);
 a junction or symlink that leaves the isolated checkouts,

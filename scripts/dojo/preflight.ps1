@@ -31,8 +31,8 @@ checking that the isolated checkout descends from it; from then on the isolated
 checkout must descend from the recorded base instead of the live head, and the
 layout must keep naming the same base. The live baseline is still recorded. Database passwords and users
 are never printed. The only programs it runs are git (rev-parse, remote, status,
-merge-base, ls-files, with fsmonitor off), and cmake, Python and vswhere for
-their versions.
+merge-base, with fsmonitor off), and cmake, Python and vswhere for their
+versions.
 
 Exit status: 0 when nothing failed, 1 when a check failed, 2 when the layout
 cannot be read.
@@ -940,8 +940,8 @@ foreach ($scan in $scanned) {
 
 # --- ignored files in the sources ---
 
-# `git status` says nothing of a file that .gitignore covers, so its checkout counts as clean, and the build reads the
-# file all the same: AzerothCore ignores src/server/scripts/Custom/* and conf/*, and CMake compiles the first and
+# Unasked, `git status` says nothing of a file .gitignore covers, so its checkout counts as clean, and the build reads
+# the file all the same: AzerothCore ignores src/server/scripts/Custom/* and conf/*, and CMake compiles the first and
 # includes conf/config.cmake. So nothing ignored may lie there, whatever its ending, but what a refused patch, a merge
 # or Python leaves. The core ignores its modules/ too. What a link there leads to is asked in its own checkout (the
 # module checks above keep it in one), but a folder that is no link lies in no commit, so none of it may be ignored.
@@ -958,15 +958,16 @@ foreach ($name in 'source', 'core', 'playerbots', 'dungeonclear') {
     $root = Get-DojoValue $resolved $name
     if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
     $where = if ($name -eq 'source') { $inModules } elseif ($name -eq 'core') { $built + $ownFolders } else { $built }
-    $raw = @(Invoke-DojoGit -C $root ls-files -z --others --ignored --exclude-standard @where 2>$null) -join "`n"
+    $raw = @(Invoke-DojoGit -C $root status --porcelain=v1 -z --ignored --untracked-files=all @where 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) {
         Add-DojoCheck 'FAIL' "ignored $name" "git cannot list the ignored files of $root"
         continue
     }
-    $found = @($raw.Split([char]0) | Where-Object {
+    $ignored = @($raw.Split([char]0) | Where-Object { $_ -clike '!! *' } | ForEach-Object { $_.Substring(3) })
+    $found = @($ignored | Where-Object {
         # Git names a link to another checkout like a repository of its own, whatever it is asked for.
         $isLink = $name -eq 'core' -and $_ -match '^modules/([^/]+)/$' -and $Matches[1] -in $moduleLinks
-        $_ -and -not $isLink -and $_ -notmatch $DojoLeftovers })
+        -not $isLink -and $_ -notmatch $DojoLeftovers })
     if ($found.Count -gt 0) {
         $named = ($found | Select-Object -First 20) -join ', '
         if ($found.Count -gt 20) { $named += ", $($found.Count - 20) more" }
