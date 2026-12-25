@@ -238,6 +238,10 @@ class MechanicsTest(unittest.TestCase):
                 g = gates([run() for _ in range(9)] + [bad])
                 for name in ("G7", "C1", "C3", "C4", "C5", "C9"):
                     self.assertEqual(g[name].verdict, "no data", name)
+                self.assertEqual(g["C2"].verdict, "pass")  # nine clean runs decide eight of ten, whatever this one held
+                self.assertIn("1 unread", g["C2"].detail)
+                short = [run(mech={"karsh_stacks_max": 4}) for _ in range(2)]
+                self.assertEqual(verdict("C2", set_82=short + [run() for _ in range(7)] + [bad]), "no data")
 
 
 class ChecklistTest(unittest.TestCase):
