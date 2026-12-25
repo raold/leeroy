@@ -1,0 +1,235 @@
+From 80793bd48def90a62bf2b7cc18d0bf4d4e8bc3d9 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 02:02:51 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Keep the bots off Corla's kneeling zealots
+
+---
+ conf/playerbots.conf.dist              |  4 ++++
+ src/Ai/Dungeon/BRC/BRCActionContext.h  |  2 ++
+ src/Ai/Dungeon/BRC/BRCActions.cpp      | 18 ++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCActions.h        |  8 ++++++++
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp     | 12 +++++++++---
+ src/Ai/Dungeon/BRC/BRCTriggerContext.h |  2 ++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 11 +++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h       | 11 +++++++++++
+ src/PlayerbotAIConfig.cpp              |  1 +
+ src/PlayerbotAIConfig.h                |  1 +
+ 10 files changed, 67 insertions(+), 3 deletions(-)
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index a1e631fb..69eaacd7 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -540,6 +540,10 @@ Playerbots.BrcSkullcrackerKeepRunning = 1
+ # stop at 14 yd when its way to 17 yd and more takes longer. 0 takes the shortest way to 17 yd or more.
+ Playerbots.BrcSkullcrackerQuickestWay = 1
+ 
++# Blackrock Caverns, Corla: no bot fights a zealot that still kneels in a beam (they take 1% of any damage), and a bot
++# that is on one turns to its own role's target. 0 lets them. Default: 1.
++Playerbots.BrcSpareKneelingZealots = 1
++
+ # Opt-in Malygos drake positioning/rotation and human-led Flame Leviathan vehicles.
+ # Uses normal boarding and spell costs; never moves the human or skips a boss.
+ Playerbots.RaidVehicleSupport = 0
+diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
+index 946ef683..c3e751ed 100644
+--- a/src/Ai/Dungeon/BRC/BRCActionContext.h
++++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
+@@ -18,6 +18,7 @@ public:
+         creators["brc attack chains of woe"] = &CataDungeonBrcActionContext::attack_chains_of_woe;
+         creators["brc skullcracker run"] = &CataDungeonBrcActionContext::skullcracker_run;
+         creators["brc corla beam"] = &CataDungeonBrcActionContext::corla_beam;
++        creators["brc leave zealot"] = &CataDungeonBrcActionContext::leave_zealot;
+         creators["brc karsh tank"] = &CataDungeonBrcActionContext::karsh_tank;
+         creators["brc karsh lava"] = &CataDungeonBrcActionContext::karsh_lava;
+         creators["brc beauty spread"] = &CataDungeonBrcActionContext::beauty_spread;
+@@ -30,6 +31,7 @@ private:
+     static Action* attack_chains_of_woe(PlayerbotAI* botAI) { return new BrcAttackChainsOfWoeAction(botAI); }
+     static Action* skullcracker_run(PlayerbotAI* botAI) { return new BrcSkullcrackerRunAction(botAI); }
+     static Action* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamAction(botAI); }
++    static Action* leave_zealot(PlayerbotAI* botAI) { return new BrcLeaveZealotAction(botAI); }
+     static Action* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankAction(botAI); }
+     static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
+     static Action* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadAction(botAI); }
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index 47d2acf7..f6d30e7d 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -172,6 +172,24 @@ bool BrcCorlaBeamAction::Execute(Event /*event*/)
+     return BrcBeamMove(bot, to) && MoveToSpot(to);
+ }
+ 
++bool BrcLeaveZealotAction::Execute(Event /*event*/)
++{
++    if (!BrcOnKneelingZealot(bot, AI_VALUE(Unit*, "current target")))
++        return false;
++    // Stock never takes a tank off one: it lets a tank change only from a target that is fighting a tank
++    // (TankAssistTrigger), and a kneeling zealot fights nobody.
++    bool const tank = PlayerbotAI::IsTank(bot);
++    Unit* next = tank ? AI_VALUE(Unit*, "tank target") : AI_VALUE(Unit*, "dps target");
++    if (!next || BrcOnKneelingZealot(bot, next) || !Attack(next))
++        return false;
++    for (Unit* unit : bot->m_Controlled)
++        if (IsControllableMinion(unit) && unit->GetVictim() != next)
++            CommandPetAttack(unit->ToCreature(), next);
++    LOG_INFO("playerbots", "brc_zealot_left instance={} bot={} tank={} to={}", bot->GetInstanceId(),
++             bot->GetGUID().GetCounter(), tank ? 1 : 0, next->GetEntry());
++    return true;
++}
++
+ bool BrcKarshTankAction::Execute(Event /*event*/)
+ {
+     Position to;
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
+index 5d2dbfc6..2f0c860d 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.h
++++ b/src/Ai/Dungeon/BRC/BRCActions.h
+@@ -60,6 +60,14 @@ public:
+     bool Execute(Event event) override;
+ };
+ 
++// Patch 0112. Corla: a bot on a kneeling zealot turns to its own role's pick, its pet with it.
++class BrcLeaveZealotAction : public AttackAction
++{
++public:
++    BrcLeaveZealotAction(PlayerbotAI* botAI) : AttackAction(botAI, "brc leave zealot") {}
++    bool Execute(Event event) override;
++};
++
+ class BrcKarshTankAction : public BrcMovementAction
+ {
+ public:
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+index 5d6fa379..9f5525ff 100644
+--- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+@@ -25,6 +25,8 @@ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+     // Patch 0104: below the attack on the chain, which picks the target; above every rotation.
+     triggers.push_back(new TriggerNode("brc chain burst", { NextAction("brc chain burst", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc corla beam", { NextAction("brc corla beam", ACTION_RAID + 1) }));
++    // Patch 0112: below the walk to a beam post, above every stock pick of a target.
++    triggers.push_back(new TriggerNode("brc leave zealot", { NextAction("brc leave zealot", ACTION_RAID) }));
+     triggers.push_back(new TriggerNode("brc karsh tank", { NextAction("brc karsh tank", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc karsh lava", { NextAction("brc karsh lava", ACTION_RAID + 1) }));
+     triggers.push_back(new TriggerNode("brc beauty spread", { NextAction("brc beauty spread", ACTION_RAID) }));
+@@ -39,18 +41,22 @@ void CataDungeonBrcStrategy::InitMultipliers(std::vector<Multiplier*>& multiplie
+ }
+ 
+ // Never a target: Obsidius' shadows (they absorb everything and turn on whoever hits them), Runty, and Beauty's other
+-// pups while they are not fighting, since on normal each can be pulled alone.
++// pups while they are not fighting, since on normal each can be pulled alone. Patch 0112: nor Corla's kneeling zealots,
++// which take 1% of any damage; one that evolves has another entry, so it is a target from that update on.
+ void CataDungeonBrcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType /*type*/)
+ {
+     Player* bot = botAI->GetBot();
+     if (bot->GetMapId() != BRC_MAP_ID)
+         return;
+     for (uint32 entry : { uint32(NPC_SHADOW_OF_OBSIDIUS), uint32(NPC_RUNTY), uint32(NPC_LUCKY), uint32(NPC_SPOT),
+-                          uint32(NPC_BUSTER) })
++                          uint32(NPC_BUSTER), uint32(NPC_TWILIGHT_ZEALOT) })
+     {
++        if (entry == NPC_TWILIGHT_ZEALOT && !sPlayerbotAIConfig.BrcSpareKneelingZealots)
++            continue;
+         std::list<Creature*> found;
+         bot->GetCreatureListWithEntryInGrid(found, entry, 100.0f);
+-        bool const always = entry == NPC_SHADOW_OF_OBSIDIUS || entry == NPC_RUNTY;
++        bool const always =
++            entry == NPC_SHADOW_OF_OBSIDIUS || entry == NPC_RUNTY || entry == NPC_TWILIGHT_ZEALOT;
+         for (Creature* creature : found)
+             if (creature->IsAlive() && (always || !creature->IsInCombat()))
+                 exclusions.insert(creature->GetGUID());
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+index e274372f..dc3a08c9 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggerContext.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+@@ -18,6 +18,7 @@ public:
+         creators["brc chains of woe"] = &CataDungeonBrcTriggerContext::chains_of_woe;
+         creators["brc skullcracker"] = &CataDungeonBrcTriggerContext::skullcracker;
+         creators["brc corla beam"] = &CataDungeonBrcTriggerContext::corla_beam;
++        creators["brc leave zealot"] = &CataDungeonBrcTriggerContext::leave_zealot;
+         creators["brc karsh tank"] = &CataDungeonBrcTriggerContext::karsh_tank;
+         creators["brc karsh lava"] = &CataDungeonBrcTriggerContext::karsh_lava;
+         creators["brc beauty spread"] = &CataDungeonBrcTriggerContext::beauty_spread;
+@@ -30,6 +31,7 @@ private:
+     static Trigger* chains_of_woe(PlayerbotAI* botAI) { return new BrcChainsOfWoeTrigger(botAI); }
+     static Trigger* skullcracker(PlayerbotAI* botAI) { return new BrcSkullcrackerTrigger(botAI); }
+     static Trigger* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamTrigger(botAI); }
++    static Trigger* leave_zealot(PlayerbotAI* botAI) { return new BrcLeaveZealotTrigger(botAI); }
+     static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
+     static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
+     static Trigger* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadTrigger(botAI); }
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 283b959c..0c602461 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -485,6 +485,17 @@ bool BrcBeautySpreadTrigger::IsActive() { return BrcBeautyCrowded(bot); }
+ 
+ bool BrcObsidiusShadowTrigger::IsActive() { return BrcShadowOnBot(bot); }
+ 
++bool BrcOnKneelingZealot(Player* bot, Unit* target)
++{
++    return sPlayerbotAIConfig.BrcSpareKneelingZealots && target && bot->GetMapId() == BRC_MAP_ID &&
++           target->GetEntry() == NPC_TWILIGHT_ZEALOT && target->IsAlive();
++}
++
++bool BrcLeaveZealotTrigger::IsActive()
++{
++    return BrcOnKneelingZealot(bot, AI_VALUE(Unit*, "current target"));
++}
++
+ bool BrcChainRangedTrigger::IsActive()
+ {
+     Unit* chain = BrcChainToShoot(bot);
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 4e0ab028..29d7db38 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -85,6 +85,9 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
+ // Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
+ // moved when it was given.
+ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
++// Patch 0112. Corla: the unit is one of her zealots that still kneels, going by the entry it has now, and the switch is
++// on. Such a zealot takes 1% of any damage and fights nobody.
++bool BrcOnKneelingZealot(Player* bot, Unit* target);
+ // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
+ bool BrcBeamMove(Player* bot, Position& to);
+ // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
+@@ -129,6 +132,14 @@ public:
+     bool IsActive() override;
+ };
+ 
++// Patch 0112. The bot's current target is one of Corla's kneeling zealots.
++class BrcLeaveZealotTrigger : public Trigger
++{
++public:
++    BrcLeaveZealotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc leave zealot") {}
++    bool IsActive() override;
++};
++
+ class BrcKarshTankTrigger : public Trigger
+ {
+ public:
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 50c145c4..f5d8c2d4 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -322,6 +322,7 @@ bool PlayerbotAIConfig::Initialize()
+     TocWormSupport = sConfigMgr->GetOption<bool>("Playerbots.TocWormSupport", true);
+     BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerKeepRunning", true);
+     BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerQuickestWay", true);
++    BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>("Playerbots.BrcSpareKneelingZealots", true);
+     RaidVehicleSupport = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleSupport", false);
+     LichKingMechanics = sConfigMgr->GetOption<bool>("Playerbots.LichKingMechanics", false);
+ 
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index e372573b..f0a656d0 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -115,6 +115,7 @@ public:
+     bool TocWormSupport;
+     bool BrcSkullcrackerKeepRunning;
+     bool BrcSkullcrackerQuickestWay;
++    bool BrcSpareKneelingZealots;
+     bool RaidVehicleSupport;
+     bool LichKingMechanics;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
