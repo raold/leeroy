@@ -79,12 +79,17 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertIn("!victim->GetCharmerOrOwnerPlayerOrPlayerItself()", begin)
         self.assertRegex(begin, r"Write\(watch->Joined\(mob->GetGUID\(\)\.GetRawValue\(\), MobOf\(mob\), Now\(\)\)\);")
         self.assertIn("Write(watch->Died(unit->GetGUID().GetRawValue(), Now()));", self.method("OnUnitDeath"))
-        self.assertIn("Write(watch->Read(TrashFighting(map), Now()));", self.function("void Tick"))
+        self.assertRegex(self.function("void Tick"), r"(?s)Write\(watch->Read\(TrashFighting\(map\), Now\(\)\)\);"
+                                                     r".*Write\(run->Tick\(")  # before the run's lines of the reading
         self.assertIn("trash.emplace(instance, TrashWatch(instance, Now()));", self.function("void OpenRun"))
         self.assertIn("trash.erase(instance);", self.function("bool Close"))
         fighting = self.function("std::map<uint64_t, TrashMob> TrashFighting")
-        for part in ("GetPvECombatRefs()", "mob->IsAlive()", "player->m_Controlled"):
-            self.assertIn(part, fighting)
+        self.assertIn("one->GetCombatManager().GetPvECombatRefs()", fighting)
+        self.assertRegex(fighting, r"meets\(player\);\n\s*for \(Unit\* pet : player->m_Controlled\)\n"
+                                   r"\s*if \(pet && pet->IsInWorld\(\)\)\n\s*meets\(pet\);")  # held by a pet alone, too
+        # A spell on its way already holds the mob for the caster, not yet for the mob: it fights from the hit on.
+        self.assertRegex(fighting, r"mob && mob->IsAlive\(\) && !entry\.second->IsSuppressedFor\(mob\)\)\n"
+                                   r"\s*fighting\.emplace\(")
         self.assertIn("return mob && mob->GetSpawnId() ? mob : nullptr;", self.function("Creature* TrashOf"))
 
 
