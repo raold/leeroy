@@ -1071,11 +1071,12 @@ class XpTest(unittest.TestCase):
 AT_MARI = {"skip": ("mari", "liu", "sha"),
            "mech": {"done_mask": 2, "door_mari_samples": 0, "door_sha_samples": 0, "twin_opened": 0, "twin_after_ms": 0,
                     "exits_opened": 0, "exits_after_ms": 0, "kill17_ms": 0, "liu_summoned": 0, "liu_after_ms": 0,
-                    "waters_ticks": 0, "waters_hits": 0, "waters_hits_wading": 0, "touch_applications": 0,
+                    "bubble_gone_seen": 0, "waters_ticks": 0, "waters_hits": 0, "waters_hits_wading": 0,
+                    "touch_applications": 0,
                     "touch_holders_max": 0, "nothingness_pulses": 0, "nothingness_hits": 0}}
 AT_LOREWALKER = {"skip": ("lorewalker", "liu", "sha"),
-                 "mech": {**AT_MARI["mech"], "done_mask": 1, "door_mari_samples": 150, "waters_ticks": 30,
-                          "waters_hits": 6, "waters_hits_wading": 6}}
+                 "mech": {**AT_MARI["mech"], "done_mask": 1, "door_mari_samples": 150, "bubble_gone_seen": 1,
+                          "waters_ticks": 30, "waters_hits": 6, "waters_hits_wading": 6}}
 AT_COURTYARD = {"skip": ("liu", "sha"),
                 "mech": {**AT_LOREWALKER["mech"], "done_mask": 3, "twin_opened": 1, "twin_after_ms": 1000,
                          "exits_opened": 1, "exits_after_ms": 1000}}
@@ -1206,6 +1207,15 @@ class LateFightTest(unittest.TestCase):
                 gates_ = judged(a=set_a({3: self.with_mech(AT_SHA, **{count: 1})}))
                 self.assertEqual(gates_["C1"].verdict, "no data", gates_["C1"].detail)
                 self.assertEqual(gates_["C8"].verdict, "pass", gates_["C8"].detail)
+
+    def test_what_mari_s_pulls_count_says_that_the_run_got_to_her(self):
+        for count in ("bubble_stuck_pulls", "bubble_gone_seen", "waters_ticks", "waters_hits", "waters_hits_unknown",
+                      "waters_hits_dry"):
+            with self.subTest(count=count):
+                gates_ = judged(a=set_a({3: self.with_mech(AT_MARI, **{count: 1})}))
+                self.assertEqual(gates_["C1"].verdict, "no data", gates_["C1"].detail)
+                self.assertEqual(gates_["C6"].verdict, "fail" if count == "waters_hits_dry" else
+                                 "pass" if count == "waters_ticks" else "no data", gates_["C6"].detail)
 
     def test_a_run_whose_encounters_cannot_be_read_never_counts_as_not_there(self):
         """C2 and C6 read the mech line alone, which cannot say whether a later boss was fought."""
