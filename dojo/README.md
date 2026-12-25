@@ -2521,12 +2521,25 @@ In order, and by the names `--only` takes (repeat it for several):
   `brc-obsidius`, which only a build that has them can run.
 
 A boss gets seeds 1-5, then 6-10 in order until he has 3 kills or 3 lost pulls; if the seeds run out first he is
-undecided. A try is settled as one of two things: he died or he wiped the party in his first pull, shown by the run's
-own lines and its own record, with nothing else found. Everything else is "to look at", whatever its name, and counts
-neither way until a person rules on it; it still spends its seed. He stops early when his first two tries end in the
-same fault 1, when two harness faults come in a row, or when two parties in a row die on their way by the same cause:
-then the start point may be bad, and a person decides. No ruling lifts an early stop, and `--resume` starts nothing
-more for him.
+undecided. His first pull that ends decides a try, and later ones are only listed. A try is settled when he died or he
+wiped the party in that pull, shown by the run's own lines and its own record, with nothing else found. Everything else
+is "to look at", whatever its name, and counts neither way until a person rules on it; it still spends its seed. That
+holds for a reset too.
+
+A try is disturbed when a mob that the design names for its start (`NAMED` in the code, by spawn) was in that pull, from
+its beginning or later, or when the party died before it. Such a loss counts as neither a kill nor a lost pull, without
+a ruling; a kill stays a kill; a party that died on its way stays "no pull", to look at. The report names each mob with
+its entry, its spawn and the time. A patrol killed before the pull, one that joins a later pull, and the same mob at
+another start change nothing. A lost pull whose `dojo_brc_trash` lines can't all be read is to look at, never taken for
+undisturbed: a line is cut or garbled, a mob died that never joined, a state line counts more living mobs than the lines
+account for, or a named kind hurt a member and never joined. A mob that fought somebody else before the party writes no
+joining line, so it reads as a lost one. In a kill the report only says that nobody can tell. A mob whose joining line
+is lost whole can't be noticed when it came after the last state line before a wipe and no death line names its kind.
+Rom'ogg's run and Obsidius' start have no named mobs, so their trash lines decide nothing.
+
+A boss stops early when his first two tries end in the same fault 1, when two harness faults come in a row, or when two
+of his tries were disturbed, won or lost and at any seed: then he goes to the PM. No ruling lifts an early stop, and
+`--resume` starts nothing more for him.
 
 The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server went
 down, or a script logged an error). For the rest it gives the evidence: a boss who left the fight with members alive, a
@@ -2535,8 +2548,8 @@ or one that no line shows, or blames him for a wipe), a pull whose run has no re
 than 15 s without a state line. A lost fight alone is never a fault. A harness fault says nothing about the dungeon: a
 setup that failed, a run that was cut off, aborted or stopped at the runner's own limit before a pull, a pull at
 Obsidius without Raz, no stage line at a later start, or lines and a record that don't show what the run was. A stage
-line in a run from the entrance stops the whole session. A mob that fought already as a pull began is named by entry and
-spawn, and changes nothing in what the try counts as; a group that was dead by then leaves no line.
+line in a run from the entrance stops the whole session. Any other mob that fought already as a pull began is named by
+entry and spawn, and changes nothing in what the try counts as; a group that was dead by then leaves no line.
 
 The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: yes" is printed as soon as the
 lost pulls alone decide it, with whatever is still open beside it. "The sets wait: no" needs everything to be there:
@@ -2548,10 +2561,11 @@ the answer.
 While a try is "to look at", the report gives the range ("kills 1 to 3 of 5"). Put the rulings in `rulings.json` in the
 run's folder, with the plan and seed the report names, and run `realm --layout <layout> diag --report <dir>`. It starts
 nothing and asks no realm; `--resume` reads the rulings too.
-`ruling` is `kill`, `lost` or `none` (it counts neither way), and an entry that fits no open try is refused. Only a kill
-that the lines show can be ruled a kill, and only without a fault of any kind. A harness fault that a person ruled
-`none` counts as neither a kill nor a loss, the next seed runs, and "The sets wait: no" still needs three kills at every
-boss. The report shows such a try as ruled, with the reason, and a fault 1 or 5 stays to be fixed:
+`ruling` is `kill`, `lost`, `disturbed` (neither, and one of the two that stop a boss) or `none` (neither), and an entry
+that fits no open try is refused. Only a kill that the lines show can be ruled a kill, and only without a fault of any
+kind, and a disturbed try can't be ruled lost. A harness fault that a person ruled `none` counts as neither a kill nor a
+loss, the next seed runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as
+ruled, with the reason, and a fault 1 or 5 stays to be fixed:
 
 ```json
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]

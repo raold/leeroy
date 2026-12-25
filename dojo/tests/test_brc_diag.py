@@ -980,7 +980,8 @@ class DisturbedTest(unittest.TestCase):
             "an unknown event": dict(trash=[made(mob, event="joi")]),
             "another instance": dict(trash=[made(mob, instance=7)]),
             "cut after its name": dict(trash=["dojo_brc_trash"]), "cut in its name": dict(trash=["12:00 dojo_brc_tra"]),
-            "cut before its name can tell": dict(trash=["12:00 dojo_brc_"]),
+            "cut before its name can tell": dict(trash=["12:00 dojo_brc_"]), "cut sooner": dict(trash=["12:00 dojo_b"]),
+            "a garbled name": dict(trash=[mob.replace("dojo_brc", "dojo_xrc")]),
             "a field twice": dict(trash=[mob + " ms=1"]), "another entry": dict(trash=[made(mob, entry=3999)]),
             "a state's trash": dict(states="39994"), "a state's trash, no count": dict(states="39994:x"),
             "it killed a member": dict(death=dict(killer=39994)),
@@ -2515,8 +2516,8 @@ class SessionTest(unittest.TestCase):
         self.realm.plays = {("brc-karsh", 1): "reset", ("brc-karsh", 2): "stall"}
         report = self.diag(only=("karsh",))
         text = brc_diag.text(report)
-        self.assertRegex(text, r"Karsh \(brc-karsh\): kills 3, lost pulls 0, faults 1, harness faults 0, to look at 2 "
-                               r"\(kills 3 of 5, by how they are ruled\); stopped by: 3 kills; undecided")
+        self.assertRegex(text, r"Karsh \(brc-karsh\): kills 3, lost pulls 0, disturbed 0, faults 1, harness faults 0, "
+                               r"to look at 2 \(kills 3 of 5, by how they are ruled\); stopped by: 3 kills; undecided")
         self.assertRegex(text, r"(?m)^  3 +\| kill +\| 90\.0 s \| 1\.5% +\| 4 +\| 45\.0 s t by 39980 \(melee\) +\| "
                                r"cleave_nontank 0, reheat_stacks 3,5 \| yes +\| kill$")
         self.assertRegex(text, r"seed 1 \(plan tp-1\), to look at: he left the fight with 4 alive")
