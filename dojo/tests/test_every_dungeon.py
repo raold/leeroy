@@ -583,6 +583,7 @@ class EventLoopTest(unittest.TestCase):
         """run_on reads while loops alone. Whatever draws events another way may lose a cast without being seen."""
         found = [f"{path.parent.name}/{path.name} {creature}" for path in sorted(DUNGEONS.glob("*/*"))
                  for creature in drawn_outside(path.read_text(encoding="utf-8"))]
+        self.assertEqual(len(found), len(set(found)), "one entry can't speak for two draws: make them one loop")
         self.assertEqual(sorted(found), sorted(SINGLE_DRAWS), "each needs a reason, and nothing else has one")
 
     def test_every_dungeon_has_event_loops_to_read(self):
