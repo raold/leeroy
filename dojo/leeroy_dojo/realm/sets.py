@@ -663,12 +663,14 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
                 continue
             spec = specs[entry["set"]]
             why = mismatch(entry["record"], table, spec, entry["seed"]) or setup_fault(entry["record"])
+            ruled_out = {}
             if not why:
                 entry["gear"], why = dressed(layout, spec, entry["record"])
+                ruled_out = dict(gear=entry["gear"], result=entry["record"].get("result"))
             if why:
                 state["runs"].remove(entry)
                 state["faults"].append(dict(set=entry["set"], seed=entry["seed"], session=entry["session"],
-                                            plan=entry["plan"], why=f"record: {why}",
+                                            plan=entry["plan"], why=f"record: {why}", **ruled_out,
                                             **setup_failure(entry["record"])))
 
 
@@ -1049,10 +1051,11 @@ def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
 
 def _failed_setups(state: dict) -> list[dict]:
     """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed;
-    the stage and the reason are dungeon-clear's. One the guard held counts as neither: it is void, with the hold's
-    reason."""
-    keep = ("set", "seed", "why", "setupStage", "failReason", "void")
-    return [dict({k: fault[k] for k in keep if k in fault}, counted="void" if "void" in fault else "setup fault")
+    the stage and the reason are dungeon-clear's. A run its group's gear ruled out names its result. One the guard held
+    counts as neither: it is void, with the hold's reason."""
+    keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
+    return [dict({k: fault[k] for k in keep if k in fault},
+                 counted="void" if "void" in fault else "gear fault" if "gear" in fault else "setup fault")
             for fault in state.get("faults", [])] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
@@ -1065,8 +1068,8 @@ def _counts(table: Sets, out: Path, state: dict, report: dict) -> None:
         report["stopped_early"] = state["stopped_early"]
     report["faults"] = len(state.get("faults", []))
     report["failed_setups"] = _failed_setups(state)
-    report["gear"] = [dict(set=r["set"], seed=r["seed"], average=worn["average"], lowest=worn["lowest"])
-                      for r in state["runs"] if (worn := r.get("gear"))]
+    report["gear"] = [dict(set=r["set"], seed=r["seed"], **{k: v for k, v in r["gear"].items() if k != "members"})
+                      for r in state["runs"] if r.get("gear")]
     report["voids"] = _void_list(table, out, state)
     if capped := _capped(state):
         report["void_cap"] = "; ".join(capped.values())

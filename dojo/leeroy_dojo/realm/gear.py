@@ -4,12 +4,16 @@ quality, the server allowed blue at most, and every group wore item level 196 wh
 dungeon-clear logs a run's five characters out, which saves them, just before it writes the run's record; the saves
 land in the background. So a character's gear is this run's once the database shows it logged out and saved within
 SAVED_WITHIN_S of the run's end: before that it is what it wore in an earlier run, and after another login it may be a
-later one's."""
+later one's.
+
+The bots put on what they win, and the bosses drop more than a set's cap. So a piece of the run's own loot counts as at
+most the cap; anything else above it counts in full, since a plan never gives it."""
 
 from __future__ import annotations
 
 import subprocess
 import time
+from collections import Counter
 
 from . import mysql
 
@@ -50,6 +54,30 @@ def _rows(layout, guids: list[int]) -> list[list[str]]:
         f"WHERE c.guid IN ({', '.join(map(str, guids))})", layout.schemas["characters"])
 
 
+def _loot(record: dict) -> Counter:
+    """How often each member of the run received each item, by the record's own list."""
+    got = Counter()
+    for one in record["loot"] if isinstance(record.get("loot"), list) else ():
+        if isinstance(one, dict) and type(one.get("itemId")) is int and type(one.get("count")) is int:
+            got[one.get("name"), str(one["itemId"])] += one["count"]
+    return got
+
+
+def _capped(name, rows: list[list[str]], loot: Counter, cap: int) -> tuple[dict[int, tuple[int, int]], int, int]:
+    """A member's items by slot, (item level, inventory type), then how many above the cap are the run's own loot,
+    each counted as the cap, and how many are not."""
+    items, looted, above = {}, 0, 0
+    for slot, level, kind, item in rows:
+        level = int(level)
+        if level > cap and loot[name, item] > 0:
+            loot[name, item] -= 1
+            level, looted = cap, looted + 1
+        elif level > cap:
+            above += 1
+        items[int(slot)] = (level, int(kind))
+    return items, looted, above
+
+
 def _member(guid: int, items: dict[int, tuple[int, int]]) -> dict:
     """An empty slot counts as 0, but for the off-hand beside a two-hander."""
     free = OFF_HAND not in items and items.get(MAIN_HAND, (0, 0))[1] == TWO_HANDER
@@ -58,7 +86,7 @@ def _member(guid: int, items: dict[int, tuple[int, int]]) -> dict:
                 empty=sum(slot not in items for slot in slots))
 
 
-def _read(layout, guids: list[int], ended: int) -> dict:
+def _read(layout, record: dict, guids: list[int], ended: int, cap: int) -> dict:
     found = {guid: [] for guid in guids}
     for guid, *row in _rows(layout, guids):
         found[int(guid)].append(row)
@@ -71,20 +99,24 @@ def _read(layout, guids: list[int], ended: int) -> dict:
     items = {guid: [row[2:] for row in rows if row[2] != "NULL"] for guid, rows in found.items()}
     if any("NULL" in item for worn in items.values() for item in worn):
         raise Unread("an item without an item level")
-    members = [_member(guid, {int(slot): (int(level), int(kind)) for slot, level, kind, _ in items[guid]})
-               for guid in guids]
+    names, loot = {member["guid"]: member.get("name") for member in record["comp"]}, _loot(record)
+    worn = {guid: _capped(names[guid], items[guid], loot, cap) for guid in guids}
+    members = [_member(guid, worn[guid][0]) for guid in guids]
     averages = [member["average"] for member in members]
-    return dict(average=round(sum(averages) / PARTY, 1), lowest=min(averages), members=members)
+    return dict(average=round(sum(averages) / PARTY, 1), lowest=min(averages),
+                looted=sum(looted for _, looted, _ in worn.values()), above=sum(above for *_, above in worn.values()),
+                members=members)
 
 
 def worn(layout, record: dict, cap: int) -> dict:
-    """The group's average item level, its lowest member's, and each member's with its empty slots, once the run's saves
-    have landed; Unread if they have not within WAIT_S, or nothing can tell."""
+    """The group's average item level, its lowest member's, how many pieces above the cap are the run's own loot
+    (`looted`) and how many are not (`above`), and each member's average with its empty slots, once the run's saves have
+    landed; Unread if they have not within WAIT_S, or nothing can tell."""
     guids, ended = _party(record)
     until = time.monotonic() + WAIT_S
     while True:
         try:
-            return _read(layout, guids, ended)
+            return _read(layout, record, guids, ended, cap)
         except Unread as error:
             why = str(error)
         except (mysql.MysqlError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
@@ -108,7 +140,7 @@ def fault(reading: dict, cap: int, expected: int) -> str | None:
 
 
 def checked(layout, record: dict, cap: int, expected: int) -> tuple[dict | None, str | None]:
-    """What the group wore, and why its run is a harness fault, or None."""
+    """What the group wore, and why its run is a harness fault, or None. The run's result plays no part."""
     try:
         reading = worn(layout, record, cap)
     except Unread as error:
