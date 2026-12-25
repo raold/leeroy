@@ -83,6 +83,8 @@ def add_parser(sub) -> None:
     diag.add_argument("--only", action="append", choices=DIAG_PARTS, help="run only these parts now")
     folder = diag.add_mutually_exclusive_group()
     folder.add_argument("--resume", type=Path, help="go on with the diagnosis in this directory")
+    diag.add_argument("--reason", help="with --resume, after a world that ended by itself: why it did, in a person's "
+                                       "words; the report keeps it")
     folder.add_argument("--report", type=Path, help="write the report of the diagnosis in this directory again, with "
                         "the rulings in its rulings.json; starts nothing")
     diag.add_argument("--follow", nargs=4, type=float, metavar=("X", "Y", "Z", "PAST_X"),

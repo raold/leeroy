@@ -1484,7 +1484,8 @@ def reread(out) -> dict:
     return report
 
 
-def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once: int = 1, log=print) -> dict:
+def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once: int = 1, reason=None,
+        log=print) -> dict:
     if at_once != 1:
         raise LayoutError(f"realm diag runs one party at a time (N = 1), not {at_once}: the bots' plan reports name no "
                           "instance, so with two parties at once nobody can tell whose they are")
