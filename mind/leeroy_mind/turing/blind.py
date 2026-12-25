@@ -34,7 +34,7 @@ LINES_PER_CELL = 15      # per side and medium
 EXCERPT_GAP = 600.0      # seconds between two lines of one excerpt, at most
 EXCERPT_LEN = (4, 8)
 MEDIA = ("whisper", "dm")
-GLUED_MIN = 4            # letters of a listed word looked for at the start of a longer one
+GLUED_MIN = 4            # letters of a listed word looked for at the start and the end of a longer one
 
 
 @dataclass(frozen=True)
@@ -206,16 +206,16 @@ def mask(text: str, names: Sequence[str], places: Sequence[str], guilds: Sequenc
 
 @lru_cache(maxsize=16)
 def _loose(words: tuple[str, ...]) -> list[tuple[str, re.Pattern]]:
-    kinds = (("whole", _listed(words), r"(?:'?s)?(?![^\W_])"),
-             ("glued", _listed(words, letters=GLUED_MIN), ""))
-    return [(kind, re.compile(rf"(?<![^\W_])(?:{'|'.join(listed)}){end}"))
-            for kind, listed, end in kinds if listed]
+    begins, ends = r"(?<![^\W_])", r"(?:'?s)?(?![^\W_])"
+    kinds = (("whole", 1, begins, ends), ("glued", GLUED_MIN, begins, ""), ("glued", GLUED_MIN, "", ends))
+    return [(kind, re.compile(f"{before}(?:{'|'.join(listed)}){after}"))
+            for kind, letters, before, after in kinds if (listed := _listed(words, letters=letters))]
 
 
 def leftover(text: str, words: Sequence[str]) -> str | None:
     """What a masked text still holds of the listed words, outside its tokens: "whole" for one as a
-    word of its own, "glued" for one of GLUED_MIN letters or more that begins a longer word
-    ("belrabot", but "willing" too for a Will), else None. Looser than the mask, to check it."""
+    word of its own, "glued" for one of GLUED_MIN letters or more that begins or ends a longer word
+    ("belrabot", "lilbelra", but "willing" too for a Will), else None. Looser than the mask, to check it."""
     low = " [] ".join(_fold(part)[0] for part in _TOKENS.split(text)[::2])
     return next((kind for kind, pattern in _loose(tuple(words)) if pattern.search(low)), None)
 

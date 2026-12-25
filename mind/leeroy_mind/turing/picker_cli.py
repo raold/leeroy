@@ -109,7 +109,7 @@ def _export(conn, args, root: Path) -> int:
     left = data["unmasked"]
     if any(n for by in left.values() for n in by.values()):
         print("warning: some masked texts or contexts still hold a listed name, guild or place; whole is the "
-              "number that matters, glued is only a hint (a longer word that begins like one): "
+              "number that matters, glued is only a hint (a longer word that begins or ends like one): "
               + "; ".join(f"{k} {by['whole']} whole, {by['glued']} glued" for k, by in left.items()),
               file=sys.stderr)
     if not blind.load_local(root).places:
