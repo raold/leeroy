@@ -1804,7 +1804,8 @@ at any point, `status` says its step.
   `DungeonClear.TestRun.PauseGraceS = 300`, and no judged run may keep it.
 - `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. A run that ended before
   the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the list doesn't
-  know is no data that a person looks at first (`ask`).
+  know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the guard's own
+  record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read why.
 - Every such run holds `dojo_killat` lines, so no dungeon's judge reads it.
 
 ### Throne of the Tides gate: the judge

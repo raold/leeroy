@@ -12,7 +12,8 @@ A case that was not set up, a line that can't be read, and more than GAP_MS with
 before the answer are no data, never a pass and never a fail.
 A run that ended before the answer goes by who ended it (ENDS): dungeon-clear giving up is a fail, since that is how a
 fault in the way back shows itself; our own stop is no data, unless a point was broken before it; an end nobody knows is
-no data that a person looks at before the case runs again (`Result.ask`).
+no data that a person looks at before the case runs again (`Result.ask`). A world that ended without our own record of
+stopping it crashed (`Result.crashed`): never a pass, and nothing runs again before a person has read why.
 Verdicts carry ids, counts, places and times only."""
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ class Result:
     verdict: str  # pass, fail, no data
     detail: str
     ask: bool = False  # a person looks at it before the case runs again
+    crashed: bool = False  # the world ended by itself: nothing at all runs again before a person has read why
 
 
 class NoData(Exception):
@@ -315,13 +317,23 @@ def _no_regroup(story: Story, noted: list) -> tuple[list[str], str]:
     raise NoData(f"a raise from outside after {up / 1000:.1f} s: the place wasn't as closed as calculated")
 
 
-def judge(case: str, lines, dc_lines, record) -> Result:
-    """One case, from its world session's Server.log and DungeonClear.log and its run's record."""
+def judge(case: str, lines, dc_lines, record, *, world_gone: bool = False, ours: str | None = None) -> Result:
+    """One case, from its world session's Server.log and DungeonClear.log and its run's record. ours: the runner's or
+    the guard's own record that it stopped the world or held the attempt, and why; no reading of such a run counts. A
+    world that is gone without one ended by itself, record or not."""
+    if ours:
+        return Result(case, "no data", ours)
     try:
+        if record is None:
+            raise Unread("the run left no record")
         story = Story(case, lines, dc_lines, record)
         broke, shown = _regrouped(story, record) if case == "R4" else _raised(story)
         if case == "H":
             broke = _held(story) + broke
+        got = Result(case, "fail" if broke else "pass", "; ".join([*broke, *([shown] if shown else [])]))
     except (NoData, gates.Malformed) as why:
-        return Result(case, "no data", str(why), getattr(why, "ask", False))
-    return Result(case, "fail" if broke else "pass", "; ".join([*broke, *([shown] if shown else [])]))
+        got = Result(case, "no data", str(why), getattr(why, "ask", False))
+    if not world_gone:
+        return got
+    return Result(case, "fail" if got.verdict == "fail" else "no data", f"the world ended by itself; {got.detail}",
+                  ask=True, crashed=True)
