@@ -1966,8 +1966,9 @@ time, or was already dead as its release was read with any by the party in the h
 freed at all), means the capture is not accepted. So does a free bot, the healer included, whose current target or
 victim is the freed member in any sample after the bot's second AI tick since the release, up to that member's own line.
 There is no verdict while a whole release lacks its line, when none was read for its 15 s or to a death, or when a
-living free bot was never read after its second tick. A capture that is not accepted, or lacks one of these, does not
-run clean. Reports and `readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
+living free bot was never read after its second tick. Every free bot is due from the release on unless its last sample
+was dead, so one the samples lose leaves no verdict either. A capture that is not accepted, or lacks one of these, does
+not run clean. Reports and `readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 

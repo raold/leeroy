@@ -255,7 +255,7 @@ def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
 
 
 def _let_go(w: dict, s: dict) -> None:
-    """A free living bot's sample between a member's release and that member's own reading."""
+    """A free bot's sample between a member's release and that member's own reading."""
     if not s["alive"]:
         w["seen"].pop(s["bot"], None)  # nothing is due of it unless it was read before
         return
@@ -332,6 +332,7 @@ def readings(lines, server_lines=()) -> dict:
     member stands beside its window and changes no reading: it is the capture's own verdict (_aftermath)."""
     roster: dict[int, tuple[str, str]] = {}
     unread: dict[int, dict] = {}  # each member's last whole release, until its reading comes
+    alive: dict[int, int] = {}  # each bot's last sample
     windows, current, last, samples = [], None, None, 0
 
     def opened(enslaved: int, party: list) -> dict:
@@ -370,6 +371,8 @@ def readings(lines, server_lines=()) -> dict:
             last["release"], current = r, None  # the hold is over: a member held again opens a new window
             if not r["cut"]:
                 unread[r["enslaved"]] = last
+                # Due from here on, not from its first sample: a bot the samples lose was never seen to let go.
+                last["seen"] = {bot: False for bot in roster if bot != r["enslaved"] and alive.get(bot, 1)}
             pending = []
         elif kind == "damage":
             r = parse(kind, line)
@@ -385,6 +388,7 @@ def readings(lines, server_lines=()) -> dict:
             freed["after"] = r
         elif kind == "bot":
             s = parse(kind, line)
+            alive[s["bot"]] = s["alive"]
             if current is not None:
                 current["bots"].append(s)
             for enslaved, freed in unread.items():
