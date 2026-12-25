@@ -1178,7 +1178,7 @@ int main()
     chargerAI.context.target.unit = &romogg;
     for (char const* name : { "blink", "disengage", "shadow bolt", "a spell it doesn't have" })
         expect(!BrcHoldsCharge(&charger, name), (std::string("not held: ") + name).c_str());
-    BrcHoldsCharge(&charger, "demon charge");
+    expect(BrcHoldsCharge(&charger, "demon charge"), "a charge at him is held: he stands in the middle of the blast");
     expect(lines(heldNow + "54785") == 1 && lines(heldNow + "51690") == 1 && lines(heldNow) == 6,
            "each held spell is logged once a cast, however often it is asked for");
     Creature add;
@@ -1301,6 +1301,11 @@ int main()
             runs.emplace_back(&bot);
             bot.ai->delay = 50;
         }
+        // A sixth stands outside the blast. Its root drops after the others', with no search left in that update.
+        PlayerbotAI outerAI;
+        Player outer = Bot(instance, outerAI, 38, 118.0f);
+        outerAI.delay = 300;
+        all.push_back(&outer);
         newCast(all);
         std::map<uint64, int> asked;
         navmesh = [&asked](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
@@ -1317,6 +1322,8 @@ int main()
             int const before = paths;
             for (BrcSkullcrackerRunAction& run : runs)
                 updateBot(run, 50, update == 0 ? std::function<void()>([&]() { drop(*run.bot); }) : nullptr);
+            if (update == 0)
+                drop(outer);
             tried.push_back(paths - before);
             running.push_back(std::count_if(runs.begin(), runs.end(),
                                             [](BrcSkullcrackerRunAction const& run) { return !run.moves.empty(); }));
@@ -1327,6 +1334,7 @@ int main()
         expect(std::all_of(runs.begin(), runs.end(), [](BrcSkullcrackerRunAction const& run)
                            { return run.steps.empty() && run.moves.size() == 1; }),
                "to its searched spot, never by the old step-out, and once");
+        expect(outerAI.delay == 300 && outer.m_Events.events.empty(), "a bot outside the blast doesn't wait for a search");
     }
     {
         // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in
