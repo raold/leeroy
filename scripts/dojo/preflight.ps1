@@ -10,11 +10,10 @@ Reads a layout file (see layout.example.json) and reports one ok/FAIL/note line
 per check: the live install it must stay away from, source, core, playerbots,
 build, runtime and data roots, module linkage and folder-name rules (each
 module's .cmake and script loader follow its folder name; mod-dojo ships with
-Dojo.Enable = 0), files git ignores where the build would read them, the
-training marker, the provenance manifest, database targets (including the
-playerbots harness's
-runtime/secrets/test_env when it exists), asset availability, requested and
-configured ports and toolchains, and that runtime/bin/configs (where core
+Dojo.Enable = 0), files git ignores where the build or the database updater
+would read them, the training marker, the provenance manifest, database targets
+(including the playerbots harness's runtime/secrets/test_env when it exists),
+asset availability, requested and configured ports and toolchains, and that runtime/bin/configs (where core
 #28351 reads module configs on Windows), when present, links to the training
 configs. It refuses rather than passes whenever it
 cannot positively identify the live install and its database targets. It never
@@ -54,6 +53,7 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $env:GIT_OPTIONAL_LOCKS = '0'   # git status must not refresh another checkout's index
+. (Join-Path $PSScriptRoot 'source-state.ps1')
 
 $DojoMarker = 'leeroy-dojo-training'
 $DojoIdPattern = '^[A-Za-z0-9._:-]{1,64}$'
@@ -888,8 +888,10 @@ if ($resolved.core -and (Test-Path -LiteralPath "$($resolved.core)/modules" -Pat
             Add-DojoCheck 'FAIL' "module $name" "not in the training module set (D02); remove it from $($resolved.core)/modules"
         } elseif ($linked -and (-not $inside -or $intoProduction)) {
             Add-DojoCheck 'FAIL' "module $name" "external junction $entry -> $target"
-        } elseif ($name -eq 'mod-dojo' -and -not (Test-DojoSame $target "$($resolved.source)/modules/mod-dojo")) {
-            Add-DojoCheck 'FAIL' "module $name" "$entry resolves to $target, not the source root's modules/mod-dojo"
+        } elseif ($name -notin 'mod-playerbots', 'mod-dungeon-clear' -and
+                -not (Test-DojoSame $target "$($resolved.source)/modules/$name")) {
+            # A copy elsewhere in a checkout, such as its var/ or tmp/, would be compiled while nobody looks there.
+            Add-DojoCheck 'FAIL' "module $name" "$entry resolves to $target, not the source root's modules/$name"
         } elseif ($name -eq 'mod-playerbots' -and -not (Test-DojoSame $target $resolved.playerbots)) {
             Add-DojoCheck 'FAIL' "module $name" "$entry resolves to $target, not the playerbots root"
         } elseif ($name -eq 'mod-dungeon-clear' -and -not (Test-DojoSame $target $extraRoot)) {
@@ -938,43 +940,15 @@ foreach ($scan in $scanned) {
     if ($bad -eq 0) { Add-DojoCheck 'ok' "links $label" "no link below $root leaves the isolated checkouts" }
 }
 
-# --- ignored files in the sources ---
+# --- ignored files in the sources (source-state.ps1; the build asks again when it is done) ---
 
-# Unasked, `git status` says nothing of a file .gitignore covers, so its checkout counts as clean, and the build reads
-# the file all the same: AzerothCore ignores src/server/scripts/Custom/* and conf/*, and CMake compiles the first and
-# includes conf/config.cmake. So nothing ignored may lie there, whatever its ending, but what a refused patch, a merge
-# or Python leaves. The core ignores its modules/ too. What a link there leads to is asked in its own checkout (the
-# module checks above keep it in one), but a folder that is no link lies in no commit, so none of it may be ignored.
-$DojoLeftovers = '(^|/)__pycache__/|\.(rej|orig|pyc)$'
-$built = @('src', 'conf', 'deps', ':(glob)*.cmake', ':(glob)CMakeLists.txt')
-$inModules = 'src/**', 'conf/**', 'deps/**', '*.cmake', 'CMakeLists.txt' | ForEach-Object { ":(glob)modules/*/$_" }
-$coreModules = "$($resolved.core)/modules"
-$folders = @(if ($resolved.core -and (Test-Path -LiteralPath $coreModules -PathType Container)) {
-    Get-ChildItem -LiteralPath $coreModules -Directory -Force | ForEach-Object { $_.Name }
-})
-$moduleLinks = @($folders | Where-Object { Test-DojoLink "$coreModules/$_" })
-$ownFolders = @($folders | Where-Object { $_ -notin $moduleLinks } | ForEach-Object { ":(literal)modules/$_" })
-foreach ($name in 'source', 'core', 'playerbots', 'dungeonclear') {
-    $root = Get-DojoValue $resolved $name
-    if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
-    $where = if ($name -eq 'source') { $inModules } elseif ($name -eq 'core') { $built + $ownFolders } else { $built }
-    $raw = @(Invoke-DojoGit -C $root status --porcelain=v1 -z --ignored --untracked-files=all @where 2>$null) -join "`n"
-    if ($LASTEXITCODE -ne 0) {
-        Add-DojoCheck 'FAIL' "ignored $name" "git cannot list the ignored files of $root"
-        continue
-    }
-    $ignored = @($raw.Split([char]0) | Where-Object { $_ -clike '!! *' } | ForEach-Object { $_.Substring(3) })
-    $found = @($ignored | Where-Object {
-        # Git names a link to another checkout like a repository of its own, whatever it is asked for.
-        $isLink = $name -eq 'core' -and $_ -match '^modules/([^/]+)/$' -and $Matches[1] -in $moduleLinks
-        -not $isLink -and $_ -notmatch $DojoLeftovers })
-    if ($found.Count -gt 0) {
-        $named = ($found | Select-Object -First 20) -join ', '
-        if ($found.Count -gt 20) { $named += ", $($found.Count - 20) more" }
-        $problem = "the build would read what git ignores below ${root}: $named; remove or commit it"
-        Add-DojoCheck 'FAIL' "ignored $name" $problem
+$ignored = Get-DojoIgnoredProblems $resolved
+foreach ($name in $ignored.Keys) {
+    if ($ignored[$name]) {
+        Add-DojoCheck 'FAIL' "ignored $name" $ignored[$name]
     } else {
-        Add-DojoCheck 'ok' "ignored $name" "no ignored file where the build reads below $root"
+        $clean = "no ignored file where the build or the updater reads below $($resolved[$name])"
+        Add-DojoCheck 'ok' "ignored $name" $clean
     }
 }
 
