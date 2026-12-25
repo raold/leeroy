@@ -1840,6 +1840,14 @@ may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (h
 A bar that passes on zero hits or heals (Geyser, Dark Fissure, Absorb Magic) needs the cast to have begun: a clean
 kill with none begun is no success and no miss. C5 likewise needs a run that reached Ghur'sha and a member charmed as he
 ended.
+The count behind a bar that wants a 0 must also be shown to count (rule H, registered 2026-12-24), or its pass is `no
+data`; a fail stays one. `geyser_hits`, `fissure_streak_s_max` and `absorb_heal_pct` (G7) and `stall_samples` (C2) have
+to be above 0 once in the build: in a line of either set, or in a mech line among the stimuli's. A run needs two
+seconds of `before_ulthok_samples` (C2) and a corruption seen before door 4 opened (C3), or it is unread there; so is a
+phase 3 of 0 ms with dealers in it (G12) and a longest Enslave of 0 ms beside an Enslave line (G7). Where
+dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`), `stall_samples` has to have one too, or C2
+has no data. G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight
+lines per boss, the engages with the ends, and the members missing at a kill with its deaths.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
@@ -1931,7 +1939,7 @@ death (opened only if it was seen shut at the sample before), the corruptions re
 after door 4 opened (`corruptions_read` once both are taken), the players charmed at the last second before each of
 Ghur'sha's ends (`charmed_at_end`), and the longest a player stayed charmed after his kill or wipe, read long: from his
 death (a wipe: the second before it was seen) to the first second the player is seen free, or to the run's close if
-never. Three more say what a 0 among these rests on, and the judge has no floor on them yet:
+never. Three more say what a 0 among these rests on, which the judge wants shown (C2, C3):
 `before_ulthok_samples`, the seconds between the defense system's use and Ulthok in which a bot running dungeon-clear
 had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the seconds of the whole run in which that
 reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions

@@ -11,18 +11,22 @@ Field types:
     <kind>|na   that kind, or na, read as None: a field nothing wrote (TJS's kill fields in a run without the kill)
 
 Fail closed: a set of the wrong size, a missing or malformed line or an empty population makes a gate "no data", never a
-pass. Verdicts carry ids and counts only, never a log line's text or a raw value."""
+pass. A count that a bar wants at 0 has to be shown to count (gate rule H, 2026-12-24): shown, stalls and ends take a
+pass away where it isn't, and never a fail. Verdicts carry ids and counts only, never a log line's text or a raw
+value."""
 
 from __future__ import annotations
 
 import re
 import statistics
+from collections import Counter
 from dataclasses import dataclass
 
 FIELD = re.compile(r"(\w+)=(\S*)")
 COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
 RATE, IDS = re.compile(r"\d+(?:\.\d+)?"), re.compile(r"(?:\d+(?:,\d+)*)?")
 NUMBER = re.compile(r"\b\d+\b")
+PARTY = 5  # a set run's members
 WORLD_READY = re.compile(r"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
 
 
@@ -118,6 +122,17 @@ def rows(lines, tag: str, schema: dict, bosses: tuple[str, ...] = ()) -> list[di
     return [typed(fields, schema, tag, bosses) for fields in raw(lines, tag)]
 
 
+def apart(fields: dict[str, str], schema: dict) -> dict:
+    """These fields, each read on its own: None for one that is missing or cannot be read."""
+    out = {}
+    for name in schema:
+        try:
+            out |= typed(fields, {name: schema[name]}, name)
+        except Malformed:
+            out[name] = None
+    return out
+
+
 def whole(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -180,6 +195,89 @@ def gate(name: str, parts: list, fail_first: bool = False) -> Gate:
     if any(ok is None for ok, _ in parts):
         return Gate(name, "no data", detail)
     return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
+
+
+def seen(runs: list, stimuli: dict, read) -> dict[str, float]:
+    """The most that each count of the mech line read in this build: in the sets' runs, and in any whole line of it that
+    a stimulus brought (`read(line)`: its counts, or Malformed)."""
+    rows = [p.mech for p in runs if "mech" not in p.bad]
+    for line in (x for lines in stimuli.values() for x in lines):
+        try:
+            rows.append(read(line))
+        except Malformed:
+            continue
+    most: dict[str, float] = {}
+    for row in rows:
+        for name, value in row.items():
+            most[name] = max(most.get(name, 0), value or 0)
+    return most
+
+
+def shown(part, most: dict[str, float], *counts: str):
+    """Gate rule H: a part that passes on a count at 0 needs that very count above 0 once in the build."""
+    ok, detail = part
+    never = [name for name in counts if not most.get(name)]
+    if ok is not True or not never:
+        return part
+    return None, f"{detail}; " + ", ".join(f"{name} never above 0 in this build" for name in never)
+
+
+def stalls(part, most: dict[str, float], runs: list):
+    """Gate rule H for "dungeon-clear never stalled at this place": stall_samples shows that the reading finds a stall
+    anywhere, and has to hold every stall in which dungeon-clear's own record says that a run ended."""
+    ok, detail = part
+    lacks = sum(1 for p in runs if isinstance(p.run.record, dict) and p.run.record.get("stallAtEnd")
+                and "mech" not in p.bad and not p.mech.get("stall_samples"))
+    if ok is True and lacks:
+        return None, f"{detail}; {lacks} run{'s' * (lacks > 1)} ended in a stall that stall_samples lacks"
+    return shown(part, most, "stall_samples")
+
+
+def _loose_ends(lines: list[str], prefix: str) -> list[str]:
+    alive: dict[str, int] = {}
+    engaged, ended, wiped, lost = Counter(), Counter(), Counter(), Counter()
+    out = []
+    for r in raw(lines, f"{prefix}_encounter"):
+        boss, event = r["boss"], r["event"]
+        if event == "engage":
+            engaged[boss] += 1
+            alive[boss] = int(r["alive"])
+        elif event in ("wipe", "done"):
+            ended[boss] += 1
+            wiped[boss] += event == "wipe"
+            there = alive.pop(boss, PARTY)
+            if event == "done" and int(r["alive"]) + int(r["deaths"]) < there:
+                out.append(f"{boss} killed with {r['alive']} of {there} alive and {r['deaths']} deaths")
+    fights = raw(lines, f"dojo_{prefix}_fight")
+    for r in fights:
+        if r.get("result") not in ("kill", "wipe"):
+            out.append("a fight line without its result")
+        lost[r.get("boss")] += r.get("result") == "wipe"
+    pulls = {(r.get("boss"), r.get("pull")) for r in fights}
+    for boss in sorted({*engaged, *ended, *filter(None, lost)}):
+        if wiped[boss] != lost[boss]:
+            out.append(f"{boss} wiped {wiped[boss]} times, {lost[boss]} by the fight lines")
+        if engaged[boss] != ended[boss]:
+            out.append(f"{boss} engaged {engaged[boss]} times and ended {ended[boss]}")
+    dead = {(r.get("boss"), r.get("pull")) for r in raw(lines, f"dojo_{prefix}_death")
+            if r.get("alive") == "0" and r.get("boss") in engaged}
+    out += [f"the whole group died at {boss} in pull {pull}, which has no end" for boss, pull in sorted(dead - pulls)]
+    return out
+
+
+def ends(bar: Gate, runs: list, prefix: str) -> Gate:
+    """The bar on wipes and deaths (G5) passes on lines that nobody wrote, so its pass needs each run's lines to agree
+    (gate rule H), per boss: the script's wipe lines with the observer's fight lines, the engages with the ends, the
+    members missing at a kill with its deaths, and a group that died to the last member with an end of that pull."""
+    if bar.verdict != "pass":
+        return bar
+    loose = []
+    for number, p in enumerate(runs, 1):
+        try:
+            loose += [f"run {number}: {why}" for why in _loose_ends(p.run.lines, prefix)]
+        except Malformed as e:
+            loose.append(f"run {number}: {e}")
+    return Gate(bar.name, "no data", "; ".join([bar.detail, *loose])) if loose else bar
 
 
 def set_gate(name: str, runs: list, size: int, kinds: tuple[str, ...], parts_of) -> Gate:

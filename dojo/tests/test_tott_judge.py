@@ -460,7 +460,8 @@ class MechanicsTest(unittest.TestCase):
     def test_an_unread_run_of_c1_to_c3_is_not_one_that_never_got_there(self):
         """Its lines are lost, or a later fight of it says that it did get there."""
         fought = {"C1": {"door1_samples": 0},
-                  "C2": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0},
+                  "C2": {"defense_used": 0, "before_ulthok_samples": 0, "ulthok_summoned": 0,
+                         "ulthok_after_defense_ms": 0},
                   "C3": {"sentry4_dead": 0, "door4_opened": 0, "corruptions_read": 0}}
         for name, mech in fought.items():
             with self.subTest(gate=name):

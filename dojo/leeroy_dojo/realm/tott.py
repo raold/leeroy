@@ -1,6 +1,7 @@
 """The Throne of the Tides gate's judge: the pre-registered bars (tot-creatures-plan.md "Gates": G1-G12, C1-C7; G2, C1,
 C3 and G9 as re-registered 2026-12-21; G7's Enslave bar and the counts behind the bars that pass on zero as registered
-2026-12-24) over two sets of dungeon-clear test runs (ten at level 82, five at 80), the stimulus runs and the boot log.
+2026-12-24, and the proof that those counts do count as ruled that night) over two sets of dungeon-clear test runs (ten
+at level 82, five at 80), the stimulus runs and the boot log.
 Shared parts and field types: gates.py.
 
 Inputs per run: its dc_testruns.jsonl record and the Server.log lines written while it ran: mod-leeroy's
@@ -60,6 +61,11 @@ is Neptulon's gossip).
             charm_after_ms_max    the longest a player stayed charmed after Ghur'sha's death, a wipe or an evade,
                                   read long: from his death (a wipe or an evade: the second before it is seen) to the
                                   first second the player is seen free, or to the run's close
+            before_ulthok_samples   seconds between the defense system's use and Ulthok in which a bot running
+                                  dungeon-clear had its stall reason read
+            corruptions_before_max   the most Unstable Corruptions alive at one look before door 4 was seen open
+            stall_samples         seconds of the whole run in which that reading found a stall, anywhere
+                                  (these three since 2026-12-25: a log without them has no reading for C2 and C3)
     tott_enslave player=<count> hp=<rate>
     dojo_tott_enslave player=<count> free_min=<count> looks=<count> on=<count> of=<count>
     tott_enslave_end player=<count> ms=<count> hp=<rate>|- why=<ENSLAVE_WHY>
@@ -92,11 +98,21 @@ is Neptulon's gossip).
                                   gained is printed, never judged
     dojo_tott_stim name=elevator members=<count1> reached=<count> slowest_ms=<count>   S6
 
-The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count). A clear is
+The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count); its
+`stallAtEnd` is dungeon-clear's stall reason as the run ended, empty or missing without one. A clear is
 the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts
 objectives (#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all
 ten runs, a run without the kill counting against it, as BRC's do. A bar that passes on zero hits or heals needs the
 cast to have begun: a clean kill with none begun is no success, and no miss either (PM, 2026-12-24, rule A).
+
+And the count behind such a bar has to be shown to count (rule H, PM, 2026-12-24), or its pass is no data; a fail stays
+one. In the build, in any line of either set or of a stimulus, above 0 once: geyser_hits, fissure_streak_s_max and
+absorb_heal_pct (G7), stall_samples (C2). In the run itself, or it is unread for that part: BEFORE_ULTHOK_S of
+before_ulthok_samples (C2), a corruption before door 4 opened (C3), a phase 3 longer than 0 ms with dealers in it (G12),
+a longest Enslave longer than 0 ms beside any Enslave line (G7). Where dungeon-clear's own record says that a run ended
+in a stall, that run needs stall_samples above 0, or C2 has no data: the reading missed one. Lines that say the same
+have to agree, or G5 has no data (gates.ends): the wipe lines and the fight lines' wipes, the engages and the ends, the
+members missing at a kill and its deaths.
 
 A bar on a fight or a door that a run may not reach reads the runs that reached it (rule E, the owner's decision of
 2026-12-24): G7's bars over every kill, G12, C4, C5 (the runs that engaged Ghur'sha), C2 (those that used the defense
@@ -149,6 +165,7 @@ ENSLAVE_UPDATE_CAP_MS = 500  # the script's backstop ends Enslave at Ghur'sha's 
 ENSLAVE_BREAK_PCT = 50  # Ghur'sha lets go of a member at half health or less
 ENSLAVE_FREE_MIN = 2  # fewer living free non-healers at any moment cannot be asked to break it
 ENSLAVE_LOOKS_MIN = 3  # fewer looks at what the party did name no cause
+BEFORE_ULTHOK_S = 2  # C2: both recorded kills had 4.1 s between the defense system and Ulthok, 3 whole seconds or so
 REGEN_READ_MS = 3000  # past the two seconds between two heals of a creature out of combat
 NEPTULON_FLOOR_PCT = 30
 P3_LIMIT_MS = 90000
@@ -173,7 +190,8 @@ MECH_FIELDS = (
     ("ulthok_after_defense_ms", "count"), ("stalls_before_ulthok", "count"), ("sentry4_dead", "flag"),
     ("door4_opened", "flag"), ("door4_after_ms", "count"), ("corruptions_read", "flag"), ("corruptions_65s", "count"),
     ("corruptions_120s", "count"), ("corruptions_new", "count"), ("charmed_at_end", "count"),
-    ("charm_after_ms_max", "count"))
+    ("charm_after_ms_max", "count"), ("before_ulthok_samples", "count"), ("corruptions_before_max", "count"),
+    ("stall_samples", "count"))
 MECH = dict(MECH_FIELDS)
 # What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
 COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
@@ -183,9 +201,9 @@ COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
                       "ozumat_reach")}
 # A run's way from the defense system on: the mech line's steps and the bosses. Whatever is told of proves the steps
 # before it.
-COURSE = ("defense_used", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "ulthok", "ghursha",
-          "sentry4_dead", "door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s", "corruptions_120s",
-          "corruptions_new", "ozumat")
+COURSE = ("defense_used", "before_ulthok_samples", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok",
+          "ulthok", "ghursha", "sentry4_dead", "door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s",
+          "corruptions_120s", "corruptions_new", "ozumat")
 # The lines that name no boss, and the step of COURSE that each proves: the event's progress (3 the defense system, 4
 # Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, Ghur'sha's Enslaves and Unrelenting
 # Agony, and of Ozumat's fight Neptulon's health and Tidal Surge, the one flat amount.
@@ -210,8 +228,9 @@ STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag
         "elevator": {"members": "count1", "reached": "count", "slowest_ms": "count"}}
 # Read each on its own (_apart): one that cannot be read takes a pass away, and never hides what the line's other
 # fields fail.
-APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed", "member",
-         "gained5", "paying_kills")
+APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "before_ulthok_samples",
+         "corruptions_before_max", "stall_samples", "left_over", "forced", "missed", "member", "gained5",
+         "paying_kills")
 XP_MEMBERS = frozenset(range(1, 6))
 REGEN_TAG = "dojo_tott_regen"
 REGEN_UNITS = ("sapper", "ozumat")
@@ -228,13 +247,15 @@ def _whole(schema: dict) -> dict:
 
 def _apart(fields: dict[str, str], schema: dict) -> dict:
     """The line's APART fields, None for one that cannot be read."""
-    out = {}
-    for name in (n for n in APART if n in schema):
-        try:
-            out |= g.typed(fields, {name: schema[name]}, name)
-        except Malformed:
-            out[name] = None
-    return out
+    return g.apart(fields, {name: schema[name] for name in APART if name in schema})
+
+
+def _mech(lines) -> dict:
+    """The one mech line among these."""
+    rows = _rows(lines, "dojo_tott_mech", _whole(MECH))
+    if len(rows) != 1:
+        raise Malformed("dojo_tott_mech: missing" if not rows else "dojo_tott_mech: twice")
+    return rows[0] | _apart(g.raw(lines, "dojo_tott_mech")[0], MECH)
 
 
 def enslave_end(line: str) -> dict:
@@ -365,10 +386,7 @@ class _Parsed:
         self.neptulon = rows
 
     def _mech(self):
-        rows = _rows(self.run.lines, "dojo_tott_mech", _whole(MECH))
-        if len(rows) != 1:
-            raise Malformed("dojo_tott_mech: missing" if not rows else "dojo_tott_mech: twice")
-        self.mech = rows[0] | _apart(g.raw(self.run.lines, "dojo_tott_mech")[0], MECH)
+        self.mech = _mech(self.run.lines)
 
     def _agony(self):
         """The script's tott_agony_interrupted lines in Ghur'sha's kill pull, against the observer's count."""
@@ -531,25 +549,31 @@ def _enslaves(runs: list[_Parsed], unread: int):
     return (True if counted and not blank and not unread else None), detail
 
 
-def _mechanics(runs: list[_Parsed], unread: int):
+def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
+    """G7. `most`: what the build's lines show of each count (gate rule H)."""
+    most = most or {}
+
     def did(boss, ok):
         return lambda p: boss in p.done and ok(p)
+    aura = r"(?:^|\s)(?:tott_enslave|dojo_tott_enslave|tott_enslave_end)(?:\s|$)"  # the lines of the same Enslave
+    unseen = {p.number for p in runs if not _m(p, "enslave_ms_max") and any(re.search(aura, x) for x in p.run.lines)}
 
     lo, hi = ERUNAK_RELEASE_PCT
     return [
         g.every(_killed(runs, "nazjar"), lambda p: _m(p, "nazjar_shields") >= 2, "both shield phases in Naz'jar kills",
                 unread),
-        _begun(runs, "nazjar", "geyser_casts", lambda p: _m(p, "geyser_hits") == 0, "nobody hit by a Geyser eruption",
-               unread),
+        g.shown(_begun(runs, "nazjar", "geyser_casts", lambda p: _m(p, "geyser_hits") == 0,
+                       "nobody hit by a Geyser eruption", unread), most, "geyser_hits"),
         g.ratio(runs, did("nazjar", lambda p: _m(p, "shock_interrupts") >= 1), 8, "Shock Blast interrupted", unread),
-        _begun(runs, "ulthok", "fissure_casts", lambda p: _m(p, "fissure_streak_s_max") < 3,
-               "nobody in Dark Fissure 3 s in a row", unread),
+        g.shown(_begun(runs, "ulthok", "fissure_casts", lambda p: _m(p, "fissure_streak_s_max") < 3,
+                       "nobody in Dark Fissure 3 s in a row", unread), most, "fissure_streak_s_max"),
         g.every(_killed(runs, "ghursha"),
                 lambda p: lo <= _m(p, "erunak_release_pct") <= hi and _m(p, "erunak_friendly") == 1,
                 f"Erunak let go at {lo}-{hi}%, then friendly", unread),
-        _begun(runs, "ghursha", "absorb_casts", lambda p: _m(p, "absorb_heal_pct") < 5, "Absorb Magic healed under 5%",
-               unread),
-        g.every(runs, _enslave_over, "every Enslave over in 20 s", unread),
+        g.shown(_begun(runs, "ghursha", "absorb_casts", lambda p: _m(p, "absorb_heal_pct") < 5,
+                       "Absorb Magic healed under 5%", unread), most, "absorb_heal_pct"),
+        g.every([p for p in runs if p.number not in unseen], _enslave_over, "every Enslave over in 20 s",
+                unread + len(unseen)),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
         g.every(_killed(runs, "ozumat"),
@@ -569,14 +593,18 @@ def _reach(runs: list[_Parsed], unread: int):
     read = [p for p in kills if _m(p, "p3_dealers") >= 1]
     blind = [p for p in kills if _m(p, "p3_dealers") == 0]
     misses = sum(1 for p in read if _m(p, "p3_dealers_hit") != _m(p, "p3_dealers") or _m(p, "p3_ms") > P3_LIMIT_MS)
+    timeless = sum(1 for p in read if _m(p, "p3_dealers_hit") == _m(p, "p3_dealers") and not _m(p, "p3_ms"))
     slow = sum(1 for p in blind if _m(p, "p3_ms") > P3_LIMIT_MS)
     detail = (f"{len(read) - misses}/{len(read)} Ozumat kills with every dealer on him in phase 3 within "
               f"{P3_LIMIT_MS // 1000} s")
     if blind:
         detail += f"; {len(blind)} with no dealer left, no reach reading ({slow} past {P3_LIMIT_MS // 1000} s)"
+    if timeless:
+        detail += f"; {timeless} with dealers in a phase 3 of 0 ms, no reading"
     if misses >= O2_AT:
         detail += f"; {misses} misses: O1 out, build O2"
-    return [(False if misses or slow else None if blind or unread else True, detail), _reached(runs, "ozumat")]
+    return [(False if misses or slow else None if blind or timeless or unread else True, detail),
+            _reached(runs, "ozumat")]
 
 
 def _fought(p: _Parsed, boss: str) -> bool:
@@ -594,6 +622,8 @@ def _past(p: _Parsed, key: str) -> str:
             return f"{step} was fought"
         if any(_m(p, k) is None for k in COUNTED.get(step, ())):
             return f"a count of {step}'s cannot be read"
+        if step not in BOSSES and _m(p, step) is None:
+            return f"its {step} cannot be read"
         if step not in BOSSES and _m(p, step):
             return f"its {step} reads {_m(p, step)}"
         for line, proves in TOLD:
@@ -610,7 +640,7 @@ def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str], ok, la
     without = [p for p in runs if _m(p, key) == 0]
     gone = [p for p in without if not _past(p, key)]
     blank = [(p, f"{why}, though {_past(p, key)}") for p in without if _past(p, key)]
-    blank += [(p, w) for p in runs for absent, w in torn if absent(p)]
+    blank += [(p, w) for p in runs for w in [w for absent, w in torn if absent(p)][:1]]
     out = {id(p) for p in without} | {id(p) for p, _ in blank}
     verdict, detail = g.every([p for p in runs if id(p) not in out], ok, label, unread + len(blank))
     if blank:
@@ -632,12 +662,20 @@ def _door1(runs: list[_Parsed], unread: int):
     return [(verdict, detail)]
 
 
-def _ulthok(runs: list[_Parsed], unread: int):
-    def ok(p):
-        return (_m(p, "ulthok_summoned") == 1 and _m(p, "ulthok_after_defense_ms") <= 60000
-                and _m(p, "stalls_before_ulthok") == 0)
-    return _every_read(runs, unread, ("defense_used", "the defense system never used"), ok,
-                       "Ulthok summoned within 60 s of the defense system, no dc stall between")
+def _ulthok(most: dict, both: list[_Parsed]):
+    """C2. That no stall was read between the two says something only where dungeon-clear was read there, and where a
+    stall is found at all (g.stalls, over `both` sets)."""
+    def parts(runs: list[_Parsed], unread: int):
+        def ok(p):
+            return (_m(p, "ulthok_summoned") == 1 and _m(p, "ulthok_after_defense_ms") <= 60000
+                    and _m(p, "stalls_before_ulthok") == 0)
+        unseen = (lambda p: (_m(p, "defense_used") and (_m(p, "before_ulthok_samples") or 0) < BEFORE_ULTHOK_S
+                             and ok(p)), f"dungeon-clear not read for {BEFORE_ULTHOK_S} s before Ulthok")
+        verdict, there = _every_read(runs, unread, ("defense_used", "the defense system never used"), ok,
+                                     "Ulthok summoned within 60 s of the defense system, no dc stall between",
+                                     (unseen,))
+        return [g.stalls(verdict, most, both), there]
+    return parts
 
 
 def _door4(stimuli: dict):
@@ -648,8 +686,10 @@ def _door4(stimuli: dict):
         # What such a run shows by then can still break the bar.
         closed = (lambda p: _m(p, "sentry4_dead") and not _m(p, "corruptions_read") and ok(p),
                   "closed before the corruptions' 120 s reading")
+        unseen = (lambda p: _m(p, "sentry4_dead") and not _m(p, "corruptions_before_max") and ok(p),
+                  "no corruption seen before door 4 opened")  # so none could have been found after it
         return _every_read(runs, unread, ("sentry4_dead", "the fourth sentry never died"), ok,
-                           "door 4 open on the fourth sentry, no corruption left or new", (closed,)) + [
+                           "door 4 open on the fourth sentry, no corruption left or new", (closed, unseen)) + [
             _sentries(stimuli)]
     return parts
 
@@ -672,12 +712,8 @@ def _sentries(stimuli: dict):
 def _neptulon(runs: list[_Parsed], unread: int):
     kills = [r["min_pct"] for p in runs for r in p.neptulon if r["result"] == "kill"]
     wipes = [r["min_pct"] for p in runs for r in p.neptulon if r["result"] == "wipe"]
-    him = 1 << BOSSES.index("ozumat")
-
-    def lost(p):
-        """The mask names a kill without its lines, or there is none to tell."""
-        return "ozumat" not in p.done and p.mech.get("done_mask", him) & him
-    unread += sum(1 for p in runs if lost(p))
+    # Without a kill line only the mask tells that there was none, and one that is lost or isn't the done lines' can't.
+    unread += sum(1 for p in runs if "ozumat" not in p.done and "mech" in p.bad)
     if not kills:
         return [(None, "no Ozumat kill")]
     above = min(kills) >= NEPTULON_FLOOR_PCT
@@ -875,18 +911,20 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     the installed rows' sizes the dry run printed (G1)."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
+    most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
         "G4": _set_gate("G4", a, ("encounter",),
                         lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
-        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott"),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), _mechanics, True),
+        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), 
+                        lambda rs, unread: _mechanics(rs, unread, most), True),
         "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
         "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
         "C1": _set_gate("C1", a, ("mech",), _door1, True),
-        "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok, True),
+        "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
         "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stimuli), True),
         "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
         "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
