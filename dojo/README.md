@@ -2854,9 +2854,10 @@ not follow its folder name (CMake would skip the one silently and the link
 would miss the other), or a `mod-dojo` that does not ship `Dojo.Enable = 0`;
 a file git ignores where the build would read it (below `src`, `conf` or `deps`
 or a CMake file, in the core, playerbots, dungeon-clear and each of the source's
-modules), since `git status` is silent about it and the checkout still counts as
-clean: AzerothCore ignores `src/server/scripts/Custom/*` and `conf/*` (`.rej`,
-`.orig`, `.pyc` and `__pycache__` may stay);
+modules, and anywhere in a folder of the core's `modules/` that is no link),
+since `git status` is silent about it and the checkout still counts as clean:
+AzerothCore ignores `src/server/scripts/Custom/*`, `conf/*` and `modules/*`
+(`.rej`, `.orig`, `.pyc` and `__pycache__` may stay);
 a junction or symlink that leaves the isolated checkouts,
 including one nested anywhere inside the core or a module; a missing or
 mismatched marker; a training database that is not on loopback, names a live

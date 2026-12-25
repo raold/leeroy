@@ -943,21 +943,30 @@ foreach ($scan in $scanned) {
 # `git status` says nothing of a file that .gitignore covers, so its checkout counts as clean, and the build reads the
 # file all the same: AzerothCore ignores src/server/scripts/Custom/* and conf/*, and CMake compiles the first and
 # includes conf/config.cmake. So nothing ignored may lie there, whatever its ending, but what a refused patch, a merge
-# or Python leaves. The core's module links are listed as repositories of their own; the module checks above judge them.
+# or Python leaves. The core ignores its modules/ too. What a link there leads to is asked in its own checkout (the
+# module checks above keep it in one), but a folder that is no link lies in no commit, so none of it may be ignored.
 $DojoLeftovers = '(^|/)__pycache__/|\.(rej|orig|pyc)$'
 $built = @('src', 'conf', 'deps', ':(glob)*.cmake', ':(glob)CMakeLists.txt')
 $inModules = 'src/**', 'conf/**', 'deps/**', '*.cmake', 'CMakeLists.txt' | ForEach-Object { ":(glob)modules/*/$_" }
+$coreModules = "$($resolved.core)/modules"
+$folders = @(if ($resolved.core -and (Test-Path -LiteralPath $coreModules -PathType Container)) {
+    Get-ChildItem -LiteralPath $coreModules -Directory -Force | ForEach-Object { $_.Name }
+})
+$moduleLinks = @($folders | Where-Object { Test-DojoLink "$coreModules/$_" })
+$ownFolders = @($folders | Where-Object { $_ -notin $moduleLinks } | ForEach-Object { ":(literal)modules/$_" })
 foreach ($name in 'source', 'core', 'playerbots', 'dungeonclear') {
     $root = Get-DojoValue $resolved $name
     if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
-    $where = if ($name -eq 'source') { $inModules } else { $built }
+    $where = if ($name -eq 'source') { $inModules } elseif ($name -eq 'core') { $built + $ownFolders } else { $built }
     $raw = @(Invoke-DojoGit -C $root ls-files -z --others --ignored --exclude-standard @where 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) {
         Add-DojoCheck 'FAIL' "ignored $name" "git cannot list the ignored files of $root"
         continue
     }
     $found = @($raw.Split([char]0) | Where-Object {
-        $_ -and $_ -notmatch $DojoLeftovers -and -not ($name -eq 'core' -and $_ -match '^modules/[^/]+/$') })
+        # Git names a link to another checkout like a repository of its own, whatever it is asked for.
+        $isLink = $name -eq 'core' -and $_ -match '^modules/([^/]+)/$' -and $Matches[1] -in $moduleLinks
+        $_ -and -not $isLink -and $_ -notmatch $DojoLeftovers })
     if ($found.Count -gt 0) {
         $named = ($found | Select-Object -First 20) -join ', '
         if ($found.Count -gt 20) { $named += ", $($found.Count - 20) more" }
