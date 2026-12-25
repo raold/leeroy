@@ -679,15 +679,20 @@ class StimuliTest(unittest.TestCase):
             self.assertEqual(self.five(m2={"paying_kills": paying}).verdict, "no data", paying)
             self.assertEqual(self.five(m2={"paying_kills": paying}, m3=self.LOW).verdict, "fail", paying)
 
-    def test_g10_reads_a_line_without_the_new_fields_as_before(self):
-        """Lines that name neither member nor paying_kills are judged as they were, however many there are."""
-        for lines, want in ((["gained=560000 gained5=560000"], "pass"), (["gained=560000 gained5=500000"], "fail"),
-                            (["gained=560000 gained5=560000"] * 4, "pass"),
-                            (["gained=560000 gained5=560000"] * 6, "pass")):
-            got = gates(stimuli=self.stim(xp=[f"dojo_brc_stim name=xp level=81 {line} needed=1704400 dead_kills=0"
-                                              for line in lines]))["G10"]
-            self.assertEqual(got.verdict, want, lines)
-            self.assertNotIn("members", got.detail)
+    def test_g10_needs_every_line_s_member(self):
+        """Coordinator, 2026-12-24, 19:00: no data, as #792 had it, where this test first read such lines as before. The
+        observer always writes the number now. A judged member out of the window still fails."""
+        for member in ("", "member= ", "member=0 ", "member=EVIL ", "member=-3 ", "member=na "):
+            with self.subTest(member=member):
+                got = self.g10(member=member)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("xp lines for 0 of 5 members (5 lines)", got.detail)
+                self.assertEqual(self.g10("gained=560000 gained5=500000", member=member).verdict, "fail")
+                self.assertEqual(self.g10("gained=500000 gained5=560000", member=member).verdict, "no data", "paid")
+        old = "dojo_brc_stim name=xp level=81 gained=560000 gained5={} needed=1704400 dead_kills=0".format
+        for share, want in ((560000, "no data"), (500000, "fail")):
+            for count in (1, 4, 5, 6):
+                self.assertEqual(verdict("G10", stimuli=self.stim(xp=[old(share)] * count)), want, (share, count))
 
     def test_g10_reads_a_damaged_share_of_five_as_na(self):
         """It takes a pass away and never hides another member's fail."""
@@ -719,8 +724,6 @@ class StimuliTest(unittest.TestCase):
             for low, want in ((None, "pass"), (2, "fail"), (3, "fail")):
                 with self.subTest(names=names, low=low):
                     self.assertEqual(stray(*names, low=low), want)
-        one = "dojo_brc_stim name=xp #member=1 level=81 gained=560000 gained5=560000 needed=1704400 dead_kills=0"
-        self.assertEqual(verdict("G10", stimuli=self.stim(xp=[one])), "no data", "it names its member")
 
     def test_c8_puppy_after_both_pulls(self):
         self.assertEqual(verdict("C8"), "pass")

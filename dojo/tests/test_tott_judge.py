@@ -949,14 +949,20 @@ class StimulusTest(unittest.TestCase):
         self.assertEqual(self.five(m2=self.LOW | {"missed": "?"}).verdict, "no data", "judged or left out, who knows")
         self.assertEqual(self.five(**{f"m{m}": {"missed": 1} for m in range(1, 6)}).verdict, "no data")
 
-    def test_g10_reads_a_line_without_the_member_as_before(self):
-        """Lines that name no member are judged as they were, however many there are."""
-        for lines, want in ((["gained=330 gained5=330"], "pass"), (["gained=330 gained5=299"], "fail"),
-                            (["gained=330 gained5=330"] * 4, "pass"), (["gained=330 gained5=330"] * 6, "pass")):
-            got = gates(stimuli={**STIMULI, "xp": [f"dojo_tott_stim name=xp level=81 {line} needed=1000 missed=0 "
-                                                   "paying_kills=57" for line in lines]})["G10"]
-            self.assertEqual(got.verdict, want, lines)
-            self.assertNotIn("members", got.detail)
+    def test_g10_needs_every_line_s_member(self):
+        """Coordinator, 2026-12-24, 19:00: no data, as #792 had it, where this test first read such lines as before. The
+        observer always writes the number now. A judged member out of the window still fails."""
+        for member in ("", " member=", " member=0", " member=EVIL", " member=-3"):
+            with self.subTest(member=member):
+                got = self.g10(member=member)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("xp lines for 0 of 5 members (5 lines)", got.detail)
+                self.assertEqual(self.g10("gained=330 gained5=299", member=member).verdict, "fail")
+                self.assertEqual(self.g10("gained=299 gained5=330", member=member).verdict, "no data", "paid")
+        old = "dojo_tott_stim name=xp level=81 gained=330 gained5={} needed=1000 missed=0 paying_kills=57".format
+        for share, want in ((330, "no data"), (299, "fail")):
+            for count in (1, 4, 5, 6):
+                self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": [old(share)] * count}), want, (share, count))
 
     def test_g10_reads_a_damaged_share_of_five_as_na(self):
         """It takes a pass away and never hides another member's fail."""
