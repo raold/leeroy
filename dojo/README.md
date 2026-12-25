@@ -1548,9 +1548,12 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
     and on the tank; `charge_t`, `charge_h`, `charge_d`, Berserker Charge (76030) hits by role; `breath_tank_raw`, the
     pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs. Then her puppies, which no
     `dojo_brc_trash` line tells of, since she summons them: `pups_at_engage`, how many of Lucky, Spot and Buster
-    (40008, 40011, 40013) are alive as she is engaged; `pups_joined`, how many were in her fight; `pup_deaths_ms`,
-    when each died in her pull, `none` without a death; `runty_hit`, 1 once a member or its pet has damaged Runty
-    (40015) since her last pull ended. Without a reading as she is engaged they are `na`, but a hit seen on Runty is 1.
+    (40008, 40011, 40013) are alive as she is engaged (on heroic she has no Buster, so 2 are all of them);
+    `pups_joined`, how many were in her fight; `pup_deaths_ms`, when each died in her pull, `none` without a death;
+    `runty_hit`, 1 once a member or its pet has damaged Runty (40015) since her last pull ended. Without a reading as
+    she is engaged they are `na`, but a hit seen on Runty is 1. `pups_at_engage=0 pups_joined=0` says that they died
+    before her, not that they came one at a time, and a party that dies to the puppies alone has no line of hers at
+    all: for that also read dungeon-clear's `first contact:` and `late joiner:` lines.
   - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, hits with damage worked out on a shadow (40817) by a
     member or its pet, by the member's role, one per attacker (a pet its own), shadow and game-time ms (a player's
     swing works out two damage parts). They are counted before the shadows' absorb (76164 takes all damage, so none

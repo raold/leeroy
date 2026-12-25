@@ -342,8 +342,17 @@ class BrcObserverWiringTest(unittest.TestCase):
                 return pups;"""))
 
     def test_an_engage_a_puppy_s_joining_and_trash_s_are_told_apart(self):
-        """The core calls the hook after her script has called the puppies, so those already fight as she is read."""
-        self.assertIn(words("""
+        """The core calls the hook after her script has called the puppies, so those already fight as she is read. The
+        whole hook: a return for summoned creatures anywhere before would lose each puppy that joins later."""
+        self.assertEqual(words("""
+    void OnUnitEnterCombat(Unit* unit, Unit*) override
+    {
+            if (!unit || unit->IsPlayer() || !Brc(unit->FindMap()))
+                return;
+            std::lock_guard<std::recursive_mutex> guard(observer);
+            Run* run = RunOf(unit->FindMap());
+            if (!run)
+                return;
             InstanceScript* script = ScriptOf(unit->GetMap());
             if (std::optional<Boss> const boss = BossOf(script, unit))
             {
@@ -355,14 +364,24 @@ class BrcObserverWiringTest(unittest.TestCase):
                 run->PupFights(unit->GetGUID().GetRawValue());
             else if (Creature* mob = TrashOf(script, unit))
                 run->TrashFights(mob->GetGUID().GetRawValue(), mob->GetSpawnId(), mob->GetEntry(), Now());
-            }"""), words(method_body(class_body("BrcUnits"), "OnUnitEnterCombat")))
+    }"""), words(method_body(class_body("BrcUnits"), "OnUnitEnterCombat").replace(" /*victim*/", "")))
 
     def test_a_puppy_s_death_and_a_member_s_hit_on_runty_are_told(self):
         units = class_body("BrcUnits")
         self.assertIn("\n            if (IsPup(unit->GetEntry()))\n                run->PupDied(Now());\n",
                       method_body(units, "OnUnitDeath"))
-        # beside the chain's, so a pet's hit is its owner's and nobody else's counts
+        # beside the chain's, so a pet's hit is its owner's and nobody else's counts; nothing returns before
         self.assertIn(words("""
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
+    {
+            if (!damage || !victim || !Brc(victim->FindMap()))
+                return;
+            std::lock_guard<std::recursive_mutex> guard(observer);
+            Run* run = RunOf(victim->FindMap());
+            if (!run)
+                return;
+            if (!victim->IsPlayer())
+            {
             Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
             if (!player)
                 return;
