@@ -168,13 +168,15 @@ class JudgeTest(unittest.TestCase):
 
     def test_a_pet_that_brings_him_is_not_the_tanks_own_pull(self):
         """Its number may be the tank's: creatures and players are counted apart."""
-        self.judged("fail", Case(), [joined(80000), contact(230000)], "contact with him after 80.0 s")
+        self.judged("fail", Case(), [joined(80000), contact(230000)], "contact with him after 80.0 s: a pet's, not the")
         self.judged("fail", Case(), [joined(80000), contact(80000)])  # the log's order
         self.judged("pass", Case(), [contact(80000), joined(80000)])
         self.judged("pass", Case(), [contact(80000), joined(80000, "Tanka", of="Tanka")])
         self.judged("pass", Case(), [joined(80000, "Tanka", of="Tanka")])  # a pack is being fought
         self.judged("fail", Case(victim=lambda s: TANK if s >= 80 else 0, his=lambda s: dict(player=0)), (),
-                    "contact with him after 80.0 s")
+                    "contact with him after 80.0 s: a pet's, not the tank's own pull")
+        got = self.judged("fail", Case(), [contact(80000, "Magea")])
+        self.assertNotIn("a pet's", got.detail)
         self.judged("pass", Case(victim=lambda s: TANK if s >= 80 else 0))
 
     def test_a_line_that_does_not_say_whether_his_victim_is_a_player_is_no_data(self):
