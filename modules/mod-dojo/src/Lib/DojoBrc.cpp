@@ -336,11 +336,55 @@ std::string FormatState(StateLine const& line)
            " m=" + (members.empty() ? std::string("none") : members);
 }
 
-CastOn ReadCast(std::optional<TargetNow> const& /*target*/, bool /*self*/) { return CastOn::None; }
+CastOn ReadCast(std::optional<TargetNow> const& target, bool self)
+{
+    if (!target)
+        return CastOn::None;
+    if (self)
+        return CastOn::Self;
+    if (target->party)
+        return CastOn::Member;
+    return target->boss ? CastOn::Boss : target->entry == Id::Chain ? CastOn::Chain : CastOn::Trash;
+}
 
-std::string FormatWindow(WindowLine const& /*line*/) { return {}; }
+std::string FormatWindow(WindowLine const& line)
+{
+    static constexpr std::array<char const*, 6> Targets = { "none", "self", "member", "boss", "chain", "trash" };
+    std::string members;
+    for (WindowMember const& member : line.now.members)
+        members += (members.empty() ? "" : ";") + std::to_string(member.guid) + "/" + RoleText(member.role) + "/" +
+                   Rate(member.yards) + "/" + Rate(member.at.x) + "/" + Rate(member.at.y) + "/" + Rate(member.at.z) +
+                   "/" + Bit(member.rooted) + "/" + Bit(member.moving) + "/" + std::to_string(member.motion) + "/" +
+                   (member.cast ? std::to_string(member.cast->spell) + "/" +
+                                      Targets[static_cast<std::size_t>(member.cast->on)] + "/" +
+                                      std::to_string(member.cast->agoMs)
+                                : std::string("0/none/-1"));
+    return "dojo_brc_window instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " ms=" + std::to_string(line.ms) + " chains=" + std::to_string(line.chainsUp) +
+           " casting=" + Bit(line.casting) + " camp_yd=" + OrNa(line.now.campYards) +
+           " m=" + (members.empty() ? std::string("none") : members);
+}
 
-std::string FormatSpill(SpillLine const& /*line*/) { return {}; }
+std::string FormatSpill(SpillLine const& line)
+{
+    std::vector<Spill> sources = line.by;
+    std::stable_sort(sources.begin(), sources.end(),
+                     [](Spill const& a, Spill const& b) { return a.damage > b.damage; });
+    uint64_t total = 0;
+    uint64_t pets = 0;
+    std::string by;
+    for (Spill const& source : sources)
+    {
+        total += source.damage;
+        pets += source.pet ? source.damage : 0;
+        by += (by.empty() ? "" : ",") + std::string(RoleText(source.role)) + "/" + Bit(source.pet) + "/" +
+              BlowText(source.kind, source.spell) + "/" + std::to_string(source.damage);
+    }
+    return "dojo_brc_spill instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " chain=" + std::to_string(line.chain) + " ms=" + std::to_string(line.ms) +
+           " total=" + std::to_string(total) + " pets=" + std::to_string(pets) +
+           " by=" + (by.empty() ? std::string("none") : by);
+}
 
 std::string FormatEnd(EndLine const& line)
 {
@@ -945,24 +989,24 @@ void Run::PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spe
     preHits[{ victim, attacker }] = { kind, spell, nowMs };
 }
 
+Run::Tag Run::TagOf(uint64_t victim, uint64_t attacker, uint64_t nowMs) const
+{
+    auto const hook = preHits.find({ victim, attacker });
+    return hook != preHits.end() && hook->second.ms == nowMs ? hook->second : Tag{ BlowKind::None, 0, nowMs };
+}
+
 void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
                   uint64_t nowMs)
 {
-    BlowKind kind = BlowKind::None;
-    uint32_t spell = 0;
     // The tag stays for the rest of its ms, so a two-school melee hit's second part takes it too; the next PreHit
     // sweeps it, and the member's death clears its own.
-    if (auto const hook = preHits.find({ victim, attacker }); hook != preHits.end() && hook->second.ms == nowMs)
-    {
-        kind = hook->second.kind;
-        spell = hook->second.spell;
-    }
+    Tag const tag = TagOf(victim, attacker, nowMs);
     Ledger& ledger = ledgers[victim];
-    ledger.hits.push_back({ nowMs, FiledText(filedUnder) + "/" + BlowText(kind, spell), damage });
+    ledger.hits.push_back({ nowMs, FiledText(filedUnder) + "/" + BlowText(tag.kind, tag.spell), damage });
     while (!ledger.hits.empty() && ledger.hits.front().ms + DeathWindowMs < nowMs)
         ledger.hits.pop_front();
-    ledger.blow = kind;
-    ledger.blowSpell = spell;
+    ledger.blow = tag.kind;
+    ledger.blowSpell = tag.spell;
     ledger.blowDamage = damage;
     ledger.overkill = damage > health ? damage - health : 0;
 }
@@ -1120,16 +1164,43 @@ void Run::BurstCast(uint64_t player)
             entry.second.bursters.insert(player);
 }
 
-void Run::MemberCast(uint64_t /*player*/, uint32_t /*spell*/, CastOn /*on*/, uint64_t /*nowMs*/) { }
-
-void Run::Spilled(uint64_t /*romoggGuid*/, uint64_t /*attacker*/, Role /*role*/, bool /*pet*/, uint32_t /*damage*/,
-                  uint64_t /*nowMs*/)
+void Run::MemberCast(uint64_t player, uint32_t spell, CastOn on, uint64_t nowMs)
 {
+    casts[player] = { spell, on, nowMs };
 }
 
-bool Run::WindowDue(uint64_t /*nowMs*/) const { return false; }
+void Run::Spilled(uint64_t romoggGuid, uint64_t attacker, Role role, bool pet, uint32_t damage, uint64_t nowMs)
+{
+    Tag const tag = TagOf(romoggGuid, attacker, nowMs);
+    for (auto& entry : romogg.chains)
+        if (entry.second.Up())
+            entry.second.spilled[{ role, pet, tag.kind, tag.spell }] += damage;
+}
 
-std::vector<std::string> Run::Window(WindowNow /*now*/, uint64_t /*nowMs*/) { return {}; }
+uint32_t Run::ChainsUp() const
+{
+    return static_cast<uint32_t>(std::count_if(romogg.chains.begin(), romogg.chains.end(),
+                                               [](auto const& entry) { return entry.second.Up(); }));
+}
+
+bool Run::WindowDue(uint64_t nowMs) const
+{
+    if (!romoggOpen || (!romogg.casting && ChainsUp() == 0))
+        return false;
+    return !romogg.windowMs || nowMs >= *romogg.windowMs + WindowMs;
+}
+
+std::vector<std::string> Run::Window(WindowNow now, uint64_t nowMs)
+{
+    if (!WindowDue(nowMs))
+        return {};
+    romogg.windowMs = nowMs;
+    for (WindowMember& member : now.members)
+        if (auto const last = casts.find(member.guid); last != casts.end())
+            member.cast = CastSeen{ last->second.spell, last->second.on, nowMs - last->second.ms };
+    return { FormatWindow({ instance, CurrentRomoggPull(), RomoggMs(nowMs), ChainsUp(), romogg.casting,
+                            std::move(now) }) };
+}
 
 void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t nowMs)
 {
@@ -1218,6 +1289,7 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
         chains.push_back(&entry.second);
     std::sort(chains.begin(), chains.end(), [](Chain const* a, Chain const* b) { return a->number < b->number; });
     std::vector<std::string> out;
+    std::vector<std::string> spills;
     uint32_t killed = 0;
     for (Chain const* chain : chains)
     {
@@ -1236,6 +1308,11 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
                                     chain->channelEndMs ? std::optional<uint64_t>(RomoggMs(*chain->channelEndMs))
                                                         : std::nullopt,
                                     chain->cutBy, chain->cutSpell }));
+        SpillLine spill{ instance, line.pull, chain->number, endAt - chain->upMs, {} };
+        for (auto const& [source, damage] : chain->spilled)
+            spill.by.push_back({ std::get<0>(source), std::get<1>(source), std::get<2>(source), std::get<3>(source),
+                                 damage });
+        spills.push_back(FormatSpill(spill));
     }
     uint32_t const fighting = static_cast<uint32_t>(std::count_if(
         romogg.helpers.begin(), romogg.helpers.end(),
@@ -1245,6 +1322,7 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
                                  static_cast<uint32_t>(chains.size()), killed, romogg.skullBegun, romogg.skullLanded,
                                  romogg.skullHits, Heard(romogg.chainBots.size()), Heard(romogg.runBots.size()),
                                  Heard(romogg.stuckBots.size()) }));
+    out.insert(out.end(), spills.begin(), spills.end());
     romogg = RomoggPull{};
     romoggOpen = false;
     return out;

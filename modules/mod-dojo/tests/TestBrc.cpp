@@ -2663,6 +2663,8 @@ DOJO_TEST(BrcRunReadsTheWindowOnlyWhileAChainIsUpOrASkullcrackerComes)
     run.SkullcrackerBegins(1, 5, 4, 3, 5, 102000);
     run.Tick(With(Boss::Romogg, Fail), 0, false, 103000);
     CHECK(!run.WindowDue(104000));  // his pull is over, whatever was up
+    run.ChainUp(2103, 104500);
+    CHECK(!run.WindowDue(105000));  // and a chain that outlives it opens no window
 }
 
 DOJO_TEST(BrcWindowTellsEachMembersLastCast)
@@ -2719,7 +2721,8 @@ DOJO_TEST(BrcRunSumsWhatWentIntoRomoggWhileEachChainWasUp)
              std::string("dojo_brc_spill instance=77 pull=1 chain=1 ms=9000 total=7190 pets=400 "
                          "by=d/0/spell:47809/5000,d/0/dot:47843/1700,d/1/melee/400,t/0/none/90"));
     CHECK_EQ(spills.size() > 1 ? spills[1] : std::string(),
-             std::string("dojo_brc_spill instance=77 pull=1 chain=2 ms=8000 total=5800 pets=0 by=d/0/spell:47809/5800"));
+             std::string("dojo_brc_spill instance=77 pull=1 chain=2 ms=8000 total=5800 pets=0 "
+                         "by=d/0/spell:47809/5800"));
 }
 
 DOJO_TEST(BrcFollowWatchPassesAWalkToTheTankPastTheLanding)

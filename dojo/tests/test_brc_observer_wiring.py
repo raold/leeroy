@@ -86,6 +86,15 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertRegex(body, r"runs\.emplace\(instance, Run\(instance\)\)\.first->second"
                                r"\.Baseline\(States\(ScriptOf\(map\)\)\);")
         self.assertEqual(OBSERVER.count(".Baseline("), 1)
+
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no XP line and its arrival no stage; opened as the map is made, an
+        instance nobody enters would have a run (review of #834, M2)."""
+        self.assertEqual(len(re.findall(r"(?<!\w)Open\(", OBSERVER)), 2)  # its own definition, and the one call
+        entry = method_body(class_body("BrcMaps"), "OnPlayerEnterAll")
+        self.assertIn("Open(map);", entry)
+        for told in ("->Arrived(", "->Entered("):
+            self.assertLess(entry.index("Open(map);"), entry.index(told))
         enter = method_body(class_body("BrcMaps"), "OnPlayerEnterAll")
         self.assertLess(enter.index("Open(map);"), enter.index("Arrived("))
 

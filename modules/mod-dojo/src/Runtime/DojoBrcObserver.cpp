@@ -19,9 +19,12 @@
 // this map is staged: the bosses before it are done and gone, and Raz is where he stands by then (KeepStage, the one
 // place here that writes to the instance). A party from the entrance is never staged, and nothing in its instance is
 // touched.
+// The chain window (2026-12-25) adds what the living members do each half second while one of Rom'ogg's chains is up or
+// The Skullcracker comes, and what damage went into him by source while each chain was up.
 #include "DojoBrc.h"
 #include "Ai/Dungeon/BRC/BRCPlanHook.h"
 #include "Ai/Dungeon/BRC/BRCRules.h"
+#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
 #include "AllMapScript.h"
@@ -35,6 +38,7 @@
 #include "Item.h"
 #include "Log.h"
 #include "Map.h"
+#include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -476,6 +480,16 @@ void SnapChains(Run& run, Map* map, uint64 now)
 
 // Round 1: a player's cast gone off: a rooted melee player's spell at a chain from beyond melee reach (an auto-repeat
 // shot is triggered, and counts), and a held boost.
+// The chain window: what a member's cast went at. No unit is a spot on the ground, or nothing.
+CastOn CastTarget(Player const* player, Unit const* target)
+{
+    if (!target)
+        return ReadCast(std::nullopt, false);
+    return ReadCast(TargetNow{ target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr,
+                               !target->IsPlayer() && target->GetEntry() == Id::Romogg, target->GetEntry() },
+                    target == player);
+}
+
 void PlayerCast(Spell* spell, Player* player, SpellInfo const* spellInfo)
 {
     if (!spell)
@@ -484,7 +498,8 @@ void PlayerCast(Spell* spell, Player* player, SpellInfo const* spellInfo)
     bool const shot =
         target && !target->IsPlayer() && target->GetEntry() == Id::Chain && RootedMeleeFar(player, target);
     bool const burst = HeldBurst(spell, spellInfo);
-    if (!shot && !burst)
+    bool const own = !spell->IsTriggered();
+    if (!shot && !burst && !own)
         return;
     std::lock_guard<std::recursive_mutex> guard(observer);
     Run* run = RunOf(player->FindMap());
@@ -494,6 +509,8 @@ void PlayerCast(Spell* spell, Player* player, SpellInfo const* spellInfo)
         run->ChainShot(target->GetGUID().GetRawValue(), player->GetGUID().GetRawValue());
     if (burst)
         run->BurstCast(player->GetGUID().GetRawValue());
+    if (own)
+        run->MemberCast(player->GetGUID().GetRawValue(), spellInfo->Id, CastTarget(player, target), Now());
 }
 
 // Rom'ogg's chains while he fights, and every evolved zealot near Corla with who summoned it: only her own count (a
@@ -582,6 +599,35 @@ void SeeFights(Run& run, Map* map, InstanceScript* script, std::array<bool, Boss
         seen[i] = true;
         Write(run.See(Boss(i), PullOf(map, script, Boss(i)), now));
     }
+}
+
+// The chain window: the living members as they stand, whenever the run says a reading is due. dungeon-clear's tank is
+// the member that leads its run; the camp is the one it set last, for the trash before him.
+void SeeWindow(Map* map)
+{
+    Run* run = RunOf(map);
+    uint64 const now = Now();
+    if (!run || !run->WindowDue(now))
+        return;
+    InstanceScript* script = ScriptOf(map);
+    Creature* romogg = script ? script->GetCreature(uint32(Boss::Romogg)) : nullptr;
+    WindowNow seen;
+    map->DoForAllPlayers([&](Player* player) {
+        if (!player->IsAlive())
+            return;
+        double const yards = romogg ? double(player->GetExactDist(romogg)) : -1.0;  // none: written invalid
+        seen.members.push_back(WindowMember{ player->GetGUID().GetRawValue(), RoleOf(player), yards, SpotOf(player),
+                                             Rooted(player), player->isMoving(),
+                                             uint32(player->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                                             std::nullopt });
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
+        if (!ai || !DcRun::Of(ai).enabled)
+            return;
+        DcPullContext const& pull = ai->GetAiObjectContext()->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+        if (pull.HasCamp())
+            seen.campYards = player->GetExactDist(pull.camp);
+    });
+    Write(run->Window(std::move(seen), now));
 }
 
 void Tick(Map* map, uint32 diff)
@@ -710,6 +756,7 @@ public:
         if (!Brc(map))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
+        SeeWindow(map);
         Tick(map, diff);
     }
 };
@@ -720,11 +767,12 @@ public:
     BrcUnits() : UnitScript("DojoBrcUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
         UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH, UNITHOOK_MODIFY_MELEE_DAMAGE,
         UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_ON_HEAL, UNITHOOK_ON_UNIT_ENTER_COMBAT}) { }
-    // Round 2: the kind of hit an attacker is landing on a member, before its damage (OnDamage) lands, in the same
-    // game-time ms; a miss or a fully absorbed hit lands nothing, and its tag is never taken.
+    // Round 2: the kind of hit an attacker is landing on a member (or on Rom'ogg, for the chain window), before its
+    // damage (OnDamage) lands, in the same game-time ms; a miss or a fully absorbed hit lands nothing, and its tag is
+    // never taken.
     static void PreHit(Unit* target, Unit* attacker, BlowKind kind, uint32 spell)
     {
-        if (!target || !target->IsPlayer() || !Brc(target->FindMap()))
+        if (!target || (!target->IsPlayer() && target->GetEntry() != Id::Romogg) || !Brc(target->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(target->FindMap()))
@@ -802,6 +850,9 @@ public:
             if (victim->GetEntry() == Id::Chain)
                 run->ChainDamaged(victim->GetGUID().GetRawValue(), player->GetGUID().GetRawValue(), RoleOf(player),
                                   damage, Now(), attacker != player);
+            else if (victim->GetEntry() == Id::Romogg)
+                run->Spilled(victim->GetGUID().GetRawValue(), attacker->GetGUID().GetRawValue(),
+                             RoleOf(player), attacker != player, damage, Now());
             else if (Creature* mob = TrashOf(ScriptOf(victim->GetMap()), victim))  // round 3: what may have started it
                 run->TrashHit(mob->GetGUID().GetRawValue(), Now());
             return;

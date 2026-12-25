@@ -18,6 +18,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -920,7 +921,8 @@ private:
     void KeepKillPull(Boss boss);
     void CountEvolved(uint64_t zealot);
     std::vector<std::string> LaterLines(Boss boss, uint32_t pull) const;
-    std::vector<std::string> RomoggEnded(FightLine const& line, uint64_t nowMs);  // his chain lines, then his line
+    // His chain lines, then his line, then each chain's spill line.
+    std::vector<std::string> RomoggEnded(FightLine const& line, uint64_t nowMs);
     uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
     uint64_t RomoggMs(uint64_t nowMs) const;  // from the round-0 clock: 0 before it starts
     struct Chain;
@@ -975,6 +977,7 @@ private:
         uint64_t dmgPets = 0;
         CutBy cutBy = CutBy::None;
         uint32_t cutSpell = 0;
+        std::map<std::tuple<Role, bool, BlowKind, uint32_t>, uint64_t> spilled;  // into him while it was up, by source
         bool Up() const { return !diedMs && !channelEndMs; }
     };
     struct Victim
@@ -1000,7 +1003,9 @@ private:
         std::set<uint64_t> runBots;
         std::set<uint64_t> stuckBots;
         std::map<uint64_t, std::pair<uint64_t, double>> freed;  // each player's last root lost: when, yards from him
+        std::optional<uint64_t> windowMs;                       // the chain window's last reading, game time
     };
+    uint32_t ChainsUp() const;
     RomoggPull romogg;
     uint32_t romoggPulls = 0;
     bool romoggOpen = false;
@@ -1075,6 +1080,14 @@ private:
         uint64_t ms;
     };
     std::map<std::pair<uint64_t, uint64_t>, Tag> preHits;  // (victim, attacker): the hook's
+    Tag TagOf(uint64_t victim, uint64_t attacker, uint64_t nowMs) const;  // kind none without one of this ms
+    struct LastCast
+    {
+        uint32_t spell;
+        CastOn on;
+        uint64_t ms;
+    };
+    std::map<uint64_t, LastCast> casts;  // each member's last that was no trigger of another
     // Round 2: the later bosses' counters, each boss's for its pull open now (started afresh at its engage).
     struct LaterPull
     {
