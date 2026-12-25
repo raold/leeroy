@@ -716,7 +716,8 @@ std::vector<std::string> Run::TellUnbeamed(uint64_t zealot, Stretch& stretch)
         return {};
     stretch.lined = true;
     return { FormatUnbeamed({ instance, pullsSeen[static_cast<std::size_t>(Boss::Corla)], zealot, stretch.at,
-                              PullMs(Boss::Corla, stretch.start), PullMs(Boss::Corla, stretch.last) }) };
+                              PullMs(Boss::Corla, stretch.start), PullMs(Boss::Corla, stretch.last),
+                              BeamEnd::Taken }) };
 }
 
 std::vector<std::string> Run::EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs)

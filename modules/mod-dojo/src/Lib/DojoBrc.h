@@ -684,6 +684,13 @@ std::string FormatBeam(BeamLine const& line);
 // A stretch in which nobody stood in a zealot's beam, once it is longer than C4 allows (PM, 2026-12-25; no gate reads
 // it).
 inline constexpr uint64_t UnbeamedMs = 15000;
+enum class BeamEnd : uint8_t
+{
+    Taken,    // somebody stepped into the beam
+    Evolved,  // the zealot did, of its own stacks
+    Died,     // the zealot did
+    Over      // her fight, with the beam still empty
+};
 struct UnbeamedLine
 {
     uint32_t instance;
@@ -692,6 +699,7 @@ struct UnbeamedLine
     Spot at;  // it kneels there: its post is 3 yd before it
     uint64_t fromMs;  // from her engage: its first own stack
     uint64_t toMs;    // ...and its last
+    BeamEnd ended;
 };
 std::string FormatUnbeamed(UnbeamedLine const& line);
 

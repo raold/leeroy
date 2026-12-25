@@ -2165,7 +2165,8 @@ std::string FormatDiag(nlohmann::json const& c)
     if (kind == "unbeamed")
         return FormatUnbeamed({ at, pull, f.at("zealot").get<uint64_t>(),
                                 { f.at("x").get<float>(), f.at("y").get<float>(), 0.0f },
-                                f.at("from_ms").get<uint64_t>(), f.at("to_ms").get<uint64_t>() });
+                                f.at("from_ms").get<uint64_t>(), f.at("to_ms").get<uint64_t>(),
+                                Named<BeamEnd>(f.at("ended"), { "taken", "evolved", "died", "over" }) });
     Boss const boss = BossOf(f.at("boss"));
     uint64_t const ms = f.at("ms").get<uint64_t>();
     if (kind == "end")
@@ -2617,7 +2618,7 @@ std::vector<std::string> UnbeamedLines(std::vector<std::string> const& lines)
 std::string Unbeamed(uint32_t pull, uint64_t zealot, uint64_t fromMs, uint64_t toMs)
 {
     return "dojo_brc_unbeamed instance=77 pull=" + std::to_string(pull) + " zealot=" + std::to_string(zealot) +
-           " x=585.03 y=982.90 from_ms=" + std::to_string(fromMs) + " to_ms=" + std::to_string(toMs);
+           " x=585.03 y=982.90 from_ms=" + std::to_string(fromMs) + " to_ms=" + std::to_string(toMs) + " ended=taken";
 }
 }  // namespace
 
@@ -2651,6 +2652,28 @@ DOJO_TEST(BrcRunTellsAnEmptyBeamInItsOwnPullOnly)
     Fed(run, Z1, 110000, 130000);
     lines = run.Close(140000);  // the party left mid-fight
     CHECK(UnbeamedLines(lines) == (std::vector<std::string>{ Unbeamed(2, Z1, 10000, 30000) }));
+}
+
+DOJO_TEST(BrcRunTellsHowAnEmptyBeamsStretchEnded)
+{
+    auto const ended = [](auto const& then, uint64_t endMs) {
+        Run run = Corla();
+        Fed(run, Z1, 1200, 21200);
+        then(run);
+        std::vector<std::string> const lines =
+            UnbeamedLines(run.Tick(With(Boss::Corla, Done), 0, false, endMs));
+        return lines.size() == 1 ? Fields(lines[0])["ended"] : std::to_string(lines.size()) + " lines";
+    };
+    auto const nothing = [](Run&) { };
+    CHECK_EQ(ended(nothing, 23199), std::string("over"));  // her end is read up to a second late,
+    CHECK_EQ(ended(nothing, 23200), std::string("taken"));  // and a second without a stack is a beam held
+    CHECK_EQ(ended([](Run& run) { run.Died(Creature(Z1, Id::Zealot), 22199); }, 40000), std::string("died"));
+    CHECK_EQ(ended([](Run& run) { run.Died(Creature(Z1, Id::Zealot), 22200); }, 40000), std::string("taken"));
+    CHECK_EQ(ended([](Run& run) { run.Died(Creature(Z2, Id::Zealot), 21300); }, 22000), std::string("over"));
+    CHECK_EQ(ended([](Run& run) {
+        run.AuraApplied(Creature(Z1, Id::Zealot), Id::Evolution, 100, {}, 21600, 100, false, Kneeling);
+        run.Died(Creature(Z1, Id::EvolvedZealot), 30000);
+    }, 40000), std::string("evolved"));
 }
 
 DOJO_TEST(BrcRunTellsWhetherAMemberWasFearedOnItsWayBack)
