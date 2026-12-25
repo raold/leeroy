@@ -323,7 +323,8 @@ def crashed(got: Result) -> Result:
                   ask=True, crashed=True)
 
 
-def judge(case: str, lines, dc_lines, record, *, world_gone: bool = False, ours: str | None = None) -> Result:
+def judge(case: str, lines, dc_lines, record, *, world_gone: bool = False, ours: str | None = None,
+          since: int | None = None) -> Result:
     """One case, from its world session's Server.log and DungeonClear.log and its run's record. ours: the runner's or
     the guard's own record that it stopped the world or held the attempt, and why; no reading of such a run counts. A
     world that is gone without one ended by itself, record or not."""
