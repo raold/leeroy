@@ -2707,7 +2707,7 @@ a try, before a plan launched, between two tries, after the last one or under on
 says `the world ended by itself`, with the try and the path of the last `Server.log`, and `world_ended` lists it. Only
 `diag --resume <dir> --reason "<why it ended>"` goes on, also when nothing is left to run: until then the diagnosis
 isn't finished. The crashed try stays a fault 5 and its seed never runs again; one whose plan never launched does.
-`--report` shows an end that nobody has explained yet and asks for no reason.
+`--report` shows an end that nobody has explained yet and returns 1 for it, but asks for no reason.
 
 For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
 how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none

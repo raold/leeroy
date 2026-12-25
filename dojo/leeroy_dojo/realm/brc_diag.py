@@ -1452,6 +1452,9 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict) -> Non
         report["paused"] = None  # nothing asked for is left to pause
     if state.get("world_ended"):
         report["world_ended"] = state["world_ended"]
+        for end in state["world_ended"]:  # one nobody explained is an error, also if the runner had no time to say so
+            if "reason" not in end and end["plan"] not in found.voids:
+                report.setdefault("error", sets._ended_text(end))
     left = [part.name for part, _ in _jobs(PARTS, found, again)]
     faults = [f"{boss['label']} {why}" for boss in bosses for why in boss["faults"]]
     for check in found.checks:
