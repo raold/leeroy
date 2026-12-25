@@ -71,6 +71,7 @@ class TottObserverWiringTest(unittest.TestCase):
                                  r"\s*if \(!ai->[^;]*DcKey::StallReason[^;]*empty\(\)\)\n"
                                  r"\s*sample\.stalled = true;\n\s*sample\.stallRead = true;\n\s*\}\n")
         self.assertEqual(sample.count("sample.stallRead"), 1)
+        self.assertEqual(self.text.count("run->Tick(States(script), SampleOf(map, script), Now())"), 1)
 
     def test_a_sample_has_each_boss_s_health_and_the_members_alive(self):
         """For the end line: a dead or absent boss has no health to read, and nobody there is not nobody alive."""

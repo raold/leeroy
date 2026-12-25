@@ -78,7 +78,8 @@ class BrcObserverWiringTest(unittest.TestCase):
         Raz for the others. They are handed over before the tick, once a second."""
         body = function_body(OBSERVER, "void Tick")
         look = body[body.index("DoForAllPlayers("):body.index("\n    });")]
-        self.assertRegex(look, r"if \(!ai \|\| !DcRun::Of\(ai\)\.enabled\)\n\s*return;\n"
+        self.assertRegex(look, r"\{\n\s*PlayerbotAI\* ai = [^;]*;\n"
+                               r"\s*if \(!ai \|\| !DcRun::Of\(ai\)\.enabled\)\n\s*return;\n"
                                r"\s*bool const stalled = !ai->[^;]*DcKey::StallReason[^;]*empty\(\);\n"
                                r"\s*stallAnywhere = stallAnywhere \|\| stalled;\n"
                                r"\s*if \(!raz \|\| !raz->IsAlive\(\) \|\| "
@@ -88,6 +89,7 @@ class BrcObserverWiringTest(unittest.TestCase):
             self.assertRegex(body, rf"\n    if \({flag}\)\n\s*run->{call}\(\);\n")
             self.assertEqual(body.count(f"{call}()"), 1)
             self.assertLess(body.index(f"run->{call}()"), body.index("run->Tick("))
+        self.assertIn("run->Tick(states, razArea, stallBesideRaz, now)", body)  # raz_stall_near's own flag
 
     def test_the_fight_is_read_before_the_tick_that_may_end_it(self):
         """The end line's last reading and its living members come from the same second."""
