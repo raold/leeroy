@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import conf, fggame, ids, mysql, offline, presence, raids, trace, world
+from . import basis, conf, fggame, ids, mysql, offline, presence, trace, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -404,11 +404,13 @@ def run(layout, d, log=print):
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     if why := content_refusal(layout, d):
         raise LayoutError(why)
-    source = raids.provenance(layout)
+    source, rows = basis.read(layout)
+    merges = basis.merges(source["revisions"]["source"], source["judge"])
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, preflight=preflight,
+    report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, rows=rows, merges=merges,
+                  preflight=preflight,
                   overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
                   native_logs={}, scope=d.scope)
     booted = []  # (session, boot time) of each boot whose native logs are not kept yet
@@ -441,6 +443,8 @@ def run(layout, d, log=print):
                     carry = carried(case) if d.carry else None
                 world.stop(layout, log=log)
                 keep_logs()
+            basis.hold(layout, rows)
+            if index:
                 owner_offline(layout, log, d)
             boot(session)
             with world.ra(layout) as client:

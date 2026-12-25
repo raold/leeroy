@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import json
 import os
+import shutil
 import socket
 import tempfile
 import threading
@@ -375,6 +376,15 @@ class Killed(BaseException):
     """A hard kill of the runner: nothing after it is the runner's own doing."""
 
 
+ROWS = dict(creature="1", spell_dbc="2")
+
+
+def built(name, judge="b", rows=ROWS):
+    """What a run runs on (basis.read), with `name` for the build's binary and `judge` for the Python's commit."""
+    return dict(revisions=dict(source="b" * 40), worldserver_sha256=name, layout_sha256="l",
+                configs={"modules/a.conf": "1"}, judge=judge * 40, rows_sha256=sets.basis.digest(rows))
+
+
 class SetsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -398,6 +408,8 @@ class SetsTest(unittest.TestCase):
                                stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
                                cleared=self.cleared)
         self.running = False
+        self.source, self.rows = built("abc"), dict(ROWS)
+        self.rows_read = []  # each reading before a boot: whether the world was up, and the boots before it
         self.dc = FakeDc(self)
         self.calls = []
         self.live = []  # the live realm's answers, in order; None (empty) once they run out
@@ -415,7 +427,11 @@ class SetsTest(unittest.TestCase):
             preflight=patch.object(sets.world, "preflight", return_value={"ok": True}),
             identity=patch.object(sets.mysql, "verify_identity"),
             client=patch.object(sets.mysql, "Client"),
-            prov=patch.object(sets.raids, "provenance", return_value=dict(source="abc")),
+            source=patch.object(sets.basis, "read", side_effect=lambda _: (
+                dict(self.source, rows_sha256=sets.basis.digest(self.rows)), dict(self.rows))),
+            rows=patch.object(sets.basis, "rows", side_effect=self.read_rows),
+            judge=patch.object(sets.basis, "named", side_effect=lambda build: self.source["judge"]),
+            merges=patch.object(sets.basis, "merges", side_effect=lambda build, judge: [f"{build[0]}..{judge[0]}"]),
             logs=patch.object(sets.offline, "retain_runtime_logs", side_effect=self.keep_logs),
             presence=patch.object(sets.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(sets.world, "start", side_effect=self.start),
@@ -446,6 +462,10 @@ class SetsTest(unittest.TestCase):
     def judge(self, a, b, stimuli, boots, load_ids):
         self.judged.append(dict(a=a, b=b, stimuli=stimuli, boots=boots, ids=load_ids))
         return [gates.Gate("G1", "pass", "x")]
+
+    def read_rows(self, layout):
+        self.rows_read.append((self.running, self.calls.count(("start",))))
+        return dict(self.rows)
 
     def start(self, layout, log=print):
         self.calls.append(("start",))
@@ -1074,8 +1094,9 @@ class SetsTest(unittest.TestCase):
     def test_a_resume_under_another_build_is_refused(self):
         self.live = [None, None, "owner online"]
         report = self.run_sets()
-        with patch.object(sets.raids, "provenance", return_value=dict(source="other")):
-            with self.assertRaises(LayoutError):
+        for other in (built("other"), built("abc", judge="c")):
+            self.source = other
+            with self.assertRaisesRegex(LayoutError, "another build's or another commit's"):
                 sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
 
     def test_a_short_add_class_pool_stops_before_any_plan(self):
@@ -1186,7 +1207,7 @@ class SetsTest(unittest.TestCase):
             d = runs / f"{stamp}-brc-stim-{name}"
             d.mkdir()
             stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
-            (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=dict(source=source),
+            (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=built(source),
                                                            stimuli=stimuli)), encoding="utf-8")
         report = self.run_sets()
         [j] = self.judged
@@ -1289,8 +1310,138 @@ class SetsTest(unittest.TestCase):
         d = self.root / "data/runs" / f"{stamp}-brc-stim-{name}"
         d.mkdir()
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
-        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=dict(source=source), stimuli=stimuli,
+        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=built(source), stimuli=stimuli,
                                                        **extra)), encoding="utf-8")
+
+    def stim_of(self, stamp, name, judge="b", rows=ROWS, **changed):
+        """A stimulus run of this build from another commit's Python, or on something else that `changed` names; rows
+        None is a report from before they were kept."""
+        self.stim(stamp, name, **({} if rows is None else dict(rows=rows)))
+        path = self.root / "data/runs" / f"{stamp}-brc-stim-{name}" / "report.json"
+        source = dict(built("abc", judge, rows or {}), **changed)
+        if rows is None:
+            del source["judge"], source["rows_sha256"]
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), source=source)),
+                        encoding="utf-8")
+
+    def starts_nothing(self, why):
+        folders = sorted(p.name for p in (self.root / "data/runs").iterdir())
+        with self.assertRaisesRegex(LayoutError, why):
+            self.run_sets()
+        self.assertEqual((sorted(p.name for p in (self.root / "data/runs").iterdir()), self.starts()), (folders, []))
+
+    def no_folders(self):
+        shutil.rmtree(self.root / "data/runs")
+        (self.root / "data/runs").mkdir()
+
+    def test_a_later_commits_sets_wait_for_the_stimuli_to_run_from_it(self):
+        self.source = built("abc", judge="c")
+        self.starts_nothing("the stimuli have not run from commit cccccccc")
+        self.stim_of("20261222_090000", "tonight", rows=None)
+        self.starts_nothing("the stimuli have not run from commit cccccccc")
+        self.stim("20261222_093000", "aborted", error="x")
+        path = self.root / "data/runs/20261222_093000-brc-stim-aborted/report.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), source=built("abc", "c"))),
+                        encoding="utf-8")
+        self.starts_nothing("the stimuli have not run from commit cccccccc")
+        shutil.rmtree(path.parent)
+        self.stim_of("20261222_100000", "again", "c")
+        self.stim_of("20261222_110000", "older-python")
+        report = self.run_sets()
+        self.assertEqual((report["stimuli_report"], report["left"]), ("20261222_100000-brc-stim-again", {}))
+        self.assertEqual((report["source"]["revisions"]["source"], report["source"]["judge"]), ("b" * 40, "c" * 40))
+
+    def test_a_later_commits_sets_run_only_on_what_every_stimulus_run_of_the_build_ran_on(self):
+        self.source = built("abc", judge="c")
+        for changed, named in ((dict(configs={"modules/a.conf": "0"}), "modules/a.conf"),
+                               (dict(configs={"modules/a.conf": "1", "b.conf": "1"}), "b.conf"),
+                               (dict(layout_sha256="k"), "the layout"),
+                               (dict(rows=dict(creature="9", spell_dbc="2", old="3")), "rows of creature, old")):
+            with self.subTest(named):
+                self.no_folders()
+                self.stim_of("20261222_090000", "tonight", **changed)
+                self.stim_of("20261222_100000", "again", "c")
+                self.starts_nothing(f"{named} changed since .*-brc-stim-tonight: .*new build")
+
+    def test_stimuli_on_other_rows_do_not_count_and_the_tables_are_named(self):
+        self.stim_of("20261222_090000", "before", rows=dict(creature="9", spell_dbc="2"))
+        self.starts_nothing("rows of creature changed since .*-brc-stim-before: .*stimuli run again")
+        self.stim_of("20261222_100000", "after")
+        self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-after")
+
+    def test_a_run_goes_on_only_on_its_own_rows(self):
+        self.stim_of("20261222_100000", "ran")
+        self.live = [None, None, "owner online"]
+        out, begun = Path(self.run_sets()["out"]), len(self.starts())
+        self.rows["spell_dbc"] = "7"
+        with self.assertRaisesRegex(LayoutError, "rows of spell_dbc changed since the run began"):
+            self.run_sets(resume=out)
+        self.assertEqual(len(self.starts()), begun)
+        self.rows["spell_dbc"] = "2"
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_a_run_from_before_the_rows_were_kept_does_not_go_on(self):
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["rows"], state["source"]["rows_sha256"], state["source"]["judge"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with self.assertRaisesRegex(LayoutError, "another build's or another commit's"):
+            self.run_sets(resume=out)
+
+    def test_no_world_boots_on_rows_that_changed_while_the_run_was_on(self):
+        self.stim_of("20261222_100000", "ran")
+        self.patches["rows"].stop()
+        with patch.object(sets.basis, "rows", return_value=dict(ROWS, creature="9")):
+            report = self.run_sets()
+        self.assertIn("changed since the run began: creature", report["error"])
+        self.assertNotIn(("start",), self.calls)
+
+    def test_the_rows_are_read_with_the_world_down_before_each_boot(self):
+        self.live = [None, None, "owner online"]
+        self.run_sets(resume=Path(self.run_sets()["out"]))
+        self.assertEqual((self.rows_read, self.calls.count(("start",))), ([(False, 0), (False, 1)], 2))
+
+    def test_another_builds_stimuli_say_nothing_about_this_one(self):
+        for judge in "bc":
+            with self.subTest(judge):
+                self.no_folders()
+                self.source, self.dc = built("abc", judge), FakeDc(self)
+                self.stim_of("20261222_100000", "again", judge)
+                self.stim_of("20261222_110000", "binary", worldserver_sha256="v", configs={"modules/a.conf": "0"})
+                self.stim_of("20261222_120000", "commit", revisions=dict(source="d" * 40), layout_sha256="k")
+                self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-again")
+
+    def test_a_report_names_the_commit_that_judged_it(self):
+        report = self.run_sets()
+        self.assertEqual(report["judged_by"], "b" * 40)
+        with patch.object(sets.basis, "named", side_effect=lambda build: build.replace("b", "d")):
+            again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual((again["judged_by"], again["source"]["judge"]), ("d" * 40, "b" * 40))
+        self.assertEqual((report["merges"], again["merges"]), (["b..b"], ["b..d"]))
+
+    def test_a_report_has_each_tables_checksum_beside_the_hash_over_them(self):
+        report = self.run_sets()
+        out = Path(report["out"])
+        for said in (report, sets.rejudge(self.layout, self.table, out)):
+            self.assertEqual((said["rows"], said["source"]["rows_sha256"]), (ROWS, sets.basis.digest(ROWS)))
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["rows"]  # begun before they were kept
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.assertIsNone(sets.rejudge(self.layout, self.table, out)["rows"])
+
+    def test_a_builds_own_sets_with_other_configs_since_its_stimuli_run_without_them_as_before(self):
+        self.stim_of("20261222_100000", "ran", configs={"modules/a.conf": "0"}, layout_sha256="k")
+        self.assertEqual(self.run_sets()["left"], {})
+
+    def test_a_report_of_another_kind_in_a_stimulus_folder_says_nothing(self):
+        self.source = built("abc", judge="c")
+        self.stim_of("20261222_090000", "other", configs={"modules/a.conf": "0"})
+        path = self.root / "data/runs/20261222_090000-brc-stim-other/report.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), kind="dojo-tott-stim")),
+                        encoding="utf-8")
+        self.stim_of("20261222_100000", "again", "c")
+        self.assertEqual(self.run_sets()["left"], {})
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
@@ -1464,8 +1615,8 @@ class SetsTest(unittest.TestCase):
     def test_a_folder_that_cannot_be_read_costs_no_verdict(self):
         """The list is for the reader: nothing in it can stop a judgment."""
         for name, text in (("stim-list", "[]"), ("stim-bare", "{}"), ("sets-list", "[]"), ("sets-bare", "{}"),
-                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=dict(source="abc"), gates=3))),
-                           ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=dict(source="abc"), runs=[1])))):
+                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), gates=3))),
+                           ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=built("abc"), runs=[1])))):
             folder = self.root / f"data/runs/20261222_010000-brc-{name}"
             folder.mkdir()
             (folder / ("report.json" if name.startswith("stim") else "state.json")).write_text(text, encoding="utf-8")

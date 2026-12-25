@@ -266,8 +266,8 @@ class GuardedRunTest(unittest.TestCase):
     Driven through Blackrock Caverns' runner fakes with the guards turned on."""
 
     _brc = test_brc_stim.RunTest
-    setUp, prepare, presence, keep_logs, stop, ra, starts = (
-        _brc.setUp, _brc.prepare, _brc.presence, _brc.keep_logs, _brc.stop, _brc.ra, _brc.starts)
+    setUp, prepare, presence, keep_logs, stop, ra, starts, rows = (
+        _brc.setUp, _brc.prepare, _brc.presence, _brc.keep_logs, _brc.stop, _brc.ra, _brc.starts, _brc.rows)
     start = guarded_start
     GUARDED = replace(brc_stim.DUNGEON, presence_gap_s=300, live_guards=True)
 

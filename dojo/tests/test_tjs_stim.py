@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc_stim, mysql, sets, stim, tjs, tjs_stim, tott_stim
+from leeroy_dojo.realm import basis, brc_stim, mysql, sets, stim, tjs, tjs_stim, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 from leeroy_dojo.realm.stim import core_pin_refusal
 from test_tjs_judge import clean
@@ -154,7 +154,9 @@ class RunTest(unittest.TestCase):
             preflight=patch.object(tjs_stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(tjs_stim.mysql, "verify_identity"),
             client=patch.object(tjs_stim.mysql, "Client"),
-            prov=patch.object(tjs_stim.raids, "provenance", return_value=dict(revisions={})),
+            source=patch.object(basis, "read", return_value=(dict(revisions=dict(source="b"), judge="b"), {})),
+            merges=patch.object(basis, "merges", return_value=[]),
+            rows=patch.object(basis, "rows", return_value={}),
             accounts=patch.object(tjs_stim.offline, "_fixture_accounts"),
             fixture=patch.object(tjs_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(tjs_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),

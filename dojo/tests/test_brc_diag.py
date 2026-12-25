@@ -1704,7 +1704,7 @@ class SessionTest(unittest.TestCase):
                 (sets.world, "running", lambda _: self.running), (sets.world, "preflight", lambda _: {"ok": True}),
                 (sets.world, "start", self.start), (sets.world, "stop", self.stop), (sets.world, "ra", self.ra),
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
-                (sets.raids, "provenance", lambda _: self.source),
+                (sets.basis, "read", lambda _: (self.source, {})), (sets.basis, "rows", lambda _: {}),
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
@@ -2598,9 +2598,10 @@ class SessionTest(unittest.TestCase):
     def test_a_resume_refuses_another_build_another_cap_and_another_kind_of_run(self):
         report = self.diag(only=("karsh",))
         out = Path(report["out"])
-        self.source = dict(source="other")
-        with self.assertRaisesRegex(LayoutError, "another build"):
-            brc_diag.run(self.layout, resume=out, log=lambda _: None)
+        for other in (dict(source="other"), dict(source="abc", judge="c" * 40)):
+            self.source = other
+            with self.assertRaisesRegex(LayoutError, "another build's or another commit's"):
+                brc_diag.run(self.layout, resume=out, log=lambda _: None)
         self.source = dict(source="abc")
         (self.root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 80\n", encoding="utf-8")
         with self.assertRaisesRegex(LayoutError, "cap"):

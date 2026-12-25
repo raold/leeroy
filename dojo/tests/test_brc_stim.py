@@ -108,14 +108,18 @@ class RunHarness(unittest.TestCase):
                                       logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
-        self.calls = []
+        self.calls, self.world_rows = [], dict(creature="1")
+        self.rows_read = []  # each reading before a boot: whether the world was up, and the boots before it
         self.live = []  # the live realm's answers to each presence check, in order; None (empty) once they run out
         patches = dict(
             running=patch.object(brc_stim.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(brc_stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(brc_stim.mysql, "verify_identity"),
             client=patch.object(brc_stim.mysql, "Client"),
-            prov=patch.object(brc_stim.raids, "provenance", return_value=dict(revisions={})),
+            source=patch.object(stim.basis, "read", side_effect=lambda _: (
+                dict(revisions=dict(source="b" * 40), judge="c" * 40), dict(self.world_rows))),
+            merges=patch.object(stim.basis, "merges", side_effect=lambda build, judge: [f"{build[0]}..{judge[0]}"]),
+            rows=patch.object(stim.basis, "rows", side_effect=self.rows),
             accounts=patch.object(brc_stim.offline, "_fixture_accounts"),
             fixture=patch.object(brc_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(brc_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
@@ -127,6 +131,10 @@ class RunHarness(unittest.TestCase):
         self.mocks = {k: v.start() for k, v in patches.items()}
         self.addCleanup(patch.stopall)
         stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
+
+    def rows(self, layout):
+        self.rows_read.append((self.running, self.calls.count(("start",))))
+        return dict(self.world_rows)
 
     def prepare(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
@@ -194,6 +202,26 @@ class RunTest(RunHarness):
         stopped_at = self.calls[4][1]
         self.assertLess(prep, stopped_at)
         self.assertLessEqual(stopped_at, restart)
+
+    def test_the_report_names_the_judge_and_the_rows_read_before_each_boot(self):
+        report = self.report()
+        self.assertEqual((report["source"]["judge"], report["rows"]), ("c" * 40, self.world_rows))
+        self.assertEqual(report["merges"], ["b..c"])
+        self.assertEqual((self.rows_read, self.calls.count(("start",))), ([(False, 0), (False, 1)], 2))
+
+    def test_no_world_boots_on_rows_that_changed_under_the_stimuli(self):
+        self.mocks["rows"].side_effect = [dict(self.world_rows), dict(self.world_rows, creature="9")]
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("changed since the run began: creature", report["error"])
+        self.assertEqual(len([c for c in self.calls if c[0] == "start"]), 1)
+
+    def test_a_checkout_that_may_not_judge_this_build_changes_nothing(self):
+        self.mocks["source"].side_effect = LayoutError("modules/ changed")
+        with self.assertRaisesRegex(LayoutError, "modules/ changed"):
+            brc_stim.run(self.layout, log=lambda _: None)
+        self.assertEqual([c for c in self.calls if c[0] != "presence"], [])
+        self.assertFalse((self.layout.data / "runs").exists())
 
     def test_each_token_is_its_own_and_fits_the_native_rule(self):
         self.report()
