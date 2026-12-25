@@ -1278,8 +1278,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         state["set_seeds"] = _set_seeds(table)
         state.setdefault("faults", [])
         state.setdefault("inflight", None)
-        _explain(out, state, reason)
         _recover_logs(layout, out, state)
+        _save(out, state)
+        _explain(out, state, reason)  # a refusal names a log that is there
         _settle(layout, out, state, table)
         _save(out, state)
     else:
@@ -1319,13 +1320,14 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         if why := _void_stop(state, new):
             raise world.WorldError(why)
 
-    def by_itself(when, spec, seed, plan=None) -> None:
+    def by_itself(when: str) -> None:
         """The world is gone, and the runner did not stop it. If the guard names the attempt, maybe a moment after, the
         sets go on in a new world; with no plan known, any attempt it had not named before. Else they stop here (PM,
         2026-12-24). It is kept before the guard's file is read: a file nobody can read, or a runner killed in the wait,
         leaves it to be explained."""
         name = sessions.live["name"]
-        end = dict(when=when, set=spec.name, seed=seed, plan=plan, session=name, log=str(out / name / "Server.log"))
+        end = dict(when=when.format(f"set {spec.name} seed {seed}"), set=spec.name, seed=seed, plan=plan, session=name,
+                   log=str(out / name / "Server.log"))
         state.setdefault("world_ended", []).append(end)
         _save(out, state)
         time.sleep(GUARD_WAIT_S)
@@ -1357,16 +1359,16 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
             log(f"{label}: cleared the pending force")
 
     faults_in_row = 0
-    spec = seed = None
+    spec = seed = plan = None  # the last attempt; its plan once the runner knows it
     try:
         while True:
             take_voids()
             if sessions.live is not None and not world.running(layout):
                 log(f"{table.label} sets: the world went down between runs")
-                by_itself(f"after set {spec.name} seed {seed}", spec, seed, sessions.last_plan)
+                by_itself("after {}")
             if (at := next_seed()) is None:
                 break
-            spec, seed = at
+            (spec, seed), plan = at, None
             if sessions.last_plan is not None:
                 _drain(layout, sessions.last_plan)
             _stop_early(table, out, state,
@@ -1382,7 +1384,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 break
             entry: dict = {}
 
-            def started(plan, spec=spec, seed=seed):
+            def started(its_plan, spec=spec, seed=seed):
+                nonlocal plan
+                plan = its_plan
                 state["inflight"] = dict(set=spec.name, seed=seed, session=sessions.live["name"], plan=plan,
                                          **planned(spec, seed))
                 _save(out, state)
@@ -1423,7 +1427,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                     if table.variants is not None:  # a new world holds no force
                         kept.setdefault("force", "world down")
                         _save(out, state)
-                    by_itself(f"before set {spec.name} seed {seed} launched", spec, seed, cut["plan"])
+                    by_itself("before {} launched")
                     continue
                 if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                     report["paused"] = stopped
@@ -1437,7 +1441,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
             _save(out, state)
             if gone:
                 log(f"{table.label} set {spec.name} seed {seed}: the world went down under the run")
-                by_itself(f"under set {spec.name} seed {seed}", spec, seed, entry["plan"])
+                by_itself("under {}")
                 continue
             if setup_failure(entry["record"]):  # lost, and its record can't show whether an instance took the force
                 clear_force(spec, seed, entry)
@@ -1445,7 +1449,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 report["paused"] = stopped
                 break
         if sessions.up and not world.running(layout):  # a pause is no answer to that
-            by_itself(f"after set {spec.name} seed {seed}", spec, seed, sessions.last_plan)
+            by_itself("after {}")
     except VoidsUnread as error:  # nothing more starts, and no gate gives a verdict
         report["void_error"] = str(error)
     except WorldEnded as error:
@@ -1453,9 +1457,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         report["error"] = world.ra_error_text(error)
         if sessions.up and not world.running(layout):  # it died under one of the runner's commands
-            last = state["inflight"] or next((r for r in reversed(state["runs"]) if "pending" in r), {})
             try:
-                by_itself(f"at set {spec.name} seed {seed}", spec, seed, last.get("plan"))
+                by_itself("at {}")
             except WorldEnded as ended:
                 report["error"] = f"{ended} ({report['error']})"
             except VoidsUnread as unread:
