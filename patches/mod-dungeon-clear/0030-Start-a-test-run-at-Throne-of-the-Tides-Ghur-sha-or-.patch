@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 19:03:24 -0500
+Date: Thu, 24 Dec 2026 19:06:26 -0500
 Subject: [PATCH] Start a test run at Throne of the Tides' Ghur'sha or Ozumat
 
 No party has beaten Erunak and Ghur'sha in the dojo, and none has met Ozumat, so a full run says little about either. Two
@@ -9,9 +9,36 @@ scenario rows of "tott" now start a party in front of one of them and skip every
 A scenario only skips: the defense system stays unused and the sentries live, so the tentacles across both halls and door
 4 stay shut. Ghur'sha's start is past the south tentacle, Ozumat's behind door 4, on his platform.
 ---
- t/TestTestDungeonRegistry.cpp | 41 +++++++++++++++++++++++++++++++++++
- 1 file changed, 41 insertions(+)
+ src/TestRun/DcTestDungeonRegistry.cpp | 15 ++++++++++
+ t/TestTestDungeonRegistry.cpp         | 41 +++++++++++++++++++++++++++
+ 2 files changed, 56 insertions(+)
 
+diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
+index fe56068..e187b0a 100644
+--- a/src/TestRun/DcTestDungeonRegistry.cpp
++++ b/src/TestRun/DcTestDungeonRegistry.cpp
+@@ -222,6 +222,21 @@ namespace DcTestDungeonRegistry
+               232.34f, 763.53f, 96.55f, 4.251f, 82, "", 0, "brc", { 39700 }, {}, 0, 1800, 600 },
+             { "brc-obsidius",    "Blackrock Caverns: Obsidius",   645,
+               102.86f, 583.96f, 76.91f, 6.211f, 82, "", 0, "brc", { 39705 }, {}, 0, 1800, 600 },
++
++            // Throne of the Tides: a start at Erunak and Ghur'sha, and one at
++            // Ozumat. A run from here skips the console and the sentries, so the
++            // tentacles across both halls and door 4 stay shut, and dc stops at a
++            // shut door: each point is past them, on dc's own route. Ghur'sha's is
++            // the clearest between his hall's first two packs, 26 yd from the
++            // nearest spawn; Ozumat's is on Neptulon's platform, 35 yd from the
++            // sentries behind the door. The nine adds the console brings into
++            // Ghur'sha's hall are missing.
++            { "tott-ghursha",    "Throne of the Tides: Ghur'sha", 643,
++              -275.18f, 659.20f, 283.84f, 5.814f, 82, "", 0, "tott",
++              { DcThroneOfTheTides::NPC_GHURSHA }, {}, 0, 1800, 600 },
++            { "tott-ozumat",     "Throne of the Tides: Ozumat",   643,
++              -193.28f, 981.38f, 230.49f, 0.003f, 82, "", 0, "tott",
++              { DcThroneOfTheTides::NPC_OZUMAT }, {}, 0, 1800, 600 },
+         };
+         return rows;
+     }
 diff --git a/t/TestTestDungeonRegistry.cpp b/t/TestTestDungeonRegistry.cpp
 index 97dea79..8c09cfd 100644
 --- a/t/TestTestDungeonRegistry.cpp
