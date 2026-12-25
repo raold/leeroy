@@ -24,9 +24,10 @@ G9_FAIL = "dojo_brc_stim name=quickkill boss=corla auras_left=2"
 
 
 def built(overlay="dungeon-gate", commit="c1", binary="b1"):
-    """A build's `source` as raids.provenance gives it: the layout and the configs are hashed beside the build."""
+    """A run's `source` as basis.read gives it: the layout, the configs, the judge and the rows beside the build."""
     return dict(revisions=dict(source=commit, core="c0"), worldserver_sha256=binary, layout_sha256=overlay,
-                configs={"worldserver.conf": overlay})
+                configs={"worldserver.conf": overlay}, judge=commit,
+                rows_sha256=sets.basis.digest(test_sets.ROWS))
 
 
 # SetsTest's realm, runner and helpers without its tests, which a subclass would run again.
@@ -125,7 +126,7 @@ class StimFailsTest(Fixture):
         for ending in ENDINGS:
             with self.subTest(ending=ending):
                 self.setUp()
-                sets.raids.provenance.return_value = traced
+                self.source = traced
                 self.put(10, "sound", source=traced)
                 out = self.run_sets()["out"]
                 bad = self.put(9, "bad", ending, G8_FAIL, source=built())
@@ -135,10 +136,10 @@ class StimFailsTest(Fixture):
                 self.assertEqual((list(self.failed(report)), report["stimuli_report"]), (["G8"], SOUND))
                 [listed, sound] = report["attempts"]
                 self.assertEqual((listed["folder"], list(listed["failing"])), (bad, ["G8"]))
-                self.assertTrue(listed["other_config"])
-                self.assertNotIn("other_config", sound)
+                self.assertEqual(listed.get("differs"), ["configs", "layout"])
+                self.assertNotIn("differs", sound)
                 for new in (built(commit="c2"), built(binary="b2")):
-                    sets.raids.provenance.return_value = new
+                    self.source = new
                     self.put(11, f"new-{new['worldserver_sha256']}", source=new)
                     self.assertTrue(self.run_sets()["ok"])
 
@@ -146,14 +147,14 @@ class StimFailsTest(Fixture):
         for ending in ENDINGS:
             with self.subTest(ending=ending):
                 self.setUp()
-                sets.raids.provenance.return_value = built()
+                self.source = built()
                 other = self.put(11, "other", ending, source=built("dungeon-gate-pulltrace"))
                 report = self.run_sets()
                 self.assertRegex(report["stimuli_report"], "^none found: no dojo-brc-stim report")
                 self.put(10, "sound", source=built())
                 report = self.run_sets()
                 self.assertEqual((report["ok"], report["stimuli_report"]), (True, SOUND))
-                self.assertEqual([a["folder"] for a in report["attempts"] if a.get("other_config")], [other])
+                self.assertEqual([a["folder"] for a in report["attempts"] if a.get("differs")], [other])
 
     def test_a_failing_line_beside_a_damaged_one_is_found(self):
         """Review of #807, m2: one line that can't be read makes its whole stimulus unread for the judge."""
@@ -241,7 +242,7 @@ class StimFailsTest(Fixture):
                         with self.assertRaisesRegex(LayoutError, f"{bad}.*G8.*only a new build"):
                             sets.run(self.layout, self.table, log=lambda _: None, **kw)
                     self.assertEqual((self.calls, sorted((self.root / "data/runs").iterdir())), ([], before))
-                    sets.raids.provenance.return_value = dict(source="next")
+                    self.source = test_sets.built("next")
                     self.put(13, "next", source="next")
                     self.assertTrue(self.run_sets()["ok"])
 

@@ -434,7 +434,7 @@ class SetsTest(unittest.TestCase):
                 dict(self.source, rows_sha256=sets.basis.digest(self.rows)), dict(self.rows))),
             rows=patch.object(sets.basis, "rows", side_effect=self.read_rows),
             judge=patch.object(sets.basis, "named", side_effect=lambda build: self.source["judge"]),
-            merges=patch.object(sets.basis, "merges", side_effect=lambda build, judge: [f"{build[0]}..{judge[0]}"]),
+            merges=patch.object(sets.basis, "merges", side_effect=self.merged),
             logs=patch.object(sets.offline, "retain_runtime_logs", side_effect=self.keep_logs),
             presence=patch.object(sets.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(sets.world, "start", side_effect=self.start),
@@ -534,6 +534,11 @@ class SetsTest(unittest.TestCase):
                 test.ra_open -= 1
                 return False
         return Ctx()
+
+    @staticmethod
+    def merged(build, judge):
+        return [] if build == judge else [dict(number=7, commit="e" * 40, title=f"{build[0]}..{judge[0]}",
+                                               sides="binary only")]
 
     def run_sets(self, **kw):
         report = sets.run(self.layout, self.table, log=lambda _: None, **kw)
@@ -1453,6 +1458,29 @@ class SetsTest(unittest.TestCase):
         self.clock.on_sleep = tick
         return report
 
+    def test_a_world_s_end_is_explained_before_changed_rows_refuse_the_run(self):
+        """Or the run is left behind with nobody asked: a new one starts without a reason (section 7, 7)."""
+        self.dc.crash = {2}
+        out = Path(self.run_sets()["out"])
+        for change in (lambda: self.rows.update(creature="9"), lambda: setattr(self, "source", built("abc", "c"))):
+            change()
+            with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2.*--reason"):
+                self.run_sets(resume=out)
+        with self.assertRaisesRegex(LayoutError, "rows of creature changed since the run began.*start a new one"):
+            self.run_sets(resume=out, reason="read its log")
+        [end] = json.loads((out / "state.json").read_text(encoding="utf-8"))["world_ended"]
+        self.assertEqual(end["reason"], "read its log")
+        self.rows["creature"] = ROWS["creature"]
+        with self.assertRaisesRegex(LayoutError, "another commit's; start a new one"):
+            self.run_sets(resume=out)
+
+    def test_judging_a_run_whose_world_s_end_has_no_reason_asks_for_it_before_any_git(self):
+        self.dc.crash = {2}
+        out = Path(self.run_sets()["out"])
+        with patch.object(sets.basis, "named", side_effect=LayoutError("no git checkout")):
+            with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2"):
+                sets.rejudge(self.layout, self.table, out)
+
     def test_a_runner_killed_right_after_the_world_s_end_leaves_it_to_be_explained(self):
         self.dc.crash = {2}
         self.run_killed_at_the_wait()
@@ -1774,10 +1802,10 @@ class SetsTest(unittest.TestCase):
         (d / "report.json").write_text(json.dumps(dict(kind=kind, source=source, stimuli=stimuli, **extra)),
                                        encoding="utf-8")
 
-    def stim_of(self, stamp, name, judge="b", rows=ROWS, **changed):
+    def stim_of(self, stamp, name, judge="b", rows=ROWS, gates=(), **changed):
         """A stimulus run of this build from another commit's Python, or on something else that `changed` names; rows
         None is a report from before they were kept."""
-        self.stim(stamp, name, **({} if rows is None else dict(rows=rows)))
+        self.stim(stamp, name, gates=list(gates), **({} if rows is None else dict(rows=rows)))
         path = self.root / "data/runs" / f"{stamp}-brc-stim-{name}" / "report.json"
         source = dict(built("abc", judge, rows or {}), **changed)
         if rows is None:
@@ -1786,10 +1814,12 @@ class SetsTest(unittest.TestCase):
                         encoding="utf-8")
 
     def starts_nothing(self, why):
-        folders = sorted(p.name for p in (self.root / "data/runs").iterdir())
+        def there():
+            return sorted(p.name for p in (self.root / "data/runs").iterdir()), self.starts()
+        before = there()
         with self.assertRaisesRegex(LayoutError, why):
             self.run_sets()
-        self.assertEqual((sorted(p.name for p in (self.root / "data/runs").iterdir()), self.starts()), (folders, []))
+        self.assertEqual(there(), before)
 
     def no_folders(self):
         shutil.rmtree(self.root / "data/runs")
@@ -1799,36 +1829,156 @@ class SetsTest(unittest.TestCase):
         self.source = built("abc", judge="c")
         self.starts_nothing("the stimuli have not run from commit cccccccc")
         self.stim_of("20261222_090000", "tonight", rows=None)
-        self.starts_nothing("the stimuli have not run from commit cccccccc")
-        self.stim("20261222_093000", "aborted", error="x")
-        path = self.root / "data/runs/20261222_093000-brc-stim-aborted/report.json"
-        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), source=built("abc", "c"))),
-                        encoding="utf-8")
-        self.starts_nothing("the stimuli have not run from commit cccccccc")
-        shutil.rmtree(path.parent)
+        self.starts_nothing("-brc-stim-tonight: ran from commit bbbbbbbb.*once the stimuli have run again")
         self.stim_of("20261222_100000", "again", "c")
+        self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-again")
         self.stim_of("20261222_110000", "older-python")
+        self.starts_nothing("-brc-stim-older-python: ran from commit bbbbbbbb.*once the stimuli have run again")
+        self.stim_of("20261222_113000", "last", "c")
         report = self.run_sets()
-        self.assertEqual((report["stimuli_report"], report["left"]), ("20261222_100000-brc-stim-again", {}))
+        self.assertEqual((report["stimuli_report"], report["left"]), ("20261222_113000-brc-stim-last", {}))
         self.assertEqual((report["source"]["revisions"]["source"], report["source"]["judge"]), ("b" * 40, "c" * 40))
 
-    def test_a_later_commits_sets_run_only_on_what_every_stimulus_run_of_the_build_ran_on(self):
+    def test_a_later_commits_sets_run_only_on_the_rows_of_every_stimulus_run_of_the_build(self):
         self.source = built("abc", judge="c")
-        for changed, named in ((dict(configs={"modules/a.conf": "0"}), "modules/a.conf"),
-                               (dict(configs={"modules/a.conf": "1", "b.conf": "1"}), "b.conf"),
-                               (dict(layout_sha256="k"), "the layout"),
-                               (dict(rows=dict(creature="9", spell_dbc="2", old="3")), "rows of creature, old")):
+        self.stim_of("20261222_090000", "tonight", rows=dict(creature="9", spell_dbc="2", old="3"))
+        self.stim_of("20261222_100000", "again", "c")
+        self.starts_nothing("rows of creature, old changed since .*-brc-stim-tonight: .*new build")
+
+    def test_stimuli_under_another_configuration_ask_a_later_commit_for_no_new_build(self):
+        """As for the build's own Python (#807): its passes are none here, and it is marked."""
+        self.source = built("abc", judge="c")
+        for changed, named in ((dict(configs={"modules/a.conf": "0"}), "configs"), (dict(layout_sha256="k"), "layout")):
             with self.subTest(named):
                 self.no_folders()
-                self.stim_of("20261222_090000", "tonight", **changed)
+                self.dc = FakeDc(self)
+                self.stim_of("20261222_090000", "tonight", "c", **changed)
+                self.starts_nothing("the stimuli have not run from commit cccccccc")
                 self.stim_of("20261222_100000", "again", "c")
-                self.starts_nothing(f"{named} changed since .*-brc-stim-tonight: .*new build")
+                self.stim_of("20261222_110000", "last", "c", **changed)
+                report = self.run_sets()
+                self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-again")
+                self.assertEqual([a.get("differs") for a in report["attempts"]], [[named], None, [named]])
 
     def test_stimuli_on_other_rows_do_not_count_and_the_tables_are_named(self):
         self.stim_of("20261222_090000", "before", rows=dict(creature="9", spell_dbc="2"))
-        self.starts_nothing("rows of creature changed since .*-brc-stim-before: .*stimuli run again")
+        self.starts_nothing("-brc-stim-before: on other rows of creature.*once the stimuli have run again")
         self.stim_of("20261222_100000", "after")
         self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-after")
+
+    def test_no_older_pass_stands_in_for_a_last_stimulus_run_on_other_rows(self):
+        """Review I1: the rows went there and back again. However that run ended, all stimuli run again."""
+        for ending in ("whole", "void", "error", "killed"):
+            with self.subTest(ending):
+                self.no_folders()
+                self.dc = FakeDc(self)
+                self.stim_of("20261222_090000", "first")
+                self.stim_of("20261222_100000", "moved", rows=dict(creature="9", spell_dbc="2"))
+                folder = self.root / "data/runs/20261222_100000-brc-stim-moved"
+                if ending == "void":
+                    self.note_stim(folder.name)
+                elif ending == "error":
+                    text = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+                    (folder / "report.json").write_text(json.dumps(dict(text, error="x")), encoding="utf-8")
+                elif ending == "killed":
+                    (folder / "report.json").rename(folder / "progress.json")
+                self.starts_nothing("-brc-stim-moved: .*on other rows of creature.*once the stimuli have run again")
+                self.stim_of("20261222_110000", "last")
+                self.assertEqual(self.run_sets()["stimuli_report"], "20261222_110000-brc-stim-last")
+
+    def test_a_resume_asks_for_the_last_stimulus_run_too(self):
+        """Also in a run an earlier judgment of which has kept its report."""
+        self.stim_of("20261222_090000", "first")
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        begun = self.starts()
+        for kept in (False, True):
+            with self.subTest(kept=kept):
+                if kept:
+                    state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+                    state["judged_with"] = dict(stimuli_report="20261222_090000-brc-stim-first", stimuli={})
+                    (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                self.stim_of(f"20261222_10000{int(kept)}", "moved", rows=dict(creature="9", spell_dbc="2"))
+                self.assertRegex(self.run_sets(resume=out)["paused"] or "", "-brc-stim-moved: on other rows of creature")
+                self.assertEqual(self.starts(), begun)
+        self.stim_of("20261222_110000", "last")
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_a_run_whose_rows_nobody_knows_gives_no_pass_and_is_named(self):
+        """Review I5 (PM, 2026-12-24): from before the rows were kept, or killed with nothing left. It does not stop the
+        sets for good, its failing lines count, and a person signs for each."""
+        for judge in "bc":
+            with self.subTest(judge):
+                self.no_folders()
+                self.source, self.dc = built("abc", judge), FakeDc(self)
+                self.stim_of("20261222_080000", "older", rows=None)
+                (self.root / "data/runs/20261222_083000-brc-stim-empty").mkdir()
+                self.starts_nothing("-brc-stim-empty: no report.json")
+                self.stim_of("20261222_090000", "tonight", rows=None)
+                self.starts_nothing("-brc-stim-tonight: .*its rows are not known.*once the stimuli have run again")
+                self.stim_of("20261222_100000", "again", judge)
+                said = []
+                report = sets.run(self.layout, self.table, log=said.append)
+                unknown = [f"20261222_{at}-brc-stim-{name}" for at, name in (("080000", "older"), ("083000", "empty"),
+                                                                            ("090000", "tonight"))]
+                self.assertEqual((report["stimuli_report"], report["rows_unknown"]),
+                                 ("20261222_100000-brc-stim-again", unknown))
+                self.assertEqual([[name for name in unknown if name in line] for line in said if "rows" in line],
+                                 [[name] for name in unknown])
+                self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["rows_unknown"], unknown)
+
+    def test_the_failing_lines_of_a_run_whose_rows_nobody_knows_count(self):
+        self.gated()
+        self.stim_of("20261222_090000", "tonight", rows=None)
+        path = self.root / "data/runs/20261222_090000-brc-stim-tonight/report.json"
+        text = json.loads(path.read_text(encoding="utf-8"))
+        text["stimuli"][0]["observation"]["lines"] = ["dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=1"]
+        path.write_text(json.dumps(text), encoding="utf-8")
+        self.stim_of("20261222_100000", "again")
+        self.starts_nothing("-brc-stim-tonight: G8 .*only a new build")
+
+    def test_a_gate_that_a_stimulus_run_s_own_judge_failed_counts_whatever_today_s_reads(self):
+        """PM, 2026-12-24: a fail by either holds the sets, or a later commit's judge could clear a failing line."""
+        for judge in "bc":
+            with self.subTest(judge):
+                self.no_folders()
+                self.source, self.dc = built("abc", judge), FakeDc(self)
+                self.stim_of("20261222_100000", "again", judge)
+                out = Path(self.run_sets()["out"])
+                self.stim_of("20261222_110000", "tonight", gates=self.read_gates(G8="fail", G9="no_data"))
+                self.starts_nothing("-brc-stim-tonight: G8 .its own judge: d.; only a new build")
+                report = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual([name for name, (verdict, _) in self.verdicts(report).items() if verdict == "fail"],
+                                 ["G8"])
+                self.assertEqual([a.get("failing") for a in report["attempts"]], [None, {"G8": "its own judge: d"}])
+                self.source = built("next", judge)
+                self.stim("20261222_113000", "next", source=self.source)
+                self.assertEqual(self.run_sets()["left"], {})
+
+    def test_the_merges_a_person_reads_are_told_at_the_start(self):
+        self.source, said = built("abc", judge="c"), []
+        self.stim_of("20261222_100000", "again", "c")
+        sets.run(self.layout, self.table, log=said.append)
+        self.assertEqual(["#7 b..c (binary only)" in line for line in said if "#7" in line], [True])
+
+    def test_an_earlier_set_run_of_the_build_is_listed_with_what_differs(self):
+        """Review I2: by the build alone, so that a repeat after a row or the judge changed is seen."""
+        self.gated()
+        self.dc.lose = {2, 3}
+        first = self.run_sets(mode="proof")
+        self.assertIn("stopped_early", first)
+        self.dc.lose = set()
+        self.rows["creature"] = "9"
+        self.source = built("abc", judge="c")
+        self.stim_of("20261222_110000", "again", "c", rows=self.rows)
+        report = self.run_sets()
+        self.assertEqual([(a["runs"]["A"], a["differs"]) for a in report["attempts"]
+                          if a["folder"] == Path(first["out"]).name], [(3, ["judge", "rows"])])
+
+    def test_what_a_run_from_before_the_rows_were_kept_differs_in_is_listed(self):
+        self.stim_of("20261222_090000", "tonight", rows=None)
+        self.stim_of("20261222_100000", "again")
+        self.assertEqual([a.get("differs") for a in self.run_sets()["attempts"]], [["rows unknown"], None])
 
     def test_a_run_goes_on_only_on_its_own_rows(self):
         self.stim_of("20261222_100000", "ran")
@@ -1879,7 +2029,7 @@ class SetsTest(unittest.TestCase):
         with patch.object(sets.basis, "named", side_effect=lambda build: build.replace("b", "d")):
             again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual((again["judged_by"], again["source"]["judge"]), ("d" * 40, "b" * 40))
-        self.assertEqual((report["merges"], again["merges"]), (["b..b"], ["b..d"]))
+        self.assertEqual((report["merges"], again["merges"]), ([], self.merged("b", "d")))
 
     def test_a_report_has_each_tables_checksum_beside_the_hash_over_them(self):
         report = self.run_sets()
@@ -2036,7 +2186,8 @@ class SetsTest(unittest.TestCase):
         self.stim("20261222_160000", "later", gates=self.read_gates(G8="fail"))
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual(again["attempts"], [*listed, dict(folder="20261222_160000-brc-stim-later",
-                                                          gates=dict(G8="fail"), failures=[], aborted=[])])
+                                                          gates=dict(G8="fail"), failures=[], aborted=[],
+                                                          failing=dict(G8="its own judge: d"))])
         self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-good")
 
     def test_every_judgment_names_the_build_s_other_set_folders_and_how_far_each_got(self):
