@@ -2,7 +2,10 @@
 
 #include "DojoTott.h"
 
+#include "DojoTjs.h"
+
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace Dojo::Tott
@@ -105,10 +108,13 @@ std::string FormatEnslave(EnslaveLine const& line)
            " looks=" + std::to_string(line.looks) + " on=" + std::to_string(line.on) + " of=" + std::to_string(line.of);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t missed)
+std::string FormatXpStim(uint32_t member, uint32_t level, uint32_t gained, std::optional<uint32_t> gained5,
+                         uint32_t needed, uint32_t missed, uint32_t payingKills)
 {
-    return "dojo_tott_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
-           " needed=" + std::to_string(needed) + " missed=" + std::to_string(missed);
+    return "dojo_tott_stim name=xp member=" + std::to_string(member) + " level=" + std::to_string(level) +
+           " gained=" + std::to_string(gained) + " gained5=" + (gained5 ? std::to_string(*gained5) : "na") +
+           " needed=" + std::to_string(needed) + " missed=" + std::to_string(missed) +
+           " paying_kills=" + std::to_string(payingKills);
 }
 
 std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2, bool leftOver)
@@ -517,6 +523,12 @@ void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap
         entrants.emplace(player, Entrant{ level, needed, cap, 0, static_cast<uint32_t>(paid.size()) });
 }
 
+void Run::KillRate(uint64_t player, double xpRate)
+{
+    if (auto const it = entrants.find(player); it != entrants.end())
+        it->second.rate = xpRate;
+}
+
 void Run::XpGained(uint64_t player, uint32_t amount, uint64_t victim, std::set<uint64_t> const& living, uint64_t nowMs)
 {
     if (closed)
@@ -524,8 +536,17 @@ void Run::XpGained(uint64_t player, uint32_t amount, uint64_t victim, std::set<u
     if (paid.emplace(victim, nowMs).second)  // the kill's first payment stands for it
         for (auto& [entered, entrant] : entrants)
             entrant.missed += living.count(entered) ? 0 : 1;
-    if (auto const it = entrants.find(player); it != entrants.end())
-        it->second.gained += amount;
+    auto const it = entrants.find(player);
+    if (it == entrants.end())
+        return;
+    Entrant& entrant = it->second;
+    entrant.gained += amount;
+    std::optional<double> const five = entrant.rate ? Tjs::Gained5(amount, *entrant.rate) : std::nullopt;
+    entrant.rate.reset();  // one kill's rate pays its one amount
+    if (!five)
+        entrant.gained5.reset();
+    else if (entrant.gained5)
+        *entrant.gained5 += *five;
 }
 
 std::vector<std::string> Run::CloseEnslaves(uint64_t nowMs)
@@ -574,9 +595,20 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
     charmWatch.clear();
     std::vector<std::string> const held = CloseEnslaves(nowMs);
     lines.insert(lines.end(), held.begin(), held.end());
+    uint32_t member = 0;
     for (auto const& [player, entrant] : entrants)
+    {
+        ++member;
         if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
-            lines.push_back(FormatXpStim(entrant.level, Ms(entrant.gained), entrant.needed, entrant.missed));
+        {
+            std::optional<uint32_t> five;
+            if (entrant.gained5)
+                five = static_cast<uint32_t>(
+                    std::min(std::round(*entrant.gained5), double(std::numeric_limits<uint32_t>::max())));
+            lines.push_back(FormatXpStim(member, entrant.level, Ms(entrant.gained), five, entrant.needed,
+                                         entrant.missed, static_cast<uint32_t>(paid.size())));
+        }
+    }
     uint32_t mask = 0;
     for (std::size_t i = 0; i < BossCount; ++i)
         if (lastStates[i] == Encounter::Done)
