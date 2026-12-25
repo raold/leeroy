@@ -382,8 +382,8 @@ def asked_for(file, text):
 # Where each suite's Python is.
 OWN = {"mind": ["mind/"], "console-e2e": ["mind/leeroy_mind/", "mind/tests/console/e2e/"],
        "voice-rehearsal": ["mind/leeroy_mind/", "voice/"], "voice": ["voice/leeroy_voice/", "voice/tests/"],
-       "selfie": ["selfie/"], "dojo": ["dojo/"], "dojo-microsim": ["dojo/"], "leeroy-tests": ["modules/mod-leeroy/"],
-       "dojo-tests": ["modules/mod-dojo/"]}
+       "selfie": ["selfie/"], "picker": ["picker/"], "dojo": ["dojo/"], "dojo-microsim": ["dojo/"],
+       "leeroy-tests": ["modules/mod-leeroy/"], "dojo-tests": ["modules/mod-dojo/"]}
 
 
 class Narrowed(unittest.TestCase):
@@ -452,7 +452,8 @@ class Table(unittest.TestCase):
         """No read shows such a question, so the path has to be in the table by hand: among those a suite looks for."""
         absent = set()
         for file in TRACKED:
-            if not file.endswith(".py") or not file.startswith(("mind/", "voice/", "selfie/", "dojo/", "modules/")):
+            if not file.endswith(".py") or not file.startswith(
+                    ("mind/", "voice/", "selfie/", "picker/", "dojo/", "modules/")):
                 continue
             for name, lines in asked_for(file, (ROOT / file).read_text(encoding="utf-8")).items():
                 if name in FILES | FOLDERS or ".venv" in name.split("/"):  # a virtual environment is never committed
