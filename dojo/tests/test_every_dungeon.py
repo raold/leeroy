@@ -368,8 +368,6 @@ LOOPS_ALLOWED = {
     "BlackrockCaverns/Corla.cpp boss_corla_herald_of_twilight":
         "Drain Essence and Evolution belong to the phase before the fight, 17 s apart; in it she has only Dark Command",
     "Stonecore/Azil.cpp npc_azil_gravity_well": "both auras of the well are instant casts",
-    "Stonecore/Trash.cpp npc_sc_millhouse_manastorm":
-        "both looks are there; the one spell they let through, 86838, is an instant aura and never in progress",
     "TempleOfTheJadeSerpent/Liu.cpp boss_yu_lon_tjs":
         "Beaten stops her cast and empties her events, Jade Fire's too, before her breath is scheduled",
     "TempleOfTheJadeSerpent/Lorewalker.cpp boss_lorewalker_stonestep":
@@ -389,6 +387,8 @@ SINGLE_DRAWS = {
     "BlackrockCaverns/Trash.cpp npc_fire_cyclone": "its one event, and the aura it puts on is triggered",
     "Stonecore/Azil.cpp boss_high_priestess_azil":
         "the grip's own event map: its one event squeezes during her channel, and that cast is triggered",
+    "Stonecore/Trash.cpp npc_sc_millhouse_manastorm":
+        "his Doom's own event map: its one event breaks the cast off, and casts nothing itself",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_haunting_sha": "its one event, after a look at the cast in progress",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_strife_peril": "its one event, after a look at the cast in progress",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_sun": "its one event, and Sunfire Rays is triggered",
@@ -586,6 +586,23 @@ class EventLoopTest(unittest.TestCase):
                  for creature in drawn_outside(path.read_text(encoding="utf-8"))]
         self.assertEqual(len(found), len(set(found)), "one entry can't speak for two draws: make them one loop")
         self.assertEqual(sorted(found), sorted(SINGLE_DRAWS), "each needs a reason, and nothing else has one")
+
+    def test_millhouse_s_doom_is_broken_off_during_its_cast(self):
+        """The cast in progress is 86830, 30 s long; 86838 is the instant aura beside it. An event that waits for the
+        cast to end breaks nothing off, so this one is drawn ahead of the look. It goes wherever his events go."""
+        text = code((DUNGEONS / "Stonecore/Trash.cpp").read_text(encoding="utf-8"))
+        at = text.index("struct npc_sc_millhouse_manastorm")
+        own = {name: squeezed(body) for name, body in functions(text[at:closed(text, text.index("{", at))]).items()}
+        update = own["UpdateAI"]
+        drawn = re.search(r"_doom\.Update\(diff\);if\(_doom\.ExecuteEvent\(\)==EVENT_INTERRUPT_IMPENDING_DOOM\)"
+                          r"\{me->InterruptNonMeleeSpells\(true\);me->RemoveAllAuras\(\);"
+                          r"events\.ScheduleEvent\(EVENT_CAST_IMPENDING_DOOM,3s\);\}", update)
+        self.assertIsNotNone(drawn, "drawn from its own event map")
+        self.assertLess(drawn.end(), re.search(LOOK, update).start(), "ahead of the look at the cast")
+        self.assertIn("DoCast(me,SPELL_IMPENDING_DOOM_CHANNEL);_doom.ScheduleEvent(EVENT_INTERRUPT_IMPENDING_DOOM,"
+                      "15s,20s);", update)
+        for name, body in own.items():
+            self.assertEqual(body.count("events.Reset();"), body.count("events.Reset();_doom.Reset();"), name)
 
     def test_every_dungeon_has_event_loops_to_read(self):
         folders = [path for path in DUNGEONS.iterdir() if path.is_dir()]
