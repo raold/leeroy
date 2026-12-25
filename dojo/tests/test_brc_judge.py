@@ -344,6 +344,11 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(got.verdict, "pass")
         self.assertIn("post turns a run 5 5 2 2 2 2 2 2 2 2", got.detail)
         self.assertIn("post turns a run", gates(set_82=mixed(self.NO_LEAVE, 3))["C4"].detail)
+        for slow, count, want in ((0, 2, "pass"), (0, 3, "no data"), (16, 2, "pass"), (16, 3, "fail")):
+            runs = mixed({"mech": {"post_turns": 0, "zealot_unbeamed_s_max": slow}}, count)
+            got = gates(set_82=runs)["C4"]  # somebody left at 70 stacks all the same, so only the turns tell
+            self.assertEqual(got.verdict, want, (slow, count))
+            self.assertIn("post turns a run " + "0 " * count + "2", got.detail)
 
     def test_c4_prints_the_late_returns_and_never_reads_them(self):
         """two and the PM, 2026-12-24: whether Corla's fear or a death made a return late. An open return's time is the
@@ -748,7 +753,7 @@ class StimuliTest(unittest.TestCase):
         self.assertEqual(self.five(m2={"dead_kills": 3}, m3=self.LOW).verdict, "fail")
         nobody = self.five(**{f"m{m}": {"dead_kills": 1} for m in range(1, 6)})
         self.assertEqual(nobody.verdict, "no data")
-        for paying in ("x", None):
+        for paying in ("x", "na", "-1", "", None):
             self.assertEqual(self.five(m2={"paying_kills": paying}).verdict, "no data", paying)
             self.assertEqual(self.five(m2={"paying_kills": paying}, m3=self.LOW).verdict, "fail", paying)
 

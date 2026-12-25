@@ -476,6 +476,9 @@ class MechanicsTest(unittest.TestCase):
         for bad in ({"door4_after_ms": 2001}, {"corruptions_65s": 1}, {"corruptions_new": 1}):
             broke = {**closed, "mech": {**closed["mech"], **bad}}
             self.assertEqual(verdict("C3", set_82=mixed(broke, 1)), "fail", bad)
+        killed = gates(mixed({"mech": {"corruptions_read": 0}}, 1))["C3"]  # the same with Ozumat killed
+        self.assertEqual(killed.verdict, "no data")
+        self.assertIn("run 1", killed.detail)
 
     def test_a_bar_over_every_kill_needs_nine_of_them(self):
         """Rule E: the run left out is a non-clear, which G2 counts. A breach fails at any count."""
