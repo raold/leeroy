@@ -1717,8 +1717,8 @@ unusable is unread
 the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
 a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
 no data fails the bar; the median bars (G4-G6) stay `no data`. The counts of casts, the members charmed as Ghur'sha
-ended, the Enslave lines and the stimuli's `left_over`, `forced` and `missed` are read on their own: one that cannot be
-read takes a pass away, and never hides a fail. A run's `done_mask` must name exactly the bosses with
+ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and `paying_kills` are
+read on their own: one that cannot be read takes a pass away, and never hides a fail. A run's `done_mask` must name exactly the bosses with
 done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
@@ -1739,7 +1739,10 @@ done. G12 reads no reach in a kill with no damage dealer left, but
 still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
 kill reads nothing. Its Ozumat kill also proves that he and his sappers do not heal themselves, as a creature out of
 combat does (a third of its health every 2 s): each is halved and read 3 s later, and health that went up fails G9.
-G10 judges every member's share and prints how many paid kills each missed, since a kill pays only the living. G8
+G10 judges every member's share twice, and both have to be inside: what it was paid, and `gained5`, its share of each
+kill as if five members were alive, since the core pays the living more while one is dead (`Tjs::Gained5`, from the
+rate the core shows just before each payment). Each line names its member, numbered from 1 among the players who
+entered. It prints how many of the run's paid kills each member missed. G8
 prints how often S2's pull was forced, which is no bar. It fails closed the same way, and C6 (Tidal Surge's flat
 amounts) and C7 (Ozumat's reach) are reported, not judged.
 
