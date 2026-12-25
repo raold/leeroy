@@ -689,10 +689,14 @@ class _Parsed:
     def _sound_mask(self) -> int | None:
         """The done mask as rule E may believe it, which leaves a run out by it (review r1 of #820, M8): from a whole
         mech line, of the four bosses alone, and naming each one with a done line or with a kill field written."""
+        lines = self.run.lines if self.run.no_lines is None else []
         try:
-            mech = _mech(self.run.lines if self.run.no_lines is None else [])
+            mech = _mech(lines)
         except Malformed:
             return None
+        written = g.raw(lines, MECH_TAG)[0]
+        if any(mech[name] is None and written.get(name, "na") != "na" for name in MECH_LATER):
+            return None  # cut or damaged in a later field, so no whole line
         mask = mech["done_mask"]
         told = {b for b, names in KILL_FIELDS.items()
                 if b in self.done or any(mech[n] is not None for n in (*names, *KILL_LATER.get(b, ())))}
