@@ -227,6 +227,25 @@ class StimFailsTest(Fixture):
                     self.assertEqual((listed["folder"], list(listed["failing"])), (held, ["G8"]))
                     self.assertIn("void_error" if unreadable else "voids", listed)
 
+    def test_a_judgment_asks_the_guard_s_file_afresh_and_never_the_earlier_report(self):
+        """The guard's file may change after a report: a line counted before is then a held run's, or the other way
+        round. A refused judgment says that its report left out a line that counts now."""
+        doubt = self.put(9, "doubt", lines=G8_FAIL, unreadable=True)
+        self.put(10, "sound")
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        out, notes = Path(report["out"]), self.root / "data/runs" / doubt / "guard-void.json"
+        unknown = notes.read_text(encoding="utf-8")
+        sql = self.root / "data/sql/test-dungeon.sql"
+        sql.write_text(test_sets.SQL + "-- another\n", encoding="utf-8")  # refused, whatever else there is
+        self.assertNotIn(self.STALE, self.refused(out))
+        notes.write_text(json.dumps(dict(json.loads(unknown), void=[], unreadable=[])), encoding="utf-8")
+        self.assertRegex(self.refused(out), f"{self.STALE}; .*lines it does not count: {doubt}: G8 ")
+        sql.write_text(test_sets.SQL, encoding="utf-8")
+        self.assertEqual(list(self.failed(self.rejudged(out))), ["G8"])
+        notes.write_text(json.dumps(dict(json.loads(unknown), unreadable=[])), encoding="utf-8")
+        self.assertTrue(self.rejudged(out)["ok"])
+
     def test_every_judgment_lists_each_run_s_failing_lines_and_only_those(self):
         out = self.run_sets()["out"]
         bad = self.put(9, "bad", "killed", G8_FAIL)
@@ -255,7 +274,7 @@ class StimFailsTest(Fixture):
         self.put(12, "foreign", lines=G8_FAIL, source="other")
         self.assertNotIn(self.STALE, said())
         bad = self.put(13, "bad", "killed", G8_FAIL)
-        self.assertRegex(said(), f"--sql-out files changed.*{self.STALE}; .*not in it: {bad}: G8 ")
+        self.assertRegex(said(), f"--sql-out files changed.*{self.STALE}; .*lines it does not count: {bad}: G8 ")
         self.rejudged(out)  # which lists it
         self.assertNotIn(self.STALE, said())
         worse = self.put(14, "worse", lines={**G8_FAIL, **C8_FAIL})
