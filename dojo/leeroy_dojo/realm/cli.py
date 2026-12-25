@@ -391,6 +391,8 @@ def run(args: argparse.Namespace) -> int:
             return 0 if report["ok"] else 1
         elif command == "diag":
             from . import brc_diag
+            if args.reason and not args.resume:
+                raise LayoutError("--reason goes with --resume, after a world that ended by itself")
             if args.report:
                 if args.only or args.follow or args.follow_again:
                     raise LayoutError("--report reads the whole run again: it takes no --only, --follow or "
@@ -398,7 +400,8 @@ def run(args: argparse.Namespace) -> int:
                 report = brc_diag.reread(args.report)
             else:
                 report = brc_diag.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
-                                      follow=args.follow, follow_again=args.follow_again, at_once=args.at_once)
+                                      follow=args.follow, follow_again=args.follow_again, at_once=args.at_once,
+                                      reason=args.reason)
             print(brc_diag.text(report), end="")
             asked = set(args.only or brc_diag.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
