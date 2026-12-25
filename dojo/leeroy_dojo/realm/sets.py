@@ -21,6 +21,9 @@ The stimuli (PM, 2026-12-24): their passes come from one report, the newest of t
 A newest one that ended with an error, left no report or was held is not sound: no set starts, and none stands in for
 it, until a later sound one. A failing line counts from every stimulus run of the build, finished or not, older or
 newer: it fails its gate and no set starts, until there is a new build (`failing`). One of a held run doesn't.
+A dungeon with log_tags can leave a stimulus nobody could judge: void by its log, or its log never read. What it
+reported may hold a failing line, so no set starts either until a person has read it and cleared the run by its name
+(`uncleared`).
 
 The machine's guard holds the world while a game runs, and first names each attempt it holds in the run's
 guard-void.json (`voids`). Such an attempt is void whatever its result: a run moves from the state's `runs` to its
@@ -79,7 +82,7 @@ from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs,
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
-from .stim import LEEROY, missing_rows, sql_path, stimuli_of
+from .stim import LEEROY, missing_rows, sql_path, stimuli_of, unjudged
 
 HARD_CAP_S = 3600  # brc-dojo-gate 2c: a run past it is stopped and marked manual
 POLL_S = 30
@@ -103,6 +106,7 @@ VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's fold
 VOID_NOT_NOTED = "plan started, not in state.json"  # its word for a plan it read in the world's log alone
 VOIDS_PER_SEED = 3  # void attempts of one seed stop the sets, for the PM
 VOID_LOSSES = ("lost", "crashed", "manual")  # a void attempt's result in the report: these, clear, fault or unread
+CLEARED_FILE = "cleared.json"  # a person's word, in a stimulus run's folder, that its unread lines fail nothing
 NOTES_FILE = "guard-notes.json"  # what brc_void.py makes, after a run, of an older guard's log
 LEDGERS = ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE")  # dungeon-clear's overrides of where records and plans go
 CLASSES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
@@ -747,7 +751,9 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
     """Every stimulus run of the table's kind and this build, newest first by its folder's name, and those that may be:
     nothing in them names their build. `unsound` says why a run's passes don't count: the guard held it or may have
     (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing` has each gate with a
-    failing line in it; a run killed before its report still has what it kept as it went (stim.save_progress)."""
+    failing line in it; a run killed before its report still has what it kept as it went (stim.save_progress).
+    `unread_lines` are those no judge reads (_unread_lines), and `clearing` what a person said of them, None without any
+    or if the guard held the run."""
     def named(report):
         return report if report["kind"] and report["source"] else None
 
@@ -761,7 +767,7 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
             report = _said(folder, "progress.json", named)
         if "unread" not in report and (report["kind"] != table.stim_kind or report["source"] != source):
             continue
-        void = True
+        void, held = True, {}
         try:
             if held := voids(folder):
                 unsound.insert(0, f"void ({next(iter(held.values()))['void']})")
@@ -777,9 +783,47 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
                     failing.setdefault(gate.name.partition("-")[0], []).append(gate.detail)
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
+        unread_lines = _unread_lines(report)
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
-                          failing={gate: "; ".join(details) for gate, details in failing.items()}))
+                          failing={gate: "; ".join(details) for gate, details in failing.items()},
+                          unread_lines=unread_lines, clearing=_clearing(folder) if unread_lines and not held else None))
     return found
+
+
+def _unread_lines(report: dict) -> list[str]:
+    """What each stimulus nobody could judge reported (stim.unjudged): one of a table with log_tags that is void, or
+    whose log was never read. One that reported nothing is among them, for its log may hold a line nobody saw; one
+    refused at its start never began."""
+    cases, said = report.get("stimuli"), []
+    for case in cases if isinstance(cases, list) else ():
+        if isinstance(case, dict) and case.get("log_lines", ()) is None and not case.get("refused"):
+            try:
+                said.append(unjudged(case))
+            except (KeyError, TypeError, AttributeError) as error:
+                said.append(f"one that can't be read ({type(error).__name__})")
+    return said
+
+
+def _clearing(folder: Path) -> dict:
+    """A person's clearing of a stimulus run's unread lines, from its cleared.json: the reason in words and who gave it,
+    or as `unread` why there is none that counts. It names its run, so a copy in another folder clears nothing."""
+    def take(said):
+        if said.get("run") != folder.name:
+            return dict(unread=f"{CLEARED_FILE} names another run")
+        for key in ("reason", "by"):
+            if not isinstance(said.get(key), str) or not said[key].strip():
+                return dict(unread=f"{CLEARED_FILE} has no {key}")
+        return dict(reason=said["reason"], by=said["by"])
+
+    return _said(folder, CLEARED_FILE, take)
+
+
+def uncleared(layout, table: Sets, source) -> dict[str, dict]:
+    """The stimulus runs of this build whose unread lines no person has cleared, oldest first (PM, 2026-12-24): the
+    lines and why no clearing counts. None of them fails a gate, but any may be a failing one, so no set starts over it
+    and no report passes. A run the guard held isn't among them; one it may have held is."""
+    return {run["folder"]: dict(lines=run["unread_lines"], why=run["clearing"]["unread"])
+            for run in reversed(_stim_runs(layout, table, source)) if run["clearing"] and "unread" in run["clearing"]}
 
 
 def failing(layout, table: Sets, source) -> dict[str, dict[str, str]]:
@@ -830,16 +874,23 @@ def _stimuli(layout, table: Sets, state: dict) -> dict | None:
 
 
 def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
-    """Why no set may start: a stimulus of this build failed, or the run's stimuli are not sound."""
+    """Why no set may start: a stimulus of this build failed, nobody has cleared one that could not be judged, or the
+    run's stimuli are not sound."""
+    why = []
     if failed := failing(layout, table, state["source"]):
         said = "; ".join(f"{folder}: {gate} ({detail})" for gate, by in failed.items() for folder, detail in by.items())
-        return (f"a stimulus of this build failed: {said}; only a new build clears that, and no {table.label} set "
-                "starts before it")
-    try:
-        _stimuli(layout, table, state)
-    except (StimHeld, VoidsUnread) as error:
-        return f"{error}; the {table.label} sets start once the stimuli have run again"
-    return None
+        why.append(f"a stimulus of this build failed: {said}; only a new build clears that, and no {table.label} set "
+                   "starts before it")
+    if held := uncleared(layout, table, state["source"]):
+        said = "; ".join(f"{folder} ({run['why']}): {'; '.join(run['lines'])}" for folder, run in held.items())
+        why.append(f"stimuli of this build that nobody could judge: {said}; no {table.label} set starts until a person "
+                   f"has read them and cleared each run by its name, in its {CLEARED_FILE}")
+    if not failed:
+        try:
+            _stimuli(layout, table, state)
+        except (StimHeld, VoidsUnread) as error:
+            why.append(f"{error}; the {table.label} sets start once the stimuli have run again")
+    return "; ".join(why) or None
 
 
 def _said(folder: Path, file: str, take) -> dict | None:
@@ -860,8 +911,9 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     """Every stimulus folder of this build and every set folder of it but this run's, oldest first, so that a repeat is
     seen whatever the judge used (review of 2026-12-24): a stimulus report's gates, failure codes and aborts, a set's
     runs, faults, stop and gates, and what of either the guard held (`voids`, no run of the count). A stimulus folder's
-    `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()). A
-    folder that cannot be read is named as such, since its build is unknown."""
+    `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()). Its
+    `unread_lines` are what the stimuli nobody could judge reported, with the `clearing` they have or lack
+    (uncleared()). A folder that cannot be read is named as such, since its build is unknown."""
     def stimuli(report):
         failures = [case["name"] + ("" if case.get("arg") is None else f"-{case['arg']}") + f": {code}"
                     for case in report.get("stimuli") or []
@@ -889,7 +941,8 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     for run in _stim_runs(layout, table, source):
         folder = folders / run["folder"]
         said = dict(unread=run["unread"]) if run["unread"] else _said(folder, "report.json", stimuli)
-        found[folder.name] = dict(said, **held(folder), **({"failing": run["failing"]} if run["failing"] else {}))
+        found[folder.name] = dict(said, **held(folder), **{key: run[key] for key in ("failing", "unread_lines",
+                                                                                    "clearing") if run[key]})
     for folder in folders.glob(f"*-{table.key}-sets-*"):
         if folder.name != Path(out).resolve().name:
             guard = held(folder)
@@ -1043,7 +1096,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     report["boots"] = len(boots)
     _counts(table, out, state, report)
     report["ok"] = (bool(judged) and all(g.verdict in ("pass", "report") for g in judged)
-                    and not state.get("stopped_early"))
+                    and not state.get("stopped_early") and not uncleared(layout, table, state["source"]))
     return report
 
 

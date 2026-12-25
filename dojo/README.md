@@ -1655,7 +1655,8 @@ A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon use
   finished run.
 - **A failing line in a stimulus the log voided doesn't count by itself**, because the runner can't tell which of its
   fields rest on the log. A person decides: the report is refused, the lines are printed, and the PM reads them. If the
-  line fails by its own fields, the build is held, and only a new build clears it: a later clean run doesn't.
+  line fails by its own fields, the build is held, and only a new build clears it: a later clean run doesn't. Until the
+  PM has cleared the run in writing, no set starts ("The stimuli", under the sets).
 - **`carry`**, one word of numbers between commas (at most 500 characters) that the prep reports in `facts.carry`. It
   follows the instance in the restart's command. A prep without a sound one is never restarted into.
 
@@ -2446,7 +2447,7 @@ runner holds the realm between runs:
     refuses; one it lists has run again. On the stimulus folder named in `stimuli_report`, any void refuses. So does
     `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
   - It calls `sets.failing` for the report's build too: a failing stimulus line that the report's `attempts` don't list
-    came after it, and the release refuses.
+    came after it, and the release refuses. The same goes for `sets.uncleared`: any run it names refuses the release.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
     attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
@@ -2464,6 +2465,21 @@ runner holds the realm between runs:
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
     neither. Only a new build clears it; there is no switch.
+  - **A stimulus nobody could judge holds the sets too.** This concerns only a dungeon with `log_tags`: the log made the
+    stimulus void, its logs couldn't be read, or its run was killed before they were. The line it reported may be a
+    failing one, and one that began and reported nothing may have left a line in the log that nobody saw. A stimulus
+    refused at its start holds nothing, and neither does a run the guard held.
+    - The refusal and the report's `attempts` (`unread_lines`) list what each of them reported. No set starts, and no
+      report of the build is `ok`, one judged again later neither.
+    - Only a person clears a run, after reading its lines, with a `cleared.json` in the stimulus run's folder that names
+      the run, why in words, and who says so. Each run needs its own, and every report prints it (`clearing`):
+
+      ```json
+      {"run": "<the stimulus run's folder>", "reason": "killed=0 is the log's own count", "by": "PM"}
+      ```
+
+    - Without a reason or a name, for another run or unreadable, it clears nothing, and the refusal says why. It never
+      clears a line that was judged, and it doesn't make the run sound: the stimuli still have to run again.
   - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
     failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
   - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.

@@ -357,6 +357,11 @@ def run(args: argparse.Namespace) -> int:
                             ", void, not counted" if a.get("voids") else "")
                     print(f"     failing stimulus line in {a['folder']}{held}: "
                           + ", ".join(f"{gate} ({detail})" for gate, detail in a["failing"].items()))
+                if a.get("unread_lines"):
+                    word = a.get("clearing")
+                    held = ("void, not counted" if word is None else f"held ({word['unread']})" if "unread" in word else
+                            f"cleared by {word['by']} ({word['reason']})")
+                    print(f"     unread stimulus lines in {a['folder']}, {held}: " + "; ".join(a["unread_lines"]))
             if others := [name for name in folders if name != used]:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):
