@@ -3,9 +3,11 @@ newest sound one's or the one the run already has, and a failing line of any oth
 fails its gate until there is a new build."""
 
 import dataclasses
+import itertools
 import json
 import os
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -120,8 +122,8 @@ class StimFailsTest(Fixture):
                     self.assertEqual(list(report["attempts"][0]["failing"]), [gate])
 
     def test_another_configuration_of_the_same_build_clears_no_failing_line(self):
-        """Review of #807, I2 (PM, 2026-12-24): a failing line stands for the commits and the binary, whatever overlay,
-        layout or config the runs had. For the passes the whole source counts, so a run under another is none."""
+        """Review of #807, I2 (PM, 2026-12-24): a failing line stands for the commits, whatever overlay, layout or
+        config the runs had. For the passes the whole source counts, so a run under another is none."""
         traced = built("dungeon-gate-pulltrace")
         for ending in ENDINGS:
             with self.subTest(ending=ending):
@@ -138,9 +140,29 @@ class StimFailsTest(Fixture):
                 self.assertEqual((listed["folder"], list(listed["failing"])), (bad, ["G8"]))
                 self.assertTrue(listed["other_config"])
                 self.assertNotIn("other_config", sound)
-                for new in (built(commit="c2"), built(binary="b2")):
+
+    def test_the_same_commits_built_again_clear_no_failing_line(self):
+        """PM, 2026-12-24: another binary's hash is no new build, or building again without a change would clear the
+        line. The passes still belong to the whole source, so the binary built again needs stimuli of its own."""
+        again = built(binary="b2")
+        for ending in ENDINGS:
+            with self.subTest(ending=ending):
+                self.setUp()
+                sets.raids.provenance.return_value = again
+                out = self.run_sets()["out"]
+                bad = self.put(9, "bad", ending, G8_FAIL, source=built())
+                self.put(10, "before", source=built())
+                self.assertRegex(self.rejudged(out)["stimuli_report"], "^none found: no dojo-brc-stim report")
+                sound = self.put(11, "sound", source=again)
+                with self.assertRaisesRegex(LayoutError, f"{bad}: G8 .*only a new build"):
+                    self.run_sets()
+                report = self.rejudged(out)
+                self.assertEqual((list(self.failed(report)), report["stimuli_report"]), (["G8"], sound))
+                core = built()
+                core["revisions"]["core"] = "c1"
+                for at, new in ((12, built(commit="c2")), (13, core)):
                     sets.raids.provenance.return_value = new
-                    self.put(11, f"new-{new['worldserver_sha256']}", source=new)
+                    self.put(at, "new", source=new)
                     self.assertTrue(self.run_sets()["ok"])
 
     def test_a_run_under_another_configuration_gives_no_pass_and_holds_nothing(self):
@@ -185,6 +207,12 @@ class StimFailsTest(Fixture):
                             ([*kills, "dojo_tott_stim name=quickkill boss="], [])):
             found = sets._failing_gates(sets.TABLES["tott"], [dict(name="quickkill", observation=dict(lines=lines))])
             self.assertEqual(list(found), want)
+
+    def test_a_stimulus_that_cannot_be_read_hides_no_failing_one_after_it(self):
+        failing = dict(name="wipe", observation=dict(lines=G8_FAIL["wipe"]))
+        for broken in (3, dict(observation=dict(lines=["x"]))):
+            with self.subTest(broken=broken):
+                self.assertEqual(list(sets._failing_gates(sets.BRC, [broken, failing])), ["G8"])
 
     def test_a_failing_line_is_told_once_and_among_all_the_lines_of_its_stimulus(self):
         lines = [*GOOD["wipe"], *G8_FAIL["wipe"]]
@@ -316,6 +344,44 @@ class StimFailsTest(Fixture):
                 with patch.object(self.clock, "strftime", lambda fmt, *args: "20261222_140000"):
                     with self.assertRaisesRegex(LayoutError, f"{ahead}.*have run again"):
                         self.run_sets()
+
+    def test_of_several_unsound_runs_the_last_is_the_one_asked_for_the_clock(self):
+        self.put(11, "first", "error")
+        ahead = self.put(13, "ahead", "error")
+        with self.assertRaisesRegex(LayoutError, f"{ahead} is named ahead of this PC's clock"):
+            self.run_sets()
+
+    def test_a_run_dated_ahead_of_the_clock_is_told_as_such(self):
+        """Review of #807, N2: the clock jumped ahead while it ran. Every run since is written before it, so the last
+        one is not known, and running the stimuli again would not help until the clock has passed that time."""
+        for ending in ("whole", "error", "killed"):
+            for since in (None, "whole", "error"):
+                with self.subTest(ending=ending, since=since):
+                    self.setUp()
+                    jumped = self.put(9, "jumped", ending)
+                    dated = datetime(2026, 12, 22, 20).timestamp()  # the runner's clock reads 12:00
+                    os.utime(self.root / "data/runs" / jumped / (
+                        "progress.json" if ending == "killed" else "report.json"), (dated, dated))
+                    for at in (10, 11) if since else ():
+                        self.put(at, "since", since)
+                    if ending == "whole" and not since:  # it is the last by its name too
+                        self.assertTrue(self.run_sets()["ok"])
+                        continue
+                    with self.assertRaises(LayoutError) as refused:
+                        self.run_sets()
+                    self.assertRegex(str(refused.exception), f"{jumped} is dated 20261222_200000, ahead of this PC's "
+                                                             "clock .20261222_120000.*check the clock")
+                    self.assertNotIn("have run again", str(refused.exception))
+                    with patch.object(self.clock, "strftime", lambda fmt, *args: "20261222_210000"):
+                        with self.assertRaisesRegex(LayoutError, "have run again"):
+                            self.run_sets()
+
+    def test_a_guard_file_written_again_after_a_later_run_makes_no_held_run_the_last(self):
+        """What a run without a report kept as it went says when it ended, before the guard's file does."""
+        held = self.put(9, "held", "killed", void=True)
+        self.put(10, "sound")
+        os.utime(self.root / "data/runs" / held / "guard-void.json", (1.7e9 + 12, 1.7e9 + 12))
+        self.assertTrue(self.run_sets()["ok"])
 
     def test_a_report_with_an_empty_build_or_kind_stops_nothing_but_itself(self):
         """Review of #807, m1: it raised, so that no set of any build started and none was judged."""
@@ -517,13 +583,14 @@ class StimFailsTest(Fixture):
                     (self.root / "data/runs" / bad / "cleared.json").write_text(said, encoding="utf-8")
                 self.assertRegex(self.held_back() or "", f"{bad} \\(cleared.json {why}")
 
-    def test_unread_lines_under_another_configuration_of_the_same_build_hold_too(self):
-        """As a failing line would: provisioning another overlay must not clear what nobody has read."""
-        for how in LOST:
-            with self.subTest(how=how):
+    def test_unread_lines_under_another_configuration_or_binary_of_the_same_commits_hold_too(self):
+        """As a failing line would: neither provisioning another overlay nor building again may clear what nobody has
+        read."""
+        for how, other in itertools.product(LOST, (built("dungeon-gate-pulltrace"), built(binary="b2"))):
+            with self.subTest(how=how, other=other):
                 self.setUp()
                 sets.raids.provenance.return_value = built()
-                bad = self.unread(9, "bad", how, source=built("dungeon-gate-pulltrace"))
+                bad = self.unread(9, "bad", how, source=other)
                 self.put(10, "sound", source=built())
                 self.assertIn(f"{bad} (no cleared.json)", self.held_back() or "")
                 self.clear(bad)

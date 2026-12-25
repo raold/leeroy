@@ -226,6 +226,21 @@ class RunTest(RunHarness):
             brc_stim.run(self.layout, log=lambda _: None)
         self.assertEqual(self.calls, [])
 
+    def test_refused_while_a_stimulus_folder_is_named_ahead_of_the_clock(self):
+        """Review of #807, N1: the clock was ahead for the whole of that run. A new run would come before it by its
+        name, and the sets would go on with the older one."""
+        runs = self.layout.data / "runs"
+        ahead = "20261222_130000-brc-stim-ahead"
+        for name in (ahead, "20261222_110000-brc-stim-before", "20261222_130000-tott-stim-other",
+                     "20261222_130000-brc-sets-other"):
+            (runs / name).mkdir(parents=True)
+        with patch.object(brc_stim.time, "strftime", lambda fmt, *args: "20261222_120000"):
+            with self.assertRaisesRegex(LayoutError, f"{ahead} is named ahead of this PC's clock .20261222_120000."):
+                brc_stim.run(self.layout, log=lambda _: None)
+            self.assertEqual((self.calls, len(list(runs.iterdir()))), ([], 4))
+        with patch.object(brc_stim.time, "strftime", lambda fmt, *args: "20261222_130001"):
+            self.assertTrue(self.report()["ok"])
+
     def test_a_gate_that_fails_fails_the_run(self):
         wipe = "dojo_brc_stim name=wipe obsidius_attackable=1 engaged=0 forced=1"
         self.native = FakeNative(lines=LINES | {"wipe": [wipe]})
