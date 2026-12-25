@@ -1694,6 +1694,7 @@ class SessionTest(unittest.TestCase):
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
                                       server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")
+        self.rows = dict(creature="1", spell_dbc="2")  # each table's checksum
         self.shut = None  # dungeon-clear's line for a landing it did not open
         self.stuck = False  # the world does not stop
         self.owner, self.asked = [], 0  # the live realm's answers, in order: None (offline) once they run out
@@ -1704,7 +1705,9 @@ class SessionTest(unittest.TestCase):
                 (sets.world, "running", lambda _: self.running), (sets.world, "preflight", lambda _: {"ok": True}),
                 (sets.world, "start", self.start), (sets.world, "stop", self.stop), (sets.world, "ra", self.ra),
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
-                (sets.basis, "read", lambda _: (self.source, {})), (sets.basis, "rows", lambda _: {}),
+                (sets.basis, "read", lambda _: (dict(self.source, rows_sha256=sets.basis.digest(self.rows)),
+                                                dict(self.rows))),
+                (sets.basis, "rows", lambda _: dict(self.rows)),
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
@@ -2611,6 +2614,27 @@ class SessionTest(unittest.TestCase):
         (other / "state.json").write_text(json.dumps(dict(kind="dojo-brc-sets", source=self.source)), encoding="utf-8")
         with self.assertRaisesRegex(LayoutError, "no diagnosis"):
             brc_diag.run(self.layout, resume=other, log=lambda _: None)
+
+    def test_the_report_has_each_table_s_checksum_and_a_resume_on_other_rows_is_refused_before_a_boot(self):
+        report = self.diag(only=("karsh",))
+        self.assertEqual(report["rows"], self.rows)
+        self.assertEqual(brc_diag.reread(Path(report["out"]))["rows"], self.rows)
+        boots, self.rows["creature"] = self.starts, "9"
+        with self.assertRaisesRegex(LayoutError, "its rows changed"):
+            brc_diag.run(self.layout, resume=Path(report["out"]), only=("corla",), log=lambda _: None)
+        self.assertEqual(self.starts, boots)
+
+    def test_a_second_boot_on_other_rows_is_refused_by_the_table_s_name(self):
+        self.realm.plays[("brc-karsh", 1)] = "crash"
+        boot = self.realm.boot
+
+        def changed():
+            boot()
+            self.rows["creature"] = "9"  # by a person, while the first world runs
+        self.realm.boot = changed
+        report = self.diag(only=("karsh",))
+        self.assertEqual(self.starts, 1)
+        self.assertIn("rows of the dojo world changed since the run began: creature", report["error"])
 
     # What it refuses
 
