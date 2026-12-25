@@ -22,6 +22,7 @@ from leeroy_mind.turing import pickerbase, pickergate, pickerrun
 from leeroy_mind.turing.pickertext import context_hash
 from turing.pickerkit import LATENCY, onnx_model, planted_pairs, sha, write_lines
 from turing.test_pickercli import Made, held_out, lines, picker
+from turing.test_pickerdata import Db
 from turing.test_pickerpanel import CUT, T0, blind_set, rig  # noqa: F401
 
 DAY = 86400.0
@@ -314,15 +315,18 @@ def test_the_bench_stops_itself_before_the_run_does(ready):
 
 def test_the_judged_lines_go_along_masked_and_as_the_baseline_reads_them(ready):
     his, hers, *_ = ready.rig.talk(T0 - 2 * DAY)
-    blind_set(ready.rig, "s1", 1.0, [("him", his, "lol, [NAME]"), ("bot", hers, "Honestly.")])
+    dm = Db(ready.rig.store, ready.rig.data, ready.train).post(T0 - 2 * DAY, 103, "honestly", channel="dm:103")
+    blind_set(ready.rig, "s1", 1.0, [("him", his, "lol, [NAME]"), ("bot", hers, "Honestly."), ("bot", dm, "Honestly?")])
     assert ready.prepare() == 0
     rows = lines(ready.run() / "judged.jsonl")
     j1, j2 = ([r for r in rows if r["source"] == s] for s in ("j1", "j2"))
     assert len(j1) == 150 and {r["kind"] for r in j1} == {"negative", "positive"}
     assert all(set(r) == {"id", "source", "kind", "human", "bot"} and set(r["human"]) == {"context", "channel", "text"}
                and r["id"].startswith("j1:") for r in j1)
-    assert [(r["id"], *(set(r) - {"id", "source"})) for r in j2] == [("j2:s1:1", "human"), ("j2:s1:2", "bot")]
+    assert [(r["id"], *(set(r) - {"id", "source"})) for r in j2] == [
+        ("j2:s1:1", "human"), ("j2:s1:2", "bot"), ("j2:s1:3", "bot")]
     assert j2[0]["human"] == {"context": [], "channel": "whisper", "text": "lol, [NAME]"}
+    assert j2[2]["bot"] == {"context": [], "channel": "dm", "text": "honestly"}
     assert "Belra" not in (ready.run() / "judged.jsonl").read_text(encoding="utf-8")
     want = ready.folder / "want.jsonl"
     assert picker(ready.rig, "baseline", "--dataset", ready.dataset, "--out", ready.model, "--score-out", want) == 0

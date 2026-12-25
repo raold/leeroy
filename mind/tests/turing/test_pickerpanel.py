@@ -6,6 +6,7 @@ import logging
 import statistics
 import threading
 import time
+from collections import Counter
 
 import pytest
 
@@ -23,6 +24,7 @@ from nightly.conftest import START, NightHarness, StepClock
 from conftest import seed_test_cast
 from turing.pickerkit import BETTER, GOOD, Files, planted_pairs, serve_command
 from turing.test_night_pairs import draft
+from turing.test_pickerdata import Db
 
 T0 = START.timestamp()
 DAY = 86400.0
@@ -224,9 +226,10 @@ def test_the_sent_score_is_the_median_of_the_members_lines_in_the_window(rig):
 # -- the blind set -------------------------------------------------------------------------------
 
 def blind_set(rig, name, until, items):
-    """A set as `turing blind build` writes it, of (side, ref, text)."""
+    """A set as `turing blind build` writes it, of (side, ref, text): a private line is a whisper or, on Discord, a dm."""
     blind.write(rig.data / blind.BLIND_DIR / name, blind.BlindSet(
-        [blind.Item(ref, who, "whisper", text) for who, ref, text in items], [], "s", 0.0, until, {}))
+        [blind.Item(ref, who, "dm" if ref[0] == "d" else "whisper", text) for who, ref, text in items],
+        [], "s", 0.0, until, {}))
 
 
 def test_the_latest_blind_set_is_scored_when_one_exists(rig):
@@ -240,6 +243,23 @@ def test_the_latest_blind_set_is_scored_when_one_exists(rig):
     assert run_night(rig)["picker.blind_auc"] == (0.5, 3)
 
 
+def test_a_blind_line_is_read_in_the_channel_it_was_said_in(rig, monkeypatch):
+    """A set of `turing blind build` itself: it names whispers and DMs, and neither is a public channel."""
+    rig.install()
+    db = Db(rig.store, rig.data, rig.root)
+    for i in range(6):
+        rig.talk(T0 - 3 * DAY + 1000 * i)
+        for who in (1, 103):
+            db.post(T0 - 3 * DAY + 1000 * i + who, who, f"lol number {i} of {who}", channel="dm:103")
+    made = blind.build(rig.store.conn, human=1, start=CUT, end=T0, seed="s", cfg=blind.load_local(rig.data), lines=8,
+                       convos=0)
+    blind.write(rig.data / blind.BLIND_DIR / "s1", made)
+    seen = []
+    monkeypatch.setattr(pickerbase, "score", lambda model, context, channel, reply: seen.append(channel) or 1.0)
+    assert run_night(rig)["picker.blind_auc"] == (0.5, len(made.lines))
+    assert Counter(seen) == Counter(x.channel for x in made.lines) and set(seen) == {"whisper", "dm"}
+
+
 SPOILED = {
     "a line gone": lambda d: (d / "blind-lines.md").write_text("# Blind lines\n\nL1 (whisper): lol\n"),
     "no lines": lambda d: (d / "blind-lines.md").unlink(),
@@ -249,7 +269,9 @@ SPOILED = {
     "until no number": lambda d: (d / "manifest.json").write_text('{"until": "soon", "lines": 2}'),
     "no json": lambda d: (d / "manifest.json").write_text("{"),
     "a list": lambda d: (d / "manifest.json").write_text("[]"),
-    "no text": lambda d: (d / "blind-lines.md").write_bytes(b"L1 (whisper): \xff\n")}
+    "no text": lambda d: (d / "blind-lines.md").write_bytes(b"L1 (whisper): \xff\n"),
+    "no channel of ours": lambda d: (d / "blind-key.md").write_text(
+        (d / "blind-key.md").read_text().replace("| AI | whisper |", "| AI | letter |"))}
 
 
 @pytest.mark.parametrize("spoil", SPOILED.values(), ids=SPOILED)
