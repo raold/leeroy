@@ -807,6 +807,8 @@ class LastKillTest(unittest.TestCase):
                 else:
                     self.assertIn(module.MAP, held, "dungeon-clear ends its runs on the last kill")
         self.assertEqual(set(NOTHING_AFTER) - on_disk(), set(), "no such judge")
+        for reason in NOTHING_AFTER.values():
+            self.assertGreater(len(reason.split()), 5)
 
     def test_a_late_reading_is_known_however_its_name_is_written(self):
         for name in ('"summons_alive_5s_sha"', 'f"summons_alive_5s_{b}"', '"sha_alive_5s"', 'f"{boss}_alive_10s"'):
