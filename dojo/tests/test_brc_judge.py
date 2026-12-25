@@ -319,6 +319,8 @@ class ChecklistTest(unittest.TestCase):
                 runs = mixed(others, count)
                 runs[-1] = run(mech={"beam_return_s_max": 21})
                 self.assertEqual(verdict("C4", set_82=runs), "fail", (others, count))
+        torn = {"mech": {"beam_left": 0, "beam_return_s_max": 21}}  # the two counts disagree: the late one still fails
+        self.assertEqual(verdict("C4", set_82=mixed(torn, 1)), "fail")
         runs = mixed(self.NO_LEAVE, 7)
         runs[-3:] = [run(mech={"zealot_unbeamed_s_max": 16}) for _ in range(3)]
         self.assertEqual(verdict("C4", set_82=runs), "fail")
@@ -491,10 +493,10 @@ class LateFightTest(unittest.TestCase):
              "dojo_brc_death instance=7 pull=1 boss={}")
     # And the lines of one boss alone, which don't name him in a field.
     OWN = {"corla": ("dojo_brc_beam instance=7 pull=1 member=12 post=0 stacks=71 left_ms=900 back_ms=-1 ended=over "
-                     "died=0 feared=0", "dojo_brc_beam instance=7", "dojo_brc_flat spell=76561 amount=4000"),
-           "karsh": ("dojo_brc_karsh instance=7 pull=1 heatwave_hits=2", "dojo_brc_karsh instance=7"),
-           "beauty": ("dojo_brc_beauty instance=7 pull=1 splash_hits=3", "dojo_brc_beauty instance=7"),
-           "obsidius": ("dojo_brc_obsidius instance=7 pull=1 twitchy_t=0", "dojo_brc_obsidius instance=7")}
+                     "died=0 feared=0", "dojo_brc_beam", "dojo_brc_flat spell=76561 amount=4000"),
+           "karsh": ("dojo_brc_karsh instance=7 pull=1 heatwave_hits=2", "dojo_brc_karsh"),
+           "beauty": ("dojo_brc_beauty instance=7 pull=1 splash_hits=3", "dojo_brc_beauty"),
+           "obsidius": ("dojo_brc_obsidius instance=7 pull=1 twitchy_t=0", "dojo_brc_obsidius")}
 
     def test_whatever_tells_of_obsidius_says_that_the_run_got_to_him(self):
         """C3 with his encounter lines lost. The wardens' count is read at his engage, so its 0 is a breach."""
@@ -529,6 +531,12 @@ class LateFightTest(unittest.TestCase):
             line = f"dojo_brc_romogg instance=7 pull=1 result={result} chain_t=9000"
             got = gates(set_82=mixed(ended("romogg") | {"extra": [line]}, 1))["G7"]
             self.assertEqual(got.verdict, want, got.detail)
+
+    def test_only_gravity_strike_s_flat_amount_is_corla_s(self):
+        """The other flat amounts are trash's and name no boss: a run ended at Rom'ogg stays one that got no further."""
+        for spell in brc.FLAT_SPELLS:
+            got = gates(set_82=mixed(ended("romogg") | {"extra": [f"dojo_brc_flat spell={spell} amount=900"]}, 1))["G7"]
+            self.assertEqual(got.verdict, "no data" if spell == 76561 else "pass", (spell, got.detail))
 
     def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
         """It is a failed run, not a missing one, only where the record counts."""

@@ -41,7 +41,7 @@ def counts(prefix, schema):
 STIMULUS = "a stimulus's own line, never a set's run"
 STOPPED = "why a stimulus or a diagnosis stopped, never a set's run"
 CREATED = "written as the instance opens"
-UNREAD = "no judge reads it yet (#817)"
+UNREAD = "#817's, which its judge doesn't know yet: sort it again when it does"
 
 
 class TraceCase(unittest.TestCase):
