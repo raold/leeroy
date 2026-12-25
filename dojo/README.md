@@ -1857,12 +1857,12 @@ members alive), for reading a lost pull; the judge does not read it.
   one a second, that finds it fighting the party.
 - `died`: it died in that fight.
 - `left`: it no longer fights the party, but didn't die in the fight: it evaded, despawned, or the party got away. Read
-  once a second, so it comes up to a second late.
+  once a second, so it comes up to a second and one world update late.
 
 A mob that is already fighting gives no second `join`; one that left and comes back begins another fight, with another
-`join`. A fight still on as the run closes has no last line. Bosses get the line too: a boss's `join` is his engage on
-the same clock, which the script's own engage line doesn't give (Erunak's for Ghur'sha's fight; Ozumat's fight begins by
-gossip and has none). Summoned mobs give no line.
+`join`. A fight still on as the run closes has no last line. A spell on its way begins no fight before it hits. Bosses
+get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
+(Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
 
 ### Throne of the Tides gate: the stimuli
 

@@ -175,13 +175,15 @@ Creature* TrashOf(Unit* unit)
     return mob && mob->GetSpawnId() ? mob : nullptr;
 }
 
-// The living mobs in a fight with the party or its pets.
+// The living mobs in a fight with the party or its pets. A spell on its way to a mob holds the caster alone: the core
+// keeps that fight suppressed for the mob until the hit, and so a boss joins at the engage and not before it.
 std::map<uint64_t, TrashMob> TrashFighting(Map* map)
 {
     std::map<uint64_t, TrashMob> fighting;
     auto const meets = [&](Unit* one) {
         for (auto const& entry : one->GetCombatManager().GetPvECombatRefs())
-            if (Creature* mob = TrashOf(entry.second->GetOther(one)); mob && mob->IsAlive())
+            if (Creature* mob = TrashOf(entry.second->GetOther(one));
+                mob && mob->IsAlive() && !entry.second->IsSuppressedFor(mob))
                 fighting.emplace(mob->GetGUID().GetRawValue(), MobOf(mob));
     };
     map->DoForAllPlayers([&](Player* player) {

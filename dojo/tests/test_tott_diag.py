@@ -35,7 +35,7 @@ REGISTERED = {
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "f394203e503d5e4b9a14ad161871f93e337ec13a2cc48dd2c7a615ccea9d489d",
+        "acfe322dc29186a44239ce4a644e4a3c95ccb948bb0fd650015e68d038ca9b1b",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
     "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
