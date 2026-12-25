@@ -22,12 +22,18 @@ class Fill:
 
 
 # Files an overlay may set that the rules do not render: each with its isolation keys, set by provision alone, and
-# the keys that are only ever filled, each by its one marker. An overlay that turns mod-leeroy on fills both.
+# the keys that are only ever filled, each by its one marker. An overlay that turns mod-leeroy on fills both. A file
+# with `allowed` keys takes no other. scripts/dojo/preflight.ps1 holds the same table.
 EXTRA_FILES = {
     "modules/mod_leeroy.conf": {
         "isolation": frozenset({"Leeroy.Bridge.Host", "Leeroy.Bridge.Port"}),
         "fills": {"Leeroy.HumanGuid": "fixture-owner", "Leeroy.GuildId": "fixture-guild"},
         "switch": "Leeroy.Enable",
+    },
+    "modules/mod_dungeon_clear.conf": {
+        "allowed": frozenset({"DungeonClear.RestManaPct"}),
+        "isolation": frozenset(),
+        "fills": {},
     },
 }
 
@@ -147,6 +153,8 @@ def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict
             for key, entry in entries.items():
                 if key in isolation:
                     raise ConfError(f"overlay {oname!r}: {key} in {name} is an isolation key, checked apart")
+                if extra is not None and key not in extra.get("allowed", (key,)):
+                    raise ConfError(f"overlay {oname!r}: {key} in {name} is no key an overlay may set")
                 why = entry.get("why") if isinstance(entry, dict) else None
                 if not isinstance(entry, dict) or not isinstance(why, str) or not why.strip():
                     raise ConfError(f"overlay {oname!r}: {key} in {name} needs a value and a reason")
@@ -161,7 +169,7 @@ def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict
                     raise ConfError(f"overlay {oname!r}: {key} in {name} needs a value and a reason")
                 else:
                     values[key] = str(entry["value"])
-            if extra is not None and values.get(extra["switch"], "0") != "0" and not set(fills) <= set(values):
+            if fills and values.get(extra["switch"], "0") != "0" and not set(fills) <= set(values):
                 raise ConfError(f"overlay {oname!r}: {extra['switch']} on in {name} needs both "
                                 f"{' and '.join(sorted(fills))} filled")
             overlays[oname][name] = values

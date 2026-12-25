@@ -4,6 +4,7 @@ foundation's in-world stimuli)."""
 
 import copy
 import json
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,14 +15,18 @@ from test_realm import RULES, Synthetic
 
 STIM = "brc-foundation-stim"
 LEEROY = "modules/mod_leeroy.conf"
+GATE, CLEAR, MANA = "dungeon-gate", "modules/mod_dungeon_clear.conf", "DungeonClear.RestManaPct"
+CLEAR_DIST = ("DungeonClear.RestHealthPct = 0\nDungeonClear.RestManaPct = 0\nDungeonClear.SmartRest = 0\n"
+              "DungeonClear.OfflineValithria = 0\nAppender.DungeonClear = \"\"\n"
+              "DungeonClear.TestRun.DriverCharacter = \"\"\nDungeonClear.TestRun.DriverAccount = \"\"\n")
 OWNER, GUILD, DOJORAID = 1001, 42, 7
 DIST = ("Leeroy.Enable = 1\nLeeroy.HumanGuid = 0\nLeeroy.GuildId = 0\nLeeroy.Bridge.Host = \"127.0.0.1\"\n"
         "Leeroy.Bridge.Port = 7878\nLeeroy.LevelFollow.Enable = 1\n")
 
 
-def rules_with(edit):
+def rules_with(edit, overlay=STIM):
     data = json.loads(RULES.read_text(encoding="utf-8"))
-    edit(data["overlays"][STIM]["files"])
+    edit(data["overlays"][overlay]["files"])
     return data
 
 
@@ -52,9 +57,9 @@ class OverlayRulesTest(unittest.TestCase):
         self.assertEqual(conf.overlay_extras(RULES, None), {})
         self.assertEqual(conf.overlay_extras(RULES, "brc-foundation"), {})
 
-    def refuses(self, edit, words):
+    def refuses(self, edit, words, overlay=STIM):
         path = Path(self.tmp) / "rules.json"
-        path.write_text(json.dumps(rules_with(edit)), encoding="utf-8")
+        path.write_text(json.dumps(rules_with(edit, overlay)), encoding="utf-8")
         with self.assertRaisesRegex(conf.ConfError, words):
             conf.load_rules(path)
 
@@ -90,6 +95,26 @@ class OverlayRulesTest(unittest.TestCase):
         self.refuses(lambda f: f.update({"modules/mod_other.conf": {"Other.Enable": {"value": "1", "why": "x"}}}),
                      "do not cover")
 
+    def test_an_overlay_sets_nothing_of_dungeon_clear_but_the_mana_its_groups_drink_up_to(self):
+        """PM 2026-12-25: this opens a check, so only as wide as its one key."""
+        for key in ("DungeonClear.RestHealthPct", "DungeonClear.SmartRest", "DungeonClear.TestRun.PauseGraceS",
+                    "DungeonClear.TestRun.DriverCharacter", "DungeonClear.TestRun.DriverAccount"):
+            with self.subTest(key=key):
+                self.refuses(lambda f: f.setdefault(CLEAR, {}).update({key: {"value": "1", "why": "x"}}),
+                             f"{key} in {CLEAR} is no key an overlay may set", GATE)
+
+    def test_the_preflight_allows_the_same_keys(self):
+        """preflight.ps1 holds its own copy of the table: a key allowed in one alone would pass the wrong half."""
+        text = (RULES.parent / "preflight.ps1").read_text(encoding="utf-8")
+        table = text[text.index("$DojoOverlayExtraFiles = @{"):text.index("$overlayValues = @{}")]
+        found = {}
+        for name, body in re.findall(r"^    '([^']+)' = @\{(.*?)^    \}", table, re.M | re.S):
+            allowed = re.search(r"allowed = @\(([^)]*)\)", body)
+            found[name] = allowed and set(re.findall(r"'([^']+)'", allowed[1]))
+        self.assertEqual(found, {name: spec.get("allowed") and set(spec["allowed"])
+                                 for name, spec in conf.EXTRA_FILES.items()})
+        self.assertEqual(found, {LEEROY: None, CLEAR: {MANA}})
+
     def test_mod_leeroy_on_needs_both_identities_filled(self):
         for key in ("Leeroy.HumanGuid", "Leeroy.GuildId"):
             with self.subTest(key=key):
@@ -108,16 +133,17 @@ class OverlayProvisionTest(unittest.TestCase):
     def tearDown(self):
         self.s.close()
 
-    def provision(self, db=None, overlay=STIM, configure=None, bridge=None, **edits):
+    def provision(self, db=None, overlay=STIM, configure=None, bridge=None, name=LEEROY, **edits):
         lay = self.s.load(ports__leeroy=13444, **({"rules_overlay": overlay} if overlay else {}), **edits)
         if bridge is not None:
             lay.ports["leeroy"] = bridge  # past the layout's own refusal, to reach provision's
         rules_file = Path(lay.roots["source"]) / provision.RULES
         rules_file.parent.mkdir(parents=True, exist_ok=True)
         rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
-        dist = lay.build_bin / "configs" / (LEEROY + ".dist")
+        dist = lay.build_bin / "configs" / (name + ".dist")
         dist.parent.mkdir(parents=True, exist_ok=True)
-        dist.write_text(DIST, encoding="utf-8")
+        dist.write_text(DIST if name == LEEROY else CLEAR_DIST, encoding="utf-8")
+        (lay.configs / name).parent.mkdir(parents=True, exist_ok=True)
         (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
             json.dumps(configure or {"raid_acceptance": True, "offline_acceptance": True}), encoding="utf-8")
         db = db or FakeDojoDb()
@@ -126,8 +152,8 @@ class OverlayProvisionTest(unittest.TestCase):
                 mock.patch.object(mysql, "verify_identity", return_value=None), \
                 mock.patch.object(mysql, "restrict_to_owner", return_value="fixture ACL"), \
                 mock.patch.object(provision, "link_exe_configs", return_value=None):
-            provision.write_configs(lay, only={LEEROY}, log=lambda _: None)
-        return lay, conf.parse((lay.configs / LEEROY).read_text(encoding="utf-8")), db
+            provision.write_configs(lay, only={name}, log=lambda _: None)
+        return lay, conf.parse((lay.configs / name).read_text(encoding="utf-8")), db
 
     def test_the_overlay_turns_mod_leeroy_on_for_the_synthetic_guild_on_the_dojo_s_port(self):
         lay, got, db = self.provision()
@@ -143,6 +169,21 @@ class OverlayProvisionTest(unittest.TestCase):
                 _, got, db = self.provision(overlay=overlay)
                 self.assertEqual((got["Leeroy.Enable"], got["Leeroy.HumanGuid"], got["Leeroy.GuildId"]), ("0", "0", "0"))
                 self.assertEqual(db.seen, [])
+
+    def test_a_gate_s_realm_gets_the_mana_and_nobody_looks_for_a_guild_it_does_not_have(self):
+        for overlay in (GATE, "dungeon-gate-pulltrace", "tott-r8-trace"):
+            with self.subTest(overlay=overlay):
+                (self.s.live_configs / "modules" / "mod_leeroy.conf").unlink(missing_ok=True)
+                nobody = FakeDojoDb(accounts=(), owners=(), guilds=())
+                _, got, db = self.provision(db=nobody, overlay=overlay, name=CLEAR)
+                self.assertEqual((got[MANA], got["DungeonClear.RestHealthPct"], got["DungeonClear.SmartRest"]),
+                                 ("65", "0", "0"))
+                self.assertEqual(got["DungeonClear.TestRun.DriverCharacter"], "Dojodriver")
+                self.assertEqual(db.seen, [])
+
+    def test_without_a_gate_s_overlay_the_mana_stays_stock(self):
+        _, got, _ = self.provision(overlay=None, name=CLEAR)
+        self.assertEqual(got[MANA], "0")
 
     def test_the_synthetic_guild_s_identity_colliding_with_live_s_is_refused(self):
         for live, words in (("Leeroy.HumanGuid = 1001\nLeeroy.GuildId = 9\n", "HumanGuid"),

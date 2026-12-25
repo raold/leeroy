@@ -767,6 +767,38 @@ class PreflightTest(unittest.TestCase):
                 self.assertIn("Playerbots.AddClassAccountPoolSize",
                               self.failures(report).get("rules modules/playerbots.conf", ""), output)
 
+    def test_the_dungeon_gate_overlay_s_mana_is_compared_with_the_realm_s_file(self):
+        """PM 2026-12-25: a file from before the overlay named it, or one changed by hand, is refused."""
+        clear = self.train_configs / "modules" / "mod_dungeon_clear.conf"
+        name, key = "overlay modules/mod_dungeon_clear.conf", "DungeonClear.RestManaPct"
+        found = lambda report: [(c["status"], c["detail"]) for c in report["checks"] if c["check"] == name]
+        gate = {**self.layout, "rules_overlay": "dungeon-gate"}
+        for text, status, words in ((f"{key} = 65\n", "ok", "65"), (f"{key} = 0\n", "FAIL", f"{key} is '0'"),
+                                    ("DungeonClear.SmartRest = 0\n", "FAIL", f"{key} is ''")):
+            with self.subTest(text=text), self.with_file(clear, text):
+                _, report, output = self.run_preflight(gate)
+                [(got, detail)] = found(report) or [("none", "")]
+                self.assertEqual(got, status, output)
+                self.assertIn(words, detail)
+        _, report, output = self.run_preflight(gate)
+        self.assertEqual([status for status, _ in found(report)], ["note"], output)  # not provisioned yet
+        with self.with_file(clear, f"{key} = 0\n"):
+            _, report, output = self.run_preflight(self.layout)
+            self.assertEqual(found(report), [], output)
+
+    def test_an_overlay_sets_no_other_key_of_dungeon_clear(self):
+        rules = self.source / "scripts" / "dojo" / "training-rules.json"
+        original = json.loads(rules.read_text(encoding="utf-8"))
+        for key in ("DungeonClear.SmartRest", "DungeonClear.TestRun.DriverAccount"):
+            data = json.loads(json.dumps(original))
+            data["overlays"]["dungeon-gate"]["files"].setdefault("modules/mod_dungeon_clear.conf", {})[key] = {
+                "value": "1", "why": "x"}
+            with self.subTest(key=key), self.with_file(rules, json.dumps(data)):
+                _, report, output = self.run_preflight({**self.layout, "rules_overlay": "dungeon-gate"})
+                detail = " ".join(c["detail"] for c in report["checks"]
+                                  if c["check"] == "rules overlay" and c["status"] == "FAIL")
+                self.assertIn(f"{key} in modules/mod_dungeon_clear.conf is no key an overlay may set", detail, output)
+
     def test_the_r8_trace_overlay_admits_the_engine_trace_only_beside_dungeon_gate_s_keys(self):
         """The R8 capture's realm (PM ruling 2026-12-23): dungeon-gate's realm plus the playerbots engine trace,
         Logger.playerbots at debug and LogInGroupOnly 0. The trace is refused with no overlay and under the gate's;
