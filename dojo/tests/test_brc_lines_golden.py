@@ -10,7 +10,8 @@ from leeroy_dojo.realm import brc
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "brc_lines.jsonl"
 TAGS = {"fight": ("dojo_brc_fight", brc.FIGHT), "mech": ("dojo_brc_mech", brc.MECH),
-        "pool": ("dojo_brc_pool", brc.POOL), "flat": ("dojo_brc_flat", brc.FLAT)}
+        "pool": ("dojo_brc_pool", brc.POOL), "flat": ("dojo_brc_flat", brc.FLAT),
+        "beam": ("dojo_brc_beam", brc.BEAM)}
 BOUNDARY = ("pool", "mech")  # the lines that open and close a run's span
 
 
