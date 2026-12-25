@@ -1420,6 +1420,16 @@ class SetsTest(unittest.TestCase):
         self.assertEqual((again["judged_by"], again["source"]["judge"]), ("d" * 40, "b" * 40))
         self.assertEqual((report["merges"], again["merges"]), (["b..b"], ["b..d"]))
 
+    def test_a_report_has_each_tables_checksum_beside_the_hash_over_them(self):
+        report = self.run_sets()
+        out = Path(report["out"])
+        for said in (report, sets.rejudge(self.layout, self.table, out)):
+            self.assertEqual((said["rows"], said["source"]["rows_sha256"]), (ROWS, sets.basis.digest(ROWS)))
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["rows"]  # begun before they were kept
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.assertIsNone(sets.rejudge(self.layout, self.table, out)["rows"])
+
     def test_a_builds_own_sets_with_other_configs_since_its_stimuli_run_without_them_as_before(self):
         self.stim_of("20261222_100000", "ran", configs={"modules/a.conf": "0"}, layout_sha256="k")
         self.assertEqual(self.run_sets()["left"], {})
