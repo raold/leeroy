@@ -1322,6 +1322,18 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets(resume=Path(report["out"]), reason="read its log")
         self.assertEqual((self.seeds_started(), report["left"]), ([1, 2, 2, 3, 11, 12, 16], {}))
 
+    def test_a_hold_excuses_no_end_once_its_attempt_was_a_fault_either(self):
+        def online(*args, **kw):
+            if len(self.dc.plans) == 2 and self.running:
+                self.running = False
+        self.dc.refuse = {2: 1}
+        self.hold("tp-2")
+        with patch.object(sets.presence, "owner_offline", side_effect=online):
+            report = self.run_sets()
+        self.assertEqual([(end["when"], end["plan"], end.get("reason")) for end in report.get("world_ended", [])],
+                         [("after set A seed 2", None, None)])
+        self.assertIn("the world ended by itself after set A seed 2", report.get("error", ""))
+
     def test_before_a_plan_is_known_only_a_name_that_is_new_to_the_run_excuses_an_end(self):
         """Review M1: neither a hold taken long ago nor one of the attempt before that the guard names late."""
         self.ra_refused = {2}  # seed 2's start
@@ -1335,6 +1347,22 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         self.assertEqual(self.ends(report), [("at set A seed 3", None)])
         self.assertIn("the world ended by itself at set A seed 3", report["error"])
+
+    def test_nor_does_the_name_of_an_attempt_that_was_a_fault(self):
+        self.dc.refuse, self.ra_refused = {2: 1}, {3}  # tp-2 never launched, and seed 2's next start finds no world
+        self.named_late("tp-2", state="plan started")
+        report = self.run_sets()
+        self.assertEqual(self.ends(report), [("at set A seed 2", None)])
+
+    def test_an_error_between_two_runs_names_the_run_that_was_over(self):
+        def broken(*args, **kw):
+            if len(self.starts()) == 2 and self.running:
+                self.running = False
+                raise OSError("no answer")
+        with patch.object(sets.presence, "owner_offline", side_effect=broken):
+            report = self.run_sets()
+        self.assertEqual(self.ends(report), [("after set A seed 2", None)])
+        self.assertIn("no answer", report["error"])
 
     def test_the_guard_s_word_goes_to_the_end_it_is_about(self):
         self.dc.crash = {2, "tp-4"}
@@ -2282,6 +2310,18 @@ class SetsTest(unittest.TestCase):
         self.assertIn("the world ended by itself", report["error"])
         report = self.run_sets(resume=Path(report["out"]), reason="read its log")
         self.assertIn("2 plans in a row", report.get("error", ""))
+
+    def test_a_held_end_carries_no_count_over_a_pause(self):
+        """The sets went on after it, so a later pause starts the count again, as it always did."""
+        self.dc.refuse, self.dc.die = {2: 1}, {2: 1}  # tp-2 is a fault, and the guard held tp-3
+        self.hold("tp-3")
+        self.live = [None, None, None, "owner online"]
+        report = self.run_sets()
+        self.assertEqual((report["paused"], self.ends(report)),
+                         ("owner online", [("before set A seed 2 launched", self.BY_GUARD)]))
+        self.dc.refuse = {2: 1}
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertTrue(report["ok"], report)
 
     def test_the_count_survives_a_second_resume(self):
         self.dc.die = {2: 1}
