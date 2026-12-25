@@ -1347,7 +1347,6 @@ class LateFightFloorTest(unittest.TestCase):
             return dict(log=[line for line in run_lines(mech=False, **kw) if f"boss={boss}" not in line
                              and not (boss == "slabhide" and line.startswith("dojo_sc_door"))] + list(extra), **crash)
         rest = dict(skip=BOSSES[1:], intros=INTROS[:3])
-        fight = "dojo_sc_fight boss={} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00"
         cases = [("C3", "slabhide", lost("slabhide")), ("C3", "slabhide", lost("slabhide", skip=BOSSES[1:],
                                                                              wipes=("ozruk",))),
                  ("C3", "slabhide", lost("slabhide", door(next(iter(WALLS)), "closed", 4000), skip=BOSSES[1:])),
@@ -1360,8 +1359,8 @@ class LateFightFloorTest(unittest.TestCase):
             with self.subTest(name=name, boss=boss, over=over):
                 gate = judged(a=set_a(replace={4: over}))[name]
                 self.assertEqual(gate.verdict, "no data", gate.detail)
-        for name, over in (("C3", dict(rest, wipes=("slabhide",), extra=(fight.format("slabhide")[:28],))),
-                           ("C8", dict(skip=("azil",), wipes=("azil",))), ("C3", rest), ("C8", rest)):
+        for name, over in (("C3", dict(rest, wipes=("slabhide",))), ("C8", dict(skip=("azil",), wipes=("azil",))),
+                           ("C3", rest), ("C8", rest)):
             with self.subTest(name=name, over=over):
                 gate = judged(a=set_a(replace={4: dict(over, mech=False, **crash)}))[name]
                 self.assertEqual(gate.verdict, "pass", gate.detail)

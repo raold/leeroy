@@ -810,15 +810,25 @@ class _Parsed:
 
     def lost_kills(self) -> dict[str, str]:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: their lines are
-        lost, so the run did get there (rule E). Without a readable mask that is any boss without a done line, unless
-        the run crashed: it ended there."""
+        lost, so the run did get there (rule E). Without a readable mask that is any boss without a done line, but a
+        crashed run ended at the last boss that it tells of: only one before him, or a pull that its lines don't show,
+        is unread."""
         mask = self.raw_mask()
-        if "encounter" in self.bad or mask is None and self.run.crashed:
+        if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) for i, b in enumerate(BOSSES)
-                if (mask is None or mask >> i & 1) and b not in self.done}
+
+        def lost(i, b):
+            if mask is not None:
+                return mask >> i & 1
+            return (not self.run.crashed or self.traced(b) and b not in self.pulled
+                    or any(self.traced(later) for later in BOSSES[i + 1:]))
+        return {b: why.format(b) for i, b in enumerate(BOSSES) if b not in self.done and lost(i, b)}
+
+    def traced(self, boss: str) -> bool:
+        """Whether a line names the boss, torn or not."""
+        return any(re.search(rf"\b(?:{ENCOUNTER_TAG}|dojo_vp_\w+) .*\bboss={boss}(?:\s|$)", x) for x in self.run.lines)
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable."""
@@ -1066,10 +1076,12 @@ def _gales(runs: list[_Parsed]) -> Gate:
 def _kill_part(runs: list[_Parsed], boss: str, kinds: tuple[str, ...], fails_of, short_of, label: str,
                reads=lambda p: True):
     """A part over every kill of one boss: fails_of(p) known from the lines alone, short_of(p) the floors it misses. A
-    kill that reads(p) leaves out can still fail."""
+    kill that reads(p) leaves out can still fail. A kill whose lines are lost is unread (rule E)."""
     def reading(p):
         if "encounter" in p.bad:
             return None, p.bad["encounter"]
+        if boss in p.lost_kills():
+            return _three(fails_of(p), [p.lost_kills()[boss]])
         if boss not in p.done or not (reads(p) or fails_of(p)):
             return NOTHING, ""
         missing = [p.bad[k] for k in ("mech",) + kinds if k in p.bad]
@@ -1147,6 +1159,8 @@ def _air(runs: list[_Parsed]):
             return False, ", ".join(fails(p))
         if "encounter" in p.bad or "currents" in p.bad:
             return None, p.bad.get("encounter") or p.bad["currents"]
+        if "altairus" in p.lost_kills():
+            return None, p.lost_kills()["altairus"]
         if "altairus" not in p.done:
             return NOTHING, ""
         if "mech" in p.bad:

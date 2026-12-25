@@ -395,6 +395,7 @@ class _Parsed:
     duration: int | None = None
     deaths: int | None = None
     done: dict[str, dict] = field(default_factory=dict)
+    engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
     kills: dict[str, dict] = field(default_factory=dict)
     intro: dict[str, dict[str, int]] = field(default_factory=dict)  # intro -> step -> its first ms
@@ -443,6 +444,7 @@ class _Parsed:
                 if boss in open_pulls:
                     raise Malformed("sc_encounter: engage twice")
                 open_pulls.add(boss)
+                self.engaged.add(boss)
                 continue
             if boss not in open_pulls:
                 raise Malformed("sc_encounter: a wipe or done outside a pull")
@@ -636,15 +638,27 @@ class _Parsed:
 
     def lost_kills(self) -> dict[str, str]:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
-        there, its lines are lost (rule E). Without a readable mask that is any boss without a done line, unless the
-        run crashed: it ended there."""
+        there, its lines are lost (rule E). Without a readable mask that is any boss without a done line, but a
+        crashed run ended at the last boss that it tells of: only one before him, or a pull that its lines don't show,
+        is unread."""
         mask = self._raw_mask()
-        if "encounter" in self.bad or mask is None and self.run.crashed:
+        if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) for i, b in enumerate(BOSSES)
-                if (mask is None or mask >> i & 1) and b not in self.done}
+
+        def lost(i, b):
+            if mask is not None:
+                return mask >> i & 1
+            return (not self.run.crashed or self.traced(b) and b not in self.engaged
+                    or any(self.traced(later) for later in BOSSES[i + 1:]) or i == 0 and "slabhide" in self.intro)
+        return {b: why.format(b) for i, b in enumerate(BOSSES) if b not in self.done and lost(i, b)}
+
+    def traced(self, boss: str) -> bool:
+        """Whether anything tells of a pull of the boss: a line that names him, torn or not, or the walls that close as
+        Slabhide is engaged."""
+        return (any(re.search(rf"\b(?:{ENCOUNTER_TAG}|dojo_sc_\w+) .*\bboss={boss}(?:\s|$)", x) for x in self.run.lines)
+                or boss == "slabhide" and any(r["pull"] for rows in self.doors.values() for r in rows))
 
     def clear_problem(self) -> str:
         return self.bad.get("record") or self.bad["mech"]

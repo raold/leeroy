@@ -54,13 +54,14 @@ assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that re
 while its record still counts.
 
 A bar on a fight that a run may not reach reads the runs that reached it (rule E, the owner's decision of 2026-12-24):
-G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
-at 70 stacks) and C9. It needs READ_82 of set A's runs and each of them has to meet the bar; with fewer it is no data. A
-breach fails it at any count, beside an unread run too. A run whose lines can't be read is unread, never one that didn't
-get there, and leaves such a bar no data; so is one whose record counts more kills than its lines tell while the boss
-isn't among them, and one that a wipe, a fight line or the warden counter says met Obsidius though his engage line is
-lost. An "n of 10" bar is no data only if the unread runs could decide it. C5's bar reads every run, and counts for
-something only when READ_82 of them fought both Corla and Karsh with plans heard from both.
+G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's
+leave at 70 stacks) and C9. It needs READ_82 of set A's runs and each of them has to meet the bar; with fewer it is no
+data. A breach fails it at any count, beside an unread run too. A run whose lines can't be read is unread, never one
+that didn't get there, and leaves such a bar no data. So is one whose lines don't show the boss while its record
+counts more kills than they tell, one that fought a boss behind him, and one where any other line or count tells of
+Obsidius though his engage line is lost. An "n of 10" bar is no data only if the unread runs could decide it. C5's bar
+reads every run, and counts for something only when READ_82 of them fought both Corla and Karsh with plans heard from
+both.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
 empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
@@ -68,6 +69,7 @@ only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from . import gates as g
@@ -93,6 +95,12 @@ MECH_COUNTERS = ("chain_up", "chain_first", "skull_casts", "skull_hits", "zealot
                  "raz_area2", "raz_stall_near", "wardens_dead_at_engage", "beam_left", "beam_return_s_max",
                  "zealot_unbeamed_s_max", "flicker_max_10s", "beam_on_player", "tank_released", "post_turns",
                  "beam_left_other", "beam_return_other_s_max", "beam_plans", "karsh_plans")
+# What it counts from a boss's pull on, for the bosses behind another one: a run where one isn't 0 got to him.
+COUNTED = {"corla": ("zealots_evolved", "mind_controlled", "dark_command_interrupts", "beam_left", "beam_return_s_max",
+                     "zealot_unbeamed_s_max", "beam_on_player", "post_turns", "beam_left_other",
+                     "beam_return_other_s_max"),
+           "karsh": ("karsh_armour", "karsh_stacks_max"),
+           "obsidius": ("obsidius_69", "obsidius_34", "raz_area2", "wardens_dead_at_engage")}
 PLAN_COUNTERS = ("flicker_max_10s", "tank_released", "beam_plans", "karsh_plans")
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
@@ -220,13 +228,17 @@ class _Parsed:
 
     def lost(self, boss: str, seen: bool) -> bool:
         """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do, or
-        can't be read, or a fight line still names its kill. A crashed run without a record ended there."""
+        can't be read, a fight or end line still names its kill, or the run fought a boss behind it: no mask says here
+        that it was never killed. A crashed run without a record ended at the last boss that it tells of."""
         return not seen and ("record" in self.bad or (self.killed or 0) > len(self.done)
-                             or any(f" boss={boss} " in x and " result=kill " in x for x in self.run.lines))
+                             or any(re.search(rf"dojo_brc_(?:fight|end) .*\bboss={boss} .*\bresult=kill(?:\s|$)", x)
+                                    for x in self.run.lines)
+                             or any(self.traced(b) for b in BOSSES[BOSSES.index(boss) + 1:]))
 
     def traced(self, boss: str) -> bool:
-        """Whether any line names a pull of the boss."""
-        return any(f" boss={boss} " in x for x in self.run.lines if "brc_encounter" in x or "dojo_brc_fight" in x)
+        """Whether anything tells of a pull of the boss: a line that names him, torn or not, or one of his counts."""
+        return (any(re.search(rf"brc_(?:encounter|fight|end|state|trash) .*\bboss={boss}(?:\s|$)", x)
+                    for x in self.run.lines) or any(self.mech.get(k) for k in COUNTED.get(boss, ())))
 
     def clear_problem(self) -> str:
         return self.bad["record"]
@@ -452,11 +464,11 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
             dead, traced = m(p, "wardens_dead_at_engage"), p.traced("obsidius")
             if "obsidius" in p.engaged:
                 read.append(dead)
-            elif traced or dead or p.lost("obsidius", False):  # there without an engage line: only a breach counts
+            elif traced or p.lost("obsidius", False):  # there without an engage line: only a breach counts
                 torn.append(f"run {number[id(p)]}: " + (
-                    "Obsidius's engage line is lost" if traced or dead or "record" not in p.bad else
+                    "Obsidius's engage line is lost" if traced or "record" not in p.bad else
                     "no usable record tells whether it reached Obsidius"))
-                shown += [dead] if dead < 7 and (traced or dead) else []
+                shown += [dead] if dead < 7 and traced else []
             else:
                 missing.append(number[id(p)])
         return [_reached(len(read), "Obsidius reached in {}", missing),
