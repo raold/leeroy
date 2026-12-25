@@ -102,6 +102,7 @@ Playerbots.BotActiveAloneForceWhenIsFriend
 Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
+Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.BrcSkullcrackerQuickestWay
 Playerbots.CollectDetailedQuestStats

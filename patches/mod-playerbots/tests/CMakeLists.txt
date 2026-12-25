@@ -908,6 +908,10 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcS
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
+# ... and patch 0111's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerDefenses = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerDefenses\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerDefenses = 1\n")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)

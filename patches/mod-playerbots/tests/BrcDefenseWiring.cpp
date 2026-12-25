@@ -11,6 +11,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -529,13 +530,14 @@ void BrcBlowLanded(Creature* romogg, Spell* blow);
 namespace
 {
 #include "BrcCasterOf.inc"
+#include "BrcCastOf.inc"
+#include "BrcActsNow.inc"
 #include "BrcDefenseOf.inc"
 #include "BrcReadyDefenses.inc"
 #include "BrcBlowScene.inc"
 ;
 #include "BrcWhoIsHit.inc"
 #include "BrcLeapsOut.inc"
-#include "BrcActsNow.inc"
 }  // namespace
 #include "BrcEngagedBoss.inc"
 #include "BrcPlanDefense.inc"
@@ -878,8 +880,8 @@ int main()
         Begin({ &paladin, &priest });
         check(!paladin.Turn(2600), "a healer with Guardian Spirit ready needs nobody");
         check(priest.Turn(2300) && priest.Cast(47788, &priest.player), "it uses it on itself");
-        check(paladin.Turn(2300) && paladin.Cast(DIVINE_SHIELD, &paladin.player), "and the paladin saves itself");
         priest.player.auras.insert(47788);
+        check(paladin.Turn(2300) && paladin.Cast(DIVINE_SHIELD, &paladin.player), "and the paladin saves itself");
         check(!priest.Turn(1500) && priest.ai.casts.size() == 1, "with it up it needs nothing more");
     }
     {

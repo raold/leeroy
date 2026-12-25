@@ -1,4 +1,4 @@
-# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108 and 0109)
+# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109 and 0111)
 
 Blackrock Caverns is the first Cataclysm 5-man ported to this server, as map 645.
 mod-leeroy scripts its five bosses (`modules/mod-leeroy/src/Dungeons/BlackrockCaverns/`);
@@ -16,7 +16,9 @@ name, and the strategy's names must be in the dungeon's contexts), and `tests/Br
 compiles the real chain triggers, both chain actions, the chain's spell listener and the functions they
 call against fake game boundaries. `tests/BrcEscapeWiring.cpp` does the same for The Skullcracker's
 escape, 0108's repeated run order and its wake-up, with playerbots' own two checks that refuse a
-repeated move taken from the module's source. The `patches` workflow builds them all against the patched module.
+repeated move taken from the module's source. `tests/BrcDefenses.cpp` and `tests/BrcDefenseWiring.cpp`
+hold 0111's rules and its real functions, with the spells as the client's data has them.
+The `patches` workflow builds them all against the patched module.
 
 ## The fights
 
@@ -40,6 +42,44 @@ target picking (`AttackAction`) and `AvoidAoeAction` always pass.
 A spot counts as free only if the map's collision check (`Map::CheckCollisionAndGetValidCoords`)
 ends the way there within 1 yd of it: for a bot on the ground a navmesh wall cuts the move short
 without failing it, so a move that "succeeds" can still leave the bot in the beam or the lava.
+
+## Who cannot get out of The Skullcracker (0111)
+
+The blow (75428) deals 57,000 to 63,000 physical damage before armour. Late in the cast a bot uses what its class has
+for a member that cannot get out any more. `BRCDefenses.h` holds the rules.
+
+- **Who counts:** a member that is rooted in the 13 yd zone, or that is free but has less time left than the
+  straight way to 12 yd takes. No way out is shorter than that one, so a free bot that can still make it is never
+  stopped.
+- **When:** from 2.5 s before the end (a global cooldown, one of the bot's decisions, 0.3 s to spare). A bot with
+  two members to save and two spells for them starts at 4 s.
+- **For whom:** the healer, the bot itself, the other damage dealers, the tank. A bot with something of its own
+  ready is left to itself. A person's own spells don't count, since no bot can tell whether they will use them.
+- **With what,** in this order: a leap out of the zone, Deterrence, an immunity, Guardian Spirit, less damage. What
+  only the bot itself can have goes first within a kind. Less damage is used only when the member survives with it,
+  worked out from the most the blow can deal, its armour, its auras and its health now.
+- **Never on a tank:** an immunity or a leap. He would turn to the others.
+- **How a spell is recognised:** by its data. It is instant, has a cooldown, ends by itself, goes on the caster or
+  an ally, and leaps, deflects spells, gives immunity to physical damage or lessens it. Guardian Spirit (47788) is
+  known by its id, since a script does its work. Cloak of Shadows and Anti-Magic Shell don't pass: the blow is
+  physical.
+- **The root (82192) has no mechanic,** so freedom effects, trinkets and shapeshifts do nothing against it. Blink
+  works. It goes straight away from him if it can, else in the next of 16 directions that ends 13 yd or more from
+  him.
+- **Deterrence** turns the blow aside only from the front, by the core's code. The bot turns to him and keeps facing
+  him for the last 2.5 s. No world has shown yet that it works, so it counts as safe nowhere.
+- **A cast in the way** is cut 3.9 s and 2.4 s before the end, only for a bot with something to use, and that bot
+  decides at once.
+
+`Playerbots.BrcSkullcrackerDefenses = 0` turns all of it off. Three lines go to `Playerbots.log`:
+
+| Line | When | Fields |
+|---|---|---|
+| `brc_defense_used` | something was used | `instance bot cast spell kind target left_ms yd rooted` (`yd` and `rooted` are the target's) |
+| `brc_defense_unused` | the blow comes and something ready was not used | `instance bot cast spell kind target why`: `gcd`, `casting`, `refused` (the game says no) or `turn` (the bot had none in time) |
+| `brc_defense_result` | the blow was dealt, one line per use | `instance bot cast spell kind target struck miss alive`: `miss` is the core's code (7 immune, 9 deflected), -1 when not in reach |
+
+`kind` is `leap`, `deflect`, `immune`, `spirit` or `reduce`.
 
 ## Limits and open questions (dojo)
 

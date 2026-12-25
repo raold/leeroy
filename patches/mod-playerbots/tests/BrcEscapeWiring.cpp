@@ -633,6 +633,7 @@ namespace
 #include "BrcInLavaOrSlime.inc"
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
+#include "BrcActsNow.inc"
 #include "BrcFreeInBlast.inc"
 #include "BrcCastOf.inc"
 }  // namespace
