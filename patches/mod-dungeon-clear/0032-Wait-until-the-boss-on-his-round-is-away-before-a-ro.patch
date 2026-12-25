@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:02:41 -0500
+Date: Fri, 25 Dec 2026 02:04:10 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
@@ -15,22 +15,23 @@ Switch: DungeonClear.RoomClearWaitForRound (1).
 ---
  conf/mod_dungeon_clear.conf.dist              |  13 +
  mod-dungeon-clear.cmake                       |   1 +
- .../DungeonClear/Action/DcPullActions.cpp     |  41 +++
+ .../DungeonClear/Action/DcPullActions.cpp     |  41 ++
  src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   5 +
  .../Settings/DcSettingsRegistry.h             |   4 +
  .../Trigger/DungeonClearTriggers.cpp          |   4 +
- .../DungeonClear/Util/DcBossRoundLive.cpp     | 102 +++++-
+ .../DungeonClear/Util/DcBossRoundLive.cpp     | 102 ++++-
  .../DungeonClear/Util/DcBossRoundLive.h       |  20 +-
  .../DungeonClear/Util/DcPullDecision.cpp      |   6 +-
  .../DungeonClear/Util/DcPullDecision.h        |   1 +
  .../DungeonClear/Util/DcPullDecisionIo.cpp    |   2 +
  .../DungeonClear/Util/DcPullPlanner.cpp       |   1 +
- .../Dungeon/DungeonClear/Util/DcRoundWait.h   | 312 +++++++++++++++++
- .../DungeonClear/Util/DcStrandedRecovery.cpp  |   9 +
+ .../Dungeon/DungeonClear/Util/DcRoundWait.h   | 312 ++++++++++++++++
+ .../DungeonClear/Util/DcStrandedDecision.h    |   8 +
+ .../DungeonClear/Util/DcStrandedRecovery.cpp  |   6 +-
  .../Value/DungeonClearRoomTrashValue.cpp      |   6 +-
- t/TestRoundWait.cpp                           | 324 ++++++++++++++++++
+ t/TestRoundWait.cpp                           | 349 ++++++++++++++++++
  t/replay_pull.cpp                             |   1 +
- 17 files changed, 846 insertions(+), 6 deletions(-)
+ 18 files changed, 874 insertions(+), 8 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
  create mode 100644 t/TestRoundWait.cpp
 
@@ -757,8 +758,27 @@ index 00000000..1a185bd3
 +}
 +
 +#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
+index 988382d6..03d7d4e4 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
+@@ -108,6 +108,14 @@ namespace DcStrandedDecision
+         std::vector<int> strandedIdx;       // members to teleport (indices into the snapshot)
+     };
+ 
++    // Does the no-progress clock start afresh this tick? On progress, and while the
++    // tank lets a room's boss walk by before its pull (DcRoundWait): the party stands
++    // at the camp meanwhile, one of his rounds at most, and is not stranded there.
++    inline bool SignOfLife(bool progressed, bool /*waitsForRound*/)
++    {
++        return progressed;
++    }
++
+     // One member's stranded test, shared by Decide and the glue's Recover so the
+     // two can never disagree about who is stranded.
+     //
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
-index b5dbbe47..7b3a6cb9 100644
+index b5dbbe47..fc94872e 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
 @@ -10,6 +10,7 @@
@@ -769,21 +789,18 @@ index b5dbbe47..7b3a6cb9 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
-@@ -224,6 +225,14 @@ namespace DcStrandedRecovery
-             return false;
-         }
+@@ -234,8 +235,9 @@ namespace DcStrandedRecovery
+         // bare combat FLAG with nothing fighting is not progress and must not
+         // re-arm it; see BuildSnapshot. Otherwise fall to the closing-distance /
+         // encounter detector.
+-        bool const progressed =
+-            partyEngaged || DcRunProgress::Detect(driver.runOwner, leaderAI, run.progress);
++        bool const progressed = DcStrandedDecision::SignOfLife(
++            partyEngaged || DcRunProgress::Detect(driver.runOwner, leaderAI, run.progress),
++            DcBossRoundLive::Waiting(bot));
+         if (progressed || run.progress.stampMs == 0)
+             DcRunProgress::Stamp(run.progress, now);
  
-+        // The tank lets a room's boss walk by before its pull (DcRoundWait), while the
-+        // party stands at the camp: a wait of one of his rounds at most, not a strand.
-+        if (DcBossRoundLive::Waiting(bot))
-+        {
-+            DcRunProgress::Stamp(run.progress, now);
-+            return false;
-+        }
-+
-         RescueBounds const bounds = ResolveRescueBounds(bot);
-         std::vector<DcStrandedDecision::Member> members;
-         bool partyEngaged = false;
 diff --git a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
 index d4e8d400..5c5167ea 100644
 --- a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
@@ -815,10 +832,10 @@ index d4e8d400..5c5167ea 100644
      if (DungeonClearMath::RoomClearGiveUpDue(clock, remaining, inRoom, busy, now, timeoutMs))
 diff --git a/t/TestRoundWait.cpp b/t/TestRoundWait.cpp
 new file mode 100644
-index 00000000..4ad96d87
+index 00000000..9457542d
 --- /dev/null
 +++ b/t/TestRoundWait.cpp
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,349 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -830,6 +847,7 @@ index 00000000..4ad96d87
 +#include "DcPullDecision.h"
 +#include "DcPullDecisionIo.h"
 +#include "DcRoundWait.h"
++#include "DcStrandedDecision.h"
 +
 +using DcBossRound::Round;
 +using DcRoundWait::Answer;
@@ -1116,6 +1134,30 @@ index 00000000..4ad96d87
 +    EXPECT_TRUE(DcRoundWait::WaitHere(21.6f, 20.0f, 25.0f, 25.0f));
 +    EXPECT_FALSE(DcRoundWait::WaitHere(21.4f, 20.0f, 25.0f, 25.0f));
 +    EXPECT_FALSE(DcRoundWait::WaitHere(50.0f, 20.0f, 25.1f, 25.0f));
++}
++
++// The party stands at the camp while the tank waits: past 60 s the rescue would teleport it to him. Someone who is still
++// away 60 s after the wait is stranded as ever.
++TEST(DcRoundWaitTest, TheRescueCountsFromTheEndOfTheWait)
++{
++    DcStrandedDecision::Member healer;
++    healer.isBot = healer.isAlive = healer.onMap = true;
++    healer.distToTank = 40.0f;
++    auto const rescuedAt = [&healer](std::uint32_t waitedUntil) -> std::uint32_t
++    {
++        DcStrandedDecision::Inputs in;
++        in.lastProgressMs = 1000;
++        for (in.nowMs = 1000; in.nowMs < 300000; in.nowMs += 500)
++        {
++            if (DcStrandedDecision::SignOfLife(false, in.nowMs <= waitedUntil))
++                in.lastProgressMs = in.nowMs;
++            if (DcStrandedDecision::Decide(in, { healer }).recover)
++                return in.nowMs;
++        }
++        return 0u;
++    };
++    EXPECT_EQ(rescuedAt(0), 61000u);
++    EXPECT_EQ(rescuedAt(88000), 148000u);
 +}
 +
 +// The room row forces the drag. While he counts as a patrol beside the pack, the governor approached as Leeroy instead
