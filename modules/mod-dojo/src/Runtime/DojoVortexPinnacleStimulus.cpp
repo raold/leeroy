@@ -907,12 +907,13 @@ struct Trial
 
     // Whether a stimulus that ends here owes its reading's line (rule B): its setup is over. S1-S3's from the engage,
     // whatever ends it, the fixture's death included; the others' never for a dead fixture, which is their own fault,
-    // but for a dead playerbot (member_died): a fall nobody caught is what S8 and S10 look for.
+    // but for a dead playerbot (member_died): a fall nobody caught is what S8 and S10 look for. A boss who fights while
+    // his instance doesn't know is at fault himself; one who doesn't fight at all may be the fixture's fault.
     bool Owed(std::string_view why) const
     {
         S::Step const step = Current().step;
         if (step == S::Step::Wipe)
-            return pulled;
+            return pulled || why == "boss_fights_unseen";
         if (why == "fixture_died")
             return false;
         if (start.kind == S::Kind::Restart)
@@ -1094,7 +1095,7 @@ struct Trial
         if (!Pulled(player, boss))
         {
             if (clock.GivenUp(EngageWaitMs))
-                Lost("boss_no_engage");
+                Lost(boss->IsEngaged() ? "boss_fights_unseen" : "boss_no_engage");
             return;
         }
         pulled = true;

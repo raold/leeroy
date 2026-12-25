@@ -2330,7 +2330,8 @@ instance.
 - S4: the fixture goes where the boss's auras reach (one of Ertan's vortices, beside Altairus, under Asaad's Grounding
   Field), and the blow falls on the first tick he holds the whole list, or after a minute. `auras_left` is read 1 s
   later. Here and in S1-S3 a fight begins when the instance has the boss in progress, also when that is while the fixture
-  still settles beside him.
+  still settles beside him. A boss who fights while his instance doesn't know ends as `boss_fights_unseen`, in S1-S3
+  with his failing line; one who doesn't fight even when forced ends as `boss_no_engage`, without one.
 - S5: the prep kills one of the boss's trash before him and one after him, then logs the fixture out inside, after
   Ertan on C, whose leg is still shut. The group's dead travel to the next boot by spawn id (`carry`). The restart reads
   whether the instance moved the fixture to the arrival and how many of those dead stand again, then takes the leg's
