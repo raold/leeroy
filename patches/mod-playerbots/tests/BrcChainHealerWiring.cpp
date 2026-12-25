@@ -66,6 +66,11 @@ enum Powers
 {
     POWER_MANA = 0
 };
+enum ShapeshiftForm
+{
+    FORM_NONE = 0,
+    FORM_TREE = 2
+};
 enum BotState
 {
     BOT_STATE_COMBAT = 0
@@ -144,6 +149,7 @@ struct Unit
     uint32 entry = 0;
     float x = 0.0f;
     bool alive = true;
+    float healthPct = 100.0f;
     bool inCombat = false;
     Unit* victim = nullptr;
     Map* map = nullptr;
@@ -157,6 +163,7 @@ struct Unit
     ObjectGuid GetGUID() const { return { guid, entry }; }
     uint32 GetEntry() const { return entry; }
     bool IsAlive() const { return alive; }
+    float GetHealthPct() const { return healthPct; }
     bool IsInCombat() const { return inCombat; }
     Unit* GetVictim() const { return victim; }
     uint32 GetMapId() const { return mapId; }
@@ -227,14 +234,14 @@ struct Player : Unit
     bool rooted = false;
     bool tank = false;
     bool heal = false;
-    float healthPct = 100.0f;
     float manaPct = 100.0f;
+    ShapeshiftForm form = FORM_NONE;
     Group* group = nullptr;
     PlayerbotAI* ai = nullptr;
     Unit* currentTarget = nullptr;
     Player* ToPlayer() override { return this; }
     uint8 getClass() const { return playerClass; }
-    float GetHealthPct() const { return healthPct; }
+    ShapeshiftForm GetShapeshiftForm() const { return form; }
     float GetPowerPct(Powers /*power*/) const { return manaPct; }
     Group* GetGroup() const { return group; }
 };
@@ -469,14 +476,13 @@ int main()
         check(!s.Asks(), "nor with one on the healer");
         s.healer.attackers.clear();
         s.Attack(s.tank, s.romogg);
-        check(s.Asks(), "Rom'ogg swings at nobody while he makes The Skullcracker");
+        check(s.Asks(), "Rom'ogg himself doesn't count, while he makes The Skullcracker");
         s.romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
-        check(!s.Asks(), "once the blow has landed he does");
-        s.tank.attackers.clear();
-        s.romogg.victim = nullptr;
-        check(s.Asks(), "his chain is up and he has no victim yet");
+        check(s.Asks(), "nor when he hits the tank and nobody else is there");
         s.Attack(s.tank, s.chain);
-        check(s.Asks(), "the chain itself is no attacker");
+        check(s.Asks(), "nor does his chain");
+        s.Attack(s.tank, s.mob);
+        check(!s.Asks(), "a mob beside him does");
     }
     // Who asks, and when not.
     {
@@ -520,6 +526,17 @@ int main()
         s.Tried().clear();
         s.healer.currentTarget = &s.romogg;
         check(!s.Acts() && s.Tried().empty(), "never at anything but the chain");
+    }
+    {
+        // The way back into its tree costs a druid a turn: it leaves it for a chain once, not for one nearly dead.
+        Scene s(ClassId::Druid);
+        s.healer.form = FORM_TREE;
+        s.chain.healthPct = 26.0f;
+        check(s.Asks(), "a druid leaves its tree for a chain at 26%");
+        s.chain.healthPct = 25.9f;
+        check(!s.Asks(), "not for one at 25%");
+        s.healer.form = FORM_NONE;
+        check(s.Asks(), "out of its tree it hits that one, too");
     }
     {
         Scene s(ClassId::Priest);
@@ -623,8 +640,8 @@ int main()
         s.Blow();
         check(logged.size() == 1 &&
                   logged[0] == "playerbots: brc_chain_healer instance=5 bot=" + who +
-                                   " cast=1 hits=1 own=2 cut=0 looks=3 attacked=0 heal_first=0 low_mana=1 mana=48 "
-                                   "mana_end=22 low=86",
+                                   " cast=1 hits=1 own=2 cut=0 looks=3 attacked=0 heal_first=0 low_mana=1 in_tree=0 "
+                                   "mana=48 mana_end=22 low=86",
               "the line, byte for byte: " + (logged.empty() ? std::string("none") : logged[0]));
         logged.clear();
         s.Blow();

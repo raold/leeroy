@@ -27,16 +27,24 @@ int main()
     using BrcRules::ClassId;
 
     // Nobody attacks the group. Stock's rule says no to the first three: 40% mana, 85% health.
-    check(ChainHealerDoes(false, 100, 35) == ChainHealer::Hits, "everybody whole and 35% mana: it hits");
-    check(ChainHealerDoes(false, 80, 100) == ChainHealer::Hits, "one member at 80%: it hits");
-    check(ChainHealerDoes(false, 80, 35) == ChainHealer::Hits, "both at once: it hits");
-    check(ChainHealerDoes(false, 70, 25) == ChainHealer::Hits, "at both limits: it hits");
-    check(ChainHealerDoes(false, 69, 100) == ChainHealer::HealsFirst, "somebody at 69%: healing goes first");
-    check(ChainHealerDoes(false, 100, 24) == ChainHealer::SavesMana, "24% mana: it saves them");
-    check(ChainHealerDoes(false, 69, 24) == ChainHealer::HealsFirst, "of two reasons not to, the wounded one is named");
+    check(ChainHealerDoes(false, 100, 35, false, 100) == ChainHealer::Hits, "everybody whole and 35% mana: it hits");
+    check(ChainHealerDoes(false, 80, 100, false, 100) == ChainHealer::Hits, "one member at 80%: it hits");
+    check(ChainHealerDoes(false, 80, 35, false, 100) == ChainHealer::Hits, "both at once: it hits");
+    check(ChainHealerDoes(false, 70, 25, false, 1) == ChainHealer::Hits, "at both limits and to the last: it hits");
+    check(ChainHealerDoes(false, 69, 100, false, 100) == ChainHealer::HealsFirst,
+          "somebody at 69%: healing goes first");
+    check(ChainHealerDoes(false, 100, 24, false, 100) == ChainHealer::SavesMana, "24% mana: it saves them");
+    check(ChainHealerDoes(false, 69, 24, true, 1) == ChainHealer::HealsFirst,
+          "of several reasons not to, the wounded one is named");
     // Of 30 members who died while a chain held, but for the blow, 28 had other mobs on them.
-    check(ChainHealerDoes(true, 100, 100) == ChainHealer::Attacked, "the group is attacked: stock's rule");
-    check(ChainHealerDoes(true, 69, 24) == ChainHealer::Attacked, "whatever its health and mana");
+    check(ChainHealerDoes(true, 100, 100, false, 100) == ChainHealer::Attacked,
+          "the group is attacked: stock's rule");
+    check(ChainHealerDoes(true, 69, 24, true, 1) == ChainHealer::Attacked, "whatever else holds");
+    // A druid's way back into its tree costs it a turn: not for a chain the group is through with in 2 s anyway.
+    check(ChainHealerDoes(false, 100, 100, true, 26) == ChainHealer::Hits, "a druid leaves its tree at 26%");
+    check(ChainHealerDoes(false, 100, 100, true, 25) == ChainHealer::StaysInTree, "not for one at 25%");
+    check(ChainHealerDoes(false, 100, 100, false, 25) == ChainHealer::Hits, "out of its tree already, it goes on");
+    check(ChainHealerDoes(false, 100, 24, true, 25) == ChainHealer::SavesMana, "its mana is asked first");
 
     // The limit against what it was read from. With nobody attacking, nobody lost more than 14 points in 4.3 s, longer
     // than the healer needs to get a heal out; 0098's guard takes it off the chain below 50%.
@@ -72,9 +80,10 @@ int main()
     log.Look(healer, 1, ChainHealer::Hits, 92, 41);
     log.Cast(healer);
     log.Look(healer, 1, ChainHealer::SavesMana, 95, 24);
+    log.Look(healer, 1, ChainHealer::StaysInTree, 95, 24);
     log.Look(second, 1, ChainHealer::Hits, 100, 99);
     BrcRules::ChainHealerRecord const kept = log.Take(healer);
-    check(kept.looks == 5 && kept.attacked == 1 && kept.healsFirst == 1 && kept.savesMana == 1,
+    check(kept.looks == 6 && kept.attacked == 1 && kept.healsFirst == 1 && kept.savesMana == 1 && kept.inTree == 1,
           "each look is counted with its answer");
     check(kept.own == 2 && kept.hits == 1, "its casts and what hit are counted apart");
     check(kept.manaFirst == 60 && kept.manaLast == 24, "its mana at the first look and at the last");

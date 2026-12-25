@@ -225,6 +225,17 @@ int main()
             check(chainHealer < first[state],
                   std::string("a heal for a member at ") + state + " health comes before the hit in " + file);
         ++strategies;
+        // A druid left its tree for the hit, and its next real heal takes it back in: first in each of those lists.
+        if (std::string(file).rfind("Druid", 0) != 0)
+            continue;
+        for (std::sregex_iterator it(text.begin(), text.end(), node), end; it != end; ++it)
+        {
+            std::string const heals = (*it)[2];
+            std::smatch heal;
+            if ((*it)[1] != "almost full" && heals.find("on party") != std::string::npos)
+                check(std::regex_search(heals, heal, nextAction) && heal[1] == "tree form",
+                      "a druid goes back into its tree for a member at " + std::string((*it)[1]) + " health");
+        }
     }
     check(strategies == 5, "every healer's strategy is read");
 

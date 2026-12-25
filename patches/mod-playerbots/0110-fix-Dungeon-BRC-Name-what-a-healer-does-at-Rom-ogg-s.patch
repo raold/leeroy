@@ -1,6 +1,6 @@
-From d964c5462ac84ef080e1fef003709d3b0d06db6f Mon Sep 17 00:00:00 2001
+From beb950f8df54e091c99a9deffde7487e88b29b21 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 03:24:28 -0500
+Date: Fri, 25 Dec 2026 03:32:29 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Name what a healer does at Rom'ogg's chain
 
 Stubs only: the names patch 0110's tests are written against, with stock's
@@ -8,15 +8,15 @@ answer. Nothing asks them yet.
 ---
  src/Ai/Dungeon/BRC/BRCChainHealer.cpp    | 65 ++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCChainHealer.h      | 27 ++++++++++
- src/Ai/Dungeon/BRC/BRCChainHealerRules.h | 60 ++++++++++++++++++++++
- 3 files changed, 152 insertions(+)
+ src/Ai/Dungeon/BRC/BRCChainHealerRules.h | 63 +++++++++++++++++++++++
+ 3 files changed, 155 insertions(+)
  create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.cpp
  create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.h
  create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealerRules.h
 
 diff --git a/src/Ai/Dungeon/BRC/BRCChainHealer.cpp b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
 new file mode 100644
-index 00000000..af7e421e
+index 00000000..fc4d4707
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
 @@ -0,0 +1,65 @@
@@ -44,7 +44,7 @@ index 00000000..af7e421e
 +    int mana;
 +};
 +
-+ChainHealerView ViewOf(Player* /*healer*/, Creature* /*romogg*/)
++ChainHealerView ViewOf(Player* /*healer*/, Unit* /*chain*/)
 +{
 +    return { BrcRules::ChainHealer::SavesMana, 100, 0 };
 +}
@@ -120,10 +120,10 @@ index 00000000..26355c9d
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCChainHealerRules.h b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
 new file mode 100644
-index 00000000..0d739257
+index 00000000..9ccef5b1
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,63 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -148,10 +148,12 @@ index 00000000..0d739257
 +    Hits,
 +    Attacked,
 +    HealsFirst,
-+    SavesMana
++    SavesMana,
++    StaysInTree
 +};
 +
-+inline ChainHealer ChainHealerDoes(bool /*attacked*/, int /*lowestPct*/, int /*manaPct*/)
++inline ChainHealer ChainHealerDoes(bool /*attacked*/, int /*lowestPct*/, int /*manaPct*/, bool /*inTree*/,
++                                   int /*chainPct*/)
 +{
 +    return ChainHealer::SavesMana;
 +}
@@ -164,6 +166,7 @@ index 00000000..0d739257
 +    int attacked = 0;
 +    int healsFirst = 0;
 +    int savesMana = 0;
++    int inTree = 0;
 +    int own = 0;
 +    int cut = 0;
 +    int hits = 0;
