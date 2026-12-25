@@ -123,6 +123,7 @@ EXPECTED = (
 KILL_EXPECTED = (  # counted in a kill's pull alone
     ("obsidius", "dojo_brc_mech", ("obsidius_69",), "no Transformation at 69%"),
     ("obsidius", "dojo_brc_mech", ("obsidius_34",), "no Transformation at 34%"))
+NAMED: dict[str, dict[int, int]] = {}  # each start's mobs that disturb a try
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,8 @@ class Try:
     harness: list[str] = field(default_factory=list)
     look: list[str] = field(default_factory=list)  # what speaks for a fault 2, 3 or 4, or against the pull's reading
     died: str | None = None  # what killed the party on its way to him: no try at the boss
+    named: list[dict] = field(default_factory=list)  # the mobs of NAMED in the boss's first pull
+    doubt: str | None = None  # why nobody can tell whether one of them was in it
     cut: bool = False  # the runner died or was stopped in it, and no pull of it had ended
     entrance_stage: bool = False  # a run from the entrance that shows a later start's line
     ruling: dict | None = None  # a person's: ruling (kill, lost or none), reason, by
@@ -165,6 +168,10 @@ class Try:
     def open(self) -> bool:
         """A person has to rule on it."""
         return self.ruling is None and settled(self) is None
+
+    @property
+    def disturbed(self) -> bool:
+        return False
 
     @property
     def counted(self) -> str | None:
