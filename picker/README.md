@@ -40,6 +40,10 @@ subprocess needs, and part of `train`.
 With the `train` extra, `CUDA_VISIBLE_DEVICES="" .venv/Scripts/python -m pytest -q -m model` trains, exports and
 serves a tiny random model on the CPU, in about a minute.
 
+What the mind writes for this package, and reads from it, is tested there in one piece, from the export to the installed
+picker: `mind/tests/turing/test_picker_chain.py` runs the commands of a GPU run with `tests/standin.py`, which replaces
+only what needs torch or onnxruntime. After a change of a field, an order or a version on either side, run it.
+
 ## The commands
 
 ```bash

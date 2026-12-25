@@ -51,8 +51,11 @@ class Scorer:
 
 def learn(torch, cfg, key, base, rows, held, work, emit, device):
     """In the place of train._run: 1 when the human sides are the ones that answer, -1 when the others are."""
-    ahead = sum(r["weight"] * answers(context, text) * (1 if side == "human" else -1)
-                for r in rows for (context, _, replies), sides in score.compared(r) for side, text in zip(sides, replies))
+    ahead = 0.0
+    for r in rows:
+        for (context, _, replies), sides in score.compared(r):
+            for side, text in zip(sides, replies):
+                ahead += r["weight"] * answers(context, text) * (1 if side == "human" else -1)
     (work / score.TOKENIZER).write_text("{}", encoding="utf-8")
 
     def save(folder):
@@ -89,7 +92,8 @@ def only_a_fake_ollama(connect=socket.socket.connect) -> None:
 
 def replace() -> None:
     fetch.MODEL_FILES = dict.fromkeys(fetch.MODEL_FILES, hashlib.sha256(BASE).hexdigest())
-    train._torch = lambda: SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True), OutOfMemoryError=MemoryError)
+    train._torch = lambda: SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: True), OutOfMemoryError=MemoryError)
     train._run = learn
     onnx_export._to_onnx = lambda model, path, opset: shutil.copyfile(model / train.WEIGHTS, path)
     onnx_export._to_int8 = shutil.copyfile
