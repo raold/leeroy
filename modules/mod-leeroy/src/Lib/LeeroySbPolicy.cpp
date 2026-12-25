@@ -212,7 +212,7 @@ bool CarrotDoorOpen(Encounter hoptallus)
     return hoptallus == Encounter::Done;
 }
 
-std::vector<std::uint32_t> const& FightAuras(std::uint32_t boss)
+std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss)
 {
     static std::vector<std::uint32_t> const ookOok = {
         106648,  // Brew Explosion, a barrel's

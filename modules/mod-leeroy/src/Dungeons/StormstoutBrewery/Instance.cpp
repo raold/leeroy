@@ -275,7 +275,7 @@ struct instance_stormstout_brewery : public InstanceScript
 
         // At a kill, an evade and a wipe alike.
         if (before == IN_PROGRESS)
-            for (uint32 aura : FightAuras(type))
+            for (uint32 aura : PlayerAuras(type))
                 DoRemoveAurasDueToSpellOnPlayers(aura);
 
         // A load sets the states before any creature stands; OnCreatureCreate and the creatures' own scripts read them.

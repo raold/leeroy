@@ -309,7 +309,7 @@ void KeepIllusion(Brawler& brawler, std::uint32_t illusion)
 bool CarrotDoorOpen(Encounter hoptallus);
 
 // The auras a boss's fight leaves on a member, his creatures' among them. The instance takes them off as it ends.
-std::vector<std::uint32_t> const& FightAuras(std::uint32_t boss);
+std::vector<std::uint32_t> const& PlayerAuras(std::uint32_t boss);
 
 // A spot on the floor: the fights measure in 2D.
 struct Spot

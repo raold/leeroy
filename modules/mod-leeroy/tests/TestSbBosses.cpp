@@ -193,7 +193,7 @@ std::string UnfoughtSummons(std::string const& file, std::string text)
 // G9: a fight's end takes its auras off every member. The scripts give the list: each spell a boss's file names is in
 // the table below with what it leaves on a member, itself or by a trigger. The table is written by hand from the 5.5.4
 // rows. A spell named later fails here until it is in the table, and its aura until the policy takes it off.
-LEEROY_TEST(SbBosses_FightAurasComeFromTheScripts)
+LEEROY_TEST(SbBosses_PlayerAurasComeFromTheScripts)
 {
     std::map<std::uint32_t, std::set<std::uint32_t>> const leaves = {
         // Ook-Ook and his barrels
@@ -240,13 +240,13 @@ LEEROY_TEST(SbBosses_FightAurasComeFromTheScripts)
                 left.insert(row->second.begin(), row->second.end());
         }
 
-        std::vector<std::uint32_t> const& taken = FightAuras(boss.boss);
+        std::vector<std::uint32_t> const& taken = PlayerAuras(boss.boss);
         CHECK(std::set<std::uint32_t>(taken.begin(), taken.end()) == left);
         all.insert(left.begin(), left.end());
     }
     CHECK_EQ(unknown, std::string());
     CHECK_EQ(all.size(), std::size_t(10));
-    CHECK(FightAuras(ENCOUNTER_COUNT).empty());
+    CHECK(PlayerAuras(ENCOUNTER_COUNT).empty());
 }
 
 // The instance takes a boss's auras off through the policy, once his state has left IN_PROGRESS: a kill, an evade and a
@@ -254,8 +254,8 @@ LEEROY_TEST(SbBosses_FightAurasComeFromTheScripts)
 LEEROY_TEST(SbBosses_QuickKillFreesEveryone)
 {
     std::string const state = Code(Block(ReadSb("Instance.cpp"), "bool SetBossState("));
-    CHECK(Before(state, "InstanceScript::SetBossState(type,state)", "for(uint32aura:FightAuras(type))"));
-    CHECK(Has(state, "if(before==IN_PROGRESS)for(uint32aura:FightAuras(type))DoRemoveAurasDueToSpellOnPlayers(aura);"));
+    CHECK(Before(state, "InstanceScript::SetBossState(type,state)", "for(uint32aura:PlayerAuras(type))"));
+    CHECK(Has(state, "if(before==IN_PROGRESS)for(uint32aura:PlayerAuras(type))DoRemoveAurasDueToSpellOnPlayers(aura);"));
 
     for (BossFile const& boss : Bosses)
     {
