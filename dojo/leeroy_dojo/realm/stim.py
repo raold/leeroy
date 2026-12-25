@@ -27,8 +27,9 @@ from .ra import RaError
 LEEROY = "modules/mod_leeroy.conf"
 ABORT_WAIT_S = 60
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
-CARRY = re.compile(r"\d+(?:,\d+)*")
-# What a native writes to Server.log, once as each stimulus starts and once before it reads done, under log_tags.
+CARRY, CARRY_MAX = re.compile(r"[0-9]+(?:,[0-9]+)*"), 500  # the characters a native's command may well take
+# What a native writes to Server.log under log_tags: once as each stimulus starts, and once on every way out of it, an
+# abort and a failed cleanup too, before its status reads the end.
 MARK = re.compile(r"(?:^|\s)dojo_stim_mark token=(\S+) at=(\S+)\s*$")
 
 
@@ -206,6 +207,8 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
     label = name + (f"-{arg}" if arg is not None else "")
     token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
     case = dict(name=name, arg=arg, token=token, observation=None)
+    if d.log_tags:
+        case["log_lines"] = None  # unread until read_logs
     if carry is not None:
         case["carry"] = carry
     cases.append(case)
@@ -259,7 +262,7 @@ def prepared_instance(case):
 def carried(case):
     """The word a prep's facts hand to the restart, for a table that carries one."""
     word = ((case.get("observation") or {}).get("facts") or {}).get("carry")
-    if type(word) is not str or not CARRY.fullmatch(word):
+    if type(word) is not str or len(word) > CARRY_MAX or not CARRY.fullmatch(word):
         raise world.WorldError(f"{case['name']}: no sound word to carry over the restart")
     return word
 
@@ -270,17 +273,23 @@ def log_span(lines, token, tags, own):
     marks = [(i, m[2]) for i, m in enumerate(map(MARK.search, lines)) if m and m[1] == token]
     if [at for _, at in marks] != ["start", "end"]:
         return None, f"its marks in Server.log read {', '.join(at for _, at in marks) or 'none'}, not start, end"
+    span = lines[marks[0][0] + 1:marks[1][0]]
+    if any("dojo_stim_mark" in line for line in span):
+        return None, "another mark stands between its two in Server.log"
     tag = re.compile(rf"(?:^|\s)(?:{'|'.join(map(re.escape, tags))})(?:\s|$)")
-    kept = [line for line in lines[marks[0][0] + 1:marks[1][0]] if tag.search(line)]
+    kept = [line for line in span if tag.search(line)]
     rest = iter(kept)
-    if not all(any(line.endswith(said) for line in rest) for said in own):
+    if not all(any(f" {line}".endswith(f" {said}") for line in rest) for said in own):
         return None, "Server.log lacks a line it reported"
     return kept, None
 
 
 def read_logs(out, begun, cases, tags):
     """Each stimulus's lines from its own boot's kept Server.log, begun being each boot's directory and the number of
-    stimuli before it. One whose span can't be read is void; one void already or refused has none."""
+    stimuli before it. One whose span can't be read is void; one void already or refused has none. Answers each void
+    with its reason and the lines its native reported: they aren't judged, for some of their fields may rest on the
+    log's, so a person reads them."""
+    voids = []
     ends = [first for _, first in begun[1:]] + [len(cases)]
     for (session, first), end in zip(begun, ends):
         path = out / session / "Server.log"
@@ -288,15 +297,20 @@ def read_logs(out, begun, cases, tags):
         for case in cases[first:end]:
             if case.get("void") or case.get("refused"):
                 continue
-            kept, why = log_span(lines, case["token"], tags, (case.get("observation") or {}).get("lines") or [])
+            own = (case.get("observation") or {}).get("lines") or []
+            kept, why = log_span(lines, case["token"], tags, own)
             case.update({"void": why} if why else {"log_lines": kept})
+            if why:
+                voids.append(f"{case['token']} void: {why}; it reported: {' | '.join(own) or 'no line'}")
+    return voids
 
 
 def stimuli_of(cases):
-    """Each stimulus's lines by name, as the judge reads them."""
+    """Each stimulus's lines by name, as the judge reads them. One whose log is still to be read has none yet: its
+    native's own lines alone would read as if the instance had written nothing."""
     out = {}
     for c in cases:
-        if c.get("void"):
+        if c.get("void") or c.get("log_lines", ()) is None:
             continue
         lines = c["log_lines"] if "log_lines" in c else (c.get("observation") or {}).get("lines") or []
         out.setdefault(c["name"], []).extend(lines)
@@ -415,8 +429,9 @@ def run(layout, d, log=print):
         for index, (session, stimuli) in enumerate(zip(d.session_names, d.sessions)):
             instance = carry = None
             if index:
-                instance = prepared_instance(case)
-                carry = carried(case) if d.carry else None
+                if any(arg == PREPARED for _, arg in stimuli):
+                    instance = prepared_instance(case)
+                    carry = carried(case) if d.carry else None
                 world.stop(layout, log=log)
                 keep_logs()
                 owner_offline(layout, log, d)
@@ -445,8 +460,9 @@ def run(layout, d, log=print):
             except Exception as error:
                 report["logs_error"] = f"{type(error).__name__}: {error}"
         try:
-            if d.log_tags:
-                read_logs(out, begun, report["stimuli"], d.log_tags)
+            if d.log_tags and (voids := read_logs(out, begun, report["stimuli"], d.log_tags)):
+                report["logs_error"] = "; ".join([*filter(None, [report.get("logs_error")]), *voids])
+                log(report["logs_error"])
             ends = (endings_of(report["stimuli"]),) if d.names_ends else ()
             judged = d.judge(stimuli_of(report["stimuli"]), *ends)
             report["gates"] = [asdict(g) for g in judged if g.name in d.gates]
