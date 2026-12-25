@@ -185,6 +185,11 @@ class StimFailsTest(Fixture):
             found = sets._failing_gates(sets.TABLES["tott"], [dict(name="quickkill", observation=dict(lines=lines))])
             self.assertEqual(list(found), want)
 
+    def test_a_failing_line_is_told_once_and_among_all_the_lines_of_its_stimulus(self):
+        lines = [*GOOD["wipe"], *G8_FAIL["wipe"]]
+        found = sets._failing_gates(sets.BRC, [dict(name="wipe", observation=dict(lines=lines))])
+        self.assertEqual(found, {"G8": "wipe: attackable and engaged in 1/2, pulls forced 2; no restart stimulus"})
+
     def test_every_failed_run_counts_however_many_there_are(self):
         out = self.run_sets()["out"]
         first = self.put(8, "first", "error", G8_FAIL)
