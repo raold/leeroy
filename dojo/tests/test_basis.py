@@ -113,6 +113,20 @@ class CommitsTest(unittest.TestCase):
         self.judges(side)
         self.refused("is not on origin/main")
 
+    def test_a_commit_only_a_local_main_has_is_refused(self):
+        self.git("checkout", "-q", "main")
+        self.judges(self.commit("dojo/judge.py", text="not pushed"))
+        self.refused("is not on origin/main")
+
+    def test_a_commit_inside_a_merged_pull_request_is_refused(self):
+        """Review I3: its merge list would leave out the request it is part of."""
+        merge = self.merged(11, "The first", self.READ, self.WRITTEN)
+        inside = self.git("rev-parse", f"{merge}^2")
+        self.judges(inside)
+        self.refused("is not on origin/main's own line")
+        self.judges(merge)
+        self.assertEqual(self.judge(), merge)
+
     def test_a_judge_that_does_not_follow_the_build_is_refused(self):
         before, self.build = self.build, self.main("dojo/judge.py", text="the build's")
         self.main("dojo/judge.py", text="after")
@@ -131,7 +145,7 @@ class CommitsTest(unittest.TestCase):
         for says in (f"Not a Judge: {later}", f"Judge: {later[:12]}", f"Judge: {later} or so"):
             with self.subTest(says[:14]):
                 self.judges(later, says=says)
-                self.refused("neither the build's .* nor its tree with")
+                self.refused("neither the build's .* nor its tree with .* all 40 digits")
 
     def test_who_judged_is_named_even_if_it_may_not_run_the_build(self):
         later = self.main("dojo/judge.py", text="later")
@@ -160,28 +174,35 @@ class CommitsTest(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/main", head)
         return head
 
-    def test_the_merges_that_changed_both_the_python_and_the_binarys_side_are_listed(self):
+    def test_the_merges_that_changed_the_binarys_side_are_listed(self):
+        """One that changed the binary alone too: a later one may read its new lines (PM, 2026-12-24)."""
         self.merged(1, "before the build", self.READ, self.WRITTEN)
         build = self.git("rev-parse", "main")
         first = self.merged(11, "The first (of two)", self.READ, self.WRITTEN)
         self.merged(12, "Python alone", self.READ, "dojo/README.md")
-        self.merged(13, "native alone", self.WRITTEN, "dojo/tests/test_a.py", "dojo/leeroy_dojo.md", "patches.md")
+        native = self.merged(13, "native alone", self.WRITTEN, "dojo/tests/test_a.py", "dojo/leeroy_dojo.md")
         second = self.merged(14, "A patch", self.READ, "patches/dojo/0001.patch", squashed=True)
         third = self.merged(15, "The rules", self.READ, "scripts/dojo/training-rules.json")
         self.merged(16, "Another script", self.READ, "scripts/ac-soap.py")
+        self.merged(18, "Texts alone", "dojo/tests/test_a.py", "dojo/leeroy_dojo.md", "patches.md")
         judge = self.git("rev-parse", "main")
         self.merged(17, "after the judge", self.READ, self.WRITTEN)
-        want = [dict(number=11, commit=first, title="The first (of two)"),
-                dict(number=14, commit=second, title="A patch"), dict(number=15, commit=third, title="The rules")]
+        want = [dict(number=11, commit=first, title="The first (of two)", sides="both"),
+                dict(number=13, commit=native, title="native alone", sides="binary only"),
+                dict(number=14, commit=second, title="A patch", sides="both"),
+                dict(number=15, commit=third, title="The rules", sides="both")]
         self.assertEqual(basis.merges(build, judge), want)
         self.assertEqual(basis.merges(build, judge + basis.DIRTY), want)
         self.assertEqual(basis.merges(build, build), [])
+        self.git("config", "log.diffMerges", "combined")  # a person's setting
+        self.assertEqual(basis.merges(build, judge), want)
 
     def test_a_commit_that_no_pull_request_brought_is_listed_too(self):
         made = self.main(self.READ, self.WRITTEN, text="by hand")
         other = self.merged(0, "By hand", self.READ, self.WRITTEN, says="Merge branch 'side'")
         self.assertEqual(basis.merges(self.build, other), [
-            dict(number=None, commit=made, title="c"), dict(number=None, commit=other, title="Merge branch 'side'")])
+            dict(number=None, commit=made, title="c", sides="both"),
+            dict(number=None, commit=other, title="Merge branch 'side'", sides="both")])
 
     def test_a_file_moved_or_deleted_or_named_in_another_script_counts(self):
         self.main(self.READ, "modules/a.cpp", text="long enough to be found again " * 9)
@@ -196,7 +217,11 @@ class CommitsTest(unittest.TestCase):
     def test_no_list_is_not_an_empty_one(self):
         """Nobody can tell what lies between two commits this checkout does not hold, or that do not follow."""
         later = self.main(self.READ, self.WRITTEN, text="later")
-        for build, judge in (("1" * 40, later), (self.build, "1" * 40), (later, self.build)):
+        self.judges(later)
+        own = self.git("rev-parse", "HEAD")  # what `named` falls back to: it changes dojo/ alone
+        merge = self.merged(11, "The first", self.READ, self.WRITTEN)
+        for build, judge in (("1" * 40, later), (self.build, "1" * 40), (later, self.build), (self.build, own),
+                             (self.build, own + basis.DIRTY), (self.build, self.git("rev-parse", f"{merge}^2"))):
             with self.subTest(build=build, judge=judge):
                 self.assertIsNone(basis.merges(build, judge))
 
@@ -213,6 +238,14 @@ class CommitsTest(unittest.TestCase):
 
     def test_the_real_tree_is_the_checkout_of_this_code(self):
         self.assertTrue((REAL / "dojo/leeroy_dojo/realm/basis.py").is_file())
+
+    def test_a_copy_inside_another_checkout_is_refused(self):
+        """Review M1: git ignores it, so it would pass as that checkout's own code."""
+        (self.tree / ".git/info/exclude").write_text("/scratch/", encoding="utf-8")
+        copy = self.tree / "scratch/x"
+        copy.mkdir(parents=True)
+        with patch.object(basis, "TREE", copy), self.assertRaisesRegex(LayoutError, "inside another checkout"):
+            basis.running()
 
     def test_a_folder_that_is_no_checkout_is_refused(self):
         with tempfile.TemporaryDirectory() as bare, patch.object(basis, "TREE", Path(bare)):
