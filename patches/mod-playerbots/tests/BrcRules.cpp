@@ -527,7 +527,7 @@ int main()
     };
     auto const past = [&](Point spot) { return std::vector<Point>{ healer, { 100.8f, 200.0f }, spot }; };
     auto const round = [&](Point spot) { return std::vector<Point>{ healer, { 109.61f, 212.0f }, spot }; };
-    auto const out = [&](Point spot) { return std::vector<Point>{ healer, spot }; };
+    auto const outward = [&](Point spot) { return std::vector<Point>{ healer, spot }; };
     auto const along = [&](std::vector<Point> const& points)
     {
         float length = 0.0f;
@@ -554,7 +554,7 @@ int main()
     quick(nearestToHim(taken) >= 9.6f, "seed 5's healer: a way round, found later in the list, not the one past him");
     quick(choice.shortest >= 10 && choice.shortest < 18 && nearestToHim(past(spots[choice.shortest])) < 0.81f,
           "where the shortest of the first 8 valid ways led past him");
-    taken = chosenWay([&](std::size_t i, Point spot) { return i < 10 ? none : i < 48 ? past(spot) : out(spot); });
+    taken = chosenWay([&](std::size_t i, Point spot) { return i < 10 ? none : i < 48 ? past(spot) : outward(spot); });
     quick(nearestToHim(taken) >= 9.6f && choice.index >= 48,
           "every farther way leads past him: a close spot on its side");
     taken = chosenWay([&](std::size_t i, Point spot) { return i < 10 ? none : past(spot); });

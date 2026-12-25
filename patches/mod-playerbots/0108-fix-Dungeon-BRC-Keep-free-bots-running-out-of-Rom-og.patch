@@ -1,6 +1,6 @@
-From 519fe3d0c2618962c0e4f3c172042f763280b3b4 Mon Sep 17 00:00:00 2001
+From 4e979bcefd23f0f8500289bf3db3d6e7dc7dffda Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:05:55 -0500
+Date: Fri, 25 Dec 2026 01:22:30 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Keep free bots running out of Rom'ogg's
  blast
 
@@ -24,19 +24,20 @@ its spell data (96 or 149), and no Killing Spree, known by its id since
 its script makes the jumps. Blink and Disengage stay allowed.
 
 brc_escape_again logs each order after the first, with the bot's
-distance and whether it moved; brc_charge_held each held spell once a
-cast. Playerbots.BrcSkullcrackerKeepRunning = 0 turns both off.
+distance, whether it moved, and the hard cast or channel it began since
+the last one; brc_charge_held each held spell once a cast.
+Playerbots.BrcSkullcrackerKeepRunning = 0 turns both off.
 ---
  conf/playerbots.conf.dist             |  5 ++
- src/Ai/Dungeon/BRC/BRCActions.cpp     | 28 ++++++---
+ src/Ai/Dungeon/BRC/BRCActions.cpp     | 28 +++++---
  src/Ai/Dungeon/BRC/BRCMultipliers.cpp |  4 ++
  src/Ai/Dungeon/BRC/BRCMultipliers.h   |  3 +-
- src/Ai/Dungeon/BRC/BRCRules.h         | 83 +++++++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 39 +++++++++++++
+ src/Ai/Dungeon/BRC/BRCRules.h         | 96 +++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 47 +++++++++++++
  src/Ai/Dungeon/BRC/BRCTriggers.h      |  9 +++
  src/PlayerbotAIConfig.cpp             |  1 +
  src/PlayerbotAIConfig.h               |  1 +
- 9 files changed, 164 insertions(+), 9 deletions(-)
+ 9 files changed, 185 insertions(+), 9 deletions(-)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
 index b040e2e0..5f1c741b 100644
@@ -132,7 +133,7 @@ index 5dadac1c..f7de8094 100644
  {
  public:
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index b027db89..5f96eb29 100644
+index b027db89..0d5eec51 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -13,6 +13,7 @@
@@ -143,7 +144,7 @@ index b027db89..5f96eb29 100644
  #include <string>
  #include <unordered_set>
  #include <vector>
-@@ -479,6 +480,88 @@ private:
+@@ -479,6 +480,101 @@ private:
      std::map<std::uint64_t, Kept> escapes;
  };
  
@@ -186,6 +187,17 @@ index b027db89..5f96eb29 100644
 +        return ++Of(bot, romogg, cast).orders;
 +    }
 +
++    // Whether the bot began a spell since its last order: its last one, and when, are not those of that order.
++    bool Began(std::uint64_t bot, Caster romogg, std::uint32_t cast, std::uint32_t spell, std::int64_t at)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Run& run = Of(bot, romogg, cast);
++        bool const began = run.spell != spell || run.at != at;
++        run.spell = spell;
++        run.at = at;
++        return began;
++    }
++
 +    // Whether this is the first time in the cast that this spell of the bot's is held.
 +    bool FirstHeld(std::uint64_t bot, Caster romogg, std::uint32_t cast, std::uint32_t spell)
 +    {
@@ -203,6 +215,8 @@ index b027db89..5f96eb29 100644
 +        float left = 0.0f;
 +        int astray = 0;
 +        std::uint32_t orders = 0;
++        std::uint32_t spell = 0;
++        std::int64_t at = 0;
 +        std::set<std::uint32_t> held;
 +    };
 +
@@ -233,10 +247,10 @@ index b027db89..5f96eb29 100644
  {
      static EscapeCache cache;
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index a8233561..889fca8c 100644
+index a8233561..befe603b 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -620,3 +620,42 @@ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position
+@@ -620,3 +620,50 @@ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position
      return BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() }) ? BrcRules::MovePlan::Stay
                                                                                       : BrcRules::MovePlan::Go;
  }
@@ -273,11 +287,19 @@ index a8233561..889fca8c 100644
 +{
 +    BrcRules::Caster const caster = CasterOf(romogg);
 +    uint32 const cast = BrcRules::Escapes().Current(caster);
-+    uint32 const order = BrcRules::Runs().Ordered(bot->GetGUID().GetRawValue(), caster, cast);
++    uint64 const guid = bot->GetGUID().GetRawValue();
++    uint32 const order = BrcRules::Runs().Ordered(guid, caster, cast);
++    // A hard cast or a channel it began since its last order held it up. Its engine doesn't run while it makes one, so
++    // by now that cast is over, and the bot would look as if it had just stood there.
++    AiObjectContext* context = GET_PLAYERBOT_AI(bot)->GetAiObjectContext();
++    LastSpellCast const& last = AI_VALUE(LastSpellCast&, "last spell cast");
++    SpellInfo const* spell =
++        BrcRules::Runs().Began(guid, caster, cast, last.id, last.timer) ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
++    uint32 const casting = spell && (spell->IsChanneled() || spell->CalcCastTime(bot) > 0) ? spell->Id : 0;
 +    if (order > 1)
-+        LOG_INFO("playerbots", "brc_escape_again instance={} bot={} cast={} order={} yd={:.2f} moving={}",
++        LOG_INFO("playerbots", "brc_escape_again instance={} bot={} cast={} order={} yd={:.2f} moving={} casting={}",
 +                 caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
-+                 moving ? 1 : 0);
++                 moving ? 1 : 0, casting);
 +}
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
 index 3fcd921a..4e0ab028 100644

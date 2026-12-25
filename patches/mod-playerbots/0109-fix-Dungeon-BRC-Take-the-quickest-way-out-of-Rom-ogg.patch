@@ -1,4 +1,4 @@
-From 0f699eae36bcbf722b2eb45e84df82f787d48602 Mon Sep 17 00:00:00 2001
+From b1594d859c8f32935830264cb7cafe45f4193b8b Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:18:41 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Take the quickest way out of Rom'ogg's
@@ -12,7 +12,7 @@ Stub: the names patch 0109's tests use, with today's behaviour.
  3 files changed, 31 insertions(+), 5 deletions(-)
 
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 5f96eb29..d67e33c1 100644
+index 0d5eec51..6134d3a9 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -157,6 +157,7 @@ inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && pl

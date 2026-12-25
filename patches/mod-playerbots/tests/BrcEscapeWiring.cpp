@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -15,6 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -182,6 +184,14 @@ struct SpellInfo
     std::set<uint32> effects = {};
     bool HasAura(AuraType type) const { return type == SPELL_AURA_MOD_ROOT && root; }
     bool HasEffect(SpellEffects effect) const { return effects.count(effect) > 0; }
+    uint32 castTime = 0;
+    bool channeled = false;
+    bool IsChanneled() const { return channeled; }
+    template <typename Caster>
+    uint32 CalcCastTime(Caster* /*caster*/) const
+    {
+        return castTime;
+    }
 };
 // The spells' data, with the effects the client's Spell.dbc gives each (read on 2026-12-25).
 struct SpellMgr
@@ -230,6 +240,17 @@ struct LastMovementValue
     LastMovement& Get() { return held; }
     operator LastMovement&() { return held; }
 };
+// The last spell the bot began, and when, in seconds: playerbots sets it once the cast has started.
+struct LastSpellCast
+{
+    uint32 id = 0;
+    std::time_t timer = 0;
+};
+struct LastSpellCastValue
+{
+    LastSpellCast held;
+    LastSpellCast& Get() { return held; }
+};
 struct SpellIdValue
 {
     uint32 id = 0;
@@ -238,14 +259,23 @@ struct SpellIdValue
 struct AiObjectContext
 {
     LastMovementValue lastMovement;
+    LastSpellCastValue lastSpell;
     SpellIdValue spellId;
     std::map<std::string, uint32> spells;  // the bot's own, by name
 
     template <typename T>
-    LastMovementValue* GetValue(std::string const& name)
+    auto* GetValue(std::string const& name)
     {
-        check(name == "last movement", "the only value without a parameter that the run reads");
-        return &lastMovement;
+        if constexpr (std::is_same_v<T, LastSpellCast&>)
+        {
+            check(name == "last spell cast", "the bot's last spell by its own name");
+            return &lastSpell;
+        }
+        else
+        {
+            check(name == "last movement", "the only other value without a parameter that the run reads");
+            return &lastMovement;
+        }
     }
     template <typename T>
     SpellIdValue* GetValue(std::string const& name, std::string const& param)
@@ -993,17 +1023,37 @@ int main()
                "a bot on its way is left alone");
         expect(update(800, 108.0f, false) && run.moves.size() == 2 && same(run.moves.back().x, 117.0f),
                "one that stands still in his reach is ordered again at once, though its walk's time isn't up");
-        expect(LastLog() == again + " order=2 yd=8.00 moving=0", "logged with the order's number and its distance");
+        expect(LastLog() == again + " order=2 yd=8.00 moving=0 casting=0",
+               "logged with the order's number and its distance");
         expect(!update(100, 108.7f, true) && !update(100, 108.7f, true) && update(100, 108.7f, true),
                "one that moves but gets nowhere is ordered again at the second such update");
-        expect(LastLog() == again + " order=3 yd=8.70 moving=1", "and logged so");
+        expect(LastLog() == again + " order=3 yd=8.70 moving=1 casting=0", "and logged so");
         expect(!update(100, 108.7f, true), "but never at every update");
         expect(!update(100, 109.4f, true) && !update(100, 110.1f, true), "on its way again: left alone");
         std::size_t const moved = run.moves.size();
         expect(update(3000, 111.0f, false) && run.moves.size() == moved + 1,
                "its walk's time is up, but the same spot is refused for 5 s: ordered again too");
+        // What held it up: its engine doesn't run while it makes a hard cast, so by the next order that cast is over.
+        spellMgr.spells = { { 2061, { 2061 } }, { 139, { 139 } }, { 64843, { 64843 } } };
+        spellMgr.spells[2061].castTime = 1500;
+        spellMgr.spells[64843].channeled = true;
+        LastSpellCast& began = chargerAI.context.lastSpell.held;
+        began = { 2061, 500 };
+        expect(update(1500, 111.0f, false) && LastLog().find(" moving=0 casting=2061") != std::string::npos,
+               "one that made a hard cast since its last order is logged as casting, not as standing");
+        expect(update(100, 111.0f, false) && LastLog().find(" moving=0 casting=0") != std::string::npos,
+               "the same cast isn't told twice");
+        began = { 2061, 502 };
+        expect(update(1500, 111.0f, false) && LastLog().find(" casting=2061") != std::string::npos,
+               "the same spell begun again is");
+        began = { 139, 503 };
+        expect(update(100, 111.0f, false) && LastLog().find(" casting=0") != std::string::npos,
+               "an instant holds nobody up");
+        began = { 64843, 504 };
+        expect(update(100, 111.0f, false) && LastLog().find(" casting=64843") != std::string::npos, "a channel does");
+        std::size_t const moved2 = run.moves.size();
         sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
-        expect(!update(1000, 111.0f, false) && !update(1000, 111.0f, false) && run.moves.size() == moved + 1,
+        expect(!update(1000, 111.0f, false) && !update(1000, 111.0f, false) && run.moves.size() == moved2,
                "switched off, it stands there until the 5 s are over, as before");
         sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
         charger.x = 116.5f;
@@ -1022,7 +1072,8 @@ int main()
         now += 100;
         late.moving = false;
         expect(run.Execute(Event()) && run.steps.size() == 2, "it stands still: it steps out again");
-        expect(LastLog() == "playerbots: brc_escape_again instance=7 bot=22 cast=" + cast + " order=2 yd=11.00 moving=0",
+        expect(LastLog() == "playerbots: brc_escape_again instance=7 bot=22 cast=" + cast +
+                                " order=2 yd=11.00 moving=0 casting=0",
                "logged the same way");
     }
     {
