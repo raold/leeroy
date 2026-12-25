@@ -272,6 +272,40 @@ DOJO_TEST(BrcBossWatchSeesThePullOfABossNotLoadedAtItsFirstReading)
     CHECK(got == want);
 }
 
+// The shared watch's start, whichever way it gets it: each state a boss can have then, and the next one read.
+DOJO_TEST(DungeonBossWatchStartsAlikeFromAnEntryAndFromAReading)
+{
+    enum class Seat { First };
+    using Watch = Dojo::Dungeon::BossWatch<Seat, 1>;
+    struct Case
+    {
+        uint8_t start;
+        uint8_t next;
+        bool engages;
+    };
+    for (Case const& c : { Case{ ToBeDecided, InProgress, true }, Case{ ToBeDecided, Done, false },
+                           Case{ ToBeDecided, NotStarted, false }, Case{ ToBeDecided, ToBeDecided, false },
+                           Case{ NotStarted, InProgress, true }, Case{ Fail, InProgress, true },
+                           Case{ InProgress, InProgress, false }, Case{ InProgress, Special, false },
+                           Case{ Special, InProgress, false }, Case{ Special, Special, false } })
+        for (bool entry : { true, false })
+        {
+            Watch watch;
+            if (entry)
+                watch.Start({ c.start });
+            else
+                CHECK(watch.Observe({ c.start }).empty());
+            watch.Start({ Done });  // it has its start: a later one changes nothing
+            auto const got = watch.Observe({ c.next });
+            CHECK_EQ(got.size(), std::size_t(c.engages ? 1 : 0));
+            CHECK(!c.engages || (!got.empty() && got[0].second == BossEvent::Engage));
+            if (c.engages)
+                continue;
+            CHECK(watch.Observe({ NotStarted }).empty());  // no fight it saw begin, so no end; the next one counts
+            CHECK_EQ(watch.Observe({ InProgress }).size(), std::size_t(1));
+        }
+}
+
 DOJO_TEST(BrcBossWatchTurnsStatesIntoPulls)
 {
     BossWatch watch;
