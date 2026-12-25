@@ -144,7 +144,8 @@ class ThroneTest(TraceCase):
     QUIET_COUNTS = {**dict.fromkeys(("nazjar_shields", "geyser_casts", "geyser_hits", "shock_interrupts"),
                                     "Naz'jar's, who stands before the first step a bar begins at"),
                     **dict.fromkeys(("door1_samples", "door1_shut"), "C1's own, which leaves no run out"),
-                    **dict.fromkeys(("before_ulthok_samples", "corruptions_before_max", "stall_samples"), UNREAD)}
+                    "corruptions_before_max": "looked for on the whole way to door 4, from its first second on",
+                    "stall_samples": "counted on the whole way"}
 
     def told(self, gate, **over):
         lost = {name: lost for name, lost, _, _ in tott_runs.MechanicsTest.LATE}[gate]
