@@ -1,0 +1,1611 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 04:01:14 -0500
+Subject: [PATCH] Wait until the boss on his round is away before a room-clear
+ pull
+
+A room-clear pull started whenever the tank was ready, also when the
+boss was about to walk by the tank's spot. The tank now works out from
+his waypoints, his pauses and where he is how long he stays away from
+the stand, the camp and the way between them, and waits, at most one
+whole round, until that is enough for the walk, the forming and the
+drag. A spot that is never free long enough, or that he never comes
+near, is pulled at once as before.
+
+The question is a pure function of plain values, the time already waited
+first: left out, the group would stand there for good. A fight ends the
+wait, so the next pull starts with a clock of its own. An answer to go
+anyway holds while the party forms, so the two phases can't swing. The
+camp is kept while the tank waits for the same pack, and searched for
+once more when the wait is over.
+
+In a room with such a boss a patrol no longer turns the forced drag into
+a walk-in. That goes for the trash patrols there too: the walk-in is
+what the row forbids.
+
+It asks before a planned pull only. A boss who comes while the group
+scouts, rests or loots is not covered; the record counts those.
+
+Switch: DungeonClear.RoomClearWaitForRound (1).
+---
+ conf/mod_dungeon_clear.conf.dist              |  13 +
+ mod-dungeon-clear.cmake                       |   1 +
+ .../DungeonClear/Action/DcPullActions.cpp     |  62 +-
+ src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   6 +
+ .../Settings/DcSettingsRegistry.h             |   4 +
+ .../Trigger/DungeonClearTriggers.cpp          |   3 +-
+ .../DungeonClear/Util/DcBossRoundLive.cpp     |  84 ++-
+ .../DungeonClear/Util/DcBossRoundLive.h       |  19 +-
+ .../DungeonClear/Util/DcPullDecision.cpp      |   6 +-
+ .../DungeonClear/Util/DcPullDecision.h        |   1 +
+ .../DungeonClear/Util/DcPullDecisionIo.cpp    |   2 +
+ .../DungeonClear/Util/DcPullPlanner.cpp       |   1 +
+ .../Dungeon/DungeonClear/Util/DcRoundWait.h   | 391 +++++++++++
+ .../DungeonClear/Util/DcStrandedDecision.h    |   8 +
+ .../DungeonClear/Util/DcStrandedRecovery.cpp  |   6 +-
+ .../Value/DungeonClearRoomTrashValue.cpp      |   6 +-
+ t/TestRoundWait.cpp                           | 643 ++++++++++++++++++
+ t/replay_pull.cpp                             |   1 +
+ 18 files changed, 1245 insertions(+), 12 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
+ create mode 100644 t/TestRoundWait.cpp
+
+diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
+index d7a7e7d4..c7442ce5 100644
+--- a/conf/mod_dungeon_clear.conf.dist
++++ b/conf/mod_dungeon_clear.conf.dist
+@@ -628,6 +628,19 @@ DungeonClear.RoomAggroPartyMargin = 10.0
+ 
+ DungeonClear.RoomClearHoldRoundCamp = 1
+ 
++#
++#    DungeonClear.RoomClearWaitForRound
++#        In the same rooms the tank begins a pull only when the boss stays away
++#        from it long enough: the walk to the pack, the party forming up and the
++#        drag. Until then it waits out of his sight, for one of his rounds at
++#        most. If he never leaves the spot free that long, it pulls at once. 0 =
++#        it pulls as soon as the party is ready.
++#
++#        Default: 1
++#
++
++DungeonClear.RoomClearWaitForRound = 1
++
+ #
+ #    DungeonClear.ObjectiveArriveRadius
+ #        Default arrival radius (yards) at which a non-combat TRAVEL objective
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 3d212654..89612970 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -166,6 +166,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
+             "${MOD_PATH}/t/TestBossRound.cpp"
++            "${MOD_PATH}/t/TestRoundWait.cpp"
+             "${MOD_PATH}/t/TestRoundFight.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+index 98673153..3f2e1ed6 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+@@ -799,6 +799,35 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+     if (phase != DcPullPhase::Idle)
+         DcTankForm::EnsureBearForm(botAI);
+ 
++    // A room whose boss walks a round (DcRoundWait): not the time for this pull, so
++    // the tank waits — where it is if he doesn't notice it there and the party is
++    // near, else at the camp.
++    auto const waitForRound = [&](Unit* pack, Position const& stand, bool formed)
++    {
++        if (!DcBossRoundLive::HasToWait(bot, context, stand, formed))
++            return false;
++        pull.roundWaitPack = pack->GetGUID();
++        if (!pull.HasCamp() || DcBossRoundLive::CanWaitHere(bot, context) ||
++            bot->GetExactDist2d(&camp) <= DC_ROOM_LANE_ARRIVE)
++        {
++            DcMovement::StopBot(bot, DcMovement::Stop::Hold);
++            DcFaceIfNeeded(bot, pack);
++            return true;
++        }
++        MoveToStandSkirtingRoomAggro(
++            pack, camp, DcEngageGeometry::PullCommitRange(bot, pack, DC_PULL_START_RANGE) - 1.0f,
++            MovementPriority::MOVEMENT_NORMAL);
++        return true;
++    };
++
++    // While the tank waits for a pack, the pack's camp stays: the party stands there,
++    // and the search is too dear for every step of a wait this long.
++    auto const keepsCamp = [&](Unit* pack)
++    {
++        return pull.HasCamp() && pull.roundWaitPack == pack->GetGUID() &&
++               pull.roundWait.Waiting(now);
++    };
++
+     switch (phase)
+     {
+         case DcPullPhase::Idle:
+@@ -984,6 +1013,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                     pull.PublishCamp(pull.laneCamp, now);
+                 else
+                     pull.TouchCampOwnership(now);
++                if (waitForRound(trash, pull.laneStand, /*formed*/ false))
++                    return true;
+                 float const toStand = bot->GetExactDist2d(&pull.laneStand);
+                 if (toStand > DC_ROOM_LANE_ARRIVE)
+                 {
+@@ -1010,8 +1041,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                     float sb = 0.0f, sr = 0.0f, md = 0.0f;
+                     DcResolveCampParams(bot, context, sb, sr, md);
+                     float clr = 0.0f, drg = 0.0f;
+-                    if (std::optional<Position> ahead = DcPullPlanner::ComputeSafeCamp(
+-                            botAI, trash, sb, sr, md, clr, drg))
++                    if (keepsCamp(trash))
++                        pull.TouchCampOwnership(now);
++                    else if (std::optional<Position> ahead = DcPullPlanner::ComputeSafeCamp(
++                                 botAI, trash, sb, sr, md, clr, drg))
+                     {
+                         if (!pull.HasCamp() || ahead->GetExactDist2d(trash) + 3.0f <
+                                                    camp.GetExactDist2d(trash))
+@@ -1019,6 +1052,14 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                         else
+                             pull.TouchCampOwnership(now);
+                     }
++                    // Without a lane it commits where its way comes within range.
++                    float const part = commitRange / toTrash;
++                    Position const commitAt(
++                        trash->GetPositionX() + part * (bot->GetPositionX() - trash->GetPositionX()),
++                        trash->GetPositionY() + part * (bot->GetPositionY() - trash->GetPositionY()),
++                        bot->GetPositionZ());
++                    if (waitForRound(trash, commitAt, /*formed*/ false))
++                        return true;
+                     // Walk to the room trash, skirting the boss's aggro sphere if
+                     // the direct line clips it (RoomAggroSkirtPoint) — the same
+                     // detour EngageDirect applies, so the pull-idle approach can't
+@@ -1167,6 +1208,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                 drag = bot->GetExactDist(&pull.laneCamp);
+                 clearance = std::numeric_limits<float>::max();
+             }
++            else if (keepsCamp(trash))
++            {
++                camped = pull.camp;
++                drag = bot->GetExactDist(&pull.camp);
++                clearance = std::numeric_limits<float>::max();
++            }
+             else
+                 camped = DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius,
+                                                         maxDrag, clearance, drag);
+@@ -1175,6 +1222,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                                  : Position(bot->GetPositionX(), bot->GetPositionY(),
+                                             bot->GetPositionZ()),
+                              now);
++            if (!roomLane && waitForRound(trash, bot->GetPosition(), /*formed*/ false))
++                return true;
+ 
+             // Record whether this is a line-of-sight pull (ranged pack, camp placed
+             // to break LOS) so the addon status line can announce it. Mirrors the
+@@ -1255,6 +1304,15 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                               "({}/{} ms)", bot->GetName(), now - since, setTimeoutMs);
+                 return true;
+             }
++            // The party took its time, or he turned up sooner: back to Idle, which waits
++            // and forms up again.
++            Unit* const pack = DcTargeting::GetPullTarget(botAI);
++            if (pack && pull.scriptedStage < 0 && !pull.bossPullback &&
++                waitForRound(pack, bot->GetPosition(), /*formed*/ true))
++            {
++                DcSetPullPhase(context, DcPullPhase::Idle);
++                return true;
++            }
+             // SCRIPTED: drop anything still driving the tank before the tag leg
+             // starts. The route rungs stand down once the phase leaves Idle, but
+             // that cannot un-launch a spline issued on the very tick the pull
+diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+index a7065e26..567b8131 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
++++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+@@ -10,6 +10,7 @@
+ 
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossRound.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRoundFight.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRoundWait.h"
+ #include "ObjectGuid.h"
+ #include "Position.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLabTap.h"
+@@ -148,6 +149,11 @@ struct DcPullContext
+     bool        roundBossJoined = false;         // he is in the fight (its line is out)
+     uint32      roundEnemyMs = 0;                // an enemy was last in reach of the camp
+     uint32      roundLineMs = 0;                 // the last round-camp line
++    // Waiting for him to be away (DcRoundWait). Both outlive the Idle steps the
++    // waiting happens in, so ForgetRoomCamp leaves them alone.
++    DcRoundWait::PauseWatch roundPause;
++    DcRoundWait::WaitClock roundWait;
++    ObjectGuid  roundWaitPack;                   // the pack it waits for: its camp stays
+     // What becomes of each fight in his room, for the run's record. Lives from one
+     // pull to the next, so ForgetRoomCamp leaves it alone.
+     DcRoundFight::Fight roundFight;
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+index 08dda88e..165b4d56 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+@@ -388,6 +388,10 @@ inline constexpr DcSettingDef kDcSettings[] =
+     // hold the trash fight at its camp, on a leash that ends short of where he notices
+     // anybody, and refuse a camp that would leave less than 10yd (DcBossRound::HoldCamp).
+     { "RoomClearHoldRoundCamp", DcType::Bool,  1,   0,    1,  true  },
++    // The same rooms: begin a pull only when he stays away from it long enough, a
++    // whole round at most (DcRoundWait::Decide). Takes the place of PullPatrolWait
++    // there, whose hold stood in his way and dropped the drag.
++    { "RoomClearWaitForRound", DcType::Bool,   1,   0,    1,  true  },
+ 
+     // Travel-objective anchors (BossRosterRegistry, e.g. Sunken Temple event
+     // waypoints): the default arrival radius at which a non-combat objective is
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+index 64cec077..1fe00f3f 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+@@ -1274,7 +1274,8 @@ bool DungeonClearPullTrigger::IsActive()
+     // No-op for Off/On, where DcPullAction owns the bool.
+     bool const pullModeCurrent = AI_VALUE(bool, DcKey::PullModeCurrent);
+ 
+-    // Before any gate below: he may come while the party rests.
++    // Before any gate below: he may come while the party rests, and his pauses are
++    // timed then too.
+     DcBossRoundLive::Watch(bot, context);
+ 
+     // Razorgore's egg run stands this rung down too, and it matters most here: a
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+index 35ea08a3..1e8ee37d 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+@@ -23,8 +23,10 @@
+ #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+ #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRoundWait.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcSmartRest.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
+@@ -105,6 +107,23 @@ namespace
+         return farthest;
+     }
+ 
++    // The core names the last stop he reached by its node's id. On a path with bends the nodes aren't the round's stops
++    // one by one, so there it stays unknown.
++    DcRoundWait::Where WhereIs(DcBossRoundLive::RoomBoss const& room, DcPullContext& pull, uint32 now)
++    {
++        DcRoundWait::Where where;
++        where.at = Flat(room.boss->GetPosition());
++        where.standing = !room.boss->HasUnitState(UNIT_STATE_ROAMING_MOVE);
++        std::pair<uint32, uint32> const reached = room.boss->GetCurrentWaypointInfo();
++        WaypointPath const* const path = sWaypointMgr->GetPath(room.boss->GetWaypointPath());
++        if (path && path->Id == reached.second && path->Nodes.size() == room.round.size())
++            for (std::size_t i = 0; i < path->Nodes.size(); ++i)
++                if (path->Nodes[i].Id == reached.first)
++                    where.lastStop = static_cast<int>(i);
++        where.pauseLeftMs = pull.roundPause.Left(room.round, where.lastStop, where.standing, now);
++        return where;
++    }
++
+     // What the group does while nobody fights, by the gates that hold the tank (DcStatusPublisher reads the same).
+     DcRoundFight::From GroupDoes(Player* bot, AiObjectContext* ctx)
+     {
+@@ -234,17 +253,20 @@ void DcBossRoundLive::Watch(Player* bot, AiObjectContext* ctx)
+         fight.Close();
+     if (!room)
+         return;
++    WhereIs(*room, pull, getMSTime());
+     if (!fight.joined)
+         fight.before = GroupDoes(bot, ctx);
+ }
+ 
+ void DcBossRoundLive::WatchFight(Player* bot, AiObjectContext* ctx)
+ {
++    DcPullContext& pull = PullOf(ctx);
++    // The next pull waits on a clock of its own.
++    pull.roundWait.Clear();
+     std::optional<RoomBoss> const room = Room(bot, ctx);
+     if (!room)
+         return;
+     SeeJoin(bot, ctx, *room);
+-    DcPullContext& pull = PullOf(ctx);
+     DcRoundFight::Fight& fight = pull.roundFight;
+     DcRoundFight::Step step;
+     step.bossFighting = room->boss->IsInCombat();
+@@ -261,3 +283,63 @@ void DcBossRoundLive::WatchFight(Player* bot, AiObjectContext* ctx)
+     if (move.up)
+         DcRun::Of(ctx).AddTestExtra(move.up);
+ }
++
++bool DcBossRoundLive::HasToWait(Player* bot, AiObjectContext* ctx, Position const& stand, bool formed)
++{
++    if (!DcSettings::GetBool(bot, "RoomClearWaitForRound"))
++        return false;
++    std::optional<RoomBoss> const room = Active(bot, ctx);
++    if (!room)
++        return false;
++
++    DcPullContext& pull = PullOf(ctx);
++    uint32 const now = getMSTime();
++    DcRoundWait::Pull asked;
++    asked.where = WhereIs(*room, pull, now);
++    asked.stand = Flat(stand);
++    if (pull.HasCamp())
++        asked.camp = Flat(pull.camp);
++    for (Unit const* const unit : Noticeable(room->boss, bot))
++        asked.everybody.push_back(Flat(unit->GetPosition()));
++    asked.notice = room->notice;
++    asked.yardsToStand = bot->GetExactDist2d(&stand);
++    asked.formed = formed;
++
++    DcRoundWait::Said const said = DcRoundWait::AskNow(room->round, asked, pull.roundWait, now);
++    bool const waits = said.answer == DcRoundWait::Answer::Wait;
++    if (uint32 const stoodS = pull.roundWait.TakeStoodS())
++        DcRun::Of(ctx).AddTestExtra("roundWaitS", stoodS);
++    char const* const counter = DcRoundWait::Counter(said.answer);
++    if (counter && said.first)
++        DcRun::Of(ctx).AddTestExtra(counter);
++    if (!said.changed)
++        return waits;
++
++    uint32 const until = DcRoundWait::UntilNear(room->round, said.ask.where, said.ask.spots, said.ask.reach);
++    DC_PULL_INFO("[DC:{}] round wait: {} | the boss is near in {:.1f}s (-1 = never), the pull needs {:.1f}s{} | "
++                 "waited {:.1f}s for this pull",
++                 bot->GetName(), counter ? counter : "go",
++                 until == DcRoundWait::kNever ? -1.0f : until / 1000.0f, said.ask.needMs / 1000.0f,
++                 formed ? ", party set" : "", said.ask.waitedMs / 1000.0f);
++    return waits;
++}
++
++bool DcBossRoundLive::CanWaitHere(Player* bot, AiObjectContext* ctx)
++{
++    std::optional<RoomBoss> const room = Active(bot, ctx);
++    return !room || DcRoundWait::WaitHere(DistanceTo(*room, bot->GetPosition()), room->notice,
++                                          bot->GetExactDist2d(&PullOf(ctx).camp),
++                                          DcSettings::GetFloat(bot, "PartyMaxSpread"));
++}
++
++bool DcBossRoundLive::OwnsWait(Player* bot, AiObjectContext* ctx)
++{
++    return DcSettings::GetBool(bot, "RoomClearWaitForRound") && Active(bot, ctx).has_value();
++}
++
++bool DcBossRoundLive::Waiting(Player* bot)
++{
++    Player* const leader = DcLeaderSignal::FindLeaderTank(bot);
++    PlayerbotAI* const leaderAI = leader ? GET_PLAYERBOT_AI(leader) : nullptr;
++    return leaderAI && PullOf(leaderAI->GetAiObjectContext()).roundWait.Waiting(getMSTime());
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
+index e9179a55..474faa3b 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
+@@ -16,7 +16,8 @@ class Player;
+ struct DcPullContext;
+ struct Position;
+ 
+-// The live side of DcBossRound: the sleeping room boss, his database path and how far he notices the party.
++// The live side of DcBossRound and DcRoundWait: the sleeping room boss, his database path, where he is on it and how
++// far he notices the party.
+ namespace DcBossRoundLive
+ {
+     struct RoomBoss
+@@ -46,9 +47,23 @@ namespace DcBossRoundLive
+     void LogCamp(Player* bot, DcPullContext& pull);
+ 
+     // The record's account of his room (DcRoundFight), kept by the leader on every step: out of combat, a rest
+-    // included, and in combat. One line and one count each time he joins, one count for each fight.
++    // included, and in combat. One line and one count each time he joins, one count for each fight. Out of combat it
++    // times his pauses too: one whose beginning nobody saw counts as over. In combat it ends the wait.
+     void Watch(Player* bot, AiObjectContext* ctx);
+     void WatchFight(Player* bot, AiObjectContext* ctx);
++
++    // Has the tank to wait with this pull (DcRoundWait::AskNow)? `stand` is where it tags from. `formed` = the party is
++    // set and the drag comes next. Counts and logs each new answer.
++    bool HasToWait(Player* bot, AiObjectContext* ctx, Position const& stand, bool formed);
++
++    // May the tank wait where it stands (DcRoundWait::WaitHere)?
++    bool CanWaitHere(Player* bot, AiObjectContext* ctx);
++
++    // Does that wait take the place of the patrol hold (PullPatrolWait) for the pull being decided?
++    bool OwnsWait(Player* bot, AiObjectContext* ctx);
++
++    // Is the leader of `bot` waiting right now?
++    bool Waiting(Player* bot);
+ }
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.cpp
+index 98a6a759..fceab7e8 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.cpp
+@@ -46,8 +46,10 @@ namespace DcPullDecision
+         //    reason a pack reads ADVANCED is a lone patroller in chain range
+         //    (`patrolContended`), a human holds at commit range and waits it out,
+         //    or — while still approaching — walks in as a provisional Leeroy rather
+-        //    than locking the heavier maneuver 35yd out.
+-        if (o.advanced && o.patrolWaitEnabled)
++        //    than locking the heavier maneuver 35yd out. Beside a room boss who walks
++        //    a round the drag is forced and DcRoundWait does the waiting: a walk-in
++        //    here would drop the drag because of the boss it is there for.
++        if (o.advanced && o.patrolWaitEnabled && !o.roundWaitOwns)
+         {
+             if (o.atCommitRange)
+             {
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h
+index e61ced5c..a578deaa 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h
+@@ -66,6 +66,7 @@ namespace DcPullDecision
+         bool atCommitRange     = false;  // tank within PullCommitRange of the pack
+         bool patrolContended   = false;  // fullCount > ceiling && reducedCount <= ceiling
+         bool patrolWaitExpired = false;  // at commit: ShouldWaitForPatrol() said proceed
++        bool roundWaitOwns     = false;  // DcRoundWait waits for the room boss's round: no patrol hold on top
+     };
+ 
+     // Returns the verdict the governor should apply (or NoOp to leave the
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecisionIo.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecisionIo.cpp
+index ee9e17b1..fd1c257a 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecisionIo.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecisionIo.cpp
+@@ -66,6 +66,7 @@ namespace DcPullDecisionIo
+             .Add("atCommitRange", o.atCommitRange)
+             .Add("patrolContended", o.patrolContended)
+             .Add("patrolWaitExpired", o.patrolWaitExpired)
++            .Add("roundWaitOwns", o.roundWaitOwns)
+             .Str();
+     }
+ 
+@@ -97,6 +98,7 @@ namespace DcPullDecisionIo
+         o.atCommitRange       = DcDecisionJson::GetB(m, "atCommitRange", o.atCommitRange);
+         o.patrolContended     = DcDecisionJson::GetB(m, "patrolContended", o.patrolContended);
+         o.patrolWaitExpired   = DcDecisionJson::GetB(m, "patrolWaitExpired", o.patrolWaitExpired);
++        o.roundWaitOwns       = DcDecisionJson::GetB(m, "roundWaitOwns", o.roundWaitOwns);
+         out.obs = o;
+         return true;
+     }
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
+index 7b2e5a92..423ea14f 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
+@@ -892,6 +892,7 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
+         obs.patrolWaitEnabled = patrolWaitEnabled;
+         obs.patrolContended =
+             cls.fullCount > cls.ceiling && cls.reducedCount <= cls.ceiling;
++        obs.roundWaitOwns = advanced && DcBossRoundLive::OwnsWait(bot, context);
+ 
+         // Only AT commit range do we run (and latch) the patrol-wait clock, exactly
+         // as the live gate did. patrolWaitExpired = ShouldWaitForPatrol said proceed.
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
+new file mode 100644
+index 00000000..93a400a6
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
+@@ -0,0 +1,391 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCROUNDWAIT_H
++#define _PLAYERBOT_DCROUNDWAIT_H
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++#include "DcBossRound.h"
++
++// When to pull beside a boss who walks a round (pure; DcBossRoundLive.h reads the live boss).
++//
++// A room-clear pull began whenever the tank was ready, also a second before the boss came by. Decide asks how long he
++// stays away from the spots the pull needs, his pauses included, and answers go or wait.
++namespace DcRoundWait
++{
++    using DcBossRound::Round;
++    using DcBossRound::Spot;
++
++    inline constexpr std::uint32_t kNever = 0xFFFFFFFFu;
++    inline constexpr int kUnknownStop = -1;
++
++    // From the tag to the pack standing at the camp: 2 to 5s in the recorded pulls, plus the walk up to the tag.
++    inline constexpr std::uint32_t kDragMs = 8000;
++    // The party walking to the camp and going passive.
++    inline constexpr std::uint32_t kFormingMs = 3000;
++    // A gap this much longer than needed can't be missed by one step.
++    inline constexpr std::uint32_t kMissMs = 1000;
++    // Two steps this far apart: nobody watched between them.
++    inline constexpr std::uint32_t kUnseenMs = 2000;
++    // Not asked for this long, and it is another pull: the forming takes 8s at most, a drag with its fight longer.
++    inline constexpr std::uint32_t kNextPullMs = 15000;
++    inline constexpr float kRunYardsPerSec = 7.0f;
++    // He is on a leg if he is this close to it.
++    inline constexpr float kOnLegYards = 3.0f;
++    // He counts as near this far beyond his notice. The tank stands still while it waits, so less than the leash's
++    // slack is enough.
++    inline constexpr float kReachSlackYards = 1.5f;
++    // LongestFree walks the round in steps of this length.
++    inline constexpr std::uint32_t kStepMs = 50;
++
++    // Where he is. `lastStop` is the last stop he reached; on one line there and back it tells his direction.
++    struct Where
++    {
++        Spot at;
++        int lastStop = kUnknownStop;
++        bool standing = false;
++        std::uint32_t pauseLeftMs = 0;
++    };
++
++    inline float LegMs(Spot from, DcBossRound::Stop const& to)
++    {
++        return DcBossRound::Between(from, to.at) / std::max(to.speed, 0.1f) * 1000.0f;
++    }
++
++    // One whole round, pauses included.
++    inline std::uint32_t LengthMs(Round const& round)
++    {
++        float ms = 0.0f;
++        for (std::size_t i = 0; i < round.size(); ++i)
++            ms += static_cast<float>(round[i].pauseMs) + LegMs(round[i].at, round[(i + 1) % round.size()]);
++        return static_cast<std::uint32_t>(ms);
++    }
++
++    // The part (0 to 1) of the way from a to b after which he is within `reach` of the spot; negative = never on it.
++    inline float ReachedAfter(Spot a, Spot b, Spot spot, float reach)
++    {
++        float const fx = a.x - spot.x;
++        float const fy = a.y - spot.y;
++        float const c = fx * fx + fy * fy - reach * reach;
++        if (c <= 0.0f)
++            return 0.0f;
++        float const dx = b.x - a.x;
++        float const dy = b.y - a.y;
++        float const len2 = dx * dx + dy * dy;
++        float const half = fx * dx + fy * dy;
++        float const root = half * half - len2 * c;
++        if (len2 <= 0.0f || root < 0.0f)
++            return -1.0f;
++        float const part = (-half - std::sqrt(root)) / len2;
++        return part <= 1.0f ? part : -1.0f;
++    }
++
++    // The same, walking on from `from` to the stop `next` and round from there, `ms` from now.
++    inline std::uint32_t UntilNearFrom(Round const& round, Spot from, std::size_t next, float ms,
++                                       std::vector<Spot> const& spots, float reach)
++    {
++        for (std::size_t leg = 0; leg <= round.size(); ++leg)
++        {
++            DcBossRound::Stop const& to = round[next];
++            float first = -1.0f;
++            for (Spot const& spot : spots)
++            {
++                float const part = ReachedAfter(from, to.at, spot, reach);
++                if (part >= 0.0f && (first < 0.0f || part < first))
++                    first = part;
++            }
++            if (first >= 0.0f)
++                return static_cast<std::uint32_t>(ms + first * LegMs(from, to));
++            ms += LegMs(from, to) + static_cast<float>(to.pauseMs);
++            from = to.at;
++            next = (next + 1) % round.size();
++        }
++        return kNever;
++    }
++
++    // How long until he is within `reach` of any of the spots; 0 = he is, kNever = his round never leads there.
++    inline std::uint32_t UntilNear(Round const& round, Where const& where, std::vector<Spot> const& spots, float reach)
++    {
++        if (round.empty() || spots.empty())
++            return kNever;
++        for (Spot const& spot : spots)
++            if (DcBossRound::Between(where.at, spot) <= reach)
++                return 0;
++        float const pause = static_cast<float>(where.pauseLeftMs);
++        if (where.lastStop >= 0 && static_cast<std::size_t>(where.lastStop) < round.size())
++            return UntilNearFrom(round, where.at, (where.lastStop + 1) % round.size(), pause, spots, reach);
++        // Last stop not known: the soonest of every leg he may be on. On none, nothing is known: he counts as near.
++        bool onLeg = false;
++        std::uint32_t soonest = kNever;
++        for (std::size_t i = 0; i < round.size(); ++i)
++        {
++            std::size_t const next = (i + 1) % round.size();
++            if (DcBossRound::DistanceToLeg(where.at, round[i].at, round[next].at) > kOnLegYards)
++                continue;
++            onLeg = true;
++            soonest = std::min(soonest, UntilNearFrom(round, where.at, next, pause, spots, reach));
++        }
++        return onLeg ? soonest : 0;
++    }
++
++    // The longest time in one piece in which he is near none of the spots; kNever = always.
++    inline std::uint32_t LongestFree(Round const& round, std::vector<Spot> const& spots, float reach)
++    {
++        bool everNear = false;
++        float free = 0.0f;
++        float longest = 0.0f;
++        auto const stay = [&](Spot at, float ms)
++        {
++            bool const isNear = std::any_of(spots.begin(), spots.end(), [&](Spot const& spot)
++                                            { return DcBossRound::Between(at, spot) <= reach; });
++            everNear = everNear || isNear;
++            free = isNear ? 0.0f : free + ms;
++            longest = std::max(longest, free);
++        };
++        // Twice round, since the longest piece may lie across the first stop.
++        for (std::size_t i = 0; i < 2 * round.size(); ++i)
++        {
++            DcBossRound::Stop const& from = round[i % round.size()];
++            DcBossRound::Stop const& to = round[(i + 1) % round.size()];
++            stay(from.at, static_cast<float>(from.pauseMs));
++            float const legMs = LegMs(from.at, to);
++            int const steps = std::max(1, static_cast<int>(std::ceil(legMs / kStepMs)));
++            for (int s = 0; s < steps; ++s)
++            {
++                float const part = (static_cast<float>(s) + 0.5f) / static_cast<float>(steps);
++                stay({ from.at.x + part * (to.at.x - from.at.x), from.at.y + part * (to.at.y - from.at.y) },
++                     legMs / static_cast<float>(steps));
++            }
++        }
++        return everNear ? static_cast<std::uint32_t>(longest) : kNever;
++    }
++
++    // What the pull still needs: the walk to the stand, the forming and the drag; formed up, only the drag.
++    inline std::uint32_t NeedMs(float yardsToStand, bool formed)
++    {
++        if (formed)
++            return kDragMs;
++        return static_cast<std::uint32_t>(yardsToStand / kRunYardsPerSec * 1000.0f) + kFormingMs + kDragMs;
++    }
++
++    // Times the pause he is in. A pause whose beginning nobody saw counts as over: he may leave at any moment.
++    struct PauseWatch
++    {
++        int stop = kUnknownStop;    // where he stands; unknown = he was walking
++        std::uint32_t sinceMs = 0;  // since when at the latest; 0 = not seen
++        std::uint32_t movedMs = 0;  // last seen walking
++
++        std::uint32_t Left(Round const& round, int lastStop, bool standing, std::uint32_t nowMs)
++        {
++            if (!standing || lastStop < 0 || static_cast<std::size_t>(lastStop) >= round.size())
++            {
++                stop = kUnknownStop;
++                movedMs = nowMs ? nowMs : 1u;
++                return 0;
++            }
++            if (stop != lastStop)
++            {
++                stop = lastStop;
++                sinceMs = movedMs && nowMs - movedMs <= kUnseenMs ? movedMs : 0u;
++            }
++            std::uint32_t const pause = round[stop].pauseMs;
++            std::uint32_t const stood = nowMs - sinceMs;
++            return sinceMs && stood < pause ? pause - stood : 0u;
++        }
++    };
++
++    enum class Answer : std::uint8_t
++    {
++        Go,         // he stays away long enough, or never comes, or stands
++        Wait,       // not yet
++        NeverFree,  // go: no gap of his round is long enough to wait for
++        WaitedOut,  // go: a whole round is over
++        NoPlace,    // go: the party would be noticed at the camp it waits at
++    };
++
++    struct Ask
++    {
++        Where where;
++        std::vector<Spot> spots;     // the stand, the camp and, formed up, every member and pet
++        float reach = 0.0f;          // the farthest he notices any of them
++        std::uint32_t needMs = 0;
++        std::uint32_t waitedMs = 0;  // already waited for this pull
++        bool campClear = true;       // the camp is OutOfHisWay: the party stands there while the tank waits
++    };
++
++    inline Answer Decide(Round const& round, Ask const& ask)
++    {
++        if (!DcBossRound::Walks(round))
++            return Answer::Go;
++        if (UntilNear(round, ask.where, ask.spots, ask.reach) >= ask.needMs)
++            return Answer::Go;
++        if (!ask.campClear)
++            return Answer::NoPlace;
++        if (LongestFree(round, ask.spots, ask.reach) < ask.needMs + kMissMs)
++            return Answer::NeverFree;
++        return ask.waitedMs >= LengthMs(round) ? Answer::WaitedOut : Answer::Wait;
++    }
++
++    // A place he doesn't notice anybody at, wherever on his round he is.
++    inline bool OutOfHisWay(float toRound, float notice)
++    {
++        return toRound > notice + kReachSlackYards;
++    }
++
++    // May the tank wait where it stands? The party waits at the camp: farther from it than `spread` the two count as
++    // separated, and the between-pulls gate closes before anybody asks again.
++    inline bool WaitHere(float tankToRound, float notice, float tankToCamp, float spread)
++    {
++        return OutOfHisWay(tankToRound, notice) && tankToCamp <= spread;
++    }
++
++    // The run record's counter for an answer, or nullptr.
++    inline char const* Counter(Answer answer)
++    {
++        switch (answer)
++        {
++            case Answer::Wait:
++                return "roundWaits";
++            case Answer::NeverFree:
++                return "roundWaitNeverFree";
++            case Answer::WaitedOut:
++                return "roundWaitOut";
++            case Answer::NoPlace:
++                return "roundWaitNoPlace";
++            default:
++                return nullptr;
++        }
++    }
++
++    // It goes although he comes.
++    inline bool GoesAnyway(Answer answer)
++    {
++        return answer != Answer::Go && answer != Answer::Wait;
++    }
++
++    // The waiting of one pull. A go in between doesn't start it over, since the forming may end in another wait.
++    struct WaitClock
++    {
++        std::uint32_t sinceMs = 0;  // this pull's first wait; 0 = none
++        std::uint32_t lastMs = 0;   // the last answer; 0 = none
++        std::uint32_t stoodMs = 0;  // waited and not yet counted
++        std::uint32_t given = 0;    // the answers this pull has had, one bit each
++        bool sentBack = false;      // the forming ended in a wait
++        Answer last = Answer::Go;
++
++        // The fight has begun: the next pull, however soon, has waited for nothing yet.
++        void Clear() { *this = {}; }
++
++        bool AnotherPull(std::uint32_t nowMs) const { return !lastMs || nowMs - lastMs > kNextPullMs; }
++
++        // Since this pull's first wait.
++        std::uint32_t Waited(std::uint32_t nowMs) const
++        {
++            return sinceMs && !AnotherPull(nowMs) ? nowMs - sinceMs : 0u;
++        }
++
++        // Is the tank waiting right now?
++        bool Waiting(std::uint32_t nowMs) const
++        {
++            return last == Answer::Wait && lastMs && nowMs - lastMs <= kUnseenMs;
++        }
++
++        // Takes the answer in; true = not the one before.
++        bool Note(Answer answer, std::uint32_t nowMs)
++        {
++            bool const another = AnotherPull(nowMs);
++            bool const changed = another || answer != last;
++            if (another)
++                Clear();
++            else if (Waiting(nowMs))
++                stoodMs += nowMs - lastMs;
++            if (answer == Answer::Wait && !sinceMs)
++                sinceMs = nowMs ? nowMs : 1u;
++            last = answer;
++            lastMs = nowMs ? nowMs : 1u;
++            return changed;
++        }
++
++        // Has this pull this answer for the first time? The forming may send it back more than once.
++        bool First(Answer answer)
++        {
++            std::uint32_t const bit = 1u << static_cast<unsigned>(answer);
++            bool const first = !(given & bit);
++            given |= bit;
++            return first;
++        }
++
++        // The whole seconds waited since they were last taken; the rest stays for the next time.
++        std::uint32_t TakeStoodS()
++        {
++            std::uint32_t const stood = stoodMs / 1000u;
++            stoodMs -= stood * 1000u;
++            return stood;
++        }
++    };
++
++    // The pull as the live side sees it.
++    struct Pull
++    {
++        Where where;
++        Spot stand;                   // where it tags from
++        std::optional<Spot> camp;     // none yet: the stand
++        std::vector<Spot> everybody;  // every member and pet, the tank too
++        float notice = 0.0f;          // the farthest he notices any of them
++        float yardsToStand = 0.0f;
++        bool formed = false;          // the party is set, the drag comes next
++    };
++
++    // Everybody's own place counts once the party stands where the drag will find it, and from the first time the
++    // forming has sent the pull back: else the walk would say go and the forming wait, in turns.
++    inline Ask AskFor(Round const& round, Pull const& pull, std::uint32_t waitedMs, bool sentBack)
++    {
++        Spot const camp = pull.camp.value_or(pull.stand);
++        Ask ask;
++        ask.where = pull.where;
++        // The drag runs from the stand to the camp: on a long one he could cross between the two.
++        ask.spots = { pull.stand, { (pull.stand.x + camp.x) / 2.0f, (pull.stand.y + camp.y) / 2.0f }, camp };
++        if (pull.formed || sentBack)
++            ask.spots.insert(ask.spots.end(), pull.everybody.begin(), pull.everybody.end());
++        ask.reach = pull.notice + kReachSlackYards;
++        ask.needMs = NeedMs(pull.yardsToStand, pull.formed);
++        ask.waitedMs = waitedMs;
++        ask.campClear = OutOfHisWay(DcBossRound::DistanceTo(round, camp), pull.notice);
++        return ask;
++    }
++
++    struct Said
++    {
++        Answer answer = Answer::Go;
++        bool changed = false;  // not the answer before
++        bool first = false;    // the first of its kind for this pull
++        Ask ask;
++    };
++
++    // One question of a pull. The clock is part of it, so that what it has waited can't be left out: with 0 there it
++    // would stand for good at a spot he never leaves for long.
++    inline Said AskNow(Round const& round, Pull const& pull, WaitClock& clock, std::uint32_t nowMs)
++    {
++        bool const samePull = !clock.AnotherPull(nowMs);
++        Said said;
++        said.ask = AskFor(round, pull, clock.Waited(nowMs), samePull && clock.sentBack);
++        // The forming needs less time than the walk before it, so a gap too short for the one may do for the other.
++        // Where the walk went anyway, the forming does too, or the two would take turns.
++        bool const settled = pull.formed && samePull && GoesAnyway(clock.last);
++        said.answer = settled ? clock.last : Decide(round, said.ask);
++        said.changed = clock.Note(said.answer, nowMs);
++        said.first = clock.First(said.answer);
++        clock.sentBack = clock.sentBack || (pull.formed && said.answer == Answer::Wait);
++        return said;
++    }
++}
++
++#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
+index 988382d6..eea6057d 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
+@@ -108,6 +108,14 @@ namespace DcStrandedDecision
+         std::vector<int> strandedIdx;       // members to teleport (indices into the snapshot)
+     };
+ 
++    // Does the no-progress clock start afresh this tick? On progress, and while the
++    // tank lets a room's boss walk by before its pull (DcRoundWait): the party stands
++    // at the camp meanwhile, one of his rounds at most, and is not stranded there.
++    inline bool SignOfLife(bool progressed, bool waitsForRound)
++    {
++        return progressed || waitsForRound;
++    }
++
+     // One member's stranded test, shared by Decide and the glue's Recover so the
+     // two can never disagree about who is stranded.
+     //
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
+index b5dbbe47..fc94872e 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedRecovery.cpp
+@@ -10,6 +10,7 @@
+ #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+ #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossStandDown.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+@@ -234,8 +235,9 @@ namespace DcStrandedRecovery
+         // bare combat FLAG with nothing fighting is not progress and must not
+         // re-arm it; see BuildSnapshot. Otherwise fall to the closing-distance /
+         // encounter detector.
+-        bool const progressed =
+-            partyEngaged || DcRunProgress::Detect(driver.runOwner, leaderAI, run.progress);
++        bool const progressed = DcStrandedDecision::SignOfLife(
++            partyEngaged || DcRunProgress::Detect(driver.runOwner, leaderAI, run.progress),
++            DcBossRoundLive::Waiting(bot));
+         if (progressed || run.progress.stampMs == 0)
+             DcRunProgress::Stamp(run.progress, now);
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
+index d4e8d400..5c5167ea 100644
+--- a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
+@@ -21,6 +21,7 @@
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.h"
+@@ -347,13 +348,14 @@ GuidVector DungeonClearRoomTrashValue::Calculate()
+     // And PAUSE it while the party is busy between pulls — fighting, resting,
+     // looting, or not yet set. Those are not stalls: a Karazhan Banquet Hall
+     // formation is eight or nine elites, and the full-mana rest after one outlasts
+-    // 30s on its own. A give-up there pulls Moroes into the next formation.
++    // 30s on its own. A give-up there pulls Moroes into the next formation. Nor is the
++    // tank letting the room's boss walk by first (DcBossRoundLive::HasToWait).
+     uint32 const now = getMSTime();
+     uint32 const remaining = static_cast<uint32>(out.size());
+     bool const inRoom =
+         remaining && DcEngageGeometry::WithinRoomClearWindow(bot, context, *next);
+     bool const busy = remaining && inRoom &&
+-        (bot->IsInCombat() ||
++        (bot->IsInCombat() || DcBossRoundLive::Waiting(bot) ||
+          !DcTickMemoAccess::BetweenPullsReady(bot, context, /*requireNoLoot*/ true));
+     uint32 const timeoutMs = DcSettings::GetUInt(bot, "RoomClearTimeout") * 1000u;
+     if (DungeonClearMath::RoomClearGiveUpDue(clock, remaining, inRoom, busy, now, timeoutMs))
+diff --git a/t/TestRoundWait.cpp b/t/TestRoundWait.cpp
+new file mode 100644
+index 00000000..1da47e4a
+--- /dev/null
++++ b/t/TestRoundWait.cpp
+@@ -0,0 +1,643 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "DcPullDecision.h"
++#include "DcPullDecisionIo.h"
++#include "DcRoundWait.h"
++#include "DcStrandedDecision.h"
++#include "SourceText.h"
++
++using DcBossRound::Round;
++using DcRoundWait::Answer;
++using DcRoundWait::Ask;
++using DcRoundWait::Decide;
++using DcRoundWait::kNever;
++using DcRoundWait::LongestFree;
++using DcRoundWait::PauseWatch;
++using DcRoundWait::UntilNear;
++using DcRoundWait::Where;
++
++namespace
++{
++    // The expected times below were measured by stepping these rounds millisecond by millisecond, not with this code.
++
++    // A made-up round with the length, pace and pauses of Rom'ogg's (209yd at 4yd/s, one pause of 25s and one of 10s).
++    Round const kRound{ { { 0.0f, 0.0f }, 25000, 4.0f },
++                        { { 60.0f, 0.0f }, 0, 4.0f },
++                        { { 60.0f, 44.5f }, 10000, 4.0f },
++                        { { 0.0f, 44.5f }, 0, 4.0f } };
++    // One line there and back without a pause, as long and as fast as Throngus': 258yd each way at 5yd/s.
++    Round const kLine{ { { 0.0f, 0.0f }, 0, 5.0f },
++                       { { 129.0f, 0.0f }, 0, 5.0f },
++                       { { 258.0f, 0.0f }, 0, 5.0f },
++                       { { 129.0f, 0.0f }, 0, 5.0f } };
++
++    constexpr float kReach = 21.5f;
++    constexpr std::uint32_t kStep = 150;  // ms of slack for the sampled answers
++
++    // The recorded pull: he comes within reach of the tank's spot one second after he leaves his long pause.
++    DcBossRound::Spot const kStand{ 19.4f, -15.0f };
++    DcBossRound::Spot const kMiddle{ 30.0f, 22.25f };  // both long sides pass it
++    DcBossRound::Spot const kWest{ -30.0f, 20.0f };    // he never comes near it
++
++    Where Paused(std::uint32_t leftMs)
++    {
++        Where w;
++        w.at = { 0.0f, 0.0f };
++        w.lastStop = 0;
++        w.standing = true;
++        w.pauseLeftMs = leftMs;
++        return w;
++    }
++
++    Where Walking(float x, int lastStop)
++    {
++        Where w;
++        w.at = { x, 0.0f };
++        w.lastStop = lastStop;
++        return w;
++    }
++
++    Ask Asked(Where const& where, DcBossRound::Spot spot, std::uint32_t needMs, float reach = kReach)
++    {
++        Ask a;
++        a.where = where;
++        a.spots = { spot };
++        a.reach = reach;
++        a.needMs = needMs;
++        return a;
++    }
++
++    // A pull as the live side hands it on, the party at a camp of its own.
++    DcRoundWait::Pull Pulled(Where const& where, DcBossRound::Spot stand, DcBossRound::Spot camp, float notice = 20.0f)
++    {
++        DcRoundWait::Pull p;
++        p.where = where;
++        p.stand = stand;
++        p.camp = camp;
++        p.notice = notice;
++        return p;
++    }
++
++    // The same formed up.
++    DcRoundWait::Pull Formed(DcRoundWait::Pull p)
++    {
++        p.formed = true;
++        p.yardsToStand = 0.0f;
++        return p;
++    }
++
++    DcBossRound::Spot const kSouth{ 30.0f, -40.0f };      // he never comes near these two
++    DcBossRound::Spot const kSouthCamp{ 30.0f, -60.0f };
++    DcBossRound::Spot const kNorthCamp{ 30.0f, 122.0f };
++}
++
++TEST(DcRoundWaitTest, ARoundLastsItsWayAndItsPauses)
++{
++    EXPECT_NEAR(DcRoundWait::LengthMs(kRound), 87250, 10);
++    EXPECT_NEAR(DcRoundWait::LengthMs(kLine), 103200, 10);
++}
++
++TEST(DcRoundWaitTest, ThePauseCountsUntilHeIsNear)
++{
++    EXPECT_NEAR(UntilNear(kRound, Paused(0), { kStand }, kReach), 1000, 20);
++    EXPECT_NEAR(UntilNear(kRound, Paused(25000), { kStand }, kReach), 26000, 20);
++}
++
++TEST(DcRoundWaitTest, HeIsNearAtOnceOrNever)
++{
++    EXPECT_EQ(UntilNear(kRound, Walking(19.0f, 0), { kStand }, kReach), 0u);
++    EXPECT_EQ(UntilNear(kRound, Paused(25000), { { 5.0f, 5.0f } }, kReach), 0u);  // standing within reach
++    EXPECT_EQ(UntilNear(kRound, Paused(0), { kWest }, kReach), kNever);
++}
++
++// Throngus: the same place on the line is 11s or 61s away from the spot, by the way he is walking.
++TEST(DcRoundWaitTest, OnOneLineTheLastStopTellsHisDirection)
++{
++    DcBossRound::Spot const spot{ 200.0f, 15.0f };
++    EXPECT_NEAR(UntilNear(kLine, Walking(130.0f, 1), { spot }, 22.0f), 10782, 20);
++    EXPECT_NEAR(UntilNear(kLine, Walking(120.0f, 3), { spot }, 22.0f), 60782, 20);
++    // Not known: the sooner of the two.
++    EXPECT_NEAR(UntilNear(kLine, Walking(120.0f, DcRoundWait::kUnknownStop), { spot }, 22.0f), 12782, 20);
++}
++
++// Off his round with no last stop known (just back from a fight): nothing is known, so he counts as near.
++TEST(DcRoundWaitTest, OffHisRoundWithNoStopKnownHeCountsAsNear)
++{
++    Where w;
++    w.at = { 30.0f, 20.0f };
++    EXPECT_EQ(UntilNear(kRound, w, { kStand }, kReach), 0u);
++}
++
++// Members and pets count alike: whoever he reaches first.
++TEST(DcRoundWaitTest, ThePetNearerThanAnyMemberCounts)
++{
++    DcBossRound::Spot const member{ 19.4f, -40.0f };
++    DcBossRound::Spot const pet = kStand;
++    EXPECT_EQ(UntilNear(kRound, Paused(0), { member }, kReach), kNever);
++    EXPECT_NEAR(UntilNear(kRound, Paused(0), { member, pet }, kReach), 1000, 20);
++    EXPECT_NEAR(LongestFree(kRound, { member, pet }, kReach), 79549, kStep);
++}
++
++TEST(DcRoundWaitTest, TheLongestFreeTimeOfASpot)
++{
++    EXPECT_NEAR(LongestFree(kRound, { kStand }, kReach), 79549, kStep);
++    EXPECT_NEAR(LongestFree(kRound, { kMiddle }, 23.0f), 48212, kStep);
++    EXPECT_NEAR(LongestFree(kLine, { { 200.0f, 15.0f } }, 22.0f), 73563, kStep);
++    EXPECT_EQ(LongestFree(kRound, { kWest }, kReach), kNever);
++    EXPECT_EQ(LongestFree(kRound, { kMiddle }, 200.0f), 0u);
++}
++
++// A.1, the recorded pull: at the end of his pause, 1s away, and a drag needs 8s. Today: go.
++TEST(DcRoundWaitTest, TheRecordedPullWaits)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Paused(0), kStand, 8000)), Answer::Wait);
++}
++
++// A.2: the same place with the pause just begun leaves 26s. Distance by pace says 1s both times.
++TEST(DcRoundWaitTest, WithThePauseJustBegunTheDragGoes)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Paused(25000), kStand, 8000)), Answer::Go);
++}
++
++// A.3: a wait for a gap that never comes would stand there for good. The margin keeps a gap of just the needed length
++// from being missed by one step and waited for again.
++TEST(DcRoundWaitTest, ASpotNeverFreeLongEnoughIsNotWaitedFor)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Walking(30.0f, 0), kMiddle, 50000, 23.0f)), Answer::NeverFree);
++    EXPECT_EQ(Decide(kRound, Asked(Walking(30.0f, 0), kMiddle, 47800, 23.0f)), Answer::NeverFree);
++    EXPECT_EQ(Decide(kRound, Asked(Walking(30.0f, 0), kMiddle, 40000, 23.0f)), Answer::Wait);
++}
++
++TEST(DcRoundWaitTest, OneWholeRoundIsTheLongestWait)
++{
++    Ask a = Asked(Paused(0), kStand, 8000);
++    a.waitedMs = 87000;
++    EXPECT_EQ(Decide(kRound, a), Answer::Wait);
++    a.waitedMs = 87300;
++    EXPECT_EQ(Decide(kRound, a), Answer::WaitedOut);
++}
++
++// As today: a spot he never comes near, and every boss who stands.
++TEST(DcRoundWaitTest, EverythingElseGoesAtOnce)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Paused(0), kWest, 8000)), Answer::Go);
++    Round const spot{ { { 0.0f, 0.0f }, 5000, 2.5f }, { { 0.5f, 0.0f }, 0, 2.5f } };
++    EXPECT_EQ(Decide(spot, Asked(Paused(0), { 5.0f, 0.0f }, 8000)), Answer::Go);
++    EXPECT_EQ(Decide({}, Asked(Paused(0), { 5.0f, 0.0f }, 8000)), Answer::Go);
++}
++
++// The way to the stand at 7yd/s, 3s for the party to form up, 8s for the drag.
++TEST(DcRoundWaitTest, ThePullNeedsTheWalkTheFormingAndTheDrag)
++{
++    EXPECT_EQ(DcRoundWait::NeedMs(21.0f, false), 14000u);
++    EXPECT_EQ(DcRoundWait::NeedMs(0.0f, false), 11000u);
++    EXPECT_EQ(DcRoundWait::NeedMs(21.0f, true), 8000u);  // formed up: the tank is on its stand
++}
++
++// The core keeps what is left of a pause to itself, so it is timed: from the last step he was seen walking, since he
++// may have stopped right after it.
++TEST(DcRoundWaitTest, APauseIsTimedFromTheLastStepHeWalked)
++{
++    PauseWatch w;
++    EXPECT_EQ(w.Left(kRound, 3, false, 1000), 0u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 1500), 24500u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 12000), 14000u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 40000), 0u);
++    EXPECT_EQ(w.Left(kRound, 1, false, 59500), 0u);
++    EXPECT_EQ(w.Left(kRound, 2, true, 60000), 9500u);  // the next pause, with its own length
++}
++
++// Nobody watched him between (a fight): he may have stood there for long.
++TEST(DcRoundWaitTest, APauseWhoseBeginningNobodySawCountsAsOver)
++{
++    PauseWatch w;
++    EXPECT_EQ(w.Left(kRound, 3, false, 1000), 0u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 3001), 0u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 3500), 0u);
++}
++
++// One clock for all the waiting of a pull: a go in between, for the forming, doesn't start it over; a fight does.
++TEST(DcRoundWaitTest, TheWaitingOfAPullAddsUpAndEndsWithIt)
++{
++    DcRoundWait::WaitClock clock;
++    EXPECT_EQ(clock.Waited(1000), 0u);
++    EXPECT_FALSE(clock.Waiting(1000));
++    clock.Note(Answer::Go, 1000);
++    EXPECT_EQ(clock.Waited(2000), 0u);
++    clock.Note(Answer::Wait, 2000);
++    EXPECT_TRUE(clock.Waiting(2100));
++    EXPECT_EQ(clock.Waited(6000), 4000u);
++    EXPECT_FALSE(clock.Waiting(6000));  // nobody asked any more: not waiting now
++    clock.Note(Answer::Go, 6000);
++    EXPECT_FALSE(clock.Waiting(6100));
++    EXPECT_EQ(clock.Waited(14000), 12000u);
++    EXPECT_EQ(clock.Waited(21001), 0u);
++    clock.Note(Answer::Wait, 40000);
++    EXPECT_EQ(clock.Waited(41000), 1000u);
++}
++
++// For the record: one count for an answer that stays the same, and the time really waited.
++TEST(DcRoundWaitTest, TheClockTellsANewAnswerAndTheTimeStood)
++{
++    DcRoundWait::WaitClock clock;
++    EXPECT_TRUE(clock.Note(Answer::Go, 500));  // the first of a pull is always new
++    EXPECT_TRUE(clock.Note(Answer::Wait, 1000));
++    EXPECT_FALSE(clock.Note(Answer::Wait, 1500));
++    EXPECT_EQ(clock.stoodMs, 500u);
++    EXPECT_TRUE(clock.Note(Answer::Go, 2000));
++    EXPECT_EQ(clock.stoodMs, 1000u);
++    EXPECT_FALSE(clock.Note(Answer::Go, 3000));
++    EXPECT_EQ(clock.stoodMs, 1000u);
++    EXPECT_TRUE(clock.Note(Answer::Wait, 4000));   // back from the forming
++    EXPECT_FALSE(clock.Note(Answer::Wait, 7000));  // nobody asked in between (a rest): not waited
++    EXPECT_EQ(clock.stoodMs, 1000u);
++    EXPECT_TRUE(clock.Note(Answer::Wait, 30000));  // another pull
++    EXPECT_EQ(clock.stoodMs, 0u);
++}
++
++TEST(DcRoundWaitTest, TheTimeStoodIsCountedOnce)
++{
++    DcRoundWait::WaitClock clock;
++    clock.Note(Answer::Wait, 1000);
++    clock.Note(Answer::Wait, 2500);
++    clock.Note(Answer::Go, 3000);
++    EXPECT_EQ(clock.TakeStoodS(), 2u);
++    EXPECT_EQ(clock.TakeStoodS(), 0u);
++}
++
++// Review M7: taken after every answer, so however the wait ends nothing of it is lost but the last part of a second.
++TEST(DcRoundWaitTest, TheTimeStoodIsTakenInWholeSecondsAndTheRestIsKept)
++{
++    DcRoundWait::WaitClock clock;
++    std::uint32_t taken = 0;
++    for (std::uint32_t now = 1000; now <= 11000; now += 400)
++    {
++        clock.Note(Answer::Wait, now);
++        taken += clock.TakeStoodS();
++    }
++    EXPECT_EQ(taken, 10u);
++}
++
++// Review M7: however often the forming sends a pull back, each answer is counted once for it.
++TEST(DcRoundWaitTest, AnAnswerIsTheFirstOfItsKindOnceAPull)
++{
++    DcRoundWait::WaitClock clock;
++    clock.Note(Answer::Wait, 1000);
++    EXPECT_TRUE(clock.First(Answer::Wait));
++    clock.Note(Answer::Go, 1500);
++    EXPECT_TRUE(clock.First(Answer::Go));
++    clock.Note(Answer::Wait, 2000);
++    EXPECT_FALSE(clock.First(Answer::Wait));
++    clock.Note(Answer::Wait, 40000);  // another pull
++    EXPECT_TRUE(clock.First(Answer::Wait));
++}
++
++// Review M6: after a wait that ran out, a next pull within 15s was told so at once and went, with him right there.
++TEST(DcRoundWaitTest, AFightEndsTheWaitSoTheNextPullHasItsOwn)
++{
++    DcRoundWait::WaitClock clock;
++    for (std::uint32_t now = 1000; now <= 88500; now += 500)
++        clock.Note(Answer::Wait, now);
++    ASSERT_EQ(clock.Waited(88500), 87500u);
++    clock.Clear();
++    EXPECT_FALSE(clock.Waiting(88600));
++    EXPECT_EQ(clock.Waited(93500), 0u);
++}
++
++// The worst break nobody would have seen: with 0 for the time waited, the group stands there for good. Asked twice a
++// second with him standing right there, it goes after one whole round.
++TEST(DcRoundWaitTest, WhatThePullHasWaitedIsPartOfTheQuestion)
++{
++    DcRoundWait::WaitClock clock;
++    auto const pull = Pulled(Paused(0), kStand, kSouthCamp);
++    std::uint32_t waits = 0;
++    std::uint32_t now = 1000;
++    DcRoundWait::Said said = DcRoundWait::AskNow(kRound, pull, clock, now);
++    for (; said.answer == Answer::Wait && now < 400000; ++waits)
++    {
++        now += 500;
++        said = DcRoundWait::AskNow(kRound, pull, clock, now);
++    }
++    EXPECT_EQ(said.answer, Answer::WaitedOut);
++    EXPECT_EQ(said.ask.waitedMs, 87500u);  // the first step past 87250
++    EXPECT_EQ(waits, 175u);
++}
++
++TEST(DcRoundWaitTest, TheQuestionHoldsWhatTheLiveSideSaw)
++{
++    auto p = Pulled(Paused(0), kStand, kSouthCamp);
++    p.yardsToStand = 21.0f;
++    Ask const ask = DcRoundWait::AskFor(kRound, p, 1234, false);
++    EXPECT_EQ(ask.waitedMs, 1234u);
++    EXPECT_EQ(ask.needMs, 14000u);
++    EXPECT_NEAR(ask.reach, 21.5f, 0.001f);
++    EXPECT_TRUE(ask.campClear);
++    ASSERT_EQ(ask.spots.size(), 3u);
++    EXPECT_NEAR(DcBossRound::Between(ask.spots[0], kStand), 0.0f, 0.001f);
++    EXPECT_NEAR(DcBossRound::Between(ask.spots[1], { 24.7f, -37.5f }), 0.0f, 0.001f);
++    EXPECT_NEAR(DcBossRound::Between(ask.spots[2], kSouthCamp), 0.0f, 0.001f);
++    EXPECT_EQ(DcRoundWait::AskFor(kRound, Formed(p), 0, false).needMs, 8000u);
++}
++
++// The party waits at the camp, and with none yet where the tank tags. 21.5yd is where he notices nobody any more.
++TEST(DcRoundWaitTest, TheCampOfTheQuestionIsClearOnlyOutOfHisWay)
++{
++    EXPECT_TRUE(DcRoundWait::AskFor(kRound, Pulled(Paused(0), kStand, { 30.0f, -21.6f }), 0, false).campClear);
++    EXPECT_FALSE(DcRoundWait::AskFor(kRound, Pulled(Paused(0), kStand, { 30.0f, -21.4f }), 0, false).campClear);
++    auto none = Pulled(Paused(0), kStand, kSouthCamp);
++    none.camp.reset();
++    EXPECT_FALSE(DcRoundWait::AskFor(kRound, none, 0, false).campClear);
++    none.stand = kSouth;
++    EXPECT_TRUE(DcRoundWait::AskFor(kRound, none, 0, false).campClear);
++}
++
++// Stand and camp on either side of his line, both out of his notice: the drag crosses it, and he is there in 1.5s.
++TEST(DcRoundWaitTest, HeCountsAlsoWhereTheDragCrossesHisWay)
++{
++    DcRoundWait::WaitClock clock;
++    auto const p = Formed(Pulled(Walking(100.0f, 0), { 129.0f, -30.0f }, { 129.0f, 30.0f }));
++    DcRoundWait::Said const said = DcRoundWait::AskNow(kLine, p, clock, 1000);
++    EXPECT_EQ(said.answer, Answer::Wait);
++    EXPECT_NEAR(UntilNear(kLine, said.ask.where, said.ask.spots, said.ask.reach), 1500, 20);
++}
++
++// Review M1: a pet of the party stands in his way, the stand and the camp don't. The walk said go and the forming wait,
++// in turns; now the walk asks with everybody's place once the forming has sent the pull back.
++TEST(DcRoundWaitTest, SentBackByTheFormingTheWalkAsksWithEverybodysPlaceToo)
++{
++    DcRoundWait::WaitClock clock;
++    auto walk = Pulled(Paused(0), kSouth, kSouthCamp);
++    walk.everybody = { kStand };
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, walk, clock, 1000).answer, Answer::Go);
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, Formed(walk), clock, 4000).answer, Answer::Wait);
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, walk, clock, 4500).answer, Answer::Wait);
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, walk, clock, 5000).answer, Answer::Wait);
++    // Another pull begins without it.
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, walk, clock, 30000).answer, Answer::Go);
++}
++
++// The other way to swing: the longest gap is 48.2s, too short for the walk and long enough for the drag alone.
++// Where the walk went anyway the forming goes too.
++TEST(DcRoundWaitTest, WhereTheWalkWentAnywayTheFormingDoesToo)
++{
++    DcRoundWait::WaitClock clock;
++    auto walk = Pulled(Walking(30.0f, 0), kMiddle, kNorthCamp, 21.5f);
++    walk.yardsToStand = 255.0f;
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, walk, clock, 1000).answer, Answer::NeverFree);
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, Formed(walk), clock, 4000).answer, Answer::NeverFree);
++    // A forming nobody walked up for asks for itself.
++    DcRoundWait::WaitClock fresh;
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, Formed(walk), fresh, 4000).answer, Answer::Wait);
++}
++
++// Must stay green: closer to the stand the walk needs less, and may wait after all.
++TEST(DcRoundWaitTest, OnTheWayTheWalkIsAskedAnewOnEveryStep)
++{
++    DcRoundWait::WaitClock clock;
++    auto walk = Pulled(Walking(30.0f, 0), kMiddle, kNorthCamp, 21.5f);
++    walk.yardsToStand = 255.0f;
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, walk, clock, 1000).answer, Answer::NeverFree);
++    walk.yardsToStand = 7.0f;
++    EXPECT_EQ(DcRoundWait::AskNow(kRound, walk, clock, 1500).answer, Answer::Wait);
++}
++
++// Must stay green: a spot just behind him on his own leg is a whole round away, not never.
++TEST(DcRoundWaitTest, BehindHimIsAWholeRoundAway)
++{
++    EXPECT_NEAR(UntilNear(kRound, Walking(30.0f, 0), { { 10.0f, 0.0f } }, 5.0f), 81000, 20);
++}
++
++// Must stay green: with no last stop known he is on a leg he is within 3yd of, and on none past that.
++TEST(DcRoundWaitTest, WithNoStopKnownHeIsOnTheLegHeIsCloseTo)
++{
++    Where w;
++    w.at = { 30.0f, 2.9f };
++    EXPECT_NEAR(UntilNear(kRound, w, { { 81.0f, 30.0f } }, kReach), 13882, 20);
++    w.at = { 30.0f, 3.1f };
++    EXPECT_EQ(UntilNear(kRound, w, { { 81.0f, 30.0f } }, kReach), 0u);
++}
++
++// The party stands at the camp while the tank waits. A camp he notices them at is no place to wait: go, as before.
++TEST(DcRoundWaitTest, WithNoCampOutOfHisNoticeThereIsNoWaiting)
++{
++    Ask a = Asked(Paused(0), kStand, 8000);
++    a.campClear = false;
++    EXPECT_EQ(Decide(kRound, a), Answer::NoPlace);
++    a.where = Paused(25000);
++    EXPECT_EQ(Decide(kRound, a), Answer::Go);
++}
++
++TEST(DcRoundWaitTest, EveryAnswerButAPlainGoHasItsOwnCounter)
++{
++    EXPECT_STREQ(DcRoundWait::Counter(Answer::NoPlace), "roundWaitNoPlace");
++    EXPECT_STREQ(DcRoundWait::Counter(Answer::Wait), "roundWaits");
++    EXPECT_STREQ(DcRoundWait::Counter(Answer::NeverFree), "roundWaitNeverFree");
++    EXPECT_STREQ(DcRoundWait::Counter(Answer::WaitedOut), "roundWaitOut");
++    EXPECT_EQ(DcRoundWait::Counter(Answer::Go), nullptr);
++}
++
++// A captured decision replays as it was made.
++TEST(DcRoundWaitTest, TheCapturedDecisionCarriesTheWait)
++{
++    DcPullDecisionIo::PullDecisionRecord rec;
++    rec.obs.roundWaitOwns = true;
++    DcPullDecisionIo::PullDecisionRecord back;
++    ASSERT_TRUE(DcPullDecisionIo::FromJsonl(DcPullDecisionIo::ToJsonl(rec), back));
++    EXPECT_TRUE(back.obs.roundWaitOwns);
++}
++
++TEST(DcRoundWaitTest, APauseAlreadyRunningWhenFirstSeenCountsAsOver)
++{
++    PauseWatch w;
++    EXPECT_EQ(w.Left(kRound, 0, true, 2000), 0u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 3000), 0u);
++}
++
++TEST(DcRoundWaitTest, OutOfHisWayIsPastHisNotice)
++{
++    EXPECT_TRUE(DcRoundWait::OutOfHisWay(21.6f, 20.0f));
++    EXPECT_FALSE(DcRoundWait::OutOfHisWay(21.4f, 20.0f));
++}
++
++// The tank waits where it is if he never notices it there and the party at the camp still counts as with it; if not, at
++// the camp.
++TEST(DcRoundWaitTest, TheTankWaitsHereOnlyOutOfHisWayAndWithTheParty)
++{
++    EXPECT_TRUE(DcRoundWait::WaitHere(21.6f, 20.0f, 25.0f, 25.0f));
++    EXPECT_FALSE(DcRoundWait::WaitHere(21.4f, 20.0f, 25.0f, 25.0f));
++    EXPECT_FALSE(DcRoundWait::WaitHere(50.0f, 20.0f, 25.1f, 25.0f));
++}
++
++// The party stands at the camp while the tank waits: past 60 s the rescue would teleport it to the tank. A member still
++// away 60 s after the wait is stranded as ever.
++TEST(DcRoundWaitTest, TheRescueCountsFromTheEndOfTheWait)
++{
++    DcStrandedDecision::Member healer;
++    healer.isBot = healer.isAlive = healer.onMap = true;
++    healer.distToTank = 40.0f;
++    auto const rescuedAt = [&healer](std::uint32_t waitedUntil) -> std::uint32_t
++    {
++        DcStrandedDecision::Inputs in;
++        in.lastProgressMs = 1000;
++        for (in.nowMs = 1000; in.nowMs < 300000; in.nowMs += 500)
++        {
++            if (DcStrandedDecision::SignOfLife(false, in.nowMs <= waitedUntil))
++                in.lastProgressMs = in.nowMs;
++            if (DcStrandedDecision::Decide(in, { healer }).recover)
++                return in.nowMs;
++        }
++        return 0u;
++    };
++    EXPECT_EQ(rescuedAt(0), 61000u);
++    EXPECT_EQ(rescuedAt(88000), 148000u);
++}
++
++// The room row forces the drag. While he counts as a patrol beside the pack, the governor approached as Leeroy instead
++// and the forced drag was gone; the wait replaces that hold.
++TEST(DcRoundWaitTest, AForcedDragIsNotTurnedIntoAWalkInByHisOwnRound)
++{
++    DcPullDecision::PullObservation obs;
++    obs.hasTarget = true;
++    obs.phaseIdle = true;
++    obs.sameTarget = true;
++    obs.recheckElapsed = true;
++    obs.advanced = true;
++    obs.patrolWaitEnabled = true;
++    obs.patrolContended = true;
++    EXPECT_EQ(DcPullDecision::DecidePull(obs), DcPullDecision::PullVerdict::ApproachAsLeeroy);  // as before
++    obs.roundWaitOwns = true;
++    EXPECT_EQ(DcPullDecision::DecidePull(obs), DcPullDecision::PullVerdict::Advanced);
++    obs.atCommitRange = true;
++    EXPECT_EQ(DcPullDecision::DecidePull(obs), DcPullDecision::PullVerdict::Advanced);
++}
++
++TEST(DcRoundWaitTest, WaitingHasItsOwnSwitchAndIsOn)
++{
++    DcSettingDef const* const d = FindDcSetting("RoomClearWaitForRound");
++    ASSERT_NE(d, nullptr);
++    EXPECT_EQ(d->defVal, 1);
++}
++
++// The live side, word for word: what a pure test cannot see.
++
++TEST(DcRoundWaitWiringTest, TheQuestionIsMadeOfWhatIsThere)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    std::string const ask =
++        SourceText::Between(live, "bool DcBossRoundLive::HasToWait(", "bool DcBossRoundLive::CanWaitHere(");
++    EXPECT_TRUE(SourceText::Has(ask, "asked.where = WhereIs(*room, pull, now);"));
++    EXPECT_TRUE(SourceText::Has(ask, "asked.stand = Flat(stand);"));
++    EXPECT_TRUE(SourceText::Has(ask, "if (pull.HasCamp()) asked.camp = Flat(pull.camp);"));
++    EXPECT_TRUE(SourceText::Has(ask, "for (Unit const* const unit : Noticeable(room->boss, bot)) "
++                                     "asked.everybody.push_back(Flat(unit->GetPosition()));"));
++    EXPECT_TRUE(SourceText::Has(ask, "asked.notice = room->notice;"));
++    EXPECT_TRUE(SourceText::Has(ask, "asked.yardsToStand = bot->GetExactDist2d(&stand);"));
++    EXPECT_TRUE(SourceText::Has(ask, "asked.formed = formed;"));
++    EXPECT_TRUE(SourceText::Has(ask, "DcRoundWait::AskNow(room->round, asked, pull.roundWait, now);"));
++    EXPECT_TRUE(SourceText::Has(ask, "bool const waits = said.answer == DcRoundWait::Answer::Wait;"));
++    EXPECT_EQ(SourceText::Count(ask, "return waits;"), 2);
++}
++
++TEST(DcRoundWaitWiringTest, TheWaitIsCountedOnceAndWhole)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    EXPECT_TRUE(SourceText::Has(live, "if (uint32 const stoodS = pull.roundWait.TakeStoodS()) "
++                                      "DcRun::Of(ctx).AddTestExtra(\"roundWaitS\", stoodS);"));
++    EXPECT_TRUE(SourceText::Has(live, "if (counter && said.first) DcRun::Of(ctx).AddTestExtra(counter);"));
++    EXPECT_TRUE(SourceText::InOrder(live, "AddTestExtra(\"roundWaitS\", stoodS);", "if (!said.changed)"));
++    EXPECT_TRUE(SourceText::InOrder(live, "void DcBossRoundLive::WatchFight(", "pull.roundWait.Clear();"));
++}
++
++TEST(DcRoundWaitWiringTest, WhereHeIsAndHowLongHeStays)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    EXPECT_TRUE(SourceText::Has(live, "where.standing = !room.boss->HasUnitState(UNIT_STATE_ROAMING_MOVE);"));
++    EXPECT_TRUE(SourceText::Has(live, "if (path->Nodes[i].Id == reached.first) "
++                                      "where.lastStop = static_cast<int>(i);"));
++    EXPECT_TRUE(SourceText::Has(live, "where.pauseLeftMs = pull.roundPause.Left(room.round, where.lastStop, "
++                                      "where.standing, now);"));
++    std::string const watch =
++        SourceText::Between(live, "void DcBossRoundLive::Watch(", "void DcBossRoundLive::WatchFight(");
++    EXPECT_TRUE(SourceText::Has(watch, "WhereIs(*room, pull, getMSTime());"));
++    EXPECT_TRUE(SourceText::Has(live, "DcRoundWait::WaitHere(DistanceTo(*room, bot->GetPosition()), room->notice, "
++                                      "bot->GetExactDist2d(&PullOf(ctx).camp), "
++                                      "DcSettings::GetFloat(bot, \"PartyMaxSpread\"));"));
++}
++
++// Whoever counts the seconds without progress has to know that the tank is waiting.
++TEST(DcRoundWaitWiringTest, NobodyTakesTheWaitForAStandstill)
++{
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Util/DcBossRoundLive.cpp"),
++                                "return leaderAI && PullOf(leaderAI->GetAiObjectContext())"
++                                ".roundWait.Waiting(getMSTime());"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Util/DcStrandedRecovery.cpp"),
++                                "DcRunProgress::Detect(driver.runOwner, leaderAI, run.progress), "
++                                "DcBossRoundLive::Waiting(bot));"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Value/DungeonClearRoomTrashValue.cpp"),
++                                "(bot->IsInCombat() || DcBossRoundLive::Waiting(bot) ||"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Util/DcPullPlanner.cpp"),
++                                "obs.roundWaitOwns = advanced && DcBossRoundLive::OwnsWait(bot, context);"));
++}
++
++TEST(DcRoundWaitWiringTest, EveryWayIntoThePullAsksFirst)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    EXPECT_TRUE(SourceText::Has(pull, "if (waitForRound(trash, pull.laneStand, false)) return true;"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (waitForRound(trash, commitAt, false)) return true;"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (!roomLane && waitForRound(trash, bot->GetPosition(), false)) "
++                                      "return true;"));
++    EXPECT_TRUE(SourceText::Has(pull, "waitForRound(pack, bot->GetPosition(), true)) { "
++                                      "DcSetPullPhase(context, DcPullPhase::Idle); return true; }"));
++}
++
++// Reviews I2: the wait slept with the trash list as the camp did. A pull that begins with him far away is asked about
++// too.
++TEST(DcRoundWaitWiringTest, TheWaitAsksForHisRoomAsTheCampDoes)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    std::string const waits =
++        SourceText::Between(live, "bool DcBossRoundLive::HasToWait(", "bool DcBossRoundLive::CanWaitHere(");
++    std::string const here =
++        SourceText::Between(live, "bool DcBossRoundLive::CanWaitHere(", "bool DcBossRoundLive::OwnsWait(");
++    std::string const owns =
++        SourceText::Between(live, "bool DcBossRoundLive::OwnsWait(", "bool DcBossRoundLive::Waiting(");
++    EXPECT_TRUE(SourceText::Has(waits, "std::optional<RoomBoss> const room = Room(bot, ctx); "
++                                       "if (!room) return false;"));
++    EXPECT_TRUE(SourceText::Has(here, "std::optional<RoomBoss> const room = Room(bot, ctx); return !room || "));
++    EXPECT_TRUE(SourceText::Has(owns, "return DcSettings::GetBool(bot, \"RoomClearWaitForRound\") && "
++                                      "Room(bot, ctx).has_value();"));
++}
++
++// Review M8: a path search on every step of a wait of up to 87s.
++TEST(DcRoundWaitWiringTest, TheCampStaysWhileTheTankWaitsForItsPack)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    EXPECT_TRUE(SourceText::Has(pull, "return pull.HasCamp() && pull.roundWaitPack == pack->GetGUID() && "
++                                      "pull.roundWait.Waiting(now);"));
++    EXPECT_TRUE(SourceText::Has(pull, "return false; pull.roundWaitPack = pack->GetGUID();"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (keepsCamp(trash)) pull.TouchCampOwnership(now); else if "));
++    EXPECT_TRUE(SourceText::Has(pull, "bool keptCamp = !roomLane && keepsCamp(trash);"));
++    EXPECT_TRUE(SourceText::Has(pull, "else if (keptCamp) { camped = pull.camp;"));
++}
++
++// Review N3: by the end of the wait the camp is as old as the wait, and other packs have moved.
++TEST(DcRoundWaitWiringTest, TheKeptCampIsSearchedForOnceMoreBeforeTheForming)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    std::string const go = SourceText::Between(
++        pull, "if (!roomLane && waitForRound(trash, bot->GetPosition(), false)) return true;",
++        "DcSetPullPhase(context, DcPullPhase::Forming);");
++    EXPECT_TRUE(SourceText::Has(go, "if (keptCamp) if (std::optional<Position> const anew = "
++                                    "DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius, maxDrag, "
++                                    "newClearance, newDrag)) { pull.PublishCamp(*anew, now); "
++                                    "clearance = newClearance; drag = newDrag; keptCamp = false; }"));
++    // The plan line doesn't call an old camp clear.
++    EXPECT_TRUE(SourceText::Has(pull, "roomLane ? \" | straight room-clear lane\" "
++                                      ": keptCamp ? \" | camp kept, clearance unknown\" : \"\");"));
++}
+diff --git a/t/replay_pull.cpp b/t/replay_pull.cpp
+index 1e4deb7a..bf0ab8cb 100644
+--- a/t/replay_pull.cpp
++++ b/t/replay_pull.cpp
+@@ -50,6 +50,7 @@ namespace
+         EXPECT_EQ(a.atCommitRange, b.atCommitRange);
+         EXPECT_EQ(a.patrolContended, b.patrolContended);
+         EXPECT_EQ(a.patrolWaitExpired, b.patrolWaitExpired);
++        EXPECT_EQ(a.roundWaitOwns, b.roundWaitOwns);
+     }
+ 
+     // A spread of records across the governor's outcomes for the round-trip test.
