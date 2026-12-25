@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:52:42 -0500
+Date: Fri, 25 Dec 2026 02:02:41 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
@@ -441,7 +441,7 @@ index 7b2e5a92..423ea14f 100644
          // as the live gate did. patrolWaitExpired = ShouldWaitForPatrol said proceed.
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
 new file mode 100644
-index 00000000..5423cc7e
+index 00000000..1a185bd3
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
 @@ -0,0 +1,312 @@
@@ -685,9 +685,9 @@ index 00000000..5423cc7e
 +
 +    // May the tank wait where it stands? The party waits at the camp: farther from it than `spread` the two count as
 +    // separated, and the between-pulls gate closes before anybody asks again.
-+    inline bool WaitHere(float tankToRound, float notice, float /*tankToCamp*/, float /*spread*/)
++    inline bool WaitHere(float tankToRound, float notice, float tankToCamp, float spread)
 +    {
-+        return OutOfHisWay(tankToRound, notice);
++        return OutOfHisWay(tankToRound, notice) && tankToCamp <= spread;
 +    }
 +
 +    // The run record's counter for an answer, or nullptr.
