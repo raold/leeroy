@@ -479,8 +479,10 @@ public:
             bot->history.global = true;
         return true;
     }
+    void SetNextCheckDelay(uint32 to) { delay = to; }
 
     Player* bot;
+    uint32 delay = 600;
     std::set<std::string> strategies{ "cata-brc" };
     std::set<uint32> withoutGlobal{ 498, 871, 19263, 47788 };
     std::set<std::pair<uint32, Unit*>> refused;
@@ -986,7 +988,10 @@ int main()
         Spell bolt;
         bolt.state = SPELL_STATE_DELAYED;
         for (Actor* actor : all)
+        {
             actor->player.current[CURRENT_GENERIC_SPELL] = &casting;
+            actor->ai.delay = 3000;  // playerbots waits a cast or channel out before it decides again
+        }
         priest.player.current[CURRENT_GENERIC_SPELL] = nullptr;
         priest.player.current[CURRENT_CHANNELED_SPELL] = &casting;
         flying.player.current[CURRENT_GENERIC_SPELL] = &bolt;
@@ -1007,6 +1012,11 @@ int main()
             check(mage.player.cut == std::vector<CurrentSpellTypes>{ CURRENT_GENERIC_SPELL } &&
                       priest.player.cut == std::vector<CurrentSpellTypes>{ CURRENT_CHANNELED_SPELL },
                   "then everyone with something to use, a channel too");
+            check(two.ai.delay == 0 && mage.ai.delay == 0 && priest.ai.delay == 0,
+                  "and it decides at once, not when the cast would have ended");
+            check(druid.ai.delay == 3000 && runner.ai.delay == 3000 && plain.ai.delay == 3000 &&
+                      flying.ai.delay == 3000,
+                  "nobody else is woken");
             check(druid.player.cut.empty(), "not one with nothing to use: its heal goes on");
             check(runner.player.cut.empty(), "nor a free one with time to run");
             check(plain.player.cut.empty(), "nor one without the dungeon's strategy");
