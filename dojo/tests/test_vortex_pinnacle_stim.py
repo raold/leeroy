@@ -442,6 +442,26 @@ class NativeStimulusTest(unittest.TestCase):
         self.ordered(self.method("CanAreaTrigger"), "called.push_back(", "return false;")
         self.assertGreater(self.number("BoxWaitMs"), vortex_pinnacle.BOX_CATCH_MS)
 
+    def test_a_playerbot_that_dies_after_its_placement_leaves_its_line(self):
+        """A fall nobody caught is what S8 and S10 look for; only the fixture's own death is no data."""
+        for name, bot in ("Box", "who"), ("Spots", "bot"):
+            body = self.method(name)
+            self.ordered(body, 'if (Down(player)) { Lost("fixture_died"); return; }',
+                         f'if (Down({bot})) {{ Lost("member_died"); return; }}', "NearTo(")
+        self.assertNotIn("member_died", self.method("Owed"))
+
+    def test_a_clients_placement_that_never_arrives_ends_like_any_other(self):
+        """Update waits while the fixture is between two places, so only its own limit can end that."""
+        box = self.method("Box")
+        self.ordered(box, "NearTo(", "placedMs = Now();", "placing = client;", "sentMs = elapsed;")
+        self.ordered(self.method("Update"), "placing && elapsed - sentMs > ArriveWaitMs", '"placement_not_acked"')
+
+    def test_the_instance_is_asked_by_the_whole_guid(self):
+        """MsSinceCaught takes an ObjectGuid, and a low one doesn't convert."""
+        asked = self.text.count("MsSinceCaught(")
+        self.assertGreaterEqual(asked, 3)
+        self.assertEqual(len(re.findall(r"MsSinceCaught\(\w+->GetGUID\(\)\)", self.text)), asked)
+
     def test_a_gales_hit_is_its_casts_target_never_damage(self):
         """85159 and 85085 only knock back (hit-spells.md)."""
         hook = self.method("OnSpellCast")

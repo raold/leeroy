@@ -19,6 +19,7 @@
 #include "DojoStonecoreObserver.h"
 #include "DojoStonecoreStimulus.h"
 #include "DojoVortexPinnacleObserver.h"
+#include "DojoVortexPinnacleStimulus.h"
 
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_RAID_ACCEPTANCE) && DOJO_RAID_ACCEPTANCE
@@ -2073,6 +2074,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_stonecore();
     AddSC_dojo_sc_stimulus();
     AddSC_dojo_vortex_pinnacle();
+    AddSC_dojo_vp_stimulus();
 }
 #else
 void AddSC_dojo_raid() { }
