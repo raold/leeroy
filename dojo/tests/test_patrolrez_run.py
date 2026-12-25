@@ -51,9 +51,11 @@ def moved(line, instance, by):
 class FakeRealm:
     """dungeon-clear and mod-dojo over RA. `plays[case]` says what each attempt at it does, "pass" once they run out:
     fail (a contact before the raise), setup (the case can't be set up), gaveup (the party wipes), gone (it leaves and
-    dungeon-clear ends the run), unknown (an end nobody knows), crash (the world goes down under the run), after (it
-    goes down once the record is written), norecord, refused (the command's answer) and launch (the plan ends without a
-    run). `lost` start commands get no answer, although they are carried out."""
+    dungeon-clear ends the run), unknown (an end nobody knows), crash (the world goes down under the run), diestop (it
+    goes down at the runner's stop), after (it goes down once the record is written), norecord, refused (the command's
+    answer) and launch (the plan ends without a run). `lost` start commands get no answer, although they are carried
+    out. A case takes two polls; a run that ends by itself writes its record a poll later, and its last line and the
+    plan's END one after that."""
 
     def __init__(self, test):
         self.test, self.plays, self.lost = test, {}, 0
@@ -70,8 +72,13 @@ class FakeRealm:
             return self.start(text)
         if text.startswith(".dc test plan stop "):
             plan = text.split()[-1]
+            play = self.plans[plan]["play"]
+            if play == "diestop":
+                self.test.running = False
+                raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
             if not self.plans[plan]["over"]:
                 self.end(plan, result="aborted", failReason=lines_of.STOPPED)
+            self.test.running = play != "after"
             return f"stopping {plan}"
         if text.startswith("dojo patrolrez start "):
             return self.scenario(*text.split()[3:])
@@ -93,22 +100,23 @@ class FakeRealm:
             p["instance"] = self.instance
             self.dc(f"TESTPLAN {plan} launched tr-{plan} brc (1/1)")
             self.dc(f"TESTRUN tr-{plan} running: instance {self.instance} with 5 bosses/objectives")
-        return f"Test plan started: {plan} {text.split()[4]} total=1 concurrent=1 gear=ilvl245 seedBase={fields['seed']}"
+        return (f"Test plan started: {plan} {text.split()[4]} total=1 concurrent=1 gear=ilvl245 "
+                f"seedBase={fields['seed']}")
 
     def scenario(self, instance, case):
         [plan] = [name for name, p in self.plans.items() if not p["over"]]
         p = self.plans[plan]
         self.test.assertEqual(int(instance), p["instance"])
-        if p["case"] is not None:
-            return "dojo patrolrez: busy"
-        p["play"] = (self.plays.get(case) or ["pass"]).pop(0)
-        if p["play"] == "refused":
-            return "dojo patrolrez: no such instance"
-        p["case"] = case
+        busy = p["case"] is not None
+        if not busy:
+            p["play"] = (self.plays.get(case) or ["pass"]).pop(0)
+            if p["play"] == "refused":
+                return "dojo patrolrez: no such instance"
+            p["case"] = case
         if self.lost:
             self.lost -= 1
             raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
-        return "dojo patrolrez: started"
+        return "dojo patrolrez: " + ("busy" if busy else "started")
 
     def written(self, p):
         """The case's lines, its regroups, and the record's end if the run ended by itself."""
@@ -138,21 +146,28 @@ class FakeRealm:
         for plan, p in self.plans.items():
             if p["ending"] and self.test.running:
                 p["ending"] = False
+                self.test.log("Server.log", *p.pop("last", []))
                 self.dc(f"TESTPLAN END {plan} result=completed runs=1/1 ok=1 fail=0 duration=60s")
-            if p["over"] or p["case"] is None or p.get("played"):
+            if p["over"] or p["case"] is None:
                 continue
-            p["played"] = True
-            by = HOUR * p["instance"]
-            made, dc, p["regroups"], ended = self.written(p)
-            self.test.log("Server.log", *(moved(line, p["instance"], by) for line in made))
-            for line in dc:
-                at = time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S")) + by / 1000
-                self.test.log("DungeonClear.log", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) + line[19:])
-            if p["play"] == "crash":
-                p["over"], self.test.running = True, False
-            elif ended or p["play"] in ("after", "norecord"):
-                self.end(plan, **(ended or dict(result="aborted", failReason=lines_of.STOPPED)))
-                self.test.running = p["play"] != "after"
+            p["polls"] = p.get("polls", 0) + 1
+            if p["polls"] == 2:
+                self.play(plan, p)
+            elif p["polls"] == 3 and p["ended"]:
+                self.end(plan, **p["ended"])
+
+    def play(self, plan, p):
+        by = HOUR * p["instance"]
+        made, dc, p["regroups"], p["ended"] = self.written(p)
+        made = [moved(line, p["instance"], by) for line in made]
+        if p["ended"] and p["play"] != "gone":  # a party that left is missed before dungeon-clear ends its run
+            made, p["last"] = made[:-1], made[-1:]
+        self.test.log("Server.log", *made)
+        for line in dc:
+            at = time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S")) + by / 1000
+            self.test.log("DungeonClear.log", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) + line[19:])
+        if p["play"] == "crash":
+            p["over"], self.test.running = True, False
 
     def end(self, plan, **fields):
         p = self.plans[plan]
@@ -193,7 +208,7 @@ class SessionTest(unittest.TestCase):
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
                 (sets.raids, "provenance", lambda _: self.source),
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
-                (sets.presence, "owner_offline", lambda *_, **__: self.owner.pop(0) if self.owner else None),
+                (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}),
                 (sets, "pool_counts", lambda _: {c: 3 for c in sets.CLASSES}), (sets, "missing_rows", lambda *_: {})):
             patch.object(target, name, side_effect=stub).start()
@@ -221,6 +236,10 @@ class SessionTest(unittest.TestCase):
         if self.stuck:
             raise RuntimeError("the world does not stop")
         self.running = False
+
+    def owner_offline(self, *_, **__):
+        said = self.owner.pop(0) if self.owner else None
+        return said() if callable(said) else said
 
     def keep_logs(self, layout, out, started_at):
         for name in ("Server.log", "DungeonClear.log"):
@@ -271,11 +290,13 @@ class RunTest(SessionTest):
         for play, stops in (("pass", 1), ("setup", 1), ("gone", 0), ("gaveup", 0)):
             with self.subTest(play):
                 self.realm.sent.clear()
+                begun = self.clock.now
                 self.source = dict(source=play)
                 self.realm.plays = {"R1": [play]}
                 self.scenarios(only=("R1",))
                 first = self.realm.sent[:self.realm.sent.index("dojo patrolrez stop")]
                 self.assertEqual(sum(text.startswith(".dc test plan stop") for text in first), stops)
+                self.assertLess(self.clock.now - begun, sets.HARD_CAP_S)
 
     def test_a_failed_case_is_final_and_the_others_still_run(self):
         self.realm.plays = {"R1": ["fail"]}
@@ -283,7 +304,11 @@ class RunTest(SessionTest):
         self.assertEqual(self.cases(report), [("H", "pass"), ("R1", "fail"), ("R2", "pass"), ("R3", "pass"),
                                               ("R4", "pass")])
         self.assertFalse(report["ok"])
-        self.assertEqual(self.limit(), "60")
+        self.assertEqual((self.limit(), self.realm.grace), ("60", [300]))  # no seed follows, so nothing is read back
+
+    def test_a_fail_beats_a_pass(self):
+        seen = [dict(case="R1", verdict=v) for v in ("pass", "fail", "no data")]
+        self.assertEqual(patrolrez_run._verdicts(seen), {"R1": dict(verdict="fail", attempts=3)})
 
     def test_dungeon_clear_giving_up_is_a_fail(self):
         for play in ("gaveup", "gone"):
@@ -316,6 +341,13 @@ class RunTest(SessionTest):
         self.realm.lost = 1
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
         self.assertEqual(self.started(), ["R1", "R1"])
+
+    def test_two_starts_without_an_answer_end_the_session(self):
+        self.realm.lost = 2
+        report = self.scenarios(only=("R1", "R2"))
+        self.assertEqual((self.started(), report["ok"], self.limit(), self.running), (["R1", "R1"], False, "60", False))
+        self.assertIn("error", report)
+        self.assertNotIn("by itself", report["error"])
 
     def test_an_end_nobody_knows_stops_everything(self):
         for play in ("unknown", "norecord"):
@@ -354,7 +386,7 @@ class CrashTest(SessionTest):
         self.clock.on_sleep = poll
 
     def test_a_world_that_goes_down_by_itself_stops_everything(self):
-        for play in ("crash", "after"):
+        for play in ("crash", "after", "diestop"):
             with self.subTest(play):
                 self.source = dict(source=play)
                 self.realm.plays = {"R1": [play]}
@@ -365,6 +397,37 @@ class CrashTest(SessionTest):
                 self.assertIn("the world ended by itself", report["error"])
                 self.assertIn(str(Path(report["out"]) / "s1"), report["error"])  # where its last logs are
                 self.assertEqual((len(self.realm.grace), self.limit()), (worlds + 1, "60"))
+
+    def stops_for_a_person(self, *words):
+        report = self.scenarios(only=("R1", "R2"))
+        for word in ("the world ended by itself", str(Path(report["out"]) / "s"), *words):
+            self.assertIn(word, report["error"])
+        self.assertEqual((self.limit(), report["ok"]), ("60", False))
+        with self.assertRaisesRegex(LayoutError, "the world ended by itself.*--go-on"):
+            self.scenarios(only=("R1", "R2"))
+        return report
+
+    def test_a_world_that_goes_down_between_two_runs(self):
+        self.owner = [None, lambda: setattr(self, "running", False)]
+        self.assertEqual(self.cases(self.stops_for_a_person("between two runs")), [("R1", "pass")])
+
+    def test_a_world_that_goes_down_before_a_plan(self):
+        real = self.realm.start
+
+        def start(text):
+            if self.realm.plans:
+                self.running = False
+                raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+            return real(text)
+        with patch.object(self.realm, "start", start):
+            self.assertEqual(self.cases(self.stops_for_a_person()), [("R1", "pass")])
+
+    def test_a_world_that_goes_down_as_the_limit_is_read_back(self):
+        def poll():
+            self.realm.tick()
+            self.running = self.running and self.realm.grace != [300, 60]
+        self.clock.on_sleep = poll
+        self.assertEqual(self.cases(self.stops_for_a_person("read-back")), [("R1", "pass"), ("R2", "pass")])
 
     def test_the_guards_word_may_come_a_moment_later(self):
         self.realm.plays = {"R1": ["crash"]}
@@ -441,6 +504,15 @@ class LimitTest(SessionTest):
         report = self.scenarios(only=("R1",))
         self.assertIn("does not stop", report["shutdown_error"])
         self.assertEqual((self.limit(), report["read_back"], report["ok"]), ("60", None, False))
+
+    def test_the_last_world_must_stop_too(self):
+        def poll():
+            self.realm.tick()
+            self.stuck = self.realm.grace == [300, 60]
+        self.clock.on_sleep = poll
+        report = self.scenarios(only=("R1",))
+        self.assertEqual((report["read_back"], report["ok"]), (60, False))
+        self.assertIn("does not stop", report["shutdown_error"])
 
     def test_the_world_after_them_must_say_60(self):
         self.realm.said = 300
