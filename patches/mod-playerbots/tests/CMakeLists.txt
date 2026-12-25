@@ -211,6 +211,20 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : 
     BrcEvolutionListener)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
+# that takes a bot off one. The three below are not in the module yet.
+extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::AppendTargetExclusions(" BrcTargetExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionType type)" BrcGatherExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "Unit* TargetValue::FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions)" BrcFindTarget)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/BrcOnKneelingZealot.inc" "\n")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/BrcLeaveZealotTrigger.inc"
+    "bool BrcLeaveZealotTrigger::IsActive() { return bot == nullptr; }\n")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/BrcLeaveZealotExecute.inc"
+    "bool BrcLeaveZealotAction::Execute(Event) { return bot == nullptr; }\n")
+add_executable(brc_zealot_wiring_test BrcZealotWiring.cpp)
+target_include_directories(brc_zealot_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -895,6 +909,7 @@ add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
 add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
 add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
 add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
+add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
