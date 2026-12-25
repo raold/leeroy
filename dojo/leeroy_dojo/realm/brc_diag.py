@@ -803,6 +803,8 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
     """One try, from its state entry, its session's Server.log and DungeonClear.log and its own Errors.log lines."""
     found, _, mine = _open_run(part, entry, server, dc)
     _errors(found, errors)
+    # named before anything else of his first pull is read: a line that ends the reading below leaves them known
+    found.named = disturbance(NAMED.get(part.key, {}), trash_lines(server, mine, part.boss, 1)[0], None, [], [])[0]
     try:
         if ends := _ends(mine, part.boss):
             _fought(part, entry, found, server, mine, ends)

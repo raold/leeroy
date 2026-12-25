@@ -2657,9 +2657,11 @@ nothing and asks no realm; `--resume` reads the rulings too.
 `ruling` is `kill`, `lost`, `disturbed` (neither, and one of the two that stop a boss) or `none` (neither), and an entry
 that fits no open try is refused. Only a kill that the lines show can be ruled a kill, and only without a fault of any
 kind, and a try with a named mob in the pull, or whose party died on its way, can't be ruled `lost` or `none`, also
-beside a harness fault. A harness fault that a person ruled `none` counts as neither a kill nor a loss, the next seed
-runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as ruled, with the
-reason, and a fault 1 or 5 stays to be fixed:
+beside a harness fault. A win beside a harness fault with a named mob can therefore only be ruled `disturbed`, and is
+lost as a win. Once two of a boss's tries were disturbed, no ruling takes the stop back, even where the harness was the
+real cause: he then needs a new folder. A harness fault that a person ruled `none` counts as neither a kill nor a loss,
+the next seed runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as ruled,
+with the reason, and a fault 1 or 5 stays to be fixed:
 
 ```json
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
