@@ -252,6 +252,11 @@ bool CountsLaterSpell(uint32_t spell)
            spell == Id::Cleave;
 }
 
+bool IsPup(uint32_t /*entry*/)
+{
+    return false;
+}
+
 bool CountsMemberAura(uint32_t spell)
 {
     return spell == Id::TerrifyingRoar || spell == Id::CrepuscularVeil;

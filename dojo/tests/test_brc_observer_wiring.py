@@ -323,6 +323,59 @@ class BrcObserverWiringTest(unittest.TestCase):
                 });
                 return now;"""))
 
+    # Beauty's puppies: she summons them, so the trash's own way to the Lib (TrashOf) never tells of them.
+
+    def test_her_living_puppies_are_read_as_she_is_engaged(self):
+        self.assertIn("\nstd::vector<PupNow> PupsOf(Unit* beauty)\n", OBSERVER)
+        self.assertEqual(words(function_body(OBSERVER, "std::vector<PupNow> PupsOf")), words("""
+            std::vector<PupNow> PupsOf(Unit* beauty)
+            {
+                std::vector<PupNow> pups;
+                for (uint32 entry : Id::Pups)
+                {
+                    std::list<Creature*> found;
+                    beauty->GetCreatureListWithEntryInGrid(found, entry, SearchYards);
+                    for (Creature* pup : found)
+                        if (pup->IsAlive())
+                            pups.push_back(PupNow{ pup->GetGUID().GetRawValue(), pup->IsInCombat() });
+                }
+                return pups;"""))
+
+    def test_an_engage_a_puppy_s_joining_and_trash_s_are_told_apart(self):
+        """The core calls the hook after her script has called the puppies, so those already fight as she is read."""
+        self.assertIn(words("""
+            InstanceScript* script = ScriptOf(unit->GetMap());
+            if (std::optional<Boss> const boss = BossOf(script, unit))
+            {
+                run->BossFights(*boss, Now());
+                if (*boss == Boss::Beauty)
+                    run->PupsAtEngage(PupsOf(unit), Now());
+            }
+            else if (IsPup(unit->GetEntry()))
+                run->PupFights(unit->GetGUID().GetRawValue());
+            else if (Creature* mob = TrashOf(script, unit))
+                run->TrashFights(mob->GetGUID().GetRawValue(), mob->GetSpawnId(), mob->GetEntry(), Now());
+            }"""), words(method_body(class_body("BrcUnits"), "OnUnitEnterCombat")))
+
+    def test_a_puppy_s_death_and_a_member_s_hit_on_runty_are_told(self):
+        units = class_body("BrcUnits")
+        self.assertIn("\n            if (IsPup(unit->GetEntry()))\n                run->PupDied(Now());\n",
+                      method_body(units, "OnUnitDeath"))
+        # beside the chain's, so a pet's hit is its owner's and nobody else's counts
+        self.assertIn(words("""
+            Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            if (!player)
+                return;
+            if (victim->GetEntry() == Id::Chain)"""), words(method_body(units, "OnDamage")))
+        self.assertIn(words("""
+            else if (victim->GetEntry() == Id::Runty)
+                run->RuntyHit();
+            else if (Creature* mob = TrashOf(ScriptOf(victim->GetMap()), victim))"""),
+                      words(method_body(units, "OnDamage")))
+        for call in ("PupsAtEngage(", "PupFights(", "PupDied(", "RuntyHit("):
+            with self.subTest(call=call):
+                self.assertEqual(OBSERVER.count("run->" + call), 1)
+
     def test_an_empty_beam_s_line_reaches_the_log(self):
         """The Lib gives the lines back at a zealot's own stack and at her end; one that isn't written is lost."""
         apply = words(method_body(class_body("BrcUnits"), "OnAuraApply"))

@@ -432,6 +432,7 @@ std::string FormatDeath(DeathLine const& line);
 // against these before it takes the lock or a member's role.
 bool CountsLaterSpell(uint32_t spell);
 bool CountsMemberAura(uint32_t spell);
+bool IsPup(uint32_t entry);  // one of Beauty's puppies that fight beside her: not Runty
 
 // Round 3's diagnosis (brc-diagnosis-session-design.md, registered 2026-12-24 before any run). No gate reads these lines.
 //   dojo_brc_stage  once, when the first member arrives at one of dungeon-clear's later starts
@@ -785,6 +786,13 @@ private:
     std::optional<std::pair<uint64_t, uint64_t>> pair;
 };
 
+// One of Beauty's puppies, alive as she is engaged.
+struct PupNow
+{
+    uint64_t guid;
+    bool fighting;
+};
+
 // A player as a Skullcracker finds it when it goes off.
 struct LandedPlayer
 {
@@ -857,6 +865,13 @@ public:
     void TrashHit(uint64_t guid, uint64_t nowMs);
     void TrashStanding(std::set<uint64_t> const& fighting);
     void TrashDied(uint64_t guid, uint64_t nowMs);
+    // Beauty's puppies, which she summons, so they are no trash of the dungeon's own: the living ones as she is
+    // engaged, read right after BossFights in the same ms; one entering combat; one's death; a member's damage on
+    // Runty.
+    void PupsAtEngage(std::vector<PupNow> const& /*living*/, uint64_t /*nowMs*/) { }
+    void PupFights(uint64_t /*pup*/) { }
+    void PupDied(uint64_t /*nowMs*/) { }
+    void RuntyHit() { }
     // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs = 0);  // a cast that went off
