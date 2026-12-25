@@ -322,7 +322,7 @@ DOJO_TEST(PatrolWatchesTheRegroupsCaseUntilTheNextPull)
     CHECK_EQ(std::string(drive.State()), std::string("done"));
 
     Drive slow = Struck("R4", 45.0);
-    CHECK(slow.See(Well(2000 + 480000)) == Order::End);
+    CHECK(slow.See(Well(2000 + 610000)) == Order::End);
     CHECK_EQ(std::string(slow.State()), std::string("done"));
 }
 

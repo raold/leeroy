@@ -18,12 +18,52 @@ WAIT = (222.2, 982.2, 191.4, 32.9)
 ENTRANCE = (209.9, 1130.0, 205.6, 180.0)
 BODY = (212.1, 921.2, 191.0, 3.0)
 
+STOPPED = "aborted by .dc test stop"
+# Every way dungeon-clear ends a run (DcTestRunVerdict.h, DcTestRunJob.cpp, and each text of DisableDungeonClear and of
+# a pause, 2026-12-24), as its record writes it.
+GAVE_UP = [
+    ("wipe", "party wiped on Rom'ogg Bonecrusher (last standing: Kyna)"),
+    ("wipe", "party wiped out of combat"),
+    ("wipe", "party wiped to trash: Crazed Mage (last standing: Kyna)"),
+    ("disabled", "run disabled: The party wiped \u2014 dungeon clear disabled"),
+    ("disabled", "run disabled: Tanka died and no one left alive can resurrect \u2014 killed by Rom'ogg Bonecrusher"),
+    ("disabled", "run disabled: Tanka died and no one left alive can resurrect"),
+    ("disabled", "run disabled: Couldn't get Tanka resurrected in time \u2014 killed by trash: Crazed Mage"),
+    ("disabled", "run disabled: Tanka died"),
+    ("disabled", "run disabled: Left the dungeon \u2014 dungeon clear disabled."),
+    ("stalled_timeout", "stalled for over 120s: Can't reach Karsh Steelbender: the route dead-ends short of it"),
+    ("stalled_timeout", "stalled for over 120s: (no reason)"),
+    ("no_progress", "no boss/objective progress for 600s"),
+    ("overall_timeout", "exceeded the overall time limit (7200s)"),
+    ("paused_timeout", "paused for over 300s: a closed door is blocking the path"),
+    ("paused_timeout", "paused for over 300s: waiting at Rom'ogg Bonecrusher \u2014 resume when ready"),
+]
+OURS = [
+    ("aborted", STOPPED),
+    ("aborted", "GM logged out mid-run"),
+    ("disabled", "run disabled: Dungeon clear disabled."),
+    ("paused_timeout", "paused for over 300s: paused at your request"),
+]
+UNREAD = [
+    ("aborted", "leader tank vanished"),
+    ("aborted", "aborted"),
+    ("disabled", "run disabled: run disabled (no reason captured)"),
+    ("disabled", "run disabled: Dungeon clear moved to Magea."),
+    ("disabled", "run disabled: Medivh's shield hit 0 \u2014 the Dark Portal event failed"),
+    ("paused_timeout", "paused for over 300s: (no reason)"),
+    ("success", ""),
+    ("setup_failed", "tank vanished before start"),
+    ("lab_done", ""),
+    ("a new result", "a new reason"),
+    (None, None),
+]
+
 
 def record(**changed):
     comp = [{"guid": g, "name": n, "role": "tank" if g == TANK else "dps",
              "class": "shaman" if g == SHAMAN else "mage"} for g, n in NAMES.items()]
     return dict(schema=15, instanceId=12, startedAtMs=DIED - 60000, endedAtMs=DIED + 500000, comp=comp,
-                regroups=[]) | changed
+                result="aborted", failReason=STOPPED, regroups=[]) | changed
 
 
 def step(state, ms=0, why="none", case="R1", instance=12):
@@ -127,11 +167,34 @@ class JudgeTest(unittest.TestCase):
         case.lines[40] = case.lines[40].replace("alive=1", "alive=yes")
         self.judged("no data", case, (), "bad alive")
 
-    def test_a_run_that_ended_early(self):
-        self.judged("fail", Case(up=None, seconds=100, end=("done", "party_gone")), (), "the run ended")
-        inside = dict(more=lambda p, s: dict(at=BODY) if p == PRIEST else {}, end=("done", "party_gone"))
-        self.judged("no data", Case(seconds=100, **inside), (), "the run ended")
+    def ended(self, result, reason, up=None):
+        """A run that was over after 100 s, before all stood alive outside: the tank dead, or a member in his disc."""
+        more = {} if up is None else dict(more=lambda p, s: dict(at=BODY) if p == PRIEST else {})
+        case = Case(up=up, seconds=100, end=("done", "party_gone"), **more)
+        return patrolrez.judge("R1", case.lines, (), record(result=result, failReason=reason))
+
+    def test_who_ended_the_run_early_decides(self):
+        """PM 2026-12-24: dungeon-clear giving up is how a fault in the way back would show itself."""
+        for up in (None, 60):
+            for wanted, ask, ends in (("fail", False, GAVE_UP), ("no data", False, OURS), ("no data", True, UNREAD)):
+                for result, reason in ends:
+                    with self.subTest(up=up, result=result, reason=reason):
+                        got = self.ended(result, reason, up)
+                        self.assertEqual((got.verdict, got.ask), (wanted, ask), got.detail)
+                        self.assertIn(str(result), got.detail)
+                        self.assertNotIn("Tanka", got.detail)  # ids and codes only
+
+    def test_a_contact_before_our_own_stop_is_still_a_fail(self):
+        case = Case(up=None, seconds=100, end=("done", "party_gone"))
+        self.judged("fail", case, [contact(40000)], "contact with him after 40")
+
+    def test_lines_that_just_stop_are_no_data(self):
         self.judged("no data", Case(up=None, seconds=100, end=None), (), "the lines stop")
+        self.judged("no data", Case(up=None, seconds=100, end=("failed", "stopped")), (), "the lines stop")
+
+    def test_only_an_unread_end_asks(self):
+        self.assertFalse(self.judged("pass", Case()).ask)
+        self.assertFalse(self.judged("no data", Case(skip=(30, 31, 32))).ask)
 
     def test_the_wrong_party_or_record_is_no_data(self):
         self.judged("no data", Case(), rec=record(comp=[]))
@@ -207,20 +270,50 @@ class RegroupTest(unittest.TestCase):
                         dc_lines=[regrouped(self.AT * 1000 - 500), contact(at), contact(200000)])
 
     def test_the_party_goes_on_by_itself(self):
-        self.judged("fail", self.case(pull=999, seconds=480), "point 6", dc_lines=[regrouped(39500)])
+        self.judged("fail", self.case(pull=999, seconds=610), "point 6", dc_lines=[regrouped(39500)])
         self.judged("fail", self.case(), "point 6",
                     dc_lines=[regrouped(39500), contact(200000, "Magea")])  # not its tank
         dead = dict(alive=0, hp=0.0)
         self.judged("fail", self.case(lambda p, s: dead if p == MAGE and s > 190 else {}), "point 6")
 
+    def test_the_regroup_comes_as_soon_as_a_raise_would_have_to(self):
+        self.AT = 250
+        late = self.case(pull=400, seconds=420)
+        self.judged("fail", late, "point 1", "249.5 s", dc_lines=[regrouped(249500), contact(400000)])
+        self.assertEqual(patrolrez.WATCH_MS["R4"], patrolrez.ALIVE_MS + patrolrez.WAIT_MS + patrolrez.PULL_MS + 10000)
+
+    def test_who_ended_the_run_after_the_regroup(self):
+        """Stalled on the new way back: a fail. Stopped by us: no data, unless a point was already broken."""
+        once = [dict(t=100, entry=39665, name="Rom'ogg Bonecrusher")]
+        def ended(result, reason, seconds=150, **more):
+            case = self.case(pull=999, seconds=seconds, end=("done", "party_gone"), **more)
+            return patrolrez.judge("R4", case.lines, [regrouped(39500)],
+                                   record(regroups=once, result=result, failReason=reason))
+        for wanted, ask, ends in (("fail", False, GAVE_UP), ("no data", False, OURS), ("no data", True, UNREAD)):
+            for result, reason in ends:
+                with self.subTest(result=result, reason=reason):
+                    got = ended(result, reason)
+                    self.assertEqual((got.verdict, got.ask), (wanted, ask), got.detail)
+        self.assertIn("point 6", ended(*GAVE_UP[9]).detail)
+        self.assertEqual(ended(*OURS[0], seconds=45).verdict, "no data")  # too early for points 2 and 6
+        broken = ended(*OURS[0], more=lambda p, s: dict(at=WAIT) if p == MAGE else {})
+        self.assertEqual(broken.verdict, "fail", broken.detail)
+        self.assertIn("point 2", broken.detail)
+
+    def test_who_ended_the_run_before_any_regroup(self):
+        for wanted, (result, reason) in (("fail", GAVE_UP[4]), ("no data", OURS[0]), ("no data", UNREAD[0])):
+            with self.subTest(result=result, reason=reason):
+                case = Case("R4", up=None, seconds=100, end=("done", "party_gone"))
+                self.judged(wanted, case, dc_lines=(), rec=record(result=result, failReason=reason))
+
     def test_a_raise_instead(self):
         # Whoever is raised stands up where the raiser stood.
-        inside = Case("R4", more=lambda p, s: dict(at=BODY) if p == TANK and s < 90 else {}, seconds=480)
+        inside = Case("R4", more=lambda p, s: dict(at=BODY) if p == TANK and s < 90 else {}, seconds=610)
         self.judged("fail", inside, "from inside", dc_lines=(), rec=record())
-        self.judged("no data", Case("R4", seconds=480), "from outside", dc_lines=(), rec=record())
+        self.judged("no data", Case("R4", seconds=610), "from outside", dc_lines=(), rec=record())
 
     def test_neither(self):
-        self.judged("fail", Case("R4", up=None, seconds=480), "no regroup", dc_lines=(), rec=record())
+        self.judged("fail", Case("R4", up=None, seconds=610), "no regroup", dc_lines=(), rec=record())
 
 
 class WorldSideTest(unittest.TestCase):
