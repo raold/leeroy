@@ -481,6 +481,7 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     Pull(run, states, Boss::Ozruk, 800000, 990000);
     states = With(states, Boss::Azil, Enc::InProgress);
     run.BossStates(states, Open + 1000000);
+    run.Summons({}, Open + 1050000);  // the most followers and wells: only from a sample in her pull
     run.AzilLanded(Open + 1100000);  // azil_land_ms is written only after her landing (R9, P8)
     states = With(states, Boss::Azil, Enc::Done);
     run.BossStates(states, Open + 1170000);
