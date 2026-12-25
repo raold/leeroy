@@ -151,11 +151,32 @@ class OptionsTest(RunHarness):
                     self.run_with(log_tags=tags)
                 self.assertEqual(stim.stimuli_of(json.loads(left[0])), expected)
 
-    def test_logs_that_cannot_be_read_leave_every_stimulus_unread(self):
+    def test_logs_that_cannot_be_read_leave_every_stimulus_unread_and_print_its_lines(self):
+        """The native's lines are all there is then, so a person finds each in the output, a failing one too."""
+        failing = "dojo_brc_stim name=puppy lucky_attackable=0"
+        self.native = FakeNative(lines=LINES | {"puppy": [failing]})
         with patch.object(stim, "read_logs", side_effect=PermissionError("locked")):
             report = self.run_with(log_tags=TAGS)
-        self.assertIn("locked", report["verdict_error"])
         self.assertEqual(stim.stimuli_of(report["stimuli"]), {})
+        self.assertEqual({g["verdict"] for g in report["gates"]}, {"no data"})
+        for said in ("PermissionError: locked", "brc-puppy-", failing, OWN, LINES["restart"][0]):
+            self.assertIn(said, report["logs_error"])
+
+    def test_a_log_that_breaks_off_the_reading_prints_the_voids_before_it_too(self):
+        """The second boot's log is locked: the first boot's void stands in the output beside the lines never read."""
+        self.edit = lambda session, lines: [line for line in lines if "token=brc-puppy-" not in line]
+        real = Path.read_text
+
+        def locked(path, *args, **kw):
+            if path.name == "Server.log" and path.parent.name == "after-restart":
+                raise PermissionError("locked")
+            return real(path, *args, **kw)
+        with patch.object(Path, "read_text", locked):
+            report = self.run_with(log_tags=TAGS)
+        for said in ("PermissionError: locked", "void: its marks", LINES["puppy"][0], LINES["restart"][0]):
+            self.assertIn(said, report["logs_error"])
+        self.assertNotIn(OWN, report["logs_error"])  # read and judged
+        self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G8"], "no data")
 
     def test_a_stimulus_is_read_from_its_own_boots_log_only(self):
         kept = {}
