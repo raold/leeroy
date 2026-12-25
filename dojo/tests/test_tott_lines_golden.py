@@ -11,8 +11,10 @@ from pathlib import Path
 from leeroy_dojo.realm import gates, tott
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_lines.jsonl"
+# Counts that show a bar's own count could have counted (gate rule H). The judge has no floor on them yet.
+EXPOSURE = {"before_ulthok_samples": "count", "corruptions_before_max": "count", "stall_samples": "count"}
 TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FIGHT),
-        "neptulon": ("dojo_tott_neptulon", tott.NEPTULON), "mech": ("dojo_tott_mech", tott.MECH),
+        "neptulon": ("dojo_tott_neptulon", tott.NEPTULON), "mech": ("dojo_tott_mech", {**tott.MECH, **EXPOSURE}),
         "flat": ("dojo_tott_flat", tott.FLAT), "enslave": ("dojo_tott_enslave", tott.PARTY_ENSLAVE),
         "regen": (tott.REGEN_TAG, tott.REGEN),
         # How each pull ended, for reading a lost one: the judge reads none of it, so its fields stand here.
@@ -51,7 +53,7 @@ class TottLinesGoldenTest(unittest.TestCase):
     def test_the_mech_line_carries_every_field_in_order(self):
         for case in (c for c in load_cases() if c["kind"] == "mech"):
             raw, = gates.raw([case["line"]], "dojo_tott_mech")
-            self.assertEqual(list(raw), ["instance", *tott.MECH])
+            self.assertEqual(list(raw), ["instance", *TAGS["mech"][1]])
 
     def test_the_fixture_covers_every_line_and_stimulus(self):
         self.assertEqual({c["kind"] for c in load_cases()}, set(TAGS) | set(tott.STIM))

@@ -775,6 +775,41 @@ DOJO_TEST(BrcRunCountsStalledSecondsBesideRaz)
     CHECK_EQ(Closed(run).at("raz_stall_near"), std::string("2"));
 }
 
+// Rule H: raz_stall_near may be 0, so the line says in how many seconds a stall beside Raz could have been seen.
+DOJO_TEST(BrcRunCountsTheSecondsABotWasReadBesideRaz)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);  // nobody beside him
+    run.BesideRaz();
+    run.Tick(Quiet(), 0, false, 1000);
+    run.BesideRaz();
+    run.Tick(Quiet(), 0, true, 2000);
+    run.BesideRaz();
+    run.Tick(Quiet(), 0, false, 3000);
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("raz_near_samples"), std::string("3"));
+    CHECK_EQ(mech.at("raz_stall_near"), std::string("1"));
+
+    Run never(Instance);
+    never.Tick(Quiet(), 0, false, 0);
+    CHECK_EQ(Closed(never).at("raz_near_samples"), std::string("0"));
+}
+
+// Rule H, its other half: that the reading finds a stall at all, wherever dungeon-clear had one.
+DOJO_TEST(BrcRunCountsEveryStalledSecondOfTheRun)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Stalled();
+    run.Tick(Quiet(), 0, false, 1000);
+    run.Stalled();
+    run.Tick(Quiet(), 0, false, 2000);
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("stall_samples"), std::string("2"));
+    CHECK_EQ(mech.at("raz_stall_near"), std::string("0"));
+    CHECK_EQ(mech.at("raz_near_samples"), std::string("0"));
+}
+
 DOJO_TEST(BrcRunTakesBeamHitsFromCorlasKillPull)
 {
     {

@@ -62,6 +62,17 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertRegex(sample, r"if \(!player->IsCharmed\(\) && !PlayerbotAI::IsHeal\(player\)\)\n"
                                  r"\s*sample\.nonHealers\[guid\] = [^;]*GetVictim\(\)[^;]*;")
 
+    def test_a_sample_says_whether_a_stall_reason_was_read(self):
+        """Gate rule H: before_ulthok_samples shows that stalls_before_ulthok could have counted, so the sample says so
+        only after a bot running dungeon-clear had its stall reason read."""
+        sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
+        self.assertRegex(sample, r"if \(PlayerbotAI\* ai = GET_PLAYERBOT_AI\(player\);"
+                                 r" ai && DcRun::Of\(ai\)\.enabled\)\n\s*\{\n"
+                                 r"\s*if \(!ai->[^;]*DcKey::StallReason[^;]*empty\(\)\)\n"
+                                 r"\s*sample\.stalled = true;\n\s*sample\.stallRead = true;\n\s*\}\n")
+        self.assertEqual(sample.count("sample.stallRead"), 1)
+        self.assertEqual(self.text.count("run->Tick(States(script), SampleOf(map, script), Now())"), 1)
+
     def test_a_sample_has_each_boss_s_health_and_the_members_alive(self):
         """For the end line: a dead or absent boss has no health to read, and nobody there is not nobody alive."""
         sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
