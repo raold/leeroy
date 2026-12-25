@@ -6,6 +6,7 @@ import dataclasses
 import itertools
 import json
 import os
+import re
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,8 @@ G8_FAIL = dict(wipe=["dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 fo
 C8_FAIL = dict(puppy=["dojo_brc_stim name=puppy beauty_out=0 pulls=2"])
 ENDINGS = ("whole", "error", "killed", "cut short")
 LOST = ("voided by the log", "killed", "logs locked")  # how a stimulus is left whose lines no judge reads
+UNREAD = ("The report.json on disk is out of date; nobody could judge some stimuli of its build, or has cleared their "
+          "runs: ")
 SOUND = "20261222_100000-brc-stim-sound"
 G9_FAIL = "dojo_brc_stim name=quickkill boss=corla auras_left=2"
 
@@ -345,6 +348,20 @@ class StimFailsTest(Fixture):
                     with self.assertRaisesRegex(LayoutError, f"{ahead}.*have run again"):
                         self.run_sets()
 
+    def test_a_last_run_without_a_date_in_its_name_is_told_as_such(self):
+        """A copy somebody left there. Neither the clock nor new stimuli would help."""
+        for ending in ("whole", "error"):
+            with self.subTest(ending=ending):
+                self.setUp()
+                old, name = self.put(9, "old", ending), "backup-brc-stim-old"
+                (self.root / "data/runs" / old).rename(self.root / "data/runs" / name)
+                self.put(10, "sound")
+                with self.assertRaises(LayoutError) as refused:
+                    self.run_sets()
+                self.assertRegex(str(refused.exception), f"{name} begins with no date.*take it out of runs/")
+                for other in ("clock", "have run again"):
+                    self.assertNotIn(other, str(refused.exception))
+
     def test_of_several_unsound_runs_the_last_is_the_one_asked_for_the_clock(self):
         self.put(11, "first", "error")
         ahead = self.put(13, "ahead", "error")
@@ -572,7 +589,7 @@ class StimFailsTest(Fixture):
                           (dict(reason=3), "has no reason"), (dict(by=None), "has no by"),
                           (dict(run=None), "names another run"),
                           (dict(run="20261222_080000-brc-stim-bad"), "names another run"),
-                          ("{", "unreadable"), ("[]", "unreadable"), ("3", "unreadable")):
+                          ("{", "unreadable"), ("[]", "unreadable"), ("3", "unreadable"), ("", "unreadable")):
             with self.subTest(said=said):
                 self.setUp()
                 bad = self.unread(9, "bad")
@@ -582,6 +599,41 @@ class StimFailsTest(Fixture):
                 else:
                     (self.root / "data/runs" / bad / "cleared.json").write_text(said, encoding="utf-8")
                 self.assertRegex(self.held_back() or "", f"{bad} \\(cleared.json {why}")
+
+    def test_a_clearing_with_a_byte_order_mark_counts(self):
+        """Windows PowerShell 5.1 writes one with `-Encoding utf8`."""
+        bad = self.unread(9, "bad")
+        self.put(10, "sound")
+        self.clear(bad)
+        path = self.root / "data/runs" / bad / "cleared.json"
+        path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
+        self.assertIsNone(self.held_back())
+        self.assertEqual(self.report["attempts"][0]["clearing"]["by"], "PM")
+
+    def test_a_refused_judgment_names_the_runs_nobody_has_cleared_since_its_report(self):
+        """Review of the unread lines, m3: the report on disk still says ok. A run the guard held, another build's and
+        one that is cleared say nothing."""
+        self.put(10, "sound")
+        out = Path(self.run_sets()["out"])
+        sql = self.root / "data/sql/test-dungeon.sql"
+
+        def said():
+            sql.write_text(test_sets.SQL + "-- another\n", encoding="utf-8")  # refused, whatever else there is
+            text = self.refused(out)
+            sql.write_text(test_sets.SQL, encoding="utf-8")
+            return text
+
+        self.unread(11, "held", void=True)
+        self.unread(12, "foreign", source="other")
+        self.clear(self.unread(13, "cleared"))
+        self.assertNotIn(self.STALE, said())
+        first, second = self.unread(14, "first", "killed"), self.unread(15, "second")
+        self.assertRegex(said(), f"--sql-out files changed.*{re.escape(UNREAD)}{first}, {second}, so no report from "
+                                 "before them is ok$")
+        self.assertFalse(self.rejudged(out)["ok"])  # which lists both
+        self.assertNotIn(self.STALE, said())
+        self.clear(first)
+        self.assertNotIn(self.STALE, said())
 
     def test_unread_lines_under_another_configuration_or_binary_of_the_same_commits_hold_too(self):
         """As a failing line would: neither provisioning another overlay nor building again may clear what nobody has
@@ -633,7 +685,7 @@ class StimFailsTest(Fixture):
                 self.put(10, "sound")
                 self.assertIsNone(self.held_back())
                 [listed] = self.report["attempts"][:1]
-                self.assertEqual((listed["folder"], len(listed["unread_lines"])), (held, 1))
+                self.assertEqual((listed["folder"], len(listed.get("unread_lines", []))), (held, 1))
                 self.assertNotIn("clearing", listed)
                 self.assertTrue(self.report["ok"], self.report)
         self.setUp()
@@ -691,24 +743,22 @@ class StimFailsTest(Fixture):
 
     def test_nothing_changes_for_a_dungeon_without_log_tags(self):
         """The Throne's table among them: its stimuli never have the key, so its lines are judged as they are reported,
-        held or killed, and no clearing is asked for or read."""
+        killed or not, and no clearing is asked for or read. None of the three has the runner's own guard either, the
+        only one that voids a stimulus there (test_stonecore_stim.py)."""
         for table in (brc_stim.DUNGEON, tott_stim.DUNGEON, tjs_stim.DUNGEON):
-            self.assertEqual(table.log_tags, (), table.key)
-        for how in LOST:
+            self.assertEqual((table.log_tags, table.live_guards), ((), False), table.key)
+        for how in LOST[1:]:
             with self.subTest(how=how):
                 self.setUp()
                 bad = self.unread(9, "bad", how, tagged=False)
                 self.put(10, "sound")
                 self.clear(bad)
                 said = self.held_back()
-                if how == "voided by the log":  # void, so its line is no reading; only the runner's own guard does this
-                    self.assertIsNone(said)
-                else:
-                    self.assertRegex(said or "", f"{bad}: G8 .*only a new build")
-                    self.assertNotIn("cleared", said)
-                    out = self.root / "data/runs" / "20261222_130000-brc-sets-x"
-                    self.report = dict(attempts=sets.attempts(self.layout, self.table, out, dict(source="abc")))
-                self.assertEqual([a for a in self.report["attempts"] if {"unread_lines", "clearing"} & set(a)], [])
+                self.assertRegex(said or "", f"{bad}: G8 .*only a new build")
+                self.assertNotIn("cleared", said)
+                out = self.root / "data/runs" / "20261222_130000-brc-sets-x"
+                attempts = sets.attempts(self.layout, self.table, out, dict(source="abc"))
+                self.assertEqual([a for a in attempts if {"unread_lines", "clearing"} & set(a)], [])
 
 
 class CliTest(unittest.TestCase):
@@ -727,6 +777,15 @@ class CliTest(unittest.TestCase):
             "     unread stimulus lines in s1, cleared by PM (the log's own count): t1 void: x; it reported: a",
             "     unread stimulus lines in s2, held (no cleared.json): t2 never read; it reported: b; t3",
             "     unread stimulus lines in s3, void, not counted: t4"])
+
+    def test_the_command_prints_the_lines_of_a_stimulus_the_runner_s_own_guard_stopped(self):
+        attempts = [dict(folder="s1", gates={}, failures=[], aborted=[], guarded_lines=["t1 void: x; it reported: a"])]
+        done = dict(ok=False, out="o", gates=[], left={}, paused=None, stimuli_report="s1", attempts=attempts)
+        with patch.object(cli, "load", return_value="layout"), patch.object(sets, "rejudge", return_value=done), \
+                patch("builtins.print") as printed:
+            cli.run(test_sets.CliTest.parse("--dungeon", "brc", "--judge", "D"))
+        self.assertIn("     stimulus lines in s1, void by the runner's own guard, not counted: t1 void: x; it "
+                      "reported: a", [call.args[0] for call in printed.call_args_list])
 
     def test_the_command_prints_each_failing_line_and_says_which_do_not_count(self):
         failing = dict(G8="obsidius", C8="puppy")
