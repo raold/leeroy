@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:20:23 -0500
+Date: Fri, 25 Dec 2026 03:13:04 -0500
 Subject: [PATCH] Hold a room-clear fight at a camp the boss walks past
 
 A room-aggro row whose boss walks a round (Rom'ogg) drags its trash to a
@@ -14,25 +14,31 @@ camp is let go at once.
 Switch: DungeonClear.RoomClearHoldRoundCamp (1).
 ---
  conf/mod_dungeon_clear.conf.dist              |  14 +
- mod-dungeon-clear.cmake                       |   1 +
+ mod-dungeon-clear.cmake                       |   2 +
  .../DungeonClear/Action/DcFollowerActions.cpp |  16 +-
- .../DungeonClear/Action/DcPullActions.cpp     | 146 ++++++++--
+ .../DungeonClear/Action/DcPullActions.cpp     | 146 ++++++++-
  src/Ai/Dungeon/DungeonClear/DcPullContext.h   |  37 +++
  .../Settings/DcSettingsRegistry.h             |   4 +
  .../Trigger/DungeonClearTriggers.cpp          |   4 +
- .../Dungeon/DungeonClear/Util/DcBossRound.h   | 205 ++++++++++++++
- .../DungeonClear/Util/DcBossRoundLive.cpp     | 142 ++++++++++
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   | 218 +++++++++++++
+ .../DungeonClear/Util/DcBossRoundLive.cpp     | 142 ++++++++
  .../DungeonClear/Util/DcBossRoundLive.h       |  43 +++
  .../DungeonClear/Util/DcLeaderSignal.cpp      |   5 +
  .../DungeonClear/Util/DcLeaderSignal.h        |   5 +
- .../DungeonClear/Util/DcPullPlanner.cpp       | 103 +++++---
+ .../DungeonClear/Util/DcPullPlanner.cpp       | 103 ++++--
  .../Dungeon/DungeonClear/Util/DcPullPlanner.h |   8 +
- t/TestBossRound.cpp                           | 249 ++++++++++++++++++
- 15 files changed, 931 insertions(+), 51 deletions(-)
+ .../Dungeon/DungeonClear/Util/DcRoundFight.h  | 193 +++++++++++
+ t/SourceText.h                                |  89 +++++
+ t/TestBossRound.cpp                           | 288 ++++++++++++++++
+ t/TestRoundFight.cpp                          | 307 ++++++++++++++++++
+ 18 files changed, 1573 insertions(+), 51 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h
+ create mode 100644 t/SourceText.h
  create mode 100644 t/TestBossRound.cpp
+ create mode 100644 t/TestRoundFight.cpp
 
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
 index 92a734cc..d7a7e7d4 100644
@@ -60,14 +66,15 @@ index 92a734cc..d7a7e7d4 100644
  #    DungeonClear.ObjectiveArriveRadius
  #        Default arrival radius (yards) at which a non-combat TRAVEL objective
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
-index e47ce0e5..a1533a2a 100644
+index e47ce0e5..3d212654 100644
 --- a/mod-dungeon-clear.cmake
 +++ b/mod-dungeon-clear.cmake
-@@ -165,6 +165,7 @@ if (BUILD_TESTING)
+@@ -165,6 +165,8 @@ if (BUILD_TESTING)
              "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
              "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
              "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
 +            "${MOD_PATH}/t/TestBossRound.cpp"
++            "${MOD_PATH}/t/TestRoundFight.cpp"
              "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
              "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
              "${MOD_PATH}/t/TestStonecore.cpp"
@@ -421,10 +428,10 @@ index bdbbff5c..175e74b5 100755
      // time it arrives, so there is nothing to steer. A scripted pull tags at range,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
 new file mode 100644
-index 00000000..3ec58832
+index 00000000..37bba820
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,218 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -536,6 +543,19 @@ index 00000000..3ec58832
 +        TooClose,    // not held: no leash is short enough to fight with
 +        NotHere,     // let go: the fight isn't at the camp
 +    };
++
++    // Stub: as today, from where he is. The red says so.
++    inline bool InHisRoom(Round const&, Spot him, Spot tank, float yards)
++    {
++        return Between(him, tank) <= yards;
++    }
++
++    inline char const* Name(Hold why)
++    {
++        return why == Hold::None || why == Hold::Boxed || why == Hold::Round ? "" : nullptr;
++    }
++
++    inline bool MayPlant(Hold) { return true; }
 +
 +    struct CampFacts
 +    {
@@ -1023,12 +1043,306 @@ index 0177e2c3..63cbf78e 100644
  };
  
  #endif  // _DC_PULL_PLANNER_H
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h
+new file mode 100644
+index 00000000..fc0d4e5f
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h
+@@ -0,0 +1,193 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCROUNDFIGHT_H
++#define _PLAYERBOT_DCROUNDFIGHT_H
++
++#include <cstdint>
++#include <cstdio>
++#include <string>
++
++#include "DcBossRound.h"
++
++// The run record's account of the fights beside a boss who walks a round (pure; DcBossRoundLive.h reads the live side).
++//
++// Each fight the tank has while his room is being cleared is exactly one Camp from its first step on, so one that ends
++// in a wipe is counted too. And each time he joins, From says what the group was doing until then.
++namespace DcRoundFight
++{
++    using DcBossRound::Hold;
++
++    enum class Camp : std::uint8_t
++    {
++        WalkIn,       // not asked: fought where it began
++        OnTheWay,     // not asked: the drag never got to its camp
++        BossCame,     // not asked: he was in the fight before the camp was reached
++        SwitchedOff,  // not asked: RoomClearHoldRoundCamp is off
++        Unasked,      // not asked and no reason known: a hole in the rule
++        Held,
++        TooClose,     // refused (DcBossRound::CampTooClose)
++        NotHere,      // the drag was given up and the fight is elsewhere
++    };
++
++    // One step of the fight. `judged` = the camp's answer has taken in where the tank is as the fight begins there.
++    struct Step
++    {
++        bool dragged = false;
++        bool atCamp = false;
++        bool judged = false;
++        bool enabled = true;
++        bool bossFighting = false;
++        Hold hold = Hold::None;
++    };
++
++    inline Camp CampOf(Step const& step)
++    {
++        return step.atCamp ? Camp::WalkIn : Camp::Held;  // stub, wrong on purpose
++    }
++
++    // Nothing that happens later changes it.
++    inline bool IsFinal(Camp camp)
++    {
++        return camp == Camp::WalkIn;  // stub
++    }
++
++    inline char const* Counter(Camp camp)
++    {
++        switch (camp)
++        {
++            case Camp::WalkIn:
++                return "roundCampNotAskedWalkIn";
++            case Camp::OnTheWay:
++                return "roundCampNotAskedOnTheWay";
++            case Camp::BossCame:
++                return "roundCampNotAskedBossCame";
++            case Camp::SwitchedOff:
++                return "roundCampNotAskedSwitchedOff";
++            case Camp::Held:
++                return "roundCampHeld";
++            case Camp::TooClose:
++                return "roundCampTooClose";
++            case Camp::NotHere:
++                return "roundCampNotHere";
++            default:
++                return "roundCampNotAskedUnknown";
++        }
++    }
++
++    enum class From : std::uint8_t
++    {
++        Walk,  // neither of the others: on the way, or waiting
++        Rest,
++        Loot,
++        Fight,
++    };
++
++    // He joins: whom he goes for, how far from him and how far off his path that is.
++    struct Join
++    {
++        From from = From::Walk;
++        bool pet = false;
++        float dist = 0.0f;
++        float spotToRound = 0.0f;
++        float notice = 0.0f;
++
++        // Farther than he notices anybody: somebody hit him.
++        bool Hit() const { return dist < notice; }  // stub
++    };
++
++    inline char const* Name(From from)
++    {
++        switch (from)
++        {
++            case From::Rest:
++                return "rest";
++            case From::Loot:
++                return "loot";
++            case From::Fight:
++                return "fight";
++            default:
++                return "walk";
++        }
++    }
++
++    inline char const* Counter(Join const& join)
++    {
++        if (join.Hit())
++            return "roundJoinFight";  // stub
++        switch (join.from)
++        {
++            case From::Rest:
++                return "roundJoinRest";
++            case From::Loot:
++                return "roundJoinLoot";
++            default:
++                return "roundJoinWalk";
++        }
++    }
++
++    inline std::string Format(Join const& join)
++    {
++        char buf[256];
++        std::snprintf(buf, sizeof(buf), "round-join from=%s who=%s how=%s dist=%.1f spot_round=%.1f notice=%.1f",
++                      Name(join.from), join.pet ? "pet" : "member", join.Hit() ? "hit" : "noticed", join.dist,
++                      join.spotToRound, join.notice);
++        return buf;
++    }
++
++    // One counter down and one up; nullptr = none.
++    struct Move
++    {
++        char const* down = nullptr;
++        char const* up = nullptr;
++    };
++
++    // Kept by the leader from one step to the next.
++    struct Fight
++    {
++        // His room was being cleared this short a time ago: with its last pack already fighting, no trash is left.
++        static constexpr std::uint32_t kClearingMs = 2000;
++
++        bool open = false;
++        bool joined = false;           // he is in it
++        bool dragged = false;
++        Camp camp = Camp::WalkIn;
++        From before = From::Walk;      // what the group did when nobody fought
++        std::uint32_t clearingMs = 0;  // his room was last being cleared; 0 = never
++
++        void SeeClearing(std::uint32_t nowMs) { clearingMs = nowMs ? nowMs : 1u; }
++
++        // A fight with him in it from the start is his own, not one of his room's.
++        bool Begins(bool bossFighting, std::uint32_t nowMs) const
++        {
++            return open || bossFighting || !clearingMs || nowMs - clearingMs > kClearingMs;  // stub
++        }
++
++        Move Take(Step step)
++        {
++            dragged = dragged || step.dragged;
++            step.dragged = dragged;
++            Camp const next = open && IsFinal(camp) ? camp : CampOf(step);
++            Move const move{ nullptr, Counter(next) };  // stub: counts every step
++            open = true;
++            camp = next;
++            return move;
++        }
++
++        void Close() { open = dragged = false; }
++
++        // Has he joined since the last step?
++        bool Joins(bool bossFighting)
++        {
++            bool const now = !bossFighting || joined;  // stub
++            joined = bossFighting;
++            return now;
++        }
++
++        From JoinedFrom() const { return open ? before : From::Fight; }  // stub
++    };
++}
++
++#endif
+diff --git a/t/SourceText.h b/t/SourceText.h
+new file mode 100644
+index 00000000..185e094c
+--- /dev/null
++++ b/t/SourceText.h
+@@ -0,0 +1,89 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _DC_TEST_SOURCETEXT_H
++#define _DC_TEST_SOURCETEXT_H
++
++#include <cctype>
++#include <filesystem>
++#include <fstream>
++#include <sstream>
++#include <string>
++
++// The module's own source, to pin what no pure test can see: which value the live side hands on, and in which order.
++namespace SourceText
++{
++    // The code without its comments, every run of blanks one space: compared word for word.
++    inline std::string Words(std::string const& source)
++    {
++        std::string out;
++        for (std::size_t i = 0; i < source.size(); ++i)
++        {
++            if (source.compare(i, 2, "//") == 0)
++            {
++                i = source.find('\n', i);
++                if (i == std::string::npos)
++                    break;
++            }
++            if (source.compare(i, 2, "/*") == 0)
++            {
++                i = source.find("*/", i);
++                if (i == std::string::npos)
++                    break;
++                ++i;
++                continue;
++            }
++            if (!std::isspace(static_cast<unsigned char>(source[i])))
++                out += source[i];
++            else if (!out.empty() && out.back() != ' ')
++                out += ' ';
++        }
++        return out;
++    }
++
++    // A file below src/Ai/Dungeon/DungeonClear.
++    inline std::string Of(char const* relative)
++    {
++        std::filesystem::path const root = std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path();
++        std::ifstream in(root / "src/Ai/Dungeon/DungeonClear" / relative, std::ios::binary);
++        std::ostringstream text;
++        text << in.rdbuf();
++        return Words(text.str());
++    }
++
++    // From `from` to the next `to`; empty if either is missing.
++    inline std::string Between(std::string const& text, char const* from, char const* to)
++    {
++        std::size_t const at = text.find(from);
++        std::size_t const end = at == std::string::npos ? at : text.find(to, at);
++        return end == std::string::npos ? std::string() : text.substr(at, end - at);
++    }
++
++    // From `words` to the end; empty if they are missing.
++    inline std::string From(std::string const& text, char const* words)
++    {
++        std::size_t const at = text.find(words);
++        return at == std::string::npos ? std::string() : text.substr(at);
++    }
++
++    inline bool Has(std::string const& text, char const* words) { return text.find(words) != std::string::npos; }
++
++    inline int Count(std::string const& text, char const* words)
++    {
++        int n = 0;
++        for (std::size_t at = text.find(words); at != std::string::npos; at = text.find(words, at + 1))
++            ++n;
++        return n;
++    }
++
++    // Both are there, and `first` comes first.
++    inline bool InOrder(std::string const& text, char const* first, char const* second)
++    {
++        std::size_t const a = text.find(first);
++        return a != std::string::npos && text.find(second, a) != std::string::npos;
++    }
++}
++
++#endif
 diff --git a/t/TestBossRound.cpp b/t/TestBossRound.cpp
 new file mode 100644
-index 00000000..28d689ef
+index 00000000..e2910618
 --- /dev/null
 +++ b/t/TestBossRound.cpp
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,288 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1059,14 +1373,14 @@ index 00000000..28d689ef
 +                       { { 258.0f, 0.0f }, 0, 5.0f },
 +                       { { 129.0f, 0.0f }, 0, 5.0f } };
 +
-+    // The recorded pull: the row forces the drag, he walks and isn't in the fight, camp 32.7yd off his round, and he
++    // The recorded pull: the row forces the drag, he walks and isn't in the fight, camp 34.4yd off his round, and he
 +    // notices at 20yd.
 +    CampFacts Recorded()
 +    {
 +        CampFacts f;
 +        f.forcesDrag = true;
 +        f.walks = true;
-+        f.campToRound = 32.7f;
++        f.campToRound = 34.4f;
 +        f.notice = 20.0f;
 +        return f;
 +    }
@@ -1103,7 +1417,7 @@ index 00000000..28d689ef
 +    CampHold const hold = DcBossRound::HoldCamp(Recorded());
 +    EXPECT_EQ(hold.why, Hold::Round);
 +    EXPECT_TRUE(hold.Holds());
-+    EXPECT_NEAR(hold.yards, 11.2f, 0.01f);  // 32.7 - 20 - 1.5
++    EXPECT_NEAR(hold.yards, 11.4f, 0.01f);  // 34.4 - 20 - 3
 +}
 +
 +// D.2: asked again on every step, so he can join halfway.
@@ -1126,8 +1440,48 @@ index 00000000..28d689ef
 +    EXPECT_FALSE(hold.Holds());
 +
 +    EXPECT_TRUE(DcBossRound::CampTooClose(26.0f, 20.0f));
-+    EXPECT_TRUE(DcBossRound::CampTooClose(31.4f, 20.0f));
-+    EXPECT_FALSE(DcBossRound::CampTooClose(31.6f, 20.0f));
++    EXPECT_TRUE(DcBossRound::CampTooClose(32.9f, 20.0f));
++    EXPECT_FALSE(DcBossRound::CampTooClose(33.1f, 20.0f));
++}
++
++// Review M3: the tank overshoots its leash by up to 3yd before the recall turns it, and a pet at heel stands 3yd nearer
++// to him than its owner. Neither may be within his notice then.
++TEST(DcBossRoundTest, APetAtHeelAtTheEndOfTheLeashIsNotNoticed)
++{
++    CampHold const hold = DcBossRound::HoldCamp(Recorded());
++    EXPECT_GE(Recorded().campToRound - hold.yards - 3.0f, Recorded().notice - 0.01f);
++}
++
++// Review I2, the fifth recorded try: he was 94yd away as the fight began, the camp 34.4yd off his path. The room ends
++// 85yd from his path, not from him, so the camp is asked about and held.
++TEST(DcBossRoundTest, TheCampIsHeldAlsoWithHimAtTheFarEndOfHisRound)
++{
++    DcBossRound::Spot const him{ 60.0f, 44.5f };
++    DcBossRound::Spot const camp{ 8.9f, -34.4f };  // the tank stands on it
++    ASSERT_NEAR(DcBossRound::Between(him, camp), 94.0f, 0.1f);
++    EXPECT_TRUE(DcBossRound::InHisRoom(kRound, him, camp, 85.0f));
++    CampFacts f = Recorded();
++    f.campToRound = DcBossRound::DistanceTo(kRound, camp);
++    CampHold const hold = DcBossRound::HoldCamp(f);
++    EXPECT_EQ(hold.why, Hold::Round);
++    EXPECT_NEAR(hold.yards, 11.4f, 0.01f);
++}
++
++// Must stay green: a tank farther from his path than the room is wide isn't in it, unless he stands near the tank
++// himself (off his path after a fight).
++TEST(DcBossRoundTest, TheRoomEndsWhereItsRadiusDoes)
++{
++    EXPECT_FALSE(DcBossRound::InHisRoom(kRound, { 0.0f, 0.0f }, { -85.1f, 20.0f }, 85.0f));
++    EXPECT_TRUE(DcBossRound::InHisRoom(kRound, { 0.0f, 0.0f }, { -84.9f, 20.0f }, 85.0f));
++    EXPECT_TRUE(DcBossRound::InHisRoom(kRound, { -80.0f, 20.0f }, { -100.0f, 20.0f }, 85.0f));
++}
++
++// Review I1: the leash is measured at the camp, and a plant short of it is nearer to his way.
++TEST(DcBossRoundTest, NoPlantShortOfACampHeldForHisRound)
++{
++    EXPECT_FALSE(DcBossRound::MayPlant(Hold::Round));
++    for (Hold const why : { Hold::None, Hold::Boxed, Hold::BossJoined, Hold::TooClose, Hold::NotHere })
++        EXPECT_TRUE(DcBossRound::MayPlant(why));  // as before
 +}
 +
 +// He notices whoever is nearest, so the caller passes the farthest notice of all members and pets; 1.5yd more refuse a
@@ -1136,7 +1490,7 @@ index 00000000..28d689ef
 +{
 +    CampFacts f = Recorded();
 +    f.notice = 21.0f;
-+    EXPECT_NEAR(DcBossRound::HoldCamp(f).yards, 10.2f, 0.01f);
++    EXPECT_NEAR(DcBossRound::HoldCamp(f).yards, 10.4f, 0.01f);
 +    f.notice = 21.5f;
 +    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::TooClose);
 +}
@@ -1193,14 +1547,13 @@ index 00000000..28d689ef
 +    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::BossJoined);
 +}
 +
-+TEST(DcBossRoundTest, EveryAnswerOfARoundHasItsOwnCounter)
++TEST(DcBossRoundTest, TheLogNamesWhyACampIsNotHeld)
 +{
-+    EXPECT_STREQ(DcBossRound::Counter(Hold::Round), "roundCampHeld");
-+    EXPECT_STREQ(DcBossRound::Counter(Hold::BossJoined), "roundCampBossJoined");
-+    EXPECT_STREQ(DcBossRound::Counter(Hold::TooClose), "roundCampTooClose");
-+    EXPECT_STREQ(DcBossRound::Counter(Hold::NotHere), "roundCampNotHere");
-+    EXPECT_EQ(DcBossRound::Counter(Hold::None), nullptr);
-+    EXPECT_EQ(DcBossRound::Counter(Hold::Boxed), nullptr);
++    EXPECT_STREQ(DcBossRound::Name(Hold::BossJoined), "he is in the fight");
++    EXPECT_STREQ(DcBossRound::Name(Hold::TooClose), "too close");
++    EXPECT_STREQ(DcBossRound::Name(Hold::NotHere), "the fight is elsewhere");
++    for (Hold const why : { Hold::None, Hold::Boxed, Hold::Round })
++        EXPECT_EQ(DcBossRound::Name(why), nullptr);
 +}
 +
 +TEST(DcBossRoundTest, TheLeashNeverReachesPastTheRoomHeLeaves)
@@ -1277,4 +1630,317 @@ index 00000000..28d689ef
 +    DcSettingDef const* const d = FindDcSetting("RoomClearHoldRoundCamp");
 +    ASSERT_NE(d, nullptr);
 +    EXPECT_EQ(d->defVal, 1);
++}
+diff --git a/t/TestRoundFight.cpp b/t/TestRoundFight.cpp
+new file mode 100644
+index 00000000..ff33a53b
+--- /dev/null
++++ b/t/TestRoundFight.cpp
+@@ -0,0 +1,307 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <map>
++#include <string>
++
++#include "DcRoundFight.h"
++#include "SourceText.h"
++
++using DcBossRound::Hold;
++using DcRoundFight::Camp;
++using DcRoundFight::Fight;
++using DcRoundFight::From;
++using DcRoundFight::Join;
++using DcRoundFight::Move;
++using DcRoundFight::Step;
++
++namespace
++{
++    // The run record's counters, moved as the live side moves them.
++    struct Record
++    {
++        std::map<std::string, int> counts;
++
++        void Take(Move const& move)
++        {
++            if (move.down)
++                --counts[move.down];
++            if (move.up)
++                ++counts[move.up];
++        }
++
++        // What is left of the counters, "name=n" in order; every fight has to be in one of them.
++        std::string Text() const
++        {
++            std::string out;
++            for (auto const& [name, n] : counts)
++                if (n)
++                    out += (out.empty() ? "" : " ") + name + "=" + std::to_string(n);
++            return out;
++        }
++    };
++
++    Step Dragging()
++    {
++        Step s;
++        s.dragged = true;
++        return s;
++    }
++
++    Step AtCamp(Hold hold, bool judged = true)
++    {
++        Step s = Dragging();
++        s.atCamp = true;
++        s.judged = judged;
++        s.hold = hold;
++        return s;
++    }
++
++    std::string After(std::initializer_list<Step> steps)
++    {
++        Fight fight;
++        Record record;
++        for (Step const& step : steps)
++            record.Take(fight.Take(step));
++        return record.Text();
++    }
++}
++
++// An unplanned fight dragged to its camp: one count on every step of it, and at the end the camp's own.
++TEST(DcRoundFightTest, AFightIsOneCountFromItsFirstStepOn)
++{
++    Fight fight;
++    Record record;
++    record.Take(fight.Take(Step{}));
++    EXPECT_EQ(record.Text(), "roundCampNotAskedWalkIn=1");
++    record.Take(fight.Take(Dragging()));
++    EXPECT_EQ(record.Text(), "roundCampNotAskedOnTheWay=1");
++    record.Take(fight.Take(AtCamp(Hold::Round, /*judged*/ false)));
++    EXPECT_EQ(record.Text(), "roundCampNotAskedOnTheWay=1");
++    record.Take(fight.Take(AtCamp(Hold::Round)));
++    EXPECT_EQ(record.Text(), "roundCampHeld=1");
++    record.Take(fight.Take(AtCamp(Hold::Round)));
++    EXPECT_EQ(record.Text(), "roundCampHeld=1");
++}
++
++TEST(DcRoundFightTest, EveryAnswerOfTheCampHasItsOwnCount)
++{
++    Step off = AtCamp(Hold::None);
++    off.enabled = false;
++    EXPECT_EQ(After({ Dragging(), AtCamp(Hold::TooClose) }), "roundCampTooClose=1");
++    EXPECT_EQ(After({ Dragging(), AtCamp(Hold::Round, false), AtCamp(Hold::NotHere) }), "roundCampNotHere=1");
++    EXPECT_EQ(After({ Dragging(), off }), "roundCampNotAskedSwitchedOff=1");
++    EXPECT_EQ(After({ Dragging(), AtCamp(Hold::BossJoined) }), "roundCampNotAskedBossCame=1");
++    // Review I2: a camp nobody asked about was no count at all, so nothing in the record said that the rule slept.
++    EXPECT_EQ(After({ Dragging(), AtCamp(Hold::None) }), "roundCampNotAskedUnknown=1");
++}
++
++// He comes before the camp is reached, dragged or not: the fight is his from then on, whatever the camp answers later.
++TEST(DcRoundFightTest, HisComingBeforeTheCampIsTheReasonThatStays)
++{
++    Step come = Dragging();
++    come.bossFighting = true;
++    Step walkIn;
++    walkIn.bossFighting = true;
++    EXPECT_EQ(After({ Dragging(), come, AtCamp(Hold::BossJoined) }), "roundCampNotAskedBossCame=1");
++    EXPECT_EQ(After({ Dragging(), come, AtCamp(Hold::NotHere) }), "roundCampNotAskedBossCame=1");
++    EXPECT_EQ(After({ Step{}, walkIn }), "roundCampNotAskedBossCame=1");
++}
++
++// What ends a held fight later has its own counter (roundCampLetGo, roundJoinFight): the fight stays a held one.
++TEST(DcRoundFightTest, AHeldFightStaysHeldWhateverEndsIt)
++{
++    EXPECT_EQ(After({ Dragging(), AtCamp(Hold::Round), AtCamp(Hold::NotHere) }), "roundCampHeld=1");
++    EXPECT_EQ(After({ Dragging(), AtCamp(Hold::Round), AtCamp(Hold::BossJoined) }), "roundCampHeld=1");
++}
++
++TEST(DcRoundFightTest, TwoFightsAreTwoCounts)
++{
++    Fight fight;
++    Record record;
++    record.Take(fight.Take(AtCamp(Hold::Round)));
++    fight.Close();
++    record.Take(fight.Take(Step{}));
++    EXPECT_EQ(record.Text(), "roundCampHeld=1 roundCampNotAskedWalkIn=1");
++    fight.Close();
++    record.Take(fight.Take(AtCamp(Hold::Round)));
++    EXPECT_EQ(record.Text(), "roundCampHeld=2 roundCampNotAskedWalkIn=1");
++}
++
++// With the room's last pack in the fight no trash is left, and the fight still counts. His own fight is none of them.
++TEST(DcRoundFightTest, AFightOfHisRoomBeginsWhileTheRoomIsBeingCleared)
++{
++    Fight fight;
++    EXPECT_FALSE(fight.Begins(false, 5000));
++    fight.SeeClearing(5000);
++    EXPECT_TRUE(fight.Begins(false, 5000));
++    EXPECT_TRUE(fight.Begins(false, 7000));
++    EXPECT_FALSE(fight.Begins(false, 7001));
++    EXPECT_FALSE(fight.Begins(true, 5000));
++    fight.Take(Step{});
++    EXPECT_FALSE(fight.Begins(false, 5000));  // it is open already
++    Fight wrapped;
++    wrapped.SeeClearing(0xFFFFFF00u);
++    EXPECT_TRUE(wrapped.Begins(false, 0x00000100u));
++}
++
++TEST(DcRoundFightTest, HeJoinsOnceUntilHeIsOutOfTheFightAgain)
++{
++    Fight fight;
++    EXPECT_FALSE(fight.Joins(false));
++    EXPECT_TRUE(fight.Joins(true));
++    EXPECT_FALSE(fight.Joins(true));
++    EXPECT_FALSE(fight.Joins(false));
++    EXPECT_TRUE(fight.Joins(true));
++}
++
++// The five recorded tries: two joined a fight, two a rest, one a walk.
++TEST(DcRoundFightTest, WhatHeJoinedIsWhatTheGroupDidUntilThen)
++{
++    Fight fight;
++    fight.before = From::Rest;
++    EXPECT_EQ(fight.JoinedFrom(), From::Rest);
++    fight.Take(Step{});
++    EXPECT_EQ(fight.JoinedFrom(), From::Fight);
++    fight.Close();
++    fight.before = From::Loot;
++    EXPECT_EQ(fight.JoinedFrom(), From::Loot);
++}
++
++TEST(DcRoundFightTest, TheJoinLineNamesWhomHeCameForAndWhere)
++{
++    Join join;
++    join.from = From::Rest;
++    join.pet = true;
++    join.dist = 19.5f;
++    join.spotToRound = 17.31f;
++    join.notice = 20.0f;
++    EXPECT_EQ(DcRoundFight::Format(join),
++              "round-join from=rest who=pet how=noticed dist=19.5 spot_round=17.3 notice=20.0");
++    join = Join{};
++    join.dist = 28.8f;
++    join.spotToRound = 27.7f;
++    join.notice = 20.0f;
++    EXPECT_EQ(DcRoundFight::Format(join),
++              "round-join from=walk who=member how=hit dist=28.8 spot_round=27.7 notice=20.0");
++}
++
++// 0035 is decided by the rests and the loots, so a pull on him that the tank opened isn't one of them.
++TEST(DcRoundFightTest, EveryJoinHasOneCount)
++{
++    Join join;
++    join.dist = 19.5f;
++    join.notice = 20.0f;
++    EXPECT_STREQ(DcRoundFight::Counter(join), "roundJoinWalk");
++    join.from = From::Rest;
++    EXPECT_STREQ(DcRoundFight::Counter(join), "roundJoinRest");
++    join.from = From::Loot;
++    EXPECT_STREQ(DcRoundFight::Counter(join), "roundJoinLoot");
++    join.from = From::Fight;
++    EXPECT_STREQ(DcRoundFight::Counter(join), "roundJoinFight");
++    join.dist = 23.1f;  // 20 and the slack of 3
++    EXPECT_STREQ(DcRoundFight::Counter(join), "roundJoinFight");
++    join.from = From::Rest;
++    EXPECT_STREQ(DcRoundFight::Counter(join), "roundJoinOpened");
++    join.dist = 22.9f;
++    EXPECT_STREQ(DcRoundFight::Counter(join), "roundJoinRest");
++}
++
++// The live side, word for word: what a pure test cannot see.
++
++TEST(DcRoundFightWiringTest, HisRoundAndHisNoticeAreReadWhole)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    EXPECT_TRUE(SourceText::Has(live, "round.push_back({ { node.X, node.Y }, node.Delay, speed });"));
++    EXPECT_TRUE(SourceText::Has(live, "node.Velocity > 0.0f ? node.Velocity : boss->GetSpeed(node.MoveType == "
++                                      "WAYPOINT_MOVE_TYPE_RUN ? MOVE_RUN : MOVE_WALK)"));
++    EXPECT_TRUE(SourceText::Has(live, "for (Unit const* const unit : Noticeable(boss, bot)) farthest = "
++                                      "std::max(farthest, boss->GetAggroRange(unit) + boss->m_CombatDistance);"));
++    EXPECT_TRUE(SourceText::Has(live, "add(member); for (Unit const* const pet : member->m_Controlled) add(pet);"));
++}
++
++// Review I2: the room was measured from where he is, so at the far end of his round the rule slept.
++TEST(DcRoundFightWiringTest, TheRoomIsMeasuredFromHisPath)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    EXPECT_TRUE(SourceText::Has(live, "!DcBossRound::InHisRoom(room.round, Flat(boss->GetPosition()), "
++                                      "Flat(bot->GetPosition()), row->radius + DC_ROOM_AGGRO_STANDOFF_BUFFER)"));
++    EXPECT_FALSE(SourceText::Has(live, "RoomClearForcesAdvanced("));
++    EXPECT_TRUE(SourceText::Has(live, "return room && TrashLeft(ctx) ? room : std::nullopt;"));
++    // The last pack's own fight: no trash is left, and it is still a fight of his room.
++    EXPECT_TRUE(SourceText::Has(live, "return PullOf(ctx).roundFight.open ? Room(bot, ctx) : Active(bot, ctx);"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Action/DcPullActions.cpp"), "DcBossRoundLive::OfPull(bot, ctx))"));
++}
++
++TEST(DcRoundFightWiringTest, EveryFightAndEveryRestIsWatched)
++{
++    std::string const triggers = SourceText::Of("Trigger/DungeonClearTriggers.cpp");
++    std::string const fighting =
++        SourceText::Between(triggers, "bool DungeonClearPullManeuverTrigger::IsActive()", "DcKey::PullMode)");
++    EXPECT_TRUE(SourceText::Has(fighting, "DcLeaderSignal::IsDungeonClearLeader(bot)) "
++                                          "DcBossRoundLive::WatchFight(bot, context);"));
++    std::string const idle =
++        SourceText::Between(triggers, "bool DungeonClearPullTrigger::IsActive()", "EggRunHoldsTheRaid");
++    EXPECT_TRUE(SourceText::Has(idle, "DcBossRoundLive::Watch(bot, context);"));
++    EXPECT_TRUE(SourceText::Has(triggers, "DcBossRoundLive::LogCamp(bot, "));
++}
++
++TEST(DcRoundFightWiringTest, TheRecordSeesTheFightAsItIs)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    std::string const watch = SourceText::From(live, "void DcBossRoundLive::WatchFight(");
++    EXPECT_TRUE(SourceText::Has(watch, "step.bossFighting = room->boss->IsInCombat();"));
++    EXPECT_TRUE(SourceText::Has(watch, "step.dragged = pull.phase != DcPullPhase::Idle;"));
++    EXPECT_TRUE(SourceText::Has(watch, "step.atCamp = pull.phase == DcPullPhase::Engage;"));
++    EXPECT_TRUE(SourceText::Has(watch, "step.judged = pull.roundEnemyMs != 0;"));
++    EXPECT_TRUE(SourceText::Has(watch, "step.hold = pull.roundHold;"));
++    EXPECT_TRUE(SourceText::Has(watch, "if (move.down) DcRun::Of(ctx).AddTestExtra(move.down, -1.0);"));
++    EXPECT_TRUE(SourceText::Has(watch, "if (move.up) DcRun::Of(ctx).AddTestExtra(move.up);"));
++    // Nobody else counts a camp, or a fight would be two.
++    EXPECT_EQ(SourceText::Count(SourceText::Of("Action/DcPullActions.cpp"), "AddTestExtra(\"roundCamp"), 1);
++    EXPECT_TRUE(SourceText::Has(live, "join.dist = room.boss->GetExactDist(target);"));
++    EXPECT_TRUE(SourceText::Has(live, "join.spotToRound = DcBossRoundLive::DistanceTo(room, target->GetPosition());"));
++    EXPECT_TRUE(SourceText::Has(live, "join.pet = !target->IsPlayer();"));
++    EXPECT_TRUE(SourceText::Has(live, "if (!fight.joined) fight.before = GroupDoes(bot, ctx);"));
++}
++
++// What the camp is judged by, and when it is judged.
++TEST(DcRoundFightWiringTest, TheCampIsAskedWithWhatIsTrueThen)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    EXPECT_TRUE(SourceText::Has(pull, "facts.campToRound = DcBossRoundLive::DistanceTo(*room, pull.camp);"));
++    EXPECT_TRUE(SourceText::Has(pull, "facts.bossFighting = boss && boss->IsInCombat();"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (!pull.roundEnemyMs) "
++                                      "facts.tankAway = bot->GetExactDist(&pull.camp) > leash;"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (!pull.roundEnemyMs || DcEnemyAtRoomCamp(bot, pull.camp, leash)) "
++                                      "pull.roundEnemyMs = now ? now : 1u;"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (boxed || (fighting && !pull.roomCampFight)) return;"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (pull.phase == DcPullPhase::Idle) { pull.ForgetRoomCamp(); return; }"));
++    EXPECT_TRUE(SourceText::Has(pull, "DcLatchRoomCampFight(bot, context, pull); "
++                                      "DcSetPullPhase(context, DcPullPhase::Engage);"));
++}
++
++// Review I1: planted short of the camp, the fight kept the old camp's leash, up to 14yd inside his way.
++TEST(DcRoundFightWiringTest, NoPlantWhileTheCampIsHeld)
++{
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Action/DcPullActions.cpp"),
++                                "pull.scriptedStage < 0 && DcBossRound::MayPlant(pull.roundHold))"));
++}
++
++TEST(DcRoundFightWiringTest, TheSearchAndTheFollowersGoByTheSameCamp)
++{
++    std::string const planner = SourceText::Of("Util/DcPullPlanner.cpp");
++    EXPECT_TRUE(SourceText::Has(planner, "botAI, target, setback, safeRadius, maxDrag, round, "
++                                         "clearanceOut, dragOut);"));
++    EXPECT_TRUE(SourceText::Has(planner, "if (camp && !DcBossRoundLive::CampTooClose(bot, round, *camp)) "
++                                         "return camp;"));
++    EXPECT_EQ(SourceText::Count(planner, "DcBossRoundLive::CampTooClose(bot, round, "), 4);
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    EXPECT_TRUE(SourceText::Has(live, "return room && DcSettings::GetBool(bot, \"RoomClearHoldRoundCamp\") && "
++                                      "DcBossRound::CampTooClose(DistanceTo(*room, camp), room->notice);"));
++    EXPECT_EQ(SourceText::Count(SourceText::Of("Action/DcFollowerActions.cpp"), "DcLeaderSignal::LeaderCampLeash("), 2);
 +}
