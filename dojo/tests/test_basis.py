@@ -168,7 +168,7 @@ class CommitsTest(unittest.TestCase):
         self.merged(13, "native alone", self.WRITTEN, "dojo/tests/test_a.py", "dojo/leeroy_dojo.md", "patches.md")
         second = self.merged(14, "A patch", self.READ, "patches/dojo/0001.patch", squashed=True)
         third = self.merged(15, "The rules", self.READ, "scripts/dojo/training-rules.json")
-        self.merged(16, "Another script", self.READ, "scripts/ac-release.sh")
+        self.merged(16, "Another script", self.READ, "scripts/ac-soap.py")
         judge = self.git("rev-parse", "main")
         self.merged(17, "after the judge", self.READ, self.WRITTEN)
         want = [dict(number=11, commit=first, title="The first (of two)"),
