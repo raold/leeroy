@@ -1396,6 +1396,23 @@ class NearTest(unittest.TestCase):
                           ("1003", "d", 50.0, 7.0, 18.0)])
         self.assertEqual(brc_diag.members(EMPTY_STATE.split(" m=")[1]), [])
 
+    def test_a_state_line_reads_with_and_without_the_later_fields(self):
+        """PM, 2026-12-25: a target is its entry now, where older logs say "trash", and `xy` and `zealots` are fields of
+        their own: a ninth part in `m` would make every line of the build unreadable to an older driver."""
+        fixture = Path(__file__).resolve().parents[2] / "modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl"
+        cases = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
+        lines = [c["line"] for c in cases if c["kind"] == "state"]
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(all(" xy=" in line for line in lines))
+        read = brc_diag.states(lines, "romogg", 2) + brc_diag.states(lines, "corla", 1)
+        self.assertEqual([[m["on"] for m in s["members"]] for s in read],
+                         [["chain", "none", "39980"], ["50284", "none"]])
+        self.assertEqual([s["trash"] for s in read], [{39978: 2, 39980: 1}, {39990: 1}])
+        old, = brc_diag.states([STATE], "romogg", 2)
+        self.assertEqual([m["on"] for m in old["members"]], ["chain", "none", "trash"])
+        drop = [{k: v for k, v in m.items() if k != "on"} for m in old["members"]]
+        self.assertEqual(drop, [{k: v for k, v in m.items() if k != "on"} for m in read[0]["members"]])
+
     def test_all_near_at_some_moment(self):
         self.assertIs(self.near((0, party(m5="100.00/50.00/140.00")), (5000, party())), True)
         self.assertIs(self.near((0, party(yd=100.0))), True)

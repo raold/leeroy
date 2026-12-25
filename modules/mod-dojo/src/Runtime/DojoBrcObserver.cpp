@@ -65,6 +65,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -276,7 +277,7 @@ std::map<uint64_t, uint32> TrashFighting(Map* map, InstanceScript* script)
 }
 
 // Round 3: what a member is on, its victim or else its selection.
-On TargetOf(Player* player, Creature const* boss)
+std::pair<On, uint32_t> TargetOf(Player* player, Creature const* boss)
 {
     Unit* target = player->GetVictim();
     if (!target)
@@ -310,7 +311,7 @@ PullNow PullOf(Map* map, InstanceScript* script, Boss which)
         member.yards = boss ? double(player->GetExactDist(boss)) : -1.0;  // none to measure from: written invalid
         member.z = player->GetPositionZ();
         member.rooted = Rooted(player);
-        member.on = TargetOf(player, boss);
+        std::tie(member.on, member.target) = TargetOf(player, boss);
         now.members.push_back(member);
     });
     return now;

@@ -115,6 +115,7 @@ enum class MechId : std::size_t
     KarshPlans,
     RazNearSamples,
     StallSamples,
+    DarkCommandCasts,
     Count
 };
 
@@ -123,7 +124,7 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "karsh_stacks_max", "obsidius_69", "obsidius_34", "dark_command_interrupts", "raz_area2", "raz_stall_near",
     "wardens_dead_at_engage", "beam_left", "beam_return_s_max", "zealot_unbeamed_s_max", "flicker_max_10s",
     "beam_on_player", "tank_released", "post_turns", "beam_left_other", "beam_return_other_s_max", "beam_plans",
-    "karsh_plans", "raz_near_samples", "stall_samples"
+    "karsh_plans", "raz_near_samples", "stall_samples", "dark_command_casts"
 };
 static_assert(
     [] {
@@ -137,6 +138,7 @@ static_assert(
 struct Mech
 {
     std::array<uint32_t, std::size_t(MechId::Count)> values{};
+    bool corlaKilled = false;  // else nothing counted her Dark Commands: na
 
     void Add(MechId id, uint32_t n = 1) { values[std::size_t(id)] += n; }
     void Raise(MechId id, uint32_t value)
@@ -496,6 +498,17 @@ struct MemberNow
     double z;
     bool rooted;
     On on;
+    uint32_t target = 0;  // On::Trash: that mob's entry
+    Spot at{};
+};
+// One of the two zealots Corla summons, kneeling or evolved. They are no trash: they have no spawn.
+struct ZealotSeen
+{
+    uint64_t guid;
+    uint32_t entry;
+    double healthPct;  // 0: dead
+    Spot at;
+    uint32_t stacks;   // of its own Evolution
 };
 struct PullNow
 {
@@ -504,6 +517,7 @@ struct PullNow
     bool casting;                   // a Skullcracker is being cast
     std::vector<uint32_t> trash;    // the entries of the living trash in the fight
     std::vector<MemberNow> members;
+    std::vector<ZealotSeen> zealots;  // Corla's
 };
 // A boss as the instance has it, and the pull's part that is his (no boss: it is gone). All five despawn on evade,
 // which leaves them dead at 0 health until that update is over: only a done state makes a dead boss's health a reading.
@@ -524,7 +538,7 @@ struct TargetNow
     bool boss;
     uint32_t entry;
 };
-On ReadTarget(std::optional<TargetNow> const& target);
+std::pair<On, uint32_t> ReadTarget(std::optional<TargetNow> const& target);  // with On::Trash, the mob's entry
 enum class At : uint8_t
 {
     Engage,
@@ -666,6 +680,20 @@ struct BeamLine
     bool feared;                     // by her Dark Command
 };
 std::string FormatBeam(BeamLine const& line);
+
+// A stretch in which nobody stood in a zealot's beam, once it is longer than C4 allows (PM, 2026-12-25; no gate reads
+// it).
+inline constexpr uint64_t UnbeamedMs = 15000;
+struct UnbeamedLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint64_t zealot;
+    Spot at;  // it kneels there: its post is 3 yd before it
+    uint64_t fromMs;  // from her engage: its first own stack
+    uint64_t toMs;    // ...and its last
+};
+std::string FormatUnbeamed(UnbeamedLine const& line);
 
 // A trash mob's way into a pull, the first of these that holds.
 enum class JoinReason : uint8_t
@@ -825,6 +853,7 @@ public:
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs = 0);  // a cast that went off
     void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
+    void DarkCommandBegins() { }  // Corla begins one: what a kick could have stopped
     // A player hit by The Skullcracker's blow, as the blow is worked out: counted for the mech, and its
     // dojo_brc_skull_hit line with its role, its last Skullcracker plan and, free at the hit, its last root's end.
     std::vector<std::string> SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
@@ -903,9 +932,10 @@ public:
     // unknown). A FLAT spell's first stack on a player gives a flat line for each amount not seen before; nothing else
     // gives a line. A zealot's Evolution reaching its cap evolves it (Corla's evolution script turns it into 39987 on
     // that hit), so an evolution counts even when Corla's evade despawns it before the scan sees it.
-    // atPost: a member's Evolution, and it holds a post (AtPost, and not the tank).
+    // atPost: a member's Evolution, and it holds a post (AtPost, and not the tank). at: a zealot's own place.
     std::vector<std::string> AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                         uint64_t nowMs, uint32_t maxStacks = 0, bool atPost = false);
+                                         uint64_t nowMs, uint32_t maxStacks = 0, bool atPost = false,
+                                         Spot const& at = {});
     // expired: it ran out, rather than being taken (at death, at 100 stacks, by a dispel).
     void AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs);
     // role: the bot's; a healer's chain plan going Go to Stay is a heal break for every chain up.

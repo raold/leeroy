@@ -195,6 +195,41 @@ class BrcObserverWiringTest(unittest.TestCase):
                                  r"player->GetGUID\(\)\.GetRawValue\(\), RoleOf\(player\),\s*"
                                  r"attacker != player \? attacker->GetEntry\(\) : 0, damage, Now\(\)\);")
 
+    def test_a_dark_command_is_counted_as_corla_begins_it(self):
+        """A cast that is kicked never goes off, so OnSpellCast can't count it. The core calls OnSpellPrepare only once
+        a cast has begun."""
+        prepare = method_body(class_body("BrcSpells"), "OnSpellPrepare")
+        self.assertRegex(prepare, r"bool const corlas = caster->GetEntry\(\) == Id::Corla && "
+                                  r"spellInfo->Id == Id::DarkCommand;")
+        self.assertRegex(prepare, r"if \(\(!corlas && !romoggs\) \|\| !Brc\(caster->FindMap\(\)\)\)\n\s*return;")
+        self.assertRegex(prepare, r"if \(corlas\)\n\s*\{\n\s*run->DarkCommandBegins\(\);\n\s*return;\n\s*\}")
+        self.assertEqual(OBSERVER.count("DarkCommandBegins("), 1)
+        self.assertLess(prepare.index("guard(observer);"), prepare.index("DarkCommandBegins("))
+        self.assertLess(prepare.index("DarkCommandBegins("), prepare.index("CallForHelpBegins("))
+
+    def test_a_state_line_s_member_is_read_with_its_place_and_its_target_s_entry(self):
+        body = function_body(OBSERVER, "PullNow PullOf")
+        self.assertRegex(body, r"\n\s*member\.at = SpotOf\(player\);")
+        self.assertRegex(body, r"\n\s*std::tie\(member\.on, member\.target\) = TargetOf\(player, boss\);")
+
+    def test_corla_s_own_zealots_are_read_and_no_others(self):
+        """Map 645 keeps evolved zealots on patrol of its own: only what she summoned is hers."""
+        body = function_body(OBSERVER, "PullNow PullOf")
+        self.assertRegex(body, r"if \(boss && which == Boss::Corla\)\n\s*now\.zealots = ZealotsOf\(boss\);")
+        self.assertIn("std::vector<ZealotSeen> ZealotsOf(Creature* corla)", OBSERVER)
+        zealots = function_body(OBSERVER, "std::vector<ZealotSeen> ZealotsOf")
+        self.assertRegex(zealots, r"for \(uint32 entry : \{ Id::Zealot, Id::EvolvedZealot \}\)")
+        self.assertRegex(zealots, r"if \(!summon \|\| summon->GetSummonerGUID\(\) != corla->GetGUID\(\)\)\n"
+                                  r"\s*continue;")
+        self.assertRegex(zealots, r"ZealotSeen\{ zealot->GetGUID\(\)\.GetRawValue\(\), entry,\s*"
+                                  r"zealot->IsAlive\(\) \? double\(zealot->GetHealthPct\(\)\) : 0\.0,\s*"
+                                  r"SpotOf\(zealot\),\s*zealot->GetAuraCount\(Id::Evolution\) \}")
+
+    def test_a_zealot_s_own_stack_comes_with_its_place(self):
+        """The two posts are told apart by where their zealots kneel."""
+        apply = method_body(class_body("BrcUnits"), "OnAuraApply")
+        self.assertRegex(apply, r"aura->GetSpellInfo\(\)->StackAmount, atPost, SpotOf\(unit\)\)\);")
+
     def test_only_a_stage_touches_the_instance(self):
         """The condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The
         observer reads; only the stage writes to the instance, and only once a run has one."""
@@ -208,7 +243,7 @@ class BrcObserverWiringTest(unittest.TestCase):
 
     def test_the_lib_decides_what_the_observer_sees(self):
         """CI never compiles the observer, so it only collects: each rule is the Lib's, where a test runs it."""
-        for signature, rule in (("PullNow PullOf", "ReadBoss("), ("On TargetOf", "ReadTarget("),
+        for signature, rule in (("PullNow PullOf", "ReadBoss("), ("std::pair<On, uint32_t> TargetOf", "ReadTarget("),
                                 ("bool HoldsPost", "ReadPost("), ("std::pair<CutBy, uint32> CutOf", "ReadCut(")):
             with self.subTest(signature=signature):
                 body = function_body(OBSERVER, signature)

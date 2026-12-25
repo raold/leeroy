@@ -298,11 +298,11 @@ PullNow ReadBoss(std::optional<BossNow> const& boss)
     return now;
 }
 
-On ReadTarget(std::optional<TargetNow> const& target)
+std::pair<On, uint32_t> ReadTarget(std::optional<TargetNow> const& target)
 {
     if (!target || target->party)
-        return On::None;
-    return target->boss ? On::Boss : target->entry == Id::Chain ? On::Chain : On::Trash;
+        return { On::None, 0 };
+    return { target->boss ? On::Boss : target->entry == Id::Chain ? On::Chain : On::Trash, 0 };
 }
 
 std::pair<CutBy, uint32_t> ReadCut(ChannelCause cause, std::optional<uint32_t> stun, bool lockedOut)
@@ -414,6 +414,8 @@ std::string FormatBeam(BeamLine const& line)
            " back_ms=" + (line.backMs ? std::to_string(*line.backMs) : "-1") +
            " ended=" + (line.backMs ? "back" : "over") + " died=" + Bit(line.died) + " feared=" + Bit(line.feared);
 }
+
+std::string FormatUnbeamed(UnbeamedLine const& /*line*/) { return {}; }
 
 std::string FormatTrash(TrashLine const& line)
 {
@@ -1395,7 +1397,7 @@ void Run::Died(Who who, uint64_t nowMs)
 }
 
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                          uint64_t nowMs, uint32_t maxStacks, bool atPost)
+                                          uint64_t nowMs, uint32_t maxStacks, bool atPost, Spot const& /*at*/)
 {
     std::vector<std::string> lines;
     if (spell == Id::Evolution)
