@@ -212,32 +212,12 @@ public:
     }
     static bool Start(ChatHandler* h, uint32 instance, std::string name, float x, float y, float z)
     {
-        Player* player = ObjectAccessor::FindPlayerByName(name, true);
-        PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
-        KillCheck check;
-        check.busy = killAt.active;
-        check.spotValid = Acore::IsValidMapCoord(x, y, z);
-        check.online = player != nullptr;
-        check.bot = ai && ai->GetMaster() != player;
-        check.dungeon = player && player->GetMap()->IsNonRaidDungeon();
-        check.named = player && player->GetInstanceId() == instance;
-        check.party = player && player->GetGroup();
-        check.alive = player && player->IsAlive();
-        std::string const refusal = Refusal(check);
+        std::string const refusal = StartKillAt(instance, name, x, y, z);
         if (!refusal.empty())
         {
             h->PSendSysMessage("dojo killat: {}", refusal);
             return true;
         }
-        killAt = KillAt();
-        killAt.guid = player->GetGUID();
-        killAt.instance = instance;
-        killAt.map = player->GetMapId();
-        killAt.spot.Relocate(x, y, z);
-        killAt.state = "placing";
-        killAt.active = true;
-        killAt.Say("placing", { x, y, z });
-        player->NearTeleportTo(x, y, z, player->GetOrientation());
         h->SendSysMessage("dojo killat: started");
         return true;
     }
@@ -260,6 +240,34 @@ public:
     }
 };
 }  // namespace
+
+std::string Dojo::Fell::StartKillAt(uint32_t instance, std::string const& name, float x, float y, float z)
+{
+    Player* player = ObjectAccessor::FindPlayerByName(name, true);
+    PlayerbotAI* ai = player ? GET_PLAYERBOT_AI(player) : nullptr;
+    KillCheck check;
+    check.busy = killAt.active;
+    check.spotValid = Acore::IsValidMapCoord(x, y, z);
+    check.online = player != nullptr;
+    check.bot = ai && ai->GetMaster() != player;
+    check.dungeon = player && player->GetMap()->IsNonRaidDungeon();
+    check.named = player && player->GetInstanceId() == instance;
+    check.party = player && player->GetGroup();
+    check.alive = player && player->IsAlive();
+    std::string const refusal = Refusal(check);
+    if (!refusal.empty())
+        return refusal;
+    killAt = KillAt();
+    killAt.guid = player->GetGUID();
+    killAt.instance = instance;
+    killAt.map = player->GetMapId();
+    killAt.spot.Relocate(x, y, z);
+    killAt.state = "placing";
+    killAt.active = true;
+    killAt.Say("placing", { x, y, z });
+    player->NearTeleportTo(x, y, z, player->GetOrientation());
+    return "";
+}
 
 void AddSC_dojo_fell()
 {

@@ -22,6 +22,9 @@ the member) is the harness's doing, not the bots'. It gets neither its lines nor
 unless the caller says that it expects such a line. One that isn't whole up to a known state may be torn or glued to
 another line, and its instance cut short, so it may be any run's.
 
+Neither has a run whose record names another pause limit than PAUSE_GRACE_S: the patrol scenarios run under a longer
+one, and a world that kept it isn't the gate's. A record that names none is an older build's.
+
 A crashed run has no record; the caller adds it (`unrecorded`)."""
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ KILLAT = "dojo_killat"
 KILLAT_STATES = ("placing", "strike", "struck", "failed")
 KILLED = "the harness killed a member"
 ANY = 0  # no instance has this id
+PAUSE_GRACE_S = 60  # the seconds after which a paused test run gives up: dungeon-clear's own default
 
 
 @dataclass
@@ -132,6 +136,15 @@ def _instance(record) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+def _other_limit(record) -> str | None:
+    """The pause limit a record names, if it isn't the gates'."""
+    watchdog = record.get("watchdog") if isinstance(record, dict) else None
+    if not isinstance(watchdog, dict) or "pauseGraceS" not in watchdog:
+        return None
+    limit = watchdog["pauseGraceS"]
+    return None if type(limit) is int and limit == PAUSE_GRACE_S else f"{limit}"
+
+
 def pair(found: list[Span], records: list, killat_expected: bool = False) -> list[Run]:
     """One run per record, in record order; a span no record names is left out. `killat_expected`: the caller runs a
     scenario that kills a member itself, and reads its runs as they are."""
@@ -147,6 +160,10 @@ def pair(found: list[Span], records: list, killat_expected: bool = False) -> lis
         if killed and (instance is None or instance in killed or ANY in killed):
             where = "record: no instance, " if instance is None else f"instance {instance}: "
             runs.append(Run(record=None, lines=[], no_lines=where + KILLED))
+            continue
+        if not killat_expected and (limit := _other_limit(record)) is not None:
+            where = "record: no instance, " if instance is None else f"instance {instance}: "
+            runs.append(Run(record=None, lines=[], no_lines=f"{where}a pause limit of {limit} s, not {PAUSE_GRACE_S}"))
             continue
         if instance is None:
             reason = "record: no instance"

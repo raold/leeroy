@@ -1780,12 +1780,53 @@ dojo_killat instance= map= player= state=placing|strike|struck|failed x= y= z= [
 lines is the harness's doing: the shared reader gives it no data unless its caller expects them (`runs.pair`). `dojo
 killat status` says `state=idle|placing|done|failed` and why it failed.
 
-**The watch's control, once per build** (`falls.control`): two bots killed under Rom'ogg's room, neither of them a holy
-priest. In Spirit of Redemption one isn't dead yet, and the control says no.
+**The watch's control, once per build** (`falls.control`; `realm patrolrez --only control` runs it): two bots killed under
+Rom'ogg's room, neither of them a holy priest. In Spirit of Redemption one isn't dead yet, and the control says no.
 - One at 150.4 933.7 -489.1, where a wrong order once led. It must get a `dojo_fell` line with `dead=1`, and a
   `dojo_under` line whose `ground_z` is that ground.
 - One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z`
   must not lie under its feet.
+
+### A death beside a patrolling boss (`dojo patrolrez`)
+
+Dungeon-clear holds a self-res beside an idle boss, raises from outside his way, and brings the party back to the entrance
+when nobody can. `dojo patrolrez start <instance> <case>` sets that up in Blackrock Caverns, where Rom'ogg walks a closed
+round of 87 s (`src/Lib/DojoPatrol.h` holds the cases and the order of the steps, `src/Runtime/DojoPatrolRez.cpp` the
+world side). It takes a party of five bots in an ordinary `brc` run, one case per run:
+
+| Case | Who dies, and where | Rom'ogg at the blow |
+|---|---|---|
+| `H` | the shaman, on a node of his round | 2 to 5 s from having the spot within 23 yd |
+| `R1`, `R2`, `R3` | the tank, where members died in three earlier runs | 20 s or more from it |
+| `R4` | the tank, where no raise from outside his disc reaches | 20 s or more from it |
+
+The steps are `waiting` (the run on, all five there, alive and out of a fight), `gathering` (the run paused, the packs on
+the entrance's side of his room taken away, the five set down outside his disc), `ready`, `striking` (the run goes on and
+`dojo killat` kills the member) and `watching`, 240 s, or until the next pull in `R4`, 610 s at most. A step that can't be
+done ends as `failed` with its reason, and the run goes on. The lines:
+
+```text
+dojo_patrolrez_step instance= case= ms= unix_ms= state= why=
+dojo_patrolrez      instance= case= ms= player= alive= spirit= hp= mana= x= y= z= path_yd= fighting=
+dojo_patrolrez_boss instance= case= ms= alive= x= y= z= node= victim=
+```
+
+The last two come once a second while it is watched; `path_yd` is the member's distance from his round. `stop` ends a case
+at any point, `status` says its step.
+
+- `realm patrolrez [--only CASE]` runs the fall watch's control, then the cases, on a stopped realm, seed 1, one run each,
+  in a folder of its own. The control fails only when the watch had a poll's time after both kills and still missed one. A case
+  that passed or failed on a build never runs again there. One without data does; twice in a row stops the session, and so
+  does a world that ended by itself or an end nobody knows. After such a stop the next start needs `--go-on "<reason>"`.
+- A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So the command writes
+  `DungeonClear.TestRun.PauseGraceS = 300` into the realm's file, puts 60 back whatever happens, and reads it back from
+  one more run in a new world. `realm sets`, `realm diag` and the command itself refuse to start on any other value than
+  60, and the shared reader gives a run whose record names another one no data (`runs.pair`).
+- `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. A run that ended before
+  the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the list doesn't
+  know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the guard's own
+  record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read why.
+- Every such run holds `dojo_killat` lines, so no dungeon's judge reads it.
 
 ### Throne of the Tides gate: the judge
 

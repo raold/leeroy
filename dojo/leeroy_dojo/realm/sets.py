@@ -95,6 +95,7 @@ SAVE_TRIES = 5  # Windows refuses to replace a file while another process reads 
 SAVE_RETRY_S = 1
 VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's folder before it suspends the run's world
 VOID_NOT_NOTED = "plan started, not in state.json"  # its word for a plan it read in the world's log alone
+DC_CONF, PAUSE_KEY = "modules/mod_dungeon_clear.conf", "DungeonClear.TestRun.PauseGraceS"
 VOIDS_PER_SEED = 3  # void attempts of one seed stop the sets, for the PM
 VOID_LOSSES = ("lost", "crashed", "manual")  # a void attempt's result in the report: these, clear, fault or unread
 NOTES_FILE = "guard-notes.json"  # what brc_void.py makes, after a run, of an older guard's log
@@ -539,15 +540,18 @@ def _paths(layout, table: Sets) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
 
 
 def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lambda plan: None,
-            on_launch=lambda plan, run: None, on_stop=lambda plan: None, until=lambda plan, run: None) -> dict:
+            on_launch=lambda plan, run: None, on_stop=lambda plan: None, until=lambda plan, run: None,
+            on_end=lambda plan, why: None) -> dict:
     """One seed's plan: its id, its record (None if none came), manual, crashed (launched, no record) and whether the
-    world went down. ra() opens an RA session for each command alone, never across the polls: the core serves RA one
-    session at a time, and a session held through them queues every other connection behind it. on_start(plan) runs
-    once dungeon-clear accepts the plan, on_launch(plan, run) once its run
-    launched (the seed is the sample's from then on) and on_stop(plan) before a stop, so the caller keeps each step
-    before anything can cut it off. until(plan, run) is asked at each poll of a launched run: a reason it gives ends the
-    run there, its plan stopped and not manual. Raises PreLaunch when the plan ends, or the world goes down, before a
-    launch, no launch comes within LAUNCH_WAIT_S, or the launched run is a setup_fault. A table with forces names the
+    world went down: only that is the world's crash, since a stopped run may leave no record either. A run that until()
+    ended has its reason too, as `ended`. ra() opens an RA session for each command alone, never across the polls: the
+    core serves RA one session at a time, and a session held through them queues every other connection behind it.
+    on_start(plan) runs once dungeon-clear accepts the plan, on_launch(plan, run) once its run launched (the seed is
+    the sample's from then on) and on_stop(plan) before a stop, so the caller keeps each step before anything can cut
+    it off. until(plan, run) is asked at each poll of a launched run: a reason it gives ends the run there, its plan
+    stopped and not manual, after on_end(plan, reason) instead of on_stop. An error it raises goes up with the plan
+    still running, for the caller to end its world. Raises PreLaunch when the plan ends, or the world goes down, before
+    a launch, no launch comes within LAUNCH_WAIT_S, or the launched run is a setup_fault. A table with forces names the
     seed's variant first, in its own session."""
     def command(text):
         with ra() as client:
@@ -569,7 +573,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
     log(f"{table.label} set {spec.name} seed {seed}: plan {plan}")
     on_start(plan)
     accepted = time.monotonic()
-    run = why = None
+    run = ended_by = None
 
     def launched_by(record, launch):
         nonlocal run
@@ -582,7 +586,8 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
             raise world.WorldError(f"{label}: plan {plan}'s record is not the seed's run: {why}")
         if record is not None and (why := setup_fault(record)):
             raise PreLaunch(f"{label}: plan {plan}: {why}", record)
-        return dict(plan=plan, record=record, manual=manual, crashed=record is None, world_gone=gone)
+        return dict(plan=plan, record=record, manual=manual, crashed=record is None, world_gone=gone,
+                    **(dict(ended=ended_by) if ended_by else {}))
 
     for _ in range(int(HARD_CAP_S / POLL_S) + 2):
         time.sleep(POLL_S)
@@ -598,13 +603,15 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
             raise PreLaunch(f"{label}: the world went down before plan {plan} launched a run")
         if run is None and ended:
             raise PreLaunch(f"{label}: plan {plan} ended with no launch")
-        if run is not None and (why := until(plan, run)):
+        if run is not None and (ended_by := until(plan, run)):
             break
         if time.monotonic() - accepted >= (HARD_CAP_S if run else LAUNCH_WAIT_S):
             break
-    log(f"{label}: " + (why or (f"past {HARD_CAP_S} s" if run else f"no launch in {LAUNCH_WAIT_S} s"))
+    log(f"{label}: " + (ended_by or (f"past {HARD_CAP_S} s" if run else f"no launch in {LAUNCH_WAIT_S} s"))
         + f", stopping plan {plan}")
-    if not why:
+    if ended_by:
+        on_end(plan, ended_by)
+    else:
         on_stop(plan)
     command(f".dc test plan stop {plan}")
     record = None
@@ -619,7 +626,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
     launched_by(record, launch)
     if run is None:
         raise PreLaunch(f"{label}: plan {plan} never launched a run in {LAUNCH_WAIT_S} s")
-    return the_run(record, not why, not world.running(layout))
+    return the_run(record, not ended_by, not world.running(layout))
 
 
 def _settle(layout, out: Path, state: dict, table: Sets) -> None:
@@ -1137,12 +1144,23 @@ class Checked:
     cap: int
 
 
+def _refuse_other_limit(layout) -> None:
+    """The patrol scenarios write a longer pause limit into the realm's file and put it back; one that died may not
+    have, and provision takes the file as it stands."""
+    path = layout.configs / DC_CONF
+    value = read_conf(path).get(PAUSE_KEY) if path.is_file() else None
+    if value != str(runs.PAUSE_GRACE_S):
+        raise LayoutError(f"{path}: {PAUSE_KEY} is {value}, and no judged run starts with another than "
+                          f"{runs.PAUSE_GRACE_S}; a scenario run that died may have left it")
+
+
 def check(layout, table: Sets) -> Checked:
     """Every check before the first boot, on a stopped realm; the first one that fails refuses the run."""
     if why := refusal(layout, table):
         raise LayoutError(why)
     if world.running(layout):
         raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm")
+    _refuse_other_limit(layout)
     paths, layers = _paths(layout, table)
     try:
         load_ids = ids.load_ids(paths, layers=layers)

@@ -385,6 +385,8 @@ class SetsTest(unittest.TestCase):
         self.root, self.runtime, self.logs = root, root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
+        self.limit = root / "configs/modules/mod_dungeon_clear.conf"
+        self.limit.write_text("DungeonClear.TestRun.PauseGraceS = 60\n", encoding="utf-8")
         # The trace check fails closed: the realm's configs exist, untraced.
         (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         for slug in ("test-dungeon", "test-dungeon-creatures"):
@@ -857,6 +859,16 @@ class SetsTest(unittest.TestCase):
         self.assertIn(106105, seen[0][("spell_dbc", "ID")])
         self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["gates"], report["gates"])
 
+    def test_a_pause_limit_the_scenarios_left_behind_is_refused_before_any_boot(self):
+        for text in ("DungeonClear.TestRun.PauseGraceS = 300\n", "DungeonClear.Other = 60\n", None):
+            with self.subTest(text):
+                self.limit.write_text(text, encoding="utf-8") if text else self.limit.unlink()
+                with self.assertRaisesRegex(LayoutError, r"mod_dungeon_clear\.conf.*DungeonClear\.TestRun\.PauseGraceS"
+                                                         r".*60"):
+                    self.run_sets()
+                self.assertFalse(self.running)
+                self.assertEqual(list((self.root / "data/runs").iterdir()), [])
+
     def test_a_missing_layer_file_or_rows_are_refused_before_any_boot(self):
         """D6: the spell layer (and the map layer) is refused when its file is gone or the dojo world lacks its rows."""
         self.tjs()
@@ -1030,6 +1042,59 @@ class SetsTest(unittest.TestCase):
         [j] = self.judged
         self.assertEqual([r.manual for r in j["a"]], [False, True, False])
         self.assertGreaterEqual(self.clock.now - 1000.0, sets.HARD_CAP_S)
+
+    def one(self, until=lambda plan, run: None, seed=1, **on):
+        """One run of set A by run_one itself, as a caller with a hook of its own has it, in a world that is up."""
+        self.start(self.layout)
+        return sets.run_one(lambda: self.ra(self.layout), self.layout, self.table, SPECS[0], seed, lambda _: None,
+                            until=until, **on)
+
+    def test_every_way_a_launched_run_ends_is_told_apart(self):
+        """The table of #815's review (I2): the hook's end had no name, and without a record it read as a crash."""
+        self.dc.hang, self.dc.slow_stop, self.dc.crash = {"tp-2", "tp-3", "tp-4"}, {"tp-3"}, {"tp-5"}
+        hook = dict(until=lambda plan, run: "seen enough")
+        for name, on, want in (("a normal end", {}, (None, True, False, False, False)),
+                               ("the hook, with a record", hook, ("seen enough", True, False, False, False)),
+                               ("the hook, without one", hook, ("seen enough", False, False, True, False)),
+                               ("the cap", {}, (None, True, True, False, False)),
+                               ("a crash", {}, (None, False, False, True, True))):
+            with self.subTest(name):
+                got = self.one(**on)
+                self.assertEqual((got.get("ended"), got["record"] is not None, got["manual"], got["crashed"],
+                                  got["world_gone"]), want)
+
+    def test_a_set_s_run_keeps_the_fields_it_had(self):
+        report = self.run_sets()
+        [first, *_] = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))["runs"]
+        self.assertEqual(set(first), {"set", "seed", "session", "plan", "run", "record", "manual", "crashed"})
+
+    def test_the_caller_knows_the_hook_s_reason_before_the_stop(self):
+        self.dc.hang, told = {1}, []
+        self.one(lambda plan, run: f"{plan} {run} is over", on_stop=lambda plan: told.append("the cap"),
+                 on_end=lambda plan, why: told.append((plan, why, [t for t in self.dc.sent if " stop " in t])))
+        self.assertEqual(told, [("tp-1", "tp-1 tr-tp-1 is over", [])])
+        self.assertIn(".dc test plan stop tp-1", self.dc.sent)
+
+    def test_the_cap_is_no_end_of_the_hook_s(self):
+        self.dc.hang, told = {1}, []
+        self.one(on_stop=lambda plan: told.append(plan), on_end=lambda plan, why: told.append("the hook"))
+        self.assertEqual(told, ["tp-1"])
+
+    def test_the_hook_is_asked_of_a_launched_run_only_and_never_of_one_that_is_over(self):
+        asked = []
+        self.dc.late = {1: 3}
+        self.one(lambda plan, run: asked.append((plan, run, self.dc.plans["tp-1"]["polls"])))
+        self.assertEqual(asked, [("tp-1", "tr-tp-1", 0), ("tp-1", "tr-tp-1", 1)])
+
+    def test_a_hook_that_raises_leaves_the_plan_to_its_caller(self):
+        self.dc.hang = {1}
+
+        def broken(plan, run):
+            raise ValueError("torn line")
+        with self.assertRaisesRegex(ValueError, "torn line"):
+            self.one(broken)
+        self.assertEqual([t for t in self.dc.sent if " stop " in t], [])
+        self.assertTrue(self.running)
 
     def test_a_crash_fails_its_run_and_the_next_boot_resumes_at_the_next_seed(self):
         self.dc.crash = {2}
