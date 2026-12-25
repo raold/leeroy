@@ -319,6 +319,10 @@ DOJO_TEST(TjsRunHasNoLineForABossDoneAsItOpened)
              std::string("dojo_tjs_fight boss=liu pull=1 result=kill ms=3000 tank_loss_pct_s=0.00 variant=none"));
     std::string const mask = std::to_string((1u << unsigned(Boss::Mari)) | (1u << unsigned(Boss::Liu)));
     CHECK_EQ(FieldOf(MechOf(run, 6000), "done_mask"), mask);
+
+    Run unread(Instance, 0);  // its map unloads before a tick: the entry is all it read
+    unread.Baseline(Only(Boss::Mari, Enc::Done));
+    CHECK_EQ(FieldOf(MechOf(unread, 500), "done_mask"), std::to_string(1u << unsigned(Boss::Mari)));
 }
 
 // Bosses a stimulus or a stage sets done before the first tick, without a fight: no line, and no count but the mask's.
@@ -367,7 +371,8 @@ DOJO_TEST(TjsRunOpenedAgainWritesEachPullOnce)
              std::string("dojo_tjs_fight boss=mari pull=1 result=kill ms=2000 tank_loss_pct_s=0.00 variant=none"));
 }
 
-// A start seen only by a sample errs long: before the first tick, back to the entry.
+// A start seen only by a sample errs long: before the first tick, back to the entry, after it back to the last tick,
+// whoever enters in between.
 DOJO_TEST(TjsRunTimesWhatItsFirstTickFindsFromTheEntry)
 {
     Run run(Instance, 500);
@@ -381,6 +386,15 @@ DOJO_TEST(TjsRunTimesWhatItsFirstTickFindsFromTheEntry)
     std::map<std::string, std::string> const mech = MechOf(run, 6000);
     CHECK_EQ(FieldOf(mech, "lethal_seen"), std::string("1"));
     CHECK_EQ(FieldOf(mech, "lethal_to_breath_ms"), std::string("2500"));
+
+    Run later(Instance, 500);
+    later.Baseline(Fresh());
+    later.Tick(Only(Boss::Liu, Enc::InProgress), {}, 1500);
+    later.Baseline(Only(Boss::Liu, Enc::InProgress));
+    later.Tick(Only(Boss::Liu, Enc::InProgress), beaten, 2500);
+    later.Cast(Id::Yulon, Id::CleansingBreath, 3000);
+    Kill(later, Boss::Liu, 5000, beaten);
+    CHECK_EQ(FieldOf(MechOf(later, 6000), "lethal_to_breath_ms"), std::string("1500"));
 }
 
 DOJO_TEST(TjsRunEndsAPullByWhoWasStillAlive)
