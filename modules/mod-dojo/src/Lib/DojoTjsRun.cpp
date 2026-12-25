@@ -421,7 +421,7 @@ void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
         pulls.TankLoss(static_cast<Boss>(i), loss, maxHealth);
 }
 
-void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
+void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t /*living*/)
 {
     if (casterEntry != Id::Mari || spell != Id::BubbleBurst || !Open(Boss::Mari))
         return;

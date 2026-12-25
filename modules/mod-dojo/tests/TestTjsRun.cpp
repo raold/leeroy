@@ -1055,17 +1055,20 @@ DOJO_TEST(TjsRunCountsTheShasBoundsFigmentsAndDoubt)
     Run run = Opened();
     Engage(run, Boss::Sha, 1000);
     Who const sha = Npc(900, Id::Sha);
-    run.AuraApplied(sha, Id::Bounds, 1, 5, 10000);  // five living
+    run.Prepared(Id::Sha, Id::Bounds, 10000, 5);  // five living
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1100 + i, Id::Figment), 10000);
+    run.AuraApplied(sha, Id::Bounds, 1, 5, 10060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 25000);  // ended by its figments
-    run.AuraApplied(sha, Id::Bounds, 1, 4, 40000);                // four living, five made: wrong
+    run.Prepared(Id::Sha, Id::Bounds, 40000, 4);                  // four living, five made: wrong
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1200 + i, Id::Figment), 40000);
+    run.AuraApplied(sha, Id::Bounds, 1, 4, 40060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Expired, 70000);
-    run.AuraApplied(sha, Id::Bounds, 1, 3, 80000);  // three living, three made
+    run.Prepared(Id::Sha, Id::Bounds, 80000, 3);  // three living, three made
     for (uint64_t i = 0; i < 3; ++i)
         run.Created(Npc(1300 + i, Id::Figment), 80000);
+    run.AuraApplied(sha, Id::Bounds, 1, 3, 80060);
     Sample doubt;
     doubt.figmentDoubt = true;
     Hold(run, Boss::Sha, 81000, doubt);
@@ -1090,26 +1093,72 @@ DOJO_TEST(TjsRunCountsTheShasBoundsFigmentsAndDoubt)
     CHECK_EQ(mech.at("touch_dispels"), std::string("1"));
 }
 
-// Bounds of Reality is channeled: its aura goes up an update after the cast, and the cast's call made its figments.
-DOJO_TEST(TjsRunCountsFigmentsMadeBeforeTheirBounds)
+// Bounds of Reality is channeled: its aura goes up an update after the cast, whose own call made the figments. Whoever
+// lives is counted at the cast, however long the aura takes and whoever dies until then.
+DOJO_TEST(TjsRunCountsFigmentsByTheCastThatMadeThem)
 {
     Run run = Opened();
     Engage(run, Boss::Sha, 1000);
     Who const sha = Npc(900, Id::Sha);
+    run.Prepared(Id::Sha, Id::Bounds, 10000, 5);
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1100 + i, Id::Figment), 10000);
-    run.AuraApplied(sha, Id::Bounds, 1, 5, 10060);
+    run.AuraApplied(sha, Id::Bounds, 1, 4, 13000);  // one died in between: five figments are right
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 25000);
-    for (uint64_t i = 0; i < 4; ++i)  // four living, one figment short
+    run.Prepared(Id::Sha, Id::Bounds, 70000, 5);  // five living, one figment short
+    for (uint64_t i = 0; i < 4; ++i)
         run.Created(Npc(1200 + i, Id::Figment), 70000);
-    run.AuraApplied(sha, Id::Bounds, 1, 5, 70400);
+    run.AuraApplied(sha, Id::Bounds, 1, 5, 70060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 85000);
     run.Died(sha, Plain(), 90000);
     Kill(run, Boss::Sha, 91000);
     std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("bounds_casts"), std::string("2"));
     CHECK_EQ(mech.at("figments_expected"), std::string("10"));
     CHECK_EQ(mech.at("figments_made"), std::string("9"));
     CHECK_EQ(mech.at("figments_wrong"), std::string("1"));
+}
+
+// Prepared is not cast: he dies, or the channel is cancelled, before its aura. That is no Bounds, and its figments are
+// neither expected nor made. A figment no Bounds made still counts.
+DOJO_TEST(TjsRunCountsNoBoundsWithoutTheirAura)
+{
+    Run run = Opened();
+    Engage(run, Boss::Sha, 1000);
+    Who const sha = Npc(900, Id::Sha);
+    run.Prepared(Id::Sha, Id::Bounds, 10000, 5);  // cancelled
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1100 + i, Id::Figment), 10000);
+    run.Prepared(Id::Sha, Id::Bounds, 70000, 5);  // the next one goes up
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1200 + i, Id::Figment), 70000);
+    run.AuraApplied(sha, Id::Bounds, 1, 5, 70060);
+    run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 85000);
+    run.Prepared(Id::Sha, Id::Bounds, 90000, 5);  // he dies before this one does
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1300 + i, Id::Figment), 90000);
+    run.Died(sha, Plain(), 90030);
+    Kill(run, Boss::Sha, 91000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("bounds_casts"), std::string("1"));
+    CHECK_EQ(mech.at("figments_expected"), std::string("5"));
+    CHECK_EQ(mech.at("figments_made"), std::string("5"));
+    CHECK_EQ(mech.at("figments_wrong"), std::string("0"));
+
+    Run stray = Opened();
+    Engage(stray, Boss::Sha, 1000);
+    stray.Created(Npc(1100, Id::Figment), 5000);  // made by no Bounds
+    stray.Prepared(Id::Lorewalker, Id::Bounds, 9000, 5);  // not his cast
+    stray.Prepared(Id::Sha, Id::Touch, 9500, 5);          // not this spell
+    stray.Prepared(Id::Sha, Id::Bounds, 10000, 1);
+    stray.Created(Npc(1101, Id::Figment), 10000);
+    stray.AuraApplied(sha, Id::Bounds, 1, 1, 10060);
+    stray.Died(sha, Plain(), 20000);
+    Kill(stray, Boss::Sha, 21000);
+    std::map<std::string, std::string> const counted = MechOf(stray);
+    CHECK_EQ(counted.at("figments_expected"), std::string("1"));
+    CHECK_EQ(counted.at("figments_made"), std::string("2"));
+    CHECK_EQ(counted.at("figments_wrong"), std::string("0"));
 }
 
 DOJO_TEST(TjsRunCountsTouchAndNothingnessOverEveryShaPull)

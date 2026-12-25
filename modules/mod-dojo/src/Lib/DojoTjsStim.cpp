@@ -362,6 +362,10 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
+void BoundsFigments::Cast(uint32_t /*living*/) { }
+void BoundsFigments::Up() { }
+void BoundsFigments::Figment(uint64_t /*guid*/) { }
+
 bool InsideRoom(Point at, Point door, Point home)
 {
     float const dx = home.x - door.x, dy = home.y - door.y;

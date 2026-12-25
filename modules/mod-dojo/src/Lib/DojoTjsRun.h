@@ -194,7 +194,8 @@ public:
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
     // Counted in every open pull, up to the health the tank had.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
-    void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);  // a cast's start
+    // A cast's start, with the living players then.
+    void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living = 0);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);      // a cast that went off (a player: entry 0)
     // A watched spell's landed hit: counted in its boss's open pull when anything landed (Q4, even absorbed to 0). A
     // HIT_SPELLS hit on a member is kept for the damage that follows it.

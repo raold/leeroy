@@ -277,6 +277,21 @@ bool InsideRoom(Point at, Point door, Point home);
 std::string_view RoomFailure(uint32_t outside, bool doorShut);  // party_outside_room, sha_door_open
 // second_bounds_not_seen, kill_late (the second Bounds came first), party_lost (a second death before the reading)
 std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool partyLost);
+class BoundsFigments
+{
+public:
+    void Cast(uint32_t living);
+    void Up();
+    void Figment(uint64_t guid);
+    uint32_t Count() const { return count; }
+    uint32_t Living() const { return livingAtCast; }
+    uint32_t Made() const { return made; }
+
+private:
+    uint32_t count = 0;
+    uint32_t livingAtCast = 0;
+    uint32_t made = 0;
+};
 class TouchCount
 {
 public:
