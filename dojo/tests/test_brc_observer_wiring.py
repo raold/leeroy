@@ -72,19 +72,22 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertRegex(body, r"runs\.size\(\) > 1\)\s*for \(auto& \w+ : runs\)\s*\w+\.second\.PlansShared\(\);")
         self.assertLess(body.index("runs.emplace("), body.index("PlansShared("))
 
-    def test_a_second_beside_raz_counts_once_the_stall_reason_was_read(self):
-        """Gate rule H: raz_near_samples shows that raz_stall_near could have counted, so both come from one reading:
-        the same bot, the same distance, after its stall reason. It is handed over before the tick, once a second."""
+    def test_a_second_beside_raz_and_a_stalled_one_come_from_one_reading(self):
+        """Gate rule H: raz_near_samples shows that raz_stall_near could have counted and stall_samples that the reading
+        finds a stall at all, so all three come from one reading of the stall reason: anywhere for the last, then beside
+        Raz for the others. They are handed over before the tick, once a second."""
         body = function_body(OBSERVER, "void Tick")
         look = body[body.index("DoForAllPlayers("):body.index("\n    });")]
-        self.assertRegex(look, r"if \(!ai \|\| !DcRun::Of\(ai\)\.enabled \|\| !raz \|\| !raz->IsAlive\(\)\)\n"
-                               r"\s*return;")
-        self.assertRegex(look, r"bool const stalled = !ai->[^;]*DcKey::StallReason[^;]*empty\(\);\n"
-                               r"\s*if \(player->GetExactDist\(raz\) > RazNearYards\)\n\s*return;\n"
+        self.assertRegex(look, r"if \(!ai \|\| !DcRun::Of\(ai\)\.enabled\)\n\s*return;\n"
+                               r"\s*bool const stalled = !ai->[^;]*DcKey::StallReason[^;]*empty\(\);\n"
+                               r"\s*stallAnywhere = stallAnywhere \|\| stalled;\n"
+                               r"\s*if \(!raz \|\| !raz->IsAlive\(\) \|\| player->GetExactDist\(raz\) > RazNearYards\)\n"
+                               r"\s*return;\n"
                                r"\s*besideRaz = true;\n\s*stallBesideRaz = stallBesideRaz \|\| stalled;\s*$")
-        self.assertRegex(body, r"\n    if \(besideRaz\)\n\s*run->BesideRaz\(\);\n")
-        self.assertEqual(body.count("BesideRaz()"), 1)
-        self.assertLess(body.index("run->BesideRaz()"), body.index("run->Tick("))
+        for flag, call in (("besideRaz", "BesideRaz"), ("stallAnywhere", "Stalled")):
+            self.assertRegex(body, rf"\n    if \({flag}\)\n\s*run->{call}\(\);\n")
+            self.assertEqual(body.count(f"{call}()"), 1)
+            self.assertLess(body.index(f"run->{call}()"), body.index("run->Tick("))
 
     def test_the_fight_is_read_before_the_tick_that_may_end_it(self):
         """The end line's last reading and its living members come from the same second."""

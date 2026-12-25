@@ -764,6 +764,24 @@ DOJO_TEST(TottRunCountsTheSecondsAStallCouldBeReadBeforeUlthok)
     CHECK_EQ(mech.at("stalls_before_ulthok"), std::string("0"));
 }
 
+// Rule H, its other half: that the reading finds a stall at all, wherever dungeon-clear had one.
+DOJO_TEST(TottRunCountsEveryStalledSecondOfTheRun)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.progress = 2;
+    sample.stalled = true;
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Calm(), sample, 1000);  // the same stall, another second
+    sample.stalled = false;
+    run.Tick(Calm(), sample, 2000);
+    sample.stalled = true;
+    run.Tick(Calm(), sample, 3000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("stall_samples"), std::string("3"));
+    CHECK_EQ(mech.at("stalls_before_ulthok"), std::string("0"));
+}
+
 DOJO_TEST(TottRunTimesDoorFourFromTheFourthSentry)
 {
     Run run(TottInstance);

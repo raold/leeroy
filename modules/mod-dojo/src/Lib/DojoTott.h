@@ -142,6 +142,7 @@ enum class MechId : std::size_t
     CharmAfterMsMax,
     BeforeUlthokSamples,
     CorruptionsBeforeMax,
+    StallSamples,
     Count
 };
 
@@ -152,7 +153,8 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "p3_dealers", "p3_dealers_hit", "ozumat_reach", "door1_samples", "door1_shut", "defense_used", "ulthok_summoned",
     "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead", "door4_opened", "door4_after_ms",
     "corruptions_read", "corruptions_65s", "corruptions_120s", "corruptions_new", "charmed_at_end",
-    "charm_after_ms_max", "before_ulthok_samples", "corruptions_before_max"
+    "charm_after_ms_max", "before_ulthok_samples", "corruptions_before_max",
+    "stall_samples"
 };
 static_assert(
     [] {

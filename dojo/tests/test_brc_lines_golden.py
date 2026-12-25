@@ -10,7 +10,7 @@ from leeroy_dojo.realm import brc
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "brc_lines.jsonl"
 # Counts that show a bar's own count could have counted (gate rule H). The judge has no floor on them yet.
-EXPOSURE = {"raz_near_samples": "count"}
+EXPOSURE = {"raz_near_samples": "count", "stall_samples": "count"}
 TAGS = {"fight": ("dojo_brc_fight", brc.FIGHT), "mech": ("dojo_brc_mech", {**brc.MECH, **EXPOSURE}),
         "pool": ("dojo_brc_pool", brc.POOL), "flat": ("dojo_brc_flat", brc.FLAT),
         "beam": ("dojo_brc_beam", brc.BEAM)}
