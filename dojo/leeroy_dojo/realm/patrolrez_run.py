@@ -12,15 +12,18 @@ falls bar without data in the whole build.
 What a case comes to, over every folder of this build:
     pass, fail   final: it never runs again
     no data      it runs again; twice in a row goes to a person
-    held         an attempt the machine's guard names (`sets.voids`), whatever it showed and whenever it was named: no
-                 data that counts for nothing; VOIDS_PER_SEED of them go to a person
+    held         an attempt the machine's guard names (`sets.voids`), whenever it was named: a fail for what had broken
+                 before the hold began, else no data that counts for nothing; VOIDS_PER_SEED of them go to a person
+Both counts run over every session of this build, back to the last `--go-on`. The gate is passed once every one of CASES
+is; the report names those that did not run.
 A world that ended by itself, or an end nobody knows, stops everything at once. After any stop for a person, and after a
-runner that died, the next start needs `--go-on` with the reason, which its report prints.
+runner that died, the next start needs `--go-on` with the reason, which its report prints; after a world that ended by
+itself, on any build.
 
 DungeonClear.TestRun.PauseGraceS is 300 for these runs alone, since waiting for Rom'ogg's place can take longer than the
 60 s after which a paused test run gives up. It is written into the stopped realm's file and put back whatever happens.
-A file that doesn't say 60 refuses the start. Once every case has passed, a new world runs one plan more, and its record
-must say 60 (`read_back`).
+A file that doesn't say 60 refuses the start. Once every case asked for is settled, passed or not, a new world runs one
+plan more, and its record must say 60 (`read_back`).
 
 The run's directory is `<data>/runs/<stamp>-patrolrez-<id>`: state.json in the sets' shape, as the guard reads it, each
 session's logs, patrolrez-report.json and patrolrez-report.txt. It holds dojo_killat lines, so it is never a set's or a
@@ -34,6 +37,7 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import asdict, replace
+from datetime import datetime
 from pathlib import Path
 
 from . import brc_diag, falls, gates, mysql, offline, patrolrez, presence, runs, sets, world
@@ -54,6 +58,7 @@ IN_A_ROW = 2  # attempts at a case without data, for a person
 GUARD_WAIT_S = 10  # the guard may name an attempt a moment after its world is gone
 REFUSALS = ("busy", "no such case", "no such instance", "bad_spot", "no_player", "not_a_bot", "not_in_a_dungeon",
             "another_instance", "no_party", "dead")
+ENDED = "the world ended by itself"
 ERRORS = ("error", "void_error", "shutdown_error", "limit_error")
 
 
@@ -61,35 +66,63 @@ class ForAPerson(Exception):
     """Nothing runs again before a person has read this."""
 
 
+def _since(void: dict) -> int | None:
+    """When the guard's first hold of an attempt began, in ms on the wall clock; None if its note doesn't say."""
+    try:
+        return min(round(datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp() * 1000) for at in void["at"].split("; "))
+    except ValueError:
+        return None
+
+
 def _attempts(out: Path, state: dict) -> list[dict]:
     """A folder's attempts as they count now: the guard may name one after it was judged."""
     held, found = sets.voids(out), []
-    for run in state["runs"]:
+    for run in [*state["runs"], *filter(None, [state["inflight"]])]:
         if run["set"] == READ_BACK:
             continue
-        result = run.get("result") or dict(verdict="no data", detail="cut off before its result", ask=False,
-                                           crashed=False)
+        cut = "cut off before its " + ("result" if run in state["runs"] else "run")
+        result = run.get("result") or asdict(patrolrez.Result(run["set"], "no data", cut))
         void = held.get(run["plan"])
         if void:
-            result = dict(verdict="no data", detail=f"the guard held it: {void['void']}", ask=False, crashed=False)
+            got = patrolrez.Result(run["set"], result["verdict"], result["detail"],
+                                   broke=tuple(map(tuple, result.get("broke", ()))))
+            result = asdict(patrolrez.held(got, f"the guard held it: {void['void']}", _since(void)))
         found.append(dict(case=run["set"], plan=run["plan"], run=run.get("run"), session=run["session"],
                           verdict=result["verdict"], detail=result["detail"], ask=result["ask"],
                           crashed=result["crashed"], held=bool(void)))
     return found
 
 
-def _earlier(layout, source) -> list[dict]:
-    """Every folder of this build, oldest first. One that can't be read may hide a failed case."""
-    found = []
+def _earlier(layout, source) -> tuple[list[dict], str | None]:
+    """Every folder of this build, oldest first, and what a new session waits for a person's word on: the last one of
+    this build that stopped, or the last one of any whose world ended by itself. One that can't be read may hide a
+    failed case."""
+    found, waits = [], None
     for folder in sorted((Path(layout.data) / "runs").glob(f"*-{NAME}-*")):
         try:
             state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
-            if state["kind"] == KIND and state["source"] == source:
-                found.append(dict(folder=folder.name, stopped=state["stopped"], attempts=_attempts(folder, state)))
+            if state["kind"] != KIND:
+                continue
+            mine = state["source"] == source
+            if state["go_on"] or mine and not state["stopped"]:
+                waits = None
+            if state["stopped"] and (mine or ENDED in state["stopped"]):
+                waits = f"{folder.name}: {state['stopped']}"
+            if mine:
+                found.append(dict(folder=folder.name, stopped=state["stopped"], go_on=state["go_on"],
+                                  attempts=_attempts(folder, state)))
         except (OSError, ValueError, KeyError, TypeError, sets.VoidsUnread) as error:
             raise LayoutError(f"{folder.name} can't be read ({type(error).__name__}), so nobody knows what ran before "
                               "on this build") from error
-    return found
+    return found, waits
+
+
+def _used(layout, folders) -> int:
+    """How often these sessions' logs name a self-res that was used. Without one, "never used inside" is a zero that
+    rests on where the shaman was first seen alive."""
+    return sum(bool((m := patrolrez.SELF_RES.search(line)) and m[2])
+               for folder in folders for log in sorted((Path(layout.data) / "runs" / folder).glob("*/DungeonClear.log"))
+               for line in sets._lines(log))
 
 
 def _verdicts(attempts) -> dict[str, dict]:
@@ -103,7 +136,7 @@ def _verdicts(attempts) -> dict[str, dict]:
 
 
 def _enough(case: str, attempts) -> str | None:
-    """Why this session doesn't try a case again."""
+    """Why a case isn't tried again before a person has said so."""
     mine = [a for a in attempts if a["case"] == case]
     if (held := sum(a["held"] for a in mine)) >= sets.VOIDS_PER_SEED:
         return f"{case}: held {held} times"
@@ -232,13 +265,13 @@ def _run(layout, out: Path, state: dict, sessions, name: str, until, log) -> tup
     return entry, record, fault
 
 
-def _held(out: Path, plan: str, gone: bool) -> str | None:
-    """The guard's own word for an attempt; for a world that is gone it is looked for a second time."""
+def _held(out: Path, plan: str, gone: bool) -> tuple[str, int | None] | None:
+    """The guard's own word for an attempt, and since when; for a world that is gone it is looked for a second time."""
     void = sets.voids(out).get(plan)
     if void is None and gone:
         time.sleep(GUARD_WAIT_S)
         void = sets.voids(out).get(plan)
-    return void and f"the guard held it: {void['void']}"
+    return void and (f"the guard held it: {void['void']}", _since(void))
 
 
 def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
@@ -250,10 +283,10 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
         got = patrolrez.Result(case, "no data", fault)
     elif case == CONTROL:
         got = _proven(_log(layout, "Server.log"), record, note.get("waited", False))
-        got = patrolrez.Result(case, "no data", ours) if ours else patrolrez.crashed(got) if gone else got
+        got = patrolrez.Result(case, "no data", ours[0]) if ours else patrolrez.crashed(got) if gone else got
     else:
         got = patrolrez.judge(case, _log(layout, "Server.log"), _log(layout, "DungeonClear.log"), record,
-                              world_gone=gone, ours=ours)
+                              world_gone=gone, ours=ours and ours[0], since=ours and ours[1])
     if "refused" in note:
         got = replace(got, detail=f"{note['refused']}; {got.detail}")
     entry["result"] = asdict(got)
@@ -270,8 +303,10 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
         client.command("dojo patrolrez stop")
 
 
-def _cases(layout, out: Path, state: dict, sessions, cases, earlier: list[dict], log) -> str | None:
-    """Run what isn't settled; why the live realm paused it, or None once every case is."""
+def _cases(layout, out: Path, state: dict, sessions, cases, earlier: list[dict], unsaid: list[dict],
+           log) -> str | None:
+    """Run what isn't settled; why the live realm paused it, or None once every case is. unsaid: the attempts since a
+    person's last word."""
     while True:
         if sessions.live is not None and not world.running(layout):
             raise ForAPerson(f"the world ended by itself between two runs; its logs are in "
@@ -280,7 +315,7 @@ def _cases(layout, out: Path, state: dict, sessions, cases, earlier: list[dict],
         settled = {case for case, v in _verdicts(earlier + attempts).items() if v["verdict"] != "no data"}
         if (case := next((c for c in cases if c not in settled), None)) is None:
             return None
-        if why := _enough(case, attempts):
+        if why := _enough(case, unsaid + attempts):
             raise ForAPerson(why)
         if sessions.live is None and (why := sessions.boot()):
             return why
@@ -321,25 +356,27 @@ def _put_back(layout, report: dict) -> None:
 def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
     cases = [case for case in CASES if not only or case in only]
     checked = sets.check(layout, TABLE)  # refuses a file that says another limit than JUDGED_S
-    earlier = _earlier(layout, checked.source)
+    earlier, waits = _earlier(layout, checked.source)
     go_on = (go_on or "").strip() or None
-    if earlier and earlier[-1]["stopped"] and not go_on:
-        raise LayoutError(f"{earlier[-1]['folder']}: {earlier[-1]['stopped']}. Once a person has read why, "
-                          "--go-on \"<the reason>\" goes on")
+    if waits and not go_on:
+        raise LayoutError(f"{waits}. Once a person has read why, --go-on \"<the reason>\" goes on")
     out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{NAME}-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True)
     state = dict(kind=KIND, format=1, source=checked.source, overlay=layout.rules_overlay, go_on=go_on, sessions=[],
                  runs=[], faults=[], inflight=None, stopped="its runner died before it was done")
     sets._save(out, state)
     before = [a for folder in earlier for a in folder["attempts"]]
+    said = 0 if go_on is None else len(earlier)  # the first folder after a person's last word
+    if go_on is None:
+        said = max((i for i, folder in enumerate(earlier) if folder["go_on"]), default=0)
+    unsaid = [a for folder in earlier[said:] for a in folder["attempts"]]
     report = dict(out=str(out), source=checked.source, go_on=go_on, attempts=[], earlier=earlier, cases={},
-                  read_back=None, paused=None, ok=False)
+                  not_run=[], self_res_used=0, read_back=None, paused=None, ok=False)
     sessions, stopped = sets.Sessions(layout, out, state, NAME, log), None
     try:
         offline._set(layout, CONF, {KEY: str(SCENARIO_S)})
-        report["paused"] = _cases(layout, out, state, sessions, cases, before, log)
-        verdicts = _verdicts(before + _attempts(out, state))
-        if _end(sessions, report) and not report["paused"] and all(verdicts[c]["verdict"] == "pass" for c in cases):
+        report["paused"] = _cases(layout, out, state, sessions, cases, before, unsaid, log)
+        if _end(sessions, report) and not report["paused"]:
             offline._set(layout, CONF, {KEY: str(JUDGED_S)})
             report["paused"] = _read_back(layout, out, state, sessions, report, log)
     except ForAPerson as why:
@@ -359,10 +396,12 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
         try:
             report["attempts"] = _attempts(out, state)
             report["cases"] = _verdicts(before + report["attempts"])
+            report["not_run"] = [case for case in CASES if case not in report["cases"]]
+            report["self_res_used"] = _used(layout, [*(folder["folder"] for folder in earlier), out.name])
         except sets.VoidsUnread as error:
             report["void_error"] = str(error)
         report["ok"] = (report["read_back"] == JUDGED_S and not any(key in report for key in ERRORS)
-                        and all(report["cases"].get(case, {}).get("verdict") == "pass" for case in cases))
+                        and all(report["cases"].get(case, {}).get("verdict") == "pass" for case in CASES))
         (out / "patrolrez-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         (out / "patrolrez-report.txt").write_text(text(report), encoding="utf-8")
     return report
@@ -374,6 +413,9 @@ def text(report: dict) -> str:
                 for a in attempts]
     lines = [f"Patrol scenarios: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})"]
     lines += [f"  {case}: {v['verdict']} after {v['attempts']} attempts" for case, v in report["cases"].items()]
+    lines += [f"  {case}: not run" for case in report["not_run"]]
+    lines.append(f"  {report['self_res_used'] or 'no'} line{'s' * bool(report['self_res_used'])} of a used self-res in "
+                 "this build")
     lines += ["  this session:", *rows(report["attempts"])]
     for folder in report["earlier"]:
         lines += [f"  {folder['folder']}" + (f", stopped: {folder['stopped']}" if folder["stopped"] else "") + ":",

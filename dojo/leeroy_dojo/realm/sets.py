@@ -1149,6 +1149,10 @@ def _refuse_other_limit(layout) -> None:
     have, and provision takes the file as it stands."""
     path = layout.configs / DC_CONF
     value = read_conf(path).get(PAUSE_KEY) if path.is_file() else None
+    named = re.findall(rf"(?m)^\s*{re.escape(PAUSE_KEY)}\s*=",
+                       path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else []
+    if len(named) > 1:  # the core takes the first, and read_conf the last
+        raise LayoutError(f"{path}: {PAUSE_KEY} is there {len(named)} times; leave one, {runs.PAUSE_GRACE_S}")
     if value != str(runs.PAUSE_GRACE_S):
         raise LayoutError(f"{path}: {PAUSE_KEY} is {value}, and no judged run starts with another than "
                           f"{runs.PAUSE_GRACE_S}; a scenario run that died may have left it")

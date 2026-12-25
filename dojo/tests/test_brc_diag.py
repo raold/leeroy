@@ -222,6 +222,7 @@ def odd_runs():
         read(lines=[], rec=None, cut=True), read(lines=[], rec=dict(setup, setupStage="spawning_bots", instanceId=0)),
         read(lines=[], rec=dict(setup, setupStage="starting")), read(rec=dict(setup, setupStage="starting")),
         read(rec=record(instance=78)), read(lines=[], rec=record(), stage=[], mech=[]), read(mismatch="compSeed 9"),
+        read(rec=record(watchdog=dict(pauseGraceS=300))),
         brc_diag.read_try(PARTS["karsh"], entry("karsh", record(instance=0)), [STAGE, *kill], [], []),
         read(lines=[], rec=record(result="aborted"), manual=True),
         read(lines=[], rec=record(result="aborted", failReason="leader gone")), read(stage=[]),
@@ -2177,6 +2178,7 @@ class SessionTest(unittest.TestCase):
         report = self.diag(only=("beauty",))
         self.assertEqual([seed for _, seed in self.ran()], [1, 2, 3, 4, 5])
         told = brc_diag.text(report)
+        self.assertIn("a paused run gives up after, by the records: 60 s", told)
         for seed, ruling in itertools.product((1, 3), ("lost", "none")):
             with self.subTest(seed=seed, ruling=ruling):
                 self.assertIn(f"seed {seed}, a named mob: 39994 (spawn 5400120) joined his pull at 12.0 s", told)

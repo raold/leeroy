@@ -819,8 +819,8 @@ class CliTest(unittest.TestCase):
         cli.add_parser(parser.add_subparsers(dest="command"))
         args = parser.parse_args(["realm", "--layout", "L", "patrolrez", "--only", "R4", "--go-on", "read"])
         for ok, code in ((True, 0), (False, 1)):
-            report = dict(out="o", source={}, go_on="read", attempts=[], earlier=[], cases={}, read_back=None,
-                          paused=None, ok=ok)
+            report = dict(out="o", source={}, go_on="read", attempts=[], earlier=[], cases={}, not_run=[],
+                          self_res_used=0, read_back=None, paused=None, ok=ok)
             with patch.object(cli, "load", return_value="layout"), \
                     patch.object(patrolrez_run, "run", return_value=report) as run, \
                     contextlib.redirect_stdout(io.StringIO()) as printed:

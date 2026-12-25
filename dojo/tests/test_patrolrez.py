@@ -244,7 +244,7 @@ class JudgeTest(unittest.TestCase):
         self.judged("pass", Case(his=lambda s: dict(x=1.0) if 10 <= s <= 36 else {}))
         self.judged("no data", Case(his=lambda s: dict(x=1.0) if 10 <= s <= 37 else {}), (), "27 s")
         self.judged("pass", Case(his=lambda s: dict(x=1.0) if s > 61 else {}))  # nobody near: the core lets him stand
-        self.judged("no data", Case(up=None, his=lambda s: dict(x=1.0)), (), "240 s")
+        self.judged("no data", Case(up=None, his=lambda s: dict(x=1.0)), (), "stood on one spot")
 
     def test_the_reader_sees_where_he_was_and_where_the_raise_landed(self):
         got = self.judged("pass", Case())
@@ -329,11 +329,6 @@ class JudgeTest(unittest.TestCase):
                                  ("the tank lay dead", Case(skip=range(100, 120)), [contact(40000)])):
             with self.subTest(name):
                 self.judged("fail", case, said, "contact with him after")
-
-    def test_an_end_nobody_knows_still_goes_to_a_person_when_something_broke(self):
-        got = self.judged("fail", Case(seconds=100, end=("done", "party_gone")), [contact(62000, "Priesta")],
-                          rec=record(result=UNREAD[0][0], failReason=UNREAD[0][1]))
-        self.assertTrue(got.ask)
 
     def test_of_a_held_attempt_only_what_broke_before_the_hold_counts(self):
         for since, wanted in ((DIED + 6000, "fail"), (DIED + 5000, "no data"), (DIED + 4000, "no data"),
@@ -500,8 +495,10 @@ class RegroupTest(unittest.TestCase):
         self.assertIn("point 6", ended(*GAVE_UP[9]).detail)
         self.assertEqual(ended(*OURS[0], seconds=45).verdict, "no data")  # too early for points 2 and 6
         broken = ended(*OURS[0], more=lambda p, s: dict(at=WAIT) if p == MAGE else {})
-        self.assertEqual(broken.verdict, "fail", broken.detail)
+        self.assertEqual((broken.verdict, broken.ask), ("fail", False), broken.detail)
         self.assertIn("point 2", broken.detail)
+        unread = ended(*UNREAD[0], more=lambda p, s: dict(at=WAIT) if p == MAGE else {})
+        self.assertEqual((unread.verdict, unread.ask), ("fail", True), unread.detail)  # a person still reads that end
 
     def test_a_contact_in_the_wait_stays_broken_whatever_comes_after(self):
         """Review I-2: no regroup and our own stop, a raise from outside, or a gap."""
