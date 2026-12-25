@@ -1054,6 +1054,35 @@ class SetsTest(unittest.TestCase):
 
     # A world that ends by itself (PM, 2026-12-24)
 
+    BY_GUARD = "held by the guard (wow)"
+
+    @staticmethod
+    def ends(doc):
+        """Each world that ended by itself in a report or a state: where it did, and its reason."""
+        return [(end["when"], end.get("reason")) for end in doc.get("world_ended", [])]
+
+    def gone_after(self, runs, then=lambda: None):
+        """The world goes down once `runs` runs have started and the last of them is over."""
+        presence, gone = self.presence, []
+
+        def online(*args, **kw):
+            if len(self.starts()) == runs and self.running and not gone:
+                gone.append(runs)
+                self.running = False
+                then()
+            return presence(*args, **kw)
+        return patch.object(sets.presence, "owner_offline", side_effect=online)
+
+    def spoil_void_file(self, *_):
+        [path] = self.set_folders()
+        (path.parent / sets.VOID_FILE).write_text("{", encoding="utf-8")
+
+    def assert_needs_a_reason(self, out, when):
+        with self.assertRaisesRegex(LayoutError, f"the world ended by itself {when}.*--reason"):
+            self.run_sets(resume=out)
+        with self.assertRaisesRegex(LayoutError, f"the world ended by itself {when}.*--reason"):
+            sets.rejudge(self.layout, self.table, out)
+
     def assert_ended_by_itself(self, report, when, seeds):
         """The sets stopped there: nothing more started, the world is named with its place and its last log, and nothing
         but a resume with a written reason goes on, whose reason every later report has."""
@@ -1147,15 +1176,17 @@ class SetsTest(unittest.TestCase):
         self.clock.on_sleep = on_sleep
 
     def test_a_world_the_guard_held_is_no_crash_even_if_it_says_so_a_moment_later(self):
-        for mode in ("crash", "die"):
+        """Its end is kept with the guard's word as its reason, and every report lists it (PM, 2026-12-25)."""
+        self.assertEqual(sets.GUARD_WAIT_S, 10)
+        for mode, when in (("crash", "under set A seed 2"), ("die", "before set A seed 2 launched")):
             with self.subTest(mode):
                 self.setUp()
                 self.dc.crash, self.dc.die = ({"tp-2"}, {}) if mode == "crash" else (set(), {2: 1})
                 self.named_late("tp-2")
                 report = self.run_sets()
                 self.assertNotIn("error", report)
-                self.assertNotIn("world_ended", report)
-                self.assertNotIn("world_ended", self.state_of(report))
+                for doc in (report, self.state_of(report), sets.rejudge(self.layout, self.table, Path(report["out"]))):
+                    self.assertEqual(self.ends(doc), [(when, self.BY_GUARD)])
                 self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
 
     def test_a_hold_of_a_plan_the_runner_never_read_excuses_its_world_s_end(self):
@@ -1165,7 +1196,7 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         self.assertIn("No connection could be made", report["error"])
         self.assertNotIn("by itself", report["error"])
-        self.assertNotIn("world_ended", report)
+        self.assertEqual(self.ends(report), [("at set A seed 2", self.BY_GUARD)])
         self.assertEqual(self.run_sets(resume=Path(report["out"]))["left"], {})
 
     def test_a_late_void_of_another_attempt_excuses_no_end(self):
@@ -1205,7 +1236,8 @@ class SetsTest(unittest.TestCase):
             return start(*args, **kw)
         with patch.object(sets.world, "start", side_effect=once):
             report = self.run_sets()
-        self.assertEqual((report["error"], report.get("world_ended"), len(boots)), ("it did not start", None, 2))
+        self.assertEqual((report["error"], self.ends(report), len(boots)),
+                         ("it did not start", [("under set A seed 2", self.BY_GUARD)], 2))
 
     def test_a_seed_held_too_often_whose_world_is_gone_stops_for_the_voids_alone(self):
         """The guard says why the world is gone; the cap has its own words, and no reason is asked for."""
@@ -1218,7 +1250,7 @@ class SetsTest(unittest.TestCase):
                 report = self.run_sets()
                 self.assertIn("3 void attempts", report["error"])
                 self.assertNotIn("by itself", report["error"])
-                self.assertNotIn("world_ended", report)
+                self.assertEqual([reason for _, reason in self.ends(report)], [self.BY_GUARD] * 3)
 
     def test_a_guard_file_nobody_can_read_is_its_own_error_and_the_end_is_not_forgotten(self):
         self.dc.crash = {"tp-2"}
@@ -1231,9 +1263,129 @@ class SetsTest(unittest.TestCase):
             self.run_sets(resume=out)
         self.note(out, dict(plan="tp-2", set="A", seed=2, state="run launched"))
         report = self.run_sets(resume=out)  # held, as the mended file says: no reason to give
-        self.assertNotIn("world_ended", report)
-        self.assertNotIn("world_ended", self.state_of(report))
+        for doc in (report, self.state_of(report)):
+            self.assertEqual(self.ends(doc), [("under set A seed 2", self.BY_GUARD)])
         self.assertEqual((self.seeds_started(), report["left"]), ([1, 2, 2, 3, 11, 12, 16], {}))
+
+    def test_a_crash_beside_a_guard_file_nobody_can_read_is_written_down_too(self):
+        """Review I1: the guard writes such a file itself when it cannot name an attempt, so it says nothing of a crash."""
+        for runs, when in ((2, "after set A seed 2"), (6, "after set S5 seed 16")):
+            with self.subTest(runs=runs):
+                self.setUp()
+                with self.gone_after(runs, self.spoil_void_file):
+                    report = self.run_sets()
+                out = Path(report["out"])
+                self.assertIn("unreadable", report["void_error"])
+                self.assertEqual((self.ends(report), report["ok"], self.judged), ([(when, None)], False, []))
+                (out / sets.VOID_FILE).unlink()
+                self.assert_needs_a_reason(out, when)
+                self.assertTrue(self.run_sets(resume=out, reason="read its log")["ok"])
+
+    def test_a_crash_before_a_launch_beside_a_guard_file_nobody_can_read_is_written_down_too(self):
+        self.dc.die = {2: 1}
+        self.hold("tp-2", write=self.spoil_void_file)
+        report = self.run_sets()
+        self.assertIn("unreadable", report["void_error"])
+        self.assertEqual(self.ends(report), [("at set A seed 2", None)])
+        out = Path(report["out"])
+        (out / sets.VOID_FILE).unlink()
+        self.assert_needs_a_reason(out, "at set A seed 2")
+
+    def test_ctrl_c_in_the_wait_after_the_last_run_writes_no_pass(self):
+        """Review I2: nothing is left and nothing was an error, but the world's end has no reason yet."""
+        self.dc.crash = {16}
+        tick = self.clock.on_sleep
+
+        def on_sleep():
+            tick()
+            if not self.running and self.clock.last == sets.GUARD_WAIT_S:
+                raise KeyboardInterrupt
+        self.clock.on_sleep = on_sleep
+        with self.assertRaises(KeyboardInterrupt):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.clock.on_sleep = tick
+        [path] = self.set_folders()
+        report = json.loads((path.parent / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual((report["ok"], self.ends(report), self.judged), (False, [("under set S5 seed 16", None)], []))
+        self.assert_needs_a_reason(path.parent, "under set S5 seed 16")
+        self.assertTrue(self.run_sets(resume=path.parent, reason="read its log")["ok"])
+
+    def test_a_hold_excuses_no_end_once_its_attempt_is_over(self):
+        """PM, 2026-12-25: the guard ends the runner before it shuts a world down, so this one crashed."""
+        self.hold("tp-2")
+        with self.gone_after(2):
+            report = self.run_sets()
+        self.assertIn("the world ended by itself after set A seed 2", report.get("error", ""))
+        self.assertEqual([end["plan"] for end in report["world_ended"]], [None])
+        self.assertEqual(self.named(report), self.listed(("tp-2", "A", 2)))
+        self.assert_needs_a_reason(Path(report["out"]), "after set A seed 2")
+        report = self.run_sets(resume=Path(report["out"]), reason="read its log")
+        self.assertEqual((self.seeds_started(), report["left"]), ([1, 2, 2, 3, 11, 12, 16], {}))
+
+    def test_before_a_plan_is_known_only_a_name_that_is_new_to_the_run_excuses_an_end(self):
+        """Review M1: neither a hold taken long ago nor one of the attempt before that the guard names late."""
+        self.ra_refused = {2}  # seed 2's start
+        self.named_late("tp-1", seed=1)
+        report = self.run_sets()
+        self.assertEqual(self.ends(report), [("at set A seed 2", None)])
+        self.assertIn("the world ended by itself at set A seed 2", report["error"])
+        self.setUp()
+        self.ra_refused = {4}  # seed 3's start: seed 2 ran twice
+        self.hold("tp-2")
+        report = self.run_sets()
+        self.assertEqual(self.ends(report), [("at set A seed 3", None)])
+        self.assertIn("the world ended by itself at set A seed 3", report["error"])
+
+    def test_the_guard_s_word_goes_to_the_end_it_is_about(self):
+        self.dc.crash = {2, "tp-4"}
+        self.hold("tp-4")
+        out = Path(self.run_sets()["out"])
+        report = self.run_sets(resume=out, reason="first")
+        self.assertEqual(self.ends(report), [("under set A seed 2", "first"), ("under set B seed 11", self.BY_GUARD)])
+
+    def test_a_world_gone_before_the_next_seed_is_decided_names_the_last_one(self):
+        """Review M2: seed 3 never started, since the bar was lost by then."""
+        self.gated()
+        self.dc.lose = {1, 2}
+        drain = sets._drain
+
+        def dies(layout, plan):
+            if len(self.starts()) == 2:
+                self.running = False
+            return drain(layout, plan)
+        with patch.object(sets, "_drain", side_effect=dies):
+            report = self.run_sets(mode="proof")
+        self.assertIn("the world ended by itself after set A seed 2", report["error"])
+        self.assertEqual((self.seeds_started(), [end["seed"] for end in report["world_ended"]]), ([1, 2], [2]))
+
+    def test_an_end_whose_note_is_not_saved_at_the_first_try_is_kept_once(self):
+        """Review M3: two notes of one end would need two reasons."""
+        save, refused = sets._save, []
+
+        def busy(out, state):
+            if state.get("world_ended") and not refused:
+                refused.append(1)
+                raise PermissionError("in use")
+            return save(out, state)
+        self.dc.crash = {2}
+        with patch.object(sets, "_save", side_effect=busy):
+            report = self.run_sets()
+        self.assertEqual((refused, self.ends(report)), ([1], [("under set A seed 2", None)]))
+        report = self.run_sets(resume=Path(report["out"]), reason="read its log")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.ends(sets.rejudge(self.layout, self.table, Path(report["out"]))),
+                         [("under set A seed 2", "read its log")])
+
+    def test_a_world_that_ends_while_it_starts_is_listed_and_no_reason_is_asked(self):
+        """Review M4: no run was in it, and its own error stops the sets."""
+        exited = getattr(sets.world, "StartExited", sets.world.WorldError)("worldserver exited during start")
+        with patch.object(sets.world, "start", side_effect=exited):
+            report = self.run_sets()
+        self.assertEqual(report["error"], "worldserver exited during start")
+        listed = [("while it started for set A seed 1", "it never came up; no reason asked")]
+        self.assertEqual(self.ends(report), listed)
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertEqual((self.ends(report), report["ok"]), (listed, True))
 
     def test_a_file_mended_after_the_last_run_leaves_no_end_to_explain_when_judged(self):
         self.dc.crash = {16}
@@ -2106,6 +2258,60 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
         self.assertEqual((report["faults"], report["crashed"]), (1, 0))
+
+    # A reason says why a world ended by itself; it is no word on a second plan that never launches (PM, 2026-12-24)
+
+    def test_faults_in_a_row_count_on_over_a_world_s_own_end(self):
+        self.dc.die = {2: 1}
+        out = Path(self.run_sets()["out"])
+        self.dc.refuse = {2: 1}
+        report = self.run_sets(resume=out, reason="read its log")
+        self.assertIn("2 plans in a row", report.get("error", ""))
+        self.assertEqual(self.seeds_started(), [1, 2, 2])
+        self.dc.refuse = {2: 1}  # that stop was a person's to lift, and the count begins again
+        report = self.run_sets(resume=out)
+        self.assertTrue(report["ok"], report)
+
+    def test_a_fault_counts_on_when_the_world_ends_between_two_plans(self):
+        def online(*args, **kw):
+            if len(self.dc.plans) == 2 and self.running:
+                self.running = False
+        self.dc.refuse = {2: 2}
+        with patch.object(sets.presence, "owner_offline", side_effect=online):
+            report = self.run_sets()
+        self.assertIn("the world ended by itself", report["error"])
+        report = self.run_sets(resume=Path(report["out"]), reason="read its log")
+        self.assertIn("2 plans in a row", report.get("error", ""))
+
+    def test_the_count_survives_a_second_resume(self):
+        self.dc.die = {2: 1}
+        out = Path(self.run_sets()["out"])
+        self.live = ["owner online"]
+        self.assertEqual(self.run_sets(resume=out, reason="read its log")["paused"], "owner online")
+        self.dc.refuse = {2: 1}
+        self.assertIn("2 plans in a row", self.run_sets(resume=out).get("error", ""))
+
+    def test_a_world_that_ends_at_the_second_fault_in_a_row_names_both_and_the_count_begins_again(self):
+        self.dc.refuse, self.dc.die = {2: 1}, {2: 1}
+        report = self.run_sets()
+        for said in ("the world ended by itself", "2 plans in a row"):
+            self.assertIn(said, report["error"])
+        self.dc.refuse = {2: 1}
+        self.assertTrue(self.run_sets(resume=Path(report["out"]), reason="read its log")["ok"])
+
+    def test_a_launched_run_ends_the_row_even_if_its_world_ended_under_it(self):
+        self.dc.refuse, self.dc.crash = {2: 1}, {2}
+        out = Path(self.run_sets()["out"])
+        self.dc.refuse = {3: 1}
+        self.assertNotIn("error", self.run_sets(resume=out, reason="read its log"))
+
+    def test_a_run_after_the_resume_ends_the_row(self):
+        self.dc.die = {2: 1}
+        out = Path(self.run_sets()["out"])
+        self.live = [None, "owner online"]  # it pauses after seed 2's run
+        self.assertEqual(self.run_sets(resume=out, reason="read its log")["paused"], "owner online")
+        self.dc.refuse = {3: 1}
+        self.assertNotIn("error", self.run_sets(resume=out))
 
     def test_a_plan_that_has_not_launched_within_the_launch_wait_is_stopped_and_run_again(self):
         self.dc.idle = {2: 1}
