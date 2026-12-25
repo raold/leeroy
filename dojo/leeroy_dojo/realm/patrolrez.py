@@ -47,7 +47,9 @@ CASES = {"H": "shaman", "R1": "tank", "R2": "tank", "R3": "tank", "R4": "tank"} 
 MEMBER, BOSS, STEP = "dojo_patrolrez", "dojo_patrolrez_boss", "dojo_patrolrez_step"
 HEAD = {"instance": "count1", "case": tuple(CASES), "ms": "count"}
 STATES = ("waiting", "gathering", "ready", "striking", "watching", "done", "failed")
-CONTACT = re.compile(rf"\[DC:(\w+)\] first contact: .*\(entry {ROMOGG}\) at ")
+# Who fought him: a member that came into a fight, or whom he went for in one that was on, a pet as well.
+CONTACT = re.compile(rf"\[DC:(\w+)\] (?:first contact: .*\(entry {ROMOGG}\) at "
+                     rf"|late joiner: .*\(entry {ROMOGG}\) engaged (.+?) at \d)")
 REGROUP = re.compile(r"\] regroup: the way to .*\(entry (\d+)\) -> the party starts again")
 SELF_RES = re.compile(r"\[DC:(\w+)\] self_res: (?:(used) |held reason=(\w+) )")
 # Who ends a run, by the record's result and failReason: every one dungeon-clear can write (DcTestRunVerdict.cpp, the
@@ -126,7 +128,8 @@ def _own(lines, tag: str, instance: int) -> list[dict[str, str]]:
 class Boss:
     alive: bool
     at: tuple[float, float, float]
-    victim: int
+    victim: int  # 0 for none
+    player: bool  # creatures are counted apart, so a pet's number can be a member's
 
 
 class Story:
@@ -169,13 +172,13 @@ class Story:
             else:
                 self.readings[ms][player] = row
         self.boss: dict[int, Boss] = {}
-        self.victims: list[tuple[int, int]] = []  # of every line that can be read
+        self.victims: list[tuple[int, str]] = []  # whom he held, of every line that can be read
         for ms, boss in self._read(lines, BOSS, self._boss):
             if ms in self.boss:
                 self.torn.append("Rom'ogg twice in one reading")
             self.boss.setdefault(ms, boss)
             if boss.victim:
-                self.victims.append((ms, boss.victim))
+                self.victims.append((ms, self.names.get(boss.victim, "?") if boss.player else "no player"))
         self.kills = list(self._read(lines, falls.KILLAT, dict))
         if brc_diag.running_instance(dc_lines, str(record.get("runId"))) != self.instance:
             self.torn.append("dungeon-clear's log doesn't name the run's instance")
@@ -211,8 +214,9 @@ class Story:
 
     @staticmethod
     def _boss(f: dict[str, str]) -> tuple[int, Boss]:
-        got = gates.typed(f, HEAD | {"alive": "flag", "victim": "count"}, BOSS)
-        return got["ms"], Boss(bool(got["alive"]), tuple(_decimal(f, axis, BOSS) for axis in "xyz"), got["victim"])
+        got = gates.typed(f, HEAD | {"alive": "flag", "victim": "count", "victim_player": "flag"}, BOSS)
+        return got["ms"], Boss(bool(got["alive"]), tuple(_decimal(f, axis, BOSS) for axis in "xyz"), got["victim"],
+                               bool(got["victim_player"]))
 
     @staticmethod
     def _timed(line: str, begun: int) -> tuple[int | None, str]:
@@ -222,10 +226,10 @@ class Story:
             return None, line
 
     def first_contact(self, after: float = -math.inf) -> tuple[int, str] | None:
-        """When somebody first fought him, by either log, and who pulled him: the first `first contact` line in the
-        log's order says it. His victim is only who holds him, and stands in where that log has nothing."""
-        logged = [(ms, m[1]) for ms, text in self.log if ms > after and (m := CONTACT.search(text))]
-        held = [(ms, self.names.get(victim, "?")) for ms, victim in self.victims if ms > after]
+        """When somebody first fought him, by either log, and who pulled him: the first line of CONTACT in the log's
+        order says it. His victim is only who holds him, and stands in where that log has nothing."""
+        logged = [(ms, m[2] or m[1]) for ms, text in self.log if ms > after and (m := CONTACT.search(text))]
+        held = [(ms, who) for ms, who in self.victims if ms > after]
         if not logged and not held:
             return None
         ms = min(ms for ms, _ in logged + held)

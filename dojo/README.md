@@ -1809,11 +1809,12 @@ lines:
 ```text
 dojo_patrolrez_step instance= case= ms= unix_ms= state= why=
 dojo_patrolrez      instance= case= ms= player= alive= spirit= hp= mana= x= y= z= path_yd= fighting=
-dojo_patrolrez_boss instance= case= ms= alive= x= y= z= node= victim=
+dojo_patrolrez_boss instance= case= ms= alive= x= y= z= node= victim= victim_player=
 ```
 
-The last two come once a second while it is watched; `path_yd` is the member's distance from his round. `stop` ends a case
-at any point, `status` says its step.
+The last two come once a second while it is watched; `path_yd` is the member's distance from his round, and
+`victim_player=0` marks a pet's number, which can be a member's too. `stop` ends a case at any point, `status` says its
+step.
 
 - `realm patrolrez [--only CASE]` runs the fall watch's control, then the cases, on a stopped realm, seed 1, one run each,
   in a folder of its own. The control fails only when the watch had a poll's time after both kills and still missed one. A case
@@ -1828,12 +1829,12 @@ at any point, `status` says its step.
   value than 60 and on a file that names the key twice, the shared reader gives a run whose record names another one no
   data (`runs.pair`), and in `realm diag` a try whose record doesn't say 60 is a harness fault.
 - `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. The first contact with
-  Rom'ogg after the blow must be the tank's own pull, with all five alive and after all of them stood outside his disc.
-  Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of ours undoes it; of
-  an attempt the machine's guard held, only what broke before the hold began counts. A run that ended before the answer
-  goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the list doesn't know is no
-  data that a person looks at first (`ask`). A world that is gone without the runner's or the guard's own record of
-  stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read why.
+  Rom'ogg after the blow must be the tank's own pull and no pet's, with all five alive and after all of them stood
+  outside his disc. Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
+  ours undoes it; of an attempt the machine's guard held, only what broke before the hold began counts. A run that ended
+  before the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the list
+  doesn't know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the guard's
+  own record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read why.
 - A run whose blow fell holds `dojo_killat` lines, so no dungeon's judge reads it. One that failed before it, and the run
   that reads the limit back, hold none; a set reads its own folder alone.
 

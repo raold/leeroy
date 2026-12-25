@@ -208,10 +208,11 @@ std::string FormatMember(uint32_t instance, char const* name, uint64_t ms, Membe
 }
 
 std::string FormatBoss(uint32_t instance, char const* name, uint64_t ms, bool alive, Spot const& at, uint32_t node,
-                       uint64_t victim)
+                       uint64_t victim, bool victimPlayer)
 {
     return Head("dojo_patrolrez_boss", instance, name, ms) + " alive=" + Dungeon::Bit(alive) + Place(at) +
-           " node=" + std::to_string(node) + " victim=" + std::to_string(victim);
+           " node=" + std::to_string(node) + " victim=" + std::to_string(victim) +
+           " victim_player=" + Dungeon::Bit(victimPlayer);
 }
 
 std::string FormatStep(uint32_t instance, char const* name, uint64_t ms, uint64_t unixMs, char const* state,

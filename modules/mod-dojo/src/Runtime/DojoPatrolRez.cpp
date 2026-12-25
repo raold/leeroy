@@ -247,10 +247,13 @@ struct PatrolRez
             LOG_INFO("module.dojo", "{}", FormatMember(instance, setup->name, watchedMs, now));
         }
         if (boss)
+        {
+            Unit const* const victim = boss->GetVictim();
             LOG_INFO("module.dojo", "{}",
                      FormatBoss(instance, setup->name, watchedMs, boss->IsAlive(), SpotOf(boss),
-                                boss->GetCurrentWaypointInfo().first,
-                                boss->GetVictim() ? boss->GetVictim()->GetGUID().GetCounter() : 0));
+                                boss->GetCurrentWaypointInfo().first, victim ? victim->GetGUID().GetCounter() : 0,
+                                victim && victim->IsPlayer()));
+        }
     }
 
     // A line whenever the case has gone a step on.

@@ -124,8 +124,9 @@ struct MemberNow
     std::optional<double> pathYd;
 };
 std::string FormatMember(uint32_t instance, char const* name, uint64_t ms, MemberNow const& member);
+// `victimPlayer`: creatures are counted apart from players, so a pet's number can be a member's.
 std::string FormatBoss(uint32_t instance, char const* name, uint64_t ms, bool alive, Spot const& at, uint32_t node,
-                       uint64_t victim);
+                       uint64_t victim, bool victimPlayer);
 // `unixMs`: the wall clock, by which dungeon-clear's own log is laid beside these lines.
 std::string FormatStep(uint32_t instance, char const* name, uint64_t ms, uint64_t unixMs, char const* state,
                        char const* why);
