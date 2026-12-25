@@ -580,6 +580,9 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
     return out + list(extra)
 
 
+CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner has it (runs.py): no line at all
+
+
 def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=DC_LINES, no_lines=None, **log_kw):
     rec = record if record is not True else {
@@ -1327,7 +1330,7 @@ class LateFightFloorTest(unittest.TestCase):
 
     def test_without_its_mask_a_run_may_have_lost_a_boss_s_lines(self):
         """Without a readable done mask nothing tells a loss from a boss not reached, so the run is unread for every
-        boss without a done line. A crashed run has no mask and ended there."""
+        boss without a done line."""
         for name, skip in (("C3", ("slabhide", "ozruk", "azil")), ("C8", ("azil",))):
             for mech in (False, {"done_mask": "x"}):
                 with self.subTest(name=name, mech=mech):
@@ -1335,37 +1338,12 @@ class LateFightFloorTest(unittest.TestCase):
                     self.assertEqual(gate.verdict, "no data", gate.detail)
                     self.assertIn(f"5: no done mask tells whether {skip[0]} was killed", gate.detail)
                     self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(mech=mech)})), "pass")
-            crashed = dict(skip=skip, mech=False, crashed=True, record=None)
-            self.assertEqual(verdict_of(name, a=set_a(replace={4: crashed})), "pass")
 
-    def test_a_crashed_run_did_get_to_whatever_its_other_lines_name(self):
-        """It has no mask and ended at the last boss that its lines name. A boss before that one is unread without his
-        done line, and so is that one if his own encounter lines are lost."""
-        crash = dict(crashed=True, record=None)
-
-        def lost(boss, *extra, **kw):
-            return dict(log=[line for line in run_lines(mech=False, **kw) if f"boss={boss}" not in line
-                             and not (boss == "slabhide" and line.startswith("dojo_sc_door"))] + list(extra), **crash)
-        rest = dict(skip=BOSSES[1:], intros=INTROS[:3])
-        cases = [("C3", "slabhide", lost("slabhide")), ("C3", "slabhide", lost("slabhide", skip=BOSSES[1:],
-                                                                             wipes=("ozruk",))),
-                 ("C3", "slabhide", lost("slabhide", door(next(iter(WALLS)), "closed", 4000), skip=BOSSES[1:])),
-                 ("C8", "corborus", lost("corborus", skip=BOSSES, wipes=("slabhide",))),
-                 ("C8", "slabhide", lost("slabhide", skip=BOSSES[1:], wipes=("azil",)))]
-        cases += [("C8", boss, lost(boss)) for boss in BOSSES[:3]]
-        cases += [("C8", "azil", dict(skip=("azil",), mech=False, extra=(line,), **crash)) for line in
-                  ("dojo_sc_loot boss=azil", "dojo_sc_reentry boss=azil")]
-        at_him = dict(skip=BOSSES, wipes=("corborus",))
-        cases.append(("C8", "corborus", dict(at_him, mech=False, **crash)))  # behind him by Slabhide's intro alone
-        for name, boss, over in cases:
-            with self.subTest(name=name, boss=boss, over=over):
-                gate = judged(a=set_a(replace={4: over}))[name]
-                self.assertEqual(gate.verdict, "no data", gate.detail)
-        for name, over in (("C3", dict(rest, wipes=("slabhide",))), ("C8", dict(skip=("azil",), wipes=("azil",))),
-                           ("C3", rest), ("C8", rest), ("C8", dict(at_him, intros=INTROS[:3]))):
-            with self.subTest(name=name, over=over):
-                gate = judged(a=set_a(replace={4: dict(over, mech=False, **crash)}))[name]
-                self.assertEqual(gate.verdict, "pass", gate.detail)
+    def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
+        """It is a failed run, not a missing one, only for G2 and G3."""
+        got = judged(a=set_a(replace={4: CRASHED}))
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G7", "C3", "C5", "C8", "C9", "C10")},
+                         {"G2": "pass", **dict.fromkeys(("G7", "C3", "C5", "C8", "C9", "C10"), "no data")})
 
     def test_set_b_has_no_floor(self):
         """C8 alone reads set B's kills, and G3 lets two of its five runs stop early."""
@@ -1451,14 +1429,32 @@ class XpTest(unittest.TestCase):
         lines = [xp_line(m, level=84 if m == 1 else 83) for m in range(1, 6)]
         self.assertEqual(self.g10(*lines).verdict, "no data")
 
-    def test_a_line_without_its_member_or_paid_kills_is_read_as_before(self):
-        """The Stonecore's lines have always named both; one without them breaks the contract, and the clear
-        has no reading (2026-12-24)."""
+    def test_a_line_without_its_member_or_paid_kills_is_damaged(self):
+        """The Stonecore's lines have always named both. One without them breaks the contract: no data, beside which
+        another member's share still fails (2026-12-24)."""
         for name in ("member", "paying_kills", "dead_kills"):
-            for first in ({}, {"gained5": 100000}):
-                whole = [xp_line(1, **first)] + [xp_line(m) for m in range(2, 6)]
-                torn = whole[:4] + [re.sub(rf" {name}=\S+", "", whole[4])]
-                self.assertEqual(self.g10(*torn).verdict, "no data", (name, first))
+            whole = [xp_line(m) for m in range(1, 6)]
+            whole[4] = re.sub(rf" {name}=\S+", "", whole[4])
+            self.assertEqual(self.g10(*whole).verdict, "no data", name)
+            whole[0] = xp_line(1, gained5=100000)
+            self.assertEqual(self.g10(*whole).verdict, "fail", name)
+
+    def test_a_breach_fails_beside_another_line_that_cannot_be_read(self):
+        """Review r1 of #820, M5: whatever is torn in one member's line, another member's share still counts."""
+        for over, own in ((dict(dead_kills="x"), "no data"), (dict(gained="x"), "no data"), (dict(level=84), "no data"),
+                          (dict(level="x"), "no data"), (dict(gained="1 gained=1"), "no data"),
+                          (dict(member="x"), "fail"), (dict(member=1), "fail"), (dict(paying_kills=""), "fail")):
+            for low, want in ((None, "no data"), (2, own), (3, "fail")):
+                with self.subTest(over=over, low=low):
+                    self.assertEqual(self.g10(*[xp_line(m, **({"gained5": 100000} if m == low else {})
+                                                        | (over if m == 2 else {})) for m in range(1, 6)]).verdict,
+                                     want)
+
+    def test_a_dead_member_s_share_that_cannot_be_read_is_no_data_too(self):
+        """Nobody judges it, but its line is damaged, and a damaged line never passes."""
+        for torn in ("x", "na", ""):
+            lines = [xp_line(m, **({"gained5": torn, "dead_kills": 1} if m == 2 else {})) for m in range(1, 6)]
+            self.assertEqual(self.g10(*lines).verdict, "no data", torn)
 
     def test_a_damaged_share_of_five_is_na(self):
         """Coordinator, 2026-12-24: it takes a pass away and never hides another member's fail."""

@@ -19,11 +19,13 @@ POOLS = ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978", "dojo_brc_poo
 COUNTED = {
     "romogg": ("chain_up", "chain_first", "skull_casts", "skull_hits"),
     "corla": ("zealots_evolved", "mind_controlled", "dark_command_interrupts", "beam_left", "beam_return_s_max",
-              "zealot_unbeamed_s_max", "beam_on_player", "post_turns", "beam_left_other", "beam_return_other_s_max"),
-    "karsh": ("karsh_armour", "karsh_stacks_max"),
+              "zealot_unbeamed_s_max", "beam_on_player", "post_turns", "beam_left_other", "beam_return_other_s_max",
+              "beam_plans"),
+    "karsh": ("karsh_armour", "karsh_stacks_max", "karsh_plans", "tank_released"),
     "beauty": (),
     "obsidius": ("obsidius_69", "obsidius_34", "raz_area2", "wardens_dead_at_engage"),
 }
+CRASHED = {"record": None, "crashed": True, "log": []}  # a crashed run as the runner has it (runs.py): no line at all
 SET_BARS = ("G4", "G5", "G6", "G7", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C9")
 
 
@@ -470,6 +472,7 @@ class LateFightTest(unittest.TestCase):
         for name, gone, kw in (("the engage of a kill", lambda x: "event=engage" in x, {}),
                                ("the engage of a wipe", lambda x: "event=engage" in x, wiped),
                                ("all but the fight line", lambda x: "brc_encounter" in x, wiped),
+                               ("all but the wipe line", lambda x: "event=wipe" not in x, wiped),
                                ("every line", lambda x: True, wiped)):
             with self.subTest(name=name):
                 got = gates(set_82=[torn(gone, **kw)] + [run() for _ in range(9)])["C3"]
@@ -483,11 +486,19 @@ class LateFightTest(unittest.TestCase):
              "dojo_brc_end instance=7 pull=1 boss={} result=reset ms=21500 boss_pct=99.50 alive=5 raz=2",
              "dojo_brc_end instance=7 pull=1 boss={}",
              "dojo_brc_state instance=7 pull=1 boss={} ms=0 at=engage boss_pct=100.00 trash=none m=none",
-             "dojo_brc_trash instance=7 pull=1 boss={} ms=900 event=join entry=39994 spawn=1 reason=assist")
+             "dojo_brc_trash instance=7 pull=1 boss={} ms=900 event=join entry=39994 spawn=1 reason=assist",
+             "dojo_brc_death instance=7 pull=1 boss={} at_ms=21000 player=12 role=t killer=39705 taken=39705=90000",
+             "dojo_brc_death instance=7 pull=1 boss={}")
+    # And the lines of one boss alone, which don't name him in a field.
+    OWN = {"corla": ("dojo_brc_beam instance=7 pull=1 member=12 post=0 stacks=71 left_ms=900 back_ms=-1 ended=over "
+                     "died=0 feared=0", "dojo_brc_beam instance=7", "dojo_brc_flat spell=76561 amount=4000"),
+           "karsh": ("dojo_brc_karsh instance=7 pull=1 heatwave_hits=2", "dojo_brc_karsh instance=7"),
+           "beauty": ("dojo_brc_beauty instance=7 pull=1 splash_hits=3", "dojo_brc_beauty instance=7"),
+           "obsidius": ("dojo_brc_obsidius instance=7 pull=1 twitchy_t=0", "dojo_brc_obsidius instance=7")}
 
     def test_whatever_tells_of_obsidius_says_that_the_run_got_to_him(self):
         """C3 with his encounter lines lost. The wardens' count is read at his engage, so its 0 is a breach."""
-        for line in self.LINES:
+        for line in (*self.LINES, *self.OWN["obsidius"]):
             for wardens, want in ((0, "fail"), (7, "no data")):
                 with self.subTest(line=line, wardens=wardens):
                     late = ended("obsidius", wardens_dead_at_engage=wardens) | {"extra": [line.format("obsidius")]}
@@ -505,13 +516,41 @@ class LateFightTest(unittest.TestCase):
         for name, boss, _ in self.BARS:
             for later in brc.BOSSES[brc.BOSSES.index(boss) + 1:] if boss else ():
                 past = [ended(boss) | {"wipes": (later,)}, {"skip": (boss,), "killed": 4},
-                        *(ended(boss) | {"extra": [line.format(later)]} for line in self.LINES[1:]),
+                        *(ended(boss) | {"extra": [line.format(later)]} for line in
+                          (*self.LINES[1:], *self.OWN[later])),
                         *(ended(boss, **{count: 1}) for count in COUNTED[later])]
                 for over in past:
-                    for record in ({}, {"record": None, "crashed": True}):
-                        with self.subTest(name=name, boss=boss, over=over, record=record):
-                            got = gates(set_82=mixed(over | record, 1))[name]
-                            self.assertEqual(got.verdict, "no data", got.detail)
+                    with self.subTest(name=name, boss=boss, over=over):
+                        got = gates(set_82=mixed(over, 1))[name]
+                        self.assertEqual(got.verdict, "no data", got.detail)
+
+    def test_rom_ogg_s_own_line_names_his_kill_but_not_a_lost_pull_s(self):
+        for result, want in (("kill", "no data"), ("wipe", "pass")):
+            line = f"dojo_brc_romogg instance=7 pull=1 result={result} chain_t=9000"
+            got = gates(set_82=mixed(ended("romogg") | {"extra": [line]}, 1))["G7"]
+            self.assertEqual(got.verdict, want, got.detail)
+
+    def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
+        """It is a failed run, not a missing one, only where the record counts."""
+        got = gates(set_82=mixed(CRASHED, 1))
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G7", "C1", "C3", "C4", "C9")},
+                         {"G2": "pass", **dict.fromkeys(("G7", "C1", "C3", "C4", "C9"), "no data")})
+
+    def test_a_beam_line_from_a_post_at_70_stacks_says_that_c4_s_moment_came(self):
+        """The count says that nobody left a post at 70 stacks, a line of that run that somebody did: unread, not left
+        out. A leave from no post or under 70 stacks is not what C4 reads."""
+        beam = ("dojo_brc_beam instance=7 pull=1 member=12 post={} stacks={} left_ms=900 back_ms=2000 ended=back "
+                "died=0 feared=0")
+        idle = {"mech": {"beam_left": 0, "beam_return_s_max": 0}}
+        for line, want in ((beam.format(1, 70), "no data"), (beam.format(1, 83), "no data"),
+                           (beam.format(1, 69), "pass"), (beam.format(0, 83), "pass"),
+                           ("dojo_brc_beam instance=7 pull=1 member=12", "no data"),
+                           ("dojo_brc_beam instance=7 pull=1 member=12 post=1 stacks=8", "no data")):
+            with self.subTest(line=line):
+                got = gates(set_82=mixed(idle | {"extra": [line]}, 1))["C4"]
+                self.assertEqual(got.verdict, want, got.detail)
+                late = [run(**idle, extra=[line]), run(mech={"beam_return_s_max": 21}), *(run() for _ in range(8))]
+                self.assertEqual(verdict("C4", set_82=late), "fail")
 
     def test_an_end_line_alone_names_a_kill_but_not_a_lost_pull_s(self):
         """A run that ended at the boss has no kill to read; one whose end line says kill lost its lines."""
@@ -530,21 +569,19 @@ class LateFightTest(unittest.TestCase):
             after = ended(brc.BOSSES[brc.BOSSES.index(boss) + 1])
             log = [line for line in lines(skip=after["skip"], mech=after["mech"])
                    if not ("brc_encounter" in line and f"boss={boss}" in line)]
-            for record in (dict(killed=after["killed"] - 1), dict(record=None), dict(record=None, crashed=True)):
+            for record in (dict(killed=after["killed"] - 1), dict(record=None)):
                 got = gates(set_82=[run(log=log, **record)] + [run() for _ in range(9)])[name]
                 self.assertEqual(got.verdict, "no data", (record, got.detail))
 
     def test_without_its_record_a_run_may_have_lost_a_boss_s_lines(self):
         """The record's kill count tells a loss from a fight never reached. Without a usable one the run is unread for
-        every boss that its lines don't show, whatever the reason; a crashed run has none and ended there."""
+        every boss that its lines don't show, whatever the reason."""
         for name, boss, _ in self.BARS:
             if boss:
                 for record in (None, {"bossesKilled": "?", "durationS": 1800, "deaths": []}):
                     with self.subTest(name=name, boss=boss, record=record):
                         got = gates(set_82=mixed(self.missed(boss) | {"record": record}, 1))[name]
                         self.assertEqual(got.verdict, "no data", got.detail)
-                crashed = self.missed(boss) | {"record": None, "crashed": True}
-                self.assertEqual(verdict(name, set_82=mixed(crashed, 1)), "pass", (name, boss))
 
     def test_an_eight_in_ten_bar_is_no_data_only_if_the_unread_run_could_decide_it(self):
         for unread in ({"mech": False}, {"log": [line for line in lines() if "brc_encounter" not in line]}):
@@ -781,6 +818,24 @@ class StimuliTest(unittest.TestCase):
                 self.assertIn("no share of five in 1/5 lines", got.detail)
                 self.assertNotIn("EVIL", got.detail)
                 self.assertEqual(self.five(m2={"gained5": torn}, m3=self.LOW).verdict, "fail")
+
+    # What makes a line unreadable, or not the clear's at 81: (a field's good text, its torn one).
+    TORN = (("dead_kills=0", "dead_kills=x"), (" dead_kills=0", ""), ("gained=560000", "gained=?"),
+            ("needed=1704400", "needed=0"), ("level=81", "level=82"), ("level=81", "level=x"),
+            ("name=xp", "name=wipe"), ("gained=", "gained=1 gained="))
+
+    def test_g10_a_breach_fails_beside_another_line_that_cannot_be_read(self):
+        """Review r1 of #820, M5: whatever is torn in one member's line, another member's share still counts."""
+        for good, torn in self.TORN:
+            for low, want in ((None, "no data"), (2, "no data"), (3, "fail")):
+                with self.subTest(torn=torn, low=low):
+                    xp = [line.replace("gained5=560000", "gained5=500000") if m == low else line
+                          for m, line in enumerate(STIMULI["xp"], 1)]
+                    self.assertIn(good, xp[1])
+                    xp[1] = xp[1].replace(good, torn)
+                    got = gates(stimuli=self.stim(xp=xp))["G10"]
+                    self.assertEqual(got.verdict, want, got.detail)
+                    self.assertIn("xp lines for 4 of 5 members (4 lines)", got.detail)
 
     def test_g10_refuses_a_line_with_a_field_twice(self):
         for twice in ("member=2", "gained5=560000", "paying_kills=60"):

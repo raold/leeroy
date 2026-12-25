@@ -18,9 +18,10 @@ GOOD_MECH = dict(done_mask=15, nazjar_shields=2, geyser_casts=12, geyser_hits=0,
 # What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
 COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
            "ghursha": ("erunak_release_pct", "erunak_friendly", "absorb_casts", "absorb_heal_pct", "enslave_ms_max",
-                       "agony_interrupts", "charmed_at_end", "charm_after_ms_max"),
+                       "enslave_update_ms", "agony_interrupts", "charmed_at_end", "charm_after_ms_max"),
            "ozumat": ("neptulon_alive", "sappers_killed", "surge_all", "p3_ms", "p3_dealers", "p3_dealers_hit",
                       "ozumat_reach")}
+CRASHED = {"record": None, "crashed": True, "log": []}  # a crashed run as the runner has it (runs.py): no line at all
 KICK = "tott_agony_interrupted spell=1766"
 FLATS = ["dojo_tott_flat spell=76155 amount=2000", "dojo_tott_flat spell=76155 amount=500"]
 
@@ -393,18 +394,37 @@ class MechanicsTest(unittest.TestCase):
             with self.subTest(gate=name, mech=mech, count=count):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
-    # Runs that ended before what C1, C2 and C3 read, as the observer writes them.
-    BEFORE_DOOR_1 = {"skip": ("ulthok", "ghursha", "ozumat"),
-                     "mech": {"done_mask": 1, "door1_samples": 0, "defense_used": 0, "ulthok_summoned": 0,
-                              "ulthok_after_defense_ms": 0, "sentry4_dead": 0, "door4_opened": 0, "corruptions_read": 0,
-                              **{k: 0 for boss in ("ulthok", "ghursha", "ozumat") for k in COUNTED[boss]}}}
-    BEFORE_SENTRY_4 = {"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0,
-                                                     "corruptions_read": 0, **{k: 0 for k in COUNTED["ozumat"]}}}
-    LATE = (("C1", BEFORE_DOOR_1, "no door 1 sample", {"door1_shut": 1}),
-            ("C2", BEFORE_DOOR_1, "the defense system never used", {"ulthok_after_defense_ms": 60001}),
+    # Runs that ended before what C2 and C3 read, as the observer writes them. Tidal Surge's amounts are Ozumat's.
+    BEFORE_DEFENSE = {"skip": ("ulthok", "ghursha", "ozumat"), "flat": (),
+                      "mech": {"done_mask": 1, "defense_used": 0, "ulthok_summoned": 0,
+                               "ulthok_after_defense_ms": 0, "sentry4_dead": 0, "door4_opened": 0,
+                               "corruptions_read": 0,
+                               **{k: 0 for boss in ("ulthok", "ghursha", "ozumat") for k in COUNTED[boss]}}}
+    BEFORE_SENTRY_4 = {"skip": ("ozumat",), "flat": (),
+                       "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0, "corruptions_read": 0,
+                                **{k: 0 for k in COUNTED["ozumat"]}}}
+    LATE = (("C2", BEFORE_DEFENSE, "the defense system never used", {"ulthok_after_defense_ms": 60001}),
             ("C3", BEFORE_SENTRY_4, "the fourth sentry never died", {"door4_after_ms": 2001}))
 
-    def test_c1_to_c3_read_the_runs_that_got_there_and_name_the_others(self):
+    def test_c1_needs_a_door_1_sample_in_every_run(self):
+        """Review r1 of #820, I1: the samples begin with the first invaders, before Naz'jar, and a run without an
+        encounter line is unread. So a run that says anything did get to door 1, and none is left out."""
+        early = {**self.BEFORE_DEFENSE, "mech": {**self.BEFORE_DEFENSE["mech"], "door1_samples": 0}}
+        wiped = {**early, "skip": tott.BOSSES, "wipes": ("nazjar",), "mech": {**early["mech"], "done_mask": 0}}
+        shut = {**early, "mech": {**early["mech"], "door1_shut": 3}}
+        silent = {**early, "extra": ("tott_progress from=0 to=1",), "skip": tott.BOSSES,
+                  "mech": {**early["mech"], "done_mask": 0}}
+        for name, lost in (("killed", early), ("wiped", wiped), ("shut", shut), ("no encounter, fight or end", silent)):
+            with self.subTest(lost=name):
+                one = gates(mixed(lost, 1))["C1"]
+                self.assertEqual(one.verdict, "no data", one.detail)
+                self.assertIn("no reading in run 1 (no door 1 sample)", one.detail)
+                broke = mixed(lost, 1)
+                broke[-1] = run(mech={"door1_shut": 1})
+                self.assertEqual(verdict("C1", set_82=broke), "fail")
+        self.assertEqual(verdict("C1", set_82=mixed(self.BEFORE_DEFENSE, 10)), "pass", "every one has its samples")
+
+    def test_c2_and_c3_read_the_runs_that_got_there_and_name_the_others(self):
         """Rule E (owner, 2026-12-24): nine of ten decide, and each has to meet the bar."""
         for name, lost, why, _ in self.LATE:
             with self.subTest(gate=name):
@@ -416,7 +436,7 @@ class MechanicsTest(unittest.TestCase):
                 self.assertIn(f"8 of 10 runs got there (needs 9), not run 1 ({why}), run 2 ({why})", two.detail)
                 self.assertEqual(verdict(name, set_82=mixed(lost, 10)), "no data")
 
-    def test_a_breach_of_c1_to_c3_fails_at_any_count_and_is_named_with_the_runs_left_out(self):
+    def test_a_breach_of_c2_and_c3_fails_at_any_count_and_is_named_with_the_runs_left_out(self):
         for name, lost, why, bad in self.LATE:
             for others in (lost, {"mech": False}):
                 for count in (1, 5):
@@ -438,8 +458,8 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": False}, 1)), "no data")
                 got = gates(mixed({"mech": mech}, 1))[name]
                 self.assertEqual(got.verdict, "no data")
-                self.assertRegex(got.detail, r"no reading in run 1 .*, though (its defense_used reads 1|"
-                                             r"its ulthok_summoned|ulthok was fought|ozumat was fought)")
+                self.assertRegex(got.detail, r"no reading in run 1 .*, though (ulthok was fought|ozumat was fought)"
+                                 if name != "C1" else r"no reading in run 1 \(no door 1 sample\)")
 
     def test_a_wipe_or_a_fight_line_alone_says_that_the_run_got_there(self):
         """The later boss's engage lines are lost, with or without its fight lines, or all of its encounter lines."""
@@ -453,14 +473,13 @@ class MechanicsTest(unittest.TestCase):
                     self.assertEqual(got.verdict, "no data", got.detail)
                     self.assertIn(f"though {boss} was fought", got.detail)
 
-    def test_a_run_that_got_past_the_start_of_c1_to_c3_is_not_one_that_never_got_there(self):
+    def test_a_run_that_got_past_the_start_of_c2_or_c3_is_not_one_that_never_got_there(self):
         """Whatever lies behind it says so: the event's next steps, any later boss's line, whole or cut, or a count of
         his. Nothing else of the run is lost or damaged."""
         opened = ("door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s", "corruptions_120s",
                   "corruptions_new")
         summoned = ("ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead", *opened)
-        behind = {"C1": (("defense_used", *summoned), ("ulthok", "ghursha", "ozumat")),
-                  "C2": (summoned, ("ulthok", "ghursha", "ozumat")), "C3": (opened, ("ozumat",))}
+        behind = {"C2": (summoned, ("ulthok", "ghursha", "ozumat")), "C3": (opened, ("ozumat",))}
         for name, lost, why, _ in self.LATE:
             steps, bosses = behind[name]
             past = [(step, {**lost, "mech": {**lost["mech"], step: 1}})
@@ -474,15 +493,39 @@ class MechanicsTest(unittest.TestCase):
                     self.assertEqual(got.verdict, "no data", got.detail)
                     self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
 
-    def test_a_crashed_run_whose_ozumat_lines_are_lost_did_get_there(self):
-        """C4: such a run has no mask. It ended at him if his pull is in its lines, and is unread if only a trace is."""
-        gone = {**self.BEFORE_SENTRY_4, "mech": False, "record": None, "crashed": True}
-        end = "dojo_tott_end instance=7 pull=1 boss=ozumat result=kill ms=150000 boss_pct=0.00 alive=5"
-        for over, want in ((gone, "pass"), ({**gone, "wipes": ("ozumat",)}, "pass"),
-                           ({**gone, "extra": (end,)}, "no data")):
-            with self.subTest(over=over):
-                got = gates(mixed(over, 1))["C4"]
-                self.assertEqual(got.verdict, want, got.detail)
+    # The event's and the fights' own lines, which name no boss in a field, and the bars that begin at or before them.
+    OWN = (("tott_progress from=2 to=3", ("C2",)), ("tott_progress from=3 to=4", ("C2",)),
+           ("tott_progress from=3", ("C2",)), ("tott_progress from=4 to=5", ("C2", "C3")),
+           ("tott_sentry dead=1", ("C2",)), ("tott_sentry dead=4", ("C2", "C3")),
+           ("tott_enslave player=4103 hp=100.00", ("C2",)),
+           ("dojo_tott_enslave player=4103 free_min=3 looks=10 on=30 of=30", ("C2",)),
+           ("tott_enslave_end player=4103 ms=12000 hp=48.20 why=half", ("C2",)),
+           ("tott_agony_interrupted spell=1766", ("C2",)),
+           ("dojo_tott_neptulon pull=1 result=wipe min_pct=10", ("C2", "C3")),
+           ("dojo_tott_flat spell=76155 amount=2000", ("C2", "C3")),
+           ("tott_surge_renewed player=4103", ("C2", "C3")))
+
+    def test_the_event_s_and_the_fights_own_lines_say_how_far_a_run_got(self):
+        """Review r1 of #820, I2: the counts are silent and the boss's own lines lost, one line is left of it."""
+        for line, bars in self.OWN:
+            for name, lost, why, _ in self.LATE:
+                with self.subTest(line=line, gate=name):
+                    got = gates(mixed({**lost, "extra": (line,)}, 1))[name]
+                    if name in bars:
+                        self.assertEqual(got.verdict, "no data", got.detail)
+                        self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
+                    else:
+                        self.assertEqual(got.verdict, "pass", got.detail)
+        for early in ("tott_progress from=0 to=1", "tott_progress from=1 to=2"):
+            for name, lost, _, _ in self.LATE:
+                with self.subTest(line=early, gate=name):
+                    self.assertEqual(verdict(name, set_82=mixed({**lost, "extra": (early,)}, 1)), "pass")
+
+    def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
+        """It is a failed run, not a missing one, only for G2 and G3."""
+        got = gates(mixed(CRASHED, 1))
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G7", "G12", "C1", "C2", "C3", "C4", "C5")},
+                         {"G2": "pass", **dict.fromkeys(("G7", "G12", "C1", "C2", "C3", "C4", "C5"), "no data")})
 
     def test_a_run_closed_before_the_120_s_reading_has_none_unless_it_already_failed(self):
         """It did reach door 4, so it isn't left out; what it shows by then can still break the bar."""
@@ -636,7 +679,7 @@ class MechanicsTest(unittest.TestCase):
 
     def test_without_its_mask_a_run_may_have_lost_ozumat_s_lines(self):
         """C4 reads no mech line, but its done mask tells lost lines from a fight never reached (rule E). Without one
-        the run is unread, unless it did kill him or crashed, which has no mask and ended there."""
+        the run is unread, unless it did kill him."""
         early = {"killed": 3, "skip": ("ozumat",)}
         self.assertEqual(verdict("C4", set_82=mixed(early | {"mech": {"done_mask": 7}}, 1)), "pass")
         for mech in (False, {"done_mask": "x"}):
@@ -645,8 +688,6 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(g.verdict, "no data", g.detail)
                 self.assertIn("1 unread", g.detail)
                 self.assertEqual(verdict("C4", set_82=mixed({"mech": mech}, 1)), "pass")
-        crashed = early | {"mech": False, "crashed": True, "record": None}
-        self.assertEqual(verdict("C4", set_82=mixed(crashed, 1)), "pass")
 
     def test_an_ozumat_wipe_without_its_neptulon_reading_leaves_c4_without_data(self):
         log = [line for line in lines(wipes=("ozumat",)) if not line.startswith("dojo_tott_neptulon pull=1 ")]
@@ -1030,6 +1071,23 @@ class StimulusTest(unittest.TestCase):
                 self.assertEqual(got.verdict, "no data")
                 self.assertIn("no share of five in 1 of 5 lines", got.detail)
                 self.assertEqual(self.five(m2={"gained5": torn}, m3=self.LOW).verdict, "fail")
+
+    # What makes a line unreadable, or not the clear's at 81: (a field's good text, its torn one).
+    TORN = (("gained=560000", "gained=?"), ("needed=1704400", "needed=0"), ("level=81", "level=82"),
+            ("level=81", "level=x"), ("name=xp", "name=wipe"), ("gained=", "gained=1 gained="))
+
+    def test_g10_a_breach_fails_beside_another_line_that_cannot_be_read(self):
+        """Review r1 of #820, M5, as in the other judges: another member's share still counts."""
+        for good, torn in self.TORN:
+            for low, want in ((None, "no data"), (2, "no data"), (3, "fail")):
+                with self.subTest(torn=torn, low=low):
+                    xp = [line.replace("gained5=560000", "gained5=500000") if m == low else line
+                          for m, line in enumerate(STIMULI["xp"], 1)]
+                    self.assertIn(good, xp[1])
+                    xp[1] = xp[1].replace(good, torn)
+                    got = gates(stimuli={**STIMULI, "xp": xp})["G10"]
+                    self.assertEqual(got.verdict, want, got.detail)
+                    self.assertIn("xp lines for 4 of 5 members (4 lines)", got.detail)
 
     def test_g10_reads_a_field_after_a_stray_character(self):
         """Review of #790, R2-1, which the Throne's judge never had: it takes the fields from the line's own parser."""
