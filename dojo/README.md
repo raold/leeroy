@@ -1413,7 +1413,9 @@ respawned warden dying again counts once) are read at Obsidius' first engage; `r
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
 read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
 seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
-run in which that reading found a stall anywhere, so that it can find one at all. `beam_on_player` counts Evolution
+run in which that reading found a stall anywhere, so that it can find one at all. `dark_command_casts` (2026-12-25)
+counts the Dark Commands Corla began in her kill pull, kicked or not, so what `dark_command_interrupts` is out of; it is
+`na` in a run without a kill of hers, and the judge doesn't read it either. `beam_on_player` counts Evolution
 stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
@@ -1572,10 +1574,18 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   10 yd of a later start would be staged as well, which no test run does.
 - `dojo_brc_state`, the pull as it stands: at the engage, every 5 s, each second of a Skullcracker, as it lands, and at
   the end (`at=engage|tick|cast|blow|end`). `boss_pct`; `trash`, the living trash in the fight as `entry:count`; and
-  `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `trash`,
-  `none`), parted by `;`. A dead member shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
+  `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `none`, or
+  the entry of any other mob, where a log from before 2026-12-25 says `trash`), parted by `;`. A dead member
+  shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
   without his encounter being done (all five despawn when they evade). Yards read `invalid` when no boss is there to
-  measure from: on most wipes' `at=end` line, for every member.
+  measure from: on most wipes' `at=end` line, for every member. Since 2026-12-25 `xy` gives each member's place as x/y,
+  in the order of `m`; it is a field of its own because a reader from before it wants eight parts in `m`. Corla's lines
+  also have `zealots`, the two she summoned, as guid/entry/health %/x/y/stacks (50284 kneels, 39987 has evolved; the
+  stacks are of its own Evolution). They leave with her, so her `at=end` line shows them as last read while she fought.
+- `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
+  `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
+  own stacks from her engage. It is written once somebody has held the beam and left it again, or at her pull's end.
+  It has no `boss=` field, for the same reason as the chain window's lines below.
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
   from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as

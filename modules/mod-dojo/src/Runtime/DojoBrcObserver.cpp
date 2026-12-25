@@ -288,6 +288,27 @@ std::pair<On, uint32_t> TargetOf(Player* player, Creature const* boss)
                                  target->GetEntry() });
 }
 
+// Corla's two zealots, kneeling or evolved: only those she summoned, for map 645 has evolved ones of its own on patrol.
+std::vector<ZealotSeen> ZealotsOf(Creature* corla)
+{
+    std::vector<ZealotSeen> zealots;
+    for (uint32 entry : { Id::Zealot, Id::EvolvedZealot })
+    {
+        std::list<Creature*> found;
+        corla->GetCreatureListWithEntryInGrid(found, entry, SearchYards);
+        for (Creature* zealot : found)
+        {
+            TempSummon const* summon = zealot->ToTempSummon();
+            if (!summon || summon->GetSummonerGUID() != corla->GetGUID())
+                continue;
+            zealots.push_back(ZealotSeen{ zealot->GetGUID().GetRawValue(), entry,
+                                          zealot->IsAlive() ? double(zealot->GetHealthPct()) : 0.0, SpotOf(zealot),
+                                          zealot->GetAuraCount(Id::Evolution) });
+        }
+    }
+    return zealots;
+}
+
 // Round 3: a boss's pull as it stands. It only reads.
 PullNow PullOf(Map* map, InstanceScript* script, Boss which)
 {
@@ -300,6 +321,8 @@ PullNow PullOf(Map* map, InstanceScript* script, Boss which)
     PullNow now = ReadBoss(seen);
     for (auto const& mob : TrashFighting(map, script))
         now.trash.push_back(mob.second);
+    if (boss && which == Boss::Corla)
+        now.zealots = ZealotsOf(boss);
     map->DoForAllPlayers([&](Player* player) {
         MemberNow member{};
         member.guid = player->GetGUID().GetRawValue();
@@ -312,6 +335,7 @@ PullNow PullOf(Map* map, InstanceScript* script, Boss which)
         member.z = player->GetPositionZ();
         member.rooted = Rooted(player);
         std::tie(member.on, member.target) = TargetOf(player, boss);
+        member.at = SpotOf(player);
         now.members.push_back(member);
     });
     return now;
@@ -914,7 +938,7 @@ public:
             Player* member = unit->ToPlayer();
             bool const atPost = member && aura->GetId() == Id::Evolution && HoldsPost(member);
             Write(run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), amounts, Now(),
-                                   aura->GetSpellInfo()->StackAmount, atPost));
+                                   aura->GetSpellInfo()->StackAmount, atPost, SpotOf(unit)));
             if (member && CountsMemberAura(aura->GetId()))  // round 2: the later bosses' auras on members
                 run->MemberAura(aura->GetId(), RoleOf(member), aura->GetStackAmount());
         }
@@ -1006,16 +1030,26 @@ public:
                            At::Blow));
         }
     }
-    // Round 0: Call for Help and the Skullcracker as Rom'ogg begins them.
+    // Round 0: Call for Help and the Skullcracker as Rom'ogg begins them; and Dark Command as Corla does, since one
+    // that is kicked never goes off.
     void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo) override
     {
-        if (!caster || !spellInfo || caster->IsPlayer() || caster->GetEntry() != Id::Romogg ||
-            (spellInfo->Id != Id::CallForHelp && spellInfo->Id != Id::Skullcracker) || !Brc(caster->FindMap()))
+        if (!caster || !spellInfo || caster->IsPlayer())
+            return;
+        bool const corlas = caster->GetEntry() == Id::Corla && spellInfo->Id == Id::DarkCommand;
+        bool const romoggs = caster->GetEntry() == Id::Romogg &&
+                             (spellInfo->Id == Id::CallForHelp || spellInfo->Id == Id::Skullcracker);
+        if ((!corlas && !romoggs) || !Brc(caster->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         Run* run = RunOf(caster->FindMap());
         if (!run)
             return;
+        if (corlas)
+        {
+            run->DarkCommandBegins();
+            return;
+        }
         if (spellInfo->Id == Id::CallForHelp)
         {
             run->CallForHelpBegins(FightingAllies(caster, spellInfo), Now());

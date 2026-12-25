@@ -440,7 +440,8 @@ def _number(text: str) -> float | None:
 
 
 def members(text: str) -> list[dict]:
-    """A state line's `m`: guid/role/health/mana/yards/z/rooted/target of each member. A dead one shows 0 health."""
+    """A state line's `m`: guid/role/health/mana/yards/z/rooted/target of each member. A dead one shows 0 health. The
+    target is `boss`, `chain`, `none` or a mob's entry, for which a log from before 2026-12-25 says `trash`."""
     out = []
     for member in [] if text == "none" else text.split(";"):
         fields = member.split("/")

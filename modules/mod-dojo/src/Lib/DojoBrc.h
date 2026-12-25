@@ -853,7 +853,7 @@ public:
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs = 0);  // a cast that went off
     void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
-    void DarkCommandBegins() { }  // Corla begins one: what a kick could have stopped
+    void DarkCommandBegins() { ++darkCommands; }  // Corla begins one: what a kick could have stopped
     // A player hit by The Skullcracker's blow, as the blow is worked out: counted for the mech, and its
     // dojo_brc_skull_hit line with its role, its last Skullcracker plan and, free at the hit, its last root's end.
     std::vector<std::string> SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
@@ -961,6 +961,8 @@ private:
     {
         uint64_t start;
         uint64_t last;
+        Spot at{};           // where the zealot kneels
+        bool lined = false;  // its line is written
     };
     void KeepKillPull(Boss boss);
     void CountEvolved(uint64_t zealot);
@@ -979,7 +981,9 @@ private:
     std::vector<std::string> EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs);
     std::vector<std::string> TrashLines();  // what the trash did since the last tick, in the pull engaged last
     void CountPostTurns(uint64_t nowMs);
-    std::vector<std::string> OpenLeaves();  // each way back her fight's end cut short
+    // At Corla's end: each way back it cut short, then each long stretch of an empty beam not told of yet.
+    std::vector<std::string> CorlaEnded();
+    std::vector<std::string> TellUnbeamed(uint64_t zealot, Stretch& stretch);  // its line, if one is due
 
     uint32_t instance;
     bool closed = false;
@@ -1059,6 +1063,7 @@ private:
     uint32_t karshArmour = 0;       // this Karsh pull's
     uint32_t karshStacks = 0;
     uint32_t kicks = 0;             // this Corla pull's
+    uint32_t darkCommands = 0;
     uint32_t beamHits = 0;
     bool obsidiusEngaged = false;
     bool corlaFighting = false;  // her pull is open

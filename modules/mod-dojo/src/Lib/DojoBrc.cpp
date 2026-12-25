@@ -101,8 +101,10 @@ std::string FormatMech(uint32_t instance, Mech const& mech, bool plansShared)
     std::string out = "dojo_brc_mech instance=" + std::to_string(instance);
     for (std::size_t i = 0; i < MechNames.size(); ++i)
     {
-        bool const unknown = plansShared && std::find(PlanCounters.begin(), PlanCounters.end(), static_cast<MechId>(i)) !=
-                                                PlanCounters.end();
+        MechId const id = static_cast<MechId>(i);
+        bool const unknown =
+            (plansShared && std::find(PlanCounters.begin(), PlanCounters.end(), id) != PlanCounters.end()) ||
+            (id == MechId::DarkCommandCasts && !mech.corlaKilled);
         out += std::string(" ") + MechNames[i] + "=" + (unknown ? std::string("na") : std::to_string(mech.values[i]));
     }
     return out;
@@ -302,7 +304,9 @@ std::pair<On, uint32_t> ReadTarget(std::optional<TargetNow> const& target)
 {
     if (!target || target->party)
         return { On::None, 0 };
-    return { target->boss ? On::Boss : target->entry == Id::Chain ? On::Chain : On::Trash, 0 };
+    if (target->boss)
+        return { On::Boss, 0 };
+    return target->entry == Id::Chain ? std::pair(On::Chain, 0u) : std::pair(On::Trash, target->entry);
 }
 
 std::pair<CutBy, uint32_t> ReadCut(ChannelCause cause, std::optional<uint32_t> stun, bool lockedOut)
@@ -317,7 +321,7 @@ std::pair<CutBy, uint32_t> ReadCut(ChannelCause cause, std::optional<uint32_t> s
 std::string FormatState(StateLine const& line)
 {
     static constexpr std::array<char const*, 5> Moments = { "engage", "tick", "cast", "blow", "end" };
-    static constexpr std::array<char const*, 4> Targets = { "none", "boss", "chain", "trash" };
+    static constexpr std::array<char const*, 3> Targets = { "none", "boss", "chain" };  // else the mob's entry
     std::map<uint32_t, uint32_t> counts;
     for (uint32_t entry : line.now.trash)
         ++counts[entry];
@@ -325,15 +329,30 @@ std::string FormatState(StateLine const& line)
     for (auto const& [entry, count] : counts)
         mobs += (mobs.empty() ? "" : ",") + std::to_string(entry) + ":" + std::to_string(count);
     std::string members;
+    std::string places;
     for (MemberNow const& member : line.now.members)
+    {
         members += (members.empty() ? "" : ";") + std::to_string(member.guid) + "/" + RoleText(member.role) + "/" +
                    Rate(member.healthPct) + "/" + OrNa(member.manaPct) + "/" + Rate(member.yards) + "/" +
-                   Rate(member.z) + "/" + Bit(member.rooted) + "/" + Targets[static_cast<std::size_t>(member.on)];
+                   Rate(member.z) + "/" + Bit(member.rooted) + "/" +
+                   (member.on == On::Trash ? std::to_string(member.target)
+                                           : Targets[static_cast<std::size_t>(member.on)]);
+        places += (places.empty() ? "" : ";") + Rate(member.at.x) + "/" + Rate(member.at.y);
+    }
+    std::vector<ZealotSeen> zealots = line.now.zealots;  // by guid: the grid gives them in any order
+    std::sort(zealots.begin(), zealots.end(), [](ZealotSeen const& a, ZealotSeen const& b) { return a.guid < b.guid; });
+    std::string hers;
+    for (ZealotSeen const& zealot : zealots)
+        hers += (hers.empty() ? "" : ";") + std::to_string(zealot.guid) + "/" + std::to_string(zealot.entry) + "/" +
+                Rate(zealot.healthPct) + "/" + Rate(zealot.at.x) + "/" + Rate(zealot.at.y) + "/" +
+                std::to_string(zealot.stacks);
     return "dojo_brc_state instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " boss=" + BossName(line.boss) + " ms=" + std::to_string(line.ms) +
            " at=" + Moments[static_cast<std::size_t>(line.at)] + " boss_pct=" + OrNa(line.now.bossPct) +
            " trash=" + (mobs.empty() ? std::string("none") : mobs) +
-           " m=" + (members.empty() ? std::string("none") : members);
+           " m=" + (members.empty() ? std::string("none") : members) +
+           " xy=" + (places.empty() ? std::string("none") : places) +
+           (line.boss == Boss::Corla ? " zealots=" + (hers.empty() ? std::string("none") : hers) : std::string());
 }
 
 CastOn ReadCast(std::optional<TargetNow> const& target, bool self)
@@ -415,7 +434,12 @@ std::string FormatBeam(BeamLine const& line)
            " ended=" + (line.backMs ? "back" : "over") + " died=" + Bit(line.died) + " feared=" + Bit(line.feared);
 }
 
-std::string FormatUnbeamed(UnbeamedLine const& /*line*/) { return {}; }
+std::string FormatUnbeamed(UnbeamedLine const& line)
+{
+    return "dojo_brc_unbeamed instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " zealot=" + std::to_string(line.zealot) + " x=" + Rate(line.at.x) + " y=" + Rate(line.at.y) +
+           " from_ms=" + std::to_string(line.fromMs) + " to_ms=" + std::to_string(line.toMs);
+}
 
 std::string FormatTrash(TrashLine const& line)
 {
@@ -558,6 +582,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                     break;
                 case Boss::Corla:
                     kicks = 0;
+                    darkCommands = 0;
                     beamHits = 0;
                     corlaFighting = true;
                     break;
@@ -601,8 +626,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                                                                : PullResult::Wipe;
             if (boss == Boss::Corla)
             {
-                std::vector<std::string> const open = OpenLeaves();
-                lines.insert(lines.end(), open.begin(), open.end());
+                std::vector<std::string> const hers = CorlaEnded();
+                lines.insert(lines.end(), hers.begin(), hers.end());
             }
             std::vector<std::string> const endLines = EndLines(boss, *line, result, stateMs);
             lines.insert(lines.end(), endLines.begin(), endLines.end());
@@ -661,7 +686,9 @@ std::vector<std::string> Run::See(Boss boss, PullNow const& now, uint64_t nowMs,
             at = At::Cast;
     }
     bool const due = at != At::Tick || nowMs >= *reading.linedMs + StateMs;
+    std::vector<ZealotSeen> const zealots = !now.fighting && reading.last ? reading.last->zealots : now.zealots;
     reading.last = now;
+    reading.last->zealots = zealots;  // they go with her: her end line tells what they were while she fought
     if (now.fighting && now.bossPct)
         reading.bossPct = now.bossPct;
     if (!due)
@@ -670,13 +697,26 @@ std::vector<std::string> Run::See(Boss boss, PullNow const& now, uint64_t nowMs,
     return { FormatState({ instance, pullsSeen[static_cast<std::size_t>(boss)], boss, PullMs(boss, nowMs), at, now }) };
 }
 
-std::vector<std::string> Run::OpenLeaves()
+std::vector<std::string> Run::CorlaEnded()
 {
     std::vector<std::string> lines;
     for (auto const& entry : leaves)
         lines.push_back(FormatBeam(entry.second.line));
     leaves.clear();
+    for (auto& [zealot, stretch] : stretches)
+        for (std::string& line : TellUnbeamed(zealot, stretch))
+            lines.push_back(std::move(line));
     return lines;
+}
+
+std::vector<std::string> Run::TellUnbeamed(uint64_t zealot, Stretch& stretch)
+{
+    std::optional<uint64_t> const& since = openSince[static_cast<std::size_t>(Boss::Corla)];
+    if (!since || stretch.lined || stretch.last < *since || stretch.last - stretch.start <= UnbeamedMs)
+        return {};
+    stretch.lined = true;
+    return { FormatUnbeamed({ instance, pullsSeen[static_cast<std::size_t>(Boss::Corla)], zealot, stretch.at,
+                              PullMs(Boss::Corla, stretch.start), PullMs(Boss::Corla, stretch.last) }) };
 }
 
 std::vector<std::string> Run::EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs)
@@ -812,6 +852,8 @@ void Run::KeepKillPull(Boss boss)
     {
         case Boss::Corla:
             mech.Raise(MechId::DarkCommandInterrupts, kicks);
+            mech.Raise(MechId::DarkCommandCasts, darkCommands);
+            mech.corlaKilled = true;
             mech.Raise(MechId::BeamOnPlayer, beamHits);
             break;
         case Boss::Karsh:
@@ -1397,7 +1439,7 @@ void Run::Died(Who who, uint64_t nowMs)
 }
 
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                          uint64_t nowMs, uint32_t maxStacks, bool atPost, Spot const& /*at*/)
+                                          uint64_t nowMs, uint32_t maxStacks, bool atPost, Spot const& at)
 {
     std::vector<std::string> lines;
     if (spell == Id::Evolution)
@@ -1421,10 +1463,13 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
         {
             if (maxStacks > 0 && stacks >= maxStacks)
                 CountEvolved(who.guid);  // only Corla's beams feed Evolution: her own summon
-            auto [it, fresh] = stretches.try_emplace(who.guid, Stretch{ nowMs, nowMs });
+            auto [it, fresh] = stretches.try_emplace(who.guid, Stretch{ nowMs, nowMs, at });
             Stretch& stretch = it->second;
             if (!fresh && (nowMs < stretch.last || nowMs - stretch.last >= StretchGapMs))
-                stretch.start = nowMs;
+            {
+                lines = TellUnbeamed(who.guid, stretch);  // somebody held it meanwhile
+                stretch = Stretch{ nowMs, nowMs, at };
+            }
             stretch.last = nowMs;
             mech.Raise(MechId::ZealotUnbeamedSMax, WholeSeconds(stretch.last - stretch.start));
         }
@@ -1589,8 +1634,8 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
             }
             if (static_cast<Boss>(i) == Boss::Corla)
             {
-                std::vector<std::string> const open = OpenLeaves();
-                lines.insert(lines.end(), open.begin(), open.end());
+                std::vector<std::string> const hers = CorlaEnded();
+                lines.insert(lines.end(), hers.begin(), hers.end());
             }
             std::vector<std::string> const endLines = EndLines(static_cast<Boss>(i), *line, PullResult::Lost, stateMs);
             lines.insert(lines.end(), endLines.begin(), endLines.end());
