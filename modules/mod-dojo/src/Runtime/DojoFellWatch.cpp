@@ -21,6 +21,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "MapCollisionData.h"
+#include "MapDefines.h"
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -59,7 +60,9 @@ std::optional<float> Ground(Map* map, Player const* player)
     return z > INVALID_HEIGHT ? std::optional<float>(z) : std::nullopt;
 }
 
-// The navmesh's closest point to a player, none without a mesh around it.
+// The navmesh's closest point to a player, none without a mesh around it. Slime and magma are no floor: a sheet of
+// slime lies 25 yd under Rom'ogg's room, and whoever sinks past it isn't standing. Water is one: at the Throne of the
+// Tides' entrance the navmesh has nothing else.
 std::optional<Spot> Nearest(Map* map, Player const* player)
 {
     dtNavMeshQuery const* query = map->GetMapCollisionData().GetMMapData().GetNavMeshQuery();
@@ -68,6 +71,7 @@ std::optional<Spot> Nearest(Map* map, Player const* player)
     DetourPoint const at = ToDetour(SpotOf(player));
     float const extents[3] = { FloorSideYd, FloorHeightYd, FloorSideYd };
     dtQueryFilterExt filter;
+    filter.setIncludeFlags(NAV_GROUND | NAV_GROUND_STEEP | NAV_WATER);
     dtPolyRef poly = 0;
     DetourPoint found{};
     if (dtStatusFailed(query->findNearestPoly(at.data(), extents, &filter, &poly, found.data())) || !poly)
