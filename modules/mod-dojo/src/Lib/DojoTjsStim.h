@@ -315,6 +315,7 @@ public:
     };
     Step Next(uint64_t nowMs, bool auraUp, uint32_t figmentsAlive);  // each tick, from the aura on
     void Fought(uint64_t nowMs);
+    void Lost(uint64_t nowMs);  // a member died: settles only what is already read against him
     bool Settled() const { return state == State::Settled; }
     bool Gone() const { return state == State::Gone; }  // its figments died by another hand: nothing to read
     bool Held() const { return held; }

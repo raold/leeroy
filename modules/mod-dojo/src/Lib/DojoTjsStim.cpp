@@ -371,6 +371,10 @@ void BoundsEnd::Fought(uint64_t /*nowMs*/)
 {
 }
 
+void BoundsEnd::Lost(uint64_t /*nowMs*/)
+{
+}
+
 void BoundsFigments::Cast(uint32_t living)
 {
     livingAtCast = living;

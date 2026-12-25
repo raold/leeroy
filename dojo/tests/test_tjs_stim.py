@@ -900,6 +900,8 @@ class NativeStimulusTest(unittest.TestCase):
                           "boundsEnd.BackMs(), boundsEnd.FightsMs()));")
         for why in ("fixture_died", "party_lost", "figments_gone"):
             self.assertLess(line, case.index(f'Fail("{why}")'), why)
+        self.assertIn("if (lost) boundsEnd.Lost(elapsed);", case)
+        self.assertLess(case.index("boundsEnd.Lost(elapsed);"), line)
         figments = " ".join(self.method("Figments").split())
         self.assertIn("if (firstBoundsMs && !boundsEnd.Settled()) { FirstBounds(player, sha); if (!failure.empty()) "
                       "return; }", figments)

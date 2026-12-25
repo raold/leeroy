@@ -6,6 +6,7 @@
 #include "DojoTjsStim.h"
 #include "TestHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -387,6 +388,33 @@ DOJO_TEST(TjsStimS5WritesABoundsThatEndsWrongly)
     CHECK(idle.end.Settled() && idle.end.Held());
     CHECK(idle.end.BackMs() == std::optional<uint32_t>(50));
     CHECK(!idle.end.FightsMs());  // the wait itself would pass the bar
+}
+
+// A member's death ends it without data, unless he was at fault by then.
+DOJO_TEST(TjsStimS5KeepsAFaultFromBeforeADeath)
+{
+    for (uint64_t const ms : { 1000, 3050, 4050 })  // all alive, the last one just dead, a second later
+    {
+        FirstBounds good;
+        good.Run(ms);
+        good.end.Lost(20000 + std::min<uint64_t>(ms, 4000));
+        CHECK_MSG(!good.end.Settled(), std::to_string(ms));
+    }
+
+    FirstBounds stuck;
+    stuck.Run(4050);
+    stuck.end.Lost(stuck.now);
+    CHECK(stuck.end.Settled() && stuck.end.BackMs() == std::optional<uint32_t>(1050));
+
+    for (uint64_t const ms : { 1000, 1050 })  // back in time, or not, and nothing from him yet
+    {
+        FirstBounds back;
+        back.Run(3000 + ms);
+        back.up = false;
+        back.Tick();
+        back.end.Lost(back.now);
+        CHECK_MSG(back.end.Settled() == (ms > 1000), std::to_string(ms));
+    }
 }
 
 DOJO_TEST(TjsStimS5KnowsFigmentsKilledByAnotherHand)
