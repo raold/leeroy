@@ -78,7 +78,9 @@ is Neptulon's gossip).
         lines stop means that the run closed.
     dojo_tott_end instance=<count> pull=<count> boss=<boss> result=<result> ms=<count> boss_pct=<rate|na>
                   alive=<count|na>
-        one per boss pull, for reading a lost one: the judge does not read it
+        one per boss pull, for reading a lost one: the judge reads it as a trace of the boss, no more
+    dojo_tott_trash instance=<count> event=join|died|left entry=<count> spawn=<count> ms=<count>
+        a spawned mob's fight with the party, bosses included: a trace, of the sentries, Ghur'sha and Erunak, no more
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag> left_over=<flag>   S1; left_over: the wiped attempt's
@@ -205,13 +207,16 @@ COURSE = ("defense_used", "before_ulthok_samples", "ulthok_summoned", "ulthok_af
           "ulthok", "ghursha", "sentry4_dead", "door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s",
           "corruptions_120s", "corruptions_new", "ozumat")
 # The lines that name no boss, and the step of COURSE that each proves: the event's progress (3 the defense system, 4
-# Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, Ghur'sha's Enslaves and Unrelenting
-# Agony, and of Ozumat's fight Neptulon's health and Tidal Surge, the one flat amount.
+# Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, a fight with one of them, Ghur'sha or
+# Erunak (dojo_tott_trash names those too), Ghur'sha's Enslaves and Unrelenting Agony, and of Ozumat's fight Neptulon's
+# health and Tidal Surge, the one flat amount.
 TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .*\b(?:from|to)=4", "ulthok_summoned"),
-        (r"tott_sentry", "ulthok_summoned"),
+        (r"tott_sentry", "ulthok_summoned"), (r"dojo_tott_trash .*\bentry=(?:40788|40825|40925)", "ulthok_summoned"),
         (r"tott_enslave|dojo_tott_enslave|tott_enslave_end|tott_agony_interrupted", "ghursha"),
         (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"),
         (r"dojo_tott_neptulon|dojo_tott_flat|tott_surge_renewed", "ozumat"))
+SENTRY_DIED = re.compile(r"\bdojo_tott_trash .*\bevent=died .*\bentry=40925(?:\s|$)")
+SENTRIES = 4  # deaths, as the script counts them: a sentry that came back dies again
 ENSLAVE = {"player": "count", "hp": "rate"}
 PARTY_ENSLAVE = {"player": "count", "free_min": "count", "looks": "count", "on": "count", "of": "count"}
 ENSLAVE_WHY = ("half", "timer", "died", "left", "charm_gone", "ghursha_dead", "reset")  # EnslaveEnd, LeeroyTottPolicy.h
@@ -629,6 +634,8 @@ def _past(p: _Parsed, key: str) -> str:
         for line, proves in TOLD:
             if proves == step and any(re.search(rf"(?:^|\s)(?:{line})(?:\s|$)", x) for x in p.run.lines):
                 return f"a line of its log proves {step}"
+        if step == "sentry4_dead" and sum(1 for x in p.run.lines if SENTRY_DIED.search(x)) >= SENTRIES:
+            return f"{SENTRIES} sentries died"
     return ""
 
 

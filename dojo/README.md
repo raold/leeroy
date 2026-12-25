@@ -1962,7 +1962,9 @@ non-healers there were, and how often one of them had the member as its attack t
 members alive), for reading a lost pull; the judge does not read it.
 
 `dojo_tott_trash instance= event= entry= spawn= ms=` says which of the dungeon's own mobs fought the party, and when
-(`ms` into the run), so that a short try at a boss shows whether a patrol was in it. No judge reads it. The events:
+(`ms` into the run), so that a short try at a boss shows whether a patrol was in it. No bar counts it, but the judge
+reads it as a trace: a fight with a Tainted Sentry, Ghur'sha or Erunak shows that the run got past the defense system,
+and four sentries' deaths that it got to door 4. The events:
 
 - `join`: the mob starts on a player or a player's pet. One that starts on somebody else joins at the first reading,
   one a second, that finds it fighting the party.
