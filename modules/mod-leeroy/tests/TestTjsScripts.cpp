@@ -857,7 +857,7 @@ LEEROY_TEST(DungeonScripts_NoAuraAskedRightAfterItsCast)
         if (entry.path().extension() != ".cpp")
             continue;
         std::string const text = Code(ReadPath(entry.path()));
-        std::regex const cast(R"re(\b(?:Do)?Cast(?:Spell|Self|Victim|AOE)?\([^;]*?\b(SPELL_\w+)[^;]*;)re");
+        std::regex const cast(R"re(\b(?:Do)?Cast(?:Spell|CustomSpell|Self|Victim|AOE)?\([^;]*?\b(SPELL_\w+)[^;]*;)re");
         for (std::sregex_iterator it(text.begin(), text.end(), cast), end; it != end; ++it)
         {
             std::size_t const from = static_cast<std::size_t>(it->position() + it->length());

@@ -891,12 +891,16 @@ class NativeStimulusTest(unittest.TestCase):
         flat = " ".join(hook.split())
         self.assertIn("(info->Id != BubbleBurst && info->Id != BoundsOfReality) || !InTemple(caster)", flat)
         self.assertIn("info->Id == BoundsOfReality ? LivingPlayers(caster->GetMap()) : 0u", flat)
+        living, = re.findall(r"\nuint32 LivingPlayers\(Map\* map\)\n\{\n(.*?)\n\}\n", self.native(), re.S)
+        self.assertIn("if (p->IsAlive() && !p->IsGameMaster()) ++living;", " ".join(living.split()))
         case = " ".join(self.method("Figments").split())
         self.assertIn("if (e.spell != BoundsOfReality || e.unit != sha->GetGUID()) continue; "
                       "if (e.seen == Seen::Prepare) figments.Cast(e.value); "
                       "else if (e.seen == Seen::AuraApply) figments.Up();", case)
         self.assertIn("if (figments.Count() && !firstBoundsMs) firstBoundsMs = elapsed; "
                       "else if (figments.Count() > 1 && !secondBoundsMs)", case)
+        self.assertIn("partyLost = !player->IsAlive();", case)
+        self.assertIn("if ((!bot || !bot->IsAlive()) && party[i] != killedGuid) partyLost = true;", case)
         self.assertLess(case.index("figments.Cast("), case.index("figments.Figment("))
         self.assertIn("T::FormatFigmentsStim(figments.Living(), figments.Made(),", case)
         self.assertNotIn("BoundsSeen(", case)
