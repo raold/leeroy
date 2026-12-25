@@ -215,7 +215,9 @@ struct Config
 };
 Config sPlayerbotAIConfig;
 uint32 now = 1000000;
-uint32 getMSTime() { return now; }
+int paths = 0;  // every path asked for
+// The real clock runs on while a search does, a millisecond a path here; the world's own, below, stands still.
+uint32 getMSTime() { return now + paths; }
 using namespace std::chrono_literals;
 // The core's: the same all through one update of the world.
 namespace GameTime
@@ -554,7 +556,6 @@ struct Way
     float length = 0.0f;
 };
 std::function<std::optional<Way>(Player const* from, G3D::Vector3 to)> navmesh;
-int paths = 0;
 
 class PathGenerator
 {
@@ -683,7 +684,7 @@ public:
             return false;
         LastMovement& last = context->lastMovement.held;
         last.lastMoveShort = { x, y, z };
-        last.msTime = now;
+        last.msTime = getMSTime();
         last.lastdelayTime = 1000.0f * std::hypot(x - bot->x, y - bot->y) / 7.0f;
         last.priority = priority;
         bot->moving = true;
@@ -1347,6 +1348,99 @@ int main()
                            { return run.steps.empty() && run.moves.size() == 1; }),
                "to its searched spot, never by the old step-out, and once");
         expect(outerAI.delay == 300 && outer.m_Events.events.empty(), "one outside the blast waits for no search");
+    }
+    {
+        // The same limit as the cast starts, with all five free and their ten nearest spots refused again. Two are
+        // searched at once. The others' casts go on and they decide nothing, until their own search one or two updates
+        // later. In the update of the start itself, where the bots come after him, nobody else is searched.
+        std::vector<PlayerbotAI> ais(5);
+        std::vector<Player> bots;
+        std::vector<Player*> all;
+        Spell cast{ { 2061, false } };
+        for (std::size_t i = 0; i < ais.size(); ++i)
+            bots.push_back(Bot(instance, ais[i], 51 + i, 105.0f));
+        std::vector<BrcSkullcrackerRunAction> runs;
+        for (std::size_t i = 0; i < bots.size(); ++i)
+        {
+            all.push_back(&bots[i]);
+            runs.emplace_back(&bots[i]);
+            bots[i].ai->delay = 50;
+            if (i % 2 == 0)
+                bots[i].current[CURRENT_GENERIC_SPELL] = &cast;
+        }
+        PlayerbotAI tiedAI;
+        Player tied = Bot(instance, tiedAI, 56, 105.0f);
+        tied.rooted = true;
+        PlayerbotAI outerAI;
+        Player outer = Bot(instance, outerAI, 57, 118.0f);
+        for (Player* bot : { &tied, &outer })
+        {
+            bot->ai->delay = 300;
+            bot->current[CURRENT_GENERIC_SPELL] = &cast;
+            all.push_back(bot);
+        }
+        std::map<uint64, int> asked;
+        navmesh = [&asked](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+        {
+            if (asked[from->guid]++ < 10)
+                return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+            return std::nullopt;
+        };
+        now += 35000;
+        romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        Seat(instance, all);
+        int before = paths;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        std::vector<int> tried{ paths - before };
+        expect(bots[0].cut.size() == 1 && bots[2].cut.empty() && bots[4].cut.empty(),
+               "the start cuts the cast of one it searched, and lets the others' go on");
+        std::vector<std::ptrdiff_t> running;
+        for (int update = 0; update < 4; ++update)
+        {
+            before = paths;
+            for (BrcSkullcrackerRunAction& run : runs)
+                updateBot(run, 50, nullptr);
+            tried.push_back(paths - before);
+            running.push_back(std::count_if(runs.begin(), runs.end(),
+                                            [](BrcSkullcrackerRunAction const& run) { return !run.moves.empty(); }));
+            now += 50;
+        }
+        expect(tried == std::vector<int>{ 36, 0, 36, 18, 0 }, "five free at the start: two in each update");
+        expect(running == std::vector<std::ptrdiff_t>{ 2, 4, 5, 5 }, "each runs once it was searched, none before");
+        expect(std::all_of(runs.begin(), runs.end(), [](BrcSkullcrackerRunAction const& run)
+                           { return run.steps.empty() && run.moves.size() == 1; }),
+               "at the start too: to its searched spot, never by the old step-out, and once");
+        std::vector<CurrentSpellTypes> const once{ CURRENT_GENERIC_SPELL };
+        expect(bots[0].cut == once && bots[2].cut == once && bots[4].cut == once && bots[1].cut.empty() &&
+                   bots[3].cut.empty(),
+               "each cast in the way is cut, once");
+        for (Player* bot : { &tied, &outer })
+            expect(bot->ai->delay == 300 && bot->cut.empty() && bot->m_Events.events.empty(),
+                   "past the limit, a rooted bot and one outside the blast are still left alone");
+        // Switched off: all at once, as before patch 0108.
+        asked.clear();
+        now += 35000;
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+        before = paths;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+        navmesh = nullptr;
+        expect(paths - before == 90 && bots[4].m_Events.events.empty(), "switched off: the start searches all five");
+    }
+    {
+        // The blow reaches 12 yd, and a bot has to be 13 yd out. Between the two it is in his blast as well.
+        PlayerbotAI ai;
+        Player edge = Bot(instance, ai, 58, 112.5f);
+        Seat(instance, { &edge });
+        now += 35000;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        BrcRules::Escape found;
+        expect(BrcRules::Escapes().Known(edge.guid, him, BrcRules::Escapes().Current(him), found) && found.found,
+               "12.5 yd out as the cast starts: its escape is searched");
+        newCast({ &edge });
+        ai.delay = 600;
+        drop(edge);
+        expect(ai.delay == 0, "its root drops 12.5 yd out: it decides at once");
     }
     {
         // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in
