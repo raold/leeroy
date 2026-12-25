@@ -500,22 +500,34 @@ def turn(body: str) -> str:
     return body
 
 
+def up_to(text: str, at: int) -> str:
+    """The function around `at`, up to there."""
+    return text[[f.end() for f in FUNCTION.finditer(text, 0, at) if closed(text, f.end() - 1) > at][-1]:at]
+
+
+def looks(text: str, start: int, head: str, body: str) -> bool:
+    """Whether a loop looks at the cast in progress as often as it has to: in its head, or both ahead of it and at the
+    end, which no continue passes by."""
+    if re.search(rf"!{CASTING}", head) and "||" not in head:
+        return True
+    ahead = re.search(LOOK, squeezed(up_to(text, start)))
+    return bool(ahead and re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body)))
+
+
+def named(source: str, looked, count) -> list[str]:
+    """The creatures with an event loop that has not `looked` and in which more than one event casts by this `count`."""
+    text = code(source)
+    own = functions(text)
+    return [creature(text, start) for start, head, body in loops(text)[0]
+            if not looked(text, start, head, body) and count(body, own) > 1]
+
+
 def run_on(source: str) -> list[str]:
     """The creatures with an event loop that can start a cast during another: one of the two casts is lost, and its
     event is spent all the same. Such a loop needs a look at the cast in progress twice: ahead of it, for one begun in
     an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception is none,
     and neither is one at the end that a continue passes by. Not seen: `me` cast through a pointer of another name."""
-    text, out = code(source), []
-    own = functions(text)
-    for start, head, body in loops(text)[0]:
-        if re.search(rf"!{CASTING}", head) and "||" not in head:
-            continue
-        around = [f.end() for f in FUNCTION.finditer(text, 0, start) if closed(text, f.end() - 1) > start]
-        ahead = re.search(LOOK, squeezed(text[around[-1]:start]))
-        after = re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body))
-        if not (ahead and after) and casting_events(body, own) > 1:
-            out.append(creature(text, start))
-    return out
+    return named(source, looks, casting_events)
 
 
 def drawn_outside(source: str) -> list[str]:
