@@ -876,6 +876,7 @@ extract_method("${base}/Trigger/WithinAreaTrigger.cpp" "bool WithinAreaTrigger::
 extract_method("${base}/Actions/FoodActions.cpp" "bool UseItemAction::WalksToPortal()" PortalWalks)
 extract_method("${base}/Actions/FoodActions.cpp" "bool DrinkAction::isUseful()" PortalDrink)
 extract_method("${base}/Actions/FoodActions.cpp" "bool EatAction::isUseful()" PortalEat)
+extract_method("${base}/Actions/TeleportAction.cpp" "bool TeleportAction::Execute(Event /*event*/)" PortalTeleport)
 # Whether the bot stands in the trigger is the core's to say, asked as its own handler asks. No second box check.
 file(STRINGS "${base}/Actions/AreaTriggerAction.cpp" portal_asks REGEX "IsInAreaTriggerRadius\\(at, 0\\.0f\\)")
 list(LENGTH portal_asks portal_ask_count)

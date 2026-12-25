@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "PendingPortal.h"
@@ -23,7 +25,8 @@ void check(bool pass, char const* what)
 #define LOG_DEBUG(...) (void)0
 constexpr uint32 IN_MILLISECONDS = 1000;
 constexpr uint32 CMSG_AREATRIGGER = 0xB4;
-enum { FORCED_MOVEMENT_NONE, MOVE_RUN, POWER_MANA, UNIT_STAND_STATE_STAND };
+enum { FORCED_MOVEMENT_NONE, MOVE_RUN, POWER_MANA, UNIT_STAND_STATE_STAND, BOT_STATE_NON_COMBAT };
+enum { GAMEOBJECT_TYPE_SPELLCASTER, GAMEOBJECT_TYPE_GOOBER, SPELL_EFFECT_TELEPORT_UNITS, TRIGGERED_NONE };
 enum class BotCheatMask { food };
 
 uint32 clockMs = 1000000;
@@ -48,13 +51,17 @@ struct AreaTrigger
     uint32 entry, map;
     float x, y, z;
 };
-constexpr uint32 Portal = 7854, Tavern = 71, Outside = 571, Dungeon = 960;
+constexpr uint32 Portal = 7854, Newer = 7687, Tavern = 71, Outside = 571, Dungeon = 960;
 struct ObjectMgr
 {
     AreaTrigger portal{Portal, Outside, 5800.74f, 593.62f, 662.58f};
+    AreaTrigger newer{Newer, Outside, 5800.74f, 593.62f, 662.58f};
     AreaTrigger tavern{Tavern, Outside, 5800.74f, 593.62f, 662.58f};
-    AreaTrigger const* GetAreaTrigger(uint32 id) { return id == Portal ? &portal : id == Tavern ? &tavern : nullptr; }
-    bool GetAreaTriggerTeleport(uint32 id) { return id == Portal; }
+    AreaTrigger const* GetAreaTrigger(uint32 id)
+    {
+        return id == Portal ? &portal : id == Newer ? &newer : id == Tavern ? &tavern : nullptr;
+    }
+    bool GetAreaTriggerTeleport(uint32 id) { return id == Portal || id == Newer; }
 } objectMgr;
 ObjectMgr* sObjectMgr = &objectMgr;
 
@@ -114,7 +121,7 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& packet)
 {
     ++used;
     last = packet.data;
-    if (packet.data == Portal && player->inside && lets)
+    if (objectMgr.GetAreaTriggerTeleport(packet.data) && player->inside && lets)
         player->teleporting = true;
 }
 template <class... Rest>
@@ -125,6 +132,34 @@ void MotionMaster::MovePoint(uint32, float x, float, float, Rest...)
     ++walks;
     player->moving = true;
 }
+
+// What the "teleport" command looks at first: no game object here teleports.
+struct ObjectGuid {};
+using GuidVector = std::vector<ObjectGuid>;
+struct SpellInfo { bool HasEffect(int) const { return false; } };
+struct SpellMgr
+{
+    static SpellMgr* instance() { static SpellMgr mgr; return &mgr; }
+    SpellInfo const* GetSpellInfo(uint32) { return nullptr; }
+};
+struct SpellCastTargets { void SetUnitTarget(Player*) {} };
+struct Spell
+{
+    Spell(Player*, SpellInfo const*, int) {}
+    void prepare(SpellCastTargets*, void*) {}
+    void cast(bool) {}
+};
+struct GameObjectTemplate
+{
+    int type = 0;
+    struct { uint32 spellId = 0; } spellcaster;
+    std::string name;
+};
+struct GameObject
+{
+    GameObjectTemplate info;
+    GameObjectTemplate const* GetGOInfo() const { return &info; }
+};
 
 struct PlayerbotAIConfig { uint32 ReactDelay = 100; } sPlayerbotAIConfig;
 struct PlayerbotTextMgr
@@ -143,6 +178,9 @@ struct PlayerbotAI
     void SetNextCheckDelay(uint32 ms) { delay = ms; }
     void TellError(std::string) { ++waits; }
     void TellMaster(std::string) { ++hellos; }
+    void TellMasterNoFacing(std::string) {}
+    void ChangeStrategy(std::string, int) {}
+    GameObject* GetGameObject(ObjectGuid) { return nullptr; }
     bool HasCheat(BotCheatMask) { return false; }
 };
 bool IsSelfBot(Player*) { return false; }
@@ -150,6 +188,7 @@ bool IsFullMana(Player*) { return false; }
 
 struct LastMovement
 {
+    uint32 lastAreaTrigger = 0;
     PendingPortal portal;
 };
 struct AiObjectContext
@@ -160,11 +199,17 @@ struct AiObjectContext
         LastMovement* movement;
         LastMovement& Get() { return *movement; }
     } value{&movement};
+    GuidVector gameObjects;
     template <class T>
-    Value* GetValue(std::string const& name)
+    auto GetValue(std::string const& name)
     {
-        check(name == "last area trigger", "one value holds the portal");
-        return &value;
+        if constexpr (std::is_same_v<T, GuidVector>)
+            return &gameObjects;
+        else
+        {
+            check(name == "last area trigger", "one value holds the portal");
+            return &value;
+        }
     }
 };
 struct Action
@@ -184,6 +229,7 @@ struct UseItemAction : Action { bool WalksToPortal(); };
 struct DrinkAction : UseItemAction { bool isUseful(); };
 struct EatAction : UseItemAction { bool isUseful(); };
 struct WithinAreaTrigger : Action { bool IsActive(); };
+struct TeleportAction : Action { bool Execute(Event event); };
 
 #include "PortalWalkTo.inc"
 #include "PortalReach.inc"
@@ -192,6 +238,7 @@ struct WithinAreaTrigger : Action { bool IsActive(); };
 #include "PortalWalks.inc"
 #include "PortalDrink.inc"
 #include "PortalEat.inc"
+#include "PortalTeleport.inc"
 
 struct World
 {
@@ -218,6 +265,7 @@ struct World
         clockMs += laterMs;
         return Make<WithinAreaTrigger>().IsActive() && Make<AreaTriggerAction>().Execute(Event());
     }
+    bool Teleport() { return Make<TeleportAction>().Execute(Event()); }
     bool WantsDrink() { return Make<DrinkAction>().isUseful(); }
     bool WantsFood() { return Make<EatAction>().isUseful(); }
 };
@@ -301,6 +349,65 @@ void TheMasterBackOutsideEndsIt()
     check(!world.Think(100) && world.bot.session.used == 0, "he is back: it stays with him");
 }
 
+void AnotherWayOntoAnotherMapEndsIt()
+{
+    World world;
+    world.ai.master = nullptr;  // nobody to tell it by
+    world.Reach(Portal);
+    world.bot.map = Dungeon;  // summoned
+    world.bot.moving = false;
+    check(!world.Think(3000) && world.bot.motion.walks == 1, "no walk to a place on the map it left");
+    check(world.WantsDrink() && world.WantsFood(), "and nothing holds it back");
+}
+
+// He types "teleport" when following by itself has failed: the command knows the portal until it is used or replaced.
+void TheTeleportCommandStillKnowsThePortal()
+{
+    World refused;
+    check(!refused.Teleport() && refused.ai.waits == 1, "no portal yet, and it says so");
+    refused.Reach(Portal);
+    refused.Reach(Newer);
+    refused.bot.inside = true;
+    refused.bot.session.lets = false;
+    for (uint32 i = 0; i < 200; ++i)
+        refused.Think(100);
+    check(refused.bot.session.used == 3, "refused three times");
+    refused.bot.session.lets = true;
+    check(refused.Teleport() && refused.bot.teleporting, "then the command still takes it through");
+    check(refused.bot.session.used == 4 && refused.bot.session.last == Newer, "through the newer of two");
+    check(!refused.Teleport() && refused.bot.session.used == 4, "once");
+
+    World late;
+    late.Reach(Portal);
+    late.bot.moving = false;
+    late.ai.canMove = false;
+    late.Think(40000);
+    late.bot.inside = true;
+    check(late.Teleport() && late.bot.teleporting, "after the deadline as well");
+
+    World through;
+    through.Reach(Portal);
+    through.bot.inside = true;
+    check(through.Think(3000) && through.bot.teleporting, "it went in by itself");
+    check(!through.Teleport(), "so the portal is used");
+}
+
+void TheTeleportCommandAndTheWalkDoNotFight()
+{
+    World early;
+    early.Reach(Portal);
+    check(early.Teleport() && !early.bot.teleporting, "too early: the core refuses");
+    early.bot.inside = true;
+    check(early.Think(3000) && early.bot.teleporting, "it walks in all the same");
+
+    World same;  // a portal inside one map
+    same.Reach(Portal);
+    same.bot.inside = true;
+    check(same.Teleport() && same.bot.teleporting, "the command takes it through");
+    same.bot.teleporting = same.bot.inside = same.bot.moving = false;
+    check(!same.Think(3000) && same.bot.motion.walks == 1, "and it does not walk back to the portal");
+}
+
 void OtherTriggersAreOnlyPassedOn()
 {
     World world;
@@ -315,7 +422,9 @@ int main()
 {
     int failed = 0;
     for (void (*test)() : {TheEdgeIsTheCoresOwn, ABotStoppedOnTheWayWalksOn, ARefusalIsTriedAgainAndEnds,
-                           TheDeadlineGivesTheFoodBack, TheMasterBackOutsideEndsIt, OtherTriggersAreOnlyPassedOn})
+                           TheDeadlineGivesTheFoodBack, TheMasterBackOutsideEndsIt, AnotherWayOntoAnotherMapEndsIt,
+                           TheTeleportCommandStillKnowsThePortal, TheTeleportCommandAndTheWalkDoNotFight,
+                           OtherTriggersAreOnlyPassedOn})
         try
         {
             test();
