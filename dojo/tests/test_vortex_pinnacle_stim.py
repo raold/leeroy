@@ -249,7 +249,9 @@ if __name__ == "__main__":
 # statement that writes a line's field, or a value one is read from, each with its condition, by the function it stands
 # in; a write that isn't here fails too (test_every_field_of_a_line_is_filled_from_what_it_says).
 WRITES = {
-    "Start": ("*this = Trial();", "carry = start.carry;", "seenIn.store(0, REL);", "supremacyHits.store(0, REL);"),
+    "Start": ("*this = Trial();", "carry = start.carry;",
+              "seenIn.store(0, REL); supremacyHits.store(0, REL); aliveBeforeMax.store(0, REL); "
+              "summonsSeen.store(0, REL); for (std::atomic<uint64>& from : foughtFrom) from.store(0, REL);"),
     "First": ("if (entered) return false; entered = true; return true;",),
     "Step": ("stepWritten = true;",),
     "Update": ("if (!active) return; elapsed += diff; phaseMs += diff;",
@@ -260,19 +262,19 @@ WRITES = {
     "Login": ("restart.misplaced = L::RelocateOnEnter(L::IslandOfGround(player->GetPositionX(), "
               "player->GetPositionY()), L::StatesOf(*ScriptOf(map))) ? 1 : 0;",),
     "Begin": ("stepWritten = pulled = forcedPull = sent = placed = false;",),
-    "Pulled": ("if (!engaged && !forced && clock.Ms() >= ForceAfterMs) { forced = true; "
+    "Pulled": ("bool const engaged = FoughtFrom() != 0; "
+               "if (!engaged && !forced && clock.Ms() >= ForceAfterMs) { forced = true; "
                "(wiped ? forcedReturn : forcedPull) = true;",),
-    "Engage": ("if (First()) { clock.Begin(elapsed); supremacyHits.store(0, REL); }",
-               "engagedMs = elapsed; pulled = true;",
+    "Engage": ("if (First()) clock.Begin(elapsed); else clock.Tick(elapsed);", "pulled = true;",
                'if (Current().step == S::Step::QuickKill) Phase("kill"); else if (Current().step == S::Step::Wipe && '
                '!wiped) Phase("hold"); else Phase("blow");'),
-    "Blow": ('if (!InFight(boss)) { Lost("boss_left_before_blow"); return; } Unit::Kill(player, boss);',
+    "Blow": ('if (!Fighting(boss)) { Lost("boss_left_before_blow"); return; } Unit::Kill(player, boss);',
              "bool const done = script && script->GetBossState(uint32(Current().boss)) == DONE;",
              'if (Current().step == S::Step::Wipe) WipeLine(done); else if (!done) { Lost("boss_not_done"); return; }'),
     "Kill": ("player->SetFullHealth(); Creature* boss = BossOf(map, Current().boss); "
-             'if (!InFight(boss)) { Lost("boss_left_before_blow"); return; }',
+             'if (!Fighting(boss)) { Lost("boss_left_before_blow"); return; }',
              "for (uint32 spell : S::ListedAuras(Current().boss)) if (player->HasAura(spell)) held.push_back(spell);",
-             "uint64 const into = elapsed - engagedMs; if (!S::QuickKillDue(Current().boss, held, into)) { "
+             "uint64 const into = FightMs(); if (!S::QuickKillDue(Current().boss, held, into)) { "
              "if (Current().boss == Boss::Asaad) UnderTheField(player, map); "
              "else if (Current().boss == Boss::Ertan) OntoVortex(player, boss); return; }",
              "quick = V::QuickKillStim{}; quick.boss = Current().boss; quick.killMs = uint32(into); "
@@ -281,7 +283,8 @@ WRITES = {
                "if (player->HasAura(spell)) quick.aurasLeft.push_back(spell); Line(V::FormatQuickKillStim(quick));",),
     "Hold": ('if (state != "hold" || placing) return;', 'Fact("wipe_by", fell ? "boss" : "blow");',
              "bool const asaad = Current().boss == Boss::Asaad; bool const fell = Down(player); "
-             "strikes = supremacyHits.load(ACQ); if (!fell) { intoMs = uint32(elapsed - engagedMs);",
+             'strikes = supremacyHits.load(ACQ); if (!fell) { if (!Fighting(boss)) { Lost("boss_left_before_wipe"); '
+             "return; } intoMs = uint32(FightMs());",
              "inSupremacy = asaad && boss->FindCurrentSpellBySpellId(SupremacyChannel) != nullptr;",
              "if (!S::WipeDue(Current().boss, intoMs, inSupremacy, strikes)) return; } aliveBeforeMax.store(0, REL); "
              "summonsSeen.store(0, REL); watchEntry.store(BossEntry(Current().boss), REL); "
@@ -292,7 +295,8 @@ WRITES = {
              "watch.Sample(Copies(map, BossEntry(Current().boss)), dist, Attackable(boss), since); "
              "if (since < S::BackWatchMs) return; watch.Added(aliveBeforeMax.load(ACQ)); Disarm();",),
     "WipeLine": ("w.boss = Current().boss; w.intoMs = intoMs; w.inSupremacy = inSupremacy; w.supremacyHits = strikes; "
-                 "watch.ReadInto(w); w.forced = forcedReturn; w.killed = killed; Line(V::FormatWipeStim(w));",),
+                 "watch.ReadInto(w); w.summonsSeen = summonsSeen.load(ACQ); w.forced = forcedReturn; "
+                 "w.killed = killed; Line(V::FormatWipeStim(w));",),
     "Trash": ("Unit::Kill(player, creature);",
               "if (Current().step == S::Step::Late) { lateGuid = *pick; killedMs = elapsed; ++carry.lateDead; "
               'Phase("late_read"); return; }'),
@@ -367,6 +371,10 @@ WRITES = {
     "OnCreatureAddWorld": ("uint32 const before = Copies(map, entry, creature->GetGUID()); "
                            "summonsSeen.fetch_add(1, std::memory_order_acq_rel);",),
     "ModifySpellDamageTaken": ("supremacyHits.fetch_add(1, std::memory_order_acq_rel);",),
+    # The fight's true start, for kill_ms, into_ms and the hits: the core calls this before it looks for a change.
+    "OnBeforeSetBossState": ("if (id >= V::BossCount || newState == oldState || !InStimulus(map, seenIn.load(ACQ))) "
+                             "return; if (newState == IN_PROGRESS) supremacyHits.store(0, REL); "
+                             "foughtFrom[id].store(newState == IN_PROGRESS ? Now() : 0, REL);",),
 }
 # What the driver reads the world with, and whom its hooks count, word for word.
 READERS = {
@@ -427,6 +435,9 @@ ONE_LINERS = (
     "if (guid != skip && c->IsInWorld() && c->IsAlive() && c->GetEntry() == entry) ++count;",
     "float DistTo(Player* player, L::Point const& point) { return player->GetExactDist(point.x, point.y, point.z); }",
     "static bool Down(Player* player) { return !player->IsAlive(); }",
+    "uint64 FoughtFrom() const { return foughtFrom[std::size_t(Current().boss)].load(ACQ); }",
+    "uint64 FightMs() const { return Now() - FoughtFrom(); }",
+    "bool Fighting(Creature* boss) const { return FoughtFrom() && InFight(boss); }",
     "S::PlanStep Current() const { return index < plan.size() ? plan[index] : S::PlanStep{}; }",
     "void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; forced = false; }",
     'void Fail(std::string_view why) { failure = std::string(why); Phase("cleanup"); }',
@@ -777,6 +788,8 @@ class NativeStimulusTest(unittest.TestCase):
         """Its blows, who follows whom, and that nothing outlives it."""
         code = plain(self.text)
         self.assertEqual(code.count("Unit::Kill("), 4)  # each with its place in WRITES
+        self.assertEqual(code.count("foughtFrom"), 4)  # itself, its reset, the hook's store and FoughtFrom's load
+        self.assertEqual(re.findall(r"(?<!bool )InFight\(", code), ["InFight("])  # Fighting's: the state too, always
         self.assertEqual(re.findall(r"SetGameMaster\(\w*\)", code), ["SetGameMaster(false)"])
         self.assertEqual(re.findall(r"SetMaster\(\w*\)", code), ["SetMaster(player)", "SetMaster(nullptr)"])
         self.assertEqual(code.count("RemoveAllAuras"), 0)

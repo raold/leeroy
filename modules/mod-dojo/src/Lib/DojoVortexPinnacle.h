@@ -240,6 +240,7 @@ struct WipeStim
     bool killed = false;
     uint32_t summonAliveBeforeMax = 0;
     uint32_t aliveMax = 0;
+    uint32_t summonsSeen = 0;  // the watched boss's copies that entered the world in the watch
 };
 std::string FormatWipeStim(WipeStim const& wipe);
 // S4: which of the boss's list the fixture held at the kill, and which it still holds one second later.

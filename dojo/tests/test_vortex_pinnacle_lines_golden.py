@@ -21,6 +21,8 @@ TAGS = {"open": (vp.OPEN_TAG, vp.OPEN), "fight": (vp.FIGHT_TAG, vp.FIGHT), "isla
         "currents": (vp.CURRENTS_TAG, vp.CURRENTS), "hit": (vp.HIT_TAG, vp.HIT), "loot": (vp.LOOT_TAG, vp.LOOT_LINE),
         "gold": (vp.GOLD_TAG, vp.GOLD), "xp": (vp.XP_TAG, vp.XP), "mech": (vp.MECH_TAG, vp.MECH),
         "end": ("dojo_vp_end", END)}
+# Fields the judge has no bar on yet and skips, at the end of their line: read here only.
+UNREAD = {"wipe": {"summons_seen": "count"}}
 
 
 def load_cases():
@@ -41,7 +43,8 @@ def read(case):
             raise AssertionError(why)
         raw, = gates.raw([case["line"]], vp.STIM_TAG)
         raw.pop("name")
-        return raw, rows[0], vp.STIM[kind]
+        extra = UNREAD.get(kind, {})
+        return raw, rows[0] | gates.typed(raw, extra, vp.STIM_TAG), vp.STIM[kind] | extra
     tag, schema = TAGS[kind]
     raw, = gates.raw([case["line"]], tag)
     if kind == "mech" and not gates.COUNT.fullmatch(raw.pop("instance")):
