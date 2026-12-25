@@ -133,13 +133,6 @@ void Run::Engage(Boss boss, uint64_t nowMs)
     counts[Index(boss)].engaged = nowMs;
 }
 
-void Run::CloseWave(PullCounts& c)
-{
-    if (c.wave && c.wave->second != c.wave->first)
-        ++c.figmentsWrong;
-    c.wave.reset();
-}
-
 void Run::FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs)
 {
     auto [chain, fresh] = c.fireChain.try_emplace(player, nowMs, nowMs);
@@ -300,9 +293,16 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
         }
         case Boss::Sha:
         {
-            CloseWave(c);
             if (!kill)
                 break;
+            uint32_t wrong = 0;
+            for (auto const& [upMs, living] : c.waves)
+            {
+                auto const made = std::count_if(c.figments.begin(), c.figments.end(), [up = upMs](uint64_t t)
+                    { return (t > up ? t - up : up - t) <= FigmentWaveMs; });
+                if (static_cast<uint32_t>(made) != living)
+                    ++wrong;
+            }
             mech.Set(MechId::BoundsCasts, c.bounds);
             mech.Set(MechId::BoundsByFigments, c.boundsByFigments);
             mech.Set(MechId::BoundsExpired, c.boundsExpired);
@@ -310,8 +310,8 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
             mech.Set(MechId::ReleaseHeals, c.releaseHeals);
             mech.Set(MechId::TouchDispels, c.touchDispels);
             mech.Set(MechId::FigmentsExpected, c.figmentsExpected);
-            mech.Set(MechId::FigmentsMade, c.figmentsMade);
-            mech.Set(MechId::FigmentsWrong, c.figmentsWrong);
+            mech.Set(MechId::FigmentsMade, static_cast<uint32_t>(c.figments.size()));
+            mech.Set(MechId::FigmentsWrong, wrong);
             break;
         }
     }
@@ -552,10 +552,9 @@ void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living,
     else if (spell == Id::Bounds && who.entry == Id::Sha && Open(Boss::Sha))
     {
         PullCounts& c = Of(Boss::Sha);
-        CloseWave(c);  // a wave's figments are those made before the next Bounds
         ++c.bounds;
         c.figmentsExpected += living;
-        c.wave = std::make_pair(living, 0u);
+        c.waves.emplace_back(nowMs, living);
     }
 }
 
@@ -605,12 +604,7 @@ void Run::Created(Who who, uint64_t nowMs)
             break;
         case Id::Figment:
             if (Open(Boss::Sha))
-            {
-                PullCounts& c = Of(Boss::Sha);
-                ++c.figmentsMade;
-                if (c.wave)
-                    ++c.wave->second;
-            }
+                Of(Boss::Sha).figments.push_back(nowMs);
             break;
         default:
             break;

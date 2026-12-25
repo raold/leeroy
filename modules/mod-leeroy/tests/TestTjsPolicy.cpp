@@ -585,7 +585,7 @@ LEEROY_TEST(TjsPolicy_BoundsEndWithTheirLastFigment)
     CHECK(!wave.FigmentDied(now));
     CHECK(!wave.FigmentDied(now));
     CHECK(wave.FigmentDied(now));
-    CHECK(!wave.AuraExpired());
+    CHECK(!wave.AuraGone());
     CHECK(!wave.FigmentDied(now));
 }
 
@@ -597,7 +597,7 @@ LEEROY_TEST(TjsPolicy_BoundsEndAsTheyGoUpWithEveryFigmentDead)
     CHECK(!wave.FigmentDied(wave.Generation()));
     CHECK(!wave.FigmentDied(wave.Generation())); // no aura to take off yet
     CHECK(wave.AuraUp());
-    CHECK(!wave.AuraExpired());
+    CHECK(!wave.AuraGone());
 
     wave.Begin(2);
     CHECK(!wave.FigmentDied(wave.Generation()));
@@ -612,13 +612,13 @@ LEEROY_TEST(TjsPolicy_BoundsRunOut)
     wave.Begin(2);
     CHECK(!wave.AuraUp());
     CHECK(!wave.FigmentDied(wave.Generation()));
-    CHECK(wave.AuraExpired());
-    CHECK(!wave.AuraExpired());
+    CHECK(wave.AuraGone());
+    CHECK(!wave.AuraGone());
     CHECK(!wave.FigmentDied(wave.Generation()));
 
     wave.Begin(0);
     CHECK(!wave.AuraUp());
-    CHECK(wave.AuraExpired());
+    CHECK(wave.AuraGone());
 }
 
 // He dies or evades between the cast and the aura: neither the aura nor a figment ends anything after that.
@@ -630,7 +630,7 @@ LEEROY_TEST(TjsPolicy_ClearedBoundsEndNothing)
     wave.Clear();
     CHECK(!wave.FigmentDied(old));
     CHECK(!wave.AuraUp());
-    CHECK(!wave.AuraExpired());
+    CHECK(!wave.AuraGone());
 
     wave.Begin(1);
     CHECK(wave.Generation() != old);

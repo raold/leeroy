@@ -151,7 +151,8 @@ std::uint32_t FigmentCount(std::vector<bool> const& membersAlive);
 
 // One Bounds of Reality and its figments. The spell (117665) is channeled, so its aura goes up in the Sha's update after
 // the cast, while its figments are made in the cast's own call: they can all be dead before the aura is there. AuraUp()
-// and FigmentDied() say whether the Bounds end now, by their figments; AuraExpired() whether they ran out.
+// and FigmentDied() say whether the Bounds end now, by their figments. AuraGone() ends them with their aura, and says
+// whether they were still open: then it ran out, or something took it off.
 class BoundsWave
 {
 public:
@@ -160,12 +161,14 @@ public:
     bool AuraUp();
     // One left from an earlier Bounds counts for nothing.
     bool FigmentDied(std::uint32_t generation);
-    bool AuraExpired();
+    bool AuraGone();
     // The Sha died or evaded. The generation goes on, so no figment of an earlier pull shares the next one's.
     void Clear();
     std::uint32_t Generation() const;
 
 private:
+    bool EndsNow();
+
     std::uint32_t current = 0;
     std::uint32_t made = 0;
     std::uint32_t dead = 0;

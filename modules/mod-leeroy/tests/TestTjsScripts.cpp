@@ -795,8 +795,8 @@ LEEROY_TEST(TjsScripts_BoundsFollowTheirAura)
 {
     std::string const sha = Block(Code(ReadTjs("ShaOfDoubt.cpp")), "struct boss_sha_of_doubt");
     std::string const cast = Block(sha, "void BoundsOfReality()");
-    CHECK(Before(cast, "wave.Begin(FigmentCount(alive));", "SPELL_FIGMENT_OF_DOUBT_2"));
-    CHECK(Has(cast, "SPELL_BOUNDS_OF_REALITY, true)"));
+    CHECK(Before(cast, "wave.Begin(FigmentCount(alive));", "SPELL_BOUNDS_OF_REALITY, true)"));
+    CHECK(Before(cast, "SPELL_BOUNDS_OF_REALITY, true)", "SPELL_FIGMENT_OF_DOUBT_2"));
     CHECK(!Has(cast, "HasAura("));
 
     std::string const hit = Block(sha, "void SpellHit(Unit* caster, SpellInfo const* spellInfo) override");
@@ -809,7 +809,8 @@ LEEROY_TEST(TjsScripts_BoundsFollowTheirAura)
     std::string const end = Block(sha, "void EndBounds()");
     CHECK(Before(end, "\"figments\"", "RemoveAurasDueToSpell(SPELL_BOUNDS_OF_REALITY)"));
     std::string const gone = Block(sha, "void OnAuraRemove(AuraApplication* aurApp, AuraRemoveMode mode) override");
-    CHECK(Before(gone, "wave.AuraExpired()", "\"expiry\""));
+    CHECK(Before(gone, "wave.AuraGone()", "mode == AURA_REMOVE_BY_EXPIRE"));
+    CHECK(Before(gone, "mode == AURA_REMOVE_BY_EXPIRE", "\"expiry\""));
     CHECK(Has(Block(sha, "void Cleanup()"), "wave.Clear();"));
 }
 

@@ -82,6 +82,9 @@ std::optional<Boss> HitBoss(uint32_t spell);
 inline constexpr uint64_t StreakGapMs = 1500;
 // C5's Mari windows (A20): Bubble Burst within 7 s of the fourth water, 106062 gone within 2 s of its cast's end.
 inline constexpr uint64_t BurstWindowMs = 7000;
+// Bounds of Reality is channeled: its aura goes up an update after the cast, whose own call makes the figments. A
+// figment within this of the aura, before or after it, is that Bounds'. The next one comes a minute later.
+inline constexpr uint64_t FigmentWaveMs = 1000;
 inline constexpr uint64_t BubbleGoneMs = 2000;
 // Bubble Burst's cast time, and the latest a recast starts after the first start: one cut in the 4 s, then 1 s.
 inline constexpr uint64_t BurstCastMs = 4000;
@@ -296,9 +299,8 @@ private:
         uint32_t releaseHeals = 0;
         uint32_t touchDispels = 0;
         uint32_t figmentsExpected = 0;
-        uint32_t figmentsMade = 0;
-        uint32_t figmentsWrong = 0;
-        std::optional<std::pair<uint32_t, uint32_t>> wave;  // the open Bounds: living at it, figments made since
+        std::vector<std::pair<uint64_t, uint32_t>> waves;  // each Bounds' aura: when it went up, living at it
+        std::vector<uint64_t> figments;                     // when each figment was made
     };
     // A chain's two readings and its seen flag, as a pull leaves them.
     struct MariChain
@@ -340,7 +342,6 @@ private:
     std::vector<std::string> End(Boss boss, bool kill, bool partyLeft, Sample const& sample, uint64_t nowMs);
     static PullEnd EndOf(PullCounts const& c, bool kill, bool partyLeft, std::optional<uint32_t> alive);
     void Read(Sample const& sample, uint64_t nowMs);
-    void CloseWave(PullCounts& c);
     void FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs);
 
     uint32_t instance;
