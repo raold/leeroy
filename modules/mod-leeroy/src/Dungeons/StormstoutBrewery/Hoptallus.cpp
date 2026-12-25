@@ -324,14 +324,14 @@ struct npc_explosive_hopper : public ScreechAddAI
     // The fuse is lit, and it keeps after its victim until the 5 s cast ends in the blast that kills it too.
     void OnTimer(uint32 eventId) override
     {
-        if (eventId != EVENT_EXPLODE)
-            return;
-
-        DoCastSelf(SPELL_LIT_FUSE, true);
-        DoCastSelf(SPELL_FUSE_BLINK, true);
-        if (DoCastSelf(SPELL_EXPLOSIVE_BREW) == SPELL_CAST_OK)
-            LOG_INFO("module.leeroy", "sb_hopper_lit cast={}", NextCast());
-        me->ClearUnitState(UNIT_STATE_CASTING);
+        if (eventId == EVENT_EXPLODE)
+        {
+            DoCastSelf(SPELL_LIT_FUSE, true);
+            DoCastSelf(SPELL_FUSE_BLINK, true);
+            if (DoCastSelf(SPELL_EXPLOSIVE_BREW) == SPELL_CAST_OK)
+                LOG_INFO("module.leeroy", "sb_hopper_lit cast={}", NextCast());
+            me->ClearUnitState(UNIT_STATE_CASTING);
+        }
     }
 };
 

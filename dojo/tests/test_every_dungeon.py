@@ -370,8 +370,6 @@ LOOPS_ALLOWED = {
     "Stonecore/Azil.cpp npc_azil_gravity_well": "both auras of the well are instant casts",
     "Stonecore/Trash.cpp npc_sc_millhouse_manastorm":
         "both looks are there; the one spell they let through, 86838, is an instant aura and never in progress",
-    "StormstoutBrewery/Hoptallus.cpp ScreechAddAI":
-        "one of its events casts, Explosive Brew: a hopper lights it once, as it engages, and an evade takes it away",
     "StormstoutBrewery/Trash.cpp IllusionistAI":
         "both of its casts are triggered, the illusion and the trickster's Blazing Spark; the rest are the alementals'",
     "StormstoutBrewery/Trash.cpp npc_uncle_gao":
@@ -393,7 +391,6 @@ LOOPS_ALLOWED = {
 # How many casting events run_on counts for a loop whose reason speaks for all of them, others' casts among them. If the
 # number changes, so did the loop: read it again, then write its reason and its number anew.
 LOOP_EVENTS = {
-    "StormstoutBrewery/Hoptallus.cpp ScreechAddAI": 2,
     "StormstoutBrewery/Trash.cpp IllusionistAI": 6,
     "StormstoutBrewery/Trash.cpp npc_uncle_gao": 6,
 }
@@ -405,7 +402,8 @@ SINGLE_DRAWS = {
     "StormstoutBrewery/Hoptallus.cpp npc_carrot_breath_stalker": "its one event is its next step, and it never casts",
     "StormstoutBrewery/Trash.cpp IntroTalkerAI": "its one event is its next line, and it never casts",
     "StormstoutBrewery/Trash.cpp npc_bubbling_alemental":
-        "the walk's own event map, which only moves it; its casts are drawn in AlementalAI's loop, which looks",
+        "the walk's own event map, which only moves it; its one cast, Bubbling Bolt, is Strike's, and "
+        "DoSpellAttackIfReady looks for itself",
     "StormstoutBrewery/Trash.cpp npc_carbonate_trigger": "its one event, once, 100 ms after it stands",
     "StormstoutBrewery/Trash.cpp npc_hozen_bouncer": "its one event is his next line, and he never casts",
     "StormstoutBrewery/Trash.cpp npc_hozen_hollerer":
