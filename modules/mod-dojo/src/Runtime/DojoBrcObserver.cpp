@@ -599,14 +599,16 @@ void Tick(Map* map, uint32 diff)
     std::array<uint8_t, BossCount> const states = States(script);
     uint32 const razArea = script ? script->GetData(Id::RazArea) : 0;
     Creature* raz = script ? script->GetCreature(Id::RazData) : nullptr;
+    bool stallAnywhere = false;
     bool besideRaz = false;
     bool stallBesideRaz = false;
     map->DoForAllPlayers([&](Player* player) {
         PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
-        if (!ai || !DcRun::Of(ai).enabled || !raz || !raz->IsAlive())
+        if (!ai || !DcRun::Of(ai).enabled)
             return;
         bool const stalled = !ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty();
-        if (player->GetExactDist(raz) > RazNearYards)
+        stallAnywhere = stallAnywhere || stalled;
+        if (!raz || !raz->IsAlive() || player->GetExactDist(raz) > RazNearYards)
             return;
         besideRaz = true;
         stallBesideRaz = stallBesideRaz || stalled;
@@ -621,6 +623,8 @@ void Tick(Map* map, uint32 diff)
     run->TrashStanding(standing);
     std::array<bool, BossCount> seen{};
     SeeFights(*run, map, script, seen, now);
+    if (stallAnywhere)
+        run->Stalled();
     if (besideRaz)
         run->BesideRaz();
     Write(run->Tick(states, razArea, stallBesideRaz, now));

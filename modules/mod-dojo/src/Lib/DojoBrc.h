@@ -714,7 +714,7 @@ public:
     // what raz_stall_near counts from.
     void BesideRaz() { mech.Add(MechId::RazNearSamples); }
     // A second in which that reading found a stall, wherever the bot stood: that it can find one at all.
-    void Stalled() { }
+    void Stalled() { mech.Add(MechId::StallSamples); }
     // Round 3's diagnosis. The first member's arrival decides, once, whether the run began at a later start: then its
     // stage line. A run from the entrance has no stage and nothing about it changes.
     std::vector<std::string> Arrived(std::vector<StageStart> const& starts, Spot const& arrival);

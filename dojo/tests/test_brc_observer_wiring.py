@@ -81,8 +81,8 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertRegex(look, r"if \(!ai \|\| !DcRun::Of\(ai\)\.enabled\)\n\s*return;\n"
                                r"\s*bool const stalled = !ai->[^;]*DcKey::StallReason[^;]*empty\(\);\n"
                                r"\s*stallAnywhere = stallAnywhere \|\| stalled;\n"
-                               r"\s*if \(!raz \|\| !raz->IsAlive\(\) \|\| player->GetExactDist\(raz\) > RazNearYards\)\n"
-                               r"\s*return;\n"
+                               r"\s*if \(!raz \|\| !raz->IsAlive\(\) \|\| "
+                               r"player->GetExactDist\(raz\) > RazNearYards\)\n\s*return;\n"
                                r"\s*besideRaz = true;\n\s*stallBesideRaz = stallBesideRaz \|\| stalled;\s*$")
         for flag, call in (("besideRaz", "BesideRaz"), ("stallAnywhere", "Stalled")):
             self.assertRegex(body, rf"\n    if \({flag}\)\n\s*run->{call}\(\);\n")
