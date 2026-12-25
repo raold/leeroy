@@ -1155,6 +1155,7 @@ class SetsTest(unittest.TestCase):
                 report = self.run_sets()
                 self.assertNotIn("error", report)
                 self.assertNotIn("world_ended", report)
+                self.assertNotIn("world_ended", self.state_of(report))
                 self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
 
     def test_a_hold_of_a_plan_the_runner_never_read_excuses_its_world_s_end(self):
@@ -1231,6 +1232,7 @@ class SetsTest(unittest.TestCase):
         self.note(out, dict(plan="tp-2", set="A", seed=2, state="run launched"))
         report = self.run_sets(resume=out)  # held, as the mended file says: no reason to give
         self.assertNotIn("world_ended", report)
+        self.assertNotIn("world_ended", self.state_of(report))
         self.assertEqual((self.seeds_started(), report["left"]), ([1, 2, 2, 3, 11, 12, 16], {}))
 
     def test_a_file_mended_after_the_last_run_leaves_no_end_to_explain_when_judged(self):

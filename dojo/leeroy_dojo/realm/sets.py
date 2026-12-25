@@ -427,12 +427,19 @@ def _ended_text(end: dict) -> str:
     return f"the world ended by itself {end['when']}; its last log: {end['log']}"
 
 
+def _held_after_all(state: dict) -> None:
+    """The guard held the world whose end was noted last, the only one that can still lack a reason."""
+    state["world_ended"].pop()
+    if not state["world_ended"]:
+        del state["world_ended"]
+
+
 def _unexplained(out: Path, state: dict) -> dict | None:
     """The run's world that ended by itself with no reason written yet. One whose attempt the guard's file names by now
     was held, and is dropped."""
     end = next((end for end in state.get("world_ended", []) if "reason" not in end), None)
     if end is not None and end["plan"] in voids(out):
-        state["world_ended"].remove(end)
+        _held_after_all(state)
         return None
     return end
 
@@ -1334,7 +1341,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         held = voids(out)
         if plan not in held and (plan or held.keys() <= {void["plan"] for void in _voided(state)}):
             raise WorldEnded(_ended_text(end))
-        state["world_ended"].remove(end)
+        _held_after_all(state)
         _save(out, state)
         sessions.end()
 
