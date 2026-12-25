@@ -106,6 +106,12 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "elevator")
         return FormatElevatorStim(f.at("members").get<uint32_t>(), f.at("reached").get<uint32_t>(),
                                   f.at("slowest_ms").get<uint32_t>());
+    if (kind == "trash")
+        return FormatTrash(f.at("instance").get<uint32_t>(),
+                           f.at("event") == "join" ? TrashEvent::Join
+                           : f.at("event") == "died" ? TrashEvent::Died : TrashEvent::Left,
+                           { f.at("entry").get<uint32_t>(), f.at("spawn").get<uint64_t>() },
+                           f.at("ms").get<uint64_t>());
     return "unknown kind " + kind;
 }
 }  // namespace
@@ -113,7 +119,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(25));
+    CHECK_EQ(cases.size(), std::size_t(28));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }
@@ -1087,4 +1093,53 @@ DOJO_TEST(TottRunReadsTheCorruptionsAfterDoorFour)
     CHECK_EQ(mech.at("corruptions_read"), std::string("0"));
     CHECK_EQ(mech.at("corruptions_65s"), std::string("1"));
     CHECK_EQ(mech.at("corruptions_120s"), std::string("0"));
+}
+
+namespace
+{
+using Lines = std::vector<std::string>;
+constexpr TrashMob WatcherOne{ 40936, 5401140 };
+constexpr TrashMob WatcherTwo{ 40936, 5401150 };
+
+std::string TrashLineOf(char const* event, TrashMob const& mob, uint64_t ms)
+{
+    return "dojo_tott_trash instance=" + std::to_string(TottInstance) + " event=" + event +
+           " entry=" + std::to_string(mob.entry) + " spawn=" + std::to_string(mob.spawn) + " ms=" + std::to_string(ms);
+}
+}  // namespace
+
+DOJO_TEST(TottTrashWatchWritesEachFightsBeginningAndEnd)
+{
+    TrashWatch watch(TottInstance, 1000);
+    CHECK(watch.Joined(Mob1, WatcherOne, 31000) == Lines{ TrashLineOf("join", WatcherOne, 30000) });
+    CHECK(watch.Joined(Mob1, WatcherOne, 31200).empty());  // fighting already
+    CHECK(watch.Read({ { Mob1, WatcherOne } }, 32000).empty());
+    CHECK(watch.Died(Mob2, 32500).empty());  // never in a fight
+    CHECK(watch.Died(Mob1, 40000) == Lines{ TrashLineOf("died", WatcherOne, 39000) });
+    CHECK(watch.Died(Mob1, 40000).empty());
+    CHECK(watch.Read({}, 41000).empty());  // dead, not gone
+}
+
+DOJO_TEST(TottTrashWatchTellsAMobThatLeftFromADeadOne)
+{
+    TrashWatch watch(TottInstance, 0);
+    watch.Joined(Mob1, WatcherOne, 5000);
+    watch.Joined(Mob2, WatcherTwo, 5000);
+    CHECK(watch.Read({ { Mob2, WatcherTwo } }, 6000) == Lines{ TrashLineOf("left", WatcherOne, 6000) });
+    CHECK(watch.Died(Mob1, 6500).empty());  // its fight had ended
+    CHECK(watch.Joined(Mob1, WatcherOne, 9000) == Lines{ TrashLineOf("join", WatcherOne, 9000) });  // back again
+    CHECK(watch.Read({}, 10000) ==
+          (Lines{ TrashLineOf("left", WatcherOne, 10000), TrashLineOf("left", WatcherTwo, 10000) }));
+}
+
+DOJO_TEST(TottTrashWatchFindsAFightItDidNotSeeBegin)
+{
+    TrashWatch watch(TottInstance, 2000);
+    watch.Joined(Mob1, WatcherOne, 3000);
+    // One gone, one that began on somebody else: what ended comes first.
+    CHECK(watch.Read({ { Mob2, WatcherTwo } }, 4000) ==
+          (Lines{ TrashLineOf("left", WatcherOne, 2000), TrashLineOf("join", WatcherTwo, 2000) }));
+    CHECK(watch.Joined(Mob2, WatcherTwo, 4500).empty());
+    CHECK(watch.Died(Mob2, 5000) == Lines{ TrashLineOf("died", WatcherTwo, 3000) });
+    CHECK(watch.Joined(Mob1, WatcherOne, 1000) == Lines{ TrashLineOf("join", WatcherOne, 0) });  // a clock set back
 }

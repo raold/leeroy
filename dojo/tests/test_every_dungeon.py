@@ -12,6 +12,7 @@ import re
 import textwrap
 import types
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +20,7 @@ from leeroy_dojo.realm import gates, ids
 
 REALM = Path(gates.__file__).parent
 DUNGEONS = Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
+LOOPS_READ = Path(__file__).parent / "fixtures" / "event_loops.jsonl"
 
 # Bars on the clear itself, which an emptied clear keeps (its record, engage, wipe, done and fight lines), or on the
 # boot log. A bar of that name is one of them only while its detail reads like it.
@@ -500,22 +502,62 @@ def turn(body: str) -> str:
     return body
 
 
+def up_to(text: str, at: int) -> str:
+    """The function around `at`, up to there."""
+    return text[[f.end() for f in FUNCTION.finditer(text, 0, at) if closed(text, f.end() - 1) > at][-1]:at]
+
+
+def looks(text: str, start: int, head: str, body: str) -> bool:
+    """Whether a loop looks at the cast in progress as often as it has to: in its head, or both ahead of it and at the
+    end, which no continue passes by."""
+    if re.search(rf"!{CASTING}", head) and "||" not in head:
+        return True
+    ahead = re.search(LOOK, squeezed(up_to(text, start)))
+    return bool(ahead and re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body)))
+
+
+def looks_always(text: str, start: int, head: str, body: str) -> bool:
+    """The same, for a look that no condition can keep from being reached: in the head it stands ahead of the draw, and
+    elsewhere in no branch."""
+    def reached(part):
+        part = re.sub(r"\{((?:return|break);)\}", r"\1", squeezed(part))
+        while (less := re.sub(r"\{[^{}]*\}", ";", part)) != part:
+            part = less
+        return part
+    look = r"(?:^|[;{}])" + LOOK
+    return bool(re.search(rf"!{CASTING}", DRAW.split(head)[0]) or
+                re.search(look, reached(up_to(text, start))) and re.search(look + "$", reached(body[1:-1])))
+
+
+def casting_events_in_place(body: str, own: dict[str, str]) -> int:
+    """The same as casting_events, with what each function does that takes the event read in the place of its call."""
+    return casting_events(re.sub(r"\b(\w+)\s*\(\s*eventId\s*\)", lambda m: own.get(m[1], m[0]), body), own)
+
+
+def named(source: str, looked, count) -> list[str]:
+    """The creatures with an event loop that has not `looked` and in which more than one event casts by this `count`."""
+    text = code(source)
+    own = functions(text)
+    return [creature(text, start) for start, head, body in loops(text)[0]
+            if not looked(text, start, head, body) and count(body, own) > 1]
+
+
 def run_on(source: str) -> list[str]:
     """The creatures with an event loop that can start a cast during another: one of the two casts is lost, and its
     event is spent all the same. Such a loop needs a look at the cast in progress twice: ahead of it, for one begun in
-    an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception is none,
-    and neither is one at the end that a continue passes by. Not seen: `me` cast through a pointer of another name."""
-    text, out = code(source), []
-    own = functions(text)
-    for start, head, body in loops(text)[0]:
-        if re.search(rf"!{CASTING}", head) and "||" not in head:
-            continue
-        around = [f.end() for f in FUNCTION.finditer(text, 0, start) if closed(text, f.end() - 1) > start]
-        ahead = re.search(LOOK, squeezed(text[around[-1]:start]))
-        after = re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body))
-        if not (ahead and after) and casting_events(body, own) > 1:
-            out.append(creature(text, start))
-    return out
+    an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception or in a
+    branch is none, and neither is one at the end that a continue passes by.
+
+    Each is read in two ways, and the worse reading holds, so neither way can hide what the other names. Keep it so: a
+    reader that sees less looks the same as code without a fault. The functions of one name in a file count together,
+    which can name a creature for another's casts; LOOPS_ALLOWED is for that.
+
+    Not seen: a handler that is a lambda; `me` cast through a pointer of another name or as (*me).; a cast after the
+    switch when the last case casts too. A creature declared in a header goes by the name of the class ahead of its
+    loop in the file, and without one the reader stops with an IndexError. It stops with a ValueError at an event given
+    to a function of the file inside another call, DoCastSelf(SpellFor(eventId))."""
+    return named(source, lambda *loop: looks(*loop) and looks_always(*loop),
+                 lambda body, own: max(casting_events(body, own), casting_events_in_place(body, own)))
 
 
 def drawn_outside(source: str) -> list[str]:
@@ -542,6 +584,7 @@ class EventLoopTest(unittest.TestCase):
         """run_on reads while loops alone. Whatever draws events another way may lose a cast without being seen."""
         found = [f"{path.parent.name}/{path.name} {creature}" for path in sorted(DUNGEONS.glob("*/*"))
                  for creature in drawn_outside(path.read_text(encoding="utf-8"))]
+        self.assertEqual(len(found), len(set(found)), "one entry can't speak for two draws: make them one loop")
         self.assertEqual(sorted(found), sorted(SINGLE_DRAWS), "each needs a reason, and nothing else has one")
 
     def test_every_dungeon_has_event_loops_to_read(self):
@@ -597,6 +640,13 @@ class LoopReaderTest(unittest.TestCase):
         either = "phase == 2 || !me->HasUnitState(UNIT_STATE_CASTING) && (eventId = events.ExecuteEvent())"
         self.assertEqual(run_on(self.loop(self.TWO, head=either)), ["npc_one"])
 
+    def test_a_look_at_another_state_is_none(self):
+        look, other = self.LOOKS[0], "if (me->HasUnitState(UNIT_STATE_STUNNED)) return;"
+        for ahead, last in ((other, other), (look, other), (other, look)):
+            self.assertEqual(run_on(self.loop(self.TWO, ahead, last)), ["npc_one"])
+        head = "!me->HasUnitState(UNIT_STATE_STUNNED) && (eventId = events.ExecuteEvent())"
+        self.assertEqual(run_on(self.loop(self.TWO, head=head)), ["npc_one"])
+
     def test_an_event_that_continues_passes_the_look_at_the_end_by(self):
         look, passed = self.LOOKS[0], self.TWO.replace("break;", "continue;", 1)
         self.assertEqual(run_on(self.loop(passed, look, look)), ["npc_one"])
@@ -642,6 +692,80 @@ class LoopReaderTest(unittest.TestCase):
         handed = self.loop("", more=f"void OnTimer(uint32 eventId) {{ switch (eventId) {{ {self.TWO} }} }}")
         self.assertEqual(run_on(handed.replace("switch (eventId) {  }", "OnTimer(eventId);", 1)), ["npc_one"])
 
+    def test_a_loop_that_hands_an_event_on_is_read_with_the_rest_of_it(self):
+        """One function that takes the event hides neither what stands beside it nor the next one."""
+        first, second = (f"case EVENT_{part}" for part in self.TWO.split("case EVENT_")[1:])
+        takes = "void On%s(uint32 eventId) { switch (eventId) { %s } }"
+        for body, more in (
+                (f"Note(eventId); switch (eventId) {{ {self.TWO} }}", "void Note(uint32 eventId) { Talk(eventId); }"),
+                ("if (eventId == EVENT_C) DoCastSelf(SPELL_C); else OnTimer(eventId);", takes % ("Timer", first)),
+                ("OnFirst(eventId); OnSecond(eventId);", takes % ("First", first) + takes % ("Second", second))):
+            source = self.loop("", more=more).replace("switch (eventId) {  }", body, 1)
+            with self.subTest(body):
+                self.assertEqual(run_on(source), ["npc_one"])
+
+    def test_a_loop_is_read_with_what_an_heir_casts(self):
+        base = ("struct BaseAI : public ScriptedAI { void UpdateAI(uint32) override { while (uint32 eventId = "
+                "events.ExecuteEvent()) { %s } } virtual void OnTimer(uint32) { } };")
+        heir = "struct npc_a : public BaseAI { void OnTimer(uint32 eventId) override { switch (eventId) { %s } } };"
+        first = "case EVENT_" + self.TWO.split("case EVENT_")[1]
+        self.assertEqual(run_on(base % "OnTimer(eventId);" + heir % self.TWO), ["BaseAI"])
+        own = "if (eventId == EVENT_C) DoCastSelf(SPELL_C); else OnTimer(eventId);"
+        self.assertEqual(run_on(base % own), [])
+        self.assertEqual(run_on(base % own + heir % first), ["BaseAI"])
+
+    def test_a_handler_asked_in_a_condition_is_followed(self):
+        events = "case EVENT_A: Strike(); return true; case EVENT_B: Strike(); return true;"
+        source = ("struct npc_one { void UpdateAI(uint32) { while (uint32 eventId = events.ExecuteEvent()) { "
+                  "if (OnTimer(eventId)) return; } } "
+                  f"bool OnTimer(uint32 eventId) {{ switch (eventId) {{ {events} }} }} "
+                  "void Strike() { DoCastSelf(SPELL_A); } };")
+        self.assertEqual(run_on(source), ["npc_one"])
+
+    def test_a_look_in_a_branch_is_none(self):
+        look = self.LOOKS[0]
+        for branch in ("if (_phase == 7) { %s }", "if (_phase == 7) %s", "if (_flying) Land(); else %s",
+                       "for (auto& one : all) { %s }", "switch (_phase) { case 7: %s }"):
+            for place, ahead, last in ("ahead", branch % look, look), ("at the end", look, branch % look):
+                with self.subTest(branch, place=place):
+                    self.assertEqual(run_on(self.loop(self.TWO, ahead, last)), ["npc_one"])
+        early = self.loop(self.TWO, look, f"if (_phase == 7) {look}").replace("{ switch", f"{{ {look} switch")
+        self.assertEqual(run_on(early), ["npc_one"], "the look at the start of a turn spends the event")
+        for always in self.LOOKS:
+            between = "if (_phase == 7) { Land(); } else { Go(); } " + always
+            self.assertEqual(run_on(self.loop(self.TWO, between, between)), [], always)
+
+    def test_a_look_in_the_head_after_the_draw_is_none(self):
+        """The event is spent by then."""
+        look = self.LOOKS[0]
+        spent = "(eventId = events.ExecuteEvent()) && !me->HasUnitState(UNIT_STATE_CASTING)"
+        self.assertEqual(run_on(self.loop(self.TWO, head=spent)), ["npc_one"])
+        self.assertEqual(run_on(self.loop(self.TWO, look, look, head=spent)), [])
+
+    def test_no_loop_is_read_more_kindly_than_by_the_first_reader(self):
+        """What `looks` and `casting_events` name by themselves is named by run_on too, whatever else it learns: a
+        reader that finds less looks the same as code without a fault. The file has the names from before run_on
+        learned more; none stands where the reader stops, which is as loud."""
+        rows = [json.loads(line) for line in LOOPS_READ.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len({row["name"] for row in rows}), 123)
+        for row in rows:
+            with self.subTest(row["name"]):
+                if row["main"] is None:
+                    self.assertRaises(IndexError, run_on, row["source"])
+                    continue
+                self.assertEqual(named(row["source"], looks, casting_events), row["main"])
+                self.assertLessEqual(Counter(row["main"]), Counter(run_on(row["source"])))
+        # Here the second reading finds less: every event the function casts for is EVENT_A by then.
+        fewer = self.loop("", more=f"void OnTimer(uint32 eventId) {{ switch (eventId) {{ {self.TWO} }} }}")
+        fewer = fewer.replace("switch (eventId) {  }", "if (eventId == EVENT_A) OnTimer(eventId);", 1)
+        self.assertEqual(named(fewer, looks, casting_events_in_place), [])
+        self.assertEqual(run_on(fewer), ["npc_one"])
+        for path in sorted(DUNGEONS.glob("*/*")):
+            source = path.read_text(encoding="utf-8")
+            for text in (source, re.sub(CASTING, "Busy()", source)):
+                found = Counter(named(text, looks, casting_events))
+                self.assertLessEqual(found, Counter(run_on(text)), path.name)
+
     def test_a_cast_under_no_event_of_its_own_is_every_events(self):
         source = """struct npc_two { void UpdateAI(uint32) { while (uint32 eventId = events.ExecuteEvent())
                     me->CastSpell(me, spells[eventId], false); } };"""
@@ -670,6 +794,12 @@ def held_maps(patches) -> set[int]:
     return {int(n) for n in re.findall(r"\d+", lists[-1])} if lists else set()
 
 
+def late_reads(source: str, boss: str) -> list[str]:
+    """The fields of a judge that are read some seconds after this boss's kill, by their names."""
+    name = rf"(?:{boss}|\{{\w+\}})"
+    return re.findall(rf"\b\w+_\d+s_{name}(?!\w)|(?<!\w){name}_(?:\w+_)?\d+s\b", source)
+
+
 class LastKillTest(unittest.TestCase):
     def test_a_judge_that_reads_after_the_last_kill_has_its_map_held(self):
         held = held_maps(path.read_text(encoding="utf-8") for path in sorted(CLEAR_PATCHES.glob("*.patch")))
@@ -678,13 +808,21 @@ class LastKillTest(unittest.TestCase):
             with self.subTest(name):
                 module = importlib.import_module(f"leeroy_dojo.realm.{name}")
                 source = (REALM / f"{name}.py").read_text(encoding="utf-8")
-                late = re.findall(rf"\b\w+_\d+s_{module.BOSSES[-1]}\b", source)
+                late = late_reads(source, module.BOSSES[-1])
                 if name in NOTHING_AFTER:
                     self.assertEqual(late, [], "read seconds after the last boss's kill")
                     self.assertNotIn(getattr(module, "MAP", None), held, "needs no entry here")
                 else:
                     self.assertIn(module.MAP, held, "dungeon-clear ends its runs on the last kill")
         self.assertEqual(set(NOTHING_AFTER) - on_disk(), set(), "no such judge")
+        for reason in NOTHING_AFTER.values():
+            self.assertGreater(len(reason.split()), 5)
+
+    def test_a_late_reading_is_known_however_its_name_is_written(self):
+        for name in ('"summons_alive_5s_sha"', 'f"summons_alive_5s_{b}"', '"sha_alive_5s"', 'f"{boss}_alive_10s"'):
+            self.assertEqual(len(late_reads(f"key = {name}", "sha")), 1, name)
+        for name in ('"summons_alive_5s_mari"', '"mari_alive_5s"', '"sha_kill_ms"', '"sharp_alive_5s"'):
+            self.assertEqual(late_reads(f"key = {name}", "sha"), [], name)
 
     def test_the_last_patch_that_sets_the_list_counts(self):
         first = "+    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };\n"

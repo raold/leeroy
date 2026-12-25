@@ -7,8 +7,9 @@
 // (dojo/leeroy_dojo/realm/tott.py) reads. Its first player entering opens its run with the open line; its last player
 // leaving closes it with the mech line, and a party back in it afterwards opens another run under the same instance id.
 // Each second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts as they begin
-// and as they go off, kicks, hits, heals, auras, deaths, Ghur'sha's updates and kill XP. It reads the world and changes
-// nothing in it. Blackrock Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
+// and as they go off, kicks, hits, heals, auras, deaths, Ghur'sha's updates and kill XP. Beside the run, a TrashWatch
+// writes which of the dungeon's own mobs fight the party, for a person to read. It reads the world and changes nothing
+// in it. Blackrock Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
 #include "DojoTott.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
@@ -51,6 +52,7 @@ constexpr uint32 TickMs = 1000;
 std::recursive_mutex observer;
 std::map<uint32, Run> runs;          // the open runs, by instance
 std::map<uint32, uint32> sinceTick;  // each open instance's time since its last tick
+std::map<uint32, TrashWatch> trash;  // each open run's
 
 uint64 Now() { return uint64(GameTime::GetGameTimeMS().count()); }
 
@@ -62,6 +64,14 @@ Run* RunOf(Map const* map)
         return nullptr;
     auto const it = runs.find(map->GetInstanceId());
     return it == runs.end() ? nullptr : &it->second;
+}
+
+TrashWatch* TrashWatchOf(Map const* map)
+{
+    if (!Tott(map))
+        return nullptr;
+    auto const it = trash.find(map->GetInstanceId());
+    return it == trash.end() ? nullptr : &it->second;
 }
 
 Who WhoOf(Unit const* unit) { return Who{ unit->GetGUID().GetRawValue(), unit->IsPlayer() ? 0u : unit->GetEntry() }; }
@@ -156,12 +166,42 @@ std::set<uint64_t> Living(Map* map)
     return living;
 }
 
+TrashMob MobOf(Creature const* mob) { return TrashMob{ mob->GetEntry(), mob->GetSpawnId() }; }
+
+// The unit, if it is one of the dungeon's own mobs, bosses included: spawned, not summoned.
+Creature* TrashOf(Unit* unit)
+{
+    Creature* mob = unit ? unit->ToCreature() : nullptr;
+    return mob && mob->GetSpawnId() ? mob : nullptr;
+}
+
+// The living mobs in a fight with the party or its pets. A spell on its way to a mob holds the caster alone: the core
+// keeps that fight suppressed for the mob until the hit, and so a boss joins at the engage and not before it.
+std::map<uint64_t, TrashMob> TrashFighting(Map* map)
+{
+    std::map<uint64_t, TrashMob> fighting;
+    auto const meets = [&](Unit* one) {
+        for (auto const& entry : one->GetCombatManager().GetPvECombatRefs())
+            if (Creature* mob = TrashOf(entry.second->GetOther(one));
+                mob && mob->IsAlive() && !entry.second->IsSuppressedFor(mob))
+                fighting.emplace(mob->GetGUID().GetRawValue(), MobOf(mob));
+    };
+    map->DoForAllPlayers([&](Player* player) {
+        meets(player);
+        for (Unit* pet : player->m_Controlled)
+            if (pet && pet->IsInWorld())
+                meets(pet);
+    });
+    return fighting;
+}
+
 void OpenRun(Map* map)
 {
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
     runs.emplace(instance, Run(instance));
+    trash.emplace(instance, TrashWatch(instance, Now()));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance) });
 }
@@ -177,6 +217,7 @@ bool Close(uint32 instance, Map* leftBy = nullptr)
     std::vector<std::string> const lines =
         leftBy ? it->second.Close(States(script), SampleOf(leftBy, script), Now()) : it->second.Close(Now());
     runs.erase(it);
+    trash.erase(instance);
     sinceTick.erase(instance);
     Write(lines);
     return true;
@@ -192,6 +233,8 @@ void Tick(Map* map, uint32 diff)
     if (since < TickMs)
         return;
     since = 0;
+    if (TrashWatch* watch = TrashWatchOf(map))
+        Write(watch->Read(TrashFighting(map), Now()));
     InstanceScript* script = ScriptOf(map);
     Write(run->Tick(States(script), SampleOf(map, script), Now()));
 }
@@ -251,7 +294,7 @@ class TottUnits : public UnitScript
 public:
     TottUnits() : UnitScript("DojoTottUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
         UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH,
-        UNITHOOK_ON_UNIT_UPDATE}) { }
+        UNITHOOK_ON_UNIT_UPDATE, UNITHOOK_ON_UNIT_ENTER_COMBAT}) { }
     // A tank's loss, and a player's damage to Ozumat (a pet's counts for its owner). The hook comes after his script's
     // DamageTaken, which caps every hit after his beaten blow to 0: those return here, so p3_dealers_hit stops at it.
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
@@ -317,6 +360,20 @@ public:
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
             run->Died(WhoOf(unit), Now());
+        if (TrashWatch* watch = TrashWatchOf(unit->FindMap()))
+            Write(watch->Died(unit->GetGUID().GetRawValue(), Now()));
+    }
+    // A creature engaging, once a fight, with the unit it starts on.
+    void OnUnitEnterCombat(Unit* unit, Unit* victim) override
+    {
+        if (!unit || !victim || !Tott(unit->FindMap()) || !victim->GetCharmerOrOwnerPlayerOrPlayerItself())
+            return;
+        Creature* mob = TrashOf(unit);
+        if (!mob)
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (TrashWatch* watch = TrashWatchOf(unit->FindMap()))
+            Write(watch->Joined(mob->GetGUID().GetRawValue(), MobOf(mob), Now()));
     }
     // Ghur'sha's update interval, before his AI's update (Unit::Update calls this first): his script ends an Enslave
     // in that update once 20 s of them have passed. Every other unit returns on its entry.

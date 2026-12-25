@@ -1288,8 +1288,9 @@ class SetsTest(unittest.TestCase):
         d = self.root / "data/runs" / f"{stamp}-brc-stim-{name}"
         d.mkdir()
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
-        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=dict(source=source), stimuli=stimuli,
-                                                       **extra)), encoding="utf-8")
+        source = source if isinstance(source, dict) else dict(source=source)
+        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=source, stimuli=stimuli, **extra)),
+                                       encoding="utf-8")
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
@@ -1329,13 +1330,13 @@ class SetsTest(unittest.TestCase):
         self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
         report = self.run_sets()
         out = Path(report["out"])
-        self.assertEqual(self.verdicts(report)["G8"], ("no data", "no wipe stimulus"))
+        self.assertEqual(self.verdicts(report)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertNotIn("judged_with", self.state_of(report))
         self.assertTrue(report["stimuli_report"].startswith("none found"), report["stimuli_report"])
         self.stim("20261222_130000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
         self.stim("20261222_140000", "foreign", source="other", stimuli=self.G8_LINES)
         again = sets.rejudge(self.layout, self.table, out)
-        self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus"))
+        self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertTrue(again["stimuli_report"].startswith("none found"), again["stimuli_report"])
         self.assertNotIn("judged_with", self.state_of(report))
         self.stim("20261222_150000", "since", stimuli=self.G8_LINES)
@@ -3138,7 +3139,7 @@ class SetsTest(unittest.TestCase):
                 self.held_stim(left, reason="wow+memory", stimuli=self.G8_LINES)
                 self.stim("20261222_103000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
                 again = sets.rejudge(self.layout, self.table, Path(report["out"]))
-                self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus"))
+                self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
                 self.assertFalse(again["ok"])
                 self.assertRegex(again["stimuli_report"], rf"^none found: .*{self.HELD}.* void \(wow\+memory\)")
                 self.assertNotIn("judged_with", self.state_of(report))
