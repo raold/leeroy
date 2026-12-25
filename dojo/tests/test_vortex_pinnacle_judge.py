@@ -1200,6 +1200,11 @@ class LootTest(GateCase):
 
     def test_an_empty_population_is_no_data(self):
         self.assertEqual(verdict_of("C6", a=set_a(golds=()), b=set_b(golds=())), "no data")
+        self.assertEqual(verdict_of("C6", b=set_b(golds=())), "pass")
+        got = judged(a=set_a(golds=()))["C6"]  # with all of set A's lost, set B's passed the bar
+        self.assertEqual(got.verdict, "no data", got.detail)
+        self.assertIn("no elite gold in set A", got.detail)
+        self.assertEqual(verdict_of("C6", a=set_a(golds=(), loot={"ertan": ""})), "fail")
         none = dict(skip=BOSSES, wipes=("ertan",))
         self.assertEqual(verdict_of("C6", a=set_a(**none), b=set_b(**none)), "no data")
 
