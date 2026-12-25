@@ -23,12 +23,14 @@ void check(bool pass, char const* what)
 }
 
 std::string logged;  // the last debug line's values
+int logLines = 0;
 template <class... Values>
 void Log(char const*, char const*, Values const&... values)
 {
     std::ostringstream line;
     ((line << values << ' '), ...);
     logged = line.str();
+    ++logLines;
 }
 #define LOG_DEBUG(...) Log(__VA_ARGS__)
 constexpr uint32 IN_MILLISECONDS = 1000;
@@ -325,17 +327,25 @@ enum class Tick
     Held,  // the portal took it: nothing of less weight ran, following for example
     Free
 };
+struct Waiting
+{
+    std::string action;
+    WorldPacket packet;
+    uint32 since;
+};
 struct World
 {
     Player bot, master;
     PlayerbotAI ai;
     AiObjectContext context;
     AreaTriggerPacketTrigger packets{&ai};
+    std::vector<Waiting> queue;
     World()
     {
         ai.master = &master;
         sRandomPlayerbotMgr.pinned = false;
         logged.clear();
+        logLines = 0;
     }
     template <class T>
     T Make()
@@ -357,19 +367,30 @@ struct World
             return Make<ReachAreaTriggerAction>().Execute(event);
         return action == "area trigger" && Make<AreaTriggerAction>().Execute(event);
     }
-    // One tick of the bot, by the strategy's own nodes.
+    // One tick of the bot, by the strategy's own nodes and in its queue's order (Engine::DoNextAction, Queue): one
+    // action is done, the oldest first. The others wait up to 5 s, with the packet they came with.
     Tick Think(uint32 laterMs)
     {
         clockMs += laterMs;
         if (int(ai.wakes - clockMs) > 0 || master.teleporting)  // PlayerbotAI::UpdateAI and DoNextAction
             return Tick::Asleep;
-        bool held = false;
         for (TriggerNode const* node : Nodes())
             if ((node->name == "area trigger" && packets.triggered) ||
                 (node->name == "within area trigger" && Make<WithinAreaTrigger>().IsActive()))
                 for (NextAction const& next : node->actions)
-                    held = held || Do(next.name, Event{packets.packet});
+                    if (std::none_of(queue.begin(), queue.end(),
+                                     [&next](Waiting const& w) { return w.action == next.name; }))
+                        queue.push_back({next.name, packets.packet, clockMs});
         packets.Reset();
+        bool held = false;
+        while (!held && !queue.empty())
+        {
+            Waiting const first = queue.front();
+            queue.erase(queue.begin());
+            held = Do(first.action, Event{first.packet});
+        }
+        queue.erase(std::remove_if(queue.begin(), queue.end(),
+                                   [](Waiting const& w) { return clockMs - w.since >= 5000; }), queue.end());
         return held ? Tick::Held : Tick::Free;
     }
     bool Follows(uint32 id)
@@ -380,7 +401,10 @@ struct World
     bool Teleport() { return Make<TeleportAction>().Execute(Event()); }
     bool WantsDrink() { return Make<DrinkAction>().isUseful(); }
     bool WantsFood() { return Make<EatAction>().isUseful(); }
-    bool Forgot(char const* why) { return logged.find(why) != std::string::npos && WantsDrink() && WantsFood(); }
+    bool Forgot(char const* why)
+    {
+        return logLines == 1 && logged.find(why) != std::string::npos && WantsDrink() && WantsFood();
+    }
 };
 
 void TheEdgeIsTheCoresOwn()
@@ -532,6 +556,7 @@ void TheMasterBackOutsideEndsIt()
     exit.master.map = Outside;
     exit.Hears(Exit);
     exit.Think(1100);
+    check(exit.Think(100) == Tick::Free, "the use that waited behind it finds no portal");
     check(exit.Forgot("master here"), "he comes back to the bot's map");
 }
 
@@ -544,8 +569,8 @@ void ThePortalThatLeadsBackToTheBotIsNotWalked()
     world.Hears(Downstairs);
     world.Think(3000);
     check(world.bot.motion.walks == 1, "he comes back down: nobody walks to the far side");
-    check(world.Forgot("master here"), "and the first one is over");
     check(world.Think(100) == Tick::Free, "it follows him");
+    check(world.Forgot("master here"), "and the first one is over, for one reason");
 
     World arena;  // a wide box round the floor that throws who falls into it back to the middle
     arena.bot.distance = 60.0f;
