@@ -642,6 +642,35 @@ class LoopReaderTest(unittest.TestCase):
         handed = self.loop("", more=f"void OnTimer(uint32 eventId) {{ switch (eventId) {{ {self.TWO} }} }}")
         self.assertEqual(run_on(handed.replace("switch (eventId) {  }", "OnTimer(eventId);", 1)), ["npc_one"])
 
+    def test_a_loop_s_events_are_its_own_creature_s(self):
+        """Two creatures of one file may each hand their events on to a function of the same name."""
+        look = self.LOOKS[0]
+        hand = "while (uint32 eventId = events.ExecuteEvent()) OnTimer(eventId);"
+        one = f"struct npc_one {{ void UpdateAI(uint32) {{ {hand} }} void OnTimer(uint32 eventId) {{ %s }} }};"
+        looked = look + hand.replace("OnTimer(eventId);", f"{{ OnTimer(eventId); {look} }}")
+        two = (f"struct npc_two {{ void UpdateAI(uint32) {{ {looked} }} "
+               f"void OnTimer(uint32 eventId) {{ switch (eventId) {{ {self.TWO} }} }} }};")
+        self.assertEqual(run_on(one % "Talk(eventId);" + two), [])
+        self.assertEqual(run_on(one % f"switch (eventId) {{ {self.TWO} }}" + two), ["npc_one"])
+        apart = "struct npc_one { void UpdateAI(uint32); void OnTimer(uint32); }; " + two
+        apart += f"void npc_one::UpdateAI(uint32) {{ {hand} }} void npc_one::OnTimer(uint32 eventId) {{ %s }}"
+        self.assertEqual(run_on(apart % "Talk(eventId);"), [])
+        self.assertEqual(run_on(apart % f"switch (eventId) {{ {self.TWO} }}"), ["npc_one"])
+
+    def test_a_loop_is_read_for_each_creature_that_inherits_it(self):
+        """What a creature overrides counts for itself alone, and what the base casts counts for each."""
+        hand = "while (uint32 eventId = events.ExecuteEvent()) OnTimer(eventId);"
+        base = (f"struct BaseAI : public ScriptedAI {{ void UpdateAI(uint32) override {{ {hand} }} "
+                "virtual void OnTimer(uint32) { } };")
+        heir = "struct npc_%s : public BaseAI { void OnTimer(uint32 eventId) override { switch (eventId) { %s } } };"
+        first, second = (f"case EVENT_{part}" for part in self.TWO.split("case EVENT_")[1:])
+        self.assertEqual(run_on(base + heir % ("a", first) + heir % ("b", second)), [])
+        self.assertEqual(run_on(base + heir % ("a", first) + heir % ("b", self.TWO)), ["BaseAI"])
+        own = base.replace(hand, hand.replace("OnTimer(eventId);", "{ if (eventId == EVENT_C) DoCastSelf(SPELL_C); "
+                                              "else OnTimer(eventId); }"))
+        self.assertEqual(run_on(own + heir % ("a", first)), ["BaseAI"])
+        self.assertEqual(run_on(own), [])
+
     def test_a_cast_under_no_event_of_its_own_is_every_events(self):
         source = """struct npc_two { void UpdateAI(uint32) { while (uint32 eventId = events.ExecuteEvent())
                     me->CastSpell(me, spells[eventId], false); } };"""
@@ -650,6 +679,10 @@ class LoopReaderTest(unittest.TestCase):
         self.assertEqual(run_on(self.loop("").replace("switch (eventId) {  }", one)), [])
         self.assertEqual(run_on(self.loop("").replace("switch (eventId) {  }", one + "DoCastSelf(spells[eventId]);")),
                          ["npc_one"])
+        rest = "DoCastSelf(SPELL_A); events.Repeat(2s);"
+        for leave, found in (("return;", []), ("{ continue; }", []), ("Talk(1);", ["npc_one"])):
+            guarded = f"if (eventId != EVENT_A) {leave} {rest}"
+            self.assertEqual(run_on(self.loop("").replace("switch (eventId) {  }", guarded)), found, leave)
 
 
 # Judges that read nothing after a run's last kill, each with why. Any other judge's map has to be one on which
