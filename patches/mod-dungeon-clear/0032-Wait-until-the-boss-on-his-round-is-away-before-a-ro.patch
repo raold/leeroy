@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:01:28 -0500
+Date: Fri, 25 Dec 2026 01:06:45 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
