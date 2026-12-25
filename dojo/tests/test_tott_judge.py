@@ -493,6 +493,18 @@ class MechanicsTest(unittest.TestCase):
                     self.assertEqual(got.verdict, "no data", got.detail)
                     self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
 
+    def test_a_later_boss_s_count_that_cannot_be_read_never_says_that_a_run_ended_before_him(self):
+        """Four of the mech line's counts are read each on its own, so the rest of the line still stands without them."""
+        for count, bars in (("fissure_casts", ("C2",)), ("absorb_casts", ("C2",)), ("charmed_at_end", ("C2",)),
+                            ("geyser_casts", ())):  # Naz'jar's, before the first step of either bar
+            for value in ("1.5", None):
+                for name, lost, why, _ in self.LATE:
+                    with self.subTest(count=count, value=value, gate=name):
+                        got = gates(mixed({**lost, "mech": {**lost["mech"], count: value}}, 1))[name]
+                        self.assertEqual(got.verdict, "no data" if name in bars else "pass", got.detail)
+                        if name in bars:
+                            self.assertIn(f"no reading in run 1 ({why}, though a count of ", got.detail)
+
     # The event's and the fights' own lines, which name no boss in a field, and the bars that begin at or before them.
     OWN = (("tott_progress from=2 to=3", ("C2",)), ("tott_progress from=3 to=4", ("C2",)),
            ("tott_progress from=3", ("C2",)), ("tott_progress from=4 to=5", ("C2", "C3")),
