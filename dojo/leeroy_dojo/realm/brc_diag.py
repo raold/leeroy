@@ -1541,7 +1541,9 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         held = sets.voids(out)
         if plan not in held and (plan or held.keys() <= named):
             raise sets.WorldEnded(sets._ended_text(end))
-        sets._held_after_all(state)
+        state["world_ended"].pop()
+        if not state["world_ended"]:
+            del state["world_ended"]
         sets._save(out, state)
         sessions.end()
 
