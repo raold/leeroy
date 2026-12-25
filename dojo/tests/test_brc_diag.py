@@ -1081,8 +1081,12 @@ class DisturbedTest(unittest.TestCase):
                     self.assertEqual((t.harness, t.open, t.disturbed), ([why], True, False))
                     self.assertEqual(brc_diag.rulable(t), ("disturbed",))
                     self.assertIn("seed 1, a named mob: 39994 (spawn 5400120) joined his pull at 12.0 s", self.told(t))
-                    t = read("beauty", [made(mob, pull=2), *lines], rec)  # a later pull's changes nothing
-                    self.assertEqual((t.named, brc_diag.rulable(t)), ([], NO_KILL))
+                    # a mob in a later pull changes nothing, and neither does another start's
+                    for other in (made(mob, pull=2), joined("beauty", 5400093, 39987)):
+                        t = read("beauty", [other, *lines], rec)
+                        self.assertEqual((t.named, brc_diag.rulable(t)), ([], NO_KILL))
+        t = read("beauty", [mob, *pull_lines("beauty", 77)[:-1]], None)  # nor does a fault found sooner hide it
+        self.assertEqual((len(t.harness), len(t.named), brc_diag.rulable(t)), (1, 1, ("disturbed",)))
 
     def test_a_server_that_went_down_in_a_pull_with_a_named_mob_leaves_a_disturbed_try(self):
         t = read("beauty", [joined("beauty", 5400120, 39994), *pull_lines("beauty", 77)[:5]], None, gone=True, mech=[])
