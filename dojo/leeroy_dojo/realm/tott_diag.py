@@ -263,18 +263,20 @@ def _let_go(w: dict, s: dict) -> None:
     w["seen"][s["bot"]] = after
     if after:
         w["read"].add(s["bot"])
-        if w["enslaved"] in (s["ctarget"], s["victim"]):
-            w["on"][s["bot"]] = w["on"].get(s["bot"], 0) + 1
+    if w["enslaved"] in (s["ctarget"], s["victim"]):
+        on = w["on" if after else "before"]
+        on[s["bot"]] = on.get(s["bot"], 0) + 1
 
 
 def _freed_target(w: dict, roster: dict) -> dict:
-    """Which free bots were read after their second tick, which living ones were not, and in how many of those samples
-    a bot's target or victim was the freed member."""
+    """Which free bots were read after their second tick, which living ones were not, and in how many samples a bot's
+    target or victim was the freed member: after that tick (`on`), and up to it (`before`: allowed, but many of them
+    mean that the tick came late)."""
     def names(bots) -> list[str]:
         return sorted(roster[b][0] if b in roster else str(b) for b in bots)
 
     return dict(read=names(w["read"]), unread=names(b for b, read in w["seen"].items() if not read),
-                on={names([b])[0]: n for b, n in sorted(w["on"].items())})
+                **{when: {names([b])[0]: n for b, n in sorted(w[when].items())} for when in ("on", "before")})
 
 
 def _aftermath(windows: list[dict], roster: dict) -> dict:
@@ -337,7 +339,7 @@ def readings(lines, server_lines=()) -> dict:
 
     def opened(enslaved: int, party: list) -> dict:
         return dict(enslaved=enslaved, party=party, bots=[], actions=[], fired=[], useless=[], release=None, damage=[],
-                    after=None, ticks=Counter(), seen={}, read=set(), on={})
+                    after=None, ticks=Counter(), seen={}, read=set(), on={}, before={})
 
     # The native samples after the map update, so R8 can fire and attack before a hold's first sample: the trace lines
     # since the last free sample go to the window the next held sample opens, and to none if a free sample or a
