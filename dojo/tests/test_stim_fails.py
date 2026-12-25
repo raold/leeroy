@@ -634,6 +634,9 @@ class StimFailsTest(Fixture):
         self.assertNotIn(self.STALE, said())
         self.clear(first)
         self.assertNotIn(self.STALE, said())
+        self.rejudged(out)  # which lists the clearing, taken back afterwards
+        (self.root / "data/runs" / first / "cleared.json").unlink()
+        self.assertRegex(said(), f"{re.escape(UNREAD)}{first}, so no report from before them is ok$")
 
     def test_unread_lines_under_another_configuration_or_binary_of_the_same_commits_hold_too(self):
         """As a failing line would: neither provisioning another overlay nor building again may clear what nobody has
