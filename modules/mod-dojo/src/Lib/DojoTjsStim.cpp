@@ -362,8 +362,12 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
-BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, bool auraUp, uint32_t figmentsAlive)
+std::string_view ReasonName(std::optional<BoundsReason> /*reason*/) { return ""; }
+
+BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, BoundsSeen const& seen)
 {
+    bool const auraUp = seen.auraUp;
+    uint32_t const figmentsAlive = seen.figmentsAlive;
     auto const enter = [this, nowMs](State next)
     {
         state = next;
@@ -416,6 +420,10 @@ BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, bool auraUp, uint32_t figmentsAl
         case State::Gone:
             break;
     }
+    if (seen.fought)
+        Fought(nowMs);
+    if (seen.lost)
+        Lost(nowMs);
     return Step::None;
 }
 

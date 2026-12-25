@@ -55,7 +55,8 @@ def figments(**over):
 
 
 def bounds(**over):
-    return line("bounds", **({"living": 5, "figments_made": 5, "held": 1, "back_ms": 50, "fights_ms": 1450} | over))
+    return line("bounds", **({"living": 5, "figments_made": 5, "held": 1, "back_ms": 50, "fights_ms": 1450,
+                              "reason": "figments"} | over))
 
 
 def entrance(**over):
@@ -342,14 +343,28 @@ class RestartAndS5Test(unittest.TestCase):
         self.assertEqual(verdicts(clean() | {"restart": [restart(liu_ms=10001)]})["C2-S2"], "fail")
 
     def test_g7_s5_a_bounds_ends_by_its_figments_and_he_fights_again(self):
-        """A30: it holds while a figment lives, ends within 1 s of the last one's death, and he fights within 10 s."""
-        for want, over in (("pass", {"back_ms": 1000, "fights_ms": 10000}), ("fail", {"back_ms": 1001}),
+        """A30: one figment for each living member; it holds while one lives, ends by the last one's death and within
+        1 s of it, and he fights within 10 s. Each bar fails alone."""
+        for want, over in (("pass", {"back_ms": 1000, "fights_ms": 10000}), ("pass", {"back_ms": 0}),
+                           ("pass", {"living": 4, "figments_made": 4}),
+                           ("fail", {"held": 0}), ("fail", {"back_ms": 1001}), ("fail", {"back_ms": "na"}),
                            ("fail", {"fights_ms": 10001}), ("fail", {"fights_ms": "na"}),
-                           ("fail", {"back_ms": 10000, "fights_ms": "na"}),
-                           ("fail", {"held": 0, "back_ms": "na", "fights_ms": "na"})):
-            got = verdicts(clean() | {"figments": [bounds(**over), figments()]})
-            self.assertEqual(got["G7-S5"], want, over)
-            self.assertEqual((got["C4-S5"], got["C8-S5"]), ("pass", "pass"), over)
+                           ("fail", {"figments_made": 1}), ("fail", {"figments_made": 6}),
+                           ("fail", {"reason": "expired"}), ("fail", {"reason": "reset"}),
+                           ("fail", {"reason": "early"}), ("fail", {"reason": "na"}),
+                           ("fail", {"back_ms": 10000, "fights_ms": "na", "reason": "na"}),
+                           ("fail", {"held": 0, "back_ms": "na", "fights_ms": "na", "reason": "early"}),
+                           ("no data", {"reason": "expiry"})):
+            with self.subTest(over):
+                got = verdicts(clean() | {"figments": [bounds(**over), figments()]})
+                self.assertEqual(got["G7-S5"], want)
+                if want != "no data":
+                    self.assertEqual((got["C4-S5"], got["C8-S5"]), ("pass", "pass"))
+
+    def test_g7_s5_names_why_the_bounds_ended(self):
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"figments": [bounds(reason="reset"), figments()]})
+                 if g.name == "G7-S5")
+        self.assertIn("reason reset", gate.detail)
 
     def test_g7_s5_counts_every_bounds_and_needs_one(self):
         """The first Bounds has its line whatever becomes of S5 after it, and an S5 without one gives no data."""

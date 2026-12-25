@@ -374,7 +374,7 @@ std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs);
 std::string FormatRestartStim(uint32_t killsSaved, bool twinOpen, bool exitsOpen, uint32_t liuMs);
 // S5's first Bounds (A30): backMs from its last figment's death, fightsMs from his return; none when it didn't get there.
 std::string FormatBoundsStim(uint32_t living, uint32_t figmentsMade, bool held, std::optional<uint32_t> backMs,
-                             std::optional<uint32_t> fightsMs);
+                             std::optional<uint32_t> fightsMs, std::string_view reason);
 std::string FormatFigmentsStim(uint32_t living, uint32_t figmentsMade, uint32_t killedBeforeMs,
                                uint32_t touchApplications, uint32_t touchHoldersMax);
 // Yards with two decimals (Dungeon::Rate).
