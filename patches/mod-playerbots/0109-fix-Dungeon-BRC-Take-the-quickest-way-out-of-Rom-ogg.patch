@@ -1,4 +1,4 @@
-From 044625240f3125c1e7f0e3f8b64a38bbc4486f49 Mon Sep 17 00:00:00 2001
+From 584f67ca1e7db2fb197884383b90dc3342f989e4 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:20:20 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Take the quickest way out of Rom'ogg's
@@ -14,11 +14,11 @@ Subject: [PATCH] fix(Dungeon/BRC): Take the quickest way out of Rom'ogg's
  6 files changed, 180 insertions(+), 39 deletions(-)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index 5f1c741b..a1e631fb 100644
+index 3497a35b..19813204 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
-@@ -536,6 +536,10 @@ Playerbots.TocWormSupport = 1
- # stands still or gets nowhere. 0 turns both off. Default: 1.
+@@ -537,6 +537,10 @@ Playerbots.TocWormSupport = 1
+ # runs at once. 0 turns all three off. Default: 1.
  Playerbots.BrcSkullcrackerKeepRunning = 1
  
 +# Blackrock Caverns, The Skullcracker: a free bot takes the way out with the least time in the blast (12 yd), and may
@@ -42,7 +42,7 @@ index ac36243a..47d2acf7 100644
  float const BEAUTY_SPREAD = 8.0f;
  float const SHADOW_RUN = 12.0f;
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 0d5eec51..4dad3f0f 100644
+index 232780de..4ff45ac4 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -11,11 +11,13 @@
@@ -272,10 +272,10 @@ index 0d5eec51..4dad3f0f 100644
  }
  
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index befe603b..283b959c 100644
+index 26726010..85d2b529 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -29,7 +29,7 @@ namespace
+@@ -31,7 +31,7 @@ namespace
  float const BOSS_RANGE = 100.0f;
  float const CHAIN_RANGE = 40.0f;
  float const CHAIN_NEAR_ROMOGG = 60.0f;  // where his Chains of Woe raises one, in front of him
@@ -284,7 +284,7 @@ index befe603b..283b959c 100644
  float const ZEALOT_RANGE = 60.0f;
  float const STALKER_RANGE = 100.0f;     // as mod-leeroy's Corla picks a beam's source
  float const POST_REACHED = 1.0f;
-@@ -544,15 +544,35 @@ BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point sp
+@@ -546,15 +546,35 @@ BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point sp
      return way;
  }
  
@@ -325,9 +325,9 @@ index befe603b..283b959c 100644
      BrcRules::Escape escape;
      if (choice.index >= 0)
      {
-@@ -561,8 +581,14 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
-         escape.z = choice.floor;
+@@ -564,8 +584,14 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
      }
+     BrcRules::Escapes().Tried(CasterOf(romogg), GameTime::GetGameTimeMS().count(), choice.tried);
      double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 -    LOG_INFO("playerbots", "brc_escape_search instance={} bot={} cast={} tried={} valid={} ms={:.2f}",
 -             romogg->GetInstanceId(), bot->GetGUID().GetCounter(), cast, choice.tried, choice.valid, ms);
@@ -341,7 +341,7 @@ index befe603b..283b959c 100644
 +             choice.index != choice.shortest ? 1 : 0, choice.shortestBlast);
      return escape;
  }
- }  // namespace
+ 
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
 index ee782b30..50c145c4 100644
 --- a/src/PlayerbotAIConfig.cpp

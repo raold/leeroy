@@ -2,7 +2,8 @@
 // searched once per bot per cast, on the cast's start or the bot's root dropping. The real functions (BRCTriggers.cpp,
 // BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as 0098's chain wiring test does. The fake
 // path generator refuses a path built on the last one's corridor, as the core's splices it (review I1 on #724).
-// Patch 0108: a free bot keeps running. The checks that refuse a repeated order are playerbots' own, extracted too.
+// Patch 0108: a free bot keeps running, and one whose root drops decides at once. The checks that refuse a repeated
+// order are playerbots' own, extracted too.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -215,6 +216,35 @@ struct Config
 Config sPlayerbotAIConfig;
 uint32 now = 1000000;
 uint32 getMSTime() { return now; }
+using namespace std::chrono_literals;
+// The core's: the same all through one update of the world.
+namespace GameTime
+{
+std::chrono::milliseconds GetGameTimeMS() { return std::chrono::milliseconds(now); }
+}  // namespace GameTime
+// A unit's events, as the core's EventProcessor runs them: at each of its updates every one whose time has come, one
+// added meanwhile for the same time included, so one that adds itself again with no offset would never end.
+struct EventProcessor
+{
+    uint64 time = 0;
+    std::multimap<uint64, std::function<void()>> events;
+    template <typename Event>
+    void AddEventAtOffset(Event&& event, std::chrono::milliseconds offset)
+    {
+        events.emplace(time + offset.count(), std::forward<Event>(event));
+    }
+    void Update(uint32 ms)
+    {
+        time += ms;
+        for (int ran = 0; !events.empty() && events.begin()->first <= time; ++ran)
+        {
+            check(ran < 100, "an event that comes again and again in one update");
+            std::function<void()> const event = events.begin()->second;
+            events.erase(events.begin());
+            event();
+        }
+    }
+};
 
 // What playerbots keeps of a bot's last move order, as far as its two refusals read it.
 struct WorldPosition
@@ -256,8 +286,15 @@ struct SpellIdValue
     uint32 id = 0;
     uint32 Get() const { return id; }
 };
+struct Unit;
+struct TargetValue
+{
+    Unit* unit = nullptr;
+    Unit* Get() const { return unit; }
+};
 struct AiObjectContext
 {
+    TargetValue target;
     LastMovementValue lastMovement;
     LastSpellCastValue lastSpell;
     SpellIdValue spellId;
@@ -270,6 +307,11 @@ struct AiObjectContext
         {
             check(name == "last spell cast", "the bot's last spell by its own name");
             return &lastSpell;
+        }
+        else if constexpr (std::is_same_v<T, Unit*>)
+        {
+            check(name == "current target", "the only unit the hold reads");
+            return &target;
         }
         else
         {
@@ -395,6 +437,7 @@ struct Unit
     uint32 mapId = BRC_MAP_ID;
     Spell* current[CURRENT_MAX_SPELL] = {};
     std::vector<CurrentSpellTypes> cut;  // the casts cut here, at once
+    EventProcessor m_Events;
     bool inWorld = true;
     bool teleporting = false;
     bool removing = false;
@@ -464,11 +507,22 @@ public:
     {
         return state == BOT_STATE_COMBAT && strategies.count(name) > 0;
     }
-    void RequestSpellInterrupt() { ++interrupts; }
+    void RequestSpellInterrupt()
+    {
+        ++interrupts;
+        requested = true;
+    }
+    // PlayerbotAIBase's: the bot decides nothing until its delay has run down, and each update of its AI sets a new
+    // one.
+    void SetNextCheckDelay(uint32 ms) { delay = ms; }
+    uint32 GetReactDelay() const { return 500; }
+    void YieldThread(Player* /*bot*/, uint32 ms) { delay = std::max(delay, ms); }
     AiObjectContext* GetAiObjectContext() { return &context; }
 
     std::set<std::string> strategies{ "cata-brc" };
     int interrupts = 0;
+    bool requested = false;
+    uint32 delay = 0;
     AiObjectContext context;
 };
 #define GET_PLAYERBOT_AI(object) ((object)->ai)
@@ -571,6 +625,7 @@ struct Event
 
 bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
 void BrcSkullcrackerCastStarts(Creature* romogg);
+void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts);
 
 namespace
 {
@@ -578,6 +633,8 @@ namespace
 #include "BrcInLavaOrSlime.inc"
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
+#include "BrcFreeInBlast.inc"
+#include "BrcCastOf.inc"
 }  // namespace
 
 #include "BrcEngagedBoss.inc"
@@ -585,6 +642,7 @@ namespace
 #include "BrcSkullcrackerDanger.inc"
 #include "BrcSkullcrackerCastStarts.inc"
 #include "BrcSkullcrackerEscapeNow.inc"
+#include "BrcSkullcrackerWake.inc"
 #include "BrcSkullcrackerEscape.inc"
 #include "BrcHoldsCharge.inc"
 #include "BrcSkullcrackerRunAgain.inc"
@@ -725,6 +783,8 @@ int main()
     Seat(instance, { &runner, &held, &outside, &stray });
     BrcRules::Caster const him{ romogg.instanceId, romogg.guid };
     Position to;
+    // Up to patch 0108's cases its switch is off, which is the behaviour before it.
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
 
     // Patch 0109's cases are all read before the program fails, the ones its 13 yd zone changed among them.
     int failed0109 = 0;
@@ -1001,6 +1061,7 @@ int main()
                              [&start](std::string const& line) { return line.rfind(start, 0) == 0; });
     };
     now += 35000;
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
     romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
     PlayerbotAI chargerAI;
     Player charger = Bot(instance, chargerAI, 21, 105.0f);
@@ -1124,11 +1185,22 @@ int main()
     for (char const* name :
          { "demon charge", "intercept", "feral charge - bear", "intervene", "charge to a place", "killing spree" })
         expect(BrcHoldsCharge(&charger, name), (std::string("held: ") + name).c_str());
+    // Blink and Disengage leap away from the bot's target: out of the blast when that is him, perhaps into it when not.
+    chargerAI.context.target.unit = &romogg;
     for (char const* name : { "blink", "disengage", "shadow bolt", "a spell it doesn't have" })
         expect(!BrcHoldsCharge(&charger, name), (std::string("not held: ") + name).c_str());
     BrcHoldsCharge(&charger, "demon charge");
     expect(lines(heldNow + "54785") == 1 && lines(heldNow + "51690") == 1 && lines(heldNow) == 6,
            "each held spell is logged once a cast, however often it is asked for");
+    Creature add;
+    add.map = &instance;
+    chargerAI.context.target.unit = &add;
+    expect(BrcHoldsCharge(&charger, "blink") && BrcHoldsCharge(&charger, "disengage"),
+           "a leap away from anyone else is held");
+    expect(lines(heldNow + "1953") == 1 && lines(heldNow + "781") == 1, "and logged as the others are");
+    expect(!BrcHoldsCharge(&charger, "shadow bolt"), "a spell that moves nobody isn't, whatever the target");
+    chargerAI.context.target.unit = nullptr;
+    expect(BrcHoldsCharge(&charger, "blink"), "with no target there is no telling where a leap goes: held");
     charger.x = 130.0f;
     expect(BrcHoldsCharge(&charger, "demon charge"), "a bot out of the blast isn't taken back into it either");
     charger.rooted = true;
@@ -1143,6 +1215,200 @@ int main()
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     std::size_t const before0108 = logged.size();
     expect(BrcHoldsCharge(&charger, "demon charge") && logged.size() == before0108 + 1, "a new cast logs it again");
+
+    // Patch 0108: a bot whose root drops in the blast decides at once. Its own time for it would be up to 0.7 s off,
+    // and with a cast to cut first, twice that.
+    //
+    // One update of a bot, in the core's order: its events, its auras (what drops then), its AI. The AI is as
+    // PlayerbotAI::UpdateAI: it waits for its delay, then cuts a cast it was asked to cut or waits for one, else it
+    // decides, which here is the run alone; and each of these ends in a new delay.
+    auto const updateBot = [](BrcSkullcrackerRunAction& run, uint32 ms, std::function<void()> const& auras)
+    {
+        Player& bot = *run.bot;
+        PlayerbotAI& ai = *bot.ai;
+        bot.m_Events.Update(ms);
+        if (auras)
+            auras();
+        ai.delay = ai.delay > ms ? ai.delay - ms : 0;
+        if (ai.delay)
+            return;
+        Spell const* spell = bot.current[CURRENT_GENERIC_SPELL];
+        bool const prepares = spell && spell->state == SPELL_STATE_PREPARING;
+        if (prepares || (ai.requested && bot.current[CURRENT_CHANNELED_SPELL]))
+        {
+            if (ai.requested)
+                bot.InterruptSpell(prepares ? CURRENT_GENERIC_SPELL : CURRENT_CHANNELED_SPELL);
+        }
+        else
+            run.Execute(Event());
+        ai.requested = false;
+        ai.YieldThread(&bot, ai.GetReactDelay());
+    };
+    auto const drop = [&](Player& bot)
+    {
+        bot.rooted = false;
+        rootListener.OnAuraRemove(&bot, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    };
+    // A new cast of his, with these bots in his blast and rooted.
+    auto const newCast = [&](std::vector<Player*> const& bots)
+    {
+        now += 35000;
+        romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        Seat(instance, bots);
+        for (Player* bot : bots)
+            bot->rooted = true;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    };
+    {
+        // After how many updates of 50 ms the order goes out: 0 is the one in which the root drops, when that is the
+        // bot's own. Else it drops between two of them, as the chain dies. -2: something else happened, too.
+        auto const ordered = [&](Spell* cast, CurrentSpellTypes type, bool ownUpdate, bool isCut)
+        {
+            PlayerbotAI ai;
+            Player bot = Bot(instance, ai, 31, 105.0f);
+            newCast({ &bot });
+            bot.current[type] = cast;
+            ai.delay = 600;
+            BrcSkullcrackerRunAction run(&bot);
+            if (!ownUpdate)
+                drop(bot);
+            for (int update = ownUpdate ? 0 : 1; update < 40; ++update)
+            {
+                now += 50;
+                updateBot(run, 50, update == 0 ? std::function<void()>([&]() { drop(bot); }) : nullptr);
+                if (run.moves.empty() && run.steps.empty())
+                    continue;
+                std::vector<CurrentSpellTypes> const expected(isCut ? 1 : 0, type);
+                return run.steps.empty() && bot.cut == expected ? update : -2;
+            }
+            return -1;
+        };
+        Spell cast{ { 2061, false } };
+        Spell flying{ { 47809, false } };
+        flying.state = SPELL_STATE_DELAYED;
+        expect(ordered(nullptr, CURRENT_GENERIC_SPELL, true, false) == 0,
+               "its root drops in its own update: it runs in the same one");
+        expect(ordered(nullptr, CURRENT_GENERIC_SPELL, false, false) == 1,
+               "it drops between two of its updates: it runs in the next");
+        expect(ordered(&cast, CURRENT_GENERIC_SPELL, true, true) == 1,
+               "in the middle of a cast: that is cut and the bot runs, both in the next update");
+        expect(ordered(&cast, CURRENT_GENERIC_SPELL, false, true) == 1, "the same when it drops between two");
+        expect(ordered(&cast, CURRENT_CHANNELED_SPELL, true, true) == 1, "a channel as a cast");
+        expect(ordered(&cast, CURRENT_CHANNELED_SPELL, false, true) == 1, "between two updates as well");
+        expect(ordered(&flying, CURRENT_GENERIC_SPELL, false, false) == 1, "a bolt in flight holds nobody up: not cut");
+    }
+    {
+        // All five roots drop in one update, and each bot's ten nearest spots are refused: 18 paths each. They are
+        // spread over three updates, and nobody runs before its search, though each would have decided by itself now.
+        std::vector<PlayerbotAI> ais(5);
+        std::vector<Player> bots;
+        std::vector<Player*> all;
+        for (std::size_t i = 0; i < ais.size(); ++i)
+            bots.push_back(Bot(instance, ais[i], 32 + i, 105.0f));
+        std::vector<BrcSkullcrackerRunAction> runs;
+        for (Player& bot : bots)
+        {
+            all.push_back(&bot);
+            runs.emplace_back(&bot);
+            bot.ai->delay = 50;
+        }
+        newCast(all);
+        std::map<uint64, int> asked;
+        navmesh = [&asked](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+        {
+            if (asked[from->guid]++ < 10)
+                return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+            return std::nullopt;
+        };
+        std::vector<int> tried;
+        std::vector<std::ptrdiff_t> running;
+        for (int update = 0; update < 4; ++update)
+        {
+            now += 50;
+            int const before = paths;
+            for (BrcSkullcrackerRunAction& run : runs)
+                updateBot(run, 50, update == 0 ? std::function<void()>([&]() { drop(*run.bot); }) : nullptr);
+            tried.push_back(paths - before);
+            running.push_back(std::count_if(runs.begin(), runs.end(),
+                                            [](BrcSkullcrackerRunAction const& run) { return !run.moves.empty(); }));
+        }
+        navmesh = nullptr;
+        expect(tried == std::vector<int>{ 36, 36, 18, 0 }, "five searches at once: two in each update, no more");
+        expect(running == std::vector<std::ptrdiff_t>{ 2, 4, 5, 5 }, "each bot runs in the update of its search");
+        expect(std::all_of(runs.begin(), runs.end(), [](BrcSkullcrackerRunAction const& run)
+                           { return run.steps.empty() && run.moves.size() == 1; }),
+               "to its searched spot, never by the old step-out, and once");
+    }
+    {
+        // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in
+        // his blast while it comes.
+        struct Case
+        {
+            char const* what;
+            std::function<void(Player&, PlayerbotAI&)> set;
+        };
+        Spell cast{ { 2061, false } };
+        for (Case const& one : std::vector<Case>{
+                 { "with no Skullcracker coming", [&](Player&, PlayerbotAI&)
+                   { romogg.current[CURRENT_GENERIC_SPELL] = nullptr; } },
+                 { "with another spell of his coming", [&](Player&, PlayerbotAI&)
+                   { romogg.current[CURRENT_GENERIC_SPELL] = &other; } },
+                 { "with Rom'ogg not fighting", [&](Player&, PlayerbotAI&) { romogg.inCombat = false; } },
+                 { "outside the blast", [](Player& bot, PlayerbotAI&) { bot.x = 118.0f; } },
+                 { "as near as a close spot puts it", [](Player& bot, PlayerbotAI&) { bot.x = 113.0f; } },
+                 { "still rooted by something else", [](Player& bot, PlayerbotAI&) { bot.rooted = true; } },
+                 { "in another dungeon", [](Player& bot, PlayerbotAI&) { bot.mapId = 0; } },
+                 { "in another instance", [&](Player& bot, PlayerbotAI&) { bot.map = &elsewhere; } },
+                 { "dead", [](Player& bot, PlayerbotAI&) { bot.alive = false; } },
+                 { "without the dungeon's strategy", [](Player&, PlayerbotAI& ai) { ai.strategies.clear(); } },
+                 { "leaving the world", [](Player& bot, PlayerbotAI&) { bot.removing = true; } },
+                 { "out of the world", [](Player& bot, PlayerbotAI&) { bot.inWorld = false; } },
+                 { "in a teleport", [](Player& bot, PlayerbotAI&) { bot.teleporting = true; } },
+                 { "logging out", [](Player& bot, PlayerbotAI&) { bot.session.loggingOut = true; } } })
+        {
+            PlayerbotAI ai;
+            Player bot = Bot(instance, ai, 41, 105.0f);
+            newCast({ &bot });
+            bot.rooted = false;
+            bot.current[CURRENT_GENERIC_SPELL] = &cast;
+            ai.delay = 300;
+            one.set(bot, ai);
+            rootListener.OnAuraRemove(&bot, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+            bool const waiting = !bot.m_Events.events.empty();
+            now += 50;
+            bot.m_Events.Update(50);
+            expect(!waiting && ai.delay == 300 && ai.interrupts == 0 && bot.cut.empty(),
+                   (std::string("left alone: ") + one.what).c_str());
+            romogg.inCombat = true;
+        }
+        PlayerbotAI ai;
+        Player bot = Bot(instance, ai, 42, 105.0f);
+        newCast({ &bot });
+        bot.rooted = false;
+        ai.delay = 300;
+        rootListener.OnAuraRemove(&bot, &slowGone, AURA_REMOVE_BY_DEFAULT);
+        expect(ai.delay == 300 && bot.m_Events.events.empty(), "left alone: an aura that roots nobody drops");
+        Player person = Bot(instance, ai, 43, 105.0f);
+        person.ai = nullptr;
+        rootListener.OnAuraRemove(&person, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+        expect(person.m_Events.events.empty(), "left alone: a real player");
+        // The blow lands, or he dies, before the bot's next update: its cast goes on.
+        bot.current[CURRENT_GENERIC_SPELL] = &cast;
+        drop(bot);
+        romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
+        now += 50;
+        bot.m_Events.Update(50);
+        expect(bot.cut.empty() && ai.delay > 0 && !ai.requested, "the blow has landed by then: nothing is cut");
+        // Switched off: its AI is asked to cut the cast, in its own time, as before.
+        newCast({ &bot });
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+        ai.delay = 300;
+        ai.interrupts = 0;
+        drop(bot);
+        expect(ai.interrupts == 1 && ai.delay == 300 && bot.cut.empty() && bot.m_Events.events.empty(),
+               "switched off: its AI is asked to cut the cast, and nothing is woken");
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+    }
     check(failed == 0, "patch 0108's cases above");
 
     // Patch 0109: the way with the least time in the blast. A healer 9.61 yd from him, as in seed 5: every spot on its

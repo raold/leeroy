@@ -404,6 +404,25 @@ int main()
         expect(runs.FirstHeld(1, him, 1, 51690), "another spell is");
         expect(runs.FirstHeld(2, him, 1, 54785) && runs.FirstHeld(1, him, 2, 54785), "and so is another bot, or cast");
     }
+    {
+        // All bots' roots drop together, so their searches would all come in one update of the map.
+        EscapeCache shared;
+        expect(SEARCH_PATHS == 32, "an update that has tried 32 paths begins no other search");
+        expect(shared.MaySearch(1, him, 1, 1000), "the first search of an update may run");
+        shared.Tried(him, 1000, 18);
+        expect(shared.MaySearch(2, him, 1, 1000), "after 18 paths another may");
+        shared.Tried(him, 1000, 14);
+        expect(!shared.MaySearch(3, him, 1, 1000), "after 32 the next one waits");
+        expect(shared.MaySearch(3, him, 1, 1050), "for the next update");
+        shared.Tried(him, 1050, 18);
+        expect(shared.MaySearch(3, him, 1, 1050), "where the count starts over");
+        shared.Tried(him, 1050, 18);
+        expect(!shared.MaySearch(3, him, 1, 1050), "and runs on again");
+        expect(shared.MaySearch(3, other, 1, 1050), "another Rom'ogg's bots don't wait for his");
+        shared.For(4, him, 1, search);
+        expect(shared.MaySearch(4, him, 1, 1050), "nor does a bot that was searched already: it tries nothing");
+        expect(!shared.MaySearch(4, him, 2, 1050), "in that cast alone");
+    }
     check(failed == 0, "patch 0108's cases above");
 
     // Patch 0109: the way with the least time in the blast, not the shortest one.
