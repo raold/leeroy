@@ -109,9 +109,9 @@ DOJO_TEST(PatrolSecondsAwayIsZeroNearTheSpotAndNoneIfHeNeverComes)
 
 DOJO_TEST(PatrolPathYdTakesTheWholeClosedRound)
 {
-    CHECK(Close(PathYd(Round, Find("R4")->spot), 4.8));
-    CHECK(Close(PathYd(Round, Find("R3")->spot), 16.7));
-    CHECK(Close(PathYd(Round, WaitAt), 32.9));
+    CHECK(Close(PathYd(Round, Find("R4")->spot), 4.87, 0.01));
+    CHECK(Close(PathYd(Round, Find("R3")->spot), 16.91, 0.01));
+    CHECK(Close(PathYd(Round, WaitAt), 32.84, 0.01));
     std::vector<Node> const square{ { { 0.0f, 0.0f, 0.0f }, 0 }, { { 10.0f, 0.0f, 0.0f }, 0 },
                                     { { 10.0f, 10.0f, 0.0f }, 0 }, { { 0.0f, 10.0f, 0.0f }, 0 } };
     CHECK(Close(PathYd(square, { 0.0f, 5.0f, 0.0f }), 0.0, 0.001));  // from the last node back to the first
@@ -214,6 +214,34 @@ DOJO_TEST(PatrolIsNoCaseOnceHeWasPulledBeforeTheBlow)
         CHECK_EQ(std::string(drive.State()), std::string("failed"));
         CHECK_EQ(std::string(drive.Why()), std::string("boss_pulled"));
     }
+}
+
+// A pack nobody took away, or one from behind: then the way back is not the only thing the case shows.
+DOJO_TEST(PatrolIsNoCaseOnceAnybodyFoughtBeforeTheBlow)
+{
+    for (int step = 1; step < 4; ++step)
+    {
+        Drive drive(*Find("R1"));
+        uint64_t ms = 0;
+        drive.See(Well(ms += 1000));
+        if (step >= 2)
+            drive.See(Gathered(ms += 1000, 5.0));
+        if (step >= 3)
+            CHECK(drive.See(Gathered(ms += 1000, 25.0)) == Order::Strike);
+        Now now = step >= 2 ? Gathered(ms + 1000, 25.0) : Well(ms + 1000);
+        now.anyFighting = true;
+        CHECK(drive.See(now) == Order::End);
+        CHECK_EQ(std::string(drive.State()), std::string("failed"));
+        CHECK_EQ(std::string(drive.Why()), std::string("party_fighting"));
+    }
+    Drive drive(*Find("R1"));
+    drive.See(Well(0));
+    drive.See(Gathered(1000, 25.0));
+    Now now = Gathered(2000, 25.0);
+    now.killed = now.anyFighting = true;  // the blow has fallen: whatever comes now is the case's own
+    now.allAlive = now.member = false;
+    CHECK(drive.See(now) == Order::None);
+    CHECK_EQ(std::string(drive.State()), std::string("watching"));
 }
 
 DOJO_TEST(PatrolFailsByNameWhenACaseCannotBeSetUp)
