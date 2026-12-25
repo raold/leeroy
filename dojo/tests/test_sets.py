@@ -777,8 +777,8 @@ class SetsTest(unittest.TestCase):
 
     def test_a_world_that_dies_at_the_clear_boots_again_as_brc_and_tott_do(self):
         """#723 r1 M6 and r2 M1: the world down between the running check and the clear holds no force, whether RA
-        drops mid-clear or the connect is refused: the session ends, the next boot runs the seed again, and the fault
-        says why no clear came."""
+        drops mid-clear or the connect is refused: the session ends, a resume with its reason runs the seed again, and
+        the fault says why no clear came."""
         for how in ("RA drops mid-clear", "the connect is refused"):
             with self.subTest(how=how):
                 self.setUp()
@@ -788,7 +788,7 @@ class SetsTest(unittest.TestCase):
                     self.dc.clear_kills = True
                 else:
                     self.ra_refused = {3}  # seed 1's force, plan and clear each open their own session (#721)
-                report = self.run_sets()
+                report = self.run_through()
                 self.assertTrue(report["ok"], report)
                 self.assertEqual([c[0] for c in self.calls].count("start"), 2)
                 self.assertEqual(len(self.starts()), 16)
@@ -1105,7 +1105,7 @@ class SetsTest(unittest.TestCase):
         self.ra_refused = {2}  # seed 2's start
         report = self.run_sets()
         self.assertIn("No connection could be made", report["error"])
-        self.assert_ended_by_itself(report, "under a command, at set A seed 2", [1])
+        self.assert_ended_by_itself(report, "at set A seed 2", [1])
 
     def test_a_world_that_ended_under_the_last_run_is_not_judged_before_its_reason_is_written(self):
         self.dc.crash = {16}
@@ -1131,8 +1131,8 @@ class SetsTest(unittest.TestCase):
         with self.assertRaisesRegex(LayoutError, "no world of this run ended by itself"):
             self.run_sets(resume=out, reason="why not")
 
-    def named_late(self, plan, seconds):
-        """The guard names an attempt some seconds after its world is gone."""
+    def named_late(self, plan, seconds, seed=2):
+        """The guard names an attempt some seconds after a world is gone."""
         sleep, due = self.clock.on_sleep, []
 
         def on_sleep():
@@ -1142,22 +1142,70 @@ class SetsTest(unittest.TestCase):
             elif due and self.clock.now - due[0] >= seconds and len(due) == 1:
                 due.append(0)
                 [folder] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
-                self.note(folder, dict(plan=plan, set="A", seed=2, state="run launched"))
+                self.note(folder, dict(plan=plan, set="A", seed=seed, state="run launched"))
         self.clock.on_sleep = on_sleep
 
     def test_a_world_the_guard_held_is_no_crash_even_if_it_says_so_a_moment_later(self):
         for mode in ("crash", "die"):
             with self.subTest(mode):
                 self.setUp()
-                self.dc.crash, self.dc.die = ({"tp-2"}, {}) if mode == "crash" else ((), {2: 1})
+                self.dc.crash, self.dc.die = ({"tp-2"}, {}) if mode == "crash" else (set(), {2: 1})
                 self.named_late("tp-2", 5)
                 report = self.run_sets()
                 self.assertNotIn("error", report)
                 self.assertNotIn("world_ended", report)
                 self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
 
+    def test_a_late_void_of_another_attempt_excuses_no_end(self):
+        self.dc.crash = {"tp-2"}
+        self.named_late("tp-1", 5, seed=1)
+        report = self.run_sets()
+        self.assertIn("the world ended by itself under set A seed 2", report["error"])
+        self.assertEqual(self.seeds_started(), [1, 2])
+
+    def test_a_world_gone_when_the_owner_comes_online_is_no_mere_pause(self):
+        def online(*args, **kw):
+            if len(self.starts()) == 2:
+                self.running = False
+                return "owner online"
+        with patch.object(sets.presence, "owner_offline", side_effect=online):
+            report = self.run_sets()
+        self.assert_ended_by_itself(report, "after set A seed 2", [1, 2])
+
+    def test_a_world_that_dies_while_its_bot_pool_is_counted_ended_by_itself(self):
+        def dies(layout):
+            self.running = False
+            return {1: 0}
+        with patch.object(sets, "pool_counts", side_effect=dies):
+            report = self.run_sets()
+        self.assertRegex(report["error"], "the world ended by itself at set A seed 1; .*add-class pool")
+        self.assertEqual((len(report["world_ended"]), self.starts()), (1, []))
+
+    def test_a_later_boot_that_never_came_up_is_no_crash_either(self):
+        self.dc.crash = {"tp-2"}
+        self.hold("tp-2")
+        start, boots = sets.world.start, []
+
+        def once(*args, **kw):
+            boots.append(1)
+            if len(boots) > 1:
+                raise sets.world.WorldError("it did not start")
+            return start(*args, **kw)
+        with patch.object(sets.world, "start", side_effect=once):
+            report = self.run_sets()
+        self.assertEqual((report["error"], report.get("world_ended"), len(boots)), ("it did not start", None, 2))
+
+    def test_a_seed_held_too_often_whose_world_is_gone_stops_for_the_voids_alone(self):
+        """The guard says why the world is gone; the cap has its own words, and no reason is asked for."""
+        self.dc.crash = {"tp-2", "tp-3", "tp-4"}
+        self.hold("tp-2", "tp-3", "tp-4")
+        report = self.run_sets()
+        self.assertIn("3 void attempts", report["error"])
+        self.assertNotIn("by itself", report["error"])
+        self.assertNotIn("world_ended", report)
+
     def test_a_guard_file_nobody_can_read_is_its_own_error_and_the_end_is_not_forgotten(self):
-        self.dc.crash = {2}
+        self.dc.crash = {"tp-2"}
         report = self.run_killed_guard_file()
         self.assertIn("unreadable", report["void_error"])
         self.assertNotIn("by itself", str(report.get("error")))
@@ -1169,6 +1217,13 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets(resume=out)  # held, as the mended file says: no reason to give
         self.assertNotIn("world_ended", report)
         self.assertEqual((self.seeds_started(), report["left"]), ([1, 2, 2, 3, 11, 12, 16], {}))
+
+    def test_a_file_mended_after_the_last_run_leaves_no_end_to_explain_when_judged(self):
+        self.dc.crash = {16}
+        out = Path(self.run_sets()["out"])
+        self.note(out, dict(plan="tp-6", set="S5", seed=16, state="run launched"))
+        with self.assertRaisesRegex(LayoutError, "not finished .*S5 1 left"):  # held: its seed runs again
+            sets.rejudge(self.layout, self.table, out)
 
     def run_killed_guard_file(self):
         tick = self.clock.on_sleep
@@ -2429,7 +2484,7 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([f["seed"] for f in state["faults"]], [2])
 
     def test_a_world_that_went_down_between_runs_is_booted_again_at_the_next_seed(self):
-        """M4."""
+        """M4, after the resume its reason allows (PM, 2026-12-24)."""
         answers = iter([None, "down"])
 
         def presence(layout, log=print, label=""):
@@ -2438,7 +2493,7 @@ class SetsTest(unittest.TestCase):
                 self.running = False
             return None
         with patch.object(sets.presence, "owner_offline", side_effect=presence):
-            report = self.run_sets()
+            report = self.run_through()
         self.assertTrue(report["ok"], report)
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
         [j] = self.judged
@@ -2828,7 +2883,7 @@ class SetsTest(unittest.TestCase):
         for name, seeds in faults.items():
             setattr(self.dc, name, set(seeds))
         with patch.object(sets.uuid, "uuid4", return_value=SimpleNamespace(hex="0" * 32)):
-            report = self.run_sets(mode=mode, only=only)
+            report = self.run_through(mode=mode, only=only)
         if only:
             report = self.run_sets(resume=Path(report["out"]))
         self.assertEqual(len(self.starts()), sum(spec.total for spec in table.specs))
@@ -3772,7 +3827,7 @@ class SetsTest(unittest.TestCase):
                 self.setUp()
                 self.hold("tp-3")
                 setattr(self.dc, kind, {2: twice})
-                report = self.run_sets()
+                report = self.run_through()  # a world gone before a launch that nobody held stops the sets by itself
                 self.assertEqual(self.seeds_started(), [1, 2, 2, 2, 3, 11, 12, 16])
                 self.assertTrue(report["ok"], report)
                 self.assertEqual([f.get("void") for f in self.state_of(report)["faults"]], [None, "wow"])
@@ -4432,7 +4487,8 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "rejudge", return_value=left) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--only", "S5", "--only", "A", "--resume", "D")),
                              0)
-            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None, mode=None)
+            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None, mode=None,
+                                        reason=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
             rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
 
@@ -4443,7 +4499,8 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "run", return_value=partial) as run, \
                 patch("builtins.print") as printed:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--seeds", "A=5", "--seeds", "B=2")), 1)
-        run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds={"A": 5, "B": 2}, mode=None)
+        run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds={"A": 5, "B": 2}, mode=None,
+                                    reason=None)
         self.assertIn("partial run (A 5, B 2): no gate verdict", printed.call_args_list[0].args[0])
 
     def test_sets_takes_the_run_s_mode_and_prints_it_on_its_own_line(self):
@@ -4452,7 +4509,8 @@ class CliTest(unittest.TestCase):
             with self.subTest(argv=argv), patch.object(cli, "load", return_value="layout"), \
                     patch.object(sets, "run", return_value=done) as run, patch("builtins.print") as printed:
                 self.assertEqual(cli.run(self.parse("--dungeon", "brc", *argv)), 0)
-                run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds=None, mode=mode)
+                run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds=None, mode=mode,
+                                            reason=None)
                 self.assertEqual([c.args[0] for c in printed.call_args_list],
                                  ["BRC sets: passed (o)", "     mode: proof"])
 
@@ -4491,6 +4549,30 @@ class CliTest(unittest.TestCase):
                           "B 12 fault (wow), B 13 unread (wow); losses: 3 of 6",
                           "     set A seed 2: 3 void attempts", "     guard-void.json: hold 2 names no try"])
 
+    def test_sets_takes_a_reason_with_a_resume_and_prints_each_world_that_ended_by_itself(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None, world_ended=[
+            dict(when="under set A seed 2", log="s1/Server.log", reason="a stack overflow"),
+            dict(when="after set B seed 11", log="s2/Server.log")])
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=done) as run, patch("builtins.print") as printed:
+            self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--resume", "D", "--reason", "a stack overflow")),
+                             0)
+        run.assert_called_once_with("layout", sets.BRC, only=None, resume=Path("D"), seeds=None, mode=None,
+                                    reason="a stack overflow")
+        self.assertEqual([call.args[0] for call in printed.call_args_list], [
+            "BRC sets: passed (o)",
+            "     the world ended by itself under set A seed 2: a stack overflow (s1/Server.log)",
+            "     the world ended by itself after set B seed 11: no reason yet (s2/Server.log)"])
+
+    def test_a_reason_without_a_resume_is_refused(self):
+        """A judgment runs nothing, so it would drop the reason unread."""
+        for argv in ((), ("--judge", "D")):
+            with self.subTest(argv=argv), patch.object(cli, "load", return_value="layout"), \
+                    patch.object(sets, "run") as run, patch.object(sets, "rejudge") as rejudge, \
+                    self.assertRaisesRegex(LayoutError, "--reason goes with --resume"):
+                cli.run(self.parse("--dungeon", "brc", "--reason", "why", *argv))
+            self.assertFalse(run.called or rejudge.called)
+
     def test_an_unknown_mode_or_one_beside_judge_or_seeds_is_refused_by_the_parser(self):
         for argv in (("--mode", "prove"), ("--mode", "proof", "--judge", "D"), ("--mode", "proof", "--seeds", "A=1")):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), patch("sys.stderr"):
@@ -4508,7 +4590,8 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "run", return_value=done) as run, \
                 patch.object(sets, "rejudge", return_value=done) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--only", "S5")), 0)
-            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None, mode=None)
+            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None, mode=None,
+                                        reason=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
             rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
 
@@ -4517,7 +4600,8 @@ class CliTest(unittest.TestCase):
         with patch.object(cli, "load", return_value="layout"), \
                 patch.object(sets, "run", return_value=done) as run:
             self.assertEqual(cli.run(self.parse("--dungeon", "tjs", "--only", "B")), 0)
-            run.assert_called_once_with("layout", sets.TJS, only=("B",), resume=None, seeds=None, mode=None)
+            run.assert_called_once_with("layout", sets.TJS, only=("B",), resume=None, seeds=None, mode=None,
+                                        reason=None)
 
     def test_unknown_dungeons_and_sets_are_refused_by_the_parser(self):
         for argv in (("--dungeon", "nowhere"), ("--dungeon", "brc", "--only", "C"), ()):
