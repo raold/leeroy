@@ -1,12 +1,30 @@
-From ab87939c3486cc0c166619ab14a7151f5ad87e8b Mon Sep 17 00:00:00 2001
+From e79655b20a61f7a2111147834da20c7b9e817500 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:04:26 -0500
+Date: Fri, 25 Dec 2026 02:05:11 -0500
 Subject: [PATCH] Never pull one of Corla's kneeling zealots
 
 ---
- t/TestBlackrockCaverns.cpp | 9 +++++++++
- 1 file changed, 9 insertions(+)
+ .../Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp  | 6 ++++++
+ t/TestBlackrockCaverns.cpp                               | 9 +++++++++
+ 2 files changed, 15 insertions(+)
 
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+index fd14927..86a258f 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+@@ -389,6 +389,12 @@ namespace
+         // filter should already drop. Insurance, as for Nefarius above.
+         { 645, 40343 },  // Blackrock Caverns — Channel Target (hostile trigger, not selectable)
+ 
++        // Class 1. Corla's Twilight Zealots (50284) kneel in her beams: stunned,
++        // passive, 99% less damage taken. Attacking one also starts her fight.
++        // Most scans already drop what a boss summoned; this row covers the rest.
++        // One that evolves becomes entry 39987 and is a target again.
++        { 645, 50284 },  // Blackrock Caverns — Twilight Zealot (kneeling, takes 1% damage)
++
+         // --- Throne of the Tides (643): the encounters' stalkers -------------
+         //
+         // Class 1, insurance: Naz'jar's Geysers (40597) and her room's Geyser
 diff --git a/t/TestBlackrockCaverns.cpp b/t/TestBlackrockCaverns.cpp
 index d491805..09759c9 100644
 --- a/t/TestBlackrockCaverns.cpp
