@@ -1,0 +1,834 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:39:48 -0500
+Subject: [PATCH] Ask for a room-aggro row with the map's difficulty
+
+A row of RoomAggroRegistry can now say on which difficulties it counts, in
+the module's own terms (DcDifficultyGate). Without a word it counts on all
+of them, and no row says anything yet, so nothing behaves differently.
+
+The difficulty is a required argument of Find and SkirtOverride, without a
+default: a reader that forgets it doesn't compile. All 19 readers pass the
+difficulty of the map they ask about.
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ .../DungeonClear/Action/DcEngageActions.cpp   |   2 +-
+ .../Action/DungeonClearChatActions.cpp        |   4 +-
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   |  21 ++-
+ .../DungeonClear/Data/RoomAggroRegistry.h     |  31 ++--
+ .../Trigger/DungeonClearTriggers.cpp          |   2 +-
+ .../DungeonClear/Util/DcBossRoundLive.cpp     |   3 +-
+ .../DungeonClear/Util/DcEngageGeometry.cpp    |   8 +-
+ .../DungeonClear/Util/DcPullPlanner.cpp       |   2 +-
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  14 +-
+ .../Value/DungeonClearRoomTrashValue.cpp      |   4 +-
+ t/TestBlackrockCavernsRoom.cpp                |  26 ++--
+ t/TestBlackrockSpireEvents.cpp                |   2 +-
+ t/TestIcecrownRoom.cpp                        |   4 +-
+ t/TestRoomAggro.cpp                           |  66 ++++-----
+ t/TestRoomDifficulty.cpp                      | 134 ++++++++++++++++++
+ t/TestUtgardePinnacle.cpp                     |   2 +-
+ 17 files changed, 244 insertions(+), 82 deletions(-)
+ create mode 100644 t/TestRoomDifficulty.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 89612970..4c0bc9bc 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -165,6 +165,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
++            "${MOD_PATH}/t/TestRoomDifficulty.cpp"
+             "${MOD_PATH}/t/TestBossRound.cpp"
+             "${MOD_PATH}/t/TestRoundWait.cpp"
+             "${MOD_PATH}/t/TestRoundFight.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+index 775cccc5..b9e97592 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+@@ -547,7 +547,7 @@ std::optional<Position> DungeonClearEngageActionBase::RoomAggroSkirtPoint(Unit*
+         AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
+     if (!next.has_value())
+         return std::nullopt;
+-    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry))
++    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}))
+         return std::nullopt;
+     if (AI_VALUE(GuidVector, DcKey::RoomTrashRemaining).empty())
+         return std::nullopt;
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
+index e270b637..8eb24f1e 100755
+--- a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
+@@ -689,7 +689,7 @@ bool DcBossesAction::Execute(Event event)
+     {
+         if (info.kind != DungeonAnchorKind::Boss)
+             continue;
+-        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry))
++        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry, DcDiffKey{}))
+             continue;
+         if (!haveRoomAggroBoss || BossOrderKey(info) < roomAggroBossKey)
+         {
+@@ -922,7 +922,7 @@ bool DcBossesAction::Execute(Event event)
+     {
+         if (info.kind != DungeonAnchorKind::Boss)
+             continue;
+-        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry))
++        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry, DcDiffKey{}))
+             continue;
+         if (!haveRoomAggroIndex || BossOrderKey(info) < roomAggroBossIndex)
+         {
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+index 0ffc270a..3e2aa527 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+@@ -25,7 +25,7 @@ namespace
+     // boss-aggro-sphere exclusion (IsRoomTrash) keeps the gate from livelocking
+     // on a mob glued to the boss. A precise whitelist can be added later as a
+     // pure optimisation without changing behaviour.
+-    RoomAggroBoss const kRoomAggroBosses[] =
++    std::vector<RoomAggroBoss> const kRoomAggroBosses =
+     {
+         // SM Cathedral (189): Mograine -> Whitemane. The grid AttackStart fires
+         // on Mograine's engage; both encounter entries are flagged so the room
+@@ -365,17 +365,28 @@ namespace
+     };
+ }
+ 
+-RoomAggroBoss const* RoomAggroRegistry::Find(uint32 mapId, uint32 bossEntry)
++std::vector<RoomAggroBoss> const& RoomAggroRegistry::Rows()
+ {
+-    for (RoomAggroBoss const& b : kRoomAggroBosses)
++    return kRoomAggroBosses;
++}
++
++RoomAggroBoss const* RoomAggroRegistry::Find(uint32 mapId, uint32 bossEntry, DcDiffKey /*difficulty*/)
++{
++    return FindIn(Rows(), mapId, bossEntry, DcDiffKey{});
++}
++
++RoomAggroBoss const* RoomAggroRegistry::FindIn(std::vector<RoomAggroBoss> const& rows, uint32 mapId, uint32 bossEntry,
++                                               DcDiffKey /*difficulty*/)
++{
++    for (RoomAggroBoss const& b : rows)
+         if (b.mapId == mapId && b.bossEntry == bossEntry)
+             return &b;
+     return nullptr;
+ }
+ 
+-float RoomAggroRegistry::SkirtOverride(uint32 mapId, uint32 bossEntry)
++float RoomAggroRegistry::SkirtOverride(uint32 mapId, uint32 bossEntry, DcDiffKey /*difficulty*/)
+ {
+-    RoomAggroBoss const* b = Find(mapId, bossEntry);
++    RoomAggroBoss const* b = Find(mapId, bossEntry, DcDiffKey{});
+     return b ? b->skirtRadius : 0.0f;
+ }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+index d6202075..82be19f6 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+@@ -10,6 +10,8 @@
+ 
+ #include "Define.h"
+ 
++#include "Ai/Dungeon/DungeonClear/Data/DcDifficultyGate.h"
++
+ // Static registry of bosses that, on engage, force the surrounding ROOM into
+ // combat beyond ordinary social aggro — a scripted CallForHelp / grid-list
+ // AttackStart / SmartAI CALL_FOR_HELP bounded by a radius (± an entry
+@@ -146,19 +148,32 @@ struct RoomAggroBoss
+     // pickMaxRadius 0 (every other row): pulled wherever it counts.
+     float  pickMinRadius{0.0f};
+     float  pickMaxRadius{0.0f};
++
++    // On which difficulties the row counts. For a boss whose script wakes the room on one
++    // tier only, or whose room can't be cleared first there. Any (every row) = on all.
++    DcDifficultyGate gate{DcDifficultyGate::Any};
+ };
+ 
+ class RoomAggroRegistry
+ {
+ public:
+-    // The flagged-boss row for (mapId, bossEntry), or nullptr when the boss is
+-    // not a room-aggro boss. Linear scan — the table is small.
+-    static RoomAggroBoss const* Find(uint32 mapId, uint32 bossEntry);
+-
+-    // The per-boss skirt override (yd) for (mapId, bossEntry), or 0 when the boss
+-    // is not flagged or carries no override. Callers widen their computed avoid
+-    // sphere to at least this. Pure — unit-testable.
+-    static float SkirtOverride(uint32 mapId, uint32 bossEntry);
++    // Every row, in table order.
++    static std::vector<RoomAggroBoss> const& Rows();
++
++    // The flagged-boss row for (mapId, bossEntry) on this difficulty, or nullptr when
++    // the boss is not a room-aggro boss there. Linear scan — the table is small. The
++    // difficulty has no default on purpose: a reader that forgot it would clear a room on
++    // a tier its row leaves out. Pass DcDifficulty::Of of the map the boss is on.
++    static RoomAggroBoss const* Find(uint32 mapId, uint32 bossEntry, DcDiffKey difficulty);
++
++    // Find over any rows. Pure — unit-testable.
++    static RoomAggroBoss const* FindIn(std::vector<RoomAggroBoss> const& rows, uint32 mapId, uint32 bossEntry,
++                                       DcDiffKey difficulty);
++
++    // The per-boss skirt override (yd) for (mapId, bossEntry) on this difficulty, or 0
++    // when the boss is not flagged or carries no override. Callers widen their computed
++    // avoid sphere to at least this. Pure — unit-testable.
++    static float SkirtOverride(uint32 mapId, uint32 bossEntry, DcDiffKey difficulty);
+ 
+     // True when `entry` participates in the boss's room pull: either the boss
+     // has no whitelist (any hostile counts) or `entry` is on the whitelist.
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+index 59e14f95..7a6f1038 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+@@ -290,7 +290,7 @@ bool DungeonClearAtBossTrigger::IsActive()
+     // room-clear driver (Off/Leeroy) or the pull pipeline (advanced/dynamic)
+     // clears it first; the gate reopens the instant the room is clear (or the
+     // RoomClearTimeout valve fires inside the value). Cheap cached read.
+-    if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry) &&
++    if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}) &&
+         !AI_VALUE(GuidVector, DcKey::RoomTrashRemaining).empty())
+         return false;
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+index 90073654..5265aab4 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+@@ -178,7 +178,8 @@ std::optional<DcBossRoundLive::RoomBoss> DcBossRoundLive::Room(Player* bot, AiOb
+ {
+     std::optional<DungeonBossInfo> const next =
+         ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
+-    RoomAggroBoss const* const row = next ? RoomAggroRegistry::Find(bot->GetMapId(), next->entry) : nullptr;
++    RoomAggroBoss const* const row =
++        next ? RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}) : nullptr;
+     if (!row || row->pullOutRadius <= 0.0f)
+         return std::nullopt;
+     Creature* const boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry);
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
+index 9d697af7..47da63ce 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
+@@ -164,7 +164,7 @@ float DcEngageGeometry::BossEngageRange(Player* bot, AiObjectContext* ctx,
+     // by the at-boss trigger until the room is clear (RoomAggroRegistry + trash
+     // remaining), so this changes only WHERE the tank stands to clear, not when it
+     // pulls.
+-    if (RoomAggroRegistry::Find(bot->GetMapId(), boss.entry))
++    if (RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDiffKey{}))
+     {
+         // The single-source sphere (same value the room-trash exclusion and the
+         // skirt avoid-ring use). The standoff sits a fixed buffer OUTSIDE it; the
+@@ -189,7 +189,7 @@ float DcEngageGeometry::RoomAggroSphereRadius(Player* bot, Creature* boss)
+     // that WIDENS this avoid sphere when the raw aggro range under-states how far the
+     // fight must stay away — a wide CallForHelp, summoned roamers that must not be
+     // fought on top of the boss (Sepethrea). Never SHRINKS below the computed sphere.
+-    float const skirt = RoomAggroRegistry::SkirtOverride(boss->GetMapId(), boss->GetEntry());
++    float const skirt = RoomAggroRegistry::SkirtOverride(boss->GetMapId(), boss->GetEntry(), DcDiffKey{});
+     return skirt > computed ? skirt : computed;
+ }
+ float DcEngageGeometry::PullCommitRange(Player* bot, Unit* target, float staticRange)
+@@ -1031,7 +1031,7 @@ bool DcEngageGeometry::WithinRoomClearWindow(Player* bot, AiObjectContext* ctx,
+     if (!bot || !ctx)
+         return false;
+ 
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDiffKey{});
+     if (!room)
+         return false;   // not a room-aggro boss — no room-clear window
+ 
+@@ -1063,7 +1063,7 @@ bool DcEngageGeometry::TankReachedRoomByPath(Player* bot, AiObjectContext* ctx,
+     if (!bot || !ctx)
+         return false;
+ 
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDiffKey{});
+     if (!room)
+         return false;   // not a room-aggro boss — no room-clear envelope
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
+index 423ea14f..34515588 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
+@@ -1073,7 +1073,7 @@ std::optional<Position> DcPullPlanner::SearchSafeCamp(
+     // Cheap gates first (registry Find) — every pull in every dungeon gets here.
+     if (std::optional<DungeonBossInfo> const next =
+             ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get())
+-        if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry) &&
++        if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}) &&
+             DcTargeting::IsRoomClearActive(bot, ctx))
+             if (Creature* const boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry))
+                 if (!boss->IsInCombat())
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+index 3babb7dc..36d70a90 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+@@ -649,7 +649,7 @@ Unit* DcTargeting::FindEnRouteAggroPack(Player* bot, AiObjectContext* ctx,
+                                      if (IsDungeonBossEntry(ctx, u->GetEntry()) ||
+                                          IsBossSummon(u))
+                                          return true;
+-                                     return RoomAggroRegistry::Find(mapId, u->GetEntry()) != nullptr;
++                                     return RoomAggroRegistry::Find(mapId, u->GetEntry(), DcDiffKey{}) != nullptr;
+                                  }),
+                   spheres.end());
+     if (spheres.empty())
+@@ -1261,7 +1261,7 @@ bool DcTargeting::IsRoomClearActive(Player* bot, AiObjectContext* ctx)
+         ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
+     if (!next.has_value())
+         return false;
+-    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry))
++    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}))
+         return false;
+ 
+     // Cheap cached read first; the envelope probe (level-reachability) runs only
+@@ -1312,7 +1312,7 @@ bool DcTargeting::RoomClearForcesAdvanced(Player* bot, AiObjectContext* ctx)
+         ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
+     if (!next.has_value())
+         return false;
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{});
+     if (!room || room->pullOutRadius <= 0.0f)
+         return false;
+ 
+@@ -1330,7 +1330,7 @@ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
+         ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
+     if (!next.has_value())
+         return 0.0f;
+-    float const skirt = RoomAggroRegistry::SkirtOverride(bot->GetMapId(), next->entry);
++    float const skirt = RoomAggroRegistry::SkirtOverride(bot->GetMapId(), next->entry, DcDiffKey{});
+     if (skirt <= 0.0f)
+         return 0.0f;
+ 
+@@ -1346,7 +1346,7 @@ RoomAggroBoss const* DcTargeting::ActiveRoomCampBox(Player* bot, AiObjectContext
+         ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
+     if (!next.has_value())
+         return nullptr;
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{});
+     if (!room || !room->hasCampBox)
+         return nullptr;
+ 
+@@ -1417,7 +1417,7 @@ namespace
+         RoomPickOrder order;
+         if (std::optional<DungeonBossInfo> const next =
+                 ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get())
+-            if (RoomAggroBoss const* const room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry))
++            if (RoomAggroBoss const* const room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}))
+             {
+                 order.offLevelLast = room->detourReachable;
+                 order.bossSideLast = room->bossSideLastRadius;
+@@ -1587,7 +1587,7 @@ Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
+         // area trash — those belong to the dedicated boss/at-boss paths.
+         if (IsDungeonBossEntry(ctx, u->GetEntry()) || IsBossSummon(u))
+             continue;
+-        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry()))
++        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry(), DcDiffKey{}))
+             continue;
+ 
+         if (zBand > 0.0f && std::fabs(u->GetPositionZ() - pz) > zBand)
+diff --git a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
+index 2d55242e..aedc7fdd 100644
+--- a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
+@@ -62,7 +62,7 @@ GuidVector DungeonClearRoomTrashValue::Calculate()
+     }
+ 
+     RoomAggroBoss const* room =
+-        RoomAggroRegistry::Find(bot->GetMapId(), next->entry);
++        RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{});
+     if (!room)
+     {
+         trackedBoss = 0;
+@@ -236,7 +236,7 @@ GuidVector DungeonClearRoomTrashValue::Calculate()
+         // boss's aggro sphere (the live SM Cathedral failure: the tank orbited
+         // Mograine trying to reach Whitemane, who stands inside his aggro, and woke
+         // the room). The registry lists both partners, so skip any of them.
+-        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry()))
++        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry(), DcDiffKey{}))
+         {
+             ++exRoomPartner;
+             continue;
+diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
+index 6cb29290..46c4b158 100644
+--- a/t/TestBlackrockCavernsRoom.cpp
++++ b/t/TestBlackrockCavernsRoom.cpp
+@@ -19,12 +19,12 @@ namespace
+ // when a row carries one.
+ TEST(RoomAggroRegistryTest, RomoggClearsHisRoomBeforeThePull)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39665);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39665, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     EXPECT_FLOAT_EQ(room->radius, 81.0f);
+     EXPECT_FLOAT_EQ(room->pullOutRadius, 8.0f);
+     EXPECT_FLOAT_EQ(room->skirtRadius, 40.0f);
+-    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(645, 39665), 40.0f);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(645, 39665, DcDiffKey{}), 40.0f);
+     EXPECT_FALSE(room->hasYBand);
+     EXPECT_FALSE(room->hasCampBox);
+     EXPECT_FALSE(room->detourReachable);
+@@ -58,7 +58,7 @@ namespace
+ 
+ TEST(RoomAggroRegistryTest, CorlaWaitsForTheZealotsOnHerFloor)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     EXPECT_TRUE(RoomAggroRegistry::IsMemberEntry(*room, Zealot));
+     EXPECT_FALSE(RoomAggroRegistry::IsMemberEntry(*room, KneelingZealot));
+@@ -83,7 +83,7 @@ TEST(RoomAggroRegistryTest, CorlaWaitsForTheZealotsOnHerFloor)
+ // Her pull waits wherever the patrol is just then: beside her it would come with her, far off it would come later.
+ TEST(RoomAggroRegistryTest, CorlasPatrolCountsAllAlongItsWay)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     float const leftOut = RoomAggroRegistry::ExclusionRadius(*room, HerSphere);
+     for (float dist : { PatrolNearest, HerSphere, 63.0f, 91.2f, PatrolFarthest })
+@@ -93,7 +93,7 @@ TEST(RoomAggroRegistryTest, CorlasPatrolCountsAllAlongItsWay)
+ // It is taken only in the ring: not where the fight could wake her, nor beside the pack of five.
+ TEST(RoomAggroRegistryTest, CorlasZealotsArePulledAwayFromHerAndFromThePackBehind)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 63.0f));  // the pair in the middle
+     EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 77.8f));  // the pair behind it, by the nearer one
+@@ -109,7 +109,7 @@ TEST(RoomAggroRegistryTest, CorlasZealotsArePulledAwayFromHerAndFromThePackBehin
+ // for him (DcBossRoundLive::Active) can come on for her, and a boss without a path walks no round.
+ TEST(RoomAggroRegistryTest, CorlasRoomForcesNoDrag)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     EXPECT_FLOAT_EQ(room->pullOutRadius, 0.0f);
+     EXPECT_FLOAT_EQ(room->skirtRadius, 0.0f);
+@@ -120,8 +120,8 @@ TEST(RoomAggroRegistryTest, CorlasRoomForcesNoDrag)
+ 
+ TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
+ {
+-    RoomAggroBoss const* romogg = RoomAggroRegistry::Find(645, 39665);
+-    RoomAggroBoss const* mograine = RoomAggroRegistry::Find(189, 3976);
++    RoomAggroBoss const* romogg = RoomAggroRegistry::Find(645, 39665, DcDiffKey{});
++    RoomAggroBoss const* mograine = RoomAggroRegistry::Find(189, 3976, DcDiffKey{});
+     ASSERT_NE(romogg, nullptr);
+     ASSERT_NE(mograine, nullptr);
+     EXPECT_FLOAT_EQ(RoomAggroRegistry::ExclusionRadius(*romogg, HerSphere), 8.0f);
+@@ -136,10 +136,10 @@ TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
+ 
+ TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomoggAndCorla)
+ {
+-    EXPECT_EQ(RoomAggroRegistry::Find(645, 39698), nullptr);  // Karsh Steelbender
+-    EXPECT_EQ(RoomAggroRegistry::Find(645, 39700), nullptr);  // Beauty
+-    EXPECT_EQ(RoomAggroRegistry::Find(645, 39705), nullptr);  // Ascendant Lord Obsidius
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39698, DcDiffKey{}), nullptr);  // Karsh Steelbender
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39700, DcDiffKey{}), nullptr);  // Beauty
++    EXPECT_EQ(RoomAggroRegistry::Find(645, 39705, DcDiffKey{}), nullptr);  // Ascendant Lord Obsidius
+     for (uint32 entry : RomoggRoomTrash)
+-        EXPECT_EQ(RoomAggroRegistry::Find(645, entry), nullptr);
+-    EXPECT_EQ(RoomAggroRegistry::Find(0, 39665), nullptr);
++        EXPECT_EQ(RoomAggroRegistry::Find(645, entry, DcDiffKey{}), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(0, 39665, DcDiffKey{}), nullptr);
+ }
+diff --git a/t/TestBlackrockSpireEvents.cpp b/t/TestBlackrockSpireEvents.cpp
+index b9abe1e1..a28aa91d 100644
+--- a/t/TestBlackrockSpireEvents.cpp
++++ b/t/TestBlackrockSpireEvents.cpp
+@@ -566,7 +566,7 @@ TEST(DcBlackrockSpireTest, TheBeastIsFoughtOnHisCampSouthOfHisEvadeLine)
+ // corridors. Spawns from the base world SQL.
+ TEST(DcBlackrockSpireTest, DrakkisathRoomClearStopsAtTheCorridors)
+ {
+-    RoomAggroBoss const* row = RoomAggroRegistry::Find(B::MAP_ID, B::NPC_GENERAL_DRAKKISATH);
++    RoomAggroBoss const* row = RoomAggroRegistry::Find(B::MAP_ID, B::NPC_GENERAL_DRAKKISATH, DcDiffKey{});
+     ASSERT_NE(row, nullptr);
+     EXPECT_FLOAT_EQ(row->radius, B::DRAKKISATH_ROOM_RADIUS);
+     EXPECT_TRUE(row->memberEntries.empty());
+diff --git a/t/TestIcecrownRoom.cpp b/t/TestIcecrownRoom.cpp
+index 97baefb3..78b0a969 100644
+--- a/t/TestIcecrownRoom.cpp
++++ b/t/TestIcecrownRoom.cpp
+@@ -7,7 +7,7 @@
+ 
+ TEST(RoomAggroRegistryTest, DeathwhisperClearsDeathspeakersBeforeTheBoss)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(631, 36855);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(631, 36855, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     // Recorded room geometry: nearest disciple, both high priests, far attendant.
+     EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, 36807, 34.21f, 28.0f));
+@@ -18,5 +18,5 @@ TEST(RoomAggroRegistryTest, DeathwhisperClearsDeathspeakersBeforeTheBoss)
+     EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 37890, 40.0f, 28.0f));
+     EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 37949, 40.0f, 28.0f));
+     EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 36829, 80.0f, 28.0f));
+-    EXPECT_EQ(RoomAggroRegistry::Find(631, 36829), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(631, 36829, DcDiffKey{}), nullptr);
+ }
+diff --git a/t/TestRoomAggro.cpp b/t/TestRoomAggro.cpp
+index 69303ab5..99eee5d0 100644
+--- a/t/TestRoomAggro.cpp
++++ b/t/TestRoomAggro.cpp
+@@ -13,7 +13,7 @@
+ 
+ TEST(RoomAggroRegistryTest, FindsFlaggedBoss)
+ {
+-    RoomAggroBoss const* b = RoomAggroRegistry::Find(557, 18341);  // Pandemonius
++    RoomAggroBoss const* b = RoomAggroRegistry::Find(557, 18341, DcDiffKey{});  // Pandemonius
+     ASSERT_NE(b, nullptr);
+     EXPECT_EQ(b->bossEntry, 18341u);
+     EXPECT_FLOAT_EQ(b->radius, 70.0f);
+@@ -25,7 +25,7 @@ TEST(RoomAggroRegistryTest, FindsFlaggedBoss)
+ // which the script never force-pulls.
+ TEST(RoomAggroRegistryTest, PandemoniusHasRoomAddWhitelistAndYBand)
+ {
+-    RoomAggroBoss const* b = RoomAggroRegistry::Find(557, 18341);
++    RoomAggroBoss const* b = RoomAggroRegistry::Find(557, 18341, DcDiffKey{});
+     ASSERT_NE(b, nullptr);
+     EXPECT_EQ(b->memberEntries,
+               (std::vector<uint32>{18309, 18311, 18313}));
+@@ -56,18 +56,18 @@ TEST(RoomAggroRegistryTest, NoYBandAdmitsAnyWorldY)
+ TEST(RoomAggroRegistryTest, UnflaggedBossReturnsNull)
+ {
+     // Right map, wrong entry.
+-    EXPECT_EQ(RoomAggroRegistry::Find(557, 99999), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(557, 99999, DcDiffKey{}), nullptr);
+     // Right entry, wrong map (registry is keyed by both).
+-    EXPECT_EQ(RoomAggroRegistry::Find(0, 18341), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(0, 18341, DcDiffKey{}), nullptr);
+ }
+ 
+ TEST(RoomAggroRegistryTest, MultiWingMapIsKeyedByEntry)
+ {
+     // SM Cathedral shares map 189 with other wings; only the cathedral bosses
+     // are flagged.
+-    EXPECT_NE(RoomAggroRegistry::Find(189, 3976), nullptr);  // Mograine
+-    EXPECT_NE(RoomAggroRegistry::Find(189, 3977), nullptr);  // Whitemane
+-    EXPECT_EQ(RoomAggroRegistry::Find(189, 6487), nullptr);  // (some other 189 npc)
++    EXPECT_NE(RoomAggroRegistry::Find(189, 3976, DcDiffKey{}), nullptr);  // Mograine
++    EXPECT_NE(RoomAggroRegistry::Find(189, 3977, DcDiffKey{}), nullptr);  // Whitemane
++    EXPECT_EQ(RoomAggroRegistry::Find(189, 6487, DcDiffKey{}), nullptr);  // (some other 189 npc)
+ }
+ 
+ // Scholomance's linked pair are both flagged so the room-trash value tracks the
+@@ -79,11 +79,11 @@ TEST(RoomAggroRegistryTest, MultiWingMapIsKeyedByEntry)
+ // value to clear the neutral students (see DungeonClearRoomTrashValue).
+ TEST(RoomAggroRegistryTest, ScholomanceLinkedPairBothFlagged)
+ {
+-    RoomAggroBoss const* vectus = RoomAggroRegistry::Find(289, 10432);
+-    RoomAggroBoss const* marduk = RoomAggroRegistry::Find(289, 10433);
++    RoomAggroBoss const* vectus = RoomAggroRegistry::Find(289, 10432, DcDiffKey{});
++    RoomAggroBoss const* marduk = RoomAggroRegistry::Find(289, 10433, DcDiffKey{});
+     ASSERT_NE(vectus, nullptr);
+     ASSERT_NE(marduk, nullptr);
+-    EXPECT_EQ(RoomAggroRegistry::Find(289, 10475), nullptr);  // Student is room, not boss
++    EXPECT_EQ(RoomAggroRegistry::Find(289, 10475, DcDiffKey{}), nullptr);  // Student is room, not boss
+ 
+     // Both rows carry the student-only whitelist.
+     ASSERT_EQ(vectus->memberEntries.size(), 1u);
+@@ -104,7 +104,7 @@ TEST(RoomAggroRegistryTest, ScholomanceLinkedPairBothFlagged)
+ // pre-clear. Assert the entry is gone so a re-add is a deliberate choice.
+ TEST(RoomAggroRegistryTest, MechanarCapacitusHasNoRoomAggroEntry)
+ {
+-    EXPECT_EQ(RoomAggroRegistry::Find(554, 19219), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(554, 19219, DcDiffKey{}), nullptr);
+ }
+ 
+ // Gilnid (Deadmines, 36) is flagged NOT because he force-pulls his room — his whole
+@@ -117,7 +117,7 @@ TEST(RoomAggroRegistryTest, MechanarCapacitusHasNoRoomAggroEntry)
+ // would strand the three western-most at 52.0 / 55.3 / 57.6yd.
+ TEST(RoomAggroRegistryTest, DeadminesGilnidPreClearsTheFoundry)
+ {
+-    RoomAggroBoss const* gilnid = RoomAggroRegistry::Find(36, 1763);
++    RoomAggroBoss const* gilnid = RoomAggroRegistry::Find(36, 1763, DcDiffKey{});
+     ASSERT_NE(gilnid, nullptr);
+     EXPECT_FLOAT_EQ(gilnid->radius, 60.0f);
+     // Any hostile in the room — the foundry is a mixed Craftsman/Engineer floor and
+@@ -128,10 +128,10 @@ TEST(RoomAggroRegistryTest, DeadminesGilnidPreClearsTheFoundry)
+     // 7.1/9.2yd (they come with the boss) and admits everything past it as trash.
+     EXPECT_FLOAT_EQ(gilnid->pullOutRadius, 0.0f);
+     EXPECT_FLOAT_EQ(gilnid->skirtRadius, 0.0f);
+-    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(36, 1763), 0.0f);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(36, 1763, DcDiffKey{}), 0.0f);
+     // The room members are room, not bosses.
+-    EXPECT_EQ(RoomAggroRegistry::Find(36, 1731), nullptr);  // Goblin Craftsman
+-    EXPECT_EQ(RoomAggroRegistry::Find(36, 622), nullptr);   // Goblin Engineer
++    EXPECT_EQ(RoomAggroRegistry::Find(36, 1731, DcDiffKey{}), nullptr);  // Goblin Craftsman
++    EXPECT_EQ(RoomAggroRegistry::Find(36, 622, DcDiffKey{}), nullptr);   // Goblin Engineer
+ }
+ 
+ // Emperor Dagran Thaurissan (BRD, 230): CallForHelp(VISIBLE_RANGE) wakes the whole
+@@ -139,7 +139,7 @@ TEST(RoomAggroRegistryTest, DeadminesGilnidPreClearsTheFoundry)
+ // long its ramp walk is. Every other row keeps the near-direct reach filter.
+ TEST(RoomAggroRegistryTest, BrdEmperorCountsTheBalconies)
+ {
+-    RoomAggroBoss const* emperor = RoomAggroRegistry::Find(230, 9019);
++    RoomAggroBoss const* emperor = RoomAggroRegistry::Find(230, 9019, DcDiffKey{});
+     ASSERT_NE(emperor, nullptr);
+     EXPECT_FLOAT_EQ(emperor->radius, 166.0f);
+     EXPECT_TRUE(emperor->memberEntries.empty());
+@@ -151,7 +151,7 @@ TEST(RoomAggroRegistryTest, BrdEmperorCountsTheBalconies)
+     EXPECT_FLOAT_EQ(emperor->skirtRadius, 0.0f);
+     EXPECT_FALSE(emperor->hasCampBox);
+ 
+-    RoomAggroBoss const* gilnid = RoomAggroRegistry::Find(36, 1763);
++    RoomAggroBoss const* gilnid = RoomAggroRegistry::Find(36, 1763, DcDiffKey{});
+     ASSERT_NE(gilnid, nullptr);
+     EXPECT_FALSE(gilnid->detourReachable);
+     EXPECT_FLOAT_EQ(gilnid->bossSideLastRadius, 0.0f);
+@@ -169,7 +169,7 @@ TEST(RoomAggroRegistryTest, BrdEmperorCountsTheBalconies)
+ // inside the radius but ~20yd DOWN in the moat, which the party cannot walk to.
+ TEST(RoomAggroRegistryTest, GundrakSladranClearsTheSnakePit)
+ {
+-    RoomAggroBoss const* sladran = RoomAggroRegistry::Find(604, 29304);
++    RoomAggroBoss const* sladran = RoomAggroRegistry::Find(604, 29304, DcDiffKey{});
+     ASSERT_NE(sladran, nullptr);
+     EXPECT_FLOAT_EQ(sladran->radius, 75.0f);
+ 
+@@ -186,7 +186,7 @@ TEST(RoomAggroRegistryTest, GundrakSladranClearsTheSnakePit)
+     EXPECT_FALSE(sladran->hasYBand);
+     EXPECT_FLOAT_EQ(sladran->pullOutRadius, 0.0f);
+     EXPECT_FLOAT_EQ(sladran->skirtRadius, 0.0f);
+-    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(604, 29304), 0.0f);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(604, 29304, DcDiffKey{}), 0.0f);
+ 
+     float const sphere = 28.0f;  // ~aggro + reaches + margin + padding
+ 
+@@ -209,13 +209,13 @@ TEST(RoomAggroRegistryTest, GundrakSladranClearsTheSnakePit)
+     EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*sladran, 29768, 29.9f, sphere));
+ 
+     // Only Slad'ran is flagged on 604; the room entries are room, not bosses.
+-    EXPECT_EQ(RoomAggroRegistry::Find(604, 29630), nullptr);
+-    EXPECT_EQ(RoomAggroRegistry::Find(604, 29774), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(604, 29630, DcDiffKey{}), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(604, 29774, DcDiffKey{}), nullptr);
+ }
+ 
+ TEST(RoomAggroRegistryTest, MechanarSepethreaHasPullOutRoom)
+ {
+-    RoomAggroBoss const* sep = RoomAggroRegistry::Find(554, 19221);
++    RoomAggroBoss const* sep = RoomAggroRegistry::Find(554, 19221, DcDiffKey{});
+     ASSERT_NE(sep, nullptr);
+     EXPECT_FLOAT_EQ(sep->radius, 70.0f);
+     EXPECT_TRUE(sep->memberEntries.empty());   // any hostile in the chamber
+@@ -234,10 +234,10 @@ TEST(RoomAggroRegistryTest, MechanarSepethreaHasPullOutRoom)
+ // for the flagged boss. Pandemonius carries no override -> 0 (computed sphere alone).
+ TEST(RoomAggroRegistryTest, SkirtOverrideOnlyForFlaggedRow)
+ {
+-    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(554, 19221),
+-                    RoomAggroRegistry::Find(554, 19221)->skirtRadius);
+-    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(557, 18341), 0.0f);  // Pandemonius: none
+-    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(554, 12345), 0.0f);  // not a room boss
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(554, 19221, DcDiffKey{}),
++                    RoomAggroRegistry::Find(554, 19221, DcDiffKey{})->skirtRadius);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(557, 18341, DcDiffKey{}), 0.0f);  // Pandemonius: none
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(554, 12345, DcDiffKey{}), 0.0f);  // not a room boss
+ }
+ 
+ // The widened skirt must NOT change Pack B's room-trash membership: that reads
+@@ -245,7 +245,7 @@ TEST(RoomAggroRegistryTest, SkirtOverrideOnlyForFlaggedRow)
+ // it now sits well inside the 40yd skirt.
+ TEST(RoomAggroRegistryTest, MechanarSepethreaSkirtDoesNotReclassifyPackB)
+ {
+-    RoomAggroBoss const* sep = RoomAggroRegistry::Find(554, 19221);
++    RoomAggroBoss const* sep = RoomAggroRegistry::Find(554, 19221, DcDiffKey{});
+     ASSERT_NE(sep, nullptr);
+     ASSERT_GT(sep->skirtRadius, 17.3f);   // Pack B is inside the skirt
+     EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*sep, 19510, 17.3f, sep->pullOutRadius));
+@@ -259,7 +259,7 @@ TEST(RoomAggroRegistryTest, MechanarSepethreaSkirtDoesNotReclassifyPackB)
+ // room->pullOutRadius; IsRoomTrash itself just takes the effective radius.
+ TEST(RoomAggroRegistryTest, MechanarSepethreaPullOutKeepsFrontPack)
+ {
+-    RoomAggroBoss const* sep = RoomAggroRegistry::Find(554, 19221);
++    RoomAggroBoss const* sep = RoomAggroRegistry::Find(554, 19221, DcDiffKey{});
+     ASSERT_NE(sep, nullptr);
+     // With the shrunk pull-out radius: Pack B (17.3yd) is KEPT.
+     EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*sep, 19510, 17.3f, sep->pullOutRadius));
+@@ -443,10 +443,10 @@ TEST(DcEnRouteAvoidTest, PackTheTankIsStandingInIsStillRounded)
+ 
+ TEST(RoomAggroRegistryTest, KarazhanMoroesClearsTheBanquetHall)
+ {
+-    RoomAggroBoss const* m = RoomAggroRegistry::Find(532, 15687);
++    RoomAggroBoss const* m = RoomAggroRegistry::Find(532, 15687, DcDiffKey{});
+     ASSERT_NE(m, nullptr);
+     EXPECT_GE(m->radius, 56.4f);  // the far south formation
+-    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(532, 15687), 32.0f);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::SkirtOverride(532, 15687, DcDiffKey{}), 32.0f);
+ 
+     // A Phantom Guest in the closest (east) formation, 21.1yd out, is trash:
+     // the pull-out radius keeps it clearable instead of "comes with the boss".
+@@ -472,7 +472,7 @@ TEST(RoomAggroRegistryTest, KarazhanMoroesClearsTheBanquetHall)
+ // A row without a camp box never bounds the camp.
+ TEST(RoomAggroRegistryTest, NoCampBoxAdmitsAnyPoint)
+ {
+-    RoomAggroBoss const* b = RoomAggroRegistry::Find(557, 18341);  // Pandemonius
++    RoomAggroBoss const* b = RoomAggroRegistry::Find(557, 18341, DcDiffKey{});  // Pandemonius
+     ASSERT_NE(b, nullptr);
+     EXPECT_FALSE(b->hasCampBox);
+     EXPECT_TRUE(RoomAggroRegistry::InCampBox(*b, -1.0e6f, 1.0e6f));
+@@ -483,7 +483,7 @@ TEST(RoomAggroRegistryTest, NoCampBoxAdmitsAnyPoint)
+ // Phantom Attendants' corridor (tr-20260926-174359-2).
+ TEST(RoomAggroRegistryTest, KarazhanMoroesCampStaysInTheHall)
+ {
+-    RoomAggroBoss const* m = RoomAggroRegistry::Find(532, 15687);
++    RoomAggroBoss const* m = RoomAggroRegistry::Find(532, 15687, DcDiffKey{});
+     ASSERT_NE(m, nullptr);
+     ASSERT_TRUE(m->hasCampBox);
+ 
+@@ -507,5 +507,5 @@ TEST(RoomAggroRegistryTest, KarazhanMoroesCampStaysInTheHall)
+     EXPECT_TRUE(RoomAggroRegistry::InCampBox(*m, mx, my));
+     float const cx = -10975.0f, cy = -1935.0f;
+     EXPECT_TRUE(RoomAggroRegistry::InCampBox(*m, cx, cy));
+-    EXPECT_GE(std::hypot(cx - mx, cy - my), RoomAggroRegistry::SkirtOverride(532, 15687));
++    EXPECT_GE(std::hypot(cx - mx, cy - my), RoomAggroRegistry::SkirtOverride(532, 15687, DcDiffKey{}));
+ }
+diff --git a/t/TestRoomDifficulty.cpp b/t/TestRoomDifficulty.cpp
+new file mode 100644
+index 00000000..bb556803
+--- /dev/null
++++ b/t/TestRoomDifficulty.cpp
+@@ -0,0 +1,134 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++#include <filesystem>
++#include <fstream>
++#include <sstream>
++#include <string>
++#include <vector>
++#include "gtest/gtest.h"
++#include "SourceText.h"
++#include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++
++namespace
++{
++    DcDiffKey const Normal = DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL);
++    DcDiffKey const Heroic = DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_HEROIC);
++
++    RoomAggroBoss RowOn(DcDifficultyGate gate, float radius)
++    {
++        RoomAggroBoss row{ 1, 2, radius, {} };
++        row.gate = gate;
++        return row;
++    }
++
++    float RadiusOn(std::vector<RoomAggroBoss> const& rows, DcDiffKey difficulty)
++    {
++        RoomAggroBoss const* const row = RoomAggroRegistry::FindIn(rows, 1, 2, difficulty);
++        return row ? row->radius : 0.0f;
++    }
++
++    // The arguments of the call whose opening bracket is at `open`, without the brackets.
++    std::string Arguments(std::string const& text, std::size_t open)
++    {
++        int depth = 0;
++        for (std::size_t i = open; i < text.size(); ++i)
++        {
++            if (text[i] == '(')
++                ++depth;
++            else if (text[i] == ')' && --depth == 0)
++                return text.substr(open + 1, i - open - 1);
++        }
++        return std::string();
++    }
++}
++
++TEST(RoomDifficultyTest, ANormalOnlyRowDoesNotCountOnHeroic)
++{
++    std::vector<RoomAggroBoss> const rows{ RowOn(DcDifficultyGate::NormalOnly, 60.0f) };
++    EXPECT_FLOAT_EQ(RadiusOn(rows, Normal), 60.0f);
++    EXPECT_FLOAT_EQ(RadiusOn(rows, Heroic), 0.0f);
++}
++
++TEST(RoomDifficultyTest, AHeroicOnlyRowDoesNotCountOnNormal)
++{
++    std::vector<RoomAggroBoss> const rows{ RowOn(DcDifficultyGate::HeroicOnly, 60.0f) };
++    EXPECT_FLOAT_EQ(RadiusOn(rows, Normal), 0.0f);
++    EXPECT_FLOAT_EQ(RadiusOn(rows, Heroic), 60.0f);
++}
++
++// The first row of a boss may be the other tier's: the search goes on.
++TEST(RoomDifficultyTest, EachTierFindsItsOwnRowOfOneBoss)
++{
++    std::vector<RoomAggroBoss> const rows{ RowOn(DcDifficultyGate::HeroicOnly, 40.0f),
++                                           RowOn(DcDifficultyGate::NormalOnly, 60.0f) };
++    EXPECT_FLOAT_EQ(RadiusOn(rows, Normal), 60.0f);
++    EXPECT_FLOAT_EQ(RadiusOn(rows, Heroic), 40.0f);
++}
++
++// A raid's 25-player normal is the same number as a dungeon's heroic.
++TEST(RoomDifficultyTest, TwentyFivePlayersNormalIsNotHeroic)
++{
++    std::vector<RoomAggroBoss> const rows{ RowOn(DcDifficultyGate::NormalOnly, 60.0f) };
++    EXPECT_FLOAT_EQ(RadiusOn(rows, DcDiffKey::Raid(RAID_DIFFICULTY_25MAN_NORMAL)), 60.0f);
++    EXPECT_FLOAT_EQ(RadiusOn(rows, DcDiffKey::Raid(RAID_DIFFICULTY_25MAN_HEROIC)), 0.0f);
++}
++
++TEST(RoomDifficultyTest, ARowCountsOnEveryDifficultyUnlessItSaysOtherwise)
++{
++    std::vector<RoomAggroBoss> const rows{ RoomAggroBoss{ 1, 2, 60.0f, {} } };
++    for (DcDiffKey const difficulty : { Normal, Heroic, DcDiffKey::Raid(RAID_DIFFICULTY_10MAN_HEROIC) })
++        EXPECT_FLOAT_EQ(RadiusOn(rows, difficulty), 60.0f);
++}
++
++// No row uses the gate yet: every room is found on both tiers, as before.
++TEST(RoomDifficultyTest, EveryRowIsFoundOnBothTiers)
++{
++    ASSERT_FALSE(RoomAggroRegistry::Rows().empty());
++    for (RoomAggroBoss const& row : RoomAggroRegistry::Rows())
++    {
++        EXPECT_EQ(row.gate, DcDifficultyGate::Any) << row.mapId << " " << row.bossEntry;
++        EXPECT_EQ(RoomAggroRegistry::Find(row.mapId, row.bossEntry, Normal), &row) << row.mapId << " " << row.bossEntry;
++        EXPECT_EQ(RoomAggroRegistry::Find(row.mapId, row.bossEntry, Heroic), &row) << row.mapId << " " << row.bossEntry;
++    }
++}
++
++// Since no row uses it, only the source shows that Find and SkirtOverride hand the difficulty on.
++TEST(RoomDifficultyTest, TheLookupsHandTheDifficultyOn)
++{
++    std::string const registry = SourceText::Of("Data/RoomAggroRegistry.cpp");
++    EXPECT_TRUE(SourceText::Has(registry, "return FindIn(Rows(), mapId, bossEntry, difficulty);"));
++    EXPECT_TRUE(SourceText::Has(registry, "RoomAggroBoss const* b = Find(mapId, bossEntry, difficulty);"));
++}
++
++// Every reader, a later one too, asks for the difficulty of the map it takes the map number from.
++TEST(RoomDifficultyTest, EveryReaderPassesItsMapsDifficulty)
++{
++    std::filesystem::path const src =
++        std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path() / "src";
++    std::vector<std::string> const calls{ "RoomAggroRegistry::Find(", "RoomAggroRegistry::SkirtOverride(" };
++    int readers = 0;
++    for (std::filesystem::directory_entry const& entry : std::filesystem::recursive_directory_iterator(src))
++    {
++        std::filesystem::path const& path = entry.path();
++        if ((path.extension() != ".cpp" && path.extension() != ".h") || path.stem() == "RoomAggroRegistry")
++            continue;
++        std::ifstream in(path, std::ios::binary);
++        std::ostringstream raw;
++        raw << in.rdbuf();
++        std::string const text = SourceText::Words(raw.str());
++        for (std::string const& call : calls)
++            for (std::size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1))
++            {
++                ++readers;
++                std::string const arguments = Arguments(text, at + call.size() - 1);
++                std::string const who = arguments.rfind("boss->GetMapId()", 0) == 0 ? "boss" : "bot";
++                std::string const wanted = ", DcDifficulty::Of(" + who + "->GetMap())";
++                EXPECT_TRUE(arguments.size() > wanted.size() &&
++                            arguments.compare(arguments.size() - wanted.size(), wanted.size(), wanted) == 0)
++                    << path.filename().string() << ": " << call << arguments << ")";
++            }
++    }
++    EXPECT_GE(readers, 19);
++}
+diff --git a/t/TestUtgardePinnacle.cpp b/t/TestUtgardePinnacle.cpp
+index fab8e814..25e74815 100644
+--- a/t/TestUtgardePinnacle.cpp
++++ b/t/TestUtgardePinnacle.cpp
+@@ -805,7 +805,7 @@ TEST(DungeonEventUtgardePinnacleTest, NothingOnThisMapAggrosARoomOnEntry)
+     // map 575 that fire on entry. A RoomAggroRegistry row on any of the four would
+     // double-drive whatever event 1 or event 3 is already doing.
+     for (uint32 boss : { NPC_SVALA, NPC_PALEHOOF, NPC_SKADI, NPC_YMIRON })
+-        EXPECT_EQ(RoomAggroRegistry::Find(MAP_ID, boss), nullptr)
++        EXPECT_EQ(RoomAggroRegistry::Find(MAP_ID, boss, DcDiffKey{}), nullptr)
+             << "boss " << boss
+             << " has a room-aggro row; map 575's only on-entry mechanisms are "
+                "areatriggers 5140 and 4991, and both are events";
