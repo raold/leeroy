@@ -123,14 +123,19 @@ bar, and names the others for C2 and C3; with fewer it is no data. C1 reads ever
 first boss. A run that got there without its reading is unread, never left out: one whose lines tell of that point or of
 anything behind it (COURSE, TOLD; tests/test_judge_traces.py holds every line), or whose count of a later boss cannot be
 read, although the reading says it never came so far, one closed before the corruptions' 120 s reading after door 4
-opened, or one whose mask names an Ozumat kill without his lines. A crashed run has no line at all and is unread. A run
-whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines, since every kill-pull
-reading is written with its kill line. An unread run makes the bar no data, never a pass. A known fail beats no data
-(PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an every-run bar, at any
-count of runs, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
-and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be read takes a pass
-away, and never hides a fail. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight
-line for each engage. Verdicts carry ids and counts only."""
+opened, or one whose mask names an Ozumat kill without his lines. dungeon-clear's record tells of them too: the mobs
+that it names (gates.met, MET), and its bossesKilled (STEPS_DONE). A run that ended before Naz'jar has no encounter
+line. It is one that got to no fight, not an unread one, if both sources say so (PM, 2026-12-25): the record, whole and
+no success, names no boss and counts no more than the three objectives before her, and the log has the opening line and
+a whole mech line with every count of a fight or a step at 0, and no line but those of the way to her
+(gates.leave_out_early). At most one of set A's ten is read so; if two did, both are unread. A crashed run has no line
+at all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight
+lines, since every kill-pull reading is written with its kill line. An unread run makes the bar no data, never a pass. A
+known fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing
+an every-run bar, at any count of runs, or one part of a bar failing while another has no data, fails it; a median bar
+(G4-G6) cannot know that and stays no data. The APART fields and the Enslave lines are read on their own: one that
+cannot be read takes a pass away, and never hides a fail. A run's done_mask must name exactly the bosses with done
+lines, and Ozumat needs one fight line for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -215,6 +220,18 @@ TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .
         (r"tott_enslave|dojo_tott_enslave|tott_enslave_end|tott_agony_interrupted", "ghursha"),
         (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"),
         (r"dojo_tott_neptulon|dojo_tott_flat|tott_surge_renewed", "ozumat"))
+# The mobs that name a step in dungeon-clear's record. The adds are those that only this boss's own fight summons.
+MET = {**dict.fromkeys((40586, 40633, 44404), "nazjar"), 40765: "ulthok", 40925: "ulthok_summoned",
+       **dict.fromkeys((40788, 40825), "ghursha"),
+       **dict.fromkeys((44566, 44658, 44715, 44648, 44752, 44841), "ozumat")}
+# Its bossesKilled counts objectives too, in its clear's order: the first invaders, the elevator, the gauntlet, Naz'jar,
+# the defense system, Ulthok, the elevator, Ghur'sha, the sentries and Ozumat.
+STEPS_DONE = {"defense_used": 5, "sentry4_dead": 9}
+BEFORE_NAZJAR = 3
+# What a run that ended before Naz'jar may have written, and the counts that begin before him.
+EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_tott_(?:open|mech) .*|tott_progress from=(?:0 to=1|1 to=2)|"
+                         r"dojo_tott_trash .*\bentry=(\d+)(?:\s.*)?)\s*$")
+WHOLE_WAY = ("door1_samples", "door1_shut", "corruptions_before_max", "stall_samples")
 SENTRY_DIED = re.compile(r"\bdojo_tott_trash .*\bevent=died .*\bentry=40925(?:\s|$)")
 SENTRIES = 4  # deaths, as the script counts them: a sentry that came back dies again
 ENSLAVE = {"player": "count", "hp": "rate"}
@@ -309,6 +326,8 @@ class _Enslave:
 class _Parsed:
     run: Run
     number: int = 0  # the run's place in its set, from 1, for details
+    early: bool = False  # it ended before the first boss, so no encounter line is missing (gates.leave_out_early)
+    no_encounter: bool = False
     bad: dict[str, str] = field(default_factory=dict)
     killed: int | None = None
     duration: int | None = None
@@ -325,8 +344,8 @@ class _Parsed:
     flats: list[dict] = field(default_factory=list)
 
     @classmethod
-    def of(cls, run: Run, number: int = 0) -> "_Parsed":
-        p = cls(run, number)
+    def of(cls, run: Run, number: int = 0, early: bool = False) -> "_Parsed":
+        p = cls(run, number, early)
         for kind, step in (("record", p._record), ("encounter", p._encounter), ("fight", p._fight),
                            ("neptulon", p._neptulon), ("mech", p._mech), ("agony", p._agony),
                            ("enslave", p._enslave), ("flat", p._flat)):
@@ -350,7 +369,8 @@ class _Parsed:
 
     def _encounter(self):
         rows = _rows(self.run.lines, "tott_encounter", ENCOUNTER)
-        if not rows:
+        if not rows and not self.early:
+            self.no_encounter = True
             raise Malformed("tott_encounter: missing")
         for r in rows:
             boss, event = r["boss"], r["event"]
@@ -361,6 +381,23 @@ class _Parsed:
             (self.engaged if event == "engage" else self.wiped if event == "wipe" else set()).add(boss)
             if event == "engage":
                 self.engages[boss] = self.engages.get(boss, 0) + 1
+
+    def before_nazjar(self):
+        """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before the
+        first boss: the opening line and the mech line whole, every count of a fight or a step 0, and no line but those
+        of the way to him."""
+        g.met_no_boss(self.run, MET, BEFORE_NAZJAR)
+        if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
+            raise Malformed("not one opening line")
+        if "mech" in self.bad:
+            raise Malformed("no usable mech line")
+        if told := [k for k, v in self.mech.items() if v is None or v and k not in WHOLE_WAY]:
+            raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
+        for line in self.run.lines:
+            if re.search(r"(?<![\w-])(?:dojo_)?tott_\w", line):
+                own = EARLY_LINES.search(line)
+                if not own or own[1] and int(own[1]) in MET:
+                    raise Malformed("a line of its log tells of more")
 
     def _fight(self):
         if "encounter" in self.bad:
@@ -621,8 +658,10 @@ def _fought(p: _Parsed, boss: str) -> bool:
 
 
 def _past(p: _Parsed, key: str) -> str:
-    """The first thing at or behind this step of COURSE that the run tells of beside its count, or nothing."""
-    for step in COURSE[COURSE.index(key):]:
+    """The first thing at or behind this step of COURSE that the run tells of beside its count, or nothing: its log
+    before dungeon-clear's record."""
+    behind = COURSE[COURSE.index(key):]
+    for step in behind:
         if step in BOSSES and _fought(p, step):
             return f"{step} was fought"
         if any(_m(p, k) is None for k in COUNTED.get(step, ())):
@@ -636,6 +675,11 @@ def _past(p: _Parsed, key: str) -> str:
                 return f"a line of its log proves {step}"
         if step == "sentry4_dead" and sum(1 for x in p.run.lines if SENTRY_DIED.search(x)) >= SENTRIES:
             return f"{SENTRIES} sentries died"
+    for entry in sorted(g.met(p.run.record)):
+        if MET.get(entry) in behind:
+            return f"dungeon-clear's record names {entry}"
+    if p.killed is not None and any(p.killed >= n for step, n in STEPS_DONE.items() if step in behind):
+        return f"dungeon-clear's record counts {p.killed} kills and objectives"
     return ""
 
 
@@ -917,6 +961,8 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `counts` are
     the installed rows' sizes the dry run printed (G1)."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
+    if len(a) == SET_82:
+        a = g.leave_out_early(a, _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {

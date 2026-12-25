@@ -72,7 +72,7 @@ def mixed(bad: dict, count: int, **good):
 
 def ended(before, **mech):
     """A run that ended before this boss, as the observer writes it. Before the first one it would have no encounter
-    line, which is unread, so that run wiped on him."""
+    line (test_dc_record.py has those), so that run wiped on him."""
     rest = brc.BOSSES[brc.BOSSES.index(before):]
     return {"killed": len(brc.BOSSES) - len(rest), "skip": rest, "wipes": brc.BOSSES[:1] if len(rest) == 5 else (),
             "mech": {k: 0 for boss in rest for k in COUNTED[boss]} | mech}

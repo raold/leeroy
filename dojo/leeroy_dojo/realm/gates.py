@@ -157,6 +157,69 @@ def read_record(run: Run) -> tuple[int, int, int] | None:
     return killed, duration, died
 
 
+def _mobs(record, strict: bool = False) -> list:
+    """The entries that dungeon-clear's record names: the wipe's opponent, each death's, each pull's and each kill's.
+    One that cannot be read is left out, or with `strict` it is malformed."""
+    record = record if isinstance(record, dict) else {}
+    found = [record.get("wipeOpponentEntry")]
+    for name, key in (("deaths", "opponentEntry"), ("pulls", "entry"), ("bossTimeline", "entry")):
+        rows = record.get(name)
+        if strict and not isinstance(rows, list):
+            raise Malformed(f"its record's {name} cannot be read")
+        found += [row.get(key) if isinstance(row, dict) else None for row in (rows if isinstance(rows, list) else ())]
+    if strict and not all(whole(entry) for entry in found):
+        raise Malformed("its record's mobs cannot be read")
+    return [entry for entry in found if whole(entry) and entry]
+
+
+def met(record) -> frozenset[int]:
+    """The mobs that dungeon-clear's record names, as far as it can be read: a trace of how far its run got."""
+    return frozenset(_mobs(record))
+
+
+def met_no_boss(run: Run, mobs, most: int) -> None:
+    """Rule E, for a run without an encounter line (PM, 2026-12-25): dungeon-clear's own record has to say that it ended
+    before the first boss, or this is malformed. The record is whole and no success, counts at most the `most`
+    objectives that stand before him, and names none of `mobs`, no kill of a boss and no second of a fight with one."""
+    record = run.record
+    if run.manual or run.crashed or not isinstance(record, dict):
+        raise Malformed("no sound record")
+    if not isinstance(record.get("result"), str) or record["result"] == "success":
+        raise Malformed("its record is a success or has no result")
+    if record["bossesKilled"] > most:
+        raise Malformed("its record counts a boss")
+    if named := sorted(set(mobs).intersection(_mobs(record, True))):
+        raise Malformed(f"its record names {named[0]}")
+    status = record.get("statusTimeline")
+    if not isinstance(status, list) or not all(isinstance(row, dict) for row in status):
+        raise Malformed("its record's statusTimeline cannot be read")
+    if any(row["entry"] or row.get("via") != "anchor" for row in record["bossTimeline"]) or \
+            any(row.get("state") == "fighting_boss" for row in status):
+        raise Malformed("its record tells of a boss")
+
+
+def leave_out_early(runs: list, early, parse) -> list:
+    """Set A's parsed runs, with one that ended before the first boss read as a run that fought nothing: rule E leaves
+    it out of every bar (the owner's decision of 2026-12-24, as the PM ruled on 2026-12-25). early(p) raises Malformed
+    for a run that doesn't prove it. At most one is: with more, each stays unread for want of an encounter line."""
+    alone = []
+    for i, p in enumerate(runs):
+        if not p.no_encounter:
+            continue
+        try:
+            if "record" in p.bad:
+                raise Malformed("its record cannot be read")
+            early(p)
+            alone.append(i)
+        except Malformed as e:
+            p.bad["encounter"] += f" ({e})"
+    if len(alone) == 1:
+        return [parse(p, True) if i == alone[0] else p for i, p in enumerate(runs)]
+    for i in alone:
+        runs[i].bad["encounter"] += f" ({len(alone)} runs ended before the first boss, at most 1 is left out)"
+    return runs
+
+
 def problem(runs: list, size: int, kinds: tuple[str, ...]) -> str | None:
     if len(runs) != size:
         return f"{len(runs)} runs; the bar needs {size}"

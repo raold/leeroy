@@ -1343,9 +1343,15 @@ and a run whose lines are lost is unread, never one that didn't get there. So is
 (the other judges) can't be read to tell the two apart, and one that got past the fight by any trace of it: a later
 boss, an end line, a death, a count or a step of the event behind it. `tests/test_judge_traces.py` takes the names of
 the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing. Diagnostic
-lines are traces too, though no gate judges their numbers. A crashed run has no line at all (`runs.py`), so it leaves
-every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has nothing
-to read in that run, whatever it did after him. Rule D: G10 judges the members alive at every paid kill.
+lines are traces too, though no gate judges their numbers. dungeon-clear's own record is one as well, for Blackrock
+Caverns and Throne of the Tides: the mobs that it names as the opponent of a wipe or a death, as a pull or as a kill. A
+run that ended before the first boss has no encounter line. In these two dungeons it is left out, not unread, if the
+record and the log both say so (PM, 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no
+boss, and the log has its opening lines and a whole mech line, with no count and no line of a fight. At most one of set
+A's ten is read so, for every bar; if two ended there, both are unread. `tests/test_dc_record.py` has these cases. A
+crashed run has no line at all (`runs.py`), so it leaves every one of these bars `no data`. Where the mask says that a
+boss was never killed, a bar over his kills has nothing to read in that run, whatever it did after him. Rule D: G10
+judges the members alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
@@ -1832,7 +1838,9 @@ reads every run: door 1's samples begin with the first invaders, before the firs
 C2 and C3 read the runs that got there (rule E, see Blackrock Caverns' judge): a run that ended before the defense
 system was used or before the fourth sentry died is left out and named, at least nine of set A's ten have to be left,
 and one that tells of that point or of anything behind it (`COURSE` and `TOLD`: the event's progress and next steps, a
-sentry, a door, a later boss, his spells and his victims) did get there and is unread. A run closed before the
+sentry, a door, a later boss, his spells and his victims; `MET` and `STEPS_DONE`: the mobs in dungeon-clear's record,
+and its `bossesKilled`, which is 5 once the defense system is used and 9 once the sentries are dead) did get there and
+is unread. A run closed before the
 corruptions' 120 s reading after door 4 opened got there without a reading and still makes C3 `no data`. C3 also takes
 S4's restart line, or its prep's when door 4 stayed shut. That prep's line fails C3 only in the stimulus run's own
 report today: a failed prep ends the run with an error, and the sets pass over the stimuli of such a run. Until they

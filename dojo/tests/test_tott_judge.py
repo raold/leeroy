@@ -416,8 +416,8 @@ class MechanicsTest(unittest.TestCase):
             ("C3", BEFORE_SENTRY_4, "the fourth sentry never died", {"door4_after_ms": 2001}))
 
     def test_c1_needs_a_door_1_sample_in_every_run(self):
-        """Review r1 of #820, I1: the samples begin with the first invaders, before Naz'jar, and a run without an
-        encounter line is unread. So a run that says anything did get to door 1, and none is left out."""
+        """Review r1 of #820, I1: the samples begin with the first invaders, before Naz'jar. So a run that says anything
+        did get to door 1, and none is left out, not even one that ended before her."""
         early = {**self.BEFORE_DEFENSE, "mech": {**self.BEFORE_DEFENSE["mech"], "door1_samples": 0}}
         wiped = {**early, "skip": tott.BOSSES, "wipes": ("nazjar",), "mech": {**early["mech"], "done_mask": 0}}
         shut = {**early, "mech": {**early["mech"], "door1_shut": 3}}
