@@ -711,7 +711,7 @@ public:
                                   uint64_t nowMs);
     // A second in which a bot running dungeon-clear stood within 15 yd of a living Raz and its stall reason was read:
     // what raz_stall_near counts from.
-    void BesideRaz();
+    void BesideRaz() { mech.Add(MechId::RazNearSamples); }
     // Round 3's diagnosis. The first member's arrival decides, once, whether the run began at a later start: then its
     // stage line. A run from the entrance has no stage and nothing about it changes.
     std::vector<std::string> Arrived(std::vector<StageStart> const& starts, Spot const& arrival);

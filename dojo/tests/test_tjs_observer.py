@@ -23,10 +23,10 @@ FIXTURES = RUNTIME / "DojoFixtures.cpp"
 GOLDEN = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures"
 KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerRewardKillRewarder\s*\(")
 # Blackrock Caverns' and Throne of the Tides' golden lines, as they stand before the observer: B changes neither (Q1).
-# Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24.
+# Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24, and gate rule H's counts moved both.
 GOLDEN_SHA256 = {
-    "brc_lines.jsonl": "569ca9fb2759857c3b5925ebc82c7321e4d4a79ab58e53d058938aef7ba86ce0",
-    "tott_lines.jsonl": "0181042ae3f040733ba40f7d1eb3bad924515eee4bf97fd84c207a69cb369509",
+    "brc_lines.jsonl": "a53bd523fee21219d5aea5c9c3578fc9683760379ea398845804a722739b7a5e",
+    "tott_lines.jsonl": "2304a3b348bd6f8f15e0ab0c78c2075a8e0c9759f23fe7dd1b155d5e4eee34e2",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",

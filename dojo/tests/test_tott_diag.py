@@ -35,13 +35,13 @@ REGISTERED = {
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "acfe322dc29186a44239ce4a644e4a3c95ccb948bb0fd650015e68d038ca9b1b",
+        "559702c8748de8454b6c6d7e33093007c271025845905f0de9e4ec2f842c4bc4",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
     "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
     "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "ede8e90b025067cf0f01db8cf8d2ea4019ff46ed99c5d12bb84474e4bb97613f",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "9604c23ad798bf0f40ec9e08ba2383001e47b06354a58fd69e581471e8463832",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "32ae700bcee425e98f0341c6de3b3bc1b5c96037cdcd52c263b712e6fd77594d",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "f06bdb6c8fd9a5dc3a9ce073c4c814e067b7ea0605ef40e3860fcca4fec21b39",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104
